@@ -1066,3 +1066,66 @@ fn validate_order_in_env_defined_as_non_function_fails_closed() {
         "non-function hook via env door must fail closed, got {result:?}"
     );
 }
+
+/// Pricing-hook fields must be exactly typed: mlua coercion silently
+/// rewrote plugin bugs into money values — `percent = "100"` priced a
+/// 100% discount, `percent = 99.9` truncated to 99, `rate_bps = "0"`
+/// priced tax-free, `rate_bps = 500.9` truncated to 500. A mistyped
+/// field is a half-formed result, so the whole result is dropped
+/// (fail-safe `None`, DB pricing applies), as for out-of-range values.
+/// An integral float stays legitimate: Lua division (`100 / 10`)
+/// yields `10.0`, and plugins compute percents that way.
+#[test]
+fn apply_discount_mistyped_percent_treated_as_no_discount() {
+    for pct in ["99.9", "\"100\"", "true"] {
+        let lua = runtime();
+        lua.load_str(&format!(
+            "function apply_discount(_) return {{ percent = {pct} }} end"
+        ))
+        .unwrap();
+        let result = lua.apply_discount(&[]).unwrap();
+        assert!(
+            result.is_none(),
+            "percent {pct} must yield None, got {result:?}"
+        );
+    }
+
+    let lua = runtime();
+    lua.load_str("function apply_discount(_) return { percent = 100 / 10 } end")
+        .unwrap();
+    assert_eq!(lua.apply_discount(&[]).unwrap().unwrap().percent, 10);
+}
+
+/// Same strict-typing contract for `calc_line_tax`, where coercion was
+/// worse: `is_inclusive = "false"` and `is_inclusive = 0` both read as
+/// `true` (Lua truthiness through mlua), flipping the tax divisor to
+/// the opposite of what the plugin stated. Only a real boolean counts.
+#[test]
+fn calc_line_tax_mistyped_fields_treated_as_no_override() {
+    for expr in [
+        "{ rate_bps = 500.9, is_inclusive = true }",
+        "{ rate_bps = \"0\", is_inclusive = true }",
+        "{ rate_bps = true, is_inclusive = true }",
+        "{ rate_bps = 500, is_inclusive = \"false\" }",
+        "{ rate_bps = 500, is_inclusive = 0 }",
+        "{ rate_bps = 500, is_inclusive = 1 }",
+    ] {
+        let lua = runtime();
+        lua.load_str(&format!(
+            "function calc_line_tax(_, _, _, _) return {expr} end"
+        ))
+        .unwrap();
+        let result = lua.calc_line_tax("ANY", 1, 500, "USD").unwrap();
+        assert!(result.is_none(), "{expr} must yield None, got {result:?}");
+    }
+
+    let lua = runtime();
+    lua.load_str(
+        "function calc_line_tax(_, _, _, _) \
+         return { rate_bps = 1000 / 2, is_inclusive = false } end",
+    )
+    .unwrap();
+    let result = lua.calc_line_tax("ANY", 1, 500, "USD").unwrap().unwrap();
+    assert_eq!(result.rate_bps, 500);
+    assert!(!result.is_inclusive);
+}

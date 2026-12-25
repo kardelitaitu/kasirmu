@@ -469,10 +469,34 @@ fn parse_validation_errors(val: mlua::Value) -> Result<Vec<String>, LuaError> {
     }
 }
 
+/// Read a required integer field with NO mlua coercion.
+///
+/// `tbl.get::<i64>(key)` coerces: `"100"` reads as 100 and `99.9`
+/// truncates to 99 (both measured), so a plugin bug silently became a
+/// money value at the parse site. Only a Lua integer, or a float with
+/// an integral value (Lua division yields floats — `100 / 10` is
+/// `10.0` — and plugins compute percents/rates that way), counts;
+/// strings, booleans, non-integral floats, and absence are `None`,
+/// dropping the whole pricing result fail-safe.
+fn strict_i64_field(tbl: &mlua::Table, key: &str) -> Option<i64> {
+    match tbl.get::<_, mlua::Value>(key).ok()? {
+        mlua::Value::Integer(i) => Some(i),
+        mlua::Value::Number(f)
+            if f.is_finite()
+                && f.fract() == 0.0
+                && f >= i64::MIN as f64
+                && f < 9.223_372_036_854_776e18 =>
+        {
+            Some(f as i64)
+        }
+        _ => None,
+    }
+}
+
 fn parse_discount_result(val: mlua::Value) -> Option<DiscountResult> {
     match val {
         mlua::Value::Table(tbl) => {
-            let percent: i64 = tbl.get("percent").ok()?;
+            let percent: i64 = strict_i64_field(&tbl, "percent")?;
             // LUA-2 fix: validate the 0–100 range at the parse site so
             // every caller (legacy global hook, per-env hook) shares the
             // contract the kasirmu-plugin manager already enforced (P0-5).
@@ -502,7 +526,7 @@ fn parse_discount_result(val: mlua::Value) -> Option<DiscountResult> {
 fn parse_tax_override(val: mlua::Value) -> Option<TaxOverride> {
     match val {
         mlua::Value::Table(tbl) => {
-            let rate_bps: i64 = tbl.get("rate_bps").ok()?;
+            let rate_bps: i64 = strict_i64_field(&tbl, "rate_bps")?;
             // TAX-04 bound at the parse site, mirroring the discount
             // percent range above: a rate outside `0..=MAX_TAX_RATE_BPS`
             // is "no override" (None), so the line falls back to the
@@ -538,10 +562,16 @@ fn parse_tax_override(val: mlua::Value) -> Option<TaxOverride> {
             // is the contract-conformant answer for a half-formed table -- and the
             // fail-SAFE one: the override is dropped and the line falls back to the
             // DB-resolved rate rather than being priced by a flag never stated.
-            if !tbl.contains_key("is_inclusive").ok()? {
-                return None;
-            }
-            let is_inclusive: bool = tbl.get("is_inclusive").ok()?;
+            // Strictly a boolean, for the same coercion reason as
+            // `strict_i64_field`: `get::<bool>` reads `"false"` and `0`
+            // as `true` (Lua truthiness, measured), flipping the tax
+            // divisor to the opposite of what the plugin stated. The
+            // explicit Value match also subsumes the presence test
+            // above: absent reads as nil, which is not a boolean.
+            let is_inclusive: bool = match tbl.get::<_, mlua::Value>("is_inclusive").ok()? {
+                mlua::Value::Boolean(b) => b,
+                _ => return None,
+            };
             Some(TaxOverride {
                 rate_bps,
                 is_inclusive,
