@@ -85,6 +85,14 @@ CRATE_PREFIXES = {
     "kasirmu-core": "crates/kasirmu-core/",
     "modules-inventory": "modules/inventory/",
     "platform-sync": "platform/sync/",
+    # Critical-tier floors added 2026-12-25 (see _measured_2026_12_25 in
+    # scripts/coverage-floors.json for method and the CI-grader caveat).
+    "kasirmu-payment": "crates/kasirmu-payment/",
+    "qris-core": "crates/qris-core/",
+    "kasirmu-crypto": "crates/kasirmu-crypto/",
+    "modules-sales": "modules/sales/",
+    "modules-tax": "modules/tax/",
+    "modules-currency": "modules/currency/",
 }
 
 
