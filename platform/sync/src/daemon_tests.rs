@@ -4221,3 +4221,83 @@ async fn default_interval_daemon_publishes_backoff_after_a_failed_cycle() {
     assert!(daemon.stop().await, "stop confirms the loop exited");
     assert!(!daemon.is_running().await);
 }
+
+/// When several push outcomes fail to apply locally in one cycle,
+/// the reported cycle error must name the FIRST failure: it is the
+/// one that left the earliest server-acknowledged item unrecorded,
+/// and a later failure overwriting it would send the operator to
+/// the wrong row. The mark-synced failure alone is pinned above;
+/// this covers the rejected and conflict arms failing in the same
+/// batch, in both orders, with an accepted item's batch-mark
+/// failure also competing in the first order.
+#[tokio::test]
+async fn apply_push_results_reports_the_first_apply_failure() {
+    let db = setup_db();
+    {
+        let conn = db.lock().await;
+        conn.execute("DROP TABLE offline_queue", []).unwrap();
+    }
+    let mut rejected =
+        kasirmu_core::offline::OfflineQueueItem::new("complete_sale", "{}".to_owned());
+    rejected.id = "rejected-first".to_owned();
+    let mut conflicted = kasirmu_core::offline::OfflineQueueItem::new(
+        "product.update",
+        r#"{"version":5,"name":"Local New"}"#.to_owned(),
+    );
+    conflicted.id = "conflicted-second".to_owned();
+    let mut accepted =
+        kasirmu_core::offline::OfflineQueueItem::new("complete_sale", "{}".to_owned());
+    accepted.id = "accepted-third".to_owned();
+    let server_item = kasirmu_core::offline::OfflineQueueItem::new(
+        "product.update",
+        r#"{"version":3,"name":"Server Stale"}"#.to_owned(),
+    );
+
+    // Rejected first, then a failing conflict resolution, then an
+    // accepted item whose batch mark also fails: the mark-failed
+    // error for the first item is the one reported.
+    let error = apply_push_results(
+        &db,
+        vec![rejected.clone(), conflicted.clone(), accepted],
+        vec![
+            PushOutcome::Rejected {
+                reason: "server refused the item".to_owned(),
+            },
+            PushOutcome::Conflict(server_item.clone()),
+            PushOutcome::Accepted,
+        ],
+    )
+    .await
+    .expect("apply failures must surface as the cycle error");
+    assert!(
+        error.contains("failed to mark push outcome for rejected-first"),
+        "the first apply failure is reported: {error}"
+    );
+    assert!(
+        !error.contains("conflicted-second"),
+        "a later apply failure must not overwrite the first: {error}"
+    );
+
+    // Reversed: the conflict resolution fails first and the
+    // rejected item's mark failure must not overwrite it.
+    let error = apply_push_results(
+        &db,
+        vec![conflicted, rejected],
+        vec![
+            PushOutcome::Conflict(server_item),
+            PushOutcome::Rejected {
+                reason: "server refused the item".to_owned(),
+            },
+        ],
+    )
+    .await
+    .expect("apply failures must surface as the cycle error");
+    assert!(
+        error.contains("failed to apply conflict resolution for conflicted-second"),
+        "the first apply failure is reported: {error}"
+    );
+    assert!(
+        !error.contains("rejected-first"),
+        "a later apply failure must not overwrite the first: {error}"
+    );
+}
