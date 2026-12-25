@@ -3418,3 +3418,93 @@ async fn harness_empty_pull_page_with_cursor_surfaces_stall_not_clean_cycle() {
         s.last_error
     );
 }
+
+/// PG-lane parity with the HTTP daemon's anchor_error: when a pulled
+/// page applies but persisting the advanced durable anchor fails,
+/// the failure must surface as the cycle error. Log-only (the old
+/// PG behaviour) reported a clean cycle while the durable anchor
+/// still pointed at the old watermark, so every later cycle
+/// re-pulled the same page behind a healthy-looking status. The
+/// applied page itself is NOT rolled back — the idempotency ledger
+/// absorbs the re-pull — so once the write heals, the replay is a
+/// no-op and the anchor advances.
+#[tokio::test]
+async fn harness_anchor_persist_failure_surfaces_as_cycle_error() {
+    let db = setup_db();
+    seed_harness_db(&db, Some("2026-01-01T00:00:00.000Z")).await;
+    {
+        let conn = db.lock().await;
+        // Fail ONLY the anchor write: reads and the page apply keep
+        // working, which is the exact split the old code hid.
+        conn.execute_batch(
+            "CREATE TRIGGER pg_anchor_persist_block_insert
+                 BEFORE INSERT ON sync_pull_state
+                 BEGIN SELECT RAISE(ABORT, 'anchor persist blocked'); END;
+             CREATE TRIGGER pg_anchor_persist_block_update
+                 BEFORE UPDATE ON sync_pull_state
+                 BEGIN SELECT RAISE(ABORT, 'anchor persist blocked'); END;",
+        )
+        .unwrap();
+    }
+    let mut stock_item = remote_stock_adjustment("pg-anchor-1", 10, "2026-01-02T00:00:00.000Z");
+    stock_item.tenant_id = "tenant-a".into();
+    let page = PullResponse {
+        items: vec![stock_item],
+        next_cursor: None,
+    };
+    let (transport, _script) =
+        PgTransport::scripted("tenant-a", vec![], vec![Ok(page.clone()), Ok(page)]);
+    let status = Arc::new(RwLock::new(PgDaemonStatus::default()));
+
+    run_harness_tick(&db, &status, &noop_settings_sink(), &transport).await;
+
+    {
+        let s = status.read().await;
+        assert_eq!(s.last_pulled, 1, "the page itself applied");
+        let error = s
+            .last_error
+            .as_deref()
+            .expect("anchor persist failure must surface as the cycle error");
+        assert!(
+            error.contains("persist"),
+            "error names the anchor persist, got: {error}"
+        );
+    }
+    {
+        let conn = db.lock().await;
+        let store = Store::new(&conn);
+        assert_eq!(
+            store.get_stock("prod-coffee").unwrap(),
+            60,
+            "the applied page is not rolled back"
+        );
+        assert_eq!(
+            store.get_sync_pull_state().unwrap().since.as_deref(),
+            Some("2026-01-01T00:00:00.000Z"),
+            "the durable anchor did not move"
+        );
+        conn.execute_batch(
+            "DROP TRIGGER pg_anchor_persist_block_insert;
+             DROP TRIGGER pg_anchor_persist_block_update;",
+        )
+        .unwrap();
+    }
+
+    // Healed: the same page re-pulls, the ledger absorbs the replay
+    // (stock does not double-apply), and the anchor advances clean.
+    run_harness_tick(&db, &status, &noop_settings_sink(), &transport).await;
+    let conn = db.lock().await;
+    let store = Store::new(&conn);
+    assert_eq!(store.get_stock("prod-coffee").unwrap(), 60);
+    assert_eq!(
+        store.get_sync_pull_state().unwrap().since.as_deref(),
+        Some("2026-01-02T00:00:00.000Z"),
+        "the anchor advances once the persist heals"
+    );
+    let s = status.read().await;
+    assert!(
+        s.last_error.is_none(),
+        "healed cycle is clean, got {:?}",
+        s.last_error
+    );
+}

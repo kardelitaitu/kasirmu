@@ -740,6 +740,7 @@ impl PgSyncDaemon {
                                 prev_since.as_deref(),
                                 prev_cursor.as_deref(),
                             );
+                            let mut anchor_error = None;
                             if rewound {
                                 tracing::warn!(
                                     "pg sync daemon: operator rewind detected mid-pull — retaining rewound anchor for full re-pull"
@@ -755,14 +756,37 @@ impl PgSyncDaemon {
                                     error = %e,
                                     "pg sync daemon: failed to persist pull anchor"
                                 );
+                                // HTTP-lane parity (its anchor_error): a
+                                // failed anchor persist is the cycle's
+                                // error, not a log line behind a clean
+                                // status. The page already applied and
+                                // the ledger absorbs the re-pull, but the
+                                // durable anchor still points at the old
+                                // watermark, so a clean report would hide
+                                // a pull that can never make progress.
+                                anchor_error =
+                                    Some(format!("persist pg pull anchor: {e}"));
                             }
-                            Some((new_since, page_carried_movements, rewound))
+                            Some((
+                                new_since,
+                                page_carried_movements,
+                                rewound,
+                                anchor_error,
+                            ))
                         })
                         .await;
                         match outcome {
-                            Ok(Some((new_since, page_carried_movements, page_rewound))) => {
+                            Ok(Some((
+                                new_since,
+                                page_carried_movements,
+                                page_rewound,
+                                page_anchor_error,
+                            ))) => {
                                 tick_carried_movements |= page_carried_movements;
                                 rewound_mid_pull |= page_rewound;
+                                if sync_error.is_none() {
+                                    sync_error = page_anchor_error;
+                                }
                                 pull_since = Some(new_since);
                                 pull_cursor = next_cursor;
                                 if pull_cursor.is_none() {
