@@ -1,7 +1,7 @@
 {
  "_generated_by": "scripts/dev/generate-docs-index.mjs",
  "_note": "GENERATED — never hand-edit. Regenerate: node scripts/dev/generate-docs-index.mjs",
- "count": 1005,
+ "count": 1006,
  "docs": [
   {
    "path": "docs/README.md",
@@ -2651,6 +2651,27 @@
     "9. Production blast radius (why the ordering in §6 matters)"
    ],
    "audited": "2026-10-11",
+   "token": "plan"
+  },
+  {
+   "path": "docs/plans/_active/plan-cli-production-readiness.md",
+   "class": "in-flight",
+   "title": "Plan — kasirmu-cli production readiness",
+   "lines": 465,
+   "headings": [
+    "Plan — kasirmu-cli production readiness",
+    "1. Why this plan exists",
+    "2. Non-goals",
+    "3. Baseline (measured 2026-12-25)",
+    "4. Contracts to adopt",
+    "5. Test strategy (applies to every phase)",
+    "6. Phases",
+    "7. Sequencing and commits",
+    "8. Decisions needed before Phase 1",
+    "9. Risks",
+    "10. Definition of done (program)",
+    "11. Progress ledger"
+   ],
    "token": "plan"
   },
   {
