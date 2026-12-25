@@ -506,6 +506,7 @@ jobs:
               echo "::error::cli build matrix did not pass (${result})"
               exit 1
               ;;
+          esac
 
   # ── 2b. Cargo Clippy: the lint gate that ran nowhere (C25) ───────────
   #
