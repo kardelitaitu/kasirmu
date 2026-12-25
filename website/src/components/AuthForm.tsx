@@ -6,7 +6,7 @@ import OtpInput, { OTP_LABELS } from './OtpInput';
 import { licenseApiUrl } from '../lib/runtime-config';
 import { useRuntimeConfigArrival } from '../lib/use-runtime-config';
 import { EMAIL_STORAGE_KEY, SESSION_STORAGE_KEY } from '../lib/session';
-import { AUTH_FLOW_LABELS, authFetch, authQuerySuffix, authReturnTarget, dashboardRedirectUrl, googleStartHref, isServiceFaultStatus, localizedNetworkError, localizedServerError } from '../lib/auth-flow';
+import { AUTH_FLOW_LABELS, authFetch, authQuerySuffix, authReturnTarget, clearStaleSessionCookie, dashboardRedirectUrl, freshSessionTarget, googleStartHref, isServiceFaultStatus, localizedNetworkError, localizedServerError } from '../lib/auth-flow';
 import { useResendCooldown } from '../lib/use-resend-cooldown';
 import PasswordResetForm from './PasswordResetForm';
 
@@ -193,7 +193,7 @@ export default function AuthForm({ locale, labels, oauthReason: oauthReasonProp 
       try {
         const u = dashboardRedirectUrl(redirect);
         if (u) {
-          const res = await fetch(`${API}/api/v1/web/exchange-issue`, {
+          const res = await authFetch(`${API}/api/v1/web/exchange-issue`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
           });
@@ -211,6 +211,7 @@ export default function AuthForm({ locale, labels, oauthReason: oauthReasonProp 
           // `?token=` fallback is removed (WEB-1): the Worker no longer
           // consumes `?token=`, so the fallback only leaked the JWT into
           // browser history and the Referer header.
+          await clearStaleSessionCookie();
           window.location.href = u.toString();
           return;
         }
@@ -219,36 +220,13 @@ export default function AuthForm({ locale, labels, oauthReason: oauthReasonProp 
       }
     }
     // Security: an origin check, not a prefix test. The previous guard returned
-    // '/\evil.com' verbatim, and the URL parser resolves that to //evil.com — a
+    // '/\\evil.com' verbatim, and the URL parser resolves that to //evil.com — a
     // protocol-relative navigation to another origin. See lib/safe-next.ts.
     const target = authReturnTarget(locale, window.location.search);
-    // R1: exchange the token so the Worker sets the httpOnly cookie on the
-    // marketing host. The Worker catches ?code= on any path, consumes it,
-    // sets the cookie, and redirects to a clean URL — the real session
-    // token never appears in a URL. Falls back to a direct redirect
-    // (sessionStorage) when the exchange fails or the Worker is absent.
-    if (token) {
-      try {
-        const res = await fetch(`${API}/api/v1/web/exchange-issue`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-        });
-        if (res.ok) {
-          const body = await res.json() as { code?: string };
-          if (body.code) {
-            const u = new URL(target, window.location.origin);
-            u.searchParams.set('code', body.code);
-            window.location.href = u.toString();
-            return;
-          }
-        }
-      } catch {
-        // Exchange failed — fall through to the direct redirect below.
-        // sessionStorage still has the token; the account page uses it as
-        // fallback (/__oz/session is a no-Worker dev path).
-      }
-    }
-    window.location.href = target;
+    // Exchange fresh identity into cookie; on failure expire stale cookie so
+    // cookie-first resolution cannot resurrect the previous account over the
+    // fresh sessionStorage token.
+    window.location.href = await freshSessionTarget(API, token, target);
   };
 
   const switchMode = (next: Mode) => {

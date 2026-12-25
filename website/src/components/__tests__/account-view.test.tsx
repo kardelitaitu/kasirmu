@@ -650,6 +650,33 @@ describe('AccountView — logout', () => {
     }
   });
 
+  it('clears local session immediately and redirects bounded when logout fetches hang', async () => {
+    sessionStorage.setItem('oz_session', 'tok-logout-hang');
+    sessionStorage.setItem('oz_email', 'test@example.com');
+    let capturedHref = '';
+    Object.defineProperty(window, 'location', { value: { get href() { return capturedHref; }, set href(v: string) { capturedHref = v; } }, writable: true });
+    const signals: unknown[] = [];
+    vi.stubGlobal('fetch', vi.fn().mockImplementation((url: string, init?: RequestInit) => {
+      if (url.includes('/logout')) {
+        signals.push(init?.signal);
+        return new Promise((_resolve, reject) => init?.signal?.addEventListener('abort', () => reject(new Error('aborted'))));
+      }
+      if (url.includes('/devices')) return Promise.resolve(okJson({ devices: [] }));
+      return Promise.resolve(okJson({ tenant: { email: 'test@example.com', emailVerified: true, status: 'active' }, license: STUB_LICENSE, subscription: null }));
+    }));
+    const { container, root } = await renderAccount('en');
+    try {
+      clickButton(container, 'Sign out');
+      await act(async () => { await new Promise((r) => setTimeout(r, 50)); });
+      expect(paddle.clearSession).toHaveBeenCalled();
+      expect(sessionStorage.getItem('oz_session')).toBeNull();
+      expect(signals.length).toBeGreaterThan(0);
+      expect(signals.every((signal) => signal instanceof AbortSignal)).toBe(true);
+      await act(async () => { await new Promise((r) => setTimeout(r, 1200)); });
+      expect(capturedHref).toBe('/en');
+    } finally { act(() => root.unmount()); container.remove(); }
+  });
+
   it('clears the session and redirects even when the logout API call fails', async () => {
     // Regression: logout is idempotent server-side. A network error or 500
     // must not prevent the local session from being cleared and the user

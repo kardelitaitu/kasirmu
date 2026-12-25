@@ -25,6 +25,7 @@
  * it in a no-Worker dev session must keep finding it in the same place.
  */
 import { licenseApiUrl } from './runtime-config';
+import { timedFetch } from './timed-fetch';
 
 export const SESSION_STORAGE_KEY = 'oz_session';
 
@@ -58,7 +59,7 @@ export async function getSessionToken(): Promise<string | null> {
 
 async function probeSessionToken(): Promise<string | null> {
   try {
-    const res = await fetch('/__oz/session');
+    const res = await timedFetch('/__oz/session', {}, 5_000);
     if (res.ok) {
       // Validate, never cast: the body is the Worker's, and a shape change
       // there must degrade to the storage fallback, not hand callers a
@@ -183,8 +184,11 @@ export function clearSession(): void {
 export async function getSessionEmail(): Promise<string | null> {
   try {
     const cached = window.sessionStorage.getItem(EMAIL_STORAGE_KEY);
-    if (cached) return cached;
     const token = await getSessionToken();
+    // Cached email is bound to the stored token that produced it. A cookie
+    // identity differing from storage (e.g. Google sign-in as B over A's
+    // tab) must re-resolve from /me, never prefill A's email for B.
+    if (cached && token && token === window.sessionStorage.getItem(SESSION_STORAGE_KEY)) return cached;
     // Resolved per call, NOT at module scope: `licenseApiUrl()` reads
     // window.__OZ_CONFIG__, which /__oz/runtime-config.js can assign after this
     // module is evaluated (the script is deferred). A module-scope capture would
@@ -192,7 +196,7 @@ export async function getSessionEmail(): Promise<string | null> {
     // checkout with no email — the same late-config failure midtrans.ts had.
     const api = licenseApiUrl();
     if (!token || !api) return null;
-    const res = await fetch(`${api}/api/v1/web/me`, {
+    const res = await timedFetch(`${api}/api/v1/web/me`, {
       headers: { Authorization: `Bearer ${token}` },
     });
     if (!res.ok) return null;

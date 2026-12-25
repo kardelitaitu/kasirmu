@@ -667,7 +667,7 @@ export default function AccountView({ locale, labels, pricing }: Props) {
     setRevokeError(null);
     setRevokedMachine(null);
     try {
-      const res = await fetch(`${API}/api/v1/web/devices/${encodeURIComponent(device.id)}/revoke`, {
+      const res = await authFetch(`${API}/api/v1/web/devices/${encodeURIComponent(device.id)}/revoke`, {
         method: 'POST',
         headers: { Authorization: `Bearer ${token}` },
       });
@@ -705,7 +705,7 @@ export default function AccountView({ locale, labels, pricing }: Props) {
     setUnlinkError(null);
     setUnlinkedMethod(null);
     try {
-      const res = await fetch(`${API}/api/v1/web/identities/${encodeURIComponent(method.id)}`, {
+      const res = await authFetch(`${API}/api/v1/web/identities/${encodeURIComponent(method.id)}`, {
         method: 'DELETE',
         headers: { Authorization: `Bearer ${token}` },
       });

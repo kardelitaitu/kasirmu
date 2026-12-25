@@ -101,8 +101,10 @@ describe('clearSession', () => {
 });
 
 describe('getSessionEmail', () => {
-  it('returns the cached email from sessionStorage', async () => {
+  it('returns cached email only for its stored session identity', async () => {
+    sessionStorage.setItem('oz_session', 'tok-cached');
     sessionStorage.setItem('oz_email', 'cached@test.com');
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('no worker')));
     const email = await paddle.getSessionEmail();
     expect(email).toBe('cached@test.com');
   });

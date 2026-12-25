@@ -1,5 +1,6 @@
 import { t, type Labels } from '../i18n/labels';
 import { sameOriginPath } from './safe-next';
+import { timedFetch } from './timed-fetch';
 
 /**
  * Shared funnel plumbing for the auth islands: localized server errors and
@@ -91,11 +92,48 @@ export function localizedNetworkError(labels: Labels): string {
  * the abort lands in the caller's catch as a service fault. 15s is generous
  * for an OTP round-trip on a slow mobile link.
  */
-export function authFetch(url: string, init: RequestInit): Promise<Response> {
-  const signal = typeof AbortSignal !== 'undefined' && 'timeout' in AbortSignal
-    ? AbortSignal.timeout(15_000)
-    : undefined;
-  return fetch(url, { ...init, signal });
+export function authFetch(url: string, init: RequestInit, timeoutMs = 15_000): Promise<Response> {
+  return timedFetch(url, init, timeoutMs);
+}
+
+/**
+ * Establish the just-authenticated identity as the cookie identity.
+ *
+ * Cookie-first session resolution means a stale cookie for account A would
+ * otherwise shadow fresh sessionStorage for account B after signup, or after
+ * login when exchange issuance fails. Exchange B into the cookie; if that
+ * cannot be done, expire A's cookie so B's stored token is the fallback.
+ */
+export async function freshSessionTarget(
+  api: string | undefined,
+  token: string | null,
+  target: string,
+): Promise<string> {
+  if (api && token) {
+    try {
+      const res = await authFetch(`${api}/api/v1/web/exchange-issue`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      });
+      if (res.ok) {
+        const body = await res.json() as { code?: string };
+        if (body.code) {
+          const u = new URL(target, window.location.origin);
+          u.searchParams.set('code', body.code);
+          return u.pathname + u.search + u.hash;
+        }
+      }
+    } catch { /* fall through to stale-cookie expiry */ }
+  }
+  await clearStaleSessionCookie();
+  return target;
+}
+
+/** Expire any prior cookie identity without touching fresh sessionStorage. */
+export async function clearStaleSessionCookie(): Promise<void> {
+  try {
+    await authFetch('/__oz/logout', { method: 'POST', redirect: 'manual' }, 3_000);
+  } catch { /* no Worker: storage fallback already owns identity */ }
 }
 
 /** Tier/bundle hints the pricing gate carries; shape-checked, never trusted raw. */

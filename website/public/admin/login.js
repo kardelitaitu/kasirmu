@@ -111,6 +111,7 @@ function startOtpCooldown(seconds = 60) {
 async function exchangeForCode(token) {
   const res = await fetch(LOGIN_API + '/api/v1/web/exchange-issue', {
     method: 'POST',
+    signal: AbortSignal.timeout(15000),
     headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token }
   });
   if (!res.ok) throw new Error('exchange failed');
@@ -153,6 +154,7 @@ async function handleLogin() {
         try {
           const res = await fetch(LOGIN_API + '/api/v1/web/request-otp', {
             method: 'POST',
+    signal: AbortSignal.timeout(15000),
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ email })
           });
@@ -201,6 +203,7 @@ async function handleLogin() {
       try {
         const res = await fetch(LOGIN_API + '/api/v1/web/verify-otp', {
           method: 'POST',
+    signal: AbortSignal.timeout(15000),
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ email, code })
         });
@@ -239,6 +242,7 @@ async function handleLogin() {
     try {
       const res = await fetch(LOGIN_API + '/api/v1/web/login', {
         method: 'POST',
+    signal: AbortSignal.timeout(15000),
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email, password })
       });

@@ -8,7 +8,7 @@ import OtpInput, { OTP_LABELS } from './OtpInput';
 import { licenseApiUrl } from '../lib/runtime-config';
 import { useRuntimeConfigArrival } from '../lib/use-runtime-config';
 import { EMAIL_STORAGE_KEY, SESSION_STORAGE_KEY } from '../lib/session';
-import { AUTH_FLOW_LABELS, authFetch, authQuerySuffix, authReturnTarget, googleStartHref, isServiceFaultStatus, localizedNetworkError, localizedServerError } from '../lib/auth-flow';
+import { AUTH_FLOW_LABELS, authFetch, authQuerySuffix, authReturnTarget, freshSessionTarget, googleStartHref, isServiceFaultStatus, localizedNetworkError, localizedServerError } from '../lib/auth-flow';
 import { useResendCooldown } from '../lib/use-resend-cooldown';
 
 /**
@@ -237,13 +237,11 @@ export default function SignupForm({ locale, labels }: Props) {
     );
   }
 
-  const redirectAfterAuth = () => {
-    // Honor ?next= (e.g. back to pricing after the sign-up gate) but
-    // only for same-site paths — sameOriginPath rejects protocol-relative
-    // URLs and the backslash/tab shapes the URL parser normalizes into
-    // them (open-redirect guard; see lib/safe-next.ts).
+  const redirectAfterAuth = async () => {
+    // Same-site ?next= only (open-redirect guard). Exchange fresh token
+    // into cookie, or expire stale prior cookie, lest it resurrect A over B.
     const target = authReturnTarget(locale, window.location.search);
-    window.location.href = target;
+    window.location.href = await freshSessionTarget(API, sessionStorage.getItem(SESSION_STORAGE_KEY), target);
   };
 
   const register = async (e: { preventDefault(): void }) => {

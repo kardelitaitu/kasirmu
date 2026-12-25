@@ -8,11 +8,7 @@ import { RUNTIME_CONFIG_EVENT } from '../../lib/runtime-config';
 // React 19 requires the act environment flag for async act() to work.
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
-/**
- * SignupForm tests — covers the registration flow, resend cooldown with
- * i18n keys, region selector with localStorage persistence, email
- * validation, session storage handling, and the not-configured state.
- */
+/** SignupForm: registration, cooldown, region, validation, session. */
 
 function mockFetch(handler: (url: string, init?: RequestInit) => { ok: boolean; status: number; json: () => Promise<unknown> }): void {
   vi.stubGlobal('fetch', vi.fn().mockImplementation(async (url: string, init?: RequestInit) => handler(url, init)));
@@ -119,7 +115,7 @@ afterEach(() => {
   document.body.innerHTML = '';
 });
 
-// ── Registration flow ─────────────────────────────────────────────────
+// ── Registration flow ─
 
 describe('SignupForm — Google entry (ADR #54 §2.4 P2)', () => {
   it('offers Continue with Google, pointing at the licence host start route', async () => {
@@ -179,6 +175,26 @@ describe('SignupForm — registration flow', () => {
     }
   });
 
+  it('exchanges fresh signup token so stale cookie identity cannot win', async () => {
+    sessionStorage.setItem('oz_session', 'tok-stale-a');
+    let capturedHref=''; Object.defineProperty(window,'location',{value:{get href(){return capturedHref;},set href(v:string){capturedHref=v;},search:'',pathname:'/en/signup',origin:'https://kasir.mu'},writable:true});
+    const authHeaders: string[] = [];
+    mockFetch((url, init) => {
+      if (url.includes('verify-otp')) return okJson({ token: 'tok-fresh-b' });
+      if (url.includes('exchange-issue')) { authHeaders.push(String((init?.headers as Record<string,string>)?.Authorization)); return okJson({ code: 'code-b' }); }
+      return okJson({ ok: true });
+    });
+    const { container, root } = await renderSignupForm('en');
+    try {
+      setEmail(container, 'b@example.com'); setPassword(container, 'Str0ngP@ss'); setConfirmPassword(container, 'Str0ngP@ss'); clickSubmit(container);
+      await act(async () => { await new Promise((r) => setTimeout(r, 10)); });
+      setCode(container, '123456'); clickSubmit(container);
+      await act(async () => { await new Promise((r) => setTimeout(r, 30)); });
+      expect(authHeaders).toEqual(['Bearer tok-fresh-b']);
+      expect(capturedHref).toContain('/en/account?code=code-b');
+    } finally { act(() => root.unmount()); container.remove(); }
+  });
+
   it('stores session after successful verify', async () => {
     const { container, root } = await renderSignupForm('en');
     try {
@@ -207,7 +223,7 @@ describe('SignupForm — registration flow', () => {
   });
 });
 
-// ── Resend OTP cooldown ───────────────────────────────────────────────
+// ── Resend OTP cooldown ─
 
 describe('SignupForm — resend OTP cooldown', () => {
   it('shows countdown after OTP is sent', async () => {
@@ -288,7 +304,7 @@ describe('SignupForm — resend OTP cooldown', () => {
   });
 });
 
-// ── Region selector ───────────────────────────────────────────────────
+// ── Region selector ─
 
 describe('SignupForm — region selector', () => {
   it('defaults to Global and persists selection to localStorage', async () => {
@@ -408,7 +424,7 @@ describe('SignupForm — region selector', () => {
   });
 });
 
-// ── Email validation ──────────────────────────────────────────────────
+// ── Email validation ─
 
 describe('SignupForm — email validation', () => {
   it('shows checkmark icon for valid email', async () => {
@@ -456,7 +472,7 @@ describe('SignupForm — email validation', () => {
   });
 });
 
-// ── Not-configured state ──────────────────────────────────────────────
+// ── Not-configured state ─
 
 describe('SignupForm — not-configured state', () => {
   it('shows not-configured notice when API URL is absent after mount', async () => {
@@ -499,7 +515,7 @@ describe('SignupForm — not-configured state', () => {
   });
 });
 
-// ── Back to email step ────────────────────────────────────────────────
+// ── Back to email step ─
 
 describe('SignupForm — navigation', () => {
   it('returns to form step on "Use a different email" click', async () => {
@@ -526,10 +542,8 @@ describe('SignupForm — navigation', () => {
   });
 });
 
-// ── Regression: input background colour ──────────────────────────────
-// Ensures inputs never use bg-primary (brand blue) as their background.
-// Root cause: SignupForm.tsx INPUT_CLASS had bg-primary instead of bg-surface,
-// turning every text input into a solid blue box (fixed in dda27e89).
+// ── Regression: input background colour ─
+// Inputs use bg-surface, never brand-blue bg-primary (dda27e89).
 
 describe('SignupForm — input field styling regression', () => {
   it('email input does not have a blue (bg-primary) background', async () => {
@@ -559,12 +573,8 @@ describe('SignupForm — input field styling regression', () => {
   });
 });
 
-// ── Open redirect guard ───────────────────────────────────────────────
-// redirectAfterAuth honors ?next= only for same-site paths. The old
-// prefix guard (!startsWith('//')) returned /\evil.com and /<tab>/evil.com
-// verbatim, and the URL parser resolves both to //evil.com — the bypass
-// lib/safe-next.ts documents. AuthForm already routes through
-// sameOriginPath; these tests pin SignupForm to the same behavior.
+// ── Open redirect guard ─
+// Same-site ?next= only; parser-normalized //evil shapes must not pass.
 
 describe('SignupForm — open redirect guard', () => {
   async function signupWithNext(search: string): Promise<string> {

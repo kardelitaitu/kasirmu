@@ -116,7 +116,7 @@ afterEach(() => {
   document.body.innerHTML = '';
 });
 
-// ── OTP login flow ────────────────────────────────────────────────────
+// ── OTP login flow ─
 
 describe('AuthForm — OTP login flow', () => {
   it('shows OAuth failure reason from the URL, not a build-time prop', async () => {
@@ -247,7 +247,7 @@ describe('AuthForm — OTP login flow', () => {
   });
 });
 
-// ── Resend OTP cooldown ───────────────────────────────────────────────
+// ── Resend OTP cooldown ─
 
 describe('AuthForm — resend OTP cooldown', () => {
   it('shows countdown after OTP is sent and hides resend button', async () => {
@@ -325,7 +325,7 @@ describe('AuthForm — resend OTP cooldown', () => {
   });
 });
 
-// ── Password login ────────────────────────────────────────────────────
+// ── Password login ─
 
 describe('AuthForm — password login', () => {
   it('logs in via password tab and sets session', async () => {
@@ -370,7 +370,7 @@ describe('AuthForm — password login', () => {
   });
 });
 
-// ── Forgot password flow ──────────────────────────────────────────────
+// ── Forgot password flow ─
 
 describe('AuthForm — forgot password flow', () => {
   it('opens reset view on forgot password click', async () => {
@@ -450,7 +450,7 @@ describe('AuthForm — forgot password flow', () => {
   });
 });
 
-// ── Open redirect guard ───────────────────────────────────────────────
+// ── Open redirect guard ─
 
 describe('AuthForm — Google failure reasons', () => {
   it('shows the sentence that matches the reason the server sent', async () => {
@@ -656,6 +656,27 @@ describe('AuthForm — open redirect guard', () => {
     }
   });
 
+  it('clears stale cookie when same-origin exchange fails so fresh storage identity wins', async () => {
+    const calls: string[] = [];
+    mockFetch((url, init) => {
+      calls.push(`${init?.method ?? 'GET'} ${url}`);
+      if (url.includes('verify-otp')) return okJson({ token: 'tok-fresh-b' });
+      if (url.includes('exchange-issue')) return badRequest(500);
+      return okJson({ ok: true });
+    });
+    let capturedHref=''; Object.defineProperty(window,'location',{value:{get href(){return capturedHref;},set href(v:string){capturedHref=v;},search:'',pathname:'/en/login',origin:'https://kasir.mu'},writable:true});
+    const { container, root } = await renderAuthForm('en');
+    try {
+      setEmail(container, 'b@example.com'); clickSubmit(container);
+      await act(async () => { await new Promise((r) => setTimeout(r, 10)); });
+      setCode(container, '123456'); clickSubmit(container);
+      await act(async () => { await new Promise((r) => setTimeout(r, 30)); });
+      expect(calls).toContain('POST /__oz/logout');
+      expect(sessionStorage.getItem('oz_session')).toBe('tok-fresh-b');
+      expect(capturedHref).toBe('/en/account');
+    } finally { act(() => root.unmount()); container.remove(); Object.defineProperty(window, 'location', { value: { href: '', search: '', pathname: '/en/login' }, writable: true }); }
+  });
+
   it('lands on the clean dashboard URL when the exchange fails (no token in URL)', async () => {
     mockFetch((url) => {
       if (url.includes('verify-otp')) return okJson({ token: 'tok-dash-002' });
@@ -737,7 +758,7 @@ describe('AuthForm — open redirect guard', () => {
   });
 });
 
-// ── Not-configured state ──────────────────────────────────────────────
+// ── Not-configured state ─
 
 describe('AuthForm — service-fault resilience', () => {
   it('network failure on password login never blames the credentials', async () => {
@@ -821,7 +842,7 @@ describe('AuthForm — not-configured state', () => {
   });
 });
 
-// ── Regression: input background colour ──────────────────────────────
+// ── Regression: input background colour ─
 // Ensures inputs never use bg-primary (brand blue) as their background.
 // Root cause: AuthForm.tsx inputClass had bg-primary instead of bg-surface,
 // turning every text input into a solid blue box (fixed in dda27e89).

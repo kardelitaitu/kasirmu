@@ -1,4 +1,5 @@
 import { clearSession, getSessionToken } from '../../lib/session';
+import { authFetch } from '../../lib/auth-flow';
 import type { Device } from './AccountDevices';
 import type { SignInMethod } from './AccountSignInMethods';
 
@@ -137,7 +138,7 @@ function parseIdentities(body: unknown): SignInMethod[] {
 export async function fetchMe(api: string | undefined): Promise<MeResponse | null> {
   const token = await getSessionToken();
   if (!token || !api) return null;
-  const res = await fetch(`${api}/api/v1/web/me`, {
+  const res = await authFetch(`${api}/api/v1/web/me`, {
     headers: { Authorization: `Bearer ${token}` },
   });
   if (res.status === 401) {
@@ -155,7 +156,7 @@ export async function fetchDevices(api: string | undefined): Promise<Device[] | 
   const token = await getSessionToken();
   if (!token || !api) return null;
   try {
-    const res = await fetch(`${api}/api/v1/web/devices`, {
+    const res = await authFetch(`${api}/api/v1/web/devices`, {
       headers: { Authorization: `Bearer ${token}` },
     });
     if (!res.ok) return null;
@@ -170,7 +171,7 @@ export async function fetchIdentities(api: string | undefined): Promise<SignInMe
   const token = await getSessionToken();
   if (!token || !api) return null;
   try {
-    const res = await fetch(`${api}/api/v1/web/identities`, {
+    const res = await authFetch(`${api}/api/v1/web/identities`, {
       headers: { Authorization: `Bearer ${token}` },
     });
     if (!res.ok) return null;
@@ -180,27 +181,21 @@ export async function fetchIdentities(api: string | undefined): Promise<SignInMe
   }
 }
 
-/** Sign out: best-effort server logout, clear cookie + local session, redirect. */
+/** Sign out: clear locally first; remote/cookie logout is bounded best-effort. */
 export async function signOut(api: string | undefined, locale: string): Promise<void> {
-  const token = await getSessionToken();
-  if (api && token) {
-    try {
-      await fetch(`${api}/api/v1/web/logout`, {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${token}` },
-      });
-    } catch {
-      // Ignore network errors — logout is idempotent server-side.
-    }
-  }
-  // R1: clear the httpOnly cookie via the Worker (redirect: manual so we
-  // don't follow its 302 to the login page — we redirect ourselves to the
-  // same-origin home). No-op when the Worker is absent (local dev).
-  try {
-    await fetch('/__oz/logout', { method: 'POST', redirect: 'manual' });
-  } catch {
-    // No Worker / network error — sessionStorage clear below still signs out.
-  }
+  const token = await getSessionToken().catch(() => null);
+  // Local identity must not wait on a hung network. Capture token first for
+  // server revocation, then clear storage before either logout request.
   clearSession();
+  const attempts: Promise<unknown>[] = [
+    authFetch('/__oz/logout', { method: 'POST', redirect: 'manual' }, 1_000).catch(() => undefined),
+  ];
+  if (api && token) {
+    attempts.push(authFetch(`${api}/api/v1/web/logout`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}` },
+    }, 1_000).catch(() => undefined));
+  }
+  await Promise.allSettled(attempts);
   window.location.href = `/${locale}`;
 }

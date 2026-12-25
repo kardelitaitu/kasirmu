@@ -3,6 +3,7 @@ import { t, type Labels } from '../i18n/labels';
 import { licenseApiUrl } from '../lib/runtime-config';
 import { useRuntimeConfigArrival } from '../lib/use-runtime-config';
 import { getSessionToken } from '../lib/session';
+import { timedFetch } from '../lib/timed-fetch';
 
 /**
  * Strings this island reads.
@@ -167,7 +168,7 @@ export default function PairView({ locale, labels }: Props) {
     setClaiming(true);
 
     try {
-      const res = await fetch(`${API}/api/v1/pairing/claim`, {
+      const res = await timedFetch(`${API}/api/v1/pairing/claim`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',

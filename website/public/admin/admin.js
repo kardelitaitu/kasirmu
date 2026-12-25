@@ -90,9 +90,9 @@ var isAuthDenied;
 var authDeniedError;
 
     const API = ((/** @type {any} */ (window)).__OZ_CONFIG__ && (/** @type {any} */ (window)).__OZ_CONFIG__.licenseApiUrl) || 'https://license.kasir.mu';
-    // Worker logout is POST-only (CSRF); follow its 302, then navigate.
+    // POST-only logout (CSRF); follow 302.
     async function postLogout() {
-      try { window.location.href = (await fetch('/__oz/logout', { method: 'POST' })).url || '/'; }
+      try { window.location.href = (await fetch('/__oz/logout', { method: 'POST', signal: AbortSignal.timeout(1e3) })).url || '/'; }
       catch { window.location.href = '/'; }
     }
     let currentTab = 'dashboard';

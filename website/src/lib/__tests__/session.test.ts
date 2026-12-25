@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import {
   EMAIL_STORAGE_KEY,
   getCachedHasSession,
+  getSessionEmail,
   getSessionToken,
   hasSession,
   invalidateSessionCache,
@@ -31,7 +32,7 @@ describe('getSessionToken — R1 httpOnly cookie', () => {
     }));
 
     expect(await getSessionToken()).toBe('cookie.token');
-    expect(fetch).toHaveBeenCalledWith('/__oz/session');
+    expect(fetch).toHaveBeenCalledWith('/__oz/session', expect.objectContaining({ signal: expect.any(AbortSignal) }));
   });
 
   it('falls back to sessionStorage when the endpoint returns no token', async () => {
@@ -340,5 +341,19 @@ describe('getSessionToken — malformed boundary data', () => {
 
     expect(await getSessionToken()).toBeNull();
     expect(await hasSession()).toBe(false);
+  });
+});
+
+describe('getSessionEmail — identity binding', () => {
+  it('does not return cached email for a different cookie identity', async () => {
+    sessionStorage.setItem(SESSION_STORAGE_KEY, 'token-a');
+    sessionStorage.setItem(EMAIL_STORAGE_KEY, 'a@example.com');
+    window.__OZ_CONFIG__ = { licenseApiUrl: 'https://license.test' };
+    vi.stubGlobal('fetch', vi.fn().mockImplementation(async (url: string) => ({
+      ok: true, status: 200,
+      json: async () => url.includes('/__oz/session') ? { token: 'token-b' } : { tenant: { email: 'b@example.com' } },
+    })));
+    expect(await getSessionEmail()).toBe('b@example.com');
+    expect(sessionStorage.getItem(EMAIL_STORAGE_KEY)).toBe('b@example.com');
   });
 });
