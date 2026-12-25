@@ -54,6 +54,26 @@ exactly one JSON document under `--format json`; their prose moves to stderr.
 `--output`. The JSON key sets are frozen by `tests/cli_black_box.rs`; a change is a
 CLI contract change.
 
+## Installing a release build
+
+Releases attach `kasir-<version>-<target>.tar.gz` (`.zip` on Windows) plus a
+per-asset `.sha256` and a `SHA256SUMS.txt` covering every binary asset. The
+builds are **unsigned** — the checksum is the trust boundary, not a code
+signature (D4 in the CLI production-readiness plan).
+
+```bash
+VERSION=0.0.43
+TARGET=linux-x86_64            # or macos-universal, windows-x86_64
+curl -LO "https://github.com/<owner>/<repo>/releases/download/v$VERSION/kasir-$VERSION-$TARGET.tar.gz"{,.sha256}
+sha256sum -c "kasir-$VERSION-$TARGET.tar.gz.sha256"
+tar xzf "kasir-$VERSION-$TARGET.tar.gz"
+install -m 755 kasir ~/.local/bin/kasir
+kasir --version               # kasir 0.0.43
+```
+
+`cargo install --path crates/kasirmu-cli --locked` builds from a checkout; it
+needs `sccache` on PATH because the workspace sets it as the rustc wrapper.
+
 ## Notes
 
 - `product list`, `category list`, `customer list` and `user list` accept `--limit`

@@ -98,7 +98,8 @@ ANDROID_WF = ROOT / ".github" / "workflows" / "android.yml"
 #: A blanket exemption would be a hole (`foo.tar.gz` is not necessarily an updater
 #: payload), so the exemption is narrow: only an archive whose name ends in
 #: `/bundle/macos/` -- the macOS bundler's own output directory, which no docker
-#: target ever wrote to.
+#: target ever wrote to -- plus the CLI archive this workflow packages itself
+#: (`$NAME.tar.gz`, `kasir-*.tar.gz`), which is not a docker artifact either.
 # The same archive is named again in the attestation step as the STAGED copy
 # under release-assets/ (`release-assets/*.app.tar.gz`). That is not a docker
 # residue either, so the exemption covers the two exact spellings.
@@ -111,7 +112,13 @@ ANDROID_WF = ROOT / ".github" / "workflows" / "android.yml"
 _UPDATER_ARCHIVE_RE = re.compile(
     r"[^\s'\"]*/bundle/macos/[^\s'\"]*\.app\.tar\.gz"
     r"|release-assets/\*\.app\.tar\.gz"
-    r"|(?:\$\(|< ?\()find artifacts -type f -name '\*\.app\.tar\.gz(?:\.sig)?'[^)]*\)")
+    r"|(?:\$\(|< ?\()find artifacts -type f -name '\*\.app\.tar\.gz(?:\.sig)?'[^)]*\)"
+    # The CLI release archive is the second legitimate `.tar.gz`: Phase 4 of
+    # plan-cli-production-readiness ships `kasir-<version>-<target>.tar.gz`
+    # plus its sidecar SHA-256. Only the build/package spellings this workflow
+    # emits are exempt; any other `.tar` still fails the rule.
+    r"|\$NAME\.tar\.gz"
+    r"|kasir-\*\.tar\.gz")
 
 
 def strip_updater_archive(line: str) -> str:
