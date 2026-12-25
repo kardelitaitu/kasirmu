@@ -4082,7 +4082,7 @@
     "10. Definition of done (program)",
     "11. Progress ledger"
    ],
-   "keywords": "check commands core error exit file json key list pengguna pin read run settings src store toko user",
+   "keywords": "black box check commands core error exit file json key list pin release run src store toko",
    "token": "plan"
   },
   {

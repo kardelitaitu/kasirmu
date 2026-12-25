@@ -127,7 +127,7 @@ tree-wide are the `syslog` removal records themselves, at `crates/kasirmu-loggin
 not any surviving module; `RUST_LOG` fallback to `info`, including the once-only stderr warning
 when it is set but unparseable (`filter_for` at `crates/kasirmu-logging/src/lib.rs:226`, warning
 emitted `:249`); and hourly rotation, still `tracing_appender::rolling::hourly` at
-`crates/kasirmu-logging/src/lib.rs:539` and `:611` for the two `file_appender` initialisers.
+`crates/kasirmu-logging/src/lib.rs:629`, the single `file_appender` initialiser both file paths share.
 
 **NOT re-measured:** a live log write, and a retention sweep against a real log directory. Those
 need a running process; nothing on this page depends on their outcome.

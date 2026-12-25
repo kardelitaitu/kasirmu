@@ -30,7 +30,7 @@
   - recipe depletion feeding auto-86: `in_stock` (`crates/kasirmu-core/src/db/products.rs:83-84`)
   - supervisor override for 86'd items: `isManager` (`ui/src/features/sales/hooks/usePosCartActions.ts:74`)
   - the 60-second tab lease: `TAB_LEASE_DURATION_MS` (`ui/src/features/sales/hooks/useTabLeases.ts:23`)
-  - durability: `journal_mode` (`crates/kasirmu-core/src/migrations.rs:585`). -->
+  - durability: `journal_mode` (`crates/kasirmu-core/src/migrations.rs:595`). -->
 
 > Operational manual for the 10–20 pilot merchant onboarding campaign in Indonesia (Retail & F&B / Restaurant Dining).
 

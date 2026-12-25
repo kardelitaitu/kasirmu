@@ -16,10 +16,10 @@
      the checker reported SYMBOL-GONE for a coordinate that is exactly right.
      · VERIFIED AND LEFT ALONE: the three hooks are stubs with the quoted log strings
      (`modules/settings/src/lib.rs:88-104`, the `on_load`/`on_start`/`on_stop` stubs); there is genuinely no tests/ directory in this crate
-     (its absence is the point, so no path is cited); MSL-5's hazard is real and pinned by
-     `known_hazard_set_writes_a_deny_listed_credential_in_cleartext`
-     (`modules/settings/src/repository_tests.rs:87`); the funnel guard is
-     `Settings::cleartext_credential_refusal` (`platform/core/src/settings/raw.rs:358`); every
+     (its absence is the point, so no path is cited); MSL-5's credential arm is now CLOSED —
+     `set_refuses_every_deny_listed_credential_key`
+     (`modules/settings/src/repository_tests.rs:74`) pins refusal on write and read; the funnel guard is
+     `Settings::cleartext_credential_refusal` (`platform/core/src/settings/raw.rs:366`); every
      §Currently Owns path resolves; manifest.json matches the table.
      · NOT re-measured: whether any caller reaches the mirror's setters at runtime. -->
 
