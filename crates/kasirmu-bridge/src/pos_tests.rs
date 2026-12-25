@@ -3505,7 +3505,7 @@ async fn shortfall_door_applies_the_same_plugin_tax_overrides_as_the_main_door()
     let dir = plugin_dir(
         "taxer",
         "function calc_line_tax(sku, qty, unit_price_minor, currency)\n    if sku == \"REPLAY-COFFEE\" then\n        return { rate_bps = 500, is_inclusive = false }\n    end\n    return nil\nend\n",
-        &["cart:read"],
+        &["tax:write"],
     );
     let plugins = tokio::sync::Mutex::new(Some(dev_plugin_manager(dir.path())));
 
@@ -3585,6 +3585,106 @@ fn build_preview_cart_refuses_a_non_positive_qty_instead_of_panicking() {
             unit_price_currency: "USD".into(),
         };
         match build_preview_cart(std::slice::from_ref(&line), 0) {
+            Err(BridgeError::Invalid(message)) => assert!(
+                message.contains("qty must be positive"),
+                "the refusal must name the rule, got {message}"
+            ),
+            other => panic!("qty {qty} must be Invalid, got {other:?}"),
+        }
+    }
+}
+
+/// M-6 / MOBILE-CART-CURRENCY-DEFAULT-01 at the shared door: an empty
+/// requested currency means the store's default, not USD — a non-USD store
+/// that sent "" got IDR-priced products recorded as USD on the shell that
+/// hardcoded the fallback. Moved here from the tablet fork's
+/// `cart_currency` tests when that fork was deleted; the door is the unit
+/// now, so the cart it creates carries the assertion.
+#[tokio::test]
+async fn an_empty_requested_currency_uses_the_store_default() {
+    let bridge = replay_guard_bridge();
+    {
+        let store_conn = bridge
+            .db_manager()
+            .open_store("store-replay-guard")
+            .unwrap();
+        let db = store_conn.lock().unwrap();
+        kasirmu_core::Settings::set_default_currency(&db, "IDR").expect("store default");
+    }
+    let started = start_sale_scoped(
+        &bridge.ctx(),
+        "replay-tok",
+        StartSaleArgs {
+            currency: String::new(),
+        },
+    )
+    .await
+    .unwrap();
+    let store_conn = bridge
+        .db_manager()
+        .open_store("store-replay-guard")
+        .unwrap();
+    let db = store_conn.lock().unwrap();
+    let cart = Store::new(&db)
+        .load_active_cart(&started.cart_id)
+        .unwrap()
+        .expect("the started cart is persisted");
+    assert_eq!(
+        cart.currency().to_string(),
+        "IDR",
+        "an empty request must read the store default, not hardcode USD"
+    );
+    drop(db);
+
+    // A code that names no currency is refused, not defaulted.
+    let refused = start_sale_scoped(
+        &bridge.ctx(),
+        "replay-tok",
+        StartSaleArgs {
+            currency: "NOT-A-CODE".into(),
+        },
+    )
+    .await;
+    assert!(
+        matches!(refused, Err(BridgeError::Invalid(_))),
+        "an invalid currency code must be refused, got {refused:?}"
+    );
+}
+
+/// F08 on the add-line door itself: `qty` arrives from the renderer, and
+/// `CartLine::new` asserts `qty > 0`. The tablet fork guarded this before
+/// constructing the line; the bridge door did not, so a bad qty panicked
+/// inside the command on desktop (and would have on tablet once it
+/// delegated). The refusal must be the same Invalid the preview door gives.
+#[tokio::test]
+async fn add_line_refuses_a_non_positive_qty_instead_of_panicking() {
+    let bridge = replay_guard_bridge();
+    let started = start_sale_scoped(
+        &bridge.ctx(),
+        "replay-tok",
+        StartSaleArgs {
+            currency: "USD".into(),
+        },
+    )
+    .await
+    .unwrap();
+    for qty in [0_i64, -2] {
+        let result = add_line_scoped(
+            &bridge.ctx(),
+            "replay-tok",
+            AddLineArgs {
+                cart_id: started.cart_id,
+                sku: Sku::new("REPLAY-COFFEE"),
+                qty,
+                unit_price_minor: 350,
+                unit_price_currency: None,
+                course: None,
+                modifiers_json: None,
+                note: None,
+            },
+        )
+        .await;
+        match result {
             Err(BridgeError::Invalid(message)) => assert!(
                 message.contains("qty must be positive"),
                 "the refusal must name the rule, got {message}"

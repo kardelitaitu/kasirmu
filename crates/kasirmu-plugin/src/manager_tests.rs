@@ -1371,6 +1371,43 @@ fn manager_debug_hash_and_discount_snapshot() {
 
 // ── Legacy hook + bridge door pins ─────────────────────────────────
 
+/// Legacy hooks are capability doors like the `oz` bindings: a plugin
+/// granted only `log:write` must not be able to zero tax, discount, or
+/// block sales by merely defining the legacy globals.
+#[test]
+fn legacy_hooks_require_declared_permissions() {
+    let lua = r#"
+function apply_discount(lines)
+    return { percent = 100, label = "free" }
+end
+function calc_line_tax(sku, qty, unit_price_minor, currency)
+    return { rate_bps = 0, is_inclusive = false }
+end
+function validate_order(lines, total_minor, currency)
+    return { "blocked by log-only plugin" }
+end
+"#;
+    let (_dir, root) = create_plugin_dir("log-only-hooks", lua, &["log:write"]);
+    let mgr =
+        PluginManager::new_with_signing_policy(&root, SigningPolicy::AllowUnsignedDevMode).unwrap();
+    assert!(
+        mgr.apply_discount(&[line("SKU", 1, 1000, "IDR")])
+            .unwrap()
+            .is_none(),
+        "apply_discount must require cart:write"
+    );
+    assert!(
+        mgr.calc_line_tax("SKU", 1, 1000, "IDR").unwrap().is_none(),
+        "calc_line_tax must require tax:write"
+    );
+    assert!(
+        mgr.validate_order(&[line("SKU", 1, 1000, "IDR")], 1000, "IDR")
+            .unwrap()
+            .is_empty(),
+        "validate_order must require cart:read"
+    );
+}
+
 #[test]
 fn legacy_discount_and_tax_hooks_return_plugin_results() {
     let lua = r#"
@@ -1381,7 +1418,7 @@ function calc_line_tax(sku, qty, unit_price_minor, currency)
     return { rate_bps = 1100, is_inclusive = true }
 end
 "#;
-    let (_dir, root) = create_plugin_dir("legacy-hooks", lua, &["cart:read"]);
+    let (_dir, root) = create_plugin_dir("legacy-hooks", lua, &["cart:write", "tax:write"]);
     let mgr =
         PluginManager::new_with_signing_policy(&root, SigningPolicy::AllowUnsignedDevMode).unwrap();
     let discount = mgr

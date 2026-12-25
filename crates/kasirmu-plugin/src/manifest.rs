@@ -72,6 +72,10 @@ pub enum Permission {
     CartWrite,
     /// Read tax rates and configuration.
     TaxRead,
+    /// Override line tax rates via the legacy `calc_line_tax` hook.
+    /// Separate from `tax:read`: reading rates must not arm a plugin to
+    /// zero them.
+    TaxWrite,
     /// Read inventory stock levels.
     InventoryRead,
     /// Write inventory stock levels (adjust stock).
@@ -90,6 +94,7 @@ impl std::fmt::Display for Permission {
             Self::CartRead => write!(f, "cart:read"),
             Self::CartWrite => write!(f, "cart:write"),
             Self::TaxRead => write!(f, "tax:read"),
+            Self::TaxWrite => write!(f, "tax:write"),
             Self::InventoryRead => write!(f, "inventory:read"),
             Self::InventoryWrite => write!(f, "inventory:write"),
             Self::ReportingRead => write!(f, "reporting:read"),
@@ -108,6 +113,7 @@ pub fn permission_from_str(s: &str) -> Option<Permission> {
         "cart:read" => Some(Permission::CartRead),
         "cart:write" => Some(Permission::CartWrite),
         "tax:read" => Some(Permission::TaxRead),
+        "tax:write" => Some(Permission::TaxWrite),
         "inventory:read" => Some(Permission::InventoryRead),
         "inventory:write" => Some(Permission::InventoryWrite),
         "reporting:read" => Some(Permission::ReportingRead),
@@ -122,6 +128,7 @@ pub const ALL_PERMISSION_NAMES: &[&str] = &[
     "cart:read",
     "cart:write",
     "tax:read",
+    "tax:write",
     "inventory:read",
     "inventory:write",
     "reporting:read",

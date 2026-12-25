@@ -195,6 +195,7 @@ impl PluginManager {
         Permission::CartRead,
         Permission::CartWrite,
         Permission::TaxRead,
+        Permission::TaxWrite,
         Permission::InventoryRead,
         Permission::InventoryWrite,
         Permission::ReportingRead,
@@ -660,7 +661,11 @@ impl PluginManager {
     ///
     /// Each plugin's hook is looked up in that plugin's own environment
     /// (PLG-04); errors from every plugin are aggregated in deterministic
-    /// (id-sorted) order.
+    /// (id-sorted) order. Only plugins granted `cart:read` are consulted:
+    /// the hook receives the cart and can block the sale, so a plugin
+    /// granted only e.g. `log:write` must not arm it by defining the
+    /// global (legacy hooks are capability doors like the `oz`
+    /// bindings).
     pub fn validate_order(
         &self,
         lines: &[CartLineData],
@@ -670,6 +675,9 @@ impl PluginManager {
         let lua = self.runtime.inner();
         let mut errors = Vec::new();
         for sandbox in &self.plugins {
+            if !sandbox.permissions.contains(&Permission::CartRead) {
+                continue;
+            }
             let Ok(env) = lua.registry_value::<mlua::Table>(&sandbox.env_key) else {
                 continue;
             };
@@ -686,13 +694,17 @@ impl PluginManager {
     /// Apply the first plugin's legacy `apply_discount` hook that returns a result.
     ///
     /// Plugins are consulted in deterministic (id-sorted) order, each within
-    /// its own environment (PLG-04).
+    /// its own environment (PLG-04). Only plugins granted `cart:write`
+    /// are consulted, matching the `oz.apply_discount` binding gate.
     pub fn apply_discount(
         &self,
         lines: &[CartLineData],
     ) -> Result<Option<DiscountResult>, LuaError> {
         let lua = self.runtime.inner();
         for sandbox in &self.plugins {
+            if !sandbox.permissions.contains(&Permission::CartWrite) {
+                continue;
+            }
             let Ok(env) = lua.registry_value::<mlua::Table>(&sandbox.env_key) else {
                 continue;
             };
@@ -706,7 +718,9 @@ impl PluginManager {
     /// Apply the first plugin's legacy `calc_line_tax` hook that returns a result.
     ///
     /// Plugins are consulted in deterministic (id-sorted) order, each within
-    /// its own environment (PLG-04).
+    /// its own environment (PLG-04). Only plugins granted `tax:write`
+    /// are consulted: the hook overrides the tax rate, so `tax:read`
+    /// must not arm it.
     pub fn calc_line_tax(
         &self,
         sku: &str,
@@ -716,6 +730,9 @@ impl PluginManager {
     ) -> Result<Option<TaxOverride>, LuaError> {
         let lua = self.runtime.inner();
         for sandbox in &self.plugins {
+            if !sandbox.permissions.contains(&Permission::TaxWrite) {
+                continue;
+            }
             let Ok(env) = lua.registry_value::<mlua::Table>(&sandbox.env_key) else {
                 continue;
             };
