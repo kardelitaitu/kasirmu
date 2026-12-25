@@ -60,6 +60,13 @@ pub(crate) fn spawn_notification<F>(future: F)
 where
     F: std::future::Future<Output = ()> + Send + 'static,
 {
+    // The event bus is synchronous: a publisher on a thread with no
+    // Tokio runtime would panic inside tokio::spawn and crash the
+    // publisher. Fire-and-forget degrades to a logged drop instead.
+    if tokio::runtime::Handle::try_current().is_err() {
+        error!("notification dropped: no Tokio runtime on publisher thread");
+        return;
+    }
     tokio::spawn(async move {
         let _permit = match notification_semaphore().acquire().await {
             Ok(p) => p,

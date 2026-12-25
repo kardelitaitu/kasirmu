@@ -389,3 +389,21 @@ async fn negative_stock_is_out_of_stock_and_reason_is_sanitized() {
         msgs[0].parameters_json
     );
 }
+
+#[test]
+fn handler_outside_tokio_runtime_does_not_panic() {
+    // The event bus is synchronous; if a publisher fires from a thread
+    // with no Tokio runtime, tokio::spawn panics into the publisher.
+    // Fire-and-forget must degrade to a logged drop, never a crash.
+    let mock = Arc::new(MockNotificationClient::new());
+    let handler = PaymentReceiptHandler::new(mock, "+6281234567890");
+    let sale = SaleCompleted {
+        sale_id: "sale-no-runtime".into(),
+        store_id: None,
+        line_items: vec![],
+        total_minor: 100,
+        currency: "IDR".into(),
+        customer_id: None,
+    };
+    handler.handle(&sale).unwrap();
+}
