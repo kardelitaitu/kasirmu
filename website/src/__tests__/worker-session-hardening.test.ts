@@ -163,7 +163,7 @@ describe('Cloudflare Worker — session & hardening', () => {
       const res = await worker.fetch(req, mockEnv);
 
       expect(res.status).toBe(200);
-      expect(JSON.parse(await res.text())).toEqual({ token: 'abc123' });
+      expect(JSON.parse(await res.text())).toEqual({ signedIn: true, email: null, token: 'abc123' });
       const cookies = res.headers.get('Set-Cookie') ?? '';
       expect(cookies).toContain(`${hintName}=1`);
       expect(cookies).not.toContain('HttpOnly');
@@ -172,7 +172,7 @@ describe('Cloudflare Worker — session & hardening', () => {
     it('is expired by /__oz/session when there is no session', async () => {
       const res = await worker.fetch(new Request('https://kasir.mu/__oz/session'), mockEnv);
 
-      expect(JSON.parse(await res.text())).toEqual({ token: null });
+      expect(JSON.parse(await res.text())).toEqual({ signedIn: false, email: null, token: null });
       const cookies = res.headers.get('Set-Cookie') ?? '';
       expect(cookies).toContain(`${hintName}=;`);
       expect(cookies).toContain('Max-Age=0');

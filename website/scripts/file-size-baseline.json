@@ -19,6 +19,6 @@
     "src/components/AuthForm.tsx": 29657,
     "src/components/Header.astro": 31257,
     "src/components/SignupForm.tsx": 27430,
-    "worker.ts": 65188
+    "worker.ts": 70444
   }
 }

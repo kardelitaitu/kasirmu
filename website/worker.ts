@@ -385,14 +385,17 @@ function sessionResponse(request: Request, hintDomain?: string): Response {
   // or non-browser client, which CORS already leaves unreadable cross-site).
   const site = request.headers.get('sec-fetch-site');
   if (request.method !== 'GET' || (site && site !== 'same-origin' && site !== 'none')) {
-    return new Response(JSON.stringify({ token: null }), { status: 403, headers: JSON_HEADERS });
+    return new Response(JSON.stringify({ signedIn: false, email: null, token: null }), { status: 403, headers: JSON_HEADERS });
   }
   const sessionCookie = getCookieWithLegacy(request.headers, COOKIE_NAME, LEGACY_COOKIE_NAME);
   const headers = new Headers(JSON_HEADERS);
   if (hintDomain) {
     headers.append('Set-Cookie', signedInHintHeader(hintDomain, Boolean(sessionCookie)));
   }
-  return new Response(JSON.stringify({ token: sessionCookie ?? null }), { headers });
+  // Deploy A: identity (presence-only; no /web/me probe — that would touch
+  // the sliding TTL per page view) plus legacy token for open tabs.
+  // Deploy B drops `token`. email stays null until licence /web/session.
+  return new Response(JSON.stringify({ signedIn: Boolean(sessionCookie), email: null, token: sessionCookie ?? null }), { headers });
 }
 
 /**
@@ -427,6 +430,104 @@ function logoutResponse(opts: {
     headers.append('Set-Cookie', signedInHintHeader(opts.hintDomain, false));
   }
   return new Response(null, { status: 302, headers });
+}
+
+
+// BFF deploy-A (additive): /__oz/auth/* + /__oz/api/* proxy; new clients
+// never hold the token, legacy session token field stays until deploy B.
+// Allowlist method+pattern on raw pathname, default deny; upstream URL from
+// the allowlist entry; inbound Authorization/Cookie never forwarded.
+const BFF_MINT = new Set(['login', 'verify-otp', 'reset-password']);
+const BFF_ANON = new Set(['request-otp', 'register', 'request-password-reset']);
+const BFF_API: Array<[string, RegExp]> = [
+  ['GET', /^web\/(me|devices|identities)$/],
+  ['POST', /^web\/(set-password|subscription\/(pause|resume))$/],
+  ['POST', /^web\/devices\/[^/.]+\/revoke$/],
+  ['DELETE', /^web\/identities\/[^/.]+$/],
+  ['POST', /^(pairing\/claim|midtrans\/snap)$/],
+];
+function bffCsrfOk(request: Request): boolean {
+  // Exact Origin + same-origin metadata + custom header (CSRF layers).
+  const site = request.headers.get('sec-fetch-site');
+  return request.headers.get('Origin') === new URL(request.url).origin
+    && (!site || site === 'same-origin')
+    && request.headers.get('X-Oz-Bff') === '1';
+}
+async function bffProxy(opts: {
+  request: Request; env: Env; upstreamPath: string; token?: string | null;
+  mint?: boolean; cookieDomain?: string; hintDomain?: string;
+}): Promise<Response> {
+  const { request } = opts;
+  const mutating = request.method !== 'GET';
+  if (mutating && !bffCsrfOk(request)) return jsonResponse({ error: 'forbidden' }, 403);
+  if (!mutating) {
+    const site = request.headers.get('sec-fetch-site');
+    if (site && site !== 'same-origin') return jsonResponse({ error: 'forbidden' }, 403);
+  }
+  let body: string | undefined;
+  if (mutating) {
+    const ct = (request.headers.get('Content-Type') ?? '').split(';')[0].trim().toLowerCase();
+    body = await request.text();
+    if (body && ct !== 'application/json') return jsonResponse({ error: 'Expected application/json' }, 415);
+    if (body.length > 256 * 1024) return jsonResponse({ error: 'Payload too large' }, 413);
+  }
+  const headers = new Headers({ Origin: 'https://kasir.mu' });
+  if (body) headers.set('Content-Type', 'application/json');
+  if (opts.token) headers.set('Authorization', `Bearer ${opts.token}`);
+  const cfIp = request.headers.get('CF-Connecting-IP');
+  if (cfIp) headers.set('X-Forwarded-For', cfIp);
+  let res: Response;
+  try {
+    res = await fetch((opts.env.LICENSE_API_URL ?? 'https://license.kasir.mu') + opts.upstreamPath, {
+      method: request.method, headers, body: body || undefined,
+      signal: AbortSignal.timeout(15000),
+    });
+  } catch {
+    return jsonResponse({ error: 'license api unreachable' }, 502);
+  }
+  const respHeaders = new Headers(JSON_HEADERS);
+  const retry = res.headers.get('Retry-After');
+  if (retry) respHeaders.set('Retry-After', retry);
+  const text = await res.text();
+  if (opts.mint && res.status === 200) {
+    let parsed: Record<string, unknown>;
+    try { parsed = JSON.parse(text) as Record<string, unknown>; } catch { parsed = {}; }
+    const token = parsed.token;
+    if (typeof token !== 'string' || !token) return jsonResponse({ error: 'license api unreachable' }, 502);
+    delete parsed.token;
+    respHeaders.append('Set-Cookie', setCookieHeader(token, 30 * 24 * 3600, opts.cookieDomain));
+    if (opts.hintDomain) respHeaders.append('Set-Cookie', signedInHintHeader(opts.hintDomain, true));
+    return new Response(JSON.stringify(parsed), { status: 200, headers: respHeaders });
+  }
+  return new Response(text, { status: res.status, headers: respHeaders });
+}
+/** Route /__oz/auth/* and /__oz/api/*; null = not a BFF path. */
+async function bffRoute(request: Request, env: Env, url: URL, cookieDomain?: string, hintDomain?: string): Promise<Response | null> {
+  const auth = /^\/__oz\/auth\/([a-z-]+)$/.exec(url.pathname);
+  const api = /^\/__oz\/api\/(.+)$/.exec(url.pathname);
+  if (!auth && !api) return null;
+  if (/%(?:2f|5c|2e)/i.test(url.pathname)) return jsonResponse({ error: 'not found' }, 404);
+  const token = getCookieWithLegacy(request.headers, COOKIE_NAME, LEGACY_COOKIE_NAME);
+  if (auth) {
+    const name = auth[1];
+    if (request.method !== 'POST') return jsonResponse({ error: 'not found' }, 404);
+    if (BFF_MINT.has(name) || BFF_ANON.has(name)) {
+      return bffProxy({ request, env, upstreamPath: `/api/v1/web/${name}`, mint: BFF_MINT.has(name), cookieDomain, hintDomain });
+    }
+    if (name === 'exchange-issue') {
+      if (!bffCsrfOk(request)) return jsonResponse({ error: 'forbidden' }, 403);
+      if (!token) return notSignedIn();
+      return bffProxy({ request, env, upstreamPath: '/api/v1/web/exchange-issue', token });
+    }
+    return jsonResponse({ error: 'not found' }, 404);
+  }
+  const rest = api![1];
+  if (!BFF_API.some(([m, re]) => m === request.method && re.test(rest))) {
+    return jsonResponse({ error: 'not found' }, 404);
+  }
+  if (request.method !== 'GET' && !bffCsrfOk(request)) return jsonResponse({ error: 'forbidden' }, 403);
+  if (!token) return notSignedIn();
+  return bffProxy({ request, env, upstreamPath: `/api/v1/${rest}${url.search}`, token });
 }
 
 /** Controlled answer when the ASSETS binding itself throws. */
@@ -723,6 +824,9 @@ export default {
         respHeaders.set('Vary', 'Origin');
         return new Response(res.body, { status: res.status, headers: respHeaders });
       }
+
+      const bffAdmin = await bffRoute(request, env, url, hostname);
+      if (bffAdmin) return bffAdmin;
 
       // ── Redirect marketing auth pages to the marketing host (fixes 404s) ──
       if (url.pathname.startsWith('/en/login') || url.pathname.startsWith('/id/login')) {
@@ -1135,6 +1239,9 @@ export default {
     // /__oz/session — expose the httpOnly cookie token same-origin so the
     // account dashboard can authenticate to the license API with a Bearer
     // header without ever holding the token in JS-readable storage.
+    const bff = await bffRoute(request, env, url, undefined, hostname);
+    if (bff) return bff;
+
     if (url.pathname === SESSION_PATH) {
       // Hint refreshed on every probe, so a pre-existing session picks the
       // flag up without a re-login (see sessionResponse).
