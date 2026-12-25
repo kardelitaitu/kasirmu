@@ -815,3 +815,124 @@ async fn licence_ride_along_crl_poll_unchanged_payload_only_restamps() {
         "unchanged payload leaves the cached CRL alone"
     );
 }
+
+// ── Auth refresh through a tick (mock token server) ───────────
+//
+// The refresh path needs no new seam: `refresh_persisted_api_key`
+// takes the server URL from config, so seeding config at a local
+// mock makes the token mint and the retry push real HTTP against
+// the mock, while the first (rejected) push and the pull stay
+// scripted. No real credentials: the mock mints a test key.
+
+#[derive(Default)]
+struct AuthMockState {
+    token_hits: std::sync::atomic::AtomicUsize,
+    push_auth: std::sync::Mutex<Vec<Option<String>>>,
+}
+
+async fn spawn_auth_mock_server() -> (String, Arc<AuthMockState>) {
+    use axum::extract::State;
+    use axum::http::{HeaderMap, StatusCode};
+    use axum::response::IntoResponse;
+    use axum::routing::post;
+    use axum::{Json, Router};
+
+    let listener = tokio::net::TcpListener::bind("localhost:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let state = Arc::new(AuthMockState::default());
+
+    async fn handle_tokens(State(state): State<Arc<AuthMockState>>) -> impl IntoResponse {
+        state
+            .token_hits
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        (
+            StatusCode::OK,
+            Json(serde_json::json!({ "token": { "token": "fresh-test-key" } })),
+        )
+    }
+    async fn handle_push(
+        State(state): State<Arc<AuthMockState>>,
+        headers: HeaderMap,
+        Json(items): Json<Vec<serde_json::Value>>,
+    ) -> Json<crate::transport::PushResponse> {
+        state.push_auth.lock().unwrap().push(
+            headers
+                .get(axum::http::header::AUTHORIZATION)
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_owned),
+        );
+        Json(crate::transport::PushResponse {
+            results: vec![crate::transport::PushOutcome::Accepted; items.len()],
+        })
+    }
+
+    let app = Router::new()
+        .route("/api/v1/tokens", post(handle_tokens))
+        .route("/api/sync/push", post(handle_push))
+        .with_state(state.clone());
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    (format!("http://localhost:{port}"), state)
+}
+
+fn auth_harness_db(server_url: &str) -> DbConnection {
+    let conn = seeded_store();
+    Settings::set_sync_enabled(&conn, true).unwrap();
+    Settings::set_sync_server_url(&conn, server_url).unwrap();
+    Settings::set_sync_api_key(&conn, "stale-test-key").unwrap();
+    Arc::new(Mutex::new(conn))
+}
+
+#[tokio::test]
+async fn http_harness_push_auth_expired_refreshes_key_and_retries_once() {
+    use crate::transport::{PullResponse, SyncTransport};
+
+    let (server_url, mock) = spawn_auth_mock_server().await;
+    let db = auth_harness_db(&server_url);
+    enqueue_local(&db, "local-1");
+    let (transport, _script) = SyncTransport::scripted(
+        vec![Err(crate::SyncError::AuthExpired)],
+        vec![Ok(PullResponse {
+            items: vec![],
+            next_cursor: None,
+        })],
+    );
+    let status = harness_status().await;
+
+    run_tick_with_transport_override(&db, &status, &noop_sink(), Some(&transport)).await;
+
+    assert_eq!(
+        mock.token_hits.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "exactly one refresh mint for the expired push"
+    );
+    assert_eq!(
+        mock.push_auth.lock().unwrap().as_slice(),
+        [Some("Bearer fresh-test-key".to_string())],
+        "the retry push carries the refreshed key, not the stale one"
+    );
+    let s = status.read().await;
+    assert_eq!(s.last_pushed, 1, "the retried batch counts once");
+    assert_eq!(s.pending_count, 0);
+    assert!(
+        s.last_error.is_none(),
+        "refresh+retry is a clean cycle: {:?}",
+        s.last_error
+    );
+    drop(s);
+    let conn = db.lock().await;
+    assert_eq!(
+        Settings::get_sync_api_key(&conn).unwrap().as_deref(),
+        Some("fresh-test-key"),
+        "the refreshed key is persisted for the next cycle"
+    );
+    let local_status: String = conn
+        .query_row(
+            "SELECT status FROM offline_queue WHERE id = 'local-1'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(local_status, "synced");
+}
