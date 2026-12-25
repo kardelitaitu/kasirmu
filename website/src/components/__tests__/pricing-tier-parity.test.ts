@@ -43,7 +43,7 @@ import type { FeatureRow, TierKey } from '../../content/pricing/types';
 // under `npm run check`, but a developer may run vitest from the repo root.
 const REPO_ROOT = join(import.meta.dirname, '..', '..', '..', '..');
 const TIER_RS = join(REPO_ROOT, 'crates', 'kasirmu-core', 'src', 'subscription', 'tier.rs');
-const WORKSPACE_TYPE_RS = join(REPO_ROOT, 'crates', 'kasirmu-core', 'src', 'workspace_type.rs');
+const WORKSPACE_TYPE_RS = join(REPO_ROOT, 'foundation', 'src', 'workspace_type.rs');
 
 const tierRs = readFileSync(TIER_RS, 'utf-8');
 const workspaceTypeRs = readFileSync(WORKSPACE_TYPE_RS, 'utf-8');
