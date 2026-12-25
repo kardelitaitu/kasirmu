@@ -2478,3 +2478,72 @@ async fn http_tick_with_unusable_api_key_fails_closed_in_both_phases() {
         }
     }
 }
+
+/// Push-outcome arms on the HTTP lane (the PG lane pins its mirror):
+/// Accepted and duplicate-id replay both land `synced` — the server
+/// already holds the duplicate, so marking it failed would strand a
+/// landed mutation in a terminal state — while a genuine rejection
+/// lands `failed`. One tick, three items, outcomes in queue order.
+#[tokio::test]
+async fn http_harness_push_outcomes_duplicate_replay_syncs_genuine_rejection_fails() {
+    use crate::transport::{PullResponse, PushOutcome, SyncTransport};
+
+    let db = http_harness_db(None);
+    enqueue_local(&db, "local-a-accepted");
+    enqueue_local(&db, "local-b-duplicate");
+    enqueue_local(&db, "local-c-rejected");
+    let (transport, script) = SyncTransport::scripted(
+        vec![Ok(vec![
+            PushOutcome::Accepted,
+            PushOutcome::Rejected {
+                reason: format!(
+                    "{}local-b-duplicate",
+                    kasirmu_core::sync_client::DUPLICATE_ID_REJECTION_PREFIX
+                ),
+            },
+            PushOutcome::Rejected {
+                reason: "validation: total_minor must be positive".into(),
+            },
+        ])],
+        vec![Ok(PullResponse {
+            items: vec![],
+            next_cursor: None,
+        })],
+    );
+    let status = harness_status().await;
+
+    run_tick_with_transport_override(&db, &status, &noop_sink(), Some(&transport)).await;
+
+    assert_eq!(
+        script.pushed_ids(),
+        vec![
+            "local-a-accepted".to_string(),
+            "local-b-duplicate".to_string(),
+            "local-c-rejected".to_string()
+        ],
+        "outcomes apply in queue order"
+    );
+    let s = status.read().await;
+    assert_eq!(s.pending_count, 0, "every outcome is terminal for its row");
+    assert!(
+        s.last_error.is_none(),
+        "rejections are outcomes, not a cycle error: {:?}",
+        s.last_error
+    );
+    drop(s);
+    let conn = db.lock().await;
+    for (id, expected) in [
+        ("local-a-accepted", "synced"),
+        ("local-b-duplicate", "synced"),
+        ("local-c-rejected", "failed"),
+    ] {
+        let row_status: String = conn
+            .query_row(
+                "SELECT status FROM offline_queue WHERE id = ?1",
+                rusqlite::params![id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(row_status, expected, "{id} must land {expected}");
+    }
+}
