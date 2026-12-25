@@ -185,6 +185,7 @@ pub const LIST_PENDING_OFFLINE_FOR_TENANT_FOR_PUSH_BOUNDED_SQL: &str = "SELECT i
 // one path - the queue listers above and the outbox probes below.
 pub use enqueue::{
     OFFLINE_ENQUEUE_DEDUP_PROBE_SQL, OFFLINE_OUTBOX_LEGACY_FALLBACK_SQL, OFFLINE_OUTBOX_PROBE_SQL,
+    validate_offline_enqueue, validate_offline_tenant_id,
 };
 
 impl Store<'_> {

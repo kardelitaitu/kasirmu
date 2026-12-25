@@ -30,6 +30,7 @@ permission/subscription/licence conditions) keeps the three-attempt budget.
 
 use kasirmu_core::db::Store;
 use kasirmu_core::db::offline::SyncStatusSummary;
+use kasirmu_core::db::offline::{validate_offline_enqueue, validate_offline_tenant_id};
 use kasirmu_core::error::CoreError;
 use kasirmu_core::offline::OfflineQueueItem;
 use kasirmu_core::settings::IngestPolicy;
@@ -60,101 +61,6 @@ use appliers::{
     refuse_unparseable_refund_created_at, remote_effect_key, remote_sync_admits,
     sale_completed_here_in_tx,
 };
-
-/// Validate an enqueue `action` + `payload` pair and return the
-/// payload canonicalised (object keys sorted recursively, array
-/// order preserved — array order is meaning).
-///
-/// `action` must be a bare name the dispatcher could match verbatim:
-/// non-empty, starting alphanumeric, then alphanumerics, `.`, `_` or
-/// `-`. Whitespace-padded or punctuated actions are unknown actions
-/// wearing a known one's clothes. `payload` must parse as a JSON
-/// object; every producer writes objects and every pull arm parses
-/// objects, so a scalar, array or unparseable payload is drift that
-/// would only dead-letter after a round-trip to the server.
-fn validate_enqueue(action: &str, payload: &str) -> Result<String, CoreError> {
-    let mut chars = action.chars();
-    let action_ok = chars.next().is_some_and(|c| c.is_ascii_alphanumeric())
-        && action
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'));
-    if !action_ok {
-        return Err(CoreError::Validation {
-            field: "action",
-            message: format!("not a bare sync action name: {action:?}"),
-        });
-    }
-    let value: Value = serde_json::from_str(payload).map_err(|e| CoreError::Validation {
-        field: "payload",
-        message: format!("payload is not valid JSON: {e}"),
-    })?;
-    if !value.is_object() {
-        return Err(CoreError::Validation {
-            field: "payload",
-            message: "payload must be a JSON object".to_string(),
-        });
-    }
-    let mut canonical = String::with_capacity(payload.len());
-    write_canonical_json(&value, &mut canonical);
-    Ok(canonical)
-}
-
-/// Validate an enqueue tenant stamp: non-empty, unpadded, no control
-/// characters. A row stamped with a tenant no push ever lists for
-/// (`""`, `" store-a"`) strands silently, so the stamp is checked
-/// where it is applied rather than discovered at sync time.
-fn validate_tenant_id(tenant_id: &str) -> Result<(), CoreError> {
-    if tenant_id.is_empty()
-        || tenant_id.trim() != tenant_id
-        || tenant_id.chars().any(char::is_control)
-    {
-        return Err(CoreError::Validation {
-            field: "tenant_id",
-            message: format!("not a usable tenant id: {tenant_id:?}"),
-        });
-    }
-    Ok(())
-}
-
-/// Serialise `value` with object keys sorted at every depth, so two
-/// serialisations of the same JSON value produce the same bytes.
-/// Written by hand rather than trusting `serde_json::Map` ordering,
-/// which flips with the `preserve_order` feature another crate in
-/// the workspace may unify in.
-fn write_canonical_json(value: &Value, out: &mut String) {
-    match value {
-        Value::Null => out.push_str("null"),
-        Value::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
-        Value::Number(n) => out.push_str(&n.to_string()),
-        Value::String(s) => {
-            out.push_str(&serde_json::to_string(s).unwrap_or_else(|_| "\"\"".to_string()));
-        }
-        Value::Array(items) => {
-            out.push('[');
-            for (i, item) in items.iter().enumerate() {
-                if i > 0 {
-                    out.push(',');
-                }
-                write_canonical_json(item, out);
-            }
-            out.push(']');
-        }
-        Value::Object(map) => {
-            let mut keys: Vec<&String> = map.keys().collect();
-            keys.sort();
-            out.push('{');
-            for (i, key) in keys.iter().enumerate() {
-                if i > 0 {
-                    out.push(',');
-                }
-                out.push_str(&serde_json::to_string(key).unwrap_or_else(|_| "\"\"".to_string()));
-                out.push(':');
-                write_canonical_json(&map[*key], out);
-            }
-            out.push('}');
-        }
-    }
-}
 
 /// Wraps the offline queue database operations with sync-specific helpers.
 pub struct SyncQueue;
@@ -210,8 +116,8 @@ impl SyncQueue {
         payload: &str,
         tenant_id: &str,
     ) -> Result<OfflineQueueItem, CoreError> {
-        let canonical = validate_enqueue(action, payload)?;
-        validate_tenant_id(tenant_id)?;
+        let canonical = validate_offline_enqueue(action, payload)?;
+        validate_offline_tenant_id(tenant_id)?;
         store.enqueue_offline_with_tenant(action, &canonical, tenant_id)
     }
 
@@ -257,8 +163,8 @@ impl SyncQueue {
         payload: &str,
         tenant_id: &str,
     ) -> Result<Option<OfflineQueueItem>, CoreError> {
-        let canonical = validate_enqueue(action, payload)?;
-        validate_tenant_id(tenant_id)?;
+        let canonical = validate_offline_enqueue(action, payload)?;
+        validate_offline_tenant_id(tenant_id)?;
         let conn = store.conn();
         let exists: bool = conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM offline_queue \

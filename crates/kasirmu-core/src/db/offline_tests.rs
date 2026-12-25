@@ -2308,3 +2308,191 @@ fn apply_crdt_delta_batch_reports_and_rolls_back_a_failed_commit() {
         .unwrap();
     assert_eq!(remaining, 0, "a failed commit leaves no replica behind");
 }
+
+// ── Enqueue-door validation (core mirror of the sync queue doors) ──
+//
+// The sync-side doors (`SyncQueue::enqueue*`, 6e5578a82) refuse a
+// whitespace-padded/empty action, a non-object payload, and an
+// empty/padded tenant, because such a row rides to the server, is
+// rejected there, and strands in push-side `failed` with no requeue
+// path — or, for a bad tenant, is listed by no tenant push at all.
+// The core doors below are the ones the real producers call
+// (event-handler enqueuers, the bridge scoped command, the in-tx
+// outbox writers), so the same refusal must live here. Every
+// production producer writes a bare action name and a `json!`
+// object; nothing legitimate is refused.
+
+fn assert_validation_field<T: std::fmt::Debug>(result: Result<T, CoreError>, field: &'static str) {
+    match result {
+        Err(CoreError::Validation { field: got, .. }) => {
+            assert_eq!(got, field, "refusal must name the offending field")
+        }
+        other => panic!("expected Validation on {field}, got {other:?}"),
+    }
+}
+
+#[test]
+fn enqueue_doors_refuse_garbage_action_and_payload() {
+    let conn = fresh();
+    let s = store(&conn);
+
+    for action in [
+        "",
+        " complete_sale",
+        "complete_sale ",
+        "complete sale",
+        ".sale",
+    ] {
+        assert_validation_field(s.enqueue_offline(action, "{}"), "action");
+        assert_validation_field(
+            s.enqueue_offline_priority(action, "{}", SyncPriority::Low),
+            "action",
+        );
+        assert_validation_field(s.enqueue_offline_dedup(action, "{}"), "action");
+    }
+    for payload in ["", "not json", "42", "\"sale\"", "[1,2]", "null", "true"] {
+        assert_validation_field(s.enqueue_offline("complete_sale", payload), "payload");
+        assert_validation_field(
+            s.enqueue_offline_scoped("complete_sale", payload, "store-a", SyncPriority::Low),
+            "payload",
+        );
+        assert_validation_field(s.enqueue_offline_dedup("complete_sale", payload), "payload");
+    }
+    assert_eq!(
+        s.pending_offline_count().unwrap(),
+        0,
+        "a refused enqueue queues nothing"
+    );
+}
+
+#[test]
+fn enqueue_doors_refuse_empty_or_padded_tenant() {
+    let conn = fresh();
+    let s = store(&conn);
+
+    for tenant in ["", " store-a", "store-a ", "store\ta"] {
+        assert_validation_field(
+            s.enqueue_offline_with_tenant("complete_sale", "{}", tenant),
+            "tenant_id",
+        );
+        assert_validation_field(
+            s.enqueue_offline_scoped("complete_sale", "{}", tenant, SyncPriority::Low),
+            "tenant_id",
+        );
+        assert_validation_field(
+            s.enqueue_settings_update_superseding("theme", "dark", "term-1", tenant),
+            "tenant_id",
+        );
+    }
+    assert_eq!(s.pending_offline_count().unwrap(), 0);
+}
+
+#[test]
+fn enqueue_stores_payload_canonicalised() {
+    let conn = fresh();
+    let s = store(&conn);
+
+    let item = s
+        .enqueue_offline(
+            "complete_sale",
+            r#"{"b":{"z":1,"a":2},"a":[{"y":1,"x":2}]}"#,
+        )
+        .unwrap();
+    assert_eq!(
+        item.payload, r#"{"a":[{"x":2,"y":1}],"b":{"a":2,"z":1}}"#,
+        "object keys sorted at every depth, array order preserved"
+    );
+    let stored: String = conn
+        .query_row(
+            "SELECT payload FROM offline_queue WHERE id = ?1",
+            [&item.id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(stored, item.payload);
+}
+
+#[test]
+fn enqueue_dedup_matches_rebuilt_payload_semantically() {
+    let conn = fresh();
+    let s = store(&conn);
+
+    let first = s
+        .enqueue_offline_dedup("complete_sale", r#"{"sale_id":"s-1","total":50}"#)
+        .unwrap();
+    assert!(first.is_some());
+    // Same effect, rebuilt in another key order with padding: the
+    // canonicalised store makes the probe see one effect, not two.
+    let second = s
+        .enqueue_offline_dedup("complete_sale", r#"{ "total" : 50, "sale_id" : "s-1" }"#)
+        .unwrap();
+    assert!(second.is_none(), "rebuilt payload must dedup");
+    assert_eq!(s.pending_offline_count().unwrap(), 1);
+}
+
+#[test]
+fn enqueue_in_tx_refuses_garbage_and_bad_tenant() {
+    let conn = fresh();
+    let tx = conn.unchecked_transaction().unwrap();
+
+    assert_validation_field(
+        Store::enqueue_offline_in_tx(
+            &tx,
+            " complete_sale",
+            "{}",
+            "store-7",
+            SyncPriority::Critical,
+        ),
+        "action",
+    );
+    assert_validation_field(
+        Store::enqueue_offline_in_tx(
+            &tx,
+            "complete_sale",
+            "[1]",
+            "store-7",
+            SyncPriority::Critical,
+        ),
+        "payload",
+    );
+    assert_validation_field(
+        Store::enqueue_offline_in_tx(&tx, "complete_sale", "{}", "", SyncPriority::Critical),
+        "tenant_id",
+    );
+    assert_validation_field(
+        Store::enqueue_offline_in_tx_with_sale_id(
+            &tx,
+            "complete_sale",
+            "{}",
+            " store-7",
+            SyncPriority::Critical,
+            Some("s-1"),
+        ),
+        "tenant_id",
+    );
+    let inside: i64 = tx
+        .query_row("SELECT COUNT(*) FROM offline_queue", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(inside, 0, "refusals write no outbox row");
+    drop(tx);
+}
+
+#[test]
+fn enqueue_preserving_item_refuses_garbage_and_bad_tenant() {
+    let conn = fresh();
+    let s = store(&conn);
+
+    let mut item = OfflineQueueItem::new(" stock.adjusted", r#"{"sku":"COFFEE"}"#);
+    item.tenant_id = "store-a".into();
+    assert_validation_field(s.enqueue_offline_preserving_item(&item), "action");
+
+    let mut item = OfflineQueueItem::new("stock.adjusted", "42");
+    item.tenant_id = "store-a".into();
+    assert_validation_field(s.enqueue_offline_preserving_item(&item), "payload");
+
+    let mut item = OfflineQueueItem::new("stock.adjusted", r#"{"sku":"COFFEE"}"#);
+    item.tenant_id = " store-a".into();
+    assert_validation_field(s.enqueue_offline_preserving_item(&item), "tenant_id");
+
+    assert_eq!(s.pending_offline_count().unwrap(), 0);
+}
