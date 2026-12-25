@@ -74,12 +74,12 @@ webhook delivery work the moment the new image is up.
 ```ini
 # ── Paddle (sandbox) — REQUIRED at boot (fail-fast gates) ────────────
 PADDLE_WEBHOOK_SECRET=<copy from §1 #3>
-# NOTE (2026-08-31): the six sandbox prices are catalogued from the Paddle
-# dashboard (Plus/Pro/Premium × monthly/yearly). PADDLE_PRICE_TIERS must
-# list every price id → tier_key pair (plus_monthly/plus_yearly → plus,
-# etc.) so the webhook can provision each one; the `:period` segment
-# cross-checks the billing cycle.
-PADDLE_PRICE_TIERS=pro_01m1amcb41qkbr7zzd1kxa3qnd:plus:month,pro_01m1amdj2swb3q21r2mwcy3krh:plus:year,pro_01m1amdwp700jp6183k9zjsgaz:pro:month,pro_01m1ame8ckw8vzjnf8y4q15mww:pro:year,pro_01m1amema8yj6w5mfm8wx8jwhm:premium:month,pro_01m1amf0vpbyfndg5rkvxvyqj4:premium:year
+# WARNING: Paddle is NOT enabled yet. The six catalogued `pro_…` ids are
+# PRODUCT ids, not price ids — do NOT paste them into PADDLE_PRICE_TIERS:
+# the server would boot green and provision nothing (webhooks report
+# `pri_…` ids, which would never match). At enablement, copy the real
+# price ids from Paddle Catalog → Products → Prices and fill this map:
+PADDLE_PRICE_TIERS=pri_<plus-monthly>:plus:month,pri_<plus-yearly>:plus:year,pri_<pro-monthly>:pro:month,pri_<pro-yearly>:pro:year,pri_<premium-monthly>:premium:month,pri_<premium-yearly>:premium:year
 PADDLE_API_URL=https://sandbox-api.paddle.com
 PADDLE_API_KEY=<copy from Paddle (sandbox) → Developer tools → Authentication>
 
@@ -102,7 +102,8 @@ OZ_SMTP_FROM=adikaradwiatmaja@gmail.com   # must be verified in Brevo Sender Ide
 Notes:
 - **Sandbox vs live:** the block above is for the sandbox go-live. When the live Paddle
   catalog exists, swap `PADDLE_API_URL` → `https://api.paddle.com`, the API key → a
-  `pdl_live_…` key, and `PADDLE_PRICE_TIERS` → the **live** price ids (same shape).
+  `pdl_live_…` key, and `PADDLE_PRICE_TIERS` → the **live** `pri_…` price ids
+  copied from Catalog → Products → Prices (never `pro_…` product ids).
 - `OZ_LICENSE_PRIVATE_KEY` is already set — leave it untouched.
 - Do **not** set `OZ_SMTP_STARTTLS` / `OZ_SMTP_IMPLICIT_TLS` — they are not read by the
   code; the transport is chosen by `OZ_SMTP_PORT` alone (465 = implicit TLS, anything

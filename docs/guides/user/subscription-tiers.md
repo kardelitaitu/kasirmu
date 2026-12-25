@@ -68,15 +68,17 @@ market). See **Payment routing** below for how each is charged.
 | Tier | USD/mo | USD/yr (**2 months free**) | IDR/mo | IDR/yr (**2 bulan gratis**) |
 | :--- | :---: | :---: | :---: | :---: |
 | **Free** | $0 | — | Rp 0 | — |
-| **Plus** | $4.99 | $49.99 | Rp 49.000 | Rp 500.000 |
-| **Pro** ⭐ | $9.99 | $99.99 | Rp 99.000 | Rp 1.000.000 |
-| **Premium** | $39.99 | $399.99 | Rp 399.000 | Rp 3.999.000 |
+| **Plus** | $4.99 | $49.90 | Rp 49.000 | Rp 490.000 |
+| **Pro** ⭐ | $9.99 | $99.90 | Rp 99.000 | Rp 990.000 |
+| **Premium** | $39.99 | $399.90 | Rp 399.000 | Rp 3.990.000 |
 | **Enterprise** | Bespoke | Bespoke | Kustom | Kustom |
 
 Yearly = **2 months free** (pay 10 months, get 12). Always market as "2 months free" /
 "2 bulan gratis" — not as a percentage discount. Annual plan must be the **default
 selection** on the pricing page; users actively switch to monthly.
-Six Paddle prices total (Plus/Pro/Premium × monthly/yearly).
+Six Paddle products catalogued (Plus/Pro/Premium × monthly/yearly); their
+price ids have not been copied yet, so every website priceId is a placeholder
+and Paddle checkout fails safe until Paddle is enabled.
 
 ### Enterprise Pricing Guidance
 
@@ -92,24 +94,21 @@ Final pricing determined by: number of locations, terminals, users, support leve
 | Market | Provider | Currency | Payment methods |
 | :--- | :--- | :--- | :--- |
 | **Global** | Paddle (MoR) | USD | cards |
-| **Indonesia** | **Midtrans** (Phase 2) | IDR, fixed Rp | QRIS, virtual accounts, e-wallets, cards |
+| **Indonesia** | **Midtrans** | IDR, fixed Rp | QRIS, virtual accounts, e-wallets, cards |
 
-- **Phase 1 (now):** Paddle for everyone. The IDR rates are honored via
-  Paddle country price overrides for Indonesia — Paddle geolocates the
-  buyer's IP at checkout and applies the override for the country selected.
-  IDR isn't a supported currency, so the override is a USD amount ≈ the Rp
-  figure (e.g. Premium yearly ≈ $125), which drifts with FX.
-- **Phase 2 (next) — CRITICAL revenue unlock:** route Indonesian customers to a
-  **Midtrans** checkout — fixed Rp prices and local payment methods (QRIS, virtual
-  accounts, e-wallets) that cards alone can't reach; Paddle stays for global.
-  Midtrans over Xendit because `kasirmu-payment` already integrates Midtrans QRIS
-  for in-store payments. **Without Phase 2, the Indonesian TAM is effectively limited
-  to card-holding customers — a fraction of the 65M MSME market. This is not optional
-  for Indonesian revenue growth.**
-- **Costs of Phase 2:** kasir.mu becomes merchant of record for ID payments
-  (Indonesian PPN, refunds, disputes); a second webhook + provisioning path
-  in the license server; local-method subscriptions are less mature than
-  card auto-renew.
+- **Indonesia (now):** explicit region `id`, else the `id` locale, routes to
+  **Midtrans** Snap checkout at the fixed Rp prices above — local payment
+  methods (QRIS, virtual accounts, e-wallets, cards) that cards alone can't
+  reach. No IP geolocation, no country price overrides, no FX drift.
+  Midtrans over Xendit because `kasirmu-payment` already integrates Midtrans
+  QRIS for in-store payments.
+- **Global:** Paddle (MoR) in USD — **not yet enabled**. The six products are
+  catalogued but their `pri_…` price ids have not been copied, so checkout
+  fails safe on placeholder priceIds until enablement.
+- **Costs of the ID route:** kasir.mu becomes merchant of record for ID
+  payments (Indonesian PPN, refunds, disputes); a second webhook +
+  provisioning path in the license server; local-method subscriptions are
+  less mature than card auto-renew.
 
 ## 3. Quota & feature matrix
 
@@ -179,7 +178,7 @@ field in `apps/license-server/main.go`.
 | Tier | Best For | Hero Feature |
 | :--- | :--- | :--- |
 | **Free** | Warung / kios trying kasir.mu — limited to 3 months of sales history | Cash POS + receipt printing |
-| **Plus** | Single-location shops ready to grow from manual to smart | **Daily Sales Dashboard** (Laporan Harian) + QRIS |
+| **Plus** | Single-location shops ready to grow from manual to smart | **Daily Sales Dashboard** (Laporan Harian) |
 | **Pro** ⭐ | Cafes, toko, growing businesses ready for full analytics & KDS | Analytics + KDS + multi-terminal |
 | **Premium** | Multi-location chains needing loyalty & automation | Loyalty program + 5 locations + 1h support |
 | **Enterprise** | Large organizations needing white-label, custom hardware & dedicated support | Account manager + custom HAL drivers |
@@ -311,6 +310,7 @@ runtime types are `retail-pos`, `resto-pos`, `kds`, and `warehouse`; the old
 | Cash & manual split | ✓ | ✓ | ✓ | ✓ | ✓ |
 | QRIS (Midtrans dynamic) | ✓ | ✓ | ✓ | ✓ | ✓ |
 | QRIS (static / at-counter) | ✓ | ✓ | ✓ | ✓ | ✓ |
+| Midtrans gateway (e-wallet, debit/credit cards) † | ✗ | ✓ | ✓ | ✓ | ✓ |
 
 > **QRIS dynamic on Free (owner ruling, 2026-09-29).** Dynamic QRIS is
 > available on every plan, including Free, matching the QRIS landing page
@@ -319,7 +319,13 @@ runtime types are `retail-pos`, `resto-pos`, `kds`, and `warehouse`; the old
 > and fail-closed subscription states still withhold the rail in the app.
 > `website/src/components/__tests__/pricing-tier-parity.test.ts` parses the
 > Rust accessor and fails if the published pricing row drifts from it.
-| Stripe cards | ✗ | ✗ | ✓ | ✓ | ✓ |
+| Stripe cards (WIP) | ✗ | ✗ | ✓ | ✓ | ✓ |
+
+> † **Midtrans gateway (e-wallet/cards) is the intended Plus+ gate but is
+> not yet implemented or enforced (WIP).** The QRIS driver is Midtrans;
+> no e-wallet/card tender driver or tier gate exists yet, so do not sell
+> this row as available today. (Subscription checkout via Midtrans Snap
+> is separate and live for buying kasir.mu itself.)
 | Multi-currency | ✗ | ✗ | ✓ | ✓ | ✓ |
 
 ### Sync & Cloud
@@ -388,7 +394,7 @@ runtime types are `retail-pos`, `resto-pos`, `kds`, and `warehouse`; the old
 
 | Signup segment | Trial offer | Rationale |
 | :--- | :---: | :--- |
-| General signup (no vertical detected) | **14-day Plus trial** | Exposes QRIS + Daily Sales Dashboard — the two hooks that drive Plus conversion |
+| General signup (no vertical detected) | **14-day Plus trial** | Exposes Daily Sales Dashboard + cloud sync / 2nd register — the hooks that drive Plus conversion |
 | Restaurant / cafe landing page | **14-day Pro trial** | KDS is the key differentiator; Pro is the natural landing tier for this vertical |
 | Referred by an Enterprise customer | **30-day Pro trial** | High-intent lead; longer trial cost is justified |
 
@@ -438,7 +444,7 @@ A **hardware-fingerprint trial lock** prevents trial reset abuse by limiting one
 
 | Vertical | Entry Hook | Natural Tier | Key Features to Highlight |
 | :--- | :--- | :---: | :--- |
-| **Warung / Kios** | Free → QRIS + daily summary | Plus | Daily Sales Dashboard, QRIS, cloud backup |
+| **Warung / Kios** | Free → daily summary | Plus | Daily Sales Dashboard, cloud backup |
 | **Kafe / Coffee shop** | KDS demo | Pro | KDS, analytics, multi-terminal |
 | **Toko / Minimarket** | Inventory + multi-terminal | Pro | Multi-terminal, stock visibility (warehouse workspaces need Premium) |
 | **Salon / Laundry** | Staff & receipt management | Plus/Pro | Staff management, product bundles |
@@ -449,15 +455,15 @@ A **hardware-fingerprint trial lock** prevents trial reset abuse by limiting one
 Create dedicated landing pages per vertical — higher-converting than a generic pricing page:
 - `/untuk-kafe` — leads with KDS demo video → Pro trial CTA
 - `/untuk-minimarket` — leads with inventory + multi-terminal → Pro trial CTA
-- `/untuk-warung` — leads with QRIS + daily summary → Plus CTA
+- `/untuk-warung` — leads with daily summary + cloud backup → Plus CTA
 - `/untuk-restoran` — leads with loyalty + automation → Premium CTA
 
 ### Vertical-Specific Bundles (Month 3-6)
 | Bundle | Target | Included Features | Discount |
 |--------|--------|-------------------|----------|
-| **Restaurant Starter** | Cafes, warung | POS + KDS + basic inventory | 10% off vs à la carte |
-| **Retail Pro** | Toko, minimarket | POS + advanced inventory + loyalty | 10% off vs à la carte |
-| **Service Business** | Salons, repair shops | POS + staff management + receipts | 10% off vs à la carte |
+| **Restaurant Starter** | Cafes, warung | POS + KDS + basic inventory | Bundle price (yearly = 10× monthly) |
+| **Retail Pro** | Toko, minimarket | POS + advanced inventory + loyalty | Bundle price (yearly = 10× monthly) |
+| **Service Business** | Salons, repair shops | POS + staff management + receipts | Bundle price (yearly = 10× monthly) |
 
 - Available as add-ons within existing tiers
 - Custom bundles for Enterprise customers
@@ -473,7 +479,6 @@ Create dedicated landing pages per vertical — higher-converting than a generic
 | Condition | Trigger message |
 | :--- | :--- |
 | User views sales history older than 3 months | Blurred preview: *"Lihat riwayat lebih dari 3 bulan — upgrade ke Plus"* |
-| User attempts to set up QRIS | *"Aktifkan QRIS — terima pembayaran digital. Upgrade ke Plus"* |
 | Second staff member tries to log in | *"Tambah anggota tim — upgrade ke Plus, hingga 5 staff"* |
 
 ### Plus → Pro Triggers
@@ -534,7 +539,7 @@ Create dedicated landing pages per vertical — higher-converting than a generic
 | `apps/license-server/pb_schema.json` | Schema select values | free, plus, pro, premium, enterprise |
 | `apps/license-server/renew.go` | Offline renewal expiry | free +100y, plus/pro/premium +1y, enterprise +3y |
 | `website/src/content/pricing/{en,id}.ts` | Live pricing pages | **DONE (2026-08-17)** — free/plus/pro/premium/enterprise, new USD & IDR prices, annual default + "2 months free", ⭐ Pro badge, full §3 matrix |
-| `apps/license-server` `PADDLE_PRICE_TIERS` (env) | Live billing map | **DONE (2026-08-31)** — all six sandbox prices catalogued (Plus/Pro/Premium × monthly/yearly, see `docs/operations/go-live-checklist.md`); bundle + Pro A/B variant still placeholder |
+| `apps/license-server` `PADDLE_PRICE_TIERS` (env) | Live billing map | **NOT DONE** — six sandbox *products* catalogued (Plus/Pro/Premium × monthly/yearly); the `pro_…` ids are product ids, not `pri_…` price ids, and must not be pasted into this map. Copy real price ids from Catalog → Products → Prices at Paddle enablement; until then checkout fails safe |
 | `apps/license-server` `MIDTRANS_PRICE_TIERS` (env) | Midtrans billing map | Fixed IDR amounts mapped to tier + period + optional bundle; cross-checked against webhook `gross_amount` and `custom_field1`–`custom_field4` (ADR #39 Dev 2–4) |
 | `apps/cloud-server/src/config.rs` → `OZ_ENFORCE_PLANS` (env) | Cloud sync plan-gate switch | Reads `OZ_ENFORCE_PLANS` as an ordinary `env_bool` (`apps/cloud-server/src/config.rs:225`) that **defaults off** (`config.rs:427`), gating the Cloud sync row above: unset → the sync plan gate is OPEN and a free/no-plan tenant is warned (`warn_plan_gating_disabled`), not refused, so enforcement is opt-in |
 
@@ -556,7 +561,7 @@ Create dedicated landing pages per vertical — higher-converting than a generic
 ### Short-Term (Month 1-3)
 10. ✅ **Implement segmented trial strategy** — 14-day Plus trial for general; 14-day Pro for restaurant/cafe; 30-day Pro for enterprise-referral
 11. ✅ **Build vertical landing pages** — `/untuk-kafe`, `/untuk-warung`, `/untuk-minimarket`, `/untuk-restoran` — `VerticalLanding.astro` component with i18n, segmented trial CTAs, bundle paths
-12. ✅ **Implement in-app upgrade triggers** — All 9 triggers wired: TierLockedFeature (analytics, loyalty, daily dashboard, QRIS), quota error banners (staff, location, terminal), proactive alerts at 80% (staff approaching 16/20, location at 2/2)
+12. ✅ **Implement in-app upgrade triggers** — All triggers wired: TierLockedFeature (analytics, loyalty, daily dashboard), quota error banners (staff, location, terminal), proactive alerts at 80% (staff approaching 16/20, location at 2/2)
 13. ✅ **Implement upgrade/downgrade proration** — `paddleUpdate()` in paddle_webhook.go handles tier transitions; Paddle handles proration billing; grace period via `offline_grace_days`
 
 ### Medium-Term (Month 3-6)
@@ -566,7 +571,7 @@ Create dedicated landing pages per vertical — higher-converting than a generic
 17. ✅ **Implement pause subscription feature** — pause/resume endpoints + `paused_at`/`pause_until` fields (C3.3)
 
 ### Long-Term (Month 6-12)
-18. ✅ **A/B test Pro at $7.99 vs $9.99** — Paddle-native A/B testing via `PADDLE_PRICE_TIERS` config; create two Pro prices and let Paddle split traffic
+18. ⏳ **A/B test Pro at $7.99 vs $9.99** — NOT LIVE: no variant price exists on either provider; variant display is suppressed on the Midtrans/ID route until variant pricing is plumbed end-to-end (real Paddle price + a Midtrans variant amount path)
 19. ✅ **Enterprise self-serve trial / Premium store-limit bridge** — `POST /api/v1/license/enterprise-trial` validates approval codes from PocketBase collection, mints 30-day Enterprise trial license key; admin endpoints (`/api/v1/admin/enterprise-codes`) for code generation/listing; `/enterprise-trial` Astro page with EN/ID i18n; `enterprise_self_serve` vertical in `trialSegmentation`
 20. ✅ **Launch add-on marketplace** — addon catalog (4 addons: advanced_analytics, priority_support, extra_storage, custom_hal) with Paddle price IDs; `TenantSubscription::addons()` + `has_addon()` in Rust; `AddonsMarketplace` component with card grid; admin API (`/api/v1/admin/license-addons`) for managing addon purchases on license keys; addons field wired through `SubscriptionCapabilitiesDto` to front-end
 21. ✅ **Build churn prevention automation** — win-back emails (7d + 30d post-expiry), exit survey modal, usage monitoring alerts at 80% limits

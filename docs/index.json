@@ -2066,7 +2066,7 @@
    "path": "docs/guides/user/subscription-tiers.md",
    "class": "claims",
    "title": "Subscription Tiers — Final Decisions",
-   "lines": 940,
+   "lines": 945,
    "headings": [
     "Subscription Tiers — Final Decisions",
     "1. Lineup",
@@ -2422,7 +2422,7 @@
    "path": "docs/operations/go-live-checklist.md",
    "class": "claims",
    "title": "kasir.mu Go-Live — Northflank Env Checklist",
-   "lines": 191,
+   "lines": 192,
    "headings": [
     "kasir.mu Go-Live — Northflank Env Checklist",
     "0. Current state (probed 2026-08-17 against https://license.ozpos.my.id)",

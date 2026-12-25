@@ -43,7 +43,7 @@
 | **Merchant hardware CapEx** | **$0** — Bring Your Own Device (BYOD); runs on existing Windows PCs & laptops (Android in dev) |
 | **Monetization model** | Flat-rate SaaS (Free forever, $4.99 Plus, $9.99 Pro, $39.99 Premium); capacity-gated, zero feature hostage-taking |
 | **Sales commission** | **0%** — we never charge a transaction fee or a cut of merchant turnover |
-| **Payment integrations** | Static and dynamic QRIS on every plan (including Free); Midtrans e-wallet/cards from Plus; Stripe cards from Pro |
+| **Payment integrations** | Static and dynamic QRIS on every plan (including Free); Midtrans e-wallet/cards from Plus (WIP, not yet enforced); Stripe cards from Pro (WIP) |
 | **Network requirement** | **100% offline-capable.** Every transaction, inventory movement, shift, and receipt runs locally |
 | **Core target market** | 64M+ MSMEs across Indonesia and Southeast Asia facing unreliable network infrastructure |
 
@@ -269,17 +269,17 @@ Going up a plan buys **capacity**, never basic operational survival. We never ho
 
 | Plan | IDR / Month | USD / Month | Yearly (2 mo free) USD / IDR | What it includes |
 |---|---:|---:|---:|---|
-| **Free** | Rp 0 | $0 | — | 1 store, 1 register, 3 months history (up to 200 products, 1 staff). Static QRIS. Full offline. Forever. |
-| **Plus** | Rp 49.000 | $4.99 | $49.99 / Rp 500.000 | 1 store, 2 registers, 1 year history, cloud sync, daily sales dashboard, dynamic QRIS. |
-| **Pro** ⭐ | Rp 99.000 | $9.99 | $99.99 / Rp 1.000.000 | 2 stores, 5 registers/store, 2 KDS screens, 5 years history, analytics, Stripe card payments. |
-| **Premium** | Rp 399.000 | $39.99 | $399.99 / Rp 3.999.000 | 5 stores, unlimited registers, **warehouses unlock here**, unlimited history, customer loyalty, custom Lua scripting. |
+| **Free** | Rp 0 | $0 | — | 1 store, 1 register, 3 months history (up to 200 products, 1 staff). Static + dynamic QRIS. Full offline. Forever. |
+| **Plus** | Rp 49.000 | $4.99 | $49.90 / Rp 490.000 | 1 store, 2 registers, 1 year history, cloud sync, daily sales dashboard, Midtrans e-wallet/cards (WIP). |
+| **Pro** ⭐ | Rp 99.000 | $9.99 | $99.90 / Rp 990.000 | 2 stores, 5 registers/store, 2 KDS screens, 5 years history, analytics, Stripe card payments. |
+| **Premium** | Rp 399.000 | $39.99 | $399.90 / Rp 3.990.000 | 5 stores, unlimited registers, **warehouses unlock here**, unlimited history, customer loyalty, custom Lua scripting. |
 | **Enterprise** | Bespoke | Bespoke | Custom | Unlimited scale, **white-label branding**, custom hardware drivers, dedicated SLA, on-premise cloud deployments. |
 
 ```mermaid
 flowchart TD
-    F["<b>1. FREE FOREVER — $0 / mo (Rp 0)</b><br/>• 1 Store · 1 Register · 3 Months History · Up to 200 Products<br/>• 100% Full Offline Operation · Static QRIS · 0% Commission"]
+    F["<b>1. FREE FOREVER — $0 / mo (Rp 0)</b><br/>• 1 Store · 1 Register · 3 Months History · Up to 200 Products<br/>• 100% Full Offline Operation · Static + Dynamic QRIS · 0% Commission"]
     
-    PL["<b>2. PLUS — $4.99 / mo (Rp 49.000)</b><br/>• 1 Store · 2 Registers · 1 Year History · Up to 500 Products<br/>• Automated Cloud Outbox Sync · Dynamic QRIS · Daily Sales Dashboard"]
+    PL["<b>2. PLUS — $4.99 / mo (Rp 49.000)</b><br/>• 1 Store · 2 Registers · 1 Year History · Up to 500 Products<br/>• Automated Cloud Outbox Sync · Daily Sales Dashboard"]
     
     PR["<b>3. PRO (Most Popular) — $9.99 / mo (Rp 99.000)</b><br/>• 2 Stores · 5 Registers / Store · 2 KDS Screens · 5 Years History<br/>• Kitchen Display System (KDS) · Stripe Card Processing · Sales Analytics"]
     

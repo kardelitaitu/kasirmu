@@ -35,8 +35,8 @@ graph TD
 
 | Category / Feature | Free | Plus | Pro ⭐ | Premium | Enterprise |
 | :--- | :---: | :---: | :---: | :---: | :---: |
-| **Pricing & Licensing** | **Rp 0 — free forever** | **Rp 49.000 / mo** (Rp 500.000 / yr) | **Rp 99.000 / mo** (Rp 1.000.000 / yr) | **Rp 399.000 / mo** (Rp 3.999.000 / yr) | **Bespoke Quote** |
-| **USD price** | $0 | $4.99/mo · $49.99/yr | $9.99/mo · $99.99/yr | $39.99/mo · $399.99/yr | Custom |
+| **Pricing & Licensing** | **Rp 0 — free forever** | **Rp 49.000 / mo** (Rp 490.000 / yr) | **Rp 99.000 / mo** (Rp 990.000 / yr) | **Rp 399.000 / mo** (Rp 3.990.000 / yr) | **Bespoke Quote** |
+| **USD price** | $0 | $4.99/mo · $49.90/yr | $9.99/mo · $99.90/yr | $39.99/mo · $399.90/yr | Custom |
 | **Billing Frequency** | Free forever | Monthly / Yearly (2 months free) | Monthly / Yearly (2 months free) | Monthly / Yearly (2 months free) | Annual Contract |
 | **Trial** | — | 14-day Plus trial (general) | 14-day Pro trial (restaurant/cafe); 30-day (enterprise referral) | — | Dedicated Sandbox |
 | **Target Audience** | Warung / kios trying kasir.mu | Single-store shops ready to grow | Cafes, toko, growing multi-store businesses | Multi-store chains needing loyalty & automation | Large Chains & Corporates |
@@ -62,7 +62,7 @@ graph TD
 | **Live Order Simulation Debugger** | 🔒 Disabled | 🔒 Disabled | **✓ Enabled** | **✓ Enabled** | **✓ Enabled** |
 | **Payments & Gateways** | | | | | |
 | **Cash & Manual Split Billing** | ✓ | ✓ | ✓ | ✓ | ✓ |
-| **Integrated Midtrans QRIS** | — | ✓ | ✓ | ✓ | ✓ |
+| **Integrated Midtrans QRIS** | ✓ | ✓ | ✓ | ✓ | ✓ |
 | **Stripe Credit / Debit Cards** | — | — | ✓ | ✓ | ✓ |
 | **Rules & Business Logic** | | | | | |
 | **Standard Tax & Discount Setup** | ✓ | ✓ | ✓ | ✓ | ✓ |
@@ -92,8 +92,8 @@ Unlimited / Unlimited).
 ### 2.2 Tier Details
 
 Trials are **segmented by signup vertical** (no universal Pro trial): general
-signups get a **14-day Plus trial** (exposes QRIS + Daily Sales Dashboard —
-the two hooks that drive Plus conversion); restaurant/cafe signups get a
+signups get a **14-day Plus trial** (exposes Daily Sales Dashboard + cloud sync —
+the hooks that drive Plus conversion); restaurant/cafe signups get a
 **14-day Pro trial** (KDS is the key differentiator); enterprise-referral
 signups get a **30-day Pro trial**. After the trial ends, a clear downgrade
 screen lists exactly what the user loses, with a one-click upgrade path.
@@ -101,20 +101,20 @@ screen lists exactly what the user loses, with a one-click upgrade path.
 #### Free Tier (Free Forever)
 *   **Pricing:** **Rp 0** — free forever (no license key needed; begins at first launch)
 *   **Target Market:** Warung / kios, solo retailers evaluating kasir.mu
-*   **Core Offerings:** 1 store / 1 register / **0 warehouses** / 1 staff, 3-month sales history, offline-first SQLite engine, local HAL peripherals (scanner, printer, drawer), community forum support. QRIS, cloud sync, and the Daily Sales Dashboard are locked with blurred upgrade teasers.
+*   **Core Offerings:** 1 store / 1 register / **0 warehouses** / 1 staff, 3-month sales history, offline-first SQLite engine, local HAL peripherals (scanner, printer, drawer), community forum support. Cloud sync and the Daily Sales Dashboard are locked with blurred upgrade teasers. (Static and dynamic QRIS ship on Free.)
 
 #### Plus Tier (Entry Paid — Daily Sales Dashboard)
-*   **Pricing:** **$4.99/mo · $49.99/yr** (IDR **Rp 49.000/mo · Rp 500.000/yr**; yearly = 2 months free)
+*   **Pricing:** **$4.99/mo · $49.90/yr** (IDR **Rp 49.000/mo · Rp 490.000/yr**; yearly = 2 months free)
 *   **Target Market:** Single-store shops ready to grow from manual to smart operations
 *   **Core Offerings:** 1 store / 2 registers / **0 warehouses** / 5 staff, 1-year sales history, **Daily Sales Dashboard (Laporan Harian)** — the hero feature, Midtrans QRIS payments, PostgreSQL cloud sync, and next-business-day email/chat support. Product bundles included.
 
 #### Pro Tier ⭐ (Most Popular)
-*   **Pricing:** **$9.99/mo · $99.99/yr** (IDR **Rp 99.000/mo · Rp 1.000.000/yr**; yearly = 2 months free; A/B-tested monthly variant at $7.99 / Rp 79.000)
+*   **Pricing:** **$9.99/mo · $99.90/yr** (IDR **Rp 99.000/mo · Rp 990.000/yr**; yearly = 2 months free; A/B variant at $7.99 / Rp 79.000 not live — display suppressed until plumbed end-to-end)
 *   **Target Market:** Cafes, toko, growing businesses ready for full analytics, KDS, and multi-terminal setups
 *   **Core Offerings:** 2 stores / 5 registers per store / **0 warehouses** / 20 staff, 5-year sales history, **reports & analytics**, **Kitchen Display (2 per store)**, Stripe cards + QRIS, multi-store dashboard, multi-warehouse routing, 8h support SLA.
 
 #### Premium Tier (Loyalty & Automation)
-*   **Pricing:** **$39.99/mo · $399.99/yr** (IDR **Rp 399.000/mo · Rp 3.999.000/yr**; yearly = 2 months free)
+*   **Pricing:** **$39.99/mo · $399.90/yr** (IDR **Rp 399.000/mo · Rp 3.990.000/yr**; yearly = 2 months free)
 *   **Target Market:** Multi-store chains needing loyalty, automation, and unlimited registers/warehouses
 *   **Core Offerings:** 5 stores / unlimited registers & warehouses / 50 staff, unlimited sales history, **loyalty program (points & tiers)**, Lua scripting engine, scheduled report emails, priority 1h (24/7) support, multi-warehouse fallback.
 
@@ -181,7 +181,7 @@ gantt
 
 ## 5. Financial Projections (Conservative 5-Year Forecast)
 
-Based on conservative customer acquisition projections across major Indonesian tier-1 and tier-2 cities under the approved 5-tier model (annual IDR rates: Plus Rp 500.000, Pro Rp 1.000.000, Premium Rp 3.999.000; Free generates no revenue).
+Based on conservative customer acquisition projections across major Indonesian tier-1 and tier-2 cities under the approved 5-tier model (annual IDR rates: Plus Rp 490.000, Pro Rp 990.000, Premium Rp 3.990.000; Free generates no revenue; totals below are rounded approximations).
 
 | Metric | Year 1 | Year 2 | Year 3 | Year 4 | Year 5 |
 | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -189,9 +189,9 @@ Based on conservative customer acquisition projections across major Indonesian t
 | **Active Pro Subscribers** | 200 | 300 | 450 | 650 | 900 |
 | **Active Premium Subscribers** | 50 | 100 | 200 | 350 | 500 |
 | **Active Enterprise Contracts** | 0 | 5 | 10 | 15 | 25 |
-| **Plus Revenue (Rp 500.000/yr)** | IDR 75.000.000 | IDR 150.000.000 | IDR 300.000.000 | IDR 500.000.000 | IDR 750.000.000 |
-| **Pro Revenue (Rp 1.000.000/yr)** | IDR 200.000.000 | IDR 300.000.000 | IDR 450.000.000 | IDR 650.000.000 | IDR 900.000.000 |
-| **Premium Revenue (Rp 3.999.000/yr)** | IDR 200.000.000 | IDR 400.000.000 | IDR 800.000.000 | IDR 1.400.000.000 | IDR 2.000.000.000 |
+| **Plus Revenue (Rp 490.000/yr)** | IDR 75.000.000 | IDR 150.000.000 | IDR 300.000.000 | IDR 500.000.000 | IDR 750.000.000 |
+| **Pro Revenue (Rp 990.000/yr)** | IDR 200.000.000 | IDR 300.000.000 | IDR 450.000.000 | IDR 650.000.000 | IDR 900.000.000 |
+| **Premium Revenue (Rp 3.990.000/yr)** | IDR 200.000.000 | IDR 400.000.000 | IDR 800.000.000 | IDR 1.400.000.000 | IDR 2.000.000.000 |
 | **Enterprise Revenue (50jt avg.)** | IDR 0 | IDR 250.000.000 | IDR 500.000.000 | IDR 750.000.000 | IDR 1.250.000.000 |
 | **Total Annual Revenue** | **IDR 475.000.000** | **IDR 1.100.000.000** | **IDR 2.050.000.000** | **IDR 3.300.000.000** | **IDR 4.900.000.000** |
 
