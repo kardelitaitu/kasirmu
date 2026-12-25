@@ -487,23 +487,29 @@ fn dispatch_uses_stock_crdt_for_stock_movement() {
 
 #[test]
 fn dispatch_fallback_to_lww_for_unknown_action() {
+    // G3.2: not LWW any more — an unknown action never wins, so the
+    // local item is preserved whichever side is newer (see the tie
+    // case below, where LWW crowned the remote).
     let local = make_item("2025-06-01T12:00:00.000Z", "unknown.action");
     let remote = make_item("2025-06-01T10:00:00.000Z", "unknown.action");
     let resolved = resolve_conflict(&local, &remote);
     assert_eq!(
         resolved.winner.id, local.id,
-        "unknown action should fall back to created_at LWW"
+        "unknown action must preserve the local item"
     );
 }
 
 #[test]
-fn dispatch_fallback_remote_wins_on_tie() {
+fn dispatch_unknown_never_wins_even_on_tie() {
+    // G3.2 inverted this pin: the fallback tie used to crown the
+    // remote (server-authoritative), marking the local row resolved
+    // behind an action this build does not implement.
     let local = make_item("2025-06-01T12:00:00.000Z", "mystery.op");
     let remote = make_item("2025-06-01T12:00:00.000Z", "mystery.op");
     let resolved = resolve_conflict(&local, &remote);
     assert_eq!(
-        resolved.winner.id, remote.id,
-        "unknown action tie → remote wins (server-authoritative)"
+        resolved.winner.id, local.id,
+        "unknown action tie → local preserved, never a remote win"
     );
 }
 
@@ -1133,8 +1139,9 @@ fn dispatch_is_keyed_on_the_local_action_only() {
     );
     assert_eq!(resolve_conflict(&local, &remote).winner.id, local.id);
 
-    // Same pair, actions swapped: version LWW, remote v99 wins despite
-    // its unknown action and older timestamp.
+    // Same pair, actions swapped: G3.2 overrides the version compare —
+    // the remote's unknown action can never win, however high its
+    // version, so the local item is preserved.
     let local = item_with_payload(
         "2025-06-01T12:00:00.000Z",
         "product.updated",
@@ -1145,7 +1152,7 @@ fn dispatch_is_keyed_on_the_local_action_only() {
         "unknown.action",
         r#"{"version":99}"#,
     );
-    assert_eq!(resolve_conflict(&local, &remote).winner.id, remote.id);
+    assert_eq!(resolve_conflict(&local, &remote).winner.id, local.id);
 
     // Local stock action merges whatever the remote payload is.
     let local = item_with_payload(

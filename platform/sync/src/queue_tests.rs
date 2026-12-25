@@ -859,13 +859,19 @@ fn apply_remote_stock_adjustment() {
 }
 
 #[test]
-fn apply_remote_unknown_action_is_noop() {
+fn apply_remote_unknown_action_refuses() {
+    // G3.2 inverted this pin: log-and-skip returned Ok for an effect
+    // that never happened. The legacy dispatcher now refuses exactly
+    // like the atomic path, so no caller can receipt the loss.
     let store_conn = migrations::fresh_db();
     let store = setup_store(&store_conn);
     let queue = SyncQueue::new();
     let remote = OfflineQueueItem::new("unknown.action", r#"{"data":"test"}"#);
     let result = queue.apply_remote(&store, &remote);
-    assert!(result.is_ok(), "unknown action should not error");
+    assert!(
+        result.is_err(),
+        "unknown action must refuse, not log-and-skip"
+    );
     let all = store.list_all_offline().unwrap();
     assert!(all.is_empty(), "no queue items should be created");
 }

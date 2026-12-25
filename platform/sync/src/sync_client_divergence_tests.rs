@@ -232,6 +232,30 @@ fn adr21_conflict_consumers_diverge_per_class() {
             "UNDECIDED: consumer 1 leaves the local row synced for {}",
             c.label
         );
+        // G3.2 DECIDED consumer 2 for the unknown-action rows: preserve
+        // the local item pending and quarantine the unknown remote,
+        // instead of resolving behind it. Consumer 1 (the frozen core
+        // sync_client, G3.6) still crowns the server copy.
+        let unknown_row = c.label.starts_with("star fallback");
+        if unknown_row {
+            assert_eq!(
+                two.local_status,
+                OfflineQueueStatus::Pending,
+                "G3.2: consumer 2 preserves the local row pending for {}",
+                c.label
+            );
+            assert_eq!(
+                two.pending, 1,
+                "G3.2: the preserved local row is the pending row for {}",
+                c.label
+            );
+            assert_eq!(
+                two.conflict_count, 0,
+                "G3.2: no resolved-conflict marker is written for {}",
+                c.label
+            );
+            continue;
+        }
         assert_eq!(
             two.local_status, one.local_status,
             "UNDECIDED: row state agrees for {} - the disagreement is in the tag and the payload, not the status",

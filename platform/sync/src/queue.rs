@@ -394,6 +394,32 @@ impl SyncQueue {
         local: &OfflineQueueItem,
         server_item: &OfflineQueueItem,
     ) -> Result<(), CoreError> {
+        // G3.2 preserve-and-quarantine: a conflict involving an action
+        // this build does not know is not resolved at all. The local
+        // item stays pending (its effect is neither applied over nor
+        // marked synced behind an unknown winner), and an unknown
+        // SERVER item dead-letters where an operator can requeue it
+        // after upgrading. An unknown LOCAL item is already visible as
+        // its own pending row; nothing is quarantined on its behalf.
+        if !crate::conflict::is_known_sync_action(&local.action)
+            || !crate::conflict::is_known_sync_action(&server_item.action)
+        {
+            tracing::warn!(
+                local_action = %local.action,
+                remote_action = %server_item.action,
+                "push conflict involves an unknown action; preserving the local item pending"
+            );
+            if !crate::conflict::is_known_sync_action(&server_item.action) {
+                store.record_remote_failure(
+                    &server_item.id,
+                    &server_item.action,
+                    &server_item.payload,
+                    &format!("unsupported remote sync action: {}", server_item.action),
+                    1,
+                )?;
+            }
+            return Ok(());
+        }
         let resolved = crate::conflict::resolve_conflict(local, server_item);
         self.apply_resolution(store, &resolved)
     }
@@ -1278,11 +1304,14 @@ impl SyncQueue {
                 }
                 Ok(())
             }
-            // Unsupported action — log and skip.
-            _ => {
-                tracing::warn!(action = %item.action, "unsupported remote sync action");
-                Ok(())
-            }
+            // Unsupported action — a permanent refusal, exactly like
+            // the atomic dispatcher's default arm (G3.2). Log-and-skip
+            // returned Ok for an effect that never happened, and a
+            // caller receipting on that Ok lost the item silently.
+            _ => Err(CoreError::Validation {
+                field: "action",
+                message: format!("unsupported remote sync action: {}", item.action),
+            }),
         }
     }
 }

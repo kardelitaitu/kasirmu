@@ -357,6 +357,29 @@ pub fn resolve_stock_crdt(local: &OfflineQueueItem, remote: &OfflineQueueItem) -
 
 // ── Dispatch ─────────────────────────────────────────────────────────
 
+/// Whether this build knows an action well enough to let it win a
+/// conflict (G3.2): the ADR-21 dispatched families plus the exact
+/// actions the pull appliers implement (`finalize_sale`,
+/// `payment.recorded` have appliers but no dispatch family and keep
+/// created-at LWW). Anything else is unknown — from a newer client, a
+/// rename, or corruption — and must quarantine, never win.
+pub fn is_known_sync_action(action: &str) -> bool {
+    action.starts_with("sale.")
+        || action.starts_with("stock.")
+        || action.starts_with("product.")
+        || action.starts_with("category.")
+        || action.starts_with("tax.")
+        || action.starts_with("user.")
+        || action.starts_with("staff.")
+        || action.starts_with("setting.")
+        || action.starts_with("settings.")
+        || action.starts_with("preference.")
+        || matches!(
+            action,
+            "complete_sale" | "void_sale" | "refund_sale" | "finalize_sale" | "payment.recorded"
+        )
+}
+
 /// Resolve a conflict between a local and remote offline queue item.
 ///
 /// Dispatches to the appropriate strategy based on the action prefix
@@ -369,6 +392,18 @@ pub fn resolve_stock_crdt(local: &OfflineQueueItem, remote: &OfflineQueueItem) -
 /// | `stock.*` | CRDT merge | Both deltas preserved |
 /// | `*` (fallback) | Created-at LWW | Later `created_at` wins |
 pub fn resolve_conflict(local: &OfflineQueueItem, remote: &OfflineQueueItem) -> ResolvedItem {
+    // G3.2: an unknown action never wins. Whichever side carries it,
+    // the local item is the winner on paper — `apply_push_conflict`
+    // turns that into preserve-and-quarantine (local stays pending,
+    // the unknown remote dead-letters) rather than marking anything
+    // resolved behind an action this build does not implement.
+    if !is_known_sync_action(&local.action) || !is_known_sync_action(&remote.action) {
+        return ResolvedItem {
+            local: Some(local.clone()),
+            remote: Some(remote.clone()),
+            winner: local.clone(),
+        };
+    }
     let action = local.action.as_str();
 
     if action.starts_with("sale.")
