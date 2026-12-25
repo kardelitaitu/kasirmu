@@ -53,20 +53,32 @@ pub(super) fn enqueue_origin(conn: &rusqlite::Connection) -> Result<Option<Strin
     crate::settings::Settings::get_sync_terminal_id(conn)
 }
 
-/// Decode a currency's raw bytes for a sync payload.
+/// Canonicalise a currency's raw bytes for a sync payload.
 ///
-/// The outbox payload is JSON the pull side parses, so a non-UTF-8 currency
-/// must be a hard error here (the same rejection `create_refund` performs
-/// before it writes the row) rather than a payload the applier dead-letters
-/// after the refund has already committed locally.
-pub(super) fn currency_str<'a>(
-    currency: &'a crate::money::Currency,
+/// `Currency`'s bytes are pub, so a caller can mint `Currency(*b"usd")`
+/// bypassing `FromStr` normalisation; `create_refund` canonicalises
+/// what it compares, sums, and stores (`fc7ed67f6`), and the outbox
+/// payload must carry that same canonical code rather than the
+/// caller's spelling verbatim. Garbage bytes have no canonical code:
+/// they are a hard error here (the same rejection `create_refund`
+/// performs before it writes the row) rather than a payload the
+/// applier dead-letters after the refund has already committed
+/// locally.
+pub(super) fn currency_str(
+    currency: &crate::money::Currency,
     field: &'static str,
-) -> Result<&'a str, CoreError> {
-    std::str::from_utf8(&currency.0).map_err(|e| CoreError::Validation {
-        field,
-        message: format!("invalid UTF-8 in currency bytes: {e}"),
-    })
+) -> Result<String, CoreError> {
+    std::str::from_utf8(&currency.0)
+        .ok()
+        .and_then(|raw| raw.trim().parse::<crate::money::Currency>().ok())
+        .map(|canonical| canonical.to_string())
+        .ok_or_else(|| CoreError::Validation {
+            field,
+            message: format!(
+                "currency bytes {:?} are not an ISO-4217 code",
+                String::from_utf8_lossy(&currency.0)
+            ),
+        })
 }
 
 /// Run a single-row observability query whose "no rows" answer is normal.

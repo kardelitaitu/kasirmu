@@ -2627,6 +2627,59 @@ fn committed_refund_writes_one_refund_sale_outbox_row() {
     );
 }
 
+/// `fc7ed67f6` canonicalised what `create_refund` compares, sums, and
+/// stores, but the outbox producer still copied the caller's currency
+/// bytes verbatim: a refund minted `Currency(*b"usd")` stored `USD`
+/// locally and pushed `usd` to every other terminal. The payload is
+/// the producer's contract, so header and line currencies leave
+/// canonical regardless of the spelling they arrived in.
+#[test]
+fn refund_outbox_payload_carries_canonical_currency() {
+    let conn = fresh();
+    seed_completed_sale(&conn);
+    let s = store(&conn);
+
+    let spelled = |minor: i64, code: [u8; 3]| Money {
+        minor_units: minor,
+        currency: Currency(code),
+    };
+    let line = RefundLine::new(
+        "ref-sl-1",
+        "COFFEE",
+        1,
+        spelled(350, *b"UsD"),
+        spelled(350, *b"uSd"),
+    );
+    let refund = Refund::new(
+        "ref-sale-1",
+        spelled(350, *b"usd"),
+        "variant",
+        "",
+        "user-1",
+        vec![line],
+    );
+    s.create_refund(&refund).unwrap();
+
+    let payload: String = conn
+        .query_row(
+            "SELECT payload FROM offline_queue WHERE action = 'refund_sale'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let v: serde_json::Value = serde_json::from_str(&payload).unwrap();
+    assert_eq!(
+        v["currency"],
+        serde_json::json!("USD"),
+        "header currency leaves canonical, not as the caller spelled it"
+    );
+    assert_eq!(
+        v["lines"][0]["currency"],
+        serde_json::json!("USD"),
+        "line currency leaves canonical, not as the caller spelled it"
+    );
+}
+
 /// The rollback proof, and it is only possible because the enqueue sits BEFORE
 /// the stock credit: a refund line absent from `deduction_locations` fails the
 /// credit pass, the whole transaction rolls back, and the queue row already
