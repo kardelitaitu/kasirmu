@@ -323,6 +323,33 @@ describe('SignupForm — region selector', () => {
     }
   });
 
+  it('defaults to Indonesia on the id locale when no region is saved', async () => {
+    const { container, root } = await renderSignupForm('id');
+    try {
+      const regionBtn = Array.from(container.querySelectorAll('button')).find(
+        (b) => b.textContent?.trim() === 'Indonesia',
+      );
+      expect(regionBtn).toBeDefined();
+    } finally {
+      act(() => root.unmount());
+      container.remove();
+    }
+  });
+
+  it('saved global region wins over the id locale default', async () => {
+    localStorage.setItem('oz_region', 'global');
+    const { container, root } = await renderSignupForm('id');
+    try {
+      const regionBtn = Array.from(container.querySelectorAll('button')).find(
+        (b) => b.textContent?.trim() === 'Global',
+      );
+      expect(regionBtn).toBeDefined();
+    } finally {
+      act(() => root.unmount());
+      container.remove();
+    }
+  });
+
   it('reads saved region from localStorage on mount', async () => {
     localStorage.setItem('oz_region', 'id');
     const { container, root } = await renderSignupForm('en');

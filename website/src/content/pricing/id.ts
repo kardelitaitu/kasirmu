@@ -103,7 +103,7 @@ export const pricing: PricingTier[] = [
       { label: '2 Layar Dapur (KDS)', included: true },
       { label: 'Laporan & analitik', included: true },
       { label: 'Memo', included: true },
-      { label: 'Gateway Stripe', included: true },
+      { label: 'Gateway Stripe (WIP)', included: true },
       { label: 'Sinkron cloud', included: true },
     ],
   },

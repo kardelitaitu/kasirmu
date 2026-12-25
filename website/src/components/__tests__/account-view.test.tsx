@@ -556,8 +556,37 @@ describe('AccountView — subscription display', () => {
     try {
       // IDR yearly Plus price from pricing/id.ts.
       assertText(container, 'Rp 490.000');
+      // Period suffix stays in the page locale, money follows provider.
+      assertText(container, '/year');
+      assertNoText(container, '/tahun');
       assertNoText(container, '$4.99');
       assertNoText(container, '$49.90');
+    } finally {
+      act(() => root.unmount());
+      container.remove();
+    }
+  });
+
+  it('shows USD prices when the saved region is global even on the id-locale page', async () => {
+    // Mirror direction: id locale + stored global region routes through
+    // Paddle (USD), so displayed money must be USD with the id period
+    // suffix — never Rp the buyer will not be charged.
+    localStorage.setItem('oz_region', 'global');
+    sessionStorage.setItem('oz_session', 'tok-region-global-prices');
+    paddle.isPlaceholderPriceId.mockReturnValue(false); // real catalog
+    mockFetch((url) => {
+      if (url.includes('/devices')) return okJson({ devices: [] });
+      return okJson({
+        tenant: { email: 'test@example.com', emailVerified: true, status: 'active' },
+        license: { key: 'OZ-TEST-0001', tierKey: 'free', status: 'active', expiresAt: '2027-01-01' },
+        subscription: null,
+      });
+    });
+    const { container, root } = await renderAccount('id');
+    try {
+      assertText(container, '$49.90');
+      assertText(container, '/tahun');
+      assertNoText(container, 'Rp 490.000');
     } finally {
       act(() => root.unmount());
       container.remove();

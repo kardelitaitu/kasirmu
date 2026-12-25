@@ -124,8 +124,10 @@ describe('AccountView bundle upgrade', () => {
     stubMe({ tierKey: 'plus', status: 'active' });
     const { container, root } = await renderAccount('id');
     try {
+      // Money follows provider (IDR), label/period stay in page locale.
       assertText(container, 'Paket Restaurant Starter');
       assertText(container, 'Rp 750.000');
+      assertText(container, '/tahun');
 
       const button = container.querySelector('[data-testid="account-bundle-upgrade"] button');
       expect(button).not.toBeNull();
@@ -194,8 +196,10 @@ describe('AccountView bundle upgrade', () => {
     stubMe({ tierKey: 'plus', status: 'active' });
     const { container, root } = await renderAccount('en');
     try {
-      assertText(container, 'Paket Restaurant Starter');
+      // Money follows provider (IDR), label/period stay in page locale.
+      assertText(container, 'Restaurant Starter bundle');
       assertText(container, 'Rp 750.000');
+      assertText(container, '/year');
       assertNoText(container, '$79.90');
     } finally {
       act(() => root.unmount());

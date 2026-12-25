@@ -679,14 +679,25 @@ export default function AccountView({ locale, labels }: Props) {
   // MIDTRANS_PRICE_TIERS map), so Paddle price ids don't gate it; other
   // markets need a real, non-placeholder Paddle price. useMidtrans is the
   // region-derived state (see state init) — do not redeclare it here.
-  // The pricing source follows the payment provider: when useMidtrans is true
-  // the checkout goes through Midtrans (IDR) so the displayed prices must
-  // match — use the id pricing content, not the URL locale.
-  const subscribable = (pricingFor(useMidtrans ? 'id' : locale) ?? [])
+  // Money follows the payment provider, copy follows the page locale
+  // (same merge as PricingGrid): Midtrans charges IDR, Paddle USD, so the
+  // price + priceId merge in from the provider catalogue by tierKey while
+  // name and period suffix stay in the locale. Keying the whole catalogue
+  // on locale showed Rp on /id/account for a stored-global buyer Paddle
+  // would charge in USD once real pri_ ids land.
+  const providerTiers = pricingFor(useMidtrans ? 'id' : 'en') ?? [];
+  const subscribable = (pricingFor(locale) ?? [])
     .filter((tier) => tier.tierKey === 'plus' || tier.tierKey === 'pro' || tier.tierKey === 'premium')
     .map((tier) => {
       const yearly = tier.prices.yearly;
-      return { tierKey: tier.tierKey, name: tier.name, price: yearly.price, period: yearly.period, priceId: yearly.priceId ?? '' };
+      const providerYearly = providerTiers.find((t) => t.tierKey === tier.tierKey)?.prices.yearly;
+      return {
+        tierKey: tier.tierKey,
+        name: tier.name,
+        price: providerYearly?.price ?? yearly.price,
+        period: yearly.period,
+        priceId: providerYearly?.priceId ?? '',
+      };
     })
     .filter((plan) => (useMidtrans ? true : plan.priceId && !isPlaceholderPriceId(plan.priceId)));
 
@@ -700,9 +711,19 @@ export default function AccountView({ locale, labels }: Props) {
   // the subscribe section hides placeholder plans.
   // WIP: bundle checkout needs a real Paddle bundle price id (currently
   // pri_placeholder_plus_bundle_*) — the card stays hidden until then.
-  // Pricing source follows the payment provider, same as the subscribe
-  // section: Midtrans (useMidtrans) bills in IDR, so show the id pricing.
-  const plusBundle = (pricingFor(useMidtrans ? 'id' : locale) ?? []).find((tier) => tier.tierKey === 'plus')?.bundle;
+  // Bundle money follows the provider too; label/note stay locale copy.
+  const localeBundle = (pricingFor(locale) ?? []).find((tier) => tier.tierKey === 'plus')?.bundle;
+  const providerBundle = providerTiers.find((tier) => tier.tierKey === 'plus')?.bundle;
+  const plusBundle =
+    localeBundle && providerBundle
+      ? {
+          ...localeBundle,
+          prices: {
+            monthly: { ...localeBundle.prices.monthly, price: providerBundle.prices.monthly.price, priceId: providerBundle.prices.monthly.priceId },
+            yearly: { ...localeBundle.prices.yearly, price: providerBundle.prices.yearly.price, priceId: providerBundle.prices.yearly.priceId },
+          },
+        }
+      : localeBundle;
   const bundleYearly = plusBundle?.prices.yearly;
   const bundleCheckoutAvailable =
     Boolean(plusBundle) &&

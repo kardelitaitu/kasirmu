@@ -91,7 +91,7 @@ export const pricing: PricingTier[] = [
       { label: '2 Kitchen Display', included: true },
       { label: 'Reports & analytics', included: true },
       { label: 'Memo', included: true },
-      { label: 'Stripe gateway', included: true },
+      { label: 'Stripe gateway (WIP)', included: true },
       { label: 'Cloud sync', included: true },
     ],
   },

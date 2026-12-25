@@ -51,7 +51,12 @@ export default function PasswordStrength({ labels, password }: Props) {
 
   let labelKey: string;
   let color = 'var(--callout-danger)';
-  if (minLenOk) {
+  if (password === '') {
+    // Untouched field: state the requirement neutrally instead of reading
+    // as an error ("Too short") before the user has typed anything.
+    labelKey = t(labels, 'password.minLength');
+    color = 'var(--color-muted)';
+  } else if (minLenOk) {
     if (classes < passwordMinClasses) {
       labelKey = t(labels, 'password.strengthWeak');
     } else if (classes === passwordMinClasses) {
@@ -87,7 +92,7 @@ export default function PasswordStrength({ labels, password }: Props) {
       </div>
       <p className="text-xs text-muted">
         {labelKey}
-        {!minLenOk && <span> — {t(labels, 'password.minLength')}</span>}
+        {password !== '' && !minLenOk && <span> — {t(labels, 'password.minLength')}</span>}
       </p>
       <p className="text-xs text-muted">{t(labels, 'password.hint')}</p>
     </div>

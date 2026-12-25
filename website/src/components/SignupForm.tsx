@@ -106,7 +106,9 @@ export default function SignupForm({ locale, labels }: Props) {
   const [step, setStep] = useState<Step>('form');
   const [email, setEmail] = useState('');
   const [emailTouched, setEmailTouched] = useState(false);
-  const [region, setRegionState] = useState<Region>('global');
+  // Default follows the page locale like pricing display (id -> Indonesia);
+  // a stored region still wins via the effect below.
+  const [region, setRegionState] = useState<Region>(locale === 'id' ? 'id' : 'global');
   // Read the persisted choice after hydration to avoid SSR/client mismatch.
   // Through the region owner rather than localStorage directly: `oz_region` is
   // spelled in lib/region.ts and nowhere else, so this read cannot name a

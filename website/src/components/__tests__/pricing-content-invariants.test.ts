@@ -276,12 +276,19 @@ describe('tier shape invariants', () => {
     ];
     expect(idLabels).toContain('Ruang kerja gudang');
     expect(idLabels).toContain('Layar Dapur (KDS)');
-    expect(idLabels).toContain('Gateway Stripe');
+    expect(idLabels).toContain('Gateway Stripe (WIP)');
     expect(idLabels).toContain('Memo');
     expect(idLabels).toContain('2 register');
     expect(idLabels.some((label) => /workspace/i.test(label))).toBe(false);
     expect(idLabels.some((label) => /display dapur/i.test(label))).toBe(false);
     expect(idLabels.some((label) => /^kartu stripe$/i.test(label))).toBe(false);
+  });
+
+  it('qualifies the Stripe card bullet as WIP in both locales, like the table row', () => {
+    const enPro = pricingFor('en').find((tier) => tier.tierKey === 'pro');
+    const idPro = pricingFor('id').find((tier) => tier.tierKey === 'pro');
+    expect(enPro?.features.map((f) => f.label)).toContain('Stripe gateway (WIP)');
+    expect(idPro?.features.map((f) => f.label)).toContain('Gateway Stripe (WIP)');
   });
 
   it('spells whitelabel the same way on every id surface', () => {
