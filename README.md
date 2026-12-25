@@ -51,12 +51,12 @@
 
 | Dimension | Specification | Reference |
 |---|---|---|
-| **Codebase size** | **1,584,769 lines of code** across **5,062 files** (`stats.json`, the generator's own output; re-run [`scripts/dev/stats.ps1`](./scripts/dev/stats.ps1) whenever the figure matters — `git ls-files | wc -l` → 5,727 tracked files) | [`stats.json`](./stats.json) |
+| **Codebase size** | **1,584,769 lines of code** across **5,062 files** (`stats.json`, the generator's own output; re-run [`scripts/dev/stats.ps1`](./scripts/dev/stats.ps1) whenever the figure matters — `git ls-files | wc -l` → 5,986 tracked files (re-derived 2026-12-25)) | [`stats.json`](./stats.json) |
 | **Core technology stack** | Native Rust backend + Tauri v2 native shell + React 18 / TypeScript frontend | [`README-technical.md`](./README-technical.md) |
 | **Local database** | SQLite (rusqlite WAL mode) on each terminal; zero server round-trips during checkout | [`docs/architecture/`](./docs/architecture/) |
 | **Cloud database** | PostgreSQL sync receiver with asynchronous outbox delta replication | [`crates/kasirmu-core/`](./crates/kasirmu-core/) |
 | **Test coverage** | **73.9% measured Rust workspace line coverage** (99.4% in `foundation`, 83.8% in `kasirmu-core`) | [`scripts/coverage-floors.json`](./scripts/coverage-floors.json) |
-| **Automated test suite** | **11,960 Rust `#[test]`/`#[tokio::test]` attributes** and **845 frontend test files** | [`README-technical.md`](./README-technical.md) |
+| **Automated test suite** | **12,762 Rust `#[test]`/`#[tokio::test]` attributes** and **910 frontend test files** | [`README-technical.md`](./README-technical.md) |
 | **Test code volume** | **607,124 lines of test code** across Rust `*_tests.rs` / `tests/`, `ui/src/**/*.test.ts(x)`, `ui/e2e/` specs and `website/src/**/*.test.ts(x)` — **57.1%** of tracked `.rs`/`.ts(x)` lines (re-derived 2026-12-22; the commands are in §2) | [`README-technical.md`](./README-technical.md) |
 | **Development model** | **Solo developer — 95% of code authored and verified with AI** | [Section 4 below](#4-engineering-scale--the-ai-native-development-model) |
 | **Current release** | **v0.0.43** (phases 1–7 of the 20-phase roadmap delivered) | [Status below](#6-20-phase-strategic-platform-roadmap) |
@@ -168,8 +168,8 @@ A point-of-sale system sits directly between a merchant and their revenue. It ca
 3. **Transactional ACID guarantees:** Every inventory movement, refund, and shift closure executes within an explicit `rusqlite` database transaction. Write-ahead logging (WAL) prevents corruption even if power is cut mid-transaction.
 4. **Tested like mission-critical software:**
    - **73.9% measured Rust workspace line coverage** (reaching **99.4%** in `foundation` and **83.8%** in `kasirmu-core`).
-   - **11,960 Rust unit and integration test functions** (`#[test]` / `#[tokio::test]`) across the tracked tree — **10,048** `#[test]` plus **1,912** `#[tokio::test]` (re-measured 2026-12-22 with `git grep -hE '#\[(test|tokio::test)\]' -- '*.rs' | wc -l`, which reads the tracked tree only).
-   - **845 frontend test files** in Vitest (`.test.*` under `ui/src`, of which 0 are `.spec.*`; re-measured 2026-12-22 with `git ls-files 'ui/src/**' | grep -E '\.test\.(ts|tsx)$' | wc -l`). The 105 Playwright specs live under `ui/e2e/` and are not in that count.
+   - **12,762 Rust unit and integration test functions** (`#[test]` / `#[tokio::test]`) across the tracked tree — **10,706** `#[test]` plus **2,056** `#[tokio::test]` (re-measured 2026-12-25 with `git grep -hE '#\[(test|tokio::test)\]' -- '*.rs' | wc -l`, which reads the tracked tree only).
+   - **910 frontend test files** in Vitest (`.test.*` under `ui/src`, of which 0 are `.spec.*`; re-measured 2026-12-25 with `git ls-files 'ui/src/**' | grep -E '\.test\.(ts|tsx)$' | wc -l`). The 105 Playwright specs live under `ui/e2e/` and are not in that count.
    - **607,124 lines of test code — 57.1%** of every tracked `.rs` / `.ts` / `.tsx` line; the rest of the codebase is not test code. Re-derived 2026-12-22 (four commands, summed): `git ls-files '*.rs' | grep -E '(_tests\.rs$|/tests/)' | xargs cat | wc -l` → 320,352 · `git ls-files 'ui/src/**' | grep -E '\.test\.(ts|tsx)$' | xargs cat | wc -l` → 252,773 · `git ls-files 'ui/e2e/**' | grep -E '\.spec\.' | xargs cat | wc -l` → 14,480 · `git ls-files 'website/src/**' | grep -E '\.test\.(ts|tsx)$' | xargs cat | wc -l` → 19,519.
 5. **Universal Hardware Abstraction Layer (HAL):** Vendor-independent driver traits for printers, scanners, cash drawers, scales, customer displays, and payment terminals—backed by mock implementations that allow 100% CI testing without physical hardware.
 6. **Deterministic offline conflict resolution:**
@@ -216,7 +216,7 @@ The entire platform was architected, engineered, and maintained by a **solo deve
    ┌────────────────────────────────────────────────────────┐
    │         Autonomous AI Engineering Agents               │
    │  • 1.58M+ lines of verified code                       │
-   │  • 11,960 automated Rust tests                        │
+   │  • 12,762 automated Rust tests                        │
    │  • Cross-platform desktop (Windows/Linux) & tablet     │
    │  • 14 modular business domains & HAL hardware drivers  │
    └────────────────────────────────────────────────────────┘
@@ -407,7 +407,7 @@ For comprehensive technical, financial, and market documentation, see:
 ### For developers & contributors
 - **Explore verified architecture:** Inspect the engineering specification in [`README-technical.md`](./README-technical.md).
 - **Run locally:** Follow the quickstart instructions above or in [`docs/guides/developer/QUICKSTART.md`](./docs/guides/developer/QUICKSTART.md).
-- **Inspect automated tests:** Run `cargo test --workspace` (11,960 test functions) or Vitest (845 frontend test files).
+- **Inspect automated tests:** Run `cargo test --workspace` (12,762 test functions) or Vitest (910 frontend test files).
 
 ### For investors & commercial partners
 - **Schedule a Demonstration:** Contact **support@kasir.mu** to review live benchmarks, edge synchronization, and the visual node topology canvas.

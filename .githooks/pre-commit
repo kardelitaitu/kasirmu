@@ -20,15 +20,16 @@ PYTHON=""
 # Newest first: the versioned spellings only exist where they were installed
 # (Homebrew on macOS, pyenv, CI images), and the unversioned names stay as the
 # portable fallback. First one on PATH wins.
-for candidate in python3.13 python3.12 python3.11 python3.10 python3 python; do
-    if command -v "$candidate" >/dev/null 2>&1; then
+for candidate in python3.13 python3.12 python3 python; do
+    if command -v "$candidate" >/dev/null 2>&1 \
+        && "$candidate" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 12) else 1)' 2>/dev/null; then
         PYTHON="$candidate"
         break
     fi
 done
 
 if [ -z "$PYTHON" ]; then
-    echo "error: python3/python not found — install Python or add it to PATH. Aborting commit." >&2
+    echo "error: no Python >= 3.12 found (gate scripts require it; a 3.10/3.11 fallback crashes them misleadingly) — install Python 3.12+ or add it to PATH. Aborting commit." >&2
     exit 1
 fi
 

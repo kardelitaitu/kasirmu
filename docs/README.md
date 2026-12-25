@@ -9,14 +9,14 @@
 > is the single entry point for ADRs, audits, and system analyses.
 
 > **The documentation system — added 2026-12-07** ([plan and rationale](./plans/_active/plan-docs-system-and-budget.md)).
-> Every tracked `.md` in this repository is exactly one of four classes, and the class decides who
+> Every `.md` under `docs/` (1,007 indexed of 1,269 tracked markdown repo-wide, re-derived 2026-12-25) is exactly one of four classes, and the class decides who
 > may edit it and how:
 >
 > | Class | Home | Contract |
 > |---|---|---|
 > | **CLAIMS** — must be true | `architecture/` `guides/` `operations/` `security/` `legal/` `decisions/` | every count derived by command, never hand-restated |
 >
-> `decisions/` is the one hybrid home, by its own README's taxonomy: 39 `adrNN` decisions (66 ADRs total) that are
+> `decisions/` is the one hybrid home, by its own README's taxonomy: 45 `adrNN` decisions (72 numbered ADRs, 98 files incl. archived) that are
 > eternal claims, beside 4 research notes and 19 phased-implementation docs that are dated
 > investigations — their strength is their date, so read them as records wearing a claim's address.
 > Verified coherent 2026-12-08: the research → ADR → implementation chain holds (`crdt-sync-research`
@@ -41,7 +41,7 @@
 >
 > **Where new docs go:** a claim → its subject directory · a plan → `plans/` with a token · dated
 > evidence → the matching `records/` subfolder — then run
-> `node scripts/dev/generate-records-index.mjs` and keep `--check` green.
+> `node scripts/dev/generate-records-index.mjs` and `node scripts/dev/generate-docs-index.mjs` (records first) and keep both `--check`s green.
 
 ## Directory overview
 

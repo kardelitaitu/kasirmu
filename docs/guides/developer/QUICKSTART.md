@@ -107,7 +107,7 @@ cd apps/mobile-tauri && cargo tauri dev
 ```
 
 > ⚠️ **The desktop dev command currently fails at its own pre-dev step.**
-> `apps/desktop-tauri/tauri.conf.json` sets `beforeDevCommand` to
+> `apps/desktop-tauri/tauri.conf.json` sets `beforeDevCommand`/`beforeBuildCommand` (both shells, same broken `--prefix ../ui`) to
 > `npm run dev --prefix ../ui`, but from `apps/desktop-tauri` that resolves to
 > `apps/ui`, which does not exist. Proved, not inferred:
 >
@@ -162,7 +162,7 @@ cargo test --workspace --all-features
 cd ui && npm run test
 ```
 
-The Rust test suite is fully offline — no browser, no network, no hardware. Mocks live in `crates/kasirmu-hal/src/drivers/mock.rs` and are always compiled (there is no `mock` feature gate).
+The Rust test suite is offline except the `pg-tests` feature (kasirmu-api), which needs a live Postgres — `--all-features` enables it, so drop that feature or provide Postgres for a fully offline run. No browser, no hardware. Mocks live in `crates/kasirmu-hal/src/drivers/mock.rs` and are always compiled (there is no `mock` feature gate).
 
 ---
 
@@ -217,7 +217,7 @@ pre-commit step does — the workspace-wide check is red at HEAD most days from 
 hunks (`:152`), so enforcing it would fail every Rust-touching push for drift it did not
 introduce.
 
-CI splits the Rust gates into **three separate jobs**, and which one went red is the whole
+CI splits the Rust gates into separate jobs (fmt/check/clippy below, plus migration, cargo-nextest + gate, coverage-floors, fuzz-typecheck, rust-doc), and which one went red is the whole
 diagnosis:
 
 | Job (`dev-ci.yml`) | Display name | What it runs |
@@ -229,7 +229,7 @@ diagnosis:
 So a PR is rejected for unformatted Rust, a workspace that fails to compile across every
 target and every feature, or a clippy warning — three verdicts, deliberately not folded
 together. `release.yml` runs no clippy at all; re-measure the job set with
-`grep -n '^  [a-z-]*:$' .github/workflows/dev-ci.yml` rather than trusting this table, and
+`awk '/^jobs:/{f=1;next} /^[^[:space:]]/{f=0} f && /^  [a-z][a-z0-9_-]*:$/' .github/workflows/dev-ci.yml` rather than trusting this table (a bare two-space grep also matches the trigger block), and
 `grep -n 'cargo-clippy' .github/workflows/dev-ci.yml` to see it named as a job, a `needs:`
 entry and a `-D warnings` step.
 
@@ -346,7 +346,7 @@ For any of these, the full pre-PR checklist is:
 
 ```bash
 cargo fmt --all -- --check
-cargo clippy --all-targets --all-features -- -D warnings
+cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo test --workspace --all-features
 bash .agents/skills/skill-drift-guard/scripts/detect.sh --report
 ```

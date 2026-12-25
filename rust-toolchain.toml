@@ -1,13 +1,13 @@
 # Rust toolchain pin for kasir.mu.
 #
-# This file enforces the project's minimum-supported Rust version (MSRV).
+# This file pins the local toolchain; it does not enforce the MSRV.
 # The workspace uses edition = "2024" and the `rust-version` field in
-# Cargo.toml is set to "1.88", so this file pins every contributor
-# (and CI) to the same toolchain.
+# Cargo.toml is set to "1.88" (the MSRV floor), while this file pins
+# contributors to 1.98.1. CI mostly runs `stable` (clippy pins 1.98.1),
+# so local and most CI toolchains deliberately differ.
 #
-# - `channel = "stable"` tracks the latest stable Rust. axum / tower-http
-#   transitive deps (time 0.3.47+) require rustc ≥ 1.88, so the MSRV
-#   floor is 1.88. CI already uses dtolnay/rust-toolchain@stable.
+# - `channel = "1.98.1"` is an exact pin, not stable-tracking. axum /
+#   tower-http transitive deps (time 0.3.47+) require rustc ≥ 1.88.
 # - `components` includes the tools `project-scaffold` and the CI matrix
 #   call out as mandatory: `rustfmt` and `clippy`.
 # - `profile = "minimal"` skips rust-docs and rust-src to keep installs
