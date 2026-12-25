@@ -1,15 +1,16 @@
 /*
 last audited 25-07-26 by RSA-Agent (modules-settings slice A: repository verified)
 crate: modules-settings | status: SAFE | lint: CLEAN
-findings: MSL-5 — SettingsRepository.set writes the settings table directly WITHOUT the DB-08 delta ledger (no versioned delta row) and without platform-core typed.rs encrypted-at-rest handling. STATUS AS MEASURED 12-09-26: DORMANT, DOCUMENTED, PINNED — zero production callers (tree-wide untruncated git grep for SettingsRepository / SettingsService / modules_settings:: plus alias and re-export forms; the only non-test caller of this fn is SettingsService::set, which is itself a door and not a consumer). The hazard is now stated on the function and pinned by known_hazard_set_writes_a_deny_listed_credential_in_cleartext.
-DECISION DECLINED, recorded so it stays visible: no credential refusal was added here. platform-core is not a dependency of this crate (cargo metadata --no-deps: 9 normal deps, none named platform-core; kasirmu-core is dev-only and therefore invisible to src/), and a dependency must not be added to make a guard fit. An in-crate guard would also have to re-transcribe SECRET_KEY_DENY_LIST, creating the second source of truth that keys.rs:206-213 and raw.rs:352-354 exist to warn against. Narrowing visibility was declined too: this mirror is meant to become the runtime settings path, and a pub(crate) writer with no non-test caller trips dead_code under CI's RUSTFLAGS=-D warnings.
-next: when this mirror is wired into the runtime, route writes through platform_core::settings::Settings::set_tracked and flip the known_hazard pin into a refusal assertion | perf: N/A
+findings: MSL-5 — SettingsRepository.set writes the settings table directly WITHOUT the DB-08 delta ledger (no versioned delta row) and without platform-core typed.rs encrypted-at-rest handling. STATUS AS MEASURED 12-09-26, credential arm closed 2026-12-25: DORMANT, DOCUMENTED, PINNED — zero production callers (tree-wide untruncated git grep for SettingsRepository / SettingsService / modules_settings:: plus alias and re-export forms; the only non-test caller of this fn is SettingsService::set, which is itself a door and not a consumer). The remaining hazard is stated on the function; the credential refusal is pinned by set_refuses_every_deny_listed_credential_key.
+UPDATE 2026-12-25: the credential arm is CLOSED. kasirmu-core became a normal dependency (Phase 3 P3.2) and re-exports platform-core's keys module, so the authoritative is_secret_setting_key predicate is reachable with no new dependency edge and no re-transcribed deny list; get/set now refuse deny-listed keys (near-miss spellings fold onto the list). Stricter than the funnel in one place: the funnel's exact-spelling smtp_config cleartext exception is not replicated here, so the mirror refuses it too — fail-safe for a door with zero production callers. Still open: no permission check, no ingest policy, no delta ledger.
+next: when this mirror is wired into the runtime, route writes through platform_core::settings::Settings::set_tracked for the delta ledger and policy arms | perf: N/A
 */
 //! Settings Repository — key-value database persistence layer.
 
 use crate::error::SettingsError;
 use kasirmu_core::db::Store;
 use kasirmu_core::db::namespaced::{Grants, ModuleId, NamespacedStore};
+use kasirmu_core::settings::keys::is_secret_setting_key;
 use rusqlite::Connection;
 
 /// The settings module's own namespace id, as the ownership map names it.
@@ -45,8 +46,26 @@ impl<'a> SettingsRepository<'a> {
         }
     }
 
-    /// Retrieve setting value by key.
+    /// Refuse a deny-listed credential key before either door touches the
+    /// table. The predicate is platform-core's, reached through the
+    /// kasirmu-core re-export — the deny list itself is never copied here.
+    /// The refusal names the key, never the value.
+    fn refuse_credential_key(key: &str) -> Result<(), SettingsError> {
+        if is_secret_setting_key(key) {
+            return Err(SettingsError::validation(
+                "key",
+                format!(
+                    "{key} holds a credential — the settings mirror refuses to store or return it in cleartext"
+                ),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Retrieve setting value by key. Deny-listed credential keys refuse:
+    /// a row seeded by another door must not read back through this one.
     pub fn get(&self, key: &str) -> Result<Option<String>, SettingsError> {
+        Self::refuse_credential_key(key)?;
         let rows = self.ns.own().query(
             "SELECT value FROM settings WHERE key = ?1",
             rusqlite::params![key],
@@ -57,18 +76,17 @@ impl<'a> SettingsRepository<'a> {
 
     /// Insert or update a setting value by key.
     ///
-    /// # Known hazard — this write path is UNGUARDED
+    /// # Known hazard — this write path is only PARTLY guarded
     ///
-    /// The risk in one line: a caller of this function stores a secret in
-    /// cleartext through a door every credential guard in the tree already
-    /// assumes is closed, because those guards key on the settings funnel and
-    /// not on this repository.
+    /// Deny-listed credential keys refuse before the UPSERT runs, asking
+    /// platform-core's `is_secret_setting_key` through the kasirmu-core
+    /// re-export (near-miss spellings fold onto the list; the funnel's
+    /// exact-spelling `smtp_config` exception is deliberately not
+    /// replicated, so this door is stricter there). That closes the
+    /// cleartext-credential arm of MSL-5.
     ///
-    /// Nothing is asked before the UPSERT runs:
+    /// What is still NOT asked:
     ///
-    /// - **no credential refusal** — a key on platform-core's
-    ///   `SECRET_KEY_DENY_LIST` (`platform/core/src/settings/keys.rs:265`) is
-    ///   written exactly as `store.name` would be;
     /// - **no permission check** — `settings:edit`, the permission this
     ///   module's own `manifest.json` declares, is never consulted here;
     /// - **no ingest policy** — `IngestPolicy` is never consulted, so nothing
@@ -77,48 +95,25 @@ impl<'a> SettingsRepository<'a> {
     ///   (`setting_updated`) and the write stays invisible to version tracking.
     ///
     /// The policy-aware funnel is
-    /// `platform_core::settings::Settings::set_tracked`, which asks
-    /// `cleartext_credential_refusal` before it writes and records the delta row
-    /// inside the caller's transaction. It is named here and NOT called: this
-    /// crate does not depend on `platform-core`, and adding that dependency to
-    /// fit a guard was declined — see the MSL-5 record in this file's audit
-    /// header.
+    /// `platform_core::settings::Settings::set_tracked`, which records the
+    /// delta row inside the caller's transaction. When this mirror is
+    /// wired in, writes go through that funnel for those arms.
     ///
     /// # State as measured, so the next reader need not guess
     ///
-    /// As of this commit this door has ZERO production callers. Verified
-    /// tree-wide, untruncated, by `git grep -n "SettingsRepository" -- .`,
-    /// `git grep -n "SettingsService" -- .` and
-    /// `git grep -n "modules_settings::" -- .` (3 hits — this crate, its
-    /// README, and `platform/startup/src/lib.rs:97`, which registers
-    /// `SettingsModule` and touches no setter), plus a search for alias and
-    /// re-export forms (`as SettingsService`, `modules_settings::service`) that
-    /// returned nothing. Every remaining call site is a unit test in this
-    /// crate, so the hazard is **latent, not live**.
+    /// This door has ZERO production callers (tree-wide grep for
+    /// `SettingsRepository` / `SettingsService` outside this crate returns
+    /// only a doc comment). The credential refusal is pinned by
+    /// `set_refuses_every_deny_listed_credential_key` and
+    /// `get_refuses_deny_listed_credential_key_even_if_row_exists` in
+    /// `repository_tests.rs`, walking the authoritative deny list.
     ///
-    /// That status is pinned rather than asserted in prose:
-    /// `known_hazard_set_writes_a_deny_listed_credential_in_cleartext` in
-    /// `repository_tests.rs` walks the real deny list through the existing
-    /// `kasirmu-core` dev-dependency and asserts today's truth — that a deny-listed
-    /// key IS written here, in cleartext, unchanged. If a guard ever lands,
-    /// that pin goes red and this comment must be updated with it.
-    ///
-    /// The write opens an explicit rusqlite transaction. The rule is the
-    /// door, not the semantics: AGENTS.md section 3 requires every SQLite write
-    /// to sit inside one, and an autocommit execute is a write with nothing
-    /// around it. This ran in autocommit until 2026-12-12 (register row
-    /// SET-WRITE-TX-01), and the idiom is the one
-    /// modules/sales/src/repository.rs:328-344 already uses.
-    ///
-    /// Why a test cannot simply assert this at runtime: a single-statement
-    /// UPSERT is atomic in autocommit too, so both modes behave identically for
-    /// the caller, and rusqlite's `Connection::is_autocommit` is not reachable
-    /// from a SQL callback safely - `Context` hands over values, not the
-    /// connection, and this crate is `#![deny(unsafe_code)]`
-    /// (lib.rs:43). The rule is therefore pinned by a source pin in
-    /// `repository_tests.rs`, which goes red the day this body stops opening
-    /// the transaction.
+    /// The write opens an explicit rusqlite transaction (AGENTS.md
+    /// section 3: every SQLite write sits inside one), pinned by a source
+    /// pin in `repository_tests.rs` because a single-statement UPSERT is
+    /// atomic in autocommit too and no runtime assertion can tell them apart.
     pub fn set(&self, key: &str, value: &str) -> Result<(), SettingsError> {
+        Self::refuse_credential_key(key)?;
         let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
         // The write handle is rebuilt over the transaction because `Namespace`
         // borrows the connection it was built from, and the transaction is that
