@@ -231,6 +231,21 @@ def validate(text: str, root=None) -> list[str]:
         problems.append(
             f"stale docker-era reference '.tar' on live line(s) {tar_hits[:5]}")
 
+    # ── cargo's nonexistent universal target ─────────────────────────
+    # rustc has no `universal-apple-darwin` target ("could not find
+    # specification"); Tauri's CLI fakes it with lipo and the release job must
+    # do the same. This was live until 2026-12-25: the macos-universal leg
+    # passed `--target universal-apple-darwin` to plain cargo and could never
+    # have produced an artifact. A comment naming the target is fine; a cargo
+    # invocation is not.
+    for i, line in enumerate(text.splitlines(), 1):
+        if line.lstrip().startswith("#"):
+            continue
+        if re.search(r"cargo\s+build\b.*--target\s+[\"']?universal-apple-darwin", line):
+            problems.append(
+                f"line {i}: cargo has no universal-apple-darwin target -- "
+                "build the aarch64 and x86_64 slices, then lipo them")
+
     # ── Inventory vs matrix ───────────────────────────────────────────
     matrix_ext: set[str] = set()
     for entry in (jobs.get("release-build", {})
@@ -981,6 +996,9 @@ MUTATIONS: list[tuple[str, str | re.Pattern[str], str]] = [
     ("leave a docker guard behind",
      "      - name: Install cargo-nextest",
      "      - name: Scan docker image\n        if: matrix.target == 'docker-cloud'\n        run: echo trivy\n      - name: Install cargo-nextest"),
+    ("ask cargo for a universal target it does not have",
+     "cargo build -p kasirmu-cli --release --locked --target aarch64-apple-darwin",
+     "cargo build -p kasirmu-cli --release --locked --target universal-apple-darwin"),
     ("publish stops waiting for build",
      "    needs: release-build\n    runs-on: ubuntu-latest\n    timeout-minutes: 60",
      "    runs-on: ubuntu-latest\n    timeout-minutes: 60"),
