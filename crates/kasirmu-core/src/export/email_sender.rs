@@ -23,6 +23,7 @@ next: none | perf: N/A
 //! | Key | Purpose |
 //! |-----|---------|
 //! | `last_report_sent_at` | ISO-8601 timestamp of last successful send |
+//! | `report_delivery:<period>:<sha256>` | Per-recipient delivery ledger |
 //! | `smtp_config` | SMTP server parameters (JSON) |
 //! | `report_schedule` | Schedule config (JSON) |
 
@@ -239,6 +240,122 @@ fn schedule_period(
 pub fn record_sent_timestamp(store: &Store<'_>) -> Result<(), CoreError> {
     let now = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
     store.set_setting(LAST_SENT_KEY, &now)
+}
+
+// ── Per-recipient delivery ledger ────────────────────────────────────
+//
+// `last_report_sent_at` is all-or-nothing: it is recorded only after
+// EVERY recipient is delivered. A partial SMTP failure (recipient 1
+// accepted, recipient 2 refused) or a failure recording the timestamp
+// itself therefore leaves the period looking unsent, and the next
+// scheduler poll re-sends the report to recipients who already have it.
+//
+// The ledger closes that hole without a migration: one settings row per
+// (period, recipient), written immediately after that recipient's send
+// succeeds and before the next recipient is attempted. A re-poll
+// filters the recipient list to those with no ledger row for the
+// current period, so only the undelivered remainder is sent; when the
+// remainder is empty the caller records the sent-timestamp and the
+// period is closed.
+//
+// Ordering is record-AFTER-send, deliberately. A crash between the SMTP
+// server accepting a message and the ledger write can duplicate that
+// one recipient's report on the next poll — at-least-once, unavoidable
+// without SMTP-level idempotency. Record-BEFORE-send would instead lose
+// that recipient's report entirely on a crash, and a missing report is
+// worse than one duplicate.
+//
+// The recipient address is PII, so the key carries its SHA-256 (of the
+// trimmed, lowercased address) rather than the address itself. The
+// period stays in the key in clear so stale rows can be pruned by
+// prefix ([`prune_stale_deliveries`]).
+
+/// Settings-key prefix for per-recipient delivery ledger rows.
+pub const DELIVERY_KEY_PREFIX: &str = "report_delivery:";
+
+/// The schedule period a delivery ledger row belongs to, evaluated now
+/// in the schedule timezone — the same period [`should_send_scheduled`]
+/// deduplicates on, so the ledger and the sent-timestamp always agree
+/// about which period a send covers.
+#[must_use]
+pub fn delivery_period(schedule: &ReportScheduleConfig) -> String {
+    delivery_period_at(schedule, Utc::now())
+}
+
+/// Deterministic core of [`delivery_period`], split out for tests.
+fn delivery_period_at(schedule: &ReportScheduleConfig, now: chrono::DateTime<Utc>) -> String {
+    schedule_period(schedule, resolve_time_in_timezone(&schedule.timezone, now))
+}
+
+/// Ledger key for one recipient in one period. The address is hashed,
+/// never embedded: settings keys surface in exports and logs.
+fn delivery_key(period: &str, recipient: &str) -> String {
+    use sha2::{Digest, Sha256};
+
+    let normalized = recipient.trim().to_ascii_lowercase();
+    let digest = Sha256::digest(normalized.as_bytes());
+    format!("{DELIVERY_KEY_PREFIX}{period}:{}", hex::encode(digest))
+}
+
+/// Whether `recipient` already received the report for `period`.
+///
+/// # Errors
+///
+/// Returns [`CoreError`] if the settings lookup fails. Callers must
+/// treat an error as "unknown", not "undelivered": sending on a failed
+/// lookup would reintroduce the duplicate this ledger exists to stop.
+pub fn recipient_delivered(
+    store: &Store<'_>,
+    period: &str,
+    recipient: &str,
+) -> Result<bool, CoreError> {
+    Ok(store
+        .get_setting(&delivery_key(period, recipient))?
+        .is_some())
+}
+
+/// Record that `recipient` received the report for `period`.
+///
+/// Call this immediately after the SMTP server accepts that
+/// recipient's message, before attempting the next recipient — see the
+/// ordering note above. Idempotent: recording twice writes the same
+/// row.
+///
+/// # Errors
+///
+/// Returns [`CoreError`] if the settings write fails. The caller should
+/// stop sending further recipients in that case: continuing would
+/// deliver reports the ledger cannot prove were delivered.
+pub fn record_recipient_delivered(
+    store: &Store<'_>,
+    period: &str,
+    recipient: &str,
+) -> Result<(), CoreError> {
+    let now = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    store.set_setting(&delivery_key(period, recipient), &now)
+}
+
+/// Delete ledger rows for every period except `current_period`.
+///
+/// Opportunistic housekeeping, called when a poll evaluates the
+/// current period: without it the ledger grows by one row per
+/// recipient per period forever. Returns how many rows were deleted.
+///
+/// # Errors
+///
+/// Returns [`CoreError::Db`] if the delete fails. Housekeeping failure
+/// must not block a report send; callers log and continue.
+pub fn prune_stale_deliveries(store: &Store<'_>, current_period: &str) -> Result<usize, CoreError> {
+    // Period strings are generated by `schedule_period` (digits, '-',
+    // 'W'), so neither pattern can contain a LIKE wildcard of its own.
+    let deleted = store.conn().execute(
+        "DELETE FROM settings WHERE key LIKE ?1 AND key NOT LIKE ?2",
+        rusqlite::params![
+            format!("{DELIVERY_KEY_PREFIX}%"),
+            format!("{DELIVERY_KEY_PREFIX}{current_period}:%"),
+        ],
+    )?;
+    Ok(deleted)
 }
 
 /// Filter an analytics bundle to only include the report types listed

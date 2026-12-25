@@ -67,6 +67,41 @@ async fn try_send_scheduled(
         return Ok(());
     }
 
+    // Validate/dedupe recipients and drop those already delivered for
+    // this period BEFORE loading or rendering anything. A previous poll
+    // may have delivered some recipients and then failed (partial SMTP
+    // failure, or the final timestamp record): the sent-timestamp alone
+    // cannot express that, so the per-recipient ledger decides who
+    // still needs the report.
+    let recipients = parse_recipients(&schedule.recipients)?;
+    if recipients.is_empty() {
+        warn!("No recipients configured, skipping scheduled send");
+        return Ok(());
+    }
+    let period = email_sender::delivery_period(&schedule);
+    let undelivered = {
+        let conn = db.lock().await;
+        let store = Store::new(&conn);
+        // Housekeeping only: a prune failure must not block the report.
+        if let Err(e) = email_sender::prune_stale_deliveries(&store, &period) {
+            warn!("Failed to prune stale delivery ledger rows: {e}");
+        }
+        filter_undelivered(&store, &period, recipients)?
+    };
+    if undelivered.is_empty() {
+        // Everyone already has this period's report; only the final
+        // timestamp record was lost. Close the period without SMTP.
+        let conn = db.lock().await;
+        let store = Store::new(&conn);
+        email_sender::record_sent_timestamp(&store)
+            .map_err(|e| format!("Record timestamp: {e}"))?;
+        info!(
+            "Scheduled report already delivered to all recipients for period {period}; \
+             recorded sent-timestamp"
+        );
+        return Ok(());
+    }
+
     // Scope 2a: Load the analytics bundle under the lock.
     //
     // O-H23: the lock is released BEFORE rendering. Previously this scope
@@ -91,20 +126,31 @@ async fn try_send_scheduled(
     };
 
     // Scope 2b: Render with NO database lock held.
-    let (report, recipients) = (
-        email_sender::render_report_email(bundle, &schedule, &store_name),
-        schedule.recipients.clone(),
-    );
+    let report = email_sender::render_report_email(bundle, &schedule, &store_name);
 
-    if recipients.is_empty() {
-        warn!("No recipients configured, skipping scheduled send");
-        return Ok(());
-    }
+    // Scope 3: Send to the undelivered remainder only, recording each
+    // delivery in the ledger immediately after its send succeeds and
+    // before the next recipient is attempted. A failure part-way
+    // returns Err with the delivered recipients already recorded, so
+    // the next poll sends only to those still missing the report.
+    let db_record = db.clone();
+    let period_record = period.clone();
+    let sent = send_email_via_smtp(&smtp_config, &report, undelivered, move |email| {
+        let db = db_record.clone();
+        let period = period_record.clone();
+        async move {
+            let conn = db.lock().await;
+            let store = Store::new(&conn);
+            email_sender::record_recipient_delivered(&store, &period, &email)
+                .map_err(|e| e.to_string())
+        }
+    })
+    .await?;
 
-    // Scope 3: Build transport and send
-    send_email_via_smtp(&smtp_config, &report, &recipients).await?;
-
-    // Record successful send for dedup
+    // Every recipient for the period is now delivered (this poll's
+    // remainder plus any the ledger already held): close the period.
+    // If this record fails, the next poll finds an empty remainder
+    // above and records it then, without re-sending to anyone.
     {
         let conn = db.lock().await;
         let store = Store::new(&conn);
@@ -113,8 +159,7 @@ async fn try_send_scheduled(
     }
 
     info!(
-        "Scheduled report sent to {} recipients (cadence: {})",
-        recipients.len(),
+        "Scheduled report sent to {sent} recipients (cadence: {}, period: {period})",
         schedule.cadence,
     );
 
@@ -149,17 +194,83 @@ fn parse_recipients(to: &[String]) -> Result<Vec<lettre::message::Mailbox>, Stri
     Ok(mailboxes)
 }
 
+/// Drop recipients the delivery ledger already covers for `period`.
+///
+/// A ledger lookup failure is an error, never "undelivered": guessing
+/// would re-send the report to people who already have it.
+fn filter_undelivered(
+    store: &Store<'_>,
+    period: &str,
+    recipients: Vec<lettre::message::Mailbox>,
+) -> Result<Vec<lettre::message::Mailbox>, String> {
+    let mut undelivered = Vec::new();
+    for mailbox in recipients {
+        let delivered =
+            email_sender::recipient_delivered(store, period, &mailbox.email.to_string())
+                .map_err(|e| format!("Delivery ledger lookup: {e}"))?;
+        if !delivered {
+            undelivered.push(mailbox);
+        }
+    }
+    Ok(undelivered)
+}
+
+/// Send to each recipient in turn, recording every delivery before the
+/// next recipient is attempted.
+///
+/// This ordering is the dedup guarantee: record-after-send, per
+/// recipient, immediately. A send failure aborts with the earlier
+/// deliveries already recorded; a record failure also aborts, because
+/// continuing would deliver reports the ledger cannot prove were
+/// delivered. Either way the next poll re-sends only to recipients
+/// with no ledger row. (A crash between SMTP accept and the record
+/// can still duplicate that one recipient — at-least-once, documented
+/// on the ledger in `kasirmu_core::export::email_sender`.)
+///
+/// Errors name the recipient position, never the address (PII).
+async fn deliver_recipients<Send, SendFut, Record, RecordFut>(
+    recipients: Vec<lettre::message::Mailbox>,
+    mut send_one: Send,
+    mut record_one: Record,
+) -> Result<usize, String>
+where
+    Send: FnMut(lettre::message::Mailbox) -> SendFut,
+    SendFut: std::future::Future<Output = Result<(), String>>,
+    Record: FnMut(String) -> RecordFut,
+    RecordFut: std::future::Future<Output = Result<(), String>>,
+{
+    let mut sent = 0;
+    for (idx, mailbox) in recipients.into_iter().enumerate() {
+        let email = mailbox.email.to_string();
+        send_one(mailbox)
+            .await
+            .map_err(|e| format!("SMTP send to recipient #{}: {e}", idx + 1))?;
+        record_one(email)
+            .await
+            .map_err(|e| format!("Record delivery for recipient #{}: {e}", idx + 1))?;
+        sent += 1;
+        info!("Scheduled report sent to recipient #{}", idx + 1);
+    }
+    Ok(sent)
+}
+
 /// Send a single email report via SMTP using the shared transport builder.
-async fn send_email_via_smtp(
+///
+/// `recipients` must already be validated ([`parse_recipients`]) and
+/// ledger-filtered ([`filter_undelivered`]); `on_delivered` records
+/// each delivery and runs before the next recipient is attempted.
+async fn send_email_via_smtp<Record, RecordFut>(
     config: &kasirmu_core::export::email_report::SmtpConfig,
     email: &kasirmu_core::export::email_report::ReportEmail,
-    to: &[String],
-) -> Result<(), String> {
+    recipients: Vec<lettre::message::Mailbox>,
+    on_delivered: Record,
+) -> Result<usize, String>
+where
+    Record: FnMut(String) -> RecordFut,
+    RecordFut: std::future::Future<Output = Result<(), String>>,
+{
     use lettre::AsyncTransport;
 
-    // Validate every address before building/sending anything: a bad
-    // later recipient must not strand earlier deliveries unrecorded.
-    let recipients = parse_recipients(to)?;
     let from_addr: lettre::message::Mailbox = config
         .from
         .trim()
@@ -179,23 +290,29 @@ async fn send_email_via_smtp(
     let multipart = lettre::message::MultiPart::alternative()
         .singlepart(text_part)
         .singlepart(html_part);
+    let subject = email.subject.clone();
 
-    for (idx, to_addr) in recipients.into_iter().enumerate() {
-        let msg = lettre::Message::builder()
-            .from(from_addr.clone())
-            .to(to_addr)
-            .subject(&email.subject)
-            .multipart(multipart.clone())
-            .map_err(|e| format!("Failed to build email: {e}"))?;
-
-        transport
-            .send(msg)
-            .await
-            .map_err(|e| format!("SMTP send to recipient #{}: {e}", idx + 1))?;
-        info!("Scheduled report sent to recipient #{}", idx + 1);
-    }
-
-    Ok(())
+    deliver_recipients(
+        recipients,
+        move |to_addr| {
+            let transport = transport.clone();
+            let from_addr = from_addr.clone();
+            let multipart = multipart.clone();
+            let subject = subject.clone();
+            async move {
+                let msg = lettre::Message::builder()
+                    .from(from_addr)
+                    .to(to_addr)
+                    .subject(subject)
+                    .multipart(multipart)
+                    .map_err(|e| format!("Failed to build email: {e}"))?;
+                transport.send(msg).await.map_err(|e| e.to_string())?;
+                Ok(())
+            }
+        },
+        on_delivered,
+    )
+    .await
 }
 
 #[cfg(test)]

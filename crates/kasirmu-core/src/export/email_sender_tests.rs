@@ -315,3 +315,123 @@ fn implicit_tls_port_465_needs_no_use_tls_flag() {
         "port 465 is implicit TLS; credentials there must build"
     );
 }
+
+// ── Per-recipient delivery ledger ────────────────────────────────────
+//
+// The sent-timestamp alone cannot express a partial delivery: if SMTP
+// accepts recipient 1 and fails on recipient 2, the timestamp stays
+// unrecorded and the next 60s poll re-sends to recipient 1. The ledger
+// records each recipient immediately after their send succeeds, keyed
+// by schedule period + a hash of the address (the address itself is PII
+// and must not land in a settings key).
+
+#[test]
+fn delivery_ledger_records_and_checks_per_recipient() {
+    let conn = migrations::fresh_db();
+    let store = Store::new(&conn);
+
+    assert!(
+        !recipient_delivered(&store, "2026-12-25", "owner@example.com").unwrap(),
+        "nothing is delivered before it is recorded"
+    );
+    record_recipient_delivered(&store, "2026-12-25", "owner@example.com").unwrap();
+    assert!(
+        recipient_delivered(&store, "2026-12-25", "owner@example.com").unwrap(),
+        "a recorded recipient reads back as delivered"
+    );
+    // Recording twice (a re-poll racing itself) is idempotent.
+    record_recipient_delivered(&store, "2026-12-25", "owner@example.com").unwrap();
+    assert!(recipient_delivered(&store, "2026-12-25", "owner@example.com").unwrap());
+}
+
+#[test]
+fn delivery_ledger_isolates_periods_and_recipients() {
+    let conn = migrations::fresh_db();
+    let store = Store::new(&conn);
+
+    record_recipient_delivered(&store, "2026-12-25", "owner@example.com").unwrap();
+
+    assert!(
+        !recipient_delivered(&store, "2026-12-26", "owner@example.com").unwrap(),
+        "a new period must send again"
+    );
+    assert!(
+        !recipient_delivered(&store, "2026-12-25", "manager@example.com").unwrap(),
+        "another recipient in the same period is not covered"
+    );
+    assert!(
+        recipient_delivered(&store, "2026-12-25", " Owner@Example.COM ").unwrap(),
+        "case and surrounding whitespace must not defeat dedup"
+    );
+}
+
+#[test]
+fn delivery_ledger_key_does_not_contain_the_recipient() {
+    let conn = migrations::fresh_db();
+    let store = Store::new(&conn);
+
+    record_recipient_delivered(&store, "2026-12-25", "owner@example.com").unwrap();
+
+    let mut stmt = conn
+        .prepare("SELECT key FROM settings WHERE key LIKE 'report_delivery:%'")
+        .unwrap();
+    let keys: Vec<String> = stmt
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(keys.len(), 1, "exactly one ledger row: {keys:?}");
+    assert!(
+        !keys[0].contains("owner") && !keys[0].contains('@'),
+        "the ledger key must hash the address, not embed it: {}",
+        keys[0]
+    );
+    assert!(
+        keys[0].starts_with("report_delivery:2026-12-25:"),
+        "the key carries the period so stale rows can be pruned: {}",
+        keys[0]
+    );
+}
+
+#[test]
+fn prune_stale_deliveries_keeps_only_the_current_period() {
+    let conn = migrations::fresh_db();
+    let store = Store::new(&conn);
+
+    record_recipient_delivered(&store, "2026-12-24", "owner@example.com").unwrap();
+    record_recipient_delivered(&store, "2026-12-25", "owner@example.com").unwrap();
+    record_recipient_delivered(&store, "2026-12-25", "manager@example.com").unwrap();
+
+    let pruned = prune_stale_deliveries(&store, "2026-12-25").unwrap();
+    assert_eq!(pruned, 1, "only the stale-period row is pruned");
+    assert!(!recipient_delivered(&store, "2026-12-24", "owner@example.com").unwrap());
+    assert!(recipient_delivered(&store, "2026-12-25", "owner@example.com").unwrap());
+    assert!(recipient_delivered(&store, "2026-12-25", "manager@example.com").unwrap());
+}
+
+#[test]
+fn delivery_period_matches_the_schedule_cadence_and_timezone() {
+    // 2026-12-09T23:00Z is already 2026-12-10 in Asia/Jakarta (UTC+7):
+    // the ledger period must be the store-local period should_send uses,
+    // or a re-poll would look up a different period than the send wrote.
+    let now = chrono::TimeZone::with_ymd_and_hms(&Utc, 2026, 12, 9, 23, 0, 0).unwrap();
+    let daily = ReportScheduleConfig {
+        cadence: "daily".to_string(),
+        timezone: "Asia/Jakarta".to_string(),
+        ..Default::default()
+    };
+    assert_eq!(delivery_period_at(&daily, now), "2026-12-10");
+
+    let monthly = ReportScheduleConfig {
+        cadence: "monthly".to_string(),
+        ..daily.clone()
+    };
+    assert_eq!(delivery_period_at(&monthly, now), "2026-12");
+
+    // 2026-12-10 is a Thursday in ISO week 50 of 2026.
+    let weekly = ReportScheduleConfig {
+        cadence: "weekly".to_string(),
+        ..daily
+    };
+    assert_eq!(delivery_period_at(&weekly, now), "2026-W50");
+}
