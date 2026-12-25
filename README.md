@@ -63,13 +63,11 @@ basic operational survival. Full details at
 [kasir.mu/en/pricing](https://kasir.mu/en/pricing); the authority is
 [`docs/guides/user/subscription-tiers.md`](./docs/guides/user/subscription-tiers.md).
 
-| Plan | IDR / month | USD / month | Yearly (2 months free) | Includes |
-|---|---:|---:|---|---|
-| **Free** | Rp 0 | $0 | — | 1 store, 1 register, 3 months history, up to 200 products, 1 staff. Static + dynamic QRIS. Full offline. Forever. |
-| **Plus** | Rp 49.000 | $4.99 | $49.90 / Rp 490.000 | 1 store, 2 registers, 1 year history, cloud sync, daily sales dashboard, Midtrans e-wallet/cards (WIP). |
-| **Pro** | Rp 99.000 | $9.99 | $99.90 / Rp 990.000 | 2 stores, 5 registers/store, 2 KDS screens, 5 years history, analytics, Stripe card payments. |
-| **Premium** | Rp 399.000 | $39.99 | $399.90 / Rp 3.990.000 | 5 stores, unlimited registers, warehouses, unlimited history, customer loyalty, custom Lua scripting. |
-| **Enterprise** | Bespoke | Bespoke | Custom | Unlimited scale, white-label branding, custom hardware drivers, dedicated SLA, on-premise cloud. |
+<p align="center">
+  <img src="./assets/pricing.svg" width="920" alt="Pricing: Free Rp 0, Plus Rp 49.000, Pro Rp 99.000, Premium Rp 399.000 per month; stores, registers, history, offline checkout, QRIS with no fee, cloud sync">
+</p>
+
+
 
 ## Core strengths
 

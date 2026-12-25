@@ -61,13 +61,11 @@ riwayat — bukan membeli kemampuan dasar untuk tetap berjualan. Detail
 lengkap di [kasir.mu/id/pricing](https://kasir.mu/id/pricing); acuan resminya
 [`docs/guides/user/subscription-tiers.md`](./docs/guides/user/subscription-tiers.md).
 
-| Paket | IDR / bulan | USD / bulan | Tahunan (gratis 2 bulan) | Termasuk |
-|---|---:|---:|---|---|
-| **Free** | Rp 0 | $0 | — | 1 toko, 1 register, riwayat 3 bulan, hingga 200 produk, 1 staf. QRIS statis + dinamis. Offline penuh. Selamanya. |
-| **Plus** | Rp 49.000 | $4.99 | $49.90 / Rp 490.000 | 1 toko, 2 register, riwayat 1 tahun, sinkronisasi cloud, dasbor penjualan harian, e-wallet/kartu Midtrans (dalam pengerjaan). |
-| **Pro** | Rp 99.000 | $9.99 | $99.90 / Rp 990.000 | 2 toko, 5 register/toko, 2 layar KDS, riwayat 5 tahun, analitik, pembayaran kartu Stripe. |
-| **Premium** | Rp 399.000 | $39.99 | $399.90 / Rp 3.990.000 | 5 toko, register tanpa batas, gudang, riwayat tanpa batas, loyalitas pelanggan, skrip Lua kustom. |
-| **Enterprise** | Khusus | Khusus | Khusus | Skala tanpa batas, branding white-label, driver perangkat keras kustom, SLA khusus, cloud on-premise. |
+<p align="center">
+  <img src="./assets/pricing.svg" width="920" alt="Harga: Free Rp 0, Plus Rp 49.000, Pro Rp 99.000, Premium Rp 399.000 per bulan; toko, register, riwayat, checkout offline, QRIS tanpa biaya, sinkronisasi cloud">
+</p>
+
+
 
 ## Keunggulan inti
 

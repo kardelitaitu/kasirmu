@@ -58,13 +58,18 @@ def parse_floor(raw: str) -> int:
     return int(raw.replace(",", "").replace(".", ""))
 
 
-def pricing_amounts(text: str, heading: str) -> list[str] | None:
+def pricing_amounts(text: str, heading: str, root: pathlib.Path) -> list[str] | None:
     start = text.find("\n" + heading + "\n")
     if start < 0:
         return None
     rest = text[start + len(heading) + 2:]
     end = rest.find("\n## ")
     section = rest if end < 0 else rest[:end]
+    # The pricing table is an SVG; its amounts are part of the section.
+    for ref in re.findall(r"assets/[\w-]+\.svg", section):
+        svg = root / ref
+        if svg.exists():
+            section += svg.read_text(encoding="utf-8", errors="replace")
     return sorted(a.replace(" ", "") for a in AMOUNT_RE.findall(section))
 
 
@@ -119,12 +124,14 @@ def check(root: pathlib.Path, counts: tuple[int, int]) -> list[str]:
         problems.append(f"version disagreement: {detail}")
 
     amounts = {
-        name: pricing_amounts(texts[name], PRICING_HEADINGS[name])
+        name: pricing_amounts(texts[name], PRICING_HEADINGS[name], root)
         for name in texts
     }
     for name, found in amounts.items():
         if found is None:
             problems.append(f"{name}: pricing section heading not found")
+        elif not found:
+            problems.append(f"{name}: no pricing amounts found in section or its SVG")
     present = [v for v in amounts.values() if v is not None]
     if len(present) == 2 and present[0] != present[1]:
         problems.append(
