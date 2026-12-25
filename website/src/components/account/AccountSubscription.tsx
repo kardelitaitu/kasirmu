@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { t, type Labels } from '../../i18n/labels';
 import { licenseApiUrl } from '../../lib/runtime-config';
 import { isPaddleConfigured } from '../paddle';
@@ -16,6 +17,8 @@ interface Subscription {
   startsAt?: string;
   expiresAt?: string;
   graceUntil?: string;
+  pausedAt?: string;
+  pausedUntil?: string;
   bundleId?: string;
 }
 
@@ -50,13 +53,17 @@ interface Props {
   subscribeError: boolean;
   refreshState: 'idle' | 'checking' | 'pending';
   onSubscribe: (priceId: string, tierKey: string, bundle?: string) => void;
+  resuming: boolean;
+  resumeError: string | null;
+  onResume: () => void;
 }
 
 export default function AccountSubscription({
   locale, labels, subscription, subscribable, plusBundle, bundleYearly,
   bundleCheckoutAvailable, useMidtrans, subscribing, subscribeError,
-  refreshState, onSubscribe,
+  refreshState, onSubscribe, resuming, resumeError, onResume,
 }: Props) {
+  const [confirmingResume, setConfirmingResume] = useState(false);
   const displayStatus = subscription ? displaySubscriptionStatus(subscription) : null;
   return (
     <>
@@ -98,6 +105,55 @@ export default function AccountSubscription({
             )}
           </dl>
           {renderStateHint(locale, labels, subscription, displayStatus)}
+          {displayStatus === 'paused' && (
+            <div className="mt-4">
+              {subscription.pausedUntil && fmtDate(subscription.pausedUntil, locale) !== '—' && (
+                <p className="text-sm text-muted">
+                  {t(labels, 'account.pausedUntilHint').replace('{date}', fmtDate(subscription.pausedUntil, locale))}
+                </p>
+              )}
+              {confirmingResume ? (
+                <div className="mt-3">
+                  <p className="text-sm text-muted">{t(labels, 'account.resumeConfirm')}</p>
+                  <div className="mt-2 flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={onResume}
+                      disabled={resuming}
+                      className="inline-flex min-h-11 items-center rounded-md bg-accent px-4 py-2.5 text-sm font-semibold text-on-primary transition hover:opacity-90 disabled:opacity-60"
+                    >
+                      {resuming ? t(labels, 'account.resuming') : t(labels, 'account.resumeConfirmYes')}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmingResume(false)}
+                      disabled={resuming}
+                      className="inline-flex min-h-11 items-center rounded-md border border-ink/15 bg-surface px-4 py-2.5 text-sm font-medium text-ink disabled:opacity-50"
+                    >
+                      {t(labels, 'account.cancelAction')}
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setConfirmingResume(true)}
+                  disabled={resuming}
+                  className="mt-3 inline-flex min-h-11 items-center rounded-md bg-accent px-4 py-2.5 text-sm font-semibold text-on-primary transition hover:opacity-90 disabled:opacity-60"
+                >
+                  {resuming ? t(labels, 'account.resuming') : t(labels, 'account.resumeNow')}
+                </button>
+              )}
+              {resumeError && (
+                <p className="mt-2 text-sm text-danger" role="alert">
+                  {resumeError}{' '}
+                  <a href={`/${locale}/contact`} className="text-link underline">
+                    {t(labels, 'account.contactSupport')}
+                  </a>
+                </p>
+              )}
+            </div>
+          )}
           {/* In-app bundle upgrade (C3.2): existing Plus subscribers without
               the bundle get the Restaurant Starter add-on right here. The
               checkout carries bundle=restaurant_starter so the webhook

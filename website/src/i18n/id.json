@@ -538,7 +538,17 @@
     "moreDevices": "+{count} lainnya",
     "lastLogin": "Terakhir masuk {date}",
     "unlinkConfirm": "Konfirmasi putuskan",
-    "cancelAction": "Batal"
+    "cancelAction": "Batal",
+    "pausedUntilHint": "Langganan Anda berlanjut otomatis pada {date}.",
+    "resumeNow": "Lanjutkan sekarang",
+    "resuming": "Melanjutkan…",
+    "resumeConfirm": "Lanjutkan langganan Anda sekarang? Penagihan dan akses dimulai lagi hari ini, dan sisa masa tangguh ditambahkan ke tanggal kedaluwarsa Anda.",
+    "resumeConfirmYes": "Ya, lanjutkan sekarang",
+    "resumeFailed": "Kami tidak dapat melanjutkan langganan Anda. Silakan coba lagi.",
+    "resumeErrorNoSubscription": "Kami tidak menemukan langganan untuk dilanjutkan.",
+    "resumeErrorRevoked": "Langganan ini telah dicabut dan tidak dapat dilanjutkan.",
+    "resumeErrorExpired": "Langganan ini telah kedaluwarsa dan tidak dapat dilanjutkan.",
+    "resumeErrorNotPaused": "Langganan ini tidak sedang ditangguhkan, jadi tidak ada yang perlu dilanjutkan."
   },
   "cara": {
     "title": "Cara Pakai kasir.mu: Panduan Langkah demi Langkah"

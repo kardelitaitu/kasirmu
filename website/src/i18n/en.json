@@ -534,7 +534,17 @@
     "moreDevices": "+{count} more",
     "lastLogin": "Last sign-in {date}",
     "unlinkConfirm": "Confirm unlink",
-    "cancelAction": "Cancel"
+    "cancelAction": "Cancel",
+    "pausedUntilHint": "Your subscription resumes automatically on {date}.",
+    "resumeNow": "Resume now",
+    "resuming": "Resuming…",
+    "resumeConfirm": "Resume your subscription now? Billing and access restart today, and the remaining pause time is credited to your expiry date.",
+    "resumeConfirmYes": "Yes, resume now",
+    "resumeFailed": "We could not resume your subscription. Please try again.",
+    "resumeErrorNoSubscription": "We could not find a subscription to resume.",
+    "resumeErrorRevoked": "This subscription was revoked and cannot be resumed.",
+    "resumeErrorExpired": "This subscription has expired and cannot be resumed.",
+    "resumeErrorNotPaused": "This subscription is not paused, so there is nothing to resume."
   },
   "cara": {
     "title": "How to Use kasir.mu: Step-by-Step Guides"

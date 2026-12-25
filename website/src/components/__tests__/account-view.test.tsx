@@ -2433,3 +2433,99 @@ describe('AccountView — subscription edge-state matrix', () => {
     }
   });
 });
+
+describe('AccountView — paused subscription resume', () => {
+  const PAUSED = {
+    tierKey: 'pro', status: 'paused', startsAt: '2026-01-01', expiresAt: '2027-01-01',
+    pausedAt: '2026-12-01T00:00:00Z', pausedUntil: '2027-02-01T00:00:00Z',
+  };
+  const ACTIVE = { tierKey: 'pro', status: 'active', startsAt: '2026-01-01', expiresAt: '2027-03-01', pausedAt: null, pausedUntil: null };
+  const settle = async () => { await act(async () => { await new Promise((r) => setTimeout(r, 60)); }); };
+
+  function stubResume(resume: (url: string, init?: RequestInit) => unknown, meAfter: Record<string, unknown> = ACTIVE) {
+    let resumed = false;
+    mockFetch((url, init) => {
+      if (url.endsWith('/api/v1/web/subscription/resume')) { resumed = true; return resume(url, init) as never; }
+      return okJson({
+        tenant: { email: 'test@example.com', emailVerified: true, status: 'active' },
+        license: STUB_LICENSE,
+        subscription: resumed ? meAfter : PAUSED,
+      });
+    });
+  }
+
+  it('shows localized resume date and a 44px Resume now button', async () => {
+    sessionStorage.setItem('oz_session', 'tok-resume-date');
+    stubResume(() => okJson({ status: 'active', resumed: true }));
+    const { container, root } = await renderAccount('en');
+    try {
+      assertText(container, 'resumes automatically on Feb 1, 2027');
+      const btn = Array.from(container.querySelectorAll('button')).find((b) => b.textContent?.trim() === 'Resume now');
+      expect(btn).toBeDefined();
+      expect(btn?.className).toContain('min-h-11');
+    } finally { act(() => root.unmount()); container.remove(); }
+  });
+
+  it('confirm step posts once (double-click single-flight) and success re-renders active', async () => {
+    sessionStorage.setItem('oz_session', 'tok-resume-ok');
+    let release!: () => void;
+    const gate = new Promise<void>((r) => { release = r; });
+    stubResume(async () => { await gate; return okJson({ status: 'active', resumed: true }); });
+    const { container, root } = await renderAccount('en');
+    try {
+      clickButton(container, 'Resume now');
+      assertText(container, 'Resume your subscription now?');
+      const confirm = Array.from(container.querySelectorAll('button')).find((b) => b.textContent?.trim() === 'Yes, resume now')!;
+      act(() => { confirm.dispatchEvent(new MouseEvent('click', { bubbles: true })); });
+      act(() => { confirm.dispatchEvent(new MouseEvent('click', { bubbles: true })); });
+      await settle();
+      expect(fetchMockCalls().filter((u) => u.endsWith('/subscription/resume'))).toHaveLength(1);
+      assertText(container, 'Resuming…');
+      release();
+      await settle(); await settle();
+      assertText(container, 'Active');
+      assertNoText(container, 'Resume now');
+    } finally { act(() => root.unmount()); container.remove(); }
+  });
+
+  it.each([
+    ['no_subscription', 'We could not find a subscription to resume.'],
+    ['subscription_revoked', 'This subscription was revoked and cannot be resumed.'],
+    ['subscription_expired', 'This subscription has expired and cannot be resumed.'],
+    ['subscription_not_paused', 'This subscription is not paused, so there is nothing to resume.'],
+  ])('409 %s renders localized copy, never the raw code', async (code, copy) => {
+    sessionStorage.setItem('oz_session', `tok-resume-409-${code}`);
+    stubResume(() => ({ ok: false, status: 409, json: async () => ({ error: code }) }), PAUSED);
+    const { container, root } = await renderAccount('en');
+    try {
+      clickButton(container, 'Resume now');
+      clickButton(container, 'Yes, resume now');
+      await settle(); await settle();
+      assertText(container, copy);
+      assertNoText(container, code);
+    } finally { act(() => root.unmount()); container.remove(); }
+  });
+
+  it('429 and 5xx render localized honest states with support fallback', async () => {
+    sessionStorage.setItem('oz_session', 'tok-resume-429');
+    stubResume(() => ({ ok: false, status: 429, json: async () => ({ error: 'rate limit exceeded, try again later' }) }), PAUSED);
+    const first = await renderAccount('en');
+    try {
+      clickButton(first.container, 'Resume now');
+      clickButton(first.container, 'Yes, resume now');
+      await settle(); await settle();
+      assertText(first.container, 'Too many requests');
+    } finally { act(() => first.root.unmount()); first.container.remove(); }
+
+    sessionStorage.setItem('oz_session', 'tok-resume-500');
+    stubResume(() => ({ ok: false, status: 500, json: async () => ({ error: 'boom' }) }), PAUSED);
+    const second = await renderAccount('id');
+    try {
+      clickButton(second.container, 'Lanjutkan sekarang');
+      clickButton(second.container, 'Ya, lanjutkan sekarang');
+      await settle(); await settle();
+      assertText(second.container, 'tidak tersedia untuk sementara');
+      assertNoText(second.container, 'boom');
+    } finally { act(() => second.root.unmount()); second.container.remove(); }
+  });
+});

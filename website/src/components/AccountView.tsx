@@ -7,6 +7,7 @@ import { type Region, getRegion, getExplicitRegion, setRegion } from '../lib/reg
 import { licenseApiUrl } from '../lib/runtime-config';
 import { useRuntimeConfigArrival } from '../lib/use-runtime-config';
 import { getSessionToken } from '../lib/session';
+import { authFetch, localizedNetworkError, localizedServerError, AUTH_FLOW_LABELS } from '../lib/auth-flow';
 import AccountProfile from './account/AccountProfile';
 import type { Device } from './account/AccountDevices';
 import type { PasswordMsg } from './account/AccountPassword';
@@ -110,6 +111,9 @@ interface MeResponse {
     startsAt?: string;
     expiresAt?: string;
     graceUntil?: string;
+    /** Pause window (RFC3339) while paused, null/absent otherwise. */
+    pausedAt?: string;
+    pausedUntil?: string;
     /** Vertical-bundle id (C3.2) this subscription was purchased with. */
     bundleId?: string;
   };
@@ -162,6 +166,8 @@ function parseMeResponse(body: unknown): MeResponse {
         startsAt: stringField(body.subscription, 'startsAt'),
         expiresAt: stringField(body.subscription, 'expiresAt'),
         graceUntil: stringField(body.subscription, 'graceUntil'),
+        pausedAt: stringField(body.subscription, 'pausedAt') ?? stringField(body.subscription, 'paused_at'),
+        pausedUntil: stringField(body.subscription, 'pausedUntil') ?? stringField(body.subscription, 'paused_until'),
         bundleId: stringField(body.subscription, 'bundleId'),
       };
     }
@@ -238,6 +244,16 @@ export const ACCOUNT_LABELS = [
   'account.notVerified',
   'account.pastDueHint',
   'account.pausedHint',
+  'account.pausedUntilHint',
+  'account.resumeNow',
+  'account.resuming',
+  'account.resumeConfirm',
+  'account.resumeConfirmYes',
+  'account.resumeFailed',
+  'account.resumeErrorNoSubscription',
+  'account.resumeErrorRevoked',
+  'account.resumeErrorExpired',
+  'account.resumeErrorNotPaused',
   'account.pendingHint',
   'account.password',
   'account.passwordError',
@@ -301,6 +317,7 @@ export const ACCOUNT_LABELS = [
   'signup.regionGlobal',
   'signup.regionIndonesia',
   // The dashboard's password section renders these two directly.
+  ...AUTH_FLOW_LABELS,
   ...PASSWORD_FIELD_LABELS,
   ...PASSWORD_STRENGTH_LABELS,
 ] as const;
@@ -383,6 +400,9 @@ export default function AccountView({ locale, labels, pricing }: Props) {
   // Post-checkout refresh: 'checking' polls /me after a completed purchase;
   // 'pending' means the webhook hasn't provisioned yet after the poll window.
   const [refreshState, setRefreshState] = useState<'idle' | 'checking' | 'pending'>('idle');
+  const [resuming, setResuming] = useState(false);
+  const [resumeError, setResumeError] = useState<string | null>(null);
+  const resumeInFlight = useRef(false);
   const mountedRef = useRef(true);
 
   useEffect(() => {
@@ -626,6 +646,51 @@ export default function AccountView({ locale, labels, pricing }: Props) {
       }
       if (mountedRef.current) setRefreshState(found ? 'idle' : 'pending');
     })();
+  };
+
+
+  /**
+   * Resume a paused subscription early via the web-session endpoint
+   * (POST /api/v1/web/subscription/resume; tenant session-derived, body
+   * ignored server-side). Single-flight: a double-click joins the same
+   * intent. Success refetches /me so the rendered state is server truth;
+   * 409 codes localize, 429/5xx/network reuse the auth-flow sentences.
+   */
+  const resumeSubscription = async () => {
+    if (!API || resumeInFlight.current) return;
+    resumeInFlight.current = true;
+    setResuming(true);
+    setResumeError(null);
+    try {
+      const token = await getSessionToken();
+      if (!token) { if (mountedRef.current) setState('anon'); return; }
+      const res = await authFetch(`${API}/api/v1/web/subscription/resume`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (res.status === 401) { clearSession(); if (mountedRef.current) setState('anon'); return; }
+      if (!res.ok) {
+        const body = (await res.json().catch(() => ({}))) as { error?: string };
+        const codeKeys: Record<string, string> = {
+          no_subscription: 'account.resumeErrorNoSubscription',
+          subscription_revoked: 'account.resumeErrorRevoked',
+          subscription_expired: 'account.resumeErrorExpired',
+          subscription_not_paused: 'account.resumeErrorNotPaused',
+        };
+        const key = body.error ? codeKeys[body.error] : undefined;
+        if (mountedRef.current) {
+          setResumeError(key ? t(labels, key) : localizedServerError(labels, res.status, body.error, 'account.resumeFailed'));
+        }
+        return;
+      }
+      const fresh = await fetchMe(API).catch(() => null);
+      if (mountedRef.current && fresh) { setMe(fresh); setState('ready'); }
+    } catch {
+      if (mountedRef.current) setResumeError(localizedNetworkError(labels));
+    } finally {
+      resumeInFlight.current = false;
+      if (mountedRef.current) setResuming(false);
+    }
   };
 
   /** Revoke a device via POST /web/devices/{id}/revoke, then refresh the list. */
@@ -948,6 +1013,9 @@ export default function AccountView({ locale, labels, pricing }: Props) {
         subscribeError={subscribeError}
         refreshState={refreshState}
         onSubscribe={(priceId, tierKey, bundle) => void subscribe(priceId, tierKey, bundle)}
+        resuming={resuming}
+        resumeError={resumeError}
+        onResume={() => void resumeSubscription()}
       /></DeferredSection>
     </div>
   );
