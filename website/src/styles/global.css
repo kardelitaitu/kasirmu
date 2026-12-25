@@ -254,7 +254,13 @@ body {
   *,
   *::before,
   *::after {
-    transition-duration: 0.01ms !important;
+    /* transition: none, not a near-zero duration: a 0.01ms duration
+       still transitions every property (initial transition-property
+       is `all`), including inherited `visibility` — the Solutions
+       panel links computed visibility:hidden for ~100ms after opening
+       and a fast Tab skipped them to Pricing (keyboard walk
+       2026-12-25). Reduced motion means instant, so say instant. */
+    transition: none !important;
     scroll-behavior: auto !important;
   }
 }

@@ -147,7 +147,11 @@ export function initSolutionsDisclosure(): void {
     });
 
     group.addEventListener('keydown', (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || !isOpen()) return;
+      // Also when the hover-close timer already shut the panel while
+      // keyboard focus sits on a panel link: Escape must still rescue
+      // focus from the now-hidden link, not bail on !isOpen().
+      if (event.key !== 'Escape') return;
+      if (!isOpen() && !panel.contains(document.activeElement)) return;
       close();
       // Escape must not strand focus: the user is back where they started.
       trigger.focus();

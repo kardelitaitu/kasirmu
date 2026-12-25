@@ -92,6 +92,7 @@ export const ALLOWED_LITERALS: AllowedLiteral[] = [
   { value: 'Facebook', reason: 'Social handle: a proper noun, the same in every locale.' },
   { value: 'Telegram', reason: 'Social handle: a proper noun, the same in every locale.' },
   { value: 'kasir.mu', reason: 'The product name.' },
+  { value: 'slide', reason: 'ARIA roledescription token for carousel slides; SR convention, not prose.' },
   {
     value: '404 — kasir.mu',
     reason: 'The 404 document title: an HTTP status code and the product name, no prose.',

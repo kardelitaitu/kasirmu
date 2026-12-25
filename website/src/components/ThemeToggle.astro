@@ -19,6 +19,7 @@ const locale = Astro.props.locale ?? Astro.currentLocale ?? 'en';
   data-theme-toggle
   class="theme-toggle relative flex h-11 w-11 items-center justify-center rounded-md text-muted transition hover:text-ink"
   aria-label={t(locale, 'nav.theme')}
+  aria-pressed="false"
   title={t(locale, 'nav.theme')}
 >
   <!-- Moon: shown in dark mode — click to switch to light -->
@@ -44,6 +45,10 @@ const locale = Astro.props.locale ?? Astro.currentLocale ?? 'en';
 </button>
 
 <script>
+  // aria-pressed = dark mode on; sync from the pre-paint theme SiteHead set.
+  document.querySelectorAll('[data-theme-toggle]').forEach((b) =>
+    b.setAttribute('aria-pressed', String(document.documentElement.dataset.theme === 'dark')),
+  );
   document.addEventListener('click', (e) => {
     const btn = (e.target as HTMLElement)?.closest('[data-theme-toggle]');
     if (!btn) return;
@@ -51,5 +56,8 @@ const locale = Astro.props.locale ?? Astro.currentLocale ?? 'en';
     const next = html.dataset.theme === 'light' ? 'dark' : 'light';
     document.documentElement.dataset.theme = next;
     localStorage.setItem('kasirmu_theme', next);
+    document.querySelectorAll('[data-theme-toggle]').forEach((b) =>
+      b.setAttribute('aria-pressed', String(next === 'dark')),
+    );
   });
 </script>

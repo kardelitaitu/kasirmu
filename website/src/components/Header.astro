@@ -91,11 +91,14 @@ const login = getRelativeLocaleUrl(locale, 'login');
         {/* Dropdown panel. Its visibility is owned by the disclosure script
              (which swaps `invisible`/`visible` and the opacity pair), NOT by
              `group-hover:` — with a single owner `aria-expanded` can never
-             disagree with what is on screen. */}
+             disagree with what is on screen. transition-opacity, not
+             transition-all: transitioning visibility delays its flip, and a
+             fast Tab from the trigger skipped the still-hidden panel links
+             straight to Pricing (keyboard walk, 2026-12-25). */}
         <div
           id="solutions-panel"
           data-solutions-panel
-          class="invisible absolute left-1/2 top-full z-50 mt-2 w-[560px] -translate-x-1/2 opacity-0 transition-all duration-200 ease-out"
+          class="invisible absolute left-1/2 top-full z-50 mt-2 w-[560px] -translate-x-1/2 opacity-0 transition-opacity duration-200 ease-out"
         >
           <div class="rounded-2xl border border-ink/10 bg-surface p-5 shadow-2xl backdrop-blur-lg">
             <div class="grid grid-cols-2 gap-6">

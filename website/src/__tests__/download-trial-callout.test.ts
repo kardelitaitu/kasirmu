@@ -268,7 +268,7 @@ describe('Download platform detection', () => {
     eval(PLATFORM_SCRIPT);
     const card = document.querySelector('[data-platform="windows"]')!;
     expect(card.getAttribute('data-detected-platform')).toBe('true');
-    expect(card.classList.contains('order-first')).toBe(true);
+    expect(card.parentElement?.firstElementChild).toBe(card);
     expect(document.querySelectorAll('[data-detected-platform]')).toHaveLength(1);
   });
 

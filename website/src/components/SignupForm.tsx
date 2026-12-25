@@ -162,10 +162,39 @@ export default function SignupForm({ locale, labels }: Props) {
     if (saved && saved !== region) setRegionState(saved);
   }, []);
   const [regionOpen, setRegionOpen] = useState(false);
+  const regionTriggerRef = useRef<HTMLButtonElement>(null);
+  const regionOptionRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const handleRegionChange = (r: Region) => {
     setRegionState(r);
     setRegion(r);
     setRegionOpen(false);
+    regionTriggerRef.current?.focus();
+  };
+  // Listbox keyboard pattern: arrows/Home/End move between options,
+  // Escape closes and returns focus to the trigger. Without this a
+  // keyboard visitor could open the list but never change the region
+  // (Tab blurred the trigger, the blur-close unmounted the options,
+  // and focus fell to <body>).
+  const focusRegionOption = (index: number) => {
+    const count = regionOptions.length;
+    regionOptionRefs.current[((index % count) + count) % count]?.focus();
+  };
+  const onRegionTriggerKeyDown = (e: React.KeyboardEvent) => {
+    if (e.key === 'Escape') { setRegionOpen(false); return; }
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      setRegionOpen(true);
+      const selected = Math.max(0, regionOptions.findIndex((o) => o.value === region));
+      requestAnimationFrame(() => focusRegionOption(e.key === 'ArrowDown' ? selected : selected - 1));
+    }
+  };
+  const onRegionOptionKeyDown = (e: React.KeyboardEvent, index: number) => {
+    if (e.key === 'ArrowDown') { e.preventDefault(); focusRegionOption(index + 1); }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); focusRegionOption(index - 1); }
+    else if (e.key === 'Home') { e.preventDefault(); focusRegionOption(0); }
+    else if (e.key === 'End') { e.preventDefault(); focusRegionOption(regionOptions.length - 1); }
+    else if (e.key === 'Escape') { setRegionOpen(false); regionTriggerRef.current?.focus(); }
+    else if (e.key === 'Tab') setRegionOpen(false);
   };
   const [password, setPassword] = useState('');
   const [confirm, setConfirm] = useState('');
@@ -411,13 +440,16 @@ export default function SignupForm({ locale, labels }: Props) {
         </>
       )}
       <form onSubmit={register} className="space-y-4" aria-label={t(labels, 'signup.title')}>
-        <div className="relative">
+        <div
+          className="relative"
+          onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node)) setRegionOpen(false); }}
+        >
           <span className="mb-1 block text-sm text-muted">{t(labels, 'signup.region')}</span>
           <button
+            ref={regionTriggerRef}
             type="button"
             onClick={() => setRegionOpen(!regionOpen)}
-            onBlur={() => setTimeout(() => setRegionOpen(false), 150)}
-            onKeyDown={(e) => { if (e.key === 'Escape') setRegionOpen(false); }}
+            onKeyDown={onRegionTriggerKeyDown}
             aria-haspopup="listbox"
             aria-expanded={regionOpen}
             aria-describedby="signup-region-explainer"
@@ -438,13 +470,15 @@ export default function SignupForm({ locale, labels }: Props) {
           </button>
           {regionOpen && (
             <div role="listbox" aria-label={t(labels, 'signup.region')} className="absolute z-50 mt-1 w-full rounded-md border border-ink/10 bg-surface shadow-lg overflow-hidden">
-              {regionOptions.map((opt) => (
+              {regionOptions.map((opt, index) => (
                 <button
                   key={opt.value}
+                  ref={(el) => { regionOptionRefs.current[index] = el; }}
                   type="button"
                   role="option"
                   aria-selected={region === opt.value}
                   onClick={() => handleRegionChange(opt.value)}
+                  onKeyDown={(e) => onRegionOptionKeyDown(e, index)}
                   className={`w-full px-3 py-2 text-sm text-left flex items-center gap-2 transition-colors duration-150 ${
                     region === opt.value ? 'text-link font-medium' : 'text-ink hover:bg-ink/5'
                   }`}
@@ -481,7 +515,7 @@ export default function SignupForm({ locale, labels }: Props) {
               className={`${inputClass} pr-10`}
             />
             {emailTouched && email && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim()) && (
-              <span className="absolute right-3 top-1/2 -translate-y-1/2 text-green-500" aria-label={t(labels, 'signup.validEmailLabel')}>
+              <span role="img" className="absolute right-3 top-1/2 -translate-y-1/2 text-green-500" aria-label={t(labels, 'signup.validEmailLabel')}>
                 <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                   <polyline points="3.5 8 6.5 11 12.5 5" />
                 </svg>

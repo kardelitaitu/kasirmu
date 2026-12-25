@@ -136,7 +136,10 @@ const trialEnterpriseText = t(locale, 'download.trialCalloutEnterprise');
         if (!detected) return;
         const card = document.querySelector(`#platform-grid [data-platform="${detected}"]`);
         if (!card) return;
-        card.classList.add('order-first', 'ring-2', 'ring-accent', 'border-accent/60');
+        // Move in DOM, not just visually (order-first): screen-reader and
+        // tab order must match the emphasised-first presentation.
+        card.parentElement?.prepend(card);
+        card.classList.add('ring-2', 'ring-accent', 'border-accent/60');
         card.setAttribute('data-detected-platform', 'true');
       })();
     </script>

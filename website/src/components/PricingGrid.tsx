@@ -136,6 +136,9 @@ export default function PricingGrid({ tiers, tiersAlt, locale, labels, downloadH
   });
   // Bundle toggle selection by bundle id (Plus → restaurant_starter).
   const [selectedBundles, setSelectedBundles] = useState<Record<string, boolean>>({});
+  // SR announcement for price swaps (billing/bundle): prices change far
+  // from the toggle, silently without a live region. Empty on mount.
+  const [priceAnnouncement, setPriceAnnouncement] = useState('');
   // Back-button restore: a signed-out click sets CheckoutButton busy and
   // navigates to /login; bfcache then restores the frozen page with the
   // button still disabled/loading. Remount checkout buttons on a
@@ -222,7 +225,10 @@ export default function PricingGrid({ tiers, tiersAlt, locale, labels, downloadH
               key={btn.key}
               type="button"
               ref={btn.ref}
-              onClick={() => setBilling(btn.key)}
+              onClick={() => {
+                setBilling(btn.key);
+                setPriceAnnouncement(`${t(labels, 'pricingPage.billing.label')}: ${btn.label}`);
+              }}
               aria-pressed={billing === btn.key}
               className={[
                 'relative z-10 flex min-h-11 flex-1 items-center justify-center rounded-lg px-4 py-2 font-semibold transition-colors duration-200 text-center whitespace-nowrap',
@@ -245,6 +251,7 @@ export default function PricingGrid({ tiers, tiersAlt, locale, labels, downloadH
         </div>
       </div>
 
+      <p role="status" className="sr-only">{priceAnnouncement}</p>
       <div className="mt-12 grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 items-stretch">
         {tierPairs.map(({ localeTier, mergedTier }) => {
           const tier = effectiveRegion !== localeRegion ? mergedTier : localeTier;
@@ -288,6 +295,7 @@ export default function PricingGrid({ tiers, tiersAlt, locale, labels, downloadH
             <article
               key={tier.id}
               id={tier.id}
+              aria-labelledby={`${tier.id}-name`}
               className={[
                 'relative flex scroll-mt-24 flex-col rounded-2xl p-6 h-full transition-all duration-200 ease-[cubic-bezier(0.2,0,0,1)] hover:shadow-lg',
                 tier.highlight
@@ -306,7 +314,7 @@ export default function PricingGrid({ tiers, tiersAlt, locale, labels, downloadH
                   the h1 (WCAG 1.3.1 / HIG heading order, and the outline a
                   crawler reconstructs). Each plan IS a top-level section of a
                   pricing page, which is exactly what h2 means. */}
-              <h2 className="text-lg font-semibold">{tier.name}</h2>
+              <h2 id={`${tier.id}-name`} className="text-lg font-semibold">{tier.name}</h2>
               {/* Row 2: Price */}
               <div className="mt-4 min-h-[58px] xl:min-h-[76px] flex flex-col justify-start">
                 {/* The price string comes from the tier data, which is already
@@ -369,10 +377,15 @@ export default function PricingGrid({ tiers, tiersAlt, locale, labels, downloadH
                       selected: !selectedBundles[tier.bundle!.id],
                       variant: effectiveRegion === 'global' ? abVariant : null,
                     });
+                    const nextSelected = !selectedBundles[tier.bundle!.id];
                     setSelectedBundles((prev) => ({
                       ...prev,
-                      [tier.bundle!.id]: !prev[tier.bundle!.id],
+                      [tier.bundle!.id]: nextSelected,
                     }));
+                    const nextPrice = nextSelected ? tier.bundle!.prices[billing] : tier.prices[billing];
+                    setPriceAnnouncement(
+                      `${nextSelected ? tier.bundle!.label : tier.name}: ${nextPrice.price} ${nextPrice.period}`.trim(),
+                    );
                   }}
                   className={[
                     'mt-4 flex min-h-11 w-full flex-col items-start justify-center rounded-md border px-3 py-2 text-left transition-colors duration-200',

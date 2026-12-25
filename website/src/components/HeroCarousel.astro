@@ -53,7 +53,11 @@ const { labels, descriptions, carouselLabel } = Astro.props;
       style={`transform: translateX(-0%); transition: transform ${AUTO_MS}ms cubic-bezier(0.2, 0, 0, 1);`}
     >
       {SLIDE_IDS.map((id, i) => (
-        <div data-slide-id={id} data-slide-ready="true" class="h-full w-full shrink-0" aria-hidden={i === 0 ? 'false' : 'true'} aria-label={descriptions[id]}>
+        <div data-slide-id={id} data-slide-ready="true" class="h-full w-full shrink-0" role="group" aria-roledescription="slide" aria-hidden={i === 0 ? 'false' : 'true'} aria-label={`${i + 1} / ${SLIDE_IDS.length} — ${descriptions[id]}`}>
+          {/* Mockup is decorative for SR: its fake menu/order text flooded the
+              accessibility tree while the slide description (aria-label on a
+              generic div) was ignored. Description now names the slide group. */}
+          <div aria-hidden="true" class="h-full w-full">
           <SlideWindow title={`kasir.mu — ${labels[id]}`}>
             {id === 'restaurant' && <RestaurantMockup />}
             {id === 'retail' && <RetailMockup />}
@@ -61,6 +65,7 @@ const { labels, descriptions, carouselLabel } = Astro.props;
             {id === 'warehouse' && <WarehouseMockup />}
             {id === 'topology' && <TopologyMockup />}
           </SlideWindow>
+          </div>
         </div>
       ))}
     </div>
