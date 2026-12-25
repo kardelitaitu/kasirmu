@@ -3099,3 +3099,388 @@ async fn pg_create_product_rejects_an_unknown_category() {
         .await
         .expect("drop throwaway database should succeed");
 }
+
+// ── ARCH-01 drain acceptance harness (slice 2 prep, NOT wired) ─────────
+//
+// ADR-69 §6 / plan-arch01-cloud-drain acceptance, prepared ahead of the
+// slice-3 dispatch so the drain lands against ready-made proofs:
+//
+//   1. a queued `complete_sale`, materialized in the push transaction,
+//      appears in the daily-revenue aggregate;
+//   2. a retried push does not double it;
+//   3. a malformed item rejects only its own item, batch intact;
+//   5. refund-before-sale is retryable (ADR-79 D-C), then lands;
+//   6. a foreign tenant cannot land or read a sale under another tenant.
+//
+// (4 — the dispatch wiring itself — is slice 3 and has no harness here.)
+//
+// Every test is plain `#[ignore]`d: dispatch does not exist yet, so these
+// exercise the slice-2 surface (`materialize_sale_tx` /
+// `materialize_refund_tx` inside a caller-owned transaction, per-item
+// SAVEPOINTs mirroring `sync_store`'s push fallback) and must not join
+// the pg-tests census until slice 3 un-ignores them against the real
+// push path. Run manually with:
+//   cargo test -p kasirmu-api --lib drain_acceptance -- --ignored --test-threads=1
+// (serial: parallel throwaway-database creation in one process contends;
+// nextest process-per-test is the suite convention once these un-ignore.)
+// They need a throwaway PG (OZ_TEST_PG_URL, default localhost:15432)
+// and fail loudly without one — an ignored harness that silently skips
+// would prove nothing when someone finally runs it.
+
+use kasirmu_core::{Refund, RefundLine};
+
+/// The day every fixture sale is stamped on; the aggregate probe buckets
+/// by it exactly as the email report's daily aggregate does.
+const DRAIN_DAY: &str = "2026-12-25";
+
+async fn drain_harness_pool() -> (deadpool_postgres::Pool, String, deadpool_postgres::Pool) {
+    let url = std::env::var("OZ_TEST_PG_URL")
+        .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
+    throwaway_test_pool(&url, "oz_drain")
+        .await
+        .expect("ARCH-01 harness needs a throwaway PG; set OZ_TEST_PG_URL to a reachable server")
+}
+
+async fn drain_harness_drop(admin_pool: &deadpool_postgres::Pool, db_name: &str) {
+    admin_pool
+        .get()
+        .await
+        .expect("cleanup admin client")
+        .batch_execute(&format!("DROP DATABASE IF EXISTS {db_name} WITH (FORCE);"))
+        .await
+        .expect("drop throwaway database should succeed");
+}
+
+/// A completed one-line IDR sale as the drain will hand it to
+/// `materialize_sale_tx` after payload validation/re-derive (slices 0+1).
+fn drain_sale(sale_id: &str, total_minor: i64) -> Sale {
+    let currency: Currency = "IDR".parse().unwrap();
+    let money = |minor_units: i64| Money {
+        minor_units,
+        currency,
+    };
+    Sale {
+        id: sale_id.to_string(),
+        total: money(total_minor),
+        currency,
+        line_count: 1,
+        status: SaleStatus::Completed,
+        payment_method: Some("cash".into()),
+        tendered_minor: Some(total_minor),
+        discount_percent: 0,
+        discount_label: None,
+        user_id: None,
+        created_at: format!("{DRAIN_DAY}T10:00:00.000Z"),
+        updated_at: format!("{DRAIN_DAY}T10:00:00.000Z"),
+        subtotal: money(total_minor),
+        tax_total: money(0),
+        customer_id: None,
+        base_currency: None,
+        base_total_minor: None,
+        tender_rate_millionths: None,
+        tip_minor: 0,
+        service_charge_minor: 0,
+        version: 1,
+        lines: vec![SaleLine {
+            id: format!("{sale_id}-line-1"),
+            sale_id: sale_id.to_string(),
+            sku: "DRAIN-COFFEE".into(),
+            qty: 1,
+            unit_price: money(total_minor),
+            line_total: money(total_minor),
+            line_position: 1,
+            tax_amount: money(0),
+            tax_rate_id: None,
+            tax_breakdown_json: None,
+            serial_number: None,
+            course: None,
+            modifiers_json: None,
+        }],
+    }
+}
+
+/// A full refund of `sale`'s single line, as `refund_sale` will hand it
+/// to `materialize_refund_tx`.
+fn drain_refund(refund_id: &str, sale: &Sale) -> Refund {
+    let line = &sale.lines[0];
+    Refund {
+        id: refund_id.to_string(),
+        sale_id: sale.id.clone(),
+        total: sale.total,
+        reason: "drain harness".into(),
+        note: String::new(),
+        processed_by: "drain-harness".into(),
+        created_at: format!("{DRAIN_DAY}T11:00:00.000Z"),
+        lines: vec![RefundLine {
+            id: format!("{refund_id}-line-1"),
+            refund_id: refund_id.to_string(),
+            sale_line_id: line.id.clone(),
+            sku: line.sku.clone(),
+            qty: line.qty,
+            unit_price: line.unit_price,
+            line_total: line.line_total,
+            created_at: format!("{DRAIN_DAY}T11:00:00.000Z"),
+        }],
+    }
+}
+
+/// Materialize one sale in its own transaction — the shape of one push
+/// batch carrying one item, and of the REST door.
+async fn drain_materialize_sale(
+    pool: &deadpool_postgres::Pool,
+    tenant_id: &str,
+    sale: &Sale,
+) -> Result<(), PgError> {
+    let mut client = pool
+        .get()
+        .await
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
+    let tx = client
+        .transaction()
+        .await
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
+    materialize_sale_tx(&tx, tenant_id, sale).await?;
+    tx.commit()
+        .await
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))
+}
+
+/// Materialize one refund in its own transaction.
+async fn drain_materialize_refund(
+    pool: &deadpool_postgres::Pool,
+    tenant_id: &str,
+    refund: &Refund,
+) -> Result<(), PgError> {
+    let mut client = pool
+        .get()
+        .await
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
+    let tx = client
+        .transaction()
+        .await
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
+    materialize_refund_tx(&tx, tenant_id, refund).await?;
+    tx.commit()
+        .await
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))
+}
+
+/// Daily-revenue aggregate probe: the email report's filter
+/// (`status = 'completed' AND tenant_id = …`, day-bucketed on
+/// `created_at`) reduced to the one number acceptance 1 names. Slice 3
+/// swaps this for the real `email_pg` aggregate once dispatch exists.
+async fn drain_daily_revenue(pool: &deadpool_postgres::Pool, tenant_id: &str) -> i64 {
+    let client = pool.get().await.expect("connection");
+    client
+        .query_one(
+            "SELECT COALESCE(SUM(total_minor), 0)::bigint FROM sales \
+              WHERE tenant_id = $1 AND status = 'completed' \
+                AND substr(created_at, 1, 10) = $2",
+            &[&tenant_id, &DRAIN_DAY],
+        )
+        .await
+        .expect("revenue aggregate")
+        .get(0)
+}
+
+async fn drain_refund_count(pool: &deadpool_postgres::Pool, tenant_id: &str) -> i64 {
+    let client = pool.get().await.expect("connection");
+    client
+        .query_one(
+            "SELECT COUNT(*)::bigint FROM refunds WHERE tenant_id = $1",
+            &[&tenant_id],
+        )
+        .await
+        .expect("refund count")
+        .get(0)
+}
+
+/// Acceptance 1: a materialized queued sale appears in the daily-revenue
+/// aggregate (and reads back through the REST read path).
+#[ignore = "ARCH-01 slice 3 dispatch not wired; harness prep only"]
+#[tokio::test]
+async fn drain_acceptance_1_materialized_sale_appears_in_daily_revenue() {
+    let (pool, db_name, admin_pool) = drain_harness_pool().await;
+    let tenant = unique_id("drain-a1");
+    let sale = drain_sale(&unique_id("drain-sale"), 25_000);
+
+    assert_eq!(drain_daily_revenue(&pool, &tenant).await, 0);
+    drain_materialize_sale(&pool, &tenant, &sale)
+        .await
+        .expect("materialize queued sale");
+    assert_eq!(drain_daily_revenue(&pool, &tenant).await, 25_000);
+
+    let read_back = get_sale(&pool, &tenant, &sale.id)
+        .await
+        .expect("get_sale")
+        .expect("materialized sale must read back");
+    assert_eq!(read_back.total.minor_units, 25_000);
+    assert_eq!(read_back.lines.len(), 1);
+
+    drop(pool);
+    drain_harness_drop(&admin_pool, &db_name).await;
+}
+
+/// Acceptance 2: a retried push does not double the sale. At the slice-2
+/// surface the retry still errors (primary-key conflict — the
+/// `sale_idempotency` claim that turns it into a no-op success is slice
+/// 3's dispatch); what must already hold, and is pinned here, is that
+/// the aggregate never doubles and the original row is untouched.
+#[ignore = "ARCH-01 slice 3 dispatch not wired; harness prep only"]
+#[tokio::test]
+async fn drain_acceptance_2_retried_push_does_not_double_sale() {
+    let (pool, db_name, admin_pool) = drain_harness_pool().await;
+    let tenant = unique_id("drain-a2");
+    let sale = drain_sale(&unique_id("drain-sale"), 25_000);
+
+    drain_materialize_sale(&pool, &tenant, &sale)
+        .await
+        .expect("first push materializes");
+    let retry = drain_materialize_sale(&pool, &tenant, &sale).await;
+    assert!(
+        matches!(retry, Err(PgError::Db(_))),
+        "pre-dispatch retry must fail, not silently rewrite; got {retry:?}"
+    );
+    assert_eq!(drain_daily_revenue(&pool, &tenant).await, 25_000);
+
+    drop(pool);
+    drain_harness_drop(&admin_pool, &db_name).await;
+}
+
+/// Acceptance 3: a malformed item rejects only itself. One push
+/// transaction, per-item SAVEPOINTs (the `sync_store` fallback shape):
+/// good, malformed (negative tip — refused by the shared validator),
+/// good. The batch commits with both good sales and nothing of the bad.
+#[ignore = "ARCH-01 slice 3 dispatch not wired; harness prep only"]
+#[tokio::test]
+async fn drain_acceptance_3_malformed_item_rejects_only_itself() {
+    let (pool, db_name, admin_pool) = drain_harness_pool().await;
+    let tenant = unique_id("drain-a3");
+    let good_a = drain_sale(&unique_id("drain-sale"), 10_000);
+    let mut malformed = drain_sale(&unique_id("drain-sale"), 99_000);
+    malformed.tip_minor = -500;
+    let good_b = drain_sale(&unique_id("drain-sale"), 15_000);
+
+    let mut client = pool.get().await.expect("connection");
+    let tx = client.transaction().await.expect("push transaction");
+    let mut outcomes = Vec::new();
+    for item in [&good_a, &malformed, &good_b] {
+        tx.execute("SAVEPOINT drain_item", &[])
+            .await
+            .expect("savepoint");
+        match materialize_sale_tx(&tx, &tenant, item).await {
+            Ok(()) => {
+                tx.execute("RELEASE SAVEPOINT drain_item", &[])
+                    .await
+                    .expect("release savepoint");
+                outcomes.push(true);
+            }
+            Err(PgError::Validation(_)) => {
+                tx.execute("ROLLBACK TO SAVEPOINT drain_item", &[])
+                    .await
+                    .expect("rollback to savepoint");
+                tx.execute("RELEASE SAVEPOINT drain_item", &[])
+                    .await
+                    .expect("release savepoint");
+                outcomes.push(false);
+            }
+            Err(other) => panic!("malformed item must be a validation refusal, got {other:?}"),
+        }
+    }
+    tx.commit().await.expect("batch commits");
+    drop(client);
+
+    assert_eq!(outcomes, vec![true, false, true]);
+    assert_eq!(drain_daily_revenue(&pool, &tenant).await, 25_000);
+    assert!(
+        get_sale(&pool, &tenant, &malformed.id)
+            .await
+            .expect("get_sale")
+            .is_none(),
+        "the malformed item must leave no row behind"
+    );
+
+    drop(pool);
+    drain_harness_drop(&admin_pool, &db_name).await;
+}
+
+/// Acceptance 5 (ADR-79 D-C): refund-before-sale is retryable. The
+/// refund fails cleanly while its sale is absent (foreign key, nothing
+/// written), the sale materializes, and the same refund then lands with
+/// its lines under the pushing tenant.
+#[ignore = "ARCH-01 slice 3 dispatch not wired; harness prep only"]
+#[tokio::test]
+async fn drain_acceptance_5_refund_before_sale_is_retryable_then_lands() {
+    let (pool, db_name, admin_pool) = drain_harness_pool().await;
+    let tenant = unique_id("drain-a5");
+    let sale = drain_sale(&unique_id("drain-sale"), 25_000);
+    let refund = drain_refund(&unique_id("drain-refund"), &sale);
+
+    let early = drain_materialize_refund(&pool, &tenant, &refund).await;
+    assert!(
+        matches!(early, Err(PgError::Db(_))),
+        "refund before its sale must fail as a retryable store error; got {early:?}"
+    );
+    assert_eq!(drain_refund_count(&pool, &tenant).await, 0);
+
+    drain_materialize_sale(&pool, &tenant, &sale)
+        .await
+        .expect("sale materializes");
+    drain_materialize_refund(&pool, &tenant, &refund)
+        .await
+        .expect("retried refund lands after its sale");
+    assert_eq!(drain_refund_count(&pool, &tenant).await, 1);
+
+    let client = pool.get().await.expect("connection");
+    let lines: i64 = client
+        .query_one(
+            "SELECT COUNT(*)::bigint FROM refund_lines WHERE refund_id = $1",
+            &[&refund.id],
+        )
+        .await
+        .expect("refund lines")
+        .get(0);
+    assert_eq!(lines, 1);
+    drop(client);
+
+    drop(pool);
+    drain_harness_drop(&admin_pool, &db_name).await;
+}
+
+/// Acceptance 6: a foreign tenant cannot land or read a sale under
+/// another tenant's id. Rows are stamped with the materializing tenant;
+/// the other tenant's aggregate stays empty, its read finds nothing,
+/// and re-materializing the same sale id under it fails without
+/// disturbing the owner's row.
+#[ignore = "ARCH-01 slice 3 dispatch not wired; harness prep only"]
+#[tokio::test]
+async fn drain_acceptance_6_foreign_tenant_cannot_land_or_read_sale() {
+    let (pool, db_name, admin_pool) = drain_harness_pool().await;
+    let owner = unique_id("drain-owner");
+    let foreign = unique_id("drain-foreign");
+    let sale = drain_sale(&unique_id("drain-sale"), 25_000);
+
+    drain_materialize_sale(&pool, &owner, &sale)
+        .await
+        .expect("owner materializes");
+    assert_eq!(drain_daily_revenue(&pool, &owner).await, 25_000);
+    assert_eq!(drain_daily_revenue(&pool, &foreign).await, 0);
+    assert!(
+        get_sale(&pool, &foreign, &sale.id)
+            .await
+            .expect("get_sale")
+            .is_none(),
+        "a foreign tenant must not read the owner's sale"
+    );
+
+    let hijack = drain_materialize_sale(&pool, &foreign, &sale).await;
+    assert!(
+        matches!(hijack, Err(PgError::Db(_))),
+        "the same sale id under a foreign tenant must fail; got {hijack:?}"
+    );
+    assert_eq!(drain_daily_revenue(&pool, &owner).await, 25_000);
+    assert_eq!(drain_daily_revenue(&pool, &foreign).await, 0);
+
+    drop(pool);
+    drain_harness_drop(&admin_pool, &db_name).await;
+}

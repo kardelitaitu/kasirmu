@@ -4,9 +4,19 @@
 //! claim/release pair, the unguarded-record path, and the read/status-update
 //! functions the REST surface dispatches to when a PG pool is configured.
 //!
-//! Main functions: [`create_sale`], [`claim_sale_idempotency`],
+//! Main functions: [`create_sale`], [`materialize_sale_tx`],
+//! [`materialize_refund_tx`], [`claim_sale_idempotency`],
 //! [`release_sale_idempotency`], [`record_unguarded_sale`], [`get_sale`],
 //! [`update_sale_status`].
+//!
+//! ARCH-01 slice 2 (ADR-69 D4, ADR-79): the sale insert body lives in
+//! [`materialize_sale_tx`], which takes the CALLER's transaction, so the
+//! REST door ([`create_sale`], own transaction) and the future cloud
+//! drain (slice 3, inside the push transaction) share one money/line
+//! implementation. [`materialize_refund_tx`] is the same shape for the
+//! refund insert. Neither is wired into the sync push yet — dispatch is
+//! slice 3, post-freeze; this slice is a behaviour-preserving extraction
+//! plus the unwired refund materializer.
 //!
 //! Invariant: every statement runs inside one transaction that has already
 //! set `oz.tenant_id` LOCAL, exactly like the rest of the `pg` module.
@@ -15,7 +25,7 @@ use std::collections::HashMap;
 
 use deadpool_postgres::Pool;
 
-use kasirmu_core::{Currency, Money, Sale, SaleLine, SaleStatus};
+use kasirmu_core::{Currency, Money, Refund, Sale, SaleLine, SaleStatus};
 
 use super::PgError;
 use super::helpers::{currency_str, now_rfc3339};
@@ -35,6 +45,30 @@ type FrozenProduct = (Option<i64>, Option<String>, Option<String>, Option<String
 /// ALL of a sale's skus in a single `sku = ANY($2)` query, never one query
 /// per line (debt O-H11).
 pub async fn create_sale(pool: &Pool, tenant_id: &str, sale: &Sale) -> Result<(), PgError> {
+    // Validation runs BEFORE the pool is touched (pinned by
+    // `sales_tests.rs`: a refused payload never reaches a connection).
+    // `materialize_sale_tx` re-runs the same checks for callers that
+    // arrive with a transaction already open.
+    validate_sale_materialization(sale)?;
+
+    let mut client = pool
+        .get()
+        .await
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
+    let tx = client
+        .transaction()
+        .await
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
+    materialize_sale_tx(&tx, tenant_id, sale).await?;
+    tx.commit()
+        .await
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
+    Ok(())
+}
+
+/// The pre-write refusals every sale materialization shares, whichever
+/// door it arrives through: REST ([`create_sale`]) or the ARCH-01 drain.
+fn validate_sale_materialization(sale: &Sale) -> Result<(), PgError> {
     for line in &sale.lines {
         if line.qty <= 0 {
             return Err(PgError::Validation(format!(
@@ -78,15 +112,30 @@ pub async fn create_sale(pool: &Pool, tenant_id: &str, sale: &Sale) -> Result<()
     // trust the row. Share the rule rather than restating it — a copy is what
     // drifts.
     kasirmu_core::validate_sale_charges(sale).map_err(|e| PgError::Validation(e.to_string()))?;
+    Ok(())
+}
 
-    let mut client = pool
-        .get()
-        .await
-        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
-    let tx = client
-        .transaction()
-        .await
-        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
+/// Materialize one sale (header + lines) inside the CALLER's transaction.
+///
+/// ARCH-01 slice 2: this is the former body of [`create_sale`], extracted
+/// unchanged so the cloud drain (slice 3) can write the sale inside the
+/// push transaction — queue row and revenue rows commit or roll back
+/// together (ADR-69 D1/D4). The caller owns commit/rollback and, for the
+/// drain, the per-item SAVEPOINT that isolates a refused item from its
+/// batch. This function never commits.
+///
+/// RLS: sets `oz.tenant_id` LOCAL on the caller's transaction, exactly as
+/// the REST door always did. Re-setting the same tenant inside a drain
+/// transaction that already scoped itself is a no-op; a caller can never
+/// materialize under a tenant other than the one it names here, because
+/// every row below binds `tenant_id` explicitly beside the GUC.
+pub async fn materialize_sale_tx(
+    tx: &tokio_postgres::Transaction<'_>,
+    tenant_id: &str,
+    sale: &Sale,
+) -> Result<(), PgError> {
+    validate_sale_materialization(sale)?;
+
     // RLS: scope this transaction to the tenant (LOCAL, auto-resets on commit).
     tx.execute("SELECT set_config('oz.tenant_id', $1, true)", &[&tenant_id])
         .await
@@ -266,9 +315,108 @@ pub async fn create_sale(pool: &Pool, tenant_id: &str, sale: &Sale) -> Result<()
         .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
     }
 
-    tx.commit()
+    Ok(())
+}
+
+/// Materialize one refund (header + lines) inside the CALLER's transaction.
+///
+/// ARCH-01 slice 2: the refund counterpart of [`materialize_sale_tx`],
+/// mirroring the SQLite writer's persist step (`db/refunds.rs` step 1:
+/// same columns, header currency canonical on every line) so the drain
+/// (slice 3) can route `refund_sale`/`void_sale` through one PG insert.
+/// Unwired until then; no existing door calls this, so no behaviour
+/// changes in this slice. Stock credit, loyalty reversal and the outbox
+/// row stay with the local SQLite door that produced the refund — the
+/// cloud materializer only lands the revenue rows the reports net.
+///
+/// Tenant attribution is the caller's `tenant_id`, bound explicitly on
+/// the header beside the RLS GUC, never read back from the sale row:
+/// the drain's tenant is the authenticated push tenant (ADR-69 D5).
+///
+/// Refund-before-sale (ADR-79 D-C): `refunds.sale_id` references
+/// `sales(id)`, so a refund whose sale has not materialized yet fails
+/// here with a `PgError::Db` foreign-key error and writes nothing. That
+/// failure is the retryable signal slice 3's dispatch classifies — it
+/// must not be pre-checked away (a SELECT-then-insert would race the
+/// sale's own materialization) and must not be swallowed.
+pub async fn materialize_refund_tx(
+    tx: &tokio_postgres::Transaction<'_>,
+    tenant_id: &str,
+    refund: &Refund,
+) -> Result<(), PgError> {
+    if refund.total.minor_units < 0 {
+        return Err(PgError::Validation(
+            "refund total must be non-negative".into(),
+        ));
+    }
+    let cur_str = currency_str(&refund.total.currency)?;
+    for line in &refund.lines {
+        if line.qty <= 0 {
+            return Err(PgError::Validation(format!(
+                "refund line quantity must be positive, got {}",
+                line.qty
+            )));
+        }
+        if line.unit_price.minor_units < 0 || line.line_total.minor_units < 0 {
+            return Err(PgError::Validation(
+                "refund line amounts must be non-negative".into(),
+            ));
+        }
+        // The SQLite door validates line currencies equal the header and
+        // stores the canonical header code; a mismatched line here is a
+        // payload no local door could produce, so refuse it the same way.
+        if currency_str(&line.unit_price.currency)? != cur_str
+            || currency_str(&line.line_total.currency)? != cur_str
+        {
+            return Err(PgError::Validation(
+                "refund line currency must match the refund currency".into(),
+            ));
+        }
+    }
+
+    // RLS: scope this transaction to the tenant (LOCAL, auto-resets on commit).
+    tx.execute("SELECT set_config('oz.tenant_id', $1, true)", &[&tenant_id])
         .await
         .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
+
+    tx.execute(
+        "INSERT INTO refunds (id, sale_id, total_minor, currency, reason, note, processed_by, created_at, tenant_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
+        &[
+            &refund.id,
+            &refund.sale_id,
+            &refund.total.minor_units,
+            &cur_str,
+            &refund.reason,
+            &refund.note,
+            &refund.processed_by,
+            &refund.created_at,
+            &tenant_id,
+        ],
+    )
+    .await
+    .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
+
+    for line in &refund.lines {
+        tx.execute(
+            "INSERT INTO refund_lines (id, refund_id, sale_line_id, sku, qty, unit_minor, line_minor, currency, created_at)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
+            &[
+                &line.id,
+                &line.refund_id,
+                &line.sale_line_id,
+                &line.sku,
+                &line.qty,
+                &line.unit_price.minor_units,
+                &line.line_total.minor_units,
+                &cur_str,
+                &line.created_at,
+            ],
+        )
+        .await
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
+    }
+
     Ok(())
 }
 
