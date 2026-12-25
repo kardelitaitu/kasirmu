@@ -503,10 +503,9 @@ pub fn init_with_file(log_dir: &str, file_prefix: &str, retention_days: u32) {
 /// Non-panicking variant of [`init_with_file`].
 ///
 /// Returns `Err` (instead of panicking) if the global subscriber has
-/// already been set. All other behaviour is identical to
-/// [`init_with_file`]. The retention-cleanup thread is spawned as
-/// best-effort (detached) — if the process exits before cleanup
-/// completes, old log files persist until the next run.
+/// already been set; a failed init has no side effects (no retention
+/// sweep, no heartbeat thread). All other behaviour is identical to
+/// [`init_with_file`].
 pub fn try_init_with_file(
     log_dir: &str,
     file_prefix: &str,
@@ -555,14 +554,22 @@ pub fn try_init_with_file(
     };
     let error_counter = non_blocking.error_counter();
 
-    // Retention starts BEFORE the subscriber takes the writer, so the
-    // init-time sweep happens even if `try_init` then fails on a duplicate
-    // subscriber -- which is exactly the short-lived-process case that must
-    // still prune.
-    install_retention(&non_blocking, retainer.as_ref(), log_dir);
-
-    tracing::subscriber::set_global_default(text_file_subscriber(filter, non_blocking))
-        .map_err(|e| LoggingError::InitFailed(format!("{e}")))?;
+    // Retention starts only AFTER the subscriber is installed: a failed
+    // (duplicate) init must have no side effects -- no sweep deleting
+    // files for a writer that never went live, and no heartbeat thread
+    // leaked writing into a dead channel. On failure the retainer is
+    // stopped and the guard drops, shutting the unused writer down.
+    let heartbeat_writer = non_blocking.clone();
+    if let Err(e) =
+        tracing::subscriber::set_global_default(text_file_subscriber(filter, non_blocking))
+    {
+        if let Some(retainer) = &retainer {
+            retainer.stop();
+        }
+        drop(guard);
+        return Err(LoggingError::InitFailed(format!("{e}")));
+    }
+    install_retention(&heartbeat_writer, retainer.as_ref(), log_dir);
     retain_file_log_guard(guard, error_counter, retainer);
 
     Ok(())
@@ -584,10 +591,9 @@ pub fn init_json_with_file(log_dir: &str, file_prefix: &str, retention_days: u32
 /// Non-panicking variant of [`init_json_with_file`].
 ///
 /// Returns `Err` (instead of panicking) if the global subscriber has
-/// already been set. All other behaviour is identical to
-/// [`init_json_with_file`]. The retention-cleanup thread is spawned as
-/// best-effort (detached) — if the process exits before cleanup
-/// completes, old log files persist until the next run.
+/// already been set; a failed init has no side effects (no retention
+/// sweep, no heartbeat thread). All other behaviour is identical to
+/// [`init_json_with_file`].
 pub fn try_init_json_with_file(
     log_dir: &str,
     file_prefix: &str,
@@ -627,12 +633,20 @@ pub fn try_init_json_with_file(
     };
     let error_counter = non_blocking.error_counter();
 
-    // Retention starts BEFORE the subscriber takes the writer; see the text
-    // initialiser for why.
-    install_retention(&non_blocking, retainer.as_ref(), log_dir);
-
-    tracing::subscriber::set_global_default(json_file_subscriber(filter, non_blocking))
-        .map_err(|e| LoggingError::InitFailed(format!("{e}")))?;
+    // Retention starts only after the subscriber is installed; see the
+    // text initialiser for why a failed init must sweep nothing and leak
+    // no heartbeat thread.
+    let heartbeat_writer = non_blocking.clone();
+    if let Err(e) =
+        tracing::subscriber::set_global_default(json_file_subscriber(filter, non_blocking))
+    {
+        if let Some(retainer) = &retainer {
+            retainer.stop();
+        }
+        drop(guard);
+        return Err(LoggingError::InitFailed(format!("{e}")));
+    }
+    install_retention(&heartbeat_writer, retainer.as_ref(), log_dir);
     retain_file_log_guard(guard, error_counter, retainer);
 
     Ok(())

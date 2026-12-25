@@ -645,3 +645,45 @@ fn json_file_output_contains_no_ansi_escapes() {
         String::from_utf8_lossy(&bytes)
     );
 }
+
+// ── Init atomicity: a failed init has no retention side effects ─────
+//
+// Retention used to start (init-time sweep + heartbeat thread) BEFORE
+// `set_global_default`, so a duplicate init that then failed had already
+// deleted old log files and leaked a heartbeat thread writing into a
+// dead channel. A failed init must change nothing: the sweep and the
+// heartbeat belong to the subscriber that actually got installed.
+
+#[test]
+fn duplicate_file_init_does_not_sweep() {
+    let _l1 = L1_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    // Ensure the global subscriber is taken, whichever test won it.
+    let _ = crate::try_init();
+
+    let (_scratch, dir) = scratch("kasirmu-logging-dup-init");
+    let old_file = dir.join("dup.2020-01-01-00");
+    std::fs::write(&old_file, "old data").unwrap();
+    let old_time =
+        filetime::FileTime::from_unix_time(chrono::Utc::now().timestamp() - 30 * 86400, 0);
+    filetime::set_file_mtime(&old_file, old_time).unwrap();
+
+    let result = crate::try_init_with_file(dir.to_str().unwrap(), "dup", 7);
+    assert!(
+        matches!(result, Err(LoggingError::InitFailed(_))),
+        "duplicate init must fail as InitFailed: {result:?}"
+    );
+    assert!(
+        old_file.exists(),
+        "a failed init must not run the retention sweep"
+    );
+
+    let result = crate::try_init_json_with_file(dir.to_str().unwrap(), "dup", 7);
+    assert!(
+        matches!(result, Err(LoggingError::InitFailed(_))),
+        "duplicate JSON init must fail as InitFailed: {result:?}"
+    );
+    assert!(
+        old_file.exists(),
+        "a failed JSON init must not run the retention sweep"
+    );
+}
