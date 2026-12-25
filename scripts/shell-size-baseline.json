@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "description": "Ceilings for the shell/bridge production line counts (core-ceiling policy E, Slice 2, approved 2026-12-25). scripts/verify/verify-shell-size.py fails when a measured count rises above its ceiling. RULE: a shell ceiling (desktop_commands / mobile_commands) may be raised only paired with a bridge extraction; a bridge ceiling raise must name why the new logic is not in kasirmu-core or a module instead. Lowering a ceiling is a deliberate edit. NOT YET WIRED into scripts/gates.json or scripts/check.sh: wiring is a coordinated gate-add done separately.",
+  "measure": "non-blank lines in production .rs files per tree, comments/strings masked, test files and inline #[cfg(test)] mod blocks excluded (same classifier as scripts/verify/verify-core-size.py)",
+  "bridge": {
+    "source": "crates/kasirmu-bridge/src",
+    "ceiling": 26713,
+    "measured_files": 93
+  },
+  "desktop_commands": {
+    "source": "apps/desktop-tauri/src/commands",
+    "ceiling": 8456,
+    "measured_files": 73
+  },
+  "mobile_commands": {
+    "source": "apps/mobile-tauri/src/commands",
+    "ceiling": 12278,
+    "measured_files": 65
+  }
+}
