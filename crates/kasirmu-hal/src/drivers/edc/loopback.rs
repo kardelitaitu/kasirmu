@@ -79,12 +79,38 @@ pub enum EdcBehaviour {
 }
 
 /// Parse a simulator address URI into an initial behaviour, status, and delay.
+///
+/// Fail-closed: an unrecognised scenario, a non-loopback address, or an
+/// invalid query value yields an offline terminal. The alternative —
+/// approving by default — turns a configuration typo such as
+/// `loopback://declin` into a terminal that approves every sale, which
+/// is the worst possible reading of a misconfiguration.
 fn parse_loopback_uri(address: &str) -> (EdcBehaviour, Option<TerminalStatus>, Option<Duration>) {
+    try_parse_loopback_uri(address).unwrap_or((
+        EdcBehaviour::Offline,
+        Some(TerminalStatus::Offline),
+        None,
+    ))
+}
+
+/// The strict parse behind [`parse_loopback_uri`]; `None` is any
+/// misconfiguration the caller must not guess at.
+fn try_parse_loopback_uri(
+    address: &str,
+) -> Option<(EdcBehaviour, Option<TerminalStatus>, Option<Duration>)> {
     let trimmed = address.trim();
-    let without_prefix = trimmed
-        .strip_prefix("loopback://")
-        .or_else(|| trimmed.strip_prefix("loopback:"))
-        .unwrap_or(trimmed);
+    let lower = trimmed.to_ascii_lowercase();
+    let without_prefix = if let Some(rest) = lower.strip_prefix("loopback://") {
+        // Slice the original by the prefix length so query values keep
+        // their case; only scheme and scenario are case-insensitive.
+        &trimmed[trimmed.len() - rest.len()..]
+    } else if let Some(rest) = lower.strip_prefix("loopback:") {
+        &trimmed[trimmed.len() - rest.len()..]
+    } else if lower == "loopback" {
+        ""
+    } else {
+        return None;
+    };
 
     let (path, query) = match without_prefix.split_once('?') {
         Some((p, q)) => (p.trim_matches('/'), Some(q)),
@@ -97,29 +123,45 @@ fn parse_loopback_uri(address: &str) -> (EdcBehaviour, Option<TerminalStatus>, O
     let mut delay = None;
 
     if let Some(q) = query {
+        let mut seen: Vec<&str> = Vec::new();
         for pair in q.split('&') {
-            if let Some((k, v)) = pair.split_once('=') {
-                let decoded_v = v.replace('+', " ").replace("%20", " ").replace('_', " ");
-                match k.trim() {
-                    "reason" => reason = decoded_v,
-                    "code" => {
-                        if let Ok(c) = decoded_v.parse::<u32>() {
-                            code = c;
-                        }
+            let (k, v) = pair.split_once('=')?;
+            let key = k.trim();
+            if seen.contains(&key) {
+                return None;
+            }
+            seen.push(key);
+            let decoded_v = v.replace('+', " ").replace("%20", " ").replace('_', " ");
+            match key {
+                "reason" => {
+                    if decoded_v.trim().is_empty() {
+                        return None;
                     }
-                    "msg" | "message" => message = decoded_v,
-                    "delay_ms" => {
-                        if let Ok(ms) = decoded_v.parse::<u64>() {
-                            delay = Some(Duration::from_millis(ms));
-                        }
-                    }
-                    _ => {}
+                    reason = decoded_v;
                 }
+                "code" => code = decoded_v.trim().parse::<u32>().ok()?,
+                "msg" | "message" => {
+                    if decoded_v.trim().is_empty() {
+                        return None;
+                    }
+                    message = decoded_v;
+                }
+                "delay_ms" => {
+                    // Bounded: an unbounded delay is a hung terminal,
+                    // not a scenario.
+                    let ms = decoded_v.trim().parse::<u64>().ok()?;
+                    if ms > 60_000 {
+                        return None;
+                    }
+                    delay = Some(Duration::from_millis(ms));
+                }
+                _ => return None,
             }
         }
     }
 
     let (behaviour, status) = match path.to_ascii_lowercase().as_str() {
+        "" | "approve" => (EdcBehaviour::Approve, None),
         "decline" => (EdcBehaviour::Decline { reason }, None),
         "timeout" => (EdcBehaviour::TimeoutAfterCharge, None),
         "offline" => (EdcBehaviour::Offline, Some(TerminalStatus::Offline)),
@@ -127,10 +169,10 @@ fn parse_loopback_uri(address: &str) -> (EdcBehaviour, Option<TerminalStatus>, O
         "truncated" => (EdcBehaviour::TruncatedResponse, None),
         "busy" => (EdcBehaviour::Approve, Some(TerminalStatus::Busy)),
         "paper_error" | "paper" => (EdcBehaviour::Approve, Some(TerminalStatus::PaperError)),
-        _ => (EdcBehaviour::Approve, None),
+        _ => return None,
     };
 
-    (behaviour, status, delay)
+    Some((behaviour, status, delay))
 }
 
 /// Refuse a blank identifier. Whitespace is not an id: capturing,
@@ -201,7 +243,12 @@ impl LoopbackEdcTerminal {
     /// - `"loopback://fault"` or `"loopback://fault?code=42&message=..."`: reports hardware fault.
     /// - `"loopback://truncated"`: returns truncated response frame.
     /// - `"loopback://busy"`: reports busy status.
-    /// - Optional query parameter `delay_ms`: artificial processing latency in milliseconds.
+    /// - Optional query parameter `delay_ms`: artificial processing latency in
+    ///   milliseconds (max 60000).
+    ///
+    /// Anything else — an unknown scenario, a non-loopback address, an
+    /// unknown or invalid query parameter — is a misconfiguration and
+    /// yields an **offline** terminal rather than an approving one.
     #[must_use]
     pub fn from_address(address: &str) -> Self {
         let (behaviour, status, delay) = parse_loopback_uri(address);

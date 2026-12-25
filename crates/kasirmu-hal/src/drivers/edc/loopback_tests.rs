@@ -588,3 +588,85 @@ async fn sale_blank_or_padded_reference_does_not_corrupt_the_id() {
         .expect("approves");
     assert_eq!(r.transaction_id.as_deref(), Some("LOOPBACK-BILL-9"));
 }
+
+/// An unrecognised simulator address must fail closed, not approve:
+/// `loopback://declin` (typo) or a bare non-loopback address routed
+/// here by configuration is a misconfiguration, and an approving
+/// terminal is the worst possible reading of it.
+#[tokio::test]
+async fn from_address_unknown_scenario_fails_closed_offline() {
+    for address in [
+        "loopback://declin",
+        "loopback://approve-please",
+        "loopback://terminal-1",
+        "loopback-terminal-1",
+        "COM3",
+        "",
+        "   ",
+    ] {
+        let t = LoopbackEdcTerminal::from_address(address);
+        assert_eq!(
+            t.status().await.unwrap(),
+            TerminalStatus::Offline,
+            "{address:?} must report offline"
+        );
+        assert!(
+            matches!(t.sale(idr(15000), None).await, Err(HalError::NotFound(_))),
+            "{address:?} must not approve a sale"
+        );
+    }
+}
+
+/// Invalid query values are misconfiguration too: silently falling back
+/// to defaults (fault code 42, no delay, default reason) makes the
+/// simulator behave as a different scenario than the one configured.
+#[tokio::test]
+async fn from_address_invalid_query_fails_closed_offline() {
+    for address in [
+        "loopback://decline?reason=",
+        "loopback://decline?reason=___",
+        "loopback://decline?reason",
+        "loopback://decline?bogus=1",
+        "loopback://decline?reason=a&reason=b",
+        "loopback://fault?code=abc",
+        "loopback://fault?code=",
+        "loopback://fault?code=-1",
+        "loopback://fault?msg=",
+        "loopback://approve?delay_ms=abc",
+        "loopback://approve?delay_ms=-1",
+        "loopback://approve?delay_ms=60001",
+    ] {
+        let t = LoopbackEdcTerminal::from_address(address);
+        assert_eq!(
+            t.status().await.unwrap(),
+            TerminalStatus::Offline,
+            "{address:?} must report offline"
+        );
+        assert!(
+            matches!(t.sale(idr(15000), None).await, Err(HalError::NotFound(_))),
+            "{address:?} must not approve a sale"
+        );
+    }
+}
+
+/// The documented scenarios still parse, including case-insensitive
+/// scheme/path and a bounded delay.
+#[tokio::test]
+async fn from_address_known_scenarios_still_parse() {
+    let t = LoopbackEdcTerminal::from_address("loopback://approve");
+    assert!(t.sale(idr(15000), None).await.expect("approves").success);
+
+    let t = LoopbackEdcTerminal::from_address("LOOPBACK://DECLINE?reason=lost_card&delay_ms=0");
+    let r = t.sale(idr(15000), None).await.expect("decline answers");
+    assert!(!r.success);
+    assert_eq!(r.message, "lost card");
+
+    let t = LoopbackEdcTerminal::from_address("loopback://truncated");
+    assert!(matches!(
+        t.sale(idr(15000), None).await,
+        Err(HalError::Protocol(_))
+    ));
+
+    let t = LoopbackEdcTerminal::from_address("loopback://paper");
+    assert_eq!(t.status().await.unwrap(), TerminalStatus::PaperError);
+}
