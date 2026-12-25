@@ -32,6 +32,10 @@ const GLOBAL_CSS = readFileSync(
   join(import.meta.dirname, '..', 'styles', 'global.css'),
   'utf-8',
 );
+const SCRIPT_SRC = readFileSync(
+  new URL('../scripts/docs-features.ts', import.meta.url),
+  'utf8',
+);
 
 describe('guides prose styling', () => {
   it('wraps guide content in docs-content, not the undefined prose class', () => {
@@ -60,11 +64,13 @@ describe('guides prose styling', () => {
     // without CSS expanding it from first paint that flip pushed
     // .docs-content down (CLS 0.0544, e2e/cls.spec.ts guide 1280px).
     const tocRule = GLOBAL_CSS.match(
-      /@media \(min-width: 1024px\) \{[\s\S]*?\[data-guide-toc\]::details-content \{[^}]*\}/,
+      /@media \(min-width: 1024px\) \{[\s\S]*?\[data-guide-toc\]:not\(\[data-toc-user-closed\]\)::details-content \{[^}]*\}/,
     )?.[0];
     expect(tocRule).toBeDefined();
     expect(tocRule).toMatch(/content-visibility:\s*visible/);
-    expect(GLOBAL_CSS).toMatch(/\[data-guide-toc\] > nav \{\s*display: block;/);
+    expect(GLOBAL_CSS).toMatch(/\[data-guide-toc\]:not\(\[data-toc-user-closed\]\) > nav \{\s*display: block;/);
+    // Deliberate collapse must still work at desktop width.
+    expect(SCRIPT_SRC).toContain('tocUserClosed');
   });
 
   it('shows a visible breadcrumb matching the BreadcrumbList schema', () => {

@@ -108,7 +108,21 @@ export function setupDocsFeatures(strings: DocsFeatureStrings): void {
  * flipping it after load must never move layout (CLS pin). */
 export function applyGuideToc(): void {
   const toc = document.querySelector<HTMLDetailsElement>('[data-guide-toc]');
-  if (toc) toc.open = window.matchMedia('(min-width: 1024px)').matches;
+  if (!toc) return;
+  toc.open = window.matchMedia('(min-width: 1024px)').matches;
+  // CSS keeps the content visible at >=1024px even while closed (CLS
+  // geometry reserve), which would make a deliberate collapse a no-op
+  // with aria-expanded lying. A summary click at that width marks the
+  // intent; CSS then stops forcing visibility. Click fires before the
+  // native toggle, so toc.open still holds the pre-click state.
+  if (!toc.dataset.tocBound) {
+    toc.dataset.tocBound = '';
+    toc.querySelector('summary')?.addEventListener('click', () => {
+      if (!window.matchMedia('(min-width: 1024px)').matches) return;
+      if (toc.open) toc.dataset.tocUserClosed = '';
+      else delete toc.dataset.tocUserClosed;
+    });
+  }
 }
 
 function init(): void {

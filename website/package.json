@@ -32,7 +32,8 @@
     "test": "vitest run",
     "test:coverage": "vitest run --coverage",
     "test:fast": "vitest run --pool threads --reporter verbose",
-    "test:e2e": "playwright test"
+    "test:e2e": "playwright test",
+    "test:e2e:timing": "PLAYWRIGHT_JSON_OUTPUT_NAME=/tmp/kasirmu-e2e-timing.json playwright test --reporter=list,json; node scripts/e2e-timing.mjs /tmp/kasirmu-e2e-timing.json"
   },
   "dependencies": {
     "@astrojs/markdown-remark": "^7.2.2",

@@ -292,10 +292,14 @@ body {
    hiding; the nav display rule covers engines that hide closed
    details children with a UA display:none instead. */
 @media (min-width: 1024px) {
-  [data-guide-toc]::details-content {
+  /* :not([data-toc-user-closed]): the reader can still collapse it —
+     docs-features marks a deliberate summary click at this width,
+     otherwise the forced-visible content would ignore the toggle
+     while aria-expanded flipped. */
+  [data-guide-toc]:not([data-toc-user-closed])::details-content {
     content-visibility: visible;
   }
-  [data-guide-toc] > nav {
+  [data-guide-toc]:not([data-toc-user-closed]) > nav {
     display: block;
   }
 }
