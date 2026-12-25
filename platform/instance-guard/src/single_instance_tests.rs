@@ -39,15 +39,25 @@ fn test_mutex_acquisition_and_release() {
 }
 
 #[test]
+#[cfg(not(windows))]
 fn test_acquire_general() {
-    // Calling acquire() should return either Acquired or AlreadyRunning without panicking.
-    let res = acquire();
-    match res {
-        Acquisition::Acquired(_guard) => {
-            // Successfully acquired
-        }
-        Acquisition::AlreadyRunning => {
-            // Already running in another process on test machine
-        }
+    // Non-Windows platforms enforce one instance per application themselves,
+    // so acquire() must always grant ownership. AlreadyRunning here would
+    // make both shells exit at boot on a platform with no mutex to contend
+    // for, so the variant is pinned, not merely accepted.
+    assert!(
+        matches!(acquire(), Acquisition::Acquired(_)),
+        "acquire() on a non-Windows platform must return Acquired"
+    );
+}
+
+#[test]
+#[cfg(windows)]
+fn test_acquire_general() {
+    // On Windows the outcome depends on whether another process holds the
+    // named mutex, so either variant is correct; it must not panic.
+    match acquire() {
+        Acquisition::Acquired(_guard) => {}
+        Acquisition::AlreadyRunning => {}
     }
 }
