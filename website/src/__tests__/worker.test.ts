@@ -64,11 +64,16 @@ describe('Cloudflare Worker — worker.ts', () => {
   });
 
   it('handles CORS OPTIONS preflight for /api/contact', async () => {
-    const req = new Request('https://kasir.mu/api/contact', { method: 'OPTIONS' });
+    const req = new Request('https://kasir.mu/api/contact', {
+      method: 'OPTIONS',
+      headers: { Origin: 'https://kasir.mu' },
+    });
     const res = await worker.fetch(req, mockEnv);
 
     expect(res.status).toBe(200);
-    expect(res.headers.get('Access-Control-Allow-Origin')).toBe('*');
+    // Echoed allow-list origin, never '*': the form is same-origin, so a
+    // wildcard only lets any site script submissions through a visitor.
+    expect(res.headers.get('Access-Control-Allow-Origin')).toBe('https://kasir.mu');
     expect(res.headers.get('Access-Control-Allow-Methods')).toContain('POST, OPTIONS');
   });
 
@@ -877,6 +882,164 @@ describe('Cloudflare Worker — worker.ts', () => {
       const res = await worker.fetch(req, mockEnv);
 
       expect(res.headers.get('Set-Cookie') ?? '').not.toContain('SUPER-SECRET-TOKEN');
+    });
+  });
+
+  describe('worker hardening (timeouts, assets failure, contact validation)', () => {
+    const contactReq = (body: unknown, headers: Record<string, string> = {}) =>
+      new Request('https://kasir.mu/api/contact', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Origin: 'https://kasir.mu', ...headers },
+        body: typeof body === 'string' ? body : JSON.stringify(body),
+      });
+    const validContact = { name: 'Bob', email: 'bob@example.com', message: 'Hello!' };
+
+    it('gives every outbound fetch a timeout signal (proxy, both exchanges, webhook)', async () => {
+      const calls: Array<[string, RequestInit | undefined]> = [];
+      global.fetch = vi.fn(async (input: string, init?: RequestInit) => {
+        calls.push([String(input), init]);
+        if (String(input).includes('exchange-consume')) {
+          return { status: 200, ok: true, json: async () => ({ token: 't.jwt' }) } as Response;
+        }
+        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      }) as typeof fetch;
+
+      await worker.fetch(new Request('https://admin.kasir.mu/api/v1/web/me'), mockEnv);
+      await worker.fetch(new Request('https://admin.kasir.mu/settings?code=abc'), mockEnv);
+      await worker.fetch(
+        new Request(`https://kasir.mu/en/account/?code=${'a'.repeat(48)}`),
+        mockEnv,
+      );
+      await worker.fetch(contactReq(validContact), mockEnv);
+
+      expect(calls.length).toBe(4);
+      for (const [, init] of calls) {
+        expect(init?.signal).toBeInstanceOf(AbortSignal);
+      }
+    });
+
+    it('answers a controlled 502 when ASSETS.fetch throws on the marketing host', async () => {
+      const env = {
+        ...mockEnv,
+        ASSETS: { fetch: vi.fn(async (_req: Request): Promise<Response> => { throw new Error('assets down'); }) },
+      };
+      const res = await worker.fetch(new Request('https://kasir.mu/en/'), env);
+      expect(res.status).toBe(502);
+      expect(res.headers.get('Cache-Control')).toContain('no-store');
+    });
+
+    it('answers a controlled 502 (strict CSP kept) when ASSETS.fetch throws on admin', async () => {
+      const env = {
+        ...mockEnv,
+        ASSETS: { fetch: vi.fn(async (_req: Request): Promise<Response> => { throw new Error('assets down'); }) },
+      };
+      const res = await worker.fetch(
+        new Request('https://admin.kasir.mu/', { headers: { Cookie: 'kasirmu_session=t.jwt' } }),
+        env,
+      );
+      expect(res.status).toBe(502);
+      expect(res.headers.get('Content-Security-Policy')).toContain("default-src 'none'");
+      expect(res.headers.get('X-Robots-Tag')).toBe('noindex');
+    });
+
+    it('rejects an oversize contact body with 413 and never calls the webhook', async () => {
+      global.fetch = vi.fn();
+      const res = await worker.fetch(
+        contactReq({ ...validContact, message: 'x'.repeat(20_000) }),
+        mockEnv,
+      );
+      expect(res.status).toBe(413);
+      expect(global.fetch).not.toHaveBeenCalled();
+    });
+
+    it('rejects a non-JSON contact body with 415 and never calls the webhook', async () => {
+      global.fetch = vi.fn();
+      const res = await worker.fetch(
+        contactReq('name=Bob', { 'Content-Type': 'text/plain' }),
+        mockEnv,
+      );
+      expect(res.status).toBe(415);
+      expect(global.fetch).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['whitespace-only name', { ...validContact, name: '   ' }],
+      ['non-string message', { ...validContact, message: 42 }],
+      ['malformed email', { ...validContact, email: 'not-an-email' }],
+      ['email with a newline', { ...validContact, email: 'bob@example.com\nBcc: x@y.z' }],
+      ['name over the form cap', { ...validContact, name: 'n'.repeat(101) }],
+      ['message over the form cap', { ...validContact, message: 'm'.repeat(2101) }],
+    ])('rejects %s with 400 and never calls the webhook', async (_label, body) => {
+      global.fetch = vi.fn();
+      const res = await worker.fetch(contactReq(body), mockEnv);
+      expect(res.status).toBe(400);
+      expect(global.fetch).not.toHaveBeenCalled();
+    });
+
+    it('does not echo CORS for a disallowed origin', async () => {
+      const res = await worker.fetch(
+        new Request('https://kasir.mu/api/contact', {
+          method: 'OPTIONS',
+          headers: { Origin: 'https://evil.example' },
+        }),
+        mockEnv,
+      );
+      expect(res.headers.get('Access-Control-Allow-Origin')).toBeNull();
+    });
+
+    it('answers 502 (not 400) when the webhook itself is unreachable', async () => {
+      global.fetch = vi.fn(async () => { throw new Error('discord down'); }) as typeof fetch;
+      const res = await worker.fetch(contactReq(validContact), mockEnv);
+      expect(res.status).toBe(502);
+      const body = (await res.json()) as { error: string };
+      expect(body.error).toBe('Discord send failed');
+    });
+
+    it('forwards a full-length form message intact, not truncated at 1024', async () => {
+      let sentBody = '';
+      global.fetch = vi.fn(async (_input: string, init?: RequestInit) => {
+        sentBody = String(init?.body ?? '');
+        return { ok: true, status: 200 } as Response;
+      }) as typeof fetch;
+      const message = 'm'.repeat(2000);
+      const res = await worker.fetch(contactReq({ ...validContact, message }), mockEnv);
+      expect(res.status).toBe(200);
+      expect(sentBody).toContain(message);
+    });
+
+    it('session/logout semantics stay host-specific after dedupe', async () => {
+      const adminSession = await worker.fetch(
+        new Request('https://admin.kasir.mu/__oz/session', {
+          headers: { Cookie: 'kasirmu_session=t.jwt' },
+        }),
+        mockEnv,
+      );
+      // Admin never mints the JS-readable hint (marketing header only).
+      expect(adminSession.headers.get('Set-Cookie')).toBeNull();
+
+      const adminLogout = await worker.fetch(
+        new Request('https://admin.kasir.mu/__oz/logout'),
+        mockEnv,
+      );
+      const clears = (adminLogout.headers.get('Set-Cookie') ?? '')
+        .split(', ')
+        .filter((c) => c.startsWith('kasirmu_session='));
+      expect(clears.length).toBe(1);
+      expect(clears[0]).toContain('Domain=admin.kasir.mu');
+    });
+
+    it('pins a protocol-relative marketing exchange path to this host', async () => {
+      global.fetch = vi.fn().mockResolvedValue({
+        status: 200,
+        ok: true,
+        json: async () => ({ token: 't.jwt' }),
+      });
+      const res = await worker.fetch(
+        new Request(`https://kasir.mu//evil.example/?code=${'b'.repeat(48)}`),
+        mockEnv,
+      );
+      expect(res.status).toBe(302);
+      expect(res.headers.get('Location')).toBe('/evil.example/');
     });
   });
 });
