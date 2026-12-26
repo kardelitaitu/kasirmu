@@ -4744,3 +4744,75 @@ pathspec-only commit. New files (fiscal, receivables, payables suites) went in t
 add-then-commit chain. Four typecheck slips were caught by the 26-error gate before commit:
 the KDS status union has no 'online' member; CreateSessionArgs is snake_case with seven claims;
 CreateSessionResult exposes session_token; RefreshPickerTicketResult exposes picker_ticket.
+
+## Round 79 — the round-66 suite was flaky, and the floors paid for rounds 74-78
+
+Date: 2026-12-27. Two pieces of work: a failure the first full-UI run of the day surfaced in
+THIS lane's own tests, and the floor act that the wrapper sweep had earned.
+
+### A: the full run caught a flake five targeted runs could not
+
+The pair's first run came back RED on exactly one test out of 15,106:
+src/__tests__/ExpoScreen.test.tsx > ExpoScreen — store scoping and the push arm (round 66) >
+'reloads on the kds:orders-changed push and on becoming visible, never while hidden'.
+Unable to find [data-testid="kds-order-card-1"]. Round 66 had recorded that suite 24/24 green.
+
+Reproduction: 2 of 6 isolated runs of the same file failed; the case alone always passed. So the
+flake depended on the cases that ran BEFORE it in the same file, not on the machine.
+
+Diagnosis (instrumented inside the case, never guessed): on a failing run the list mock had been
+called ONCE, its promise had FULFILLED with one order, one board was mounted, and the board's
+text still read 'Loading orders…' five seconds later. A fulfilled read plus a stuck spinner
+means the state update never flushed.
+
+Root cause: renderExpo() calls renderWithFluent(), which is ASYNC, and five call sites in the
+round-66/67 describes called it without await (every pre-existing case in that file awaits it).
+An un-awaited async render leaves a concurrent act() scope open, and React defers the pending
+work behind it — so the mount's own setOrders/setInitialLoading(false) sat in the queue while
+the assertion polled. Whether that deadlock bites depends on where the microtask lands, which is
+exactly the 40-60% split measured.
+
+Repair (commit 7cd2adef6, 'fix(tests): await the async Expo render so the board stops sticking on
+loading'): await at all five sites (the file now has zero un-awaited call sites), plus a
+beforeEach sweep of EVERY persisted Expo station key instead of the single user id the file
+asserts on. The sweep was not the cause — the failing runs had an empty localStorage — but a
+suite must not depend on which keys an earlier case happened to leave behind, and the board
+latches its station from localStorage at mount (ExpoScreen.tsx:158).
+
+Verification: 10 consecutive runs of the file green (27/27 each); 3 runs of the file together with
+kdsScreenActionFlows.test.tsx green (65/65 each); UI typecheck at the standing 26 production
+errors; ESLint exit 0.
+
+LESSON, written down because it will recur: an un-awaited async render helper is a latent
+deadlock, not a slow test — the failure looks like a timeout and is really a queue head-of-line
+block. And a targeted suite run proves the file it names, not the tree: this case was green five
+times in isolation while a full pass caught it.
+
+### B: the floors paid
+
+Protocol: git archive HEAD (7cd2adef6) into /tmp/head78, re-inited as its own repo so
+ui/src/build-id.node.ts computes a real sha (a bare export stamps 'unknown' and three footer
+suites fail), ui/node_modules symlinked to the checkout. TWO sequential full runs on that one
+tree, no edits between, each with --coverage.reporter=json --coverage.reporter=json-summary:
+944 test files, 15,102 passed | 3 skipped | 1 todo, EXIT 0 both times. Denominators identical
+(lines 37,047, statements 42,314, functions 11,244, branches 29,416); covered counts differed by
+4 lines / 5 statements / 2 functions / 2 branches, so every candidate used the LOWER of the two.
+
+| metric | measured (lower run) | old floor | new floor |
+|---|---|---|---|
+| lines | 95.98 | 93.2 | 93.9 |
+| statements | 94.01 | 91.2 | 92.0 |
+| functions | 93.81 | 90.1 | 91.8 |
+| branches | 85.72 | 83.1 | 83.7 |
+
+The 34 per-area floors were re-based on the same pair, same rule (lower run per area, minus 2,
+floored to one decimal, raised only where it cleared the existing floor by more than 0.05).
+Sixteen area metrics moved and no floor was lowered. The largest single move is the api area,
+which is the wrapper sweep of rounds 76-78 showing up where it belongs: statements 88.6 -> 96.4,
+lines 89.9 -> 96.6, functions 86.6 -> 95.8, branches 78.9 -> 87.4. features/settings,
+features/retail and utils moved too (the settings cards, the retail grid and the crash reporter).
+
+Recorded in scripts/coverage-floors.json as block _ratchet_ui_2026_12_27_round6, with
+_measured_ui refreshed (files_measured 718). Gate: python3.12 scripts/verify/verify-ui-coverage-floors.py
+exits 0 (self-test + aggregate + 34 areas) on coverage/ui/coverage-summary.json seeded from the
+lower run. Commit for the act: 'chore(coverage): ratchet the UI floors onto the round-78 pair'.
