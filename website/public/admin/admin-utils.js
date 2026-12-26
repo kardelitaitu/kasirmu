@@ -1411,7 +1411,7 @@
   function normalizeStats(raw) {
     var m = /** @type {Record<string, any>} */ ((raw && typeof raw === 'object') ? raw : {});
     const arr = /** @type {(value: unknown) => Array<Record<string, any>>} */ (function (v) { return Array.isArray(v) ? v : []; });
-    const num = /** @type {(value: unknown) => number} */ (function (v) { var n = Number(v); return Number.isFinite(n) ? n : 0; });
+    const num = /** @type {(value: unknown) => number} */ (function (v) { const n = Number(v); return Number.isFinite(n) ? n : 0; });
     var k = /** @type {Record<string, any>} */ ((m.kpis && typeof m.kpis === 'object') ? m.kpis : {});
     var kpis = /** @type {AdminKpis} */ ({});
     var kpisRec = /** @type {Record<string, any>} */ (kpis);
