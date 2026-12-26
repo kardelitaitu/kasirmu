@@ -673,11 +673,14 @@ async fn image_refs_globally_visible_tracks_bypass_and_force() {
         .execute(&format!("CREATE ROLE {role} NOLOGIN"), &[])
         .await
         .expect("create probe role");
-    admin
+    // The table lives in the THROWAWAY database; admin_pool is connected
+    // to the base database, where image_refs does not exist.
+    let schema = pool.get().await.unwrap();
+    schema
         .execute("ALTER TABLE image_refs ENABLE ROW LEVEL SECURITY", &[])
         .await
         .expect("enable RLS");
-    admin
+    schema
         .execute("ALTER TABLE image_refs FORCE ROW LEVEL SECURITY", &[])
         .await
         .expect("force RLS");
@@ -697,11 +700,11 @@ async fn image_refs_globally_visible_tracks_bypass_and_force() {
         .expect("probe as the enforced role");
     probe.execute("RESET ROLE", &[]).await.expect("reset role");
 
-    admin
+    schema
         .execute("ALTER TABLE image_refs NO FORCE ROW LEVEL SECURITY", &[])
         .await
         .expect("unforce RLS");
-    admin
+    schema
         .execute("ALTER TABLE image_refs DISABLE ROW LEVEL SECURITY", &[])
         .await
         .expect("disable RLS");
@@ -717,6 +720,7 @@ async fn image_refs_globally_visible_tracks_bypass_and_force() {
     );
 
     drop(probe);
+    drop(schema);
     drop(admin);
     drop(pool);
     crate::pg::tests::drop_throwaway_db(&admin_pool, &db_name).await;
