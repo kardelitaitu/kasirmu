@@ -65,6 +65,35 @@ describe('compose redis publishes loopback only', () => {
   });
 });
 
+describe('compose licence/cloud publish loopback only', () => {
+  it('standalone, base, prod and e2e stacks keep Caddy the sole public door', () => {
+    // Publishing 8080/3099 on all interfaces bypasses the Caddy admin
+    // deny list, breaks X-Forwarded-For trust (rate-limit keys become
+    // spoofable) and serves plain HTTP. The proxy is same-host, so the
+    // publish binds loopback; external publish must be an explicit
+    // operator edit, never the shipped default.
+    const standalone = readFileSync(join(ROOT, 'apps/license-server/docker-compose.yml'), 'utf8');
+    assert.match(standalone, /"127\.0\.0\.1:8080:8080"/);
+    assert.doesNotMatch(standalone, /- "8080:8080"/);
+
+    const base = readFileSync(join(ROOT, 'ops/docker/docker-compose.yml'), 'utf8');
+    assert.match(base, /"127\.0\.0\.1:\$\{OZ_API_PORT:-3099\}:\$\{OZ_API_PORT:-3099\}"/);
+    assert.match(base, /"127\.0\.0\.1:8080:8080"/);
+    assert.doesNotMatch(base, /- "8080:8080"/);
+    assert.doesNotMatch(base, /- "\$\{OZ_API_PORT:-3099\}:\$\{OZ_API_PORT:-3099\}"/);
+
+    const prod = readFileSync(join(ROOT, 'ops/docker/docker-compose.prod.yml'), 'utf8');
+    assert.match(prod, /"127\.0\.0\.1:\$\{OZ_API_PORT:-3099\}:\$\{OZ_API_PORT:-3099\}"/);
+    assert.match(prod, /"127\.0\.0\.1:8080:8080"/);
+    assert.doesNotMatch(prod, /- "8080:8080"/);
+    assert.doesNotMatch(prod, /- "\$\{OZ_API_PORT:-3099\}:\$\{OZ_API_PORT:-3099\}"/);
+
+    const e2e = readFileSync(join(ROOT, 'ops/docker/docker-compose.e2e.yml'), 'utf8');
+    assert.match(e2e, /"127\.0\.0\.1:\$\{E2E_CLOUD_PORT:-3099\}:3099"/);
+    assert.match(e2e, /"127\.0\.0\.1:\$\{E2E_LICENSE_PORT:-8080\}:8080"/);
+  });
+});
+
 describe('gateway example denies the PocketBase admin surface', () => {
   it('license site refuses admin paths like the unified Caddyfile', () => {
     const gw = readFileSync(join(ROOT, 'ops/gateway/Caddyfile.example'), 'utf8');

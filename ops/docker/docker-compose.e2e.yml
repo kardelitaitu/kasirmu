@@ -41,7 +41,9 @@ services:
       # stack already holds 3099 (measured 2026-12-08: a second compose
       # project on this host published 3099, and `compose up --wait` then
       # failed the whole E2E setup while every other container was healthy).
-      - "${E2E_CLOUD_PORT:-3099}:3099"
+      # Loopback only: this stack waives the admin-key mint gate, so it
+      # must never be LAN-reachable.
+      - "127.0.0.1:${E2E_CLOUD_PORT:-3099}:3099"
     environment:
       OZ_DB_PATH: /data/e2e-test.db
       OZ_API_PORT: "3099"
@@ -75,7 +77,7 @@ services:
       context: ./apps/license-server
       dockerfile: Dockerfile
     ports:
-      - "${E2E_LICENSE_PORT:-8080}:8080"
+      - "127.0.0.1:${E2E_LICENSE_PORT:-8080}:8080"
     environment:
       OZ_LICENSE_PRIVATE_KEY: "${OZ_LICENSE_PRIVATE_KEY:-}"
       # Paddle webhook boot-gates: verifyPaddleConfig fails fast when these

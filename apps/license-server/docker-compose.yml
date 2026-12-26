@@ -44,7 +44,11 @@ services:
       context: .
       dockerfile: Dockerfile
     ports:
-      - "8080:8080"
+      # Loopback only: the same-host reverse proxy (Caddy) is the sole
+      # public door. Publishing on all interfaces would bypass its
+      # admin-path deny list and serve the PocketBase admin surface
+      # over plain HTTP. External publish = explicit operator edit.
+      - "127.0.0.1:8080:8080"
     environment:
       # REQUIRED — Compose fails fast if unset (DOCKER-04). Generate keys:
       # bash scripts/release/generate-license-keys.sh / .\scripts\release\generate-license-keys.ps1

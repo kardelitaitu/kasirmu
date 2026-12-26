@@ -23,6 +23,18 @@ Audit stamp: 2026-09-09 · DSH · status: ACCURATE AFTER REPAIR (2 findings, 1 g
 > **Target host:** Northflank (Hobby tier, ~$6–12/month)
 > **Last updated:** 2026-07-11
 
+> **Deployment shape (security ruling, 2026-12-26):** the licence server
+> (8080) and cloud server (3099) publish on **loopback only** in every
+> shipped Compose file (standalone, base, prod override, e2e). The
+> same-host reverse proxy (Caddy) is the sole public door: it terminates
+> TLS, denies the PocketBase admin paths, and is the only trusted source
+> of `X-Forwarded-For` for rate-limit keys. Publishing either port on
+> all interfaces bypasses the admin deny list, makes client-IP keys
+> spoofable, and serves plain HTTP — do not do it. If a deployment
+> genuinely needs a non-loopback publish (proxy on another host), make
+> it an explicit, reviewed operator edit to the publish line and put a
+> firewall/TLS terminator in front; it is never the shipped default.
+
 ---
 
 ## Table of Contents

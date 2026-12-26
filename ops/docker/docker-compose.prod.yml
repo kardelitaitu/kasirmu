@@ -15,9 +15,10 @@
 #     need to chown volumes and drop privileges (CHOWN, SETUID, SETGID)
 #   • `security_opt: no-new-privileges:true` and `init: true`
 #   • CPU/memory resource limits per service
-#   • Redis and PostgreSQL are NOT published to the host — only the public
-#     API ports (3099, 8080) are exposed; internal services stay on the
-#     private Compose network
+#   • Redis and PostgreSQL are NOT published to the host, and the API
+#     ports (3099, 8080) publish on loopback only — the same-host
+#     reverse proxy (Caddy) is the sole public door; internal services
+#     stay on the private Compose network
 #
 # Secrets remain fail-closed: OZ_API_SECRET and OZ_LICENSE_PRIVATE_KEY are
 # required by the base file, PG_PASSWORD by docker-compose.pg.yml (DOCKER-04).
@@ -35,7 +36,8 @@ services:
     mem_limit: 1024m
     cpus: "2.0"
     ports:
-      - "${OZ_API_PORT:-3099}:${OZ_API_PORT:-3099}"
+      # Loopback only (see base file): Caddy same-host is the public door.
+      - "127.0.0.1:${OZ_API_PORT:-3099}:${OZ_API_PORT:-3099}"
     logging:
       driver: json-file
       options:
@@ -54,7 +56,8 @@ services:
     mem_limit: 512m
     cpus: "1.0"
     ports:
-      - "8080:8080"
+      # Loopback only (see base file): Caddy same-host is the public door.
+      - "127.0.0.1:8080:8080"
     logging:
       driver: json-file
       options:
