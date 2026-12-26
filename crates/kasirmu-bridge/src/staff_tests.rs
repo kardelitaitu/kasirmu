@@ -3237,3 +3237,425 @@ fn staff_door_authoring_ceiling_refuses_unresolvable_caller() {
     enforce_role_authoring_grants(&store, "user-ghost", &[])
         .expect("requesting no grants needs no grants");
 }
+
+// ── Slice 22a: staff policy arms the doors rarely reach ─────────────
+//
+// Direct policy calls where a door gate would refuse earlier for a
+// different reason (unknown/divergent/unreadable roles), plus the
+// profile-write arm of update (every earlier update passed
+// `profile: None`) and the role-audit failure arm.
+
+#[test]
+fn s22a_role_policy_unknown_role_and_ghost_caller_fail_closed() {
+    let conn = crate::testing::temp_conn();
+    seed_global_users(&conn);
+    conn.execute_batch(
+        "INSERT INTO roles (id, name, description, permissions, created_at, updated_at) VALUES
+            ('role-empty', 'Empty', 'No grants', '[]', '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z'),
+            ('role-manager-x', 'ManagerX', 'Updater', '[\"staff:update\"]', '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');
+         INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at) VALUES
+            ('user-manager-x', 'managerx', 'hash', 'Manager X', 'role-manager-x', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');",
+    )
+    .unwrap();
+    let store = Store::new(&conn);
+
+    // An unresolvable target role is NOT a subset of anyone: a caller
+    // without staff:manage_roles is refused, the Owner (who holds it)
+    // passes this gate and the downstream write reports the missing
+    // role instead.
+    let denied = enforce_role_assignment_policy(&store, "user-manager-x", None, "role-ghost", true);
+    assert!(
+        matches!(denied, Err(BridgeError::PermissionDenied(_))),
+        "unknown role must need manage_roles, got {denied:?}"
+    );
+    enforce_role_assignment_policy(&store, "user-owner", None, "role-ghost", true)
+        .expect("owner holds staff:manage_roles");
+
+    // A ghost caller holds nothing: a grant-bearing role needs
+    // manage_roles (which the ghost cannot hold), an empty role is
+    // the only subset of nothing.
+    let denied = enforce_role_assignment_policy(&store, "user-ghost", None, "role-lite", true);
+    assert!(
+        matches!(denied, Err(BridgeError::PermissionDenied(_))),
+        "ghost caller must not assign a grant-bearing role, got {denied:?}"
+    );
+    enforce_role_assignment_policy(&store, "user-ghost", None, "role-empty", true)
+        .expect("empty grant set is a subset of an unresolvable caller");
+
+    // The same ghost is not org-global and has no staff reach: the
+    // scope policy refuses with the single scope refusal.
+    let denied = enforce_staff_scope_policy(&store, "user-ghost", None, None);
+    assert!(
+        matches!(&denied, Err(BridgeError::PermissionDenied(msg)) if msg == STAFF_SCOPE_REFUSAL),
+        "ghost caller reach must refuse, got {denied:?}"
+    );
+}
+
+#[test]
+fn s22a_role_policy_divergent_and_unreadable_target_assignments() {
+    let conn = crate::testing::temp_conn();
+    seed_global_users(&conn);
+    conn.execute_batch(
+        "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at) VALUES
+            ('user-manager', 'manager', 'hash', 'Manager', 'role-manager', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');",
+    )
+    .unwrap();
+    let store = Store::new(&conn);
+
+    // Divergent spellings: users.role_id says Lite, the assignment
+    // authorization reads says Admin. Editing (e.g. PIN-resetting)
+    // that account is not a Manager's to make, even keeping Lite.
+    store
+        .set_assignment(
+            "user-cashier",
+            "role-admin",
+            &AssignmentSpec {
+                scope_mode: ScopeMode::Global,
+                branches_all: true,
+                branches: vec![],
+                workspaces_all: true,
+                workspaces: vec![],
+                scope_type: ScopeType::Organization,
+                scope_id: None,
+            },
+        )
+        .unwrap();
+    let denied = enforce_role_assignment_policy(
+        &store,
+        "user-manager",
+        Some("user-cashier"),
+        "role-lite",
+        true,
+    );
+    assert!(
+        matches!(denied, Err(BridgeError::PermissionDenied(_))),
+        "divergent Admin assignment must need manage_roles, got {denied:?}"
+    );
+    enforce_role_assignment_policy(
+        &store,
+        "user-owner",
+        Some("user-cashier"),
+        "role-lite",
+        true,
+    )
+    .expect("owner holds staff:manage_roles");
+
+    // Unreadable target assignment: cannot be proven within the
+    // Manager's grants, so it takes the same manage_roles arm.
+    conn.execute_batch("PRAGMA ignore_check_constraints = ON;")
+        .unwrap();
+    conn.execute(
+        "UPDATE assignments SET scope_mode = 'branch' WHERE user_id = 'user-cashier'",
+        [],
+    )
+    .unwrap();
+    conn.execute_batch("PRAGMA ignore_check_constraints = OFF;")
+        .unwrap();
+    let denied = enforce_role_assignment_policy(
+        &store,
+        "user-manager",
+        Some("user-cashier"),
+        "role-lite",
+        true,
+    );
+    assert!(
+        matches!(denied, Err(BridgeError::PermissionDenied(_))),
+        "unreadable target must need manage_roles, got {denied:?}"
+    );
+}
+
+#[tokio::test]
+async fn s22a_self_role_change_refused_even_with_manage_roles() {
+    // HR holds staff:update AND staff:manage_roles, so the grant-set
+    // gate passes; only the self-change rule can refuse.
+    let conn = crate::testing::temp_conn();
+    seed_global_users(&conn);
+    conn.execute_batch(
+        "INSERT INTO roles (id, name, description, permissions, created_at, updated_at) VALUES
+            ('role-hrboss', 'HR Boss', 'Manage staff', '[\"staff:update\",\"staff:manage_roles\",\"sales:view\"]', '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');
+         INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at) VALUES
+            ('user-hrboss', 'hrboss', 'hash', 'HR Boss', 'role-hrboss', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');",
+    )
+    .unwrap();
+    let bridge = scoped_state_with_token(
+        conn,
+        "hrboss-token",
+        "user-hrboss",
+        "role-hrboss",
+        "store-a",
+    );
+    let ctx = bridge.ctx();
+    let result = update_staff_scoped(
+        "hrboss-token".into(),
+        UpdateStaffScopedArgs {
+            id: "user-hrboss".into(),
+            username: "hrboss".into(),
+            display_name: "HR Boss".into(),
+            role_id: "role-lite".into(),
+            is_active: true,
+            pin: None,
+            profile: None,
+            assignment: None,
+        },
+        &ctx,
+    )
+    .await;
+    assert!(
+        matches!(&result, Err(BridgeError::PermissionDenied(msg)) if msg.contains("your own role")),
+        "self role change must refuse by name, got {result:?}"
+    );
+    let db = ctx.lock_global().await;
+    let user = Store::new(&db).get_user("user-hrboss").unwrap().unwrap();
+    assert_eq!(user.role_id, "role-hrboss", "refusal writes nothing");
+}
+
+#[test]
+fn s22a_last_owner_guard_stands_down_with_a_second_owner() {
+    let conn = crate::testing::temp_conn();
+    seed_global_users(&conn);
+    conn.execute_batch(
+        "INSERT INTO roles (id, name, description, permissions, created_at, updated_at) VALUES
+            ('role-hrboss', 'HR Boss', 'Manage staff', '[\"staff:update\",\"staff:manage_roles\"]', '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');
+         INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at) VALUES
+            ('user-hrboss', 'hrboss', 'hash', 'HR Boss', 'role-hrboss', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z'),
+            ('user-owner2', 'owner2', 'hash', 'Owner Two', 'role-owner', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');",
+    )
+    .unwrap();
+    let store = Store::new(&conn);
+    // Two active Owners: demoting one is allowed by this policy.
+    enforce_role_assignment_policy(&store, "user-hrboss", Some("user-owner"), "role-lite", true)
+        .expect("a second active owner means this is not the last one");
+    // Deactivate the second owner and the guard bites again.
+    conn.execute(
+        "UPDATE users SET is_active = 0 WHERE id = 'user-owner2'",
+        [],
+    )
+    .unwrap();
+    let denied = enforce_role_assignment_policy(
+        &store,
+        "user-hrboss",
+        Some("user-owner"),
+        "role-lite",
+        true,
+    );
+    assert!(
+        matches!(&denied, Err(BridgeError::PermissionDenied(msg)) if msg.contains("last active Owner")),
+        "sole owner demotion must refuse, got {denied:?}"
+    );
+}
+
+#[test]
+fn s22a_scope_policy_resource_axis_and_global_assignment_change() {
+    let conn = crate::testing::temp_conn();
+    seed_global_users(&conn);
+    conn.execute_batch(
+        "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at) VALUES
+            ('user-manager', 'manager', 'hash', 'Manager', 'role-manager', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');",
+    )
+    .unwrap();
+    let store = Store::new(&conn);
+    // Manager bound to branch store-a at location loc-a.
+    store
+        .set_assignment(
+            "user-manager",
+            "role-manager",
+            &AssignmentSpec {
+                scope_mode: ScopeMode::Scoped,
+                branches_all: false,
+                branches: vec!["store-a".into()],
+                workspaces_all: true,
+                workspaces: vec![],
+                scope_type: ScopeType::Location,
+                scope_id: Some("loc-a".into()),
+            },
+        )
+        .unwrap();
+    let requested = |loc: &str| AssignmentSpec {
+        scope_mode: ScopeMode::Scoped,
+        branches_all: false,
+        branches: vec!["store-a".into()],
+        workspaces_all: true,
+        workspaces: vec![],
+        scope_type: ScopeType::Location,
+        scope_id: Some(loc.into()),
+    };
+    // Same branch/workspace dimensions, another location: the
+    // resource axis alone refuses, with the single scope refusal.
+    let denied =
+        enforce_staff_scope_policy(&store, "user-manager", None, Some(&requested("loc-b")));
+    assert!(
+        matches!(&denied, Err(BridgeError::PermissionDenied(msg)) if msg == STAFF_SCOPE_REFUSAL),
+        "other-location grant must refuse, got {denied:?}"
+    );
+    enforce_staff_scope_policy(&store, "user-manager", None, Some(&requested("loc-a")))
+        .expect("own location is within reach");
+
+    // assignment_changed judges the EFFECTIVE flags: a global request
+    // is all/all even when its list flags say otherwise, so re-saving
+    // a global scope manufactures no change — and moving a scoped
+    // row to global is a change.
+    let global_current = Assignment {
+        user_id: "user-cashier".into(),
+        role_id: "role-lite".into(),
+        scope_mode: ScopeMode::Global,
+        branches_all: true,
+        branches: vec![],
+        workspaces_all: true,
+        workspaces: vec![],
+        scope_type: Some(ScopeType::Organization),
+        scope_id: None,
+    };
+    let global_requested = AssignmentSpec {
+        scope_mode: ScopeMode::Global,
+        branches_all: false,
+        branches: vec!["store-a".into()],
+        workspaces_all: false,
+        workspaces: vec!["pos".into()],
+        scope_type: ScopeType::Organization,
+        scope_id: None,
+    };
+    assert!(
+        !assignment_changed(Some(&global_current), &global_requested),
+        "global re-save is not a scope change"
+    );
+    let scoped_current = Assignment {
+        scope_mode: ScopeMode::Scoped,
+        branches_all: false,
+        branches: vec!["store-a".into()],
+        ..global_current.clone()
+    };
+    assert!(
+        assignment_changed(Some(&scoped_current), &global_requested),
+        "scoped to global is a scope change"
+    );
+}
+
+#[tokio::test]
+async fn s22a_update_staff_profile_write_and_identity_preservation() {
+    let conn = crate::testing::temp_conn();
+    seed_global_users(&conn);
+    conn.execute_batch(
+        "INSERT INTO roles (id, name, description, permissions, created_at, updated_at) VALUES
+            ('role-hr', 'HR', 'Staff updater', '[\"staff:update\",\"staff:manage_roles\",\"sales:view\"]', '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');
+         INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at) VALUES
+            ('user-hr', 'hr', 'hash', 'HR Admin', 'role-hr', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');",
+    )
+    .unwrap();
+    {
+        let store = Store::new(&conn);
+        for (user, role) in [("user-hr", "role-hr"), ("user-cashier", "role-lite")] {
+            store
+                .set_assignment(
+                    user,
+                    role,
+                    &AssignmentSpec {
+                        scope_mode: ScopeMode::Global,
+                        branches_all: true,
+                        branches: vec![],
+                        workspaces_all: true,
+                        workspaces: vec![],
+                        scope_type: ScopeType::Organization,
+                        scope_id: None,
+                    },
+                )
+                .unwrap();
+        }
+    }
+    let bridge =
+        scoped_state_with_token(conn, "owner-token", "user-owner", "role-owner", "store-a");
+    insert_session(&bridge, "hr-token", "user-hr", "role-hr");
+    let ctx = bridge.ctx();
+
+    // Owner writes a complete profile through update (the arm every
+    // earlier update skipped with profile: None).
+    let dto = update_staff_scoped(
+        "owner-token".into(),
+        UpdateStaffScopedArgs {
+            id: "user-cashier".into(),
+            username: "cashier".into(),
+            display_name: "Cashier".into(),
+            role_id: "role-lite".into(),
+            is_active: true,
+            pin: None,
+            profile: Some(complete_profile_args()),
+            assignment: None,
+        },
+        &ctx,
+    )
+    .await
+    .expect("owner profile update");
+    assert_eq!(dto.phone.as_deref(), Some("+14155550123"));
+    assert_eq!(dto.national_id_masked, "*****6789");
+    assert!(dto.is_profile_complete);
+
+    // HR lacks staff:read_identity, so their edit form carries no
+    // national id and no pay. Saving a new phone must keep both
+    // stored values instead of clearing what HR cannot see.
+    let mut edited = complete_profile_args();
+    edited.phone = Some("+14155550999".into());
+    edited.national_id = None;
+    edited.tax_id = None;
+    edited.monthly_take_home_minor = None;
+    let dto = update_staff_scoped(
+        "hr-token".into(),
+        UpdateStaffScopedArgs {
+            id: "user-cashier".into(),
+            username: "cashier".into(),
+            display_name: "Cashier".into(),
+            role_id: "role-lite".into(),
+            is_active: true,
+            pin: None,
+            profile: Some(edited),
+            assignment: None,
+        },
+        &ctx,
+    )
+    .await
+    .expect("hr profile update");
+    assert_eq!(dto.phone.as_deref(), Some("+14155550999"));
+
+    let db = ctx.lock_global().await;
+    let stored = Store::new(&db)
+        .get_user_profile("user-cashier")
+        .unwrap()
+        .expect("stored profile");
+    assert_eq!(stored.phone.as_deref(), Some("+14155550999"));
+    assert_eq!(
+        stored.national_id.as_deref(),
+        Some("123456789"),
+        "identity HR cannot see must survive HR's save"
+    );
+    assert_eq!(
+        stored.monthly_take_home_minor,
+        Some(5_000_000),
+        "pay this screen does not manage must survive the save"
+    );
+}
+
+#[tokio::test]
+async fn s22a_role_create_audit_failure_does_not_fail_the_write() {
+    // The audit INSERT is best-effort by design: the role write has
+    // already committed, so a broken audit table must not tell the
+    // caller the opposite of what happened to the role.
+    let bridge = staff_door_bridge();
+    let ctx = bridge.ctx();
+    {
+        let db = ctx.lock_global().await;
+        db.execute_batch("ALTER TABLE audit_log RENAME TO audit_log_away;")
+            .unwrap();
+    }
+    let dto = create_role_scoped(
+        "owner-token".into(),
+        role_create_args("S22a Audited", &["sales:view"]),
+        &ctx,
+    )
+    .await
+    .expect("role write stands despite the audit failure");
+    assert_eq!(dto.name, "S22a Audited");
+    assert_eq!(dto.permissions, vec!["sales:view".to_string()]);
+    let db = ctx.lock_global().await;
+    let stored = Store::new(&db).get_role(&dto.id).unwrap();
+    assert!(stored.is_some(), "the role row really was written");
+    db.execute_batch("ALTER TABLE audit_log_away RENAME TO audit_log;")
+        .unwrap();
+}
