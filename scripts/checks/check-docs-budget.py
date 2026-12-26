@@ -3,6 +3,8 @@
 
 B1: no tracked md over 2000 lines (AGENTS.md E4) unless allowlisted below.
 B3: closed+stamped records older than 90 days not living under records/superseded/.
+    Stamp-relocation archives (*-audit-stamps.md) are exempt: permanent stamp
+    evidence linked from live claim files, graded by oldest relocated stamp otherwise.
 Exit 0 when green, 1 with a report. Counts are always derived here, never restated.
 
 FRESHNESS AND PROOF
@@ -104,6 +106,17 @@ ALLOWLIST = {
     # ("## 10. Round log"), leaving §1-§9 at 162 lines and moving the 1,995-line log to
     # its own sibling file. Revisit when the log is quiet for a lane day.
     "docs/plans/_active/todo-bug-hunting-procedure.md": "2026-12-11: live plan round log; split deferred under the active-writer rule; measured cut at line 163",
+    # 2026-12-27: the testing lane's live coverage-campaign record, 2,073 lines.
+    # It crossed the cap in the round-35 append (3e5b4dd1f) and took six record
+    # commits between 23:29 and 00:12 the same night, so it is an active append
+    # surface, not a misfiled write. The split is DEFERRED under the active-writer
+    # rule (plan-docs-system-and-budget.md, section 6.1) while rounds keep landing
+    # in the same tail. No document cites it by line (only the records index row,
+    # no line pin), so a split repoints nothing. Measured shape at deferral: cut
+    # at the Round 15 heading (line 954), leaving about 953 lines here and about
+    # 1,120 in the continuation. Revisit when the campaign record is quiet for a
+    # lane day; recompute the cut then, the tail will have grown.
+    "docs/records/campaigns/testing-coverage-campaign-2026-12-26.md": "2026-12-27: live coverage-campaign append surface; split deferred under the active-writer rule; measured cut at line 954",
 }
 STAMP = re.compile(r"<!--\s*Audit stamp:\s*(\d{4})-(\d{2})-(\d{2})")
 CLOSED = re.compile(r"all\s+\d+\s+findings?\s+closed|FULLY\s+CLOSED|status:\s*ACCURATE", re.I)
@@ -171,6 +184,11 @@ def b3_findings(docs: dict[str, str], today: date,
     """
     out = []
     for rel, text in docs.items():
+        # Stamp-relocation archives are permanent evidence linked from the
+        # claim file they were moved out of; their oldest stamp is history,
+        # not a closure date awaiting retention (2026-12-27).
+        if rel.endswith("-audit-stamps.md"):
+            continue
         head = text[:STAMP_HEAD_BYTES]
         match = STAMP.search(head)
         if not match:
@@ -320,6 +338,8 @@ def self_test() -> int:
         ("fresh and closed is not", {"r.md": record(10, True)}, 0),
         ("exactly at the window is not", {"r.md": record(RETENTION_DAYS, True)}, 0),
         ("no stamp is not", {"r.md": "# audit\nno stamp here\n"}, 0),
+        ("stamp-relocation archive is not",
+         {"docs/records/audits/x-audit-stamps.md": record(200, True)}, 0),
     ]
     for name, docs, want_count in b3_cases:
         got = b3_findings(docs, today)
