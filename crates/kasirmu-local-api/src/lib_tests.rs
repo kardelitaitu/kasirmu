@@ -1456,6 +1456,164 @@ async fn embedded_surface_refuses_a_caller_supplied_tenant_at_the_mint() {
 /// signed with the public DEV fallback — two independent failures from one empty
 /// argument. No caller in the tree passes one, so the door must refuse rather than
 /// depend on that staying true. The refusal happens before the listener binds.
+
+// ── L2: the Host header must name this loopback service ────────────
+
+/// The allow-list is exact: the three loopback names, with or without a port,
+/// compared case-insensitively. Everything else — a rebinding domain, a LAN
+/// address, `0.0.0.0`, a name that merely CONTAINS `localhost`, a malformed
+/// Host — is refused. The middleware below decides the missing-Host case.
+#[test]
+fn host_allow_list_is_exact_and_port_tolerant() {
+    for allowed in [
+        "127.0.0.1",
+        "localhost",
+        "[::1]",
+        "127.0.0.1:3099",
+        "localhost:3099",
+        "[::1]:3099",
+        "LOCALHOST",
+        "LocalHost:3099",
+        "localhost.",
+        " 127.0.0.1:3099 ",
+    ] {
+        assert!(is_loopback_host(allowed), "{allowed:?} must be accepted");
+    }
+    for refused in [
+        "evil.example",
+        "evil.example:3099",
+        "127.0.0.1.evil.example",
+        "localhost.evil.example",
+        "192.168.1.5",
+        "0.0.0.0",
+        "[::]",
+        "::1",
+        "127.0.0.1:http",
+        "127.0.0.1:",
+        "[::1",
+        "",
+        " ",
+    ] {
+        assert!(!is_loopback_host(refused), "{refused:?} must be refused");
+    }
+}
+
+/// Send a hand-written HTTP/1.1 request and return the whole response as text.
+///
+/// `Connection: close` makes the server end the stream, so reading to EOF
+/// terminates without parsing `Content-Length`. Raw bytes on purpose: reqwest
+/// derives Host from the URL, so only a hand-written request can present an
+/// attacker-chosen one — or none at all.
+async fn raw_http(port: u16, request: &str) -> String {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port))
+        .await
+        .expect("connect to the local API");
+    stream
+        .write_all(request.as_bytes())
+        .await
+        .expect("write the request");
+    let mut buf = Vec::new();
+    stream
+        .read_to_end(&mut buf)
+        .await
+        .expect("read the response");
+    String::from_utf8_lossy(&buf).into_owned()
+}
+
+/// End-to-end on the assembled server. The loopback bind stops a remote host but
+/// not a browser on this machine: a page at `attacker.example` re-pointed at
+/// 127.0.0.1 reaches this socket with its own Host, and same-origin then treats
+/// the answer as the attacker's. The guard must refuse that before routing,
+/// while every ordinary loopback client keeps working.
+#[tokio::test]
+async fn non_loopback_host_is_refused_before_routing() {
+    let (dir, _scratch) = temp_image_dir("l2-host");
+    let db = Arc::new(Mutex::new(kasirmu_core::migrations::fresh_db()));
+    let handle = start(
+        db,
+        PathBuf::from(":memory:"),
+        dir.clone(),
+        "m".repeat(32),
+        0,
+    )
+    .await
+    .unwrap();
+    let port = handle.port;
+
+    // Loopback names, with and without a port, are served normally.
+    for host in [
+        format!("127.0.0.1:{port}"),
+        "localhost".to_string(),
+        "[::1]".to_string(),
+    ] {
+        let response = raw_http(
+            port,
+            &format!("GET /api/v1/health HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n"),
+        )
+        .await;
+        assert!(
+            response.starts_with("HTTP/1.1 200"),
+            "Host {host} must be served, got: {response}"
+        );
+    }
+
+    // An attacker domain is refused with the guard's own error, and the
+    // refusal carries the same security headers as every other response (the
+    // guard sits inside that layer).
+    let response = raw_http(
+        port,
+        "GET /api/v1/health HTTP/1.1\r\nHost: attacker.example\r\nConnection: close\r\n\r\n",
+    )
+    .await;
+    assert!(
+        response.starts_with("HTTP/1.1 400"),
+        "a rebinding Host must not reach the router, got: {response}"
+    );
+    assert!(
+        response.contains("\"error\":\"invalid_host\""),
+        "the refusal must name its reason, got: {response}"
+    );
+    assert!(
+        response
+            .to_ascii_lowercase()
+            .contains("x-content-type-options: nosniff"),
+        "the refusal must carry the standard security headers, got: {response}"
+    );
+
+    // A path that does not exist is refused by the SAME rule, which is the
+    // proof this is a boundary layer rather than a per-handler check.
+    let response = raw_http(
+        port,
+        "GET /definitely-not-a-route HTTP/1.1\r\nHost: attacker.example\r\nConnection: close\r\n\r\n",
+    )
+    .await;
+    assert!(
+        response.starts_with("HTTP/1.1 400") && response.contains("invalid_host"),
+        "the Host rule must run before routing, got: {response}"
+    );
+
+    // DECISION: a request with no Host at all is REFUSED, never guessed. HTTP/1.1
+    // requires the header; HTTP/2 carries the same value as :authority, which
+    // the guard reads as a fallback, so neither form is admitted when absent.
+    let response = raw_http(
+        port,
+        "GET /api/v1/health HTTP/1.1\r\nConnection: close\r\n\r\n",
+    )
+    .await;
+    assert!(
+        response.starts_with("HTTP/1.1 400"),
+        "a Host-less request must not be served, got: {response}"
+    );
+    assert!(
+        !response.starts_with("HTTP/1.1 200"),
+        "a Host-less request must never reach a handler"
+    );
+
+    handle.stop();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[tokio::test]
 async fn an_empty_secret_is_refused_before_binding() {
     let scratch = kasirmu_test_support::ScratchDir::new("kasirmu-local-api-empty-secret");

@@ -309,6 +309,133 @@ async fn mark_single_tenant(
     next.run(req).await
 }
 
+/// The host names this loopback surface answers to.
+///
+/// THE HAZARD is DNS rebinding, and the loopback BIND does not stop it. Binding
+/// `127.0.0.1` keeps a remote machine out, but not a browser on this machine: a
+/// page served from `attacker.example` whose A record is re-pointed at
+/// 127.0.0.1 can then fetch `http://attacker.example:3099/...`, the packet
+/// arrives here with `Host: attacker.example`, and the browser treats the
+/// answer as same-origin with the attacker's page. Validating the Host against
+/// the names this service is FOR is what separates the two.
+///
+/// The list is exact: the two literal loopback addresses and the conventional
+/// name. A LAN address, `0.0.0.0`, a trailing attacker domain, or any name that
+/// merely contains one of these is not a match.
+///
+/// There is deliberately NO escape hatch. `start_with_audit` binds
+/// 127.0.0.1 unconditionally, so a non-loopback dev bind would need its own
+/// listener anyway, and an env flag here could only weaken a check the product
+/// never needs to relax.
+const LOOPBACK_HOSTS: [&str; 3] = ["127.0.0.1", "localhost", "[::1]"];
+
+/// Split an HTTP `Host` value into its name and optional port.
+///
+/// Returns `None` for a value that is not a well-formed host (a bare
+/// unbracketed IPv6 literal, an unterminated bracket, or trailing garbage after
+/// the closing bracket), so the caller's allow-list decision stays fail-closed.
+fn split_host_port(value: &str) -> Option<(&str, Option<&str>)> {
+    let value = value.trim();
+    if value.is_empty() {
+        return None;
+    }
+    if value.starts_with('[') {
+        let close = value.find(']')?;
+        let name = &value[..=close];
+        return match &value[close + 1..] {
+            "" => Some((name, None)),
+            rest => Some((name, Some(rest.strip_prefix(':')?))),
+        };
+    }
+    match value.matches(':').count() {
+        0 => Some((value, None)),
+        1 => {
+            let (name, port) = value.split_once(':')?;
+            Some((name, Some(port)))
+        }
+        // RFC 3986 requires brackets around an IPv6 literal in a Host header.
+        _ => None,
+    }
+}
+
+/// True when `value` names this service: a loopback host, optionally with a
+/// port, compared case-insensitively.
+///
+/// A single trailing dot (`localhost.`) is the absolute-DNS spelling of the
+/// same name and is accepted; matching stays exact, so
+/// `localhost.evil.example` does not.
+fn is_loopback_host(value: &str) -> bool {
+    let Some((name, port)) = split_host_port(value) else {
+        return false;
+    };
+    if port.is_some_and(|p| p.is_empty() || !p.bytes().all(|b| b.is_ascii_digit())) {
+        return false;
+    }
+    let lowered = name.to_ascii_lowercase();
+    let name = lowered.strip_suffix('.').unwrap_or(&lowered);
+    LOOPBACK_HOSTS.contains(&name)
+}
+
+/// Refuse any request whose Host (or HTTP/2 `:authority`) is not one of
+/// [`LOOPBACK_HOSTS`].
+///
+/// Layered OUTSIDE the router, so it runs before routing: an unrouteable path is
+/// refused by the same rule, and nothing downstream (auth, CORS, handlers) ever
+/// sees a request carrying an attacker's name.
+///
+/// MISSING HOST is refused too. HTTP/1.1 requires the header; HTTP/2 carries the
+/// same value as `:authority`, which hyper exposes on the request URI rather
+/// than as a header, so that is read as a fallback before answering. A request
+/// with neither cannot be attributed to any name and is refused with its own
+/// error, so an operator can tell the two refusals apart.
+async fn reject_non_loopback_host(
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    use axum::response::IntoResponse;
+
+    let header_host = req
+        .headers()
+        .get(axum::http::header::HOST)
+        .and_then(|v| v.to_str().ok());
+    let host = header_host.or_else(|| req.uri().authority().map(|a| a.as_str()));
+
+    match host {
+        Some(host) if is_loopback_host(host) => next.run(req).await,
+        Some(host) => {
+            tracing::warn!(
+                host = %host,
+                method = %req.method(),
+                path = %req.uri().path(),
+                "local API: refused a request whose Host is not a loopback name - a browser on this machine can be steered at this socket by DNS rebinding, so only the names the service is for are accepted"
+            );
+            (
+                axum::http::StatusCode::BAD_REQUEST,
+                axum::Json(serde_json::json!({
+                    "error": "invalid_host",
+                    "message": "this API only answers to the loopback names 127.0.0.1, localhost and [::1]",
+                })),
+            )
+                .into_response()
+        }
+        None => {
+            tracing::warn!(
+                method = %req.method(),
+                path = %req.uri().path(),
+                "local API: refused a request with no Host header and no :authority - it cannot be attributed to a loopback name"
+            );
+            (
+                axum::http::StatusCode::BAD_REQUEST,
+                axum::Json(serde_json::json!({
+                    "error": "missing_host",
+                    "message": "this API requires a Host header naming a loopback address",
+                })),
+            )
+                .into_response()
+        }
+    }
+}
+
 /// Read `local_api.enabled` from the settings table.
 ///
 /// MSL-33: a failed READ is propagated, not answered `false`. The two used
@@ -568,6 +695,11 @@ pub async fn start_with_audit(
     // public middleware here - rather than copying its header list - keeps one
     // definition of what those headers are; the insert is idempotent for every
     // response that already passed through the inner copy.
+    // L2: refuse a request that reached this socket under a name the service is
+    // not for (DNS rebinding). Layered OUTSIDE the router, so it runs before
+    // routing; placed INSIDE the security-headers layer below so a refusal still
+    // carries the same headers as every other response.
+    .layer(axum::middleware::from_fn(reject_non_loopback_host))
     .layer(axum::middleware::from_fn(
         kasirmu_api::security_headers_middleware,
     ));
