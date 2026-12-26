@@ -3765,3 +3765,285 @@ describe('PaymentModal — a points redemption cannot ride on a split or gateway
       vi.useRealTimers();
     }
   });
+
+describe('PaymentModal — checkout fan-out and payload mapping', () => {
+  // The four cases below exist because these are the payloads the BACKEND acts on,
+  // and until now nothing asserted them: the promotion preview feeds the figure the
+  // cashier quotes, modifiersJson is what the kitchen ticket and the audit trail
+  // read, serials are the warranty record, and publish_course_fired is the ONLY
+  // signal a fired course gives the kitchen display.
+
+  it('previews the promoted total from the raw lines, before any cart exists', async () => {
+    invokeMock.mockImplementation((cmd: string) => {
+      if (cmd === 'preview_promoted_total_from_lines_scoped') {
+        return Promise.resolve({ baseTotalMinor: 900, totalMinor: 800, discounts: [] });
+      }
+      return DEFAULT_INVOKE_IMPL(cmd);
+    });
+
+    await renderWithFluent(
+      <PaymentModal
+        open
+        lineItems={[lineItem()]}
+        total={usd(700)}
+        promotionIds={['p1']}
+        discountPercent={10}
+        tipMinor={50}
+        serviceChargeMinor={25}
+        userId="test-user-id"
+        sessionToken="mock-token"
+        onComplete={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => {
+      const calls = invokeMock.mock.calls as unknown as Array<[string, unknown]>;
+      expect(calls.some((c) => c[0] === 'preview_promoted_total_from_lines_scoped')).toBe(true);
+    });
+
+    const calls = invokeMock.mock.calls as unknown as Array<[string, unknown]>;
+    const preview = calls.find((c) => c[0] === 'preview_promoted_total_from_lines_scoped');
+    const args = (preview?.[1] as { args: Record<string, unknown> }).args;
+    // The preview must carry the SAME figures checkout will charge — the lines, the
+    // promotion, the tip and the service charge — or the quoted total and the
+    // charged total diverge, which is the complaint this preview exists to prevent.
+    expect(args['promotionIds']).toEqual(['p1']);
+    expect(args['discountPercent']).toBe(10);
+    expect(args['tipMinor']).toBe(50);
+    expect(args['serviceChargeMinor']).toBe(25);
+    expect(args['lines']).toEqual([
+      { sku: 'COFFEE', qty: 2, unitPriceMinor: 350, unitPriceCurrency: 'USD' },
+    ]);
+  });
+
+  it('still completes the sale when the promotion preview fails', async () => {
+    // The preview is display-only support. A failed preview must not block a sale
+    // the backend will re-validate anyway.
+    invokeMock.mockImplementation((cmd: string) => {
+      if (cmd === 'preview_promoted_total_from_lines_scoped') {
+        return Promise.reject(new Error('engine unavailable'));
+      }
+      return DEFAULT_INVOKE_IMPL(cmd);
+    });
+
+    await renderWithFluent(
+      <PaymentModal
+        open
+        lineItems={[lineItem()]}
+        total={usd(700)}
+        promotionIds={['p1']}
+        userId="test-user-id"
+        sessionToken="mock-token"
+        onComplete={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => {
+      const calls = invokeMock.mock.calls as unknown as Array<[string, unknown]>;
+      expect(calls.some((c) => c[0] === 'preview_promoted_total_from_lines_scoped')).toBe(true);
+    });
+
+    const input = screen.getByLabelText(/amount tendered/i);
+    await userEvent.type(input, '10');
+    await userEvent.click(screen.getByTestId('settle-button'));
+
+    await waitFor(() => {
+      const calls = invokeMock.mock.calls as unknown as Array<[string, unknown]>;
+      expect(calls.some((c) => c[0] === 'complete_sale_scoped')).toBe(true);
+    });
+    // The receipt step is reached, which is the observable proof the checkout was not
+    // abandoned by the failed preview.
+    expect(await screen.findByRole('button', { name: /Print Receipt/i })).toBeTruthy();
+  });
+
+  it('serializes a line modifier and its note into modifiersJson on add_line', async () => {
+    await renderWithFluent(
+      <PaymentModal
+        open
+        lineItems={[
+          lineItem({
+            modifiers: [
+              {
+                groupId: 'grp-1',
+                groupName: 'Milk',
+                modifierId: 'mod-1',
+                modifierName: 'Oat',
+                priceMinor: 50,
+              },
+            ],
+            note: '  no sugar  ',
+          }),
+        ]}
+        total={usd(750)}
+        userId="test-user-id"
+        sessionToken="mock-token"
+        onComplete={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    // The GATEWAY path, not the cash one: this is the settle route that builds a
+    // backend cart line by line (start_sale -> add_line -> complete_sale), and it is
+    // therefore the only place the modifier serialization below runs. Driving cash
+    // here would pass or fail for the wrong reason: cash sends its lines inline.
+    await userEvent.click(await screen.findByRole('radio', { name: /qris/i }));
+    await userEvent.click(
+      await screen.findByRole('button', { name: /pay with qr|payment-qris-pay/i }),
+    );
+    await userEvent.click(await screen.findByRole('button', { name: /qris-poll-double-confirm/i }));
+
+    await waitFor(() => {
+      const calls = invokeMock.mock.calls as unknown as Array<[string, unknown]>;
+      // The SCOPED twin: a session-scoped modal routes through add_line_scoped, and
+      // the bare name this case first asserted on is never emitted (measured).
+      expect(calls.some((c) => c[0] === 'add_line_scoped')).toBe(true);
+    });
+
+    const calls = invokeMock.mock.calls as unknown as Array<[string, unknown]>;
+    const addLine = calls.find((c) => c[0] === 'add_line_scoped');
+    const args = (addLine?.[1] as { args: { modifiersJson?: string; note?: string } }).args;
+    expect(args.modifiersJson, 'the modifier and the note must both be serialized').toBeTruthy();
+    const parsed = JSON.parse(args.modifiersJson ?? '[]') as Array<{
+      name: string; choice: string; price_minor: number;
+    }>;
+    expect(parsed).toEqual([
+      { name: 'Milk', choice: 'Oat', price_minor: 50 },
+      { name: 'Note', choice: 'no sugar', price_minor: 0 },
+    ]);
+    // The note is TRIMMED in the serialized form and carried verbatim alongside it.
+    expect(args.note).toBe('  no sugar  ');
+  });
+
+  it('sends only the serials that were actually typed', async () => {
+    // A blank serial is "not recorded", not an empty warranty entry: the mapping
+    // filters them, and a line with no serial must not appear in the payload.
+    await renderWithFluent(
+      <PaymentModal
+        open
+        lineItems={[lineItem(), lineItem({ id: 'line-2' as LineId, sku: 'TEA' as Sku, name: 'Tea' })]}
+        total={usd(1050)}
+        serialNumbers={{ 'line-1': 'SN-1', 'line-2': '   ' }}
+        userId="test-user-id"
+        sessionToken="mock-token"
+        onComplete={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    const input = screen.getByLabelText(/amount tendered/i);
+    await userEvent.type(input, '20');
+    await userEvent.click(screen.getByTestId('settle-button'));
+
+    await waitFor(() => {
+      const calls = invokeMock.mock.calls as unknown as Array<[string, unknown]>;
+      expect(calls.some((c) => c[0] === 'complete_sale_scoped')).toBe(true);
+    });
+
+    const calls = invokeMock.mock.calls as unknown as Array<[string, unknown]>;
+    const complete = calls.find((c) => c[0] === 'complete_sale_scoped');
+    const args = (complete?.[1] as { args: { serialNumbers?: Array<{ sku: string; serial: string }> } }).args;
+    expect(args.serialNumbers).toEqual([{ sku: 'COFFEE', serial: 'SN-1' }]);
+  });
+
+  it('publishes one course-fired event per fired course, carrying its own items', async () => {
+    invokeMock.mockImplementation((cmd: string) => {
+      if (cmd === 'create_kds_order_from_sale_scoped') {
+        return Promise.resolve([{ id: 'kds-1', display_number: 42 }]);
+      }
+      if (cmd === 'print_kds_chit_scoped') return Promise.resolve();
+      return DEFAULT_INVOKE_IMPL(cmd);
+    });
+
+    await renderWithFluent(
+      <PaymentModal
+        open
+        lineItems={[
+          lineItem({ id: 'line-1' as LineId, courseId: 'main', coursingStatus: 'fired' }),
+          lineItem({ id: 'line-2' as LineId, sku: 'TEA' as Sku, name: 'Tea', qty: 1,
+            courseId: 'dessert', coursingStatus: 'fired' }),
+          // 'beverage' and 'hold' are the real union members (domain.ts:45, :98) --
+          // the first draft used the legacy spellings 'drinks'/'held' and tsc caught it.
+          lineItem({ id: 'line-3' as LineId, sku: 'WATER' as Sku, name: 'Water', qty: 1,
+            courseId: 'beverage', coursingStatus: 'hold' }),
+        ]}
+        total={usd(1750)}
+        userId="test-user-id"
+        sessionToken="mock-token"
+        onComplete={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    const input = screen.getByLabelText(/amount tendered/i);
+    await userEvent.type(input, '20');
+    await userEvent.click(screen.getByTestId('settle-button'));
+
+    await waitFor(() => {
+      const calls = invokeMock.mock.calls as unknown as Array<[string, unknown]>;
+      expect(calls.filter((c) => c[0] === 'publish_course_fired_scoped').length).toBe(2);
+    });
+
+    const calls = invokeMock.mock.calls as unknown as Array<[string, unknown]>;
+    const published = calls
+      .filter((c) => c[0] === 'publish_course_fired_scoped')
+      .map((c) => (c[1] as {
+        args: { saleId: string; courseId: string; displayNumber: number | null;
+          items: Array<{ sku: string; qty: number; name: string }> };
+      }).args);
+
+    const main = published.find((p) => p.courseId === 'main');
+    expect(main?.saleId).toBe('sale-1');
+    expect(main?.displayNumber).toBe(42);
+    expect(main?.items).toEqual([{ sku: 'COFFEE', qty: 2, name: 'Coffee' }]);
+    const dessert = published.find((p) => p.courseId === 'dessert');
+    expect(dessert?.items).toEqual([{ sku: 'TEA', qty: 1, name: 'Tea' }]);
+    // The HELD course is not fired, so it is not published at all.
+    expect(published.some((p) => p.courseId === 'beverage')).toBe(false);
+  });
+
+  it('warns, and still completes, when publishing a fired course fails', async () => {
+    // The sale is committed before the publish; a failure must reach the cashier
+    // (the kitchen display does not know the course is away) without failing it.
+    invokeMock.mockImplementation((cmd: string) => {
+      if (cmd === 'create_kds_order_from_sale_scoped') {
+        return Promise.resolve([{ id: 'kds-1', display_number: 7 }]);
+      }
+      if (cmd === 'print_kds_chit_scoped') return Promise.resolve();
+      if (cmd === 'publish_course_fired_scoped') {
+        return Promise.reject(new Error('kds offline'));
+      }
+      return DEFAULT_INVOKE_IMPL(cmd);
+    });
+
+    const onComplete = vi.fn();
+    await renderWithFluent(
+      <PaymentModal
+        open
+        lineItems={[lineItem({ courseId: 'main', coursingStatus: 'fired' })]}
+        total={usd(700)}
+        userId="test-user-id"
+        sessionToken="mock-token"
+        onComplete={onComplete}
+        onClose={vi.fn()}
+      />,
+    );
+
+    const input = screen.getByLabelText(/amount tendered/i);
+    await userEvent.type(input, '10');
+    await userEvent.click(screen.getByTestId('settle-button'));
+
+    await waitFor(() => {
+      const calls = invokeMock.mock.calls as unknown as Array<[string, unknown]>;
+      expect(calls.some((c) => c[0] === 'publish_course_fired_scoped')).toBe(true);
+    });
+
+    // The warning names the kitchen, which is the action the cashier must take.
+    await waitFor(() => {
+      expect(document.body.textContent ?? '').toMatch(/kitchen/i);
+    });
+    // And the sale is NOT rolled back: the receipt step still arrives.
+    expect(await screen.findByRole('button', { name: /Print Receipt/i })).toBeTruthy();
+  });
+});
