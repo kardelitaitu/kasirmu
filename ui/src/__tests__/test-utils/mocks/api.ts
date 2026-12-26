@@ -330,7 +330,6 @@ export function createHardwareApiMock() {
     onBarcodeScanned: vi.fn(),
     onBarcodeError: vi.fn(),
     // Null is the real answer when no scale is registered.
-    readScaleWeight: vi.fn(() => Promise.resolve(null)),
   };
 }
 

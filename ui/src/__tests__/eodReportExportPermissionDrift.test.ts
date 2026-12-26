@@ -224,26 +224,21 @@ describe('EOD-report arm token vs the export command gate', () => {
     // one being repointed moves the screen onto another command silently.
     const api = read(API_SALES);
     expect(api, 'sales.ts no longer wraps the generated command').toMatch(
-      /export const exportEodReportScoped[\s\S]{0,120}?commands\.exportEodReportScoped/,
-    );
-    const generated = read(GENERATED_DESKTOP);
-    const wrapper = /exportEodReportScoped:[^\n]*__TAURI_INVOKE<[^>]*>\("([a-z_]+)"/.exec(generated);
-    expect(wrapper?.[1], 'the generated wrapper points at another command').toBe('export_eod_report_scoped');
-    // Since the Specta history slice the wrapper delegates to the generated
-    // command instead of hand-invoking by name, so follow both hops: the
-    // sales.ts wrapper must call commands.exportEodReportScoped, and the
-    // generated binding must map that name to the export command string.
-    // Either hop repointed alone is the mismatch moving, not disappearing.
-    const api = read(API_SALES);
-    expect(api).toMatch(
       /export const exportEodReportScoped[\s\S]{0,200}?commands\.exportEodReportScoped\(sessionToken\)/,
     );
-    const generated = read(GENERATED_TABLET);
-    const binding =
-      /exportEodReportScoped: \(sessionToken: string[^)]*\) => __TAURI_INVOKE<[^>]*>\("([a-z_]+)"/.exec(
-        generated,
+    // Both shells' generated bindings must map that name to the export
+    // command string; either hop repointed alone is the mismatch moving,
+    // not disappearing.
+    for (const generatedPath of [GENERATED_DESKTOP, GENERATED_TABLET]) {
+      const generated = read(generatedPath);
+      const binding =
+        /exportEodReportScoped: \(sessionToken: string[^)]*\) => __TAURI_INVOKE<[^>]*>\("([a-z_]+)"/.exec(
+          generated,
+        );
+      expect(binding?.[1], 'the generated wrapper points at another command').toBe(
+        'export_eod_report_scoped',
       );
-    expect(binding?.[1]).toBe('export_eod_report_scoped');
+    }
   });
 
   it('tokens_are_resolved_at_the_producer_not_retyped_here', () => {

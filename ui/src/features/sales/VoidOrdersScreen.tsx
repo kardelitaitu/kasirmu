@@ -8,7 +8,6 @@ import {
   getSaleScoped,
   voidSaleScoped,
   type SaleListItem,
-  type SaleListResponse,
   type SaleDetail,
 } from '@/api/sales';
 import { useWorkspace } from '@/contexts/WorkspaceContext';

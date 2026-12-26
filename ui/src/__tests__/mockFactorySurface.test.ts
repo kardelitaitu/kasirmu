@@ -309,8 +309,7 @@ const KNOWN_GAPS: Record<string, string[]> = {
   // precedent under products below.
   '@/api/settings <- createSettingsApiMock': [
     'getDeploymentInfo', 'getHardwareSettingsScoped',
-    'onSettingsUpdated', 'seedDefaultRolesScoped',
-    'setSettingsScoped',
+    'onSettingsUpdated', 'setSettingsScoped',
   ],
   // 8 names. `getProductTrackSerialScoped` LEFT this list 2026-12-25: Specta H2
   // rewrote its wrapper as `commands.getProductTrackSerialScoped(...)`, which the
@@ -453,7 +452,7 @@ describe('mock factory surface conforms to the module it replaces', () => {
       ],
       '@/api/settings <- createSettingsApiMock': [
         'getDeploymentInfo', 'getHardwareSettingsScoped',
-        'onSettingsUpdated', 'seedDefaultRolesScoped', 'setSettingsScoped',
+        'onSettingsUpdated', 'setSettingsScoped',
       ],
       '@/api/products <- createProductsApiMock': [
         'createCategoryScoped', 'deleteCategoryScoped', 'listWarehouseProductsAtLocation',
@@ -461,11 +460,9 @@ describe('mock factory surface conforms to the module it replaces', () => {
         'recordProductSearchScoped', 'updateCategoryScoped',
       ],
       '@/api/kds      <- createKdsApiMock': [
-        'ackKdsOrderScoped', 'deactivateKdsDeviceScoped', 'getKdsDeviceScoped',
         'getKdsOrderLinesScoped', 'getKdsRoutingRulesScoped', 'listKdsDevicesScoped',
         'printKdsChitScoped', 'publishCourseFiredScoped', 'registerKdsDeviceScoped',
-        'resolveKdsTargetsScoped', 'saveKdsRoutingRulesScoped', 'updateKdsDeviceStatusScoped',
-        'updateKdsLineItemStatusScoped', 'updateKdsOrderItemsScoped',
+        'saveKdsRoutingRulesScoped', 'updateKdsLineItemStatusScoped', 'updateKdsOrderItemsScoped',
       ],
       '@/api/reports  <- createReportsApiMock': [
         'getBasketSizeTrend', 'getCategoryForecast', 'getCategoryPopularity',

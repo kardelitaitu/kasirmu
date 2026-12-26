@@ -3525,8 +3525,23 @@ describe('PosScreen — Core Sale Flow (TDD)', () => {
   it('reaches the cart through the portrait sheet on a tablet-shaped viewport', async () => {
     const originalWidth = window.innerWidth;
     const originalHeight = window.innerHeight;
+    const originalMatchMedia = window.matchMedia;
     Object.defineProperty(window, 'innerWidth', { configurable: true, value: 600 });
     Object.defineProperty(window, 'innerHeight', { configurable: true, value: 960 });
+    // `readIsLandscape` prefers matchMedia (ADR-0001 T2), and jsdom's own
+    // matchMedia answers landscape from its default screen whatever the
+    // simulated viewport says -- so answer the query as portrait too, the
+    // mirror of stubLandscape above.
+    window.matchMedia = ((query: string) => ({
+      matches: query === '(orientation: portrait)',
+      media: query,
+      onchange: null,
+      addEventListener: () => undefined,
+      removeEventListener: () => undefined,
+      addListener: () => undefined,
+      removeListener: () => undefined,
+      dispatchEvent: () => false,
+    })) as unknown as typeof window.matchMedia;
     try {
       wsState.activeWorkspace = 'restaurant-pos';
       await renderPosScreenWithShift();
@@ -3545,6 +3560,7 @@ describe('PosScreen — Core Sale Flow (TDD)', () => {
         expect(screen.queryByTestId('restaurant-cart-sheet-panel')).toBeNull(),
       );
     } finally {
+      window.matchMedia = originalMatchMedia;
       Object.defineProperty(window, 'innerWidth', { configurable: true, value: originalWidth });
       Object.defineProperty(window, 'innerHeight', { configurable: true, value: originalHeight });
     }
