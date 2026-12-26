@@ -302,6 +302,10 @@ export default function SalesHistoryScreen({ onBack, hideTitle }: SalesHistorySc
   const [staffUnknown, setStaffUnknown] = useState(false);
   const [detail, setDetail] = useState<SaleDetail | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
+  // Generation of the current detail open. Closing during the first
+  // read bumps it, so the late answer cannot reopen a drawer the
+  // operator already dismissed.
+  const detailGenRef = useRef(0);
   /**
    * The open sale's PRIMARY read did not answer.
    *
@@ -604,6 +608,7 @@ export default function SalesHistoryScreen({ onBack, hideTitle }: SalesHistorySc
 
   // ── Detail modal (P2-4: cached) ────────────────────────────────
   const openDetail = useCallback(async (id: string) => {
+    const gen = ++detailGenRef.current;
     // Check cache first to avoid re-fetching recently viewed sales
     const cached = detailCacheRef.current.get(id);
     if (cached) {
@@ -611,6 +616,7 @@ export default function SalesHistoryScreen({ onBack, hideTitle }: SalesHistorySc
       setDetailLoading(false);
       // Still fetch refunds (they may have changed)
       const refundData = await settleRead('refunds', listRefundsScoped(sessionToken!, id));
+      if (gen !== detailGenRef.current) return;
       setRefundsUnknown(!refundData.ok);
       setRefunds(refundData.ok ? refundData.value : []);
       // Margin is a live report (costs can change) — always refresh.
@@ -654,6 +660,7 @@ export default function SalesHistoryScreen({ onBack, hideTitle }: SalesHistorySc
             : Promise.resolve([] as SaleLineMarginDto[]),
         ),
       ]);
+      if (gen !== detailGenRef.current) return;
       if (!saleRead.ok) {
         // An UNANSWERED sale read is not an empty one. Say so: the modal cannot open, so
         // the toast is the only surface that can carry the news (detailLoadFailed below
@@ -687,17 +694,22 @@ export default function SalesHistoryScreen({ onBack, hideTitle }: SalesHistorySc
         type: 'error',
       });
     } finally {
-      setDetailLoading(false);
+      if (gen === detailGenRef.current) setDetailLoading(false);
     }
   }, [sessionToken, addToast, l10n]);
 
   const closeDetail = useCallback(() => {
+    detailGenRef.current += 1;
+    setDetailLoading(false);
     setDetail(null);
     setRefunds([]);
     setLineMargins([]);
   }, []);
 
-  const detailExit = useExitAnimation(!!detail, closeDetail);
+  // The drawer is open from the first read, not only once it lands:
+  // keying the exit on `detail` alone left Escape/close inert during
+  // loading and the late answer reopened a dismissed drawer.
+  const detailExit = useExitAnimation(!!detail || detailLoading, closeDetail);
 
   const handleReprint = useCallback(async () => {
     if (!detail) return;

@@ -19,7 +19,7 @@ import { LocalizationProvider, ReactLocalization } from '@fluent/react';
 import sharedFtl from '@/locales/shared.ftl?raw';
 import WarehouseConsole from '@/features/warehouse/WarehouseConsole';
 
-const api = vi.hoisted(() => ({
+const apiMocks = vi.hoisted(() => ({
   products: vi.fn(),
   createTransfer: vi.fn(),
   addTransferLine: vi.fn(),
@@ -32,21 +32,21 @@ const api = vi.hoisted(() => ({
 }));
 
 vi.mock('@/api/products', () => ({
-  listWarehouseProductsAtLocation: (...a: unknown[]) => api.products(...a),
+  listWarehouseProductsAtLocation: (...a: unknown[]) => apiMocks.products(...a),
 }));
 vi.mock('@/api/stockTransfers', () => ({
-  createStockTransfer: (...a: unknown[]) => api.createTransfer(...a),
-  addStockTransferLine: (...a: unknown[]) => api.addTransferLine(...a),
-  sendStockTransfer: (...a: unknown[]) => api.sendTransfer(...a),
-  receiveStockTransfer: (...a: unknown[]) => api.receiveTransfer(...a),
-  listInTransitTransfers: (...a: unknown[]) => api.inTransit(...a),
+  createStockTransfer: (...a: unknown[]) => apiMocks.createTransfer(...a),
+  addStockTransferLine: (...a: unknown[]) => apiMocks.addTransferLine(...a),
+  sendStockTransfer: (...a: unknown[]) => apiMocks.sendTransfer(...a),
+  receiveStockTransfer: (...a: unknown[]) => apiMocks.receiveTransfer(...a),
+  listInTransitTransfers: (...a: unknown[]) => apiMocks.inTransit(...a),
 }));
 vi.mock('@/api/purchasing', () => ({
-  listPurchaseOrdersScoped: (...a: unknown[]) => api.listPos(...a),
-  receivePurchaseOrderWithLinesScoped: (...a: unknown[]) => api.receivePo(...a),
+  listPurchaseOrdersScoped: (...a: unknown[]) => apiMocks.listPos(...a),
+  receivePurchaseOrderWithLinesScoped: (...a: unknown[]) => apiMocks.receivePo(...a),
 }));
 vi.mock('@/components/Toast', () => ({
-  useToast: () => ({ addToast: api.addToast }),
+  useToast: () => ({ addToast: apiMocks.addToast }),
   ToastProvider: ({ children }: { children: React.ReactNode }) => children,
 }));
 // Mutable so a case can mount with no token (the guarded reads) or observe the
@@ -125,10 +125,10 @@ beforeEach(() => {
   wsState.instanceId = 'inst-1';
   shellState.tablet = false;
   scannerState.cb = null;
-  Object.values(api).forEach((fnMock) => (fnMock as ReturnType<typeof vi.fn>).mockReset());
-  api.products.mockResolvedValue(PRODUCTS);
-  api.inTransit.mockResolvedValue([]);
-  api.listPos.mockResolvedValue([]);
+  Object.values(apiMocks).forEach((fnMock) => (fnMock as ReturnType<typeof vi.fn>).mockReset());
+  apiMocks.products.mockResolvedValue(PRODUCTS);
+  apiMocks.inTransit.mockResolvedValue([]);
+  apiMocks.listPos.mockResolvedValue([]);
 });
 
 describe('WarehouseConsole scan → session', () => {
@@ -155,7 +155,7 @@ describe('WarehouseConsole scan → session', () => {
     renderConsole();
     await bindLocation();
     await userEvent.type(scanInput(), '000000{Enter}');
-    expect(api.addToast).toHaveBeenCalledWith(
+    expect(apiMocks.addToast).toHaveBeenCalledWith(
       expect.objectContaining({ type: 'warning', message: expect.stringMatching(/matches that barcode/i) }),
     );
     expect(sessionText()).not.toContain('SKU-1');
@@ -203,8 +203,8 @@ describe('WarehouseConsole RECEIVE from a transfer', () => {
   };
 
   it('loads the picked transfer into the session and completes the receive', async () => {
-    api.inTransit.mockResolvedValue([TRANSFER]);
-    api.receiveTransfer.mockResolvedValue({ transfer_number: 'TR-001' });
+    apiMocks.inTransit.mockResolvedValue([TRANSFER]);
+    apiMocks.receiveTransfer.mockResolvedValue({ transfer_number: 'TR-001' });
     renderConsole();
     await bindLocation();
     await userEvent.click(fn(/Receive/));
@@ -216,15 +216,15 @@ describe('WarehouseConsole RECEIVE from a transfer', () => {
 
     await userEvent.click(within(popup).getByRole('button', { name: /Complete Receive/ }));
     await waitFor(() =>
-      expect(api.receiveTransfer).toHaveBeenCalledWith('tok', 'tr-1', [
+      expect(apiMocks.receiveTransfer).toHaveBeenCalledWith('tok', 'tr-1', [
         { line_id: 'tl-1', received_qty: 2 },
       ]),
     );
-    expect(api.addToast).toHaveBeenCalledWith(expect.objectContaining({ type: 'success' }));
+    expect(apiMocks.addToast).toHaveBeenCalledWith(expect.objectContaining({ type: 'success' }));
   });
 
   it('says the list is empty only when the read answered with nothing', async () => {
-    api.inTransit.mockResolvedValue([]);
+    apiMocks.inTransit.mockResolvedValue([]);
     renderConsole();
     await bindLocation();
     await userEvent.click(fn(/Receive/));
@@ -244,8 +244,8 @@ describe('WarehouseConsole RECEIVE against a purchase order', () => {
   };
 
   it('subtracts the damaged quantity from the received quantity', async () => {
-    api.listPos.mockResolvedValue([PO]);
-    api.receivePo.mockResolvedValue({ po_number: 'PO-100' });
+    apiMocks.listPos.mockResolvedValue([PO]);
+    apiMocks.receivePo.mockResolvedValue({ po_number: 'PO-100' });
     renderConsole();
     await bindLocation();
     await userEvent.click(fn(/Receive/));
@@ -259,7 +259,7 @@ describe('WarehouseConsole RECEIVE against a purchase order', () => {
     await userEvent.click(within(popup).getByRole('button', { name: /Complete Receive/ }));
 
     await waitFor(() =>
-      expect(api.receivePo).toHaveBeenCalledWith('tok', 'po-1', [
+      expect(apiMocks.receivePo).toHaveBeenCalledWith('tok', 'po-1', [
         { line_id: 'pol-1', received_qty: 3, damaged_qty: 2 },
       ]),
     );
@@ -301,7 +301,7 @@ describe('WarehouseConsole F-keys and modes', () => {
     await bindLocation();
     await userEvent.click(screen.getByRole('heading', { name: /Warehouse Inventory/i }));
     await userEvent.keyboard('{F5}');
-    expect(api.addToast).toHaveBeenCalledWith({ type: 'info', message: 'Print' });
+    expect(apiMocks.addToast).toHaveBeenCalledWith({ type: 'info', message: 'Print' });
   });
 
   it('suppresses the guarded F-keys while the operator is typing a scan', async () => {
@@ -406,14 +406,14 @@ describe('WarehouseConsole chrome: grid, popups, dialogs, shell split', () => {
     await userEvent.click(screen.getByRole('heading', { name: /Warehouse Inventory/i }));
 
     await userEvent.keyboard('{F5}');
-    expect(api.addToast).toHaveBeenCalledWith(expect.objectContaining({ type: 'info', message: 'Print' }));
+    expect(apiMocks.addToast).toHaveBeenCalledWith(expect.objectContaining({ type: 'info', message: 'Print' }));
 
     await userEvent.keyboard('?');
-    expect(api.addToast).toHaveBeenCalledWith(expect.objectContaining({ type: 'info', message: '?' }));
+    expect(apiMocks.addToast).toHaveBeenCalledWith(expect.objectContaining({ type: 'info', message: '?' }));
   });
 
   it('reports a failed in-transit read without claiming there is nothing', async () => {
-    api.inTransit.mockRejectedValue(new Error('boom'));
+    apiMocks.inTransit.mockRejectedValue(new Error('boom'));
     renderConsole();
     await bindLocation();
     await userEvent.click(fn(/Receive/));
@@ -435,10 +435,10 @@ describe('WarehouseConsole chrome: grid, popups, dialogs, shell split', () => {
   it('re-reads the inventory when a count completes', async () => {
     renderConsole();
     await bindLocation();
-    await waitFor(() => expect(api.products).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(apiMocks.products).toHaveBeenCalledTimes(1));
     await userEvent.click(fn(/Count/));
     await userEvent.click(screen.getByRole('button', { name: 'count-complete' }));
-    await waitFor(() => expect(api.products).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(apiMocks.products).toHaveBeenCalledTimes(2));
   });
 
   it('closes the receive popup from its own Close button', async () => {
@@ -467,7 +467,7 @@ describe('WarehouseConsole chrome: grid, popups, dialogs, shell split', () => {
   });
 
   it('closes the transfer picker from both of its buttons', async () => {
-    api.inTransit.mockResolvedValue([TRANSFER]);
+    apiMocks.inTransit.mockResolvedValue([TRANSFER]);
     renderConsole();
     await bindLocation();
     await userEvent.click(fn(/Receive/));
@@ -483,7 +483,7 @@ describe('WarehouseConsole chrome: grid, popups, dialogs, shell split', () => {
   });
 
   it('closes the purchase-order picker from both of its buttons', async () => {
-    api.listPos.mockResolvedValue([PO]);
+    apiMocks.listPos.mockResolvedValue([PO]);
     renderConsole();
     await bindLocation();
     await userEvent.click(fn(/Receive/));
@@ -510,7 +510,7 @@ describe('WarehouseConsole chrome: grid, popups, dialogs, shell split', () => {
     await act(async () => {
       scannerState.cb!.onProductNotFound();
     });
-    expect(api.addToast).toHaveBeenCalledWith(
+    expect(apiMocks.addToast).toHaveBeenCalledWith(
       expect.objectContaining({ type: 'warning', message: 'No product matches that barcode' }),
     );
   });
@@ -521,12 +521,12 @@ describe('WarehouseConsole chrome: grid, popups, dialogs, shell split', () => {
 
     await userEvent.click(screen.getByRole('button', { name: 'Add' }));
 
-    expect(api.addToast).not.toHaveBeenCalled();
+    expect(apiMocks.addToast).not.toHaveBeenCalled();
     expect(sessionText()).toContain('Session is empty');
   });
 
   it('reports a failed inventory read instead of an empty grid', async () => {
-    api.products.mockRejectedValue(new Error('boom'));
+    apiMocks.products.mockRejectedValue(new Error('boom'));
     renderConsole();
     await bindLocation();
 
@@ -534,7 +534,7 @@ describe('WarehouseConsole chrome: grid, popups, dialogs, shell split', () => {
   });
 
   it('reports a failed purchase-order list without claiming there are none', async () => {
-    api.listPos.mockRejectedValue(new Error('boom'));
+    apiMocks.listPos.mockRejectedValue(new Error('boom'));
     renderConsole();
     await bindLocation();
     await userEvent.click(fn(/Receive/));
@@ -545,8 +545,8 @@ describe('WarehouseConsole chrome: grid, popups, dialogs, shell split', () => {
   });
 
   it('reports a failed receive without clearing the session', async () => {
-    api.inTransit.mockResolvedValue([TRANSFER]);
-    api.receiveTransfer.mockRejectedValue(new Error('boom'));
+    apiMocks.inTransit.mockResolvedValue([TRANSFER]);
+    apiMocks.receiveTransfer.mockRejectedValue(new Error('boom'));
     renderConsole();
     await bindLocation();
     await userEvent.click(fn(/Receive/));
@@ -556,15 +556,15 @@ describe('WarehouseConsole chrome: grid, popups, dialogs, shell split', () => {
     const popup = document.querySelector('.warehouse-popup') as HTMLElement;
     await userEvent.click(within(popup).getByRole('button', { name: /Complete Receive/ }));
 
-    await waitFor(() => expect(api.addToast).toHaveBeenCalledWith(
+    await waitFor(() => expect(apiMocks.addToast).toHaveBeenCalledWith(
       expect.objectContaining({ type: 'error', message: 'Failed to adjust stock.' }),
     ));
     expect(within(popup).getByText('SKU-1')).toBeInTheDocument();
   });
 
   it('reports a failed purchase-order receive', async () => {
-    api.listPos.mockResolvedValue([PO]);
-    api.receivePo.mockRejectedValue(new Error('boom'));
+    apiMocks.listPos.mockResolvedValue([PO]);
+    apiMocks.receivePo.mockRejectedValue(new Error('boom'));
     renderConsole();
     await bindLocation();
     await userEvent.click(fn(/Receive/));
@@ -574,7 +574,7 @@ describe('WarehouseConsole chrome: grid, popups, dialogs, shell split', () => {
     const popup = document.querySelector('.warehouse-popup') as HTMLElement;
     await userEvent.click(within(popup).getByRole('button', { name: /Complete Receive/ }));
 
-    await waitFor(() => expect(api.addToast).toHaveBeenCalledWith(
+    await waitFor(() => expect(apiMocks.addToast).toHaveBeenCalledWith(
       expect.objectContaining({ type: 'error', message: 'Failed to adjust stock.' }),
     ));
   });
@@ -591,7 +591,7 @@ describe('WarehouseConsole chrome: grid, popups, dialogs, shell split', () => {
 
     // The per-location read is never attempted; the honest state replaces it.
     expect(await screen.findByTestId('warehouse-stock-unavailable')).toBeInTheDocument();
-    expect(api.products).not.toHaveBeenCalled();
+    expect(apiMocks.products).not.toHaveBeenCalled();
   });
 
   it('reads nothing when the session has no token', async () => {
@@ -601,14 +601,14 @@ describe('WarehouseConsole chrome: grid, popups, dialogs, shell split', () => {
     await userEvent.click(fn(/Receive/));
     await userEvent.click(await screen.findByText('Receive from transfer'));
 
-    expect(api.products).not.toHaveBeenCalled();
-    expect(api.inTransit).not.toHaveBeenCalled();
+    expect(apiMocks.products).not.toHaveBeenCalled();
+    expect(apiMocks.inTransit).not.toHaveBeenCalled();
     expect(screen.getByText('No in-transit transfers')).toBeInTheDocument();
 
     // Same guard on the purchase-order read.
     await userEvent.click(screen.getByTestId('confirm-dialog-confirm'));
     await userEvent.click(screen.getByText('Receive from purchase order'));
-    expect(api.listPos).not.toHaveBeenCalled();
+    expect(apiMocks.listPos).not.toHaveBeenCalled();
     expect(screen.getByText('No approved purchase orders')).toBeInTheDocument();
   });
 });

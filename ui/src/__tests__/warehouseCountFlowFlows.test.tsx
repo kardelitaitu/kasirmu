@@ -26,7 +26,7 @@ import salesFtl from '@/locales/sales.ftl?raw';
 //   4. an unreadable catalogue is reported as unreadable, never as no-match;
 //   5. Complete runs once per count even if the button is tapped twice.
 
-const api = vi.hoisted(() => ({
+const apiMocks = vi.hoisted(() => ({
   listStockCounts: vi.fn(),
   getCountLines: vi.fn(),
   updateCountLine: vi.fn(),
@@ -40,21 +40,21 @@ const api = vi.hoisted(() => ({
 }));
 
 vi.mock('@/api/inventoryCounts', () => ({
-  listStockCounts: (...args: unknown[]) => api.listStockCounts(...args),
-  getCountLines: (...args: unknown[]) => api.getCountLines(...args),
-  updateCountLine: (...args: unknown[]) => api.updateCountLine(...args),
-  addCountLine: (...args: unknown[]) => api.addCountLine(...args),
-  removeCountLine: (...args: unknown[]) => api.removeCountLine(...args),
-  createStockCount: (...args: unknown[]) => api.createStockCount(...args),
-  updateStockCountStatus: (...args: unknown[]) => api.updateStockCountStatus(...args),
-  completeStockCount: (...args: unknown[]) => api.completeStockCount(...args),
+  listStockCounts: (...args: unknown[]) => apiMocks.listStockCounts(...args),
+  getCountLines: (...args: unknown[]) => apiMocks.getCountLines(...args),
+  updateCountLine: (...args: unknown[]) => apiMocks.updateCountLine(...args),
+  addCountLine: (...args: unknown[]) => apiMocks.addCountLine(...args),
+  removeCountLine: (...args: unknown[]) => apiMocks.removeCountLine(...args),
+  createStockCount: (...args: unknown[]) => apiMocks.createStockCount(...args),
+  updateStockCountStatus: (...args: unknown[]) => apiMocks.updateStockCountStatus(...args),
+  completeStockCount: (...args: unknown[]) => apiMocks.completeStockCount(...args),
 }));
 
 vi.mock('@/api/products', () => ({
-  listWarehouseProductsAtLocation: (...args: unknown[]) => api.listWarehouseProductsAtLocation(...args),
+  listWarehouseProductsAtLocation: (...args: unknown[]) => apiMocks.listWarehouseProductsAtLocation(...args),
 }));
 
-vi.mock('@/utils/shellKind', () => ({ isTabletShell: () => api.shell.tablet }));
+vi.mock('@/utils/shellKind', () => ({ isTabletShell: () => apiMocks.shell.tablet }));
 
 const count = (over: Record<string, unknown> = {}) => ({
   id: 'sc-1',
@@ -121,16 +121,16 @@ async function scan(code: string) {
 
 beforeEach(() => {
   vi.clearAllMocks();
-  api.shell.tablet = false;
-  api.listStockCounts.mockResolvedValue([count()]);
-  api.getCountLines.mockResolvedValue([]);
-  api.updateCountLine.mockResolvedValue({});
-  api.addCountLine.mockResolvedValue({});
-  api.removeCountLine.mockResolvedValue({});
-  api.createStockCount.mockResolvedValue(count({ id: 'sc-new', count_number: 'SC-200' }));
-  api.updateStockCountStatus.mockResolvedValue({});
-  api.completeStockCount.mockResolvedValue([{ sku: 'SKU-9', delta: -2 }]);
-  api.listWarehouseProductsAtLocation.mockResolvedValue([product()]);
+  apiMocks.shell.tablet = false;
+  apiMocks.listStockCounts.mockResolvedValue([count()]);
+  apiMocks.getCountLines.mockResolvedValue([]);
+  apiMocks.updateCountLine.mockResolvedValue({});
+  apiMocks.addCountLine.mockResolvedValue({});
+  apiMocks.removeCountLine.mockResolvedValue({});
+  apiMocks.createStockCount.mockResolvedValue(count({ id: 'sc-new', count_number: 'SC-200' }));
+  apiMocks.updateStockCountStatus.mockResolvedValue({});
+  apiMocks.completeStockCount.mockResolvedValue([{ sku: 'SKU-9', delta: -2 }]);
+  apiMocks.listWarehouseProductsAtLocation.mockResolvedValue([product()]);
 });
 
 describe('WarehouseCountFlow — the count picker', () => {
@@ -138,7 +138,7 @@ describe('WarehouseCountFlow — the count picker', () => {
     const history = Array.from({ length: 12 }, (_, i) => count({
       id: 'done-' + i, count_number: 'SC-9' + String(i).padStart(2, '0'), status: 'completed',
     }));
-    api.listStockCounts.mockResolvedValue([
+    apiMocks.listStockCounts.mockResolvedValue([
       count({ id: 'sc-1', count_number: 'SC-101', status: 'draft' }),
       count({ id: 'sc-2', count_number: 'SC-102', status: 'in_progress', count_type: 'cyclic' }),
       ...history,
@@ -156,23 +156,23 @@ describe('WarehouseCountFlow — the count picker', () => {
 
     await openCount(/SC-101/);
     // A draft becomes in_progress the moment it is opened...
-    await waitFor(() => expect(api.updateStockCountStatus).toHaveBeenCalledWith('tok', 'sc-1', 'in_progress'));
+    await waitFor(() => expect(apiMocks.updateStockCountStatus).toHaveBeenCalledWith('tok', 'sc-1', 'in_progress'));
     // ...and its lines are read, not assumed.
-    expect(api.getCountLines).toHaveBeenCalledWith('tok', 'sc-1');
+    expect(apiMocks.getCountLines).toHaveBeenCalledWith('tok', 'sc-1');
     expect(scanInput()).toBeInTheDocument();
   });
 
   it('does not write a status for a count that is already in progress', async () => {
-    api.listStockCounts.mockResolvedValue([count({ status: 'in_progress' })]);
+    apiMocks.listStockCounts.mockResolvedValue([count({ status: 'in_progress' })]);
     renderFlow();
 
     await openCount(/SC-101/);
-    expect(api.updateStockCountStatus).not.toHaveBeenCalled();
-    expect(api.getCountLines).toHaveBeenCalled();
+    expect(apiMocks.updateStockCountStatus).not.toHaveBeenCalled();
+    expect(apiMocks.getCountLines).toHaveBeenCalled();
   });
 
   it('leaves the picker usable when the count list never answers', async () => {
-    api.listStockCounts.mockRejectedValue(new Error('offline'));
+    apiMocks.listStockCounts.mockRejectedValue(new Error('offline'));
     renderFlow();
 
     // The list is non-critical: no banner, and Start Count still works.
@@ -190,7 +190,7 @@ describe('WarehouseCountFlow — the count picker', () => {
 
     expect(scanInput()).toBeNull();
     expect(screen.getByRole('button', { name: 'Start Count' })).toBeInTheDocument();
-    expect(api.completeStockCount).not.toHaveBeenCalled();
+    expect(apiMocks.completeStockCount).not.toHaveBeenCalled();
   });
 });
 
@@ -210,16 +210,16 @@ describe('WarehouseCountFlow — creating a count', () => {
       fireEvent.click(screen.getByTestId('confirm-dialog-confirm'));
     });
 
-    expect(api.createStockCount).toHaveBeenCalledWith('tok', { countType: 'spot', notes: 'aisle 4' });
+    expect(apiMocks.createStockCount).toHaveBeenCalledWith('tok', { countType: 'spot', notes: 'aisle 4' });
     // The new count is promoted before it is shown, so a crash mid-count can resume it.
-    expect(api.updateStockCountStatus).toHaveBeenCalledWith('tok', 'sc-new', 'in_progress');
+    expect(apiMocks.updateStockCountStatus).toHaveBeenCalledWith('tok', 'sc-new', 'in_progress');
     // The flow switches straight into the created count.
     expect(await screen.findByText('SC-200')).toBeInTheDocument();
     expect(scanInput()).toBeInTheDocument();
   });
 
   it('keeps the dialog open with the reason when the create is refused', async () => {
-    api.createStockCount.mockRejectedValue(new Error('count already open'));
+    apiMocks.createStockCount.mockRejectedValue(new Error('count already open'));
     renderFlow();
 
     await act(async () => {
@@ -246,7 +246,7 @@ describe('WarehouseCountFlow — the scan loop', () => {
 
     await scan('BC-9');
 
-    expect(api.addCountLine).toHaveBeenCalledWith('tok', {
+    expect(apiMocks.addCountLine).toHaveBeenCalledWith('tok', {
       countId: 'sc-1',
       sku: 'SKU-9',
       productName: 'Widget',
@@ -262,36 +262,36 @@ describe('WarehouseCountFlow — the scan loop', () => {
 
     await scan('SKU-9');
 
-    expect(api.addCountLine).toHaveBeenCalledTimes(1);
+    expect(apiMocks.addCountLine).toHaveBeenCalledTimes(1);
   });
 
   it('increments the line that is already there instead of adding a second one', async () => {
-    api.getCountLines.mockResolvedValue([line({ counted_qty: 4 })]);
+    apiMocks.getCountLines.mockResolvedValue([line({ counted_qty: 4 })]);
     renderFlow();
     await openCount(/SC-101/);
 
     await scan('BC-9');
 
     // The write is ABSOLUTE: the caller has to read counted + 1 from the list it holds.
-    expect(api.updateCountLine).toHaveBeenCalledWith('tok', { lineId: 'line-1', countedQty: 5, notes: '' });
-    expect(api.addCountLine).not.toHaveBeenCalled();
+    expect(apiMocks.updateCountLine).toHaveBeenCalledWith('tok', { lineId: 'line-1', countedQty: 5, notes: '' });
+    expect(apiMocks.addCountLine).not.toHaveBeenCalled();
   });
 
   it('drops a second scan while the first increment is still in flight', async () => {
-    api.getCountLines.mockResolvedValue([line({ counted_qty: 4 })]);
+    apiMocks.getCountLines.mockResolvedValue([line({ counted_qty: 4 })]);
     // A write that never answers: the guard is what must hold, not the round trip.
-    api.updateCountLine.mockReturnValue(new Promise(() => {}));
+    apiMocks.updateCountLine.mockReturnValue(new Promise(() => {}));
     renderFlow();
     await openCount(/SC-101/);
 
     await scan('BC-9');
     await scan('BC-9');
 
-    expect(api.updateCountLine).toHaveBeenCalledTimes(1);
+    expect(apiMocks.updateCountLine).toHaveBeenCalledTimes(1);
   });
 
   it('reports an unreadable catalogue as unavailable, never as no-match', async () => {
-    api.listWarehouseProductsAtLocation.mockRejectedValue(new Error('ipc down'));
+    apiMocks.listWarehouseProductsAtLocation.mockRejectedValue(new Error('ipc down'));
     renderFlow();
     await openCount(/SC-101/);
 
@@ -303,22 +303,22 @@ describe('WarehouseCountFlow — the scan loop', () => {
     // the operator sees with the scan field focused, the panel is what remains after it fades.
     await waitFor(() => expect(screen.getAllByText(/Failed to load products/).length).toBeGreaterThan(0));
     expect(screen.queryByText(/No product matches that barcode/)).toBeNull();
-    expect(api.addCountLine).not.toHaveBeenCalled();
+    expect(apiMocks.addCountLine).not.toHaveBeenCalled();
   });
 
   it('warns that the barcode matched nothing in the catalogue it did read', async () => {
-    api.listWarehouseProductsAtLocation.mockResolvedValue([product({ barcode: 'OTHER', sku: 'OTHER' })]);
+    apiMocks.listWarehouseProductsAtLocation.mockResolvedValue([product({ barcode: 'OTHER', sku: 'OTHER' })]);
     renderFlow();
     await openCount(/SC-101/);
 
     await scan('BC-9');
 
     await waitFor(() => expect(screen.getByText(/No product matches that barcode/)).toBeInTheDocument());
-    expect(api.addCountLine).not.toHaveBeenCalled();
+    expect(apiMocks.addCountLine).not.toHaveBeenCalled();
   });
 
   it('reports a failed add without leaving the scan field locked', async () => {
-    api.addCountLine.mockRejectedValue(new Error('write refused'));
+    apiMocks.addCountLine.mockRejectedValue(new Error('write refused'));
     renderFlow();
     await openCount(/SC-101/);
 
@@ -326,7 +326,7 @@ describe('WarehouseCountFlow — the scan loop', () => {
 
     // A failed ADD is a toast (the scan field stays the live surface), not the panel banner.
     await waitFor(() => expect(screen.getAllByText(/Count failed/).length).toBeGreaterThan(0));
-    expect(api.getCountLines).toHaveBeenCalled();
+    expect(apiMocks.getCountLines).toHaveBeenCalled();
     expect(scanInput()).toBeInTheDocument();
     // The field is cleared and focused either way, so the next scan can land.
     expect(scanInput()!.value).toBe('');
@@ -335,7 +335,7 @@ describe('WarehouseCountFlow — the scan loop', () => {
 
 describe('WarehouseCountFlow — counted quantities and removal', () => {
   it('records an integer and ignores a fractional keystroke', async () => {
-    api.getCountLines.mockResolvedValue([line({ counted_qty: 1 })]);
+    apiMocks.getCountLines.mockResolvedValue([line({ counted_qty: 1 })]);
     renderFlow();
     await openCount(/SC-101/);
 
@@ -343,18 +343,18 @@ describe('WarehouseCountFlow — counted quantities and removal', () => {
     await act(async () => {
       fireEvent.change(input, { target: { value: '7' } });
     });
-    await waitFor(() => expect(api.updateCountLine).toHaveBeenCalledWith('tok', { lineId: 'line-1', countedQty: 7, notes: '' }));
+    await waitFor(() => expect(apiMocks.updateCountLine).toHaveBeenCalledWith('tok', { lineId: 'line-1', countedQty: 7, notes: '' }));
 
-    api.updateCountLine.mockClear();
+    apiMocks.updateCountLine.mockClear();
     await act(async () => {
       fireEvent.change(input, { target: { value: '7.5' } });
     });
     // A decimal is not a quantity of anything countable: nothing is written.
-    expect(api.updateCountLine).not.toHaveBeenCalled();
+    expect(apiMocks.updateCountLine).not.toHaveBeenCalled();
   });
 
   it('removes a line and re-reads the list', async () => {
-    api.getCountLines.mockResolvedValue([line()]);
+    apiMocks.getCountLines.mockResolvedValue([line()]);
     renderFlow();
     await openCount(/SC-101/);
 
@@ -362,13 +362,13 @@ describe('WarehouseCountFlow — counted quantities and removal', () => {
       fireEvent.click(screen.getByLabelText('Remove SKU-9'));
     });
 
-    expect(api.removeCountLine).toHaveBeenCalledWith('tok', { lineId: 'line-1' });
-    await waitFor(() => expect(api.getCountLines).toHaveBeenCalledTimes(2));
+    expect(apiMocks.removeCountLine).toHaveBeenCalledWith('tok', { lineId: 'line-1' });
+    await waitFor(() => expect(apiMocks.getCountLines).toHaveBeenCalledTimes(2));
   });
 
   it('shows a remove failure instead of a line that silently stayed', async () => {
-    api.getCountLines.mockResolvedValue([line()]);
-    api.removeCountLine.mockRejectedValue(new Error('line locked'));
+    apiMocks.getCountLines.mockResolvedValue([line()]);
+    apiMocks.removeCountLine.mockRejectedValue(new Error('line locked'));
     renderFlow();
     await openCount(/SC-101/);
 
@@ -383,8 +383,8 @@ describe('WarehouseCountFlow — counted quantities and removal', () => {
 
 describe('WarehouseCountFlow — completing', () => {
   it('posts the count once, reports the adjustments and hands control back', async () => {
-    api.getCountLines.mockResolvedValue([line({ counted_qty: 10 })]);
-    api.completeStockCount.mockResolvedValue([{ sku: 'SKU-9' }, { sku: 'SKU-8' }, { sku: 'SKU-7' }]);
+    apiMocks.getCountLines.mockResolvedValue([line({ counted_qty: 10 })]);
+    apiMocks.completeStockCount.mockResolvedValue([{ sku: 'SKU-9' }, { sku: 'SKU-8' }, { sku: 'SKU-7' }]);
     renderFlow();
     await openCount(/SC-101/);
 
@@ -395,7 +395,7 @@ describe('WarehouseCountFlow — completing', () => {
       fireEvent.click(complete);
     });
 
-    expect(api.completeStockCount).toHaveBeenCalledTimes(1);
+    expect(apiMocks.completeStockCount).toHaveBeenCalledTimes(1);
     await waitFor(() => expect(screen.getByText(/Count complete — 3 adjustments posted/)).toBeInTheDocument());
     expect(onCompleted).toHaveBeenCalledTimes(1);
     // The flow leaves the count view and returns to the picker.
@@ -403,8 +403,8 @@ describe('WarehouseCountFlow — completing', () => {
   });
 
   it('keeps the count open when the complete is refused', async () => {
-    api.getCountLines.mockResolvedValue([line({ counted_qty: 10 })]);
-    api.completeStockCount.mockRejectedValue(new Error('count changed underneath'));
+    apiMocks.getCountLines.mockResolvedValue([line({ counted_qty: 10 })]);
+    apiMocks.completeStockCount.mockRejectedValue(new Error('count changed underneath'));
     renderFlow();
     await openCount(/SC-101/);
 
@@ -423,13 +423,13 @@ describe('WarehouseCountFlow — completing', () => {
 
 describe('WarehouseCountFlow — the tablet shell', () => {
   it('never asks for the location catalogue on the tablet and says so', async () => {
-    api.shell.tablet = true;
+    apiMocks.shell.tablet = true;
     renderFlow();
     await openCount(/SC-101/);
 
     // The tablet does not register list_warehouse_products_at_location, so the call
     // must not fire at all — the guard grades the call site, not the control.
-    expect(api.listWarehouseProductsAtLocation).not.toHaveBeenCalled();
+    expect(apiMocks.listWarehouseProductsAtLocation).not.toHaveBeenCalled();
     expect(await screen.findByText(/Failed to load products/)).toBeInTheDocument();
   });
 });

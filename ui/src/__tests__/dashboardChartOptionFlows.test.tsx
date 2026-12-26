@@ -46,7 +46,7 @@ vi.mock('echarts/charts', () => ({ BarChart: {}, LineChart: {}, PieChart: {}, He
 vi.mock('echarts/components', () => ({ GridComponent: {}, TooltipComponent: {}, LegendComponent: {}, VisualMapComponent: {}, GraphicComponent: {} }));
 vi.mock('echarts/renderers', () => ({ CanvasRenderer: {} }));
 
-const api = vi.hoisted(() => ({
+const apiMocks = vi.hoisted(() => ({
   daily: vi.fn(),
   weekly: vi.fn(),
   monthly: vi.fn(),
@@ -58,13 +58,13 @@ const api = vi.hoisted(() => ({
 }));
 
 vi.mock('@/api/reports', () => ({
-  getDailyRevenue: (...a: unknown[]) => api.daily(...a),
-  getWeeklyRevenue: (...a: unknown[]) => api.weekly(...a),
-  getMonthlyRevenue: (...a: unknown[]) => api.monthly(...a),
-  getTopProducts: (...a: unknown[]) => api.top(...a),
-  getLowStockAlerts: (...a: unknown[]) => api.stock(...a),
-  getCategoryBreakdown: (...a: unknown[]) => api.cats(...a),
-  getHourlyHeatmap: (...a: unknown[]) => api.heat(...a),
+  getDailyRevenue: (...a: unknown[]) => apiMocks.daily(...a),
+  getWeeklyRevenue: (...a: unknown[]) => apiMocks.weekly(...a),
+  getMonthlyRevenue: (...a: unknown[]) => apiMocks.monthly(...a),
+  getTopProducts: (...a: unknown[]) => apiMocks.top(...a),
+  getLowStockAlerts: (...a: unknown[]) => apiMocks.stock(...a),
+  getCategoryBreakdown: (...a: unknown[]) => apiMocks.cats(...a),
+  getHourlyHeatmap: (...a: unknown[]) => apiMocks.heat(...a),
 }));
 
 // The store-zone anchor RE-SEEDS the untouched range once it arrives, which
@@ -79,7 +79,7 @@ vi.mock('@/api/reports', () => ({
 // second load.
 vi.mock('@/hooks/useStoreTimezone', () => ({ useStoreTimezone: () => null }));
 
-vi.mock('@/utils/export-csv', () => ({ downloadCsv: (...a: unknown[]) => api.downloadCsv(...a) }));
+vi.mock('@/utils/export-csv', () => ({ downloadCsv: (...a: unknown[]) => apiMocks.downloadCsv(...a) }));
 
 vi.mock('@/contexts/SubscriptionContext', () => ({
   useAdminGate: () => ({ locked: gate.locked, state: gate.locked ? 'expired' : 'active' }),
@@ -142,13 +142,13 @@ const pieChart = () => findChart((o) => Array.isArray(o['series']) && (o['series
 const heatmapChart = () => findChart((o) => Array.isArray(o['series']) && (o['series'] as Array<{ type?: string }>).some((s) => s.type === 'heatmap'));
 
 async function armDefaults(extra: Partial<Record<'daily' | 'weekly' | 'monthly' | 'top' | 'stock' | 'cats' | 'heat', unknown[]>> = {}) {
-  api.daily.mockResolvedValue(extra.daily ?? []);
-  api.weekly.mockResolvedValue(extra.weekly ?? []);
-  api.monthly.mockResolvedValue(extra.monthly ?? []);
-  api.top.mockResolvedValue(extra.top ?? []);
-  api.stock.mockResolvedValue(extra.stock ?? []);
-  api.cats.mockResolvedValue(extra.cats ?? []);
-  api.heat.mockResolvedValue(extra.heat ?? []);
+  apiMocks.daily.mockResolvedValue(extra.daily ?? []);
+  apiMocks.weekly.mockResolvedValue(extra.weekly ?? []);
+  apiMocks.monthly.mockResolvedValue(extra.monthly ?? []);
+  apiMocks.top.mockResolvedValue(extra.top ?? []);
+  apiMocks.stock.mockResolvedValue(extra.stock ?? []);
+  apiMocks.cats.mockResolvedValue(extra.cats ?? []);
+  apiMocks.heat.mockResolvedValue(extra.heat ?? []);
 }
 
 async function renderLoaded(extra: Parameters<typeof armDefaults>[0] = {}) {
@@ -162,8 +162,8 @@ describe('DashboardScreen option builders and series arms', () => {
   beforeEach(() => {
     gate.locked = false;
     captured.charts.length = 0;
-    for (const fn of Object.values(api)) fn.mockReset();
-    api.downloadCsv.mockReset();
+    for (const fn of Object.values(apiMocks)) fn.mockReset();
+    apiMocks.downloadCsv.mockReset();
   });
 
   it('renders the administrative lock and reads nothing while the subscription is not active', async () => {
@@ -172,7 +172,7 @@ describe('DashboardScreen option builders and series arms', () => {
     renderScreen();
     expect(screen.getByLabelText('Administrative features locked')).toBeTruthy();
     await Promise.resolve();
-    expect(api.daily).not.toHaveBeenCalled();
+    expect(apiMocks.daily).not.toHaveBeenCalled();
   });
 
   it('prices every hovered point in its own currency and breaks the line on a missing period', async () => {
@@ -320,8 +320,8 @@ describe('DashboardScreen option builders and series arms', () => {
       daily: [revenueRow('USD', 1234, 3), revenueRow('IDR', 500000, 2)],
     });
     fireEvent.click(screen.getByLabelText('Export dashboard data as CSV'));
-    expect(api.downloadCsv).toHaveBeenCalledTimes(1);
-    const [filename, columns, rows] = api.downloadCsv.mock.calls[0] as [string, Array<{ key: string }>, Array<Record<string, string>>];
+    expect(apiMocks.downloadCsv).toHaveBeenCalledTimes(1);
+    const [filename, columns, rows] = apiMocks.downloadCsv.mock.calls[0] as [string, Array<{ key: string }>, Array<Record<string, string>>];
     expect(filename).toMatch(/^reports-dashboard-.*-to-.*\.csv$/);
     expect(columns.map((c) => c.key)).toEqual(['date', 'currency', 'total', 'profit', 'count']);
     expect(rows).toHaveLength(2);
@@ -340,12 +340,12 @@ describe('DashboardScreen option builders and series arms', () => {
       return date.toISOString().slice(0, 10);
     })();
     fireEvent.change(to, { target: { value: nextDay } });
-    const before = api.daily.mock.calls.length;
+    const before = apiMocks.daily.mock.calls.length;
     fireEvent.click(screen.getByLabelText('Apply'));
-    await waitFor(() => expect(api.daily.mock.calls.length).toBeGreaterThan(before));
+    await waitFor(() => expect(apiMocks.daily.mock.calls.length).toBeGreaterThan(before));
     // Each load reads the current range AND the previous period, so the newest
     // call is not necessarily the current one — match on the edited bound.
-    expect(api.daily.mock.calls.some((c) => c[1] === nextDay)).toBe(true);
+    expect(apiMocks.daily.mock.calls.some((c) => c[1] === nextDay)).toBe(true);
   });
 
   it('moves the granularity radiogroup with its arrow keys and wraps at both ends', async () => {
@@ -378,7 +378,7 @@ describe('DashboardScreen option builders and series arms', () => {
       weekly: [{ week_start: '2026-07-06', total_minor: 9000, gross_profit_minor: 4000, sale_count: 2, currency: 'USD' }],
     });
     fireEvent.click(screen.getAllByRole('radio')[1]!);
-    await waitFor(() => expect(api.weekly).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(apiMocks.weekly).toHaveBeenCalledTimes(1));
     await waitFor(() => expect(screen.queryByTestId('spinner')).toBeNull());
     const weeklyOption = lineChart().option as { xAxis: { data: string[] } };
     expect(weeklyOption.xAxis.data).toEqual(['2026-07-06']);
@@ -388,7 +388,7 @@ describe('DashboardScreen option builders and series arms', () => {
     await waitFor(() => expect(screen.getAllByRole('radio')[0]!.getAttribute('aria-checked')).toBe('true'));
     fireEvent.click(screen.getAllByRole('radio')[1]!);
     await waitFor(() => expect(screen.getAllByRole('radio')[1]!.getAttribute('aria-checked')).toBe('true'));
-    expect(api.weekly).toHaveBeenCalledTimes(1);
+    expect(apiMocks.weekly).toHaveBeenCalledTimes(1);
   });
 
   it('maps the monthly series onto month', async () => {
@@ -397,7 +397,7 @@ describe('DashboardScreen option builders and series arms', () => {
       monthly: [{ month: '2026-07', total_minor: 9000, gross_profit_minor: 4000, sale_count: 2, currency: 'USD' }],
     });
     fireEvent.click(screen.getAllByRole('radio')[2]!);
-    await waitFor(() => expect(api.monthly).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(apiMocks.monthly).toHaveBeenCalledTimes(1));
     await waitFor(() => expect(screen.queryByTestId('spinner')).toBeNull());
     const option = lineChart().option as { xAxis: { data: string[] } };
     expect(option.xAxis.data).toEqual(['2026-07']);
@@ -408,10 +408,10 @@ describe('DashboardScreen option builders and series arms', () => {
   // monthly read. (Switching back to a cached granularity reuses the cache and
   // never issues the read at all — that is the weekly case above.)
   it('reports a failed series read instead of leaving the card spinning', async () => {
-    api.monthly.mockRejectedValueOnce(new Error('boom'));
+    apiMocks.monthly.mockRejectedValueOnce(new Error('boom'));
     await renderLoaded({ daily: [revenueRow('USD', 1234)] });
     fireEvent.click(screen.getAllByRole('radio')[2]!);
-    await waitFor(() => expect(api.monthly).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(apiMocks.monthly).toHaveBeenCalledTimes(1));
     await waitFor(() => expect(document.querySelector('.dashboard-error')?.textContent).toBe(l10n.getString('dashboard-error-load')));
     expect(screen.queryByTestId('spinner')).toBeNull();
   });
@@ -419,10 +419,10 @@ describe('DashboardScreen option builders and series arms', () => {
   it('drops a series response that lands after the screen unmounted', async () => {
     const view = await renderLoaded({ daily: [revenueRow('USD', 1234)] });
     let settle: (rows: unknown[]) => void = () => {};
-    api.weekly.mockImplementation(() => new Promise((resolve) => { settle = resolve; }));
+    apiMocks.weekly.mockImplementation(() => new Promise((resolve) => { settle = resolve; }));
     const consoleError = vi.spyOn(console, 'error');
     fireEvent.click(screen.getAllByRole('radio')[1]!);
-    await waitFor(() => expect(api.weekly).toHaveBeenCalled());
+    await waitFor(() => expect(apiMocks.weekly).toHaveBeenCalled());
     // Unmount while the read is open: the effect cleanup sets cancelled, and the
     // late answer must not touch state (React would warn about it).
     view.unmount();

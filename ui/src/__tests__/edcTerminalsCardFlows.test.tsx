@@ -20,7 +20,7 @@ import sharedFtl from '@/locales/shared.ftl?raw';
 import { EdcTerminalsCard } from '@/features/settings/components/EdcTerminalsCard';
 import type { EdcTerminalDto } from '@/api/edc';
 
-const api = vi.hoisted(() => ({
+const apiMocks = vi.hoisted(() => ({
   list: vi.fn(),
   create: vi.fn(),
   update: vi.fn(),
@@ -28,11 +28,11 @@ const api = vi.hoisted(() => ({
   status: vi.fn(),
 }));
 vi.mock('@/api/edc', () => ({
-  listEdcTerminalsScoped: (...a: unknown[]) => api.list(...a),
-  createEdcTerminalScoped: (...a: unknown[]) => api.create(...a),
-  updateEdcTerminalScoped: (...a: unknown[]) => api.update(...a),
-  deleteEdcTerminalScoped: (...a: unknown[]) => api.remove(...a),
-  edcTerminalStatusScoped: (...a: unknown[]) => api.status(...a),
+  listEdcTerminalsScoped: (...a: unknown[]) => apiMocks.list(...a),
+  createEdcTerminalScoped: (...a: unknown[]) => apiMocks.create(...a),
+  updateEdcTerminalScoped: (...a: unknown[]) => apiMocks.update(...a),
+  deleteEdcTerminalScoped: (...a: unknown[]) => apiMocks.remove(...a),
+  edcTerminalStatusScoped: (...a: unknown[]) => apiMocks.status(...a),
 }));
 const ws = vi.hoisted(() => ({ token: 'tok-1' as string | null }));
 vi.mock('@/contexts/WorkspaceContext', () => ({
@@ -87,11 +87,11 @@ const formError = () => document.querySelector('.edc-form-error');
 beforeEach(() => {
   vi.clearAllMocks();
   ws.token = 'tok-1';
-  api.list.mockResolvedValue([T1, T2]);
-  api.status.mockResolvedValue({ status: 'ready' });
-  api.create.mockResolvedValue({});
-  api.update.mockResolvedValue({});
-  api.remove.mockResolvedValue({});
+  apiMocks.list.mockResolvedValue([T1, T2]);
+  apiMocks.status.mockResolvedValue({ status: 'ready' });
+  apiMocks.create.mockResolvedValue({});
+  apiMocks.update.mockResolvedValue({});
+  apiMocks.remove.mockResolvedValue({});
 });
 
 describe('EdcTerminalsCard rows', () => {
@@ -133,7 +133,7 @@ describe('EdcTerminalsCard rows', () => {
 describe('EdcTerminalsCard reads', () => {
   it('shows the loading sentence, then the empty sentence for an empty list', async () => {
     let release: (v: EdcTerminalDto[]) => void = () => {};
-    api.list.mockReturnValue(new Promise<EdcTerminalDto[]>((r) => { release = r; }));
+    apiMocks.list.mockReturnValue(new Promise<EdcTerminalDto[]>((r) => { release = r; }));
     await renderCard();
     expect(screen.getByText(/loading/i)).toBeInTheDocument();
     release([]);
@@ -141,13 +141,13 @@ describe('EdcTerminalsCard reads', () => {
   });
 
   it('normalises a non-array answer instead of crashing the render', async () => {
-    api.list.mockResolvedValue(null);
+    apiMocks.list.mockResolvedValue(null);
     await renderCard();
     await waitFor(() => expect(screen.getByText(/no edc card terminals/i)).toBeInTheDocument());
   });
 
   it('toasts the load failure and still shows the empty state', async () => {
-    api.list.mockRejectedValue(new Error('boom'));
+    apiMocks.list.mockRejectedValue(new Error('boom'));
     await renderCard();
     await waitFor(() => expect(screen.getByText(/no edc card terminals/i)).toBeInTheDocument());
     expect(document.querySelector('.toast')).not.toBeNull();
@@ -156,16 +156,16 @@ describe('EdcTerminalsCard reads', () => {
 
 describe('EdcTerminalsCard Test Connection', () => {
   it('shows the returned status on the row', async () => {
-    api.status.mockResolvedValue({ status: 'offline' });
+    apiMocks.status.mockResolvedValue({ status: 'offline' });
     await renderCard();
     await waitFor(() => expect(screen.getByText('Counter One')).toBeInTheDocument());
     await userEvent.click(within(row('Counter One')).getByRole('button', { name: /test connection counter one/i }));
     await waitFor(() => expect(within(row('Counter One')).getByText(/offline/i)).toBeInTheDocument());
-    expect(api.status).toHaveBeenCalledWith('tok-1', 't1');
+    expect(apiMocks.status).toHaveBeenCalledWith('tok-1', 't1');
   });
 
   it('marks the row as errored and toasts when the probe itself fails', async () => {
-    api.status.mockRejectedValue(new Error('no port'));
+    apiMocks.status.mockRejectedValue(new Error('no port'));
     await renderCard();
     await waitFor(() => expect(screen.getByText('Counter One')).toBeInTheDocument());
     await userEvent.click(within(row('Counter One')).getByRole('button', { name: /test connection counter one/i }));
@@ -178,7 +178,7 @@ describe('EdcTerminalsCard Test Connection', () => {
     // With no token the initial read is skipped too, so the card is empty.
     await renderCard();
     await waitFor(() => expect(screen.getByText(/no edc card terminals/i)).toBeInTheDocument());
-    expect(api.status).not.toHaveBeenCalled();
+    expect(apiMocks.status).not.toHaveBeenCalled();
   });
 });
 
@@ -192,7 +192,7 @@ describe('EdcTerminalsCard add and edit', () => {
     await userEvent.click(screen.getByRole('button', { name: /add edc terminal/i }));
     await userEvent.type(nameInput(), 'Lane 3');
     await userEvent.click(screen.getByRole('button', { name: /save terminal/i }));
-    expect(api.create).not.toHaveBeenCalled();
+    expect(apiMocks.create).not.toHaveBeenCalled();
     expect(form()).not.toBeNull();
   });
 
@@ -206,7 +206,7 @@ describe('EdcTerminalsCard add and edit', () => {
     await userEvent.type(nameInput(), 'Lane 3');
     fireEvent.submit(form());
     await waitFor(() => expect(formError()).not.toBeNull());
-    expect(api.create).not.toHaveBeenCalled();
+    expect(apiMocks.create).not.toHaveBeenCalled();
   });
 
   it('refuses a blank name the same way, through the handler guard', async () => {
@@ -216,7 +216,7 @@ describe('EdcTerminalsCard add and edit', () => {
     await userEvent.type(addrInput(), 'COM9');
     fireEvent.submit(form());
     await waitFor(() => expect(formError()).not.toBeNull());
-    expect(api.create).not.toHaveBeenCalled();
+    expect(apiMocks.create).not.toHaveBeenCalled();
   });
 
   it('creates a terminal with trimmed values and nulls for the blank optional fields', async () => {
@@ -228,7 +228,7 @@ describe('EdcTerminalsCard add and edit', () => {
     await userEvent.type(document.querySelector('#edc-vendor') as HTMLInputElement, '   ');
     await userEvent.click(screen.getByRole('button', { name: /save terminal/i }));
     await waitFor(() =>
-      expect(api.create).toHaveBeenCalledWith('tok-1', {
+      expect(apiMocks.create).toHaveBeenCalledWith('tok-1', {
         name: 'Lane 3',
         connectionType: 'wired',
         transport: 'serial',
@@ -239,7 +239,7 @@ describe('EdcTerminalsCard add and edit', () => {
       }),
     );
     // The list is re-read after a successful write, and the modal closes.
-    await waitFor(() => expect(api.list).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(apiMocks.list).toHaveBeenCalledTimes(2));
     expect(form()).toBeNull();
   });
 
@@ -254,7 +254,7 @@ describe('EdcTerminalsCard add and edit', () => {
     await userEvent.type(nameInput(), 'Counter 1A');
     await userEvent.click(screen.getByRole('button', { name: /save terminal/i }));
     await waitFor(() =>
-      expect(api.update).toHaveBeenCalledWith(
+      expect(apiMocks.update).toHaveBeenCalledWith(
         'tok-1',
         expect.objectContaining({ id: 't1', name: 'Counter 1A', vendor: 'ingenico', model: 'iPP320' }),
       ),
@@ -262,7 +262,7 @@ describe('EdcTerminalsCard add and edit', () => {
   });
 
   it('reports a failed write in the form instead of closing it', async () => {
-    api.create.mockRejectedValue(new Error('duplicate address'));
+    apiMocks.create.mockRejectedValue(new Error('duplicate address'));
     await renderCard();
     await waitFor(() => expect(screen.getByText('Counter One')).toBeInTheDocument());
     await userEvent.click(screen.getByRole('button', { name: /add edc terminal/i }));
@@ -281,8 +281,8 @@ describe('EdcTerminalsCard delete', () => {
     await userEvent.click(within(row('Counter One')).getByRole('button', { name: /delete counter one/i }));
     const dialog = await screen.findByRole('dialog');
     await userEvent.click(within(dialog).getByTestId('confirm-dialog-confirm'));
-    await waitFor(() => expect(api.remove).toHaveBeenCalledWith('tok-1', 't1'));
-    await waitFor(() => expect(api.list).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(apiMocks.remove).toHaveBeenCalledWith('tok-1', 't1'));
+    await waitFor(() => expect(apiMocks.list).toHaveBeenCalledTimes(2));
   });
 
   it('leaves the terminal alone when the confirmation is cancelled', async () => {
@@ -291,11 +291,11 @@ describe('EdcTerminalsCard delete', () => {
     await userEvent.click(within(row('Counter One')).getByRole('button', { name: /delete counter one/i }));
     const dialog = await screen.findByRole('dialog');
     await userEvent.click(within(dialog).getByTestId('confirm-dialog-cancel'));
-    expect(api.remove).not.toHaveBeenCalled();
+    expect(apiMocks.remove).not.toHaveBeenCalled();
   });
 
   it('toasts a failed delete and keeps the row', async () => {
-    api.remove.mockRejectedValue(new Error('in use'));
+    apiMocks.remove.mockRejectedValue(new Error('in use'));
     await renderCard();
     await waitFor(() => expect(screen.getByText('Counter One')).toBeInTheDocument());
     await userEvent.click(within(row('Counter One')).getByRole('button', { name: /delete counter one/i }));
