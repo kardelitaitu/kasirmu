@@ -3791,3 +3791,71 @@ whole path silently -- the mapping table is worth reading before writing the key
   their `if (!v)` statements ARE covered and the retention assertions pass. The identical
   receipt arm (:494) does register. Recorded as the V8 attribution caveat already noted in
   round 51 rather than explained away: a zero is a lead, not a finding.
+
+---
+
+## Round 63 — StaffDetailDrawer: the field validation and the edit mode
+
+**Date:** 2026-12-27. **Commits:** 1f824e8f5 (suite), e917c9b60 (citation repair).
+
+**Target:** `ui/src/features/staff/components/StaffDetailDrawer.tsx` (1,284 lines).
+Chosen from the round-60 full-run ranking (29 uncovered at 87.76 union), but the union number
+hid the real gap: the only suite for this file is `src/__tests__/StaffDetailDrawerCreate.test.tsx`
+(150 lines, 2 cases), and BOTH of its cases are a CREATE submission. Edit mode had never been
+opened, so the whole hero header, the assignment matrix and every field-shape rule were dark.
+
+**Measurement basis:** the file's own suite, BEFORE from HEAD and AFTER from the working tree
+(production unchanged, so the delta is the suite's).
+
+| metric | before | after |
+|---|---|---|
+| statements | 165/237 = 69.62% | 184/237 = 77.64% |
+| functions | 40/66 = 60.61% | 43/66 = 65.15% |
+| branches | 95/247 = 38.46% | 158/247 = 63.97% |
+
+The branch jump is the tell: an unrendered edit-mode drawer skips the two-state ternaries of
+every field (disabled/not, error/not, hero/not), and that is most of this file's branching.
+
+**Five cases added:**
+
+1. a phone without a country prefix is refused with `staff-error-phone-invalid` and NO write —
+   the backend stores E.164 and cannot repair a local `08...` number, so a local form must be
+   stopped at the form;
+2. a fifteen-digit NIK is refused with `staff-error-national-id-invalid` (the shared rule is
+   16 digits for `nik`, 9 for a passport);
+3. a take-home pay of `0` is refused with `staff-error-pay-invalid` — `Money` never carries a
+   non-positive salary and the parse would otherwise pass it through;
+4. an existing member opens in EDIT mode: the username is read-only (the account's identity),
+   the hero prints the handle and role, and nothing is created;
+5. a refused profile read toasts and leaves the drawer mounted — a failed option load must not
+   strand the operator with a closed panel.
+
+**Harness fact that cost one run:** each field error renders TWICE, once as the field-level
+`span.staff-mgmt-field-error` and once as the drawer's summary line, so `getByText` throws
+"Found multiple elements" and the assertion has to be `getAllByText(...).length > 0`. That is
+deliberate: a screen reader hears the message from whichever live region it is tracking.
+
+**Ceiling recorded, not faked:** `StaffDetailDrawer.tsx:414` (`staff-error-dob-invalid`) is
+unreachable through the DOM — the field is `input[type=date]`, and jsdom (like a browser)
+normalizes any non-`YYYY-MM-DD` text to the empty string, which the REQUIRED rule catches
+first at `:374`. The regex arm needs a value the Date input cannot hold.
+
+**Remaining dark mass** (53 statements, documented as the next slice for this file): the
+`roleVariant` switch arms for the roles the two-case fixture never carried (`:157`-`:164`),
+the open-reset branch that re-seeds when the MEMBER changes under an open drawer (`:491`-`:500`),
+the withheld-identity save path (ADR #35 D6 — the fields are disabled and omitted from the
+payload, `:522`-`:569`), the quota-arm of the save (`:631`-`:684`), and the JSX placeholders at
+`:1140`/`:1188`/`:1202`/`:1216`/`:1229`, which are per-render expressions rather than handlers.
+
+**Citation repair (e917c9b60):** the first full-pass guard run in this round failed
+`featureCommentPaths` on `ui/src/features/settings/hooks/useSettingsHashSection.ts:12`, which
+cited `SettingsPage.tsx:228` — a line the round-61 focus repair had shifted into blank space.
+The comment's claim is historical ("the useState that sat at ..."), so it now names the
+surviving drawer `useState` at the current line instead of a number that will move again.
+**Lesson:** the post-edit guard group MUST include `featureCommentPaths` — it is the suite that
+notices a production edit moved somebody else's citation, and it only runs in the full pass.
+
+**Verification:** 7/7 suite green; guard group (featureCommentPaths, errorPolicyCompliance,
+focusVisibleCompliance, screenExtraction, mockFactorySurface + the suite) 375/375 green after
+the citation repair; UI typecheck at the standing 26 production errors with none from the new
+cases; ESLint exit 0.
