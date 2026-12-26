@@ -78,10 +78,10 @@
   config secrets. 17 were fixed in the wiring commit; the remaining
   five (`CrlResponse`, `RenewLicenseResponse`,
   `LicenseStatusResponse`, mobile `Register/UpdateTerminalArgs`)
-  were redacted in the working tree the same hour but their files
-  were mid-edit in sibling lanes (CRL hash-only, Noise v1 removal),
-  so they land with those lanes' commits — the gate is red at HEAD
-  until they do, which is the gate working as intended.
+  were redacted in the working tree the same hour while their files
+  were mid-edit in sibling lanes (CRL hash-only, Noise v1 removal);
+  those lanes have since landed and the gate is green at HEAD
+  (re-verified archive-graded 2026-12-26 at `511cad187`).
   Session-token entropy
   also rose in `068d9674f` (UUIDv7, ~62 random bits, to two v4 UUIDs,
   244 bits).
@@ -112,8 +112,8 @@
   returned without a bcrypt compare, ~250 ms faster than the
   wrong-password arm — an account-enumeration oracle. All arms now
   burn a dummy bcrypt compare, mirroring the staff-login dummy
-  Argon2. (`/web/register` 409 enumeration remains a documented
-  accepted leak until the uniform-response ruling lands.)
+  Argon2. (The `/web/register` 409 enumeration twin closed the same
+  day with the uniform register response, `e09d1f1f4`.)
 
 ## `NETWORK-DOORS-01` — PARTIAL (2026-12-26, High)
 
