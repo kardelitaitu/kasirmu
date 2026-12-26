@@ -16451,7 +16451,7 @@
    "path": "docs/records/campaigns/testing-coverage-campaign-2026-12-26.md",
    "class": "records",
    "title": "Testing lane — the coverage campaign of 2026-12-25/26",
-   "lines": 5611,
+   "lines": 5639,
    "headings": [
     "Testing lane — the coverage campaign of 2026-12-25/26",
     "2026-12-26 — Testing lane: grader defects, four red pins, UI ratchet, seven floors, and a red HEAD repaired",
@@ -16538,9 +16538,10 @@
     "Round 92 — the KDS zone-chip and filter-popover keyboard trio",
     "Round 93 — the topology Apply boundary (and the dead legacy-wire fallback)",
     "Round 94 — the analytics heatmap export (yearly and hourly had never produced a CSV)",
-    "Round 95 — the pre-login organization picker"
+    "Round 95 — the pre-login organization picker",
+    "Round 96 — the stock-counts router, and the history view that cannot render"
    ],
-   "keywords": "bindings both cabang case file functions harga jeda kuota lanjutkan lines lokasi outlet pause pelanggan pembayaran quota refund resume retur row run sinkronisasi specta src struk toko v8"
+   "keywords": "bindings both cabang case file functions harga inventory jeda kuota lanjutkan lines lokasi opname outlet pause pelanggan pembayaran quota refund resume retur row run sinkronisasi specta src stok struk toko v8"
   },
   {
    "path": "docs/records/findings/2026-10-23-guide-pairing-one-sided.md",

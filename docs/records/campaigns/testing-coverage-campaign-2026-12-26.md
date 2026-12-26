@@ -5608,3 +5608,31 @@ OrgSelector.tsx:56 is 'orgs.find(...)?.name ?? getString(default)' — the ?? ar
 ### Verification
 
 10/10 green; UI typecheck at the standing 26 production errors (an exactOptionalPropertyTypes slip on the mutable context box was caught by the count before commit); ESLint exit 0. Nothing pushed.
+## Round 96 — the stock-counts router, and the history view that cannot render
+
+| Metric | Before | After |
+| --- | --- | --- |
+| statements | 21/33 = 63.64% | 32/33 = 96.97% |
+| functions | 4/11 = 36.36% | 11/11 = 100% |
+| branches | 12/15 = 80.00% | 12/15 = 80.00% |
+| cases | 20 | 26 |
+
+ui/src/features/inventory/StockCountsFlow.tsx is the stock-count router. Its three suites asserted only WHICH child renders for a given hash — none of them clicked — so every navigation callback (cancel, created, back) and the hashchange listener body were dark.
+
+### What the new cases pin
+
+- The hashchange listener routes a mounted flow to the detail view, and back to the form on '#stock-count-new'.
+- Created, Cancel and Back each return the list AND clear location.hash. These are the arms that make deep links replayable: without the clear, reopening the screen re-enters the form/detail.
+- A pinned defect: '#stock-count-history' matches the detail regex /^#stock-count-(.+)$/ FIRST, so it renders StockCountDetail with countId 'history'. StockCountHistory is therefore dead code — no hash and no reachable local state renders it. The case asserts the CURRENT behaviour (detail: history) so the day somebody fixes the ordering it fails and prompts deleting both the pin and the dead branch.
+
+### Why the first draft failed, and what that taught
+
+Setting window.location.hash queues a hashchange in jsdom; clearing it inside a click handler is only observed once that event is DELIVERED, and a raw dispatch outside act() leaves React's update queued. The cases now wrap the dispatch in act() and waitFor the post-clear render. The old suite's 'cancel' case never clicked, which is exactly how this stayed invisible.
+
+### Ceiling, measured
+
+Three arms remain and all three are provably unreachable: the 'history' branch at :78-79 (see the pin), and the local state machine's 'detail' arms at :65-66 — setView is only ever called with 'list' and setSelectedId only with null, so `view === 'detail' && selectedId` can never be true. Routing here is 100% hash-driven; the useState pair is vestigial. 12/15 branches is the honest ceiling, not a gap to fake.
+
+### Verification
+
+26/26 green across the three suites; UI typecheck at the standing 26 production errors; ESLint exit 0. Nothing pushed.
