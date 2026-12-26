@@ -364,12 +364,6 @@ const normalizeSaleListResponse = (res: SaleListResponse): SaleListResponse => {
   return res;
 };
 
-/** List all completed sales. */
-export const listSales = async (): Promise<SaleListResponse> => {
-  const res = await loggedInvoke<SaleListResponse>('list_sales');
-  return normalizeSaleListResponse(res);
-};
-
 /**
  * ADR #7: List sales scoped to the store resolved from a session token.
  *
@@ -385,10 +379,6 @@ export const listSalesScoped = async (
   const res = await commands.listSalesScoped(sessionToken, limit ?? null, offset ?? null);
   return normalizeSaleListResponse(res);
 };
-
-/** Fetch a single sale by its identifier. */
-export const getSale = (id: string): Promise<SaleDetail | null> =>
-  loggedInvoke<SaleDetail | null>('get_sale', { id });
 
 /** ADR #7: Fetch a sale by ID from the store resolved from a session token. */
 export const getSaleScoped = (sessionToken: string, id: string): Promise<SaleDetail | null> =>
@@ -550,25 +540,13 @@ export type EodReport = EodReport_Serialize;
 /** One currency's slice of an EOD report (generated). */
 export type EodCurrencyTotal = EodCurrencyTotal_Serialize;
 
-/** Export the daily sales summary. */
-export const exportDailySummary = (): Promise<DailySummaryRow[]> =>
-  loggedInvoke<DailySummaryRow[]>('export_daily_summary');
-
 /** ADR #7: Scoped daily summary report for the store resolved from a session token. */
 export const exportDailySummaryScoped = (sessionToken: string): Promise<DailySummaryRow[]> =>
   commands.exportDailySummaryScoped(sessionToken);
 
-/** Export the sales-by-hour breakdown. */
-export const exportSalesByHour = (): Promise<SalesByHourRow[]> =>
-  loggedInvoke<SalesByHourRow[]>('export_sales_by_hour');
-
 /** ADR #7: Scoped sales-by-hour report for the store resolved from a session token. */
 export const exportSalesByHourScoped = (sessionToken: string): Promise<SalesByHourRow[]> =>
   commands.exportSalesByHourScoped(sessionToken);
-
-/** Export the end-of-day report. */
-export const exportEodReport = (): Promise<EodReport> =>
-  loggedInvoke<EodReport>('export_eod_report');
 
 /** ADR #7: Scoped EOD report for the store resolved from a session token. */
 export const exportEodReportScoped = (sessionToken: string): Promise<EodReport> =>

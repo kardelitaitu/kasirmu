@@ -25,9 +25,7 @@ import {
   holdCartScoped,
   voidSaleScoped,
   processRefundScoped,
-  listSales,
   listSalesScoped,
-  getSale,
   getSaleScoped,
   listHeldCartsScoped,
 } from '@/api/sales';
@@ -112,23 +110,11 @@ describe('sales.ts API contract', () => {
     expect(mockInvoke).toHaveBeenCalledWith('process_refund_scoped', { sessionToken: 'tok', args: { saleId: 's1', reason: 'Wrong item', lines: [] } });
   });
 
-  it('listSales calls correct command (no args)', async () => {
-    mockInvoke.mockResolvedValue({ sales: [], total: 0 });
-    await listSales();
-    expect(mockInvoke).toHaveBeenCalledWith('list_sales');
-  });
-
   it('listSalesScoped calls correct command', async () => {
     mockInvoke.mockResolvedValue({ sales: [], salesHistoryCapped: false });
     await listSalesScoped('tok');
     // Generated command always carries the Option args (null = absent).
     expect(mockInvoke).toHaveBeenCalledWith('list_sales_scoped', { sessionToken: 'tok', limit: null, offset: null });
-  });
-
-  it('getSale calls correct command', async () => {
-    mockInvoke.mockResolvedValue(null);
-    await getSale('s1');
-    expect(mockInvoke).toHaveBeenCalledWith('get_sale', { id: 's1' });
   });
 
   it('getSaleScoped calls correct command', async () => {

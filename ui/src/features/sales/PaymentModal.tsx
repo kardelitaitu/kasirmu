@@ -6,7 +6,7 @@ import { useWorkspaceScope } from '@/contexts/WorkspaceContext';
 import { requiredLocalized } from '@/components';
 import { Localized, useLocalization } from '@fluent/react';
 import { Skeleton } from '@/components/Skeleton';
-import { startSaleScoped, addLineScoped, completeSaleScoped, printSalesReceipt, getSale, getSaleScoped, issueTaxInvoiceScoped, setCartDiscountScoped, holdCartScoped, finalizeSale, voidPendingSale, previewPromotedTotalFromLinesScoped, type SetCartDiscountScopedArgs, type CompleteSaleScopedArgs, type PaymentSplitArg, type SerialNumberArg, type PartialStockResult, type PreviewPromotedTotalResult } from '@/api/sales';
+import { startSaleScoped, addLineScoped, completeSaleScoped, printSalesReceipt, getSaleScoped, issueTaxInvoiceScoped, setCartDiscountScoped, holdCartScoped, finalizeSale, voidPendingSale, previewPromotedTotalFromLinesScoped, type SetCartDiscountScopedArgs, type CompleteSaleScopedArgs, type PaymentSplitArg, type SerialNumberArg, type PartialStockResult, type PreviewPromotedTotalResult } from '@/api/sales';
 import { openCashDrawerScoped } from '@/api/hardware';
 import { assignTableOrderScoped, listTablesScoped, createTableScoped } from '@/api/tables';
 import { createKdsOrderFromSaleScoped, printKdsChitScoped, publishCourseFiredScoped } from '@/api/kds';
@@ -1088,7 +1088,7 @@ retryCurrencyLoad,
         // total fetched from a different store than the one they had just paid into.
         const completedSale = sessionToken
           ? await getSaleScoped(sessionToken, saleResult.saleId)
-          : await getSale(saleResult.saleId);
+          : null;
 
         setCompletedSaleId(saleResult.saleId);
         setReceiptArgs(buildCompletedSaleReceipt({
@@ -1827,7 +1827,7 @@ retryCurrencyLoad,
         // total fetched from a different store than the one they had just paid into.
         const completedSale = sessionToken
           ? await getSaleScoped(sessionToken, saleResult.saleId)
-          : await getSale(saleResult.saleId);
+          : null;
 
         setCompletedSaleId(saleResult.saleId);
 
@@ -2378,7 +2378,7 @@ retryCurrencyLoad,
               // preview at all.
               const completedSale = sessionToken
                 ? await getSaleScoped(sessionToken, result.saleId)
-                : await getSale(result.saleId);
+                : null;
               setCompletedSaleId(result.saleId);
               const shortfallTotalMinor = result.total?.minor_units ?? completedSale?.total.minor_units ?? effectiveTotalInCartCurrency;
               const shortfallCurrency = result.total?.currency ?? completedSale?.total.currency ?? cartCurrency;

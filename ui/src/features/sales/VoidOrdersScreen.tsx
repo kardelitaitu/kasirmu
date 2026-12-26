@@ -4,12 +4,11 @@ import { useStoreTimezone } from '@/hooks/useStoreTimezone';
 import { formatStoreTimestamp } from './eodReportRows';
 import { Localized } from '@/components/Localized';
 import {
-  listSales,
-  getSale,
   listSalesScoped,
   getSaleScoped,
   voidSaleScoped,
   type SaleListItem,
+  type SaleListResponse,
   type SaleDetail,
 } from '@/api/sales';
 import { useWorkspace } from '@/contexts/WorkspaceContext';
@@ -146,9 +145,9 @@ export default function VoidOrdersScreen({ initialSaleId }: VoidOrdersScreenProp
       // the same store's history screen read at most 500. The store clamps to
       // 1000, so this is a count ceiling, not a page: no offset, and the list
       // still renders complete up to the ceiling.
-      const { sales: items } = sessionToken
+      const { sales: items }: SaleListResponse = sessionToken
         ? await listSalesScoped(sessionToken, VOID_ORDERS_FETCH_LIMIT)
-        : await listSales();
+        : { sales: [] as SaleListItem[], salesHistoryCapped: false };
       setSales(asArray<typeof items[number]>(items));
     } catch (err) {
       setError(l10nErrorMessage(err, l10n, 'void-orders-error-load'));
@@ -174,7 +173,7 @@ export default function VoidOrdersScreen({ initialSaleId }: VoidOrdersScreenProp
         // screen -- without it the effect would keep showing a sale from the previous workspace.
         const sale = sessionToken
           ? await getSaleScoped(sessionToken, activeSaleId)
-          : await getSale(activeSaleId);
+          : null;
         if (!cancelled) {
           setDetail(sale);
           setDetailError(null);
@@ -266,7 +265,7 @@ export default function VoidOrdersScreen({ initialSaleId }: VoidOrdersScreenProp
       // row the cashier just voided is re-read from the same store the void was written to.
       const updated = sessionToken
         ? await getSaleScoped(sessionToken, activeSaleId)
-        : await getSale(activeSaleId);
+        : null;
       if (updated) setDetail(updated);
     } catch (err) {
       setVoidError(l10nErrorMessage(err, l10n, 'void-orders-error-void'));

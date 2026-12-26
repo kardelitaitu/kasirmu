@@ -3,8 +3,6 @@ import { Localized, useLocalization } from '@fluent/react';
 import { LocaleContext } from '@/i18n/locale-context';
 import { openUpgradePricing as openUpgradePricingPage } from '@/utils/upgrade';
 import {
-  listSales,
-  getSale,
   getSaleScoped,
   listSalesScoped,
   printSalesReceipt,
@@ -454,7 +452,7 @@ export default function SalesHistoryScreen({ onBack, hideTitle }: SalesHistorySc
       // the bounded pair), so it is left exactly as it was; it is the no-session path.
       const response = await (sessionToken
         ? listSalesScoped(sessionToken, SALES_FETCH_LIMIT)
-        : listSales());
+        : Promise.resolve({ sales: [], salesHistoryCapped: false }));
       const staffRead = await (sessionToken
         ? settleRead('staff', listStaffScoped(sessionToken))
         : Promise.resolve({ ok: true, value: [] } as const satisfies SettledRead<StaffMemberDto[]>));
@@ -646,7 +644,7 @@ export default function SalesHistoryScreen({ onBack, hideTitle }: SalesHistorySc
         // reported their own failures; the read that everything else depends on did not.
         settleRead(
           'sale',
-          sessionToken ? getSaleScoped(sessionToken, id) : getSale(id),
+          sessionToken ? getSaleScoped(sessionToken, id) : Promise.resolve(null),
         ),
         settleRead('refunds', listRefundsScoped(sessionToken!, id)),
         settleRead(

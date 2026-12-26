@@ -1,6 +1,5 @@
 import { useState, useCallback, useEffect, useRef } from 'react';
 import {
-  exportEodReport,
   exportEodReportScoped,
   type EodReport,
   type SalesByHourRow,
@@ -502,7 +501,7 @@ export default function EodReportScreen() {
         // ADR #7, matching the listShiftsScoped call beside it. desktop-client registers no
         // export_eod_report command, so the ambient call rejected and the screen fell into its
         // error state on every desktop visit.
-        sessionToken ? exportEodReportScoped(sessionToken) : exportEodReport(),
+        sessionToken ? exportEodReportScoped(sessionToken) : Promise.reject(new Error('session required')),
         listShiftsScoped(sessionToken),
       ]);
       setReport(data);

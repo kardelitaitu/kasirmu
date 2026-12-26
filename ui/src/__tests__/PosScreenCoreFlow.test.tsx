@@ -472,7 +472,7 @@ async function renderPosScreenWithShift(openedAt?: Date) {
   // Mock finalizeSale
   vi.mocked(salesApi.finalizeSale).mockResolvedValue(undefined);
   // Mock getSale for receipt
-  vi.mocked(salesApi.getSale).mockResolvedValue({
+  vi.mocked(salesApi.getSaleScoped).mockResolvedValue({
     id: 'sale-1',
     subtotal: { minor_units: 700, currency: 'USD' },
     total: { minor_units: 1000, currency: 'USD' },

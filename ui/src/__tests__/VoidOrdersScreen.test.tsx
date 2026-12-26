@@ -6,8 +6,6 @@ import salesFtl from '@/locales/sales.ftl?raw';
 import sharedFtl from '@/locales/shared.ftl?raw';
 
 vi.mock('@/api/sales', () => ({
-  listSales: vi.fn(),
-  getSale: vi.fn(),
   // Present so a test can assert they are chosen. The screen never called these, which is the
   // defect: the mock originally listed only the ambient pair plus voidSaleScoped, so the file
   // itself encoded "writes are scoped, reads are not" and any scoped read would have crashed
@@ -28,10 +26,8 @@ vi.mock('@/contexts/WorkspaceContext', () => ({
 }));
 
 import VoidOrdersScreen from '@/features/sales/VoidOrdersScreen';
-import { listSales, getSale, listSalesScoped, getSaleScoped, voidSaleScoped } from '@/api/sales';
+import { listSalesScoped, getSaleScoped, voidSaleScoped } from '@/api/sales';
 
-const mockListSales = listSales as ReturnType<typeof vi.fn>;
-const mockGetSale = getSale as ReturnType<typeof vi.fn>;
 const mockListSalesScoped = listSalesScoped as ReturnType<typeof vi.fn>;
 const mockGetSaleScoped = getSaleScoped as ReturnType<typeof vi.fn>;
 const mockVoidSale = voidSaleScoped as ReturnType<typeof vi.fn>;
@@ -315,8 +311,6 @@ describe('VoidOrdersScreen', () => {
     beforeEach(() => {
       // The file has no global mock reset, and mockResolvedValue accumulates across cases, so
       // call history must be cleared here or "was not called" assertions inherit the prior test.
-      mockListSales.mockClear();
-      mockGetSale.mockClear();
       mockListSalesScoped.mockClear();
       mockGetSaleScoped.mockClear();
     });
@@ -328,7 +322,6 @@ describe('VoidOrdersScreen', () => {
         expect(mockListSalesScoped).toHaveBeenCalled();
       });
       expect(mockListSalesScoped.mock.calls[0]?.[0]).toBe('session-1');
-      expect(mockListSales).not.toHaveBeenCalled();
     });
     // The fallback used to be `active` -- the label of the state this screen exists to make
     // voidable. A status the UI cannot name would therefore have looked like the one row an
@@ -374,7 +367,6 @@ describe('VoidOrdersScreen', () => {
       await waitFor(() => {
         expect(mockGetSaleScoped).toHaveBeenCalledWith('session-1', 'ORD-001');
       });
-      expect(mockGetSale).not.toHaveBeenCalled();
     });
 
     it('refreshes detail through the scoped command after a void', async () => {
@@ -400,7 +392,6 @@ describe('VoidOrdersScreen', () => {
       });
 
       mockGetSaleScoped.mockClear();
-      mockGetSale.mockClear();
 
       await user.selectOptions(screen.getByDisplayValue(/Select a reason/i), 'cancelled-by-customer');
       await user.click(screen.getByRole('button', { name: /confirm void/i }));
@@ -408,7 +399,6 @@ describe('VoidOrdersScreen', () => {
       await waitFor(() => {
         expect(mockGetSaleScoped).toHaveBeenCalledWith('session-1', 'ORD-001');
       });
-      expect(mockGetSale).not.toHaveBeenCalled();
     });
   });
 });
