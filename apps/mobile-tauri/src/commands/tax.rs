@@ -10,7 +10,9 @@ use kasirmu_core::db::Store;
 use kasirmu_core::db::tax::TaxRateWindow;
 use kasirmu_core::tax_rate::RoundingMode;
 
-use crate::commands::authz::require_permission_for_session;
+use crate::commands::authz::{
+    require_permission_for_session, require_permission_for_session_resource,
+};
 use crate::error::AppError;
 use crate::state::AppState;
 
@@ -128,6 +130,68 @@ fn run_list_tax_rates(conn: &rusqlite::Connection) -> Result<Vec<TaxRateDto>, Ap
         .collect())
 }
 
+/// Resource-gate a caller-supplied tax scope arm, mirroring the bridge
+/// twin: entity arm needs entity/organization coverage, location arm
+/// that location (or its entity / organization), and the tenant-global
+/// arm is org-wide. Both-set keeps permission-then-refusal order.
+async fn authorize_tax_scope(
+    state: &AppState,
+    session: &kasirmu_core::session::SessionContext,
+    legal_entity_id: Option<&str>,
+    location_id: Option<&str>,
+) -> Result<(), AppError> {
+    use kasirmu_core::db::assignments::ScopeType;
+    let (scope_type, scope_id) = match (legal_entity_id, location_id) {
+        (Some(entity), None) => (ScopeType::LegalEntity, entity),
+        (None, Some(location)) => (ScopeType::Location, location),
+        (None, None) => (ScopeType::Organization, ""),
+        (Some(_), Some(_)) => {
+            require_permission_for_session(
+                state,
+                session,
+                kasirmu_core::permissions::SETTINGS_EDIT,
+            )
+            .await?;
+            scoped_scope(legal_entity_id, location_id)?;
+            return Ok(());
+        }
+    };
+    require_permission_for_session_resource(
+        state,
+        session,
+        kasirmu_core::permissions::SETTINGS_EDIT,
+        scope_type,
+        scope_id,
+    )
+    .await
+}
+
+/// Resource-gate the arm a rate is STORED under (see the bridge twin):
+/// moving another scope's rate into the caller's arm must not launder
+/// the write. No scope row gates as the global arm, fail-closed.
+async fn authorize_stored_tax_scope(
+    state: &AppState,
+    session: &kasirmu_core::session::SessionContext,
+    conn: &std::sync::Mutex<rusqlite::Connection>,
+    rate_id: &str,
+) -> Result<(), AppError> {
+    let stored = {
+        let db = conn
+            .lock()
+            .map_err(|e| AppError::Internal(format!("store db lock: {e}")))?;
+        Store::new(&db)
+            .list_tax_rate_scopes()?
+            .into_iter()
+            .find(|info| info.id == rate_id)
+            .map(|info| info.scope)
+    };
+    let (legal_entity_id, location_id) = match &stored {
+        Some(scope) => scope.scope_columns(),
+        None => (None, None),
+    };
+    authorize_tax_scope(state, session, legal_entity_id, location_id).await
+}
+
 /// Create a tax rate in the store resolved from a session token. ADR #7.
 ///
 /// TAX-01: resolves the store from the session and enforces
@@ -142,6 +206,13 @@ pub async fn create_tax_rate_scoped(
     let session = state.resolve_session(&session_token)?;
     require_permission_for_session(&state, &session, kasirmu_core::permissions::SETTINGS_EDIT)
         .await?;
+    authorize_tax_scope(
+        &state,
+        &session,
+        args.legal_entity_id.as_deref(),
+        args.location_id.as_deref(),
+    )
+    .await?;
     let conn = state.resolve_store(&session_token)?;
     let db = conn
         .lock()
@@ -232,7 +303,15 @@ pub async fn update_tax_rate_scoped(
     let session = state.resolve_session(&session_token)?;
     require_permission_for_session(&state, &session, kasirmu_core::permissions::SETTINGS_EDIT)
         .await?;
+    authorize_tax_scope(
+        &state,
+        &session,
+        args.legal_entity_id.as_deref(),
+        args.location_id.as_deref(),
+    )
+    .await?;
     let conn = state.resolve_store(&session_token)?;
+    authorize_stored_tax_scope(&state, &session, &conn, &args.id).await?;
     let db = conn
         .lock()
         .map_err(|e| AppError::Internal(format!("store db lock: {e}")))?;

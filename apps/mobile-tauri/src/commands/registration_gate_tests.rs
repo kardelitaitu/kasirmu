@@ -625,6 +625,8 @@ const GUARD_MARKERS: &[&str] = &[
     "require_tax_permission",
     "require_customer_permission",
     "require_category_permission",
+    "authorize_tax_scope",
+    "authorize_stored_tax_scope",
 ];
 
 /// Does this text name a permission?

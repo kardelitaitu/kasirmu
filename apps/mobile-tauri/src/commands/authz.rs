@@ -11,6 +11,7 @@ next: none | perf: fine
 
 use kasirmu_core::CoreError;
 use kasirmu_core::db::Store;
+use kasirmu_core::db::assignments::ScopeType;
 use kasirmu_core::session::SessionContext;
 
 use crate::error::AppError;
@@ -110,6 +111,34 @@ pub async fn require_permission_for_session(
         Some(&session.store_id),
         Some(&session.type_key),
     )
+}
+
+/// The ADR #47 hierarchical-resource variant of the session gate:
+/// everything [`require_permission_for_session`] enforces, PLUS the
+/// caller's assignment must COVER the named resource (organization
+/// covers every kind, legal_entity its entity and that entity's
+/// locations, location only itself). Legacy users without an
+/// assignment row are not scope-restricted. Mirrors the desktop
+/// helper of the same name.
+pub async fn require_permission_for_session_resource(
+    state: &AppState,
+    session: &SessionContext,
+    required: &str,
+    scope_type: ScopeType,
+    scope_id: &str,
+) -> Result<(), AppError> {
+    let db = state.db.lock().await;
+    let store = Store::new(&db);
+    require_permission_for_user_scoped(
+        &store,
+        &session.user_id,
+        required,
+        Some(&session.store_id),
+        Some(&session.type_key),
+    )?;
+    store
+        .require_permission_for_resource(&session.user_id, required, scope_type, scope_id)
+        .map_err(map_gate_error)
 }
 
 // ── Phase 3.3 T1: the bridge error seam ────────────────────────────
