@@ -2295,3 +2295,75 @@ TWO `role="dialog"` nodes (address the last one), the detail's danger button is 
 `Cancel` even though the JSX fallback reads "Cancel Transfer", the audit panel's copy lives in
 `inventory.ftl` (a suite that loads only `stock-transfers.ftl` sees the raw message id), and every
 row query must be preceded by a `waitFor` on the table — `getByText` is synchronous.
+
+---
+
+## Round 41 — WorkspaceHome: pins, the role matrix default, and the grid keys
+
+**Target:** `ui/src/features/workspaces/WorkspaceHome.tsx` (1,195 lines), measured over
+its three mounting suites (`WorkspaceHome.test.tsx`, `WorkspaceHomeTools.test.tsx`,
+`WorkspaceHomeOrgSelector.test.tsx`).
+
+| metric | before | after |
+|---|---|---|
+| statements | 239/281 = 85.05% | **276/281 = 98.22%** |
+| functions | 61/68 | **68/68** |
+| branches | 151/201 = 75.12% | **174/201 = 86.57%** |
+
+The baseline was measured, not recalled: HEAD's copy of the suite was run from a
+throwaway `WorkspaceHomeHead.tmp.test.tsx` next to the new cases, then deleted.
+
+**Nine cases appended** to `ui/src/__tests__/WorkspaceHome.test.tsx` (commit
+`d96ae6e51`):
+
+1. a corrupt `workspace-pins:<uid>` and `workspace-last-used:<uid>` degrade to "no
+   pins, no last-used" instead of taking the picker down — both `catch` arms of the
+   two reparsers (`:74-77`, `:94-97`);
+2. a role outside the matrix renders every card as the inert `div` branch with the
+   localized "Not available" badge (`:589`, `:1063-1089`) and the
+   `role-badge--default` colour (`:224`);
+3. a `custom` role gets `role-badge--custom` (`:223`) while still being denied every
+   card;
+4. a pin click stores the key and a second click deletes it (`:378`);
+5. the arrow walk along the grid, plus the three guards that make it safe: a digit
+   typed into an input is text (`:701`), an arrow with focus outside the grid is
+   ignored (`:712`), and an arrow that starts on a PIN — inside the grid but not a
+   card — has no current card (`:718`);
+6. a wrapped grid (`offsetTop` stubbed on the third card) moves down and up by the
+   measured column count instead of the whole strip (`:725-726`);
+7. a double click refuses the second navigation while the first is exiting
+   (`:519`);
+8. the click ripple is retired by its 600 ms fallback timer when no
+   `animationend` ever arrives (`:648-660`);
+9. each of the three empty-state quick cards — retail, restaurant, and Add
+   Workspace — from its own render, because the exit animation defers the action by
+   `animDuration(150)` and refuses a second one meanwhile. The Add card lands on
+   `#/topology` and rebinds `admin` because `topology` is unregistered in this
+   suite, which is exactly the deep-link branch (`:558-570`).
+
+**Two measured facts about this screen that the earlier suites never pinned:**
+
+- The home grid shows **four** cards for five instances: ``availableWorkspaces`` is
+  filtered of `type_key === 'admin'` (`:397-399`) because admin's features live in the
+  Tools section. A suite that expects five is measuring its own fixture, not the
+  screen.
+- jsdom reports `offsetTop === 0` for every card, so the whole strip is ONE row and
+  every down/up walk is refused by the column guard. The row model is only exercised
+  once a different `offsetTop` is stubbed.
+
+**Policy question raised, not patched.** `canAccess` is a closed switch over the five
+preset roles (`:581-591`) and denies everything else, while the comment above it argues
+the picker must always be able to reach the till ("a merchant must always be able to
+reach the till", `:572-580`). A merchant-defined custom role therefore sees every card
+disabled — the till included. Whether the session's `role_name` can ever be a custom
+value is upstream of this component; the test pins today's measured behaviour with the
+question named in a comment so a future change is a deliberate one.
+
+**Ceilings (5 statements, enumerated):** `:523-524` the reduced-motion immediate arm —
+`animDuration` reads a `matchMedia` result captured at MODULE LOAD
+(`src/utils/animation.ts:9-11`), so it cannot be flipped from inside a rendering test
+without re-importing the module graph; `:621`/`:633` the `!canAccess` guards inside
+`activateWorkspace`/`handleCardClick`, which are only reachable from cards that the
+same `canAccess` already hides; `:688` `getColumns()`'s empty-grid fallback, which the
+effect's earlier `cards.length === 0` return makes unreachable.
+
