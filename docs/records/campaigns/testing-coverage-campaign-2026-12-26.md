@@ -4296,3 +4296,70 @@ the default export.
 
 **Verification:** 91/91 green across both suites; UI typecheck at the standing 26 production errors,
 none from the new file; ESLint exit 0.
+
+## Round 73 — UpdateSettingsCard 88.72% -> 98.46%: the check limb, the token lapses and the listener
+
+**Target:** `ui/src/features/settings/screens/UpdateSettingsCard.tsx` (1005 lines, 195 statements) —
+22 uncovered statements in the round-68 full-run ranking.
+
+**The file has THREE suites, not one, and the missing one nearly cost this round.** The two obvious
+ones are `src/__tests__/UpdateSettingsCardOfflineSync.test.tsx` and
+`src/features/settings/__tests__/UpdateSettingsCard.test.tsx` — the second lives under a feature
+directory, so a glob on `src/__tests__/UpdateSettingsCard*` misses it entirely, and it is the big one
+(27 cases covering the install leg, the permission boxes, the handoff retry and the double-tap
+guards). Measured on the two pre-existing suites (report `/tmp/updbase`): **173/195 = 88.72%
+statements, 23/24 functions, 114/135 branches, 22 dark** — the round-68 figure reproduced exactly,
+which is the check that the basis is right. My first draft had already written cases for arms that
+suite covers (the install journey, the double-tap guards); one of them was deleted rather than kept
+as a duplicate.
+
+**Result after (union of all three suites, report `/tmp/updcov4`): 192/195 = 98.46% statements, 24/24
+functions = 100%, 125/135 = 92.59% branches. 40 tests green.**
+
+**What was dark, and what each new case proves** (`src/__tests__/updateSettingsCardFlows.test.tsx`,
+11 cases):
+
+- `:65` the bridge's permission probe THROWS — `readInstallPermission` treats it as allowed rather
+  than crashing a settings screen; the case installs a throwing `canRequestPackageInstalls` and pins
+  that the card still renders its check button and offers no permission box;
+- `:284-288` the **check** leg's failure limb: the card shows its own sentence ('Could not check for
+  updates. Try again.') and never the plugin's `io failure at /data/app` text (ERR-05), and Try Again
+  re-runs the CHECK (`failedStep === 'check'`, `:543`) — the only limb the third suite did not drive,
+  because it tests the download and install failures;
+- `:260` no session token means no manifest check at all;
+- `:492` an unreadable offline count lets the download proceed rather than blocking an update behind a
+  count that cannot be taken;
+- `:313-314` the progress EVENT had never been delivered in any suite: the case captures the listener
+  the card registers, fires a payload, and asserts the bar moves to 42% with `2.0 MB/s` and `7s` left;
+- `:208-209` the download listener is released when the card unmounts mid-transfer (`unlisten` called
+  exactly once, and not before);
+- `:229` a `visibilitychange` while the activity is still HIDDEN must not rewind the installer step; the
+  companion case then returns VISIBLE and proves the rewind to `ready` plus the permission re-read
+  (`:230-231`), which is the latch the third suite's cancel case cannot see;
+- `:348-349` a shell that reports tablet at check time and non-tablet at download time gets the
+  Android-only refusal instead of a download call;
+- `:478-479` and `:294` / `:373`: a session that lapses while the option is on screen. The gate has no
+  token to count with, so it runs the deferred action, and the leg's own guard refuses — one case each
+  for download and install, pinning that neither a transfer nor a pre-update backup starts without a
+  session;
+- `:554` Sync Now with no session does not drain the queue and leaves the modal open.
+
+**Ceilings (three statements, each proven by control flow rather than assumed).**
+`:227` is `if (typeof document === 'undefined') return;` — an SSR guard no jsdom mount can reach.
+`:295` and `:374` are the `operationInFlightRef` re-entry returns inside `executeDownload` /
+`executeInstall`, and they are **shadowed by the gate**: every entry point goes through
+`checkSafetyAndProceed`, whose first line (`:474`) already returns when `operationInFlightRef` is set,
+and nothing between that check and the leg can set it. Reaching either would need a caller that skips
+the gate, i.e. a future bug — which is precisely why the guards should stay.
+
+**Harness notes that cost time.** The suite needs a REACTIVE session token (a hoisted store read
+through `useSyncExternalStore` inside an async `vi.mock` factory) — a frozen `{ sessionToken }` mock
+cannot test a token that lapses mid-flow. The `@tauri-apps/api/event` mock must hand back the
+listener so a case can fire it, and the sibling's `Localized` passthrough is required because the
+version badges interpolate a JSX child list. One type error was introduced and caught by the standing
+count discipline: `exactOptionalPropertyTypes` rejects assigning `undefined` to
+`{ __kasirmuNative?: Bridge }`, so the cast must be `Bridge | undefined`; the tell was the repo
+typecheck moving 26 -> 27, not a red suite.
+
+**Verification:** 40/40 green across the three suites; UI typecheck at the standing 26 production
+errors with none from the new file; ESLint exit 0.
