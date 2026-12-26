@@ -8,7 +8,7 @@
 >
 > Fully-remediated sectors (✅ in the registry) are **not** repeated here —
 > their findings are closed by the commits recorded in the deleted reports.
-> Only sectors with open or partially-remediated findings survive here. Heading census (checker-derived, check-register-hygiene.py): 15 open + 26 partial H2, 4 open + 20 partial H3; 0 H2 / 8 H3 grandfathered unmarked. Headings are not findings — containers hold several, so this counts headings, not open defects. New headings carry a caps status token (OPEN/PARTIAL/FIXED/CLOSED/OBSERVATION/…). <!-- register-census: h2-open=15 h2-partial=26 h2-closed=563 h2-other=36 h2-unmarked=0 h3-open=4 h3-partial=20 h3-closed=81 h3-other=11 h3-unmarked=8 -->
+> Only sectors with open or partially-remediated findings survive here. Heading census (checker-derived, check-register-hygiene.py): 15 open + 25 partial H2, 4 open + 20 partial H3; 0 H2 / 8 H3 grandfathered unmarked. Headings are not findings — containers hold several, so this counts headings, not open defects. New headings carry a caps status token (OPEN/PARTIAL/FIXED/CLOSED/OBSERVATION/…). <!-- register-census: h2-open=15 h2-partial=25 h2-closed=564 h2-other=36 h2-unmarked=0 h3-open=4 h3-partial=20 h3-closed=81 h3-other=11 h3-unmarked=8 -->
 
 ---
 
@@ -114,7 +114,7 @@
   lines would not reach; QR placeholder substitution is estimated
   before building and skipped whole over the 65532-byte QR cap.
 
-## `MONEY-AMOUNT-CEILING-01` — PARTIAL (2026-12-26, Wave 6; follow-up doors landed, door census re-grade pending)
+## `MONEY-AMOUNT-CEILING-01` — CLOSED (2026-12-26, Waves 6-7; door census re-graded complete)
 
 - **PARTIAL 2026-12-26** (`dd97f6d18`): sign checks alone
   accepted `i64::MAX` amounts at sale/product ingest, poisoning
@@ -138,13 +138,24 @@
   appliers (core `sync_pull` skips the row, platform-sync
   refuses the snapshot), so a pulled catalog cannot smuggle in
   a price the local doors refuse.
-- **Residue, why not CLOSED:** the door census has not been
-  fully re-graded. Remaining suggested doors are
-  receivable/payable payment amounts (bounded by the capped
-  parent), shift opening/closing counts, and refund create
-  (bounded by the sale total) — each plausibly bounded
-  transitively, none yet graded door-by-door. Close when those
-  doors are re-graded as capped or proven bounded.
+- **CLOSED 2026-12-26** (e1a2bd102, e840def5d): final
+  doors capped directly rather than transitively —
+  receivable/payable payment amounts, shift opening/closing
+  counts, and refund header/line amounts refuse above
+  `MAX_MINOR_UNITS` (boundary accepted), because a legacy or
+  synced parent above the ceiling would otherwise admit an
+  over-ceiling child. Refund line-total, AR/AP paid-total and
+  shift expected-cash folds are checked; menu-engineering
+  merge and refund-netting folds refuse i64 overflow instead
+  of wrapping. Door census re-graded complete: sale choke
+  point, payment-split legs, product/variant/bundle prices,
+  receivable/payable create and payments, gift-card
+  issue/top-up, cash payout, purchase-order cost/subtotal,
+  promotion fixed value and application record, shift counts,
+  refund create, and both snapshot sync-apply appliers all
+  carry the ceiling; aggregate folds over those rows are
+  checked with refusal. `reverse_customer_spend_on_refund`
+  remains a clamped reversal helper, not an ingest door.
 
 ## `PLUGIN-SCRIPT-TOCTOU-01` — CLOSED (2026-12-26, Wave 6, High)
 

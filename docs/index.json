@@ -16582,14 +16582,14 @@
    "path": "docs/records/findings/audit-open-findings.md",
    "class": "records",
    "title": "Audit Open Findings — Consolidated",
-   "lines": 18254,
+   "lines": 18265,
    "headings": [
     "Audit Open Findings — Consolidated",
     "LAN-PIN-ENROLMENT-01 — PARTIAL (2026-12-26, Wave 6; doors landed, operator pinning pending)",
     "LAN-PASSPHRASE-STRENGTH-01 — PARTIAL (2026-12-26, Wave 6; set door gated, stored weak keys remain)",
     "IMAGE-HASH-DIMENSION-BOUNDS-01 — CLOSED (2026-12-26, Wave 6)",
     "RECEIPT-BOUNDS-01 — CLOSED (2026-12-26, Wave 6)",
-    "MONEY-AMOUNT-CEILING-01 — PARTIAL (2026-12-26, Wave 6; follow-up doors landed, door census re-grade pending)",
+    "MONEY-AMOUNT-CEILING-01 — CLOSED (2026-12-26, Waves 6-7; door census re-graded complete)",
     "PLUGIN-SCRIPT-TOCTOU-01 — CLOSED (2026-12-26, Wave 6, High)",
     "IPC-PARITY-UNSCOPED-SALES-01 — CLOSED (2026-12-26, Wave 6)",
     "FUZZ-NIGHTLY-CI-01 — PARTIAL (2026-12-26, Wave 6; first-run proof pending)",
@@ -17226,7 +17226,7 @@
     "INVENTORY-STAMPS-DEVICE-ZONE-01 — six inventory stamps read the till's clock instead of the store's day (FIXED 2026-12-25 round 124, UI lane)",
     "RETAIL-CLOSE-SHIFT-NO-EXPECTATION-01 — the retail till asked for counted cash without showing what it would be compared against (FIXED 2026-12-25 round 125, UI lane)"
    ],
-   "keywords": "amplop cabang cadangan call cancel cargo case dinamis diskon harga karyawan kategori kuota langganan lanjutkan license lisensi lokasi loyalitas opname outlet pajak pelanggan pembayaran pencabutan pengguna penjualan printing produk resume retur sinkronisasi src stok struk tauri toko tsx v1 v2 v4 v7 verify why",
+   "keywords": "amplop cabang cadangan call cancel cargo case dinamis diskon follow harga karyawan kategori kuota langganan lanjutkan license lisensi lokasi loyalitas opname outlet pajak pelanggan pembayaran pencabutan pengguna penjualan printing produk resume retur sinkronisasi src stok struk tauri toko tsx v1 v2 v4 v7 verify",
    "audited": "2026-09-29"
   },
   {
