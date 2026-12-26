@@ -40,6 +40,13 @@ import {
   printKdsChitScoped,
   getKdsOrderLinesScoped,
   updateKdsLineItemStatusScoped,
+  registerKdsDeviceScoped,
+  listKdsDevicesScoped,
+  getKdsDeviceScoped,
+  updateKdsDeviceStatusScoped,
+  deactivateKdsDeviceScoped,
+  ackKdsOrderScoped,
+  resolveKdsTargetsScoped,
 } from '@/api/kds';
 
 describe('kds.ts IPC contract', () => {
@@ -187,5 +194,77 @@ describe('kds.ts IPC contract', () => {
   it('propagates backend errors', async () => {
     mockInvoke.mockRejectedValueOnce(new Error('order not found'));
     await expect(listKdsOrders('tok')).rejects.toThrow('order not found');
+  });
+
+  // Seven KDS device doors were dark. Two of them decide whether a ticket ever
+  // reaches a screen: resolveKdsTargetsScoped picks the receiving devices and
+  // ackKdsOrderScoped is the acknowledgement the display reports back, so a
+  // wrong command name here shows up as "orders never appear", not as an error.
+  // The five device doors other than register/list are DESKTOP-only, and the
+  // tablet's absence of them is deliberate (see the module header).
+  it('drives the tablet KDS device doors', async () => {
+    const device = { device_id: 'kds-1', name: 'Grill screen', status: 'online' };
+    mockInvoke.mockResolvedValue(device);
+    await expect(
+      registerKdsDeviceScoped('tok', {
+        name: 'Grill screen',
+        restaurant_pos_id: 'resto-1',
+        station_ids: ['Grill'],
+      } as unknown as Parameters<typeof registerKdsDeviceScoped>[1]),
+    ).resolves.toBe(device);
+    expect(mockInvoke).toHaveBeenLastCalledWith('register_kds_device_scoped', {
+      sessionToken: 'tok',
+      input: { name: 'Grill screen', restaurant_pos_id: 'resto-1', station_ids: ['Grill'] },
+    });
+
+    const devices = [device];
+    mockInvoke.mockResolvedValue(devices);
+    await expect(listKdsDevicesScoped('tok')).resolves.toBe(devices);
+    expect(mockInvoke).toHaveBeenLastCalledWith('list_kds_devices_scoped', {
+      sessionToken: 'tok',
+    });
+  });
+
+  it('drives the desktop-only KDS device doors and the ack pair', async () => {
+    const device = { device_id: 'kds-1', status: 'online' };
+    mockInvoke.mockResolvedValue(device);
+    await expect(getKdsDeviceScoped('tok', 'kds-1')).resolves.toBe(device);
+    expect(mockInvoke).toHaveBeenLastCalledWith('get_kds_device_scoped', {
+      sessionToken: 'tok',
+      deviceId: 'kds-1',
+    });
+
+    mockInvoke.mockResolvedValue(null);
+    // The generated union is 'connected' | 'disconnected' | 'stale' — the
+    // wrapper takes it verbatim, so choosing a member the union does not have
+    // fails at typecheck rather than at runtime.
+    await expect(updateKdsDeviceStatusScoped('tok', 'kds-1', 'connected')).resolves.toBeUndefined();
+    expect(mockInvoke).toHaveBeenLastCalledWith('update_kds_device_status_scoped', {
+      sessionToken: 'tok',
+      deviceId: 'kds-1',
+      status: 'connected',
+    });
+
+    await expect(deactivateKdsDeviceScoped('tok', 'kds-1')).resolves.toBeUndefined();
+    expect(mockInvoke).toHaveBeenLastCalledWith('deactivate_kds_device_scoped', {
+      sessionToken: 'tok',
+      deviceId: 'kds-1',
+    });
+
+    mockInvoke.mockResolvedValue(true);
+    await expect(ackKdsOrderScoped('tok', 'ord-1', 'kds-1')).resolves.toBe(true);
+    expect(mockInvoke).toHaveBeenLastCalledWith('ack_kds_order_scoped', {
+      sessionToken: 'tok',
+      orderId: 'ord-1',
+      deviceId: 'kds-1',
+    });
+
+    const targets = ['kds-1', 'kds-2'];
+    mockInvoke.mockResolvedValue(targets);
+    await expect(resolveKdsTargetsScoped('tok', 'ord-1')).resolves.toBe(targets);
+    expect(mockInvoke).toHaveBeenLastCalledWith('resolve_kds_targets_scoped', {
+      sessionToken: 'tok',
+      orderId: 'ord-1',
+    });
   });
 });
