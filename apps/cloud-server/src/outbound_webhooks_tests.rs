@@ -855,3 +855,137 @@ async fn redirect_to_loopback_is_not_followed() {
         "the redirect target must never be contacted"
     );
 }
+
+// ── Failure arms: a broken registry must refuse, never answer empty ──
+
+#[test]
+fn sqlite_registry_doors_refuse_when_the_table_is_gone() {
+    // A missing table is a deployment fault, not "no endpoints": every
+    // door must surface Err so callers retry/alert instead of silently
+    // dropping deliveries or reporting an empty registry.
+    let db = fresh_db();
+    db.execute("DROP TABLE webhook_endpoints", []).unwrap();
+    assert!(create_endpoint_sqlite(&db, "t", "https://e.com/h", &["*".into()]).is_err());
+    assert!(list_endpoints_sqlite(&db, "t").is_err());
+    assert!(delete_endpoint_sqlite(&db, "t", "ep-1").is_err());
+    assert!(active_endpoints_sqlite(&db, "t").is_err());
+}
+
+#[tokio::test]
+async fn fanout_refuses_when_the_registry_cannot_be_read() {
+    let conn = Arc::new(Mutex::new(fresh_db()));
+    conn.lock()
+        .await
+        .execute("DROP TABLE webhook_endpoints", [])
+        .unwrap();
+    let items = [AcceptedItem {
+        item_id: "i1",
+        action: "complete_sale",
+        payload: "{}",
+        created_at: "2026-09-03T00:00:00Z",
+    }];
+    assert!(
+        fanout(&conn, &None, "default", &items).await.is_err(),
+        "fan-out must not report 0 enqueued when it never read the registry"
+    );
+    // Empty input short-circuits before touching the registry.
+    assert_eq!(fanout(&conn, &None, "default", &[]).await.unwrap(), 0);
+}
+
+#[tokio::test]
+async fn admin_api_store_failure_is_500_not_an_empty_registry() {
+    let db = shared_conn_for_test();
+    db.lock()
+        .await
+        .execute("DROP TABLE webhook_endpoints", [])
+        .unwrap();
+    let app = outbound_router(OutboundState {
+        db,
+        pg: None,
+        admin_key: None,
+    });
+    for (method, uri) in [("GET", "/api/webhooks"), ("DELETE", "/api/webhooks/ep-1")] {
+        let resp = app
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .method(method)
+                    .uri(uri)
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            resp.status(),
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "{method} {uri} on a broken store must be 500"
+        );
+    }
+}
+
+fn queue_item(id: &str, action: &str) -> kasirmu_core::offline::OfflineQueueItem {
+    kasirmu_core::offline::OfflineQueueItem {
+        id: id.into(),
+        action: action.into(),
+        payload: "{}".into(),
+        status: kasirmu_core::offline::OfflineQueueStatus::Synced,
+        retry_count: 0,
+        last_error: None,
+        tenant_id: "default".into(),
+        created_at: "2026-09-03T00:00:00Z".into(),
+        synced_at: None,
+        priority: kasirmu_core::SyncPriority::Normal,
+        origin_terminal_id: None,
+        sale_id: None,
+        v: 1,
+    }
+}
+
+#[tokio::test]
+async fn fanout_from_outcomes_only_accepted_event_actions_enqueue() {
+    let conn = Arc::new(Mutex::new(fresh_db()));
+    {
+        let db = conn.lock().await;
+        create_endpoint_sqlite(&db, "default", "https://e.com/all", &["*".into()]).unwrap();
+    }
+    let items = vec![
+        queue_item("i1", "complete_sale"),
+        queue_item("i2", "complete_sale"),
+        queue_item("i3", "settings.changed"),
+    ];
+    let outcomes = vec![
+        platform_sync::transport::PushOutcome::Accepted,
+        platform_sync::transport::PushOutcome::Rejected {
+            reason: "nope".into(),
+        },
+        platform_sync::transport::PushOutcome::Accepted,
+    ];
+    fanout_from_outcomes(&conn, &None, "default", &items, &outcomes).await;
+    let db = conn.lock().await;
+    let count: i64 = db
+        .query_row(
+            "SELECT COUNT(*) FROM outbox WHERE topic = 'webhook'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(count, 1, "only the accepted event action fans out");
+}
+
+#[tokio::test]
+async fn fanout_from_outcomes_swallows_store_failure() {
+    // A webhook failure must never turn a successful push into a 500:
+    // the wrapper logs and returns even when the registry is gone.
+    let conn = Arc::new(Mutex::new(fresh_db()));
+    conn.lock()
+        .await
+        .execute("DROP TABLE webhook_endpoints", [])
+        .unwrap();
+    let items = vec![queue_item("i1", "complete_sale")];
+    let outcomes = vec![platform_sync::transport::PushOutcome::Accepted];
+    fanout_from_outcomes(&conn, &None, "default", &items, &outcomes).await;
+    // No accepted event actions: also a quiet no-op.
+    let items = vec![queue_item("i2", "settings.changed")];
+    fanout_from_outcomes(&conn, &None, "default", &items, &outcomes).await;
+}
