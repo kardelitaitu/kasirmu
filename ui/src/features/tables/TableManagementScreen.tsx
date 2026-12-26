@@ -106,10 +106,22 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
   const [tables, setTables] = useState<Table[]>([]);
   const [tablePool, setTablePool] = useState<Table[]>([]);
   const [sections, setSections] = useState<string[]>([]);
-  // Carries the array a `setSections` updater produced out to the awaited
-  // `setSettingScoped` write. See `handleRenameSection` for why a local
-  // `let` cannot do this.
-  const sectionsResultRef = useRef<string[] | null>(null);
+  /** Mirror of `sections` for the two handlers that must COMPUTE the next array
+   *  and then await a write carrying it.
+   *
+   *  A functional `setSections(prev => …)` reads like the safe way to get the
+   *  live list, but its result is not available on the same pass: React runs the
+   *  updater eagerly only when the fiber has no pending lanes, and both callers
+   *  queue state first — `confirmDeleteSection` runs from the consent dialog,
+   *  which sets `pendingSectionDelete` and `deletingSection` immediately before
+   *  it. MEASURED 2026-12-26: deleting a section wrote `[]` to
+   *  `restaurant.table_sections`, dropping every section from the setting (the
+   *  plan still looked right only because the delete re-reads the table list
+   *  afterwards). The ref is assigned during render, so it always names the
+   *  array the operator is looking at.
+   */
+  const sectionsRef = useRef<string[]>([]);
+  sectionsRef.current = sections;
   const [openBills, setOpenBills] = useState<HeldCartRow[]>([]);
   /** The open-bill/tab read failed, so `openBills` is NOT authoritative.
    *
@@ -1576,7 +1588,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
             ),
           );
         }
-        // ⚠️ RESOLVED INSIDE THE UPDATER, not from the render closure. The awaits
+        // ⚠️ READ FROM THE LIVE MIRROR, not from the render closure. The awaits
         // above (`updateTableScoped` per table) keep the screen live, and
         // `handleAddSection` can run inside that window — a separate control on
         // the same modal that nothing disables while a rename is in flight. `sections`
@@ -1589,35 +1601,13 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
         // scripts/checks/check-state-closure-after-await.py exists to flag, and this line is
         // one of the two it reports.
         //
-        // The setting write still needs the resulting array, so it is carried out
-        // through `sectionsResultRef`, which the updater fills on the same pass. The
-        // updater stays PURE; the ref only moves the value out for the awaited write.
-        //
-        // A local `let updated` is NOT safe here even though it reads as if it were:
-        // `setSections` runs the updater eagerly ONLY when the fiber has no pending
-        // lanes, and `JSON.stringify(updated)` on the next line is evaluated
-        // regardless. If React defers the updater to the render phase, the local is
-        // still `[]` and the write persists an EMPTY ARRAY, wiping every section --
-        // strictly worse than the defect above. A ref is assigned only by the updater
-        // that actually ran, so the payload is the array that was stored.
-        //
-        // MEASURED: jsdom under `act()` flushes eagerly, so BOTH forms persist the same value
-        // there -- the kill-test that kept only the functional updater and restored the
-        // local `let` still passed. The ref is therefore a defence against the deferred
-        // case that the test suite cannot reproduce, not a behaviour it proves; say so
-        // rather than implying the test covers it.
-        // CLEAR BEFORE, never reuse. The ref is assigned only by the updater that
-        // actually ran, so a DEFERRED updater leaves the PREVIOUS call's array in place —
-        // and `?? []` does not catch that, because a stale array is not null. Without the
-        // reset, a deferred rename persists the earlier rename's list and a deferred
-        // delete persists whatever the last rename wrote.
-        sectionsResultRef.current = null;
-        setSections((prev) => {
-          const next = prev.map((s) => (s === oldName ? trimmed : s));
-          sectionsResultRef.current = next;
-          return next;
-        });
-        const updated = sectionsResultRef.current ?? [];
+        // The setting write needs the resulting array, so the next list is computed
+        // from `sectionsRef` and then stored: one value, no dependence on WHEN React
+        // happens to run an updater. A functional updater is the wrong tool here —
+        // its result is not readable on the same pass once the fiber has pending
+        // lanes, and this handler queues state of its own (`setEditingSectionName`).
+        const updated = sectionsRef.current.map((s) => (s === oldName ? trimmed : s));
+        setSections(updated);
         await setSettingScoped(sessionToken, 'restaurant.table_sections', JSON.stringify(updated));
         if (section === oldName) setSection(trimmed);
         setEditingSectionName(null);
@@ -1672,19 +1662,17 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
           return;
         }
       }
-      // ⚠️ RESOLVED INSIDE THE UPDATER — same defect and same reason as
-      // `handleRenameSection` above. The `updateTableScoped` awaits in that rename
-      // leave the screen interactive, so a section added during them was
-      // dropped by this replacement. `check-state-closure-after-await.py` reports this
-      // line as its second candidate. Carried out through the same ref for the same
-      // reason: see the local-`let` hazard noted in handleRenameSection.
-      sectionsResultRef.current = null;
-      setSections((prev) => {
-        const next = prev.filter((s) => s !== secName);
-        sectionsResultRef.current = next;
-        return next;
-      });
-      const updated = sectionsResultRef.current ?? [];
+      // ⚠️ COMPUTED FROM THE LIVE MIRROR — same rule and same reason as
+      // `handleRenameSection` above. The `updateTableScoped` awaits above leave the
+      // screen interactive, so a section added during them must survive this
+      // replacement; `check-state-closure-after-await.py` reports this line as its
+      // second candidate. And the deferral is CERTAIN here rather than hypothetical:
+      // the consent dialog sets `pendingSectionDelete` and `deletingSection`
+      // immediately before calling this handler, so the fiber has pending lanes and
+      // a functional updater's result would still be unreadable. MEASURED
+      // 2026-12-26: the functional form wrote `[]` and wiped every section.
+      const updated = sectionsRef.current.filter((s) => s !== secName);
+      setSections(updated);
       try {
         await setSettingScoped(sessionToken, 'restaurant.table_sections', JSON.stringify(updated));
         if (section === secName) setSection(null);
