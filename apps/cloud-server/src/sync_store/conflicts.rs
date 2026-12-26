@@ -1373,3 +1373,7 @@ fn merge_additive_deltas(stored: Option<&str>, incoming: Option<&str>) -> Option
     merged.insert("delta".to_string(), Value::from(summed));
     serde_json::to_string(&Value::Object(merged)).ok()
 }
+
+#[cfg(test)]
+#[path = "conflicts_tests.rs"]
+mod tests;
