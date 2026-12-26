@@ -152,7 +152,7 @@ impl From<ProvisionDeviceArgs> for kasirmu_core::db::provisioning::ProvisionDevi
 /// Deserialized from the shell, then converted into the core args. Kept as its
 /// own type so the IPC contract can stay `serde`-friendly (a `local` install
 /// sends no `tenant_id`) while the core type keeps every field explicit.
-#[derive(Debug, Deserialize, specta::Type)]
+#[derive(Deserialize, specta::Type)]
 pub struct ProvisionDeviceArgs {
     /// `terminals.device_id` — this device.
     pub terminal_id: String,
@@ -189,6 +189,29 @@ pub struct ProvisionDeviceArgs {
     /// Whether to seed 5 starter sample products.
     #[serde(default)]
     pub seed_sample_products: Option<bool>,
+}
+
+/// Redacted: secret-named fields never print (check-secret-debug gate).
+impl std::fmt::Debug for ProvisionDeviceArgs {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProvisionDeviceArgs")
+            .field("terminal_id", &self.terminal_id)
+            .field("location_name", &self.location_name)
+            .field("currency", &self.currency)
+            .field("timezone", &self.timezone)
+            .field("owner_username", &self.owner_username)
+            .field("owner_display_name", &self.owner_display_name)
+            .field("owner_pin", &"<redacted>")
+            .field("preset", &self.preset)
+            .field("features", &self.features)
+            .field("location_kind", &self.location_kind)
+            .field("mode", &self.mode)
+            .field("tenant_id", &self.tenant_id)
+            .field("device_credential_id", &self.device_credential_id)
+            .field("tax_preset", &self.tax_preset)
+            .field("seed_sample_products", &self.seed_sample_products)
+            .finish()
+    }
 }
 
 // ── Response types ───────────────────────────────────────────────────

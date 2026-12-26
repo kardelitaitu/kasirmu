@@ -197,6 +197,7 @@ the other direction: the retired `ci.yml` job `rust-clippy` has a live successor
 | `migration` — Migration smoke | `migration` (dev-ci.yml) | Required | `check.sh` (migration smoke test; migration idempotency) |
 | `script-tests` — Node script tests | `static-gates` (dev-ci.yml) | Required | `check.sh` (script tests) |
 | `register-hygiene` — Register hygiene (the audit's own record) | `static-gates` (dev-ci.yml) | Required | `check.sh` (register hygiene; register hygiene self-test) |
+| `secret-debug` — Secret debug (no derived Debug on secret-named fields) | `static-gates` (dev-ci.yml) | Required | `check.sh` (secret debug; secret debug self-test) |
 | `gate-completeness` — Gate roster completeness | `static-gates` (dev-ci.yml) | Required | `check.sh` (gate completeness; gate completeness self-test) |
 | `skill-drift` — Skill drift guard | `static-gates` (dev-ci.yml) | Required | `check.sh` (skill-drift) |
 | `skill-drift-tests` — Skill drift guard self-tests | `static-gates` (dev-ci.yml) | Required | `check.sh` (skill-drift-guard-tests) |

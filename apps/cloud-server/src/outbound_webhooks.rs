@@ -82,7 +82,7 @@ pub struct WebhookEndpoint {
 
 /// One row decoded from `webhook_endpoints` (secret included — internal
 /// fan-out use only; never serialize this shape).
-#[derive(Debug)]
+
 struct EndpointRow {
     id: String,
     tenant_id: String,
@@ -92,6 +92,22 @@ struct EndpointRow {
     active: bool,
     created_at: String,
     updated_at: String,
+}
+
+/// Redacted: secret-named fields never print (check-secret-debug gate).
+impl std::fmt::Debug for EndpointRow {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EndpointRow")
+            .field("id", &self.id)
+            .field("tenant_id", &self.tenant_id)
+            .field("url", &self.url)
+            .field("secret", &"<redacted>")
+            .field("events", &self.events)
+            .field("active", &self.active)
+            .field("created_at", &self.created_at)
+            .field("updated_at", &self.updated_at)
+            .finish()
+    }
 }
 
 impl EndpointRow {

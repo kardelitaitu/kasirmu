@@ -155,12 +155,22 @@ pub struct CreateSessionArgs {
 }
 
 /// Result of `create_session` — returns the opaque session token.
-#[derive(Debug, Serialize, specta::Type)]
+#[derive(Serialize, specta::Type)]
 pub struct CreateSessionResult {
     /// Opaque session token to be passed with every subsequent command.
     pub session_token: String,
     /// The resolved session context (for frontend display).
     pub context: SessionContextDto,
+}
+
+/// Redacted: secret-named fields never print (check-secret-debug gate).
+impl std::fmt::Debug for CreateSessionResult {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CreateSessionResult")
+            .field("session_token", &"<redacted>")
+            .field("context", &self.context)
+            .finish()
+    }
 }
 
 /// Lightweight session context DTO for the frontend.

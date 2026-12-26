@@ -539,6 +539,7 @@ def main():
         # (a pure regex classifier, no network, no file writes) and it fails with
         # the two round numbers named, so the remedy is in the output.
         ("register hygiene", [py, "scripts/checks/check-register-hygiene.py"]),
+        ("secret debug", [py, "scripts/checks/check-secret-debug.py"]),
     ]
 
     for label, cmd in static_gates:

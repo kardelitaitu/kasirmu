@@ -1876,6 +1876,12 @@ jobs:
         run: python3 scripts/checks/check-register-hygiene.py
       - name: Register hygiene self-test
         run: python3 scripts/checks/check-register-hygiene.py --self-test
+      # Wave 5: derived Debug on secret-named fields would print
+      # credentials into any future {:?} log or panic (068d9674f).
+      - name: Secret debug
+        run: python3 scripts/checks/check-secret-debug.py
+      - name: Secret debug self-test
+        run: python3 scripts/checks/check-secret-debug.py --self-test
       # R36-11: release.yml was renamed to .bak with an empty commit message and
       # nothing noticed that tagging had stopped producing installers. A workflow
       # that never runs cannot report its own breakage, so this validates the

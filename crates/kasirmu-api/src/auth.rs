@@ -215,7 +215,7 @@ pub struct ApiTokenClaims {
 }
 
 /// Response body returned when a new token is created.
-#[derive(Debug, Serialize, specta::Type)]
+#[derive(Serialize, specta::Type)]
 pub struct TokenResponse {
     /// The signed JWT string. Pass this as `Authorization: Bearer <token>`.
     pub token: String,
@@ -223,6 +223,17 @@ pub struct TokenResponse {
     pub expires_at: String,
     /// Token identifier (same as `jti` in claims).
     pub token_id: String,
+}
+
+/// Redacted: secret-named fields never print (check-secret-debug gate).
+impl std::fmt::Debug for TokenResponse {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TokenResponse")
+            .field("token", &"<redacted>")
+            .field("expires_at", &self.expires_at)
+            .field("token_id", &self.token_id)
+            .finish()
+    }
 }
 
 /// Hard-coded development fallback secret (API-1).

@@ -1614,6 +1614,10 @@ step "runner commands self-test" "$PYTHON scripts/verify/verify-runner-commands.
 # the honest-limits marker are checked on every run.
 step "register hygiene" "$PYTHON scripts/checks/check-register-hygiene.py" "$PYTHON" scripts/checks/check-register-hygiene.py
 step "register hygiene self-test" "$PYTHON scripts/checks/check-register-hygiene.py --self-test" "$PYTHON" scripts/checks/check-register-hygiene.py --self-test
+# Wave 5: derived Debug on secret-named fields prints credentials into
+# any future {:?} log; 19 structs fixed in 068d9674f, 22 more at wiring.
+step "secret debug" "$PYTHON scripts/checks/check-secret-debug.py" "$PYTHON" scripts/checks/check-secret-debug.py
+step "secret debug self-test" "$PYTHON scripts/checks/check-secret-debug.py --self-test" "$PYTHON" scripts/checks/check-secret-debug.py --self-test
 
 step "self-tests wired" "$PYTHON scripts/verify/verify-selftests-wired.py" "$PYTHON" scripts/verify/verify-selftests-wired.py
 step "self-tests wired self-test" "$PYTHON scripts/verify/verify-selftests-wired.py --self-test" "$PYTHON" scripts/verify/verify-selftests-wired.py --self-test

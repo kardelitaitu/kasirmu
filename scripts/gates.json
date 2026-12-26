@@ -855,6 +855,28 @@
       "self_test": "python3 scripts/checks/check-register-hygiene.py --self-test"
     },
     {
+      "id": "secret-debug",
+      "ci": {
+        "workflow": "dev-ci.yml",
+        "job": "static-gates",
+        "steps": [
+          "Secret debug",
+          "Secret debug self-test"
+        ]
+      },
+      "label": "Secret debug (no derived Debug on secret-named fields)",
+      "status": "required",
+      "_note": "Added 2026-12-26 (Wave 5 security rulings). Derived Debug on a credential struct prints the secret into any future {:?} log or panic; Wave 5 fixed 19 such structs by hand (068d9674f) and the gate's first scan found 22 more (session_token, owner_pin, terminal_secret, cloud config secrets) fixed in the wiring commit. Token-based field-name matching (pin/password/secret/token/signature/api_key/private_key) with descriptive exemptions (has_/is_ prefixes, _count/_id/_label/_posture/_type suffixes, bool fields). Remedy is a hand-written redacted Debug impl; allowlist entries need a checkable reason.",
+      "runners": {
+        "check.sh": [
+          "secret debug",
+          "secret debug self-test"
+        ]
+      },
+      "self_test": "python3 scripts/checks/check-secret-debug.py --self-test",
+      "budget_note": "net-new: no existing gate inspects Debug derives; Wave 5 found 41 credential structs printable via derived Debug across two sweeps, so review discipline alone demonstrably does not hold this line"
+    },
+    {
       "id": "gate-completeness",
       "ci": {
         "workflow": "dev-ci.yml",

@@ -150,7 +150,7 @@ impl Posture {
 ///
 /// Construct with [`CloudServerConfig::from_env`]; pass by reference to
 /// every module that needs environment-derived settings.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct CloudServerConfig {
     /// Path to the SQLite database file (default: `var/kasir.db`).
     /// Ignored when `database_url` points to a PostgreSQL server.
@@ -348,6 +348,45 @@ pub struct CloudServerConfig {
 
     /// SMTP sender address (`OZ_SMTP_FROM`, default: `no-reply@kasir.mu`).
     pub smtp_from: String,
+}
+
+/// Redacted: secret-named fields never print (check-secret-debug gate).
+impl std::fmt::Debug for CloudServerConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CloudServerConfig")
+            .field("db_path", &self.db_path)
+            .field("database_url", &self.database_url)
+            .field("require_tls", &self.require_tls)
+            .field("db_pool_size", &self.db_pool_size)
+            .field("apply_schema", &self.apply_schema)
+            .field("port", &self.port)
+            .field("admin_key", &self.admin_key)
+            .field("allow_open_mint", &self.allow_open_mint)
+            .field("allow_rls_unenforced", &self.allow_rls_unenforced)
+            .field("master_key_posture", &self.master_key_posture)
+            .field("enforce_plans", &self.enforce_plans)
+            .field("sync_min_app_version", &self.sync_min_app_version)
+            .field("production", &self.production)
+            .field("log_format", &self.log_format)
+            .field("redirect_only", &self.redirect_only)
+            .field("sync_redirect_url", &self.sync_redirect_url)
+            .field("stripe_webhook_secret", &"<redacted>")
+            .field("stripe_pro_price_ids", &self.stripe_pro_price_ids)
+            .field("square_webhook_signature_key", &"<redacted>")
+            .field("square_webhook_url", &self.square_webhook_url)
+            .field("midtrans_server_key", &self.midtrans_server_key)
+            .field("midtrans_sandbox", &self.midtrans_sandbox)
+            .field("midtrans_qris_acquirer", &self.midtrans_qris_acquirer)
+            .field("api_secret", &"<redacted>")
+            .field("redis_url", &self.redis_url)
+            .field("admin_email", &self.admin_email)
+            .field("smtp_host", &self.smtp_host)
+            .field("smtp_port", &self.smtp_port)
+            .field("smtp_user", &self.smtp_user)
+            .field("smtp_password", &"<redacted>")
+            .field("smtp_from", &self.smtp_from)
+            .finish()
+    }
 }
 
 impl CloudServerConfig {

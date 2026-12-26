@@ -186,7 +186,7 @@ pub fn normalize_topology_revision_limit(raw: Option<u32>) -> u32 {
 /// The envelope is deliberately absent: 200 rows of ~5 KB diagram is a
 /// megabyte-scale payload for a panel that renders one line per revision.
 /// `restorable` tells the browser whether asking for the graph can succeed.
-#[derive(Debug, Serialize, specta::Type)]
+#[derive(Serialize, specta::Type)]
 // camelCase, matching the 93 other tauri DTOs in commands/ — and matching
 // `TopologyRevisionGraphResult`, which the browser consumes alongside this
 // one. Two shapes in one feature is how drift starts.
@@ -233,6 +233,31 @@ pub struct TopologyRevisionSummary {
     /// Base revision for optimistic concurrency arbitration.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub base_revision: Option<i64>,
+}
+
+/// Redacted: secret-named fields never print (check-secret-debug gate).
+impl std::fmt::Debug for TopologyRevisionSummary {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TopologyRevisionSummary")
+            .field("revision", &self.revision)
+            .field("change_note", &self.change_note)
+            .field("published_at", &self.published_at)
+            .field("published_by", &self.published_by)
+            .field("pinned", &self.pinned)
+            .field("node_count", &self.node_count)
+            .field("wire_count", &self.wire_count)
+            .field("workspace_creations", &self.workspace_creations)
+            .field("workspace_updates", &self.workspace_updates)
+            .field("workspace_archives", &self.workspace_archives)
+            .field("contract_schema_version", &self.contract_schema_version)
+            .field("restorable", &self.restorable)
+            .field("org_id", &self.org_id)
+            .field("actor", &self.actor)
+            .field("key_id", &self.key_id)
+            .field("signature", &"<redacted>")
+            .field("base_revision", &self.base_revision)
+            .finish()
+    }
 }
 
 /// Read history newest-first for one branch. `branch_id` is `""` for the
