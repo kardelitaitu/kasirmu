@@ -5556,3 +5556,29 @@ buildDiagramPayloads keeps a legacy escape hatch at topologyApply.ts:242-246: wh
 ### Verification
 
 11/11 green; the file stands at 91.43% statements / 100% functions / 88.33% branches with the only remainder being those six dead statements. UI typecheck at the standing 26 production errors (one exactOptionalPropertyTypes slip on `label: undefined` in a Partial override was caught by the count before commit), ESLint exit 0. Nothing pushed.
+## Round 94 — the analytics heatmap export (yearly and hourly had never produced a CSV)
+
+| Metric | Before | After |
+| --- | --- | --- |
+| statements | 19/29 = 65.52% | 29/29 = 100% |
+| functions | 5/6 = 83.33% | 6/6 = 100% |
+| branches | 9/16 = 56.25% | 14/16 = 87.50% |
+| cases (new suite) | 0 | 7 |
+
+ui/src/features/analytics/utils/analyticsExport.ts shapes the heatmap download by the card's effective granularity. AnalyticsScreen.test.tsx only ever exported MONTHLY — its fixture answers daily rows — so the yearly branch and the weekly 7x24 hourly grid had never built a CSV at all, and shortCacheLabel had only ever seen card keys.
+
+NEW ui/src/__tests__/analyticsExport.test.ts (7 cases) with downloadCsv mocked to capture its three arguments, so the cases assert the REAL filename, header labels and row objects rather than a call count.
+
+- **Monthly** folds two currencies' rows for one date into one combined row (the same normalization the intensity builders apply, so the CSV and the heatmap cannot disagree about a day), and the headers come from FTL keys.
+- **Yearly** groups by week_start and sums the same way, under the week/sales/orders columns.
+- **Weekly** maps the hourly grid: day_of_week is the JS convention (0 = Sunday) while DAY_LABEL_KEYS starts at Monday, so the index is (d + 6) % 7, and the hour is zero-padded. My first draft assumed 0 was Monday and the suite corrected it.
+- **Daily and custom** both remap to the weekly grid.
+- **shortCacheLabel** returns the card id for card keys, the first segment for query keys (never exercised before), and the whole key when there is no separator.
+
+### Two branches proven dead, recorded as a ceiling
+
+analyticsExport.ts:84 ends in '?? String(day_of_week)': DAY_LABEL_KEYS is a fixed seven-element array and getString is typed to return a string, so map() always yields a string and an empty string is not nullish. :99 ends in 'parts[0] ?? key': split() always returns at least one element, so parts[0] is a string for any input, '' included. 14/16 branches is the honest ceiling.
+
+### Verification
+
+7/7 green; UI typecheck at the standing 26 production errors; ESLint exit 0. Nothing pushed.
