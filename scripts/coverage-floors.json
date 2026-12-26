@@ -1128,67 +1128,32 @@
     },
     "gate": "python3.12 scripts/verify/verify-ui-coverage-floors.py --summary /tmp/uicov39/coverage-summary.json -> exit 0, 4 aggregate + 34 area floors graded ok"
   },
+  "_ratchet_ui_2026_12_27": {
+    "date": "2026-12-27",
+    "decision": "Recorded act per _policy_ui: floors re-derived from a fresh identical pair of full runs of HEAD b3ea2f9c4, measured 94.58 lines / 92.42 statements / 91.17 functions / 84.49 branches minus 2 points, rounded down. lines 92.2 -> 92.5, statements 90.0 -> 90.4, functions 88.7 -> 89.1, branches 82.1 -> 82.4. All four are RAISES; no floor was lowered. The 34 per-area floors are unchanged this round: every area clears its floor on this report (the narrowest gap is features/staff functions 88.04 against 86.4), and re-basing 34 areas is its own recorded act.",
+    "method": "git archive HEAD (b3ea2f9c4) extracted to /tmp/kasirmu-head-cov48, re-inited as its own repo so ui/src/build-id.node.ts computes a real sha (an export without .git stamps unknown and three footer suites fail), ui/node_modules symlinked to the checkout. Then THREE sequential full runs on that one tree, no edits between them: npx vitest run --coverage --coverage.reporter=json into /tmp/cov48a, the identical command into /tmp/cov48b, and --coverage.reporter=json-summary --coverage.reporter=json into /tmp/cov48c. Each run: 934 files, 14735 passed | 3 skipped | 1 todo.",
+    "measured_pct": {"lines": 94.58, "statements": 92.42, "functions": 91.17, "branches": 84.49},
+    "covered_total": {"lines": [35023, 37029], "statements": [39090, 42294], "functions": [10249, 11241], "branches": [24849, 29408]},
+    "pair": {
+      "run2_measured_pct": {"statements": 92.42, "functions": 91.18, "branches": 84.49},
+      "denominators_identical": true,
+      "note": "The two json runs agreed on every denominator (42294 / 11241 / 29408) and on covered statements (39090) and functions (10249). Branches jittered by one unit between them (24848 vs 24847 = 0.0034 pt), the same order of noise the round-39 pair showed; the third run reported 24849 and reproduced 39090 statements."
+    },
+    "gate": "verify-ui-coverage-floors.py exit 0 on the cov48c report at these floors: aggregates 94.58/92.42/91.17/84.49 against 92.5/90.4/89.1/82.4, plus all 34 area floors."
+  },
   "_measured_ui": {
     "date": "2026-12-27",
-    "command": "git archive HEAD (3c8d12070) -> /tmp/kasirmu-head-cov39 + git init/commit so ui/src/build-id.node.ts sees a real sha; ui/node_modules symlinked to the checkout; cd ui && npx vitest run --coverage --coverage.reporter=json --coverage.reporter=json-summary --coverage.reportsDirectory=/tmp/uicov39 (then again into /tmp/uicov39b) - vitest v8 reporter, two runs 2 minutes apart on the same tree",
-    "measured_pct": {
-      "lines": 94.24,
-      "statements": 92.0,
-      "functions": 90.7,
-      "branches": 84.17
-    },
-    "covered_total": {
-      "lines": [
-        34897,
-        37029
-      ],
-      "statements": [
-        38911,
-        42294
-      ],
-      "functions": [
-        10196,
-        11241
-      ],
-      "branches": [
-        24754,
-        29408
-      ]
-    },
+    "command": "git archive HEAD (b3ea2f9c4) -> /tmp/kasirmu-head-cov48 + git init/commit so ui/src/build-id.node.ts sees a real sha; ui/node_modules symlinked to the checkout; cd ui && npx vitest run --coverage --coverage.reporter=json --coverage.reportsDirectory=/tmp/cov48a, then the identical command into /tmp/cov48b, then --coverage.reporter=json-summary --coverage.reporter=json into /tmp/cov48c. Three sequential runs, no edits between; vitest v8 reporter; 934 files and 14735 passing tests in each.",
+    "measured_pct": {"lines": 94.58, "statements": 92.42, "functions": 91.17, "branches": 84.49},
+    "covered_total": {"lines": [35023, 37029], "statements": [39090, 42294], "functions": [10249, 11241], "branches": [24849, 29408]},
     "files_measured": 717,
-    "pair": {
-      "run2_measured_pct": {
-        "lines": 94.24,
-        "statements": 92.0,
-        "functions": 90.7,
-        "branches": 84.17
-      },
-      "run2_covered_total": {
-        "lines": [
-          34897,
-          37029
-        ],
-        "statements": [
-          38911,
-          42294
-        ],
-        "functions": [
-          10196,
-          11241
-        ],
-        "branches": [
-          24753,
-          29408
-        ]
-      }
-    }
-  },
-  "_policy_ui": "Same ratchet rule as the Rust floors: each floor sits 2 percentage points BELOW the measured value, so it freezes the level reached and fires on a regression without demanding work nobody has funded. Raised only by re-measuring; lowering is a deliberate, recorded act.",
+    "previous": "The round-39 record (HEAD 3c8d12070) measured 94.24/92.00/90.70/84.17 and set the floors this block supersedes."
+  },  "_policy_ui": "Same ratchet rule as the Rust floors: each floor sits 2 percentage points BELOW the measured value, so it freezes the level reached and fires on a regression without demanding work nobody has funded. Raised only by re-measuring; lowering is a deliberate, recorded act.",
   "ui_floors": {
-    "lines": 92.2,
-    "statements": 90.0,
-    "functions": 88.7,
-    "branches": 82.1
+    "lines": 92.5,
+    "statements": 90.4,
+    "functions": 89.1,
+    "branches": 82.4
   },
   "ui_area_floors": {
     "api": { "prefixes": ["api"], "lines": 89.2, "statements": 87.9, "functions": 85.8, "branches": 67.8 },
