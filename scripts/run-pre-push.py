@@ -385,26 +385,7 @@ def read_rust_file_list(argv):
             if line.strip().endswith(".rs")]
 
 
-def self_test():
-    """--self-test: pure assertions on the planner. No subprocess.
-
-    Guards the guard. Three things must never regress: a missing dependency
-    yields at least one NAMED skip; a routed-off area is not a skip; and a
-    dropped check can never be summarised as a total.
-    """
-    failures = []
-
-    def expect(cond, msg):
-        print(f"  {'ok  ' if cond else 'FAIL'}  {msg}")
-        if not cond:
-            failures.append(msg)
-
-    ui_tasks = [
-        ("Tier 1: UI", "ui typecheck", ["npm", "run", "typecheck"], "ui"),
-        ("Tier 1: UI", "ui vitest", ["npx", "vitest", "run"], "ui"),
-        ("Tier 1: UI", "analytics timezone invariance", ["python", "x.py"], "."),
-    ]
-
+def _self_test_routing(expect, ui_tasks):
     print("  run-pre-push self-test / a dependency drop must be a named skip")
     created, skipped, not_routed = plan_area_tasks(ui_tasks, True, False, "ui")
     expect(created == [], "nothing is created when ui/node_modules is absent")
@@ -436,6 +417,8 @@ def self_test():
     expect("ui typecheck" in joined, "the summary repeats which check did not run")
     expect("routing" in joined and "1 SKIPPED" in joined, "ran / skipped / routed-off are stated as three counts")
 
+
+def _self_test_fmt(expect):
     print("  run-pre-push self-test / the fmt verdict is diff-scoped, the workspace check reports")
     enforcing, advisory = plan_fmt_tasks(["crates/a/src/x.rs"], "rustfmt", "cargo", ".")
     expect(len(enforcing) == 1, "one changed .rs file yields exactly one enforcing task")
@@ -485,6 +468,8 @@ def self_test():
            "the closing line states the routed subset and its size")
     expect("0 SKIPPED" in routed, "routing is still never counted as a skip")
 
+
+def _self_test_inputs(expect):
     print("  run-pre-push self-test / the hook's file list is read, filtered and normalised")
     import tempfile
     with tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False, encoding="utf-8") as fh:
@@ -520,6 +505,32 @@ def self_test():
     expect(isinstance(found, str) and found != "", f"get_bash resolves to a non-empty string (got {found!r})")
     if os.name == "nt":
         expect(found.endswith("bash.exe"), f"on Windows the resolved bash is bash.exe (got {found!r})")
+
+
+
+def self_test():
+    """--self-test: pure assertions on the planner. No subprocess.
+
+    Guards the guard. Three things must never regress: a missing dependency
+    yields at least one NAMED skip; a routed-off area is not a skip; and a
+    dropped check can never be summarised as a total.
+    """
+    failures = []
+
+    def expect(cond, msg):
+        print(f"  {'ok  ' if cond else 'FAIL'}  {msg}")
+        if not cond:
+            failures.append(msg)
+
+    ui_tasks = [
+        ("Tier 1: UI", "ui typecheck", ["npm", "run", "typecheck"], "ui"),
+        ("Tier 1: UI", "ui vitest", ["npx", "vitest", "run"], "ui"),
+        ("Tier 1: UI", "analytics timezone invariance", ["python", "x.py"], "."),
+    ]
+
+    _self_test_routing(expect, ui_tasks)
+    _self_test_fmt(expect)
+    _self_test_inputs(expect)
 
     if failures:
         print(f"\nself-test: {len(failures)} FAILURE(S)")
