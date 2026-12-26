@@ -452,6 +452,70 @@ def _clause_scope(segment, pin):
                                for m in [re.search(pat, segment[pe:])] if m])
     return segment[lo:hi]
 
+def _advisory_resolve(root, rel, target, index, counts):
+    """Resolve a shorthand pin target to (path, ancestor_resolved), or
+    (None, False) when it must not be accused (no candidate, or ambiguous
+    with no ancestor-unique winner). Mutates counts for the verdict."""
+    cands = [c for c in index.get(pathlib.PurePath(target).name, [])
+             if c.relative_to(root).as_posix().endswith("/" + target)
+             or c.relative_to(root).as_posix() == target]
+    if not cands:
+        counts["no-candidate"] += 1
+        return None, False
+    if len(cands) > 1:
+        tp = _ancestor_unique(root, rel, cands)
+        if tp is None:
+            counts["ambiguous"] += 1
+            return None, False
+        counts["ancestor"] += 1
+        return tp, True
+    counts["unique"] += 1
+    return cands[0], False
+
+
+def _advisory_grade_parts(nums, tlines, anchors, clause_anchors,
+                          ancestor_resolved, rel, docline, pin, trel,
+                          rows, counts):
+    """Grade every line-number part of one resolved advisory pin,
+    appending accusation rows and mutating counts."""
+    for part in nums.split(","):
+        n = int(part.split("-")[0])
+        end = int(part.split("-")[1]) if "-" in part else n
+        if n > len(tlines) or end > len(tlines):
+            counts["oor"] += 1
+            # Ancestor-resolved past-EOF is ADV-OOR? (question
+            # tier, never exit-affecting): this population is
+            # enriched for dated README count-notes HIST_WORDS
+            # misses (desktop README src/lib.rs:845-1340).
+            rows.append((rel, docline, pin, trel,
+                         "ADV-OOR?" if ancestor_resolved
+                         else "ADV-OOR", "", len(tlines)))
+            continue
+        if anchors and _grade_anchors_named(
+                tlines, anchors, n, end, prefix=True)[0] == "OK":
+            counts["ok"] += 1
+            continue
+        if not clause_anchors:
+            counts["no-anchor"] += 1
+            continue
+        verdict, hit, win = _grade_anchors_named(
+            tlines, clause_anchors, n, end, prefix=True)
+        if verdict == "OK":
+            counts["ok"] += 1
+        elif verdict == "SYMBOL-GONE":
+            counts["gone"] += 1
+            rows.append((rel, docline, pin, trel,
+                         "ADV-SYMBOL-GONE?", win, 0))
+        else:
+            dist = (0 if n <= hit <= end
+                    else min(abs(hit - n), abs(hit - end)))
+            tier = "weak" if dist <= 20 else "strong"
+            counts[tier] += 1
+            rows.append((rel, docline, pin, trel,
+                         "ADV-DRIFTED?-" + tier.upper(),
+                         win, hit))
+
+
 def advisory(root, docs):
     """Rows: (rel, docline, pin, resolved_rel, verdict, anchor, nearest)."""
     index = _file_index(root)
@@ -479,23 +543,10 @@ def advisory(root, docs):
                 if suppressed(lines, i) or HIST_WORDS.search(hist_ctx):
                     counts["historical"] += 1
                     continue
-                cands = [c for c in index.get(pathlib.PurePath(target).name, [])
-                         if c.relative_to(root).as_posix().endswith("/" + target)
-                         or c.relative_to(root).as_posix() == target]
-                if not cands:
-                    counts["no-candidate"] += 1
+                tp, ancestor_resolved = _advisory_resolve(
+                    root, rel, target, index, counts)
+                if tp is None:
                     continue
-                ancestor_resolved = False
-                if len(cands) > 1:
-                    tp = _ancestor_unique(root, rel, cands)
-                    if tp is None:
-                        counts["ambiguous"] += 1
-                        continue
-                    ancestor_resolved = True
-                    counts["ancestor"] += 1
-                else:
-                    counts["unique"] += 1
-                    tp = cands[0]
                 trel = tp.relative_to(root).as_posix()
                 if trel not in cache:
                     cache[trel] = tp.read_text(
@@ -515,44 +566,11 @@ def advisory(root, docs):
                     (s, d) for s, d in anchors_on(
                         _clause_scope(segment, m.group(0)), m.group(0))
                     if s not in ADV_STOP]
-                for part in nums.split(","):
-                    n = int(part.split("-")[0])
-                    end = int(part.split("-")[1]) if "-" in part else n
-                    if n > len(tlines) or end > len(tlines):
-                        counts["oor"] += 1
-                        # Ancestor-resolved past-EOF is ADV-OOR? (question
-                        # tier, never exit-affecting): this population is
-                        # enriched for dated README count-notes HIST_WORDS
-                        # misses (desktop README src/lib.rs:845-1340).
-                        rows.append((rel, i + 1, m.group(0), trel,
-                                     "ADV-OOR?" if ancestor_resolved
-                                     else "ADV-OOR", "", len(tlines)))
-                        continue
-                    if anchors and _grade_anchors_named(
-                            tlines, anchors, n, end, prefix=True)[0] == "OK":
-                        counts["ok"] += 1
-                        continue
-                    if not clause_anchors:
-                        counts["no-anchor"] += 1
-                        continue
-                    verdict, hit, win = _grade_anchors_named(
-                        tlines, clause_anchors, n, end, prefix=True)
-                    if verdict == "OK":
-                        counts["ok"] += 1
-                    elif verdict == "SYMBOL-GONE":
-                        counts["gone"] += 1
-                        rows.append((rel, i + 1, m.group(0), trel,
-                                     "ADV-SYMBOL-GONE?", win, 0))
-                    else:
-                        dist = (0 if n <= hit <= end
-                                else min(abs(hit - n), abs(hit - end)))
-                        tier = "weak" if dist <= 20 else "strong"
-                        counts[tier] += 1
-                        rows.append((rel, i + 1, m.group(0), trel,
-                                     "ADV-DRIFTED?-" + tier.upper(),
-                                     win, hit))
+                _advisory_grade_parts(
+                    nums, tlines, anchors, clause_anchors,
+                    ancestor_resolved, rel, i + 1, m.group(0), trel,
+                    rows, counts)
     return rows, counts
-
 
 def main() -> int:
     ap = argparse.ArgumentParser()
@@ -660,13 +678,13 @@ def main() -> int:
         ]
         # Ancestor-unique units (2026-12-25): synthetic paths, no tree.
         class _P:
-            def __init__(self, rel): self._rel = rel
-            def relative_to(self, root): return pathlib.PurePath(self._rel)
-        _c = lambda *rs: [_P(r) for r in rs]
+            def __init__(self, rel): self.rel = rel
+            def relative_to(self, root): return pathlib.PurePath(self.rel)
+        def _c(*rs): return [_P(r) for r in rs]
         _au = _ancestor_unique
         unit += [
             (_au(root, "crates/foo/README.md",
-                 _c("crates/foo/src/lib.rs", "crates/bar/src/lib.rs"))._rel,
+                 _c("crates/foo/src/lib.rs", "crates/bar/src/lib.rs")).rel,
              "crates/foo/src/lib.rs"),
             (_au(root, "crates/foo/README.md",
                  _c("crates/foo/src/lib.rs", "crates/foo/tests/lib.rs")), None),
@@ -674,7 +692,7 @@ def main() -> int:
                  _c("apps/a/src/state.rs", "apps/b/src/state.rs")), None),
             (_au(root, "README.md", _c("crates/foo/src/lib.rs")), None),
             (_au(root, "crates/foobar/README.md",
-                 _c("crates/foo/src/lib.rs", "crates/foobar/src/lib.rs"))._rel,
+                 _c("crates/foo/src/lib.rs", "crates/foobar/src/lib.rs")).rel,
              "crates/foobar/src/lib.rs"),
         ]
         for got_u, want_u in unit:

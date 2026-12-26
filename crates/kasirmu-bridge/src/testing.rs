@@ -286,7 +286,7 @@ pub fn seeded_row_loads() -> bool {
 ///
 /// # There is a twin, and this copy is the authority
 ///
-/// `apps/mobile-tauri/src/commands/testing.rs` restates this predicate and the
+/// `apps/mobile-tauri/src/commands/testing_tests.rs` restates this predicate and the
 /// refusal guards built on it. It cannot import them: this module is a private
 /// `mod testing;` and the tablet has no test-support crate to share, while
 /// promoting them into `kasirmu-core` would add a `test-utils` feature and

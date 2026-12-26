@@ -223,7 +223,8 @@ fn validation(field: &'static str, message: impl Into<String>) -> ValidationErro
 /// The profile of a user as seen by a specific viewer (ADR #35 D6):
 /// sensitive fields are withheld or masked unless the viewer holds the
 /// explicit sensitive grants, and reads are audited by
-/// [`Store::get_user_profile_viewed_by`].
+/// `Store::get_user_profile_viewed_by` (in `kasirmu-core`, above this
+/// crate).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProfileView {
     /// Login username (not sensitive).

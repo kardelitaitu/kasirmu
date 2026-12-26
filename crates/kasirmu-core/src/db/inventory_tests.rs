@@ -2204,7 +2204,7 @@ fn inventory_transaction_failures_roll_back_header_lines_and_stock() {
 
     let err = create("no-such-staff", &[wave2_line("WAVE2-SKU", 10, 10)]).unwrap_err();
     assert!(matches!(err, CoreError::Db(_)), "got {err:?}");
-    assert!(s.list_inventory_transactions().unwrap().is_empty());
+    assert_eq!(s.list_inventory_transactions().unwrap(), Vec::new());
     assert_eq!(wave2_stock(&conn, &loc), 50);
 
     conn.execute_batch(
@@ -2239,7 +2239,7 @@ fn inventory_transaction_failures_roll_back_header_lines_and_stock() {
         ),
         "got {err:?}"
     );
-    assert!(s.list_inventory_transactions().unwrap().is_empty());
+    assert_eq!(s.list_inventory_transactions().unwrap(), Vec::new());
     assert_eq!(
         wave2_stock(&conn, &loc),
         50,

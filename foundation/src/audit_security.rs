@@ -53,7 +53,8 @@ pub const SECURITY_ACTION_USER_CREATE: &str = "user.create";
 pub const SECURITY_ACTION_USER_UPDATE: &str = "user.update";
 
 /// The security-event action set, and the allow-list
-/// [`Store::list_security_events`] filters the audit table by.
+/// `Store::list_security_events` (in `kasirmu-core`, above this crate)
+/// filters the audit table by.
 ///
 /// A new security action must be added HERE as well as getting a
 /// constructor, or its rows are written and then never readable.

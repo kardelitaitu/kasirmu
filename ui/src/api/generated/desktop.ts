@@ -4481,10 +4481,10 @@ export type CreateReceivableArgs_Serialize = {
 	note: string | null,
 };
 
-/**  Create-role args. Deliberately carries no id; see [`create_role_scoped`](crate::staff::create_role_scoped). */
+/**  Create-role args. Deliberately carries no id; see `create_role_scoped` in kasirmu-bridge. */
 export type CreateRoleArgs = CreateRoleArgs_Serialize | CreateRoleArgs_Deserialize;
 
-/**  Create-role args. Deliberately carries no id; see [`create_role_scoped`](crate::staff::create_role_scoped). */
+/**  Create-role args. Deliberately carries no id; see `create_role_scoped` in kasirmu-bridge. */
 export type CreateRoleArgs_Deserialize = {
 	/**  Display name, unique across roles. */
 	name: string,
@@ -4494,7 +4494,7 @@ export type CreateRoleArgs_Deserialize = {
 	permissions?: string[],
 };
 
-/**  Create-role args. Deliberately carries no id; see [`create_role_scoped`](crate::staff::create_role_scoped). */
+/**  Create-role args. Deliberately carries no id; see `create_role_scoped` in kasirmu-bridge. */
 export type CreateRoleArgs_Serialize = {
 	/**  Display name, unique across roles. */
 	name: string,
@@ -8306,6 +8306,12 @@ export type Money = {
 };
 
 /**
+ *  Shared money wire type (Specta H2): one definition for every domain
+ *  that crosses IPC with a flat money amount, replacing five identical
+ *  mirrors. Wire shape: snake_case (`minor_units`), matching the
+ *  front-end `Money` type; deserialization also accepts the camelCase
+ *  `minorUnits` key the hardware definition used.
+ * 
  *  Flat serialisable money — snake_case keys matching the front-end
  *  `Money` type; `minorUnits` accepted as a deserialize alias for the
  *  hardware print payloads that historically sent camelCase.
@@ -8313,6 +8319,12 @@ export type Money = {
 export type MoneyDto = MoneyDto_Serialize | MoneyDto_Deserialize;
 
 /**
+ *  Shared money wire type (Specta H2): one definition for every domain
+ *  that crosses IPC with a flat money amount, replacing five identical
+ *  mirrors. Wire shape: snake_case (`minor_units`), matching the
+ *  front-end `Money` type; deserialization also accepts the camelCase
+ *  `minorUnits` key the hardware definition used.
+ * 
  *  Flat serialisable money — snake_case keys matching the front-end
  *  `Money` type; `minorUnits` accepted as a deserialize alias for the
  *  hardware print payloads that historically sent camelCase.
@@ -8331,6 +8343,12 @@ export type MoneyDto_Deserialize = {
 });
 
 /**
+ *  Shared money wire type (Specta H2): one definition for every domain
+ *  that crosses IPC with a flat money amount, replacing five identical
+ *  mirrors. Wire shape: snake_case (`minor_units`), matching the
+ *  front-end `Money` type; deserialization also accepts the camelCase
+ *  `minorUnits` key the hardware definition used.
+ * 
  *  Flat serialisable money — snake_case keys matching the front-end
  *  `Money` type; `minorUnits` accepted as a deserialize alias for the
  *  hardware print payloads that historically sent camelCase.
@@ -11332,7 +11350,7 @@ export type RoleDto_Serialize = {
 /**
  *  One account that holds a role, as the authoring surface shows it.
  * 
- *  Mirrors `kasirmu_core::db::roles::RoleHolder`. The scope fields are `None`
+ *  Mirrors [`RoleHolder`]. The scope fields are `None`
  *  together when the account has no `assignments` row at all — a different
  *  fact from "scoped to nothing", which the surface has to render apart.
  */
@@ -11341,7 +11359,7 @@ export type RoleHolderDto = RoleHolderDto_Serialize | RoleHolderDto_Deserialize;
 /**
  *  One account that holds a role, as the authoring surface shows it.
  * 
- *  Mirrors `kasirmu_core::db::roles::RoleHolder`. The scope fields are `None`
+ *  Mirrors [`RoleHolder`]. The scope fields are `None`
  *  together when the account has no `assignments` row at all — a different
  *  fact from "scoped to nothing", which the surface has to render apart.
  */
@@ -11388,7 +11406,7 @@ export type RoleHolderDto_Deserialize = {
 /**
  *  One account that holds a role, as the authoring surface shows it.
  * 
- *  Mirrors `kasirmu_core::db::roles::RoleHolder`. The scope fields are `None`
+ *  Mirrors [`RoleHolder`]. The scope fields are `None`
  *  together when the account has no `assignments` row at all — a different
  *  fact from "scoped to nothing", which the surface has to render apart.
  */

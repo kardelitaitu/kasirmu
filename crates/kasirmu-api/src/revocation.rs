@@ -40,7 +40,7 @@
 //!
 //! The revoking process applies the change to its in-memory snapshot and to the
 //! store in one step, so the next authenticated request in that process is
-//! already refused. Other processes re-read the store at most [`SNAPSHOT_TTL`]
+//! already refused. Other processes re-read the store at most `SNAPSHOT_TTL`
 //! after their last read, so a fleet sees a revocation within that window —
 //! sufficient for the single-container deployment, and the honest limit if the
 //! server is ever scaled out.
@@ -326,7 +326,7 @@ fn fresh(key: &str) -> Option<Arc<RevocationTable>> {
 }
 
 /// The current snapshot for a signing secret, loading it from the store when
-/// the cached copy is missing or older than [`SNAPSHOT_TTL`].
+/// the cached copy is missing or older than `SNAPSHOT_TTL`.
 async fn snapshot(secret: Option<&str>) -> Arc<RevocationTable> {
     let key = signing_secret(secret);
     if let Some(table) = fresh(&key) {

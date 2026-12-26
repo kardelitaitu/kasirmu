@@ -416,19 +416,38 @@ func confirmMidtransClawback(n midtransNotification, secret string) (string, err
 	if err != nil {
 		return "", err
 	}
+	if err := validateMidtransStatusIdentity(n, st); err != nil {
+		return "", err
+	}
+	confirmed := confirmedMidtransRefundAmount(st)
+	if err := validateMidtransRefundAmount(n, confirmed); err != nil {
+		return "", err
+	}
+	return confirmed, nil
+}
+
+// validateMidtransStatusIdentity cross-checks the status API response
+// against the notification's status, order, transaction, and gross
+// amount. Fields the API leaves blank are not held against it.
+func validateMidtransStatusIdentity(n midtransNotification, st midtransStatusResponse) error {
 	if st.TransactionStatus != n.TransactionStatus {
-		return "", fmt.Errorf("status API reports %q, notification claims %q", st.TransactionStatus, n.TransactionStatus)
+		return fmt.Errorf("status API reports %q, notification claims %q", st.TransactionStatus, n.TransactionStatus)
 	}
 	if st.OrderID != "" && st.OrderID != n.OrderID {
-		return "", fmt.Errorf("status API order %q != notification order %q", st.OrderID, n.OrderID)
+		return fmt.Errorf("status API order %q != notification order %q", st.OrderID, n.OrderID)
 	}
 	if st.TransactionID != "" && n.TransactionID != "" && st.TransactionID != n.TransactionID {
-		return "", fmt.Errorf("status API transaction %q != notification transaction %q", st.TransactionID, n.TransactionID)
+		return fmt.Errorf("status API transaction %q != notification transaction %q", st.TransactionID, n.TransactionID)
 	}
 	if normalizeMidtransAmount(st.GrossAmount) != normalizeMidtransAmount(n.GrossAmount) {
-		return "", fmt.Errorf("status API gross %q != notification gross %q", st.GrossAmount, n.GrossAmount)
+		return fmt.Errorf("status API gross %q != notification gross %q", st.GrossAmount, n.GrossAmount)
 	}
-	// API-confirmed refund total: flat field, else sum of refunds[].
+	return nil
+}
+
+// confirmedMidtransRefundAmount is the API-confirmed refund total: the
+// flat field, else the sum of refunds[] ("" when neither itemises one).
+func confirmedMidtransRefundAmount(st midtransStatusResponse) string {
 	confirmed := strings.TrimSpace(st.RefundAmount)
 	if confirmed == "" && len(st.Refunds) > 0 {
 		var total int64
@@ -439,15 +458,21 @@ func confirmMidtransClawback(n midtransNotification, secret string) (string, err
 			confirmed = fmt.Sprintf("%d", total)
 		}
 	}
+	return confirmed
+}
+
+// validateMidtransRefundAmount refuses a partial clawback the API does
+// not itemise, and any claimed refund_amount the API amount contradicts.
+func validateMidtransRefundAmount(n midtransNotification, confirmed string) error {
 	partial := n.TransactionStatus == "partial_refund" || n.TransactionStatus == "partial_chargeback"
 	if partial && confirmed == "" {
-		return "", fmt.Errorf("status API does not itemise the partial %s amount — refusing to trust the unsigned refund_amount", n.TransactionStatus)
+		return fmt.Errorf("status API does not itemise the partial %s amount — refusing to trust the unsigned refund_amount", n.TransactionStatus)
 	}
 	if claimed := strings.TrimSpace(n.RefundAmount); claimed != "" && confirmed != "" &&
 		normalizeMidtransAmount(claimed) != normalizeMidtransAmount(confirmed) {
-		return "", fmt.Errorf("status API refund amount %q != notification refund_amount %q", confirmed, claimed)
+		return fmt.Errorf("status API refund amount %q != notification refund_amount %q", confirmed, claimed)
 	}
-	return confirmed, nil
+	return nil
 }
 
 // midtransAlreadyProvisioned reports whether this order was already

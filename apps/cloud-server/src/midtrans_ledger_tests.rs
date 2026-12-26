@@ -490,8 +490,11 @@ async fn lookup_returns_all_fields_verbatim() {
 
 /// Build a `LedgerDb` on the Postgres arm, or `None` when Postgres is
 /// unreachable (the caller then returns, per the skip pattern).
+/// Env var naming the Postgres test database (see the skip pattern above).
+const OZ_TEST_PG_URL_ENV: &str = "OZ_TEST_PG_URL";
+
 async fn pg_ledger() -> Option<LedgerDb> {
-    let url = std::env::var("OZ_TEST_PG_URL")
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
     let pool = match crate::db::DbPool::connect_postgres(&url, false, 4, true).await {
         Ok(crate::db::DbPool::Postgres(p)) => p,

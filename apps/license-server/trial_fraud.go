@@ -101,6 +101,61 @@ func trialFraudHash(salt, kind, value string) string {
 	return hex.EncodeToString(mac.Sum(nil))
 }
 
+// trialFraudEntry is one (kind, value) pair to hash for retention or
+// to look up when checking a claim against retained hashes.
+type trialFraudEntry struct{ kind, value string }
+
+// hasClaimedDevice reports whether any device fingerprint is non-blank.
+func hasClaimedDevice(devices []string) bool {
+	for _, d := range devices {
+		if strings.TrimSpace(d) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// trialFraudEntries builds the email/device/pair entries for an erased
+// tenant: the normalized email (when present), each distinct normalized
+// device, and the (email, device) pair for each device.
+func trialFraudEntries(email string, devices []string) []trialFraudEntry {
+	entries := []trialFraudEntry{}
+	email = normalizeEmail(email)
+	if email != "" {
+		entries = append(entries, trialFraudEntry{"email", email})
+	}
+	seen := map[string]bool{}
+	for _, device := range devices {
+		device = strings.ToLower(strings.TrimSpace(device))
+		if device == "" || seen[device] {
+			continue
+		}
+		seen[device] = true
+		entries = append(entries, trialFraudEntry{"device", device})
+		if email != "" {
+			entries = append(entries, trialFraudEntry{"pair", email + "|" + device})
+		}
+	}
+	return entries
+}
+
+// retainTrialFraudEntry saves one entry's hash unless it is already
+// retained. It reports whether a new row was retained.
+func retainTrialFraudEntry(txApp core.App, coll *core.Collection, salt string, e trialFraudEntry) (bool, error) {
+	hash := trialFraudHash(salt, e.kind, e.value)
+	if _, err := txApp.FindFirstRecordByData(trialFraudCollection, "hash", hash); err == nil {
+		return false, nil
+	}
+	rec := core.NewRecord(coll)
+	rec.Set("hash", hash)
+	rec.Set("kind", e.kind)
+	rec.Set("retained_at", time.Now().UTC())
+	if err := txApp.Save(rec); err != nil {
+		return false, fmt.Errorf("retaining trial fraud hash: %w", err)
+	}
+	return true, nil
+}
+
 // retainTrialFraudHashes records the erased tenant's email/device/pair
 // hashes inside the erasure transaction. Devices are the fingerprints
 // from its trial_registrations and trial_claims rows, captured by the
@@ -111,14 +166,7 @@ func retainTrialFraudHashes(txApp core.App, email string, devices []string) (int
 	// hash would block a first trial after erasure for a tenant who
 	// only ever paid. Retention is trial-abuse prevention, not a
 	// general erased-tenant blocklist.
-	hasDevice := false
-	for _, d := range devices {
-		if strings.TrimSpace(d) != "" {
-			hasDevice = true
-			break
-		}
-	}
-	if !hasDevice {
+	if !hasClaimedDevice(devices) {
 		return 0, nil
 	}
 	exists, err := erasureCollectionExists(txApp, trialFraudCollection)
@@ -142,38 +190,15 @@ func retainTrialFraudHashes(txApp core.App, email string, devices []string) (int
 	if err != nil {
 		return 0, err
 	}
-	type entry struct{ kind, value string }
-	entries := []entry{}
-	email = normalizeEmail(email)
-	if email != "" {
-		entries = append(entries, entry{"email", email})
-	}
-	seen := map[string]bool{}
-	for _, device := range devices {
-		device = strings.ToLower(strings.TrimSpace(device))
-		if device == "" || seen[device] {
-			continue
-		}
-		seen[device] = true
-		entries = append(entries, entry{"device", device})
-		if email != "" {
-			entries = append(entries, entry{"pair", email + "|" + device})
-		}
-	}
 	retained := 0
-	for _, e := range entries {
-		hash := trialFraudHash(salt, e.kind, e.value)
-		if _, err := txApp.FindFirstRecordByData(trialFraudCollection, "hash", hash); err == nil {
-			continue
+	for _, e := range trialFraudEntries(email, devices) {
+		added, err := retainTrialFraudEntry(txApp, coll, salt, e)
+		if err != nil {
+			return retained, err
 		}
-		rec := core.NewRecord(coll)
-		rec.Set("hash", hash)
-		rec.Set("kind", e.kind)
-		rec.Set("retained_at", time.Now().UTC())
-		if err := txApp.Save(rec); err != nil {
-			return retained, fmt.Errorf("retaining trial fraud hash: %w", err)
+		if added {
+			retained++
 		}
-		retained++
 	}
 	return retained, nil
 }
@@ -187,18 +212,17 @@ func trialFraudBlocked(app core.App, email, device string) bool {
 	if salt == "" {
 		return false
 	}
-	type entry struct{ kind, value string }
-	entries := []entry{}
+	entries := []trialFraudEntry{}
 	email = normalizeEmail(email)
 	device = strings.ToLower(strings.TrimSpace(device))
 	if email != "" {
-		entries = append(entries, entry{"email", email})
+		entries = append(entries, trialFraudEntry{"email", email})
 	}
 	if device != "" {
-		entries = append(entries, entry{"device", device})
+		entries = append(entries, trialFraudEntry{"device", device})
 	}
 	if email != "" && device != "" {
-		entries = append(entries, entry{"pair", email + "|" + device})
+		entries = append(entries, trialFraudEntry{"pair", email + "|" + device})
 	}
 	for _, e := range entries {
 		if _, err := app.FindFirstRecordByData(trialFraudCollection, "hash", trialFraudHash(salt, e.kind, e.value)); err == nil {

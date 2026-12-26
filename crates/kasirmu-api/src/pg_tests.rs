@@ -326,7 +326,12 @@ pub(crate) async fn drop_throwaway_db(admin_pool: &deadpool_postgres::Pool, db_n
 /// refactor back to `e.to_string()` cannot pass silently.
 #[tokio::test]
 async fn db_detail_names_the_sqlstate_and_statement() {
-    let url = std::env::var("PG_TEST_URL")
+    // `OZ_TEST_PG_URL`, like every sibling PG test in this file: CI points
+    // that variable at its Postgres service (localhost:5432) and sets no
+    // `PG_TEST_URL`, so reading the latter fell through to the dev default
+    // on :15432, found nothing there, and panicked under `pg-tests`
+    // instead of running against the service that was up.
+    let url = std::env::var("OZ_TEST_PG_URL")
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
     // Throwaway DB, not the shared base DB: applying PG_INIT to the shared
     // database fails whenever another suite has left a drifted schema there

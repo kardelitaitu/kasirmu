@@ -4589,7 +4589,7 @@ fn routed_and_fanout_creation_feed_the_instance_scoped_list() {
         ids_for("kds-other", Some("preparing")),
         vec![routed_other.id.clone()]
     );
-    assert!(ids_for("kds-main", Some("served")).is_empty());
+    assert_eq!(ids_for("kds-main", Some("served")), Vec::<String>::new());
 }
 
 /// Recall through the instance door: another display cannot un-serve

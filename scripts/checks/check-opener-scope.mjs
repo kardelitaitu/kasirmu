@@ -84,6 +84,25 @@ function globMatches(pattern, url) {
  * Grade one capability file's opener grants. Returns human-readable problems
  * (empty = every opener permission is scoped to named https origins). Never throws.
  */
+function gradeAllowEntry(name, identifier, item) {
+  const url = item && typeof item === 'object' ? item.url : undefined;
+  if (typeof url !== 'string' || url.length === 0) {
+    return name + ': "' + identifier + '" allow entry is not { "url": "<glob>" } — the ' +
+      'plugin deserializes scope entries as EntryRaw::Url { url, app } ' +
+      '(tauri-plugin-opener 2.5.4 src/scope_entry.rs:19-31)';
+  }
+  if (!url.startsWith('https://')) {
+    return name + ': "' + identifier + '" allows "' + url + '" — only https origins are ' +
+      'accepted here; http/mailto/tel hand the OS an arbitrary handler target';
+  }
+  const host = url.slice('https://'.length).split('/')[0];
+  if (host.length === 0 || host.includes('*') || !host.includes('.')) {
+    return name + ': "' + identifier + '" allows the wildcard host "' + url + '" — name ' +
+      'the concrete origin(s) this product opens instead';
+  }
+  return null;
+}
+
 function gradeCapability(name, capability) {
   const problems = [];
   const permissions = capability?.permissions;
@@ -115,29 +134,8 @@ function gradeCapability(name, capability) {
       continue;
     }
     for (const item of allow) {
-      const url = item && typeof item === 'object' ? item.url : undefined;
-      if (typeof url !== 'string' || url.length === 0) {
-        problems.push(
-          name + ': "' + identifier + '" allow entry is not { "url": "<glob>" } — the ' +
-            'plugin deserializes scope entries as EntryRaw::Url { url, app } ' +
-            '(tauri-plugin-opener 2.5.4 src/scope_entry.rs:19-31)',
-        );
-        continue;
-      }
-      if (!url.startsWith('https://')) {
-        problems.push(
-          name + ': "' + identifier + '" allows "' + url + '" — only https origins are ' +
-            'accepted here; http/mailto/tel hand the OS an arbitrary handler target',
-        );
-        continue;
-      }
-      const host = url.slice('https://'.length).split('/')[0];
-      if (host.length === 0 || host.startsWith('*') || host.includes('*') || !host.includes('.')) {
-        problems.push(
-          name + ': "' + identifier + '" allows the wildcard host "' + url + '" — name ' +
-            'the concrete origin(s) this product opens instead',
-        );
-      }
+      const problem = gradeAllowEntry(name, identifier, item);
+      if (problem) problems.push(problem);
     }
   }
   return problems;
@@ -263,22 +261,26 @@ function resolveExpr(expr, file, at, corpus, depth = 0) {
       return resolved === null ? 'X' : resolved;
     });
   }
-  if (/^[A-Za-z_$][\w$]*$/.test(s)) {
-    const local = nearestConst(file, s, at);
-    if (local !== null) return resolveExpr(local, file, at, corpus, depth + 1);
-    const global = corpus.get('ui/src/api/browser.ts');
-    const exported = global ? nearestConst(global, s, global.length) : null;
-    return exported === null ? null : resolveExpr(exported, global, global.length, corpus, depth + 1);
-  }
+  if (/^[A-Za-z_$][\w$]*$/.test(s)) return resolveIdentifier(s, file, at, corpus, depth);
   const call = s.match(/^([A-Za-z_$][\w$.]*)\s*\(/);
-  if (call) {
-    const fn = findFunction(corpus, call[1].split('.').pop());
-    if (!fn) return null;
-    const ret = /return[ \t]+([^\n;]+)/.exec(fn.text.slice(fn.bodyStart));
-    if (!ret) return null;
-    return resolveExpr(ret[1], fn.text, fn.bodyStart + ret.index, corpus, depth + 1);
-  }
+  if (call) return resolveCall(call[1], corpus, depth);
   return null;
+}
+
+function resolveIdentifier(name, file, at, corpus, depth) {
+  const local = nearestConst(file, name, at);
+  if (local !== null) return resolveExpr(local, file, at, corpus, depth + 1);
+  const global = corpus.get('ui/src/api/browser.ts');
+  const exported = global ? nearestConst(global, name, global.length) : null;
+  return exported === null ? null : resolveExpr(exported, global, global.length, corpus, depth + 1);
+}
+
+function resolveCall(callee, corpus, depth) {
+  const fn = findFunction(corpus, callee.split('.').pop());
+  if (!fn) return null;
+  const ret = /return[ \t]+([^\n;]+)/.exec(fn.text.slice(fn.bodyStart));
+  if (!ret) return null;
+  return resolveExpr(ret[1], fn.text, fn.bodyStart + ret.index, corpus, depth + 1);
 }
 
 /** Every openExternalUrl(<arg>) in ui/src, with the URL it resolves to. */
@@ -383,42 +385,45 @@ function rustSites() {
     }
   }
   for (const source of DECLARED_SOURCES) {
-    if (source.file) {
-      const text = readText(source.file);
-      if (text === null) {
-        stale.push(source.file + ' (declared URL source) no longer exists');
-        continue;
-      }
-      for (const site of literalsIn(source.file)) sites.push({ ...site, shells: [...source.shells] });
-    }
-    if (source.rustGlob) {
-      const endpoint = readText(source.endpointFile);
-      const constant = endpoint
-        ? new RegExp('[ \\t]*' + source.endpointConst + '[ \\t]*=[ \\t]*"(https://[^"]*)"').exec(endpoint)
-        : null;
-      if (!constant) {
-        stale.push(
-          source.endpointFile + ' no longer declares ' + source.endpointConst +
-            ' — the device-link consent origin cannot be derived',
-        );
-        continue;
-      }
-      for (const shell of source.shells) {
-        const rel = source.rustGlob.replace('{shell}', shell);
-        const text = readText(rel);
-        if (text === null || !/open_in_browser\s*\(/.test(text)) {
-          stale.push(rel + ' no longer calls open_in_browser — drop the declaration');
-          continue;
-        }
-        sites.push({
-          url: constant[1] + '?X',
-          where: rel + ' (consent URL from ' + source.endpointFile + ':' + source.endpointConst + ')',
-          shells: [shell],
-        });
-      }
-    }
+    if (source.file) declaredFileSites(source, sites, stale);
+    if (source.rustGlob) declaredEndpointSites(source, sites, stale);
   }
   return { sites, stale };
+}
+
+function declaredFileSites(source, sites, stale) {
+  if (readText(source.file) === null) {
+    stale.push(source.file + ' (declared URL source) no longer exists');
+    return;
+  }
+  for (const site of literalsIn(source.file)) sites.push({ ...site, shells: [...source.shells] });
+}
+
+function declaredEndpointSites(source, sites, stale) {
+  const endpoint = readText(source.endpointFile);
+  const constant = endpoint
+    ? new RegExp('[ \t]*' + source.endpointConst + '[ \t]*=[ \t]*"(https://[^"]*)"').exec(endpoint)
+    : null;
+  if (!constant) {
+    stale.push(
+      source.endpointFile + ' no longer declares ' + source.endpointConst +
+        ' — the device-link consent origin cannot be derived',
+    );
+    return;
+  }
+  for (const shell of source.shells) {
+    const rel = source.rustGlob.replace('{shell}', shell);
+    const text = readText(rel);
+    if (text === null || !/open_in_browser\s*\(/.test(text)) {
+      stale.push(rel + ' no longer calls open_in_browser — drop the declaration');
+      continue;
+    }
+    sites.push({
+      url: constant[1] + '?X',
+      where: rel + ' (consent URL from ' + source.endpointFile + ':' + source.endpointConst + ')',
+      shells: [shell],
+    });
+  }
 }
 
 // ── Self-test ────────────────────────────────────────────────────────────────

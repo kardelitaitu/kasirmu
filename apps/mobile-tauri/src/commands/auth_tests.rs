@@ -1232,7 +1232,7 @@ fn create_session_args_require_the_ui_wire_picker_ticket() {
 /// The `debug_upgrade` flag is a PER-CLIENT policy, and the two shells answer it
 /// differently on purpose.
 ///
-/// `crates/kasirmu-core/src/db/audit_security.rs:369-373` says so in the shared store's own doc
+/// `crates/kasirmu-core/src/db/audit_security.rs:59-63` says so in the shared store's own doc
 /// ("desktop's dev Free->Premium promotion records in a debug build ... and tablet passes
 /// `false` so it never mirrors the desktop divergence"). The values are therefore not drift
 /// to be fixed -- which matters because everything else in this shell is being consolidated,

@@ -496,7 +496,7 @@ async fn advisory_guard_without_connection_releases_as_noop() {
         };
         guard.release().await;
         guard.release().await;
-        drop(guard);
+        // Implicit drop at the end of the iteration: also a quiet no-op.
     }
 }
 

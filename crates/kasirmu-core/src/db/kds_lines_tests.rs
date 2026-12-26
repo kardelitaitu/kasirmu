@@ -156,8 +156,8 @@ fn create_kds_line_items_creates_items_with_correct_fields() {
     assert_eq!(item.qty, 2);
     assert_eq!(item.course, Some("main".to_string()));
     assert_eq!(item.item_status, "pending");
-    assert!(!item.id.is_empty());
-    assert!(!item.created_at.is_empty());
+    assert_ne!(item.id, "");
+    assert_ne!(item.created_at, "");
 }
 
 #[test]

@@ -562,15 +562,14 @@ fn wave2_store_scope_and_empty_catalog_queries() {
     let conn = fresh();
     let s = Store::new(&conn);
     // Empty catalog: every list/lookup shape is empty, never an error.
-    assert!(s.list_products().unwrap().is_empty());
-    assert!(s.list_products_bounded(10, 0).unwrap().is_empty());
-    assert!(s.list_warehouse_products().unwrap().is_empty());
-    assert!(
-        s.list_warehouse_products_at_location("loc")
-            .unwrap()
-            .is_empty()
+    assert_eq!(s.list_products().unwrap(), Vec::new());
+    assert_eq!(s.list_products_bounded(10, 0).unwrap(), Vec::new());
+    assert_eq!(s.list_warehouse_products().unwrap(), Vec::new());
+    assert_eq!(
+        s.list_warehouse_products_at_location("loc").unwrap(),
+        Vec::new()
     );
-    assert!(s.list_products_for_store("store-1").unwrap().is_empty());
+    assert_eq!(s.list_products_for_store("store-1").unwrap(), Vec::new());
     assert!(s.get_product("NOPE").unwrap().is_none());
     assert!(
         s.lookup_product_with_details_by_barcode("  ")
@@ -615,8 +614,8 @@ fn wave2_store_scope_and_empty_catalog_queries() {
 
     // Pagination edges: zero limit and an offset past the end are empty
     // pages; a negative limit is the documented no-limit form.
-    assert!(s.list_products_bounded(0, 0).unwrap().is_empty());
-    assert!(s.list_products_bounded(10, 99).unwrap().is_empty());
+    assert_eq!(s.list_products_bounded(0, 0).unwrap(), Vec::new());
+    assert_eq!(s.list_products_bounded(10, 99).unwrap(), Vec::new());
     assert_eq!(s.list_products_bounded(-1, 0).unwrap().len(), 3);
     assert_eq!(s.list_products_bounded(1, 1).unwrap().len(), 1);
 }

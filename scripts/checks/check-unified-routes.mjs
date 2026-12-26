@@ -344,47 +344,33 @@ function proxiesTo(block, upstream) {
  * (empty = the public listener refuses every admin route and still serves the
  * client prefixes). Never throws.
  */
-function checkAdminSurface(src) {
-  const problems = [];
-  const blocks = handleBlocks(src);
+function deniedPathProblem(blocks, pattern) {
+  const probe = probePath(pattern);
+  const first = firstMatch(blocks, probe);
+  if (!first) return pattern + ' is not denied: no handle matches ' + probe + ' at all';
+  if (isDeny(first)) return null;
+  // A refusing handle may exist but sit after the proxy in the file. Name the
+  // two lines instead of reporting a flat 'not denied' - the fix differs: one
+  // adds a handle, the other moves it. (Caddy's own adaptation happens to sort
+  // the longer /api denial ahead of /api/* today, but the plan's requirement is
+  // that the FILE order guarantees it, so a late deny is still a finding.)
+  const firstIndex = blocks.indexOf(first);
+  const later = blocks.find(
+    (b, idx) => idx > firstIndex && isDeny(b) && matchesPath(b.pattern, probe),
+  );
+  const what = first.pattern === '' ? 'the catch-all `handle {`' : '`handle ' + first.pattern + '`';
+  return later
+    ? pattern + ' is denied too late: ' + probe + ' is first matched by ' + what + ' at line ' +
+      first.line + ', and the refusing handle at line ' + later.line + ' only comes after it -' +
+      ' list the deny first so the file, not caddy\'s specificity sort, guarantees the refusal'
+    : pattern + ' is NOT denied: ' + probe + ' is first matched by ' + what +
+      ' at line ' + first.line + ', which proxies instead of refusing';
+}
 
-  // 1 + 2: denied first, denied explicitly, and before the /api/* default.
-  const defaultIndex = blocks.findIndex((b) => b.pattern === '/api/*');
-  if (defaultIndex === -1) {
-    problems.push('no `handle /api/* { ... }` block - the routing default this guard orders against is gone');
-  }
-  for (const pattern of DENIED_ADMIN_PATHS) {
-    const probe = probePath(pattern);
-    const first = firstMatch(blocks, probe);
-    if (!first) {
-      problems.push(pattern + ' is not denied: no handle matches ' + probe + ' at all');
-      continue;
-    }
-    if (!isDeny(first)) {
-      // A refusing handle may exist but sit after the proxy in the file. Name the
-      // two lines instead of reporting a flat 'not denied' - the fix differs: one
-      // adds a handle, the other moves it. (Caddy's own adaptation happens to sort
-      // the longer /api denial ahead of /api/* today, but the plan's requirement is
-      // that the FILE order guarantees it, so a late deny is still a finding.)
-      const firstIndex = blocks.indexOf(first);
-      const later = blocks.find(
-        (b, idx) => idx > firstIndex && isDeny(b) && matchesPath(b.pattern, probe),
-      );
-      const what = first.pattern === '' ? 'the catch-all `handle {`' : '`handle ' + first.pattern + '`';
-      problems.push(
-        later
-          ? pattern + ' is denied too late: ' + probe + ' is first matched by ' + what + ' at line ' +
-            first.line + ', and the refusing handle at line ' + later.line + ' only comes after it -' +
-            ' list the deny first so the file, not caddy\'s specificity sort, guarantees the refusal'
-          : pattern + ' is NOT denied: ' + probe + ' is first matched by ' + what +
-            ' at line ' + first.line + ', which proxies instead of refusing',
-      );
-      continue;
-    }
-  }
-
-  // 3: the client enumeration must keep working. A deny that swallowed one of
+function clientPrefixProblems(blocks) {
+  // The client enumeration must keep working. A deny that swallowed one of
   // these would break a shipped client while looking like a security win.
+  const problems = [];
   for (const [prefix, why] of CLIENT_REQUIRED_PREFIXES) {
     const block = firstMatch(blocks, prefix + '/probe');
     if (!block || !proxiesTo(block, 'localhost:8080')) {
@@ -394,9 +380,13 @@ function checkAdminSurface(src) {
       );
     }
   }
+  return problems;
+}
 
-  // 4: every surviving proxy route keeps the shared headers; /metrics keeps its
+function proxyRouteProblems(src, blocks) {
+  // Every surviving proxy route keeps the shared headers; /metrics keeps its
   // upstream; no shared-credential basic auth was added.
+  const problems = [];
   for (const block of blocks) {
     if (!block.body.includes('reverse_proxy')) continue;
     if (!block.body.includes('security_headers')) {
@@ -420,6 +410,25 @@ function checkAdminSurface(src) {
   if (!/^:80\s*\{/m.test(src)) {
     problems.push('the public listener is no longer bound as `:80 {` - this item must not change the bind');
   }
+  return problems;
+}
+
+function checkAdminSurface(src) {
+  const problems = [];
+  const blocks = handleBlocks(src);
+
+  // 1 + 2: denied first, denied explicitly, and before the /api/* default.
+  const defaultIndex = blocks.findIndex((b) => b.pattern === '/api/*');
+  if (defaultIndex === -1) {
+    problems.push('no `handle /api/* { ... }` block - the routing default this guard orders against is gone');
+  }
+  for (const pattern of DENIED_ADMIN_PATHS) {
+    const problem = deniedPathProblem(blocks, pattern);
+    if (problem) problems.push(problem);
+  }
+  // 3: client prefixes; 4: proxy routes, metrics, bind.
+  problems.push(...clientPrefixProblems(blocks));
+  problems.push(...proxyRouteProblems(src, blocks));
   return problems;
 }
 

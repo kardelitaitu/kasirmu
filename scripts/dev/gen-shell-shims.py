@@ -55,6 +55,35 @@ def _wrap_reexports(domain: dict) -> list[str]:
     return lines
 
 
+def _signature_lines(cmd: dict, args: list[dict]) -> list[str]:
+    one_line = (
+        f"pub async fn {cmd['command']}({args[0]['name']}: {args[0]['type']})"
+        f" -> Result<{cmd['returns']}, AppError> {{"
+    )
+    if len(args) == 1 and len(one_line) <= 100:
+        return [one_line]
+    lines = [f"pub async fn {cmd['command']}("]
+    for arg in args:
+        lines.append(f"    {arg['name']}: {arg['type']},")
+    lines.append(f") -> Result<{cmd['returns']}, AppError> {{")
+    return lines
+
+
+def _call_lines(cmd: dict) -> tuple[list[str], str, str]:
+    """The bridge call lines, the one-line form, and the continuation
+    indent the .await/.map_err chain aligns to."""
+    call = f"    {cmd['bridge_path']}({', '.join(cmd['call'])})"
+    inline = len(call) <= 100 and not (
+        ".as_deref()" in call and len(cmd["call"]) >= 4 and len(call) > 92)
+    if inline:
+        return [call], call, "        "
+    lines = [f"    {cmd['bridge_path']}("]
+    for piece in cmd["call"]:
+        lines.append(f"        {piece},")
+    lines.append("    )")
+    return lines, call, "    "
+
+
 def render_command(cmd: dict, shell: str = "desktop") -> list[str]:
     cmd = {**cmd, **cmd.get("overrides", {}).get(shell, {})}
     docs = cmd["doc"] if isinstance(cmd["doc"], list) else [cmd["doc"]]
@@ -66,29 +95,12 @@ def render_command(cmd: dict, shell: str = "desktop") -> list[str]:
     args = list(cmd["args"])
     if not any(arg["name"] == "state" for arg in args):
         args.append({"name": "state", "type": "State<'_, AppState>"})
-    one_line = (
-        f"pub async fn {cmd['command']}({args[0]['name']}: {args[0]['type']})"
-        f" -> Result<{cmd['returns']}, AppError> {{"
-    )
-    if len(args) == 1 and len(one_line) <= 100:
-        lines.append(one_line)
-    else:
-        lines.append(f"pub async fn {cmd['command']}(")
-        for arg in args:
-            lines.append(f"    {arg['name']}: {arg['type']},")
-        lines.append(f") -> Result<{cmd['returns']}, AppError> {{")
+    lines.extend(_signature_lines(cmd, args))
     for pre in cmd.get("pre_call", []):
         lines.append(f"    {pre}")
     lines.append("    let ctx = state.bridge_ctx();")
-    call = f"    {cmd['bridge_path']}({', '.join(cmd['call'])})"
-    if len(call) <= 100 and not (".as_deref()" in call and len(cmd["call"]) >= 4 and len(call) > 92):
-        lines.append(call)
-    else:
-        lines.append(f"    {cmd['bridge_path']}(")
-        for piece in cmd["call"]:
-            lines.append(f"        {piece},")
-        lines.append("    )")
-    indent = "        " if len(call) <= 100 and not (".as_deref()" in call and len(cmd["call"]) >= 4 and len(call) > 92) else "    "
+    call_lines, call, indent = _call_lines(cmd)
+    lines.extend(call_lines)
     if cmd.get("sync"):
         if len(call) + len(".map_err(Into::into)") <= 100:
             lines[-1] = call + ".map_err(Into::into)"

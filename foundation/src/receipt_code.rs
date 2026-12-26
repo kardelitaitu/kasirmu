@@ -50,10 +50,12 @@ pub const BASE62_ALPHABET: &[u8; 62] =
 /// - `238328..=14776335` (< 62^4): 4 characters (`1000`–`zzzz`)
 #[must_use]
 pub fn format_base62_index(value: i64) -> String {
-    if value <= 0 {
+    // `try_from` rather than `as`: the guard this replaces proved the cast
+    // lossless, but only to a reader — `cast_sign_loss` (pedantic, crate
+    // root) cannot see it, and the conversion states the proof in code.
+    let Some(mut n) = u64::try_from(value).ok().filter(|&n| n > 0) else {
         return "00".to_string();
-    }
-    let mut n = value as u64;
+    };
     let mut digits = Vec::new();
     while n > 0 {
         let rem = (n % 62) as usize;

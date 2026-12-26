@@ -1238,7 +1238,7 @@ fn a_mid_transaction_failure_rolls_back_location_workspaces_and_marker() {
     // Same owner username as the first terminal: create_owner_in_tx refuses.
     let err = provision_device(&conn, &args_for("dev-second"))
         .expect_err("a duplicate owner username must fail provisioning");
-    assert!(!err.to_string().is_empty());
+    assert_ne!(err.to_string(), "");
     assert!(!store(&conn).is_provisioned("dev-second").unwrap());
     assert_eq!(count("locations"), locations, "the location must roll back");
     assert_eq!(

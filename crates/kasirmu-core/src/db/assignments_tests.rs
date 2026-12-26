@@ -1983,7 +1983,7 @@ fn list_assignments_map_on_an_empty_table_is_empty() {
     let store = Store::new(&conn);
     let (map, corrupt) = store.list_assignments_map_with_corrupt().unwrap();
     assert!(map.is_empty());
-    assert!(corrupt.is_empty());
+    assert_eq!(corrupt, Vec::<String>::new());
     assert!(store.list_assignments_map().unwrap().is_empty());
 }
 

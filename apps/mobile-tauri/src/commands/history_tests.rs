@@ -731,7 +731,7 @@ async fn known_hazard_daily_totals_count_voided_sales_as_revenue() {
 /// `chrono::Utc::now()`, and a now-created row satisfies the offset predicate
 /// and the bare predicate at once because both sides of each shift together:
 /// structurally blind, in whichever door runs it. The second blindness is
-/// `tz_modifier` (crates/kasirmu-core/src/db/reports/datetime.rs:138 to :156), which
+/// `tz_modifier` (crates/kasirmu-core/src/db/reports/datetime.rs:87 to :105), which
 /// reads the offset from the `locations` table of whichever database it is
 /// handed and falls back to `+00:00` for anything unparseable — a name neither
 /// an `±HH:MM` offset nor a zone `crate::timezone` knows, which excludes the

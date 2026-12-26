@@ -522,18 +522,18 @@ async fn cloud_health_reports_the_security_posture_and_its_waivers() {
     full.admin_key = Some("test-admin-key".into());
     full.allow_open_mint = false;
     let json = health_json(test_app_with(full)).await;
-    assert_eq!(json["posture_ok"], true);
-    assert_eq!(json["open_mint_waived"], false);
-    assert_eq!(json["rls_unenforced_waived"], false);
+    assert_eq!(json["posture_ok"].as_bool(), Some(true));
+    assert_eq!(json["open_mint_waived"].as_bool(), Some(false));
+    assert_eq!(json["rls_unenforced_waived"].as_bool(), Some(false));
 
     // Both waivers active (test_config boots without an admin key, so the
     // open-mint waiver is the realistic dev shape).
     let mut waived = test_config();
     waived.allow_rls_unenforced = true;
     let json = health_json(test_app_with(waived)).await;
-    assert_eq!(json["posture_ok"], false);
-    assert_eq!(json["open_mint_waived"], true);
-    assert_eq!(json["rls_unenforced_waived"], true);
+    assert_eq!(json["posture_ok"].as_bool(), Some(false));
+    assert_eq!(json["open_mint_waived"].as_bool(), Some(true));
+    assert_eq!(json["rls_unenforced_waived"].as_bool(), Some(true));
     // The database verdict is a separate question and stays independent.
     assert_eq!(json["rls_posture"], "not_applicable");
 }
@@ -556,7 +556,7 @@ async fn cloud_health_distinguishes_a_malformed_master_key_from_an_absent_one() 
     absent.master_key_posture = config::MasterKeyPosture::Absent;
     let json = health_json(test_app_with(absent)).await;
     assert_eq!(json["master_key_posture"], "absent");
-    assert_eq!(json["posture_ok"], true);
+    assert_eq!(json["posture_ok"].as_bool(), Some(true));
 
     // Malformed: present but unusable. Never the full posture.
     let mut malformed = test_config();
@@ -569,14 +569,15 @@ async fn cloud_health_distinguishes_a_malformed_master_key_from_an_absent_one() 
         "the two states must not read the same"
     );
     assert_eq!(
-        json["posture_ok"], false,
+        json["posture_ok"].as_bool(),
+        Some(false),
         "a malformed master key is a posture failure"
     );
 
     // And every waiver is off in both: the difference above is the master key
     // alone, not a second weakened control.
-    assert_eq!(json["open_mint_waived"], false);
-    assert_eq!(json["rls_unenforced_waived"], false);
+    assert_eq!(json["open_mint_waived"].as_bool(), Some(false));
+    assert_eq!(json["rls_unenforced_waived"].as_bool(), Some(false));
 }
 
 #[tokio::test]

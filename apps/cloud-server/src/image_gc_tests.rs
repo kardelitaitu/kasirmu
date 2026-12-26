@@ -243,8 +243,11 @@ async fn gc_cycle_survives_an_undeletable_file() {
 // without the `pg-tests` feature, loud failure with it when the
 // resource is unreachable.
 
+/// Env var naming the Postgres test database (see the skip pattern above).
+const OZ_TEST_PG_URL_ENV: &str = "OZ_TEST_PG_URL";
+
 async fn pg_pool() -> Option<deadpool_postgres::Pool> {
-    let url = std::env::var("OZ_TEST_PG_URL")
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
     match crate::db::DbPool::connect_postgres(&url, false, 4, true).await {
         Ok(crate::db::DbPool::Postgres(p)) => Some(p),

@@ -39,9 +39,7 @@ const GC_INTERVAL_SECS: u64 = 3600; // 1 hour
 /// the file was already gone (not an error) or the delete failed (warned).
 fn delete_image_file(hash: &str, image_dir: &Path) -> Option<i64> {
     let path = image_dir.join(format!("{hash}.webp"));
-    let size = std::fs::metadata(&path)
-        .map(|m| m.len() as i64)
-        .unwrap_or(0);
+    let size = std::fs::metadata(&path).map_or(0, |m| m.len() as i64);
     match std::fs::remove_file(&path) {
         Ok(()) => Some(size),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {

@@ -109,23 +109,39 @@ function stem(w) {
 
 const MUST_INDEX = ['pause', 'resume', 'specta', 'envelope', 'quota', 'sideload', 'refund', 'bindings', 'dmg'];
 
-function bodyKeywords(rel, text, title, headings, cls) {
-  const k = keywordK(cls, text.split('\n').length);
-  if (!k) return null;
+// Stems already carried by path/title/headings: body keywords are the
+// NOVEL terms only, so these never spend a keyword slot.
+function knownStems(rel, title, headings) {
   const known = new Set();
   for (const s of [rel, title, ...headings]) {
     for (const w of s.toLowerCase().match(/[a-z][a-z0-9]*/g) ?? []) known.add(stem(w));
   }
-  // Strip frontmatter, fenced code, HTML comments, URLs, link targets.
+  return known;
+}
+
+// Strip frontmatter, fenced code, HTML comments, URLs, link targets.
+function stripBodyForKeywords(text) {
   let body = text.replace(/^---\n[\s\S]*?\n---\n/, '');
   body = body.replace(/```[\s\S]*?```/g, ' ');
   body = body.replace(/<!--[\s\S]*?-->/g, ' ');
   body = body.replace(/https?:\/\/\S+/g, ' ');
   body = body.replace(/\]\([^)]*\)/g, ']');
-  const counts = new Map(); // stem -> {n, forms: Map surface->n}
+  return body;
+}
+
+// Short words and stopwords never count; digit-bearing tokens are
+// hashes/ids, except v2-style version tokens, which are searchable.
+function isCountableKeywordWord(w) {
+  if ((w.length < 3 && !/^v\d+$/.test(w)) || STOPWORDS.has(w)) return false;
+  if (/\d/.test(w) && !/^v\d+$/.test(w)) return false;
+  return true;
+}
+
+// Count novel body stems: stem -> {n, forms: Map surface->n}.
+function countBodyStems(body, known) {
+  const counts = new Map();
   for (const w of body.toLowerCase().match(/[a-z][a-z0-9]*/g) ?? []) {
-    if ((w.length < 3 && !/^v\d+$/.test(w)) || STOPWORDS.has(w)) continue;
-    if (/\d/.test(w) && !/^v\d+$/.test(w)) continue; // hashes/ids; v2-style version tokens are searchable
+    if (!isCountableKeywordWord(w)) continue;
     const s = stem(w);
     if (known.has(s)) continue;
     let e = counts.get(s);
@@ -133,16 +149,26 @@ function bodyKeywords(rel, text, title, headings, cls) {
     e.n += 1;
     e.forms.set(w, (e.forms.get(w) ?? 0) + 1);
   }
-  const ranked = [...counts.entries()]
+  return counts;
+}
+
+// Top-k stems by tf (tf>=2), each rendered as its most frequent
+// surface form.
+function rankedKeywordForms(counts, k) {
+  return [...counts.entries()]
     .filter(([, e]) => e.n >= 2)
     .sort((a, b) => b[1].n - a[1].n || (a[0] < b[0] ? -1 : 1))
     .slice(0, k)
     .map(([, e]) => [...e.forms.entries()].sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1))[0][0]);
-  // Must-index curated domain terms (2026-12-25 retrieval harvest):
-  // pause/resume/specta/envelope sat below K or tf>=2 in their canonical
-  // docs, so synonym mates (jeda/lanjutkan) never seeded -- zero hits in
-  // every class. Curated terms present in body bypass K/tf (beyond K, no
-  // displacement), which also seeds their synonym groups.
+}
+
+// Must-index curated domain terms (2026-12-25 retrieval harvest):
+// pause/resume/specta/envelope sat below K or tf>=2 in their canonical
+// docs, so synonym mates (jeda/lanjutkan) never seeded -- zero hits in
+// every class. Curated terms present in body bypass K/tf (beyond K, no
+// displacement), which also seeds their synonym groups. Version tokens
+// likewise always ride along.
+function appendCuratedKeywords(ranked, counts) {
   for (const term of MUST_INDEX) {
     // Exact surface form only: stem matching seeded 'bindings' into every
     // doc containing singular 'binding' (109 hits, 73 false). 2026-12-26.
@@ -151,6 +177,14 @@ function bodyKeywords(rel, text, title, headings, cls) {
   for (const s of counts.keys()) {
     if (/^v\d+$/.test(s) && !ranked.includes(s)) ranked.push(s);
   }
+}
+
+function bodyKeywords(rel, text, title, headings, cls) {
+  const k = keywordK(cls, text.split('\n').length);
+  if (!k) return null;
+  const counts = countBodyStems(stripBodyForKeywords(text), knownStems(rel, title, headings));
+  const ranked = rankedKeywordForms(counts, k);
+  appendCuratedKeywords(ranked, counts);
   ranked.sort();
   return ranked.length ? ranked.join(' ') : null;
 }

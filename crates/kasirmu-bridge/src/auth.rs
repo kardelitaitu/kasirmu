@@ -368,7 +368,7 @@ pub fn insert_session_at(
 ///
 /// * the refusal is uniform in *cost*, not only in wording — an unknown or
 ///   deactivated account still runs one argon2id verification, against
-///   [`DUMMY_PIN_HASH`], so the door cannot be timed to enumerate usernames;
+///   `DUMMY_PIN_HASH`, so the door cannot be timed to enumerate usernames;
 /// * the device id that rate limiting and the audit row use is the server's own
 ///   answer ([`crate::health::get_device_id`] or an id already registered to
 ///   this account), never a string the caller chose. A presented id the account

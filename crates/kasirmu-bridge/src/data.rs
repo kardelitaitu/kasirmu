@@ -1404,7 +1404,7 @@ pub async fn import_data(
     })
 }
 
-/// Session-scoped variant of [`get_backup_status`].
+/// Session-scoped variant of `get_backup_status`.
 pub async fn get_backup_status_scoped(
     ctx: &BridgeCtx<'_>,
     session_token: &str,
@@ -1419,7 +1419,7 @@ pub async fn get_backup_status_scoped(
     backup_status_direct(db_path).await
 }
 
-/// Session-scoped variant of [`create_backup`].
+/// Session-scoped variant of `create_backup`.
 pub async fn create_backup_scoped(
     ctx: &BridgeCtx<'_>,
     session_token: &str,

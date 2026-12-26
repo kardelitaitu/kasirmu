@@ -69,7 +69,12 @@ pub fn is_known_zone(tz_name: &str) -> bool {
 /// lookup is sufficient; future zones extend this match.
 pub fn offset_for_zone(tz_name: &str) -> FixedOffset {
     match tz_name.to_ascii_lowercase().as_str() {
-        "" | "utc" | "gmt" => {
+        // London/Lisbon sit in this arm rather than a second `east_opt(0)`
+        // arm of their own (`match_same_arms`): they resolve at their
+        // STANDARD offset under the DST approximation below, and that
+        // standard offset is 00:00 — the same value, reached deliberately,
+        // not the unknown-zone fallback at the bottom of the match.
+        "" | "utc" | "gmt" | "europe/london" | "europe/lisbon" => {
             // SAFETY: 00:00 is a compile-time constant inside chrono's +/-23:59:59 range.
             FixedOffset::east_opt(0).unwrap()
         }
@@ -102,10 +107,6 @@ pub fn offset_for_zone(tz_name: &str) -> FixedOffset {
         "australia/auckland" => {
             // SAFETY: +12:00 is a compile-time constant inside chrono's +/-23:59:59 range.
             FixedOffset::east_opt(12 * 3600).unwrap()
-        }
-        "europe/london" | "europe/lisbon" => {
-            // SAFETY: 00:00 is a compile-time constant inside chrono's +/-23:59:59 range.
-            FixedOffset::east_opt(0).unwrap()
         }
         "europe/berlin" | "europe/paris" | "europe/rome" | "europe/madrid" | "europe/amsterdam" => {
             // SAFETY: +01:00 is a compile-time constant inside chrono's +/-23:59:59 range.

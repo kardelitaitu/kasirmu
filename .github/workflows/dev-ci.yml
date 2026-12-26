@@ -2633,6 +2633,13 @@ jobs:
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
+      # `.cargo/config.toml` sets rustc-wrapper = "sccache" for the whole
+      # workspace, so cargo deny's `cargo metadata` dies without the wrapper
+      # on PATH ("could not execute process `sccache ...`", measured on this
+      # job's first run with the Trivy steps restored: cargo-deny failed,
+      # every later scan step skipped, and the if: always() SARIF upload
+      # then failed on the missing reports).
+      - uses: mozilla/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
       - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2
         with:
           tool: cargo-deny

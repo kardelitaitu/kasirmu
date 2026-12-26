@@ -1151,7 +1151,7 @@ fn count_line_quantities_are_refused_by_name_and_not_stored() {
     for (line, field) in cases {
         assert_eq!(wave2_field(s.add_count_line(&line).unwrap_err()), field);
     }
-    assert!(s.get_count_lines("c-qty").unwrap().is_empty());
+    assert_eq!(s.get_count_lines("c-qty").unwrap(), Vec::new());
 
     s.add_count_line(&wave2_line("l-ok", "c-qty", "SKU", 10, Some(8), -2))
         .unwrap();
@@ -1276,7 +1276,7 @@ fn complete_refusals_roll_back_the_claim() {
         StockCountStatus::InProgress,
         "the completion claim must roll back with the refusal"
     );
-    assert!(s.list_stock_adjustments().unwrap().is_empty());
+    assert_eq!(s.list_stock_adjustments().unwrap(), Vec::new());
 }
 
 /// A corrupt stored line (difference disagreeing with its quantities,
@@ -1495,7 +1495,7 @@ fn complete_rolls_back_everything_when_the_adjustment_write_fails() {
         )
         .unwrap();
     assert_eq!(qty, 10, "stock must not move when completion rolls back");
-    assert!(s.list_stock_adjustments().unwrap().is_empty());
+    assert_eq!(s.list_stock_adjustments().unwrap(), Vec::new());
     assert!(
         conn.is_autocommit(),
         "no dangling transaction may be left behind"
@@ -1660,7 +1660,7 @@ fn count_write_failures_leave_prior_state() {
             .unwrap_err(),
         CoreError::Db(_)
     ));
-    assert!(s.get_count_lines("c-write").unwrap().is_empty());
+    assert_eq!(s.get_count_lines("c-write").unwrap(), Vec::new());
     conn.execute_batch("DROP TRIGGER wave2_fail_line_insert;")
         .unwrap();
     s.add_count_line(&wave2_line("l-write", "c-write", "SKU", 10, Some(8), -2))

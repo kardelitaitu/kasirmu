@@ -132,13 +132,36 @@ function selfTest() {
   return fail ? 1 : 0;
 }
 
+function parseArgs(argv) {
+  const arg = (name) => { const i = argv.indexOf(name); return i >= 0 ? argv[i + 1] : undefined; };
+  const sinceRaw = arg('--since-days');
+  return {
+    submit: argv.includes('--submit'),
+    dist: arg('--dist') ?? 'dist',
+    sinceRaw,
+    sinceDays: sinceRaw == null ? undefined : Number(sinceRaw),
+  };
+}
+
+async function submitPayloads(bodies) {
+  for (const body of bodies) {
+    const res = await fetch(ENDPOINT, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json; charset=utf-8' },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(15_000),
+    });
+    // 200 accepted, 202 accepted-pending-key-validation; anything else is
+    // a real refusal (400/403/422/429) the caller should see.
+    console.log(`indexnow: POST ${body.urlList.length} URL(s) -> ${res.status}`);
+    if (res.status !== 200 && res.status !== 202) return 1;
+  }
+  return 0;
+}
+
 async function main(argv) {
   if (argv.includes('--self-test')) return selfTest();
-  const submit = argv.includes('--submit');
-  const arg = (name) => { const i = argv.indexOf(name); return i >= 0 ? argv[i + 1] : undefined; };
-  const dist = arg('--dist') ?? 'dist';
-  const sinceRaw = arg('--since-days');
-  const sinceDays = sinceRaw == null ? undefined : Number(sinceRaw);
+  const { submit, dist, sinceRaw, sinceDays } = parseArgs(argv);
   if (sinceDays !== undefined && !(sinceDays >= 0)) {
     console.error(`indexnow: --since-days must be a non-negative number, got ${sinceRaw}`);
     return 1;
@@ -161,19 +184,7 @@ async function main(argv) {
   urls.slice(0, 5).forEach((u) => console.log(`  ${u}`));
   if (urls.length > 5) console.log(`  … and ${urls.length - 5} more`);
   if (!submit || !urls.length) return 0;
-  for (const body of bodies) {
-    const res = await fetch(ENDPOINT, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json; charset=utf-8' },
-      body: JSON.stringify(body),
-      signal: AbortSignal.timeout(15_000),
-    });
-    // 200 accepted, 202 accepted-pending-key-validation; anything else is
-    // a real refusal (400/403/422/429) the caller should see.
-    console.log(`indexnow: POST ${body.urlList.length} URL(s) -> ${res.status}`);
-    if (res.status !== 200 && res.status !== 202) return 1;
-  }
-  return 0;
+  return submitPayloads(bodies);
 }
 
 if (invokedAsMain(process.argv[1], import.meta.url)) {

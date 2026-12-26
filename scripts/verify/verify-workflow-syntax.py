@@ -251,7 +251,6 @@ def credential_problems(doc) -> list:
     secret ambient for the whole job instead of scoped to the step that
     spends it. Both widen a compromised build step into credential theft.
     """
-    import re
     problems = []
     jobs = doc.get("jobs") or {}
     workflow_secrets = _secret_refs(doc.get("env") or {})
@@ -265,41 +264,59 @@ def credential_problems(doc) -> list:
         if not secrets:
             continue
         for st in steps:
-            uses = str(st.get("uses") or "")
-            run = st.get("run") if isinstance(st.get("run"), str) else ""
-            name = str(st.get("name") or uses or "?")
-            if uses.startswith("actions/checkout@"):
-                with_ = st.get("with") or {}
-                if with_.get("persist-credentials") is not False:
-                    problems.append(
-                        f"job {job_id!r} holds secret(s) but its checkout "
-                        "does not set persist-credentials: false")
-            if "GITHUB_ENV" in run and (">>" in run or "Out-File" in run):
-                # Only assignment-shaped text on echo/Out-File lines counts:
-                # a comment mentioning GITHUB_ENV beside an export is not a
-                # job-wide secret export.
-                write_lines = "\n".join(
-                    line for line in run.splitlines()
-                    if "echo" in line or "Out-File" in line)
-                for var in re.findall(r"([A-Z][A-Z0-9_]{2,})\s*(?:<<|=)", write_lines):
-                    if any(k in var for k in ("KEY", "PASSWORD", "CERTIFICATE",
-                                              "TOKEN", "SECRET")) and not var.endswith(
-                            ("_PATH", "_ID", "_THUMBPRINT", "_FILE")):
-                        problems.append(
-                            f"job {job_id!r} step {name!r} exports {var} "
-                            "through GITHUB_ENV: scope secrets to step env")
-            for line in run.splitlines():
-                if "cargo install" in line and "--version" not in line:
-                    problems.append(
-                        f"job {job_id!r} step {name!r} floats a cargo "
-                        f"install: {line.strip()!r}")
-            if "@latest" in run:
-                problems.append(f"job {job_id!r} step {name!r} installs a "
-                                "floating @latest tool")
-            if "npm ci" in run and "--ignore-scripts" not in run:
-                problems.append(
-                    f"job {job_id!r} step {name!r} runs npm ci with install "
-                    "scripts enabled in a credentialed job")
+            problems.extend(_credential_step_problems(job_id, st))
+    return problems
+
+
+def _github_env_problems(job_id, name, run) -> list:
+    """Secret-shaped vars a step writes to GITHUB_ENV (ambient for every
+    later step in the job)."""
+    import re
+    problems = []
+    if "GITHUB_ENV" not in run or (">>" not in run and "Out-File" not in run):
+        return problems
+    # Only assignment-shaped text on echo/Out-File lines counts:
+    # a comment mentioning GITHUB_ENV beside an export is not a
+    # job-wide secret export.
+    write_lines = "\n".join(
+        line for line in run.splitlines()
+        if "echo" in line or "Out-File" in line)
+    for var in re.findall(r"([A-Z][A-Z0-9_]{2,})\s*(?:<<|=)", write_lines):
+        if any(k in var for k in ("KEY", "PASSWORD", "CERTIFICATE",
+                                  "TOKEN", "SECRET")) and not var.endswith(
+                ("_PATH", "_ID", "_THUMBPRINT", "_FILE")):
+            problems.append(
+                f"job {job_id!r} step {name!r} exports {var} "
+                "through GITHUB_ENV: scope secrets to step env")
+    return problems
+
+
+def _credential_step_problems(job_id, st) -> list:
+    """One step of a credentialed job: checkout persistence, GITHUB_ENV
+    secret exports, floating tool installs, npm install scripts."""
+    problems = []
+    uses = str(st.get("uses") or "")
+    run = st.get("run") if isinstance(st.get("run"), str) else ""
+    name = str(st.get("name") or uses or "?")
+    if uses.startswith("actions/checkout@"):
+        with_ = st.get("with") or {}
+        if with_.get("persist-credentials") is not False:
+            problems.append(
+                f"job {job_id!r} holds secret(s) but its checkout "
+                "does not set persist-credentials: false")
+    problems.extend(_github_env_problems(job_id, name, run))
+    for line in run.splitlines():
+        if "cargo install" in line and "--version" not in line:
+            problems.append(
+                f"job {job_id!r} step {name!r} floats a cargo "
+                f"install: {line.strip()!r}")
+    if "@latest" in run:
+        problems.append(f"job {job_id!r} step {name!r} installs a "
+                        "floating @latest tool")
+    if "npm ci" in run and "--ignore-scripts" not in run:
+        problems.append(
+            f"job {job_id!r} step {name!r} runs npm ci with install "
+            "scripts enabled in a credentialed job")
     return problems
 
 

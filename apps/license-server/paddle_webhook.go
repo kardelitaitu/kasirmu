@@ -691,86 +691,107 @@ func handlePaddleWebhook(app core.App) func(e *core.RequestEvent) error {
 			return e.JSON(http.StatusOK, payload)
 		}
 
-		switch ev.EventType {
-		case "subscription.created", "subscription.activated", "subscription.trialing":
-			if err := paddleProvision(app, ev, ev.EventType == "subscription.created"); err != nil {
-				log.Printf("paddle webhook: %s failed for event=%s: %v", ev.EventType, ev.EventID, err)
-				return e.JSON(http.StatusInternalServerError, map[string]any{
-					"error": "provisioning failed",
-				})
-			}
-			return acknowledge(map[string]any{"status": "ok"})
+		return dispatchPaddleEvent(app, e, ev, acknowledge)
+	}
+}
 
-		case "subscription.updated":
-			if err := paddleUpdate(app, ev); err != nil {
-				log.Printf("paddle webhook: subscription.updated failed for event=%s: %v", ev.EventID, err)
-				return e.JSON(http.StatusInternalServerError, map[string]any{
-					"error": "update failed",
-				})
-			}
-			return acknowledge(map[string]any{"status": "ok"})
-
-		case "subscription.canceled", "subscription.paused", "subscription.past_due":
-			if err := paddleSetGrace(app, ev); err != nil {
-				log.Printf("paddle webhook: %s failed for event=%s: %v", ev.EventType, ev.EventID, err)
-				return e.JSON(http.StatusInternalServerError, map[string]any{
-					"error": "update failed",
-				})
-			}
-			return acknowledge(map[string]any{"status": "ok"})
-
-		case "subscription.resumed":
-			if err := paddleResume(app, ev); err != nil {
-				log.Printf("paddle webhook: subscription.resumed failed for event=%s: %v", ev.EventID, err)
-				return e.JSON(http.StatusInternalServerError, map[string]any{
-					"error": "update failed",
-				})
-			}
-			return acknowledge(map[string]any{"status": "ok"})
-
-		case "transaction.completed", "transaction.payment_failed":
-			// Record revenue for completed transactions (skip payment_failed).
-			if ev.EventType == "transaction.completed" {
-				paddleCaptureRevenue(app, ev)
-			}
-			log.Printf("paddle webhook: %s event=%s acknowledged", ev.EventType, ev.EventID)
-			return acknowledge(map[string]any{"status": "ok"})
-
-		case "transaction.revoked", "transaction.refunded":
-			// A revoked / refunded transaction claws back previously captured
-			// gross — downgrade entitlement to grace first (a failure here
-			// answers 500 so Paddle retries; both steps are idempotent),
-			// then record the adjustment so the dashboard can show it.
-			if err := paddleDowngradeForTransaction(app, ev); err != nil {
-				log.Printf("paddle webhook: %s downgrade failed for event=%s: %v", ev.EventType, ev.EventID, err)
-				return e.JSON(http.StatusInternalServerError, map[string]any{
-					"error": "update failed",
-				})
-			}
-			paddleCaptureAdjustment(app, ev, "refund")
-			log.Printf("paddle webhook: %s event=%s acknowledged", ev.EventType, ev.EventID)
-			return acknowledge(map[string]any{"status": "ok"})
-
-		case "subscription.payment_refunded":
-			// Paddle sends this when a subscription payment is refunded.
-			// Downgrade entitlement to grace first (500 on failure so
-			// Paddle retries), then record the revenue adjustment.
-			if err := paddleDowngradeForSubscriptionRefund(app, ev); err != nil {
-				log.Printf("paddle webhook: subscription.payment_refunded downgrade failed for event=%s: %v", ev.EventID, err)
-				return e.JSON(http.StatusInternalServerError, map[string]any{
-					"error": "update failed",
-				})
-			}
-			paddleSubscriptionRefundAdjustment(app, ev)
-			log.Printf("paddle webhook: %s event=%s acknowledged", ev.EventType, ev.EventID)
-			return acknowledge(map[string]any{"status": "ok"})
-
-		default:
-			// customer.*, address.*, discount.*, etc. — acknowledge so
-			// Paddle doesn't retry events we deliberately don't process.
-			log.Printf("paddle webhook: event_type=%s event=%s acknowledged", ev.EventType, ev.EventID)
-			return acknowledge(map[string]any{"status": "ok"})
+// dispatchPaddleEvent routes a verified, non-duplicate event to its
+// handler. acknowledge is the handler's only recording 200 path; a
+// failure answers 500 without recording so Paddle retries.
+func dispatchPaddleEvent(app core.App, e *core.RequestEvent, ev paddleEvent, acknowledge func(map[string]any) error) error {
+	switch ev.EventType {
+	case "subscription.created", "subscription.activated", "subscription.trialing":
+		if err := paddleProvision(app, ev, ev.EventType == "subscription.created"); err != nil {
+			log.Printf("paddle webhook: %s failed for event=%s: %v", ev.EventType, ev.EventID, err)
+			return e.JSON(http.StatusInternalServerError, map[string]any{
+				"error": "provisioning failed",
+			})
 		}
+		return acknowledge(map[string]any{"status": "ok"})
+
+	case "subscription.updated":
+		if err := paddleUpdate(app, ev); err != nil {
+			log.Printf("paddle webhook: subscription.updated failed for event=%s: %v", ev.EventID, err)
+			return e.JSON(http.StatusInternalServerError, map[string]any{
+				"error": "update failed",
+			})
+		}
+		return acknowledge(map[string]any{"status": "ok"})
+
+	case "subscription.canceled", "subscription.paused", "subscription.past_due":
+		if err := paddleSetGrace(app, ev); err != nil {
+			log.Printf("paddle webhook: %s failed for event=%s: %v", ev.EventType, ev.EventID, err)
+			return e.JSON(http.StatusInternalServerError, map[string]any{
+				"error": "update failed",
+			})
+		}
+		return acknowledge(map[string]any{"status": "ok"})
+
+	case "subscription.resumed":
+		if err := paddleResume(app, ev); err != nil {
+			log.Printf("paddle webhook: subscription.resumed failed for event=%s: %v", ev.EventID, err)
+			return e.JSON(http.StatusInternalServerError, map[string]any{
+				"error": "update failed",
+			})
+		}
+		return acknowledge(map[string]any{"status": "ok"})
+
+	case "transaction.completed", "transaction.payment_failed",
+		"transaction.revoked", "transaction.refunded":
+		return handlePaddleTransactionEvent(app, e, ev, acknowledge)
+
+	case "subscription.payment_refunded":
+		// Paddle sends this when a subscription payment is refunded.
+		// Downgrade entitlement to grace first (500 on failure so
+		// Paddle retries), then record the revenue adjustment.
+		if err := paddleDowngradeForSubscriptionRefund(app, ev); err != nil {
+			log.Printf("paddle webhook: subscription.payment_refunded downgrade failed for event=%s: %v", ev.EventID, err)
+			return e.JSON(http.StatusInternalServerError, map[string]any{
+				"error": "update failed",
+			})
+		}
+		paddleSubscriptionRefundAdjustment(app, ev)
+		log.Printf("paddle webhook: %s event=%s acknowledged", ev.EventType, ev.EventID)
+		return acknowledge(map[string]any{"status": "ok"})
+
+	default:
+		// customer.*, address.*, discount.*, etc. — acknowledge so
+		// Paddle doesn't retry events we deliberately don't process.
+		log.Printf("paddle webhook: event_type=%s event=%s acknowledged", ev.EventType, ev.EventID)
+		return acknowledge(map[string]any{"status": "ok"})
+	}
+}
+
+// handlePaddleTransactionEvent handles the transaction.* events:
+// completed/payment_failed are acknowledged (revenue captured for
+// completed), revoked/refunded downgrade entitlement to grace and
+// record the revenue adjustment.
+func handlePaddleTransactionEvent(app core.App, e *core.RequestEvent, ev paddleEvent, acknowledge func(map[string]any) error) error {
+	switch ev.EventType {
+	case "transaction.completed", "transaction.payment_failed":
+		// Record revenue for completed transactions (skip payment_failed).
+		if ev.EventType == "transaction.completed" {
+			paddleCaptureRevenue(app, ev)
+		}
+		log.Printf("paddle webhook: %s event=%s acknowledged", ev.EventType, ev.EventID)
+		return acknowledge(map[string]any{"status": "ok"})
+
+	case "transaction.revoked", "transaction.refunded":
+		// A revoked / refunded transaction claws back previously captured
+		// gross — downgrade entitlement to grace first (a failure here
+		// answers 500 so Paddle retries; both steps are idempotent),
+		// then record the adjustment so the dashboard can show it.
+		if err := paddleDowngradeForTransaction(app, ev); err != nil {
+			log.Printf("paddle webhook: %s downgrade failed for event=%s: %v", ev.EventType, ev.EventID, err)
+			return e.JSON(http.StatusInternalServerError, map[string]any{
+				"error": "update failed",
+			})
+		}
+		paddleCaptureAdjustment(app, ev, "refund")
+		log.Printf("paddle webhook: %s event=%s acknowledged", ev.EventType, ev.EventID)
+		return acknowledge(map[string]any{"status": "ok"})
+	default:
+		return acknowledge(map[string]any{"status": "ok"})
 	}
 }
 

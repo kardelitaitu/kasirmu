@@ -332,7 +332,7 @@ fn effective_caller_role(
 /// `sales:refund` (or `staff:manage_roles` itself) and hand it to an accomplice:
 /// a privilege escalation one write deep. The rule below is the one the
 /// assignment gate already applies to the role a USER may be given
-/// ([`role_grants_subset_of_caller`]): write only what you hold.
+/// (`role_grants_subset_of_caller`): write only what you hold.
 ///
 /// The comparison is against the REQUESTED final set, never against what the
 /// role currently carries, so removing a key is always allowed — including a key
@@ -342,7 +342,7 @@ fn effective_caller_role(
 ///
 /// The builtin Owner is exempt: it is the one org-global role whose seed is `*`,
 /// derived from `builtin_roles::OWNER` — the same constant the last-owner guard
-/// and [`is_org_global_caller`] already read, never a new name list. Admin is
+/// and `is_org_global_caller` already read, never a new name list. Admin is
 /// deliberately NOT exempt: its grant list is finite, and the ceiling is
 /// "what the author holds", not "what an org-global caller is". An unresolvable
 /// caller holds nothing, so every non-empty request is refused (fail closed).
@@ -567,7 +567,7 @@ pub(crate) fn staff_within_reach(
 /// `branches_all`, or author a scope wider than their own.
 ///
 /// Arms, in order:
-/// - **org-global caller** (Owner/Admin, [`is_org_global_caller`]) → allowed;
+/// - **org-global caller** (Owner/Admin, `is_org_global_caller`) → allowed;
 ///   this is the path every existing legit flow takes.
 /// - **caller with no assignment row** → allowed: spec 0048 ruling 5 keeps a
 ///   row-less legacy user outside the scope contest (a corrupt row is refused,

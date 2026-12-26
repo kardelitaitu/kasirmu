@@ -53,7 +53,7 @@ expected for this download — but only bypass it for a file whose checksum
 matched above and that came from the download page or GitHub Releases.
 To open it the first time, Control-click (right-click) **kasir.mu** in
 **Applications**, choose **Open**, and confirm **Open**. If macOS still
-blocks it, go to **System Settings → Privacy & Security**, scroll to the
+blocks it, open **System Settings**, go to **Privacy & Security**, scroll to the
 message about kasir.mu, and choose **Open Anyway**.
 
 **Windows** — coming soon. There is no Windows installer to download yet.

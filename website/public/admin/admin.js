@@ -83,7 +83,7 @@ var flashMessage;
 /** @type {(fetchImpl: typeof fetch | undefined, url: string, opts?: RequestInit, timeoutMs?: number) => Promise<Response>} */
 var fetchWithTimeout;
 /** @type {(fetchImpl: typeof fetch | undefined) => Promise<string|null>} */
-var serverLogout;
+var serverLogout = /** @type {any} */ (window).serverLogout;
 /** @type {(btns: ArrayLike<HTMLElement>, activeBtn: HTMLElement | null | undefined) => void} */
 var setNavActive;
 /** @type {(status: number) => boolean} */
