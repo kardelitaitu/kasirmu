@@ -16451,7 +16451,7 @@
    "path": "docs/records/campaigns/testing-coverage-campaign-2026-12-26.md",
    "class": "records",
    "title": "Testing lane — the coverage campaign of 2026-12-25/26",
-   "lines": 5696,
+   "lines": 5732,
    "headings": [
     "Testing lane — the coverage campaign of 2026-12-25/26",
     "2026-12-26 — Testing lane: grader defects, four red pins, UI ratchet, seven floors, and a red HEAD repaired",
@@ -16541,7 +16541,8 @@
     "Round 95 — the pre-login organization picker",
     "Round 96 — the stock-counts router, and the history view that cannot render",
     "Round 97 — LAN peer enrolment: the guards a frozen mock had made unreachable",
-    "Round 98 — the topology right-click menu, shape by shape"
+    "Round 98 — the topology right-click menu, shape by shape",
+    "Round 99 — the retail cart's keyboard handle, and the assignment matrix as a whole"
    ],
    "keywords": "bindings both cabang case file functions harga inventory jeda kuota lanjutkan lines lokasi opname outlet pause pelanggan pembayaran quota refund resume retur row run sinkronisasi specta src stok struk toko v8"
   },

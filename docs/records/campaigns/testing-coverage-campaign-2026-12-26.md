@@ -5693,3 +5693,39 @@ topologyContextMenu.tsx:89 is 'if (items.length === 0) return;'. The menu always
 ### Verification
 
 15/15 green; UI typecheck at the standing 26 production errors; ESLint clean (one jsx-a11y/no-static-element-interactions hit on the test's canvas wrapper was fixed with role="presentation", matching the app's own backdrops). Nothing pushed.
+
+## Round 99 — the retail cart's keyboard handle, and the assignment matrix as a whole
+
+Round 98's fresh board ranked two files by PERCENTAGE rather than mass, on the theory that a 74%-covered file carries more risk per statement than a 92% screen. Both are now at 100% statements and functions.
+
+| File | Statements | Functions | Branches |
+| --- | --- | --- | --- |
+| ui/src/features/retail/RetailCartPanel.tsx | 23/31 -> 31/31 | 14/14 | 66/87 -> 87/87 |
+| ui/src/features/staff/components/RoleAssignmentMatrix.tsx | 28/37 -> 37/37 | 20/28 -> 28/28 | 25/33 -> 33/33 |
+
+### RetailCartPanel — the drag was tested, the keyboard never was
+
+The cart's width separator is focusable (tabIndex 0, role=separator, aria-valuenow) and its ArrowLeft/ArrowRight handler was the ONLY dark statement block in the file: RetailPosScreen's interaction suite drives the MOUSE drag, so a keyboard user had no pinned behaviour at all. Nine cases added to ui/src/__tests__/RetailCartPanel.test.tsx:
+
+- the 20px step in each direction, then the two clamps (the 280px floor and half the viewport) — jsdom's innerWidth is 1024, so the cap is 512;
+- four keys that must do nothing, so the handle never swallows a page shortcut;
+- the advertised aria-valuenow/min/max, where aria-valuemax is the CLAMPED cap rather than the raw prop;
+- a legacy line with no name and no category: the SKU stands in for the display name, the modifier button name, the serial field name and the override target, and the remove payload carries '' for the missing fields with the optional keys ABSENT rather than undefined (the undo entry is JSON);
+- an em dash for a subtotal and for a grand total that is not known yet, and the IDR fallback for the tax row's currency;
+- the attached-customer badge: name, the detach button, the same badge without a handler offering no control, and no badge with no customer.
+
+Two more cases in a second pass closed the discount row (a minus-prefixed amount, and the row staying hidden when a percent came back with no amount), the hold/resume relabel, the undo bar's exiting class, and the optional-field spreads on the qty-decrease path. The hold case's first draft mounted an EMPTY cart, which renders the empty state and therefore no footer at all — the resume affordance only exists with lines; that is recorded as a ceiling rather than faked.
+
+### RoleAssignmentMatrix — no own suite existed
+
+This is the Assignment Access editor of the staff drawer (ADR #35 D5, ADR #47). Its only reachability was through StaffManagementScreen, so what the drawer happened to click was all that ever ran: the icon switch had three of five arms dark (inventory, admin, unknown), both list toggles only ever ADDED (the filter arm that removes an id had never run), and the legal-entity picker had never been rendered. NEW ui/src/__tests__/roleAssignmentMatrix.test.tsx (17 cases) mounts the component with a REAL useState form, so every assertion is on the tree the toggle produced.
+
+- Global mode hides both dimensions but keeps the resource axis (it is orthogonal); restricting reveals them with All checked, and the radio pair cannot express both modes.
+- Branch and workspace dimensions: All hides the list, unchecking reveals it, a row adds and then removes its id, and re-checking All clears the list. An empty roster renders no checkbox group.
+- Five workspace rows each draw a DIFFERENT icon — the set of svg bodies has size five, which is what proves inventory/admin/default are not all falling through to one glyph.
+- Resource axis: three options; the required hint appears once the axis leaves organization and retires when an id is chosen; an empty roster explains itself instead of painting a blank picker; changing the axis CLEARS the id (a location id must never travel onto the entity axis).
+- The ADR #35 D6 gate is on the fieldset, so every control inside matches :disabled even though none sets its own attribute — the .disabled PROPERTY only reflects a control's own attribute, so the case asserts the inherited pseudo-class.
+
+### Verification
+
+47/47 on the cart suite, 17/17 on the matrix suite, 335/335 across screenExtraction + featureCommentPaths + errorPolicyCompliance; UI typecheck at the standing 26 production errors; ESLint clean. Committed 451019b1e.
