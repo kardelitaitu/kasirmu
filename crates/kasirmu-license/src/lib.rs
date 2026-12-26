@@ -191,7 +191,7 @@ fn extract_server_error(body: &str) -> String {
 // ── Request/Response types ──────────────────────────────────────────
 
 /// Request body for `POST /api/v1/license/activate`.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Clone, Serialize)]
 pub struct ActivateLicenseRequest {
     /// The license key purchased by the customer.
     pub key: String,
@@ -241,9 +241,23 @@ pub struct ActivateLicenseRequest {
     #[serde(skip_serializing, default)]
     pub api_key: Option<String>,
 }
+impl std::fmt::Debug for ActivateLicenseRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ActivateLicenseRequest")
+            .field("key", &"<redacted>")
+            .field("machine_id", &self.machine_id)
+            .field("email", &self.email)
+            .field("phone", &self.phone)
+            .field("trial_vertical", &self.trial_vertical)
+            .field("bundle_id", &self.bundle_id)
+            .field("hardware_fingerprint", &self.hardware_fingerprint)
+            .field("api_key", &"<redacted>")
+            .finish()
+    }
+}
 
 /// Response from `POST /api/v1/license/activate`.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Clone, Deserialize)]
 pub struct ActivateLicenseResponse {
     /// The signed subscription payload (JSON string).
     pub signed_payload: String,
@@ -256,9 +270,19 @@ pub struct ActivateLicenseResponse {
     #[serde(default)]
     pub api_key: String,
 }
+impl std::fmt::Debug for ActivateLicenseResponse {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ActivateLicenseResponse")
+            .field("signed_payload", &"<redacted>")
+            .field("signature", &"<redacted>")
+            .field("tenant_id", &self.tenant_id)
+            .field("api_key", &"<redacted>")
+            .finish()
+    }
+}
 
 /// Request body for `POST /api/v1/license/renew`.
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Serialize, Deserialize)]
 pub struct RenewLicenseRequest {
     /// The tenant ID.
     pub tenant_id: String,
@@ -283,6 +307,16 @@ pub struct RenewLicenseRequest {
     /// only ever ADD a refusal, never remove one.
     #[serde(default)]
     pub machine_id: String,
+}
+impl std::fmt::Debug for RenewLicenseRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RenewLicenseRequest")
+            .field("tenant_id", &self.tenant_id)
+            .field("api_key", &"<redacted>")
+            .field("key", &"<redacted>")
+            .field("machine_id", &self.machine_id)
+            .finish()
+    }
 }
 
 /// Response from `POST /api/v1/license/renew`.

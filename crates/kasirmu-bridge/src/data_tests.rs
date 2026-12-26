@@ -4516,3 +4516,25 @@ async fn import_data_lets_an_owner_create_a_new_owner_inactive() {
     assert_eq!(active, 0, "imported Owner lands inactive");
     assert_eq!(pin, "", "imported Owner has no usable credential");
 }
+
+#[test]
+fn data_password_args_debug_never_prints_password() {
+    let a = ExportDataArgs {
+        types: vec![],
+        password: "SECRETVALUE".into(),
+        output_path: "x".into(),
+        date_from: None,
+        date_to: None,
+    };
+    assert!(!format!("{a:?}").contains("SECRETVALUE"));
+    let b = ImportDataArgs {
+        file_path: "x".into(),
+        password: "SECRETVALUE".into(),
+    };
+    assert!(!format!("{b:?}").contains("SECRETVALUE"));
+    let c = ImportPreviewArgs {
+        file_path: "x".into(),
+        password: "SECRETVALUE".into(),
+    };
+    assert!(!format!("{c:?}").contains("SECRETVALUE"));
+}

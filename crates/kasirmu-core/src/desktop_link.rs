@@ -107,7 +107,7 @@ pub fn generate_pkce() -> Pkce {
 /// `issued` is always present, so a caller can tell a device that was linked but holds no
 /// credential — the sync service was unconfigured, unreachable, or refused the key — from one
 /// that got everything. A missing field parses as `None`, so an older server is still readable.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct TerminalCredential {
     /// Whether the sync service issued a credential.
@@ -118,6 +118,16 @@ pub struct TerminalCredential {
     pub device_secret: Option<String>,
     /// Why nothing was issued, when `issued` is false.
     pub reason: Option<String>,
+}
+impl std::fmt::Debug for TerminalCredential {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TerminalCredential")
+            .field("issued", &self.issued)
+            .field("terminal_id", &self.terminal_id)
+            .field("device_secret", &"<redacted>")
+            .field("reason", &self.reason)
+            .finish()
+    }
 }
 
 /// The account a device was linked to, as the licence server reports it.
@@ -422,10 +432,17 @@ pub const WEB_OTP_VERIFY_PATH: &str = "/api/v1/web/verify-otp";
 pub const WEB_LOGIN_PASSWORD_PATH: &str = "/api/v1/web/login";
 
 /// The session a completed email sign-in earned.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 pub struct WebSession {
     /// Bearer token for the `/web/*` surface.
     pub token: String,
+}
+impl std::fmt::Debug for WebSession {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WebSession")
+            .field("token", &"<redacted>")
+            .finish()
+    }
 }
 
 /// Asks the licence server to email a 6-digit sign-in code.

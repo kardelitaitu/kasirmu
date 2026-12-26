@@ -104,7 +104,7 @@ pub struct SyncSettingsDto {
 }
 
 /// Update sync settings.
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdateSyncSettingsArgs {
     /// Server Url.
@@ -113,6 +113,16 @@ pub struct UpdateSyncSettingsArgs {
     pub api_key: Option<String>,
     /// Enabled.
     pub enabled: bool,
+}
+
+impl std::fmt::Debug for UpdateSyncSettingsArgs {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("UpdateSyncSettingsArgs")
+            .field("server_url", &self.server_url)
+            .field("api_key", &self.api_key.as_ref().map(|_| "<redacted>"))
+            .field("enabled", &self.enabled)
+            .finish()
+    }
 }
 
 /// Reject a save that would claim sync is on while it cannot run: `enabled`
@@ -216,7 +226,7 @@ pub fn run_get_pg_sync_settings(conn: &Connection) -> Result<PgSyncSettingsDto, 
 }
 
 /// Update PG sync settings.
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdatePgSyncSettingsArgs {
     /// Whether PostgreSQL sync is enabled.
@@ -238,6 +248,20 @@ pub struct UpdatePgSyncSettingsArgs {
     /// field preserves the stored requirement instead of silently
     /// stripping TLS (mirror of the password handling above).
     pub require_tls: Option<bool>,
+}
+
+impl std::fmt::Debug for UpdatePgSyncSettingsArgs {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("UpdatePgSyncSettingsArgs")
+            .field("enabled", &self.enabled)
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .field("dbname", &self.dbname)
+            .field("user", &self.user)
+            .field("password", &self.password.as_ref().map(|_| "<redacted>"))
+            .field("require_tls", &self.require_tls)
+            .finish()
+    }
 }
 
 /// Reject an `enabled` PG sync save whose connection fields cannot work: the

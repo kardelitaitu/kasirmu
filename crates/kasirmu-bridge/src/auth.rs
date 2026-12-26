@@ -73,7 +73,7 @@ pub(crate) fn now_unix_secs() -> Option<i64> {
 use crate::picker;
 
 /// Arguments for the `staff_login` command.
-#[derive(Debug, Deserialize, specta::Type)]
+#[derive(Deserialize, specta::Type)]
 pub struct StaffLoginArgs {
     /// Staff username (case-sensitive).
     pub username: String,
@@ -90,6 +90,15 @@ pub struct StaffLoginArgs {
     /// brute-force from a single terminal stays bounded.
     #[serde(default)]
     pub device_id: Option<String>,
+}
+impl std::fmt::Debug for StaffLoginArgs {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StaffLoginArgs")
+            .field("username", &self.username)
+            .field("pin", &"<redacted>")
+            .field("device_id", &self.device_id)
+            .finish()
+    }
 }
 
 /// Result of a successful staff login.
@@ -293,7 +302,14 @@ pub fn insert_session_at(
     now_ts: i64,
     expires_at: Option<i64>,
 ) -> Result<String, BridgeError> {
-    let token = uuid::Uuid::now_v7().to_string();
+    // Wave 5: session tokens are bearer credentials, not identifiers.
+    // UUIDv7 embeds a millisecond timestamp and carries only ~62 random
+    // bits; two v4 UUIDs give 244 random bits with no structure to guess.
+    let token = format!(
+        "{}{}",
+        uuid::Uuid::new_v4().simple(),
+        uuid::Uuid::new_v4().simple()
+    );
 
     {
         let mut session_store = ctx
@@ -1213,11 +1229,17 @@ pub async fn verify_pin(
     let session = ctx.resolve_session(session_token)?;
     let db = ctx.lock_global().await;
     let store = Store::new(&db);
+    // Wave 5: key the limiter by username, the same bucket staff_login
+    // uses. Keying by user_id gave this door a second, independent
+    // allowance, doubling the achievable PIN guess rate across doors.
+    let user = store
+        .get_user(&session.user_id)?
+        .ok_or_else(|| BridgeError::Invalid("user not found".into()))?;
 
     // Record the attempt up front (same flow as staff_login: the counter
     // is cleared on success, failures stay counted).
     if let Err(retry_after) = store.record_login_attempt_scoped(
-        &session.user_id,
+        &user.username,
         None,
         kasirmu_core::db::staff::LoginLimits {
             max_attempts: 5,         // per-account max
@@ -1237,14 +1259,11 @@ pub async fn verify_pin(
         )));
     }
 
-    let user = store
-        .get_user(&session.user_id)?
-        .ok_or_else(|| BridgeError::Invalid("user not found".into()))?;
     let valid = kasirmu_core::auth::verify_pin(pin, &user.pin_hash)
         .map_err(|e| BridgeError::Internal(format!("PIN verification failed: {e}")))?;
     if valid {
         // PIN correct — clear the limiter for this account.
-        store.clear_login_attempts(&session.user_id)?;
+        store.clear_login_attempts(&user.username)?;
     }
     Ok(valid)
 }

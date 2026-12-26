@@ -89,7 +89,7 @@ impl BigQueryConfig {
 }
 
 /// Snowflake connection configuration.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct SnowflakeConfig {
     /// Snowflake account URL (e.g. `https://xyz12345.us-east-1.snowflakecomputing.com`).
     pub account_url: String,
@@ -105,6 +105,19 @@ pub struct SnowflakeConfig {
     pub username: String,
     /// Password or private key for authentication.
     pub password: String,
+}
+impl std::fmt::Debug for SnowflakeConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SnowflakeConfig")
+            .field("account_url", &self.account_url)
+            .field("warehouse", &self.warehouse)
+            .field("database", &self.database)
+            .field("schema", &self.schema)
+            .field("table", &self.table)
+            .field("username", &self.username)
+            .field("password", &"<redacted>")
+            .finish()
+    }
 }
 
 impl SnowflakeConfig {

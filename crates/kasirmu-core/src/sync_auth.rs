@@ -19,7 +19,7 @@ use crate::error::CoreError;
 #[path = "sync_auth_tests.rs"]
 mod tests;
 /// Result of requesting a new API token from the cloud server.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TokenResult {
     /// Whether the token was successfully obtained.
@@ -30,6 +30,16 @@ pub struct TokenResult {
     pub status: String,
     /// Token expiry in ISO-8601 format, if the server returned one.
     pub expires_at: Option<String>,
+}
+impl std::fmt::Debug for TokenResult {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TokenResult")
+            .field("ok", &self.ok)
+            .field("token", &"<redacted>")
+            .field("status", &self.status)
+            .field("expires_at", &self.expires_at)
+            .finish()
+    }
 }
 
 /// Result of reading the caller's own sync plan (ADR sync-plan-gating).
@@ -133,7 +143,7 @@ pub fn admin_key_from_env() -> Option<String> {
 }
 
 /// Result of registering a sync terminal (ADR sync-auth-hardening P3).
-#[derive(Debug, Clone, Serialize)]
+#[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TerminalRegistrationResult {
     /// Whether registration succeeded.
@@ -144,6 +154,16 @@ pub struct TerminalRegistrationResult {
     pub device_secret: Option<String>,
     /// Human-readable status or error message.
     pub status: String,
+}
+impl std::fmt::Debug for TerminalRegistrationResult {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TerminalRegistrationResult")
+            .field("ok", &self.ok)
+            .field("terminal_id", &self.terminal_id)
+            .field("device_secret", &"<redacted>")
+            .field("status", &self.status)
+            .finish()
+    }
 }
 
 /// Register this terminal with the sync server (ADR sync-auth-hardening P3).

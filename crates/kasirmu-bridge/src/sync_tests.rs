@@ -2882,3 +2882,39 @@ fn s17_empty_settings_read_as_unconfigured_and_pg_port_zero_refused() {
         "{err:?}"
     );
 }
+
+#[test]
+fn sync_secret_args_debug_never_prints_secret() {
+    let a = UpdateSyncSettingsArgs {
+        server_url: None,
+        api_key: Some("sk-live-SECRETVALUE".into()),
+        enabled: false,
+    };
+    assert!(
+        !format!("{a:?}").contains("SECRETVALUE"),
+        "api_key leaked in Debug"
+    );
+    let b = UpdatePgSyncSettingsArgs {
+        enabled: false,
+        host: None,
+        port: None,
+        dbname: None,
+        user: None,
+        password: Some("pg-SECRETVALUE".into()),
+        require_tls: None,
+    };
+    assert!(
+        !format!("{b:?}").contains("SECRETVALUE"),
+        "pg password leaked in Debug"
+    );
+}
+
+#[test]
+fn staff_login_args_debug_never_prints_pin() {
+    let a = crate::auth::StaffLoginArgs {
+        username: "u".into(),
+        pin: "SECRETVALUE".into(),
+        device_id: None,
+    };
+    assert!(!format!("{a:?}").contains("SECRETVALUE"));
+}

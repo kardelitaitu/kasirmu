@@ -35,7 +35,7 @@ pub struct BackupResult {
     pub size_bytes: u64,
 }
 
-#[derive(Debug, Deserialize, specta::Type)]
+#[derive(Deserialize, specta::Type)]
 /// Exportdataargs.
 pub struct ExportDataArgs {
     /// Types.
@@ -61,7 +61,7 @@ pub struct ExportDataResult {
     pub types: Vec<String>,
 }
 
-#[derive(Debug, Deserialize, specta::Type)]
+#[derive(Deserialize, specta::Type)]
 /// Importpreviewargs.
 pub struct ImportPreviewArgs {
     /// File Path.
@@ -109,7 +109,7 @@ pub struct ImportPreviewResult {
     pub header_authenticated: bool,
 }
 
-#[derive(Debug, Deserialize, specta::Type)]
+#[derive(Deserialize, specta::Type)]
 /// Importdataargs.
 pub struct ImportDataArgs {
     /// File Path.
@@ -243,4 +243,34 @@ pub struct ImportDataResult {
     pub users_imported: usize,
     /// Settings Imported.
     pub settings_imported: usize,
+}
+
+impl std::fmt::Debug for ExportDataArgs {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ExportDataArgs")
+            .field("types", &self.types)
+            .field("password", &"<redacted>")
+            .field("output_path", &self.output_path)
+            .field("date_from", &self.date_from)
+            .field("date_to", &self.date_to)
+            .finish()
+    }
+}
+
+impl std::fmt::Debug for ImportPreviewArgs {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ImportPreviewArgs")
+            .field("file_path", &self.file_path)
+            .field("password", &"<redacted>")
+            .finish()
+    }
+}
+
+impl std::fmt::Debug for ImportDataArgs {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ImportDataArgs")
+            .field("file_path", &self.file_path)
+            .field("password", &"<redacted>")
+            .finish()
+    }
 }

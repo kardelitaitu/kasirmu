@@ -311,7 +311,7 @@ pub struct RoleDto {
 }
 
 /// Createstaffargs.
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 pub struct CreateStaffArgs {
     /// Username.
     pub username: String,
@@ -323,6 +323,17 @@ pub struct CreateStaffArgs {
     pub role_id: String,
     /// User ID of the caller (from `LoginSession`). Used for permission check.
     pub caller_user_id: String,
+}
+impl std::fmt::Debug for CreateStaffArgs {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CreateStaffArgs")
+            .field("username", &self.username)
+            .field("pin", &"<redacted>")
+            .field("display_name", &self.display_name)
+            .field("role_id", &self.role_id)
+            .field("caller_user_id", &self.caller_user_id)
+            .finish()
+    }
 }
 
 /// Updatestaffargs.
@@ -346,7 +357,7 @@ pub struct UpdateStaffArgs {
 ///
 /// Deliberately carries NO caller identity field — the caller is resolved
 /// from the session token by the command.
-#[derive(Debug, Deserialize, specta::Type)]
+#[derive(Deserialize, specta::Type)]
 pub struct CreateStaffScopedArgs {
     /// Username.
     pub username: String,
@@ -364,12 +375,24 @@ pub struct CreateStaffScopedArgs {
     #[serde(default)]
     pub assignment: Option<AssignmentArgs>,
 }
+impl std::fmt::Debug for CreateStaffScopedArgs {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CreateStaffScopedArgs")
+            .field("username", &self.username)
+            .field("pin", &"<redacted>")
+            .field("display_name", &self.display_name)
+            .field("role_id", &self.role_id)
+            .field("profile", &self.profile)
+            .field("assignment", &self.assignment)
+            .finish()
+    }
+}
 
 /// Arguments for updating a staff member from a session token.
 ///
 /// Deliberately carries NO caller identity field — the caller is resolved
 /// from the session token by the command.
-#[derive(Debug, Deserialize, specta::Type)]
+#[derive(Deserialize, specta::Type)]
 pub struct UpdateStaffScopedArgs {
     /// Unique identifier.
     pub id: String,
@@ -395,6 +418,20 @@ pub struct UpdateStaffScopedArgs {
     /// callers using the new model).
     #[serde(default)]
     pub assignment: Option<AssignmentArgs>,
+}
+impl std::fmt::Debug for UpdateStaffScopedArgs {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("UpdateStaffScopedArgs")
+            .field("id", &self.id)
+            .field("username", &self.username)
+            .field("display_name", &self.display_name)
+            .field("role_id", &self.role_id)
+            .field("is_active", &self.is_active)
+            .field("pin", &"<redacted>")
+            .field("profile", &self.profile)
+            .field("assignment", &self.assignment)
+            .finish()
+    }
 }
 
 /// Create-role args. Deliberately carries no id; see [`create_role_scoped`](crate::staff::create_role_scoped).
@@ -513,7 +550,7 @@ pub struct RoleHoldersDto {
 }
 
 /// Bootstrapownerargs.
-#[derive(Debug, Deserialize, specta::Type)]
+#[derive(Deserialize, specta::Type)]
 pub struct BootstrapOwnerArgs {
     /// Username for the first owner account.
     pub username: String,
@@ -521,6 +558,15 @@ pub struct BootstrapOwnerArgs {
     pub pin: String,
     /// Display name for the first owner.
     pub display_name: String,
+}
+impl std::fmt::Debug for BootstrapOwnerArgs {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BootstrapOwnerArgs")
+            .field("username", &self.username)
+            .field("pin", &"<redacted>")
+            .field("display_name", &self.display_name)
+            .finish()
+    }
 }
 
 /// Result of a successful owner bootstrap — returns a login session
