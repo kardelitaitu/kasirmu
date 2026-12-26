@@ -494,6 +494,65 @@ fn load_or_create_psk_v2(
     db: &rusqlite::Connection,
     passphrase: &str,
 ) -> Option<kasirmu_lan::PskV2Config> {
+    let config = load_or_create_psk_v2_material(db, passphrase)?;
+    Some(apply_pinned_peers(db, config))
+}
+
+/// Adopt the operator's peer pin list
+/// (`kasirmu_lan::PskV2Config::PINNED_PEERS_SETTING`) onto the loaded identity.
+///
+/// A missing or blank value is the documented enrolment mode, logged loudly at
+/// startup so it is never on by accident. A MALFORMED value is ignored with an
+/// error rather than pinning a subset: half a pin list is worse than none,
+/// because the operator would believe enrolment was closed.
+fn apply_pinned_peers(
+    db: &rusqlite::Connection,
+    config: kasirmu_lan::PskV2Config,
+) -> kasirmu_lan::PskV2Config {
+    let setting = kasirmu_lan::PskV2Config::PINNED_PEERS_SETTING;
+    let raw = match kasirmu_core::Settings::get(db, setting) {
+        Ok(raw) => raw,
+        Err(e) => {
+            tracing::error!(error = %e, setting, "could not read the LAN peer pin list; enrolment stays open");
+            return config;
+        }
+    };
+    match kasirmu_lan::PskV2Config::parse_pinned_peers(raw.as_deref()) {
+        Ok(keys) if keys.is_empty() => {
+            tracing::warn!(
+                setting,
+                "LAN noise-psk-v2 pin list is EMPTY: enrolment is open, so any holder of the \
+                 passphrase AND the store salt can connect. Each accepted v2 handshake logs its \
+                 static key; copy the keys you trust into this setting to close enrolment"
+            );
+            config
+        }
+        Ok(keys) => {
+            tracing::info!(
+                setting,
+                pinned = keys.len(),
+                salt = %config.salt_hex(),
+                "LAN noise-psk-v2 peer pinning enabled: only these device keys are accepted"
+            );
+            config.with_pinned_peers(keys)
+        }
+        Err(e) => {
+            tracing::error!(
+                error = %e,
+                setting,
+                "the LAN peer pin list is malformed; IGNORING it and keeping enrolment open \
+                 (fix the JSON array of 32-byte hex keys)"
+            );
+            config
+        }
+    }
+}
+
+/// Material loader behind [`load_or_create_psk_v2`] (no pin list).
+fn load_or_create_psk_v2_material(
+    db: &rusqlite::Connection,
+    passphrase: &str,
+) -> Option<kasirmu_lan::PskV2Config> {
     match kasirmu_core::Settings::get(db, NOISE_V2_SETTING) {
         Ok(Some(sealed)) => match kasirmu_lan::PskV2Config::unseal(passphrase, &sealed) {
             Ok(config) => {
