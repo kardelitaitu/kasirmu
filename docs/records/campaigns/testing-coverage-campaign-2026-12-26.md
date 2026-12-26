@@ -5636,3 +5636,34 @@ Three arms remain and all three are provably unreachable: the 'history' branch a
 ### Verification
 
 26/26 green across the three suites; UI typecheck at the standing 26 production errors; ESLint exit 0. Nothing pushed.
+## Round 97 — LAN peer enrolment: the guards a frozen mock had made unreachable
+
+| Metric | Before | After |
+| --- | --- | --- |
+| statements | 38/51 = 74.51% | 49/51 = 96.08% |
+| functions | 10/10 | 10/10 = 100% |
+| branches | 13/21 = 61.90% | 19/21 = 90.48% |
+| cases | 4 | 11 |
+
+ui/src/features/settings/sections/LanPeersSection.tsx is the desktop-only pin-approval card: LAN terminals that connected with the shop passphrase but are not pinned wait here. Its suite mocked isTabletShell as a literal false and useWorkspace as a frozen { sessionToken: 'test-token' }, so EVERY session guard and the whole tablet branch were unreachable by construction — the round-56 ThresholdConfig defect class again.
+
+### Harness repair
+
+The workspace mock is now a REACTIVE store (a token box read through useSyncExternalStore), and the shell predicate a mutable box. A mutable-but-unobservable box was not enough: the click handlers kept the token captured at render time, so the lapse cases passed through the old session and the failure named the toast rather than the harness. act() around the flip is what makes the next click see the new token.
+
+### What the new cases pin
+
+- The tablet shell renders the desktop-only reason and issues NO read.
+- No session: no read, and no empty-state claim either (peers stays null).
+- A token that lapses while the list is on screen: Approve and Reject each toast pos-toast-auth-required as a WARNING and issue no write — the repair that turned a silent return into a report.
+- A failed approve and a failed reject each toast settings-lan-peers-action-failed and RE-READ the list, so a row the operator believes cleared cannot linger.
+- A short device key renders verbatim (only the >16-character shortening had ever run).
+- A malformed (non-array) pending answer is ignored rather than painted.
+
+### Ceiling, measured
+
+The two remaining statements (:65 and :89) are the tablet returns inside onApprove/onReject. The tablet render removes every control that could call them, so no user path reaches them; they exist for the shape verify-ipc-parity.py reads as guarded. 49/51 statements and 19/21 branches is the honest ceiling.
+
+### Verification
+
+11/11 green; UI typecheck at the standing 26 production errors; ESLint exit 0. Nothing pushed.
