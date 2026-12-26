@@ -6,12 +6,12 @@
 //! this module the only enrolment record was a log line an operator
 //! copied by hand. Now the accept path reports every first-seen
 //! unpinned key through [`LanPeerEnrolmentObserver`], the shell
-//! persists it in the pending setting ([`PENDING_PEERS_SETTING`]),
+//! persists it in the pending setting ([`crate::enrolment::PENDING_PEERS_SETTING`]),
 //! and the bridge doors list/approve/reject entries: approve moves
 //! the key into the pin setting, reject drops it.
 //!
 //! Invariants:
-//! - A pending entry expires [`PENDING_LAN_PEER_TTL_SECS`] after its
+//! - A pending entry expires [`crate::enrolment::PENDING_LAN_PEER_TTL_SECS`] after its
 //!   FIRST sighting, however often it reconnects. The window is the
 //!   operator's decision deadline, not a liveness signal; approving
 //!   after it is refused and the entry pruned, so a key captured long
