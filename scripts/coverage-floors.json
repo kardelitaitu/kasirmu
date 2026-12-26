@@ -417,6 +417,20 @@
     "follow_up": "The 350 uncovered generated wrappers are the single largest recoverable block in the suite (17% of the 2022 uncovered functions). One contract test that invokes every generated command once through a mocked loggedInvoke would recover ~3.4 points of function coverage; until then the generated surface is graded but untested, which is exactly what this floor now says out loud.",
     "caveat": "The functions/branches counters are v8-remapped and jitter by a handful of units between otherwise identical runs. A floor red inside that band means re-measure, not repair."
   },
+  "_ratchet_ui_2026_12_26_round3": {
+    "date": "2026-12-26",
+    "decision": "Recorded act per _policy_ui: floors re-derived from a fresh identical pair of full runs of HEAD 63ee704dd, measured 90.96 lines / 88.36 statements / 86.88 functions / 80.90 branches minus 2 points, rounded down. lines 87.3 -> 88.9, statements 84.6 -> 86.3, functions 82.8 -> 84.8, branches 77.4 -> 78.9. All four are RAISES; no floor was lowered.",
+    "method": "git archive HEAD (63ee704dd) extracted to /tmp/kasirmu-head-cov9, re-inited as its own repo so ui/src/build-id.node.ts computes a real sha (an export without .git stamps 'unknown' and three footer suites fail), ui/node_modules symlinked. Then 'npx vitest run --coverage --coverage.reporter=json --coverage.reporter=json-summary --coverage.reportsDirectory=/tmp/uicov9(b) --coverage.thresholds.*=0', twice, same directory, no edits between. Both runs GREEN: 920 files, 14188 passed | 3 skipped | 1 todo. Denominators identical across both runs for all four metrics (36564 lines, 41768 statements, 11070 functions, 29440 branches); covered units differ by at most 1 (statements 36907/36906, functions 9619/9618, branches 23817/23818), i.e. below 0.005 points, which the 2-point margin absorbs.",
+    "measured_pct": {
+      "lines": 90.96,
+      "statements": 88.36,
+      "functions": 86.88,
+      "branches": 80.9
+    },
+    "files_measured": 717,
+    "not_included_in_the_measurement": "The snapshot is HEAD 63ee704dd — it carries the gift-card citation repairs (c88eb0917) and the LAN peer guard repair (63ee704dd) but PREDATES the staff-login device suite (714071fad), so the measured figure is a floor for the tree that now carries it: the ratchet is conservative by construction.",
+    "caveat": "The functions/branches counters are v8-remapped and jitter by a unit or two between otherwise identical runs. A floor red inside that band means re-measure, not repair."
+  },
   "_ratchet_modules_sales_2026_12_26": {
     "date": "2026-12-26",
     "decision": "Recorded act per _moving_a_floor: ratchet modules-sales floor 89.7 -> 92.9 at measured 94.98 minus 2, rounded down. Critical target 90 unchanged; measurement above target, so the floor freezes that level.",
@@ -545,10 +559,10 @@
   },
   "_policy_ui": "Same ratchet rule as the Rust floors: each floor sits 2 percentage points BELOW the measured value, so it freezes the level reached and fires on a regression without demanding work nobody has funded. Raised only by re-measuring; lowering is a deliberate, recorded act.",
   "ui_floors": {
-    "lines": 87.3,
-    "statements": 84.6,
-    "functions": 82.8,
-    "branches": 77.4
+    "lines": 88.9,
+    "statements": 86.3,
+    "functions": 84.8,
+    "branches": 78.9
   },
   "ui_area_floors": {
     "api": { "prefixes": ["api"], "lines": 89.2, "statements": 87.9, "functions": 85.8, "branches": 67.8 },
