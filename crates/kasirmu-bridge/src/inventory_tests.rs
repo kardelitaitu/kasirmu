@@ -1172,3 +1172,814 @@ fn slice6_transaction_line_input_deserialize_refuses_overflow_and_wrong_types() 
     .expect("i64::MIN delta deserializes");
     assert_eq!(line.delta, i64::MIN);
 }
+
+// ── stk15: workspace bindings, pending-sale pair, fault classification ─
+
+fn stk15_assert_core_kind<T: std::fmt::Debug>(
+    result: Result<T, BridgeError>,
+    kind: kasirmu_core::CoreErrorKind,
+    what: &str,
+) {
+    assert!(
+        matches!(&result, Err(BridgeError::Core { sub_kind, .. }) if std::mem::discriminant(sub_kind) == std::mem::discriminant(&kind)),
+        "{what} must refuse as Core/{kind:?}, got: {result:?}"
+    );
+}
+
+/// Seed the store-pin DB with the provisioned baseline (workspace
+/// instances `default-store-pos` / `default-warehouse`, …) plus the
+/// sales-token user/terminal/product rows the shift and transaction
+/// FKs need. Returns nothing; locations are created through the bridge
+/// doors under test.
+fn stk15_seed_store_pin(tb: &TestBridge) {
+    slice5_seed_store_pin(tb);
+    let conn = tb.db_manager().open_store("store-pin").unwrap();
+    let db = conn.lock().unwrap();
+    kasirmu_core::migrations::seed_provisioned_baseline(&db);
+    let instances: i64 = db
+        .query_row("SELECT COUNT(*) FROM workspace_instances", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(instances, 5, "provisioned baseline must seed 5 instances");
+}
+
+fn stk15_binding(
+    instance: &str,
+    location: &str,
+    is_primary: bool,
+    allow_negative_stock: bool,
+    sort_order: i64,
+) -> WorkspaceInventoryLocation {
+    WorkspaceInventoryLocation {
+        id: String::new(),
+        instance_id: instance.into(),
+        location_id: location.into(),
+        is_primary,
+        allow_negative_stock,
+        sort_order,
+    }
+}
+
+fn stk15_stock_at(tb: &TestBridge, product_id: &str, location_id: &str) -> i64 {
+    let conn = tb.db_manager().open_store("store-pin").unwrap();
+    let db = conn.lock().unwrap();
+    db.query_row(
+        "SELECT COALESCE((SELECT qty FROM stock_summary
+                          WHERE item_id = ?1 AND location_id = ?2), 0)",
+        rusqlite::params![product_id, location_id],
+        |r| r.get(0),
+    )
+    .unwrap()
+}
+
+#[tokio::test]
+async fn stk15_workspace_bindings_round_trip_and_resolver_views() {
+    let tb = TestBridge::new();
+    stk15_seed_store_pin(&tb);
+    let manage = tb
+        .token_granting(kasirmu_core::permissions::INVENTORY_LOCATIONS_MANAGE)
+        .await;
+    let view = tb
+        .token_granting(kasirmu_core::permissions::INVENTORY_VIEW)
+        .await;
+    let ctx = tb.ctx();
+
+    let room_a = create_inventory_location(
+        &ctx,
+        &manage,
+        "Stk15 Room A".into(),
+        "store".into(),
+        String::new(),
+    )
+    .await
+    .unwrap();
+    let room_b = create_inventory_location(
+        &ctx,
+        &manage,
+        "Stk15 Room B".into(),
+        "store".into(),
+        String::new(),
+    )
+    .await
+    .unwrap();
+
+    // Bind B second, A primary (negative stock allowed) first.
+    set_workspace_inventory_locations(
+        &ctx,
+        &manage,
+        "default-store-pos".into(),
+        vec![
+            stk15_binding("default-store-pos", &room_b, false, false, 1),
+            stk15_binding("default-store-pos", &room_a, true, true, 0),
+        ],
+    )
+    .await
+    .unwrap();
+    let bound = get_workspace_inventory_locations(&ctx, &view, "default-store-pos".into())
+        .await
+        .unwrap();
+    assert_eq!(bound.len(), 2);
+    assert_eq!(
+        bound[0].location_id, room_a,
+        "sort_order decides read order"
+    );
+    assert!(bound[0].is_primary);
+    assert!(bound[0].allow_negative_stock);
+    assert_eq!(bound[1].location_id, room_b);
+    assert!(!bound[1].is_primary);
+
+    // The unified resolver enriches the same bindings with names/flags.
+    let resolved =
+        get_workspace_locations_scoped(&ctx, &view, "default-store-pos".into(), "store-pos".into())
+            .await
+            .unwrap();
+    assert_eq!(resolved.len(), 2);
+    assert_eq!(resolved[0].location_id, room_a);
+    assert_eq!(resolved[0].location_name, "Stk15 Room A");
+    assert!(resolved[0].is_primary);
+    assert!(resolved[0].allow_negative_stock);
+
+    // Unbound warehouse resolves to every active location, none primary.
+    let warehouse =
+        get_workspace_locations_scoped(&ctx, &view, "default-warehouse".into(), "warehouse".into())
+            .await
+            .unwrap();
+    assert!(
+        warehouse.iter().any(|l| l.location_id == room_a)
+            && warehouse.iter().any(|l| l.location_id == room_b),
+        "unbound warehouse must list active locations: {warehouse:?}"
+    );
+    assert!(warehouse.iter().all(|l| !l.is_primary));
+
+    // Unknown workspace type has no binding concept: empty, not error.
+    assert!(
+        get_workspace_locations_scoped(&ctx, &view, "default-store-pos".into(), "banana".into())
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    // Ghost instance is a named NotFound, not an empty picker.
+    stk15_assert_core_kind(
+        get_workspace_locations_scoped(&ctx, &view, "ws-ghost".into(), "store-pos".into()).await,
+        kasirmu_core::CoreErrorKind::NotFound,
+        "resolve ghost workspace",
+    );
+
+    // Split-brain: a single-binding FK plus multi-binding rows refuse.
+    {
+        let conn = tb.db_manager().open_store("store-pin").unwrap();
+        let db = conn.lock().unwrap();
+        db.execute(
+            "UPDATE workspace_instances SET bound_location_id = ?1
+             WHERE id = 'default-store-pos'",
+            [&room_b],
+        )
+        .unwrap();
+    }
+    stk15_assert_core_kind(
+        get_workspace_locations_scoped(&ctx, &view, "default-store-pos".into(), "store-pos".into())
+            .await,
+        kasirmu_core::CoreErrorKind::Validation,
+        "split-brain workspace binding",
+    );
+    {
+        let conn = tb.db_manager().open_store("store-pin").unwrap();
+        let db = conn.lock().unwrap();
+        db.execute(
+            "UPDATE workspace_instances SET bound_location_id = NULL
+             WHERE id = 'default-store-pos'",
+            [],
+        )
+        .unwrap();
+    }
+
+    // Rebinding replaces wholesale; clearing with an empty set works.
+    set_workspace_inventory_locations(
+        &ctx,
+        &manage,
+        "default-store-pos".into(),
+        vec![stk15_binding("default-store-pos", &room_b, true, false, 0)],
+    )
+    .await
+    .unwrap();
+    let rebound = get_workspace_inventory_locations(&ctx, &view, "default-store-pos".into())
+        .await
+        .unwrap();
+    assert_eq!(rebound.len(), 1);
+    assert_eq!(rebound[0].location_id, room_b);
+    set_workspace_inventory_locations(&ctx, &manage, "default-store-pos".into(), vec![])
+        .await
+        .unwrap();
+    assert!(
+        get_workspace_inventory_locations(&ctx, &view, "default-store-pos".into())
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn stk15_finalize_and_void_pending_sale_boundaries() {
+    let tb = TestBridge::new();
+    stk15_seed_store_pin(&tb);
+    let manage = tb
+        .token_granting(kasirmu_core::permissions::INVENTORY_LOCATIONS_MANAGE)
+        .await;
+    let sales = tb
+        .token_granting(kasirmu_core::permissions::SALES_PROCESS)
+        .await;
+    let ctx = tb.ctx();
+    let room = create_inventory_location(
+        &ctx,
+        &manage,
+        "Stk15 Sale Room".into(),
+        "store".into(),
+        String::new(),
+    )
+    .await
+    .unwrap();
+
+    // Seed pending/completed sales directly: the doors under test act
+    // on rows the checkout flow would have written. Money stays i64
+    // minor units. p-void carries deduction_locations for 2 units of
+    // SKU-S5 at the room; p-bad carries malformed deduction JSON.
+    {
+        let conn = tb.db_manager().open_store("store-pin").unwrap();
+        let db = conn.lock().unwrap();
+        db.execute_batch(&format!(
+            "INSERT INTO stock_summary (item_id, location_id, qty, updated_at)
+                VALUES ('p-s5', '{room}', 3, '2026-07-31T00:00:00.000Z');
+             INSERT INTO sales (id, status, total_minor, currency, line_count, created_at, updated_at)
+                VALUES ('stk15-p1', 'pending', 2500, 'IDR', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z'),
+                       ('stk15-c1', 'completed', 2500, 'IDR', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');
+             INSERT INTO sales (id, status, total_minor, currency, line_count, deduction_locations, created_at, updated_at)
+                VALUES ('stk15-p-void', 'pending', 2000, 'IDR', 1,
+                        '{{\"lines\":[{{\"sku\":\"SKU-S5\",\"deductions\":[{{\"location_id\":\"{room}\",\"qty\":2}}]}}]}}',
+                        '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z'),
+                       ('stk15-p-bad', 'pending', 2000, 'IDR', 1, 'not-json',
+                        '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');"
+        ))
+        .unwrap();
+    }
+    let sale_state = |id: &str| -> Option<(String, i64)> {
+        let conn = tb.db_manager().open_store("store-pin").unwrap();
+        let db = conn.lock().unwrap();
+        db.query_row(
+            "SELECT status, version FROM sales WHERE id = ?1",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .ok()
+    };
+
+    // Finalize transitions pending -> completed exactly once; a retry
+    // is the documented idempotent no-op (version does not move again,
+    // so loyalty cannot double-award).
+    finalize_sale(&ctx, &sales, "stk15-p1".into())
+        .await
+        .unwrap();
+    let (status, version) = sale_state("stk15-p1").unwrap();
+    assert_eq!(status, "completed");
+    finalize_sale(&ctx, &sales, "stk15-p1".into())
+        .await
+        .unwrap();
+    assert_eq!(
+        sale_state("stk15-p1").unwrap(),
+        ("completed".into(), version)
+    );
+
+    // Shipped semantics, pinned as-is: finalizing a ghost or an
+    // already-completed sale is also a silent no-op and creates no row.
+    // (Contrast void below, which names the missing pending sale.)
+    finalize_sale(&ctx, &sales, "stk15-ghost".into())
+        .await
+        .unwrap();
+    assert!(sale_state("stk15-ghost").is_none());
+    finalize_sale(&ctx, &sales, "stk15-c1".into())
+        .await
+        .unwrap();
+    assert_eq!(sale_state("stk15-c1").unwrap().0, "completed");
+
+    // Void restores the deducted stock to its original location.
+    assert_eq!(stk15_stock_at(&tb, "p-s5", &room), 3);
+    void_pending_sale(&ctx, &sales, "stk15-p-void".into())
+        .await
+        .unwrap();
+    assert_eq!(sale_state("stk15-p-void").unwrap().0, "voided");
+    assert_eq!(
+        stk15_stock_at(&tb, "p-s5", &room),
+        5,
+        "void must credit the 2 deducted units back"
+    );
+
+    // Void refuses, by name, anything that is not a pending sale.
+    for id in ["stk15-p-void", "stk15-c1", "stk15-ghost"] {
+        stk15_assert_core_kind(
+            void_pending_sale(&ctx, &sales, id.into()).await,
+            kasirmu_core::CoreErrorKind::NotFound,
+            "void a non-pending sale",
+        );
+    }
+    assert_eq!(stk15_stock_at(&tb, "p-s5", &room), 5);
+
+    // Malformed deduction JSON fails closed: still pending, no credit.
+    stk15_assert_core_kind(
+        void_pending_sale(&ctx, &sales, "stk15-p-bad".into()).await,
+        kasirmu_core::CoreErrorKind::Validation,
+        "void with malformed deduction_locations",
+    );
+    assert_eq!(sale_state("stk15-p-bad").unwrap().0, "pending");
+    assert_eq!(stk15_stock_at(&tb, "p-s5", &room), 5);
+
+    // A voided sale cannot be resurrected by finalize.
+    finalize_sale(&ctx, &sales, "stk15-p-void".into())
+        .await
+        .unwrap();
+    assert_eq!(sale_state("stk15-p-void").unwrap().0, "voided");
+}
+
+#[tokio::test]
+async fn stk15_alert_acknowledge_and_threshold_boundaries() {
+    let tb = TestBridge::new();
+    stk15_seed_store_pin(&tb);
+    let manage = tb
+        .token_granting(kasirmu_core::permissions::INVENTORY_LOCATIONS_MANAGE)
+        .await;
+    let sales = tb
+        .token_granting(kasirmu_core::permissions::SALES_PROCESS)
+        .await;
+    let ctx = tb.ctx();
+    let room = create_inventory_location(
+        &ctx,
+        &manage,
+        "Stk15 Alert Room".into(),
+        "store".into(),
+        String::new(),
+    )
+    .await
+    .unwrap();
+
+    // Zero is a legitimate threshold boundary (alert only at empty);
+    // re-setting the same product/location updates in place.
+    set_stock_threshold(&ctx, &sales, "p-s5".into(), Some(room.clone()), 0, true)
+        .await
+        .unwrap();
+    let thresholds = get_stock_thresholds(&ctx, &sales, Some(room.clone()))
+        .await
+        .unwrap();
+    assert_eq!(thresholds.len(), 1);
+    set_stock_threshold(&ctx, &sales, "p-s5".into(), Some(room.clone()), 5, false)
+        .await
+        .unwrap();
+    let thresholds = get_stock_thresholds(&ctx, &sales, Some(room.clone()))
+        .await
+        .unwrap();
+    assert_eq!(thresholds.len(), 1, "re-set must update, not duplicate");
+
+    // Seed an active alert event and acknowledge it through the door:
+    // the acknowledger is the session user, and a second acknowledge
+    // names the now-missing ACTIVE alert.
+    {
+        let conn = tb.db_manager().open_store("store-pin").unwrap();
+        let db = conn.lock().unwrap();
+        db.execute(
+            "INSERT INTO stock_alert_events
+                (id, threshold_id, product_id, location_id, current_qty, threshold,
+                 status, triggered_at)
+             VALUES ('stk15-alert-1', ?1, 'p-s5', ?2, 0, 5, 'active',
+                     '2026-07-31T00:00:00.000Z')",
+            rusqlite::params![thresholds[0].id, room],
+        )
+        .unwrap();
+    }
+    let active = active_stock_alerts_scoped(&ctx, &sales, room.clone())
+        .await
+        .unwrap();
+    assert_eq!(active.len(), 1);
+    assert_eq!(active[0].product_sku, "SKU-S5");
+    assert_eq!(active[0].status, "active");
+
+    acknowledge_stock_alert_scoped(&ctx, &sales, "stk15-alert-1".into())
+        .await
+        .unwrap();
+    let after = active_stock_alerts_scoped(&ctx, &sales, room.clone())
+        .await
+        .unwrap();
+    assert_eq!(after.len(), 1, "acknowledged alerts stay listed");
+    assert_eq!(after[0].status, "acknowledged");
+    assert!(
+        after[0]
+            .acknowledged_by
+            .as_deref()
+            .is_some_and(|u| u.starts_with("user-pin-")),
+        "acknowledger must be the session user: {:?}",
+        after[0].acknowledged_by
+    );
+    stk15_assert_core_kind(
+        acknowledge_stock_alert_scoped(&ctx, &sales, "stk15-alert-1".into()).await,
+        kasirmu_core::CoreErrorKind::NotFound,
+        "double acknowledge",
+    );
+}
+
+#[tokio::test]
+async fn stk15_adjustment_atomicity_and_shift_listing() {
+    let tb = TestBridge::new();
+    stk15_seed_store_pin(&tb);
+    let manage = tb
+        .token_granting(kasirmu_core::permissions::INVENTORY_LOCATIONS_MANAGE)
+        .await;
+    let sales = tb
+        .token_granting(kasirmu_core::permissions::SALES_PROCESS)
+        .await;
+    let ctx = tb.ctx();
+    let room = create_inventory_location(
+        &ctx,
+        &manage,
+        "Stk15 Adjust Room".into(),
+        "store".into(),
+        String::new(),
+    )
+    .await
+    .unwrap();
+    {
+        let conn = tb.db_manager().open_store("store-pin").unwrap();
+        let db = conn.lock().unwrap();
+        db.execute(
+            "INSERT INTO stock_summary (item_id, location_id, qty, updated_at)
+             VALUES ('p-s5', ?1, 10, '2026-07-31T00:00:00.000Z')",
+            [&room],
+        )
+        .unwrap();
+    }
+    let line = |sku: &str, qty: i64, delta: i64| InventoryTransactionLineInput {
+        sku: sku.into(),
+        product_name: "Widget".into(),
+        qty,
+        delta,
+        barcode_scanned: None,
+    };
+
+    // Signed deltas move stock; record-only delta 0 does not.
+    let tx1 = create_inventory_transaction(
+        &ctx,
+        &sales,
+        "manual-adjustment".into(),
+        room.clone(),
+        "shrinkage".into(),
+        vec![line("SKU-S5", 3, -3)],
+    )
+    .await
+    .unwrap();
+    assert_eq!(stk15_stock_at(&tb, "p-s5", &room), 7);
+    create_inventory_transaction(
+        &ctx,
+        &sales,
+        "stock-count".into(),
+        room.clone(),
+        "recount".into(),
+        vec![line("SKU-S5", 7, 0)],
+    )
+    .await
+    .unwrap();
+    assert_eq!(stk15_stock_at(&tb, "p-s5", &room), 7);
+
+    // The detail read carries the recorded line.
+    let (header, lines) = get_inventory_transaction(&ctx, &sales, tx1.clone())
+        .await
+        .unwrap()
+        .expect("created transaction must be readable");
+    assert_eq!(header.location_id, room);
+    assert_eq!(lines.len(), 1);
+    assert_eq!(lines[0].sku, "SKU-S5");
+    assert_eq!(lines[0].qty, 3);
+
+    // Over-deduction refuses atomically: no header, no stock change.
+    let before = list_inventory_transactions(&ctx, &sales)
+        .await
+        .unwrap()
+        .len();
+    assert!(
+        create_inventory_transaction(
+            &ctx,
+            &sales,
+            "manual-adjustment".into(),
+            room.clone(),
+            "too much".into(),
+            vec![line("SKU-S5", 99, -99)],
+        )
+        .await
+        .is_err(),
+        "adjusting below zero must refuse"
+    );
+    assert_eq!(stk15_stock_at(&tb, "p-s5", &room), 7);
+    assert_eq!(
+        list_inventory_transactions(&ctx, &sales)
+            .await
+            .unwrap()
+            .len(),
+        before,
+        "a refused adjustment must not leave a header row"
+    );
+
+    // Multi-line atomicity: a bad second line rolls the first back too.
+    assert!(
+        create_inventory_transaction(
+            &ctx,
+            &sales,
+            "manual-adjustment".into(),
+            room.clone(),
+            "mixed".into(),
+            vec![line("SKU-S5", 2, -2), line("SKU-GHOST", 1, -1)],
+        )
+        .await
+        .is_err()
+    );
+    assert_eq!(
+        stk15_stock_at(&tb, "p-s5", &room),
+        7,
+        "the valid first line must roll back with the refused second"
+    );
+    assert_eq!(
+        list_inventory_transactions(&ctx, &sales)
+            .await
+            .unwrap()
+            .len(),
+        before
+    );
+
+    // Type vocabulary is exact: case/whitespace variants are Invalid
+    // at the bridge door and write nothing.
+    for bad_type in [
+        "Sale",
+        "SALE",
+        " manual-adjustment",
+        "manual_adjustment",
+        "",
+    ] {
+        assert!(
+            matches!(
+                create_inventory_transaction(
+                    &ctx,
+                    &sales,
+                    bad_type.into(),
+                    room.clone(),
+                    String::new(),
+                    vec![line("SKU-S5", 1, 0)],
+                )
+                .await,
+                Err(BridgeError::Invalid(_))
+            ),
+            "type {bad_type:?} must refuse as Invalid"
+        );
+    }
+    assert_eq!(
+        list_inventory_transactions(&ctx, &sales)
+            .await
+            .unwrap()
+            .len(),
+        before
+    );
+
+    // Shift-window listing: matching staff+location+window sees the
+    // transactions; a future window or another location sees none.
+    let in_window =
+        list_inventory_transactions_for_shift(&ctx, &sales, room.clone(), "2020-01-01".into())
+            .await
+            .unwrap();
+    assert_eq!(in_window.len(), before);
+    assert!(
+        list_inventory_transactions_for_shift(&ctx, &sales, room.clone(), "2999-01-01".into())
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        list_inventory_transactions_for_shift(
+            &ctx,
+            &sales,
+            "loc-ghost".into(),
+            "2020-01-01".into()
+        )
+        .await
+        .unwrap()
+        .is_empty()
+    );
+}
+
+/// Every inventory door, driven with the token each door requires.
+/// `invalidate_location_cache_scoped` is the one door with no store
+/// connection, so fault matrices expect it to keep succeeding.
+async fn stk15_all_doors(
+    tb: &TestBridge,
+    manage: &str,
+    view: &str,
+    sales: &str,
+) -> Vec<(&'static str, Result<(), BridgeError>)> {
+    let ctx = tb.ctx();
+    vec![
+        (
+            "create_inventory_location",
+            create_inventory_location(&ctx, manage, "X".into(), "store".into(), String::new())
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "list_inventory_locations",
+            list_inventory_locations(&ctx, view).await.map(|_| ()),
+        ),
+        (
+            "update_inventory_location(store)",
+            update_inventory_location(
+                &ctx,
+                manage,
+                "loc-1".into(),
+                "X".into(),
+                "store".into(),
+                String::new(),
+            )
+            .await,
+        ),
+        (
+            "update_inventory_location(warehouse)",
+            update_inventory_location(
+                &ctx,
+                manage,
+                "loc-1".into(),
+                "X".into(),
+                "warehouse".into(),
+                String::new(),
+            )
+            .await,
+        ),
+        (
+            "deactivate_inventory_location",
+            deactivate_inventory_location(&ctx, manage, "loc-1".into()).await,
+        ),
+        (
+            "get_workspace_locations_scoped",
+            get_workspace_locations_scoped(&ctx, view, "ws-1".into(), "store-pos".into())
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "set_workspace_inventory_locations",
+            set_workspace_inventory_locations(&ctx, manage, "ws-1".into(), vec![]).await,
+        ),
+        (
+            "get_workspace_inventory_locations",
+            get_workspace_inventory_locations(&ctx, view, "ws-1".into())
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "start_inventory_shift",
+            start_inventory_shift(&ctx, sales, "loc-1".into(), String::new())
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "end_inventory_shift",
+            end_inventory_shift(&ctx, sales, "shift-1".into()).await,
+        ),
+        (
+            "get_active_inventory_shift",
+            get_active_inventory_shift(&ctx, sales).await.map(|_| ()),
+        ),
+        (
+            "list_inventory_shifts",
+            list_inventory_shifts(&ctx, sales).await.map(|_| ()),
+        ),
+        (
+            "create_inventory_transaction",
+            create_inventory_transaction(
+                &ctx,
+                sales,
+                "manual-adjustment".into(),
+                "loc-1".into(),
+                String::new(),
+                vec![slice5_line("SKU-S5", 1, 0)],
+            )
+            .await
+            .map(|_| ()),
+        ),
+        (
+            "list_inventory_transactions",
+            list_inventory_transactions(&ctx, sales).await.map(|_| ()),
+        ),
+        (
+            "list_inventory_transactions_for_shift",
+            list_inventory_transactions_for_shift(&ctx, sales, "loc-1".into(), "2020-01-01".into())
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "get_inventory_transaction",
+            get_inventory_transaction(&ctx, sales, "tx-1".into())
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "set_stock_threshold",
+            set_stock_threshold(&ctx, sales, "p-s5".into(), None, 5, true).await,
+        ),
+        (
+            "get_stock_thresholds",
+            get_stock_thresholds(&ctx, sales, None).await.map(|_| ()),
+        ),
+        (
+            "delete_stock_threshold",
+            delete_stock_threshold(&ctx, sales, "thr-1".into()).await,
+        ),
+        (
+            "get_low_stock_alerts_at_location_scoped",
+            get_low_stock_alerts_at_location_scoped(&ctx, sales, "loc-1".into(), 5)
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "active_stock_alerts_scoped",
+            active_stock_alerts_scoped(&ctx, sales, "loc-1".into())
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "acknowledge_stock_alert_scoped",
+            acknowledge_stock_alert_scoped(&ctx, sales, "alert-1".into()).await,
+        ),
+        (
+            "finalize_sale",
+            finalize_sale(&ctx, sales, "sale-1".into()).await,
+        ),
+        (
+            "void_pending_sale",
+            void_pending_sale(&ctx, sales, "sale-1".into()).await,
+        ),
+        (
+            "invalidate_location_cache_scoped",
+            invalidate_location_cache_scoped(&ctx, view).await,
+        ),
+    ]
+}
+
+#[tokio::test]
+async fn stk15_unsafe_store_id_is_internal_for_every_door() {
+    // A session whose store id would escape the data directory must
+    // refuse as an Internal fault at every door that opens the store —
+    // never create a file outside it, never misreport as a denial.
+    let conn = crate::testing::temp_conn();
+    seed_owner_user(&conn);
+    let bridge = scoped_bridge(
+        conn,
+        "owner-token",
+        "user-owner",
+        "role-owner",
+        "../stk15-escape",
+    );
+    for (door, result) in
+        stk15_all_doors(&bridge, "owner-token", "owner-token", "owner-token").await
+    {
+        if door == "invalidate_location_cache_scoped" {
+            assert!(result.is_ok(), "{door} takes no store connection");
+        } else {
+            assert!(
+                matches!(&result, Err(BridgeError::Internal(msg))
+                    if msg.contains("opening store db")),
+                "{door} with an unsafe store id must refuse Internal: {result:?}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn stk15_poisoned_store_lock_is_internal_for_every_door() {
+    let tb = TestBridge::new();
+    stk15_seed_store_pin(&tb);
+    let manage = tb
+        .token_granting(kasirmu_core::permissions::INVENTORY_LOCATIONS_MANAGE)
+        .await;
+    let view = tb
+        .token_granting(kasirmu_core::permissions::INVENTORY_VIEW)
+        .await;
+    let sales = tb
+        .token_granting(kasirmu_core::permissions::SALES_PROCESS)
+        .await;
+
+    let conn = tb.db_manager().open_store("store-pin").unwrap();
+    let poisoner = std::thread::spawn(move || {
+        let _guard = conn.lock().unwrap();
+        panic!("poison the store lock for the test");
+    });
+    assert!(poisoner.join().is_err());
+
+    for (door, result) in stk15_all_doors(&tb, &manage, &view, &sales).await {
+        if door == "invalidate_location_cache_scoped" {
+            assert!(result.is_ok(), "{door} takes no store connection");
+        } else {
+            assert!(
+                matches!(&result, Err(BridgeError::Internal(msg))
+                    if msg.contains("store db lock")),
+                "{door} with a poisoned store lock must refuse Internal: {result:?}"
+            );
+        }
+    }
+}
