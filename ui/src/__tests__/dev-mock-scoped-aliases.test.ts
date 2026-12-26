@@ -1047,9 +1047,10 @@ describe("dev-mock registry alias integrity (real registry, not a fixture)", () 
   });
 
   it("the explicitly registered settings twins were NOT overwritten", () => {
-    // Re-measured, not copied: handlers/settings.ts carries 17 explicit _scoped
+    // Re-measured, not copied: handlers/settings.ts carries 18 explicit _scoped
     // twins (the three brand writes joined in round 15, the five PG sync
-    // commands in round 16), reaching the registry through the ...settingsHandlers spread, the
+    // commands in round 16, and renew_license_scoped alongside the license
+    // spread), reaching the registry through the ...settingsHandlers spread, the
     // settingsWriteHandlers registration, and — since the router consolidation's
     // Phase 5.1 conversion (2026-09-16) — the brandHandlers map: get_brand_settings
     // and its explicit _scoped twin moved here from the router's entryHandlers
@@ -1059,7 +1060,7 @@ describe("dev-mock registry alias integrity (real registry, not a fixture)", () 
     expect(settingsTwins).toEqual([
       "get_brand_settings_scoped", "get_pg_sync_settings_scoped",
       "get_receipt_settings_scoped", "get_store_settings_scoped", "pg_sync_start_scoped",
-      "pg_sync_status_scoped", "pg_sync_stop_scoped", "set_brand_logo_path_scoped",
+      "pg_sync_status_scoped", "pg_sync_stop_scoped", "renew_license_scoped", "set_brand_logo_path_scoped",
       "set_brand_primary_colour_scoped", "set_brand_store_name_scoped",
       "set_credit_settings_scoped",
       "set_hardware_settings_scoped", "set_receipt_settings_scoped", "set_setting_scoped",

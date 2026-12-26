@@ -1,24 +1,31 @@
 // ── The sale-detail DTO's non-optional numbers ──────────────────────────
 //
-// `crates/kasirmu-bridge/src/history.rs:188-199` declares three fields as
-// NON-optional with `#[serde(default)]`:
+// `crates/kasirmu-bridge/src/history.rs` declares three fields as NON-optional with
+// `#[serde(default)]`:
 //
 //     pub discount_percent: i64        // "0 means no discount"
 //     pub tip_minor: i64               // "(default 0)"
 //     pub service_charge_minor: i64    // "(default 0)"
 //
-// `#[serde(default)]` means the JSON ALWAYS carries them — an absent key deserialises
-// to 0 on the way in, and the serialiser emits the field on the way out. There is no
-// wire state in which they are missing.
+// `#[serde(default)]` is what `Option` is often assumed to be: an absent JSON key
+// deserialises to 0 and the serialiser always emits it. There is no OUTBOUND wire
+// state in which these are missing, which is why the UI must not carry `?? 0`
+// guards and `!` assertions around them — that defensiveness hid the real
+// difference between "0" and "never arrived".
 //
-// The TypeScript type said `discountPercent?: number` / `tipMinor?: number` /
-// `serviceChargeMinor?: number`, which is why the UI grew `?? 0` guards and `!`
-// assertions around values that cannot be absent. An inaccurate optional invites
-// exactly that defensiveness, and it hides a real difference the other way: a value of
-// 0 and a value that never arrived read the same.
+// Since the Specta POS slice (2026-12-26) `SaleDetail` is no longer a hand-written
+// interface: `ui/src/api/sales.ts:326` aliases it to `SaleDetail_Serialize` from
+// `generated/tablet.ts`. Generation writes TWO shapes, and they differ here on
+// purpose:
 //
-// These cases pin the TYPE, so a future change to the Rust field is caught here rather
-// than at a call site that assumed the wrong shape.
+//   SaleDetail_Serialize    discountPercent: number      <- outbound, required
+//   SaleDetail_Deserialize  discountPercent?: number     <- inbound, optional
+//
+// The inbound optionality is CORRECT (serde default tolerates absence), so this
+// guard pins both directions instead of asserting one rule across both: the
+// outbound shape must stay required, the inbound shape must stay optional, and
+// the alias must keep routing at the generated shape rather than a hand type
+// reappearing beside it.
 
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
@@ -27,32 +34,33 @@ import { resolve } from 'node:path';
 const REPO = resolve(__dirname, '../../..');
 const RUST = readFileSync(resolve(REPO, 'crates/kasirmu-bridge/src/history.rs'), 'utf-8');
 const TS = readFileSync(resolve(REPO, 'ui/src/api/sales.ts'), 'utf-8');
+const GENERATED = readFileSync(resolve(REPO, 'ui/src/api/generated/tablet.ts'), 'utf-8');
 
 /** The Rust field declaration line for a snake_case name. */
 function rustField(name: string): string {
-  const m = RUST.match(new RegExp('pub ' + name + ': [^,\\n]+'));
+  const m = RUST.match(new RegExp('pub ' + name + ': [^,\n]+'));
   expect(m, 'no Rust field ' + name + ' — repoint this guard').not.toBeNull();
   return m![0];
 }
 
 /**
- * The TS property line for a camelCase name, INSIDE the \`SaleDetail\` interface.
+ * The body of one generated type, located by NAME in the generated bindings.
  *
- * Scoped to the interface rather than searched file-wide, and that scoping is the
- * whole point: three interfaces in this file carry a \`tipMinor\` — \`SaleDetail\`
- * (required) and two CompleteSale arg shapes (nullable). A file-wide search finds
- * whichever comes first and reports on the wrong struct, which is the mistake this
- * guard exists to catch being made by hand.
+ * Scoped to the shape rather than searched file-wide: `discountPercent` appears on
+ * many generated types (checkout args, refunds, previews), so a file-wide search
+ * finds whichever comes first and reports on the wrong struct.
  */
-function tsProperty(name: string): string {
-  const ifaceAt = TS.indexOf('export interface SaleDetail ');
-  expect(ifaceAt, 'no SaleDetail interface — repoint this guard').toBeGreaterThan(-1);
-  const body = TS.slice(ifaceAt, TS.indexOf('\n}', ifaceAt));
-  // Matches either spelling, so the assertion reports WHICH is present rather than
-  // failing on a lookup miss.
-  const at = body.search(new RegExp('\\n  ' + name + '\\??:'));
-  expect(at, 'SaleDetail has no property ' + name + ' — repoint this guard').toBeGreaterThan(-1);
-  return body.slice(at, body.indexOf(';', at) + 1);
+function generatedShape(shape: 'SaleDetail_Serialize' | 'SaleDetail_Deserialize'): string {
+  const at = GENERATED.indexOf('export type ' + shape + ' = {');
+  expect(at, 'no generated ' + shape + ' — regenerate the bindings').toBeGreaterThan(-1);
+  return GENERATED.slice(at, GENERATED.indexOf('\n};', at));
+}
+
+/** The generated property line for a camelCase name inside one shape. */
+function tsProperty(shape: string, name: string): string {
+  const at = shape.search(new RegExp('\n\t' + name + '\\??:'));
+  expect(at, 'the generated shape has no property ' + name + ' — repoint this guard').toBeGreaterThan(-1);
+  return shape.slice(at, shape.indexOf(',', at) + 1);
 }
 
 const PAIRS: Array<[rust: string, ts: string]> = [
@@ -61,23 +69,28 @@ const PAIRS: Array<[rust: string, ts: string]> = [
   ['service_charge_minor', 'serviceChargeMinor'],
 ];
 
-describe('sale-detail numbers are non-optional on both sides', () => {
-  it.each(PAIRS)('%s is a plain i64 in Rust, so %s must not be optional in TS', (rustName, tsName) => {
-    // The Rust side: a bare integer, never Option.
+describe('sale-detail numbers are non-optional outbound and tolerant inbound', () => {
+  it('the UI reads the generated outbound shape, not a hand-written interface', () => {
+    expect(TS).toMatch(/export type SaleDetail = SaleDetail_Serialize;/);
+    expect(TS, 'a hand-written SaleDetail interface is back — it will drift from Rust').not.toMatch(
+      /export interface SaleDetail\b/,
+    );
+  });
+
+  it.each(PAIRS)('%s is a plain i64 in Rust, so %s is required outbound', (rustName, tsName) => {
     const field = rustField(rustName);
     expect(field, rustName + ' became optional in Rust: ' + field).not.toMatch(/Option</);
     expect(field).toMatch(/: i64/);
-    // Which means serde emits it unconditionally, defaulted.
-    expect(RUST).toMatch(new RegExp('#\\[serde\\(default\\)\\][\\s\\S]{0,120}pub ' + rustName));
 
-    // The TS side must agree: a required number.
-    const prop = tsProperty(tsName);
-    expect(prop, tsName + ' is still optional in TS: ' + prop).not.toMatch(/\?/);
-    expect(prop).toMatch(/: number;/);
+    const prop = tsProperty(generatedShape('SaleDetail_Serialize'), tsName);
+    expect(prop, tsName + ' became optional on the outbound shape: ' + prop).not.toMatch(/\?/);
+    expect(prop).toMatch(/: number,/);
   });
 
-  it('the three fields are documented as defaulted, not as maybe-absent', () => {
-    // The Rust comments say so ("default 0"), and the TS docs should not contradict them.
-    expect(RUST).toMatch(/default 0/);
+  it.each(PAIRS)('%s stays optional on the inbound shape, because serde default tolerates absence', (rustName, tsName) => {
+    const prop = tsProperty(generatedShape('SaleDetail_Deserialize'), tsName);
+    expect(prop, tsName + ' is required inbound, so a payload that omits it fails to type-check: ' + prop).toMatch(
+      /\?: number,/,
+    );
   });
 });

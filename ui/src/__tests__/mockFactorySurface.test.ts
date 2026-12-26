@@ -344,21 +344,19 @@ const KNOWN_GAPS: Record<string, string[]> = {
   // style helpers are value exports; a `typeof x === 'function'` audit would have
   // missed all three, which is why this counts keys, not functions.
   //
-  // `printEdcSettlementSlipScoped` joined 2026-10-07 and is recorded rather than
-  // mocked, deliberately. It is fully wired on the Rust side — registered in BOTH
-  // shells (desktop-tauri/lib.rs:1505, mobile-tauri/lib.rs:1221) and implemented in
-  // kasirmu-bridge/src/hardware.rs:736 — but it has ZERO callers under ui/src: the
-  // only occurrence is its own definition at api/hardware.ts:103. So no suite can
-  // route through it, and a mock would configure nothing. This is the case the
-  // gap list exists for: the guard cannot tell "unmocked and unreachable" from
-  // "unmocked and about to throw", and a reader can. When a caller appears, the
-  // mock and this deletion move together — which is exactly what the failure
-  // message instructs.
+  // `printEdcSettlementSlipScoped` joined 2026-10-07 and was recorded rather than
+  // mocked because it had ZERO callers under ui/src. That stopped being true on
+  // 2026-12-26: receipt reprint and EDC settlement-slip paths now call it (and
+  // `printSalesReceiptScoped`) from production code, so both are REACHABLE, not
+  // merely absent. They stay unmocked here, which is the hazard this ledger is for:
+  // a suite routing through them gets `undefined`. The mock belongs to whoever owns
+  // those two screens; until then this map says out loud that the gap is live.
+  // `readScaleWeight` left the gap entirely — the factory now mocks it.
   '@/api/hardware <- createHardwareApiMock': [
     'ScannerError', 'discoverHardwareScoped', 'displayClearScoped',
     'displayShowScoped', 'listDisplaysScoped', 'listScannersScoped',
     'openCashDrawerScoped', 'printEdcSettlementSlipScoped', 'printKasbonSettlementSlipScoped', 'printReceiptScoped',
-    'printSalesReceiptScoped', 'readScaleWeight', 'readScaleWeightScoped',
+    'printSalesReceiptScoped', 'readScaleWeightScoped',
     'startScannerScoped', 'stopScannerScoped',
   ],
   // 7 names. `createCategoryScoped` was on this list until the retail category-persistence
@@ -448,7 +446,7 @@ describe('mock factory surface conforms to the module it replaces', () => {
       ],
       '@/api/settings <- createSettingsApiMock': [
         'getDeploymentInfo', 'getHardwareSettingsScoped',
-        'onSettingsUpdated', 'setSettingsScoped',
+        'onSettingsUpdated', 'seedDefaultRolesScoped', 'setSettingsScoped',
       ],
       '@/api/products <- createProductsApiMock': [
         'createCategoryScoped', 'deleteCategoryScoped', 'listWarehouseProductsAtLocation',
@@ -456,10 +454,11 @@ describe('mock factory surface conforms to the module it replaces', () => {
         'recordProductSearchScoped', 'updateCategoryScoped',
       ],
       '@/api/kds      <- createKdsApiMock': [
+        'ackKdsOrderScoped', 'deactivateKdsDeviceScoped', 'getKdsDeviceScoped',
         'getKdsOrderLinesScoped', 'getKdsRoutingRulesScoped', 'listKdsDevicesScoped',
         'printKdsChitScoped', 'publishCourseFiredScoped', 'registerKdsDeviceScoped',
-        'saveKdsRoutingRulesScoped', 'updateKdsLineItemStatusScoped',
-        'updateKdsOrderItemsScoped',
+        'resolveKdsTargetsScoped', 'saveKdsRoutingRulesScoped', 'updateKdsDeviceStatusScoped',
+        'updateKdsLineItemStatusScoped', 'updateKdsOrderItemsScoped',
       ],
       '@/api/reports  <- createReportsApiMock': [
         'getBasketSizeTrend', 'getCategoryForecast', 'getCategoryPopularity',
@@ -471,9 +470,9 @@ describe('mock factory surface conforms to the module it replaces', () => {
       '@/api/hardware <- createHardwareApiMock': [
         'discoverHardwareScoped', 'displayClearScoped', 'displayShowScoped',
         'listDisplaysScoped', 'listScannersScoped', 'openCashDrawerScoped',
-        'printKasbonSettlementSlipScoped',
-        'printReceiptScoped', 'readScaleWeightScoped', 'startScannerScoped',
-        'stopScannerScoped',
+        'printEdcSettlementSlipScoped', 'printKasbonSettlementSlipScoped',
+        'printReceiptScoped', 'printSalesReceiptScoped', 'readScaleWeightScoped',
+        'startScannerScoped', 'stopScannerScoped',
       ],
       '@/api/customers <- createRetailCustomersApiMock': [
         'getCustomerHistoryScoped', 'searchCustomersScoped',

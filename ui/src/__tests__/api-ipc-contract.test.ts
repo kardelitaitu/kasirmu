@@ -114,8 +114,22 @@ describe('sales.ts IPC contract', () => {
   it('listSalesScoped invokes "list_sales_scoped" with sessionToken', async () => {
     mockInvoke.mockResolvedValue([]);
     await listSalesScoped('tok');
+    // C1.2 paging: the bound is marshalled explicitly, null meaning "no bound", so
+    // the backend sees one shape whether or not the caller paginates.
     expect(mockInvoke).toHaveBeenCalledWith('list_sales_scoped', {
       sessionToken: 'tok',
+      limit: null,
+      offset: null,
+    });
+  });
+
+  it('listSalesScoped forwards the paging window when the caller gives one', async () => {
+    mockInvoke.mockResolvedValue([]);
+    await listSalesScoped('tok', 50, 100);
+    expect(mockInvoke).toHaveBeenCalledWith('list_sales_scoped', {
+      sessionToken: 'tok',
+      limit: 50,
+      offset: 100,
     });
   });
 

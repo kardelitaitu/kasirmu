@@ -81,6 +81,7 @@ const read = (rel: string): string => fs.readFileSync(path.join(ROOT, rel), 'utf
 const REGISTER_TSX = 'ui/src/features/sales/register.tsx';
 const EOD_SCREEN = 'ui/src/features/sales/EodReportScreen.tsx';
 const API_SALES = 'ui/src/api/sales.ts';
+const GENERATED_DESKTOP = 'ui/src/api/generated/desktop.ts';
 const TABLET_HISTORY = 'apps/mobile-tauri/src/commands/history.rs';
 const RBAC = 'platform/core/src/rbac.rs';
 const PRESETS = 'platform/core/src/rbac_presets.rs';
@@ -216,9 +217,17 @@ describe('EOD-report arm token vs the export command gate', () => {
     // screen stopped exporting, or the wrapper was repointed at another command.
     const screen = read(EOD_SCREEN);
     expect(screen).toContain('exportEodReportScoped');
+    // The call is two hops since the Specta slice: sales.ts keeps a thin named
+    // wrapper (so screens do not import the generated table directly) and the
+    // generated table holds the IPC name. Both hops are pinned, because either
+    // one being repointed moves the screen onto another command silently.
     const api = read(API_SALES);
-    const wrapper = /exportEodReportScoped[\s\S]{0,200}?loggedInvoke<[^>]*>\('([a-z_]+)'/.exec(api);
-    expect(wrapper?.[1]).toBe('export_eod_report_scoped');
+    expect(api, 'sales.ts no longer wraps the generated command').toMatch(
+      /export const exportEodReportScoped[\s\S]{0,120}?commands\.exportEodReportScoped/,
+    );
+    const generated = read(GENERATED_DESKTOP);
+    const wrapper = /exportEodReportScoped:[^\n]*__TAURI_INVOKE<[^>]*>\("([a-z_]+)"/.exec(generated);
+    expect(wrapper?.[1], 'the generated wrapper points at another command').toBe('export_eod_report_scoped');
   });
 
   it('tokens_are_resolved_at_the_producer_not_retyped_here', () => {

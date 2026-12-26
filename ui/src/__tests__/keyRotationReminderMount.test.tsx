@@ -24,14 +24,13 @@ import { render, waitFor, cleanup } from '@testing-library/react';
 const mockAddToast = vi.fn();
 // An overdue key: the branch that fires on mount, so the test does not depend
 // on a timer being advanced to observe a call.
-const mockGetKeyRotationInfo = vi.fn().mockResolvedValue({
-  has_key: true,
-  created_at: '2025-10-01T00:00:00Z',
-  age_days: 243,
-});
-vi.mock('@/api/security', () => ({
-  getKeyRotationInfo: (...a: unknown[]) => mockGetKeyRotationInfo(...a),
-}));
+// The reminder reads its key age from localStorage, not the backend: the unscoped
+// read was deleted in the Wave 5 census and the scoped door needs security:manage,
+// which this provider-tree mount does not hold (see useKeyAge.ts:23-33). Seeding an
+// old creation stamp is therefore the only way the overdue branch can be reached,
+// and mocking an API here would have pinned a call the hook no longer makes.
+const CREATION_KEY = 'oz-key-created-at';
+const daysAgo = (n: number) => new Date(Date.now() - n * 86_400_000).toISOString();
 vi.mock('@/components/Toast', () => ({
   ToastProvider: ({ children }: { children: React.ReactNode }) => children,
   useToast: () => ({ addToast: mockAddToast }),
@@ -44,6 +43,8 @@ describe('key rotation reminder is mounted app-wide', () => {
   beforeEach(() => {
     mockAddToast.mockClear();
     localStorage.clear();
+    // Overdue: 243 days old against a 90-day rotation window.
+    localStorage.setItem(CREATION_KEY, daysAgo(243));
   });
 
   it('fires its overdue notice when the real provider tree mounts', async () => {

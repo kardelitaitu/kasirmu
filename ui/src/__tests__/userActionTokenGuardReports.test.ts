@@ -123,6 +123,9 @@ const DECLARED: string[] = [
   'features/retail/EditProductModal.tsx',
   'features/retail/RetailModals.tsx',
   'features/retail/RetailPosScreen.tsx',
+  // LOAD: ScaleIndicator's poll effect returns early while there is no token, then
+  // polls again on the next tick; it renders a "no reading" state, not a silent action.
+  'features/retail/ScaleIndicator.tsx',
   'features/retail/hooks/useRetailColumnPrefs.ts',
   'features/sales/PaymentModal.tsx',
   'features/sales/PosScreen.tsx',
@@ -131,6 +134,9 @@ const DECLARED: string[] = [
   'features/sales/useBarcodeScanner.ts',
   'features/sales/useCustomerDisplay.ts',
   'features/tables/TableManagementScreen.tsx',
+  // LOAD: the SMTP-config fetch effect; a tokenless mount shows the default config
+  // and an empty form rather than pretending a save happened.
+  'features/settings/EmailReportSettings.tsx',
   'features/settings/OverQuotaCard.tsx',
   'features/settings/SettingsPage.tsx',
   'features/settings/SyncConflictsPanel.tsx',
