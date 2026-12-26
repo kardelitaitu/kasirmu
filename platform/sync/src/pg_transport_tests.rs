@@ -1244,3 +1244,54 @@ fn pg_transport_has_no_panicking_row_get() {
         "every column read must go through try_get (pg_try_get)"
     );
 }
+
+/// `require_tls: true` must actually negotiate TLS: the first bytes
+/// on the wire are the PostgreSQL SSLRequest (80877103), never a
+/// plaintext StartupMessage (196608) — a silent downgrade to NoTls
+/// would send credentials over a connection the operator configured
+/// as encrypted-only, and every constructor test would stay green
+/// because the pool connects lazily. The fake server refuses TLS
+/// (`N`), so the pull must fail rather than fall back to plaintext.
+#[tokio::test]
+async fn require_tls_sends_ssl_request_and_refuses_plaintext_fallback() {
+    use std::sync::{Arc, Mutex};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let seen_codes: Arc<Mutex<Vec<i32>>> = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&seen_codes);
+    tokio::spawn(async move {
+        // The pool may retry creation; answer every attempt the same
+        // way and record the protocol code each one opens with.
+        while let Ok((mut socket, _)) = listener.accept().await {
+            let seen = Arc::clone(&seen);
+            tokio::spawn(async move {
+                let mut header = [0u8; 8];
+                if socket.read_exact(&mut header).await.is_ok() {
+                    let code = i32::from_be_bytes(header[4..8].try_into().unwrap());
+                    seen.lock().unwrap().push(code);
+                    if code == 80877103 {
+                        // SSLRequest: TLS not available on this server.
+                        let _ = socket.write_all(b"N").await;
+                    }
+                }
+            });
+        }
+    });
+
+    let transport =
+        PgTransport::new_with_tls("127.0.0.1", port, "testdb", "user", "pass", "default", true)
+            .expect("TLS pool builds without connecting");
+    let err = transport.pull_updates(None, None).await.unwrap_err();
+    assert!(
+        matches!(&err, SyncError::Transport(_)),
+        "a TLS-refusing server must fail the pull, got: {err:?}"
+    );
+    let codes = seen_codes.lock().unwrap().clone();
+    assert!(
+        !codes.is_empty() && codes.iter().all(|&code| code == 80877103),
+        "every connection attempt must open with an SSLRequest, \
+         never a plaintext StartupMessage; saw protocol codes {codes:?}"
+    );
+}

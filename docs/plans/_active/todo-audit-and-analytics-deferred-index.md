@@ -1931,7 +1931,7 @@ Gates manifest re-count 2026-12-26: 182 rows (section 39 said 179).
   maintainer ratification of the expanded scope or a successor plan.
 - Coverage: §50's brief (13 floored / 21 unfloored, bridge floor 63.5) is
   overtaken — `scripts/coverage-floors.json` now carries 38 floor entries
-  including kasirmu-bridge at 92.6 (ratcheted 2026-12-26, `becad4084`;
+  including kasirmu-bridge at 93.1 (ratcheted 2026-12-26, `e4559f886`;
   both Tauri shells floored the same day, kasirmu-app 13.2 /
   kasirmu-mobile 41.4, `c3d1828b1`), kasirmu-cloud
   at 88.1 (phase-4 ratchet `59b958af1`, measured 90.13; the same commit
