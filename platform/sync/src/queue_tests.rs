@@ -4277,6 +4277,106 @@ fn a_remote_customer_erasure_scrubs_locally_and_tolerates_an_absent_one() {
     );
 }
 
+/// A whitespace-padded tombstone identity names a row that does not
+/// exist under that spelling, and both tombstone arms tolerate an
+/// absent row as already satisfied — so ` cust-1 ` / ` TEA ` used to
+/// receipt as applied while the customer stayed unscrubbed and the
+/// product stayed sellable, with no trace. Padding is payload drift
+/// (the producer sends the stored identity verbatim), so it refuses
+/// permanently like the empty shape, and the clean spelling still
+/// applies afterwards. A garbage or far-future `erased_at` likewise
+/// landed verbatim as the row's `erased_at`/`updated_at`; a missing
+/// stamp falls back to the item's own enqueue instant.
+#[test]
+fn padded_tombstone_identities_and_garbage_erasure_stamps_refuse() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    let queue = SyncQueue::new();
+    store
+        .conn()
+        .execute_batch(
+            "INSERT INTO customers (id, name, email, phone, notes, total_spent_minor,
+                                    created_at, updated_at)
+             VALUES ('cust-1', 'Alice', 'alice@example.com', '+1-555-0101', 'Regular', 2500,
+                     '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z');
+             INSERT INTO products (id, sku, name, price_minor, currency, created_at, updated_at,
+                                   product_type, version)
+             VALUES ('prod-tea', 'TEA', 'Tea', 500, 'USD',
+                     '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z', 'retail', 1);",
+        )
+        .unwrap();
+
+    for payload in [
+        r#"{"customer_id":" cust-1 ","erased_at":"2026-12-26T00:00:00.000Z"}"#,
+        r#"{"customer_id":"cust-1","erased_at":"not-a-date"}"#,
+        r#"{"customer_id":"cust-1","erased_at":"2999-01-01T00:00:00.000Z"}"#,
+        r#"{"customer_id":"cust-1","erased_at":42}"#,
+        r#"{"customer_id":"cust-1","erased_at":"  "}"#,
+    ] {
+        let item = OfflineQueueItem::new("customer.erased", payload);
+        let err = queue
+            .apply_remote_atomic(&store, &item)
+            .expect_err("a drifted erasure payload must refuse, not receipt");
+        assert!(
+            matches!(err, CoreError::Validation { .. }),
+            "payload {payload} must refuse as permanent Validation, got {err:?}"
+        );
+        assert!(
+            store.is_remote_failure_dead_lettered(&item.id).unwrap(),
+            "payload {payload} must dead-letter on first failure"
+        );
+        let name: String = store
+            .conn()
+            .query_row("SELECT name FROM customers WHERE id = 'cust-1'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(name, "Alice", "a refused tombstone must scrub nothing");
+    }
+
+    for payload in [r#"{"sku":" TEA "}"#, r#"{"sku":"   "}"#] {
+        let item = OfflineQueueItem::new("product.deleted", payload);
+        let err = queue
+            .apply_remote_atomic(&store, &item)
+            .expect_err("a padded sku must refuse, not receipt as absent");
+        assert!(
+            matches!(err, CoreError::Validation { .. }),
+            "payload {payload} must refuse as permanent Validation, got {err:?}"
+        );
+        assert!(store.is_remote_failure_dead_lettered(&item.id).unwrap());
+        assert!(
+            store.get_product("TEA").unwrap().is_some(),
+            "a refused deletion must remove nothing"
+        );
+    }
+
+    // Missing stamp: the item's own enqueue instant is the fallback,
+    // and the refusals above must not block the clean tombstone.
+    let mut unstamped = OfflineQueueItem::new("customer.erased", r#"{"customer_id":"cust-1"}"#);
+    unstamped.created_at = "2026-12-26T01:02:03.000Z".to_string();
+    assert!(
+        queue.apply_remote_atomic(&store, &unstamped).unwrap(),
+        "the clean unstamped tombstone must apply"
+    );
+    let erased_at: Option<String> = store
+        .conn()
+        .query_row(
+            "SELECT erased_at FROM customers WHERE id = 'cust-1'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        erased_at.as_deref(),
+        Some("2026-12-26T01:02:03.000Z"),
+        "a missing erased_at falls back to the item instant"
+    );
+
+    let clean = OfflineQueueItem::new("product.deleted", r#"{"sku":"TEA"}"#);
+    assert!(queue.apply_remote_atomic(&store, &clean).unwrap());
+    assert!(store.get_product("TEA").unwrap().is_none());
+}
+
 /// SETTINGS-SYNC-LAST-WRITE-LOST-01: successive remote updates to the
 /// SAME key are distinct effects, not repeats of the first. Keying the
 /// effect receipt by setting name made the pull apply only the first

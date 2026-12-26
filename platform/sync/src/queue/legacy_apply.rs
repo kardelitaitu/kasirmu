@@ -134,7 +134,7 @@ impl SyncQueue {
                     })?;
                 let (customer_id, erased_at) = customer_erasure_identity(&payload, item)?;
                 let tx = store.conn().unchecked_transaction()?;
-                match Store::erase_customer_in_tx(&tx, customer_id, erased_at) {
+                match Store::erase_customer_in_tx(&tx, customer_id, &erased_at) {
                     Ok(_) => tx.commit()?,
                     Err(CoreError::NotFound { .. }) => {}
                     Err(error) => return Err(error),
