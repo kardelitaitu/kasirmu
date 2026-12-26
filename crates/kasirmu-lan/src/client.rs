@@ -48,7 +48,7 @@ async fn timed<T>(
 }
 
 /// Configuration for a LAN peer client connection.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct LanClientConfig {
     /// Server address to dial (e.g. `"192.168.1.50:9180"` or `"127.0.0.1:9180"`).
     pub server_addr: String,
@@ -68,6 +68,23 @@ pub struct LanClientConfig {
     pub want_queue: bool,
     /// Whether to request table states snapshot in the discovery request.
     pub want_tables: bool,
+}
+
+impl std::fmt::Debug for LanClientConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LanClientConfig")
+            .field("server_addr", &self.server_addr)
+            .field("psk", &self.psk.as_ref().map(|_| "[redacted]"))
+            .field(
+                "noise_static_secret_hex",
+                &self.noise_static_secret_hex.as_ref().map(|_| "[redacted]"),
+            )
+            .field("device_id", &self.device_id)
+            .field("station_ids", &self.station_ids)
+            .field("want_queue", &self.want_queue)
+            .field("want_tables", &self.want_tables)
+            .finish()
+    }
 }
 
 /// An incoming event received from the LAN server.

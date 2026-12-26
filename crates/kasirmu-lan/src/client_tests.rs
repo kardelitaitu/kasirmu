@@ -278,3 +278,20 @@ async fn lan_client_reconnects_when_discovery_is_never_answered() {
         "client never redialled a silent server (accepts={seen}); discovery wait is unbounded"
     );
 }
+
+#[test]
+fn lan_client_config_debug_redacts_secrets() {
+    let cfg = LanClientConfig {
+        server_addr: "127.0.0.1:9180".into(),
+        psk: Some("psk-canary-value".into()),
+        noise_static_secret_hex: Some("static-secret-canary".into()),
+        device_id: Some("tablet-1".into()),
+        station_ids: vec![],
+        want_queue: false,
+        want_tables: false,
+    };
+    let rendered = format!("{cfg:?}");
+    assert!(!rendered.contains("psk-canary-value"), "{rendered}");
+    assert!(!rendered.contains("static-secret-canary"), "{rendered}");
+    assert!(rendered.contains("[redacted]"), "{rendered}");
+}
