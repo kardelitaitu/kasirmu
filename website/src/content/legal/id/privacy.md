@@ -1,7 +1,7 @@
 ---
 title: Kebijakan Privasi
-version: "1.0"
-effective: "17 Agustus 2026"
+version: "1.1"
+effective: "26 Desember 2026"
 ---
 <!- - Audit stamp: 2026-10-08 · docs-auditor · status: ACCURATE AFTER REPAIR (1 finding) · §8 Keamanan menyatakan kata sandi disimpan sebagai hash bcrypt. Itu SEPARUH benar, dan separuh yang salah justru yang penting: kata sandi akun MEMANG bcrypt (salt + DefaultCost — apps/license-server/web_password.go:106, diverifikasi di :420/:530/:748), sementara dua penggunaan Argon2id di kode hanyalah PIN staf lokal (platform/core/src/auth.rs:23-37, hash_pin/verify_pin) dan cadangan .kasirpkg terenkripsi. Perbaikan 2026-10-08 memperbaiki ISI halamannya, tetapi semula stamp ini mencatat perbaikan itu secara terbalik — ia mengklaim API cloud menyimpan kata sandi akun sebagai Argon2id dan mengutip crates/kasirmu-api/src/routes/users.rs:34, yang sebenarnya field pin_hash milik CreateUserRequest (sebuah PIN, dan komentarnya sendiri di :32-34 menyatakan hal itu), bukan mekanisme kata sandi akun. Dikoreksi 2026-10-19: pernyataan di isi halaman — “bcrypt untuk kata sandi akun Anda; Argon2id untuk PIN staf lokal” — adalah yang akurat, dan stamp ini tidak lagi bertentangan dengannya. Klaim penyimpanan lokal (sesi masuk + tema) terverifikasi benar. Format ekspor: hanya penulis CSV yang ada; halaman ini tidak mengklaim format lain. · Repaired against branch 0.0.41. -->
 
@@ -85,6 +85,14 @@ Kami beroperasi secara global dan sebagian penyedia yang disebutkan di atas (ser
 
 Ketika Anda meminta penghapusan data, kami menghapus atau menganonimkannya dalam waktu yang wajar dan dalam hal apa pun dalam jangka waktu yang diwajibkan oleh hukum yang berlaku (umumnya 30 hari untuk permintaan terverifikasi, kecuali hukum mengharuskan lebih lama).
 
+Penghapusan memiliki batas, dan kami lebih memilih menyatakannya secara terbuka daripada menjanjikan lebih dari yang dapat kami lakukan. Bahkan setelah permintaan penghapusan terverifikasi, hal-hal berikut dapat tetap tersimpan:
+
+- **Pencegahan penyalahgunaan uji coba.** Kami menyimpan hash satu arah bergaram dari alamat surel dan pengenal perangkat Anda, yang hanya digunakan untuk mencegah penyalahgunaan uji coba berulang. Hash tersebut tidak dapat dibalik untuk memulihkan alamat surel atau pengenal perangkat Anda, dan tidak digunakan untuk menghubungi atau membuat profil Anda.
+- **Catatan keuangan.** Kami menyimpan catatan keuangan yang dianonimkan untuk keperluan pajak dan audit. Catatan ini dapat mencakup pengenal transaksi penyedia pembayaran, yang kami perlukan untuk menjawab pertanyaan dukungan dan memproses pengembalian dana; catatan tersebut tidak lagi mengidentifikasi akun Anda.
+- **Log audit keamanan.** Log audit keamanan kami disimpan selama dua tahun. Log tersebut membentuk rantai anti-pemalsuan — setiap entri terhubung dengan entri sebelumnya sehingga perubahan dapat terdeteksi — dan tidak disimpan per akun, sehingga entri tertentu tidak dapat dipilih dan dihapus tanpa merusak rantai tersebut.
+- **Cadangan.** Data yang telah dihapus dapat tetap berada dalam cadangan untuk jangka waktu tambahan yang terbatas, hingga cadangan tersebut mencapai akhir siklus retensinya dan dibersihkan.
+- **Ekspor.** Salinan yang Anda ekspor, unduh, atau bagikan di luar Layanan berada di luar kendali kami; kami tidak dapat menghapus data dari perangkat, berkas, atau pihak ketiga yang Anda kirimi data tersebut.
+
 ## 8. Keamanan
 
 Kami menerapkan langkah keamanan teknis dan organisasi yang wajar untuk melindungi data Anda, antara lain:
@@ -142,6 +150,7 @@ Kami berupaya menanggapi setiap permintaan privasi dalam 30 hari.
 
 | Versi | Tanggal berlaku | Ringkasan perubahan |
 | --- | --- | --- |
+| 1.1 | 26 Desember 2026 | Batas penghapusan diungkapkan: hash pencegahan penyalahgunaan uji coba, catatan keuangan yang dianonimkan, log audit keamanan dua tahun, cadangan, dan ekspor. |
 | 1.0 | 17 Agustus 2026 | Publikasi awal. |
 
 > last audited 08-10-26 by docs-auditor
