@@ -109,6 +109,13 @@ const openModalAndWait = async () => {
   await waitFor(() => expect(nameField()).not.toBeNull());
 };
 
+/** The table row whose name cell holds this terminal name. */
+function rowOf(name: string): HTMLElement {
+  const row = screen.getByText(name).closest('tr');
+  if (!row) throw new Error('no table row for ' + name);
+  return row;
+}
+
 beforeEach(() => {
   vi.clearAllMocks();
   api.list.mockResolvedValue([terminal()]);
@@ -131,7 +138,7 @@ describe('TerminalManagementScreen writes', () => {
   it('registers a terminal with the typed values and re-reads the table', async () => {
     renderScreen();
     await waitFor(() => expect(screen.getByText('Front Counter')).toBeInTheDocument());
-    await userEvent.click(screen.getAllByText('Register Terminal')[0]);
+    await userEvent.click(screen.getAllByText('Register Terminal')[0]!);
     await openModalAndWait();
     await userEvent.type(nameField(), 'Back Counter');
     await userEvent.type(deviceField(), 'dev-777');
@@ -153,7 +160,7 @@ describe('TerminalManagementScreen writes', () => {
   it('updates the terminal it opened, keeping the id', async () => {
     renderScreen();
     await waitFor(() => expect(screen.getByText('Front Counter')).toBeInTheDocument());
-    await userEvent.click(within(screen.getByText('Front Counter').closest('tr') as HTMLElement).getByRole('button', { name: /edit/i }));
+    await userEvent.click(within(rowOf('Front Counter')).getByRole('button', { name: /edit/i }));
     await openModalAndWait();
     expect(nameField()).toHaveValue('Front Counter');
     await userEvent.clear(nameField());
@@ -171,7 +178,7 @@ describe('TerminalManagementScreen writes', () => {
     api.register.mockRejectedValue(new Error('device id already registered'));
     renderScreen();
     await waitFor(() => expect(screen.getByText('Front Counter')).toBeInTheDocument());
-    await userEvent.click(screen.getAllByText('Register Terminal')[0]);
+    await userEvent.click(screen.getAllByText('Register Terminal')[0]!);
     await openModalAndWait();
     await userEvent.type(nameField(), 'Back Counter');
     await userEvent.type(deviceField(), 'dev-777');
@@ -183,10 +190,10 @@ describe('TerminalManagementScreen writes', () => {
   it('deletes the confirmed row and re-reads the table', async () => {
     renderScreen();
     await waitFor(() => expect(screen.getByText('Front Counter')).toBeInTheDocument());
-    await userEvent.click(within(screen.getByText('Front Counter').closest('tr') as HTMLElement).getByRole('button', { name: /delete/i }));
+    await userEvent.click(within(rowOf('Front Counter')).getByRole('button', { name: /delete/i }));
     const confirm = await screen.findAllByRole('button', { name: /delete/i });
     // The dialog's confirm is the last Delete in the DOM.
-    await userEvent.click(confirm[confirm.length - 1]);
+    await userEvent.click(confirm[confirm.length - 1]!);
     await waitFor(() => expect(api.remove).toHaveBeenCalledWith('tok-1', 't-1'));
     await waitFor(() => expect(api.list).toHaveBeenCalledTimes(2));
   });
@@ -195,9 +202,9 @@ describe('TerminalManagementScreen writes', () => {
     api.remove.mockRejectedValue(new Error('in use'));
     renderScreen();
     await waitFor(() => expect(screen.getByText('Front Counter')).toBeInTheDocument());
-    await userEvent.click(within(screen.getByText('Front Counter').closest('tr') as HTMLElement).getByRole('button', { name: /delete/i }));
+    await userEvent.click(within(rowOf('Front Counter')).getByRole('button', { name: /delete/i }));
     const confirm = await screen.findAllByRole('button', { name: /delete/i });
-    await userEvent.click(confirm[confirm.length - 1]);
+    await userEvent.click(confirm[confirm.length - 1]!);
     await waitFor(() => expect(document.querySelector('.toast')).not.toBeNull());
     expect(screen.getByText('Front Counter')).toBeInTheDocument();
   });
@@ -207,7 +214,7 @@ describe('TerminalManagementScreen device binding', () => {
   const openEdit = async () => {
     renderScreen();
     await waitFor(() => expect(screen.getByText('Front Counter')).toBeInTheDocument());
-    await userEvent.click(within(screen.getByText('Front Counter').closest('tr') as HTMLElement).getByRole('button', { name: /edit/i }));
+    await userEvent.click(within(rowOf('Front Counter')).getByRole('button', { name: /edit/i }));
     await openModalAndWait();
   };
 
@@ -266,7 +273,7 @@ describe('TerminalManagementScreen feature overrides', () => {
     ]);
     renderScreen();
     await waitFor(() => expect(screen.getByText('Front Counter')).toBeInTheDocument());
-    await userEvent.click(within(screen.getByText('Front Counter').closest('tr') as HTMLElement).getByRole('button', { name: /edit/i }));
+    await userEvent.click(within(rowOf('Front Counter')).getByRole('button', { name: /edit/i }));
     const reset = await screen.findByRole('button', { name: /reset all overrides/i });
     await userEvent.click(reset);
     await waitFor(() => expect(api.deleteOverride).toHaveBeenCalledTimes(2));
@@ -279,7 +286,7 @@ describe('TerminalManagementScreen feature overrides', () => {
     api.deleteOverride.mockRejectedValue(new Error('locked'));
     renderScreen();
     await waitFor(() => expect(screen.getByText('Front Counter')).toBeInTheDocument());
-    await userEvent.click(within(screen.getByText('Front Counter').closest('tr') as HTMLElement).getByRole('button', { name: /edit/i }));
+    await userEvent.click(within(rowOf('Front Counter')).getByRole('button', { name: /edit/i }));
     await userEvent.click(await screen.findByRole('button', { name: /reset all overrides/i }));
     await waitFor(() => expect(document.querySelector('[role="alert"]')).not.toBeNull());
     expect(screen.getByRole('button', { name: /reset all overrides/i })).toBeInTheDocument();
