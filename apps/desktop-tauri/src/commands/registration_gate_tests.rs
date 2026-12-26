@@ -260,7 +260,13 @@ mod debt;
 /// security::get_key_rotation_info, license::renew_license,
 /// license::pause_subscription, license::resume_subscription,
 /// settings::get_setting); their gated scoped twins survive.
-const REGISTERED_FLOOR: usize = 501;
+/// The 501 -> 504 step, 2026-12-26 (Wave 6 LAN pin enrolment): the
+/// three `lan_peers` doors (`list_pending_lan_peers_scoped`,
+/// `approve_lan_peer_scoped`, `reject_lan_peer_scoped`) arrive ALREADY
+/// GATED on `settings:edit` in `kasirmu_bridge::lan_peers`, so no
+/// ceiling, class count or ledger row moves; this equality is the
+/// only leg that sees them land.
+const REGISTERED_FLOOR: usize = 504;
 /// How far the GENERATED ledger's total may lag the tree before the ledger is overdue a
 /// regeneration. It is not slack on this floor — the floor is measured, not padded — and
 /// the hard pin on the ledger's own rows is

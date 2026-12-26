@@ -167,6 +167,24 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
     if let Some(psk_v2) = lan_psk_v2 {
         forwarder = forwarder.with_psk_v2(psk_v2);
     }
+    // Pin enrolment: the accept path reports each first-seen unpinned
+    // device key once; persist it as pending so an operator can
+    // approve/reject it through the lan_peers doors instead of
+    // copying a key out of the log. The callback runs in the peer
+    // task, so persistence spawns onto the global DB lock rather
+    // than blocking the handshake. A pinned key is never reported,
+    // and a refused (unpinned, enrolment closed) key still is: that
+    // is how a new terminal enrols without reopening enrolment.
+    let enrolment_db = app.state::<AppState>().db.clone();
+    let forwarder = forwarder.with_first_seen_peer_callback(std::sync::Arc::new(
+        move |key_hex: String, peer_addr: String| {
+            let db = enrolment_db.clone();
+            tokio::spawn(async move {
+                let conn = db.lock().await;
+                record_pending_lan_peer(&conn, &key_hex, &peer_addr, unix_now_secs());
+            });
+        },
+    ));
     let handle = forwarder.handle();
 
     let uplink_db_manager = app.state::<AppState>().db_manager.clone();
@@ -573,8 +591,9 @@ fn apply_pinned_peers(
             tracing::warn!(
                 setting,
                 "LAN noise-psk-v2 pin list is EMPTY: enrolment is open, so any holder of the \
-                 passphrase AND the store salt can connect. Each accepted v2 handshake logs its \
-                 static key; copy the keys you trust into this setting to close enrolment"
+                 passphrase AND the store salt can connect. Each first-seen device key is \
+                 recorded as pending (lan_server.noise_v2.pending_peers); approve the keys \
+                 you trust to close enrolment"
             );
             config
         }
@@ -669,5 +688,144 @@ fn load_or_create_psk_v2_material(
             );
             None
         }
+    }
+}
+
+/// Unix seconds now, for pending-entry timestamps.
+fn unix_now_secs() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+/// Persist one first-seen unpinned device key as pending enrolment.
+///
+/// The pending setting plus this structured log line are the
+/// enrolment record: `record_security_event` has no LAN enrolment
+/// action in its closed vocabulary, so inventing one here would
+/// write rows the audit catalog cannot render or list. A malformed
+/// pending value is left untouched (evidence, and the bridge doors
+/// refuse until an operator fixes it); a malformed pin list records
+/// anyway, because that state already leaves enrolment open.
+fn record_pending_lan_peer(db: &rusqlite::Connection, key_hex: &str, peer_addr: &str, now: i64) {
+    use kasirmu_lan::enrolment::{
+        PENDING_PEERS_SETTING, PendingRecordOutcome, parse_pending_peers, record_pending_peer,
+        serialize_pending_peers,
+    };
+    let pinned_raw =
+        kasirmu_core::Settings::get(db, kasirmu_lan::PskV2Config::PINNED_PEERS_SETTING)
+            .ok()
+            .flatten();
+    let pinned: Vec<String> = kasirmu_lan::PskV2Config::parse_pinned_peers(pinned_raw.as_deref())
+        .map(|keys| keys.iter().map(hex::encode).collect())
+        .unwrap_or_default();
+    let pending_raw = match kasirmu_core::Settings::get(db, PENDING_PEERS_SETTING) {
+        Ok(raw) => raw,
+        Err(e) => {
+            tracing::error!(error = %e, peer = %peer_addr, "could not read pending LAN peers; first-seen key not recorded");
+            return;
+        }
+    };
+    let mut pending = match parse_pending_peers(pending_raw.as_deref()) {
+        Ok(pending) => pending,
+        Err(e) => {
+            tracing::error!(
+                error = %e,
+                peer = %peer_addr,
+                peer_key = %key_hex,
+                "pending LAN peer list is malformed; leaving it untouched and not recording this key"
+            );
+            return;
+        }
+    };
+    match record_pending_peer(&mut pending, &pinned, key_hex, peer_addr, now) {
+        Ok(outcome) => {
+            if let Err(e) = kasirmu_core::Settings::set(
+                db,
+                PENDING_PEERS_SETTING,
+                &serialize_pending_peers(&pending),
+            ) {
+                tracing::error!(error = %e, peer = %peer_addr, "could not persist pending LAN peer");
+                return;
+            }
+            match outcome {
+                PendingRecordOutcome::Added => tracing::warn!(
+                    peer = %peer_addr,
+                    peer_key = %key_hex,
+                    "LAN peer pending pin approval: approve or reject it in settings; \
+                     it expires from the pending list in 7 days"
+                ),
+                PendingRecordOutcome::Updated => tracing::info!(
+                    peer = %peer_addr,
+                    peer_key = %key_hex,
+                    "LAN peer pending pin approval seen again"
+                ),
+                PendingRecordOutcome::SkippedPinned => {}
+                PendingRecordOutcome::Full => tracing::warn!(
+                    peer = %peer_addr,
+                    peer_key = %key_hex,
+                    "pending LAN peer list is full; first-seen key not recorded"
+                ),
+            }
+        }
+        Err(e) => {
+            tracing::warn!(error = %e, peer = %peer_addr, "first-seen LAN peer key not recorded");
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn key_hex(byte: u8) -> String {
+        hex::encode([byte; 32])
+    }
+
+    fn pending_keys(db: &rusqlite::Connection) -> Vec<String> {
+        let raw =
+            kasirmu_core::Settings::get(db, kasirmu_lan::enrolment::PENDING_PEERS_SETTING).unwrap();
+        kasirmu_lan::enrolment::parse_pending_peers(raw.as_deref())
+            .unwrap()
+            .into_iter()
+            .map(|peer| peer.key)
+            .collect()
+    }
+
+    #[test]
+    fn first_seen_key_is_persisted_as_pending_once() {
+        let db = kasirmu_core::migrations::fresh_db();
+        record_pending_lan_peer(&db, &key_hex(1), "192.168.1.40:51000", 1_800_000_000);
+        record_pending_lan_peer(&db, &key_hex(1), "192.168.1.40:51001", 1_800_000_060);
+        assert_eq!(pending_keys(&db), vec![key_hex(1)]);
+    }
+
+    #[test]
+    fn pinned_key_is_not_recorded_as_pending() {
+        let db = kasirmu_core::migrations::fresh_db();
+        kasirmu_core::Settings::set(
+            &db,
+            kasirmu_lan::PskV2Config::PINNED_PEERS_SETTING,
+            &format!("[\"{}\"]", key_hex(2)),
+        )
+        .unwrap();
+        record_pending_lan_peer(&db, &key_hex(2), "192.168.1.41:51000", 1_800_000_000);
+        assert!(pending_keys(&db).is_empty());
+    }
+
+    #[test]
+    fn malformed_pending_list_is_left_untouched() {
+        let db = kasirmu_core::migrations::fresh_db();
+        kasirmu_core::Settings::set(
+            &db,
+            kasirmu_lan::enrolment::PENDING_PEERS_SETTING,
+            "[{\"key\":\"zz\"}]",
+        )
+        .unwrap();
+        record_pending_lan_peer(&db, &key_hex(3), "192.168.1.42:51000", 1_800_000_000);
+        let raw = kasirmu_core::Settings::get(&db, kasirmu_lan::enrolment::PENDING_PEERS_SETTING)
+            .unwrap();
+        assert_eq!(raw.as_deref(), Some("[{\"key\":\"zz\"}]"));
     }
 }

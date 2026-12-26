@@ -1805,6 +1805,12 @@ export const commands = {
 	 *  this order, returns `false` instead of erroring.
 	 */
 	ackKdsOrderScoped: (sessionToken: string, orderId: string, deviceId: string) => __TAURI_INVOKE<boolean>("ack_kds_order_scoped", { sessionToken, orderId, deviceId }),
+	/**  List LAN peers pending pin approval (expired entries pruned). */
+	listPendingLanPeersScoped: (sessionToken: string) => __TAURI_INVOKE<PendingLanPeerDto[]>("list_pending_lan_peers_scoped", { sessionToken }),
+	/**  Approve one pending LAN peer into the pin list (next start). */
+	approveLanPeerScoped: (sessionToken: string, args: LanPeerKeyArgs) => __TAURI_INVOKE<PendingLanPeerDto[]>("approve_lan_peer_scoped", { sessionToken, args }),
+	/**  Reject one pending LAN peer, dropping its enrolment entry. */
+	rejectLanPeerScoped: (sessionToken: string, args: LanPeerKeyArgs) => __TAURI_INVOKE<PendingLanPeerDto[]>("reject_lan_peer_scoped", { sessionToken, args }),
 	/**  Report whether the local API is enabled/running and on which port. */
 	localApiStatusScoped: (sessionToken: string) => __TAURI_INVOKE<LocalApiStatus_Serialize>("local_api_status_scoped", { sessionToken }),
 	/**
@@ -4552,9 +4558,16 @@ export type CreateSessionArgs_Deserialize = {
 	store_id: string,
 	/**  The resolved workspace instance ID. */
 	instance_id: string,
-	/**  The workspace type key (derived from the instance). */
+	/**
+	 *  The workspace type key — a CLAIM, validated against the instance
+	 *  row; the session carries the row's value, never this one.
+	 */
 	type_key: string,
-	/**  The terminal/device ID. */
+	/**
+	 *  The terminal/device ID — a CLAIM, validated against the identity
+	 *  the shell resolved and the terminal's binding; the session
+	 *  carries the registered terminal row id when one resolves.
+	 */
 	terminal_id: string,
 	/**
 	 *  HMAC-signed picker ticket from `staff_login`/`bootstrap_owner`.
@@ -4586,9 +4599,16 @@ export type CreateSessionArgs_Serialize = {
 	store_id: string,
 	/**  The resolved workspace instance ID. */
 	instance_id: string,
-	/**  The workspace type key (derived from the instance). */
+	/**
+	 *  The workspace type key — a CLAIM, validated against the instance
+	 *  row; the session carries the row's value, never this one.
+	 */
 	type_key: string,
-	/**  The terminal/device ID. */
+	/**
+	 *  The terminal/device ID — a CLAIM, validated against the identity
+	 *  the shell resolved and the terminal's binding; the session
+	 *  carries the registered terminal row id when one resolves.
+	 */
 	terminal_id: string,
 	/**
 	 *  HMAC-signed picker ticket from `staff_login`/`bootstrap_owner`.
@@ -5668,8 +5688,9 @@ export type EnqueueOfflineArgs_Deserialize = {
 	/**  JSON-serialized payload for the action. */
 	payload: string,
 	/**
-	 *  Optional tenant / store ID (OFF-09). Defaults to "default" for
-	 *  single-store deployments.
+	 *  Tenant / store ID (OFF-09), retained on the wire for compatibility
+	 *  but IGNORED: the staged tenant is always "default", and a caller
+	 *  must not file queue work under another tenant.
 	 */
 	tenantId?: string | null,
 	/**  Optional sync priority tier (OFF-09): "critical" | "normal" | "low". */
@@ -5683,8 +5704,9 @@ export type EnqueueOfflineArgs_Serialize = {
 	/**  JSON-serialized payload for the action. */
 	payload: string,
 	/**
-	 *  Optional tenant / store ID (OFF-09). Defaults to "default" for
-	 *  single-store deployments.
+	 *  Tenant / store ID (OFF-09), retained on the wire for compatibility
+	 *  but IGNORED: the staged tenant is always "default", and a caller
+	 *  must not file queue work under another tenant.
 	 */
 	tenantId: string | null,
 	/**  Optional sync priority tier (OFF-09): "critical" | "normal" | "low". */
@@ -7557,6 +7579,12 @@ export type KeyRotationStatus_Serialize = {
 	age_days: number | null,
 };
 
+/**  Arguments for approve/reject: the pending device key. */
+export type LanPeerKeyArgs = {
+	/**  Device static public key, hex. */
+	key: string,
+};
+
 /**  JSON representation of a Legal Entity returned to the front-end. */
 export type LegalEntityDto = {
 	/**  Stable entity identifier. */
@@ -8595,7 +8623,12 @@ export type OpenShiftScopedArgs = OpenShiftScopedArgs_Serialize | OpenShiftScope
 
 /**  Args for `open_shift_scoped` — without `user_id`. */
 export type OpenShiftScopedArgs_Deserialize = {
-	/**  ID of the associated terminal. */
+	/**
+	 *  Legacy wire field, IGNORED: the shift is attributed to the
+	 *  session's terminal, never a caller-claimed one (the same rule
+	 *  sales and inventory shifts already apply). Kept so existing
+	 *  clients keep deserializing.
+	 */
 	terminalId?: string | null,
 	/**  Opening Balance Minor. */
 	openingBalanceMinor: number,
@@ -8603,7 +8636,12 @@ export type OpenShiftScopedArgs_Deserialize = {
 
 /**  Args for `open_shift_scoped` — without `user_id`. */
 export type OpenShiftScopedArgs_Serialize = {
-	/**  ID of the associated terminal. */
+	/**
+	 *  Legacy wire field, IGNORED: the shift is attributed to the
+	 *  session's terminal, never a caller-claimed one (the same rule
+	 *  sales and inventory shifts already apply). Kept so existing
+	 *  clients keep deserializing.
+	 */
 	terminalId: string | null,
 	/**  Opening Balance Minor. */
 	openingBalanceMinor: number,
@@ -9056,6 +9094,18 @@ export type PaymentSplitArg_Serialize = {
 	 *  Prevents duplicate charges on retry when the same key is reused.
 	 */
 	idempotencyKey: string | null,
+};
+
+/**  One pending LAN peer awaiting an operator decision. */
+export type PendingLanPeerDto = {
+	/**  Device static public key, lowercase hex. */
+	key: string,
+	/**  Unix seconds of the first sighting; expiry runs from here. */
+	first_seen: number,
+	/**  Unix seconds of the most recent recorded sighting. */
+	last_seen: number,
+	/**  Peer socket address at the most recent recorded sighting. */
+	addr: string,
 };
 
 /**

@@ -59,6 +59,8 @@ pub mod kds;
 pub mod kds_device;
 /// KDS order routing resolution.
 pub mod kds_routing;
+/// LAN peer pin enrolment (pending list approve/reject, settings:edit).
+pub mod lan_peers;
 /// Organization/Tenant Legal Entity commands.
 pub mod legal_entities;
 /// License commands.
