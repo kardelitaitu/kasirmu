@@ -2621,3 +2621,74 @@ case opens all of it at once.
 unavailable-list arms, the getItem-throws guards, the sort comparator's 'All' arms (:619),
 and :316 / :652 / :735 / :804 / :814, which are single failure arms in the tile and
 settings paths.
+
+---
+
+## Round 46 — PaymentModal: the residual failure arms, and why a zero line is not always a gap
+
+**Commit:** (test) six cases appended to ui/src/__tests__/PaymentModalSaleFlow.test.tsx.
+
+**Measured on ui/src/features/sales/PaymentModal.tsx**, over the sixteen suites that
+mount the modal (twelve PaymentModal* files plus PosScreen and PosScreenCoreFlow),
+report /tmp/paycov2 then /tmp/paycov5:
+621 / 691 -> **631 / 691 statements (89.87% -> 91.32%)**, functions 127 / 141 ->
+130 / 141, branches 665 / 782 -> 667 / 782. 384 tests green, 2 skipped.
+
+### What was covered
+
+* **The promotion preview with an empty cart** — the effect clears the preview and
+  returns BEFORE the IPC, so an empty cart never reaches the pricing engine (:832-834).
+* **A loyalty account that cannot be read** — the toast is the only signal; the panel
+  has no error state of its own (:740).
+* **A points VALUE that cannot be read** — distinct from the account read, and the
+  account must SURVIVE it: the points stay redeemable, only their money worth is
+  missing (:776).
+* **A cash drawer that refuses to open** — the sale completes and the receipt prints;
+  the failure is a console.warn, not a toast, because the payment already succeeded
+  (:1816-1821).
+* **A refused tax invoice** — the operator is told, the button returns to enabled, and
+  no receipt is printed carrying an invoice flag for a document that was never
+  issued (:2205-2210).
+* **The promotion preview rows** — one row per applied promotion, in application
+  order, each with its own amount (:2582-2591).
+
+### Why the "uncovered" list overstated the gap
+
+The raw zero-statement list is 60 entries, but several are overlapping-wrapper
+artifacts, not dead code. The clearest case: the pay_later receivable block shows
+1834-1850 hits=0 while its BODY at 1835-1849 shows hits=2 and its own catch
+1844-1848 shows hits=1 — the code ran, twice, and failed once. Reading the count
+from the widest statement that covers a line reports a gap that does not exist.
+Anything claimed as a ceiling below was consequently re-checked against the smallest
+statement covering it, not the widest.
+
+### Ceilings, with the reason
+
+* **:1260-1263 / :1278-1279** — the GATEWAY path's loyalty redemption. It cannot run:
+  a points redemption is refused before the gateway ever presents a QR (the sibling of
+  the direct-path redemption, which IS covered), so there is no settled gateway sale
+  carrying points. Deliberate product rule, not missing coverage.
+* **:1478 / :1486 / :1487 / :1509** — the canComplete arms for rails that are
+  WITHHELD. A withheld rail has no tab to select, so the arm is only reachable by
+  state the UI cannot produce.
+* **:2182-2183** — the invoice handler's missing-token warning. The modal does not
+  complete a sale without a token, so there is no receipt to issue an invoice from.
+* **:1093-1094** — STILL UNEXPLAINED, and recorded as such rather than guessed at:
+  across the whole union the gateway settle reaches its read-back try 24 times and
+  takes the token-present branch 18 times, yet line 1093 never runs, which means the
+  awaited read rejected on all 18. The direct path's sibling at :1828-1830 does
+  resolve in the same run. Needs a probe, not a story.
+
+### Remaining
+
+60 zero-statement entries: about 24 of the wrapper-artifact or duplicated-block kind,
+roughly 20 guards behind UI states the screen cannot produce, and the rest recovery
+paths that need an unmount or token race (the receivables summary's cancelled guard
+:448, the auto-dismiss timer :2079, the backdrop guards :2111-2112).
+
+### Tooling note
+
+The money in this modal renders through the bundle locale, which prints comma decimals
+(measured row text: "Member Monday -10%" followed by a minus and "$ 0,60"), so a row
+assertion must use the RENDERED text, not a formatted decimal — my first draft
+asserted 0.60 and failed.
