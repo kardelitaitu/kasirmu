@@ -3,11 +3,13 @@
 <!-- Audit stamp: 2026-12-26 · lead · status: NEW (written with the M6 residual fix) -->
 
 The LAN transport authenticates peers with a Noise `XXpsk3` handshake whose pre-shared key
-is Argon2id over the store passphrase and a per-store random salt. That proves a peer knows
-the passphrase and the salt — it does **not** prove which device it is, because any holder
-of both can complete a handshake with a keypair of their own. Peer pinning closes that gap:
-the store keeps a list of accepted device static keys, and a v2 handshake whose peer key is
-not on the list is refused **after** the handshake and **before** any frame is exchanged.
+is Argon2id over the store passphrase and a per-store random salt. The salt is **public** —
+the responder announces it before message 1 so a device holding only the passphrase can
+derive the same key — so the handshake proves a peer knows the passphrase, and it does
+**not** prove which device it is, because any holder of the passphrase can complete a
+handshake with a keypair of their own. Peer pinning closes that gap: the store keeps a list
+of accepted device static keys, and a v2 handshake whose peer key is not on the list is
+refused **after** the handshake and **before** any frame is exchanged.
 
 ## The setting
 
@@ -48,13 +50,14 @@ peer. Fix the JSON rather than leaving it broken.
 
 * **No pairing UI.** Pinning is an operator step over the settings row; the handshake log is
   the enrolment channel.
-* **The tablet still speaks v1.** v1 has no per-device static key (its identity is derived
-  from the shared passphrase), so pinning applies to v2 peers only. Moving the tablet to v2
-  needs the salt provisioned on the device out of band; until then a v1 peer is accepted
-  with the deprecation warning described in the code.
-* **A compromised passphrase and salt pair is still a compromise** — pinning turns it into a
-  detectable refusal instead of a silent impersonation, but the attacker's first accepted
-  handshake before the list is closed is not prevented.
+* **A compromised passphrase is still a compromise** — pinning turns it into a detectable
+  refusal instead of a silent impersonation, but the attacker's first accepted handshake
+  before the list is closed is not prevented.
+* **Nothing serves v1 any more.** `1bfb66c10` dropped noise-psk-v1 serving and requires a
+  PSK on loopback, so every peer (tablet included) is a v2 peer with its own static key and
+  pinning applies to all of them. The tablet needs no salt provisioning: the responder
+  announces the salt before message 1 and
+  `noise_handshake_initiator_v2_passphrase` derives and caches the key from the passphrase.
 
 ## Related code
 

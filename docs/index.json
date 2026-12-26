@@ -4110,7 +4110,7 @@
    "path": "docs/operations/lan-noise-pinning.md",
    "class": "claims",
    "title": "LAN peer pinning (noise-psk-v2)",
-   "lines": 68,
+   "lines": 71,
    "headings": [
     "LAN peer pinning (noise-psk-v2)",
     "The setting",
@@ -4119,7 +4119,7 @@
     "What this does not do yet",
     "Related code"
    ],
-   "keywords": "accepted any applies array byte closed crates desktop device empty enrolment handshake hex identity info json kasirmu key list log open operator passphrase pinned read salt server src static store toko v1 value",
+   "keywords": "accepted announces any applies array byte closed crates desktop device empty enrolment every handshake hex holding json kasirmu key list log open passphrase pinned public read salt server src static store toko v1 value",
    "audited": "2026-12-26"
   },
   {
@@ -4477,7 +4477,7 @@
    "path": "docs/plans/_active/plan-security-remediation-0.0.43.md",
    "class": "in-flight",
    "title": "Plan - Security remediation for the 2026-12-26 audit",
-   "lines": 187,
+   "lines": 190,
    "headings": [
     "Plan - Security remediation for the 2026-12-26 audit",
     "1. Operating rules",
@@ -4489,7 +4489,7 @@
     "7. External red observed during acceptance (not this plan's item) — RESOLVED 2026-12-26",
     "8. Addendum 2026-12-26 — the red POS suite, closed"
    ],
-   "keywords": "api bridge cashier discount diskon every kasir kasirmu key kuota landed medium penjualan quota read row sale scope src still test token v1 v2",
+   "keywords": "api bridge cashier discount diskon every kasir kasirmu key kuota landed medium penjualan plugin quota read row sale scope src test token v1 v2",
    "token": "plan"
   },
   {
