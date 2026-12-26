@@ -172,10 +172,18 @@ pub fn store_subscription(
 /// without a signature; `expires_at` is a SIGNATURE-COVERED claim and may not.
 /// The status endpoint does not re-issue a payload, so the expiry is written
 /// only when the row's verified payload already names exactly that expiry (a
-/// no-op then), and the call REFUSES with [`CoreError::Validation`] when the
-/// server offers a different one: a real extension arrives as a freshly
-/// signed payload through [`store_subscription`] - the re-sign path - and
-/// reaches the row that way.
+/// no-op then); a different one is IGNORED - never written - because a real
+/// extension arrives as a freshly signed payload through
+/// [`store_subscription`] - the re-sign path - and reaches the row that way.
+///
+/// The two writes are deliberately DECOUPLED: an unbound expiry must not
+/// take the status down with it. This call used to refuse totally, and the
+/// status response always carries an expiry, so any verdict whose expiry
+/// the stored payload did not bind - a renewal not yet re-signed locally,
+/// an unverifiable legacy row - was discarded whole: a `revoked` tenant
+/// verdict never reached the cached row and the till kept selling on the
+/// stale `active`. D4 permits the status write precisely so the lifecycle
+/// verdict lands; only the expiry claim needs the signature.
 ///
 /// An `expires_at` of `None` leaves the column untouched. It used to CLEAR
 /// it, which turned any status response that omitted an expiry into a
@@ -197,26 +205,41 @@ pub fn refresh_subscription_status_from_server(
     status: &str,
     expires_at: Option<&str>,
 ) -> Result<(), CoreError> {
-    // ADR-81 D4: refuse an expiry the verified payload does not bind. A row
-    // carrying no signed claim has nothing to bind it to either, so it is
-    // refused the same way - an unsigned expiry write is the defect.
-    if let Some(requested) = expires_at {
-        let signed_expiry = match crate::subscription::TenantSubscription::load(conn, tenant_id)?
-            .map(|row| row.verified_claims())
-            .transpose()?
-        {
-            Some(Some(claims)) => Some(claims.expires_at),
-            _ => None,
-        };
-        if signed_expiry.as_deref() != Some(requested) {
-            return Err(CoreError::Validation {
-                field: "tenant_subscription.expires_at",
-                message: format!(
-                    "refusing an unsigned licence-expiry write for tenant '{tenant_id}' (ADR-81 D4)"
-                ),
-            });
+    // ADR-81 D4: write an expiry only when the verified payload binds it.
+    // A row carrying no signed claim - or one whose payload does not verify,
+    // which is the same thing for this purpose: nothing signed to bind to -
+    // binds nothing, so the offered expiry is dropped and the stored one
+    // stands. The status write below is NOT conditional on any of this.
+    let expiry_to_write = match expires_at {
+        None => None,
+        Some(requested) => {
+            let signed_expiry = match crate::subscription::TenantSubscription::load(
+                conn, tenant_id,
+            )? {
+                Some(row) => match row.verified_claims() {
+                    Ok(Some(claims)) => Some(claims.expires_at),
+                    Ok(None) => None,
+                    Err(e) => {
+                        tracing::warn!(
+                            tenant_id,
+                            "stored licence payload does not verify; no signed expiry binds the response: {e}"
+                        );
+                        None
+                    }
+                },
+                None => None,
+            };
+            if signed_expiry.as_deref() == Some(requested) {
+                Some(requested)
+            } else {
+                tracing::warn!(
+                    tenant_id,
+                    "ignoring unsigned licence-expiry write (ADR-81 D4); status verdict still lands"
+                );
+                None
+            }
         }
-    }
+    };
 
     let tx = conn.unchecked_transaction()?;
     tx.execute(
@@ -225,7 +248,7 @@ pub fn refresh_subscription_status_from_server(
              expires_at = COALESCE(?2, expires_at),
              updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
          WHERE tenant_id = ?3",
-        rusqlite::params![status, expires_at, tenant_id],
+        rusqlite::params![status, expiry_to_write, tenant_id],
     )?;
     tx.commit()?;
     Ok(())

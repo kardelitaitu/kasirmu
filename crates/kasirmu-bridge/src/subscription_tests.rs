@@ -463,24 +463,20 @@ fn capabilities_reflect_server_status_refresh() {
 
     // ADR-81 D4: the status endpoint may refresh the lifecycle STATUS
     // unsigned, but `expires_at` is a signature-covered claim. Offering a
-    // new expiry through the refresh is REFUSED, totally — no status write
-    // rides along with it — because an unsigned expiry write is exactly
-    // the grant-forgery the ruling closes. (This fixture used to unwrap
-    // that call; the refusal is now asserted, not assumed away.)
-    let err = kasirmu_core::license_verification::refresh_subscription_status_from_server(
+    // new expiry through the refresh does not write it — an unsigned expiry
+    // write is exactly the grant-forgery the ruling closes — while the
+    // status verdict in the same refresh still lands. (The refresh used to
+    // refuse totally, which discarded revoked verdicts whose expiry the
+    // stored payload did not bind; the decoupling is asserted, not assumed.)
+    kasirmu_core::license_verification::refresh_subscription_status_from_server(
         &conn,
         "default",
         "active",
         Some(&future),
     )
-    .expect_err("an unsigned licence-expiry write must be refused (ADR-81 D4)");
-    assert!(
-        matches!(err, kasirmu_core::CoreError::Validation { field, .. }
-            if field == "tenant_subscription.expires_at"),
-        "expected a clear expiry-refusal, got: {err:?}"
-    );
+    .expect("an unbound expiry is ignored, not an error (ADR-81 D4)");
     let row = assert_seeded_row(&conn, "pro");
-    assert_eq!(row.status, "active", "a refused refresh writes nothing");
+    assert_eq!(row.status, "active", "the status verdict refreshes the row");
     assert_eq!(
         row.expires_at, None,
         "the unsigned expiry must not reach the row"

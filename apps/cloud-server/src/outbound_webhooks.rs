@@ -961,7 +961,7 @@ where
 /// deletion stops NEW events, never in-flight retries.
 ///
 /// Every send is vetted by validate_destination first; a refused destination
-/// returns "webhook destination blocked: <code>", which the outbox stores in
+/// returns "webhook destination blocked: &lt;code&gt;", which the outbox stores in
 /// its last_error and logs, and which carries no resolved address.
 pub fn deliver_webhook(payload: &str) -> DeliverFuture {
     let payload = payload.to_owned();

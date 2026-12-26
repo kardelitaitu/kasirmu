@@ -51,6 +51,14 @@ pub enum FileLockError {
 /// Returns [`FileLockError::Held`] when another handle holds the lock and
 /// [`FileLockError::Unusable`] for any other failure. The path is opened
 /// read-write because Windows refuses a lock on a file opened only for append.
+///
+/// The opened handle must be a REGULAR file, checked explicitly rather than
+/// left to the lock call: whether `flock` accepts a non-regular file is
+/// platform-dependent — macOS refuses a FIFO with `ENOTSUP`, Linux happily
+/// locks one — so without this check the same broken lock location would be
+/// `Unusable` on one platform and silently acquired on another. A FIFO (or
+/// device, or socket) where the lock file belongs is a broken installation,
+/// never a lock this process may claim.
 pub fn try_lock_exclusive(path: &Path) -> Result<ExclusiveFileLock, FileLockError> {
     let file = OpenOptions::new()
         .read(true)
@@ -64,6 +72,19 @@ pub fn try_lock_exclusive(path: &Path) -> Result<ExclusiveFileLock, FileLockErro
                 path.display()
             ))
         })?;
+
+    // `metadata` on the OPEN handle (fstat), not the path, so the check
+    // describes the inode actually opened and cannot be raced by swapping
+    // the path between a stat and the open.
+    let metadata = file.metadata().map_err(|error| {
+        FileLockError::Unusable(format!("cannot lock '{}': {error}", path.display()))
+    })?;
+    if !metadata.is_file() {
+        return Err(FileLockError::Unusable(format!(
+            "cannot lock '{}': not a regular file",
+            path.display()
+        )));
+    }
 
     match try_lock_handle(&file) {
         Ok(true) => Ok(ExclusiveFileLock { _file: file }),

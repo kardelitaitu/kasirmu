@@ -311,7 +311,7 @@ impl Store<'_> {
 
     /// Whether this user is an active Owner under the same
     /// assignment-first role resolution every permission gate uses
-    /// ([`Self::authorize_with`]): an assignment naming another role
+    /// (`Self::authorize_with`): an assignment naming another role
     /// demotes an owner row, and a corrupt assignment fails closed.
     /// For doors that are owner-only by ruling rather than by a
     /// grantable permission (transacted-customer erasure).

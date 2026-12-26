@@ -31,11 +31,27 @@ fn expired_ticket_is_rejected() {
 /// So this asserts over the SOURCE, the technique `apps/cloud-server/src/sync_api_tests.rs`
 /// uses for source contracts, because the property is 'the command refuses rather
 /// than defaults' — which no behavioural test of a pure function can observe.
-/// `include_str!` on the command file makes the coupling explicit: reintroduce the
-/// default in `auth.rs` and this fails.
+///
+/// The command body no longer lives in this shell: `commands/auth.rs` is a
+/// GENERATED shim that delegates `create_session` verbatim to
+/// `kasirmu_bridge::auth::create_session`, and the fail-closed
+/// `now_unix_secs()` helper lives in that bridge module. Pointing
+/// `include_str!` at the shim (as this test originally did) therefore
+/// asserted over a file that contains no clock read at all — it failed
+/// even though production was already fail-closed, and had it passed it
+/// would have pinned nothing. So the contract is asserted over BOTH
+/// halves of the chain: the shim must still delegate to the bridge body,
+/// and that body must obtain its timestamp from the fail-closed helper.
+/// Reintroduce the default in the bridge `auth.rs`, or stop delegating
+/// to it, and this fails.
 #[test]
 fn the_session_command_does_not_verify_a_ticket_against_a_defaulted_clock() {
-    let command_source = include_str!("auth.rs");
+    let shim_source = include_str!("auth.rs");
+    assert!(
+        shim_source.contains("kasirmu_bridge::auth::create_session"),
+        "the session command must delegate to the bridge body this contract pins"
+    );
+    let command_source = include_str!("../../../../crates/kasirmu-bridge/src/auth.rs");
 
     // WHITESPACE-INSENSITIVE, and that is not tidiness. The first version of this
     // assertion compared a literal string and PASSED with the defect restored:

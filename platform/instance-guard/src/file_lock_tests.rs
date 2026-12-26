@@ -117,14 +117,17 @@ fn unopenable_lock_paths_report_unusable_not_held() {
     assert_unusable(&blocker.join("kasir.lock"));
 }
 
-/// A lock path that opens but cannot be flocked — a FIFO is the reachable
-/// shape: it opens read-write without blocking, then `flock` refuses with
-/// ENOTSUP. That is Unusable, never Held: Held tells the caller another
-/// process owns the claim and it must stand down quietly, while a lock
-/// location that cannot support locking at all is a broken installation
-/// whose failure must surface. It must also never be acquired — reporting
-/// success without an OS lock would let two processes both believe they
-/// hold the single-consumer claim.
+/// A lock path that opens but is not a regular file — a FIFO is the
+/// reachable shape: it opens read-write without blocking. Whether `flock`
+/// then refuses is platform-dependent (macOS: ENOTSUP; Linux: the lock
+/// SUCCEEDS, which is how this test failed on Linux CI while passing on
+/// macOS — an OS difference, not a privilege one), so production refuses
+/// non-regular files explicitly and this verdict is the same everywhere.
+/// That is Unusable, never Held: Held tells the caller another process
+/// owns the claim and it must stand down quietly, while a lock location
+/// that is not a lock file at all is a broken installation whose failure
+/// must surface. It must also never be acquired — reporting success on a
+/// FIFO would let a broken installation masquerade as a held claim.
 #[cfg(unix)]
 #[test]
 fn unflockable_lock_path_reports_unusable_not_held() {

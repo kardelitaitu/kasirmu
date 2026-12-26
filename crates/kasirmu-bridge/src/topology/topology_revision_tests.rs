@@ -269,8 +269,8 @@ fn contract_schema_version_is_stamped_from_the_shared_constant() {
     // Read against ONE declaration rather than a copy that can drift: the
     // constant is owned by kasirmu_core, where the evaluator that understands it
     // lives. This is the axis ADR #46 §7 asks about — NOT the envelope's own
-    // `schema_version`, which model.rs:273-285 warns must never be conflated
-    // with it.
+    // `schema_version`, which foundation/src/topology_model.rs:273-285 warns
+    // must never be conflated with it.
     let stamped: i64 = conn
         .query_row(
             "SELECT contract_schema_version FROM topology_revisions WHERE branch_id = ''",

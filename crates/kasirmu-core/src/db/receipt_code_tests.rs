@@ -401,7 +401,7 @@ fn resolve_receipt_date_honours_the_location_offset() {
 /// MSL-29: `resolve_receipt_date` must resolve the SAME zone vocabulary its
 /// documented mirror does.
 ///
-/// `tz_modifier` (`reports/datetime.rs:120-130`) states the contract: `timezone`
+/// `tz_modifier` (`reports/datetime.rs:72-78`) states the contract: `timezone`
 /// holds `'+HH:MM'` / `'-HH:MM'` / `'UTC'` / **an IANA zone name** — the last
 /// resolved through `crate::timezone::offset_for_zone`, so reports and the tax
 /// path agree on the business day. `resolve_receipt_date` uses `offset_seconds`,

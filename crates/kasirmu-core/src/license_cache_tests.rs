@@ -449,10 +449,13 @@ fn test_status_response_deserialization_hardware_fields() {
 /// The subscription row's server-authoritative STATUS is refreshed, so the
 /// next capability read reflects the new lifecycle without re-activation.
 ///
-/// ADR-81 D4: the EXPIRY is not, and the refusal is total. The seeded row's
-/// payload cannot be verified (`SIG` over `{}`), so there is no signed expiry
-/// to bind the server's value to — and rewriting a signature-covered claim
-/// from an unsigned response is the defect itself.
+/// ADR-81 D4: the EXPIRY is not. The seeded row's payload cannot be verified
+/// (`SIG` over `{}`), so there is no signed expiry to bind the server's value
+/// to — and rewriting a signature-covered claim from an unsigned response is
+/// the defect itself. But the refusal covers the EXPIRY ONLY: the status
+/// verdict is the server's to write unsigned, and coupling the two meant a
+/// `revoked` verdict carrying an unbound expiry (the status response always
+/// carries one) never reached the cached row at all.
 #[test]
 fn verdict_refreshes_status_but_refuses_an_unsigned_expiry_rewrite() {
     use crate::migrations;
@@ -473,59 +476,60 @@ fn verdict_refreshes_status_but_refuses_an_unsigned_expiry_rewrite() {
         Some("2027-01-01T00:00:00Z"),
         "an unsigned expiry must never overwrite the stored one (ADR-81 D4)"
     );
-    assert_eq!(stored.status, "active", "a refused refresh writes nothing");
+    assert_eq!(
+        stored.status, "canceled",
+        "the tenant verdict must refresh the cached row even when its expiry is unbound"
+    );
 
-    // A status-only refresh — the common case, and the revocation path —
-    // still lands, which is what keeps a server verdict visible locally.
-    apply_license_verdict_to_cache(&conn, &status_response("canceled", false, None));
+    // A status-only refresh still lands and still leaves the expiry alone.
+    apply_license_verdict_to_cache(&conn, &status_response("active", false, None));
     let stored = TenantSubscription::load(&conn, "default").unwrap().unwrap();
-    assert_eq!(stored.status, "canceled");
+    assert_eq!(stored.status, "active");
     assert_eq!(stored.expires_at.as_deref(), Some("2027-01-01T00:00:00Z"));
 }
 
-/// ADR-81 D4 guard: a write to a SIGNED claim without a new signature is
-/// refused with a clear error, and no partial write survives it.
+/// ADR-81 D4 guard: a write to a SIGNED claim without a new signature never
+/// reaches the row — the offered expiry is ignored — while the lifecycle
+/// status in the same refresh still lands.
 #[test]
-fn a_signed_claim_write_without_a_new_signature_is_refused() {
+fn a_signed_claim_write_without_a_new_signature_is_ignored_not_written() {
     use crate::migrations;
 
-    // The seeded sentinel row carries no signed claim at all.
+    // No row at all: the refresh is a no-op and must not create one (an
+    // unsigned expiry must not conjure a subscription row into being).
     let conn = migrations::fresh_db();
 
-    let err = refresh_subscription_status_from_server(
+    refresh_subscription_status_from_server(
         &conn,
         "default",
         "active",
         Some("2030-01-01T00:00:00Z"),
     )
-    .expect_err("an unsigned expiry write must be refused");
-    assert!(
-        matches!(err, CoreError::Validation { field, .. }
-            if field == "tenant_subscription.expires_at"),
-        "expected a clear expiry-refusal, got: {err:?}"
-    );
-
-    // And nothing was written: the refused refresh must not even create a row.
+    .expect("an unbound expiry is ignored, not an error");
     assert!(
         TenantSubscription::load(&conn, "default")
             .unwrap()
             .is_none(),
-        "a refused refresh must not write (or create) a subscription row"
+        "a refresh must not create a subscription row"
     );
 
-    // A row whose payload cannot be verified is refused just as hard, even
-    // though its error comes from verification rather than the binding check.
+    // A row whose payload cannot be verified binds no expiry either: the
+    // offered 2030 expiry is dropped, the stored one stands, and the
+    // status verdict lands.
     seed_subscription_row(&conn, "active", Some("2027-01-01T00:00:00Z"));
-    let err = refresh_subscription_status_from_server(
+    refresh_subscription_status_from_server(
         &conn,
         "default",
         "canceled",
         Some("2030-01-01T00:00:00Z"),
     )
-    .expect_err("an unverifiable payload cannot authorise an expiry write");
-    assert!(
-        matches!(err, CoreError::InvalidSubscriptionSignature(_)),
-        "expected the verification failure to surface, got: {err:?}"
+    .expect("an unverifiable payload cannot authorise an expiry write, but the status lands");
+    let stored = TenantSubscription::load(&conn, "default").unwrap().unwrap();
+    assert_eq!(stored.status, "canceled");
+    assert_eq!(
+        stored.expires_at.as_deref(),
+        Some("2027-01-01T00:00:00Z"),
+        "the unsigned expiry must not reach the row"
     );
 }
 

@@ -5,8 +5,9 @@
 //! half: a revocation record the server consults on every authenticated request.
 //!
 //! The record is ONE JSON document in the existing `settings` table (SQLite
-//! `settings`; Postgres `settings`) under [`SETTINGS_KEY`]. No schema change:
-//! a key-value row already exists, and a migration would need owner approval.
+//! `settings`; Postgres `settings`) under
+//! [`SETTINGS_KEY`](crate::revocation::SETTINGS_KEY). No schema change: a
+//! key-value row already exists, and a migration would need owner approval.
 //!
 //! * `global_cutoff` — every token whose `iat` is at or before this epoch second
 //!   is refused ("revoke everything");
@@ -15,11 +16,13 @@
 //! * `denied` — individual `jti`s ("revoke exactly this leaked token"), pruned
 //!   once their own `exp` has passed so the document stays bounded.
 //!
-//! Main functions: [`revoke_all`], [`revoke_terminal`], [`revoke_token`] write
-//! the record; [`revoked_reason`] reads it. The read runs inside the auth
-//! middleware's bearer-token step, so every surface that validates a token is
-//! covered — including the cloud server's sync and payment routers, which share
-//! that middleware.
+//! Main functions: [`revoke_all`](crate::revocation::revoke_all),
+//! [`revoke_terminal`](crate::revocation::revoke_terminal) and
+//! [`revoke_token`](crate::revocation::revoke_token) write the record;
+//! [`revoked_reason`](crate::revocation::revoked_reason) reads it. The read
+//! runs inside the auth middleware's bearer-token step, so every surface that
+//! validates a token is covered — including the cloud server's sync and
+//! payment routers, which share that middleware.
 //!
 //! # Operator procedure
 //!

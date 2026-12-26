@@ -131,7 +131,7 @@ pub fn temp_conn() -> Connection {
 /// accepts. Nor is there a seam to inject one: no parameter, no trait, no
 /// thread-local, no injected verifier, and all FOUR call sites reach it
 /// directly: `crates/kasirmu-core/src/subscription.rs:294` (`TenantSubscription::verify_signature`),
-/// `license.rs:676` (the stored settings pair), and
+/// `license.rs:732` (the stored settings pair), and
 /// `crates/kasirmu-license/src/lib.rs:485` and `:530` — the two server-response
 /// verifications on activate and refresh. Four, not two: a lane that greps four
 /// callers against a block that names two concludes this proof is STALE and
@@ -369,7 +369,7 @@ pub const FAIL_CLOSED_GATES_LOCKED: bool = false;
 /// When it does run, the command has no result to project: no DTO, no id, no written
 /// row - which is why `FAIL_CLOSED_*` never appears as anything but an
 /// `assert_eq!` right-hand side, and why no row-counting fixture may use this helper
-/// at all (release writes skip only `loaded: true`, `audit_security.rs:389`).
+/// at all (release writes skip only `loaded: true`, `crates/kasirmu-core/src/db/audit_security.rs:82-84`).
 ///
 /// Existence is pinned FIRST: `seeded_row_loads() == false` collapses five distinct
 /// causes (`:196-209` above - no default row, a load `Err`, a public-key failure, the

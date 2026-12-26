@@ -869,8 +869,8 @@ pub fn insert_topology_revision_scoped(
             ctx.workspace_archives as i64,
             graph.node_count as i64,
             graph.wire_count as i64,
-            // The CONTRACT axis, not the envelope axis — model.rs:273-285 is
-            // explicit that the two must never be conflated, and ADR #46 §7's
+            // The CONTRACT axis, not the envelope axis — foundation/src/topology_model.rs:273-285
+            // is explicit that the two must never be conflated, and ADR #46 §7's
             // "can this still be restored?" question is answered by this one.
             kasirmu_core::topology::TOPOLOGY_CONTRACT_SCHEMA_VERSION as i64,
             published_at,

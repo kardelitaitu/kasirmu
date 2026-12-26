@@ -470,9 +470,9 @@ pub async fn apply_topology_diff(
     // Optional — an Apply is never blocked on a merchant writing a note.
     //
     // A plain comment, not `///`: doc comments are not permitted on function
-    // parameters (only the built-in attributes are), and `model.rs:283-285`
-    // records that this same mistake was already caught here once by
-    // `clippy -D warnings`.
+    // parameters (only built-in attributes are), and
+    // `foundation/src/topology_model.rs:283-285` records this same mistake
+    // was already caught here once by `clippy -D warnings`.
     change_note: Option<String>,
 ) -> Result<TopologyApplyResult, BridgeError> {
     // Validated FIRST, before the session lookup and long before the recovery

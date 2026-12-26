@@ -4135,7 +4135,7 @@ async fn preview_refuses_an_order_the_plugin_validation_rejects() {
 async fn lines_preview_charges_the_plugin_discount_and_honours_validation() {
     // PREVIEW-SKIPS-PLUGIN-DISCOUNT-01 / PREVIEW-SKIPS-ORDER-VALIDATION-01, the
     // from-lines twin: `preview_promoted_total_from_lines_scoped` is what the
-    // sales screen calls (ui/src/api/sales.ts:372) before the cart exists, and it
+    // sales screen calls (ui/src/api/sales.ts:179-183) before the cart exists, and it
     // built its in-memory cart without consulting the plugin at all — so it
     // showed the undiscounted payable, and previewed orders the checkout refuses.
     let dir = plugin_dir(

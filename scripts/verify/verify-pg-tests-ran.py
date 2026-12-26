@@ -147,7 +147,17 @@ ARM_FLOOR = 65  # headroom below 97: absorbs a legitimate conversion, fires on d
 # lanes in other crates contribute none of it. Membership is unchanged --
 # all six files sit in crates/kasirmu-api, a crate the census already
 # walks -- so this is population size, not scope, and the floor stays put.
-ARM_BASELINE = 128  # measured 2026-12-26 -- see the census history above for the +5, the +1, the +1s and the +16
+# +6 measured 2026-12-26 (PR #159 round 3): per-file census at the 128 pin
+# (e8739290f) vs HEAD (134) attributes the whole delta to committed PG
+# test code added since -- quota_detector_tests.rs 5 -> 6 (262fe5533),
+# image_gc_tests.rs 0 -> 2 (6afb146c6), midtrans_ledger_tests.rs 0 -> 2
+# (8bcc9c736) and routes/images_tests.rs 0 -> 1 (3f1408e82), 23 -> 26
+# files. Every arm is the loud eprintln! skip shape this census counts,
+# the silent channel still measures 0, and all four files sit in trees
+# the census already walks (apps/cloud-server, crates/kasirmu-api), so
+# membership is unchanged -- population size, not scope -- and the floor
+# stays put.
+ARM_BASELINE = 134  # measured 2026-12-26 -- see the census history above for the +5, the +1, the +1s, the +16 and the +6
 # Per-crate membership: each crate that owns arms today must keep at least one.
 # Renaming a file survives this; a whole crate's arms going uncounted does not,
 # which is the "fix landed in one crate, 17 left behind" failure in another form.

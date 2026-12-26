@@ -1,4 +1,4 @@
-//! Shared money wire type re-export shim: [`MoneyDto`] lives in
+//! Shared money wire type re-export shim: [`foundation::dto::MoneyDto`] lives in
 //! `foundation::dto`; this module keeps `kasirmu_bridge::money::MoneyDto`
 //! and the mounted tests resolving.
 

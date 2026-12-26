@@ -591,7 +591,7 @@ fn subscription_store_leaves_the_cleartext_column_empty_and_the_sealed_row_intac
 // kasirmu-license/src/crl.rs verify_license_signature accepts it under
 // #[cfg(debug_assertions)] ONLY. So every payload-seeded case forks for that
 // reason alone: debug verifies and falls through to the date logic; release
-// rejects at license.rs:676 and returns InvalidSignature before a single date
+// rejects at license.rs:732 and returns InvalidSignature before a single date
 // is read. Consequence, recorded rather than papered over: the release arm of
 // the expired-past-grace branch (license.rs:771-781, is_active: false +
 // Expired) is UNREACHABLE from any test in this crate — it needs an RSA

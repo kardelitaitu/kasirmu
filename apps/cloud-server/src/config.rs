@@ -207,7 +207,7 @@ pub struct CloudServerConfig {
     /// explicit, loud waiver of the mandatory PostgreSQL tenant-isolation
     /// posture (ADR-83 D2).
     ///
-    /// Cutover window ([`docs/operations/rls-cutover.md`]) and local
+    /// Cutover window (`docs/operations/rls-cutover.md`) and local
     /// development only. The RLS half of the posture is decided against the
     /// live catalog in `main::report_rls_posture`, which refuses any
     /// non-enforced verdict unless this is set; the boot logs an ERROR banner
@@ -415,8 +415,8 @@ impl CloudServerConfig {
         Self::from_lookup_with_master_key(lookup, Ok(false))
     }
 
-    /// [`from_lookup`] with the master-key answer injected — the whole of
-    /// [`from_env`] with both the environment and the crypto crate's
+    /// [`from_lookup`](Self::from_lookup) with the master-key answer injected — the whole of
+    /// [`from_env`](Self::from_env) with both the environment and the crypto crate's
     /// resolution replaced by local values.
     ///
     /// The seam exists because the crypto crate resolves the key ONCE per

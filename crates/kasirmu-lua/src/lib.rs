@@ -393,7 +393,7 @@ impl LuaRuntime {
     /// Bound one Lua invocation by the hook budget. Every entry point
     /// that calls into Lua (hook doors below, and the plugin manager's
     /// event dispatch) holds this guard for the duration of the call;
-    /// see [`InvocationState`] for the nesting semantics.
+    /// see `InvocationState` for the nesting semantics.
     pub fn invocation_guard(&self) -> InvocationGuard<'_> {
         self.begin_invocation(self.hook_budget)
     }

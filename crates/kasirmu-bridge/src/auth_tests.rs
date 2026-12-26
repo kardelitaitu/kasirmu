@@ -1468,15 +1468,15 @@ async fn staff_login_on_free_records_only_because_a_debug_build_promotes_it() {
     // The row count now DIFFERS by profile, and the 19-09-26 ruling is why.
     //
     // `Store::record_security_event` skips on `ent.loaded &&
-    // tier.audit_retention_days().is_none()` (db/audit_security.rs:389-391).
+    // tier.audit_retention_days().is_none()` (db/audit_security.rs:82-84).
     // That is the documented rule that **Free keeps no tenant-facing audit
-    // records; paid tiers keep them** (db/audit_security.rs:400) — so the
+    // records; paid tiers keep them** (db/audit_security.rs:34-35) — so the
     // skip needs a CONFIRMED Free row, not merely an unverifiable one.
     //
     // Before the ruling release had no confirmed row at all: the
     // migration-seeded BOOTSTRAP_FREE signature never verified, `loaded` was
     // false, and the recorder wrote ON PURPOSE — the deliberate fail-open
-    // asymmetry at db/audit_security.rs:357-366 ("an attacker who corrupts one
+    // asymmetry at db/audit_security.rs:47-57 ("an attacker who corrupts one
     // row" must not be able to switch the security trail off, and "a stray
     // audit row costs nothing, while a missing security event costs the
     // evidence"). Release therefore produced 1 too, and this test could not
