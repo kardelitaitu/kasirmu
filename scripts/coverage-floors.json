@@ -109,7 +109,7 @@
     "modules-currency": 94.3,
     "kasirmu-notification": 94.6,
     "kasirmu-plugin": 90.1,
-    "kasirmu-bridge": 89.8,
+    "kasirmu-bridge": 91.0,
     "kasirmu-lua": 91.1,
     "kasirmu-api": 89.2,
     "kasirmu-security": 90.0,
@@ -354,6 +354,17 @@
     "floor": "85.6 -> 89.8 = measured 91.9 minus 2, rounded down. Margin above Platform/API target 85 is now 6.9 points. Recorded act per _moving_a_floor: raising the floor to freeze the level slice18 and the slices landed since slice17 reached.",
     "next_uncovered": "auth/session.rs 98, customers.rs 96, data.rs 93, hardware.rs 82, topology/commands.rs 81, auth.rs 81, pos/checkout.rs 76.",
     "caveat": "Per-crate method vs CI workspace grader; 2-point margin is method-delta buffer. Measurement head 07aa38d59 predates later same-day landings on the branch, so the live denominator has since moved; the floor is set from this measurement, not from the moving tip."
+  },
+  "_measured_bridge_slice19_2026_12_26": {
+    "date": "2026-12-26",
+    "method": "Canonical protocol in clean detached worktree at slice19 tip 8c6ad93e6, isolated CARGO_TARGET_DIR: full cargo llvm-cov clean, then cargo llvm-cov -p kasirmu-bridge --all-features --ignore-run-fail --json --summary-only, dev profile; second run after clean --profraw-only. Not a quiet window (load avg ~27 falling to ~26, other lanes running), but isolated target/worktree prevents object-set contamination.",
+    "covered_total": "22514/24187",
+    "line_pct": 93.08,
+    "regions_pct": 89.05,
+    "repeatability": "Twice identical exactly: both runs 22514/24187 lines, 31739/35642 regions, 92 files, identical JSON hash e5284507a27b. Suite green both runs (2365 passed, 0 failed, 1 ignored) despite --ignore-run-fail, so no failure-depressed covered lines.",
+    "floor": "89.8 -> 91.0 = measured 93.08 minus 2, rounded down. Margin above Platform/API target 85 is now 8.08 points. Recorded act per _moving_a_floor: raising the floor to freeze the level slice19 (auth/customers, topology/POS bugfix, data/hardware) reached.",
+    "next_uncovered": "auth.rs 78, data.rs 76, sync.rs 66, settings.rs 59, terminals.rs 51, pos/cart.rs 49, topology/commands.rs 48.",
+    "caveat": "Per-crate method vs CI workspace grader; 2-point margin is method-delta buffer. Measurement head 8c6ad93e6 predates later same-day cloud-only landings on the branch; the bridge tree is identical at the ratchet commit."
   },
   "_tier_rulings_2026_12_26": {
     "date": "2026-12-26",
