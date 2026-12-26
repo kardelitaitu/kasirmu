@@ -544,3 +544,554 @@ fn simulator_terminal_registration_is_refused_when_simulation_disabled() {
     assert!(!is_simulator_terminal(&row));
     assert!(simulator_registration_allowed(&row, false));
 }
+
+// ── Slice 26d: default-alias / simulator-spelling bugs + uncovered doors ──
+
+fn s26d_row(id: &str, connection_type: &str, transport: &str, address: &str) -> EdcTerminalConfig {
+    EdcTerminalConfig {
+        id: id.into(),
+        name: format!("Terminal {id}"),
+        connection_type: connection_type.into(),
+        transport: transport.into(),
+        address: address.into(),
+        vendor: None,
+        model: None,
+        is_active: true,
+        created_at: "2026-01-01T00:00:00Z".into(),
+        updated_at: "2026-01-01T00:00:00Z".into(),
+    }
+}
+
+/// The startup bootstrap binds `default` to the earliest *registrable*
+/// row, so a dead row earlier in the table cannot leave the register
+/// with no terminal. The bridge re-sync after create/update/delete
+/// must keep the same invariant: an active row with no registered
+/// driver (a simulator row refused in a release build is the real
+/// case) must not shadow a later real terminal.
+#[tokio::test]
+async fn s26d_default_alias_skips_unregistered_earliest_active_row() {
+    let tb = TestBridge::new();
+    let ctx = tb.ctx();
+
+    let real = Arc::new(MockEdcTerminal::new());
+    real.set_status(Some(TerminalStatus::Ready));
+    let later = Arc::new(MockEdcTerminal::new());
+    later.set_status(Some(TerminalStatus::Busy));
+    let stale = Arc::new(MockEdcTerminal::new());
+    stale.set_status(Some(TerminalStatus::PaperError));
+    ctx.registry.register_terminal("real-2", real).await;
+    ctx.registry.register_terminal("real-3", later).await;
+    ctx.registry.register_terminal("default", stale).await;
+
+    let rows = vec![
+        s26d_row("dead-1", "wired", "serial", "loopback://approve"),
+        s26d_row("real-2", "wired", "serial", "COM3"),
+        s26d_row("real-3", "wireless", "tcp", "192.168.1.50:9000"),
+    ];
+    sync_default_alias(&ctx, &rows).await;
+    let status = edc_terminal_status(&ctx, None)
+        .await
+        .expect("default must alias the earliest registered active row");
+    assert_eq!(
+        status.status,
+        TerminalStatus::Ready,
+        "default is real-2, not the stale alias and not real-3"
+    );
+
+    // No registered active row at all: the alias is removed, never
+    // left pointing at a terminal that is no longer configured.
+    sync_default_alias(&ctx, &rows[..1]).await;
+    assert!(ctx.registry.terminal("default").await.is_none());
+}
+
+/// The HAL loopback parser lowercases the address before matching, so
+/// `Loopback://approve` IS a simulator URI to the driver. The bridge
+/// classifier must agree in every field, or a capitalised spelling
+/// registers as wired/wireless hardware in a release build instead of
+/// being refused as a simulator.
+#[test]
+fn s26d_simulator_spelling_is_case_and_padding_insensitive() {
+    for (connection, transport, address, vendor) in [
+        ("wired", "serial", "Loopback://approve", None),
+        ("wired", "serial", "  LOOPBACK  ", None),
+        ("wireless", "tcp", "LoopBack:9000", None),
+        ("wired", "serial", "COM3", Some("Simulator")),
+        ("wired", "serial", "COM3", Some(" loopback ")),
+        ("wired", "Loopback", "COM3", None),
+        ("LOOPBACK", "serial", "COM3", None),
+    ] {
+        let mut row = s26d_row("sim", connection, transport, address);
+        row.vendor = vendor.map(str::to_owned);
+        assert!(
+            is_simulator_terminal(&row),
+            "{connection}/{transport}/{address}/{vendor:?} names the simulator"
+        );
+        assert!(
+            !simulator_registration_allowed(&row, false),
+            "a simulator spelling must be refused when simulation is disabled"
+        );
+    }
+
+    // Near-misses stay hardware: the marker must lead the address and
+    // match the vendor/transport exactly, not merely appear inside.
+    let mut row = s26d_row("real", "wired", "serial", "myloopback-port");
+    row.vendor = Some("simulator-x".into());
+    assert!(!is_simulator_terminal(&row));
+    assert!(simulator_registration_allowed(&row, false));
+}
+
+#[tokio::test]
+async fn s26d_edc_refund_and_void_success_doors() {
+    let tb = TestBridge::new();
+    let refunder = tb
+        .token_granting(kasirmu_core::permissions::SALES_REFUND)
+        .await;
+    let voider = tb
+        .token_granting(kasirmu_core::permissions::SALES_VOID)
+        .await;
+    let ctx = tb.ctx();
+    let driver = Arc::new(MockEdcTerminal::new());
+    driver.set_success();
+    ctx.registry
+        .register_terminal("edc-1", driver.clone())
+        .await;
+
+    let refund = edc_refund(&ctx, &refunder, "txn-9", 12_500, "IDR", Some("edc-1"))
+        .await
+        .expect("refund door runs for SALES_REFUND");
+    assert!(refund.success);
+    assert_eq!(refund.transaction_id.as_deref(), Some("mock-refund-001"));
+    assert_eq!(refund.auth_code.as_deref(), Some("MOCKREF"));
+    assert_eq!(refund.message, "refund approved");
+
+    let void = edc_void(&ctx, &voider, "txn-9", Some("edc-1"))
+        .await
+        .expect("void door runs for SALES_VOID");
+    assert!(void.success);
+    assert_eq!(void.transaction_id.as_deref(), Some("mock-void-001"));
+    assert_eq!(void.message, "void approved");
+
+    assert_eq!(
+        driver
+            .refund_calls
+            .load(std::sync::atomic::Ordering::SeqCst),
+        1
+    );
+    assert_eq!(
+        driver.void_calls.load(std::sync::atomic::Ordering::SeqCst),
+        1
+    );
+}
+
+/// Every scoped EDC door resolves the session before permission,
+/// amount, DB, or driver work: a bogus token is InvalidSession on
+/// all of them and the terminal is never touched.
+#[tokio::test]
+async fn s26d_every_scoped_edc_door_rejects_a_bogus_session_first() {
+    let tb = TestBridge::new();
+    let ctx = tb.ctx();
+    let driver = Arc::new(MockEdcTerminal::new());
+    driver.set_success();
+    ctx.registry
+        .register_terminal("edc-1", driver.clone())
+        .await;
+    let bad = "bogus-token";
+
+    assert!(matches!(
+        edc_terminal_status_scoped(&ctx, bad, Some("edc-1")).await,
+        Err(BridgeError::InvalidSession)
+    ));
+    assert!(matches!(
+        edc_sale(&ctx, bad, 1000, "IDR", Some("edc-1"), None).await,
+        Err(BridgeError::InvalidSession)
+    ));
+    assert!(matches!(
+        edc_settle(&ctx, bad, Some("edc-1")).await,
+        Err(BridgeError::InvalidSession)
+    ));
+    assert!(matches!(
+        edc_inquiry(&ctx, bad, "INV-1", Some("edc-1")).await,
+        Err(BridgeError::InvalidSession)
+    ));
+    assert!(matches!(
+        edc_refund(&ctx, bad, "txn-1", 1000, "IDR", Some("edc-1")).await,
+        Err(BridgeError::InvalidSession)
+    ));
+    assert!(matches!(
+        edc_void(&ctx, bad, "txn-1", Some("edc-1")).await,
+        Err(BridgeError::InvalidSession)
+    ));
+    assert!(matches!(
+        list_edc_terminals_scoped(&ctx, bad).await,
+        Err(BridgeError::InvalidSession)
+    ));
+    assert!(matches!(
+        create_edc_terminal_scoped(
+            &ctx,
+            bad,
+            CreateEdcTerminalArgs {
+                name: "X".into(),
+                connection_type: "wired".into(),
+                transport: "serial".into(),
+                address: "COM1".into(),
+                vendor: None,
+                model: None,
+                is_active: None,
+            },
+        )
+        .await,
+        Err(BridgeError::InvalidSession)
+    ));
+    assert!(matches!(
+        update_edc_terminal_scoped(
+            &ctx,
+            bad,
+            UpdateEdcTerminalArgs {
+                id: "edc-1".into(),
+                name: "X".into(),
+                connection_type: "wired".into(),
+                transport: "serial".into(),
+                address: "COM1".into(),
+                vendor: None,
+                model: None,
+                is_active: true,
+            },
+        )
+        .await,
+        Err(BridgeError::InvalidSession)
+    ));
+    assert!(matches!(
+        delete_edc_terminal_scoped(&ctx, bad, "edc-1").await,
+        Err(BridgeError::InvalidSession)
+    ));
+
+    let calls = driver.sale_calls.load(std::sync::atomic::Ordering::SeqCst)
+        + driver
+            .settle_calls
+            .load(std::sync::atomic::Ordering::SeqCst)
+        + driver
+            .inquiry_calls
+            .load(std::sync::atomic::Ordering::SeqCst)
+        + driver
+            .refund_calls
+            .load(std::sync::atomic::Ordering::SeqCst)
+        + driver.void_calls.load(std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(calls, 0, "a refused session must never reach the driver");
+}
+
+/// The either/or permission legs: settle falls back to SETTINGS_EDIT
+/// for a manager with no sales right, list succeeds on its primary
+/// SETTINGS_READ leg, and a token with neither list right is denied.
+/// Terminal update is SETTINGS_EDIT, like create/delete.
+#[tokio::test]
+async fn s26d_edc_either_or_permission_legs() {
+    let tb = TestBridge::new();
+    let manager = tb
+        .token_granting(kasirmu_core::permissions::SETTINGS_EDIT)
+        .await;
+    let reader = tb
+        .token_granting(kasirmu_core::permissions::SETTINGS_READ)
+        .await;
+    let refunder = tb
+        .token_granting(kasirmu_core::permissions::SALES_REFUND)
+        .await;
+    let ctx = tb.ctx();
+    let driver = Arc::new(MockEdcTerminal::new());
+    driver.set_success();
+    ctx.registry.register_terminal("edc-1", driver).await;
+
+    let settle = edc_settle(&ctx, &manager, Some("edc-1"))
+        .await
+        .expect("SETTINGS_EDIT alone may settle");
+    assert!(settle.success);
+
+    let listed = list_edc_terminals_scoped(&ctx, &reader)
+        .await
+        .expect("SETTINGS_READ alone may list");
+    assert!(listed.is_empty());
+    assert!(matches!(
+        list_edc_terminals_scoped(&ctx, &refunder).await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+    assert!(matches!(
+        update_edc_terminal_scoped(
+            &ctx,
+            &reader,
+            UpdateEdcTerminalArgs {
+                id: "edc-1".into(),
+                name: "X".into(),
+                connection_type: "wired".into(),
+                transport: "serial".into(),
+                address: "COM1".into(),
+                vendor: None,
+                model: None,
+                is_active: true,
+            },
+        )
+        .await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+}
+
+/// CRUD refusals (invalid pairing, ghost update/delete) surface as
+/// typed Core errors and leave both the stored rows and the driver
+/// registry exactly as they were — a refused edit must not
+/// unregister the working default terminal.
+#[tokio::test]
+async fn s26d_edc_crud_refusals_leave_rows_and_registry_untouched() {
+    let tb = TestBridge::new();
+    let settings = tb
+        .token_granting(kasirmu_core::permissions::SETTINGS_EDIT)
+        .await;
+    let ctx = tb.ctx();
+
+    let created = create_edc_terminal_scoped(
+        &ctx,
+        &settings,
+        CreateEdcTerminalArgs {
+            name: "Counter EDC".into(),
+            connection_type: "wired".into(),
+            transport: "usb".into(),
+            address: "/dev/ttyUSB0".into(),
+            vendor: None,
+            model: None,
+            is_active: None,
+        },
+    )
+    .await
+    .expect("usb create registers");
+    assert!(created.is_active, "omitted is_active defaults to active");
+    assert!(ctx.registry.terminal(&created.id).await.is_some());
+    assert!(ctx.registry.terminal("default").await.is_some());
+
+    // wired+tcp is not a registrable pairing.
+    let refused = create_edc_terminal_scoped(
+        &ctx,
+        &settings,
+        CreateEdcTerminalArgs {
+            name: "Bad pairing".into(),
+            connection_type: "wired".into(),
+            transport: "tcp".into(),
+            address: "192.168.1.50:9000".into(),
+            vendor: None,
+            model: None,
+            is_active: Some(true),
+        },
+    )
+    .await;
+    assert!(
+        matches!(
+            refused,
+            Err(BridgeError::Core {
+                sub_kind: kasirmu_core::CoreErrorKind::Validation,
+                ..
+            })
+        ),
+        "invalid pairing is a Core validation refusal: {refused:?}"
+    );
+
+    // Ghost update/delete are NotFound, and an invalid replacement
+    // for the real row is Validation — none may disturb the driver.
+    assert!(matches!(
+        update_edc_terminal_scoped(
+            &ctx,
+            &settings,
+            UpdateEdcTerminalArgs {
+                id: "ghost".into(),
+                name: "Ghost".into(),
+                connection_type: "wired".into(),
+                transport: "serial".into(),
+                address: "COM9".into(),
+                vendor: None,
+                model: None,
+                is_active: true,
+            },
+        )
+        .await,
+        Err(BridgeError::Core {
+            sub_kind: kasirmu_core::CoreErrorKind::NotFound,
+            ..
+        })
+    ));
+    assert!(matches!(
+        delete_edc_terminal_scoped(&ctx, &settings, "ghost").await,
+        Err(BridgeError::Core {
+            sub_kind: kasirmu_core::CoreErrorKind::NotFound,
+            ..
+        })
+    ));
+    assert!(matches!(
+        update_edc_terminal_scoped(
+            &ctx,
+            &settings,
+            UpdateEdcTerminalArgs {
+                id: created.id.clone(),
+                name: "Counter EDC".into(),
+                connection_type: "wireless".into(),
+                transport: "serial".into(),
+                address: "COM3".into(),
+                vendor: None,
+                model: None,
+                is_active: true,
+            },
+        )
+        .await,
+        Err(BridgeError::Core {
+            sub_kind: kasirmu_core::CoreErrorKind::Validation,
+            ..
+        })
+    ));
+
+    assert!(ctx.registry.terminal(&created.id).await.is_some());
+    assert!(ctx.registry.terminal("default").await.is_some());
+    // Listing is settings:read (or sales:process), not settings:edit.
+    let reader = tb
+        .token_granting(kasirmu_core::permissions::SETTINGS_READ)
+        .await;
+    let listed = list_edc_terminals_scoped(&ctx, &reader).await.unwrap();
+    assert_eq!(listed.len(), 1, "refused creates stored nothing");
+    assert_eq!(listed[0].transport, "usb", "refused update changed nothing");
+}
+
+/// Sync branches the CRUD suite had not driven: an inactive create
+/// registers nothing and does not steal `default`, a bluetooth
+/// create registers, and deleting the earliest active row moves
+/// `default` to the next registered terminal (same Arc).
+#[tokio::test]
+async fn s26d_edc_sync_inactive_bluetooth_and_delete_shifts_default() {
+    let tb = TestBridge::new();
+    let settings = tb
+        .token_granting(kasirmu_core::permissions::SETTINGS_EDIT)
+        .await;
+    let ctx = tb.ctx();
+
+    let first = create_edc_terminal_scoped(
+        &ctx,
+        &settings,
+        CreateEdcTerminalArgs {
+            name: "First".into(),
+            connection_type: "wired".into(),
+            transport: "serial".into(),
+            address: "COM3".into(),
+            vendor: None,
+            model: None,
+            is_active: Some(true),
+        },
+    )
+    .await
+    .unwrap();
+
+    let inactive = create_edc_terminal_scoped(
+        &ctx,
+        &settings,
+        CreateEdcTerminalArgs {
+            name: "Spare (off)".into(),
+            connection_type: "wireless".into(),
+            transport: "tcp".into(),
+            address: "192.168.1.60:9000".into(),
+            vendor: None,
+            model: None,
+            is_active: Some(false),
+        },
+    )
+    .await
+    .unwrap();
+    assert!(
+        ctx.registry.terminal(&inactive.id).await.is_none(),
+        "an inactive row never becomes a driver"
+    );
+
+    let bluetooth = create_edc_terminal_scoped(
+        &ctx,
+        &settings,
+        CreateEdcTerminalArgs {
+            name: "Mobile".into(),
+            connection_type: "wireless".into(),
+            transport: "bluetooth".into(),
+            address: "AA:BB:CC:DD:EE:FF".into(),
+            vendor: None,
+            model: None,
+            is_active: Some(true),
+        },
+    )
+    .await
+    .unwrap();
+    let bluetooth_driver = ctx
+        .registry
+        .terminal(&bluetooth.id)
+        .await
+        .expect("bluetooth create registers a driver");
+
+    delete_edc_terminal_scoped(&ctx, &settings, &first.id)
+        .await
+        .unwrap();
+    let default_driver = ctx
+        .registry
+        .terminal("default")
+        .await
+        .expect("default survives deleting the earliest row");
+    assert!(
+        Arc::ptr_eq(&default_driver, &bluetooth_driver),
+        "default shifts to the next registered active terminal"
+    );
+}
+
+/// Whitespace is not identity for a terminal id either: a padded id
+/// resolves its terminal and a whitespace-only id falls back to
+/// `default`, matching the blank-id rule. A driver error (unarmed
+/// mock) maps to typed Hardware/Unsupported, not NotFound.
+#[tokio::test]
+async fn s26d_edc_terminal_id_padding_and_driver_error_mapping() {
+    let tb = TestBridge::new();
+    let ctx = tb.ctx();
+    let ready = Arc::new(MockEdcTerminal::new());
+    ready.set_status(Some(TerminalStatus::Ready));
+    let busy = Arc::new(MockEdcTerminal::new());
+    busy.set_status(Some(TerminalStatus::Busy));
+    ctx.registry.register_terminal("default", ready).await;
+    ctx.registry.register_terminal("term-b", busy).await;
+    ctx.registry
+        .register_terminal("unarmed", Arc::new(MockEdcTerminal::new()))
+        .await;
+
+    assert_eq!(
+        edc_terminal_status(&ctx, Some("  term-b  "))
+            .await
+            .unwrap()
+            .status,
+        TerminalStatus::Busy
+    );
+    assert_eq!(
+        edc_terminal_status(&ctx, Some("   ")).await.unwrap().status,
+        TerminalStatus::Ready
+    );
+    assert!(matches!(
+        edc_terminal_status(&ctx, Some("unarmed")).await,
+        Err(BridgeError::Hardware {
+            sub_kind: HalErrorKind::Unsupported,
+            ..
+        })
+    ));
+}
+
+/// The settlement DTO carries the terminal's total verbatim when one
+/// is reported (the mock settle reports none): minor units and
+/// currency split from the same Money, never a float.
+#[test]
+fn s26d_settlement_dto_carries_reported_total() {
+    let dto: EdcSettlementDto = EdcSettlementResult {
+        success: true,
+        batch_number: Some("000042".into()),
+        transaction_count: 7,
+        total_amount: Some(foundation::Money {
+            minor_units: 1_250_000,
+            currency: "IDR".parse().unwrap(),
+        }),
+        message: "settlement approved".into(),
+    }
+    .into();
+    assert_eq!(dto.total_amount, Some(1_250_000));
+    assert_eq!(dto.currency.as_deref(), Some("IDR"));
+    assert_eq!(dto.transaction_count, 7);
+    assert_eq!(dto.batch_number.as_deref(), Some("000042"));
+}

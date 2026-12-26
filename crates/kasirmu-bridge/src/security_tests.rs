@@ -1090,3 +1090,136 @@ fn s21a_join_install_worker_maps_a_panic_to_unavailable() {
         Some("keychain gone")
     );
 }
+
+// ── Slice 26d: install-outcome combos + scoped-door error passthrough ──
+
+/// A refused current key with a parked outgoing key still installs
+/// the parked key as a read candidate BEFORE arming the
+/// confidential-writes requirement, and installs no current key:
+/// rows under the outgoing key stay readable while new writes
+/// refuse the public-constant derivation.
+#[test]
+fn s26d_install_refused_with_parked_key_installs_previous_then_fails_loud() {
+    let (outcome, log) = s21a_install_from(
+        Ok((
+            InstallKeyResolution::RefusedNonDurableKeyring,
+            Some([0x0Bu8; 32]),
+        )),
+        true,
+    );
+    assert_eq!(outcome, InstallKeyOutcome::RefusedNonDurableKeyring);
+    assert_eq!(
+        log,
+        vec!["previous:0b".to_owned(), "require-confidential".to_owned()],
+        "the parked key lands, then writes fail loud, and no current key installs"
+    );
+}
+
+/// `installed_now` reports the CURRENT key's install only: a parked
+/// key that another boot path already installed (its setter returns
+/// false) must not turn a fresh current install into a reported
+/// no-op, or the boot log would claim the key was already there.
+#[test]
+fn s26d_install_ready_reports_current_install_not_the_parked_one() {
+    use kasirmu_security::install_key::InstallKeySource as SecSource;
+
+    let outcome = install_at_rest_key_from(
+        Ok((
+            InstallKeyResolution::Ready {
+                secret: [0x0Au8; 32],
+                source: SecSource::Loaded,
+            },
+            Some([0x0Bu8; 32]),
+        )),
+        |_secret| true,
+        |_secret| false,
+        || panic!("a ready key must not arm the confidential requirement"),
+    );
+    assert_eq!(
+        outcome,
+        InstallKeyOutcome::Ready {
+            installed_now: true,
+            source: InstallKeySource::Loaded,
+        }
+    );
+}
+
+/// A keyring READ failure is an error naming the store failure, on
+/// either slot — never a non-durable refusal and never a silent
+/// `None` parked key. The parked-slot failure is the dangerous one:
+/// the current key resolved fine, so a swallowed parked error would
+/// boot with rows under the outgoing key unreadable.
+#[test]
+fn s26d_resolve_at_rest_keys_read_failures_are_errors_on_both_slots() {
+    use kasirmu_security::install_key::{INSTALL_KEY_ENTRY, INSTALL_KEY_PREV_ENTRY};
+
+    struct SlotFailingKeyring {
+        fail_entry: &'static str,
+    }
+    impl Keyring for SlotFailingKeyring {
+        fn get_secret(
+            &self,
+            name: &str,
+        ) -> Result<Option<String>, kasirmu_security::SecurityError> {
+            if name == self.fail_entry {
+                return Err(kasirmu_security::SecurityError::KeyUnavailable(
+                    "store locked".into(),
+                ));
+            }
+            Ok(Some(hex::encode([0x0Au8; 32])))
+        }
+        fn set_secret(
+            &self,
+            _name: &str,
+            _value: &str,
+        ) -> Result<(), kasirmu_security::SecurityError> {
+            Ok(())
+        }
+        fn delete_secret(&self, _name: &str) -> Result<bool, kasirmu_security::SecurityError> {
+            Ok(false)
+        }
+        fn is_durable(&self) -> bool {
+            true
+        }
+    }
+
+    for fail_entry in [INSTALL_KEY_ENTRY, INSTALL_KEY_PREV_ENTRY] {
+        let keyring = SlotFailingKeyring { fail_entry };
+        let err = resolve_at_rest_keys(&keyring)
+            .expect_err("a locked store must not resolve as refusal or absence");
+        assert!(
+            err.contains("store locked"),
+            "the {fail_entry} read failure surfaces verbatim, got: {err}"
+        );
+    }
+}
+
+/// Past the wildcard gate, a door failure passes through verbatim on
+/// both scoped doors — the gate must not convert a keyring failure
+/// into a denial or a fabricated status/rotation.
+#[tokio::test]
+async fn s26d_scoped_doors_pass_door_failures_through_after_the_gate() {
+    let tb = security_bridge("user-owner", "role-owner", true);
+    let ctx = tb.ctx();
+
+    match get_key_rotation_info_scoped_with(&ctx, "tok", async {
+        Err(BridgeError::Internal("keyring unavailable: gone".into()))
+    })
+    .await
+    {
+        Err(BridgeError::Internal(message)) => {
+            assert_eq!(message, "keyring unavailable: gone");
+        }
+        other => panic!("expected the door failure verbatim, got {other:?}"),
+    }
+    match rotate_encryption_key_scoped_with(&ctx, "tok", async {
+        Err(BridgeError::Internal("keyring unavailable: gone".into()))
+    })
+    .await
+    {
+        Err(BridgeError::Internal(message)) => {
+            assert_eq!(message, "keyring unavailable: gone");
+        }
+        other => panic!("expected the door failure verbatim, got {other:?}"),
+    }
+}
