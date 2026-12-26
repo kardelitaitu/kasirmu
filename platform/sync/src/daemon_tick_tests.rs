@@ -1222,6 +1222,7 @@ struct AuthMockState {
     token_bodies: std::sync::Mutex<Vec<serde_json::Value>>,
     token_admin_keys: std::sync::Mutex<Vec<Option<String>>>,
     token_reject: std::sync::atomic::AtomicBool,
+    token_value: std::sync::Mutex<Option<String>>,
     push_auth: std::sync::Mutex<Vec<Option<String>>>,
     snapshot_auth: std::sync::Mutex<Vec<Option<String>>>,
     snapshot_migrate: std::sync::atomic::AtomicBool,
@@ -1259,9 +1260,15 @@ async fn spawn_auth_mock_server() -> (String, Arc<AuthMockState>) {
                 Json(serde_json::json!({ "error": "invalid_client" })),
             )
         } else {
+            let minted = state
+                .token_value
+                .lock()
+                .unwrap()
+                .clone()
+                .unwrap_or_else(|| "fresh-test-key".to_string());
             (
                 StatusCode::OK,
-                Json(serde_json::json!({ "token": { "token": "fresh-test-key" } })),
+                Json(serde_json::json!({ "token": { "token": minted } })),
             )
         }
     }
@@ -2714,4 +2721,65 @@ async fn persist_migration_url_keeps_config_on_blank_or_unconfigured() {
         None,
         "a redirect with no configured server must not invent one"
     );
+}
+
+/// A mint that answers 200 with a garbled token value (blank,
+/// whitespace/control-bearing, or padded) has not minted a usable
+/// credential: the transport construction gate refuses every one of
+/// those shapes, so persisting it would overwrite the stored key
+/// with a value no later cycle can present — and reporting the
+/// refresh as successful would retry (or, for a blank value, push
+/// unauthenticated) on top of the loss. The refresh must fail
+/// closed exactly like a refused mint: stored key untouched, no
+/// retry push, item queued, failure surfaced.
+#[tokio::test]
+async fn http_harness_garbled_minted_token_keeps_the_stored_key() {
+    use crate::transport::{PullResponse, SyncTransport};
+
+    for garbled in ["", "   ", "fresh key", "fresh\tkey", " fresh-test-key"] {
+        let (server_url, mock) = spawn_auth_mock_server().await;
+        *mock.token_value.lock().unwrap() = Some(garbled.to_string());
+        let db = auth_harness_db(&server_url);
+        enqueue_local(&db, "local-1");
+        let (transport, _script) = SyncTransport::scripted(
+            vec![Err(crate::SyncError::AuthExpired)],
+            vec![Ok(PullResponse {
+                items: vec![],
+                next_cursor: None,
+            })],
+        );
+        let status = harness_status().await;
+
+        run_tick_with_transport_override(&db, &status, &noop_sink(), Some(&transport)).await;
+
+        assert_eq!(
+            mock.token_hits.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "exactly one refresh mint for garbled token {garbled:?}"
+        );
+        assert!(
+            mock.push_auth.lock().unwrap().is_empty(),
+            "no retry push may ride a garbled minted token {garbled:?}"
+        );
+        let s = status.read().await;
+        assert_eq!(s.last_pushed, 0, "garbled token {garbled:?} pushes nothing");
+        assert_eq!(
+            s.pending_count, 1,
+            "the item stays queued for garbled token {garbled:?}"
+        );
+        assert!(
+            s.last_error
+                .as_deref()
+                .is_some_and(|e| e.contains("token refresh failed")),
+            "the refresh failure surfaces for garbled token {garbled:?}: {:?}",
+            s.last_error
+        );
+        drop(s); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+        let conn = db.lock().await;
+        assert_eq!(
+            Settings::get_sync_api_key(&conn).unwrap().as_deref(),
+            Some("stale-test-key"),
+            "a garbled minted token {garbled:?} must not overwrite the stored key"
+        );
+    }
 }

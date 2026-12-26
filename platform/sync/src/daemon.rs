@@ -454,7 +454,19 @@ async fn refresh_persisted_api_key(db: &DbConnection, server_url: &str) -> bool 
             .await
         }
     };
-    let Some(key) = token.token.filter(|_| token.ok) else {
+    // A 200 mint carrying a garbled token value (blank, or
+    // whitespace/control-bearing) has not minted a usable
+    // credential: the transport construction gate refuses every
+    // such shape, so persisting it would overwrite the stored key
+    // with a value no later cycle can present — and a blank value
+    // would let the retry push ride unauthenticated. Fail closed
+    // exactly like a refused mint; the stored key stays untouched.
+    // The value itself is never logged.
+    let Some(key) = token
+        .token
+        .filter(|_| token.ok)
+        .filter(|key| !key.is_empty() && !key.chars().any(|c| c.is_whitespace() || c.is_control()))
+    else {
         tracing::warn!(
             status = %token.status,
             "sync token refresh failed — sync stays on the stored key"
