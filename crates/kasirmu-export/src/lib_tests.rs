@@ -400,7 +400,7 @@ fn full_bundle() -> AnalyticsBundle {
     // Uncategorized row: no name, and no top products — the category
     // contributes no data rows but must not break the section.
     bundle.category_popularity.push(CategoryPopularityRow {
-        category_id: String::new(),
+        category_id: String::default(),
         category_name: None,
         product_count: 1,
         mean_score: 0.0,
@@ -415,7 +415,7 @@ fn full_bundle() -> AnalyticsBundle {
         recent_avg_units: 40.25,
     });
     bundle.category_forecast.push(CategoryForecastRow {
-        category_id: String::new(),
+        category_id: String::default(),
         category_name: None,
         forecast_units: 0,
         trend_per_period: 0.0,

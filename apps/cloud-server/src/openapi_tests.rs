@@ -1046,6 +1046,14 @@ fn type_matches(kind: &str, value: &Value) -> bool {
 // that a real serde output satisfies the published schema keyword by keyword,
 // not that this repo ships a draft-2020-12 validator.
 fn validates(spec: &Value, schema: &Value, value: &Value) -> bool {
+    validates_combinators(spec, schema, value)
+        && validates_scalar_keywords(schema, value)
+        && validates_object_keywords(spec, schema, value)
+        && validates_items(spec, schema, value)
+}
+
+/// The `$ref` / `allOf` / `oneOf` half of [`validates`].
+fn validates_combinators(spec: &Value, schema: &Value, value: &Value) -> bool {
     if let Some(pointer) = schema.get("$ref").and_then(Value::as_str)
         && !validates(spec, resolve_ref(spec, pointer), value)
     {
@@ -1061,6 +1069,11 @@ fn validates(spec: &Value, schema: &Value, value: &Value) -> bool {
     {
         return false;
     }
+    true
+}
+
+/// The `type` / `enum` / `const` half of [`validates`].
+fn validates_scalar_keywords(schema: &Value, value: &Value) -> bool {
     match schema.get("type") {
         Some(Value::String(kind)) if !type_matches(kind, value) => return false,
         Some(Value::Array(kinds))
@@ -1083,6 +1096,12 @@ fn validates(spec: &Value, schema: &Value, value: &Value) -> bool {
     {
         return false;
     }
+    true
+}
+
+/// The `required` / `properties` / `additionalProperties` half of
+/// [`validates`].
+fn validates_object_keywords(spec: &Value, schema: &Value, value: &Value) -> bool {
     if let (Some(obj), Some(req)) = (
         value.as_object(),
         schema.get("required").and_then(Value::as_array),
@@ -1107,6 +1126,11 @@ fn validates(spec: &Value, schema: &Value, value: &Value) -> bool {
             return false;
         }
     }
+    true
+}
+
+/// The `items` half of [`validates`].
+fn validates_items(spec: &Value, schema: &Value, value: &Value) -> bool {
     if let Some(items) = schema.get("items").and_then(Value::as_object)
         && let Some(arr) = value.as_array()
     {

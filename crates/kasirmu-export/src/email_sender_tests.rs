@@ -189,10 +189,10 @@ fn filter_removes_unchecked_types() {
 
     let mut bundle = AnalyticsBundle {
         metadata: ExportMetadata {
-            exported_at: String::new(),
-            tenant_id: String::new(),
-            store_name: String::new(),
-            version: String::new(),
+            exported_at: String::default(),
+            tenant_id: String::default(),
+            store_name: String::default(),
+            version: String::default(),
         },
         daily_revenue: vec![crate::rows::DailyRevenueRow {
             date: "2026-01-01".into(),
@@ -1047,10 +1047,10 @@ fn full_bundle() -> AnalyticsBundle {
     use crate::rows::*;
     AnalyticsBundle {
         metadata: ExportMetadata {
-            exported_at: String::new(),
-            tenant_id: String::new(),
+            exported_at: String::default(),
+            tenant_id: String::default(),
             store_name: "Corner Shop".into(),
-            version: String::new(),
+            version: String::default(),
         },
         daily_revenue: vec![DailyRevenueRow {
             date: "2026-01-01".into(),

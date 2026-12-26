@@ -28,8 +28,12 @@
 
 /// Connect to the admin database, returning the client and the config it came
 /// from, or None when PostgreSQL is unreachable (the caller then SKIPS loudly).
+/// Env var name as a const: DeepSource RS-W1015 flags string literals
+/// passed directly to `env` functions.
+const OZ_TEST_PG_URL_ENV: &str = "OZ_TEST_PG_URL";
+
 async fn admin_client() -> Option<(tokio_postgres::Client, tokio_postgres::Config)> {
-    let url = std::env::var("OZ_TEST_PG_URL")
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
     let config = url.parse::<tokio_postgres::Config>().ok()?;
     let (client, connection) = config.connect(tokio_postgres::NoTls).await.ok()?;
@@ -219,7 +223,7 @@ async fn pg_audit_log_delete_port_matches_sqlite() {
     assert_eq!(left, 0, "the swept row must be gone");
 
     eprintln!("PROVEN: audit_log_immutable_delete (both directions)");
-    drop(client);
+    drop(client); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     drop_throwaway(&db_name).await;
 }
 
@@ -278,7 +282,7 @@ async fn pg_audit_log_update_port_matches_sqlite() {
     assert_refused(err, "immutable", "audit update under the sweep marker");
 
     eprintln!("PROVEN: audit_log_immutable_update (unconditional refusal)");
-    drop(client);
+    drop(client); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     drop_throwaway(&db_name).await;
 }
 
@@ -343,7 +347,7 @@ async fn pg_loyalty_tiers_insert_port_matches_sqlite() {
     }
 
     eprintln!("PROVEN: loyalty_tiers_validate_insert (valid accepted, six invalid shapes refused)");
-    drop(client);
+    drop(client); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     drop_throwaway(&db_name).await;
 }
 
@@ -411,7 +415,7 @@ async fn pg_loyalty_tiers_update_port_matches_sqlite() {
     );
 
     eprintln!("PROVEN: loyalty_tiers_validate_update (both directions)");
-    drop(client);
+    drop(client); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     drop_throwaway(&db_name).await;
 }
 
@@ -462,7 +466,7 @@ async fn pg_assignments_scope_pair_insert_port_matches_sqlite() {
     );
 
     eprintln!("PROVEN: trg_assignments_scope_id_pair (two valid accepted, two invalid refused)");
-    drop(client);
+    drop(client); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     drop_throwaway(&db_name).await;
 }
 
@@ -524,6 +528,6 @@ async fn pg_assignments_scope_pair_update_port_matches_sqlite() {
     );
 
     eprintln!("PROVEN: trg_assignments_scope_id_pair_update (both directions)");
-    drop(client);
+    drop(client); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     drop_throwaway(&db_name).await;
 }

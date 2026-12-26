@@ -1,6 +1,10 @@
 use super::*;
 use std::str::FromStr;
 
+/// Env var name as a const: DeepSource RS-W1015 flags string literals
+/// passed directly to `env` functions.
+const OZ_TEST_PG_URL_ENV: &str = "OZ_TEST_PG_URL";
+
 fn fresh_db() -> Arc<Mutex<Connection>> {
     Arc::new(Mutex::new(kasirmu_core::migrations::fresh_db()))
 }
@@ -12,7 +16,7 @@ fn fresh_db() -> Arc<Mutex<Connection>> {
 ///
 /// Caller must clean up with `DROP DATABASE {db_name} WITH (FORCE)`.
 async fn throwaway_pool() -> Option<(deadpool_postgres::Pool, String)> {
-    let url = std::env::var("OZ_TEST_PG_URL")
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
     // Every failure below is NAMED rather than reduced to `.ok()?`. That is not
     // style: while this function swallowed its errors, a CI red could only ever
@@ -161,7 +165,7 @@ async fn throwaway_pool() -> Option<(deadpool_postgres::Pool, String)> {
         eprintln!("throwaway_pool: applying PG_INIT to {db_name} failed: {e}");
         return None;
     }
-    drop(client);
+    drop(client); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     Some((pool, db_name))
 }
@@ -394,7 +398,7 @@ fn contract_keys_for_tax_rate() -> std::collections::BTreeSet<String> {
         location_id: None,
         effective_from: None,
         effective_to: None,
-        rounding_mode: String::new(),
+        rounding_mode: String::default(),
     };
     keys_of(&serde_json::to_value(&sample).expect("the typed rate serializes"))
 }
@@ -890,7 +894,7 @@ async fn pg_integration_push_pull_plan_snapshot_roundtrip() {
     }
     // Cleanup: drop the throwaway database.
     drop(pool);
-    let url = std::env::var("OZ_TEST_PG_URL")
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
     let config = tokio_postgres::Config::from_str(&url).unwrap();
     let mgr = deadpool_postgres::Manager::new(config, tokio_postgres::NoTls);
@@ -963,7 +967,7 @@ async fn pg_integration_push_batch_duplicate_in_middle_survives() {
 
     // Cleanup: drop the throwaway database.
     drop(pool);
-    let url = std::env::var("OZ_TEST_PG_URL")
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
     let config = tokio_postgres::Config::from_str(&url).unwrap();
     let mgr = deadpool_postgres::Manager::new(config, tokio_postgres::NoTls);
@@ -1020,7 +1024,7 @@ async fn pg_integration_push_batch_commit_visible_to_new_connection() {
 
     // Cleanup: drop the throwaway database.
     drop(pool);
-    let url = std::env::var("OZ_TEST_PG_URL")
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
     let config = tokio_postgres::Config::from_str(&url).unwrap();
     let mgr = deadpool_postgres::Manager::new(config, tokio_postgres::NoTls);
@@ -1079,7 +1083,7 @@ async fn pg_integration_push_batch_data_error_does_not_abort_batch() {
         ))
         .await
         .unwrap();
-    drop(client);
+    drop(client); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     let ok_a = sample_item(&format!("pg-err-a-{}", uuid::Uuid::now_v7()));
     let mut poison = sample_item(&format!("pg-err-b-{}", uuid::Uuid::now_v7()));
@@ -1135,7 +1139,7 @@ async fn pg_integration_push_batch_data_error_does_not_abort_batch() {
 
     // Cleanup: drop the throwaway database.
     drop(pool);
-    let url = std::env::var("OZ_TEST_PG_URL")
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
     let config = tokio_postgres::Config::from_str(&url).unwrap();
     let mgr = deadpool_postgres::Manager::new(config, tokio_postgres::NoTls);
@@ -1851,7 +1855,7 @@ async fn pg_integration_conflict_detection_end_to_end() {
     );
 
     drop(pool);
-    let url = std::env::var("OZ_TEST_PG_URL")
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
     let config = tokio_postgres::Config::from_str(&url).unwrap();
     let mgr = deadpool_postgres::Manager::new(config, tokio_postgres::NoTls);
@@ -1916,7 +1920,7 @@ async fn pg_integration_causally_ordered_pushes_never_flag() {
     );
 
     drop(pool);
-    let url = std::env::var("OZ_TEST_PG_URL")
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
     let config = tokio_postgres::Config::from_str(&url).unwrap();
     let mgr = deadpool_postgres::Manager::new(config, tokio_postgres::NoTls);
@@ -2037,7 +2041,7 @@ async fn pg_integration_conflict_tables_enforce_tenant_isolation() {
     // Restore the login role before the connection returns to the pool,
     // or the next borrower inherits the restricted role.
     client.batch_execute("RESET ROLE").await.unwrap();
-    drop(client);
+    drop(client); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     let admin = pool.get().await.unwrap();
     admin
@@ -2047,7 +2051,7 @@ async fn pg_integration_conflict_tables_enforce_tenant_isolation() {
     drop(admin);
 
     drop(pool);
-    let url = std::env::var("OZ_TEST_PG_URL")
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
     let config = tokio_postgres::Config::from_str(&url).unwrap();
     let mgr = deadpool_postgres::Manager::new(config, tokio_postgres::NoTls);
@@ -3229,7 +3233,7 @@ async fn pg_integration_batched_detection_flags_and_advances_vectors() {
 
     drop(store);
     drop(pool);
-    let url = std::env::var("OZ_TEST_PG_URL")
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
     let config = tokio_postgres::Config::from_str(&url).unwrap();
     let mgr = deadpool_postgres::Manager::new(config, tokio_postgres::NoTls);
@@ -3463,7 +3467,7 @@ async fn pg_integration_anchor_and_high_water_decode_failures_are_errors() {
     // Cleanup: drop the throwaway database (same pattern as the sibling PG tests).
     drop(store);
     drop(pool);
-    let url = std::env::var("OZ_TEST_PG_URL")
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
     let config = tokio_postgres::Config::from_str(&url).unwrap();
     let mgr = deadpool_postgres::Manager::new(config, tokio_postgres::NoTls);
@@ -3559,7 +3563,7 @@ async fn pg_integration_snapshot_fails_when_an_optional_product_column_cannot_be
     assert!(!err.is_empty(), "expected a decode error, got empty string");
 
     drop(pool);
-    let url = std::env::var("OZ_TEST_PG_URL")
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
     let config = tokio_postgres::Config::from_str(&url).unwrap();
     let mgr = deadpool_postgres::Manager::new(config, tokio_postgres::NoTls);
@@ -3667,7 +3671,7 @@ async fn pg_push_stamps_above_a_mark_that_moved_under_the_lock() {
     // Cleanup: drop the throwaway database.
     drop(store);
     drop(pool);
-    let url = std::env::var("OZ_TEST_PG_URL")
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
     let config = tokio_postgres::Config::from_str(&url).unwrap();
     let mgr = deadpool_postgres::Manager::new(config, tokio_postgres::NoTls);
@@ -4113,7 +4117,7 @@ async fn pg_integration_location_materialize_quota_axis() {
     assert_eq!(locations.len(), 1, "over cap (2/1, Free) must fire on PG");
     assert_eq!(locations[0].observed_count, 2);
     assert_eq!(locations[0].allowed_cap, 1);
-    drop(client);
+    drop(client); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     // Replay: duplicates, count unchanged.
     let replay = store.push_batch(&batch, &tenant).await.unwrap();
@@ -4151,7 +4155,7 @@ async fn pg_integration_location_materialize_quota_axis() {
         ))
         .await
         .unwrap();
-    drop(client);
+    drop(client); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     let mut poison = sample_item(&format!("pg-loc-poison-{tenant}"));
     poison.payload = r#"{"locpoison":true}"#.to_owned();
     let fallback_batch = vec![
@@ -4189,10 +4193,10 @@ async fn pg_integration_location_materialize_quota_axis() {
         .unwrap()
         .get(0);
     assert_eq!(primary, 0, "cloud copies are never primary");
-    drop(client);
+    drop(client); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     drop(pool);
-    let url = std::env::var("OZ_TEST_PG_URL")
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
     let config = tokio_postgres::Config::from_str(&url).unwrap();
     let mgr = deadpool_postgres::Manager::new(config, tokio_postgres::NoTls);

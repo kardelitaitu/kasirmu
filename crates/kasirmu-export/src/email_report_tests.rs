@@ -59,7 +59,7 @@ fn smtp_config_valid_passes() {
 #[test]
 fn smtp_config_empty_host_fails() {
     let cfg = SmtpConfig {
-        host: String::new(),
+        host: String::default(),
         ..SmtpConfig::default()
     };
     let err = cfg.validate().unwrap_err();

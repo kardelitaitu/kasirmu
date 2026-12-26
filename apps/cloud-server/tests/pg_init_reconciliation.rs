@@ -40,8 +40,12 @@
 //! the shared schema, roles, RLS or rls-cutover.sql.
 
 /// Connect to the admin database, or None when PostgreSQL is unreachable.
+/// Env var name as a const: DeepSource RS-W1015 flags string literals
+/// passed directly to `env` functions.
+const OZ_TEST_PG_URL_ENV: &str = "OZ_TEST_PG_URL";
+
 async fn admin_client() -> Option<(tokio_postgres::Client, tokio_postgres::Config)> {
-    let url = std::env::var("OZ_TEST_PG_URL")
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
     let config = url.parse::<tokio_postgres::Config>().ok()?;
     let (client, connection) = config.connect(tokio_postgres::NoTls).await.ok()?;
@@ -144,7 +148,7 @@ async fn pg_init_on_a_fresh_database_creates_the_open_shift_index() {
     );
 
     eprintln!("PROVEN: fresh PG init carries idx_shifts_open_per_user");
-    drop(client);
+    drop(client); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     drop_throwaway(&db_name).await;
 }
 
@@ -245,7 +249,7 @@ async fn pg_init_survives_and_reconciles_a_seeded_duplicate_open_shift() {
     );
 
     eprintln!("PROVEN: seeded duplicate reconciled by PG init (index created, older row closed)");
-    drop(client);
+    drop(client); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     drop_throwaway(&db_name).await;
 }
 /// C46 STRONG FORM: a pre-migration `memo_recipients` row (tenant_id still at
@@ -322,6 +326,6 @@ async fn pg_init_backfills_a_pre_migration_memo_recipient_tenant() {
     );
 
     eprintln!("PROVEN: pre-migration memo_recipients row backfilled to its memo tenant");
-    drop(client);
+    drop(client); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     drop_throwaway(&db_name).await;
 }

@@ -2,6 +2,10 @@ use super::*;
 use kasirmu_core::export::email_report::SMTP_CONFIG_SETTINGS_KEY;
 use serial_test::serial;
 
+/// Env var name as a const: DeepSource RS-W1015 flags string literals
+/// passed directly to `env` functions.
+const OZ_TEST_PG_URL_ENV: &str = "OZ_TEST_PG_URL";
+
 /// Create a process-unique throwaway database (the established pattern for
 /// tests that mutate global catalog state — roles, FORCE RLS — which would
 /// otherwise race the other PG integration tests on a shared dev DB).
@@ -110,7 +114,7 @@ async fn throwaway_pg_db(
 #[cfg_attr(not(feature = "pg-tests"), ignore)]
 #[tokio::test]
 async fn pg_integration_email_loop_reads_postgres() {
-    let url = std::env::var("OZ_TEST_PG_URL")
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
 
     let Some((db_url, db_name, admin_pool)) = throwaway_pg_db(&url, "oz_email_loop").await else {
@@ -571,7 +575,7 @@ fn period_for_schedule_buckets_by_cadence() {
 #[cfg_attr(not(feature = "pg-tests"), ignore)]
 #[tokio::test]
 async fn pg_integration_sent_reports_claim_release() {
-    let url = std::env::var("OZ_TEST_PG_URL")
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
     let pool = match crate::db::DbPool::connect_postgres(&url, false, 20, true).await {
         Ok(crate::db::DbPool::Postgres(pool)) => pool,
@@ -635,7 +639,7 @@ async fn pg_integration_sent_reports_claim_release() {
 #[cfg_attr(not(feature = "pg-tests"), ignore)]
 #[tokio::test]
 async fn pg_integration_sent_reports_skips_claimed_period_before_smtp() {
-    let url = std::env::var("OZ_TEST_PG_URL")
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
     let pool = match crate::db::DbPool::connect_postgres(&url, false, 20, true).await {
         Ok(crate::db::DbPool::Postgres(pool)) => pool,
@@ -733,7 +737,7 @@ async fn pg_integration_sent_reports_skips_claimed_period_before_smtp() {
 #[cfg_attr(not(feature = "pg-tests"), ignore)]
 #[tokio::test]
 async fn pg_integration_advisory_lock_released_after_cycle() {
-    let url = std::env::var("OZ_TEST_PG_URL")
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
     let pool = match crate::db::DbPool::connect_postgres(&url, false, 20, true).await {
         Ok(crate::db::DbPool::Postgres(pool)) => pool,
@@ -778,7 +782,7 @@ async fn pg_integration_advisory_lock_released_after_cycle() {
 #[cfg_attr(not(feature = "pg-tests"), ignore)]
 #[tokio::test]
 async fn pg_integration_advisory_lock_guard_detaches_on_drop_without_release() {
-    let url = std::env::var("OZ_TEST_PG_URL")
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
     let pool = match crate::db::DbPool::connect_postgres(&url, false, 20, true).await {
         Ok(crate::db::DbPool::Postgres(pool)) => pool,
@@ -827,7 +831,7 @@ async fn pg_integration_advisory_lock_guard_detaches_on_drop_without_release() {
 #[cfg_attr(not(feature = "pg-tests"), ignore)]
 #[tokio::test]
 async fn pg_integration_advisory_lock_release_detaches_on_unlock_failure() {
-    let url = std::env::var("OZ_TEST_PG_URL")
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
     let pool = match crate::db::DbPool::connect_postgres(&url, false, 2, false).await {
         Ok(crate::db::DbPool::Postgres(pool)) => pool,
@@ -889,7 +893,7 @@ async fn pg_integration_advisory_lock_release_detaches_on_unlock_failure() {
 #[cfg_attr(not(feature = "pg-tests"), ignore)]
 #[tokio::test]
 async fn pg_integration_advisory_lock_not_acquired_returns_connection() {
-    let url = std::env::var("OZ_TEST_PG_URL")
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
     let pool = match crate::db::DbPool::connect_postgres(&url, false, 2, false).await {
         Ok(crate::db::DbPool::Postgres(pool)) => pool,
@@ -947,7 +951,7 @@ async fn pg_integration_advisory_lock_not_acquired_returns_connection() {
 #[tokio::test]
 #[serial(pg_rls_cutover)]
 async fn pg_integration_email_analytics_visible_as_restricted_role() {
-    let url = std::env::var("OZ_TEST_PG_URL")
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
     // Throwaway DB: FORCE RLS on shared tables would race the other PG
     // integration tests (webhooks writes to the same tables). The admin
@@ -1099,7 +1103,7 @@ async fn pg_integration_email_analytics_visible_as_restricted_role() {
 #[tokio::test]
 #[serial(pg_rls_cutover)]
 async fn pg_integration_active_tenants_survives_rls_cutover() {
-    let url = std::env::var("OZ_TEST_PG_URL")
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
     // Throwaway DB: FORCE RLS on shared tables (offline_queue etc.) would
     // race the other PG integration tests. Admin pool stays on base DB.
@@ -1243,7 +1247,7 @@ async fn pg_integration_active_tenants_survives_rls_cutover() {
 #[tokio::test]
 #[serial(pg_rls_cutover)]
 async fn pg_daily_revenue_nets_refunds_per_date_and_currency() {
-    let url = std::env::var("OZ_TEST_PG_URL")
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
     // Throwaway database, exactly as the two sibling tests here already do (`:920`,
     // `:1067`) -- this was the last one in the file left on the base DB, and it was
@@ -1362,7 +1366,7 @@ async fn pg_daily_revenue_nets_refunds_per_date_and_currency() {
     // cannot carry rows into a later run -- but it stays so this change is confined to
     // where the test runs rather than what it asserts. Sibling idiom at
     // `:1174`-`:1178`: DROP DATABASE cannot run inside a transaction.
-    drop(client);
+    drop(client); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     drop(pool);
     let admin = admin_pool.get().await.unwrap();
     admin
@@ -1399,7 +1403,7 @@ async fn pg_daily_revenue_nets_refunds_per_date_and_currency() {
 #[serial(pg_rls_cutover)]
 async fn pg_email_report_files_a_late_night_sale_on_the_utc_day_while_the_store_is_on_the_next_day()
 {
-    let url = std::env::var("OZ_TEST_PG_URL")
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
     let Some((db_url, db_name, admin_pool)) = throwaway_pg_db(&url, "oz_email_tz").await else {
         return;
@@ -1453,7 +1457,7 @@ async fn pg_email_report_files_a_late_night_sale_on_the_utc_day_while_the_store_
     .await
     .unwrap();
     tx.commit().await.unwrap();
-    drop(client);
+    drop(client); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     // The store's day, computed independently of the code under test.
     let store_offset = chrono::FixedOffset::east_opt(7 * 3600).expect("+07:00 is a valid offset");
@@ -1504,7 +1508,7 @@ async fn pg_email_report_files_a_late_night_sale_on_the_utc_day_while_the_store_
 #[cfg_attr(not(feature = "pg-tests"), ignore)]
 #[tokio::test]
 async fn pg_integration_delivery_ledger_scoping_and_all_delivered_close() {
-    let url = std::env::var("OZ_TEST_PG_URL")
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
     // Throwaway DB: the shared dev DB's schema state is other lanes'
     // in-flight work; this test needs a clean PG_INIT.

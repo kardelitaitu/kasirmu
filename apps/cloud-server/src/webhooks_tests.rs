@@ -10,6 +10,10 @@ use std::time::Instant;
 use tokio::sync::Mutex;
 use tower::ServiceExt;
 
+/// Env var name as a const: DeepSource RS-W1015 flags string literals
+/// passed directly to `env` functions.
+const OZ_TEST_PG_URL_ENV: &str = "OZ_TEST_PG_URL";
+
 fn fresh_db() -> rusqlite::Connection {
     kasirmu_core::migrations::fresh_db()
 }
@@ -128,7 +132,7 @@ fn square_signature(payload: &[u8], url: &str, secret: &str) -> String {
     mac.update(url.as_bytes());
     mac.update(payload);
     let bytes = mac.finalize().into_bytes();
-    let mut out = String::new();
+    let mut out = String::default();
     for chunk in bytes.chunks(3) {
         let b = [
             chunk[0],
@@ -1040,7 +1044,7 @@ async fn square_non_completed_or_mismatched_payment_never_finalizes() {
 #[cfg_attr(not(feature = "pg-tests"), ignore)]
 #[tokio::test]
 async fn pg_integration_webhooks_read_write_postgres() {
-    let url = std::env::var("OZ_TEST_PG_URL")
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
     let pool = match crate::db::DbPool::connect_postgres(&url, false, 20, true).await {
         Ok(crate::db::DbPool::Postgres(pool)) => pool,
@@ -1260,7 +1264,7 @@ async fn pg_integration_webhooks_read_write_postgres() {
 #[tokio::test]
 #[serial(pg_rls_cutover)]
 async fn pg_integration_webhooks_restricted_role_after_cutover() {
-    let url = std::env::var("OZ_TEST_PG_URL")
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
     // Admin connection is raw (apply_schema = false): it only sweeps
     // stale databases/roles and creates the throwaway DB, so it must not
@@ -2066,7 +2070,7 @@ fn stripe_signature_refuses_every_malformed_shape() {
         .unwrap()
         .as_secs();
     for header in [
-        String::new(),
+        String::default(),
         "v1=abcd".into(),                    // no timestamp
         format!("t={now}"),                  // no signature
         "t=notanumber,v1=abcd".into(),       // unparseable timestamp

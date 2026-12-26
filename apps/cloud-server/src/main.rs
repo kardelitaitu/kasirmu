@@ -137,6 +137,10 @@ pub struct CloudServerState {
     pub midtrans_qris_acquirer: Option<String>,
 }
 
+/// Env var name as a const: DeepSource RS-W1015 flags string literals
+/// passed directly to `env` functions.
+const OZ_WORKER_THREADS_ENV: &str = "OZ_WORKER_THREADS";
+
 /// Read the Tokio worker-thread count from `OZ_WORKER_THREADS`.
 ///
 /// Defaults to 2 (the historical value, conservative for a cheap single
@@ -144,7 +148,7 @@ pub struct CloudServerState {
 /// (`available_parallelism`). Unparseable values fall back to 2 with a
 /// warning so a bad env var can never crash startup.
 fn worker_threads_from_env() -> usize {
-    parse_worker_threads(std::env::var("OZ_WORKER_THREADS"))
+    parse_worker_threads(std::env::var(OZ_WORKER_THREADS_ENV))
 }
 
 /// Pure parsing half of [`worker_threads_from_env`], split out so tests can
@@ -152,9 +156,7 @@ fn worker_threads_from_env() -> usize {
 fn parse_worker_threads(raw: Result<String, std::env::VarError>) -> usize {
     match raw {
         Ok(v) => match v.trim().parse::<usize>() {
-            Ok(0) => std::thread::available_parallelism()
-                .map(|n| n.get())
-                .unwrap_or(2),
+            Ok(0) => std::thread::available_parallelism().map_or(2, |n| n.get()),
             Ok(n) => n,
             Err(_) => {
                 tracing::warn!(

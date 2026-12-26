@@ -151,9 +151,6 @@ UI_GENERATED_CALL_RE = re.compile(
 )
 
 
-def _camel_to_snake(name: str) -> str:
-    return re.sub(r"(?<!^)(?=[A-Z])", "_", name).lower()
-
 ENTRY_RE = re.compile(r"^(?:[a-z0-9_]+(?:::[a-z0-9_]+)+|[a-z0-9_]+)$")
 COMMAND_FN_RE = re.compile(
     # Both spellings of the attribute. `#[command]` is the short form of the same token, used

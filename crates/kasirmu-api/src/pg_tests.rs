@@ -359,7 +359,7 @@ async fn db_detail_names_the_sqlstate_and_statement() {
         rendered.contains("no_such_table_round_70"),
         "the server's message must be kept, got: {rendered}"
     );
-    drop(client);
+    drop(client); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     drop(pool);
     drop_throwaway_db(&admin_pool, &db_name).await;
 }
@@ -3422,7 +3422,7 @@ async fn drain_acceptance_3_malformed_item_rejects_only_itself() {
         }
     }
     tx.commit().await.expect("batch commits");
-    drop(client);
+    drop(client); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     assert_eq!(outcomes, vec![true, false, true]);
     assert_eq!(drain_daily_revenue(&pool, &tenant).await, 25_000);
@@ -3475,7 +3475,7 @@ async fn drain_acceptance_5_refund_before_sale_is_retryable_then_lands() {
         .expect("refund lines")
         .get(0);
     assert_eq!(lines, 1);
-    drop(client);
+    drop(client); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     drop(pool);
     drain_harness_drop(&admin_pool, &db_name).await;

@@ -300,7 +300,7 @@ fn db_pool_size_respects_custom_value() {
 #[test]
 fn blank_qris_acquirer_is_not_an_acquirer() {
     assert_eq!(parse_qris_acquirer(None), None);
-    assert_eq!(parse_qris_acquirer(Some(String::new())), None);
+    assert_eq!(parse_qris_acquirer(Some(String::default())), None);
     assert_eq!(parse_qris_acquirer(Some("   ".into())), None);
 }
 
@@ -512,7 +512,7 @@ fn sync_min_app_version_garbage_refuses_startup() {
 fn stripe_pro_price_ids_parse_comma_list_blank_is_empty() {
     // Empty is the fail-closed default: no price may grant Pro.
     assert!(parse_price_id_list(None).is_empty());
-    assert!(parse_price_id_list(Some(String::new())).is_empty());
+    assert!(parse_price_id_list(Some(String::default())).is_empty());
     assert!(parse_price_id_list(Some("  , ,".into())).is_empty());
     assert_eq!(
         parse_price_id_list(Some(" price_a ,price_b ".into())),

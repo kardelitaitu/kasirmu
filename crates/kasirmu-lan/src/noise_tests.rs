@@ -563,7 +563,7 @@ async fn noise_plain_line_at_cap_without_newline_then_eof_is_returned() {
 async fn noise_plain_line_eof_partial_is_returned_and_clean_eof_is_none() {
     let (server, mut client) = tcp_pair().await;
     client.write_all(b"{\"op\":\"disc").await.unwrap();
-    drop(client);
+    drop(client); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     let mut reader = BufReader::new(server);
     assert_eq!(
         read_bounded_line(&mut reader).await.unwrap().as_deref(),
@@ -571,7 +571,7 @@ async fn noise_plain_line_eof_partial_is_returned_and_clean_eof_is_none() {
     );
     // Nothing at all before EOF is the only None.
     let (server, client) = tcp_pair().await;
-    drop(client);
+    drop(client); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     let mut reader = BufReader::new(server);
     assert_eq!(read_bounded_line(&mut reader).await.unwrap(), None);
 }
@@ -703,7 +703,7 @@ async fn noise_peer_tx_empty_frame_is_invalid_data_not_eof() {
 #[tokio::test]
 async fn noise_peer_tx_clean_eof_is_none() {
     let (mut peer, client, _state) = noise_peer_pair().await;
-    drop(client);
+    drop(client); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     assert_eq!(peer.read_line().await.unwrap(), None);
 }
 
@@ -714,7 +714,7 @@ async fn noise_peer_tx_mid_frame_eof_is_invalid_data_not_none() {
     let (mut peer, mut client, _state) = noise_peer_pair().await;
     client.write_all(&20u32.to_be_bytes()).await.unwrap();
     client.write_all(&[1, 2, 3, 4, 5]).await.unwrap();
-    drop(client);
+    drop(client); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     let err = peer
         .read_line()
         .await
@@ -756,7 +756,7 @@ async fn noise_peer_tx_plain_round_trip_and_eof() {
         peer.read_line().await.unwrap().as_deref(),
         Some("{\"op\":\"uplink\"}\n")
     );
-    drop(client);
+    drop(client); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     assert_eq!(peer.read_line().await.unwrap(), None);
 }
 

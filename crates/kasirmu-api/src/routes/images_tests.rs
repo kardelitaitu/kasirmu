@@ -1315,7 +1315,7 @@ async fn pg_backend_upload_fetch_quota_and_gc() {
         "the throwaway database has no refs left"
     );
 
-    drop(client);
+    drop(client); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     drop(pool);
     crate::pg::tests::drop_throwaway_db(&admin_pool, &db_name).await;
     cleanup(&dir);

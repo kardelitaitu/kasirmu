@@ -740,38 +740,33 @@ fn is_public_unicast(ip: IpAddr) -> bool {
     }
 }
 
-/// Non-public IPv4: this-host, private, CGNAT, loopback, link-local,
-/// documentation, benchmark, multicast and reserved space.
+/// Non-public IPv4 ranges as `(network, prefix length)`: this-host, private,
+/// CGNAT, loopback, link-local, documentation, benchmark, multicast and
+/// reserved space. The last entry is 224.0.0.0/3, covering both the
+/// 224.0.0.0/4 multicast block and 240.0.0.0/4 reserved (incl. broadcast).
+const NON_PUBLIC_V4_RANGES: &[(u32, u8)] = &[
+    (0x0000_0000, 8),  // 0.0.0.0/8 "this network"
+    (0x0a00_0000, 8),  // 10.0.0.0/8
+    (0x6440_0000, 10), // 100.64.0.0/10 CGNAT
+    (0x7f00_0000, 8),  // 127.0.0.0/8 loopback
+    (0xa9fe_0000, 16), // 169.254.0.0/16 link-local (cloud metadata)
+    (0xac10_0000, 12), // 172.16.0.0/12
+    (0xc000_0000, 24), // 192.0.0.0/24 IETF protocol assignments
+    (0xc000_0200, 24), // 192.0.2.0/24 TEST-NET-1
+    (0xc0a8_0000, 16), // 192.168.0.0/16
+    (0xc612_0000, 15), // 198.18.0.0/15 benchmark
+    (0xc633_6400, 24), // 198.51.100.0/24 TEST-NET-2
+    (0xcb00_7100, 24), // 203.0.113.0/24 TEST-NET-3
+    (0xe000_0000, 3),  // 224.0.0.0/3 multicast + reserved
+];
+
+/// True unless `ip` falls in one of [`NON_PUBLIC_V4_RANGES`].
 fn is_public_v4(ip: Ipv4Addr) -> bool {
-    let [a, b, c, _] = ip.octets();
-    !(
-        // 0.0.0.0/8 "this network"
-        a == 0
-        // 10.0.0.0/8
-        || a == 10
-        // 100.64.0.0/10 CGNAT
-        || (a == 100 && (b & 0xc0) == 64)
-        // 127.0.0.0/8 loopback
-        || a == 127
-        // 169.254.0.0/16 link-local (cloud metadata)
-        || (a == 169 && b == 254)
-        // 172.16.0.0/12
-        || (a == 172 && (b & 0xf0) == 16)
-        // 192.0.0.0/24 IETF protocol assignments
-        || (a == 192 && b == 0 && c == 0)
-        // 192.0.2.0/24 TEST-NET-1
-        || (a == 192 && b == 0 && c == 2)
-        // 192.168.0.0/16
-        || (a == 192 && b == 168)
-        // 198.18.0.0/15 benchmark
-        || (a == 198 && (b == 18 || b == 19))
-        // 198.51.100.0/24 TEST-NET-2
-        || (a == 198 && b == 51 && c == 100)
-        // 203.0.113.0/24 TEST-NET-3
-        || (a == 203 && b == 0 && c == 113)
-        // 224.0.0.0/4 multicast and 240.0.0.0/4 reserved (covers broadcast)
-        || a >= 224
-    )
+    let addr = u32::from(ip);
+    !NON_PUBLIC_V4_RANGES.iter().any(|&(network, prefix)| {
+        let mask = u32::MAX << (32 - u32::from(prefix));
+        addr & mask == network
+    })
 }
 
 /// Non-public IPv6: unspecified, loopback, ULA, link-local, multicast and the

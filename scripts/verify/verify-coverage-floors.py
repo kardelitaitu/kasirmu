@@ -88,8 +88,8 @@ class _FixtureDir:
     verify-component-docs.py already made.
     """
 
-    def __init__(self, dir: str | None = None) -> None:
-        self._parent = dir
+    def __init__(self, parent_dir: str | None = None) -> None:
+        self._parent = parent_dir
         self._path: str | None = None
 
     def __enter__(self) -> str:
@@ -294,11 +294,6 @@ def self_test(*, _ladder_owner=None) -> int:
     ladder entirely, while rung 5 stayed green because the guard was never asked.
     main() states True explicitly, because main() is never inside a ladder.
     """
-    # Aliased so the names cannot shadow the module imports at the top of this
-    # file; the fixtures below reuse them under both entry paths.
-    import contextlib as _ctx
-    import io as _io
-    import tempfile
     if _ladder_owner is None:
         _ladder_owner = not _LADDER_RUNNING
     failures: list[str] = []
@@ -406,7 +401,6 @@ def self_test(*, _ladder_owner=None) -> int:
         except ValueError:
             expect("a manifest declaring no floors is refused, not read as 'nothing to gate'", True)
     finally:
-        import shutil
         shutil.rmtree(tmp, ignore_errors=True)
 
     # r197: the shell -- main() graded through argv and a contract root, the
@@ -416,18 +410,16 @@ def self_test(*, _ladder_owner=None) -> int:
     # refuses on a report that does not exist there, which is the kill.
     # OWNER only: rung 5 runs this whole function inside the outer ladder.
     if _ladder_owner:
-        from pathlib import Path as _Path
-        import tempfile as _tempfile
         shell = 0
         FLOORS_DOC = json.dumps({"floors": {"foundation": 97.0, "platform-sync": 66.0}})
         HEALTHY = _report({"foundation/src/a.rs": (980, 1000), "platform/sync/src/b.rs": (700, 1000)})
         REGRESSED = _report({"foundation/src/a.rs": (980, 1000), "platform/sync/src/b.rs": (600, 1000)})
-        with _tempfile.TemporaryDirectory() as tmp:
-            base = _Path(tmp)
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
             def run(*extra):
-                out, err = _io.StringIO(), _io.StringIO()
+                out, err = io.StringIO(), io.StringIO()
                 try:
-                    with _ctx.redirect_stdout(out), _ctx.redirect_stderr(err):
+                    with redirect_stdout(out), redirect_stderr(err):
                         rc = main(argv=list(extra), root=base)
                 except SystemExit as se:
                     return se.code, out.getvalue() + err.getvalue()
@@ -628,7 +620,7 @@ def _shell_ladder_body() -> int:
                 rc = se.code
         return rc, out.getvalue() + err.getvalue()
 
-    with _FixtureDir(dir=fixture_root()) as td:
+    with _FixtureDir(parent_dir=fixture_root()) as td:
         base = Path(td).resolve()
         floors_doc = {"scripts/coverage-floors.json": FLOORS_DOC}
 

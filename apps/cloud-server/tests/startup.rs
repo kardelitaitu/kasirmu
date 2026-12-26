@@ -257,7 +257,7 @@ fn boot_with_admin_key_serves_health() {
         .spawn()
         .expect("spawn server");
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-    let mut body = String::new();
+    let mut body = String::default();
     while std::time::Instant::now() < deadline {
         if let Ok(mut stream) = std::net::TcpStream::connect(("127.0.0.1", port)) {
             let _ = stream

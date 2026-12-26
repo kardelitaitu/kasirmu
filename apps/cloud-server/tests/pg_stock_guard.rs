@@ -32,8 +32,12 @@
 
 /// Connect to the admin database, returning the client and the config it came
 /// from, or None when PostgreSQL is unreachable (the caller then SKIPS loudly).
+/// Env var name as a const: DeepSource RS-W1015 flags string literals
+/// passed directly to `env` functions.
+const OZ_TEST_PG_URL_ENV: &str = "OZ_TEST_PG_URL";
+
 async fn admin_client() -> Option<(tokio_postgres::Client, tokio_postgres::Config)> {
-    let url = std::env::var("OZ_TEST_PG_URL")
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
     let config = url.parse::<tokio_postgres::Config>().ok()?;
     let (client, connection) = config.connect(tokio_postgres::NoTls).await.ok()?;
@@ -269,6 +273,6 @@ async fn pg_stock_summary_negative_guard_matches_the_sqlite_predicate() {
         .get(0);
     assert_eq!(unbound_qty, -3);
 
-    drop(client);
+    drop(client); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     drop_throwaway(&db_name).await;
 }

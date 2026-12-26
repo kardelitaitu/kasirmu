@@ -706,10 +706,10 @@ fn blank_bigquery_credential_refuses_before_decoding() {
 fn blank_snowflake_fields_refuse_before_login() {
     type SnowflakeFieldMutation = fn(&mut SnowflakeConfig);
     let cases: [(SnowflakeFieldMutation, &str); 4] = [
-        (|c| c.password = String::new(), "password"),
+        (|c| c.password = String::default(), "password"),
         (|c| c.password = "  ".into(), "password"),
-        (|c| c.username = String::new(), "username"),
-        (|c| c.warehouse = String::new(), "warehouse"),
+        (|c| c.username = String::default(), "username"),
+        (|c| c.warehouse = String::default(), "warehouse"),
     ];
     for (mutate, field) in cases {
         let mut cfg = sf_config("hunter2");

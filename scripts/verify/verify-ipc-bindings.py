@@ -104,75 +104,93 @@ def check_registry(name: str, text: str) -> list[str]:
         errs.append(f"{name}: declared specta events {sorted(declared)} != {EVENTS}")
     return errs
 
-def check_dir(gen: pathlib.Path) -> list[str]:
+def _read_if_exists(path: pathlib.Path) -> str | None:
+    return path.read_text() if path.exists() else None
+
+def _forbidden_command_errors(name: str, text: str | None, scope: str,
+                              commands: list[str]) -> list[str]:
+    """Commands belonging to the OTHER shell (`scope`) this one must not promise."""
+    if text is None:
+        return []
+    return [f"{name}: promises {scope}-only {cmd}"
+            for cmd in commands if f'"{cmd}"' in text]
+
+def _missing_type_errors(name: str, text: str | None,
+                         labelled: list[tuple[str, str]]) -> list[str]:
+    """Typ-exported types absent from the bindings; (message label, type name)."""
+    if text is None:
+        return []
+    return [f"{name}: typ-exported {label} missing"
+            for label, ty in labelled if f"export type {ty}" not in text]
+
+def _shell_errors(gen: pathlib.Path) -> list[str]:
+    """Per-shell invariants + registry shape, or a missing-file error."""
     errs = []
     for name, cmds in [("desktop.ts", DESKTOP_COMMANDS), ("tablet.ts", TABLET_COMMANDS)]:
-        f = gen / name
-        if not f.exists():
+        text = _read_if_exists(gen / name)
+        if text is None:
             errs.append(f"{name}: missing (run scripts/dev/gen-ipc-bindings.sh)")
             continue
-        text = f.read_text()
         errs += check_text(name, text, cmds)
         errs += check_registry(name, text)
-    tablet = gen / "tablet.ts"
-    desktop = gen / "desktop.ts"
-    if tablet.exists() and '"currency_info_scoped"' in tablet.read_text():
-        errs.append("tablet.ts: promises desktop-only currency_info_scoped")
-    if tablet.exists() and '"list_warehouse_products_at_location"' in tablet.read_text():
-        errs.append("tablet.ts: promises desktop-only list_warehouse_products_at_location")
-    if tablet.exists() and '"edc_terminal_status"' in tablet.read_text():
-        errs.append("tablet.ts: promises desktop-only edc_terminal_status")
+    return errs
+
+def check_dir(gen: pathlib.Path) -> list[str]:
+    errs = _shell_errors(gen)
+    tablet_text = _read_if_exists(gen / "tablet.ts")
+    desktop_text = _read_if_exists(gen / "desktop.ts")
+    errs += _forbidden_command_errors(
+        "tablet.ts", tablet_text, "desktop",
+        ["currency_info_scoped", "list_warehouse_products_at_location",
+         "edc_terminal_status"])
     # Topology is desktop-only (tablet registers no topology module);
     # apply_topology_diff is in neither registry (specta arity cap).
-    if tablet.exists():
-        tablet_text = tablet.read_text()
-        for cmd in ["can_save_topology", "save_topology_template", "load_topology_template", "list_topology_templates", "delete_topology_template", "load_topology", "pin_topology_revision", "list_topology_revisions", "load_topology_revision", "apply_topology_diff"]:
-            if f'"{cmd}"' in tablet_text:
-                errs.append(f"tablet.ts: promises desktop-only {cmd}")
+    errs += _forbidden_command_errors(
+        "tablet.ts", tablet_text, "desktop",
+        ["can_save_topology", "save_topology_template", "load_topology_template",
+         "list_topology_templates", "delete_topology_template", "load_topology",
+         "pin_topology_revision", "list_topology_revisions",
+         "load_topology_revision", "apply_topology_diff"])
     # apply_topology_diff DTOs ride Builder::typ exports (the command
     # itself exceeds specta's ten-parameter cap); pin their presence.
-    if desktop.exists():
-        desktop_text = desktop.read_text()
-        for ty in ["TopologyApplyResult", "CreateInstanceRequest_Deserialize",
-                   "UpdateInstanceRequest_Deserialize"]:
-            if f"export type {ty}" not in desktop_text:
-                errs.append(f"desktop.ts: typ-exported topology type {ty} missing")
-    if desktop.exists() and '"list_warehouse_products_scoped"' in desktop.read_text():
-        errs.append("desktop.ts: promises tablet-only list_warehouse_products_scoped")
+    errs += _missing_type_errors(
+        "desktop.ts", desktop_text,
+        [(f"topology type {ty}", ty) for ty in
+         ["TopologyApplyResult", "CreateInstanceRequest_Deserialize",
+          "UpdateInstanceRequest_Deserialize"]])
+    errs += _forbidden_command_errors(
+        "desktop.ts", desktop_text, "tablet", ["list_warehouse_products_scoped"])
     # Settings asymmetries: get_hardware_settings was never registered
     # on desktop and its set_setting door was deleted there; both are
     # tablet-only and desktop bindings must not promise them.
-    if desktop.exists():
-        for cmd in ["get_hardware_settings", "set_setting"]:
-            if f'"{cmd}"' in desktop_text:
-                errs.append(f"desktop.ts: promises tablet-only {cmd}")
+    errs += _forbidden_command_errors(
+        "desktop.ts", desktop_text, "tablet",
+        ["get_hardware_settings", "set_setting"])
     # Browser/scale asymmetries: desktop registers the scoped browser
     # door only; the tablet registers the unscoped browser door and the
     # unscoped scale read only. Neither binding may promise the other's.
-    if tablet.exists() and '"open_product_images_scoped"' in tablet.read_text():
-        errs.append("tablet.ts: promises desktop-only open_product_images_scoped")
+    errs += _forbidden_command_errors(
+        "tablet.ts", tablet_text, "desktop", ["open_product_images_scoped"])
     # KDS routing asymmetry: resolve_kds_targets_scoped is desktop-only
     # (the tablet registers only the routing-rule get/save doors).
-    if tablet.exists() and '"resolve_kds_targets_scoped"' in tablet.read_text():
-        errs.append("tablet.ts: promises desktop-only resolve_kds_targets_scoped")
+    errs += _forbidden_command_errors(
+        "tablet.ts", tablet_text, "desktop", ["resolve_kds_targets_scoped"])
     # Branding asymmetry: the logo file picker is desktop-only
     # (AppHandle dialog); the tablet registers only the five
     # brand-settings doors. Exact quoted names (scoped contains stem).
-    if tablet.exists():
-        for cmd in ["pick_logo_file", "pick_logo_file_scoped"]:
-            if f'"{cmd}"' in tablet.read_text():
-                errs.append(f"tablet.ts: promises desktop-only {cmd}")
+    errs += _forbidden_command_errors(
+        "tablet.ts", tablet_text, "desktop",
+        ["pick_logo_file", "pick_logo_file_scoped"])
     # ProcessRefundArgs is unreachable from any registered command
     # (only its scoped twin is), so it rides Builder::typ exports in
     # both shells; pin its presence like the topology typ exports.
-    for name in ["desktop.ts", "tablet.ts"]:
-        f = gen / name
-        if f.exists() and "export type ProcessRefundArgs_Deserialize" not in f.read_text():
-            errs.append(f"{name}: typ-exported ProcessRefundArgs_Deserialize missing")
-    if desktop.exists():
-        for cmd in ["open_product_images", "read_scale_weight"]:
-            if f'"{cmd}"' in desktop_text:
-                errs.append(f"desktop.ts: promises tablet-only {cmd}")
+    for name, text in [("desktop.ts", desktop_text), ("tablet.ts", tablet_text)]:
+        errs += _missing_type_errors(
+            name, text,
+            [("ProcessRefundArgs_Deserialize", "ProcessRefundArgs_Deserialize")])
+    errs += _forbidden_command_errors(
+        "desktop.ts", desktop_text, "tablet",
+        ["open_product_images", "read_scale_weight"])
     return errs
 
 def self_test() -> int:

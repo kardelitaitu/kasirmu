@@ -2,6 +2,10 @@ use super::*;
 use rusqlite::params;
 use serial_test::serial;
 
+/// Env var name as a const: DeepSource RS-W1015 flags string literals
+/// passed directly to `env` functions.
+const OZ_TEST_PG_URL_ENV: &str = "OZ_TEST_PG_URL";
+
 /// Create a process-unique throwaway database (mirrors email_pg_tests.rs).
 /// Returns `(db_url, db_name, admin_pool)` — the admin pool stays connected
 /// to the base DB so the caller can `DROP DATABASE` on cleanup. Returns
@@ -252,7 +256,7 @@ fn prune_records_deleted_rows_on_retention_counter() {
 #[cfg_attr(not(feature = "pg-tests"), ignore)]
 #[tokio::test]
 async fn pg_integration_prune_ages_out_old_rows() {
-    let url = std::env::var("OZ_TEST_PG_URL")
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
 
     let pool = match crate::db::DbPool::connect_postgres(&url, false, 20, true).await {
@@ -325,7 +329,7 @@ async fn pg_integration_prune_ages_out_old_rows() {
 #[cfg_attr(not(feature = "pg-tests"), ignore)]
 #[tokio::test]
 async fn pg_integration_prune_ages_out_old_sent_reports() {
-    let url = std::env::var("OZ_TEST_PG_URL")
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
 
     let pool = match crate::db::DbPool::connect_postgres(&url, false, 20, true).await {
@@ -403,7 +407,7 @@ async fn pg_integration_prune_ages_out_old_sent_reports() {
 #[tokio::test]
 #[serial(pg_rls_cutover)]
 async fn pg_integration_prune_survives_rls_cutover() {
-    let url = std::env::var("OZ_TEST_PG_URL")
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
     let Some((db_url, db_name, admin_pool)) = throwaway_pg_db(&url, "oz_prune").await else {
         return;
@@ -556,7 +560,7 @@ async fn pg_integration_prune_survives_rls_cutover() {
 #[cfg_attr(not(feature = "pg-tests"), ignore)]
 #[tokio::test]
 async fn pg_integration_prune_fails_closed_when_membership_check_cannot_run() {
-    let url = std::env::var("OZ_TEST_PG_URL")
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
     let pool = match crate::db::DbPool::connect_postgres(&url, false, 1, true).await {
         Ok(p) => p,
@@ -592,7 +596,7 @@ async fn pg_integration_prune_fails_closed_when_membership_check_cannot_run() {
         .batch_execute("CREATE TEMP TABLE pg_auth_members (bogus int)")
         .await
         .expect("shadow pg_auth_members with a session-local temp table");
-    drop(client);
+    drop(client); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     let result = super::run_prune_cycle_pg(pg_pool).await;
     assert!(
@@ -635,7 +639,7 @@ async fn pg_integration_prune_fails_closed_when_membership_check_cannot_run() {
 #[tokio::test]
 #[serial(pg_rls_cutover)]
 async fn pg_integration_prune_fails_closed_when_set_local_role_is_refused() {
-    let url = std::env::var("OZ_TEST_PG_URL")
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
     let Some((db_url, db_name, admin_pool)) = throwaway_pg_db(&url, "oz_prune_setfalse").await
     else {
