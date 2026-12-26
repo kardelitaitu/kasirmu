@@ -3567,3 +3567,46 @@ two values, so no click can reach them.
 The report still listed :175 (setSales) and :201-204 (the detail read's success set) at zero
 while the cases that render those rows pass — the round-51 V8 attribution caveat, confirmed
 again: the smallest covering statement and the behaviour both say the lines ran.
+
+## Round 59 — TopologyInspectorDrawer: branches 81.43% to 100%
+
+Date: 2026-12-27 (Asia/Jakarta). Target: ui/src/features/locations/topologyInspectorDrawer.tsx
+(323 lines) — picked as the weakest PERCENTAGE on the round-47 board (27 uncovered at
+48.1%), which turned out to be a stale reading: that figure was measured BEFORE its own
+suite existed. The suite landed in a later lane and already took statements and functions
+to 100%, leaving 13 branch arms dark.
+
+### Measurement (report /tmp/insp1 before, /tmp/insp4 after)
+
+| basis | statements | functions | branches |
+| --- | --- | --- | --- |
+| before this round (14 cases) | 52/52 = 100% | 29/29 = 100% | 57/70 = 81.43% |
+| after (24 cases) | 52/52 = 100% | 29/29 = 100% | 70/70 = 100% |
+
+Commit 60211ac20 (10 cases appended to ui/src/__tests__/topologyInspectorDrawer.test.tsx).
+
+### What the dark arms actually were
+
+Twelve of the thirteen were the RIGHT arm of the setNodes map ternaries — the 'leave this
+row alone' side. Every write on this drawer maps over the WHOLE node list and identifies
+the selected node by id inside the updater, so an updater that rewrote every node would
+drag one edit onto every terminal on the canvas — and every existing test would still have
+passed, because they all render ONE node and assert only that node's new value.
+
+The cases now hand the updater a draft of TWO nodes and assert the untouched one comes back
+by IDENTITY (toBe), not by value: purpose, workspace type, peer group, subtitle, hardware
+device type and hardware address. The peer-group case also pins that clearing writes an
+explicit undefined and keeps the KEY, so the persistence layer can tell 'absent' from
+'cleared'.
+
+The remaining arms were fallbacks: a metadata-less workspace still finds its settings card
+(:72, the card-registry key) and shows the general purpose plus store-pos type; an
+unrecognised node type names itself a workspace rather than rendering a blank header; an
+absent telemetry status badges as telemetry-online, not telemetry-undefined.
+
+### Measurement trap recorded
+
+The byte-for-byte stale log lesson again: a chained command whose first step failed left a
+PREVIOUS run's log in place, and reading it reported 14 tests and 55/70 branches for work
+that had not run. Every measurement here now starts from rm -rf of the report directory and
+asserts the run's own 'Start at' stamp and test count before trusting a number.
