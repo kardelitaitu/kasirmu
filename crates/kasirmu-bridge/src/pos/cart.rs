@@ -433,6 +433,15 @@ pub fn run_override_line_price_unchecked(
     line_id: &LineId,
     new_price_minor: i64,
 ) -> Result<(), BridgeError> {
+    // The cart model never allows a negative price: `add_line_scoped`
+    // refuses one at creation and the tax door refuses one in a preview,
+    // so an override must not be the one door that mints a negative-priced
+    // line. Zero stays legitimate (a comped line), as at add time.
+    if new_price_minor < 0 {
+        return Err(BridgeError::Invalid(format!(
+            "new price must be >= 0, got {new_price_minor}"
+        )));
+    }
     let store = Store::new(db);
     let mut cart = store
         .load_active_cart(cart_id)?

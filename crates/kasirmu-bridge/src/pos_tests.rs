@@ -4437,3 +4437,803 @@ async fn shortfall_retry_at_catalog_price_without_discount_settles() {
         "the settled total is the catalog price"
     );
 }
+
+// ── Remaining POS doors: discount / override / tax / deduction / preview / hold ──
+//
+// These doors had no direct caller in this file at all (`set_cart_discount_scoped`,
+// `override_line_price_scoped`, `compute_cart_tax_scoped` and both
+// deduction-location commands), or only happy-path / plugin callers (the two
+// preview doors, get/delete held cart). A gate swapped for a weaker one, or a
+// ghost id answered with a success, would have passed the whole file. Each
+// test below pins the refusal AND that the refused call left state untouched,
+// so a mutation that merely changes the error kind still fails.
+
+fn owner_bridge(store_id: &str) -> crate::testing::TestBridge {
+    let conn = crate::testing::temp_conn();
+    seed_owner(&conn);
+    scoped_bridge(conn, "tok", "user-owner", "role-owner", store_id)
+}
+
+fn bridge_with_permissions(
+    role_id: &str,
+    user_id: &str,
+    permissions: &[&str],
+    store_id: &str,
+) -> crate::testing::TestBridge {
+    let conn = crate::testing::temp_conn();
+    seed_role_with_permissions(&conn, role_id, user_id, permissions);
+    scoped_bridge(conn, "tok", user_id, role_id, store_id)
+}
+
+async fn started_cart_with_line(bridge: &crate::testing::TestBridge) -> (CartId, LineId) {
+    let started = start_sale_scoped(
+        &bridge.ctx(),
+        "tok",
+        StartSaleArgs {
+            currency: "USD".into(),
+        },
+    )
+    .await
+    .unwrap();
+    let added = add_line_scoped(
+        &bridge.ctx(),
+        "tok",
+        AddLineArgs {
+            cart_id: started.cart_id,
+            sku: Sku::new("POS15-ITEM"),
+            qty: 1,
+            unit_price_minor: 1000,
+            unit_price_currency: None,
+            course: None,
+            modifiers_json: None,
+            note: None,
+        },
+    )
+    .await
+    .unwrap();
+    (started.cart_id, added.line_id)
+}
+
+fn load_cart(
+    bridge: &crate::testing::TestBridge,
+    store_id: &str,
+    cart_id: &CartId,
+) -> kasirmu_core::Cart {
+    let conn = bridge.ctx().db_manager.open_store(store_id).unwrap();
+    let db = conn.lock().unwrap();
+    Store::new(&db)
+        .load_active_cart(cart_id)
+        .unwrap()
+        .expect("the started cart is persisted")
+}
+
+#[tokio::test]
+async fn set_cart_discount_refuses_out_of_range_ghost_and_bad_token() {
+    let bridge = owner_bridge("s-discount-refusals");
+    let (cart_id, _line_id) = started_cart_with_line(&bridge).await;
+
+    for percent in [-1_i64, 101] {
+        let err = set_cart_discount_scoped(
+            &bridge.ctx(),
+            "tok",
+            SetCartDiscountScopedArgs {
+                cart_id,
+                percent,
+                label: None,
+            },
+        )
+        .await
+        .expect_err("an out-of-range percent must be refused, not clamped or wrapped");
+        match err {
+            BridgeError::Invalid(message) => assert!(
+                message.contains("between 0 and 100"),
+                "the refusal must name the range, got {message}"
+            ),
+            other => panic!("percent {percent} must be Invalid, got {other:?}"),
+        }
+    }
+
+    let ghost = set_cart_discount_scoped(
+        &bridge.ctx(),
+        "tok",
+        SetCartDiscountScopedArgs {
+            cart_id: CartId::new(),
+            percent: 10,
+            label: None,
+        },
+    )
+    .await;
+    assert!(
+        matches!(ghost, Err(BridgeError::Invalid(_))),
+        "a ghost cart must be refused, got {ghost:?}"
+    );
+
+    let bad_token = set_cart_discount_scoped(
+        &bridge.ctx(),
+        "bad-token",
+        SetCartDiscountScopedArgs {
+            cart_id,
+            percent: 10,
+            label: None,
+        },
+    )
+    .await;
+    assert!(
+        matches!(bad_token, Err(BridgeError::InvalidSession)),
+        "an unknown token must be refused, got {bad_token:?}"
+    );
+    assert_eq!(
+        load_cart(&bridge, "s-discount-refusals", &cart_id).discount_percent(),
+        0,
+        "no refused call may leave a discount behind"
+    );
+
+    // The legitimate door still works, including clearing with 0.
+    set_cart_discount_scoped(
+        &bridge.ctx(),
+        "tok",
+        SetCartDiscountScopedArgs {
+            cart_id,
+            percent: 10,
+            label: Some("Senior".into()),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        load_cart(&bridge, "s-discount-refusals", &cart_id).discount_percent(),
+        10
+    );
+    set_cart_discount_scoped(
+        &bridge.ctx(),
+        "tok",
+        SetCartDiscountScopedArgs {
+            cart_id,
+            percent: 0,
+            label: None,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        load_cart(&bridge, "s-discount-refusals", &cart_id).discount_percent(),
+        0
+    );
+}
+
+#[tokio::test]
+async fn set_cart_discount_needs_sales_discount_not_just_sales_process() {
+    // A process-only cashier can ring the cart up; discounting it is the
+    // separate SALES_DISCOUNT privilege. Swapping this door's gate to
+    // SALES_PROCESS must fail here.
+    let bridge = bridge_with_permissions(
+        "role-discount-process-only",
+        "user-discount-process-only",
+        &["sales:process"],
+        "s-discount-gate",
+    );
+    let (cart_id, _line_id) = started_cart_with_line(&bridge).await;
+
+    let err = set_cart_discount_scoped(
+        &bridge.ctx(),
+        "tok",
+        SetCartDiscountScopedArgs {
+            cart_id,
+            percent: 25,
+            label: None,
+        },
+    )
+    .await
+    .expect_err("a cart discount must need SALES_DISCOUNT");
+    match err {
+        BridgeError::PermissionDenied(message) => assert!(
+            message.contains("sales:discount"),
+            "the refusal must be the SALES_DISCOUNT gate, got: {message}"
+        ),
+        other => panic!("expected PermissionDenied, got {other:?}"),
+    }
+    assert_eq!(
+        load_cart(&bridge, "s-discount-gate", &cart_id).discount_percent(),
+        0,
+        "a refused discount must not be persisted"
+    );
+}
+
+#[tokio::test]
+async fn override_line_price_needs_override_permission_and_refuses_ghost_ids() {
+    let process_only = bridge_with_permissions(
+        "role-override-process-only",
+        "user-override-process-only",
+        &["sales:process"],
+        "s-override-gate",
+    );
+    let (cart_id, line_id) = started_cart_with_line(&process_only).await;
+    let err = override_line_price_scoped(
+        &process_only.ctx(),
+        "tok",
+        OverrideLinePriceScopedArgs {
+            cart_id,
+            line_id,
+            new_price_minor: 1,
+        },
+    )
+    .await
+    .expect_err("a price override must need SALES_OVERRIDE_PRICE");
+    match err {
+        BridgeError::PermissionDenied(message) => assert!(
+            message.contains("sales:override_price"),
+            "the refusal must be the SALES_OVERRIDE_PRICE gate, got: {message}"
+        ),
+        other => panic!("expected PermissionDenied, got {other:?}"),
+    }
+    assert_eq!(
+        load_cart(&process_only, "s-override-gate", &cart_id).lines()[0].overridden_price,
+        None,
+        "a refused override must not be persisted"
+    );
+
+    let bridge = owner_bridge("s-override-ghosts");
+    let (cart_id, line_id) = started_cart_with_line(&bridge).await;
+    for (cart, line, what) in [
+        (CartId::new(), line_id, "ghost cart"),
+        (cart_id, LineId::new(), "ghost line"),
+    ] {
+        let result = override_line_price_scoped(
+            &bridge.ctx(),
+            "tok",
+            OverrideLinePriceScopedArgs {
+                cart_id: cart,
+                line_id: line,
+                new_price_minor: 750,
+            },
+        )
+        .await;
+        assert!(
+            matches!(result, Err(BridgeError::Invalid(_))),
+            "a {what} must be refused, got {result:?}"
+        );
+    }
+    let bad_token = override_line_price_scoped(
+        &bridge.ctx(),
+        "bad-token",
+        OverrideLinePriceScopedArgs {
+            cart_id,
+            line_id,
+            new_price_minor: 750,
+        },
+    )
+    .await;
+    assert!(
+        matches!(bad_token, Err(BridgeError::InvalidSession)),
+        "an unknown token must be refused, got {bad_token:?}"
+    );
+
+    override_line_price_scoped(
+        &bridge.ctx(),
+        "tok",
+        OverrideLinePriceScopedArgs {
+            cart_id,
+            line_id,
+            new_price_minor: 750,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        load_cart(&bridge, "s-override-ghosts", &cart_id).lines()[0]
+            .overridden_price
+            .map(|price| price.minor_units),
+        Some(750)
+    );
+}
+
+#[tokio::test]
+async fn override_line_price_refuses_a_negative_price() {
+    // `add_line_scoped` refuses a negative unit price and the tax door
+    // refuses one because "the cart model never allows negative qty/price"
+    // (core sales_tax MONEY-02) — but this door wrote the caller's price
+    // straight onto the line, so a privileged override could still mint a
+    // negative-priced line the other doors cannot create.
+    let bridge = owner_bridge("s-override-negative");
+    let (cart_id, line_id) = started_cart_with_line(&bridge).await;
+
+    let err = override_line_price_scoped(
+        &bridge.ctx(),
+        "tok",
+        OverrideLinePriceScopedArgs {
+            cart_id,
+            line_id,
+            new_price_minor: -1,
+        },
+    )
+    .await
+    .expect_err("a negative override price must be refused");
+    match err {
+        BridgeError::Invalid(message) => assert!(
+            message.contains(">= 0"),
+            "the refusal must name the rule, got {message}"
+        ),
+        other => panic!("expected Invalid, got {other:?}"),
+    }
+    assert_eq!(
+        load_cart(&bridge, "s-override-negative", &cart_id).lines()[0].overridden_price,
+        None,
+        "a refused override must not be persisted"
+    );
+
+    // Zero stays legitimate: a comped line, exactly as add_line allows >= 0.
+    override_line_price_scoped(
+        &bridge.ctx(),
+        "tok",
+        OverrideLinePriceScopedArgs {
+            cart_id,
+            line_id,
+            new_price_minor: 0,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        load_cart(&bridge, "s-override-negative", &cart_id).lines()[0]
+            .overridden_price
+            .map(|price| price.minor_units),
+        Some(0)
+    );
+}
+
+#[tokio::test]
+async fn compute_cart_tax_refuses_bad_currency_bad_token_and_bad_lines() {
+    let bridge = owner_bridge("s-tax-refusals");
+    let line = |qty: i64, unit_price_minor: i64| kasirmu_core::db::CartLineTaxInput {
+        sku: "POS15-ITEM".into(),
+        qty,
+        unit_price_minor,
+    };
+
+    let bad_currency = compute_cart_tax_scoped(
+        &bridge.ctx(),
+        "tok",
+        vec![line(1, 1000)],
+        "NOT-A-CODE".into(),
+    )
+    .await;
+    assert!(
+        matches!(bad_currency, Err(BridgeError::Invalid(_))),
+        "an invalid currency must be refused, got {bad_currency:?}"
+    );
+
+    let bad_token = compute_cart_tax_scoped(
+        &bridge.ctx(),
+        "bad-token",
+        vec![line(1, 1000)],
+        "USD".into(),
+    )
+    .await;
+    assert!(
+        matches!(bad_token, Err(BridgeError::InvalidSession)),
+        "an unknown token must be refused, got {bad_token:?}"
+    );
+
+    for (bad_line, needle) in [(line(0, 1000), "qty"), (line(1, -1), "price")] {
+        let err = compute_cart_tax_scoped(&bridge.ctx(), "tok", vec![bad_line], "USD".into())
+            .await
+            .expect_err("a non-positive qty / negative price line must be refused");
+        match err {
+            BridgeError::Core { message, .. } => assert!(
+                message.contains(needle),
+                "the refusal must name the offending field ({needle}), got {message}"
+            ),
+            other => panic!("expected a Core validation error, got {other:?}"),
+        }
+    }
+
+    // Empty input is a legitimate zero, not an error or a phantom tax.
+    let empty = compute_cart_tax_scoped(&bridge.ctx(), "tok", vec![], "USD".into())
+        .await
+        .unwrap();
+    assert_eq!(empty.tax_minor, 0);
+    assert!(!empty.has_exclusive);
+
+    // The tax preview is SALES_PROCESS work, not a public read.
+    let view_only = bridge_with_permissions(
+        "role-tax-view-only",
+        "user-tax-view-only",
+        &["sales:view"],
+        "s-tax-gate",
+    );
+    let err = compute_cart_tax_scoped(&view_only.ctx(), "tok", vec![line(1, 1000)], "USD".into())
+        .await
+        .expect_err("computing cart tax must need SALES_PROCESS");
+    match err {
+        BridgeError::PermissionDenied(message) => assert!(
+            message.contains("sales:process"),
+            "the refusal must be the SALES_PROCESS gate, got: {message}"
+        ),
+        other => panic!("expected PermissionDenied, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn deduction_location_read_and_override_gates() {
+    let process_only = bridge_with_permissions(
+        "role-deduction-process-only",
+        "user-deduction-process-only",
+        &["sales:process"],
+        "s-deduction-gate",
+    );
+    let started = start_sale_scoped(
+        &process_only.ctx(),
+        "tok",
+        StartSaleArgs {
+            currency: "USD".into(),
+        },
+    )
+    .await
+    .unwrap();
+
+    let info = get_cart_deduction_location_scoped(&process_only.ctx(), started.cart_id, "tok")
+        .await
+        .unwrap()
+        .expect("a started cart carries its deduction-location lock");
+    assert_eq!(Some(info.location_id), started.deduction_location_id);
+    assert_eq!(
+        info.overridden_at, None,
+        "no override has been recorded yet"
+    );
+
+    let ghost = get_cart_deduction_location_scoped(&process_only.ctx(), CartId::new(), "tok")
+        .await
+        .unwrap();
+    assert!(ghost.is_none(), "a ghost cart has no deduction location");
+
+    let bad_token =
+        get_cart_deduction_location_scoped(&process_only.ctx(), started.cart_id, "bad-token").await;
+    assert!(
+        matches!(bad_token, Err(BridgeError::InvalidSession)),
+        "an unknown token must be refused, got {bad_token:?}"
+    );
+
+    // Recording a manager override is SALES_OVERRIDE_PRICE work. Swapping
+    // this door's gate to SALES_PROCESS must fail here.
+    let err = override_cart_deduction_location_scoped(&process_only.ctx(), "tok", started.cart_id)
+        .await
+        .expect_err("a deduction-location override must need SALES_OVERRIDE_PRICE");
+    match err {
+        BridgeError::PermissionDenied(message) => assert!(
+            message.contains("sales:override_price"),
+            "the refusal must be the SALES_OVERRIDE_PRICE gate, got: {message}"
+        ),
+        other => panic!("expected PermissionDenied, got {other:?}"),
+    }
+    let after = get_cart_deduction_location_scoped(&process_only.ctx(), started.cart_id, "tok")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        after.overridden_at, None,
+        "a refused override must not stamp the audit timestamp"
+    );
+
+    let bridge = owner_bridge("s-deduction-owner");
+    let started = start_sale_scoped(
+        &bridge.ctx(),
+        "tok",
+        StartSaleArgs {
+            currency: "USD".into(),
+        },
+    )
+    .await
+    .unwrap();
+    override_cart_deduction_location_scoped(&bridge.ctx(), "tok", started.cart_id)
+        .await
+        .unwrap();
+    let info = get_cart_deduction_location_scoped(&bridge.ctx(), started.cart_id, "tok")
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        info.overridden_at.is_some(),
+        "an authorised override stamps the audit timestamp"
+    );
+
+    let ghost = override_cart_deduction_location_scoped(&bridge.ctx(), "tok", CartId::new()).await;
+    assert!(
+        matches!(ghost, Err(BridgeError::Internal(_))),
+        "overriding a ghost cart must fail, not silently succeed, got {ghost:?}"
+    );
+}
+
+#[tokio::test]
+async fn preview_doors_refuse_bad_token_ghost_cart_and_empty_or_bad_lines() {
+    let bridge = owner_bridge("s-preview-refusals");
+    let preview_line = |qty: i64, currency: &str| PreviewLineArgs {
+        sku: "POS15-ITEM".into(),
+        qty,
+        unit_price_minor: 1000,
+        unit_price_currency: currency.into(),
+    };
+    let from_lines = |lines: Vec<PreviewLineArgs>, promotion_ids: Vec<String>| {
+        PreviewPromotedTotalFromLinesArgs {
+            lines,
+            discount_percent: 0,
+            promotion_ids,
+            tip_minor: None,
+            service_charge_minor: None,
+        }
+    };
+
+    let ghost_cart = preview_promoted_total_scoped(
+        &bridge.ctx(),
+        "tok",
+        PreviewPromotedTotalArgs {
+            cart_id: CartId::new(),
+            promotion_ids: vec![],
+            tip_minor: None,
+            service_charge_minor: None,
+        },
+    )
+    .await;
+    assert!(
+        matches!(ghost_cart, Err(BridgeError::Invalid(_))),
+        "previewing a ghost cart must be refused, got {ghost_cart:?}"
+    );
+
+    let bad_token = preview_promoted_total_scoped(
+        &bridge.ctx(),
+        "bad-token",
+        PreviewPromotedTotalArgs {
+            cart_id: CartId::new(),
+            promotion_ids: vec![],
+            tip_minor: None,
+            service_charge_minor: None,
+        },
+    )
+    .await;
+    assert!(
+        matches!(bad_token, Err(BridgeError::InvalidSession)),
+        "an unknown token must be refused, got {bad_token:?}"
+    );
+    let bad_token_lines = preview_promoted_total_from_lines_scoped(
+        &bridge.ctx(),
+        "bad-token",
+        from_lines(vec![preview_line(1, "USD")], vec![]),
+    )
+    .await;
+    assert!(
+        matches!(bad_token_lines, Err(BridgeError::InvalidSession)),
+        "an unknown token must be refused at the lines door too, got {bad_token_lines:?}"
+    );
+
+    for (args, needle) in [
+        (from_lines(vec![], vec![]), "empty cart"),
+        (
+            from_lines(vec![preview_line(1, "NOT-A-CODE")], vec![]),
+            "invalid currency",
+        ),
+        (from_lines(vec![preview_line(0, "USD")], vec![]), "qty"),
+    ] {
+        let err = preview_promoted_total_from_lines_scoped(&bridge.ctx(), "tok", args)
+            .await
+            .expect_err("an empty / bad-currency / non-positive-qty preview must be refused");
+        match err {
+            BridgeError::Invalid(message) => assert!(
+                message.contains(needle),
+                "the refusal must name the rule ({needle}), got {message}"
+            ),
+            other => panic!("expected Invalid, got {other:?}"),
+        }
+    }
+
+    // A promotion id that names nothing must fail the preview, not be
+    // silently dropped from the payable the operator confirms.
+    let ghost_promo = preview_promoted_total_from_lines_scoped(
+        &bridge.ctx(),
+        "tok",
+        from_lines(
+            vec![preview_line(1, "USD")],
+            vec!["no-such-promotion".into()],
+        ),
+    )
+    .await
+    .expect_err("a ghost promotion must be refused");
+    match ghost_promo {
+        BridgeError::Core { message, .. } => assert!(
+            message.contains("no-such-promotion"),
+            "the refusal must name the ghost promotion, got {message}"
+        ),
+        other => panic!("expected a Core not-found error, got {other:?}"),
+    }
+
+    // Both preview doors are SALES_PROCESS work; the gate runs before the
+    // cart is even loaded, so a ghost cart still answers PermissionDenied.
+    let view_only = bridge_with_permissions(
+        "role-preview-view-only",
+        "user-preview-view-only",
+        &["sales:view"],
+        "s-preview-gate",
+    );
+    let err = preview_promoted_total_scoped(
+        &view_only.ctx(),
+        "tok",
+        PreviewPromotedTotalArgs {
+            cart_id: CartId::new(),
+            promotion_ids: vec![],
+            tip_minor: None,
+            service_charge_minor: None,
+        },
+    )
+    .await
+    .expect_err("previewing must need SALES_PROCESS");
+    assert!(
+        matches!(err, BridgeError::PermissionDenied(_)),
+        "the refusal must be a permission error, got {err:?}"
+    );
+    let err = preview_promoted_total_from_lines_scoped(
+        &view_only.ctx(),
+        "tok",
+        from_lines(vec![preview_line(1, "USD")], vec![]),
+    )
+    .await
+    .expect_err("previewing from lines must need SALES_PROCESS");
+    assert!(
+        matches!(err, BridgeError::PermissionDenied(_)),
+        "the refusal must be a permission error, got {err:?}"
+    );
+}
+
+#[tokio::test]
+async fn held_cart_by_id_doors_treat_ghost_and_blank_ids_as_missing() {
+    let bridge = owner_bridge("s-held-ghosts");
+
+    // Missing is not a breach (see refuse_cross_vertical_open_bill): get
+    // answers None for a ghost or blank id, while delete refuses with the
+    // core NotFound contract (`delete_held_cart_not_found`) rather than
+    // reporting a deletion that never happened.
+    for id in ["", "   ", "no-such-held-cart"] {
+        let got = get_held_cart_scoped(&bridge.ctx(), "tok", id.into())
+            .await
+            .unwrap();
+        assert!(got.is_none(), "id {id:?} must read as missing");
+        let deleted = delete_held_cart_scoped(&bridge.ctx(), "tok", id.into()).await;
+        assert!(
+            matches!(
+                deleted,
+                Err(BridgeError::Core {
+                    sub_kind: kasirmu_core::CoreErrorKind::NotFound,
+                    ..
+                })
+            ),
+            "deleting id {id:?} must refuse NotFound, got {deleted:?}"
+        );
+    }
+
+    // But the session gate still runs first on every by-id / list door.
+    let got = get_held_cart_scoped(&bridge.ctx(), "bad-token", "no-such-held-cart".into()).await;
+    assert!(
+        matches!(got, Err(BridgeError::InvalidSession)),
+        "an unknown token must be refused, got {got:?}"
+    );
+    let deleted =
+        delete_held_cart_scoped(&bridge.ctx(), "bad-token", "no-such-held-cart".into()).await;
+    assert!(
+        matches!(deleted, Err(BridgeError::InvalidSession)),
+        "an unknown token must be refused, got {deleted:?}"
+    );
+    let listed = list_open_bills_scoped(&bridge.ctx(), "bad-token").await;
+    assert!(
+        matches!(listed, Err(BridgeError::InvalidSession)),
+        "an unknown token must be refused, got {listed:?}"
+    );
+
+    // A plain hold round-trips through the by-id doors and is gone after
+    // the delete — the happy path beside the ghost answers above.
+    let held = hold_cart_scoped(
+        &bridge.ctx(),
+        "tok",
+        HoldCartArgs {
+            label: "Table 9".into(),
+            cart_data: r#"{"lines":[]}"#.into(),
+            item_count: 1,
+            total_minor: 1000,
+            currency: "USD".into(),
+            bill_type: "hold".into(),
+            customer_name: None,
+            deduction_location_id: None,
+        },
+    )
+    .await
+    .unwrap();
+    let got = get_held_cart_scoped(&bridge.ctx(), "tok", held.id.clone())
+        .await
+        .unwrap()
+        .expect("the held cart reads back by id");
+    assert_eq!(got.label, "Table 9");
+    assert_eq!(got.bill_type, "hold");
+    delete_held_cart_scoped(&bridge.ctx(), "tok", held.id.clone())
+        .await
+        .unwrap();
+    let gone = get_held_cart_scoped(&bridge.ctx(), "tok", held.id)
+        .await
+        .unwrap();
+    assert!(gone.is_none(), "a deleted held cart reads as missing");
+}
+
+#[tokio::test]
+async fn add_line_refuses_ghost_cart_negative_price_and_currency_mismatch() {
+    let bridge = owner_bridge("s-add-line-refusals");
+    let started = start_sale_scoped(
+        &bridge.ctx(),
+        "tok",
+        StartSaleArgs {
+            currency: "USD".into(),
+        },
+    )
+    .await
+    .unwrap();
+    let add = |cart_id: CartId, unit_price_minor: i64, currency: Option<&str>| AddLineArgs {
+        cart_id,
+        sku: Sku::new("POS15-ITEM"),
+        qty: 1,
+        unit_price_minor,
+        unit_price_currency: currency.map(str::to_owned),
+        course: None,
+        modifiers_json: None,
+        note: None,
+    };
+
+    let ghost = add_line_scoped(&bridge.ctx(), "tok", add(CartId::new(), 1000, None)).await;
+    assert!(
+        matches!(ghost, Err(BridgeError::Invalid(_))),
+        "adding to a ghost cart must be refused, got {ghost:?}"
+    );
+
+    let negative = add_line_scoped(&bridge.ctx(), "tok", add(started.cart_id, -1, None))
+        .await
+        .expect_err("a negative unit price must be refused");
+    match negative {
+        BridgeError::Invalid(message) => assert!(
+            message.contains(">= 0"),
+            "the refusal must name the rule, got {message}"
+        ),
+        other => panic!("expected Invalid, got {other:?}"),
+    }
+
+    // The line's own currency crosses the wire so this mismatch is refused
+    // by the cart instead of being silently re-stamped to USD.
+    let mismatch = add_line_scoped(
+        &bridge.ctx(),
+        "tok",
+        add(started.cart_id, 1000, Some("EUR")),
+    )
+    .await;
+    assert!(
+        matches!(mismatch, Err(BridgeError::Invalid(_))),
+        "a cross-currency line must be refused, got {mismatch:?}"
+    );
+
+    let bad_token =
+        add_line_scoped(&bridge.ctx(), "bad-token", add(started.cart_id, 1000, None)).await;
+    assert!(
+        matches!(bad_token, Err(BridgeError::InvalidSession)),
+        "an unknown token must be refused, got {bad_token:?}"
+    );
+    let bad_token_start = start_sale_scoped(
+        &bridge.ctx(),
+        "bad-token",
+        StartSaleArgs {
+            currency: "USD".into(),
+        },
+    )
+    .await;
+    assert!(
+        matches!(bad_token_start, Err(BridgeError::InvalidSession)),
+        "an unknown token must be refused, got {bad_token_start:?}"
+    );
+
+    assert!(
+        load_cart(&bridge, "s-add-line-refusals", &started.cart_id)
+            .lines()
+            .is_empty(),
+        "no refused add may leave a line behind"
+    );
+}
