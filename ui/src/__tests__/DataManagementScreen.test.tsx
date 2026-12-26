@@ -86,6 +86,7 @@ const defaultImportPreviewResult = {
   types: ['products', 'categories', 'sales'],
   product_count: 120, category_count: 12, sale_count: 500,
   customer_count: 50, user_count: 5, setting_count: 8,
+  header_authenticated: true,
 };
 const defaultImportDataResult = {
   productsImported: 120, categoriesImported: 12, salesImported: 500,

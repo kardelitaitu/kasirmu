@@ -64,6 +64,18 @@ export interface ImportPreviewResult {
   customer_count: number | null;
   user_count: number | null;
   setting_count: number | null;
+  /**
+   * Whether the package's plaintext header is authenticated.
+   *
+   * `false` for a v1 `.kasirpkg`: the header — store name, app version,
+   * creation time and data types — is merely READABLE, and anyone holding the
+   * file could have rewritten it before this preview opened it. The payload
+   * may still be authentic (decryption proves that) but the header is not, so
+   * a successful decrypt must never be read as verifying the fields above.
+   * Wire key is `header_authenticated` — see
+   * `crates/kasirmu-bridge/src/data/dto.rs:109`.
+   */
+  header_authenticated: boolean;
 }
 
 /**

@@ -79,6 +79,7 @@ const defaultImportPreviewResult = {
   types: ['products', 'categories', 'sales'],
   product_count: 120, category_count: 12, sale_count: 500,
   customer_count: 50, user_count: 5, setting_count: 8,
+  header_authenticated: true,
 };
 // Wire shape: the bridge DTO derives Serialize with NO rename_all, so every key
 // is snake_case (same trap api/data.ts documents for the restore DTOs). The
@@ -361,6 +362,47 @@ describe('DataManagement — Import', () => {
     await waitFor(() => expect(screen.getByText('New import')).toBeInTheDocument());
     await user.click(screen.getByText('New import'));
     await waitFor(() => expect(screen.getByText('Select a backup file')).toBeInTheDocument());
+  });
+
+  // ═══════════════════════════════════════════════════════════════
+  // M10b — a v1 package's header is NOT authenticated
+  // ═══════════════════════════════════════════════════════════════
+
+  async function analysePreview(
+    user: ReturnType<typeof userEvent.setup>,
+    headerAuthenticated: boolean,
+  ) {
+    mockImportPreview.mockResolvedValue({
+      ...defaultImportPreviewResult,
+      header_authenticated: headerAuthenticated,
+    });
+    render(<DataManagementScreen />);
+    await waitFor(() => expect(screen.getByText('Import')).toBeInTheDocument());
+    await clickTab('Import');
+    await user.click(screen.getByText('Browse files…'));
+    await waitFor(() => expect(screen.getByText('Analyse backup file')).toBeInTheDocument());
+    await user.type(screen.getByLabelText('Decryption password'), 'password123');
+    await user.click(screen.getByText('Analyse file'));
+    await waitFor(() => expect(screen.getByText('Preview import')).toBeInTheDocument());
+  }
+
+  it('warns that a v1 package header is unauthenticated, and still allows the import', async () => {
+    const user = userEvent.setup();
+    await analysePreview(user, false);
+    const warning = screen.getByTestId('import-header-unauthenticated');
+    // All three facts the operator needs: legacy format, header not
+    // authenticated, tampering undetectable.
+    expect(warning.textContent).toMatch(/Legacy package format/);
+    expect(warning.textContent).toMatch(/not authenticated/);
+    expect(warning.textContent).toMatch(/tampering with them cannot be detected/);
+    // A WARNING, not a block: a v1 file is legitimate, so the import still starts.
+    expect(screen.getByText('Start import')).toBeInTheDocument();
+  });
+
+  it('does not warn when the package header is authenticated (v2)', async () => {
+    const user = userEvent.setup();
+    await analysePreview(user, true);
+    expect(screen.queryByTestId('import-header-unauthenticated')).toBeNull();
   });
 });
 

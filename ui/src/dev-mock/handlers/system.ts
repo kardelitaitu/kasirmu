@@ -1118,7 +1118,7 @@ export const systemHandlers: Record<string, MockHandler> = {
   },
   'export_data': () => ({ path: '/exports/data.kasirpkg', size_bytes: 512, types: ['products'] }),
   'export_data_without_session': () => ({ path: '/exports/data.kasirpkg', size_bytes: 512, types: ['products'] }),
-  'import_preview': () => ({ store_name: 'Test Store', app_version: pkg.version, exportedAt: new Date().toISOString(), types: ['products'], product_count: 10, category_count: 2, sale_count: null, customer_count: null, user_count: null, setting_count: null }),
+  'import_preview': () => ({ store_name: 'Test Store', app_version: pkg.version, exportedAt: new Date().toISOString(), types: ['products'], product_count: 10, category_count: 2, sale_count: null, customer_count: null, user_count: null, setting_count: null, header_authenticated: true }),
   'import_data': () => ({ productsImported: 10, categoriesImported: 2, salesImported: 0, customersImported: 0, usersImported: 0, settingsImported: 0 }),
 
   // ═══════════════════════════════════════════════════════════════

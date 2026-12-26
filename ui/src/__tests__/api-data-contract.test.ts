@@ -58,12 +58,38 @@ describe('data.ts API contract', () => {
       customer_count: null,
       user_count: null,
       setting_count: null,
+      header_authenticated: true,
     });
     const preview = await importPreview('tok', '/path/to/file.kasirpkg', 'pass');
     expect(preview.store_name).toBe('Test Store');
     expect(preview.product_count).toBe(120);
     expect(preview).not.toHaveProperty('storeName');
     expect(preview).not.toHaveProperty('productCount');
+  });
+
+  // M10b: the bridge's ImportPreviewResult carries `header_authenticated`
+  // (crates/kasirmu-bridge/src/data/dto.rs:109) and derives Serialize with NO
+  // rename_all, so the key is snake_case like every other one here. A v1
+  // .kasirpkg answers `false`; reading it as `headerAuthenticated` would be
+  // undefined, which the wizard resolves to "unverified" — so a camelCase slip
+  // would warn on EVERY package, v2 included, instead of only the legacy ones.
+  it('import_preview carries header_authenticated as a snake_case boolean', async () => {
+    mockInvoke.mockResolvedValue({
+      store_name: 'Test Store',
+      app_version: '0.0.40',
+      created_at: '2026-07-13T00:00:00Z',
+      types: ['products'],
+      product_count: 1,
+      category_count: 1,
+      sale_count: null,
+      customer_count: null,
+      user_count: null,
+      setting_count: null,
+      header_authenticated: false,
+    });
+    const preview = await importPreview('tok', '/path/to/v1.kasirpkg', 'pass');
+    expect(preview.header_authenticated).toBe(false);
+    expect(preview).not.toHaveProperty('headerAuthenticated');
   });
 
   // The two cases below pin the GATED names. get_backup_status_scoped and

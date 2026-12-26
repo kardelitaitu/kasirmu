@@ -172,6 +172,33 @@ export function ImportSection({ importState, flashRows, showImportPw, onFileSele
                   </div>
                 </div>
 
+                {/* M10b: a v1 .kasirpkg's header is readable but unauthenticated,
+                    so every field in the table above may have been rewritten
+                    before this file was opened. A WARNING, not a block — the
+                    operator may legitimately hold v1 files and the payload's
+                    AES-GCM tag is still checked on import. */}
+                {importState.metadata.headerAuthenticated === false && (
+                  <div
+                    className="data-mgmt-import-warning"
+                    role="status"
+                    data-testid="import-header-unauthenticated"
+                  >
+                    <Localized id="data-mgmt-import-header-unauthenticated-title">
+                      <p className="data-mgmt-import-warning-title">
+                        Legacy package format — header not authenticated
+                      </p>
+                    </Localized>
+                    <Localized id="data-mgmt-import-header-unauthenticated-desc">
+                      <p className="data-mgmt-import-warning-text">
+                        This file was created before package headers were signed. Its store
+                        name, app version, creation time and data types are readable, but they
+                        are not authenticated and tampering with them cannot be detected.
+                        Import is still allowed; treat the details above as unverified.
+                      </p>
+                    </Localized>
+                  </div>
+                )}
+
                 <div className="data-mgmt-import-intent">
                   <Localized id="data-mgmt-import-dry-run-title">
                     <h3 className="data-mgmt-dry-run-title">What this package carries</h3>
