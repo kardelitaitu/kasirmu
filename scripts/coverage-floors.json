@@ -109,7 +109,7 @@
     "modules-currency": 94.3,
     "kasirmu-notification": 94.6,
     "kasirmu-plugin": 90.1,
-    "kasirmu-bridge": 91.0,
+    "kasirmu-bridge": 91.6,
     "kasirmu-lua": 91.1,
     "kasirmu-api": 89.2,
     "kasirmu-security": 90.0,
@@ -365,6 +365,17 @@
     "floor": "89.8 -> 91.0 = measured 93.08 minus 2, rounded down. Margin above Platform/API target 85 is now 8.08 points. Recorded act per _moving_a_floor: raising the floor to freeze the level slice19 (auth/customers, topology/POS bugfix, data/hardware) reached.",
     "next_uncovered": "auth.rs 78, data.rs 76, sync.rs 66, settings.rs 59, terminals.rs 51, pos/cart.rs 49, topology/commands.rs 48.",
     "caveat": "Per-crate method vs CI workspace grader; 2-point margin is method-delta buffer. Measurement head 8c6ad93e6 predates later same-day cloud-only landings on the branch; the bridge tree is identical at the ratchet commit."
+  },
+  "_measured_bridge_slice20_2026_12_26": {
+    "date": "2026-12-26",
+    "method": "Canonical protocol in clean detached worktree at slice20 integration tip 715188452, isolated CARGO_TARGET_DIR: full cargo llvm-cov clean, then cargo llvm-cov -p kasirmu-bridge --all-features --ignore-run-fail --json --summary-only -- --test-threads=4, dev profile; second run after clean --profraw-only. Test threads pinned to the nextest-measured optimum of 4 after a default-thread attempt was aborted for SQLite mutex contention (same tests and object set; scheduling only). Not a quiet window (load avg 11.06 falling to 10.03, other lanes running), but isolated target/worktree prevents object-set contamination.",
+    "covered_total": "22658/24197",
+    "line_pct": 93.64,
+    "regions_pct": 89.68,
+    "repeatability": "Twice identical exactly: both runs 22658/24197 lines, 31969/35647 regions, 92 files, identical JSON hash e3f883d8d688. Suite green both runs (2440 passed, 0 failed, 1 ignored) despite --ignore-run-fail, so no failure-depressed covered lines. Slice20 added 75 tests (s20a 19, s20b 20, s20c 16, s20d 20) plus sync and pos/cart bug fixes; covered lines rose 22514 -> 22658 against slice19 while the denominator grew 24187 -> 24197.",
+    "floor": "91.0 -> 91.6 = measured 93.64 minus 2, rounded down. Margin above Platform/API target 85 is now 8.64 points. Recorded act per _moving_a_floor: raising the floor to freeze the level slice20 (auth/terminals, data/sync, settings, pos/topology doors) reached.",
+    "next_uncovered": "auth.rs 78, sync.rs 60, data.rs 51, workspaces.rs 46, topology/replication.rs 46, terminals.rs 45, security.rs 45.",
+    "caveat": "Per-crate method vs CI workspace grader; 2-point margin is method-delta buffer. Measurement head 715188452 predates later same-day landings on the branch, so the live denominator may since have moved; the floor is set from this measurement, not from the moving tip."
   },
   "_tier_rulings_2026_12_26": {
     "date": "2026-12-26",
