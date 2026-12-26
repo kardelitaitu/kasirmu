@@ -3981,7 +3981,7 @@
    "path": "docs/operations/docker-deployment.md",
    "class": "claims",
    "title": "Docker Deployment Guide — Full-Stack kasir.mu",
-   "lines": 634,
+   "lines": 674,
    "headings": [
     "Docker Deployment Guide — Full-Stack kasir.mu",
     "Architecture Overview",
@@ -3994,6 +3994,7 @@
     "Reverse Proxy & TLS (Caddy)",
     "1. Bind the app ports to localhost only",
     "2. Start Caddy",
+    "Edge limits and client-IP trust",
     "3. Point clients at the HTTPS base URL",
     "Environment Variables Reference",
     "Required in Production",
@@ -4019,7 +4020,7 @@
     "Security Notes",
     "Related"
    ],
-   "keywords": "adr any api apply auth both cadangan cashier closed cloud compose config connect container data database default depends directory embedded endpoint env fails fast file flag generate health healthy host kasirmu licence lisensi migrate missing msys name network never open ops ozpos parse password pengguna plan pocketbase pos private project read schema secret server services set signing sinkronisasi src string sync test time tmp unset user v1 var variable waits yml",
+   "keywords": "adr any api apply auth binary both cadangan cashier closed cloud compose config container data database default directory endpoint env example fails fast file flag generate health healthy host kasirmu licence lisensi migrate min missing msys name needs network never open ops ozpos parse password pengguna plan pocketbase pos private project published rate read schema secret server set signing sinkronisasi src sync time tmp unset user v1 var variable yml",
    "audited": "2026-10-11"
   },
   {
