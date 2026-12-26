@@ -2,8 +2,7 @@
 //!
 //! Every function here takes a path rather than a context, so `sync_tests.rs`
 //! can exercise the real naming and pruning rules against a temp directory
-//! without standing up a session — which is why they are `pub(super)` rather
-//! than private.
+//! without standing up a session — moved here from kasirmu-bridge 2026-12-27 (PR #160 ceiling repair) because disposing of an unfiltered-cleartext snapshot is a security policy, and the bridge re-exports this module as `sync::backup`.
 //!
 //! Invariant: a pre-pull backup is UNFILTERED CLEARTEXT, so exactly ONE is kept
 //! per store database (see `PRE_PULL_BACKUPS_KEPT`, a private const below) and
@@ -14,7 +13,7 @@
 
 use std::path::{Path, PathBuf};
 
-/// Filename infix of the pre-pull backup written by [`crate::sync::sync_pull_scoped`].
+/// Filename infix of the pre-pull backup written by the bridge sync pull.
 ///
 /// The full shape is `<db-stem>.sync-pull-<YYYYMMDDHHMMSS>.backup.db`: the
 /// database's own extension replaced by a timestamped marker. Both disposal
@@ -46,7 +45,7 @@ const PRE_PULL_BACKUPS_KEPT: usize = 1;
 /// replaces everything after the last dot, so the result is always a sibling of
 /// the database it was taken from — store DBs live in the same directory as the
 /// main one, which is why the pile has not moved.
-pub(super) fn pre_pull_backup_path(store_db: &Path, timestamp: &str) -> PathBuf {
+pub fn pre_pull_backup_path(store_db: &Path, timestamp: &str) -> PathBuf {
     let mut path = store_db.to_path_buf();
     path.set_extension(format!(
         "{PRE_PULL_BACKUP_INFIX}{timestamp}{PRE_PULL_BACKUP_SUFFIX}"
@@ -55,7 +54,7 @@ pub(super) fn pre_pull_backup_path(store_db: &Path, timestamp: &str) -> PathBuf 
 }
 
 /// Whether `name` is exactly `<stem>.sync-pull-<14 digits>.backup.db`.
-pub(super) fn matches_pre_pull_backup_name(stem: &str, name: &str) -> bool {
+pub fn matches_pre_pull_backup_name(stem: &str, name: &str) -> bool {
     let prefix = format!("{stem}.{PRE_PULL_BACKUP_INFIX}");
     let Some(rest) = name.strip_prefix(&prefix) else {
         return false;
@@ -74,7 +73,7 @@ pub(super) fn matches_pre_pull_backup_name(stem: &str, name: &str) -> bool {
 /// The scope is the file STEM, which is the whole point of naming a backup
 /// after the database it clones: a sweep for `store-a.sqlite` cannot see
 /// `store-b.sqlite`'s retained recovery point.
-pub(super) fn is_pre_pull_backup(scope_db: &Path, candidate: &Path) -> bool {
+pub fn is_pre_pull_backup(scope_db: &Path, candidate: &Path) -> bool {
     match (scope_db.file_stem(), candidate.file_name()) {
         (Some(stem), Some(name)) => {
             matches_pre_pull_backup_name(&stem.to_string_lossy(), &name.to_string_lossy())
@@ -96,7 +95,7 @@ pub(super) fn is_pre_pull_backup(scope_db: &Path, candidate: &Path) -> bool {
 /// order, and a copy SQLite wrote and never reopened has no mtime worth
 /// trusting. A missing or unreadable parent directory is not an error — there
 /// is nothing to rotate.
-pub(super) fn prune_pre_pull_backups(
+pub fn prune_pre_pull_backups(
     scope_db: &Path,
     keep: usize,
     protect: Option<&Path>,
@@ -185,7 +184,7 @@ pub(super) fn prune_pre_pull_backups(
 ///
 /// Every log line here names the PATH and never the contents — the contents are
 /// precisely what must not reach a log.
-pub(super) fn dispose_pre_pull_backup(
+pub fn dispose_pre_pull_backup(
     main_db: &Path,
     store_db: &Path,
     backup_path: &Path,

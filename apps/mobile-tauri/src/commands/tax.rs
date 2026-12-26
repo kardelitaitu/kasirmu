@@ -39,50 +39,10 @@ pub use kasirmu_bridge::tax::{
     CategoryTaxRateRow, CreateTaxRateArgs, SetCategoryTaxRatesArgs, TaxRateDependencyCountsDto,
     TaxRateDto, TaxRateScopeDto, TaxRateWindowDto, UpdateTaxRateArgs,
 };
-
-fn scope_dto(s: &kasirmu_core::db::tax::TaxRateScope) -> TaxRateScopeDto {
-    use kasirmu_core::db::tax::TaxRateScope;
-    match s {
-        TaxRateScope::Global => TaxRateScopeDto {
-            scope: "global".into(),
-            legal_entity_id: None,
-            location_id: None,
-        },
-        TaxRateScope::LegalEntity(id) => TaxRateScopeDto {
-            scope: "legal_entity".into(),
-            legal_entity_id: Some(id.clone()),
-            location_id: None,
-        },
-        TaxRateScope::Location(id) => TaxRateScopeDto {
-            scope: "location".into(),
-            legal_entity_id: None,
-            location_id: Some(id.clone()),
-        },
-    }
-}
-
-fn window_dto(w: &kasirmu_core::db::tax::TaxRateWindow) -> TaxRateWindowDto {
-    TaxRateWindowDto {
-        effective_from: w.effective_from.clone(),
-        effective_to: w.effective_to.clone(),
-    }
-}
-
-fn to_dto(r: kasirmu_core::tax_rate::TaxRate) -> TaxRateDto {
-    let display_rate = r.display_rate();
-    TaxRateDto {
-        id: r.id,
-        name: r.name,
-        rate_bps: r.rate_bps,
-        is_default: r.is_default,
-        is_inclusive: r.is_inclusive,
-        display_rate,
-        created_at: r.created_at,
-        updated_at: r.updated_at,
-        scope: None,
-        window: None,
-    }
-}
+// The scope/window/rate DTO mappers are the bridge's, not a tablet copy:
+// they were byte-identical duplicates, deleted 2026-12-27 (PR #160 ceiling
+// repair) so the wire projection has one definition.
+use kasirmu_bridge::tax::{scope_dto, to_dto, window_dto};
 
 // ── Tax Rate CRUD ─────────────────────────────────────────────────────
 

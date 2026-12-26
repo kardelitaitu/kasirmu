@@ -833,7 +833,7 @@ pub async fn sync_run_scoped(
     })
 }
 
-pub mod backup;
+pub use kasirmu_security::pre_pull_backup as backup;
 // The pre-pull backup family is private to the sync MODULE: the helpers take
 // paths rather than a context, and `sync_tests.rs` reaches them through
 // `use super::*`. Nothing outside `sync` needs them, so there is no re-export.

@@ -4036,6 +4036,7 @@ dependencies = [
  "specta",
  "thiserror 2.0.24",
  "tokio",
+ "tracing",
  "uuid",
  "windows-sys 0.101.0",
  "zbus",
