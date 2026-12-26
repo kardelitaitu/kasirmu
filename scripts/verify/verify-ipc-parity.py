@@ -4627,21 +4627,22 @@ def self_test() -> int:
     # as the desired state. The detector learned the delegation shape instead (synthetic
     # cases above), and the witnesses it now reports are those two shell-specific doors.
     #
-    # So the anchor is the MECHANISM, not a name. What the leg guarantees, and what is asserted
-    # below, is structural: (1) production UI still reaches at least one command through a
-    # no-session branch that its own shell does not register -- the shape exists in the real
-    # tree; (2) every name reported really is unregistered in the shell that reported it, so a
-    # witness cannot be a false positive; (3) every name carries a file:line site, so a red is
-    # actionable. That is STRONGER than the count it replaces, which checked neither (2) nor
-    # (3), and it no longer forbids a repair from landing.
+    # The two shell-specific witnesses have since retired for real: the scale and
+    # license doors are reached only through their scoped wrappers
+    # (readScaleWeightScoped, resumeSubscriptionScoped), the hardware-settings
+    # no-session arm was removed, and a scan of every sessionToken ternary in the
+    # UI finds no else-arm wrapper call left -- the remaining ternaries resolve a
+    # local default or reject. This n=0 is retirement, not the blindness above:
+    # the synthetic cases still prove the detector finds the shape in all three
+    # spellings (plain wrapper, parameterised arm, generated delegation), so a
+    # respelling that blinded it would redden those first.
     #
-    # It is measured on BOTH shells, because the population moved and pinning the shell would
-    # repeat the same mistake one level up. Each shell measures a witness the other does not
-    # (the tablet-only scale door against desktop, the desktop-only license door against
-    # tablet), so the difference is the registered set and not a walk that stopped walking.
-    # The synthetic cases above are what prove the leg can still find the shape at all; if a
-    # future migration respells the wrappers again and this reads n=0, suspect the detector
-    # before celebrating the tree.
+    # So the anchor now asserts the retirement itself, on BOTH shells: no
+    # production UI path reaches a command through a no-session branch its shell
+    # does not register. A new witness reddens here with its file:line site, which
+    # is the leg doing its job; soundness (every reported name really is
+    # unregistered in the reporting shell) is asserted alongside so a false
+    # positive cannot masquerade as a regression.
     _fb_ui = ui_runtime_files()
     real_fb_shells = {}
     for _fb_shell in ("tablet", "desktop"):
@@ -4650,9 +4651,9 @@ def self_test() -> int:
     real_fb = {n: v for _reg, _found in real_fb_shells.values() for n, v in _found.items()}
     real_fb_sound = all(n not in _reg for _reg, _found in real_fb_shells.values() for n in _found)
     real_fb_by_shell = {s: sorted(f) for s, (_r, f) in sorted(real_fb_shells.items())}
-    case("fallback the real tree still exposes the shape the leg was written for "
+    case("fallback the real tree exposes no no-session fallback shape "
          f"[n={len(real_fb)} names={sorted(real_fb)} by_shell={real_fb_by_shell}]",
-         len(real_fb) >= 1
+         len(real_fb) == 0
          and real_fb_sound
          and all(all(":" in site for site in sites) for sites in real_fb.values()))
 
