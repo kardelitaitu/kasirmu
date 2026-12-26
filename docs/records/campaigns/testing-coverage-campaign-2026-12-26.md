@@ -4816,3 +4816,87 @@ Recorded in scripts/coverage-floors.json as block _ratchet_ui_2026_12_27_round6,
 _measured_ui refreshed (files_measured 718). Gate: python3.12 scripts/verify/verify-ui-coverage-floors.py
 exits 0 (self-test + aggregate + 34 areas) on coverage/ui/coverage-summary.json seeded from the
 lower run. Commit for the act: 'chore(coverage): ratchet the UI floors onto the round-78 pair'.
+
+## Round 80 — the branch-location save loop and the money/course helpers
+
+Date: 2026-12-27. Two targets picked from the round-78 pair report (/tmp/cov78b), by
+percentage-first: the lowest-covered production files with real transactional behaviour.
+
+### A: topologyBranchLocationFields.tsx 73.0% -> 98.6%
+
+Measured over the four topology suites that mount it (topologyInspectorDrawer,
+nodeTopologyEditorTimezoneSelect, nodeTopologyEditorWarehouseAndCanvas,
+nodeTopologyEditorWiresAndShortcuts): 54/74 statements = 73.0%, 14/29 functions,
+25/34 branches. After the new suite: 73/74 = 98.6% statements, 16/16 functions,
+36/38 branches.
+
+Dark before, in cost order: the persist guard, the in-flight QUEUE branch, the drain
+continuation, the failure toast, the no-token load arm, the read rejection, the
+null-profile return, and THREE of the four onChange writers (address, currency, tax_id —
+only the timezone select was ever driven).
+
+The component exists because four fields each persist on blur and naive per-field saves
+race: blurring Address then Currency before the first update resolves builds the second
+payload from the STALE pre-Address profile and silently overwrites the address the
+operator just typed. Its own header says so. No suite had ever blurred a second field
+while a write was in flight, which is the one case the loop was written for.
+
+New suite ui/src/__tests__/branchLocationFields.test.tsx (288 lines, 11 cases) mounts the
+component DIRECTLY with the real Fluent bundles and a REACTIVE session token (a hoisted
+useSyncExternalStore store), because 'what does a blur write' is the component's contract
+and the editor's suites own the integration around it. Cases: the four fields load with
+the profile's values; no token keeps the section loading and reads nothing until one
+arrives; a refused read renders nothing and does not retry in a loop; an address edit
+persists the MERGE (the other three fields ride along untouched) and reports
+beginInspectorEdit; a typed currency is upper-cased before the draft; a tax-id edit
+persists; a preset timezone persists and a programmatic non-preset is refused with no
+write and no beginInspectorEdit (ADR #48 Decision 2, three presets plus the legacy UTC
+sentinel); the UTC sentinel row renders a DISABLED placeholder and a preset row does not;
+a second edit that lands mid-save is QUEUED and the drain loop then writes BOTH edits and
+clears the draft; a refused write toasts 'Could not save branch location', KEEPS the typed
+value on screen, and a retry succeeds; a token that lapses after the fields are on screen
+writes nothing and toasts nothing.
+
+Ceiling (1 statement, :63): 'if (!sessionToken || !profileRef.current) return;'. Both
+operands are unreachable while the fields are mounted — a lapsed token re-runs the load
+effect, which puts the section back into its Loading state and unmounts the fields, and a
+null profile returns null. Kept as the guard it is, recorded rather than faked.
+
+### B: types/domain.ts 89.7% -> 100% statements (144 -> 174 of 174)
+
+Union basis (any suite that touches the module), 89.7% statements / 72.2% branches.
+After this round: 174/174 statements = 100%, 22/22 functions = 100%, 245/252 = 97.2%
+branches.
+
+Three regions were dark, and none of them had a test of its own:
+
+1. inferCourseForProduct (:78-94). A grep for the symbol across ui/src finds only
+   PosScreen and the module. It decides which kitchen station a new product fires to.
+   New suite ui/src/__tests__/domain-course-modifiers.test.ts pins the CATEGORY
+   precedence (a drink filed as Minuman with a food name still fires to the bar), each
+   name ladder, the null fallback, and the ORDER the ladders run in — 'Kentang Goreng'
+   resolves to main, not side, because the main ladder owns 'goreng' and runs first.
+   That last assertion corrected MY assumption: my first draft asserted 'Roti Bakar'
+   was an appetizer and the suite failed with 'main', because 'bakar' is a main
+   keyword. The pin is worth more than the case I meant to write.
+2. getProductModifierGroups (:279-286), the OBJECT form of the serialized notes
+   ({modifierGroups: [...]}, and the older bare {modifiers: [...]}). It had never
+   executed. Cases cover both keys, a groups list whose entries carry no modifiers
+   (-> []), malformed JSON, a non-list number, a bare string, plain text, whitespace,
+   null, and the empty structured field falling through to the notes.
+3. minorUnitsToInputString's non-finite guard (:410), added to the existing
+   domain-parse-money.test.ts: NaN and both infinities return '' rather than painting
+   'NaN' into a money input the operator would then save back.
+
+### Verified
+
+New and touched suites green (11/11; 56 then 57 across the three domain suites); UI
+typecheck at the standing 26 production errors, ESLint exit 0 on both files. The
+26-error gate earned its keep again: ten type errors and one lint error came from the new
+file (nine TS4111 index-signature reads on the payload and one unused mock argument) and
+were fixed before commit.
+
+Also: the round-79 lesson paid for itself within the hour. The first run of the new
+branch-location suite was 11 failures out of 11 because mount() is async and the cases
+called it un-awaited — the exact shape that produced the round-79 flake. Awaiting all ten
+call sites fixed every one of them.
