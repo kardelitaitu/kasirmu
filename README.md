@@ -14,21 +14,21 @@ Offline-first point-of-sale for retail, cafés, and restaurants. kasir.mu runs e
 </p>
 
 <p align="center">
-  *Bahasa Indonesia: [README-bahasa.md](./README-bahasa.md) ·
-[kasir.mu/id](https://kasir.mu/id) — aplikasi kasir offline untuk toko,
-kafe, dan restoran.*
+  <em>Bahasa Indonesia: <a href="./README-bahasa.md">README-bahasa.md</a> ·
+<a href="https://kasir.mu/id">kasir.mu/id</a> — aplikasi kasir offline untuk toko,
+kafe, dan restoran.</em>
 </p>
 
 <p align="center">
-  [**Download**](https://kasir.mu/en/download) · [Pricing](https://kasir.mu/en/pricing) · [Documentation](https://kasir.mu/en/docs) · [Engineering README](./README-technical.md)
+  <a href="https://kasir.mu/en/download"><strong>Download</strong></a> · <a href="https://kasir.mu/en/pricing">Pricing</a> · <a href="https://kasir.mu/en/docs">Documentation</a> · <a href="./README-technical.md">Engineering README</a>
 </p>
 
 <p align="center">
-[![Dev CI](https://github.com/kardelitaitu/kasirmu/actions/workflows/dev-ci.yml/badge.svg?branch=main)](https://github.com/kardelitaitu/kasirmu/actions/workflows/dev-ci.yml)
-[![Lines of code](https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2Fkardelitaitu%2Fkasirmu%2Fmain%2Fstats.json&style=flat&labelColor=24292F)](./stats.json)
-[![Release](https://img.shields.io/github/v/release/kardelitaitu/kasirmu?style=flat&labelColor=24292F&color=147EFB)](https://github.com/kardelitaitu/kasirmu/releases/latest)
-[![Built with Rust and Tauri v2](https://img.shields.io/badge/built%20with-Rust%20%2B%20Tauri%20v2-147EFB?style=flat&labelColor=24292F)](./README-technical.md)
-[![License: proprietary](https://img.shields.io/badge/license-proprietary-147EFB?style=flat&labelColor=24292F)](./LICENSE)
+<a href="https://github.com/kardelitaitu/kasirmu/actions/workflows/dev-ci.yml"><img src="https://github.com/kardelitaitu/kasirmu/actions/workflows/dev-ci.yml/badge.svg?branch=main" alt="Dev CI"></a>
+<a href="./stats.json"><img src="https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2Fkardelitaitu%2Fkasirmu%2Fmain%2Fstats.json&style=flat&labelColor=24292F" alt="Lines of code"></a>
+<a href="https://github.com/kardelitaitu/kasirmu/releases/latest"><img src="https://img.shields.io/github/v/release/kardelitaitu/kasirmu?style=flat&labelColor=24292F&color=147EFB" alt="Release"></a>
+<a href="./README-technical.md"><img src="https://img.shields.io/badge/built%20with-Rust%20%2B%20Tauri%20v2-147EFB?style=flat&labelColor=24292F" alt="Built with Rust and Tauri v2"></a>
+<a href="./LICENSE"><img src="https://img.shields.io/badge/license-proprietary-147EFB?style=flat&labelColor=24292F" alt="License: proprietary"></a>
 </p>
 <br>
 
