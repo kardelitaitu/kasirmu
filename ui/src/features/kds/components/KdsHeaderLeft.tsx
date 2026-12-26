@@ -51,37 +51,28 @@ export interface KdsHeaderLeftProps {
 
 type CompletedFilterLabelProps = Pick<KdsHeaderLeftProps, 'completedFilter'>;
 
-const CompletedFilterLabel = ({ completedFilter }: CompletedFilterLabelProps) => (
-  <>
-    {completedFilter === 'dinein' ? (
-      <Localized id="kds-filter-dinein"><span>Dine in</span></Localized>
-    ) : completedFilter === 'takeaway' ? (
-      <Localized id="kds-filter-takeaway"><span>Takeaway</span></Localized>
-    ) : (
-      <Localized id="kds-filter-completed-all"><span>All</span></Localized>
-    )}
-  </>
-);
+const CompletedFilterLabel = ({ completedFilter }: CompletedFilterLabelProps) =>
+  completedFilter === 'dinein' ? (
+    <Localized id="kds-filter-dinein"><span>Dine in</span></Localized>
+  ) : completedFilter === 'takeaway' ? (
+    <Localized id="kds-filter-takeaway"><span>Takeaway</span></Localized>
+  ) : (
+    <Localized id="kds-filter-completed-all"><span>All</span></Localized>
+  );
 
 type OpenFilterLabelProps = Pick<KdsHeaderLeftProps, 'filterMode' | 'filterCats'>;
 
 const OpenFilterLabel = ({ filterMode, filterCats }: OpenFilterLabelProps) => {
   const { l10n } = useLocalization();
-  return (
-    <>
-      {filterMode === 'prepared' ? (
-        <Localized id="kds-filter-prepared"><span>Prepared</span></Localized>
-      ) : filterCats && filterCats.size > 0 ? (
-        filterCats.size === 1 ? (
-          [...filterCats][0]
-        ) : (
-          requiredLocalized(l10n, 'kds-filter-selected', { count: filterCats.size })
-        )
-      ) : (
-        <Localized id="kds-filter-all"><span>All Categories</span></Localized>
-      )}
-    </>
-  );
+  if (filterMode === 'prepared') {
+    return <Localized id="kds-filter-prepared"><span>Prepared</span></Localized>;
+  }
+  if (filterCats && filterCats.size > 0) {
+    return filterCats.size === 1
+      ? [...filterCats][0]
+      : requiredLocalized(l10n, 'kds-filter-selected', { count: filterCats.size });
+  }
+  return <Localized id="kds-filter-all"><span>All Categories</span></Localized>;
 };
 
 type KdsFilterButtonLabelProps = Pick<
@@ -230,9 +221,8 @@ type KdsFilterZonesProps = Pick<
   'zones' | 'filterCats' | 'setFilterMode' | 'setFilterCats'
 >;
 
-const KdsFilterZones = (props: KdsFilterZonesProps) => (
-  <>
-    {props.zones.length > 0 && (
+const KdsFilterZones = (props: KdsFilterZonesProps) =>
+  props.zones.length > 0 ? (
       <div className="kds-filter-grid">
         {props.zones.map((zone) => (
           <button
@@ -254,9 +244,7 @@ const KdsFilterZones = (props: KdsFilterZonesProps) => (
           </button>
         ))}
       </div>
-    )}
-  </>
-);
+  ) : null;
 
 const OpenFilterModes = (props: OpenFilterModesProps & KdsFilterZonesProps) => (
   <>
@@ -291,9 +279,8 @@ type KdsFilterPanelProps = Pick<
 
 const KdsFilterPanel = (props: KdsFilterPanelProps) => {
   const { l10n } = useLocalization();
+  if (!props.showFilter) return null;
   return (
-    <>
-      {props.showFilter && (
         <div
           ref={props.filterPanelRef}
           className="kds-filter-panel"
@@ -320,11 +307,10 @@ const KdsFilterPanel = (props: KdsFilterPanelProps) => {
             />
           )}
         </div>
-      )}
-    </>
   );
 };
 
+// skipcq: JS-0067 -- ES module scope, not the global scope
 export function KdsHeaderLeft(props: KdsHeaderLeftProps) {
   const { l10n } = useLocalization();
 

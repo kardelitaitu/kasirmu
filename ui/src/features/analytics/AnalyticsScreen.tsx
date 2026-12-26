@@ -5,7 +5,7 @@
 //!         + inline custom date range
 //! Main:   smart card grid — cards adapt to retail vs restaurant
 
-import { useCallback, useEffect, useMemo, useRef, useState, type UIEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction, type UIEvent } from 'react';
 import { Localized, useLocalization } from '@fluent/react';
 import { useWorkspace } from '@/contexts/WorkspaceContext';
 import { useWorkspaceNav } from '@/hooks/useWorkspaceNav';
@@ -18,7 +18,7 @@ import TierLockedFeature from '@/components/TierLockedFeature';
 import { minorUnitExponent } from '@/types/domain';
 import { AnalyticsCardContent, ExportCsvButton } from './AnalyticsCardContent';
 import { clearAnalyticsCache, cardQueryKey } from './analytics-cache';
-import { useToastManager } from './useToastManager';
+import { useToastManager, type AnalyticsToast } from './useToastManager';
 import { useCardLayout } from './useCardLayout';
 import { useCommandPalette } from './useCommandPalette';
 import { useAnalyticsFilters } from './hooks/useAnalyticsFilters';
@@ -109,6 +109,439 @@ const ANALYTICS_CARDS: AnalyticsCard[] = [
   { key: 'voids',     workspace: 'restaurant', titleKey: 'analytics-card-voids',      title: 'Voided Items', descKey: 'analytics-card-desc-voids' },
 ];
 
+/** When a card is expanded, only it is shown; otherwise all visible cards. */
+const displayedAnalyticsCards = (
+  visibleCards: AnalyticsCard[],
+  expandedKey: string | null,
+  cardIdFor: (card: AnalyticsCard) => string,
+): AnalyticsCard[] => {
+  if (expandedKey && visibleCards.some((card) => cardIdFor(card) === expandedKey)) {
+    return visibleCards.filter((card) => cardIdFor(card) === expandedKey);
+  }
+  return visibleCards;
+};
+
+const isMultiYearHeatmap = (columns: Array<{ key: string }>): boolean => {
+  const firstColumn = columns[0];
+  const lastColumn = columns[columns.length - 1];
+  if (!firstColumn || !lastColumn) return false;
+  return firstColumn.key.slice(0, 4) !== lastColumn.key.slice(0, 4);
+};
+
+interface HeatmapRowCounts {
+  daily: readonly unknown[];
+  weekly: readonly unknown[];
+  hourly: readonly unknown[];
+}
+
+/** The grid renders zero-filled even for an empty range, so flag a truly
+ *  empty query to show the same no-data placeholder as the other cards. */
+const isHeatmapEmpty = (
+  heatmapData: HeatmapRowCounts | null | undefined,
+  heatmapGranularity: Granularity,
+): boolean => {
+  if (!heatmapData) return false;
+  if (heatmapGranularity === 'monthly') return heatmapData.daily.length === 0;
+  if (heatmapGranularity === 'yearly') return heatmapData.weekly.length === 0;
+  return heatmapData.hourly.length === 0;
+};
+
+const AnalyticsTopBar = ({ onBack }: { onBack: () => void }) => {
+  const { l10n } = useLocalization();
+  return (
+    <header className="analytics-topbar">
+      <button
+        type="button"
+        className="analytics-back-btn"
+        onClick={onBack}
+        aria-label={l10n.getString('analytics-back-aria')}
+      >
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"
+          strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"
+          width="18" height="18" aria-hidden="true"
+        >
+          <line x1="19" y1="12" x2="5" y2="12" />
+          <polyline points="12 19 5 12 12 5" />
+        </svg>
+      </button>
+
+      <div className="analytics-title-group">
+        <Localized id="analytics-title">
+          <h1 className="analytics-title">Analytics</h1>
+        </Localized>
+        <Localized id="analytics-subtitle">
+          <p className="analytics-subtitle">Sales, products, and staff performance</p>
+        </Localized>
+      </div>
+    </header>
+  );
+};
+
+interface AnalyticsStatusBarProps {
+  sessionToken: string | null | undefined;
+  displayedCardCount: number;
+  workspaceView: WorkspaceView;
+  granularity: Granularity;
+  customFrom: string;
+  customTo: string;
+  isDefaultOrder: boolean;
+  onResetLayout: () => void;
+  cacheMetricsSlot: React.ReactNode;
+}
+
+const AnalyticsStatusRange = (props: { customFrom: string; customTo: string }) => (
+  <>
+    <span className="analytics-status-sep" aria-hidden="true">·</span>
+    <span className="analytics-status-item">
+      <Localized id="analytics-status-range" vars={{ from: props.customFrom, to: props.customTo }}>
+        <span>{props.customFrom} – {props.customTo}</span>
+      </Localized>
+    </span>
+  </>
+);
+
+/** View status — card count + workspace + time view. */
+const AnalyticsStatusBar = (props: AnalyticsStatusBarProps) => {
+  const { l10n } = useLocalization();
+  if (!props.sessionToken) return null;
+  return (
+    <div className="analytics-status">
+      <span className="analytics-status-item">
+        <Localized id="analytics-status-cards" vars={{ count: String(props.displayedCardCount) }}>
+          <span>{props.displayedCardCount} cards</span>
+        </Localized>
+      </span>
+      <span className="analytics-status-sep" aria-hidden="true">·</span>
+      <span className="analytics-status-item">
+        {l10n.getString(props.workspaceView === 'retail' ? 'analytics-workspace-retail' : 'analytics-workspace-restaurant')}
+        <span className="analytics-status-sep" aria-hidden="true">·</span>
+        {l10n.getString(`analytics-granularity-${props.granularity}`)}
+      </span>
+      {props.granularity === 'custom' && (
+        <AnalyticsStatusRange customFrom={props.customFrom} customTo={props.customTo} />
+      )}
+      {!props.isDefaultOrder && (
+        <button
+          type="button"
+          className="analytics-reset-layout"
+          onClick={props.onResetLayout}
+        >
+          <Localized id="analytics-reset-layout"><span>Reset layout</span></Localized>
+        </button>
+      )}
+
+      {/* Debug: TTL cache hit/miss/expiry readout per query key */}
+      {props.cacheMetricsSlot}
+    </div>
+  );
+};
+
+const AnalyticsToasts = ({ toasts }: { toasts: AnalyticsToast[] }) => {
+  if (toasts.length === 0) return null;
+  return (
+    <div className="analytics-toasts" role="status" aria-live="polite">
+      {toasts.map((toast) => (
+        <div key={toast.id} className={`analytics-toast${toast.exiting ? ' analytics-toast--exiting' : ''}`}>{toast.message}</div>
+      ))}
+    </div>
+  );
+};
+
+const AnalyticsScrollTopButton = ({ show, onClick }: { show: boolean; onClick: () => void }) => {
+  const { l10n } = useLocalization();
+  if (!show) return null;
+  return (
+        <button
+          type="button"
+          className="analytics-scroll-top"
+          onClick={onClick}
+          aria-label={l10n.getString('analytics-scroll-top-aria')}
+          title={l10n.getString('analytics-scroll-top-aria')}
+        >
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"
+            strokeLinecap="round" strokeLinejoin="round" width="16" height="16" aria-hidden="true">
+            <polyline points="18 15 12 9 6 15" />
+          </svg>
+        </button>
+  );
+};
+
+type AnalyticsL10n = ReturnType<typeof useLocalization>['l10n'];
+
+const analyticsNumLocale = (l10n: AnalyticsL10n): string =>
+  [...l10n.bundles][0]?.locales[0] ?? 'en-US';
+
+const visibleAnalyticsCards = (workspaceView: WorkspaceView): AnalyticsCard[] =>
+  ANALYTICS_CARDS.filter(
+    (card) => card.workspace === null || card.workspace === workspaceView,
+  );
+
+interface PaletteItemLike {
+  label: string;
+}
+
+const filteredPaletteItems = <Item extends PaletteItemLike>(
+  items: Item[],
+  query: string,
+): Item[] => {
+  const normalizedQuery = query.trim().toLowerCase();
+  return normalizedQuery
+    ? items.filter((item) => item.label.toLowerCase().includes(normalizedQuery))
+    : items;
+};
+
+type HeatmapQueryData = Awaited<ReturnType<typeof loadHeatmapRows>> | null | undefined;
+
+const heatmapCellsAndPeak = (
+  heatmapData: HeatmapQueryData,
+  heatmapGranularity: Granularity,
+): { heatCells: Map<string, HeatCell>; peakKey: string | null } => {
+  const heatCells = heatmapData
+    ? buildHeatmapCells(heatmapGranularity, heatmapData)
+    : new Map<string, HeatCell>();
+  const peakKey = heatmapData ? heatPeak(heatCells)?.key ?? null : null;
+  return { heatCells, peakKey };
+};
+
+const heatmapColumnsFor = (
+  heatmapGranularity: Granularity,
+  heatmapRange: { from: string; to: string },
+) =>
+  heatmapGranularity === 'yearly'
+    ? yearlyHeatmapColumns(heatmapRange.from, heatmapRange.to)
+    : [];
+
+interface AnalyticsLockGateProps {
+  subscriptionState: string | undefined;
+  caps: ReturnType<typeof useSubscription>['caps'];
+  children: React.ReactNode;
+}
+
+/** §B administrative lock first — it outranks the tier gate: an expired
+ *  Premium subscription gets the admin lock, not the upgrade prompt. The
+ *  tier lock (C2.2, Plus→Pro trigger) renders a locked screen with a blurred
+ *  sample chart + upgrade CTA instead of the live cards. */
+const AnalyticsLockGate = (props: AnalyticsLockGateProps) => {
+  if (props.subscriptionState !== 'active') {
+    return (
+      <div className="analytics">
+        <AdminLockedFeature />
+      </div>
+    );
+  }
+  if (props.caps && !props.caps.supportsAnalytics) {
+    return (
+      <div className="analytics">
+        <TierLockedFeature
+          titleKey="analytics-upgrade-required"
+          messageKey="analytics-upgrade-message"
+          ctaKey="analytics-upgrade-cta"
+          target="pro"
+        >
+          <div className="analytics-locked-sample" aria-hidden="true">
+            <span style={{ height: '32%' }} />
+            <span style={{ height: '58%' }} />
+            <span style={{ height: '44%' }} />
+            <span style={{ height: '76%' }} />
+            <span style={{ height: '52%' }} />
+            <span style={{ height: '88%' }} />
+            <span style={{ height: '64%' }} />
+          </div>
+        </TierLockedFeature>
+      </div>
+    );
+  }
+  return props.children;
+};
+
+type CardLayoutState = ReturnType<typeof useCardLayout>;
+
+interface AnalyticsCardGridProps {
+  orderedCards: AnalyticsCard[];
+  cardId: (card: AnalyticsCard) => string;
+  granularity: Granularity;
+  customFrom: string;
+  customTo: string;
+  storeTz: ReturnType<typeof useAnalyticsFilters>['storeTz'];
+  expandedKey: string | null;
+  allCollapsed: boolean;
+  collapsedCards: CardLayoutState['collapsedCards'];
+  dragId: string | null;
+  overId: string | null;
+  menuCardId: string | null;
+  cardOrder: CardLayoutState['cardOrder'];
+  menuAnchor: { bottom: number; right: number } | null;
+  cardMenuRef: React.RefObject<HTMLDivElement | null>;
+  expandScale: number;
+  expandedBodyRef: React.RefObject<HTMLDivElement | null>;
+  menuTriggerRef: React.RefObject<HTMLButtonElement | null>;
+  setDragId: Dispatch<SetStateAction<string | null>>;
+  setOverId: Dispatch<SetStateAction<string | null>>;
+  reorderCard: CardLayoutState['reorderCard'];
+  setMenuAnchor: Dispatch<SetStateAction<{ bottom: number; right: number } | null>>;
+  setMenuCardId: Dispatch<SetStateAction<string | null>>;
+  closeCardMenu: () => void;
+  setExpandedKey: Dispatch<SetStateAction<string | null>>;
+  setAllCollapsed: Dispatch<SetStateAction<boolean>>;
+  moveCard: CardLayoutState['moveCard'];
+  toggleCardCollapsed: CardLayoutState['toggleCardCollapsed'];
+  heatmapData: HeatmapQueryData;
+  heatmapGranularity: Granularity;
+  heatmapRange: ReturnType<typeof cardRange>;
+  heatCells: Map<string, HeatCell>;
+  peakKey: string | null;
+  heatmapColumns: ReturnType<typeof yearlyHeatmapColumns>;
+  multiYear: boolean;
+  heatmapEmpty: boolean;
+  heatmapStatus: ReturnType<typeof useAnalyticsQuery>['status'];
+  heatmapError: ReturnType<typeof useAnalyticsQuery>['error'];
+  fmt: (minor: number) => string;
+  fmtIn: (minor: number, code: string) => string;
+  workspaceView: WorkspaceView;
+  sessionToken: string | null | undefined;
+  compare: boolean;
+  zoomLevel: number;
+}
+
+const AnalyticsHeatmapExportSlot = (props: AnalyticsCardGridProps & { card: AnalyticsCard }) => {
+  const { l10n } = useLocalization();
+  const { heatmapData } = props;
+  if (props.card.key !== 'heatmap' || !heatmapData) return null;
+  return (
+    <ExportCsvButton
+      ariaLabel={l10n.getString('analytics-export-heatmap-aria')}
+      onClick={() => exportHeatmapCsv(
+        props.heatmapGranularity,
+        heatmapData,
+        props.heatmapRange.from,
+        props.heatmapRange.to,
+        props.fmt,
+        (id) => l10n.getString(id),
+      )}
+    />
+  );
+};
+
+const AnalyticsGridCardBody = (props: AnalyticsCardGridProps & {
+  card: AnalyticsCard;
+  isExpanded: boolean;
+}) => {
+  const { l10n } = useLocalization();
+  const { card } = props;
+  if (card.key === 'heatmap') {
+    return (
+      <AnalyticsHeatmap
+        granularity={props.heatmapGranularity}
+        range={props.heatmapRange}
+        cells={props.heatCells}
+        peakKey={props.peakKey}
+        columns={props.heatmapColumns}
+        multiYear={props.multiYear}
+        empty={props.heatmapEmpty}
+        status={props.heatmapStatus}
+        error={props.heatmapError}
+        data={props.heatmapData ?? null}
+        fmtIn={props.fmtIn}
+      />
+    );
+  }
+  const cardWindow = cardRange(card, props.granularity, props.customFrom, props.customTo, props.storeTz);
+  return (
+    <AnalyticsCardContent
+      cardKey={card.key}
+      granularity={cardGranularity(card, props.granularity)}
+      workspaceView={props.workspaceView}
+      from={cardWindow.from}
+      to={cardWindow.to}
+      sessionToken={props.sessionToken ?? ''}
+      title={l10n.getString(card.titleKey)}
+      expanded={props.isExpanded}
+      compare={props.compare}
+    />
+  );
+};
+
+const AnalyticsGridCard = (props: AnalyticsCardGridProps & { card: AnalyticsCard }) => {
+  const { card } = props;
+  const cid = props.cardId(card);
+  const isExpanded = props.expandedKey === cid;
+  const isCollapsed = !isExpanded && (props.allCollapsed || props.collapsedCards.has(cid));
+  const index = props.cardOrder.indexOf(cid);
+  return (
+    <AnalyticsCardFrame
+      cid={cid}
+      size={card.size}
+      titleKey={card.titleKey}
+      title={card.title}
+      descKey={card.descKey}
+      expanded={isExpanded}
+      collapsed={isCollapsed}
+      dragging={props.dragId === cid}
+      dropTarget={props.overId === cid}
+      menuOpen={props.menuCardId === cid}
+      first={index === 0}
+      last={index === props.cardOrder.length - 1}
+      menuAnchor={props.menuAnchor}
+      menuRef={props.cardMenuRef}
+      expandScale={props.expandScale}
+      expandedBodyRef={props.expandedBodyRef}
+      onDragStart={() => props.setDragId(cid)}
+      onDragEnd={() => { props.setDragId(null); props.setOverId(null); }}
+      onDragLeave={() => props.setOverId((current) => (current === cid ? null : current))}
+      onDragOver={() => { if (props.overId !== cid) props.setOverId(cid); }}
+      onDrop={() => { props.reorderCard(props.dragId ?? '', cid); props.setDragId(null); props.setOverId(null); }}
+      onOpenMenu={(element) => {
+        // Anchor the (portaled) menu to the trigger so it escapes the card's
+        // overflow clipping, and remember the trigger so closeCardMenu can
+        // restore focus.
+        const rect = element.getBoundingClientRect();
+        props.menuTriggerRef.current = element;
+        props.setMenuAnchor({ bottom: rect.bottom, right: window.innerWidth - rect.right });
+        props.setMenuCardId(cid);
+      }}
+      onCloseMenu={props.closeCardMenu}
+      onToggleExpand={() => props.setExpandedKey((current) => {
+        const next = nextExpandedKey(current, cid);
+        // Expanding a card while in compact mode shows the card in full;
+        // collapse-all and expand are mutually exclusive.
+        if (next) props.setAllCollapsed(false);
+        return next;
+      })}
+      onMenuToggleExpand={() => props.setExpandedKey((current) => nextExpandedKey(current, cid))}
+      onMenuMove={(direction) => { props.moveCard(cid, direction); props.closeCardMenu(); }}
+      onMenuCollapse={() => { props.toggleCardCollapsed(cid); props.closeCardMenu(); }}
+      exportSlot={<AnalyticsHeatmapExportSlot {...props} card={card} />}
+    >
+      <AnalyticsGridCardBody {...props} card={card} isExpanded={isExpanded} />
+    </AnalyticsCardFrame>
+  );
+};
+
+const AnalyticsCardGrid = (props: AnalyticsCardGridProps) => (
+  <div className="analytics-grid" style={{ zoom: props.zoomLevel }}>
+    {props.orderedCards.map((card) => (
+      <AnalyticsGridCard key={props.cardId(card)} {...props} card={card} />
+    ))}
+  </div>
+);
+
+const AnalyticsMenuNav = (props: React.ComponentProps<typeof AnalyticsToolbar>) => (
+  <nav className="analytics-menu">
+    <AnalyticsToolbar {...props} />
+  </nav>
+);
+
+interface AnalyticsMainStatusProps extends Omit<AnalyticsStatusBarProps, 'cacheMetricsSlot'> {
+  cacheMetrics: React.ComponentProps<typeof CacheMetricsPanel>;
+}
+
+const AnalyticsMainStatus = ({ cacheMetrics, ...statusProps }: AnalyticsMainStatusProps) => (
+  <AnalyticsStatusBar
+    {...statusProps}
+    cacheMetricsSlot={<CacheMetricsPanel {...cacheMetrics} />}
+  />
+);
+
 // ── Component ─────────────────────────────────────────────────────────
 
 export default function AnalyticsScreen() {
@@ -123,7 +556,7 @@ export default function AnalyticsScreen() {
   const exp = minorUnitExponent(currency);
   // Number formatting follows the active Fluent locale, matching the other
   // analytics cards' money formatter (never a hardcoded English locale).
-  const numLocale = [...l10n.bundles][0]?.locales[0] ?? 'en-US';
+  const numLocale = analyticsNumLocale(l10n);
   const fmt = (minor: number) =>
     new Intl.NumberFormat(numLocale, { style: 'currency', currency, maximumFractionDigits: exp }).format(minor / 10 ** exp);
   // REP-06: report rows carry their own code — the heatmap tooltips and the
@@ -310,9 +743,7 @@ export default function AnalyticsScreen() {
   }, [expandedKey, granularity, workspaceView]);
 
   // Filter cards visible for the current workspace
-  const visibleCards = ANALYTICS_CARDS.filter(
-    (c) => c.workspace === null || c.workspace === workspaceView,
-  );
+  const visibleCards = visibleAnalyticsCards(workspaceView);
 
   const cardId = useCallback((c: AnalyticsCard) => `${c.key}-${c.workspace ?? 'shared'}`, []);
 
@@ -447,8 +878,7 @@ export default function AnalyticsScreen() {
     return items;
   }, [l10n]);
 
-  const q = paletteQuery.trim().toLowerCase();
-  const filteredItems = q ? paletteItems.filter((it) => it.label.toLowerCase().includes(q)) : paletteItems;
+  const filteredItems = filteredPaletteItems(paletteItems, paletteQuery);
 
   const runPaletteItem = (item: PaletteItem) => {
     if (item.kind === 'workspace') {
@@ -476,10 +906,7 @@ export default function AnalyticsScreen() {
   filteredItemsRef.current = filteredItems;
   runItemRef.current = runPaletteItem;
 
-  // When a card is expanded, only it is shown; otherwise all visible cards
-  const displayedCards = expandedKey && visibleCards.some((c) => cardId(c) === expandedKey)
-    ? visibleCards.filter((c) => cardId(c) === expandedKey)
-    : visibleCards;
+  const displayedCards = displayedAnalyticsCards(visibleCards, expandedKey, cardId);
 
   // Apply the user's saved order (falling back to the default when empty)
   const orderedCards = [...displayedCards].sort(
@@ -502,99 +929,26 @@ export default function AnalyticsScreen() {
     CARD_PAYLOAD_VALIDATORS['heatmap'],
   );
   const heatmapData = heatmapQuery.data;
-  const heatCells = heatmapData
-    ? buildHeatmapCells(heatmapGranularity, heatmapData)
-    : new Map<string, HeatCell>();
-  const peakKey = heatmapData ? heatPeak(heatCells)?.key ?? null : null;
+  const { heatCells, peakKey } = heatmapCellsAndPeak(heatmapData, heatmapGranularity);
   // Yearly columns are range-derived and shared by the grid and the peak label.
-  const heatmapColumns = heatmapGranularity === 'yearly'
-    ? yearlyHeatmapColumns(heatmapRange.from, heatmapRange.to)
-    : [];
-  const multiYear = heatmapColumns.length > 0
-    && heatmapColumns[0]!.key.slice(0, 4) !== heatmapColumns[heatmapColumns.length - 1]!.key.slice(0, 4);
-  // The grid renders zero-filled even for an empty range, so flag a truly
-  // empty query to show the same no-data placeholder as the other cards.
-  const heatmapEmpty = heatmapData
-    ? heatmapGranularity === 'monthly'
-      ? heatmapData.daily.length === 0
-      : heatmapGranularity === 'yearly'
-        ? heatmapData.weekly.length === 0
-        : heatmapData.hourly.length === 0
-    : false;
+  const heatmapColumns = heatmapColumnsFor(heatmapGranularity, heatmapRange);
+  const multiYear = isMultiYearHeatmap(heatmapColumns);
+  const heatmapEmpty = isHeatmapEmpty(heatmapData, heatmapGranularity);
 
-
-  // §B administrative lock first — it outranks the tier gate: an expired
-  // Premium subscription gets the admin lock, not the upgrade prompt.
-  if (subscriptionState !== 'active') {
-    return (
-      <div className="analytics">
-        <AdminLockedFeature />
-      </div>
-    );
-  }
-
-  // C2.2: Analytics tab lock (Plus→Pro trigger) — render a locked screen
-  // with a blurred sample chart + upgrade CTA instead of the live cards.
-  if (caps && !caps.supportsAnalytics) {
-    return (
-      <div className="analytics">
-        <TierLockedFeature
-          titleKey="analytics-upgrade-required"
-          messageKey="analytics-upgrade-message"
-          ctaKey="analytics-upgrade-cta"
-          target="pro"
-        >
-          <div className="analytics-locked-sample" aria-hidden="true">
-            <span style={{ height: '32%' }} />
-            <span style={{ height: '58%' }} />
-            <span style={{ height: '44%' }} />
-            <span style={{ height: '76%' }} />
-            <span style={{ height: '52%' }} />
-            <span style={{ height: '88%' }} />
-            <span style={{ height: '64%' }} />
-          </div>
-        </TierLockedFeature>
-      </div>
-    );
-  }
 
   return (
+    <AnalyticsLockGate subscriptionState={subscriptionState} caps={caps}>
     <div className="analytics" role="region" aria-label={l10n.getString('analytics-region-aria')}>
 
       {/* ══════════════════════════════════════════════════════════
           AREA 1 — Top: back button + title
           ══════════════════════════════════════════════════════════ */}
-      <header className="analytics-topbar">
-        <button
-          type="button"
-          className="analytics-back-btn"
-          onClick={goToWorkspacePicker}
-          aria-label={l10n.getString('analytics-back-aria')}
-        >
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"
-            strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"
-            width="18" height="18" aria-hidden="true"
-          >
-            <line x1="19" y1="12" x2="5" y2="12" />
-            <polyline points="12 19 5 12 12 5" />
-          </svg>
-        </button>
-
-        <div className="analytics-title-group">
-          <Localized id="analytics-title">
-            <h1 className="analytics-title">Analytics</h1>
-          </Localized>
-          <Localized id="analytics-subtitle">
-            <p className="analytics-subtitle">Sales, products, and staff performance</p>
-          </Localized>
-        </div>
-      </header>
+      <AnalyticsTopBar onBack={goToWorkspacePicker} />
 
       {/* ══════════════════════════════════════════════════════════
           AREA 2 — Menu: workspace selector + granularity buttons
           ══════════════════════════════════════════════════════════ */}
-      <nav className="analytics-menu">
-        <AnalyticsToolbar
+      <AnalyticsMenuNav
           workspaceView={workspaceView}
           workspaceLabel={workspaceLabel}
           onSelectWorkspace={(view) => {
@@ -646,8 +1000,7 @@ export default function AnalyticsScreen() {
               shortcutsPopoverRef={shortcutsPopoverRef}
             />
           }
-        />
-      </nav>
+      />
 
       {/* Scroll progress — flush against the menu's bottom edge, tracks
           the main area's scroll position (no gap, no own spacing) */}
@@ -673,164 +1026,80 @@ export default function AnalyticsScreen() {
         )}
 
         {/* View status — card count + workspace + time view */}
-        {sessionToken && (<div className="analytics-status">
-          <span className="analytics-status-item">
-            <Localized id="analytics-status-cards" vars={{ count: String(displayedCards.length) }}>
-              <span>{displayedCards.length} cards</span>
-            </Localized>
-          </span>
-          <span className="analytics-status-sep" aria-hidden="true">·</span>
-          <span className="analytics-status-item">
-            {l10n.getString(workspaceView === 'retail' ? 'analytics-workspace-retail' : 'analytics-workspace-restaurant')}
-            <span className="analytics-status-sep" aria-hidden="true">·</span>
-            {l10n.getString(`analytics-granularity-${granularity}`)}
-          </span>
-          {granularity === 'custom' && (
-            <>
-              <span className="analytics-status-sep" aria-hidden="true">·</span>
-              <span className="analytics-status-item">
-                <Localized id="analytics-status-range" vars={{ from: customFrom, to: customTo }}>
-                  <span>{customFrom} – {customTo}</span>
-                </Localized>
-              </span>
-            </>
-          )}
-          {!isDefaultOrder && (
-            <button
-              type="button"
-              className="analytics-reset-layout"
-              onClick={resetLayout}
-            >
-              <Localized id="analytics-reset-layout"><span>Reset layout</span></Localized>
-            </button>
-          )}
-
-          {/* Debug: TTL cache hit/miss/expiry readout per query key */}
-          <CacheMetricsPanel
-            open={showCacheMetrics}
-            onToggle={() => setShowCacheMetrics((o) => !o)}
-            onClear={() => {
+        <AnalyticsMainStatus
+          sessionToken={sessionToken}
+          displayedCardCount={displayedCards.length}
+          workspaceView={workspaceView}
+          granularity={granularity}
+          customFrom={customFrom}
+          customTo={customTo}
+          isDefaultOrder={isDefaultOrder}
+          onResetLayout={resetLayout}
+          cacheMetrics={{
+            open: showCacheMetrics,
+            onToggle: () => setShowCacheMetrics((open) => !open),
+            onClear: () => {
               clearAnalyticsCache();
-              setMetricsTick((t) => t + 1);
+              setMetricsTick((tick) => tick + 1);
               showToast(l10n.getString('analytics-toast-cache-cleared'));
-            }}
-            chipRef={cacheChipRef}
-            popoverRef={cachePopoverRef}
-          />
-        </div>
-        )}
+            },
+            chipRef: cacheChipRef,
+            popoverRef: cachePopoverRef,
+          }}
+        />
 
-        <div className="analytics-grid" style={{ zoom: zoomLevel }}>
-          {orderedCards.map((card) => {
-            const cid = cardId(card);
-            const cardG = cardGranularity(card, granularity);
-            const cardWindow = cardRange(card, granularity, customFrom, customTo, storeTz);
-            const isExpanded = expandedKey === cid;
-            const isCollapsed = !isExpanded && (allCollapsed || collapsedCards.has(cid));
-            const isDragging = dragId === cid;
-            const isDropTarget = overId === cid;
-            const menuOpen = menuCardId === cid;
-            const idx = cardOrder.indexOf(cid);
-            const isFirst = idx === 0;
-            const isLast = idx === cardOrder.length - 1;
-            return (
-            <AnalyticsCardFrame
-              key={cid}
-              cid={cid}
-              size={card.size}
-              titleKey={card.titleKey}
-              title={card.title}
-              descKey={card.descKey}
-              expanded={isExpanded}
-              collapsed={isCollapsed}
-              dragging={isDragging}
-              dropTarget={isDropTarget}
-              menuOpen={menuOpen}
-              first={isFirst}
-              last={isLast}
-              menuAnchor={menuAnchor}
-              menuRef={cardMenuRef}
-              expandScale={expandScale}
-              expandedBodyRef={expandedBodyRef}
-              onDragStart={() => setDragId(cid)}
-              onDragEnd={() => { setDragId(null); setOverId(null); }}
-              onDragLeave={() => setOverId((o) => (o === cid ? null : o))}
-              onDragOver={() => { if (overId !== cid) setOverId(cid); }}
-              onDrop={() => { reorderCard(dragId ?? '', cid); setDragId(null); setOverId(null); }}
-              onOpenMenu={(el) => {
-                // Anchor the (portaled) menu to the trigger so it escapes
-                // the card's overflow clipping, and remember the trigger
-                // so closeCardMenu can restore focus.
-                const rect = el.getBoundingClientRect();
-                menuTriggerRef.current = el;
-                setMenuAnchor({ bottom: rect.bottom, right: window.innerWidth - rect.right });
-                setMenuCardId(cid);
-              }}
-              onCloseMenu={closeCardMenu}
-              onToggleExpand={() => setExpandedKey((current) => {
-                const next = nextExpandedKey(current, cid);
-                // Expanding a card while in compact mode shows the card
-                // in full; collapse-all and expand are mutually exclusive.
-                if (next) setAllCollapsed(false);
-                return next;
-              })}
-              onMenuToggleExpand={() => setExpandedKey((current) => nextExpandedKey(current, cid))}
-              onMenuMove={(dir) => { moveCard(cid, dir); closeCardMenu(); }}
-              onMenuCollapse={() => { toggleCardCollapsed(cid); closeCardMenu(); }}
-              exportSlot={card.key === 'heatmap' && heatmapData ? (
-                <ExportCsvButton
-                  ariaLabel={l10n.getString('analytics-export-heatmap-aria')}
-                  onClick={() => exportHeatmapCsv(heatmapGranularity, heatmapData, heatmapRange.from, heatmapRange.to, fmt, (id) => l10n.getString(id))}
-                />
-              ) : undefined}
-            >
-              {card.key === 'heatmap' ? (
-                    <AnalyticsHeatmap
-                      granularity={heatmapGranularity}
-                      range={heatmapRange}
-                      cells={heatCells}
-                      peakKey={peakKey}
-                      columns={heatmapColumns}
-                      multiYear={multiYear}
-                      empty={heatmapEmpty}
-                      status={heatmapQuery.status}
-                      error={heatmapQuery.error}
-                      data={heatmapData}
-                      fmtIn={fmtIn}
-                    />
-                  ) : (
-                    <AnalyticsCardContent
-                      cardKey={card.key}
-                      granularity={cardG}
-                      workspaceView={workspaceView}
-                      from={cardWindow.from}
-                      to={cardWindow.to}
-                      sessionToken={sessionToken ?? ''}
-                      title={l10n.getString(card.titleKey)}
-                      expanded={isExpanded}
-                      compare={compare}
-                    />
-                  )}
-            </AnalyticsCardFrame>
-            );
-          })}
-        </div>
+        <AnalyticsCardGrid
+          orderedCards={orderedCards}
+          cardId={cardId}
+          granularity={granularity}
+          customFrom={customFrom}
+          customTo={customTo}
+          storeTz={storeTz}
+          expandedKey={expandedKey}
+          allCollapsed={allCollapsed}
+          collapsedCards={collapsedCards}
+          dragId={dragId}
+          overId={overId}
+          menuCardId={menuCardId}
+          cardOrder={cardOrder}
+          menuAnchor={menuAnchor}
+          cardMenuRef={cardMenuRef}
+          expandScale={expandScale}
+          expandedBodyRef={expandedBodyRef}
+          menuTriggerRef={menuTriggerRef}
+          setDragId={setDragId}
+          setOverId={setOverId}
+          reorderCard={reorderCard}
+          setMenuAnchor={setMenuAnchor}
+          setMenuCardId={setMenuCardId}
+          closeCardMenu={closeCardMenu}
+          setExpandedKey={setExpandedKey}
+          setAllCollapsed={setAllCollapsed}
+          moveCard={moveCard}
+          toggleCardCollapsed={toggleCardCollapsed}
+          heatmapData={heatmapData}
+          heatmapGranularity={heatmapGranularity}
+          heatmapRange={heatmapRange}
+          heatCells={heatCells}
+          peakKey={peakKey}
+          heatmapColumns={heatmapColumns}
+          multiYear={multiYear}
+          heatmapEmpty={heatmapEmpty}
+          heatmapStatus={heatmapQuery.status}
+          heatmapError={heatmapQuery.error}
+          fmt={fmt}
+          fmtIn={fmtIn}
+          workspaceView={workspaceView}
+          sessionToken={sessionToken}
+          compare={compare}
+          zoomLevel={zoomLevel}
+        />
 
         {/* Scroll-to-top — appears after scrolling the grid */}
-        {showScrollTop && (
-          <button
-            type="button"
-            className="analytics-scroll-top"
-            onClick={() => mainRef.current?.scrollTo({ top: 0, behavior: 'smooth' })}
-            aria-label={l10n.getString('analytics-scroll-top-aria')}
-            title={l10n.getString('analytics-scroll-top-aria')}
-          >
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"
-              strokeLinecap="round" strokeLinejoin="round" width="16" height="16" aria-hidden="true">
-              <polyline points="18 15 12 9 6 15" />
-            </svg>
-          </button>
-        )}
+        <AnalyticsScrollTopButton
+          show={showScrollTop}
+          onClick={() => mainRef.current?.scrollTo({ top: 0, behavior: 'smooth' })}
+        />
       </main>
 
       {/* Outside-click backdrop for the per-card options menu */}
@@ -844,13 +1113,7 @@ export default function AnalyticsScreen() {
       )}
 
       {/* Transient action feedback toasts */}
-      {toasts.length > 0 && (
-        <div className="analytics-toasts" role="status" aria-live="polite">
-          {toasts.map((t) => (
-            <div key={t.id} className={`analytics-toast${t.exiting ? ' analytics-toast--exiting' : ''}`}>{t.message}</div>
-          ))}
-        </div>
-      )}
+      <AnalyticsToasts toasts={toasts} />
 
       {/* Command palette overlay (Ctrl/Cmd+K) */}
       <CommandPalette
@@ -866,5 +1129,6 @@ export default function AnalyticsScreen() {
       />
 
     </div>
+    </AnalyticsLockGate>
   );
 }

@@ -60,18 +60,51 @@ interface KdsShortcutContext {
   advanceStatus: (order: KdsOrder) => void | Promise<void>;
 }
 
-const selectOrderByNumberKey = (event: KeyboardEvent, context: KdsShortcutContext): boolean => {
+const numberKeyText = (event: KeyboardEvent): string | null => {
   const matchFunctionKey = /^F([1-9])$/.exec(event.key);
+  if (matchFunctionKey) return matchFunctionKey[1] ?? null;
   const isNumberKey = event.key >= '1' && event.key <= '9';
-  if (!isNumberKey && !matchFunctionKey) return false;
+  return isNumberKey ? event.key : null;
+};
+
+const selectOrderByNumberKey = (event: KeyboardEvent, context: KdsShortcutContext): boolean => {
+  const numberText = numberKeyText(event);
+  if (numberText === null) return false;
   event.preventDefault();
-  const numberText = matchFunctionKey?.[1] ?? event.key;
   const index = parseInt(numberText, 10) - 1;
   const order = context.filteredOrders[index];
   if (order) {
     context.setSelectedOrderId(order.id);
   }
   return true;
+};
+
+const dispatchShortcutKey = (event: KeyboardEvent, context: KdsShortcutContext): void => {
+  const moveForward = () => {
+    event.preventDefault();
+    moveSelectionForward(context);
+  };
+  const moveBackward = () => {
+    event.preventDefault();
+    moveSelectionBackward(context);
+  };
+  const actions: Record<string, () => void> = {
+    ArrowDown: moveForward,
+    ArrowRight: moveForward,
+    PageDown: moveForward,
+    ArrowUp: moveBackward,
+    ArrowLeft: moveBackward,
+    PageUp: moveBackward,
+    Escape: () => context.setSelectedOrderId(null),
+  };
+  const action = actions[event.key];
+  if (action) {
+    action();
+    return;
+  }
+  if (isAdvanceKey(event.key) && context.selectedOrderId) {
+    advanceSelectedOrder(event, context);
+  }
 };
 
 const moveSelectionForward = (context: KdsShortcutContext): void => {
@@ -118,6 +151,7 @@ const advanceSelectedOrder = (event: KeyboardEvent, context: KdsShortcutContext)
   }
 };
 
+// skipcq: JS-0067 -- ES module scope, not the global scope
 export function useKdsShortcuts({  filteredOrders,
   selectedOrderId,
   setSelectedOrderId,
@@ -162,17 +196,7 @@ export function useKdsShortcuts({  filteredOrders,
       if (selectOrderByNumberKey(event, context)) {
         return;
       }
-      if (['ArrowDown', 'ArrowRight', 'PageDown'].includes(event.key)) {
-        event.preventDefault();
-        moveSelectionForward(context);
-      } else if (['ArrowUp', 'ArrowLeft', 'PageUp'].includes(event.key)) {
-        event.preventDefault();
-        moveSelectionBackward(context);
-      } else if (isAdvanceKey(event.key) && selectedRef.current) {
-        advanceSelectedOrder(event, context);
-      } else if (event.key === 'Escape') {
-        setSelectedOrderId(null);
-      }
+      dispatchShortcutKey(event, context);
     };
 
     document.addEventListener('keydown', handleKeyDown);

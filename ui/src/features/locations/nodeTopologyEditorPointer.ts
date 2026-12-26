@@ -246,12 +246,43 @@ const gatedAutoPanDelta = (
   clientY: number,
 ): AutoPanDelta => {
   if (!lastPosition) return autoPan;
-  const moveDeltaX = clientX - lastPosition.x;
-  const moveDeltaY = clientY - lastPosition.y;
-  const gatedX = autoPan.dx !== 0 && Math.sign(autoPan.dx) !== Math.sign(moveDeltaX) ? 0 : autoPan.dx;
-  const gatedY = autoPan.dy !== 0 && Math.sign(autoPan.dy) !== Math.sign(moveDeltaY) ? 0 : autoPan.dy;
-  return { dx: gatedX, dy: gatedY };
+  return {
+    dx: gatedAutoPanAxis(autoPan.dx, clientX - lastPosition.x),
+    dy: gatedAutoPanAxis(autoPan.dy, clientY - lastPosition.y),
+  };
 };
+
+const gatedAutoPanAxis = (delta: number, moveDelta: number): number =>
+  delta !== 0 && Math.sign(delta) !== Math.sign(moveDelta) ? 0 : delta;
+
+const dragRectOrigin = (rect: DOMRect | undefined): { rectLeft: number; rectTop: number } => ({
+  rectLeft: rect?.left ?? 0,
+  rectTop: rect?.top ?? 0,
+});
+
+const dragCanvasSize = (
+  canvas: HTMLElement | null,
+): { canvasWidth: number; canvasHeight: number } => ({
+  canvasWidth: canvas?.clientWidth ?? 0,
+  canvasHeight: canvas?.clientHeight ?? 0,
+});
+
+const nextDragPan = (
+  currentPan: { x: number; y: number },
+  autoPan: AutoPanDelta,
+): { x: number; y: number } =>
+  autoPan.dx === 0 && autoPan.dy === 0
+    ? currentPan
+    : { x: currentPan.x + autoPan.dx, y: currentPan.y + autoPan.dy };
+
+const alignmentForTargets = (
+  targets: Map<string, { x: number; y: number }>,
+  draggingNodeIds: Set<string>,
+  nodes: TopologyNodeData[],
+): AlignmentGuides =>
+  targets.size > 0
+    ? computeAlignmentGuides(targets, draggingNodeIds, nodes)
+    : { dx: 0, dy: 0, alignedX: false, alignedY: false };
 
 /** Clamped target position per dragged node. Dynamic edge clamp: every node
  *  in the dragged group may travel north/west until its box nearly leaves
@@ -315,6 +346,7 @@ const movedNodePosition = (args: MovedNodePositionArgs): { x: number; y: number 
   return { x: finalX, y: finalY };
 };
 
+// skipcq: JS-0067 -- ES module scope, not the global scope
 export function useTopologyEditorPointer(deps: TopologyPointerDeps): {
   handleCanvasMouseMove: (e: React.MouseEvent) => void;
   handleCanvasMouseUp: () => void;
@@ -830,11 +862,8 @@ export function useTopologyEditorPointer(deps: TopologyPointerDeps): {
     // the canvas produce no delta — the clamp below then holds the node at
     // the edge (the never-lose-a-node invariant).
     const canvas = canvasRef.current;
-    const rect = canvas?.getBoundingClientRect();
-    const rectLeft = rect?.left ?? 0;
-    const rectTop = rect?.top ?? 0;
-    const canvasWidth = canvas?.clientWidth ?? 0;
-    const canvasHeight = canvas?.clientHeight ?? 0;
+    const { rectLeft, rectTop } = dragRectOrigin(canvas?.getBoundingClientRect());
+    const { canvasWidth, canvasHeight } = dragCanvasSize(canvas);
     const currentPan = panRef.current;
     const currentZoom = zoomRef.current;
     const autoPan = gatedAutoPanDelta(
@@ -844,9 +873,7 @@ export function useTopologyEditorPointer(deps: TopologyPointerDeps): {
       clientY,
     );
     lastDragMovePosRef.current = { x: clientX, y: clientY };
-    const nextPan = autoPan.dx === 0 && autoPan.dy === 0
-      ? currentPan
-      : { x: currentPan.x + autoPan.dx, y: currentPan.y + autoPan.dy };
+    const nextPan = nextDragPan(currentPan, autoPan);
     if (nextPan !== currentPan) setPan(nextPan);
     const rawX = (clientX - rectLeft - nextPan.x) / currentZoom;
     const rawY = (clientY - rectTop - nextPan.y) / currentZoom;
@@ -871,9 +898,7 @@ export function useTopologyEditorPointer(deps: TopologyPointerDeps): {
     // can snap the group — Figma semantics). The aligned axis skips grid
     // snapping (guides beat the grid); the other axis still snaps as
     // configured.
-    const align = targets.size > 0
-      ? computeAlignmentGuides(targets, draggingNodeIdsRef.current, nodesRef.current)
-      : { dx: 0, dy: 0, alignedX: false, alignedY: false };
+    const align = alignmentForTargets(targets, draggingNodeIdsRef.current, nodesRef.current);
     setAlignmentGuide(alignmentGuideValue(align));
     setNodes((prev) =>
       prev.map((node) => {

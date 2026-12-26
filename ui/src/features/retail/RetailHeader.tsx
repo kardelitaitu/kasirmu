@@ -42,6 +42,47 @@ interface MinimalRetailHeaderProps {
   title: string | undefined;
 }
 
+const RetailHeaderBackButton = ({ l10n, onBack }: Pick<MinimalRetailHeaderProps, 'l10n' | 'onBack'>) => {
+  if (!onBack) return null;
+  return (
+    <button
+      type="button"
+      className="retail-header-back"
+      onClick={onBack}
+      aria-label={requiredLocalized(l10n, 'back')}
+    >
+      <svg
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="2"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        width="18"
+        height="18"
+        aria-hidden="true"
+      >
+        <path d="m12 19-7-7 7-7" />
+        <path d="M19 12H5" />
+      </svg>
+    </button>
+  );
+};
+
+const MinimalRetailHeaderBar = ({ l10n, onBack, title }: Omit<MinimalRetailHeaderProps, 'skipTarget'>) => (
+  <header className="retail-header retail-header--minimal">
+    <div className="retail-header-left">
+      <RetailHeaderBackButton l10n={l10n} onBack={onBack} />
+      <div className="retail-header-store">
+        {/* The page title. This sub-view IS the whole screen, and the title was
+            a <span> -- so a screen reader arriving here had no heading root at
+            all. Same element and class, now a heading. */}
+        <h1 className="retail-header-name">{title}</h1>
+      </div>
+    </div>
+  </header>
+);
+
 const MinimalRetailHeader = ({ l10n, skipTarget, onBack, title }: MinimalRetailHeaderProps) => (
   <>
     {skipTarget && (
@@ -49,39 +90,7 @@ const MinimalRetailHeader = ({ l10n, skipTarget, onBack, title }: MinimalRetailH
         {requiredLocalized(l10n, 'retail-skip-to-main')}
       </a>
     )}
-    <header className="retail-header retail-header--minimal">
-      <div className="retail-header-left">
-        {onBack && (
-          <button
-            type="button"
-            className="retail-header-back"
-            onClick={onBack}
-            aria-label={requiredLocalized(l10n, 'back')}
-          >
-            <svg
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="2"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              width="18"
-              height="18"
-              aria-hidden="true"
-            >
-              <path d="m12 19-7-7 7-7" />
-              <path d="M19 12H5" />
-            </svg>
-          </button>
-        )}
-        <div className="retail-header-store">
-          {/* The page title. This sub-view IS the whole screen, and the title was
-              a <span> -- so a screen reader arriving here had no heading root at
-              all. Same element and class, now a heading. */}
-          <h1 className="retail-header-name">{title}</h1>
-        </div>
-      </div>
-    </header>
+    <MinimalRetailHeaderBar l10n={l10n} onBack={onBack} title={title} />
   </>
 );
 
@@ -92,9 +101,8 @@ interface RetailSidebarToggleProps {
   sidebarToggleRef: React.RefObject<HTMLButtonElement | null> | undefined;
 }
 
-const RetailSidebarToggle = ({ l10n, sidebarOpen, onToggleSidebar, sidebarToggleRef }: RetailSidebarToggleProps) => (
-  <>
-    {onToggleSidebar && (
+const RetailSidebarToggle = ({ l10n, sidebarOpen, onToggleSidebar, sidebarToggleRef }: RetailSidebarToggleProps) =>
+  onToggleSidebar ? (
       <button
         type="button"
         className={`retail-sidebar-toggle${sidebarOpen ? ' retail-sidebar-toggle--active' : ''}`}
@@ -110,18 +118,15 @@ const RetailSidebarToggle = ({ l10n, sidebarOpen, onToggleSidebar, sidebarToggle
           <line x1="9" y1="3" x2="9" y2="21" />
         </svg>
       </button>
-    )}
-  </>
-);
+  ) : null;
 
 interface RetailStoreMetaProps {
   branch: string | undefined;
   address: string | undefined;
 }
 
-const RetailStoreMetaSeparator = ({ branch, address }: RetailStoreMetaProps) => (
-  <>{branch && address ? <span className="retail-header-meta-sep" aria-hidden="true">&middot;</span> : null}</>
-);
+const RetailStoreMetaSeparator = ({ branch, address }: RetailStoreMetaProps) =>
+  branch && address ? <span className="retail-header-meta-sep" aria-hidden="true">&middot;</span> : null;
 
 const RetailStoreMeta = ({ branch, address }: RetailStoreMetaProps) => {
   if (!branch && !address) return null;
@@ -166,9 +171,8 @@ interface RetailShiftBadgeProps {
   storeSettings: StoreSettingsDto | undefined;
 }
 
-const RetailShiftBadge = ({ l10n, shiftLoading, shiftLoadFailed, activeShift, storeSettings }: RetailShiftBadgeProps) => (
-  <>
-    {shiftLoading ? (
+const RetailShiftBadge = ({ l10n, shiftLoading, shiftLoadFailed, activeShift, storeSettings }: RetailShiftBadgeProps) =>
+  shiftLoading ? (
       <span className="retail-shift-badge retail-shift-badge--idle">{l10n.getString('loading')}</span>
     ) : shiftLoadFailed ? (
       <span className="retail-shift-badge retail-shift-badge--idle">
@@ -185,9 +189,7 @@ const RetailShiftBadge = ({ l10n, shiftLoading, shiftLoadFailed, activeShift, st
         <span className="retail-shift-dot" aria-hidden="true" />
         {l10n.getString('retail-no-shift')}
       </span>
-    )}
-  </>
-);
+    );
 
 interface RetailHeaderClockProps {
   dateStr: string | undefined;
@@ -195,19 +197,20 @@ interface RetailHeaderClockProps {
   shiftDuration: string | null | undefined;
 }
 
-const RetailHeaderClock = ({ dateStr, timeStr, shiftDuration }: RetailHeaderClockProps) => (
-  <>
-    {(dateStr || timeStr) && (
+const RetailHeaderClockMeta = ({ dateStr, shiftDuration }: Omit<RetailHeaderClockProps, 'timeStr'>) => (
+  <span className="retail-header-clock-meta">
+    {dateStr && <span className="retail-header-date">{dateStr}</span>}
+    {shiftDuration && <span className="retail-header-duration">{shiftDuration}</span>}
+  </span>
+);
+
+const RetailHeaderClock = ({ dateStr, timeStr, shiftDuration }: RetailHeaderClockProps) =>
+  dateStr || timeStr ? (
       <span className="retail-header-clock">
         {timeStr && <span className="retail-header-time">{timeStr}</span>}
-        <span className="retail-header-clock-meta">
-          {dateStr && <span className="retail-header-date">{dateStr}</span>}
-          {shiftDuration && <span className="retail-header-duration">{shiftDuration}</span>}
-        </span>
+        <RetailHeaderClockMeta dateStr={dateStr} shiftDuration={shiftDuration} />
       </span>
-    )}
-  </>
-);
+  ) : null;
 
 /** Retail POS header — full variant with store info/shift/cashier/clock, or minimal variant with title + back button for sub-views. */
 export default function RetailHeader({
