@@ -63,10 +63,6 @@ vi.mock('@/contexts/AuthContext', () => ({
   useAuth: () => ({ session: { user_id: 'user-1' } }),
 }));
 vi.mock('@/hooks/useStoreTimezone', () => ({ useStoreTimezone: () => '+07:00' }));
-vi.mock('@/hooks/useFeatures', async (orig) => {
-  const real = await orig<typeof import('@/hooks/useFeatures')>();
-  return real;
-});
 
 const bundle = new FluentBundle('en-US');
 const errs = bundle.addResource(new FluentResource(terminalsFtl));
