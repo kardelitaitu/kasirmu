@@ -1,5 +1,5 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent, within } from '@testing-library/react';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { render, screen, fireEvent, within, waitFor } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { FluentBundle, FluentResource } from '@fluent/bundle';
 import { LocalizationProvider, ReactLocalization } from '@fluent/react';
@@ -253,5 +253,116 @@ describe('MemoBanner', () => {
   it('exposes an alert role for assistive tech', () => {
     renderWithL10n(<MemoBanner />);
     expect(screen.getByRole('alert')).toBeInTheDocument();
+  });
+});
+// ── Round 110: the FLIP zoom and the spawn frame ──
+//
+// Both were unreachable while getBoundingClientRect answered zeros, which is what
+// jsdom does by default: the reading card's zoom-from-bubble returns early on a
+// zero-size origin (MemoBanner.tsx:297) and the row's second animation frame flips
+// `mounted` after every assertion had already run. Neither had ever executed.
+describe('MemoBanner - geometry and the spawn frame', () => {
+  function stubGeometry(
+    bubble = { left: 100, top: 200, width: 200, height: 60 },
+    card = { left: 0, top: 0, width: 400, height: 300 },
+  ) {
+    return vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(
+      function (this: HTMLElement) {
+        const r = this.classList.contains('memo-expanded-card') ? card : bubble;
+        return {
+          ...r,
+          x: r.left,
+          y: r.top,
+          right: r.left + r.width,
+          bottom: r.top + r.height,
+          toJSON: () => ({}),
+        } as DOMRect;
+      },
+    );
+  }
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('marks the row mounted on its second frame', async () => {
+    renderWithL10n(<MemoBanner />);
+
+    // The row mounts collapsed and flips two frames later so the grid-rows
+    // transition actually plays; without the flip the bubble is permanently 0fr.
+    await waitFor(() => {
+      expect(document.querySelector('.memo-stack-item')).toHaveClass('is-mounted');
+    });
+  });
+
+  it('zooms the card from the bubble and clears the from-style', () => {
+    stubGeometry();
+    renderWithL10n(<MemoBanner />);
+    fireEvent.click(screen.getByTestId('memo-banner-open'));
+
+    const card = screen.getByTestId('memo-expanded-card');
+    // bubble centre (200, 230) - card centre (200, 150) = (0, 80); scale 200/400
+    // and 60/300. The enter path commits the from-style, forces a reflow and then
+    // clears it so the CSS spring plays to identity -- so the END state is empty.
+    expect(card.style.transform).toBe('');
+    expect(card.style.opacity).toBe('');
+  });
+
+  it('keeps the from-style in place while the card is exiting', () => {
+    stubGeometry();
+    renderWithL10n(<MemoBanner />);
+    fireEvent.click(screen.getByTestId('memo-banner-open'));
+
+    // Flip the seam and re-render: clicking the bubble again re-sets the expanded
+    // state, which is the parent render the overlay's [exit.exiting] effect reacts to.
+    exitState.exiting = true;
+    fireEvent.click(screen.getByTestId('memo-banner-open'));
+
+    const card = screen.getByTestId('memo-expanded-card');
+    expect(card.style.transform).toContain('translate(0px, 80px) scale(0.5, 0.2)');
+    expect(card.style.opacity).toBe('0');
+    expect(screen.getByTestId('memo-expanded-overlay')).toHaveClass('is-exiting');
+  });
+
+  it('leaves the card alone when it has not laid out yet', () => {
+    // The card's own rect is the divisor for the scale, so an unlaid-out card
+    // (0 width) would produce Infinity and a blank frame; the guard returns
+    // instead and the overlay simply fades.
+    stubGeometry({ left: 100, top: 200, width: 200, height: 60 }, { left: 0, top: 0, width: 0, height: 0 });
+    renderWithL10n(<MemoBanner />);
+    fireEvent.click(screen.getByTestId('memo-banner-open'));
+
+    exitState.exiting = true;
+    fireEvent.click(screen.getByTestId('memo-banner-open'));
+
+    const card = screen.getByTestId('memo-expanded-card');
+    expect(card.style.transform).toBe('');
+    expect(card.style.opacity).toBe('');
+  });
+
+  it('skips the refold under reduced motion', () => {
+    stubGeometry();
+    const matchMedia = vi.spyOn(window, 'matchMedia').mockImplementation(
+      (query: string) => ({
+        matches: query.includes('prefers-reduced-motion'),
+        media: query,
+        onchange: null,
+        addListener: () => {},
+        removeListener: () => {},
+        addEventListener: () => {},
+        removeEventListener: () => {},
+        dispatchEvent: () => false,
+      }) as unknown as MediaQueryList,
+    );
+
+    renderWithL10n(<MemoBanner />);
+    fireEvent.click(screen.getByTestId('memo-banner-open'));
+    exitState.exiting = true;
+    fireEvent.click(screen.getByTestId('memo-banner-open'));
+
+    // A zero-length exit that also applied the from-transform would flash a tiny
+    // card for a frame, so the refold is media-gated off.
+    expect(screen.getByTestId('memo-expanded-card').style.transform).toBe('');
+    expect(matchMedia).toHaveBeenCalled();
   });
 });
