@@ -251,3 +251,37 @@ fn crl_response_debug_redacts_signature_but_shows_payload() {
         );
     }
 }
+
+/// The explicit-PEM licence door (ADR-81) is what core's subscription
+/// verification calls with a caller-held key, yet in this crate it was
+/// only ever driven through the embedded key. Pin the non-embedded arm:
+/// a genuine signature verifies, and every forgery shape refuses —
+/// including a whitespace-only payload change, because the signature
+/// covers the payload exactly as passed (no canonicalisation).
+#[test]
+fn license_signature_with_explicit_pem_verifies_and_refuses_forgeries() {
+    let (key, pem) = keypair();
+    let payload = r#"{"tenant_id":"t1","tier":"pro"}"#;
+    let sig = sign(&key, payload);
+    assert!(verify_license_signature_with_pem(payload, &sig, &pem).is_ok());
+
+    // Tampered tier under a genuine signature.
+    let tampered = payload.replace("pro", "premium");
+    assert!(matches!(
+        verify_license_signature_with_pem(&tampered, &sig, &pem),
+        Err(LicenseError::InvalidSubscriptionSignature(_))
+    ));
+    // Same JSON, different bytes: no canonicalisation before verifying.
+    let respaced = r#"{ "tenant_id": "t1", "tier": "pro" }"#;
+    assert!(verify_license_signature_with_pem(respaced, &sig, &pem).is_err());
+    // A signature from a foreign key does not verify under this PEM, and
+    // this signature does not verify under a foreign PEM.
+    let (foreign_key, foreign_pem) = keypair();
+    let foreign_sig = sign(&foreign_key, payload);
+    assert!(verify_license_signature_with_pem(payload, &foreign_sig, &pem).is_err());
+    assert!(verify_license_signature_with_pem(payload, &sig, &foreign_pem).is_err());
+    // Garbage PEM refuses rather than falling back to the embedded key.
+    assert!(verify_license_signature_with_pem(payload, &sig, "not a pem").is_err());
+    // The debug BOOTSTRAP_FREE sentinel is not honoured on this door.
+    assert!(verify_license_signature_with_pem(payload, "BOOTSTRAP_FREE", &pem).is_err());
+}
