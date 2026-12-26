@@ -311,3 +311,26 @@ fn a_candidate_swapped_after_prepare_is_refused_at_boot() {
     );
     assert_eq!(store_name(&db).as_deref(), Some("Live Store"));
 }
+
+/// Parser bound: the restore-request JSON is read with a 64 KiB cap, so a
+/// padded request file cannot make the boot path buffer it whole.
+#[test]
+fn an_oversize_restore_request_is_refused_before_parsing() {
+    let dir = scratch("oversize_request");
+    let db = dir.path().join("kasir.db");
+    let candidate = dir.path().join("candidate.db");
+    let request = serde_json::json!({
+        "candidate_path": candidate.display().to_string(),
+        "pad": "x".repeat(128 * 1024),
+    });
+    std::fs::write(
+        request_path_for(&db),
+        serde_json::to_vec(&request).expect("encode request"),
+    )
+    .expect("write request");
+    let err = read_request(&request_path_for(&db)).expect_err("an oversize request must refuse");
+    assert!(
+        err.contains("exceeds the maximum restore-request size"),
+        "got: {err}"
+    );
+}
