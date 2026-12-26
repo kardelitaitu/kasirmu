@@ -4061,3 +4061,49 @@ attribute expressions of the recall dialog.
 
 **Verification:** 27/27 own suite; 459/459 with the three KDS suites and the guards; UI typecheck
 at the standing 26 production errors; ESLint exit 0.
+
+---
+
+## Round 68 — the UI floors paid: 92.5/90.4/89.1/82.4 -> 93.2/91.2/90.1/83.1, and 28 areas re-based
+
+**Date:** 2026-12-27. HEAD 9f42e7e98. Commits: floors + this record.
+
+Floors are a ratchet two points BELOW measurement, so an uncollected gain is the same defect the
+lane started from. Rounds 63-67 moved the tree; this round re-derived from it.
+
+**Measurement protocol executed (the same one round 48 used):** `git archive HEAD` into
+`/tmp/kasirmu-head-cov68`, `git init` + a commit inside it so `ui/src/build-id.node.ts` computes a
+real sha (a bare export stamps `unknown` and three footer suites fail), `ui/node_modules`
+symlinked to the checkout. Then **two sequential full runs, no edits between**, each with
+`--coverage.reporter=json --coverage.reporter=json-summary`: 938 test files, **14909 passed | 3
+skipped | 1 todo**, exit 0 both times. Aggregate covered/total is **identical** in both runs —
+lines 35299/37047, statements 39451/42314, functions 10358/11244, branches 25049/29416 — and
+every per-area percentage agreed to two decimals before any floor moved.
+
+| metric | measured | floor before | floor now |
+|---|---|---|---|
+| lines | 95.28 | 92.5 | **93.2** |
+| statements | 93.23 | 90.4 | **91.2** |
+| functions | 92.12 | 89.1 | **90.1** |
+| branches | 85.15 | 82.4 | **83.1** |
+
+All four are RAISES; none was lowered.
+
+**The areas were re-based too, and that is the real act of this round.** Round 48 deliberately left
+the 34 per-area floors at their older derivation ("re-basing 34 areas is its own recorded act"),
+and the unpaid gap had since grown to as much as ELEVEN points (`app` measured 94.7 against a
+82.9 floor; `features/auth` 96.2 against 83.1). This round re-derived each area from the same
+report with the same rule — measurement minus 2, rounded down to one decimal — and raised only
+where that cleared the existing floor by more than 0.05: **28 of 34 areas moved**, six were
+already tighter than the rule and stayed, none was lowered. `_measured_ui` was refreshed with
+the covered/total vectors and `files_measured` 717.
+
+**Gate:** `python3.12 scripts/verify/verify-ui-coverage-floors.py` exits 0 — self-test plus the
+aggregate and 34 areas, on `coverage/ui/coverage-summary.json` seeded from run A.
+
+**Method note for the next ratchet:** the manifest's arrays are hand-compacted, so the edit is
+text surgery on the ORIGINAL file with `json.loads` as the guard, never a `json.dump` round trip
+(that reflows every array and grows the file). One attempt corrupted the working copy by
+chaining a conditional `str.replace` — the file was rebuilt from `git show HEAD:` and the
+rewrite done in a single pass instead. The guard that catches it is immediate: the gate fails on
+malformed JSON, not silently.
