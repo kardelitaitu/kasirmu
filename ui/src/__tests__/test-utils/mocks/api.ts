@@ -33,6 +33,7 @@ export interface SalesApiOverrides {
   getCartDeductionLocationScoped?: ReturnType<typeof vi.fn>;
   setLineCourseScoped?: ReturnType<typeof vi.fn>;
   getSaleScoped?: ReturnType<typeof vi.fn>;
+  lookupSaleByReceiptBarcodeScoped?: ReturnType<typeof vi.fn>;
   finalizeSaleScoped?: ReturnType<typeof vi.fn>;
   voidPendingSaleScoped?: ReturnType<typeof vi.fn>;
   voidSaleScoped?: ReturnType<typeof vi.fn>;
@@ -100,6 +101,15 @@ export function createSalesApiMock(overrides: SalesApiOverrides = {}) {
         Promise.resolve(),
     ),
     getSaleScoped: vi.fn((_token: string, _id: string) => Promise.resolve(null)),
+    // Quick Return (F11 on RetailPosScreen:248), the receipt-barcode door into the
+    // refund modal. It was recorded as a KNOWN_GAPS entry until 2026-12-26, which
+    // meant the check was "no app path calls this" while RetailPosScreen called it
+    // on every F11 submit: any suite that opened Quick Return reached the
+    // proxy-less undefined instead of a sale or a null. Resolving null is the
+    // honest unarranged answer -- no receipt matches.
+    lookupSaleByReceiptBarcodeScoped: vi.fn((_token: string, _barcode: string) =>
+      Promise.resolve(null),
+    ),
     finalizeSaleScoped: vi.fn((_token: string, _saleId: string) => Promise.resolve()),
     voidPendingSaleScoped: vi.fn((_token: string, _saleId: string) => Promise.resolve()),
     voidSaleScoped: vi.fn((_token: string, _saleId: string, _reason: string) => Promise.resolve()),

@@ -284,8 +284,15 @@ const KNOWN_GAPS: Record<string, string[]> = {
   // way. CartPanel's promotion chip calls it, so every suite routing through this
   // factory reached the proxy-less undefined at the chip's read and the fallback
   // showed an undiscounted total; the factory now resolves the unarranged preview.
+  // 2026-12-26 (coverage lane, round 9): 'lookupSaleByReceiptBarcodeScoped' LEFT the
+  // same way, and this one was recorded BOTH as a gap and as reachable in the map
+  // below — i.e. the ledger said "the factory does not define it" and "a production
+  // path calls it" in the same breath. RetailPosScreen.tsx:240 awaits it on every
+  // F11 Quick Return submit, so the first suite that exercised that modal got a
+  // proxy-less undefined instead of a sale-or-null. The factory now answers null
+  // (no receipt matched), which is what the unarranged case means.
   '@/api/sales    <- createSalesApiMock': [
-    'completeSaleWithResolvedShortfalls', 'lookupSaleByReceiptBarcodeScoped',
+    'completeSaleWithResolvedShortfalls',
     'overrideCartDeductionLocation', 'overrideLinePriceScoped',
     'previewPromotedTotalFromLinesScoped',
   ],
@@ -445,7 +452,7 @@ describe('mock factory surface conforms to the module it replaces', () => {
         'createCashPayoutScoped', 'getShiftReportScoped',
       ],
       '@/api/sales    <- createSalesApiMock': [
-        'completeSaleWithResolvedShortfalls', 'lookupSaleByReceiptBarcodeScoped',
+        'completeSaleWithResolvedShortfalls',
         'overrideCartDeductionLocation', 'overrideLinePriceScoped',
         'previewPromotedTotalFromLinesScoped',
       ],
