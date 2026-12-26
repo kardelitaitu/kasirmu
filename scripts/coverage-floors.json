@@ -112,7 +112,7 @@
     "kasirmu-bridge": 80.1,
     "kasirmu-lua": 91.1,
     "kasirmu-api": 89.2,
-    "kasirmu-security": 89.6,
+    "kasirmu-security": 90.0,
     "kasirmu-export": 89.1,
     "kasirmu-cli": 84.5,
     "kasirmu-local-api": 88.7,
@@ -306,6 +306,11 @@
     "date": "2026-12-26",
     "decision": "Tier rulings recorded: kasirmu-test-support is exempt from flooring (see _not_floored rationale; measured 98.95 at ruling time). kasirmu-cloud (apps/cloud-server) joins the Critical tier at target 90 with no floor yet, pending canonical measurement.",
     "floors_changed": "none"
+  },
+  "_ratchet_security_2026_12_26": {
+    "date": "2026-12-26",
+    "decision": "Recorded act per _moving_a_floor: ratchet kasirmu-security floor 89.6 -> 90.0 at measured 92.01 minus 2, rounded down. Critical target 90 unchanged; measurement above target.",
+    "caveat": "Per-crate method vs CI workspace grader; 2-point margin is method-delta buffer."
   },
   "_measured_ui": {
     "date": "2026-10-28",
