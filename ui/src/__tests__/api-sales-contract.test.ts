@@ -117,6 +117,50 @@ describe('sales.ts API contract', () => {
     expect(mockInvoke).toHaveBeenCalledWith('list_sales_scoped', { sessionToken: 'tok', limit: null, offset: null });
   });
 
+  it('listSalesScoped normalizes camelCase, snake_case and absent optional row fields', async () => {
+    mockInvoke.mockResolvedValue({
+      sales: [
+        {
+          saleId: 's1',
+          lineCount: 1,
+          paymentMethod: 'card',
+          userId: 'u0',
+          createdAt: '2026-01-01',
+          displayCode: 'C1',
+          fakturPajak: 'F0',
+        },
+        {
+          saleId: 's2',
+          line_count: 2,
+          payment_method: 'cash',
+          user_id: 'u1',
+          created_at: '2026-01-02',
+          display_code: 'S2',
+          faktur_pajak: 'F2',
+        },
+        { saleId: 's3' },
+      ],
+      salesHistoryCapped: false,
+    });
+    const res = await listSalesScoped('tok');
+    expect(res.sales[0]).toMatchObject({
+      lineCount: 1, paymentMethod: 'card', userId: 'u0', createdAt: '2026-01-01', displayCode: 'C1', fakturPajak: 'F0',
+    });
+    expect(res.sales[1]).toMatchObject({
+      lineCount: 2, paymentMethod: 'cash', userId: 'u1', createdAt: '2026-01-02', displayCode: 'S2', fakturPajak: 'F2',
+    });
+    expect(res.sales[2]).toMatchObject({
+      lineCount: 0, paymentMethod: null, userId: null, createdAt: '', displayCode: null, fakturPajak: null,
+    });
+  });
+
+  it('listSalesScoped leaves a response without a sales array untouched', async () => {
+    const raw = { salesHistoryCapped: false };
+    mockInvoke.mockResolvedValue(raw);
+    const res = await listSalesScoped('tok');
+    expect(res).toBe(raw);
+  });
+
   it('getSaleScoped calls correct command', async () => {
     mockInvoke.mockResolvedValue(null);
     await getSaleScoped('tok', 's1');
