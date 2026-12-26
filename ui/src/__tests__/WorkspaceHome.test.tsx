@@ -1668,5 +1668,300 @@ describe('WorkspaceHome', () => {
     });
   });
 
+  // ── Pins, access, and the grid keyboard ───────────────────────
+  //
+  // These pin the arms the suites above leave dark: the two localStorage
+  // reparsers' failure arms (a corrupt value must not take the picker down
+  // with it), the role matrix's default-deny with its own badge colour, the
+  // pin toggle's UNPIN arm, the arrow-key walk along the grid, and the three
+  // quick cards the empty state offers a manager or owner.
 
+  describe('pins, access, and the grid keyboard', () => {
+    function mockWorkspaces() {
+      mockWorkspaceValue.mockReturnValue({
+        availableWorkspaces: sampleWorkspaces,
+        loading: false,
+        error: null,
+        retry: vi.fn(),
+        setActiveWorkspace: mockSetActiveWorkspace,
+        activeWorkspace: null,
+        workspaceScreens: [],
+        lastWorkspace: null,
+      });
+    }
+
+    function mockRole(roleName: string) {
+      mockAuthSession.mockReturnValue({
+        session: {
+          user_id: 'user-1',
+          display_name: 'Test Owner',
+          role_name: roleName,
+          role_id: `role-${roleName}`,
+        },
+        loading: false,
+        error: null,
+        login: vi.fn(),
+        logout: vi.fn(),
+        clearError: vi.fn(),
+        isManager: false,
+        isOwner: roleName === 'owner',
+      });
+    }
+
+    beforeEach(() => {
+      localStorage.clear();
+      mockSetActiveWorkspace.mockClear();
+    });
+    afterEach(() => {
+      localStorage.clear();
+    });
+
+    it('recovers from unreadable saved pins and last-used state', async () => {
+      // Both keys are reparsed on mount; a corrupt value (half-written by an
+      // older build, or truncated by a quota failure) must degrade to "no
+      // pins" rather than aborting the render.
+      localStorage.setItem('workspace-pins:user-1', '{not json');
+      localStorage.setItem('workspace-last-used:user-1', 'nope');
+      mockWorkspaces();
+
+      await renderWithFluent(<WorkspaceHome />);
+
+      await waitFor(() => {
+        // Four, not five: the admin workspace is deliberately not a home-screen
+        // card (its features live in the Tools section below), so sampleWorkspaces'
+        // five instances render four cards.
+        expect(screen.getAllByTestId('workspace-card')).toHaveLength(4);
+      });
+      expect(screen.queryByText(/^Admin$/)).toBeNull();
+      const pins = document.querySelectorAll('.workspace-card-pin-btn');
+      expect(pins).toHaveLength(4);
+      for (const pin of Array.from(pins)) {
+        expect(pin.getAttribute('aria-pressed')).toBe('false');
+      }
+      // No card is marked as the last-used one, because nothing could be read.
+      expect(document.querySelector('.workspace-card--active')).toBeNull();
+    });
+
+    it('renders every card as no-access for a role outside the matrix, badged default', async () => {
+      // canAccess() is a closed switch over the five preset roles; anything
+      // else falls through to false. The card then renders as an inert div
+      // carrying the localized "Not available" badge — no button, no pin.
+      // POLICY QUESTION (not a regression this suite should paper over): a
+      // merchant-defined custom role would land here too, which contradicts
+      // the component's own "a merchant must always be able to reach the
+      // till" invariant at WorkspaceHome.tsx:572-580. Recorded in
+      // docs/records/campaigns/testing-coverage-campaign-2026-12-26.md.
+      mockRole('wizard');
+      mockWorkspaces();
+
+      await renderWithFluent(<WorkspaceHome />);
+
+      await waitFor(() => {
+        expect(screen.getAllByTestId('workspace-card')).toHaveLength(4);
+      });
+      for (const card of Array.from(document.querySelectorAll('[data-testid="workspace-card"]'))) {
+        expect(card.className).toContain('workspace-card--disabled');
+        expect(card.tagName).toBe('DIV');
+      }
+      expect(document.querySelectorAll('.workspace-card-pin-btn')).toHaveLength(0);
+      // One badge per card — the disabled branch renders a div, not a button.
+      expect(screen.getAllByText('Not available')).toHaveLength(4);
+      expect(document.querySelector('.workspace-home-user-role')?.className)
+        .toContain('role-badge--default');
+    });
+
+    it('gives a custom role its own badge colour while still denying the cards', async () => {
+      mockRole('custom');
+      mockWorkspaces();
+
+      await renderWithFluent(<WorkspaceHome />);
+
+      await waitFor(() => {
+        expect(document.querySelector('.workspace-home-user-role')?.className)
+          .toContain('role-badge--custom');
+      });
+      expect(document.querySelectorAll('.workspace-card--disabled')).toHaveLength(4);
+    });
+
+    it('pins a card and unpins it again', async () => {
+      mockWorkspaces();
+
+      await renderWithFluent(<WorkspaceHome />);
+      await waitFor(() => {
+        expect(screen.getAllByTestId('workspace-card')).toHaveLength(4);
+      });
+
+      const pin = document.querySelectorAll('.workspace-card-pin-btn')[0] as HTMLButtonElement;
+      expect(pin.getAttribute('aria-pressed')).toBe('false');
+
+      await userEvent.click(pin);
+      expect(pin.getAttribute('aria-pressed')).toBe('true');
+      expect(JSON.parse(localStorage.getItem('workspace-pins:user-1')!)).toContain('restaurant-pos');
+
+      // The second click takes the delete arm — the key has to leave the set
+      // and the stored array, or a card could never be unpinned.
+      await userEvent.click(pin);
+      expect(pin.getAttribute('aria-pressed')).toBe('false');
+      expect(JSON.parse(localStorage.getItem('workspace-pins:user-1')!)).toEqual([]);
+    });
+
+    it('walks the grid with the arrow keys', async () => {
+      mockWorkspaces();
+
+      await renderWithFluent(<WorkspaceHome />);
+      await waitFor(() => {
+        expect(screen.getAllByTestId('workspace-card')).toHaveLength(4);
+      });
+
+      const cards = Array.from(
+        document.querySelectorAll<HTMLButtonElement>('.workspace-card'),
+      );
+      expect(cards).toHaveLength(4);
+      cards[0]!.focus();
+
+      // jsdom reports offsetTop 0 for every card, so the whole strip is one
+      // row: right/left move by one, down/up are refused by the column guard.
+      fireEvent.keyDown(cards[0]!, { key: 'ArrowRight' });
+      expect(document.activeElement).toBe(cards[1]);
+      fireEvent.keyDown(cards[1]!, { key: 'ArrowLeft' });
+      expect(document.activeElement).toBe(cards[0]);
+      fireEvent.keyDown(cards[0]!, { key: 'ArrowDown' });
+      expect(document.activeElement).toBe(cards[0]);
+      fireEvent.keyDown(cards[0]!, { key: 'ArrowUp' });
+      expect(document.activeElement).toBe(cards[0]);
+      fireEvent.keyDown(cards[0]!, { key: 'Home' });
+      expect(document.activeElement).toBe(cards[0]);
+      fireEvent.keyDown(cards[0]!, { key: 'End' });
+      expect(document.activeElement).toBe(cards[3]);
+    });
+
+    // The exit animation defers each navigation by animDuration(150) and
+    // refuses a second one while it is in flight (WorkspaceHome.tsx:517-533),
+    // and the running animation leaves the tree exiting — so each quick card is
+    // driven from its own render rather than three clicks in a row.
+    it('refuses a second navigation while the first is still exiting', async () => {
+      // The exit animation holds one navigation at a time (WorkspaceHome.tsx:517-533).
+      // A double-click — or a click landing on the next card before the 150ms
+      // window closes — must not queue a second workspace switch; the first one
+      // is the operator's intent.
+      mockWorkspaces();
+      await renderWithFluent(<WorkspaceHome />);
+      await waitFor(() => {
+        expect(screen.getAllByTestId('workspace-card')).toHaveLength(4);
+      });
+
+      const cards = Array.from(document.querySelectorAll<HTMLButtonElement>('.workspace-card'));
+      await userEvent.click(cards[0]!);
+      await userEvent.click(cards[1]!);
+
+      await waitFor(() => {
+        expect(mockSetActiveWorkspace).toHaveBeenCalledTimes(1);
+      });
+      expect(mockSetActiveWorkspace).toHaveBeenLastCalledWith('restaurant-pos');
+    });
+
+    it('retires the click ripple on its own timer', async () => {
+      // jsdom never fires animationend, so the 600ms fallback is the only arm
+      // that can run here — and it is the one that matters when a browser drops
+      // the animation event (a card unmounting mid-animation, a background tab).
+      mockWorkspaces();
+      await renderWithFluent(<WorkspaceHome />);
+      await waitFor(() => {
+        expect(screen.getAllByTestId('workspace-card')).toHaveLength(4);
+      });
+
+      const cards = Array.from(document.querySelectorAll<HTMLButtonElement>('.workspace-card'));
+      await userEvent.click(cards[0]!);
+      expect(document.querySelectorAll('.workspace-card-ripple')).toHaveLength(1);
+
+      await waitFor(() => {
+        expect(document.querySelectorAll('.workspace-card-ripple')).toHaveLength(0);
+      }, { timeout: 3000 });
+    });
+
+    it('guards the grid keys: typing, focus outside the grid, focus on a pin, and a second row', async () => {
+      mockWorkspaces();
+      await renderWithFluent(<WorkspaceHome />);
+      await waitFor(() => {
+        expect(screen.getAllByTestId('workspace-card')).toHaveLength(4);
+      });
+
+      const cards = Array.from(document.querySelectorAll<HTMLButtonElement>('.workspace-card'));
+
+      // A digit typed into a field is text, never a workspace shortcut.
+      const input = document.createElement('input');
+      document.body.appendChild(input);
+      input.focus();
+      fireEvent.keyDown(input, { key: '1' });
+      expect(mockSetActiveWorkspace).not.toHaveBeenCalled();
+      input.remove();
+
+      // Arrow keys are the grid's, but only while the grid holds focus.
+      cards[0]!.focus();
+      const outside = screen.getByRole('button', { name: /logout/i });
+      outside.focus();
+      fireEvent.keyDown(outside, { key: 'ArrowRight' });
+      expect(document.activeElement).toBe(outside);
+
+      // The pin button lives INSIDE the grid but is not a card: a walk that
+      // started there has no current card, so the arrow is ignored.
+      const pin = document.querySelectorAll('.workspace-card-pin-btn')[0] as HTMLButtonElement;
+      pin.focus();
+      fireEvent.keyDown(pin, { key: 'ArrowRight' });
+      expect(document.activeElement).toBe(pin);
+
+      // A wrapped grid: two cards share the first row, so down/up jump by the
+      // measured column count instead of the whole strip.
+      Object.defineProperty(cards[2]!, 'offsetTop', { value: 50, configurable: true });
+      cards[0]!.focus();
+      fireEvent.keyDown(cards[0]!, { key: 'ArrowDown' });
+      expect(document.activeElement).toBe(cards[2]);
+      fireEvent.keyDown(cards[2]!, { key: 'ArrowUp' });
+      expect(document.activeElement).toBe(cards[0]);
+    });
+
+    it('opens the retail quick card from the empty state', async () => {
+      mockEmptyWorkspaces();
+      await renderWithFluent(<WorkspaceHome />);
+      await waitFor(() => {
+        expect(screen.getByTestId('workspace-card-quick-retail')).toBeInTheDocument();
+      });
+
+      await userEvent.click(screen.getByTestId('workspace-card-quick-retail'));
+      await waitFor(() => {
+        expect(mockSetActiveWorkspace).toHaveBeenLastCalledWith('store-pos');
+      });
+    });
+
+    it('opens the restaurant quick card from the empty state', async () => {
+      mockEmptyWorkspaces();
+      await renderWithFluent(<WorkspaceHome />);
+      await waitFor(() => {
+        expect(screen.getByTestId('workspace-card-quick-restaurant')).toBeInTheDocument();
+      });
+
+      await userEvent.click(screen.getByTestId('workspace-card-quick-restaurant'));
+      await waitFor(() => {
+        expect(mockSetActiveWorkspace).toHaveBeenLastCalledWith('restaurant-pos');
+      });
+    });
+
+    it('sends the add card to the topology editor, rebinding admin', async () => {
+      // 'topology' is NOT registered in this suite, so handleShortcutNav takes
+      // the workspace-rebind branch: an unregistered route has no
+      // getPage(route)?.fullscreen, which is exactly the deep-link case
+      // (WorkspaceHome.tsx:558-570).
+      mockEmptyWorkspaces();
+      await renderWithFluent(<WorkspaceHome />);
+      await waitFor(() => {
+        expect(screen.getByTestId('workspace-card-add')).toBeInTheDocument();
+      });
+
+      await userEvent.click(screen.getByTestId('workspace-card-add'));
+      await waitFor(() => {
+        expect(window.location.hash).toBe('#/topology');
+        expect(mockSetActiveWorkspace).toHaveBeenLastCalledWith('admin');
+      });
+    });
+  });
 });
