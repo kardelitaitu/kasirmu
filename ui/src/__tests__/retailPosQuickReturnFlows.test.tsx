@@ -1193,3 +1193,33 @@ describe('RetailPosScreen — the manager price override', () => {
     expect(qs('.retail-cart-line')?.textContent).toContain('3.500');
   });
 });
+
+// ── The increment's own stock cap ──────────────────────────────────────
+//
+// WHY THIS CASE EXISTS. `handleIncreaseQty` (RetailPosScreen.tsx:977-1000) has
+// its OWN cap, separate from the one on the add path and separate from the
+// picker's: it sums every other line of the same SKU as well, because the cart
+// can hold two rows of one product. Only the add path and the picker had ever
+// been driven, so the third door into a quantity — the cart's `+` button — could
+// oversell while the other two refused.
+describe('RetailPosScreen — the cart increment', () => {
+  it('refuses an increment that would pass the stock on hand', async () => {
+    await mount();
+    // Aqua 600ml ships with stock_qty 3 in the shared retail fixtures.
+    const tile = screen.getByText('Aqua 600ml').closest('button')!;
+    fireEvent.pointerDown(tile, { pointerType: 'touch', clientX: 20, clientY: 20 });
+    await waitFor(() => expect(qs('.retail-qty-input')).not.toBeNull(), { timeout: 2000 });
+    fireEvent.change(qs<HTMLInputElement>('.retail-qty-input')!, { target: { value: '3' } });
+    fireEvent.click(qs<HTMLElement>('.retail-qty-confirm')!);
+    const qtyValue = () => qs<HTMLElement>('.retail-cart-qty-value');
+    await waitFor(() => expect(qtyValue()!.textContent).toBe('3'));
+
+    // The pair is (decrease, increase); the last one on the line is the `+`.
+    const buttons = document.querySelectorAll<HTMLButtonElement>('.retail-cart-qty-btn');
+    fireEvent.click(buttons[buttons.length - 1]!);
+
+    expect(await screen.findByText('Insufficient stock for Aqua 600ml')).toBeInTheDocument();
+    // The refusal returns before the write: the line stays at the cap.
+    expect(qtyValue()!.textContent).toBe('3');
+  });
+});
