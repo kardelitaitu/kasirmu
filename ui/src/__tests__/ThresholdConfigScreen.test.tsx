@@ -314,6 +314,12 @@ describe('ThresholdConfigScreen — the guards around the writes', () => {
     // The screen cannot read without a token; it stays on its loading region
     // rather than rendering an empty table that would read as "no thresholds".
     expect(screen.getByText(/Loading products/)).toBeInTheDocument();
+    await fireEvent.click(screen.getByText('+ Add Threshold'));
+    // With nothing loaded the dialog still opens, on an EMPTY product list: the
+    // pre-select has to skip rather than reach into an absent first product.
+    await waitFor(() => expect(screen.getByRole('dialog')).toBeInTheDocument());
+    const productSelect = document.querySelector('#dialog-product') as HTMLSelectElement;
+    expect(productSelect.options.length).toBe(0);
   });
 
   it('toasts when the read fails', async () => {
@@ -517,5 +523,36 @@ describe('ThresholdConfigScreen — the guards around the writes', () => {
     await user.click(screen.getByTestId('confirm-dialog-confirm'));
 
     expect(mockDeleteThreshold).not.toHaveBeenCalled();
+  });
+
+  it('edits the global fallback row without inventing a location', async () => {
+    const user = userEvent.setup();
+    await mount();
+
+    const rows = Array.from(document.querySelectorAll('.threshold-table tbody tr'));
+    const globalRow = rows.find((r) => r.textContent?.includes('Global (All Locations)'));
+    expect(globalRow).toBeTruthy();
+    const edit = Array.from(globalRow!.querySelectorAll('button')).find(
+      (b) => b.textContent?.trim() === 'Edit',
+    );
+    await user.click(edit as HTMLElement);
+    await waitFor(() => expect(screen.getByRole('dialog')).toBeInTheDocument());
+
+    // th-2 has no location: the dialog must open on the Global option, not on a
+    // location id picked up from a neighbouring row.
+    expect((document.querySelector('#dialog-location') as HTMLSelectElement).value).toBe('');
+    expect((document.querySelector('#dialog-qty') as HTMLInputElement).value).toBe('5');
+  });
+
+  it('names a row whose product and location are both gone', async () => {
+    mockThresholds.mockResolvedValue([
+      { id: 'th-orphan', product_id: 'GHOST-SKU', location_id: 'loc-gone', threshold: 2, enabled: true, created_at: '', updated_at: '' },
+    ]);
+    await mount();
+
+    // A threshold whose product was deleted still has to be readable — and
+    // deletable — so both sides fall back to a named placeholder.
+    expect(screen.getByText('Unknown Product')).toBeInTheDocument();
+    expect(screen.getByText('Global (All Locations)')).toBeInTheDocument();
   });
 });
