@@ -116,3 +116,47 @@ fn unopenable_lock_paths_report_unusable_not_held() {
     std::fs::write(&blocker, b"not a directory").expect("write blocker file");
     assert_unusable(&blocker.join("kasir.lock"));
 }
+
+/// A lock path that opens but cannot be flocked — a FIFO is the reachable
+/// shape: it opens read-write without blocking, then `flock` refuses with
+/// ENOTSUP. That is Unusable, never Held: Held tells the caller another
+/// process owns the claim and it must stand down quietly, while a lock
+/// location that cannot support locking at all is a broken installation
+/// whose failure must surface. It must also never be acquired — reporting
+/// success without an OS lock would let two processes both believe they
+/// hold the single-consumer claim.
+#[cfg(unix)]
+#[test]
+fn unflockable_lock_path_reports_unusable_not_held() {
+    let dir = scratch();
+    let path = dir.path().join("kasir.lock");
+    let c_path = std::ffi::CString::new(path.as_os_str().as_encoded_bytes())
+        .expect("scratch path has no NUL byte");
+    // SAFETY: c_path is a live NUL-terminated string for the call, and
+    // mkfifo only reads it. The mode is the usual 0o644 subject to umask.
+    let made = unsafe { libc::mkfifo(c_path.as_ptr(), 0o644) };
+    assert_eq!(
+        made,
+        0,
+        "create FIFO lock path: {}",
+        std::io::Error::last_os_error()
+    );
+
+    match try_lock_exclusive(&path) {
+        Err(FileLockError::Unusable(reason)) => {
+            assert!(
+                reason.contains("cannot lock"),
+                "the reason must name the lock failure, got: {reason}"
+            );
+            assert!(
+                reason.contains(&path.display().to_string()),
+                "the reason must name the lock path {}, got: {reason}",
+                path.display()
+            );
+        }
+        Err(FileLockError::Held) => {
+            panic!("an unflockable lock path must not report Held")
+        }
+        Ok(_lock) => panic!("an unflockable lock path must not be acquired"),
+    }
+}

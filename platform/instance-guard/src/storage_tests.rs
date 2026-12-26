@@ -208,3 +208,26 @@ fn storage_low_decision_pins_threshold_boundary_and_fail_open() {
         "current fail-open behaviour: an unmeasurable volume reads as not low"
     );
 }
+
+// A NUL-byte path cannot exist, so without an explicit refusal the
+// nearest-existing-ancestor resolution silently measures a different
+// directory than the caller named — a backup preflight would green-light
+// a volume the write can never reach. The query must refuse, and the
+// refusal is an `Err`, never an `Ok` of zero bytes: zero available reads
+// as a full disk, zero total poisons any ratio a caller computes, and
+// `is_storage_low` fail-open rests on failure arriving as `Err`.
+#[cfg(unix)]
+#[test]
+fn nul_byte_path_is_refused_not_measured_at_an_ancestor() {
+    use std::os::unix::ffi::OsStringExt;
+
+    let path = PathBuf::from(std::ffi::OsString::from_vec(b"/tmp/kasir\0db".to_vec()));
+
+    match get_disk_space(&path) {
+        Err(reason) => assert!(
+            reason.contains("NUL byte"),
+            "the reason must name the NUL byte, got: {reason}"
+        ),
+        Ok(space) => panic!("a NUL-byte path must not report a measurement, got {space:?}"),
+    }
+}
