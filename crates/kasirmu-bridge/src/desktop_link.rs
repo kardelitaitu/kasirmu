@@ -203,6 +203,14 @@ impl LoopbackListener {
         handoff: BrowserHandoff,
         expected_state: &str,
     ) -> Result<Self, BridgeError> {
+        // An empty expected state is no state at all: a callback carrying
+        // `state=` would match it, and any local process that finds the
+        // port could inject a code. Refuse to bind an open door.
+        if expected_state.is_empty() {
+            return Err(BridgeError::Invalid(
+                "the device-link state must not be empty".to_string(),
+            ));
+        }
         let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| {
             BridgeError::Internal(format!("could not bind the loopback listener: {e}"))
         })?;

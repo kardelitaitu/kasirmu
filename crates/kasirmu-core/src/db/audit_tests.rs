@@ -631,6 +631,40 @@ fn count_audit_entries_after_counts_full_table() {
     );
 }
 
+#[test]
+fn count_audit_entries_after_cursor_uses_id_tiebreak_and_skips_review_events() {
+    let conn = fresh();
+    conn.execute_batch(
+        "INSERT INTO audit_log (id, user_id, action, details, outcome, created_at) VALUES
+            ('aud-1', 'user-1', 'sale.create', '{}', 'success', '2025-01-01T12:00:00.000Z'),
+            ('aud-2', 'user-1', 'sale.void', '{}', 'success', '2025-01-01T12:00:00.000Z'),
+            ('aud-3', 'user-1', 'sale.create', '{}', 'success', '2025-01-01T12:00:00.000Z'),
+            ('aud-4', 'user-1', 'audit.review', '{}', 'success', '2025-01-01T13:00:00.000Z'),
+            ('aud-5', 'user-1', 'sale.create', '{}', 'success', '2025-01-01T14:00:00.000Z');",
+    )
+    .unwrap();
+    let s = store(&conn);
+    // Same timestamp as the mark, later id: still unreviewed. The
+    // audit.review meta-event never counts, or zero is unreachable.
+    assert_eq!(
+        s.count_audit_entries_after_cursor("2025-01-01T12:00:00.000Z", "aud-2")
+            .unwrap(),
+        2,
+        "aud-3 (tie-break) and aud-5; aud-4 is the review itself"
+    );
+    assert_eq!(
+        s.count_audit_entries_after_cursor("2025-01-01T14:00:00.000Z", "aud-5")
+            .unwrap(),
+        0
+    );
+    // No-checkpoint form: everything reviewable.
+    assert_eq!(
+        s.count_audit_entries_after_cursor("1970-01-01T00:00:00.000Z", "")
+            .unwrap(),
+        4
+    );
+}
+
 // ── Sensitive-detail sanitisation (AUD-06) ─────────────────────
 
 #[test]

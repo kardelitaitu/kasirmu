@@ -742,3 +742,187 @@ async fn the_handoff_writes_a_self_audit_row_to_the_store_log() {
         );
     }
 }
+
+// ── Slice 22d: security-event doors ─────────────────────────────────
+
+#[tokio::test]
+async fn slice22d_export_security_actor_trim_and_empty_means_all() {
+    // The actor field is a free-text input in the UI: surrounding spaces
+    // are typing, not identity, and a blank field means "all actors"
+    // rather than "the actor named empty-string".
+    let bridge = app_for("user-owner", "role-owner", "premium");
+    let ctx = bridge.ctx();
+    seed_actor_rows(&bridge).await;
+    let spaced =
+        export_security_events_scoped(&ctx, "tok", export_args(Some(" user-owner "), None, None))
+            .await;
+    let blank =
+        export_security_events_scoped(&ctx, "tok", export_args(Some("   "), None, None)).await;
+    let system =
+        export_security_events_scoped(&ctx, "tok", export_args(Some("system "), None, None)).await;
+    if seeded_row_reaches_a_paid_tier() {
+        assert_eq!(spaced.expect("spaced actor").row_count, 2);
+        assert_eq!(
+            blank.expect("blank actor").row_count,
+            3,
+            "login + system failure + logout"
+        );
+        assert_eq!(system.expect("spaced system").row_count, 1);
+    } else {
+        for out in [spaced, blank, system] {
+            assert!(
+                matches!(out, Err(BridgeError::PermissionDenied(_))),
+                "release denies at the tier gate: {out:?}"
+            );
+        }
+        let db = ctx.lock_global().await;
+        let rows = Store::new(&db)
+            .list_audit_entries_export_filtered(
+                Some(SECURITY_ACTIONS),
+                Some(" user-owner "),
+                None,
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+        assert_eq!(rows.len(), 2, "the read trims the actor it is handed");
+    }
+}
+
+#[tokio::test]
+async fn slice22d_security_list_query_wildcards_are_literal() {
+    // The free-text query is a substring search over action/target/user,
+    // not a LIKE pattern the caller controls: % and _ must match
+    // literally or a one-character query dumps the whole trail.
+    let bridge = app_for("user-owner", "role-owner", "premium");
+    let ctx = bridge.ctx();
+    {
+        let db = ctx.lock_global().await;
+        db.execute(
+            "INSERT INTO audit_log (id, user_id, action, target_type, target_id, details, outcome, created_at)
+             VALUES ('aud-pct','user-owner','login','user','100%','{}','success','2026-08-02T00:00:00.000Z'),
+                    ('aud-und','user-owner','logout','user','a_b','{}','failure','2026-08-03T00:00:00.000Z')",
+            [],
+        )
+        .unwrap();
+    }
+    let query = |q: &str| {
+        let ctx = bridge.ctx();
+        let q = q.to_string();
+        async move {
+            list_security_events_scoped(
+                &ctx,
+                "tok",
+                ListSecurityEventsScopedArgs {
+                    limit: 50,
+                    outcome: None,
+                    query: Some(q),
+                    before_created_at: None,
+                    before_id: None,
+                },
+            )
+            .await
+        }
+    };
+    let pct = query("%").await;
+    let und = query("_").await;
+    let by_action = query("logout").await;
+    if seeded_row_reaches_a_paid_tier() {
+        let pct = pct.expect("percent query");
+        assert_eq!(
+            pct.total, 1,
+            "only the row whose target contains a literal %"
+        );
+        assert_eq!(pct.items[0].id, "aud-pct");
+        let und = und.expect("underscore query");
+        assert!(
+            und.items.iter().all(|e| e.id != "aud-pct"),
+            "_ must not act as a single-char wildcard: {:?}",
+            und.items.iter().map(|e| &e.id).collect::<Vec<_>>()
+        );
+        assert!(und.items.iter().any(|e| e.id == "aud-und"));
+        let by_action = by_action.expect("action query");
+        assert_eq!(by_action.total, 1);
+        assert_eq!(by_action.items[0].action, "logout");
+    } else {
+        for out in [pct, und, by_action] {
+            assert!(
+                matches!(out, Err(BridgeError::PermissionDenied(_))),
+                "release denies at the tier gate: {out:?}"
+            );
+        }
+        let db = ctx.lock_global().await;
+        let (items, total, _) = Store::new(&db)
+            .list_security_events(None, Some("%"), None, None, 50)
+            .unwrap();
+        assert_eq!((items.len(), total), (1, 1));
+        assert_eq!(items[0].id, "aud-pct");
+    }
+}
+
+#[tokio::test]
+async fn slice22d_security_broken_global_table_and_inverted_range() {
+    // Inverted day range: a well-formed but empty window exports zero
+    // rows with the header, rather than erroring or wrapping around.
+    let bridge = app_for("user-owner", "role-owner", "premium");
+    let ctx = bridge.ctx();
+    seed_date_rows(&bridge).await;
+    let inverted = export_security_events_scoped(
+        &ctx,
+        "tok",
+        export_args(None, Some("2026-08-06"), Some("2026-08-05")),
+    )
+    .await;
+    if seeded_row_reaches_a_paid_tier() {
+        let inverted = inverted.expect("inverted range is an empty export");
+        assert_eq!(inverted.row_count, 0);
+        assert!(inverted.csv.contains("id,created_at,user_id,action"));
+        assert!(!inverted.csv.contains("aud-d1"));
+    } else {
+        assert!(matches!(inverted, Err(BridgeError::PermissionDenied(_))));
+    }
+
+    // Global audit_log gone: both security doors fault as Db errors in
+    // the paid profile, never as an empty trail.
+    let bridge = app_for("user-owner", "role-owner", "premium");
+    let ctx = bridge.ctx();
+    {
+        let db = ctx.lock_global().await;
+        db.execute_batch("PRAGMA foreign_keys = OFF; DROP TABLE audit_log;")
+            .unwrap();
+    }
+    let page = list_security_events_scoped(&ctx, "tok", args(50)).await;
+    let exported = export_security_events_scoped(&ctx, "tok", export_args(None, None, None)).await;
+    if seeded_row_reaches_a_paid_tier() {
+        for (door, res) in [("list", page.map(|_| ())), ("export", exported.map(|_| ()))] {
+            assert!(
+                matches!(
+                    res,
+                    Err(BridgeError::Core {
+                        sub_kind: kasirmu_core::CoreErrorKind::Db,
+                        ..
+                    })
+                ),
+                "{door} without the global audit_log must fault: {res:?}"
+            );
+        }
+        // No handoff row may be recorded for an export that never read.
+        let (_session, store_conn) = ctx.resolve_scope("tok").unwrap();
+        let store_db = store_conn.lock().unwrap();
+        let rows = Store::new(&store_db)
+            .list_audit_entries_export(None, None)
+            .unwrap();
+        assert!(
+            rows.iter().all(|e| e.action != "system.export"),
+            "a failed security export writes no self-audit row"
+        );
+    } else {
+        for res in [page.map(|_| ()), exported.map(|_| ())] {
+            assert!(
+                matches!(res, Err(BridgeError::PermissionDenied(_))),
+                "release denies at the tier gate: {res:?}"
+            );
+        }
+    }
+}

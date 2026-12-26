@@ -105,8 +105,8 @@ mod production_sql {
     // CONSTANT-SOURCED - the probe owns no copy of these; the product
     // prepares the same text.
     pub(super) use kasirmu_core::db::audit::{
-        AUDIT_ROW_PROBE_SQL, COUNT_AUDIT_ENTRIES_AFTER_SQL, LIST_AUDIT_ENTRIES_SQL,
-        VERIFY_AUDIT_CHAIN_SQL,
+        AUDIT_ROW_PROBE_SQL, COUNT_AUDIT_ENTRIES_AFTER_CURSOR_SQL, COUNT_AUDIT_ENTRIES_AFTER_SQL,
+        LIST_AUDIT_ENTRIES_SQL, VERIFY_AUDIT_CHAIN_SQL,
     };
     pub(super) use kasirmu_core::db::kds::kds_orders::{
         KDS_QUEUE_BASE_SQL, LIST_KDS_ORDERS_BASE_SQL,
@@ -554,6 +554,15 @@ fn probes() -> Vec<Probe> {
             origin: "crates/kasirmu-core/src/db/audit.rs (COUNT_AUDIT_ENTRIES_AFTER_SQL, CONSTANT)",
             sql: COUNT_AUDIT_ENTRIES_AFTER_SQL,
             binds: &["2026-06-01T00:00:00.000Z"],
+            aliases: &[],
+            ctes: &[],
+            assembled_sql: None,
+        },
+        Probe {
+            name: "count_audit_entries_after_cursor",
+            origin: "crates/kasirmu-core/src/db/audit.rs (COUNT_AUDIT_ENTRIES_AFTER_CURSOR_SQL, CONSTANT)",
+            sql: COUNT_AUDIT_ENTRIES_AFTER_CURSOR_SQL,
+            binds: &["2026-06-01T00:00:00.000Z", "aud-1"],
             aliases: &[],
             ctes: &[],
             assembled_sql: None,

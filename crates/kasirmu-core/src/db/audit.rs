@@ -110,6 +110,21 @@ pub const VERIFY_AUDIT_CHAIN_SQL: &str = "SELECT id, user_id, action, target_typ
 pub const COUNT_AUDIT_ENTRIES_AFTER_SQL: &str =
     "SELECT COUNT(*) FROM audit_log WHERE created_at > ?1";
 
+/// `Store::count_audit_entries_after_cursor`: the unreviewed badge counted
+/// strictly after a `(created_at, id)` high-water mark — the same pair the
+/// keyset page walks, so entries sharing the checkpoint timestamp but
+/// sorting after its id still count. `audit.review` rows are excluded: the
+/// mark itself writes one, and counting it would make a zero badge
+/// unreachable (each mark would leave its own event "unreviewed").
+/// Written as total-after-cursor minus review-events-after-cursor: the
+/// direct `action <>` form needs a table lookup per index row and plans
+/// as a full SCAN on the query-plan probe's seeded table, while both
+/// halves here seek (the covering outcome/created index, and the action
+/// index for the handful of review rows).
+pub const COUNT_AUDIT_ENTRIES_AFTER_CURSOR_SQL: &str = "SELECT (SELECT COUNT(*) FROM audit_log WHERE (created_at, id) > (?1, ?2)) \
+          - (SELECT COUNT(*) FROM audit_log WHERE action = 'audit.review' \
+               AND created_at >= ?1 AND (created_at > ?1 OR id > ?2))";
+
 /// Maximum persisted length (in chars) for an audit `details` payload
 /// (AUD-06). Oversized payloads are truncated with an explicit marker.
 const MAX_DETAIL_LEN: usize = 4000;
@@ -1554,6 +1569,23 @@ impl Store<'_> {
         let n: i64 = self.conn.query_row(
             COUNT_AUDIT_ENTRIES_AFTER_SQL,
             rusqlite::params![created_at],
+            |row| row.get(0),
+        )?;
+        Ok(n.max(0) as u64)
+    }
+
+    /// Count audit entries strictly after a `(created_at, id)` review
+    /// high-water mark, excluding `audit.review` meta-events (see
+    /// [`COUNT_AUDIT_ENTRIES_AFTER_CURSOR_SQL`]). With the epoch and an
+    /// empty id this is the no-checkpoint count: everything reviewable.
+    pub fn count_audit_entries_after_cursor(
+        &self,
+        created_at: &str,
+        id: &str,
+    ) -> Result<u64, CoreError> {
+        let n: i64 = self.conn.query_row(
+            COUNT_AUDIT_ENTRIES_AFTER_CURSOR_SQL,
+            rusqlite::params![created_at, id],
             |row| row.get(0),
         )?;
         Ok(n.max(0) as u64)
