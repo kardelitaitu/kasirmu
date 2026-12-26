@@ -1,7 +1,7 @@
 {
  "_generated_by": "scripts/dev/generate-docs-index.mjs",
  "_note": "GENERATED — never hand-edit. Regenerate: node scripts/dev/generate-docs-index.mjs",
- "count": 1037,
+ "count": 1038,
  "docs": [
   {
    "path": "docs/README.md",
@@ -4460,7 +4460,7 @@
    "path": "docs/plans/_active/plan-january-2027-successor.md",
    "class": "in-flight",
    "title": "Plan: January 2027 successor — freeze closed, PP 33/2026 first, Wave 3, ARCH-01",
-   "lines": 167,
+   "lines": 172,
    "headings": [
     "Plan: January 2027 successor — freeze closed, PP 33/2026 first, Wave 3, ARCH-01",
     "1. The freeze is over",
@@ -4471,7 +4471,7 @@
     "6. Carried criteria and open items",
     "7. What this plan does not decide"
    ],
-   "keywords": "acceptance adr close consent floor jan paths purge quiet recorded refund retur run schema slices specta tenant tree v0 work",
+   "keywords": "adr close consent coverage floor jan paths purge quiet recorded refund retur run schema slices specta tenant tree v0 work",
    "token": "plan"
   },
   {
@@ -4512,7 +4512,7 @@
    "path": "docs/plans/_active/todo-audit-and-analytics-deferred-index.md",
    "class": "in-flight",
    "title": "Deferred items index — analytics and UI surfaces pending a human look",
-   "lines": 1943,
+   "lines": 1958,
    "headings": [
     "Deferred items index — analytics and UI surfaces pending a human look",
     "Completed (no longer open)",
@@ -5143,6 +5143,23 @@
    ],
    "keywords": "boot both candidate crypto every fallback kasirmu keychain lanjutkan legacy master must read resume row security static test v1",
    "audited": "2026-10-11",
+   "token": "done-plan"
+  },
+  {
+   "path": "docs/plans/_done/done-plan-coverage-completeness.md",
+   "class": "in-flight",
+   "title": "Plan: Coverage completeness, floors and fresh canonical baseline",
+   "lines": 136,
+   "headings": [
+    "Plan: Coverage completeness, floors and fresh canonical baseline",
+    "Origin",
+    "Phases and what landed",
+    "Phase 0 details — fresh canonical baseline",
+    "Acceptance evidence (2026-12-26)",
+    "Caveats recorded with the measurement",
+    "Follow-ups (outside this plan)"
+   ],
+   "keywords": "both branches cabang crate denominators identical json kasirmu lines measured outlet pair passed run rust snapshot specta test v8 workspace",
    "token": "done-plan"
   },
   {

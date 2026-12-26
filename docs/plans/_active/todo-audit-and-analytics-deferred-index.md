@@ -1940,3 +1940,18 @@ Gates manifest re-count 2026-12-26: 182 rows (section 39 said 179).
   giftcards/kitchen/promotions/purchasing lifecycle stubs), enforced by
   `verify-coverage-floors.py` enumerating the Cargo workspace. Read §50 as the decision
   brief it was, not current state.
+- Phase 0 baseline closed 2026-12-26 (the canonical run that was owed):
+  snapshot `847b991d3`, two sequential
+  `cargo llvm-cov nextest --workspace --all-features --ignore-run-fail`
+  runs with identical denominators 141414 lines: run1 117281 = 82.93%,
+  run2 117213 = 82.89% (regions 81.60% / 81.55%), 38 floors and the 43-package workspace-membership
+  guard (38 floored + 5 `_exemptions`) green; UI pair on snapshot
+  `67f5709eb`: 33259-33268/36564 lines = 90.96-90.98%, 34 area floors
+  green, suite 920 files green. Recorded in
+  `scripts/coverage-floors.json` (`_measured_workspace_2026_12_26`,
+  refreshed `_measured` / `_measured_ui`); plan archived earned as
+  `docs/plans/_done/done-plan-coverage-completeness.md`. Caveat: 15
+  tests failed at the Rust snapshot under nextest retries and
+  `--ignore-run-fail` (listed in the manifest block), and the branch
+  moved during measurement (Rust pinned to `847b991d3`, UI to
+  `67f5709eb`).

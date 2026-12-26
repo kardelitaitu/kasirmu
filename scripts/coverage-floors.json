@@ -1,16 +1,21 @@
 {
   "_comment": "Per-crate Rust line-coverage floors. Read by scripts/verify/verify-coverage-floors.py. See done-todo-codebase-reliability.md P1-2 for why the figure is a ratchet rather than a target.",
   "_measured": {
-    "date": "2026-09-27",
-    "command": "cargo llvm-cov --workspace --all-features --exclude kasirmu-app --exclude kasirmu-mobile --exclude kasirmu-bridge --json --output-path coverage-probe.json",
-    "note": "kasirmu-bridge was excluded because an unrelated uncommitted change in another session had one of its tests failing, and cargo llvm-cov aborts on any failing test. The four crates below are the ones P1-2 names, and none of them is bridge.",
+    "date": "2026-12-26",
+    "command": "cargo llvm-cov nextest --workspace --all-features --ignore-run-fail --json --output-path /tmp/p0-snap-runN.json (two sequential runs on immutable snapshot 847b991d3; fresh PG DB p0_snap_20261226_N and disposable Redis per run; isolated CARGO_TARGET_DIR)",
+    "note": "Phase-0 canonical baseline, recorded in _measured_workspace_2026_12_26. Both runs share identical denominators 141414 lines / 195482 regions: run1 117281/141414 = 82.93% (regions 81.60%), run2 117213/141414 = 82.89% (regions 81.55%; 68 covered lines of nondeterminism in core/crypto). All 38 floors plus the 43-package workspace-membership guard pass in both runs. 15 tests failed under --ignore-run-fail (listed in the block). UI pair at 67f5709eb is recorded in _measured_ui.",
     "measured_line_pct": {
-      "foundation": 99.4,
-      "kasirmu-core": 83.8,
-      "modules-inventory": 78.4,
-      "platform-sync": 68.7
+      "foundation": 99.1,
+      "kasirmu-core": 92.62,
+      "modules-inventory": 92.52,
+      "platform-sync": 90.53
     },
-    "measured_workspace_pct": 73.9
+    "measured_workspace_pct": 82.93,
+    "measured_workspace_pct_run2": 82.89,
+    "measured_workspace_covered_total": {
+      "covered": 117281,
+      "total": 141414
+    }
   },
   "_policy": "Each floor sits 2 percentage points BELOW the measured value. A ratchet, not a target: it freezes the level reached so a regression fires, without demanding work nobody has agreed to fund. Floors are not uniform because the crates are not; phantom-loose floors owe ratcheting measured-minus-2, recorded per _moving_a_floor (platform-sync ratcheted 2026-12-26, see _ratchet_stale_2026_12_26).",
   "_moving_a_floor": "Lowering a floor is the failure this gate exists to catch, so it must be a deliberate, recorded act: change the number here, update _measured with a fresh date and command, and say in the commit message which crate regressed and why the loss is acceptable. Raising a floor is encouraged and needs no justification beyond the measurement.",
@@ -542,18 +547,500 @@
     },
     "caveat": "Per-area floors are graded by scripts/verify/verify-ui-coverage-floors.py (ui_area_floors) against the same coverage-summary.json CI already produces. Small areas make one uncovered line worth more (features/shifts is 211 lines in 2 files; features/stock-transfers 249 lines in 2 files), so a floor red only on a small-denominator move is re-measured before any re-baseline, which stays a recorded act. A new directory under ui/src joins the aggregate only until a prefix is added to ui_area_floors; declared areas may not overlap (loader refusal), and every declared area must match at least one report file."
   },
+  "_measured_workspace_2026_12_26": {
+    "_comment": "Phase 0 canonical baseline, 2026-12-26. Two sequential runs of the canonical workspace command on an immutable snapshot (git archive HEAD), isolated CARGO_TARGET_DIR, fresh PG database per run and disposable Redis; dev profile. Run1 and run2 produced identical line and region denominators and identical per-crate denominators; covered lines differ by 68 (kasirmu-core 67, kasirmu-crypto 1) = 0.04 points, so run1 is 82.93% and run2 82.89%. The verifier on BOTH runs exited 0 against the 38 floors and the 43-package workspace-membership guard (38 floored + 5 reasoned _exemptions).",
+    "date": "2026-12-26",
+    "decision": "Recorded per the Phase-0 acceptance of the coverage plan: the workspace baseline is measured fresh instead of inheriting the stale 2026-09-27 _measured block, and the verifier grades the workspace command the CI job runs.",
+    "method": "git archive HEAD (847b991d3) -> /Volumes/External/kasirmu-p0-snapshot-847b991d31204002e387e23ee19abfd45e8cf666; ui/dist and ui/dist-mobile copied into the snapshot from the checkout (gitignored build assets required by tauri::generate_context!) and ui/node_modules symlinked; snapshot script /tmp/run_p0_snapshot.sh runs, per run n in 1..2: drop/create p0_snap_20261226_$n on 127.0.0.1:15432 via docker exec oz-pg-test-15432 psql -U postgres; OZ_TEST_PG_URL=postgres://postgres:postgres@127.0.0.1:15432/p0_snap_20261226_$n; OZ_TEST_REDIS_URL=redis://127.0.0.1:16379; CARGO_TARGET_DIR=/Volumes/External/cache/cargo-target-p0-snapshot; cargo llvm-cov clean --profraw-only; cargo llvm-cov nextest --workspace --all-features --ignore-run-fail --json --output-path /tmp/p0-snap-run$n.json; cargo-llvm-cov 1.98.1 toolchain, nextest 0.9.152, --all-features, dev profile.",
+    "workspace_snapshot": "847b991d31204002e387e23ee19abfd45e8cf666 (Rust pair; later commits landed on the branch while the run was in flight — see caveats)",
+    "ui_snapshot": "67f5709eb (UI pair; git archive + git init/commit; one commit after the testing lane 63ee704dd pair; includes our c335598c4/e6d4ed478 and the listSalesScoped normalization tests 67f5709eb)",
+    "runs": [
+      {
+        "run": 1,
+        "start_utc": "2026-12-26T12:16:53Z",
+        "exit": 0,
+        "lines_covered": 117281,
+        "lines_total": 141414,
+        "lines_pct": 82.93,
+        "regions_covered": 159508,
+        "regions_total": 195482,
+        "regions_pct": 81.6,
+        "tests": "15864 tests run: 15849 passed, 15 failed, 17 skipped",
+        "failed_tests": [
+          "kasirmu-app commands::registration_gate_tests::drift_pin_debt_ceilings_only_shrink",
+          "kasirmu-app commands::registration_gate_tests::drift_pin_generated_ledger_is_the_sweeps_own_output",
+          "kasirmu-api pg::products::tests::image_refs_globally_visible_tracks_bypass_and_force",
+          "kasirmu-app commands::registration_gate_tests::drift_pin_three_way_partition_is_complete_and_sums",
+          "kasirmu-app::gate_audit tablet_command_census_matches_pin",
+          "kasirmu-app::gate_audit desktop_command_census_matches_pin",
+          "kasirmu-api routes::images::tests::pg_backend_upload_fetch_quota_and_gc",
+          "kasirmu-cli commands::tests::catalog::restore_into_a_fresh_destination_leaves_no_empty_pre_restore_snapshot",
+          "kasirmu-cli commands::tests::catalog::restore_migrates_an_unmigrated_candidate_forward",
+          "kasirmu-cli commands::tests::catalog::restore_over_a_live_destination_keeps_its_pre_restore_snapshot",
+          "kasirmu-cli commands::tests::catalog::restore_removes_wal_sidecars_and_replaces_database",
+          "kasirmu-cli::cli_black_box quiet_suppresses_progress_on_maintenance_lanes",
+          "kasirmu-cloud::bin/kasirmu-cloud db::tests::pg_integration_rls_posture_matches_the_live_server",
+          "kasirmu-mobile commands::picker_ticket::tests::the_session_command_does_not_verify_a_ticket_against_a_defaulted_clock",
+          "platform-sync daemon::daemon_tick::tests::licence_ride_along_records_a_revoked_verdict"
+        ]
+      },
+      {
+        "run": 2,
+        "start_utc": "2026-12-26T12:32:17Z",
+        "exit": 0,
+        "lines_covered": 117213,
+        "lines_total": 141414,
+        "lines_pct": 82.89,
+        "regions_covered": 159412,
+        "regions_total": 195482,
+        "regions_pct": 81.55,
+        "tests": "15864 tests run: 15849 passed, 15 failed, 17 skipped",
+        "failed_tests": [
+          "kasirmu-app commands::registration_gate_tests::drift_pin_debt_ceilings_only_shrink",
+          "kasirmu-app commands::registration_gate_tests::drift_pin_generated_ledger_is_the_sweeps_own_output",
+          "kasirmu-api pg::products::tests::image_refs_globally_visible_tracks_bypass_and_force",
+          "kasirmu-app commands::registration_gate_tests::drift_pin_three_way_partition_is_complete_and_sums",
+          "kasirmu-app::gate_audit tablet_command_census_matches_pin",
+          "kasirmu-app::gate_audit desktop_command_census_matches_pin",
+          "kasirmu-api routes::images::tests::pg_backend_upload_fetch_quota_and_gc",
+          "kasirmu-cli commands::tests::catalog::restore_into_a_fresh_destination_leaves_no_empty_pre_restore_snapshot",
+          "kasirmu-cli commands::tests::catalog::restore_migrates_an_unmigrated_candidate_forward",
+          "kasirmu-cli commands::tests::catalog::restore_over_a_live_destination_keeps_its_pre_restore_snapshot",
+          "kasirmu-cli commands::tests::catalog::restore_removes_wal_sidecars_and_replaces_database",
+          "kasirmu-cli::cli_black_box quiet_suppresses_progress_on_maintenance_lanes",
+          "kasirmu-cloud::bin/kasirmu-cloud db::tests::pg_integration_rls_posture_matches_the_live_server",
+          "kasirmu-mobile commands::picker_ticket::tests::the_session_command_does_not_verify_a_ticket_against_a_defaulted_clock",
+          "platform-sync daemon::daemon_tick::tests::licence_ride_along_records_a_revoked_verdict"
+        ]
+      }
+    ],
+    "identical_denominators": true,
+    "per_crate": {
+      "foundation": {
+        "covered": 2416,
+        "total": 2438,
+        "pct": 99.1,
+        "regions_pct": 98.16,
+        "run2_covered": 2416,
+        "run2_pct": 99.1
+      },
+      "kasirmu-api": {
+        "covered": 7627,
+        "total": 8515,
+        "pct": 89.57,
+        "regions_pct": 86.35,
+        "run2_covered": 7627,
+        "run2_pct": 89.57
+      },
+      "kasirmu-app": {
+        "covered": 1179,
+        "total": 7422,
+        "pct": 15.89,
+        "regions_pct": 18.37,
+        "run2_covered": 1179,
+        "run2_pct": 15.89
+      },
+      "kasirmu-bridge": {
+        "covered": 23347,
+        "total": 24522,
+        "pct": 95.21,
+        "regions_pct": 91.68,
+        "run2_covered": 23347,
+        "run2_pct": 95.21
+      },
+      "kasirmu-cli": {
+        "covered": 4309,
+        "total": 5012,
+        "pct": 85.97,
+        "regions_pct": 82.88,
+        "run2_covered": 4309,
+        "run2_pct": 85.97
+      },
+      "kasirmu-cloud": {
+        "covered": 10373,
+        "total": 11471,
+        "pct": 90.43,
+        "regions_pct": 86.89,
+        "run2_covered": 10373,
+        "run2_pct": 90.43
+      },
+      "kasirmu-core": {
+        "covered": 34159,
+        "total": 36882,
+        "pct": 92.62,
+        "regions_pct": 87.16,
+        "run2_covered": 34092,
+        "run2_pct": 92.44
+      },
+      "kasirmu-crypto": {
+        "covered": 604,
+        "total": 644,
+        "pct": 93.79,
+        "regions_pct": 91.85,
+        "run2_covered": 603,
+        "run2_pct": 93.63
+      },
+      "kasirmu-export": {
+        "covered": 1646,
+        "total": 1815,
+        "pct": 90.69,
+        "regions_pct": 87.2,
+        "run2_covered": 1646,
+        "run2_pct": 90.69
+      },
+      "kasirmu-hal": {
+        "covered": 3396,
+        "total": 3681,
+        "pct": 92.26,
+        "regions_pct": 90.9,
+        "run2_covered": 3396,
+        "run2_pct": 92.26
+      },
+      "kasirmu-lan": {
+        "covered": 2034,
+        "total": 2307,
+        "pct": 88.17,
+        "regions_pct": 85.61,
+        "run2_covered": 2034,
+        "run2_pct": 88.17
+      },
+      "kasirmu-license": {
+        "covered": 899,
+        "total": 948,
+        "pct": 94.83,
+        "regions_pct": 95.1,
+        "run2_covered": 899,
+        "run2_pct": 94.83
+      },
+      "kasirmu-local-api": {
+        "covered": 579,
+        "total": 636,
+        "pct": 91.04,
+        "regions_pct": 85.94,
+        "run2_covered": 579,
+        "run2_pct": 91.04
+      },
+      "kasirmu-logging": {
+        "covered": 576,
+        "total": 620,
+        "pct": 92.9,
+        "regions_pct": 90.07,
+        "run2_covered": 576,
+        "run2_pct": 92.9
+      },
+      "kasirmu-lua": {
+        "covered": 607,
+        "total": 660,
+        "pct": 91.97,
+        "regions_pct": 87.55,
+        "run2_covered": 607,
+        "run2_pct": 91.97
+      },
+      "kasirmu-media": {
+        "covered": 444,
+        "total": 451,
+        "pct": 98.45,
+        "regions_pct": 97.81,
+        "run2_covered": 444,
+        "run2_pct": 98.45
+      },
+      "kasirmu-mobile": {
+        "covered": 3569,
+        "total": 8245,
+        "pct": 43.29,
+        "regions_pct": 42.92,
+        "run2_covered": 3569,
+        "run2_pct": 43.29
+      },
+      "kasirmu-notification": {
+        "covered": 985,
+        "total": 1027,
+        "pct": 95.91,
+        "regions_pct": 95.1,
+        "run2_covered": 985,
+        "run2_pct": 95.91
+      },
+      "kasirmu-payment": {
+        "covered": 1444,
+        "total": 1526,
+        "pct": 94.63,
+        "regions_pct": 93.77,
+        "run2_covered": 1444,
+        "run2_pct": 94.63
+      },
+      "kasirmu-plugin": {
+        "covered": 1595,
+        "total": 1765,
+        "pct": 90.37,
+        "regions_pct": 89.9,
+        "run2_covered": 1595,
+        "run2_pct": 90.37
+      },
+      "kasirmu-reporting": {
+        "covered": 261,
+        "total": 269,
+        "pct": 97.03,
+        "regions_pct": 90.36,
+        "run2_covered": 261,
+        "run2_pct": 97.03
+      },
+      "kasirmu-security": {
+        "covered": 449,
+        "total": 488,
+        "pct": 92.01,
+        "regions_pct": 91.4,
+        "run2_covered": 449,
+        "run2_pct": 92.01
+      },
+      "modules-crm": {
+        "covered": 90,
+        "total": 95,
+        "pct": 94.74,
+        "regions_pct": 86.84,
+        "run2_covered": 90,
+        "run2_pct": 94.74
+      },
+      "modules-currency": {
+        "covered": 402,
+        "total": 414,
+        "pct": 97.1,
+        "regions_pct": 83.74,
+        "run2_covered": 402,
+        "run2_pct": 97.1
+      },
+      "modules-inventory": {
+        "covered": 198,
+        "total": 214,
+        "pct": 92.52,
+        "regions_pct": 87.93,
+        "run2_covered": 198,
+        "run2_pct": 92.52
+      },
+      "modules-loyalty": {
+        "covered": 95,
+        "total": 100,
+        "pct": 95.0,
+        "regions_pct": 81.68,
+        "run2_covered": 95,
+        "run2_pct": 95.0
+      },
+      "modules-reporting": {
+        "covered": 21,
+        "total": 24,
+        "pct": 87.5,
+        "regions_pct": 87.5,
+        "run2_covered": 21,
+        "run2_pct": 87.5
+      },
+      "modules-sales": {
+        "covered": 284,
+        "total": 299,
+        "pct": 94.98,
+        "regions_pct": 87.65,
+        "run2_covered": 284,
+        "run2_pct": 94.98
+      },
+      "modules-settings": {
+        "covered": 96,
+        "total": 106,
+        "pct": 90.57,
+        "regions_pct": 91.27,
+        "run2_covered": 96,
+        "run2_pct": 90.57
+      },
+      "modules-staff": {
+        "covered": 73,
+        "total": 78,
+        "pct": 93.59,
+        "regions_pct": 82.88,
+        "run2_covered": 73,
+        "run2_pct": 93.59
+      },
+      "modules-tax": {
+        "covered": 73,
+        "total": 78,
+        "pct": 93.59,
+        "regions_pct": 82.73,
+        "run2_covered": 73,
+        "run2_pct": 93.59
+      },
+      "modules-terminal": {
+        "covered": 55,
+        "total": 59,
+        "pct": 93.22,
+        "regions_pct": 83.12,
+        "run2_covered": 55,
+        "run2_pct": 93.22
+      },
+      "platform-core": {
+        "covered": 3435,
+        "total": 3636,
+        "pct": 94.47,
+        "regions_pct": 90.98,
+        "run2_covered": 3435,
+        "run2_pct": 94.47
+      },
+      "platform-instance-guard": {
+        "covered": 77,
+        "total": 81,
+        "pct": 95.06,
+        "regions_pct": 94.34,
+        "run2_covered": 77,
+        "run2_pct": 95.06
+      },
+      "platform-kernel": {
+        "covered": 730,
+        "total": 762,
+        "pct": 95.8,
+        "regions_pct": 96.15,
+        "run2_covered": 730,
+        "run2_pct": 95.8
+      },
+      "platform-startup": {
+        "covered": 1013,
+        "total": 1051,
+        "pct": 96.38,
+        "regions_pct": 94.33,
+        "run2_covered": 1013,
+        "run2_pct": 96.38
+      },
+      "platform-sync": {
+        "covered": 6077,
+        "total": 6713,
+        "pct": 90.53,
+        "regions_pct": 89.19,
+        "run2_covered": 6077,
+        "run2_pct": 90.53
+      },
+      "qris-core": {
+        "covered": 1621,
+        "total": 1740,
+        "pct": 93.16,
+        "regions_pct": 88.2,
+        "run2_covered": 1621,
+        "run2_pct": 93.16
+      }
+    },
+    "verifier": "python3.12 scripts/verify/verify-coverage-floors.py --json /tmp/p0-snap-run1.json -> exit 0; same on run2 (/tmp/p0-snap-verify1.log, /tmp/p0-snap-verify2.log). Covers 38 floors and the workspace-membership guard over 43 packages (38 floored + 5 reasoned exemptions); both runs pass all floors despite the 68-line covered jitter.",
+    "ui_pair": {
+      "snapshot": "67f5709eb",
+      "run1": {
+        "pct": {
+          "lines": 90.96,
+          "statements": 88.36,
+          "functions": 86.88,
+          "branches": 80.94
+        },
+        "covered_total": {
+          "lines": [
+            33259,
+            36564
+          ],
+          "statements": [
+            36907,
+            41768
+          ],
+          "functions": [
+            9618,
+            11070
+          ],
+          "branches": [
+            23829,
+            29440
+          ]
+        }
+      },
+      "run2": {
+        "pct": {
+          "lines": 90.98,
+          "statements": 88.39,
+          "functions": 86.93,
+          "branches": 80.99
+        },
+        "covered_total": {
+          "lines": [
+            33268,
+            36564
+          ],
+          "statements": [
+            36919,
+            41768
+          ],
+          "functions": [
+            9624,
+            11070
+          ],
+          "branches": [
+            23845,
+            29440
+          ]
+        }
+      },
+      "test_result": "920 test files passed (920); 14190 passed | 3 skipped | 1 todo (14194); exit 0 in both runs",
+      "verifier": "python3.12 scripts/verify/verify-ui-coverage-floors.py --summary /tmp/p0-ui2-summary1.json -> exit 0 (4 aggregate + 34 area floors); same on run2"
+    },
+    "caveats": "15 tests failed at the Rust snapshot under nextest retries (count=2) and --ignore-run-fail; they are listed per run in failed_tests (in-flight app/cli/api/cloud/mobile/sync failures at 847b991d3, no coverage effect because --ignore-run-fail still writes the report). Covered-line counts jitter by 68 units between identical runs (kasirmu-core 67, kasirmu-crypto 1; 0.04 points), the same nondeterminism documented for the UI v8 counters; denominators are identical and every floor passes in both runs. The branch moved during measurement: after 847b991d3 the Rust-visible commits 4a41af017 (lan.peer security events), 793946637 (image-push writer guard) and others landed, and the UI pair was taken at 67f5709eb; the canonical workspace pair is pinned to 847b991d3 and the UI pair to 67f5709eb. The snapshot has no .git; the UI snapshot was git-inited before measurement because build-id.node.ts falls back to \"unknown\" otherwise (three footer suites fail). Floors were raised by the testing lane in _ratchet_ui_2026_12_26_round3 (lines 88.9 / statements 86.3 / functions 84.8 / branches 78.9) while this pair ran; both UI verifier runs pass against those floors."
+  },
   "_measured_ui": {
     "date": "2026-12-26",
-    "command": "git archive HEAD (511cad187) -> /tmp/kasirmu-head-20261226 + git init, then cd ui && npx vitest run --coverage  (vitest v8 -> coverage/ui/coverage-summary.json)",
+    "command": "git archive HEAD (67f5709eb) -> /Volumes/External/kasirmu-p0-ui-snapshot-67f5709eb + git init/commit so ui/src/build-id.node.ts sees a real sha; ui/node_modules symlinked to the checkout; cd ui && npm run test:coverage -- --coverage.reportOnFailure  (twice, 2026-12-26T12:28:19Z-12:34:40Z; vitest 4.1.10 v8 -> coverage/ui/coverage-summary.json)",
     "measured_pct": {
-      "lines": 89.3,
-      "statements": 86.66,
-      "functions": 84.83,
-      "branches": 79.4
+      "lines": 90.96,
+      "statements": 88.36,
+      "functions": 86.88,
+      "branches": 80.94
     },
-    "files_measured": 715,
-    "independent_confirmation": "Second, independent pair on 2026-12-26 at HEAD 511cad187, run by the testing lane over an immutable 'git archive HEAD' snapshot (/tmp/kasirmu-head-20261226, re-inited as its own repo so ui/src/build-id.node.ts computes a sha; node_modules symlinked). Both runs green: 910 files, 14010 passed / 3 skipped / 1 todo, exit 0, with identical denominators to the pair recorded in _ratchet_ui_areas_2026_12_26 (lines 32604/36509, statements 36153/41714, functions 9381/11058) and the same 2-unit branch jitter (23354 vs 23352 of 29409). The ratchet itself is recorded there; this line records only that the numbers reproduce on a different tree state and that HEAD was green when they were taken.",
-    "stability": "Two consecutive runs on 2026-10-28 produced identical percentages in all four metrics (delta 0.00), so a two-point floor cannot fire on run-to-run noise.",
+    "covered_total": {
+      "lines": [
+        33259,
+        36564
+      ],
+      "statements": [
+        36907,
+        41768
+      ],
+      "functions": [
+        9618,
+        11070
+      ],
+      "branches": [
+        23829,
+        29440
+      ]
+    },
+    "files_measured": 717,
+    "pair": {
+      "run2_measured_pct": {
+        "lines": 90.98,
+        "statements": 88.39,
+        "functions": 86.93,
+        "branches": 80.99
+      },
+      "run2_covered_total": {
+        "lines": [
+          33268,
+          36564
+        ],
+        "statements": [
+          36919,
+          41768
+        ],
+        "functions": [
+          9624,
+          11070
+        ],
+        "branches": [
+          23845,
+          29440
+        ]
+      },
+      "denominators_identical": true,
+      "note": "Two consecutive full runs on the same snapshot: identical line/statement/function/branch denominators (36564 / 41768 / 11070 / 29440); covered units vary by 9 lines, 12 statements, 6 functions and 16 branches (v8-remapped counters jitter), below 0.06 points and far inside the 2-point floor margin."
+    },
+    "test_result": "920 test files passed (920); 14190 passed | 3 skipped | 1 todo (14194); exit 0 in both runs",
+    "verifier": "python3.12 scripts/verify/verify-ui-coverage-floors.py --summary /tmp/p0-ui2-summary1.json -> exit 0 (4 aggregate + 34 area floors); same on run2",
+    "independent_confirmation": "Earlier pair at HEAD 63ee704dd by the testing lane (see _ratchet_ui_2026_12_26_round3) measured 90.96 / 88.36 / 86.88 / 80.90 on the same denominators; this pair at 67f5709eb (one commit later, adding listSalesScoped normalization tests) reproduces 90.96-90.98 / 88.36-88.39 / 86.88-86.93 / 80.94-80.99 with a green suite.",
+    "stability": "Two consecutive runs on 2026-12-26 produced identical denominators and covered units within 9 lines / 10 statements / 3 functions / 18 branches; the old 2026-10-28 pair produced identical percentages because the suite was smaller.",
     "supersedes": "docs/records/benchmarks/coverage-report-2026-07-20.md set Lines >= 50%, Branches >= 40%, Functions >= 50%. Nothing enforced them and the code has since reached 85.65 / 75.77 / 79.29, so those numbers could never fire. They are replaced by this ratchet, not merely raised.",
     "excludes": "dev-mock/** (a fake backend, excluded the same way check-hardcoded-copy.py, check-testid.mjs, census-orphan-modules.py and classify-finding-reachability.py already exclude it). Before the exclusion on the same day the aggregate was 85.65 / 83.19 / 79.29 / 75.77 over 728 files; dev-mock was 1,126 of 36,034 counted lines at 52.84% covered."
   },
