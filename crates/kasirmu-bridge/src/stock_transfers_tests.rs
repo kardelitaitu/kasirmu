@@ -1159,9 +1159,9 @@ async fn stk15_pending_status_and_duplicate_receive_lines() {
     assert_eq!(sent.status, "in_transit");
     assert_eq!(stk15_stock_at(&tb, "loc-stk15-a"), 13);
 
-    // An unknown received line id refuses and changes nothing. Shipped
-    // classification is Core/Db (the raw no-rows error), pinned as-is;
-    // a named NotFound would be the friendlier contract.
+    // An unknown received line id refuses and changes nothing, classified
+    // as Core/NotFound (slice 18d): a ghost line is a missing resource,
+    // not a database failure.
     stk15_assert_core_kind(
         receive_stock_transfer_scoped(
             &ctx,
@@ -1173,7 +1173,7 @@ async fn stk15_pending_status_and_duplicate_receive_lines() {
             }],
         )
         .await,
-        kasirmu_core::CoreErrorKind::Db,
+        kasirmu_core::CoreErrorKind::NotFound,
         "receive unknown line",
     );
     assert_eq!(stk15_stock_at(&tb, "loc-stk15-b"), 0);
@@ -1208,4 +1208,701 @@ async fn stk15_pending_status_and_duplicate_receive_lines() {
     .unwrap();
     assert_eq!(partial.status, "received_partial");
     assert_eq!(stk15_stock_at(&tb, "loc-stk15-b"), 3);
+}
+
+// ── stk18d: transit grouping, foreign lines, cross-store writes ─────
+//
+// Complementary to the lifecycle/refusal pins: these target the seams a
+// single-transfer happy path cannot see — lines grouped onto the right
+// transfer in the batch transit audit, a receive payload naming another
+// transfer's line, duplicate entries in one receive payload, write doors
+// reached from a different store's session, a multi-line partial receive,
+// and both terminal ids persisting through create.
+
+/// Seed the `store-pin` DB `token_granting` resolves to: two active
+/// locations and two products with 30 units each at the source.
+fn stk18d_seed_store(tb: &TestBridge) {
+    let conn = tb.db_manager().open_store("store-pin").unwrap();
+    let db = conn.lock().unwrap();
+    db.execute_batch(
+        "INSERT INTO inventory_locations (id, name, type, is_active) VALUES
+            ('loc-18d-src', 'Stk18d Source', 'store', 1),
+            ('loc-18d-dst', 'Stk18d Destination', 'store', 1);
+         INSERT INTO products (id, sku, name, price_minor, currency) VALUES
+            ('p-18d-a', 'SKU-18D-A', 'Stk18d Alpha', 1000, 'IDR'),
+            ('p-18d-b', 'SKU-18D-B', 'Stk18d Beta', 2000, 'IDR');
+         INSERT INTO inventory (product_id, qty, updated_at) VALUES
+            ('p-18d-a', 30, '2026-07-31T00:00:00.000Z'),
+            ('p-18d-b', 30, '2026-07-31T00:00:00.000Z');
+         INSERT INTO stock_summary (item_id, location_id, qty, updated_at) VALUES
+            ('p-18d-a', 'loc-18d-src', 30, '2026-07-31T00:00:00.000Z'),
+            ('p-18d-b', 'loc-18d-src', 30, '2026-07-31T00:00:00.000Z');",
+    )
+    .unwrap();
+}
+
+fn stk18d_line(sku: &str, qty: i64) -> StockTransferLine {
+    StockTransferLine {
+        id: String::new(),
+        transfer_id: String::new(),
+        sku: sku.into(),
+        product_name: format!("Stk18d {sku}"),
+        qty,
+        received_qty: 0,
+    }
+}
+
+fn stk18d_stock_at(tb: &TestBridge, product_id: &str, location_id: &str) -> i64 {
+    let conn = tb.db_manager().open_store("store-pin").unwrap();
+    let db = conn.lock().unwrap();
+    db.query_row(
+        "SELECT COALESCE((SELECT qty FROM stock_summary
+                          WHERE item_id = ?1 AND location_id = ?2), 0)",
+        rusqlite::params![product_id, location_id],
+        |r| r.get(0),
+    )
+    .unwrap()
+}
+
+fn stk18d_assert_core_kind<T: std::fmt::Debug>(
+    result: Result<T, BridgeError>,
+    kind: kasirmu_core::CoreErrorKind,
+    what: &str,
+) {
+    assert!(
+        matches!(&result, Err(BridgeError::Core { sub_kind, .. })
+            if std::mem::discriminant(sub_kind) == std::mem::discriminant(&kind)),
+        "{what} must refuse as Core/{kind:?}, got: {result:?}"
+    );
+}
+
+async fn stk18d_create(
+    ctx: &BridgeCtx<'_>,
+    token: &str,
+    notes: &str,
+    lines: &[StockTransferLine],
+) -> StockTransfer {
+    create_stock_transfer_scoped(
+        ctx,
+        token,
+        Some("loc-18d-src"),
+        Some("loc-18d-dst"),
+        None,
+        None,
+        notes,
+        lines,
+    )
+    .await
+    .unwrap()
+}
+
+async fn stk18d_only_line_id(ctx: &BridgeCtx<'_>, token: &str, transfer_id: &str) -> String {
+    let lines = get_stock_transfer_lines_scoped(ctx, token, transfer_id)
+        .await
+        .unwrap();
+    assert_eq!(lines.len(), 1, "expected exactly one line");
+    lines[0].id.clone()
+}
+
+/// The transit audit is a batch read: two in-transit transfers must come
+/// back with their OWN lines grouped on, and draft / partially received /
+/// received / cancelled transfers must not leak into it. A status-string
+/// or grouping slip here shows the audit screen another transfer's stock.
+#[tokio::test]
+async fn stk18d_transit_audit_groups_lines_and_excludes_other_statuses() {
+    let tb = TestBridge::new();
+    stk18d_seed_store(&tb);
+    let token = tb
+        .token_granting(kasirmu_core::permissions::INVENTORY_TRANSFER)
+        .await;
+    let ctx = tb.ctx();
+
+    let _draft = stk18d_create(&ctx, &token, "draft", &[stk18d_line("SKU-18D-A", 2)]).await;
+
+    let transit_one = stk18d_create(
+        &ctx,
+        &token,
+        "transit one",
+        &[stk18d_line("SKU-18D-A", 3), stk18d_line("SKU-18D-B", 4)],
+    )
+    .await;
+    send_stock_transfer_scoped(&ctx, &token, &transit_one.id)
+        .await
+        .unwrap();
+
+    let transit_two =
+        stk18d_create(&ctx, &token, "transit two", &[stk18d_line("SKU-18D-A", 5)]).await;
+    send_stock_transfer_scoped(&ctx, &token, &transit_two.id)
+        .await
+        .unwrap();
+
+    let partial = stk18d_create(&ctx, &token, "partial", &[stk18d_line("SKU-18D-A", 6)]).await;
+    send_stock_transfer_scoped(&ctx, &token, &partial.id)
+        .await
+        .unwrap();
+    let partial_line = stk18d_only_line_id(&ctx, &token, &partial.id).await;
+    receive_stock_transfer_scoped(
+        &ctx,
+        &token,
+        &partial.id,
+        &[ReceivedLineInput {
+            line_id: partial_line,
+            received_qty: 2,
+        }],
+    )
+    .await
+    .unwrap();
+
+    let received = stk18d_create(&ctx, &token, "received", &[stk18d_line("SKU-18D-B", 2)]).await;
+    send_stock_transfer_scoped(&ctx, &token, &received.id)
+        .await
+        .unwrap();
+    let received_line = stk18d_only_line_id(&ctx, &token, &received.id).await;
+    receive_stock_transfer_scoped(
+        &ctx,
+        &token,
+        &received.id,
+        &[ReceivedLineInput {
+            line_id: received_line,
+            received_qty: 2,
+        }],
+    )
+    .await
+    .unwrap();
+
+    let cancelled = stk18d_create(&ctx, &token, "cancelled", &[stk18d_line("SKU-18D-A", 1)]).await;
+    cancel_stock_transfer_scoped(&ctx, &token, &cancelled.id)
+        .await
+        .unwrap();
+
+    assert_eq!(
+        list_stock_transfers_scoped(&ctx, &token)
+            .await
+            .unwrap()
+            .len(),
+        6,
+        "all six transfers exist; only the audit filter may narrow them"
+    );
+
+    let audit = list_in_transit_transfers_scoped(&ctx, &token)
+        .await
+        .unwrap();
+    let mut audit_ids: Vec<&str> = audit.iter().map(|t| t.transfer.id.as_str()).collect();
+    audit_ids.sort_unstable();
+    let mut expected_ids = vec![transit_one.id.as_str(), transit_two.id.as_str()];
+    expected_ids.sort_unstable();
+    assert_eq!(
+        audit_ids, expected_ids,
+        "the audit must list exactly the in-transit transfers"
+    );
+
+    for entry in &audit {
+        assert_eq!(entry.transfer.status, "in_transit");
+        assert!(
+            entry
+                .lines
+                .iter()
+                .all(|line| line.transfer_id == entry.transfer.id),
+            "every grouped line must belong to its transfer"
+        );
+        let mut sku_qty: Vec<(&str, i64)> = entry
+            .lines
+            .iter()
+            .map(|line| (line.sku.as_str(), line.qty))
+            .collect();
+        sku_qty.sort_unstable();
+        if entry.transfer.id == transit_one.id {
+            assert_eq!(sku_qty, vec![("SKU-18D-A", 3), ("SKU-18D-B", 4)]);
+        } else {
+            assert_eq!(sku_qty, vec![("SKU-18D-A", 5)]);
+        }
+    }
+}
+
+/// A receive payload naming ANOTHER transfer's line (or a ghost line) is
+/// a client addressing error, not a database fault: it must refuse as
+/// NotFound — the classification `remove_transfer_line` already gives a
+/// missing line — and the valid line ahead of it in the same payload
+/// must not be credited, claimed, or marked received.
+#[tokio::test]
+async fn stk18d_receive_foreign_or_ghost_line_refuses_atomically_as_not_found() {
+    let tb = TestBridge::new();
+    stk18d_seed_store(&tb);
+    let token = tb
+        .token_granting(kasirmu_core::permissions::INVENTORY_TRANSFER)
+        .await;
+    let ctx = tb.ctx();
+
+    let mine = stk18d_create(&ctx, &token, "mine", &[stk18d_line("SKU-18D-A", 6)]).await;
+    send_stock_transfer_scoped(&ctx, &token, &mine.id)
+        .await
+        .unwrap();
+    let mine_line = stk18d_only_line_id(&ctx, &token, &mine.id).await;
+
+    let other = stk18d_create(&ctx, &token, "other", &[stk18d_line("SKU-18D-A", 4)]).await;
+    send_stock_transfer_scoped(&ctx, &token, &other.id)
+        .await
+        .unwrap();
+    let other_line = stk18d_only_line_id(&ctx, &token, &other.id).await;
+
+    stk18d_assert_core_kind(
+        receive_stock_transfer_scoped(
+            &ctx,
+            &token,
+            &mine.id,
+            &[
+                ReceivedLineInput {
+                    line_id: mine_line.clone(),
+                    received_qty: 6,
+                },
+                ReceivedLineInput {
+                    line_id: other_line,
+                    received_qty: 4,
+                },
+            ],
+        )
+        .await,
+        kasirmu_core::CoreErrorKind::NotFound,
+        "receive naming another transfer's line",
+    );
+    stk18d_assert_core_kind(
+        receive_stock_transfer_scoped(
+            &ctx,
+            &token,
+            &mine.id,
+            &[ReceivedLineInput {
+                line_id: "line-18d-ghost".into(),
+                received_qty: 1,
+            }],
+        )
+        .await,
+        kasirmu_core::CoreErrorKind::NotFound,
+        "receive naming a ghost line",
+    );
+
+    assert_eq!(
+        stk18d_stock_at(&tb, "p-18d-a", "loc-18d-dst"),
+        0,
+        "a refused receive must credit nothing, valid first line included"
+    );
+    let after = get_stock_transfer_scoped(&ctx, &token, &mine.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(after.transfer.status, "in_transit");
+    assert!(after.transfer.received_by.is_none());
+    assert_eq!(after.lines[0].received_qty, 0);
+
+    // The refusal left the transfer receivable, not half-claimed.
+    let received = receive_stock_transfer_scoped(
+        &ctx,
+        &token,
+        &mine.id,
+        &[ReceivedLineInput {
+            line_id: mine_line,
+            received_qty: 6,
+        }],
+    )
+    .await
+    .unwrap();
+    assert_eq!(received.status, "received");
+    assert_eq!(stk18d_stock_at(&tb, "p-18d-a", "loc-18d-dst"), 6);
+}
+
+/// Duplicate entries for one line in a single receive payload are
+/// cumulative totals, not additive credits: `[2, 2]` credits 2, and a
+/// later `[4, 6]` credits the 2+2 delta to reach the ordered 6 exactly.
+#[tokio::test]
+async fn stk18d_receive_duplicate_line_entries_credit_delta_once() {
+    let tb = TestBridge::new();
+    stk18d_seed_store(&tb);
+    let token = tb
+        .token_granting(kasirmu_core::permissions::INVENTORY_TRANSFER)
+        .await;
+    let ctx = tb.ctx();
+
+    let transfer = stk18d_create(&ctx, &token, "dup", &[stk18d_line("SKU-18D-A", 6)]).await;
+    send_stock_transfer_scoped(&ctx, &token, &transfer.id)
+        .await
+        .unwrap();
+    let line_id = stk18d_only_line_id(&ctx, &token, &transfer.id).await;
+
+    let partial = receive_stock_transfer_scoped(
+        &ctx,
+        &token,
+        &transfer.id,
+        &[
+            ReceivedLineInput {
+                line_id: line_id.clone(),
+                received_qty: 2,
+            },
+            ReceivedLineInput {
+                line_id: line_id.clone(),
+                received_qty: 2,
+            },
+        ],
+    )
+    .await
+    .unwrap();
+    assert_eq!(partial.status, "received_partial");
+    assert_eq!(
+        stk18d_stock_at(&tb, "p-18d-a", "loc-18d-dst"),
+        2,
+        "the same cumulative total twice must credit once"
+    );
+
+    let received = receive_stock_transfer_scoped(
+        &ctx,
+        &token,
+        &transfer.id,
+        &[
+            ReceivedLineInput {
+                line_id: line_id.clone(),
+                received_qty: 4,
+            },
+            ReceivedLineInput {
+                line_id,
+                received_qty: 6,
+            },
+        ],
+    )
+    .await
+    .unwrap();
+    assert_eq!(received.status, "received");
+    assert_eq!(
+        stk18d_stock_at(&tb, "p-18d-a", "loc-18d-dst"),
+        6,
+        "increasing duplicates credit only each step's delta"
+    );
+}
+
+/// Store isolation on the WRITE doors: a session for store B naming
+/// store A's transfer/line/location ids must meet the same refusals as
+/// ghost ids, and store A's draft must survive untouched. Read isolation
+/// alone would still let a cross-store send/cancel move A's stock.
+#[tokio::test]
+async fn stk18d_cross_store_write_doors_cannot_touch_other_store_transfer() {
+    let global = crate::testing::temp_conn();
+    seed_identity(&global, "transfer-owner", "role-owner");
+    let bridge = TestBridge::new().with_conn(global);
+    for (token, store_id) in [("stk18d-a-token", "store-a"), ("stk18d-b-token", "store-b")] {
+        bridge.sessions().write().unwrap().insert(
+            token.into(),
+            SessionContext::new(
+                "transfer-owner".into(),
+                "role-owner".into(),
+                "terminal-1".into(),
+                store_id.into(),
+                "instance-1".into(),
+                "pos".into(),
+                None,
+                0,
+            ),
+        );
+    }
+    let ctx = bridge.ctx();
+
+    // Locations exist only in store A's database.
+    {
+        let (_, conn) = ctx.resolve_scope("stk18d-a-token").unwrap();
+        let db = conn.lock().unwrap();
+        db.execute_batch(
+            "INSERT INTO inventory_locations (id, name, type, is_active) VALUES
+                ('loc-18d-a1', 'A One', 'store', 1),
+                ('loc-18d-a2', 'A Two', 'store', 1);",
+        )
+        .unwrap();
+    }
+
+    let transfer = create_stock_transfer_scoped(
+        &ctx,
+        "stk18d-a-token",
+        Some("loc-18d-a1"),
+        Some("loc-18d-a2"),
+        None,
+        None,
+        "store A draft",
+        &[stk18d_line("SKU-18D-A", 2)],
+    )
+    .await
+    .unwrap();
+    let line_id = stk18d_only_line_id(&ctx, "stk18d-a-token", &transfer.id).await;
+
+    // Reads from B see nothing.
+    assert!(
+        get_stock_transfer_scoped(&ctx, "stk18d-b-token", &transfer.id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        get_stock_transfer_lines_scoped(&ctx, "stk18d-b-token", &transfer.id)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        list_in_transit_transfers_scoped(&ctx, "stk18d-b-token")
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    // Writes from B refuse as NotFound, exactly like ghost ids.
+    stk18d_assert_core_kind(
+        add_stock_transfer_line_scoped(&ctx, "stk18d-b-token", &transfer.id, "SKU-18D-A", "W", 1)
+            .await,
+        kasirmu_core::CoreErrorKind::NotFound,
+        "cross-store add line",
+    );
+    stk18d_assert_core_kind(
+        remove_stock_transfer_line_scoped(&ctx, "stk18d-b-token", &line_id).await,
+        kasirmu_core::CoreErrorKind::NotFound,
+        "cross-store remove line",
+    );
+    stk18d_assert_core_kind(
+        send_stock_transfer_scoped(&ctx, "stk18d-b-token", &transfer.id).await,
+        kasirmu_core::CoreErrorKind::NotFound,
+        "cross-store send",
+    );
+    stk18d_assert_core_kind(
+        receive_stock_transfer_scoped(
+            &ctx,
+            "stk18d-b-token",
+            &transfer.id,
+            &[ReceivedLineInput {
+                line_id: line_id.clone(),
+                received_qty: 2,
+            }],
+        )
+        .await,
+        kasirmu_core::CoreErrorKind::NotFound,
+        "cross-store receive",
+    );
+    stk18d_assert_core_kind(
+        cancel_stock_transfer_scoped(&ctx, "stk18d-b-token", &transfer.id).await,
+        kasirmu_core::CoreErrorKind::NotFound,
+        "cross-store cancel",
+    );
+
+    // Store A's location id does not validate against store B's database.
+    let err = create_stock_transfer_scoped(
+        &ctx,
+        "stk18d-b-token",
+        Some("loc-18d-a1"),
+        None,
+        None,
+        None,
+        "borrowed location",
+        &[],
+    )
+    .await
+    .expect_err("another store's location must not validate here");
+    assert!(
+        matches!(&err, BridgeError::Invalid(msg)
+            if msg.contains("source") && msg.contains("loc-18d-a1")),
+        "got: {err:?}"
+    );
+
+    // Store A's draft is exactly as created.
+    let after = get_stock_transfer_scoped(&ctx, "stk18d-a-token", &transfer.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(after.transfer.status, "draft");
+    assert_eq!(after.lines.len(), 1);
+    assert_eq!(after.lines[0].qty, 2);
+    assert_eq!(
+        list_stock_transfers_scoped(&ctx, "stk18d-a-token")
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    assert!(
+        list_stock_transfers_scoped(&ctx, "stk18d-b-token")
+            .await
+            .unwrap()
+            .is_empty(),
+        "the refused cross-store create must have written nothing in B"
+    );
+}
+
+/// Multi-line partial receive: receiving one line in full credits only
+/// that product, the transfer stays `received_partial`, and cancel /
+/// line edits refuse in that state without moving stock either way.
+#[tokio::test]
+async fn stk18d_multi_line_subset_receive_then_cancel_partial_refuses() {
+    let tb = TestBridge::new();
+    stk18d_seed_store(&tb);
+    let token = tb
+        .token_granting(kasirmu_core::permissions::INVENTORY_TRANSFER)
+        .await;
+    let ctx = tb.ctx();
+
+    let transfer = stk18d_create(
+        &ctx,
+        &token,
+        "two products",
+        &[stk18d_line("SKU-18D-A", 4), stk18d_line("SKU-18D-B", 7)],
+    )
+    .await;
+    send_stock_transfer_scoped(&ctx, &token, &transfer.id)
+        .await
+        .unwrap();
+    assert_eq!(stk18d_stock_at(&tb, "p-18d-a", "loc-18d-src"), 26);
+    assert_eq!(stk18d_stock_at(&tb, "p-18d-b", "loc-18d-src"), 23);
+
+    let lines = get_stock_transfer_lines_scoped(&ctx, &token, &transfer.id)
+        .await
+        .unwrap();
+    let line_a = lines.iter().find(|l| l.sku == "SKU-18D-A").unwrap();
+    let line_b = lines.iter().find(|l| l.sku == "SKU-18D-B").unwrap();
+
+    let partial = receive_stock_transfer_scoped(
+        &ctx,
+        &token,
+        &transfer.id,
+        &[ReceivedLineInput {
+            line_id: line_b.id.clone(),
+            received_qty: 7,
+        }],
+    )
+    .await
+    .unwrap();
+    assert_eq!(partial.status, "received_partial");
+    assert_eq!(stk18d_stock_at(&tb, "p-18d-b", "loc-18d-dst"), 7);
+    assert_eq!(
+        stk18d_stock_at(&tb, "p-18d-a", "loc-18d-dst"),
+        0,
+        "the unreceived line's product must not be credited"
+    );
+
+    // A partially received transfer can neither be cancelled (the
+    // destination movement needs its own correction) nor edited.
+    stk18d_assert_core_kind(
+        cancel_stock_transfer_scoped(&ctx, &token, &transfer.id).await,
+        kasirmu_core::CoreErrorKind::Validation,
+        "cancel received_partial",
+    );
+    stk18d_assert_core_kind(
+        add_stock_transfer_line_scoped(&ctx, &token, &transfer.id, "SKU-18D-A", "W", 1).await,
+        kasirmu_core::CoreErrorKind::Validation,
+        "add line to received_partial",
+    );
+    stk18d_assert_core_kind(
+        remove_stock_transfer_line_scoped(&ctx, &token, &line_a.id).await,
+        kasirmu_core::CoreErrorKind::Validation,
+        "remove line from received_partial",
+    );
+    assert_eq!(stk18d_stock_at(&tb, "p-18d-a", "loc-18d-src"), 26);
+    assert_eq!(stk18d_stock_at(&tb, "p-18d-b", "loc-18d-dst"), 7);
+
+    let received = receive_stock_transfer_scoped(
+        &ctx,
+        &token,
+        &transfer.id,
+        &[ReceivedLineInput {
+            line_id: line_a.id.clone(),
+            received_qty: 4,
+        }],
+    )
+    .await
+    .unwrap();
+    assert_eq!(received.status, "received");
+    assert_eq!(stk18d_stock_at(&tb, "p-18d-a", "loc-18d-dst"), 4);
+    assert_eq!(stk18d_stock_at(&tb, "p-18d-b", "loc-18d-dst"), 7);
+}
+
+/// Create persists BOTH terminal ids and the notes verbatim (the
+/// existing positive case names only a source terminal), and an
+/// empty-string location/terminal id refuses as Invalid naming its
+/// field rather than reaching the core insert as a phantom reference.
+#[tokio::test]
+async fn stk18d_create_persists_both_terminals_notes_and_refuses_empty_ids() {
+    let tb = TestBridge::new();
+    stk18d_seed_store(&tb);
+    {
+        let conn = tb.db_manager().open_store("store-pin").unwrap();
+        let db = conn.lock().unwrap();
+        db.execute_batch(
+            "INSERT INTO terminals (id, name, device_id, is_active) VALUES
+                ('term-18d-src', 'Source Till', 'dev-18d-src', 1),
+                ('term-18d-dst', 'Dest Till', 'dev-18d-dst', 1);",
+        )
+        .unwrap();
+    }
+    let token = tb
+        .token_granting(kasirmu_core::permissions::INVENTORY_TRANSFER)
+        .await;
+    let ctx = tb.ctx();
+
+    let transfer = create_stock_transfer_scoped(
+        &ctx,
+        &token,
+        Some("loc-18d-src"),
+        Some("loc-18d-dst"),
+        Some("term-18d-src"),
+        Some("term-18d-dst"),
+        "fragile 18d",
+        &[stk18d_line("SKU-18D-A", 2)],
+    )
+    .await
+    .unwrap();
+    assert_eq!(transfer.source_terminal_id.as_deref(), Some("term-18d-src"));
+    assert_eq!(
+        transfer.destination_terminal_id.as_deref(),
+        Some("term-18d-dst")
+    );
+    assert_eq!(transfer.notes, "fragile 18d");
+
+    let fetched = get_stock_transfer_scoped(&ctx, &token, &transfer.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        fetched.transfer.source_terminal_id.as_deref(),
+        Some("term-18d-src")
+    );
+    assert_eq!(
+        fetched.transfer.destination_terminal_id.as_deref(),
+        Some("term-18d-dst")
+    );
+    assert_eq!(fetched.transfer.notes, "fragile 18d");
+    assert_eq!(fetched.lines.len(), 1);
+    assert_eq!(fetched.lines[0].transfer_id, transfer.id);
+    assert_eq!(fetched.lines[0].received_qty, 0);
+
+    // Empty-string ids on each of the four validated fields.
+    for (source_loc, dest_loc, source_term, dest_term, field) in [
+        (Some(""), None, None, None, "source"),
+        (None, Some(""), None, None, "destination"),
+        (None, None, Some(""), None, "source"),
+        (None, None, None, Some(""), "destination"),
+    ] {
+        let err = create_stock_transfer_scoped(
+            &ctx,
+            &token,
+            source_loc,
+            dest_loc,
+            source_term,
+            dest_term,
+            "empty id",
+            &[],
+        )
+        .await
+        .expect_err("an empty-string id must refuse");
+        assert!(
+            matches!(&err, BridgeError::Invalid(msg) if msg.contains(field)),
+            "empty {field} id must refuse as Invalid naming the field; got: {err:?}"
+        );
+    }
+    assert_eq!(
+        list_stock_transfers_scoped(&ctx, &token)
+            .await
+            .unwrap()
+            .len(),
+        1,
+        "refused empty-id creates must have written nothing"
+    );
 }
