@@ -3610,3 +3610,48 @@ The byte-for-byte stale log lesson again: a chained command whose first step fai
 PREVIOUS run's log in place, and reading it reported 14 tests and 55/70 branches for work
 that had not run. Every measurement here now starts from rm -rf of the report directory and
 asserts the run's own 'Start at' stamp and test count before trusting a number.
+
+## Round 60 — repair: the round-55 PIN fix broke an ERR-10 guard at HEAD
+
+Date: 2026-12-27 (Asia/Jakarta). Found by the first FULL UI suite run since round 47, not
+by any targeted run.
+
+### What was red
+
+src/__tests__/errorPolicyCompliance.test.ts (ERR-10) failed with
+
+  expected [ 'components/FastPINOverlay.tsx:353' ] to deeply equal []
+
+which is the round-55 lockout repair: it read the server's retry window from
+`err instanceof Error ? err.message : ""`, and that shape is exactly what rule 1 of the
+guard forbids outside its reviewed whitelist. Every targeted run since round 55 was green
+because this guard is only exercised by the full suite — the tree was red at HEAD for five
+rounds and the lane did not know.
+
+### The repair (better than a whitelist entry)
+
+utils/app-error.ts already exports `rejectionText(err)` — the shared raw-message normalizer,
+and the guard's own comment on the removed PaymentModal entry says so: 'that read moved into
+the SHARED normalizer rejectionText(), so PaymentModal no longer touches .message at all'.
+`SCAN_DIRS` deliberately omits `utils`, so the helper is the sanctioned home for this read.
+
+  const lockoutMatch = rejectionText(err).match(/Try again in (\d+)s/);
+
+This also fixes a silent gap the old read had: `rejectionText` returns the message for a
+plain object carrying `message` and for a string rejection, where `err instanceof Error ?
+err.message : ''` returned ''. The bridge's IPC layer can serialise a rejection as a plain
+object, and in that case the pad ignored a window the server had imposed.
+
+New case in ui/src/__tests__/fastPinOverlayLockout.test.tsx: a plain-object rejection
+({ message: 'Too many attempts. Try again in 20s' }) arms the same lockout, and the raw
+text never reaches the screen.
+
+Commits 5b60b1485 (fix) and d8bbfd71d (test). Verification: the three FastPIN/ERR-10 suites
+together 44/44 green; UI typecheck back at the standing 26 production errors; eslint 0.
+
+### Lesson
+
+A targeted suite run proves the file it names, not the tree. The guard suites
+(errorPolicyCompliance, featureCommentPaths, screenExtraction, mockFactorySurface) are only
+run by the full pass, so any production edit needs at least the guard group before the
+commit, not after a full run five rounds later.

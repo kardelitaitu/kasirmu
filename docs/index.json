@@ -16451,7 +16451,7 @@
    "path": "docs/records/campaigns/testing-coverage-campaign-2026-12-26.md",
    "class": "records",
    "title": "Testing lane — the coverage campaign of 2026-12-25/26",
-   "lines": 3613,
+   "lines": 3658,
    "headings": [
     "Testing lane — the coverage campaign of 2026-12-25/26",
     "2026-12-26 — Testing lane: grader defects, four red pins, UI ratchet, seven floors, and a red HEAD repaired",
@@ -16502,9 +16502,10 @@
     "Round 56 — ThresholdConfigScreen: 76.36% to 100% statements and branches",
     "Round 57 — RecipeEditorModal: 80.86% to 99.38% statements",
     "Round 58 — VoidOrdersScreen: 80.82% to 96.69%, and two unnamed fields fixed",
-    "Round 59 — TopologyInspectorDrawer: branches 81.43% to 100%"
+    "Round 59 — TopologyInspectorDrawer: branches 81.43% to 100%",
+    "Round 60 — repair: the round-55 PIN fix broke an ERR-10 guard at HEAD"
    ],
-   "keywords": "bindings both cabang case functions harga lanjutkan lines lokasi open outlet pelanggan pembayaran refund resume retur row sinkronisasi specta src struk suite v8"
+   "keywords": "bindings both cabang case functions harga lanjutkan lines lokasi outlet pelanggan pembayaran refund resume retur row run sinkronisasi specta src struk suite v8"
   },
   {
    "path": "docs/records/findings/2026-10-23-guide-pairing-one-sided.md",
