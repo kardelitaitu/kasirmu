@@ -129,6 +129,15 @@ export function createSalesApiMock(overrides: SalesApiOverrides = {}) {
     getSaleStatutoryNumberScoped: vi.fn((_token: string, _saleId: string) =>
       Promise.resolve(null),
     ),
+    // Cart-level promotion preview (api/sales.ts:138-141). CartPanel's promotion
+    // chip calls this and reads `totalMinor` as the payable; without an entry the
+    // factory resolved its proxy-less undefined at the call site, which the chip's
+    // fallback masked as "no promotion matched" -- a mock that silently changes the
+    // contract is worse than a missing one. Zeroes with an empty discount list are
+    // the honest unarranged answer: base == final, nothing applied.
+    previewPromotedTotalScoped: vi.fn((_token: string, _args: unknown) =>
+      Promise.resolve({ baseTotalMinor: 0, totalMinor: 0, discounts: [] }),
+    ),
     ...overrides,
   };
 }
@@ -305,6 +314,10 @@ export function createShiftsApiMock(overrides: ShiftsApiOverrides = {}) {
         expectedCashMinor: 0,
       }),
     ),
+    // The scoped twin of getShift above (api/shifts.ts:61-62). `null` is the same
+    // answer the ambient read gives, so a suite that has not arranged a shift sees
+    // "no such shift" instead of an undefined call at the close screen's read.
+    getShiftScoped: vi.fn((_token: string, _id: string) => Promise.resolve(null)),
     ...overrides,
   };
 }

@@ -252,11 +252,14 @@ const KNOWN_DEAD: Record<string, string[]> = {
  * remembers to remove it.
  */
 const KNOWN_GAPS: Record<string, string[]> = {
-  // 3 names.
+  // 2 names.
+  // 2026-12-26 (coverage lane, phase A): 'getShiftScoped' LEFT this list the
+  // deletion direction the assertion forces -- the close screen's scoped read is a
+  // real call, so the factory now resolves null for it, the same answer as getShift.
   '@/api/shifts   <- createShiftsApiMock': [
-    'createCashPayoutScoped', 'getShiftReportScoped', 'getShiftScoped',
+    'createCashPayoutScoped', 'getShiftReportScoped',
   ],
-  // 6 names. `completeSaleWithResolvedShortfalls` is the one the retail cart calls
+  // 5 names. `completeSaleWithResolvedShortfalls` is the one the retail cart calls
   // on a shortfall, so a suite routing through this factory cannot exercise it.
   //
   // 2026-09-29: `stampFakturPajakScoped` and `createFakturPenggantiScoped` LEFT
@@ -272,10 +275,14 @@ const KNOWN_GAPS: Record<string, string[]> = {
   // its baseline was transcribed when the map was written, not regenerated. The
   // factory now defines it. The lesson is the one already at :228: the baseline
   // has to be GENERATED, because a hand-kept list only rots where someone looks.
+  // 2026-12-26 (coverage lane, phase A): 'previewPromotedTotalScoped' LEFT the same
+  // way. CartPanel's promotion chip calls it, so every suite routing through this
+  // factory reached the proxy-less undefined at the chip's read and the fallback
+  // showed an undiscounted total; the factory now resolves the unarranged preview.
   '@/api/sales    <- createSalesApiMock': [
     'completeSaleWithResolvedShortfalls', 'lookupSaleByReceiptBarcodeScoped',
     'overrideCartDeductionLocation', 'overrideLinePriceScoped',
-    'previewPromotedTotalFromLinesScoped', 'previewPromotedTotalScoped',
+    'previewPromotedTotalFromLinesScoped',
   ],
   // 9 names. This is the family that broke today: the scoped setters/getter exist in
   // the module and not in the factory, so PosScreen's new read threw. `getSettingScoped`
