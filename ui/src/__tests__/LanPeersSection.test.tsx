@@ -6,7 +6,7 @@
 // Rust doors are covered by lan_peers_tests.rs.
 
 import { describe, expect, it, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { act, render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { LocalizationProvider } from '@fluent/react';
 import type { ReactNode, ReactElement } from 'react';
 import LanPeersSection from '@/features/settings/sections/LanPeersSection';
@@ -21,10 +21,36 @@ vi.mock('@/api/lanPeers', () => lanMocks);
 
 const addToast = vi.hoisted(() => vi.fn());
 vi.mock('@/components/Toast', () => ({ useToast: () => ({ addToast }) }));
-vi.mock('@/contexts/WorkspaceContext', () => ({
-  useWorkspace: () => ({ sessionToken: 'test-token' }),
-}));
-vi.mock('@/utils/shellKind', () => ({ isTabletShell: () => false }));
+// Reactive boxes, so a case can lapse the token or flip the shell kind
+// mid-life. A frozen literal made every session and tablet guard unreachable
+// BY CONSTRUCTION, and a mutable-but-unobservable one would leave the click
+// handlers reading the token captured at render time — the exact defect class
+// this lane repairs on sight.
+const wsBox = vi.hoisted(() => {
+  let token: string | null = 'test-token';
+  const subs = new Set<() => void>();
+  return {
+    get: () => token,
+    set: (next: string | null) => {
+      token = next;
+      for (const fn of [...subs]) fn();
+    },
+    subscribe: (fn: () => void) => {
+      subs.add(fn);
+      return () => { subs.delete(fn); };
+    },
+  };
+});
+const shellBox = vi.hoisted(() => ({ tablet: false }));
+vi.mock('@/contexts/WorkspaceContext', async () => {
+  const { useSyncExternalStore } = await import('react');
+  return {
+    useWorkspace: () => ({
+      sessionToken: useSyncExternalStore(wsBox.subscribe, wsBox.get, wsBox.get),
+    }),
+  };
+});
+vi.mock('@/utils/shellKind', () => ({ isTabletShell: () => shellBox.tablet }));
 
 vi.mock('@/components/Button', () => ({
   Button: ({
@@ -88,6 +114,8 @@ const peer: PendingLanPeerDto = {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  wsBox.set('test-token');
+  shellBox.tablet = false;
 });
 
 describe('LanPeersSection', () => {
@@ -131,4 +159,102 @@ describe('LanPeersSection', () => {
       );
     });
   });
+
+  it('shows the desktop-only reason on the tablet and reads nothing', async () => {
+    shellBox.tablet = true;
+    renderSection();
+
+    expect(screen.getByTestId('settings-lan-peers-desktop-only')).toBeTruthy();
+    expect(screen.queryByText('Approve')).toBeNull();
+    expect(lanMocks.listPendingLanPeersScoped).not.toHaveBeenCalled();
+  });
+
+  it('reads nothing before a session exists', async () => {
+    act(() => { wsBox.set(null); });
+    renderSection();
+    await Promise.resolve();
+    expect(lanMocks.listPendingLanPeersScoped).not.toHaveBeenCalled();
+    expect(screen.queryByTestId('settings-lan-peers-empty')).toBeNull();
+  });
+
+  it('refuses to approve when the session lapsed under the operator', async () => {
+    // The token can expire while the pending list is on screen. A silent
+    // return read as a broken button, so the hand-off is a toast.
+    lanMocks.listPendingLanPeersScoped.mockResolvedValue([peer]);
+    renderSection();
+    await screen.findByText(/192\.168\.1\.44/);
+
+    act(() => { wsBox.set(null); });
+    fireEvent.click(screen.getByText('Approve'));
+
+    await waitFor(() => expect(addToast).toHaveBeenCalledWith(
+      { message: 'Please sign in again to continue', type: 'warning' }));
+    expect(lanMocks.approveLanPeerScoped).not.toHaveBeenCalled();
+  });
+
+  it('refuses to reject when the session lapsed', async () => {
+    lanMocks.listPendingLanPeersScoped.mockResolvedValue([peer]);
+    renderSection();
+    await screen.findByText(/192\.168\.1\.44/);
+
+    act(() => { wsBox.set(null); });
+    fireEvent.click(screen.getByText('Reject'));
+
+    await waitFor(() => expect(addToast).toHaveBeenCalledWith(
+      { message: 'Please sign in again to continue', type: 'warning' }));
+    expect(lanMocks.rejectLanPeerScoped).not.toHaveBeenCalled();
+  });
+
+  it('reports a failed approval and re-reads the pending list', async () => {
+    lanMocks.listPendingLanPeersScoped.mockResolvedValue([peer]);
+    lanMocks.approveLanPeerScoped.mockRejectedValue(new Error('lan down'));
+    renderSection();
+    await screen.findByText(/192\.168\.1\.44/);
+    const readsBefore = lanMocks.listPendingLanPeersScoped.mock.calls.length;
+
+    fireEvent.click(screen.getByText('Approve'));
+
+    await waitFor(() => expect(addToast).toHaveBeenCalledWith(
+      { message: 'Could not update the terminal.', type: 'error' }));
+    // The list is the truth: a failed approve must re-read it instead of
+    // leaving a row the operator believes he cleared.
+    await waitFor(() => expect(lanMocks.listPendingLanPeersScoped.mock.calls.length)
+      .toBeGreaterThan(readsBefore));
+  });
+
+  it('reports a failed rejection and re-reads the pending list', async () => {
+    lanMocks.listPendingLanPeersScoped.mockResolvedValue([peer]);
+    lanMocks.rejectLanPeerScoped.mockRejectedValue(new Error('lan down'));
+    renderSection();
+    await screen.findByText(/192\.168\.1\.44/);
+    const readsBefore = lanMocks.listPendingLanPeersScoped.mock.calls.length;
+
+    fireEvent.click(screen.getByText('Reject'));
+
+    await waitFor(() => expect(addToast).toHaveBeenCalledWith(
+      { message: 'Could not update the terminal.', type: 'error' }));
+    await waitFor(() => expect(lanMocks.listPendingLanPeersScoped.mock.calls.length)
+      .toBeGreaterThan(readsBefore));
+  });
+
+  it('shows a short device key verbatim', async () => {
+    lanMocks.listPendingLanPeersScoped.mockResolvedValue([
+      { ...peer, key: 'short-key-42' },
+    ]);
+    renderSection();
+    expect(await screen.findByText('short-key-42')).toBeTruthy();
+  });
+
+
+  it('ignores a malformed pending-list answer', async () => {
+    // The door is typed to answer an array, but a mis-serialised reply must
+    // not paint a row per character: peers stays null and no empty-state
+    // claim is made either.
+    lanMocks.listPendingLanPeersScoped.mockResolvedValue({ not: 'a list' });
+    renderSection();
+    await waitFor(() => expect(lanMocks.listPendingLanPeersScoped).toHaveBeenCalled());
+    expect(screen.queryByTestId('settings-lan-peers-empty')).toBeNull();
+    expect(screen.queryAllByTestId('settings-lan-peer-row')).toHaveLength(0);
+  });
+
 });
