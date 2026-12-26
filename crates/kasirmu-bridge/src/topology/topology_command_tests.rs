@@ -2325,3 +2325,330 @@ async fn s20d_load_topology_legacy_without_branch_node_is_not_leaked() {
         .expect("the legacy diagram still reads unscoped");
     assert_eq!(unscoped["revision"], 3);
 }
+
+// ── Slice 22b: probe key validation, Apply gate lock faults, ──────
+// ── revision graph wire shape ──────────────────────────────────────
+
+#[tokio::test]
+async fn s22b_can_save_probe_refuses_a_branch_apply_would_refuse() {
+    // The probe exists so the UI never offers a save Apply will
+    // refuse. A branch id that would forge a settings-key segment is
+    // refused by authorize/Apply as Invalid, so the probe must not
+    // answer `true` for it — while still answering session and
+    // permission refusals first, exactly as authorize does.
+    let bridge = crate::testing::TestBridge::new();
+    let writer = slice8_writer(&bridge).await;
+    let auditor = slice8_auditor(&bridge).await;
+    let ctx = bridge.ctx();
+
+    for bad in ["a/b", "  ", ""] {
+        assert!(
+            matches!(
+                can_save_topology(&ctx, writer.clone(), Some(bad.into())).await,
+                Err(BridgeError::Invalid(_))
+            ),
+            "probe must refuse branch id {bad:?} the way Apply does"
+        );
+    }
+    assert!(matches!(
+        can_save_topology(&ctx, auditor, Some("a/b".into())).await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+    assert!(matches!(
+        can_save_topology(&ctx, "ghost".into(), Some("a/b".into())).await,
+        Err(BridgeError::InvalidSession)
+    ));
+    assert!(
+        can_save_topology(&ctx, writer, Some("branch-a".into()))
+            .await
+            .unwrap(),
+        "a well-formed branch still probes true for a writer"
+    );
+}
+
+fn s22b_poison_store(bridge: &crate::testing::TestBridge, store_id: &str) {
+    let conn = bridge.db_manager().open_store(store_id).unwrap();
+    let poisoner = std::thread::spawn(move || {
+        let _guard = conn.lock().unwrap();
+        panic!("poison the store lock for the test");
+    });
+    assert!(poisoner.join().is_err());
+}
+
+#[tokio::test]
+async fn s22b_apply_poisoned_session_store_lock_refuses_at_the_gate() {
+    // The ownership gate locks the session store first; a poisoned
+    // lock is an Internal fault naming the lock, before any journal
+    // or diagram write.
+    let bridge = crate::testing::TestBridge::new();
+    let writer = slice8_writer(&bridge).await;
+    let ctx = bridge.ctx();
+    // token_granting sessions live in store-pin; the diagram names
+    // the default store.
+    s22b_poison_store(&bridge, "store-pin");
+
+    let err = slice8_apply(
+        &ctx,
+        &writer,
+        vec![],
+        vec![],
+        vec![],
+        vec![slice8_branch_node("default")],
+        None,
+        0,
+        "s22b-poison-session",
+        None,
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        matches!(err, BridgeError::Internal(ref m) if m.contains("store db lock")),
+        "got {err:?}"
+    );
+    assert!(slice19c_recovery_journal(&ctx).await.is_none());
+    assert!(load_topology(&ctx, writer, None).await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn s22b_apply_poisoned_effective_store_lock_refuses_at_the_gate() {
+    // Same fault on the effective (diagram) store: the gate must not
+    // fall back to the session registry alone and authorize a write
+    // into a store it could not read.
+    let bridge = crate::testing::TestBridge::new();
+    let writer = slice8_writer(&bridge).await;
+    let ctx = bridge.ctx();
+    s22b_poison_store(&bridge, "default");
+
+    let err = slice8_apply(
+        &ctx,
+        &writer,
+        vec![],
+        vec![],
+        vec![],
+        vec![slice8_branch_node("default")],
+        None,
+        0,
+        "s22b-poison-effective",
+        None,
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        matches!(err, BridgeError::Internal(ref m) if m.contains("store db lock")),
+        "got {err:?}"
+    );
+    assert!(slice19c_recovery_journal(&ctx).await.is_none());
+    assert!(load_topology(&ctx, writer, None).await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn s22b_revision_graph_wire_shape_omits_absent_fields() {
+    // The browser keys off `status` and the presence of `diagram`;
+    // absent optional fields must be omitted, not null, and a signed
+    // row must carry its authority metadata through verbatim.
+    let bridge = crate::testing::TestBridge::new();
+    let writer = slice8_writer(&bridge).await;
+    let auditor = slice8_auditor(&bridge).await;
+    let ctx = bridge.ctx();
+    slice8_apply(
+        &ctx,
+        &writer,
+        vec![],
+        vec![],
+        vec![],
+        vec![slice8_branch_node("default")],
+        None,
+        0,
+        "s22b-wire-1",
+        Some("wire shape".into()),
+    )
+    .await
+    .unwrap();
+
+    let missing = load_topology_revision(&ctx, auditor.clone(), None, 99)
+        .await
+        .unwrap();
+    let missing_json = serde_json::to_value(&missing).unwrap();
+    assert_eq!(missing_json["status"], "not-found");
+    assert_eq!(missing_json["revision"], 99);
+    for absent in [
+        "contractSchemaVersion",
+        "diagram",
+        "orgId",
+        "actor",
+        "keyId",
+        "signature",
+        "baseRevision",
+    ] {
+        assert!(
+            missing_json.get(absent).is_none(),
+            "not-found graph must omit {absent}: {missing_json}"
+        );
+    }
+
+    // Stamp authority metadata on the committed row, as a signed
+    // remote revision would carry it.
+    {
+        let conn = ctx.db.lock().await;
+        conn.execute(
+            "UPDATE topology_revisions
+             SET org_id = 'org-1', actor = 'actor-1', key_id = 'key-1',
+                 signature = 'sig-1', base_revision = 0
+             WHERE branch_id = '' AND revision = 1",
+            [],
+        )
+        .unwrap();
+    }
+    let graph = load_topology_revision(&ctx, auditor.clone(), None, 1)
+        .await
+        .unwrap();
+    assert_eq!(graph.org_id.as_deref(), Some("org-1"));
+    assert_eq!(graph.actor.as_deref(), Some("actor-1"));
+    assert_eq!(graph.key_id.as_deref(), Some("key-1"));
+    assert_eq!(graph.signature.as_deref(), Some("sig-1"));
+    assert_eq!(graph.base_revision, Some(0));
+    let graph_json = serde_json::to_value(&graph).unwrap();
+    assert_eq!(graph_json["status"], "restorable");
+    assert_eq!(graph_json["orgId"], "org-1");
+    assert_eq!(graph_json["keyId"], "key-1");
+    assert_eq!(graph_json["baseRevision"], 0);
+    assert!(graph_json["diagram"].is_object());
+    assert!(graph_json["contractSchemaVersion"].is_number());
+
+    // Deflated: the record and its metadata survive, the graph and
+    // contract version do not.
+    {
+        let conn = ctx.db.lock().await;
+        conn.execute(
+            "UPDATE topology_revisions SET diagram = NULL
+             WHERE branch_id = '' AND revision = 1",
+            [],
+        )
+        .unwrap();
+    }
+    let deflated = load_topology_revision(&ctx, auditor, None, 1)
+        .await
+        .unwrap();
+    let deflated_json = serde_json::to_value(&deflated).unwrap();
+    assert_eq!(deflated_json["status"], "deflated");
+    assert_eq!(deflated_json["changeNote"], "wire shape");
+    assert_eq!(deflated_json["orgId"], "org-1");
+    assert_eq!(deflated_json["signature"], "sig-1");
+    assert!(deflated_json.get("diagram").is_none());
+    assert!(deflated_json.get("contractSchemaVersion").is_none());
+}
+
+#[tokio::test]
+async fn s22b_revision_doors_over_broken_table_are_core_faults() {
+    // With the revisions table gone, pin/list/load surface the Core
+    // Db fault instead of an empty history or a not-found a merchant
+    // would read as "never deployed".
+    let bridge = crate::testing::TestBridge::new();
+    let writer = slice8_writer(&bridge).await;
+    let auditor = slice8_auditor(&bridge).await;
+    let ctx = bridge.ctx();
+    {
+        let conn = ctx.db.lock().await;
+        conn.execute("DROP TABLE topology_revisions", []).unwrap();
+    }
+    for (door, result) in [
+        (
+            "list",
+            list_topology_revisions(&ctx, auditor.clone(), None, None)
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "load",
+            load_topology_revision(&ctx, auditor, None, 1)
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "pin",
+            pin_topology_revision(&ctx, writer, None, 1, true)
+                .await
+                .map(|_| ()),
+        ),
+    ] {
+        assert!(
+            matches!(
+                &result,
+                Err(BridgeError::Core {
+                    sub_kind: kasirmu_core::CoreErrorKind::Db,
+                    ..
+                })
+            ),
+            "{door} over a broken revisions table must be a Core Db fault: {result:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn s22b_apply_into_the_session_store_itself_commits() {
+    // The ordinary desktop shape: the diagram's Branch Location is
+    // the session's own store, so gate and save build their registry
+    // slice without a second store handle. The Apply must still
+    // commit diagram, workspace and audit into that one store.
+    let bridge = crate::testing::TestBridge::new();
+    let writer = slice8_writer(&bridge).await;
+    let ctx = bridge.ctx();
+    {
+        // token_granting sessions live in store-pin; seed its location
+        // row so the ownership gate can prove the branch is its own.
+        let store = bridge.db_manager().open_store("store-pin").unwrap();
+        let db = store.lock().unwrap();
+        db.execute(
+            "INSERT OR IGNORE INTO locations (id, name) VALUES ('store-pin', 'Pin Store')",
+            [],
+        )
+        .unwrap();
+    }
+    let applied = slice8_apply(
+        &ctx,
+        &writer,
+        vec![CreateInstanceRequest {
+            id: "s22b-pin-admin".into(),
+            type_key: "admin".into(),
+            store_id: "store-pin".into(),
+            name: "Pin Admin".into(),
+            purpose_key: None,
+            description: None,
+            colour: None,
+        }],
+        vec![],
+        vec![],
+        vec![slice8_branch_node("store-pin")],
+        Some("store-pin".into()),
+        0,
+        "s22b-session-store",
+        Some("own store deploy".into()),
+    )
+    .await
+    .unwrap();
+    assert_eq!(applied.revision, 1);
+    let loaded = load_topology(&ctx, writer, Some("store-pin".into()))
+        .await
+        .unwrap()
+        .expect("the branch diagram loads back");
+    assert_eq!(loaded["revision"], 1);
+    assert_eq!(loaded["nodes"][0]["store_profile_id"], "store-pin");
+    let store = bridge.db_manager().open_store("store-pin").unwrap();
+    let db = store.lock().unwrap();
+    let workspace_name: String = db
+        .query_row(
+            "SELECT name FROM workspace_instances WHERE id = 's22b-pin-admin'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(workspace_name, "Pin Admin");
+    let audit_count: i64 = db
+        .query_row(
+            "SELECT COUNT(*) FROM audit_log WHERE action = 'topology.apply'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(audit_count, 1, "the audit record lands in the same store");
+}

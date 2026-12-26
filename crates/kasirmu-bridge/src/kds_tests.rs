@@ -2145,3 +2145,548 @@ fn slice12c_resolve_runtime_plan_missing_is_none_corrupt_is_internal() {
     // Another store's plan is a different key: still the legacy None.
     assert_eq!(resolve_runtime_kds_plan(&conn, "store-2").unwrap(), None);
 }
+
+// ── Slice 22b: KDS fault doors, runtime-plan create arms, emitters ──
+//
+// The scoped doors each open the session store and lock it; neither
+// fault arm had a pin in this file. The runtime-plan arms of
+// `create_kds_order_from_sale_scoped` (routed targets, empty-plan
+// disable, corrupt plan, no-hardware no-fallback) and the
+// `kds:orders-changed` emitter arms of the three update doors were
+// likewise unexercised through the bridge.
+
+async fn s22b_all_kds_doors(
+    app: &TestBridge,
+    token: &str,
+) -> Vec<(&'static str, Result<(), BridgeError>)> {
+    let ctx = app.ctx();
+    vec![
+        (
+            "list",
+            list_kds_orders_scoped(&ctx, token, None).await.map(|_| ()),
+        ),
+        (
+            "queue",
+            get_kds_queue_scoped(&ctx, token, None).await.map(|_| ()),
+        ),
+        (
+            "update_items",
+            update_kds_order_items_scoped(
+                &ctx,
+                token,
+                kasirmu_core::UpdateKdsOrderItemsInput {
+                    id: "o1".into(),
+                    items_summary: "Burger".into(),
+                    item_count: 1,
+                    line_items: None,
+                },
+            )
+            .await
+            .map(|_| ()),
+        ),
+        (
+            "update_status",
+            update_kds_status_scoped(&ctx, token, "o1", "ready")
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "create_from_sale",
+            create_kds_order_from_sale_scoped(&ctx, token, "sale-1")
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "get_order",
+            get_kds_order_scoped(&ctx, token, "o1").await.map(|_| ()),
+        ),
+        (
+            "print_chit",
+            print_kds_chit_scoped(&ctx, token, "o1").await.map(|_| ()),
+        ),
+        (
+            "get_lines",
+            get_kds_order_lines_scoped(&ctx, token, "o1")
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "update_line",
+            update_kds_line_item_status_scoped(&ctx, token, "item-1", "preparing")
+                .await
+                .map(|_| ()),
+        ),
+    ]
+}
+
+#[tokio::test]
+async fn s22b_unsafe_store_id_is_internal_for_every_kds_door() {
+    // A session store id that would escape the data directory refuses
+    // as Internal at every door that opens the store — never a file
+    // created outside it, never misreported as a denial or an empty
+    // queue a kitchen would read as "nothing to cook".
+    let conn = crate::testing::temp_conn();
+    seed_owner(&conn);
+    let app = scoped_state(
+        conn,
+        "tok",
+        "user-owner",
+        "role-owner",
+        "../s22b-escape",
+        "kds-main",
+    );
+    for (door, result) in s22b_all_kds_doors(&app, "tok").await {
+        assert!(
+            matches!(&result, Err(BridgeError::Internal(msg))
+                if msg.contains("opening store db")),
+            "{door} with an unsafe store id must refuse Internal: {result:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn s22b_poisoned_store_lock_is_internal_for_every_kds_door() {
+    // A poisoned store connection is a fault (Internal naming the
+    // lock), never a permission or session refusal, on every door.
+    let conn = crate::testing::temp_conn();
+    seed_owner(&conn);
+    let app = scoped_state(conn, "tok", "user-owner", "role-owner", "s1", "kds-main");
+    let store_conn = app.db_manager().open_store("s1").unwrap();
+    let poisoner = std::thread::spawn(move || {
+        let _guard = store_conn.lock().unwrap();
+        panic!("poison the store lock for the test");
+    });
+    assert!(poisoner.join().is_err());
+
+    for (door, result) in s22b_all_kds_doors(&app, "tok").await {
+        assert!(
+            matches!(&result, Err(BridgeError::Internal(msg))
+                if msg.contains("store db lock")),
+            "{door} with a poisoned store lock must refuse Internal: {result:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn s22b_kds_doors_denied_without_kds_permissions() {
+    // The doors slice12c did not pin: reads ride kds:view, writes ride
+    // kds:update, and a sales-only session passes neither gate — the
+    // refusal lands before any store is opened.
+    let conn = crate::testing::temp_conn();
+    seed_owner(&conn);
+    let app = scoped_state(conn, "tok", "user-owner", "role-owner", "s1", "kds-main");
+    let lite = app.token_granting("sales:view").await;
+    let ctx = app.ctx();
+
+    assert!(matches!(
+        get_kds_order_scoped(&ctx, &lite, "order-1").await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+    assert!(matches!(
+        get_kds_order_lines_scoped(&ctx, &lite, "order-1").await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+    assert!(matches!(
+        update_kds_order_items_scoped(
+            &ctx,
+            &lite,
+            kasirmu_core::UpdateKdsOrderItemsInput {
+                id: "order-1".into(),
+                items_summary: "Burger".into(),
+                item_count: 1,
+                line_items: None,
+            },
+        )
+        .await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+    assert!(matches!(
+        update_kds_line_item_status_scoped(&ctx, &lite, "item-1", "preparing").await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+    assert!(matches!(
+        create_kds_order_from_sale_scoped(&ctx, &lite, "sale-1").await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+}
+
+#[tokio::test]
+async fn s22b_create_from_sale_runtime_plan_routes_ticket_and_chit() {
+    // A compiled plan routes the sale's ticket to the KDS instance the
+    // operation route names (not the session's own instance) and the
+    // chit to that instance's hardware endpoint; the kitchen fallback
+    // stays silent and both UI pushes fire in order.
+    let conn = crate::testing::temp_conn();
+    seed_owner(&conn);
+    let plan = serde_json::json!({
+        "routes": [
+            {"source_instance_id": "kds-main", "target_instance_id": "kds-expediter",
+             "from_port_id": "operation-out", "to_port_id": "operation-in",
+             "relationship_type": "generic"},
+            {"source_instance_id": "kds-expediter", "target_instance_id": "printer-grill",
+             "from_port_id": "ticket-out", "to_port_id": "ticket-in",
+             "relationship_type": "ticket-routing"}
+        ]
+    });
+    kasirmu_core::Settings::set(
+        &conn,
+        &format!("{TOPOLOGY_RUNTIME_SETTING_KEY}/s1"),
+        &plan.to_string(),
+    )
+    .unwrap();
+    let sink = Arc::new(Slice12cSink::default());
+    let sink_dyn: Arc<dyn EventSink> = sink.clone();
+    let app = scoped_state(conn, "tok", "user-owner", "role-owner", "s1", "kds-main")
+        .with_emitter(sink_dyn);
+    seed_restaurant_product(&app);
+    create_restaurant_sale_in_store(&app, "sale-s22b-routed");
+    let kitchen = Arc::new(kasirmu_hal::drivers::mock::MockReceiptPrinter::new());
+    let grill = Arc::new(kasirmu_hal::drivers::mock::MockReceiptPrinter::new());
+    app.registry()
+        .register_printer("kitchen", kitchen.clone())
+        .await;
+    app.registry()
+        .register_printer("printer-grill", grill.clone())
+        .await;
+
+    let orders = create_kds_order_from_sale_scoped(&app.ctx(), "tok", "sale-s22b-routed")
+        .await
+        .unwrap();
+    assert_eq!(orders.len(), 1);
+    assert_eq!(
+        orders[0].target_instance_id.as_deref(),
+        Some("kds-expediter"),
+        "the ticket belongs to the routed instance"
+    );
+    assert!(
+        list_kds_orders_scoped(&app.ctx(), "tok", None)
+            .await
+            .unwrap()
+            .is_empty(),
+        "the session instance does not see the routed ticket"
+    );
+    assert_eq!(grill.printed_raw.lock().unwrap().len(), 1);
+    assert!(
+        kitchen.printed_raw.lock().unwrap().is_empty(),
+        "a routed chit never falls back to the kitchen printer"
+    );
+    let events = sink.events.lock().unwrap();
+    assert_eq!(events.len(), 2, "orders-changed, then chit-printed");
+    assert_eq!(events[0].0, "kds:orders-changed");
+    assert!(events[0].1.is_null());
+    assert_eq!(events[1].0, "kds:chit-printed");
+    assert_eq!(events[1].1["orderId"], orders[0].id);
+    assert_eq!(events[1].1["targetInstanceId"], "printer-grill");
+}
+
+#[tokio::test]
+async fn s22b_create_from_sale_empty_plan_disables_without_consuming_sale() {
+    // A plan with no operation route is routing intentionally
+    // disabled: no ticket, no push, no chit — and the sale is not
+    // consumed, so removing the plan lets the same sale fan out on
+    // the legacy path.
+    let conn = crate::testing::temp_conn();
+    seed_owner(&conn);
+    kasirmu_core::Settings::set(
+        &conn,
+        &format!("{TOPOLOGY_RUNTIME_SETTING_KEY}/s1"),
+        r#"{"routes":[]}"#,
+    )
+    .unwrap();
+    let sink = Arc::new(Slice12cSink::default());
+    let sink_dyn: Arc<dyn EventSink> = sink.clone();
+    let app = scoped_state(conn, "tok", "user-owner", "role-owner", "s1", "kds-main")
+        .with_emitter(sink_dyn);
+    seed_restaurant_product(&app);
+    create_restaurant_sale_in_store(&app, "sale-s22b-disabled");
+    let kitchen = Arc::new(kasirmu_hal::drivers::mock::MockReceiptPrinter::new());
+    app.registry()
+        .register_printer("kitchen", kitchen.clone())
+        .await;
+
+    let orders = create_kds_order_from_sale_scoped(&app.ctx(), "tok", "sale-s22b-disabled")
+        .await
+        .unwrap();
+    assert!(orders.is_empty(), "an empty target list creates nothing");
+    assert!(
+        sink.events.lock().unwrap().is_empty(),
+        "no push for no ticket"
+    );
+    assert!(kitchen.printed_raw.lock().unwrap().is_empty());
+
+    {
+        let ctx = app.ctx();
+        let db = ctx.db.lock().await;
+        kasirmu_core::Settings::remove(&db, &format!("{TOPOLOGY_RUNTIME_SETTING_KEY}/s1")).unwrap();
+    }
+    let orders = create_kds_order_from_sale_scoped(&app.ctx(), "tok", "sale-s22b-disabled")
+        .await
+        .unwrap();
+    assert_eq!(
+        orders.len(),
+        1,
+        "the sale still fans out once routing returns"
+    );
+    assert_eq!(kitchen.printed_raw.lock().unwrap().len(), 1);
+    let events = sink.events.lock().unwrap();
+    assert_eq!(events.len(), 2, "orders-changed, then chit-printed");
+    assert_eq!(events[0].0, "kds:orders-changed");
+    assert_eq!(events[1].0, "kds:chit-printed");
+    assert!(
+        events[1].1["targetInstanceId"].is_null(),
+        "legacy chit has no target"
+    );
+}
+
+#[tokio::test]
+async fn s22b_create_from_sale_corrupt_plan_is_internal_and_creates_nothing() {
+    // A stored plan that cannot parse is a fault, not the legacy
+    // path: silently creating an untargeted ticket would send food
+    // to a station topology never selected.
+    let conn = crate::testing::temp_conn();
+    seed_owner(&conn);
+    kasirmu_core::Settings::set(
+        &conn,
+        &format!("{TOPOLOGY_RUNTIME_SETTING_KEY}/s1"),
+        "{not json",
+    )
+    .unwrap();
+    let app = scoped_state(conn, "tok", "user-owner", "role-owner", "s1", "kds-main");
+    seed_restaurant_product(&app);
+    create_restaurant_sale_in_store(&app, "sale-s22b-corrupt");
+
+    assert!(matches!(
+        create_kds_order_from_sale_scoped(&app.ctx(), "tok", "sale-s22b-corrupt").await,
+        Err(BridgeError::Internal(_))
+    ));
+    assert!(
+        list_kds_orders_scoped(&app.ctx(), "tok", None)
+            .await
+            .unwrap()
+            .is_empty(),
+        "no ticket was created behind the fault"
+    );
+    // An unknown sale on the legacy path is the core NotFound, not an
+    // empty success a checkout would read as "kitchen notified".
+    {
+        let ctx = app.ctx();
+        let db = ctx.db.lock().await;
+        kasirmu_core::Settings::remove(&db, &format!("{TOPOLOGY_RUNTIME_SETTING_KEY}/s1")).unwrap();
+    }
+    assert!(matches!(
+        create_kds_order_from_sale_scoped(&app.ctx(), "tok", "sale-s22b-ghost").await,
+        Err(BridgeError::Core {
+            sub_kind: kasirmu_core::CoreErrorKind::NotFound,
+            ..
+        })
+    ));
+}
+
+#[tokio::test]
+async fn s22b_create_from_sale_plan_without_hardware_never_uses_kitchen() {
+    // The plan routes the ticket but attaches no hardware endpoint:
+    // the ticket is created and pushed, and the chit goes nowhere —
+    // the legacy kitchen fallback applies only when there is no plan
+    // at all, unlike the manual re-print door.
+    let conn = crate::testing::temp_conn();
+    seed_owner(&conn);
+    let plan = serde_json::json!({
+        "routes": [
+            {"source_instance_id": "kds-main", "target_instance_id": "kds-main",
+             "from_port_id": "operation-out", "to_port_id": "operation-in",
+             "relationship_type": "generic"}
+        ]
+    });
+    kasirmu_core::Settings::set(
+        &conn,
+        &format!("{TOPOLOGY_RUNTIME_SETTING_KEY}/s1"),
+        &plan.to_string(),
+    )
+    .unwrap();
+    let sink = Arc::new(Slice12cSink::default());
+    let sink_dyn: Arc<dyn EventSink> = sink.clone();
+    let app = scoped_state(conn, "tok", "user-owner", "role-owner", "s1", "kds-main")
+        .with_emitter(sink_dyn);
+    seed_restaurant_product(&app);
+    create_restaurant_sale_in_store(&app, "sale-s22b-nohw");
+    let kitchen = Arc::new(kasirmu_hal::drivers::mock::MockReceiptPrinter::new());
+    app.registry()
+        .register_printer("kitchen", kitchen.clone())
+        .await;
+
+    let orders = create_kds_order_from_sale_scoped(&app.ctx(), "tok", "sale-s22b-nohw")
+        .await
+        .unwrap();
+    assert_eq!(orders.len(), 1);
+    assert!(
+        kitchen.printed_raw.lock().unwrap().is_empty(),
+        "a plan without hardware routes the chit nowhere"
+    );
+    let events = sink.events.lock().unwrap();
+    assert_eq!(events.len(), 1, "only the orders-changed push");
+    assert_eq!(events[0].0, "kds:orders-changed");
+}
+
+#[tokio::test]
+async fn s22b_update_doors_emit_orders_changed_only_on_success() {
+    // Each of the three update doors pushes exactly one
+    // kds:orders-changed (null payload) after a committed write, and
+    // a refused write pushes nothing a display would refetch on.
+    let conn = crate::testing::temp_conn();
+    seed_owner(&conn);
+    let sink = Arc::new(Slice12cSink::default());
+    let sink_dyn: Arc<dyn EventSink> = sink.clone();
+    let app = scoped_state(conn, "tok", "user-owner", "role-owner", "s1", "kds-main")
+        .with_emitter(sink_dyn);
+    seed_restaurant_product(&app);
+    create_restaurant_sale_in_store(&app, "sale-s22b-emit");
+    let orders = create_kds_order_from_sale_scoped(&app.ctx(), "tok", "sale-s22b-emit")
+        .await
+        .unwrap();
+    let order_id = orders[0].id.clone();
+    let lines = get_kds_order_lines_scoped(&app.ctx(), "tok", &order_id)
+        .await
+        .unwrap();
+    sink.events.lock().unwrap().clear();
+
+    update_kds_order_items_scoped(
+        &app.ctx(),
+        "tok",
+        kasirmu_core::UpdateKdsOrderItemsInput {
+            id: order_id.clone(),
+            items_summary: "Burger, Fries".into(),
+            item_count: 2,
+            line_items: None,
+        },
+    )
+    .await
+    .unwrap();
+    update_kds_status_scoped(&app.ctx(), "tok", &order_id, "preparing")
+        .await
+        .unwrap();
+    update_kds_line_item_status_scoped(&app.ctx(), "tok", &lines[0].id, "preparing")
+        .await
+        .unwrap();
+
+    {
+        let events = sink.events.lock().unwrap();
+        assert_eq!(events.len(), 3, "one push per committed update");
+        assert!(
+            events
+                .iter()
+                .all(|(name, payload)| *name == "kds:orders-changed" && payload.is_null()),
+            "every push is the bare refetch signal: {events:?}"
+        );
+    }
+
+    assert!(
+        update_kds_status_scoped(&app.ctx(), "tok", "no-such-order", "ready")
+            .await
+            .is_err()
+    );
+    assert!(
+        update_kds_line_item_status_scoped(&app.ctx(), "tok", "no-such-item", "preparing")
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        sink.events.lock().unwrap().len(),
+        3,
+        "refused writes push nothing"
+    );
+}
+
+#[tokio::test]
+async fn s22b_print_chit_routed_to_unregistered_hardware_is_false() {
+    // Topology selected a hardware endpoint that is not registered:
+    // the manual re-print reports false and stays off the kitchen
+    // printer, and the batch auto-print is likewise best-effort.
+    let conn = crate::testing::temp_conn();
+    seed_owner(&conn);
+    let plan = serde_json::json!({
+        "routes": [{
+            "source_instance_id": "kds-main",
+            "target_instance_id": "printer-ghost",
+            "from_port_id": "ticket-out",
+            "to_port_id": "ticket-in",
+            "relationship_type": "ticket-routing"
+        }]
+    });
+    kasirmu_core::Settings::set(
+        &conn,
+        &format!("{TOPOLOGY_RUNTIME_SETTING_KEY}/s1"),
+        &plan.to_string(),
+    )
+    .unwrap();
+    let app = scoped_state(conn, "tok", "user-owner", "role-owner", "s1", "kds-main");
+    let created = create_kds_order_in_store(&app, &test_kds_order("o1"));
+    let kitchen = Arc::new(kasirmu_hal::drivers::mock::MockReceiptPrinter::new());
+    app.registry()
+        .register_printer("kitchen", kitchen.clone())
+        .await;
+
+    assert!(
+        !print_kds_chit_scoped(&app.ctx(), "tok", &created.id)
+            .await
+            .unwrap(),
+        "an unregistered routed endpoint prints nothing"
+    );
+    try_auto_print_kds_chit_jobs(
+        std::slice::from_ref(&created),
+        &["kds-main".into()],
+        &plan,
+        app.registry(),
+        None,
+    )
+    .await;
+    assert!(
+        kitchen.printed_raw.lock().unwrap().is_empty(),
+        "the kitchen fallback is never used for a routed job"
+    );
+}
+
+#[tokio::test]
+async fn s22b_recall_to_preparing_and_backward_refusals() {
+    // The recall writer also serves served -> preparing; every other
+    // backward move and an unknown status refuse and leave the
+    // ticket exactly as it was.
+    let conn = crate::testing::temp_conn();
+    seed_owner(&conn);
+    let app = scoped_state(conn, "tok", "user-owner", "role-owner", "s1", "kds-main");
+    let created = create_kds_order_in_store(&app, &test_kds_order("o1"));
+
+    assert!(
+        update_kds_status_scoped(&app.ctx(), "tok", &created.id, "bogus")
+            .await
+            .is_err(),
+        "an unknown status is refused"
+    );
+    for status in ["preparing", "ready", "served"] {
+        update_kds_status_scoped(&app.ctx(), "tok", &created.id, status)
+            .await
+            .unwrap();
+    }
+    let recalled = update_kds_status_scoped(&app.ctx(), "tok", &created.id, "preparing")
+        .await
+        .expect("served -> preparing is the other recall arm");
+    assert_eq!(recalled.status, "preparing");
+    assert_eq!(recalled.served_at, None);
+
+    for status in ["ready", "served"] {
+        update_kds_status_scoped(&app.ctx(), "tok", &created.id, status)
+            .await
+            .unwrap();
+    }
+    assert!(
+        update_kds_status_scoped(&app.ctx(), "tok", &created.id, "pending")
+            .await
+            .is_err(),
+        "served -> pending is not a recall the Expo may make"
+    );
+    let still = get_kds_order_scoped(&app.ctx(), "tok", &created.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(still.status, "served", "the refused move changed nothing");
+    assert!(still.served_at.is_some());
+}

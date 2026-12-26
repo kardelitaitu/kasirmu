@@ -58,6 +58,12 @@ pub async fn can_save_topology(
             None,
         )?;
     }
+    // The probe must not answer `true` for a branch id the write
+    // doors refuse: a key-forging branch id is Invalid at
+    // authorize/Apply, so it is Invalid here too -- checked after the
+    // permission gate, the same order `authorize_topology_write`
+    // uses, so a denied caller learns nothing new.
+    topology_setting_key(branch_id.as_deref())?;
     Ok(true)
 }
 
