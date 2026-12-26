@@ -346,3 +346,144 @@ describe('TopologyInspectorDrawer — branch node and actions', () => {
     expect(clearSelection).toHaveBeenCalledTimes(1);
   });
 });
+
+// ── Fallback arms and the nodes an updater must NOT touch ──────────
+//
+// Every write on this drawer is a setNodes map over the WHOLE node list, and the
+// selected node is identified by id inside the updater. The right arm of each map
+// ternary ('leave this row alone') was never taken by the suite above, so an updater
+// that rewrote every node -- dragging one edit onto every terminal on the canvas --
+// would have passed every existing test. The cases below hand the updater a draft of
+// TWO nodes and assert the untouched one comes back by IDENTITY, not by value.
+describe('TopologyInspectorDrawer — fallbacks and non-target nodes', () => {
+  it('falls back to the type label in the header when the node has no name', () => {
+    renderDrawer(node({ name: '' }));
+    // :103's right arm: a node just dropped on the canvas has no name yet, and the
+    // heading must not be empty.
+    expect(screen.getByRole('heading', { level: 3 })).toHaveTextContent(
+      'topology-node-type-store-pos',
+    );
+  });
+
+  it('renders a falsy subtitle as an empty field, not the string undefined', () => {
+    // '' is the falsy the expression guards; an explicit undefined cannot be passed through
+    // Partial<TopologyNodeData> under exactOptionalPropertyTypes.
+    renderDrawer(node({ subtitle: '' }));
+    const subtitle = screen.getByLabelText('Subtitle / Location');
+    expect((subtitle as HTMLInputElement).value).toBe('');
+  });
+
+  it('defaults a metadata-less workspace to the general purpose and the store-pos card', () => {
+    const bare = node();
+    delete (bare as { metadata?: unknown }).metadata;
+    renderDrawer(bare);
+
+    // :72 -- the card registry key. A node with no metadata must still find a card;
+    // falling through to an undefined type would render nothing in the drawer's body.
+    expect(screen.getByTestId('workspace-card').getAttribute('data-terminal')).toBe('n-1');
+
+    expect((document.querySelector('.topology-purpose-select') as HTMLSelectElement).value)
+      .toBe('general');
+    const typeSelect = document.querySelectorAll<HTMLSelectElement>('.inspector-select')[0]!;
+    expect(typeSelect.value).toBe('store-pos');
+    expect(document.querySelector('.topology-identity-technical code')?.textContent)
+      .toBe('store-pos');
+  });
+
+  it('writes the purpose only into the selected node', () => {
+    const r = renderDrawer(node({ id: 'n-1' }));
+    fireEvent.change(document.querySelector('.topology-purpose-select')!, {
+      target: { value: 'returns' },
+    });
+    const draft = [node({ id: 'n-1' }), node({ id: 'n-2', name: 'Bar' })];
+    const next = applyUpdater(r.setNodes, draft);
+    expect(next[0]!.metadata!['purposeKey']).toBe('returns');
+    expect(next[1]).toBe(draft[1]);
+  });
+
+  it('writes the workspace type only into the selected node', () => {
+    const r = renderDrawer(node({ id: 'n-1' }));
+    const typeSelect = document.querySelectorAll<HTMLSelectElement>('.inspector-select')[0]!;
+    fireEvent.change(typeSelect, { target: { value: 'restaurant-pos' } });
+    const draft = [node({ id: 'n-1' }), node({ id: 'n-2', name: 'Bar' })];
+    const next = applyUpdater(r.setNodes, draft);
+    expect(next[0]!.metadata!['typeKey']).toBe('restaurant-pos');
+    expect(next[1]).toBe(draft[1]);
+  });
+
+  it('clears the peer group to an explicit undefined without touching the other nodes', () => {
+    const r = renderDrawer(node({ id: 'n-1', metadata: { typeKey: 'store-pos', peerGroup: 'A' } }));
+    fireEvent.change(screen.getByPlaceholderText('topology-workspace-peer-group-placeholder'), {
+      target: { value: '' },
+    });
+    const draft = [
+      node({ id: 'n-1', metadata: { typeKey: 'store-pos', peerGroup: 'A' } }),
+      node({ id: 'n-2', name: 'Bar', metadata: { typeKey: 'store-pos', peerGroup: 'B' } }),
+    ];
+    const next = applyUpdater(r.setNodes, draft);
+    // The KEY survives with an undefined value; deleting it instead would leave the two
+    // shapes (absent vs cleared) indistinguishable to the persistence layer.
+    expect('peerGroup' in next[0]!.metadata!).toBe(true);
+    expect(next[0]!.metadata!['peerGroup']).toBeUndefined();
+    expect(next[1]).toBe(draft[1]);
+  });
+
+  it('badges hardware telemetry online when the status is absent', () => {
+    renderDrawer(node({
+      type: 'hardware',
+      name: 'Receipt printer',
+      metadata: { deviceType: 'thermal-receipt' },
+      telemetryBadge: 'OK',
+    }));
+    // :252 -- status is optional in the node data, and the muted class must not be
+    // 'telemetry-undefined'.
+    const badge = document.querySelector('.node-telemetry-badge');
+    expect(badge?.className).toBe('node-telemetry-badge telemetry-online');
+  });
+
+  it('writes the hardware type and address only into the selected node', () => {
+    const r = renderDrawer(node({
+      id: 'n-1',
+      type: 'hardware',
+      name: 'Receipt printer',
+      metadata: { deviceType: 'thermal-receipt' },
+    }));
+    const section = document.querySelector('[data-testid="hardware-inspector"]') as HTMLElement;
+    fireEvent.change(section.querySelector('select')!, { target: { value: 'cash-drawer' } });
+    const draft = [
+      node({ id: 'n-1', type: 'hardware', metadata: { deviceType: 'thermal-receipt' } }),
+      node({ id: 'n-2', name: 'Bar' }),
+    ];
+    let next = applyUpdater(r.setNodes, draft);
+    expect(next[0]!.metadata!['deviceType']).toBe('cash-drawer');
+    expect(next[1]).toBe(draft[1]);
+
+    fireEvent.change(
+      screen.getByPlaceholderText('topology-inspector-device-address-placeholder'),
+      { target: { value: 'tcp://10.0.0.9' } },
+    );
+    next = applyUpdater(r.setNodes, draft);
+    expect(next[0]!.metadata!['deviceAddress']).toBe('tcp://10.0.0.9');
+    expect(next[1]).toBe(draft[1]);
+  });
+
+  it('names an unrecognised node type as a workspace, not as a blank header', () => {
+    renderDrawer(node({ type: 'ghost' as unknown as TopologyNodeData['type'], name: '' }));
+    // :103's other arm: the type map has no entry for a node type a future version wrote,
+    // and an empty heading is worse than a generic one.
+    expect(screen.getByRole('heading', { level: 3 })).toHaveTextContent(
+      'topology-node-type-workspace',
+    );
+  });
+
+  it('writes the subtitle only into the selected node', () => {
+    const r = renderDrawer(node({ id: 'n-1' }));
+    fireEvent.change(screen.getByLabelText('Subtitle / Location'), {
+      target: { value: 'Level 2' },
+    });
+    const draft = [node({ id: 'n-1' }), node({ id: 'n-2', name: 'Bar' })];
+    const next = applyUpdater(r.setNodes, draft);
+    expect(next[0]!.subtitle).toBe('Level 2');
+    expect(next[1]).toBe(draft[1]);
+  });
+});
