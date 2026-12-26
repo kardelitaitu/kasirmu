@@ -583,3 +583,97 @@ async fn pg_integration_migrate_large_db() {
     drop(pool);
     drop_throwaway_pg_db(&db_name).await;
 }
+
+// ── CLI argument refusals ────────────────────────────────────────
+//
+// The bin is the cutover tool: a vacuous or panicking invocation
+// must refuse loudly before touching either database. `--batch 0`
+// reached `src_rows.chunks(0)` in copy.rs, which panics; an empty
+// `--tables` entry was silently "skipped (missing on source)" and
+// the run still exited Ok having copied nothing.
+
+fn parse(argv: &[&str]) -> Result<Option<Args>, String> {
+    parse_args_from(argv.iter().map(|s| s.to_string()), |name| match name {
+        "DATABASE_URL" => Some("postgres://localhost/db".to_string()),
+        _ => None,
+    })
+}
+
+#[test]
+fn migrate_args_defaults_and_flags_parse() {
+    let args = parse(&[]).unwrap().expect("defaults parse");
+    assert_eq!(args.sqlite, PathBuf::from("kasir.db"));
+    assert_eq!(args.pg, "postgres://localhost/db");
+    assert_eq!(args.tables.len(), DEFAULT_TABLES.len());
+    assert_eq!(args.batch, 500);
+    assert!(!args.dry_run);
+
+    let args = parse(&[
+        "--sqlite",
+        "src.db",
+        "--pg",
+        "postgres://h/db",
+        "--tables",
+        "products, sales",
+        "--batch",
+        "25",
+        "--dry-run",
+    ])
+    .unwrap()
+    .expect("flags parse");
+    assert_eq!(args.sqlite, PathBuf::from("src.db"));
+    assert_eq!(
+        args.tables,
+        vec!["products".to_string(), "sales".to_string()]
+    );
+    assert_eq!(args.batch, 25);
+    assert!(args.dry_run);
+
+    assert!(parse(&["--help"]).unwrap().is_none());
+    assert!(parse(&["--nope"]).is_err());
+    assert!(parse(&["--batch"]).is_err());
+    assert!(parse(&["--batch", "many"]).is_err());
+}
+
+#[test]
+fn migrate_args_refuse_vacuous_or_panicking_values() {
+    for argv in [
+        vec!["--batch", "0"],
+        vec!["--tables", ""],
+        vec!["--tables", "products,,sales"],
+        vec!["--tables", " , "],
+        vec!["--pg", ""],
+        vec!["--pg", "   "],
+        vec!["--sqlite", ""],
+        vec!["--sqlite", "   "],
+    ] {
+        assert!(
+            parse(&argv).is_err(),
+            "{argv:?} must refuse instead of a vacuous/panicking run"
+        );
+    }
+}
+
+#[test]
+fn migrate_args_empty_env_falls_back_instead_of_blank_values() {
+    // Compose pass-through shape: exported-but-empty means unset.
+    let args = parse_args_from(std::iter::empty(), |name| match name {
+        "OZ_DB_PATH" => Some(String::new()),
+        "DATABASE_URL" => Some("  ".to_string()),
+        _ => None,
+    });
+    assert!(
+        args.is_err(),
+        "empty DATABASE_URL with no --pg must name the missing target"
+    );
+    let args = parse_args_from(
+        ["--pg".to_string(), "postgres://h/db".to_string()].into_iter(),
+        |name| match name {
+            "OZ_DB_PATH" => Some(String::new()),
+            _ => None,
+        },
+    )
+    .unwrap()
+    .expect("empty OZ_DB_PATH falls back to the default file");
+    assert_eq!(args.sqlite, PathBuf::from("kasir.db"));
+}

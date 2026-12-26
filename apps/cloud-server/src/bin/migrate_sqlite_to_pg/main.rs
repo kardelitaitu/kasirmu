@@ -95,6 +95,7 @@ mod schema;
 use copy::copy_and_verify;
 use schema::connect_postgres;
 
+#[derive(Debug)]
 struct Args {
     sqlite: PathBuf,
     pg: String,
@@ -123,21 +124,55 @@ row count + content checksum. See the module docs for the memory envelope
 and CHECKSUM-DIFF semantics.";
 
 fn parse_args() -> Result<Option<Args>, String> {
-    let mut sqlite = env::var("OZ_DB_PATH").unwrap_or_else(|_| "kasir.db".into());
-    let mut pg: Option<String> = env::var("DATABASE_URL").ok();
+    parse_args_from(env::args().skip(1), |name| env::var(name).ok())
+}
+
+/// Argument parsing over injected argv/environment, so the CLI
+/// refusal paths are unit-testable without mutating process state
+/// (the same seam shape as `CloudServerConfig::from_lookup`).
+fn parse_args_from(
+    argv: impl Iterator<Item = String>,
+    lookup: impl Fn(&str) -> Option<String>,
+) -> Result<Option<Args>, String> {
+    // Exported-but-empty environment values are the compose
+    // pass-through shape and read as unset, never as blank paths/URLs.
+    let env_value = |name: &str| {
+        lookup(name)
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+    };
+    let mut sqlite = env_value("OZ_DB_PATH").unwrap_or_else(|| "kasir.db".into());
+    let mut pg: Option<String> = env_value("DATABASE_URL");
     let mut tables: Vec<String> = DEFAULT_TABLES.iter().map(|s| s.to_string()).collect();
     let mut batch = 500usize;
     let mut dry_run = false;
 
-    let mut args = env::args().skip(1);
+    let mut args = argv;
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--help" | "-h" => return Ok(None),
-            "--sqlite" => sqlite = args.next().ok_or("--sqlite needs a path")?,
-            "--pg" => pg = Some(args.next().ok_or("--pg needs a URL")?),
+            "--sqlite" => {
+                sqlite = args.next().ok_or("--sqlite needs a path")?;
+                if sqlite.trim().is_empty() {
+                    return Err("--sqlite needs a non-empty path".into());
+                }
+            }
+            "--pg" => {
+                let url = args.next().ok_or("--pg needs a URL")?;
+                if url.trim().is_empty() {
+                    return Err("--pg needs a non-empty URL".into());
+                }
+                pg = Some(url.trim().to_string());
+            }
             "--tables" => {
                 let list = args.next().ok_or("--tables needs a comma list")?;
                 tables = list.split(',').map(|s| s.trim().to_string()).collect();
+                // An empty entry would be silently "skipped (missing
+                // on source)" downstream and the cutover would exit
+                // Ok having copied nothing.
+                if tables.iter().any(|t| t.is_empty()) {
+                    return Err("--tables must not contain empty entries".into());
+                }
             }
             "--batch" => {
                 batch = args
@@ -145,6 +180,11 @@ fn parse_args() -> Result<Option<Args>, String> {
                     .ok_or("--batch needs a number")?
                     .parse()
                     .map_err(|_| "invalid --batch")?;
+                // `chunks(0)` in the copy driver panics; refuse here,
+                // before either database is touched.
+                if batch == 0 {
+                    return Err("--batch must be at least 1".into());
+                }
             }
             "--dry-run" => dry_run = true,
             other => return Err(format!("unknown argument: {other}\n\n{USAGE}")),
