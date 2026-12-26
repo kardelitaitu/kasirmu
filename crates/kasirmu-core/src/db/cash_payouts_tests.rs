@@ -525,3 +525,20 @@ fn payout_refused_when_shift_closes_between_read_and_write() {
     A_WAITING_TX.lock().unwrap().take();
     drop(writer_conn);
 }
+
+#[test]
+fn money_ceiling_cash_payout_above_ceiling_refused_boundary_accepted() {
+    let conn = fresh();
+    let (s, shift_id) = seed_user_and_shift(&conn);
+    let err = s
+        .create_cash_payout(&shift_id, 1_000_000_000_001, "huge drop")
+        .unwrap_err();
+    assert!(
+        matches!(err, CoreError::Validation { field, .. } if field == "amount_minor"),
+        "over-ceiling payout must be a field-named Validation, got {err:?}"
+    );
+    let payout = s
+        .create_cash_payout(&shift_id, 1_000_000_000_000, "max drop")
+        .unwrap();
+    assert_eq!(payout.amount_minor, 1_000_000_000_000);
+}

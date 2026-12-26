@@ -399,8 +399,16 @@ fn payable_overflow_is_stopped_by_the_schema_constraint_not_by_the_guard() {
     let s = store(&conn);
 
     // An amount just under i64::MAX, so paying anything more than the few
-    // remaining units overflows the addition.
-    let p = s.create_payable(&np("sup-1", i64::MAX - 5, None)).unwrap();
+    // remaining units overflows the addition. MONEY-BOUNDS: the create
+    // door now refuses amounts above the ceiling, so the poisoned row is
+    // seeded directly — the shape a crafted sync/import row would take.
+    let created = s.create_payable(&np("sup-1", 100, None)).unwrap();
+    conn.execute(
+        "UPDATE payables SET amount_minor = ?1 WHERE id = ?2",
+        params![i64::MAX - 5, created.id],
+    )
+    .unwrap();
+    let p = s.get_payable("default", &created.id).unwrap().unwrap();
     assert_eq!(p.amount.minor_units, i64::MAX - 5);
 
     // `paid` starts at 0, so the addition only wraps once something has already
@@ -644,4 +652,20 @@ fn money_bounds_ap_aging_overflow_refused_not_wrapped() {
         s.get_ap_aging_report("default", Some("2026-10-21"))
             .is_err()
     );
+}
+
+#[test]
+fn money_ceiling_payable_amount_above_ceiling_refused_boundary_accepted() {
+    let conn = fresh();
+    seed_supplier(&conn, "sup-1");
+    let s = store(&conn);
+    let err = s
+        .create_payable(&np("sup-1", 1_000_000_000_001, None))
+        .unwrap_err();
+    assert!(
+        matches!(err, CoreError::Validation { field, .. } if field == "amount"),
+        "over-ceiling payable must be a field-named Validation, got {err:?}"
+    );
+    s.create_payable(&np("sup-1", 1_000_000_000_000, None))
+        .unwrap();
 }

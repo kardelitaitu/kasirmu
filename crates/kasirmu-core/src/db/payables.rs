@@ -72,6 +72,19 @@ impl Store<'_> {
                 message: "payable amount must be positive".into(),
             });
         }
+        // MONEY-BOUNDS: ceiling twin of the sign guard above — a manual
+        // payable above the ceiling poisons AP aging the same way an
+        // over-ceiling sale does (see foundation::money::MAX_MINOR_UNITS).
+        if !input.amount.within_ceiling() {
+            return Err(CoreError::Validation {
+                field: "amount",
+                message: format!(
+                    "payable amount {} exceeds the maximum of {} minor units",
+                    input.amount.minor_units,
+                    foundation::money::MAX_MINOR_UNITS
+                ),
+            });
+        }
         let id = uuid::Uuid::now_v7().to_string();
         let now = now_iso();
         let currency = input.amount.currency.to_string();

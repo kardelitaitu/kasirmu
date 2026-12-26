@@ -188,6 +188,19 @@ impl Store<'_> {
                 message: "receivable amount must be positive".into(),
             });
         }
+        // MONEY-BOUNDS: ceiling twin of the sign guard above — a manual
+        // receivable above the ceiling poisons AR aging the same way an
+        // over-ceiling sale does (see foundation::money::MAX_MINOR_UNITS).
+        if !input.amount.within_ceiling() {
+            return Err(CoreError::Validation {
+                field: "amount",
+                message: format!(
+                    "receivable amount {} exceeds the maximum of {} minor units",
+                    input.amount.minor_units,
+                    foundation::money::MAX_MINOR_UNITS
+                ),
+            });
+        }
         // ONE DEBT PER SALE. A sale raises its receivable inside the settlement
         // transaction (sales_checkout.rs), and the POS still calls
         // `create_receivable_scoped` afterwards for compatibility. Without this

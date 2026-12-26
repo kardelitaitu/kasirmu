@@ -567,3 +567,45 @@ fn apply_snapshot_skips_a_tax_rate_with_a_malformed_or_inverted_window() {
         "t-vat (kept) + t-ok; inverted/empty rows never land"
     );
 }
+
+#[test]
+fn money_ceiling_upsert_products_skips_over_ceiling_price_and_keeps_local_copy() {
+    let mut conn = crate::migrations::fresh_db();
+    let good: Vec<SnapshotProduct> = serde_json::from_str(
+        r#"[{"sku":"PRICE-MAX","name":"Coffee","price_minor":5000,"currency":"USD"}]"#,
+    )
+    .unwrap();
+    let tx = conn.transaction().unwrap();
+    assert_eq!(upsert_products(&tx, &good).unwrap(), 1);
+    tx.commit().unwrap();
+
+    let poisoned: Vec<SnapshotProduct> = serde_json::from_str(
+        r#"[{"sku":"PRICE-MAX","name":"Coffee","price_minor":1000000000001,"currency":"USD"},
+            {"sku":"PRICE-MAXOK","name":"Tea","price_minor":1000000000000,"currency":"USD"}]"#,
+    )
+    .unwrap();
+    let tx = conn.transaction().unwrap();
+    assert_eq!(
+        upsert_products(&tx, &poisoned).unwrap(),
+        1,
+        "only the at-ceiling row is applied"
+    );
+    tx.commit().unwrap();
+
+    let kept: i64 = conn
+        .query_row(
+            "SELECT price_minor FROM products WHERE sku = 'PRICE-MAX'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(kept, 5000, "over-ceiling snapshot price must not overwrite");
+    let landed: i64 = conn
+        .query_row(
+            "SELECT price_minor FROM products WHERE sku = 'PRICE-MAXOK'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(landed, 1_000_000_000_000, "boundary price lands");
+}

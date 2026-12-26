@@ -1821,3 +1821,66 @@ fn receive_po_with_lines_refuses_an_unknown_line_id() {
         .unwrap();
     assert_eq!(stock, 10, "no stock may be adjusted for a refused receive");
 }
+
+#[test]
+fn money_ceiling_po_unit_cost_above_ceiling_refused_boundary_accepted() {
+    let conn = fresh();
+    seed_supplier(&conn);
+    seed_product(&conn);
+    let over = vec![CreatePoLineInput {
+        sku: "SKU-001".into(),
+        product_name: "Widget".into(),
+        qty: 1,
+        unit_cost_minor: 1_000_000_000_001,
+    }];
+    let err = store(&conn)
+        .create_purchase_order("PO-HUGE-UNIT", "sup-po", "", "", None, &over)
+        .unwrap_err();
+    assert!(
+        matches!(err, CoreError::Validation { field, .. } if field == "unit_cost_minor"),
+        "over-ceiling unit cost must be a field-named Validation, got {err:?}"
+    );
+    let at_max = vec![CreatePoLineInput {
+        sku: "SKU-001".into(),
+        product_name: "Widget".into(),
+        qty: 1,
+        unit_cost_minor: 1_000_000_000_000,
+    }];
+    let po = store(&conn)
+        .create_purchase_order("PO-MAXOK", "sup-po", "", "", None, &at_max)
+        .unwrap();
+    assert_eq!(po.order.total_minor, 1_000_000_000_000);
+}
+
+#[test]
+fn money_ceiling_po_subtotal_above_ceiling_refused() {
+    // Each unit cost is inside the ceiling; the order total is not. The
+    // total is the amount that later becomes a payable, so it is capped.
+    let conn = fresh();
+    seed_supplier(&conn);
+    seed_product(&conn);
+    let lines = vec![CreatePoLineInput {
+        sku: "SKU-001".into(),
+        product_name: "Widget".into(),
+        qty: 2,
+        unit_cost_minor: 600_000_000_000,
+    }];
+    let err = store(&conn)
+        .create_purchase_order("PO-HUGE-TOTAL", "sup-po", "", "", None, &lines)
+        .unwrap_err();
+    assert!(
+        matches!(err, CoreError::Validation { field, .. } if field == "subtotal"),
+        "over-ceiling PO total must be a field-named Validation, got {err:?}"
+    );
+    let count: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM purchase_orders WHERE po_number = 'PO-HUGE-TOTAL'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        count, 0,
+        "no PO row may exist when the total is over the ceiling"
+    );
+}

@@ -912,3 +912,47 @@ fn a_real_row_is_still_single_use_at_checkout() {
     );
     tx.rollback().unwrap();
 }
+
+#[test]
+fn money_ceiling_fixed_amount_promotion_above_ceiling_refused_boundary_accepted() {
+    let store_db = migrations::fresh_db();
+    let store = setup(&store_db);
+    let mut over = test_promo("v-fixed-huge");
+    over.promo_type = "fixed_amount".into();
+    over.value_minor = 1_000_000_000_001;
+    let err = store.create_promotion(&over).unwrap_err();
+    assert!(
+        matches!(err, CoreError::Validation { field, .. } if field == "value_minor"),
+        "over-ceiling fixed discount must be a field-named Validation, got {err:?}"
+    );
+    let mut at_max = test_promo("v-fixed-maxok");
+    at_max.promo_type = "fixed_amount".into();
+    at_max.value_minor = 1_000_000_000_000;
+    store.create_promotion(&at_max).unwrap();
+    // The update door shares validate_promotion, so it refuses too.
+    at_max.value_minor = 1_000_000_000_001;
+    let err = store.update_promotion(&at_max).unwrap_err();
+    assert!(
+        matches!(err, CoreError::Validation { field, .. } if field == "value_minor"),
+        "over-ceiling fixed discount update must be refused, got {err:?}"
+    );
+}
+
+#[test]
+fn money_ceiling_promotion_application_discount_above_ceiling_refused() {
+    let store_db = migrations::fresh_db();
+    let store = setup(&store_db);
+    let app = PromotionApplication {
+        id: "app-huge".into(),
+        promotion_id: "p-huge".into(),
+        sale_id: "sale-huge".into(),
+        discount_minor: 1_000_000_000_001,
+        description: "huge".into(),
+        created_at: "2025-01-01T00:00:00.000Z".into(),
+    };
+    let err = store.record_promotion_application(&app).unwrap_err();
+    assert!(
+        matches!(err, CoreError::Validation { field, .. } if field == "discount_minor"),
+        "over-ceiling discount must be a field-named Validation, got {err:?}"
+    );
+}

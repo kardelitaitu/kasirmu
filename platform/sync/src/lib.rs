@@ -657,6 +657,17 @@ pub(crate) fn import_snapshot(
                 p.sku, p.price_minor
             )));
         }
+        // MONEY-BOUNDS: ceiling twin of the sign guard above — the local
+        // product doors refuse a price above MAX_MINOR_UNITS, so a
+        // snapshot must not smuggle one in.
+        if !foundation::money::minor_within_ceiling(p.price_minor) {
+            return Err(SyncError::Replication(format!(
+                "snapshot product '{}' has price_minor {} above the maximum of {} minor units",
+                p.sku,
+                p.price_minor,
+                foundation::money::MAX_MINOR_UNITS
+            )));
+        }
         // Currency is a free TEXT column server-side, so garbage can
         // travel. Every queue arm parses it through
         // foundation::Currency (trim, three ASCII letters, canonical

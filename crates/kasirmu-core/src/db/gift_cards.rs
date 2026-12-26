@@ -116,6 +116,19 @@ impl Store<'_> {
                 message: "initial amount must be positive".into(),
             });
         }
+        // MONEY-BOUNDS: ceiling twin of the sign guard above — stored
+        // value minted above the ceiling poisons every balance aggregate
+        // (see foundation::money::MAX_MINOR_UNITS).
+        if !foundation::money::minor_within_ceiling(input.initial_amount_minor) {
+            return Err(CoreError::Validation {
+                field: "initial_amount_minor",
+                message: format!(
+                    "initial amount {} exceeds the maximum of {} minor units",
+                    input.initial_amount_minor,
+                    foundation::money::MAX_MINOR_UNITS
+                ),
+            });
+        }
 
         if input.card_number.trim().is_empty() {
             return Err(CoreError::Validation {
@@ -909,6 +922,18 @@ impl Store<'_> {
             return Err(CoreError::Validation {
                 field: "amount_minor",
                 message: "top-up amount must be positive".into(),
+            });
+        }
+        // MONEY-BOUNDS: same ceiling as issue — a top-up is the other
+        // door that mints stored value (see
+        // foundation::money::MAX_MINOR_UNITS).
+        if !foundation::money::minor_within_ceiling(amount_minor) {
+            return Err(CoreError::Validation {
+                field: "amount_minor",
+                message: format!(
+                    "top-up amount {amount_minor} exceeds the maximum of {} minor units",
+                    foundation::money::MAX_MINOR_UNITS
+                ),
             });
         }
 

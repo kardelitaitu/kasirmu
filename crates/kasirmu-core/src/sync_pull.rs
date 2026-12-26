@@ -533,6 +533,13 @@ fn upsert_products(
             tracing::warn!(sku = %p.sku, price_minor = p.price_minor, "snapshot product skipped: negative price");
             continue;
         }
+        // MONEY-BOUNDS: ceiling twin of the sign guard above — the local
+        // product doors refuse a price above MAX_MINOR_UNITS, so a
+        // snapshot must not smuggle one in. Same skip-the-row convention.
+        if !foundation::money::minor_within_ceiling(p.price_minor) {
+            tracing::warn!(sku = %p.sku, price_minor = p.price_minor, "snapshot product skipped: price above ceiling");
+            continue;
+        }
         let id =
             p.id.clone()
                 .unwrap_or_else(|| uuid::Uuid::now_v7().to_string());

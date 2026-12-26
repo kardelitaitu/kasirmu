@@ -30,6 +30,18 @@ impl Store<'_> {
                 message: "amount_minor must be > 0".into(),
             });
         }
+        // MONEY-BOUNDS: ceiling twin of the sign guard above — a payout
+        // above the ceiling wraps the shift's expected-cash arithmetic
+        // (see foundation::money::MAX_MINOR_UNITS).
+        if !foundation::money::minor_within_ceiling(amount_minor) {
+            return Err(CoreError::Validation {
+                field: "amount_minor",
+                message: format!(
+                    "amount_minor {amount_minor} exceeds the maximum of {} minor units",
+                    foundation::money::MAX_MINOR_UNITS
+                ),
+            });
+        }
 
         // Fast-path rejection of the two caller-visible failures (missing
         // shift, already-closed shift), with the precise error — the same

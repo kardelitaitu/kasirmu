@@ -982,3 +982,19 @@ fn money_bounds_ar_aging_overflow_refused_not_wrapped() {
             .is_err()
     );
 }
+
+#[test]
+fn money_ceiling_receivable_amount_above_ceiling_refused_boundary_accepted() {
+    let conn = fresh();
+    seed_customer(&conn, "cust-1");
+    let s = store(&conn);
+    let err = s
+        .create_receivable(&nr("cust-1", 1_000_000_000_001, None))
+        .unwrap_err();
+    assert!(
+        matches!(err, CoreError::Validation { field, .. } if field == "amount"),
+        "over-ceiling receivable must be a field-named Validation, got {err:?}"
+    );
+    s.create_receivable(&nr("cust-1", 1_000_000_000_000, None))
+        .unwrap();
+}
