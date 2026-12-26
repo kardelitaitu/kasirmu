@@ -312,7 +312,13 @@ mod debt;
 /// already uses (the desktop census removed the last `getSetting` UI
 /// wrapper), and the scale door's last no-session UI fallback arm went
 /// with it. Their three ledger rows shed with them.
-const REGISTERED_FLOOR: usize = 429;
+/// The 429 -> 428 step, 2026-12-26 (Wave5 IPC residuals): the sole
+/// unjustified row, `settings::get_hardware_settings`, was deregistered
+/// and deleted after its last no-session UI fallback arm retired
+/// (useTerminalHardware loads unconfirmed defaults without a session;
+/// every consumer sits behind login). Its ledger row shed with it and
+/// the census carries no unjustified residual.
+const REGISTERED_FLOOR: usize = 428;
 /// How far the parsed count may rise without regenerating: names are added by ordinary
 /// feature work, so the floor is a lower bound plus slack and never an equality.
 /// Crossing the slack is the signal that the ledger needs regenerating in the same pass.
@@ -1623,11 +1629,6 @@ pub const DEBT_CLASSIFICATION: &[(&str, &str, &[&str])] = &[
             "tables::list_tables_scoped",
             "edc::edc_terminal_status_scoped",
         ],
-    ),
-    (
-        "unjustified_residual",
-        "UNJUSTIFIED, not fixed in the Wave5 tablet lane: bridge settings is another lane's ownership (dirty at census time) and get_hardware_settings still has a live no-session UI fallback arm (C17b: retire the arm, then delete the door)",
-        &["settings::get_hardware_settings"],
     ),
 ];
 

@@ -241,7 +241,6 @@ fn legacy_invoke_handler(invoke: tauri::ipc::Invoke<tauri::Wry>) -> bool {
             commands::stock_transfers::receive_stock_transfer_scoped,
             commands::stock_transfers::cancel_stock_transfer_scoped,
             commands::void::void_sale_scoped,
-            commands::settings::get_hardware_settings,
             commands::settings::get_user_preferences_scoped,
             commands::settings::set_user_preferences_scoped,
             commands::settings::gateway_status,

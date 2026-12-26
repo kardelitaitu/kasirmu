@@ -79,7 +79,6 @@ pub const DEBT_LEDGER: &[(&str, &str)] = &[
         "pos::get_cart_deduction_location_scoped",
         "resolves_session_names_no_permission",
     ),
-    ("settings::get_hardware_settings", "no_session_resolution"),
     (
         "settings::get_user_preferences_scoped",
         "resolves_session_names_no_permission",
@@ -227,7 +226,7 @@ pub const DEBT_LEDGER: &[(&str, &str)] = &[
 /// Re-read 23-09-26: 342, with the floor raised to it in the same pass that absorbed the
 /// three `desktop_link` email sign-in commands — 92 debt rows, up from 89. The floor, this
 /// total and `DEBT_CEILING` all move together; the generator writes only this number.
-pub const REGISTERED_TOTAL: usize = 429;
+pub const REGISTERED_TOTAL: usize = 428;
 
 /// Debt entries today: the ceiling the ledger may only shrink under.
 ///
@@ -356,7 +355,11 @@ pub const REGISTERED_TOTAL: usize = 429;
 /// (registration_gate_tests.rs): 25 pre-session structural, 13 public
 /// metadata, 12 own-session, 22 session-only reads, 1 unjustified
 /// residual in bridge-settings ownership (`settings::get_hardware_settings`).
-pub const DEBT_CEILING: usize = 73;
+/// 73 -> 72 with the Wave5 IPC residuals (2026-12-26): that residual is
+/// paid — the no-session UI fallback arm retired, the tablet door and the
+/// dead desktop twin deleted, only the session-scoped read remains. No
+/// unjustified row is left in the census.
+pub const DEBT_CEILING: usize = 72;
 
 /// Lowered from 89 by T11: `settings::set_hardware_settings` shed its row by deletion,
 /// not by gating. Its only argument beyond the DTO was a renderer-supplied `user_id` --
@@ -398,7 +401,9 @@ pub const DEBT_CEILING: usize = 73;
 /// 43 -> 39 with Wave5: `categories::list_categories`,
 /// `scale::read_scale_weight` and `settings::get_setting` deleted,
 /// `browser::open_product_images` gated.
-pub const NO_SESSION_RESOLUTION: usize = 39;
+/// 39 -> 38 with the Wave5 residuals: `settings::get_hardware_settings`
+/// deleted. Partition: 38 + 34 = 72 = DEBT_CEILING.
+pub const NO_SESSION_RESOLUTION: usize = 38;
 
 /// Authenticate-then-assume: a session is resolved and no permission asked.
 /// 45 + 44 = 89 = `DEBT_CEILING`, as the class counts must sum to the ledger.

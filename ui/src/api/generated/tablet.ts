@@ -640,12 +640,6 @@ export const commands = {
 	listCreditSalesScoped: (sessionToken: string) => __TAURI_INVOKE<CreditSaleDto_Serialize[]>("list_credit_sales_scoped", { sessionToken }),
 	/**  Settle a credit sale resolved from a session token. ADR #7. */
 	settleCreditScoped: (sessionToken: string, saleId: string) => __TAURI_INVOKE<null>("settle_credit_scoped", { sessionToken, saleId }),
-	/**
-	 *  Get hardware settings for the current terminal. The canonical
-	 *  `hardware_profiles` row is authoritative; the JSON profile and the
-	 *  legacy settings keys are one-time seeds (bridge body).
-	 */
-	getHardwareSettings: () => __TAURI_INVOKE<HardwareSettingsDto_Serialize>("get_hardware_settings"),
 	/**  Get hardware settings resolved from a session token. ADR #7. */
 	getHardwareSettingsScoped: (sessionToken: string) => __TAURI_INVOKE<HardwareSettingsDto_Serialize>("get_hardware_settings_scoped", { sessionToken }),
 	/**

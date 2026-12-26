@@ -1,6 +1,5 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import {
-  getHardwareSettings,
   getHardwareSettingsScoped,
   setHardwareSettingsScoped,
   type HardwareSettingsDto,
@@ -246,15 +245,24 @@ export function useTerminalHardware(
       return;
     }
 
+    if (!sessionToken) {
+      // No session, no door. The unscoped get_hardware_settings read was the
+      // sole unjustified unauthenticated door in the Wave5 census, and every
+      // consumer of this hook sits behind login (settings cards, restaurant
+      // payments/receipts) — save() already refuses in this state. Defaults
+      // marked UNCONFIRMED (loadFailed), exactly as an IPC failure leaves
+      // them, so no consumer seeds a dirty baseline from them.
+      setProfile(createDefaultProfile(terminalId, storeId));
+      setLoadFailed(true);
+      setIsLoading(false);
+      return;
+    }
+
     setIsLoading(true);
     setError(null);
 
     try {
-      // ADR #7 conditional scoping. On desktop this is not merely the permission-checked path:
-      // get_hardware_settings is unregistered, so the unscoped call is the one that fails.
-      const dto = sessionToken
-        ? await getHardwareSettingsScoped(sessionToken)
-        : await getHardwareSettings();
+      const dto = await getHardwareSettingsScoped(sessionToken);
       const resolved = fromHardwareSettingsDto(terminalId, storeId, dto);
       setProfile(resolved);
       setLoadFailed(false);

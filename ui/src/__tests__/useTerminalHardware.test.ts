@@ -4,6 +4,7 @@ import {
   useTerminalHardware,
 } from '@/hooks/useTerminalHardware';
 import { HARNESS_SESSION_TOKEN } from '@/__tests__/test-utils/harnessDefaults';
+import { useWorkspace } from '@/contexts/WorkspaceContext';
 
 // ── Mock @/api/settings with configurable IPC responses ─────────────
 
@@ -47,11 +48,10 @@ describe('useTerminalHardware', () => {
   // ── Session scoping (F-017) ─────────────────────────────────────
 
   it('loads through the scoped command, passing the session token', async () => {
-    // get_hardware_settings is NOT registered in apps/desktop-tauri/src/lib.rs --
-    // it sits in the desktop section of scripts/ipc-parity-allowlist.json as a known
-    // F-008/F-050 gap -- so on desktop the unscoped call rejects and the hook's catch
-    // silently falls back to defaults. get_hardware_settings_scoped IS registered
-    // (lib.rs:933) and is the only path that actually reaches the DTO.
+    // The unscoped get_hardware_settings door is retired (Wave5 IPC
+    // residuals); get_hardware_settings_scoped is the only read, and the
+    // mock factory still exposes the unscoped name so this assertion can
+    // prove the hook never reaches for it.
     const { result } = renderHook(() => useTerminalHardware('term-001'));
 
     // Wait for the load to SETTLE (isLoading false), not merely for the spy
@@ -64,6 +64,28 @@ describe('useTerminalHardware', () => {
     });
     expect(mockGetHardwareSettings).not.toHaveBeenCalled();
     expect(result.current.isLoading).toBe(false);
+  });
+
+  it('without a session, loads defaults without calling either door', async () => {
+    // The unscoped get_hardware_settings door was the sole unjustified
+    // unauthenticated read in the Wave5 census: every consumer of this hook
+    // sits behind login (settings cards, restaurant payments/receipts), and
+    // save() already refuses without a session. No session must therefore
+    // mean unconfirmed defaults (loadFailed), never an unauthenticated read.
+    const harnessWorkspace = useWorkspace();
+    vi.mocked(useWorkspace).mockReturnValue({ ...harnessWorkspace, sessionToken: null });
+    try {
+      const { result } = renderHook(() => useTerminalHardware('term-nosession'));
+      await waitFor(() => {
+        expect(result.current.isLoading).toBe(false);
+      });
+      expect(mockGetHardwareSettings).not.toHaveBeenCalled();
+      expect(mockGetHardwareSettingsScoped).not.toHaveBeenCalled();
+      expect(result.current.profile).not.toBeNull();
+      expect(result.current.loadFailed).toBe(true);
+    } finally {
+      vi.mocked(useWorkspace).mockReturnValue(harnessWorkspace);
+    }
   });
 
   it('saves through the scoped command, passing the session token', async () => {

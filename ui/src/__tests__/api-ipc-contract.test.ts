@@ -386,7 +386,7 @@ describe('topology.ts IPC contract', () => {
 // ── settings.ts ───────────────────────────────────────────────────
 
 import {
-  getHardwareSettings,
+  getHardwareSettingsScoped,
   setHardwareSettingsScoped,
   getEnabledFeatures,
   getPresetFeatures,
@@ -397,7 +397,7 @@ import {
 describe('settings.ts IPC contract', () => {
   beforeEach(() => mockInvoke.mockReset());
 
-  it('getHardwareSettings invokes "get_hardware_settings" with no args', async () => {
+  it('getHardwareSettingsScoped invokes "get_hardware_settings_scoped" with the session token', async () => {
     mockInvoke.mockResolvedValue({
       printerConnection: 'auto',
       printerDevicePath: '',
@@ -415,8 +415,10 @@ describe('settings.ts IPC contract', () => {
       darkMode: false,
       scaleAutoZero: true,
     });
-    await getHardwareSettings();
-    expect(mockInvoke).toHaveBeenCalledWith('get_hardware_settings', undefined);
+    await getHardwareSettingsScoped('tok-1');
+    expect(mockInvoke).toHaveBeenCalledWith('get_hardware_settings_scoped', {
+      sessionToken: 'tok-1',
+    });
   });
 
   it('setHardwareSettingsScoped invokes "set_hardware_settings_scoped" with sessionToken + args', async () => {
@@ -495,7 +497,7 @@ describe('settings.ts IPC contract', () => {
 
   it('propagates backend errors', async () => {
     mockInvoke.mockRejectedValueOnce(new Error('permission denied'));
-    await expect(getHardwareSettings()).rejects.toThrow('permission denied');
+    await expect(getHardwareSettingsScoped('tok-1')).rejects.toThrow('permission denied');
   });
 });
 

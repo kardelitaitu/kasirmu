@@ -136,26 +136,6 @@ fn app_data_dir(state: &AppState) -> Result<std::path::PathBuf, AppError> {
         .ok_or_else(|| AppError::Internal("db_path has no parent directory".into()))
 }
 
-#[tauri::command]
-/// Get hardware settings for the current terminal from the DB.
-///
-/// Read order (the `hardware_profiles` DB row is the authoritative store):
-/// 1. DB (`hardware_profiles` table) — canonical store.
-/// 2. JSON file (`terminal_profiles/<id>.json`) — one-time seed, read only when
-///    no row exists; the row it writes then wins on every later read.
-/// 3. Old SQLite settings — legacy seed, reached only under that same condition.
-///
-/// Returns defaults only when none of the above have saved values.
-pub async fn get_hardware_settings(
-    state: State<'_, AppState>,
-) -> Result<HardwareSettingsDto, AppError> {
-    let base_dir = app_data_dir(&state)?;
-    let ctx = state.bridge_ctx();
-    kasirmu_bridge::settings::get_hardware_settings(&ctx, &base_dir)
-        .await
-        .map_err(Into::into)
-}
-
 /// Set hardware settings resolved from a session token. ADR #7.
 ///
 /// Writes to both DB (canonical) and JSON file (fallback).

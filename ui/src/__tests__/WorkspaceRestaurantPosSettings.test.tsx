@@ -115,10 +115,6 @@ vi.mock('@/api/settings', () => ({
     if (key === 'restaurant.course_firing') return 'false';
     return null;
   }),
-  getHardwareSettings: vi.fn().mockResolvedValue({
-    printerConnection: 'auto', printerDevicePath: '', printerPaperSize: '80',
-    scannerDeviceId: '', scannerInputMode: 'auto',
-  }),
 }));
 
 vi.mock('../features/settings/SettingsSelect', () => ({

@@ -181,10 +181,6 @@ export function createSettingsApiMock(overrides: SettingsApiOverrides = {}) {
     setCreditSettings: vi.fn(),
     listCreditSales: vi.fn(() => Promise.resolve([])),
     settleCredit: vi.fn(),
-    getHardwareSettings: vi.fn(() => Promise.resolve(
-      { printerConnection: 'auto', printerDevicePath: '', printerPaperSize: '80',
-        scannerDeviceId: '', scannerInputMode: 'auto' },
-    )),
     // The preset→features lookup the first-run flow makes before submitting.
     // Defaults to the empty set, which is the pre-fix behaviour; a test that
     // cares about the derived set overrides it.

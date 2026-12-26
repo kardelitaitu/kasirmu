@@ -2,10 +2,9 @@
 //
 // Specta settings slice (2026-12-26): the settings commands and DTOs
 // are generated from Rust (generated/tablet.ts; both shells register
-// the same doors except get_hardware_settings and the deprecated
-// set_setting, which are tablet-only — the desktop shell deleted its
-// set_setting door and never registered get_hardware_settings, so
-// those two wrappers still reject on desktop exactly as before).
+// the same doors except the deprecated set_setting, which is
+// tablet-only — the desktop shell deleted its set_setting door, so
+// that wrapper still rejects on desktop exactly as before).
 // Generated calls route through loggedInvoke. Bidirectional DTOs
 // re-export the generated `_Deserialize` shape (the shape callers
 // construct; the serialize shape always carries every key, with
@@ -101,21 +100,15 @@ export const settleCreditScoped = async (sessionToken: string, saleId: string): 
 /** Full terminal hardware and local-preference configuration (generated). */
 export type HardwareSettingsDto = HardwareSettingsDto_Deserialize;
 
-/** Get the hardware settings (printer, scanner, scale, localPrefs).
- *  Tablet-only door: desktop never registered get_hardware_settings
- *  (allowlisted parity gap), so this rejects there as before. */
-export const getHardwareSettings = (): Promise<HardwareSettingsDto> =>
-  commands.getHardwareSettings();
-
 /**
  * Get the hardware settings resolved from a session token. ADR #7.
  *
- * This is the only variant that works on desktop: get_hardware_settings is not registered in
- * the desktop shell (it sits in the desktop section of
- * scripts/ipc-parity-allowlist.json as a known F-008/F-050 gap), so the unscoped call rejects there
- * and callers fall back to defaults. get_hardware_settings_scoped is registered on
- * both shells and enforces permissions::SETTINGS_READ (its own guard in
- * crates/kasirmu-bridge/src/settings.rs).
+ * The only variant: the unscoped get_hardware_settings door (tablet-only,
+ * unauthenticated) was retired with the Wave5 IPC residuals — its sole
+ * caller was useTerminalHardware's no-session fallback arm, and every
+ * consumer of that hook sits behind login. The scoped door is registered
+ * on both shells and enforces permissions::SETTINGS_READ (its own guard
+ * in crates/kasirmu-bridge/src/settings.rs).
  */
 export const getHardwareSettingsScoped = (sessionToken: string): Promise<HardwareSettingsDto> =>
   commands.getHardwareSettingsScoped(sessionToken);
