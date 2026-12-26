@@ -8,12 +8,14 @@
 // ADR #22 Phase 1 testing gate (§9).
 
 import { describe, expect, it, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { act, render, screen, fireEvent, waitFor } from '@testing-library/react';
 import type { ReactNode, ReactElement } from 'react';
 import { LocalizationProvider } from '@fluent/react';
 import { ToastProvider } from '@/components/Toast';
 import { WorkspaceContext, type WorkspaceContextValue } from '@/contexts/WorkspaceContext';
 import { TerminalPreferencesCard } from '@/features/settings/workspace-cards/TerminalPreferencesCard';
+import { edcTerminalStatusScoped, listEdcTerminalsScoped } from '@/api/edc';
+import type { EdcStatus } from '@/api/edc';
 
 // ── Fluent test l10n ───────────────────────────────────────────────
 
@@ -46,6 +48,9 @@ const testL10n = {
       'toast-hide-detail': 'Hide detail',
       'toast-notifications-aria': 'Notifications',
       'toast-show-detail': 'Show detail',
+      // Reached by the retry control added in round 108. Value copied from
+      // shared-ui/locales/shared.ftl.
+      'retry': 'Retry',
     };
     return defaults[id] ?? id;
   },
@@ -57,6 +62,21 @@ const testL10n = {
 // ── Mock state ──────────────────────────────────────────────────────
 
 const mocks = vi.hoisted(() => ({
+  // The one active terminal every case sees unless it overrides the list read.
+  // It lives INSIDE the hoisted block: a module-scope const is still in its TDZ
+  // when the hoisted vi.mock factory below runs.
+  edc: {
+    id: 'term_lane_1',
+    name: 'Counter Lane 1',
+    connectionType: 'wired',
+    transport: 'serial',
+    address: 'COM3',
+    vendor: 'ingenico',
+    model: 'iCT250',
+    isActive: true,
+    createdAt: '2026-01-01T00:00:00Z',
+    updatedAt: '2026-01-01T00:00:00Z',
+  },
   localPrefs: {
     soundVolume: 80,
     darkMode: false,
@@ -67,6 +87,10 @@ const mocks = vi.hoisted(() => ({
   // Controllable so the F4 case can simulate a FAILED profile read, where
   // `profile` is a default rather than the terminal's real config.
   hwLoadFailed: false,
+  // Shared so a case can assert the CALLS, not just the rendered copy: a factory
+  // that builds a fresh vi.fn() per render leaves the handler bodies unobservable.
+  saveMock: vi.fn().mockResolvedValue(undefined),
+  reloadMock: vi.fn(),
 }));
 
 // Stable profile object — must NOT create a new reference on each
@@ -93,7 +117,7 @@ vi.mock('@/hooks/useTerminalHardware', () => ({
       profile: null, isLoading: false, error: mocks.hwError,
       loadFailed: mocks.hwLoadFailed,
       updatePrinter: vi.fn(), updateScale: vi.fn(), updateScanner: vi.fn(),
-      updateLocalPrefs: vi.fn(), save: vi.fn(), reload: vi.fn(),
+      updateLocalPrefs: vi.fn(), save: mocks.saveMock, reload: mocks.reloadMock,
     };
 
     return {
@@ -105,33 +129,18 @@ vi.mock('@/hooks/useTerminalHardware', () => ({
       updateScale: vi.fn(),
       updateScanner: vi.fn(),
       updateLocalPrefs: vi.fn(),
-      save: vi.fn().mockResolvedValue(undefined),
-      reload: vi.fn(),
+      save: mocks.saveMock,
+      reload: mocks.reloadMock,
     };
   },
 }));
 
 vi.mock('@/api/edc', () => ({
-  listEdcTerminalsScoped: vi.fn().mockResolvedValue([
-    {
-      id: 'term_lane_1',
-      name: 'Counter Lane 1',
-      connectionType: 'wired',
-      transport: 'serial',
-      address: 'COM3',
-      vendor: 'ingenico',
-      model: 'iCT250',
-      isActive: true,
-      createdAt: '2026-01-01T00:00:00Z',
-      updatedAt: '2026-01-01T00:00:00Z',
-    },
-  ]),
-  edcTerminalStatusScoped: vi.fn().mockResolvedValue({
-    terminal_id: 'term_lane_1',
-    state: 'ready',
-    battery_pct: null,
-    last_seen_secs: 0,
-  }),
+  listEdcTerminalsScoped: vi.fn().mockResolvedValue([mocks.edc]),
+  // The DTO is { status } (EdcStatusDto = { status: TerminalStatus }). The literal
+  // here used to be a retired shape (terminal_id/state/battery_pct), so `res.status`
+  // was undefined and the success path threw on .toUpperCase() into the error arm.
+  edcTerminalStatusScoped: vi.fn().mockResolvedValue({ status: 'ready' } satisfies EdcStatus),
 }));
 
 // ── Helpers ─────────────────────────────────────────────────────────
@@ -183,6 +192,14 @@ beforeEach(() => {
   Object.assign(mocks.localPrefs, { soundVolume: 80, darkMode: false, scaleAutoZero: true, defaultEdcTerminalId: '' });
   mocks.hwError = null;
   mocks.hwLoadFailed = false;
+  mocks.saveMock.mockReset();
+  mocks.saveMock.mockResolvedValue(undefined);
+  mocks.reloadMock.mockReset();
+  mockWorkspaceValue.sessionToken = 'test-session-token';
+  vi.mocked(edcTerminalStatusScoped).mockReset();
+  vi.mocked(edcTerminalStatusScoped).mockResolvedValue({ status: 'ready' });
+  vi.mocked(listEdcTerminalsScoped).mockReset();
+  vi.mocked(listEdcTerminalsScoped).mockResolvedValue([mocks.edc]);
 });
 
 // ── Tests ───────────────────────────────────────────────────────────
@@ -409,3 +426,165 @@ describe('TerminalPreferencesCard', () => {
     });
   });
 });
+// ── Round 108: the EDC probe, the save failure arm and the retry control ──
+//
+// The card's only WRITES were unobservable before this block: the hardware hook
+// factory built a fresh vi.fn() per render, so a case could assert the rendered
+// copy but never that save()/reload() ran, and the Test Connection handler had
+// never been pressed at all. Its status mock also carried a RETIRED DTO shape, so
+// even a press would have landed in the error arm.
+describe('TerminalPreferencesCard - EDC probe, save failure and retry', () => {
+  function pickDefaultTerminal(id = 'term_lane_1') {
+    const select = document.getElementById('term-edc-default') as HTMLSelectElement;
+    select.value = id;
+    fireEvent.change(select, { target: { value: id } });
+    return select;
+  }
+
+  it('probes the chosen terminal and reports the READY status', async () => {
+    renderCard();
+    await waitFor(() => {
+      expect(screen.getByText(/Counter Lane 1/)).toBeInTheDocument();
+    });
+    pickDefaultTerminal();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Test Connection' }));
+
+    await waitFor(() => {
+      expect(screen.getByText('Test Connection: READY')).toBeInTheDocument();
+    });
+    // The chosen terminal travels as the probe target, not the binding the card
+    // was mounted with.
+    expect(edcTerminalStatusScoped).toHaveBeenCalledWith('test-session-token', 'term_lane_1');
+  });
+
+  it('probes the auto binding as an explicit null', async () => {
+    renderCard();
+    fireEvent.click(await screen.findByRole('button', { name: 'Test Connection' }));
+
+    await waitFor(() => {
+      expect(edcTerminalStatusScoped).toHaveBeenCalledWith('test-session-token', null);
+    });
+  });
+
+  it('reports a non-ready status as the returned value', async () => {
+    vi.mocked(edcTerminalStatusScoped).mockResolvedValue({ status: 'paperError' });
+    renderCard();
+    fireEvent.click(await screen.findByRole('button', { name: 'Test Connection' }));
+
+    await waitFor(() => {
+      expect(screen.getByText('Test Connection: PAPERERROR')).toBeInTheDocument();
+    });
+  });
+
+  it('reports a refused probe as ERROR without leaking the reason', async () => {
+    vi.mocked(edcTerminalStatusScoped).mockRejectedValue(new Error('EADDRINUSE 127.0.0.1:9100'));
+    renderCard();
+    fireEvent.click(await screen.findByRole('button', { name: 'Test Connection' }));
+
+    await waitFor(() => {
+      expect(screen.getByText('Test Connection: ERROR')).toBeInTheDocument();
+    });
+    // ERR-05: the socket detail stays out of a manager-visible settings card.
+    expect(document.body.textContent).not.toContain('EADDRINUSE');
+  });
+
+  it('marks the button busy for the length of the probe', async () => {
+    let release: (v: EdcStatus) => void = () => {};
+    vi.mocked(edcTerminalStatusScoped).mockReturnValue(
+      new Promise<EdcStatus>((res) => { release = res; }),
+    );
+    renderCard();
+    const button = await screen.findByRole('button', { name: 'Test Connection' });
+    fireEvent.click(button);
+
+    const busy = await screen.findByRole('button', { name: 'Testing…' });
+    expect(busy).toBeDisabled();
+
+    await act(async () => {
+      release({ status: 'ready' });
+    });
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Test Connection' })).not.toBeDisabled();
+    });
+  });
+
+  // CEILING: the no-session arm of handleTestEdc (TerminalPreferencesCard.tsx:120-127)
+  // is UNREACHABLE. The Test Connection button is rendered only while `sessionToken`
+  // is truthy, and the handler closes over the token of the render that drew it, so
+  // there is no state in which the control exists and the closure holds an empty
+  // token. Proven by measurement: lapsing the token and re-rendering REMOVES the
+  // button (the case could not find it), and lapsing it without a re-render leaves
+  // the closure holding the old token, which probes normally. Recorded rather than
+  // faked -- the arm is defensive and correct, just not reachable through the UI.
+
+  it('reports a refused save and keeps the draft', async () => {
+    mocks.saveMock.mockRejectedValue(new Error('disk full'));
+    const onSaved = vi.fn();
+    renderCard({ onSaved });
+
+    fireEvent.change(screen.getByLabelText('Sound volume'), { target: { value: '50' } });
+    const save = screen.getByRole('button', { name: /save/i });
+    fireEvent.click(save);
+
+    await waitFor(() => {
+      expect(screen.getByText('Save failed')).toBeInTheDocument();
+    });
+    expect(onSaved).not.toHaveBeenCalled();
+    // The edit is still unsaved, so the control must stay armed for a retry.
+    expect(screen.getByRole('button', { name: /save/i })).not.toBeDisabled();
+  });
+
+  it('saves a card with no terminal binding without touching the profile', async () => {
+    const onSaved = vi.fn();
+    renderCard({ terminalId: undefined, onSaved });
+
+    fireEvent.change(screen.getByLabelText('Sound volume'), { target: { value: '50' } });
+    fireEvent.click(screen.getByRole('button', { name: /save/i }));
+
+    await waitFor(() => {
+      expect(onSaved).toHaveBeenCalled();
+    });
+    // No profile is bound (the hook answers the empty-id call with profile null),
+    // so the write is skipped rather than issued against a placeholder.
+    expect(mocks.saveMock).not.toHaveBeenCalled();
+  });
+
+  it('clears a failed load through the retry control', async () => {
+    mocks.hwLoadFailed = true;
+    renderCard();
+
+    fireEvent.click(screen.getByTestId('terminal-prefs-retry-btn'));
+
+    expect(mocks.reloadMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('ignores an EDC list that answers after unmount', async () => {
+    let release: (v: Awaited<ReturnType<typeof listEdcTerminalsScoped>>) => void = () => {};
+    vi.mocked(listEdcTerminalsScoped).mockReturnValue(
+      new Promise((res) => { release = res; }),
+    );
+
+    const view = renderCard();
+    view.unmount();
+
+    await act(async () => {
+      release([]);
+    });
+    // Nothing to assert on a dead tree; the branch is pinned by the fact that the
+    // late answer does not warn or throw through React.
+    expect(edcTerminalStatusScoped).not.toHaveBeenCalled();
+  });
+
+  it('survives a refused EDC list and keeps the auto binding', async () => {
+    vi.mocked(listEdcTerminalsScoped).mockRejectedValue(new Error('edc table locked'));
+    renderCard();
+
+    // The dropdown is a convenience: a refused read leaves only the Auto option,
+    // the probe target still resolves to null, and the card stays usable.
+    fireEvent.click(await screen.findByRole('button', { name: 'Test Connection' }));
+    await waitFor(() => {
+      expect(edcTerminalStatusScoped).toHaveBeenCalledWith('test-session-token', null);
+    });
+    expect(screen.getByRole('option', { name: 'Auto (Earliest Created)' })).toBeInTheDocument();
+  });});
