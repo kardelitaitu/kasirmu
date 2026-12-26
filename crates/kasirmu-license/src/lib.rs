@@ -320,7 +320,7 @@ impl std::fmt::Debug for RenewLicenseRequest {
 }
 
 /// Response from `POST /api/v1/license/renew`.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Clone, Deserialize)]
 pub struct RenewLicenseResponse {
     /// The signed subscription payload (JSON string).
     pub signed_payload: String,
@@ -328,8 +328,18 @@ pub struct RenewLicenseResponse {
     pub signature: String,
 }
 
+/// Redacted: secret-named fields never print (check-secret-debug gate).
+impl std::fmt::Debug for RenewLicenseResponse {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RenewLicenseResponse")
+            .field("signed_payload", &self.signed_payload)
+            .field("signature", &"<redacted>")
+            .finish()
+    }
+}
+
 /// Response from `POST /api/v1/license/status`.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Clone, Deserialize)]
 pub struct LicenseStatusResponse {
     /// The tenant ID.
     pub tenant_id: String,
@@ -377,6 +387,25 @@ pub struct LicenseStatusResponse {
     /// `max_locations` with the same value during the rotation window.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_stores: Option<i64>,
+}
+
+/// Redacted: secret-named fields never print (check-secret-debug gate).
+impl std::fmt::Debug for LicenseStatusResponse {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LicenseStatusResponse")
+            .field("tenant_id", &self.tenant_id)
+            .field("status", &self.status)
+            .field("tier", &self.tier)
+            .field("active", &self.active)
+            .field("device_revoked", &self.device_revoked)
+            .field("hardware_verified", &self.hardware_verified)
+            .field("hardware_token", &"<redacted>")
+            .field("expires_at", &self.expires_at)
+            .field("grace_until", &self.grace_until)
+            .field("max_locations", &self.max_locations)
+            .field("max_stores", &self.max_stores)
+            .finish()
+    }
 }
 
 impl SignedSubscriptionPayload {
