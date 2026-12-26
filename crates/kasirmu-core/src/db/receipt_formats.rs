@@ -77,7 +77,7 @@ pub const LEGACY_RECEIPT_KEYS: &[&str] = &[
 ];
 
 /// Who answered for a receipt-format group.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, specta::Type)]
 #[serde(rename_all = "snake_case")]
 pub enum ReceiptSource {
     /// The legal entity's content row (statutory).
@@ -107,7 +107,7 @@ impl ReceiptSource {
 }
 
 /// The statutory content half of the receipt format (legal-entity scope).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ReceiptContent {
     /// Which receipt elements are market-mandatory — every code is a member
@@ -136,7 +136,7 @@ pub struct ReceiptContent {
 /// The presentational layout half (workspace/terminal scope). `None` fields
 /// fall through to the next layer (terminal → workspace → legacy →
 /// renderer default).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ReceiptLayout {
     /// Paper width in mm (20–120; DB-layer CHECK mirrors this).
@@ -162,7 +162,7 @@ pub struct ReceiptLayout {
 /// The effective receipt format for one terminal: statutory content from
 /// the store's primary legal entity as-is, layout deep-merged
 /// terminal → workspace → legacy, with group-level provenance.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct EffectiveReceiptFormat {
     /// The market-mandated content, or `None` when neither a scoped row nor

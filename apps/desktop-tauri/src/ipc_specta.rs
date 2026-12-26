@@ -5,7 +5,9 @@
 //! edc / qris / local-payment / topology / settings / pos / receivables / shifts /
 //! legal-entities / loyalty / fiscal / promotions / locations /
 //! stock-transfers / purchasing / auth / staff / void / browser / scale /
-//! avatars / regional / bundles / features). Every other command keeps
+//! avatars / regional / bundles / features /
+//! products-images / receipt-format / kds-routing / subscription / setup /
+//! product-variants). Every other command keeps
 //! dispatching through `generate_handler!` in `app_builder`.
 //!
 //! Foundation slice (2026-12-25): also collects the KDS domain events
@@ -302,6 +304,29 @@ pub(crate) const PILOT_COMMANDS: &[&str] = &[
     "list_all_features_scoped",
     "set_features_bulk",
     "set_feature",
+    "products_set_image_scoped",
+    "products_clear_image_scoped",
+    "products_list_images_scoped",
+    "get_receipt_format_scoped",
+    "set_receipt_layout_scoped",
+    "set_receipt_content_scoped",
+    "resolve_kds_targets_scoped",
+    "get_kds_routing_rules_scoped",
+    "save_kds_routing_rules_scoped",
+    "get_subscription_capabilities",
+    "explain_feature_availability_scoped",
+    "get_over_quota_report",
+    "get_over_quota_report_scoped",
+    "get_enabled_features",
+    "get_preset_features",
+    "get_first_run_state",
+    "provision_device",
+    "seed_default_roles_scoped",
+    "list_product_variants_scoped",
+    "get_product_variant_scoped",
+    "delete_product_variant_scoped",
+    "create_product_variant_scoped",
+    "update_product_variant_scoped",
 ];
 
 /// `kds:orders-changed` — bare KDS refetch signal (payload JSON `null`).
@@ -613,6 +638,29 @@ pub(crate) fn builder() -> tauri_specta::Builder<tauri::Wry> {
             commands::features::list_all_features_scoped,
             commands::features::set_features_bulk,
             commands::features::set_feature,
+            commands::products_images::products_set_image_scoped,
+            commands::products_images::products_clear_image_scoped,
+            commands::products_images::products_list_images_scoped,
+            commands::receipt_format::get_receipt_format_scoped,
+            commands::receipt_format::set_receipt_layout_scoped,
+            commands::receipt_format::set_receipt_content_scoped,
+            commands::kds_routing::resolve_kds_targets_scoped,
+            commands::kds_routing::get_kds_routing_rules_scoped,
+            commands::kds_routing::save_kds_routing_rules_scoped,
+            commands::subscription::get_subscription_capabilities,
+            commands::subscription::explain_feature_availability_scoped,
+            commands::subscription::get_over_quota_report,
+            commands::subscription::get_over_quota_report_scoped,
+            commands::setup::get_enabled_features,
+            commands::setup::get_preset_features,
+            commands::setup::get_first_run_state,
+            commands::setup::provision_device,
+            commands::setup::seed_default_roles_scoped,
+            commands::product_variants::list_product_variants_scoped,
+            commands::product_variants::get_product_variant_scoped,
+            commands::product_variants::delete_product_variant_scoped,
+            commands::product_variants::create_product_variant_scoped,
+            commands::product_variants::update_product_variant_scoped,
         ])
         // apply_topology_diff is deliberately NOT collected: it takes
         // twelve parameters (eleven wire args + State) and specta
@@ -653,6 +701,7 @@ fn route_through_logged_invoke(generated: &str) -> Result<String, String> {
          // edc + qris + local-payment + topology (desktop-only) + settings + receivables + shifts + legal-entities + loyalty\n\
          // fiscal + promotions + locations + stock-transfers + purchasing + auth + staff\n\
          // void + browser + scale + avatars + regional + bundles + features\n\
+         // products-images + receipt-format + kds-routing + subscription + setup + product-variants\n\
          // (plan-specta-ipc-pilot) +\n\
          // KDS events. Calls route through loggedInvoke (ERR-06 + timeout), never raw invoke.\n",
     );

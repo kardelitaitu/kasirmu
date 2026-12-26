@@ -73,6 +73,7 @@ pub use kasirmu_bridge::product_variants::{
 /// move is ledger-neutral. Argument order follows the twin: payload first,
 /// `session_token` last.
 #[command]
+#[specta::specta]
 pub async fn list_product_variants_scoped(
     session_token: String,
     parent_sku: String,
@@ -92,6 +93,7 @@ pub async fn list_product_variants_scoped(
 /// statement-identical and the gate is `PRODUCTS_READ` on both sides, so the
 /// move is ledger-neutral.
 #[command]
+#[specta::specta]
 pub async fn get_product_variant_scoped(
     session_token: String,
     sku: String,
@@ -121,6 +123,7 @@ pub async fn get_product_variant_scoped(
 /// one side and the door becomes a whole-body move with nothing left to rewrite.
 #[allow(clippy::needless_borrow, dropping_references)]
 #[command]
+#[specta::specta]
 pub async fn create_product_variant_scoped(
     session_token: String,
     args: CreateProductVariantArgs,
@@ -185,6 +188,7 @@ pub async fn create_product_variant_scoped(
 /// byte-identical.
 #[allow(clippy::needless_borrow, dropping_references)]
 #[command]
+#[specta::specta]
 pub async fn update_product_variant_scoped(
     session_token: String,
     args: UpdateProductVariantArgs,
@@ -247,6 +251,7 @@ pub async fn update_product_variant_scoped(
 /// which is what distinguishes this door from its two refused siblings — and the
 /// gate is `PRODUCTS_DELETE` on both sides, so the move is ledger-neutral.
 #[command]
+#[specta::specta]
 pub async fn delete_product_variant_scoped(
     session_token: String,
     sku: String,

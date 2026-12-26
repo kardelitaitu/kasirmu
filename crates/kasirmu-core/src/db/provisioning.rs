@@ -29,7 +29,7 @@ use super::Store;
 /// merchants with unreliable connectivity, and a first run that demands the
 /// network fails the merchant who most needs the product. `linked` adds the
 /// identity step and is the only route to server-side enforcement.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "lowercase")]
 pub enum ProvisioningMode {
     /// No network: a working OS and a sellable terminal.
@@ -68,7 +68,7 @@ impl ProvisioningMode {
 /// restaurant needs a kitchen display and a shop does not. Two variants rather
 /// than the UI's six presets: the presets differ in *features* (which the
 /// wizard owns) while only these two differ in *workspace topology*.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "lowercase")]
 pub enum LocationKind {
     /// A shop: store POS, warehouse, admin.

@@ -1,6 +1,10 @@
 import { loggedInvoke } from '@/utils/logged-invoke';
 import { commands } from './generated/tablet';
+import { commands as desktopCommands } from './generated/desktop';
 import type {
+  KdsRoutingRule as GeneratedKdsRoutingRule,
+  KdsRoutingRuleInput_Deserialize,
+  KdsRuleMatcher as GeneratedKdsRuleMatcher,
   PublishCourseFiredArgs_Deserialize,
   PublishCourseFiredItem as GeneratedPublishCourseFiredItem,
 } from './generated/tablet';
@@ -230,59 +234,38 @@ export const ackKdsOrderScoped = (
 ): Promise<boolean> =>
   loggedInvoke<boolean>('ack_kds_order_scoped', { sessionToken, orderId, deviceId });
 
-/** Resolve which KDS device IDs should receive an order (scoped — ADR #7). */
+/** Resolve which KDS device IDs should receive an order (scoped — ADR #7).
+ *  Desktop-only door: the tablet registers no `resolve_kds_targets_scoped`,
+ *  so this wrapper uses the desktop bindings and rejects on tablet exactly
+ *  as the hand-invoked call did. */
 export const resolveKdsTargetsScoped = (
   sessionToken: string,
   orderId: string,
-): Promise<string[]> =>
-  loggedInvoke<string[]>('resolve_kds_targets_scoped', { sessionToken, orderId });
+): Promise<string[]> => desktopCommands.resolveKdsTargetsScoped(sessionToken, orderId);
 
 // ── KDS Routing Rules ──────────────────────────────────────────
+//
+// Specta migration: the rule DTOs are generated from Rust
+// (generated/tablet.ts; both shells register the get/save doors).
+// `KdsRoutingRuleInput` re-exports the generated `_Deserialize` shape
+// (`is_active` optional — omitted means active, the column default).
 
-/** What a routing rule matches a line item against (mirrors Rust `KdsRuleMatcher`). */
-export type KdsRuleMatcher = 'sku' | 'category' | 'tag';
+/** What a routing rule matches a line item against (generated). */
+export type KdsRuleMatcher = GeneratedKdsRuleMatcher;
 
-/** One row of `kds_routing_rules` (mirrors Rust `KdsRoutingRule`). */
-export interface KdsRoutingRule {
-  /** Server-assigned UUID v7. */
-  id: string;
-  /** FK to the owning Restaurant POS terminal — the rule scope. */
-  restaurant_pos_id: string;
-  /** Lower number = higher priority (1 outranks 10). */
-  priority: number;
-  matcher: KdsRuleMatcher;
-  /** SKU string or category id, depending on `matcher`. */
-  matcher_value: string;
-  /** Topology station the matched line routes to. */
-  target_station: string;
-  /** Whether the rule participates in routing. */
-  is_active: boolean;
-  created_at: string;
-  updated_at: string;
-}
+/** One row of `kds_routing_rules` (generated). */
+export type KdsRoutingRule = GeneratedKdsRoutingRule;
 
-/** Client-supplied rule for the save IPC (mirrors Rust `KdsRoutingRuleInput`). */
-export interface KdsRoutingRuleInput {
-  /** Lower number = higher priority (1 outranks 10). */
-  priority: number;
-  matcher: KdsRuleMatcher;
-  /** SKU string or category id, depending on `matcher`. */
-  matcher_value: string;
-  /** Topology station the matched line routes to. */
-  target_station: string;
-  /** Omitted means active — the server applies the column default. */
-  is_active?: boolean;
-}
+/** Client-supplied rule for the save IPC (generated). */
+export type KdsRoutingRuleInput = KdsRoutingRuleInput_Deserialize;
 
 /** List the session restaurant's routing rules, highest priority first (scoped — ADR #7). */
 export const getKdsRoutingRulesScoped = (
   sessionToken: string,
-): Promise<KdsRoutingRule[]> =>
-  loggedInvoke<KdsRoutingRule[]>('get_kds_routing_rules_scoped', { sessionToken });
+): Promise<KdsRoutingRule[]> => commands.getKdsRoutingRulesScoped(sessionToken);
 
 /** Replace the session restaurant's whole routing-rule set (scoped — ADR #7). */
 export const saveKdsRoutingRulesScoped = (
   sessionToken: string,
   rules: KdsRoutingRuleInput[],
-): Promise<KdsRoutingRule[]> =>
-  loggedInvoke<KdsRoutingRule[]>('save_kds_routing_rules_scoped', { sessionToken, rules });
+): Promise<KdsRoutingRule[]> => commands.saveKdsRoutingRulesScoped(sessionToken, rules);

@@ -1,23 +1,17 @@
 //! Product IPC wire types: the response DTOs the product reads and the
 //! create/update/delete commands return.
 //!
-//! Split out of `products.rs` on 2026-09-27. `ProductImageDto` is a deliberate
-//! MIRROR of `commands::products_images::ProductImageDto`: the bridge crate
-//! cannot depend on the desktop shell, so the shape is restated here and both
-//! serialize to the same `{slot, hash, position}` JSON, keeping the wire
-//! contract unchanged (spec 0046b).
+//! Split out of `products.rs` on 2026-09-27. `ProductImageDto` is the one
+//! shared definition for both the products reads and the product-image
+//! commands (`crate::products_images` re-exports it), serializing to
+//! `{slot, hash, position}` JSON (spec 0046b).
 
 use serde::{Deserialize, Serialize};
 
 pub use crate::money::MoneyDto;
 
-/// A product-image assignment mirrored from the product-image command
-/// module (spec 0046b).
-///
-/// The bridge crate cannot depend on the desktop shell, so `ProductDto`
-/// carries this mirror instead of `commands::products_images::ProductImageDto`;
-/// both serialize to the same `{slot, hash, position}` JSON shape, so the
-/// wire contract is unchanged.
+/// A product-image assignment (spec 0046b), shared by `ProductDto` and
+/// the product-image commands so the wire shape has one owner.
 #[derive(Debug, Serialize, specta::Type)]
 pub struct ProductImageDto {
     /// Slot 1 = primary; slots 2..5 = alternatives.

@@ -62,7 +62,7 @@ use crate::error::AppError;
 use crate::state::AppState;
 
 /// The tenant's tier capabilities + current usage (C2.2).
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct SubscriptionCapabilitiesDto {
     /// Tier key (`free`, `plus`, `pro`, `premium`, `enterprise`).
@@ -150,6 +150,7 @@ pub struct SubscriptionCapabilitiesDto {
 /// UI's error path renders gates open, so the authoritative fail-closed
 /// representation must come from here.
 #[command]
+#[specta::specta]
 pub async fn get_subscription_capabilities(
     state: State<'_, AppState>,
 ) -> Result<SubscriptionCapabilitiesDto, AppError> {
@@ -461,6 +462,7 @@ fn load_feature_verdict(
 /// identity DB — no network round-trip — so it is honest offline, where
 /// "why" questions are most often asked.
 #[command]
+#[specta::specta]
 pub async fn explain_feature_availability_scoped(
     session_token: String,
     feature: String,
@@ -483,6 +485,7 @@ pub async fn explain_feature_availability_scoped(
 /// Read-only; gated `settings:read`; fails closed against the effective
 /// (gates-enforced) tier exactly like the caps command.
 #[command]
+#[specta::specta]
 pub async fn get_over_quota_report(
     session_token: String,
     state: State<'_, AppState>,
@@ -505,6 +508,7 @@ pub async fn get_over_quota_report(
 /// deliberately no store connection to resolve here, exactly like
 /// `list_permission_keys_scoped` scopes the session without a store.
 #[command]
+#[specta::specta]
 pub async fn get_over_quota_report_scoped(
     session_token: String,
     state: State<'_, AppState>,

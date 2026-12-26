@@ -75,6 +75,7 @@ const MEDIA_ROOT_UNAVAILABLE: &str = "resolving app cache dir: media root unavai
 ///
 /// Returns the 16-hex-char content hash of the transcoded image.
 #[command]
+#[specta::specta]
 pub async fn products_set_image_scoped(
     session_token: String,
     product_id: String,
@@ -107,6 +108,7 @@ pub async fn products_set_image_scoped(
 /// because content-addressed dedup means the same file may still be referenced
 /// by another product.
 #[command]
+#[specta::specta]
 pub async fn products_clear_image_scoped(
     session_token: String,
     product_id: String,
@@ -123,6 +125,7 @@ pub use kasirmu_bridge::products_images::ProductImageDto;
 
 /// List all images assigned to slots for a product.
 #[command]
+#[specta::specta]
 pub async fn products_list_images_scoped(
     session_token: String,
     product_id: String,

@@ -34,6 +34,7 @@ pub use kasirmu_bridge::receipt_format::{ReceiptContentArgs, ReceiptLayoutArgs};
 /// linked legal entity as-is, layout merged terminal → workspace →
 /// legacy with provenance.
 #[tauri::command]
+#[specta::specta]
 pub async fn get_receipt_format_scoped(
     terminal_id: Option<String>,
     workspace_id: Option<String>,
@@ -62,6 +63,7 @@ pub async fn get_receipt_format_scoped(
 /// transaction that rewrites the row; this command adds no validation of
 /// its own.
 #[tauri::command]
+#[specta::specta]
 pub async fn set_receipt_layout_scoped(
     layout: ReceiptLayoutArgs,
     workspace_id: String,
@@ -90,6 +92,7 @@ pub async fn set_receipt_layout_scoped(
 /// No linked entity → fail closed. Validation happens in core (closed
 /// element enum) inside the write transaction.
 #[tauri::command]
+#[specta::specta]
 pub async fn set_receipt_content_scoped(
     content: ReceiptContentArgs,
     session_token: String,

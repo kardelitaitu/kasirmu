@@ -52,7 +52,7 @@ pub struct SetupStatus {
 /// "unprovisioned" at once, and there is no third value a partial read could
 /// invent. `state` is the tag; the payload carries what a provisioned terminal
 /// needs to route (its location, owner and region).
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum FirstRunStateDto {
     /// No provisioning row for this terminal — run the provisioning flow.
@@ -93,7 +93,7 @@ impl FirstRunStateDto {
 }
 
 /// What `provision_device` created, for the shell to route with.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 pub struct ProvisionDeviceResultDto {
     /// The terminal this record belongs to.
     pub terminal_id: String,
@@ -152,7 +152,7 @@ impl From<ProvisionDeviceArgs> for kasirmu_core::db::provisioning::ProvisionDevi
 /// Deserialized from the shell, then converted into the core args. Kept as its
 /// own type so the IPC contract can stay `serde`-friendly (a `local` install
 /// sends no `tenant_id`) while the core type keeps every field explicit.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, specta::Type)]
 pub struct ProvisionDeviceArgs {
     /// `terminals.device_id` — this device.
     pub terminal_id: String,
@@ -194,7 +194,7 @@ pub struct ProvisionDeviceArgs {
 // ── Response types ───────────────────────────────────────────────────
 
 /// The enabled feature keys returned by `get_enabled_features`.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 pub struct EnabledFeaturesResult {
     /// Kebab-case feature keys (e.g. `"cash-payment"`, `"barcode-scanning"`).
     pub features: Vec<String>,

@@ -25,6 +25,7 @@ pub use kasirmu_bridge::setup::EnabledFeaturesResult;
 /// The front-end calls this once on mount to decide which nav items
 /// and UI elements to show/hide.
 #[tauri::command]
+#[specta::specta]
 pub async fn get_enabled_features(
     state: State<'_, AppState>,
 ) -> Result<EnabledFeaturesResult, AppError> {
@@ -41,6 +42,7 @@ pub async fn get_enabled_features(
 /// owner of the fact (`kasirmu_core::features::preset_feature_keys`) so the UI
 /// carries no second copy of the lists.
 #[tauri::command]
+#[specta::specta]
 pub async fn get_preset_features(
     state: State<'_, AppState>,
     preset: String,
@@ -71,6 +73,7 @@ pub async fn get_preset_features(
 /// above): a provisioning row cannot be forged
 /// by a failed read, because an unreadable database yields no row.
 #[tauri::command]
+#[specta::specta]
 pub async fn get_first_run_state(
     state: State<'_, AppState>,
     terminal_id: String,
@@ -86,6 +89,7 @@ pub async fn get_first_run_state(
 /// Creates the location, the workspaces, the owner, the features and the
 /// provisioning marker together, or none of them.
 #[tauri::command]
+#[specta::specta]
 pub async fn provision_device(
     state: State<'_, AppState>,
     session_token: Option<String>,
@@ -99,6 +103,7 @@ pub async fn provision_device(
 
 /// Requires the `staff:manage_roles` permission.
 #[tauri::command]
+#[specta::specta]
 pub async fn seed_default_roles_scoped(
     session_token: String,
     state: State<'_, AppState>,

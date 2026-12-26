@@ -42,6 +42,7 @@ pub use kasirmu_bridge::subscription::SubscriptionCapabilitiesDto;
 /// read — no network call — so the gates render immediately from the
 /// bootstrap/activated subscription row.
 #[tauri::command]
+#[specta::specta]
 pub async fn get_subscription_capabilities(
     state: State<'_, AppState>,
 ) -> Result<SubscriptionCapabilitiesDto, AppError> {
@@ -61,6 +62,7 @@ pub async fn get_subscription_capabilities(
 /// identity DB — no network round-trip — so it is honest offline, where
 /// "why" questions are most often asked.
 #[tauri::command]
+#[specta::specta]
 pub async fn explain_feature_availability_scoped(
     session_token: String,
     feature: String,
@@ -87,6 +89,7 @@ pub async fn explain_feature_availability_scoped(
 /// subscription. Gated `settings:read` — a diagnostics read that echoes
 /// quota numbers, like the verdict command.
 #[tauri::command]
+#[specta::specta]
 pub async fn get_over_quota_report(
     session_token: String,
     state: State<'_, AppState>,
@@ -108,6 +111,7 @@ pub async fn get_over_quota_report(
 /// deliberately no store connection to resolve here, exactly like
 /// `list_permission_keys_scoped` scopes the session without a store.
 #[tauri::command]
+#[specta::specta]
 pub async fn get_over_quota_report_scoped(
     session_token: String,
     state: State<'_, AppState>,

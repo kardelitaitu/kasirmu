@@ -9,14 +9,19 @@
 // Generated calls route through loggedInvoke. Bidirectional DTOs
 // re-export the generated `_Deserialize` shape (the shape callers
 // construct; the serialize shape always carries every key, with
-// Option fields as explicit null). Setup/feature-flag commands below
-// are not settings-domain doors and stay hand-invoked for now.
+// Option fields as explicit null). The setup/feature-flag commands
+// below joined the registry with the setup domain (same generated
+// tablet bindings; both shells register the same five doors).
 
-import { loggedInvoke } from '@/utils/logged-invoke';
 import type { UnlistenFn } from '@tauri-apps/api/event';
 import { commands } from './generated/tablet';
 import type {
   CreditSaleDto_Serialize,
+  EnabledFeaturesResult as GeneratedEnabledFeaturesResult,
+  LocationKind as GeneratedLocationKind,
+  ProvisionDeviceArgs_Deserialize,
+  ProvisionDeviceResultDto,
+  ProvisioningMode as GeneratedProvisioningMode,
   CreditSettingsDto as GeneratedCreditSettingsDto,
   DeploymentInfo as GeneratedDeploymentInfo,
   HardwareSettingsDto_Deserialize,
@@ -129,11 +134,11 @@ export const setHardwareSettingsScoped = async (sessionToken: string, args: Hard
 
 // ── First-run provisioning ───────────────────────────────────────
 
-/** Which onboarding tier produced this terminal (ADR #56 §2.4). */
-export type ProvisioningMode = 'local' | 'linked';
+/** Which onboarding tier produced this terminal (ADR #56 §2.4, generated). */
+export type ProvisioningMode = GeneratedProvisioningMode;
 
-/** Whether a location trades as a shop or a restaurant (ADR #56 §2.3). */
-export type LocationKind = 'retail' | 'restaurant';
+/** Whether a location trades as a shop or a restaurant (ADR #56 §2.3, generated). */
+export type LocationKind = GeneratedLocationKind;
 
 /**
  * A store-type preset the first-run flow can ask for (ADR #56 §2.3).
@@ -171,35 +176,17 @@ export type FirstRunState =
       tenant_id: string | null;
     };
 
-/** Arguments for provisioning this terminal (ADR #56 §2.1/§2.2). */
-export interface ProvisionDeviceArgs {
-  terminal_id: string;
-  location_name: string;
-  currency: string;
-  timezone: string;
-  owner_username: string;
-  owner_display_name: string;
-  owner_pin: string;
-  preset: string;
-  features: string[];
-  location_kind: LocationKind;
-  mode: ProvisioningMode;
-  tenant_id?: string | null;
-  device_credential_id?: string | null;
-  tax_preset?: string | null;
-  seed_sample_products?: boolean | null;
-}
+/** Arguments for provisioning this terminal (ADR #56 §2.1/§2.2, generated
+ *  `_Deserialize` shape: `features` and the linked-mode fields are optional
+ *  on the wire — serde defaults fill them server-side). */
+export type ProvisionDeviceArgs = ProvisionDeviceArgs_Deserialize;
 
-/** What provisioning created, so the shell can route with it. */
-export interface ProvisionDeviceResult {
-  terminal_id: string;
-  location_id: string;
-  owner_user_id: string;
-  /** True on a fresh provision, false when an existing row was replayed. */
-  created: boolean;
+/** What provisioning created, so the shell can route with it (generated;
+ *  `mode` narrowed to the ProvisioningMode union the wire guarantees —
+ *  the generated shape carries it as plain string). */
+export type ProvisionDeviceResult = Omit<ProvisionDeviceResultDto, 'mode'> & {
   mode: ProvisioningMode;
-  home_region: string;
-}
+};
 
 // `completeSetup` / `CompleteSetupArgs` were REMOVED with the command itself
 // (ADR #56 §2.2/§2.3): it wrote the two booleans §2.1 retires, and nothing
@@ -212,7 +199,7 @@ export interface ProvisionDeviceResult {
  * to a session (or the login screen) on `provisioned`.
  */
 export const getFirstRunState = (terminalId: string): Promise<FirstRunState> =>
-  loggedInvoke<FirstRunState>('get_first_run_state', { terminalId });
+  commands.getFirstRunState(terminalId) as Promise<FirstRunState>;
 
 /**
  * Provision this terminal in one idempotent transaction (ADR #56 §2.2).
@@ -228,22 +215,20 @@ export const provisionDevice = (
   args: ProvisionDeviceArgs,
   sessionToken: string | null = null,
 ): Promise<ProvisionDeviceResult> =>
-  loggedInvoke<ProvisionDeviceResult>('provision_device', { sessionToken, args });
+  commands.provisionDevice(sessionToken, args) as Promise<ProvisionDeviceResult>;
 
 /** Seed default roles for the store resolved from a session token. Returns the number of roles created. ADR #7. */
 export const seedDefaultRolesScoped = (sessionToken: string): Promise<number> =>
-  loggedInvoke<number>('seed_default_roles_scoped', { sessionToken });
+  commands.seedDefaultRolesScoped(sessionToken);
 
 // ── Feature Flags ────────────────────────────────────────────────
 
-/** The set of feature flags that are currently enabled. */
-export interface EnabledFeaturesResult {
-  features: string[];
-}
+/** The set of feature flags that are currently enabled (generated). */
+export type EnabledFeaturesResult = GeneratedEnabledFeaturesResult;
 
 /** Get the list of enabled feature flags. */
 export const getEnabledFeatures = (): Promise<EnabledFeaturesResult> =>
-  loggedInvoke<EnabledFeaturesResult>('get_enabled_features');
+  commands.getEnabledFeatures();
 
 /**
  * Get the feature keys a store-type preset enables.
@@ -255,7 +240,7 @@ export const getEnabledFeatures = (): Promise<EnabledFeaturesResult> =>
  * flow BEFORE a session exists, so it resolves no session.
  */
 export const getPresetFeatures = (preset: string): Promise<EnabledFeaturesResult> =>
-  loggedInvoke<EnabledFeaturesResult>('get_preset_features', { preset });
+  commands.getPresetFeatures(preset);
 
 // ── User Preferences ─────────────────────────────────────────
 

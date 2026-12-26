@@ -111,7 +111,7 @@ describe('subscription.ts IPC contract', () => {
   });
 
   it('getOverQuotaReport → get_over_quota_report_scoped with sessionToken (W6-C re-wire)', async () => {
-    mockInvoke.mockResolvedValue({ tierKey: 'plus', tierName: 'Plus', usages: [] });
+    mockInvoke.mockResolvedValue({ tier_key: 'plus', tier_name: 'Plus', usages: [] });
     await getOverQuotaReport('tok_sub');
     expect(mockInvoke).toHaveBeenCalledWith('get_over_quota_report_scoped', {
       sessionToken: 'tok_sub',
@@ -126,26 +126,26 @@ describe('subscription.ts IPC contract', () => {
 
 describe('subscription.ts pure helpers (no IPC)', () => {
   const kdsMarker: OverQuotaMarkerRow = {
-    resourceId: 'store-1',
-    resourceType: 'kds_screen',
+    resource_id: 'store-1',
+    resource_type: 'kds_screen',
     dimension: 'kds_screens',
     severity: 'over',
     limit: 5,
     current: 6,
-    markedAt: '2026-01-01T00:00:00Z',
+    marked_at: '2026-01-01T00:00:00Z',
   };
   const tenantMarker: OverQuotaMarkerRow = {
-    resourceId: 'tenant',
-    resourceType: 'locations',
+    resource_id: 'tenant',
+    resource_type: 'locations',
     dimension: 'locations',
     severity: 'at',
     limit: 10,
     current: 10,
-    markedAt: '2026-01-01T00:00:00Z',
+    marked_at: '2026-01-01T00:00:00Z',
   };
   const usageOver: QuotaUsageRow = { dimension: 'locations', limit: 10, current: 11 };
   const usageUnder: QuotaUsageRow = { dimension: 'locations', limit: 10, current: 5 };
-  const usageUnlimited: QuotaUsageRow = { dimension: 'x', limit: null, current: 99 };
+  const usageUnlimited: QuotaUsageRow = { dimension: 'products', limit: null, current: 99 };
 
   it('isPerLocationMarker distinguishes per-location from tenant-global rows', () => {
     expect(isPerLocationMarker(kdsMarker)).toBe(true);
@@ -154,11 +154,11 @@ describe('subscription.ts pure helpers (no IPC)', () => {
 
   it('perLocationMarkers returns the per-location subset (empty when none)', () => {
     expect(perLocationMarkers(null)).toEqual([]);
-    const noMarkers: OverQuotaReport = { tierKey: 'plus', tierName: 'Plus', usages: [] };
+    const noMarkers: OverQuotaReport = { tier_key: 'plus', tier_name: 'Plus', usages: [] };
     expect(perLocationMarkers(noMarkers)).toEqual([]);
     const report: OverQuotaReport = {
-      tierKey: 'plus',
-      tierName: 'Plus',
+      tier_key: 'plus',
+      tier_name: 'Plus',
       usages: [],
       markers: [tenantMarker, kdsMarker],
     };

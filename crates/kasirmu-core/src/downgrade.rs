@@ -43,7 +43,7 @@ use crate::subscription::SubscriptionTier;
 
 /// A quota-governed resource category assessable at the tenant (global)
 /// level.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, specta::Type)]
 #[serde(rename_all = "snake_case")]
 pub enum QuotaDimension {
     /// Location profiles (`max_locations`).
@@ -208,7 +208,7 @@ impl QuotaCounts {
 
 /// One dimension's quota status: its cap, current usage, and derived
 /// over-quota / at-cap verdicts.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, specta::Type)]
 pub struct QuotaUsage {
     /// The dimension this row describes.
     pub dimension: QuotaDimension,
@@ -265,7 +265,7 @@ impl QuotaUsage {
 /// dimension (section J remediation). Store::persist_over_quota_markers is the
 /// writer; the owner-facing view reads these instead of recomputing the
 /// assessment on every render.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, specta::Type)]
 pub struct OverQuotaMarker {
     /// The specific resource in excess, or the tenant id for a tenant-global
     /// dimension marker.
@@ -287,7 +287,7 @@ pub struct OverQuotaMarker {
 }
 
 /// How far past (or up against) the cap an OverQuotaMarker resource is.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, specta::Type)]
 #[serde(rename_all = "snake_case")]
 pub enum OverQuotaSeverity {
     /// current > limit - the resource must be archived or the plan upgraded.
@@ -298,7 +298,7 @@ pub enum OverQuotaSeverity {
 
 /// The full downgrade assessment for one tier: every dimension's usage
 /// plus convenience aggregates for the owner-facing view.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, specta::Type)]
 pub struct OverQuotaReport {
     /// Machine tier key (`free` / `plus` / `pro` / `premium` / `enterprise`).
     pub tier_key: String,

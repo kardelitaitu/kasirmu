@@ -28,7 +28,6 @@
 
 use std::path::Path;
 
-use serde::Serialize;
 use sha2::{Digest, Sha256};
 
 use kasirmu_core::db::Store;
@@ -60,16 +59,11 @@ pub const SIZE_HARD_REJECT: usize = 48 * 1024;
 /// probability at 300k images).
 const HASH16_CHARS: usize = 16;
 
-/// A product image assignment returned to the front-end.
-#[derive(Debug, Serialize)]
-pub struct ProductImageDto {
-    /// Slot 1 = primary; slots 2..5 = alternatives.
-    pub slot: i32,
-    /// Content-addressed hash (first 16 hex chars of sha-256).
-    pub hash: String,
-    /// Display order of alternatives (0-based).
-    pub position: i32,
-}
+/// A product image assignment returned to the front-end. One shared
+/// definition with the products domain (`crate::products::dto`) so the
+/// Specta bindings name a single generated type instead of two mirrors
+/// that could drift apart (the MoneyDto dedupe precedent).
+pub use crate::products::ProductImageDto;
 
 // ── Shared ingest pipeline ─────────────────────────────────────────────
 

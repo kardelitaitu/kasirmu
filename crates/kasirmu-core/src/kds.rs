@@ -367,7 +367,7 @@ where
 /// the line falls through to the next-ranked rule or the zone default.
 /// Wiring it later needs only a tags-by-sku fact source in the caller and
 /// one match arm here — the table CHECK already admits `'tag'`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "snake_case")]
 pub enum KdsRuleMatcher {
     /// Exact match against the line item's product SKU.
@@ -404,7 +404,7 @@ impl KdsRuleMatcher {
 /// default without touching catalog data. Rules COMPOSE with the frozen
 /// 3-phase router — they only change which station a line resolves to;
 /// device matching, broadcast fallback and catch-all stay as they are.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 pub struct KdsRoutingRule {
     /// Primary key (UUID v7).
     pub id: String,
@@ -432,7 +432,7 @@ pub struct KdsRoutingRule {
 ///
 /// The server assigns `id` and both timestamps; the restaurant scope comes
 /// from the session, never from the payload.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 pub struct KdsRoutingRuleInput {
     /// Lower number = higher priority (1 outranks 10).
     pub priority: i64,

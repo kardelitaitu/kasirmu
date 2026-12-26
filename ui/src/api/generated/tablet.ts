@@ -6,6 +6,7 @@
 // edc + qris + local-payment + settings + receivables + shifts + legal-entities + loyalty
 // fiscal + promotions + locations + stock-transfers + purchasing + auth + staff
 // void + browser + scale + avatars + regional + bundles + features
+// products-images + receipt-format + kds-routing + subscription + setup + product-variants
 // (plan-specta-ipc-pilot) +
 // KDS events. Calls route through loggedInvoke (ERR-06 + timeout), never raw invoke.
 
@@ -1217,6 +1218,249 @@ export const commands = {
 	 *  toggle from persisting.
 	 */
 	setFeature: (sessionToken: string, args: SetFeatureArgs) => __TAURI_INVOKE<SetFeatureResult>("set_feature", { sessionToken, args }),
+	/**
+	 *  Assign the image at `source_path` to `product_id` at `slot` (1..=5).
+	 * 
+	 *  The whole ingest pipeline runs in Rust — transcode, hash, content-addressed
+	 *  store — so no image bytes cross the IPC boundary; `source_path` is all that
+	 *  is sent.
+	 * 
+	 *  Returns the 16-hex-char content hash of the transcoded image.
+	 */
+	productsSetImageScoped: (sessionToken: string, productId: string, slot: number, sourcePath: string) => __TAURI_INVOKE<string>("products_set_image_scoped", { sessionToken, productId, slot, sourcePath }),
+	/**
+	 *  Remove the image at `slot` for `product_id`.
+	 * 
+	 *  Only the DB assignment is removed; the file on disk is left for the GC sweep,
+	 *  because content-addressed dedup means the same file may still be referenced
+	 *  by another product.
+	 */
+	productsClearImageScoped: (sessionToken: string, productId: string, slot: number) => __TAURI_INVOKE<null>("products_clear_image_scoped", { sessionToken, productId, slot }),
+	/**  List all images assigned to slots for a product. */
+	productsListImagesScoped: (sessionToken: string, productId: string) => __TAURI_INVOKE<ProductImageDto[]>("products_list_images_scoped", { sessionToken, productId }),
+	/**
+	 *  Read the effective receipt format for the session's terminal.
+	 * 
+	 *  # ADR #49 — ported 2026-09-16
+	 * 
+	 *  Delegates to [`kasirmu_bridge::receipt_format::get_receipt_format_scoped`]. The
+	 *  body was statement-identical and the gate is `SETTINGS_READ` on both sides, so
+	 *  the move is ledger-neutral. Argument order follows the twin: `terminal_id`,
+	 *  `workspace_id`, then `session_token`.
+	 */
+	getReceiptFormatScoped: (terminalId: string | null, workspaceId: string | null, sessionToken: string) => __TAURI_INVOKE<EffectiveReceiptFormat_Serialize>("get_receipt_format_scoped", { terminalId, workspaceId, sessionToken }),
+	/**
+	 *  Replace the workspace-layer layout record for the session's store db
+	 *  and return the freshly effective format.
+	 * 
+	 *  # ADR #49 NOT APPLIED, deliberately — delegating would ADD a gate
+	 * 
+	 *  Refused 2026-09-16. This shell gates on the session alone (`SETTINGS_EDIT`).
+	 *  The bridge twin adds an ADR #47 location-resource check —
+	 *  `require_permission_for_session_resource(&session, SETTINGS_EDIT,
+	 *  ScopeType::Location, workspace_id)`
+	 *  (`crates/kasirmu-bridge/src/receipt_format.rs:65-70`) — which has never run here.
+	 *  §4 forbids adding a gate inside an extraction, and the added check can start
+	 *  refusing writes this shell accepts today.
+	 */
+	setReceiptLayoutScoped: (layout: ReceiptLayoutArgs_Deserialize, workspaceId: string, sessionToken: string) => __TAURI_INVOKE<EffectiveReceiptFormat_Serialize>("set_receipt_layout_scoped", { layout, workspaceId, sessionToken }),
+	/**
+	 *  Replace the primary legal entity's statutory content record and
+	 *  return the freshly effective format. The tablet shell checks
+	 *  `settings:edit` on the session (no location-resource helper here,
+	 *  matching this shell's other scoped write commands); the entity is
+	 *  resolved server-side through the store's primary location and the
+	 *  write fails closed without one.
+	 * 
+	 *  # ADR #49 NOT APPLIED, deliberately — delegating would ADD a gate
+	 * 
+	 *  Refused 2026-09-16, on the same ground as [`set_receipt_layout_scoped`]: the
+	 *  bridge twin adds an ADR #47 location-resource check —
+	 *  `require_permission_for_session_resource(&session, SETTINGS_EDIT,
+	 *  ScopeType::Location, &primary_location_id(&conn)?)`
+	 *  (`crates/kasirmu-bridge/src/receipt_format.rs:150-155`) — which this shell has
+	 *  never enforced, and §4 forbids adding a gate inside an extraction.
+	 */
+	setReceiptContentScoped: (content: ReceiptContentArgs_Deserialize, sessionToken: string) => __TAURI_INVOKE<EffectiveReceiptFormat_Serialize>("set_receipt_content_scoped", { content, sessionToken }),
+	/**
+	 *  List the KDS routing rules of the session's restaurant, highest
+	 *  priority first (lower number = higher priority).
+	 */
+	getKdsRoutingRulesScoped: (sessionToken: string) => __TAURI_INVOKE<KdsRoutingRule[]>("get_kds_routing_rules_scoped", { sessionToken }),
+	/**
+	 *  Replace the complete KDS routing rule set of the session's restaurant.
+	 * 
+	 *  The submitted list is the new truth (an empty list clears the scope);
+	 *  ids and timestamps are server-assigned. Returns the persisted rules.
+	 */
+	saveKdsRoutingRulesScoped: (sessionToken: string, rules: KdsRoutingRuleInput_Deserialize[]) => __TAURI_INVOKE<KdsRoutingRule[]>("save_kds_routing_rules_scoped", { sessionToken, rules }),
+	/**
+	 *  Read the tenant's subscription capabilities and current usage.
+	 * 
+	 *  Fail-closed (todo-global-saas-1.md §B): a missing row, a tampered
+	 *  signature, or an unreadable subscription table returns Free-tier
+	 *  capabilities with `state: "unavailable"` instead of an IPC error — the
+	 *  UI's error path renders gates open, so the authoritative fail-closed
+	 *  representation must come from here.
+	 */
+	getSubscriptionCapabilities: () => __TAURI_INVOKE<SubscriptionCapabilitiesDto_Serialize>("get_subscription_capabilities"),
+	/**
+	 *  Explain WHY a feature is (un)available for the session user — the
+	 *  diagnostics surface behind support's "why can't I use X" question
+	 *  (todo-global-saas-3.md, feature-flag observability).
+	 * 
+	 *  Gated on `settings:read`: the verdict is a diagnostics read, but it
+	 *  echoes quota numbers and permission keys, so it is not staff-ephemeral
+	 *  data. Reads only the local signed subscription row and the global
+	 *  identity DB — no network round-trip — so it is honest offline, where
+	 *  "why" questions are most often asked.
+	 */
+	explainFeatureAvailabilityScoped: (sessionToken: string, feature: string) => __TAURI_INVOKE<FeatureVerdict_Serialize>("explain_feature_availability_scoped", { sessionToken, feature }),
+	/**
+	 *  Tablet mirror of the desktop over-quota assessment (todo-global-saas-2.md
+	 *  §J remediation): which resources exceed the effective tier's quota.
+	 *  Read-only; gated `settings:read`; fails closed against the effective
+	 *  (gates-enforced) tier exactly like the caps command.
+	 */
+	getOverQuotaReport: (sessionToken: string) => __TAURI_INVOKE<OverQuotaReport_Serialize>("get_over_quota_report", { sessionToken }),
+	/**
+	 *  The `_scoped` twin of [`get_over_quota_report`] (todo-global-saas-3.md
+	 *  L142 recorded the surface as lacking one and failing
+	 *  `verify-scoped-coverage.sh`). Same report, same `settings:read` gate,
+	 *  and the scope is the authenticated session: an unknown `session_token`
+	 *  fails closed via `resolve_session`. The dimensions the report assesses
+	 *  are tenant ceilings (locations, registers, warehouses, staff, products)
+	 *  rather than per-store ones — the reasoning that keeps the topology
+	 *  commands in the scoped-coverage allowlist's category 2 — so there is
+	 *  deliberately no store connection to resolve here, exactly like
+	 *  `list_permission_keys_scoped` scopes the session without a store.
+	 */
+	getOverQuotaReportScoped: (sessionToken: string) => __TAURI_INVOKE<OverQuotaReport_Serialize>("get_over_quota_report_scoped", { sessionToken }),
+	/**
+	 *  Return the list of currently-enabled feature keys.
+	 * 
+	 *  The front-end calls this once on mount to decide which nav items
+	 *  and UI elements to show/hide.
+	 * 
+	 *  # ADR #49 — ported 2026-09-16
+	 * 
+	 *  Delegates to [`kasirmu_bridge::setup::get_enabled_features`]. The two bodies were
+	 *  statement-identical, so this is a whole-body move rather than a rewrite; the
+	 *  door resolves no session, which makes the delegation ledger-neutral.
+	 */
+	getEnabledFeatures: () => __TAURI_INVOKE<EnabledFeaturesResult>("get_enabled_features"),
+	/**
+	 *  Return the feature keys a store-type preset enables.
+	 * 
+	 *  The first-run flow asks the merchant for a store type and must then send the
+	 *  resulting feature set to `provision_device`. This reads that set from the one
+	 *  owner of the fact (`kasirmu_core::features::preset_feature_keys`) so the UI
+	 *  carries no second copy of the lists — the same reasoning as the shared wire
+	 *  types above, applied to a value rather than a shape.
+	 */
+	getPresetFeatures: (preset: string) => __TAURI_INVOKE<EnabledFeaturesResult>("get_preset_features", { preset }),
+	/**
+	 *  The first-run state for one terminal (ADR #56 §2.1).
+	 * 
+	 *  Replaces the retired `get_setup_status` boolean (removed with
+	 *  `dismiss_setup_wizard` when the first-run path moved to
+	 *  `provision_device`). The shell calls this on mount and
+	 *  renders the provisioning flow when `state` is `unprovisioned`.
+	 */
+	getFirstRunState: (terminalId: string) => __TAURI_INVOKE<FirstRunStateDto_Serialize>("get_first_run_state", { terminalId }),
+	/**
+	 *  Provision this terminal in one idempotent transaction (ADR #56 §2.2).
+	 * 
+	 *  The replacement for the wizard's completion path: it creates the location,
+	 *  the workspaces, the owner, the features and the marker together, or none of
+	 *  them. A retry returns the existing row and creates nothing.
+	 */
+	provisionDevice: (sessionToken: string | null, args: ProvisionDeviceArgs_Deserialize) => __TAURI_INVOKE<ProvisionDeviceResultDto>("provision_device", { sessionToken, args }),
+	/**
+	 *  Re-seed the default role presets for this session's store.
+	 * 
+	 *  **Registered here under R3 (owner, 2026-09-20; `done-todo-owner-rulings.md:79`),
+	 *  option (ii).** R3's option (i) — seeding as part of the setup completion path —
+	 *  is satisfied already and by a later design than the ruling assumed: ADR #56
+	 *  §2.2/§2.3 retired `complete_setup`/`write_setup` outright, and the replacement
+	 *  `provision_device` seeds inside its own transaction
+	 *  (`kasirmu-core/src/db/provisioning.rs:443`, step 2, before the owner that
+	 *  references them). So the fresh-install hole R3 measured is closed.
+	 * 
+	 *  What remained is R3's own reachability gap: the desktop registered this command
+	 *  and the tablet did not, so a tablet had no
+	 *  path to re-seed on demand. This is that path, and it is a shim over the one bridge
+	 *  implementation, so both shells now offer the same surface.
+	 * 
+	 *  **Requires `staff:manage_roles`**, enforced in the bridge against the global
+	 *  identity db before the store is opened.
+	 */
+	seedDefaultRolesScoped: (sessionToken: string) => __TAURI_INVOKE<number>("seed_default_roles_scoped", { sessionToken }),
+	/**
+	 *  List all variants for a given parent product SKU resolved from a session token. ADR #7.
+	 * 
+	 *  # ADR #49 — ported 2026-09-16
+	 * 
+	 *  Delegates to [`kasirmu_bridge::product_variants::list_scoped`]. The body was
+	 *  statement-identical and the gate is `PRODUCTS_READ` on both sides, so the
+	 *  move is ledger-neutral. Argument order follows the twin: payload first,
+	 *  `session_token` last.
+	 */
+	listProductVariantsScoped: (sessionToken: string, parentSku: string) => __TAURI_INVOKE<ProductVariantDto_Serialize[]>("list_product_variants_scoped", { sessionToken, parentSku }),
+	/**
+	 *  Get a single variant by its own SKU resolved from a session token. ADR #7.
+	 * 
+	 *  # ADR #49 — ported 2026-09-16
+	 * 
+	 *  Delegates to [`kasirmu_bridge::product_variants::get_scoped`]; the body was
+	 *  statement-identical and the gate is `PRODUCTS_READ` on both sides, so the
+	 *  move is ledger-neutral.
+	 */
+	getProductVariantScoped: (sessionToken: string, sku: string) => __TAURI_INVOKE<ProductVariantDto_Serialize | null>("get_product_variant_scoped", { sessionToken, sku }),
+	/**
+	 *  Create a new product variant resolved from a session token. ADR #7.
+	 * 
+	 *  # ADR #49 NOT APPLIED, deliberately — the log line is the only obstacle
+	 * 
+	 *  Refused 2026-09-16. The gate matches (`PRODUCTS_CREATE`, same kind, same
+	 *  order) and the body is otherwise statement-identical to
+	 *  [`kasirmu_bridge::product_variants::create_scoped`] — same three
+	 *  `validate_not_empty` calls, same `Money` parse, same barcode handling, same
+	 *  store call. The single delta is the log text: this shell logs
+	 *  `"product variant created"` (`:133`) where the bridge logs
+	 *  `"product variant created (scoped)"`
+	 *  (`crates/kasirmu-bridge/src/product_variants.rs:316`). §4 pins log text
+	 *  byte-identical, and the `resolve_boot_store` refusal set that precedent.
+	 * 
+	 *  This is a **decision rather than work** — reconcile the `(scoped)` suffix on
+	 *  one side and the door becomes a whole-body move with nothing left to rewrite.
+	 */
+	createProductVariantScoped: (sessionToken: string, args: CreateProductVariantArgs_Deserialize) => __TAURI_INVOKE<CreateProductVariantResult>("create_product_variant_scoped", { sessionToken, args }),
+	/**
+	 *  Update an existing product variant (matched by SKU) resolved from a session token. ADR #7.
+	 * 
+	 *  # ADR #49 NOT APPLIED, deliberately — the log line is the only obstacle
+	 * 
+	 *  Refused 2026-09-16 on the same ground as
+	 *  [`create_product_variant_scoped`]: the gate matches (`PRODUCTS_UPDATE`), the
+	 *  body is otherwise statement-identical, and the one delta is the log text —
+	 *  `"product variant updated"` here (`:237`) against
+	 *  `"product variant updated (scoped)"` in the twin
+	 *  (`crates/kasirmu-bridge/src/product_variants.rs:379`). §4 pins log text
+	 *  byte-identical.
+	 */
+	updateProductVariantScoped: (sessionToken: string, args: UpdateProductVariantArgs_Deserialize) => __TAURI_INVOKE<UpdateProductVariantResult>("update_product_variant_scoped", { sessionToken, args }),
+	/**
+	 *  Delete a product variant by its own SKU resolved from a session token. ADR #7.
+	 * 
+	 *  # ADR #49 — ported 2026-09-16
+	 * 
+	 *  Delegates to [`kasirmu_bridge::product_variants::delete_scoped`]. The body was
+	 *  statement-identical — including the log line, `"product variant deleted"`,
+	 *  which is what distinguishes this door from its two refused siblings — and the
+	 *  gate is `PRODUCTS_DELETE` on both sides, so the move is ledger-neutral.
+	 */
+	deleteProductVariantScoped: (sessionToken: string, sku: string) => __TAURI_INVOKE<null>("delete_product_variant_scoped", { sessionToken, sku }),
 };
 
 /** Events */
@@ -1715,6 +1959,24 @@ export type AuditReviewStatusDto_Serialize = {
 	 */
 	unreviewed_count: number,
 };
+
+/**  Why a feature is unavailable, ordered highest precedence first. */
+export type AvailabilityReason = 
+/**
+ *  The signed server payload withholds an entitlement the tier alone
+ *  would grant.
+ */
+"server_policy" | 
+/**  Lifecycle state is neither `active` nor `grace` (§B fail-closed). */
+"lifecycle" | 
+/**  The effective tier does not include the feature. */
+"tier" | 
+/**  The tier's limit for this feature is already reached. */
+"quota" | 
+/**  The caller's resolved role does not grant the required permission. */
+"role" | 
+/**  The caller's scoped assignment excludes the target resource. */
+"scope";
 
 /**  Average basket size for a date range. */
 export type BasketSizeRow = {
@@ -2933,6 +3195,55 @@ export type CreateProductScopedArgs_Serialize = {
 	defaultSupplierId: string | null,
 };
 
+/**  Createproductvariantargs. */
+export type CreateProductVariantArgs = CreateProductVariantArgs_Serialize | CreateProductVariantArgs_Deserialize;
+
+/**  Createproductvariantargs. */
+export type CreateProductVariantArgs_Deserialize = {
+	/**  Parent Sku. */
+	parent_sku: string,
+	/**  Display name. */
+	name: string,
+	/**  Stock-keeping unit identifier. */
+	sku: string,
+	/**  Price Minor. */
+	price_minor?: number | null,
+	/**  ISO-4217 currency code. */
+	currency?: string | null,
+	/**  Barcode string. */
+	barcode?: string | null,
+	/**  Display sort order. */
+	sort_order?: number | null,
+	/**  Whether this is active. */
+	is_active?: boolean | null,
+};
+
+/**  Createproductvariantargs. */
+export type CreateProductVariantArgs_Serialize = {
+	/**  Parent Sku. */
+	parent_sku: string,
+	/**  Display name. */
+	name: string,
+	/**  Stock-keeping unit identifier. */
+	sku: string,
+	/**  Price Minor. */
+	price_minor: number | null,
+	/**  ISO-4217 currency code. */
+	currency: string | null,
+	/**  Barcode string. */
+	barcode: string | null,
+	/**  Display sort order. */
+	sort_order: number | null,
+	/**  Whether this is active. */
+	is_active: boolean | null,
+};
+
+/**  Createproductvariantresult. */
+export type CreateProductVariantResult = {
+	/**  Stock-keeping unit identifier. */
+	sku: string,
+};
+
 /**  Createpromotionargs. */
 export type CreatePromotionArgs = CreatePromotionArgs_Serialize | CreatePromotionArgs_Deserialize;
 
@@ -4018,6 +4329,57 @@ export type EffectivePaymentRail = {
 	parameters: string,
 };
 
+/**
+ *  The effective receipt format for one terminal: statutory content from
+ *  the store's primary legal entity as-is, layout deep-merged
+ *  terminal → workspace → legacy, with group-level provenance.
+ */
+export type EffectiveReceiptFormat = EffectiveReceiptFormat_Serialize | EffectiveReceiptFormat_Deserialize;
+
+/**
+ *  The effective receipt format for one terminal: statutory content from
+ *  the store's primary legal entity as-is, layout deep-merged
+ *  terminal → workspace → legacy, with group-level provenance.
+ */
+export type EffectiveReceiptFormat_Deserialize = {
+	/**
+	 *  The market-mandated content, or `None` when neither a scoped row nor
+	 *  legacy keys exist.
+	 */
+	content?: ReceiptContent_Deserialize | null,
+	/**  Who answered for the content group. */
+	contentSource: ReceiptSource,
+	/**  The merged presentational layout. */
+	layout: ReceiptLayout_Deserialize,
+	/**  Who answered for the layout group (highest layer that set anything). */
+	layoutSource: ReceiptSource,
+};
+
+/**
+ *  The effective receipt format for one terminal: statutory content from
+ *  the store's primary legal entity as-is, layout deep-merged
+ *  terminal → workspace → legacy, with group-level provenance.
+ */
+export type EffectiveReceiptFormat_Serialize = {
+	/**
+	 *  The market-mandated content, or `None` when neither a scoped row nor
+	 *  legacy keys exist.
+	 */
+	content: ReceiptContent_Serialize | null,
+	/**  Who answered for the content group. */
+	contentSource: ReceiptSource,
+	/**  The merged presentational layout. */
+	layout: ReceiptLayout_Serialize,
+	/**  Who answered for the layout group (highest layer that set anything). */
+	layoutSource: ReceiptSource,
+};
+
+/**  The enabled feature keys returned by `get_enabled_features`. */
+export type EnabledFeaturesResult = {
+	/**  Kebab-case feature keys (e.g. `"cash-payment"`, `"barcode-scanning"`). */
+	features: string[],
+};
+
 /**  A serializable exchange-rate DTO returned by Tauri commands. */
 export type ExchangeRateDto = {
 	/**  Unique identifier. */
@@ -4113,6 +4475,94 @@ export type FeatureDto = {
 	/**  Kebab-case keys of features this one depends on. */
 	dependencies: string[],
 };
+
+/**  The resolver's answer. */
+export type FeatureVerdict = FeatureVerdict_Serialize | FeatureVerdict_Deserialize;
+
+/**  The resolver's answer. */
+export type FeatureVerdict_Deserialize = {
+	/**  The wire key this verdict is about. */
+	feature: string,
+	/**  Whether the feature is available on these facts. */
+	available: boolean,
+	/**  The highest-precedence denial; `None` exactly when `available`. */
+	reason?: AvailabilityReason | null,
+	/**  Fields the UI renders directly. */
+	detail: VerdictDetail_Deserialize,
+};
+
+/**  The resolver's answer. */
+export type FeatureVerdict_Serialize = {
+	/**  The wire key this verdict is about. */
+	feature: string,
+	/**  Whether the feature is available on these facts. */
+	available: boolean,
+	/**  The highest-precedence denial; `None` exactly when `available`. */
+	reason: AvailabilityReason | null,
+	/**  Fields the UI renders directly. */
+	detail: VerdictDetail_Serialize,
+};
+
+/**
+ *  The first-run state of one terminal, as the shell reads it.
+ * 
+ *  A tagged enum rather than a boolean pair: the two states are mutually
+ *  exclusive at the type level, so a shell cannot render "provisioned" and
+ *  "unprovisioned" at once, and there is no third value a partial read could
+ *  invent. `state` is the tag; the payload carries what a provisioned terminal
+ *  needs to route (its location, owner and region).
+ */
+export type FirstRunStateDto = FirstRunStateDto_Serialize | FirstRunStateDto_Deserialize;
+
+/**
+ *  The first-run state of one terminal, as the shell reads it.
+ * 
+ *  A tagged enum rather than a boolean pair: the two states are mutually
+ *  exclusive at the type level, so a shell cannot render "provisioned" and
+ *  "unprovisioned" at once, and there is no third value a partial read could
+ *  invent. `state` is the tag; the payload carries what a provisioned terminal
+ *  needs to route (its location, owner and region).
+ */
+export type FirstRunStateDto_Deserialize = 
+/**  No provisioning row for this terminal — run the provisioning flow. */
+{ state: "unprovisioned" } | 
+/**  A row exists; the session decides which screen renders. */
+{ state: "provisioned"; 
+/**  The location this terminal belongs to. */
+location_id?: string | null; 
+/**  The bootstrapped owner. */
+owner_user_id?: string | null; 
+/**  `local` or `linked` (ADR #56 §2.4). */
+mode: string; 
+/**  Residency mirror — which deployment holds this tenant's data. */
+home_region: string; 
+/**  The licence server's tenant id; `null` on a `local` install. */
+tenant_id?: string | null };
+
+/**
+ *  The first-run state of one terminal, as the shell reads it.
+ * 
+ *  A tagged enum rather than a boolean pair: the two states are mutually
+ *  exclusive at the type level, so a shell cannot render "provisioned" and
+ *  "unprovisioned" at once, and there is no third value a partial read could
+ *  invent. `state` is the tag; the payload carries what a provisioned terminal
+ *  needs to route (its location, owner and region).
+ */
+export type FirstRunStateDto_Serialize = 
+/**  No provisioning row for this terminal — run the provisioning flow. */
+{ state: "unprovisioned" } | 
+/**  A row exists; the session decides which screen renders. */
+{ state: "provisioned"; 
+/**  The location this terminal belongs to. */
+location_id: string | null; 
+/**  The bootstrapped owner. */
+owner_user_id: string | null; 
+/**  `local` or `linked` (ADR #56 §2.4). */
+mode: string; 
+/**  Residency mirror — which deployment holds this tenant's data. */
+home_region: string; 
+/**  The licence server's tenant id; `null` on a `local` install. */
+tenant_id: string | null };
 
 /**  A legal entity's fiscal-configuration scheme (one of several per entity). */
 export type FiscalScheme = {
@@ -4825,6 +5275,101 @@ export type KdsOrdersChanged = null;
  */
 export type KdsOrdersChangedEvent = KdsOrdersChanged;
 
+/**
+ *  One row of `kds_routing_rules`: an explicit station assignment for the
+ *  line items it matches, overriding/augmenting the product `kitchen_zone`
+ *  default without touching catalog data. Rules COMPOSE with the frozen
+ *  3-phase router — they only change which station a line resolves to;
+ *  device matching, broadcast fallback and catch-all stay as they are.
+ */
+export type KdsRoutingRule = {
+	/**  Primary key (UUID v7). */
+	id: string,
+	/**  FK to the owning Restaurant POS terminal (rule scope). */
+	restaurant_pos_id: string,
+	/**
+	 *  Rank across matching rules for one line: lower number = higher
+	 *  priority (1 outranks 10). Equal priority: a `Sku` matcher outranks
+	 *  `Category` (more specific), then input order (first rule wins).
+	 */
+	priority: number,
+	/**  What the rule matches a line against. */
+	matcher: KdsRuleMatcher,
+	/**  SKU string or category id, depending on `matcher`. */
+	matcher_value: string,
+	/**  Topology station the matched line routes to. */
+	target_station: string,
+	/**  Whether the rule participates in routing. */
+	is_active: boolean,
+	/**  ISO-8601 creation timestamp. */
+	created_at: string,
+	/**  ISO-8601 last-update timestamp. */
+	updated_at: string,
+};
+
+/**
+ *  Client-supplied shape for one routing rule in the save IPC.
+ * 
+ *  The server assigns `id` and both timestamps; the restaurant scope comes
+ *  from the session, never from the payload.
+ */
+export type KdsRoutingRuleInput = KdsRoutingRuleInput_Serialize | KdsRoutingRuleInput_Deserialize;
+
+/**
+ *  Client-supplied shape for one routing rule in the save IPC.
+ * 
+ *  The server assigns `id` and both timestamps; the restaurant scope comes
+ *  from the session, never from the payload.
+ */
+export type KdsRoutingRuleInput_Deserialize = {
+	/**  Lower number = higher priority (1 outranks 10). */
+	priority: number,
+	/**  What the rule matches a line against. */
+	matcher: KdsRuleMatcher,
+	/**  SKU string or category id, depending on `matcher`. */
+	matcher_value: string,
+	/**  Topology station the matched line routes to. */
+	target_station: string,
+	/**  Omitted means active — mirrors the column default (`1`). */
+	is_active?: boolean,
+};
+
+/**
+ *  Client-supplied shape for one routing rule in the save IPC.
+ * 
+ *  The server assigns `id` and both timestamps; the restaurant scope comes
+ *  from the session, never from the payload.
+ */
+export type KdsRoutingRuleInput_Serialize = {
+	/**  Lower number = higher priority (1 outranks 10). */
+	priority: number,
+	/**  What the rule matches a line against. */
+	matcher: KdsRuleMatcher,
+	/**  SKU string or category id, depending on `matcher`. */
+	matcher_value: string,
+	/**  Topology station the matched line routes to. */
+	target_station: string,
+	/**  Omitted means active — mirrors the column default (`1`). */
+	is_active: boolean,
+};
+
+/**
+ *  Which product attribute a [`KdsRoutingRule`] matches a line item against.
+ * 
+ *  `Tag` is declared for schema stability, but the catalog does not model
+ *  product tags yet (no tags table exists), so a `Tag` rule NEVER matches:
+ *  the line falls through to the next-ranked rule or the zone default.
+ *  Wiring it later needs only a tags-by-sku fact source in the caller and
+ *  one match arm here — the table CHECK already admits `'tag'`.
+ */
+export type KdsRuleMatcher = 
+/**  Exact match against the line item's product SKU. */
+"sku" | 
+/**  Match against the product's category id (`products.category_id`). */
+"category" | 
+/**  Match against a product tag — NOT MODELED in the catalog; never matches. */
+"tag";
+
 /**  JSON representation of a Legal Entity returned to the front-end. */
 export type LegalEntityDto = {
 	/**  Stable entity identifier. */
@@ -5011,6 +5556,20 @@ export type LocationAllocation = {
 
 /**  Strongly-typed identifier for an inventory location. */
 export type LocationId = string;
+
+/**
+ *  What kind of business trades at this location (ADR #56 §2.3 step 3).
+ * 
+ *  Drives which default workspace types provisioning creates, because a
+ *  restaurant needs a kitchen display and a shop does not. Two variants rather
+ *  than the UI's six presets: the presets differ in *features* (which the
+ *  wizard owns) while only these two differ in *workspace topology*.
+ */
+export type LocationKind = 
+/**  A shop: store POS, warehouse, admin. */
+"retail" | 
+/**  A restaurant or cafe: adds the kitchen display. */
+"restaurant";
 
 /**  JSON-safe representation of a location profile for the front-end. */
 export type LocationProfileDto = LocationProfileDto_Serialize | LocationProfileDto_Deserialize;
@@ -5454,6 +6013,125 @@ export type OrganizationSummary = {
 	name: string,
 };
 
+/**
+ *  One persisted over-quota marker for a single resource or tenant-global
+ *  dimension (section J remediation). Store::persist_over_quota_markers is the
+ *  writer; the owner-facing view reads these instead of recomputing the
+ *  assessment on every render.
+ */
+export type OverQuotaMarker = OverQuotaMarker_Serialize | OverQuotaMarker_Deserialize;
+
+/**
+ *  One persisted over-quota marker for a single resource or tenant-global
+ *  dimension (section J remediation). Store::persist_over_quota_markers is the
+ *  writer; the owner-facing view reads these instead of recomputing the
+ *  assessment on every render.
+ */
+export type OverQuotaMarker_Deserialize = {
+	/**
+	 *  The specific resource in excess, or the tenant id for a tenant-global
+	 *  dimension marker.
+	 */
+	resource_id: string,
+	/**
+	 *  The kind of resource (warehouse, pos_register, location, staff,
+	 *  product, kds_screen, etc). For a tenant-global dimension marker this
+	 *  equals dimension.
+	 */
+	resource_type: string,
+	/**  The quota dimension this marker belongs to (serde snake_case). */
+	dimension: QuotaDimension,
+	/**  Whether the resource is strictly over quota or merely at the cap. */
+	severity: OverQuotaSeverity,
+	/**  The tier cap, or None when unlimited. */
+	limit?: number | null,
+	/**  The current usage count contributing to this marker. */
+	current: number,
+	/**  RFC 3339 timestamp the marker was last (re)computed. */
+	marked_at: string,
+};
+
+/**
+ *  One persisted over-quota marker for a single resource or tenant-global
+ *  dimension (section J remediation). Store::persist_over_quota_markers is the
+ *  writer; the owner-facing view reads these instead of recomputing the
+ *  assessment on every render.
+ */
+export type OverQuotaMarker_Serialize = {
+	/**
+	 *  The specific resource in excess, or the tenant id for a tenant-global
+	 *  dimension marker.
+	 */
+	resource_id: string,
+	/**
+	 *  The kind of resource (warehouse, pos_register, location, staff,
+	 *  product, kds_screen, etc). For a tenant-global dimension marker this
+	 *  equals dimension.
+	 */
+	resource_type: string,
+	/**  The quota dimension this marker belongs to (serde snake_case). */
+	dimension: QuotaDimension,
+	/**  Whether the resource is strictly over quota or merely at the cap. */
+	severity: OverQuotaSeverity,
+	/**  The tier cap, or None when unlimited. */
+	limit: number | null,
+	/**  The current usage count contributing to this marker. */
+	current: number,
+	/**  RFC 3339 timestamp the marker was last (re)computed. */
+	marked_at: string,
+};
+
+/**
+ *  The full downgrade assessment for one tier: every dimension's usage
+ *  plus convenience aggregates for the owner-facing view.
+ */
+export type OverQuotaReport = OverQuotaReport_Serialize | OverQuotaReport_Deserialize;
+
+/**
+ *  The full downgrade assessment for one tier: every dimension's usage
+ *  plus convenience aggregates for the owner-facing view.
+ */
+export type OverQuotaReport_Deserialize = {
+	/**  Machine tier key (`free` / `plus` / `pro` / `premium` / `enterprise`). */
+	tier_key: string,
+	/**  Human-readable tier name. */
+	tier_name: string,
+	/**  Per-dimension usage, in [`DIMENSION_ORDER`]. */
+	usages: QuotaUsage_Deserialize[],
+	/**
+	 *  Persisted over-quota markers (see OverQuotaMarker). Mirrors usages for
+	 *  the 5 tenant-global dimensions and additionally carries per-resource
+	 *  markers written by persist_over_quota_markers.
+	 */
+	markers: OverQuotaMarker_Deserialize[],
+};
+
+/**
+ *  The full downgrade assessment for one tier: every dimension's usage
+ *  plus convenience aggregates for the owner-facing view.
+ */
+export type OverQuotaReport_Serialize = {
+	/**  Machine tier key (`free` / `plus` / `pro` / `premium` / `enterprise`). */
+	tier_key: string,
+	/**  Human-readable tier name. */
+	tier_name: string,
+	/**  Per-dimension usage, in [`DIMENSION_ORDER`]. */
+	usages: QuotaUsage_Serialize[],
+	/**
+	 *  Persisted over-quota markers (see OverQuotaMarker). Mirrors usages for
+	 *  the 5 tenant-global dimensions and additionally carries per-resource
+	 *  markers written by persist_over_quota_markers.
+	 */
+	markers: OverQuotaMarker_Serialize[],
+};
+
+/**  How far past (or up against) the cap an OverQuotaMarker resource is. */
+export type OverQuotaSeverity = 
+/**  current > limit - the resource must be archived or the plan upgraded. */
+"over" | 
+/**  current == limit - fully compliant, but the next creation is blocked. */
+"at";
+
 /**  Args for `override_line_price_scoped` — without `user_id`. */
 export type OverrideLinePriceScopedArgs = {
 	/**  ID of the associated cart. */
@@ -5850,13 +6528,8 @@ export type ProductDto_Serialize = {
 };
 
 /**
- *  A product-image assignment mirrored from the product-image command
- *  module (spec 0046b).
- * 
- *  The bridge crate cannot depend on the desktop shell, so `ProductDto`
- *  carries this mirror instead of `commands::products_images::ProductImageDto`;
- *  both serialize to the same `{slot, hash, position}` JSON shape, so the
- *  wire contract is unchanged.
+ *  A product-image assignment (spec 0046b), shared by `ProductDto` and
+ *  the product-image commands so the wire shape has one owner.
  */
 export type ProductImageDto = {
 	/**  Slot 1 = primary; slots 2..5 = alternatives. */
@@ -5865,6 +6538,57 @@ export type ProductImageDto = {
 	hash: string,
 	/**  Display order of alternatives (0-based). */
 	position: number,
+};
+
+/**  Product variant DTO for the front-end. */
+export type ProductVariantDto = ProductVariantDto_Serialize | ProductVariantDto_Deserialize;
+
+/**  Product variant DTO for the front-end. */
+export type ProductVariantDto_Deserialize = {
+	/**  Unique identifier. */
+	id: string,
+	/**  Parent Sku. */
+	parent_sku: string,
+	/**  Display name. */
+	name: string,
+	/**  Stock-keeping unit identifier. */
+	sku: string,
+	/**  Unit price in minor currency units. */
+	price?: MoneyDto_Deserialize | null,
+	/**  Barcode string. */
+	barcode?: string | null,
+	/**  Display sort order. */
+	sort_order: number,
+	/**  Whether this is active. */
+	is_active: boolean,
+	/**  ISO-8601 creation timestamp. */
+	created_at: string,
+	/**  ISO-8601 last-update timestamp. */
+	updated_at: string,
+};
+
+/**  Product variant DTO for the front-end. */
+export type ProductVariantDto_Serialize = {
+	/**  Unique identifier. */
+	id: string,
+	/**  Parent Sku. */
+	parent_sku: string,
+	/**  Display name. */
+	name: string,
+	/**  Stock-keeping unit identifier. */
+	sku: string,
+	/**  Unit price in minor currency units. */
+	price: MoneyDto_Serialize | null,
+	/**  Barcode string. */
+	barcode: string | null,
+	/**  Display sort order. */
+	sort_order: number,
+	/**  Whether this is active. */
+	is_active: boolean,
+	/**  ISO-8601 creation timestamp. */
+	created_at: string,
+	/**  ISO-8601 last-update timestamp. */
+	updated_at: string,
 };
 
 /**
@@ -6185,6 +6909,130 @@ export type Promotion_Serialize = {
 	updated_at: string,
 };
 
+/**
+ *  The wire shape for `provision_device` (ADR #56 §2.1/§2.2).
+ * 
+ *  Deserialized from the shell, then converted into the core args. Kept as its
+ *  own type so the IPC contract can stay `serde`-friendly (a `local` install
+ *  sends no `tenant_id`) while the core type keeps every field explicit.
+ */
+export type ProvisionDeviceArgs = ProvisionDeviceArgs_Serialize | ProvisionDeviceArgs_Deserialize;
+
+/**
+ *  The wire shape for `provision_device` (ADR #56 §2.1/§2.2).
+ * 
+ *  Deserialized from the shell, then converted into the core args. Kept as its
+ *  own type so the IPC contract can stay `serde`-friendly (a `local` install
+ *  sends no `tenant_id`) while the core type keeps every field explicit.
+ */
+export type ProvisionDeviceArgs_Deserialize = {
+	/**  `terminals.device_id` — this device. */
+	terminal_id: string,
+	/**  The location's display name. */
+	location_name: string,
+	/**  ISO-4217 currency. */
+	currency: string,
+	/**  IANA timezone. */
+	timezone: string,
+	/**  Owner login name. */
+	owner_username: string,
+	/**  Owner display name. */
+	owner_display_name: string,
+	/**  Owner PIN (>= 4 characters). */
+	owner_pin: string,
+	/**  Store-type preset (`simple-retail`, `restaurant`, ...). */
+	preset: string,
+	/**  Enabled feature keys for that preset. */
+	features?: string[],
+	/**  `retail` or `restaurant` — selects the workspace topology. */
+	location_kind: LocationKind,
+	/**  `local` or `linked`. */
+	mode: ProvisioningMode,
+	/**  The licence server's tenant id; required for `linked`. */
+	tenant_id?: string | null,
+	/**  The device credential; required for `linked`. */
+	device_credential_id?: string | null,
+	/**  Tax configuration preset ('ppn11', 'ppn11_service5', 'tax_free'). */
+	tax_preset?: string | null,
+	/**  Whether to seed 5 starter sample products. */
+	seed_sample_products?: boolean | null,
+};
+
+/**
+ *  The wire shape for `provision_device` (ADR #56 §2.1/§2.2).
+ * 
+ *  Deserialized from the shell, then converted into the core args. Kept as its
+ *  own type so the IPC contract can stay `serde`-friendly (a `local` install
+ *  sends no `tenant_id`) while the core type keeps every field explicit.
+ */
+export type ProvisionDeviceArgs_Serialize = {
+	/**  `terminals.device_id` — this device. */
+	terminal_id: string,
+	/**  The location's display name. */
+	location_name: string,
+	/**  ISO-4217 currency. */
+	currency: string,
+	/**  IANA timezone. */
+	timezone: string,
+	/**  Owner login name. */
+	owner_username: string,
+	/**  Owner display name. */
+	owner_display_name: string,
+	/**  Owner PIN (>= 4 characters). */
+	owner_pin: string,
+	/**  Store-type preset (`simple-retail`, `restaurant`, ...). */
+	preset: string,
+	/**  Enabled feature keys for that preset. */
+	features: string[],
+	/**  `retail` or `restaurant` — selects the workspace topology. */
+	location_kind: LocationKind,
+	/**  `local` or `linked`. */
+	mode: ProvisioningMode,
+	/**  The licence server's tenant id; required for `linked`. */
+	tenant_id: string | null,
+	/**  The device credential; required for `linked`. */
+	device_credential_id: string | null,
+	/**  Tax configuration preset ('ppn11', 'ppn11_service5', 'tax_free'). */
+	tax_preset: string | null,
+	/**  Whether to seed 5 starter sample products. */
+	seed_sample_products: boolean | null,
+};
+
+/**  What `provision_device` created, for the shell to route with. */
+export type ProvisionDeviceResultDto = {
+	/**  The terminal this record belongs to. */
+	terminal_id: string,
+	/**  The location provisioning created. */
+	location_id: string,
+	/**  The owner provisioning created. */
+	owner_user_id: string,
+	/**
+	 *  True on a fresh provision, false when an existing row was replayed.
+	 * 
+	 *  The shell distinguishes "welcome" from "already set up" on this rather
+	 *  than by comparing rows, so a retry is visibly a retry.
+	 */
+	created: boolean,
+	/**  `local` or `linked`. */
+	mode: string,
+	/**  Residency mirror. */
+	home_region: string,
+};
+
+/**
+ *  Which onboarding tier produced this terminal (ADR #56 §2.4).
+ * 
+ *  `local` is the DEFAULT, not a fallback: the target deployment includes
+ *  merchants with unreliable connectivity, and a first run that demands the
+ *  network fails the merchant who most needs the product. `linked` adds the
+ *  identity step and is the only route to server-side enforcement.
+ */
+export type ProvisioningMode = 
+/**  No network: a working OS and a sellable terminal. */
+"local" | 
+/**  Identity-linked: adds `tenant_id`, sync and topology. */
+"linked";
+
 /**  Publishcoursefiredargs. */
 export type PublishCourseFiredArgs = PublishCourseFiredArgs_Serialize | PublishCourseFiredArgs_Deserialize;
 
@@ -6473,6 +7321,277 @@ export type QrisRecentPaymentDto_Serialize = {
 };
 
 /**
+ *  A quota-governed resource category assessable at the tenant (global)
+ *  level.
+ */
+export type QuotaDimension = 
+/**  Location profiles (`max_locations`). */
+"locations" | 
+/**  Registered POS terminals (`max_pos_instances`). */
+"pos_registers" | 
+/**  Active warehouse inventory locations (`max_warehouses`). */
+"warehouses" | 
+/**  Active staff users, owner excluded (`max_staff_users`). */
+"staff" | 
+/**  Products / menu items (`max_products`). */
+"products" | 
+/**
+ *  KDS screens **in one location** (`max_kds_screens`).
+ * 
+ *  Deliberately absent from [`DIMENSION_ORDER`], so it never appears in a
+ *  tenant-global [`QuotaUsage`] row: KDS screens are capped per location and
+ *  there is no honest tenant-global number for them. Summing screens across
+ *  stores against a per-store cap would report a tenant as over quota for
+ *  something no single store exceeded, which is the reasoning already
+ *  recorded at the top of this module for why KDS is excluded from `evaluate`.
+ * 
+ *  It exists so a per-location marker row can name its own dimension without
+ *  pretending to be one of the five global ones. `limit_for` answers the
+ *  per-store cap; [`QuotaCounts::get`] has no count for it, because the count
+ *  lives in each store's own database.
+ */
+"kds_screens" | 
+/**
+ *  Topology nodes (workspace instances) aggregated across one store, as
+ *  named by that store's over-quota marker row (`topology_nodes`).
+ * 
+ *  Read-computed marker only — never persisted; persist_over_quota_markers
+ *  wipes unknown rows (clear-then-insert) and gate logic refuses this
+ *  dimension.
+ * 
+ *  There is no tier cap for this dimension: [`Self::limit_for`] answers
+ *  `None` ALWAYS — the constraint is the SUM of the per-location caps
+ *  (`max_pos_instances` + `max_warehouses` + `max_kds_screens`), computed
+ *  at read time from each store's own database by the marker fan-out.
+ *  Like [`QuotaDimension::KdsScreens`], it is absent from
+ *  [`DIMENSION_ORDER`] (there is no honest tenant-global row for it) and
+ *  [`QuotaCounts::get`] carries no count for it.
+ */
+"topology_nodes";
+
+/**
+ *  One dimension's quota status: its cap, current usage, and derived
+ *  over-quota / at-cap verdicts.
+ */
+export type QuotaUsage = QuotaUsage_Serialize | QuotaUsage_Deserialize;
+
+/**
+ *  One dimension's quota status: its cap, current usage, and derived
+ *  over-quota / at-cap verdicts.
+ */
+export type QuotaUsage_Deserialize = {
+	/**  The dimension this row describes. */
+	dimension: QuotaDimension,
+	/**  The tier's cap for this dimension, or `None` for unlimited. */
+	limit?: number | null,
+	/**  Current usage count. */
+	current: number,
+};
+
+/**
+ *  One dimension's quota status: its cap, current usage, and derived
+ *  over-quota / at-cap verdicts.
+ */
+export type QuotaUsage_Serialize = {
+	/**  The dimension this row describes. */
+	dimension: QuotaDimension,
+	/**  The tier's cap for this dimension, or `None` for unlimited. */
+	limit: number | null,
+	/**  Current usage count. */
+	current: number,
+};
+
+/**  The statutory content half of the receipt format (legal-entity scope). */
+export type ReceiptContent = ReceiptContent_Serialize | ReceiptContent_Deserialize;
+
+/**  One statutory-content submission from the card. */
+export type ReceiptContentArgs = ReceiptContentArgs_Serialize | ReceiptContentArgs_Deserialize;
+
+/**  One statutory-content submission from the card. */
+export type ReceiptContentArgs_Deserialize = {
+	/**  Market-mandated element codes (closed enum). */
+	requiredFields: string[],
+	/**  Footer text (empty = none). */
+	footerText: string,
+	/**  Whether the tax line prints. */
+	showTax: boolean,
+	/**  Whether amounts carry the currency symbol prefix. */
+	showCurrency: boolean,
+	/**  `dot` | `comma` | `none`. */
+	decimalSeparator: string,
+	/**  Market-specific tax identifier label (e.g. `NPWP`, `GST Reg No`, `Tax ID`). */
+	taxIdLabel?: string | null,
+	/**  Statutory tax regime descriptor (e.g. `PB1`, `PPN`, `LOCAL/SG`). */
+	taxRegime?: string | null,
+};
+
+/**  One statutory-content submission from the card. */
+export type ReceiptContentArgs_Serialize = {
+	/**  Market-mandated element codes (closed enum). */
+	requiredFields: string[],
+	/**  Footer text (empty = none). */
+	footerText: string,
+	/**  Whether the tax line prints. */
+	showTax: boolean,
+	/**  Whether amounts carry the currency symbol prefix. */
+	showCurrency: boolean,
+	/**  `dot` | `comma` | `none`. */
+	decimalSeparator: string,
+	/**  Market-specific tax identifier label (e.g. `NPWP`, `GST Reg No`, `Tax ID`). */
+	taxIdLabel: string | null,
+	/**  Statutory tax regime descriptor (e.g. `PB1`, `PPN`, `LOCAL/SG`). */
+	taxRegime: string | null,
+};
+
+/**  The statutory content half of the receipt format (legal-entity scope). */
+export type ReceiptContent_Deserialize = {
+	/**
+	 *  Which receipt elements are market-mandatory — every code is a member
+	 *  of [`RECEIPT_ELEMENT_CODES`] (validated at the write boundary).
+	 */
+	requiredFields: string[],
+	/**  Footer text (empty = none; ≤ 500 chars, matching the legacy UI cap). */
+	footerText: string,
+	/**  Whether the tax line prints. */
+	showTax: boolean,
+	/**  Whether amounts carry the currency symbol prefix. */
+	showCurrency: boolean,
+	/**  `dot` | `comma` | `none`. */
+	decimalSeparator: string,
+	/**  Market-specific tax identifier label (e.g. `NPWP`, `GST Reg No`, `Tax ID`). */
+	taxIdLabel?: string | null,
+	/**  Statutory tax regime descriptor (e.g. `PB1`, `PPN`, `LOCAL/SG`). */
+	taxRegime?: string | null,
+};
+
+/**  The statutory content half of the receipt format (legal-entity scope). */
+export type ReceiptContent_Serialize = {
+	/**
+	 *  Which receipt elements are market-mandatory — every code is a member
+	 *  of [`RECEIPT_ELEMENT_CODES`] (validated at the write boundary).
+	 */
+	requiredFields: string[],
+	/**  Footer text (empty = none; ≤ 500 chars, matching the legacy UI cap). */
+	footerText: string,
+	/**  Whether the tax line prints. */
+	showTax: boolean,
+	/**  Whether amounts carry the currency symbol prefix. */
+	showCurrency: boolean,
+	/**  `dot` | `comma` | `none`. */
+	decimalSeparator: string,
+	/**  Market-specific tax identifier label (e.g. `NPWP`, `GST Reg No`, `Tax ID`). */
+	taxIdLabel?: string,
+	/**  Statutory tax regime descriptor (e.g. `PB1`, `PPN`, `LOCAL/SG`). */
+	taxRegime?: string,
+};
+
+/**
+ *  The presentational layout half (workspace/terminal scope). `None` fields
+ *  fall through to the next layer (terminal → workspace → legacy →
+ *  renderer default).
+ */
+export type ReceiptLayout = ReceiptLayout_Serialize | ReceiptLayout_Deserialize;
+
+/**  One layout submission from the card. */
+export type ReceiptLayoutArgs = ReceiptLayoutArgs_Serialize | ReceiptLayoutArgs_Deserialize;
+
+/**  One layout submission from the card. */
+export type ReceiptLayoutArgs_Deserialize = {
+	/**  Paper width in mm (20–120). */
+	paperWidthMm?: number | null,
+	/**  Margins in mm (≥ 0). */
+	marginTopMm?: number | null,
+	/**  Bottom margin in mm (≥ 0). */
+	marginBottomMm?: number | null,
+	/**  Left margin in mm (≥ 0). */
+	marginLeftMm?: number | null,
+	/**  Right margin in mm (≥ 0). */
+	marginRightMm?: number | null,
+	/**  Whether the store logo prints. */
+	showLogo?: boolean | null,
+	/**  How many copies to print (≥ 0). */
+	printCopies?: number | null,
+	/**  Whether the table number line prints. */
+	showTableNumber?: boolean | null,
+	/**  Optional presentational footer note (≤ 500 chars). */
+	footerNote?: string | null,
+};
+
+/**  One layout submission from the card. */
+export type ReceiptLayoutArgs_Serialize = {
+	/**  Paper width in mm (20–120). */
+	paperWidthMm: number | null,
+	/**  Margins in mm (≥ 0). */
+	marginTopMm: number | null,
+	/**  Bottom margin in mm (≥ 0). */
+	marginBottomMm: number | null,
+	/**  Left margin in mm (≥ 0). */
+	marginLeftMm: number | null,
+	/**  Right margin in mm (≥ 0). */
+	marginRightMm: number | null,
+	/**  Whether the store logo prints. */
+	showLogo: boolean | null,
+	/**  How many copies to print (≥ 0). */
+	printCopies: number | null,
+	/**  Whether the table number line prints. */
+	showTableNumber: boolean | null,
+	/**  Optional presentational footer note (≤ 500 chars). */
+	footerNote: string | null,
+};
+
+/**
+ *  The presentational layout half (workspace/terminal scope). `None` fields
+ *  fall through to the next layer (terminal → workspace → legacy →
+ *  renderer default).
+ */
+export type ReceiptLayout_Deserialize = {
+	/**  Paper width in mm (20–120; DB-layer CHECK mirrors this). */
+	paperWidthMm?: number | null,
+	/**  Margins in mm (≥ 0). */
+	marginTopMm?: number | null,
+	/**  Bottom margin in mm (≥ 0). */
+	marginBottomMm?: number | null,
+	/**  Left margin in mm (≥ 0). */
+	marginLeftMm?: number | null,
+	/**  Right margin in mm (≥ 0). */
+	marginRightMm?: number | null,
+	/**  Whether the store logo prints. */
+	showLogo?: boolean | null,
+	/**  How many copies to print (≥ 0). */
+	printCopies?: number | null,
+	/**  Whether the table number line prints. */
+	showTableNumber?: boolean | null,
+	/**  Optional presentational footer note (≤ 500 chars). */
+	footerNote?: string | null,
+};
+
+/**
+ *  The presentational layout half (workspace/terminal scope). `None` fields
+ *  fall through to the next layer (terminal → workspace → legacy →
+ *  renderer default).
+ */
+export type ReceiptLayout_Serialize = {
+	/**  Paper width in mm (20–120; DB-layer CHECK mirrors this). */
+	paperWidthMm: number | null,
+	/**  Margins in mm (≥ 0). */
+	marginTopMm: number | null,
+	/**  Bottom margin in mm (≥ 0). */
+	marginBottomMm: number | null,
+	/**  Left margin in mm (≥ 0). */
+	marginLeftMm: number | null,
+	/**  Right margin in mm (≥ 0). */
+	marginRightMm: number | null,
+	/**  Whether the store logo prints. */
+	showLogo: boolean | null,
+	/**  How many copies to print (≥ 0). */
+	printCopies: number | null,
+	/**  Whether the table number line prints. */
+	showTableNumber: boolean | null,
+	/**  Optional presentational footer note (≤ 500 chars). */
+	footerNote: string | null,
+};
+
+/**
  *  All receipt display options in one shot - the UI loads these on
  *  mount and sends the whole struct back on save.
  */
@@ -6553,6 +7672,19 @@ export type ReceiptSettingsDto_Serialize = {
 	 */
 	taxRoundingMode: string | null,
 };
+
+/**  Who answered for a receipt-format group. */
+export type ReceiptSource = 
+/**  The legal entity's content row (statutory). */
+"entity" | 
+/**  The terminal's layout row (presentational, highest layout layer). */
+"terminal" | 
+/**  The workspace's layout row (presentational, terminal's fallback). */
+"workspace" | 
+/**  The legacy org-global `settings` keys. */
+"legacy" | 
+/**  Nothing configured — the renderer's built-in default applies. */
+"unset";
 
 /**  An aging bucket breakdown for accounts receivable. */
 export type ReceivableAgingBucket = {
@@ -8550,6 +9682,211 @@ export type StoreSettingsDto_Serialize = {
 	thousandsSeparator: string | null,
 };
 
+/**  The tenant's tier capabilities + current usage (C2.2). */
+export type SubscriptionCapabilitiesDto = SubscriptionCapabilitiesDto_Serialize | SubscriptionCapabilitiesDto_Deserialize;
+
+/**  The tenant's tier capabilities + current usage (C2.2). */
+export type SubscriptionCapabilitiesDto_Deserialize = {
+	/**  Tier key (`free`, `plus`, `pro`, `premium`, `enterprise`). */
+	tier: string,
+	/**
+	 *  Raw subscription status (`active`, `canceled`, `paused`, etc.) from
+	 *  the local signed row, or `unavailable` when fail-closed.
+	 */
+	status: string,
+	/**
+	 *  Lifecycle state (todo-global-saas-1.md §B): `active`, `grace`,
+	 *  `expired`, `canceled`, `paused`, or `unavailable`. Anything other
+	 *  than `active`/`grace` carries Free-tier entitlements below.
+	 */
+	state: string,
+	/**
+	 *  Whether the signed payload marks this period as a trial (Phase C,
+	 *  C+D-RES-1). Orthogonal to `tier` on purpose: a trial resolves to
+	 *  Free - the quota answer - and this flag is the fact that collapse
+	 *  used to lose. `false` when fail-closed: an unreadable row is never
+	 *  reported as a trial.
+	 */
+	isTrial: boolean,
+	/**
+	 *  When the trial ends (RFC3339, from the signed payload); `None`
+	 *  when this is not a trial or the date is absent/unparseable.
+	 *  Null-when-absent semantics: no default is ever invented here.
+	 */
+	trialEndsAt?: string | null,
+	/**
+	 *  The signed payload's explicit per-feature instructions (Phase D1,
+	 *  surfaced over the caps wire by C+D-RES-1): the server's `features`
+	 *  map keyed by the canonical
+	 *  [`kasirmu_core::availability::AvailabilityFeature`] wire names. Empty
+	 *  when the payload has no opinion - silence is the only safe reading
+	 *  of data that cannot be trusted, so no default grant is invented.
+	 */
+	features: { [key in string]: boolean },
+	/**
+	 *  Maximum locations allowed (`None` = unlimited). Wire name renamed
+	 *  from `maxStores` — the §B gate the Phase-3 observability slice was
+	 *  waiting on (UI consumers renamed in the same commit).
+	 */
+	maxLocations?: number | null,
+	/**  Maximum POS registers per store (`None` = unlimited). */
+	maxPosInstances?: number | null,
+	/**  Maximum inventory warehouses (`None` = unlimited). */
+	maxWarehouses?: number | null,
+	/**
+	 *  Per-location KDS screen cap (`None` = unlimited). Not a tenant-global
+	 *  quota — it governs each location separately (parity with desktop, §J B3).
+	 */
+	maxKdsScreens?: number | null,
+	/**  Maximum staff users (`None` = unlimited). */
+	maxStaffUsers?: number | null,
+	/**  Free = 3 months; Plus = 1 year; Pro = 5 years; Premium/Enterprise = unlimited (`None`). */
+	salesHistoryDays?: number | null,
+	/**
+	 *  Whether dynamic QRIS is available (every tier, when the subscription
+	 *  is loaded and in a state that grants entitlements).
+	 */
+	supportsQris: boolean,
+	/**  Whether the tier can view analytics (Pro+). */
+	supportsAnalytics: boolean,
+	/**  C4.3: Add-on identifiers purchased with this license. */
+	addons: string[],
+	/**  Whether the tier can run the loyalty program (Premium+). */
+	supportsLoyalty: boolean,
+	/**  Whether the tier has the Daily Sales Dashboard (Plus+). */
+	supportsDailyDashboard: boolean,
+	/**  Whether the tier has cloud DB sync (Plus+). */
+	supportsCloudSync: boolean,
+	/**  Offline grace period in days. */
+	offlineGraceDays: number,
+	/**
+	 *  When the subscription expires (RFC 3339, from the local signed row).
+	 *  `None` for the bootstrap Free row (no expiry) or when the row is
+	 *  unreadable (fail-closed). The UI uses this for countdown banners.
+	 */
+	expiresAt?: string | null,
+	/**
+	 *  End of the offline grace window (RFC 3339). Derived as
+	 *  `expires_at + tier.offline_grace_days()` and only present when the
+	 *  lifecycle state is `grace` and `expires_at` is parseable. `None`
+	 *  otherwise — the UI must not invent a grace deadline client-side.
+	 */
+	graceUntil?: string | null,
+	/**
+	 *  Whether the lifecycle state is `expired` (i.e. past expiry AND past
+	 *  the grace window). Convenience alias so the Tools gate and upgrade
+	 *  modals need not compare string states.
+	 */
+	isExpired: boolean,
+	/**  Current location count (approaching-limit banners). */
+	locationCount: number,
+	/**  Current active staff count (approaching-limit banners). */
+	staffCount: number,
+	/**  Current registered terminal count (limit banners). */
+	terminalCount: number,
+};
+
+/**  The tenant's tier capabilities + current usage (C2.2). */
+export type SubscriptionCapabilitiesDto_Serialize = {
+	/**  Tier key (`free`, `plus`, `pro`, `premium`, `enterprise`). */
+	tier: string,
+	/**
+	 *  Raw subscription status (`active`, `canceled`, `paused`, etc.) from
+	 *  the local signed row, or `unavailable` when fail-closed.
+	 */
+	status: string,
+	/**
+	 *  Lifecycle state (todo-global-saas-1.md §B): `active`, `grace`,
+	 *  `expired`, `canceled`, `paused`, or `unavailable`. Anything other
+	 *  than `active`/`grace` carries Free-tier entitlements below.
+	 */
+	state: string,
+	/**
+	 *  Whether the signed payload marks this period as a trial (Phase C,
+	 *  C+D-RES-1). Orthogonal to `tier` on purpose: a trial resolves to
+	 *  Free - the quota answer - and this flag is the fact that collapse
+	 *  used to lose. `false` when fail-closed: an unreadable row is never
+	 *  reported as a trial.
+	 */
+	isTrial: boolean,
+	/**
+	 *  When the trial ends (RFC3339, from the signed payload); `None`
+	 *  when this is not a trial or the date is absent/unparseable.
+	 *  Null-when-absent semantics: no default is ever invented here.
+	 */
+	trialEndsAt: string | null,
+	/**
+	 *  The signed payload's explicit per-feature instructions (Phase D1,
+	 *  surfaced over the caps wire by C+D-RES-1): the server's `features`
+	 *  map keyed by the canonical
+	 *  [`kasirmu_core::availability::AvailabilityFeature`] wire names. Empty
+	 *  when the payload has no opinion - silence is the only safe reading
+	 *  of data that cannot be trusted, so no default grant is invented.
+	 */
+	features: { [key in string]: boolean },
+	/**
+	 *  Maximum locations allowed (`None` = unlimited). Wire name renamed
+	 *  from `maxStores` — the §B gate the Phase-3 observability slice was
+	 *  waiting on (UI consumers renamed in the same commit).
+	 */
+	maxLocations: number | null,
+	/**  Maximum POS registers per store (`None` = unlimited). */
+	maxPosInstances: number | null,
+	/**  Maximum inventory warehouses (`None` = unlimited). */
+	maxWarehouses: number | null,
+	/**
+	 *  Per-location KDS screen cap (`None` = unlimited). Not a tenant-global
+	 *  quota — it governs each location separately (parity with desktop, §J B3).
+	 */
+	maxKdsScreens: number | null,
+	/**  Maximum staff users (`None` = unlimited). */
+	maxStaffUsers: number | null,
+	/**  Free = 3 months; Plus = 1 year; Pro = 5 years; Premium/Enterprise = unlimited (`None`). */
+	salesHistoryDays: number | null,
+	/**
+	 *  Whether dynamic QRIS is available (every tier, when the subscription
+	 *  is loaded and in a state that grants entitlements).
+	 */
+	supportsQris: boolean,
+	/**  Whether the tier can view analytics (Pro+). */
+	supportsAnalytics: boolean,
+	/**  C4.3: Add-on identifiers purchased with this license. */
+	addons: string[],
+	/**  Whether the tier can run the loyalty program (Premium+). */
+	supportsLoyalty: boolean,
+	/**  Whether the tier has the Daily Sales Dashboard (Plus+). */
+	supportsDailyDashboard: boolean,
+	/**  Whether the tier has cloud DB sync (Plus+). */
+	supportsCloudSync: boolean,
+	/**  Offline grace period in days. */
+	offlineGraceDays: number,
+	/**
+	 *  When the subscription expires (RFC 3339, from the local signed row).
+	 *  `None` for the bootstrap Free row (no expiry) or when the row is
+	 *  unreadable (fail-closed). The UI uses this for countdown banners.
+	 */
+	expiresAt: string | null,
+	/**
+	 *  End of the offline grace window (RFC 3339). Derived as
+	 *  `expires_at + tier.offline_grace_days()` and only present when the
+	 *  lifecycle state is `grace` and `expires_at` is parseable. `None`
+	 *  otherwise — the UI must not invent a grace deadline client-side.
+	 */
+	graceUntil: string | null,
+	/**
+	 *  Whether the lifecycle state is `expired` (i.e. past expiry AND past
+	 *  the grace window). Convenience alias so the Tools gate and upgrade
+	 *  modals need not compare string states.
+	 */
+	isExpired: boolean,
+	/**  Current location count (approaching-limit banners). */
+	locationCount: number,
+	/**  Current active staff count (approaching-limit banners). */
+	staffCount: number,
+	/**  Current registered terminal count (limit banners). */
+	terminalCount: number,
+};
+
 /**  Supplierdto. */
 export type SupplierDto = {
 	/**  Unique identifier. */
@@ -8898,6 +10235,51 @@ export type UpdateProductScopedArgs_Serialize = {
 	defaultSupplierId: string | null,
 };
 
+/**  Updateproductvariantargs. */
+export type UpdateProductVariantArgs = UpdateProductVariantArgs_Serialize | UpdateProductVariantArgs_Deserialize;
+
+/**  Updateproductvariantargs. */
+export type UpdateProductVariantArgs_Deserialize = {
+	/**  Stock-keeping unit identifier. */
+	sku: string,
+	/**  Display name. */
+	name?: string | null,
+	/**  Price Minor. */
+	price_minor?: number | null,
+	/**  ISO-4217 currency code. */
+	currency?: string | null,
+	/**  Barcode string. */
+	barcode?: string | null,
+	/**  Display sort order. */
+	sort_order?: number | null,
+	/**  Whether this is active. */
+	is_active?: boolean | null,
+};
+
+/**  Updateproductvariantargs. */
+export type UpdateProductVariantArgs_Serialize = {
+	/**  Stock-keeping unit identifier. */
+	sku: string,
+	/**  Display name. */
+	name: string | null,
+	/**  Price Minor. */
+	price_minor: number | null,
+	/**  ISO-4217 currency code. */
+	currency: string | null,
+	/**  Barcode string. */
+	barcode: string | null,
+	/**  Display sort order. */
+	sort_order: number | null,
+	/**  Whether this is active. */
+	is_active: boolean | null,
+};
+
+/**  Updateproductvariantresult. */
+export type UpdateProductVariantResult = {
+	/**  Stock-keeping unit identifier. */
+	sku: string,
+};
+
 /**
  *  Update-role args. The grant set replaces wholesale — a role edit is not
  *  partial, because a grant silently carried over from the previous set
@@ -9100,6 +10482,73 @@ export type UserPrefEntry = {
 	key: string,
 	/**  Value. */
 	value: string,
+};
+
+/**
+ *  Renderable fields, so the UI never re-derives a message from a reason
+ *  code. Every field is advisory detail — the verdict is `available` plus
+ *  `reason`, never a re-read of these.
+ */
+export type VerdictDetail = VerdictDetail_Serialize | VerdictDetail_Deserialize;
+
+/**
+ *  Renderable fields, so the UI never re-derives a message from a reason
+ *  code. Every field is advisory detail — the verdict is `available` plus
+ *  `reason`, never a re-read of these.
+ */
+export type VerdictDetail_Deserialize = {
+	/**  Tier key (`free`, `plus`, `pro`, `premium`, `enterprise`). */
+	tier: string,
+	/**  Lifecycle state wire name. */
+	state: string,
+	/**  The tier's limit for this feature; `None` = unlimited or not applicable. */
+	limit?: number | null,
+	/**  Current usage against [`limit`](Self::limit). */
+	usage?: number | null,
+	/**  The permission key the gate consults, when one applies. */
+	permission?: string | null,
+	/**
+	 *  The scope axis answer for the caller's own context (ADR #47 v1
+	 *  scope ruling, current-location): Some(true) = the caller's
+	 *  assignment covers the session location/context, Some(false) =
+	 *  it excludes them, None = no assignment row (ruling 5: legacy
+	 *  users are not scope-restricted) or the question had no target.
+	 */
+	scopeGranted?: boolean | null,
+	/**  Signed expiry, verbatim. */
+	expiresAt?: string | null,
+	/**  Grace-window end, verbatim. */
+	graceUntil?: string | null,
+};
+
+/**
+ *  Renderable fields, so the UI never re-derives a message from a reason
+ *  code. Every field is advisory detail — the verdict is `available` plus
+ *  `reason`, never a re-read of these.
+ */
+export type VerdictDetail_Serialize = {
+	/**  Tier key (`free`, `plus`, `pro`, `premium`, `enterprise`). */
+	tier: string,
+	/**  Lifecycle state wire name. */
+	state: string,
+	/**  The tier's limit for this feature; `None` = unlimited or not applicable. */
+	limit: number | null,
+	/**  Current usage against [`limit`](Self::limit). */
+	usage: number | null,
+	/**  The permission key the gate consults, when one applies. */
+	permission: string | null,
+	/**
+	 *  The scope axis answer for the caller's own context (ADR #47 v1
+	 *  scope ruling, current-location): Some(true) = the caller's
+	 *  assignment covers the session location/context, Some(false) =
+	 *  it excludes them, None = no assignment row (ruling 5: legacy
+	 *  users are not scope-restricted) or the question had no target.
+	 */
+	scopeGranted: boolean | null,
+	/**  Signed expiry, verbatim. */
+	expiresAt: string | null,
+	/**  Grace-window end, verbatim. */
+	graceUntil: string | null,
 };
 
 /**

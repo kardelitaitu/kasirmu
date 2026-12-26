@@ -38,6 +38,7 @@ use crate::state::AppState;
 /// the move is ledger-neutral. Argument order follows the twin: `terminal_id`,
 /// `workspace_id`, then `session_token`.
 #[tauri::command]
+#[specta::specta]
 pub async fn get_receipt_format_scoped(
     terminal_id: Option<String>,
     workspace_id: Option<String>,
@@ -68,6 +69,7 @@ pub async fn get_receipt_format_scoped(
 /// §4 forbids adding a gate inside an extraction, and the added check can start
 /// refusing writes this shell accepts today.
 #[tauri::command]
+#[specta::specta]
 pub async fn set_receipt_layout_scoped(
     layout: ReceiptLayoutArgs,
     workspace_id: String,
@@ -98,7 +100,7 @@ pub async fn set_receipt_layout_scoped(
 }
 
 /// One layout submission from the card.
-#[derive(Debug, serde::Deserialize)]
+#[derive(Debug, serde::Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ReceiptLayoutArgs {
     /// Paper width in mm (20–120).
@@ -137,6 +139,7 @@ pub struct ReceiptLayoutArgs {
 /// (`crates/kasirmu-bridge/src/receipt_format.rs:150-155`) — which this shell has
 /// never enforced, and §4 forbids adding a gate inside an extraction.
 #[tauri::command]
+#[specta::specta]
 pub async fn set_receipt_content_scoped(
     content: ReceiptContentArgs,
     session_token: String,
@@ -172,7 +175,7 @@ pub async fn set_receipt_content_scoped(
 }
 
 /// One statutory-content submission from the card.
-#[derive(Debug, serde::Deserialize)]
+#[derive(Debug, serde::Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ReceiptContentArgs {
     /// Market-mandated element codes (closed enum).

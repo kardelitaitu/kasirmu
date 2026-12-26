@@ -38,7 +38,7 @@ use crate::ctx::BridgeCtx;
 use crate::error::BridgeError;
 
 /// The tenant's tier capabilities + current usage (C2.2).
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct SubscriptionCapabilitiesDto {
     /// Tier key (`free`, `plus`, `pro`, `premium`, `enterprise`).

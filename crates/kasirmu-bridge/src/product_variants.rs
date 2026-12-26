@@ -28,7 +28,7 @@ use crate::error::BridgeError;
 pub use crate::money::MoneyDto;
 
 /// Product variant DTO for the front-end.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 pub struct ProductVariantDto {
     /// Unique identifier.
     pub id: String,
@@ -79,7 +79,7 @@ impl From<ProductVariant> for ProductVariantDto {
 
 // ── Create ────────────────────────────────────────────────────────────
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, specta::Type)]
 /// Createproductvariantargs.
 pub struct CreateProductVariantArgs {
     /// Parent Sku.
@@ -100,7 +100,7 @@ pub struct CreateProductVariantArgs {
     pub is_active: Option<bool>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 /// Createproductvariantresult.
 pub struct CreateProductVariantResult {
     /// Stock-keeping unit identifier.
@@ -109,7 +109,7 @@ pub struct CreateProductVariantResult {
 
 // ── Update ────────────────────────────────────────────────────────────
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, specta::Type)]
 /// Updateproductvariantargs.
 pub struct UpdateProductVariantArgs {
     /// Stock-keeping unit identifier.
@@ -128,7 +128,7 @@ pub struct UpdateProductVariantArgs {
     pub is_active: Option<bool>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 /// Updateproductvariantresult.
 pub struct UpdateProductVariantResult {
     /// Stock-keeping unit identifier.

@@ -201,7 +201,7 @@ impl AvailabilityFeature {
 }
 
 /// Why a feature is unavailable, ordered highest precedence first.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, specta::Type)]
 #[serde(rename_all = "snake_case")]
 pub enum AvailabilityReason {
     /// The signed server payload withholds an entitlement the tier alone
@@ -318,7 +318,7 @@ impl<'a> AvailabilityFacts<'a> {
 /// Renderable fields, so the UI never re-derives a message from a reason
 /// code. Every field is advisory detail — the verdict is `available` plus
 /// `reason`, never a re-read of these.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct VerdictDetail {
     /// Tier key (`free`, `plus`, `pro`, `premium`, `enterprise`).
@@ -344,7 +344,7 @@ pub struct VerdictDetail {
 }
 
 /// The resolver's answer.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct FeatureVerdict {
     /// The wire key this verdict is about.

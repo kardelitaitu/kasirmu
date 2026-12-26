@@ -97,7 +97,7 @@ pub async fn set_receipt_layout_scoped(
 
 /// One layout submission from the card (all fields optional — the card
 /// edits the whole record).
-#[derive(Debug, serde::Deserialize)]
+#[derive(Debug, serde::Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ReceiptLayoutArgs {
     /// Paper width in mm (20–120).
@@ -188,7 +188,7 @@ pub async fn set_receipt_content_scoped(
 
 /// One statutory-content submission from the card (whole-record write;
 /// `required_fields` is validated against the closed element enum in core).
-#[derive(Debug, serde::Deserialize)]
+#[derive(Debug, serde::Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ReceiptContentArgs {
     /// Market-mandated element codes (closed enum).
