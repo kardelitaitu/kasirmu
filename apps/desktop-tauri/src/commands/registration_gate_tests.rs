@@ -1799,7 +1799,7 @@ fn denied_setting_names() -> BTreeSet<String> {
         let Some(tail) = decl.find("];") else {
             continue;
         };
-        let region = &decl[..tail + 1];
+        let region = &decl[..=tail];
         let Some(open) = region.rfind("&[") else {
             continue;
         };
@@ -2208,7 +2208,7 @@ fn path_components(path: &str) -> Vec<String> {
 /// in-memory fixtures use (`ui/src/features/...`) and nothing looser.
 fn looks_absolute(path: &str) -> bool {
     let bytes = path.as_bytes();
-    path.starts_with('/') || path.starts_with("\\") || (bytes.len() > 1 && bytes[1] == b':')
+    path.starts_with('/') || path.starts_with('\\') || (bytes.len() > 1 && bytes[1] == b':')
 }
 
 /// Is this path inside THIS checkout's `ui/src`, as whole leading components?
@@ -2772,7 +2772,7 @@ fn pin_classifies_a_computed_name_built_behind_the_wrapper() {
     assert!(!computed_name_is_an_offender(test_path, false));
     // The callee is what the excluded population is reported by, so the reader sees the
     // shape: `loggedInvoke` for a production funnel, `mockInvoke` for a test double.
-    let (_, callee, _, _) = &scan_invoke_sites(computed)[0];
+    let (_, callee, ..) = &scan_invoke_sites(computed)[0];
     assert_eq!(callee, "loggedInvoke");
 
     // The bare form still scores, so this is a widening and not a replacement.
@@ -2852,13 +2852,13 @@ fn pin_counts_a_generic_spelled_wrapper_call() {
     // Part four, the cost side of the widening: the bare word must not become a call site,
     // or the denominator turns into a keyword count. An unmatched bracket list and a word
     // that merely starts with the letters invoke both stay out.
-    let (unclosed, _, _) =
+    let (unclosed, ..) =
         classify_invoke_surface("  const broken = loggedInvoke<Customer[];\n", false);
     assert_eq!(
         unclosed, 0,
         "a bracket list that never closes is not a call"
     );
-    let (bare, _, _) = classify_invoke_surface("  const invokeCount = 3;\n", false);
+    let (bare, ..) = classify_invoke_surface("  const invokeCount = 3;\n", false);
     assert_eq!(
         bare, 0,
         "the letters invoke inside a plain identifier are not a call"
@@ -2911,7 +2911,7 @@ fn pin_counts_a_generic_spelled_wrapper_call() {
         (1, 1),
         "the raw tauri form still scores"
     );
-    let (_, callee, _, _) = &scan_invoke_sites(computed)[0];
+    let (_, callee, ..) = &scan_invoke_sites(computed)[0];
     assert_eq!(
         callee, "loggedInvoke",
         "the callee is still the identifier actually called"
@@ -3029,14 +3029,14 @@ fn pin_the_offender_predicate_refuses_a_path_outside_the_sweep_root() {
     // A dev-mock lookalike under a DIFFERENT root. It has no __tests__ component, so the
     // old predicate read it as production UI and called it an offender -- a UI verdict
     // about a file no UI sweep ever touched.
-    let foreign_lookalike = "/tmp/not-this-checkout/ui/src/dev-mock/tauri-api.ts";
+    let foreign_lookalike = "/foreign-checkout/ui/src/dev-mock/tauri-api.ts";
     assert!(
         !computed_name_is_an_offender(foreign_lookalike, false),
         "a path outside the sweep root is not UI source, so it cannot be a UI offender: {foreign_lookalike}"
     );
     // Same shape for a path that is not even trying to look like UI code.
     assert!(
-        !computed_name_is_an_offender("/tmp/some/rust/crate/src/commands/sync.rs", false),
+        !computed_name_is_an_offender("/foreign-checkout/rust/crate/src/commands/sync.rs", false),
         "a Rust file must never produce a UI verdict"
     );
     // The wall must not become "always false": a production path inside the root still
@@ -3103,7 +3103,10 @@ fn drift_pin_the_shell_router_registers_commands_and_defines_none() {
                 || t.starts_with("pub async fn ")
                 || t.starts_with("pub(crate) fn ")
         })
-        .map(|line| line.trim()[..line.trim().find('(').unwrap_or(line.trim().len())].to_string())
+        .map(|line| {
+            let trimmed = line.trim();
+            trimmed[..trimmed.find('(').unwrap_or(trimmed.len())].to_string()
+        })
         .collect();
     assert_eq!(
         fns,

@@ -1,5 +1,9 @@
 use super::*;
 
+/// Env var names as consts: DeepSource RS-W1015 flags string literals
+/// passed directly to `env` functions.
+const OZ_TEST_PG_URL_ENV: &str = "OZ_TEST_PG_URL";
+
 /// Cluster-wide advisory-lock key ("OZTESTSQ") serializing EVERY DDL window in
 /// the PG integration suite — the `PG_INIT` schema apply, `CREATE`/`DROP
 /// DATABASE` and `CREATE`/`DROP ROLE`. Roles and databases live in the
@@ -331,7 +335,7 @@ async fn db_detail_names_the_sqlstate_and_statement() {
     // `PG_TEST_URL`, so reading the latter fell through to the dev default
     // on :15432, found nothing there, and panicked under `pg-tests`
     // instead of running against the service that was up.
-    let url = std::env::var("OZ_TEST_PG_URL")
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
     // Throwaway DB, not the shared base DB: applying PG_INIT to the shared
     // database fails whenever another suite has left a drifted schema there
@@ -367,7 +371,7 @@ async fn db_detail_names_the_sqlstate_and_statement() {
 #[cfg_attr(not(feature = "pg-tests"), ignore)]
 #[tokio::test]
 async fn pg_integration_rest_roundtrip() {
-    let url = std::env::var("OZ_TEST_PG_URL")
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
     // Throwaway DB: this test exercises `adjust_stock` FOR UPDATE chains on
     // `products`; on the shared base DB a lock-ordering collision with a
@@ -717,7 +721,7 @@ async fn pg_integration_rest_roundtrip() {
 #[cfg_attr(not(feature = "pg-tests"), ignore)]
 #[tokio::test]
 async fn pg_integration_rest_rls_non_owner() {
-    let url = std::env::var("OZ_TEST_PG_URL")
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
     // Throwaway DB: this test creates a restricted role with DML grants
     // on shared tables and runs create_sale/adjust chains; on the shared
@@ -977,7 +981,7 @@ async fn pg_integration_rest_rls_non_owner() {
 #[cfg_attr(not(feature = "pg-tests"), ignore)]
 #[tokio::test]
 async fn pg_integration_concurrent_adjust_stock() {
-    let url = std::env::var("OZ_TEST_PG_URL")
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
     // Admin connection is raw (no schema): it only creates/drops the
     // throwaway database, so it must not re-apply PG_INIT to the shared
@@ -1159,7 +1163,7 @@ async fn pg_integration_concurrent_adjust_stock() {
 #[cfg_attr(not(feature = "pg-tests"), ignore)]
 #[tokio::test]
 async fn pg_integration_sale_line_freezes_bom_cost_for_a_recipe_product() {
-    let url = std::env::var("OZ_TEST_PG_URL")
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
     let Some((pool, db_name, admin_pool)) = throwaway_test_pool(&url, "oz_bom_cost").await else {
         eprintln!("PG BOM cost test skipped: throwaway_test_pool returned None ({url})");
@@ -1261,7 +1265,7 @@ async fn pg_integration_sale_line_freezes_bom_cost_for_a_recipe_product() {
 #[cfg_attr(not(feature = "pg-tests"), ignore)]
 #[tokio::test]
 async fn pg_integration_concurrent_sale_status_transition() {
-    let url = std::env::var("OZ_TEST_PG_URL")
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
     // Throwaway DB: this test exercises concurrent status transitions with
     // `FOR UPDATE` chains on `sales`; on the shared base DB a
@@ -1366,7 +1370,7 @@ async fn pg_integration_concurrent_sale_status_transition() {
 #[cfg_attr(not(feature = "pg-tests"), ignore)]
 #[tokio::test]
 async fn pg_integration_tenant_sku_isolation() {
-    let url = std::env::var("OZ_TEST_PG_URL")
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
     // Throwaway DB: this test exercises `adjust_stock` FOR UPDATE chains on
     // `products`; on the shared base DB a lock-ordering collision with a
@@ -1555,7 +1559,7 @@ async fn pg_integration_tenant_sku_isolation() {
 #[cfg_attr(not(feature = "pg-tests"), ignore)]
 #[tokio::test]
 async fn pg_integration_terminal_auth_survives_rls_cutover() {
-    let url = std::env::var("OZ_TEST_PG_URL")
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
     // Admin connection (raw) to create the throwaway DB.
     let Some(admin_pool) = raw_pool(&url).await else {
@@ -1781,7 +1785,7 @@ fn validate_rate_request_boundaries() {
 #[cfg_attr(not(feature = "pg-tests"), ignore)]
 #[tokio::test]
 async fn pg_exchange_rates_roundtrip() {
-    let url = std::env::var("OZ_TEST_PG_URL")
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
     let Some((pool, db_name, admin_pool)) = throwaway_test_pool(&url, "oz_exchange").await else {
         eprintln!("pg_exchange_rates_roundtrip skipped: no throwaway DB ({url})");
@@ -1870,7 +1874,7 @@ async fn pg_exchange_rates_roundtrip() {
 #[cfg_attr(not(feature = "pg-tests"), ignore)]
 #[tokio::test]
 async fn pg_isolates_locations_by_tenant() {
-    let url = std::env::var("OZ_TEST_PG_URL")
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
     let Some((pool, db_name, admin_pool)) = throwaway_test_pool(&url, "oz_loc_rls").await else {
         eprintln!("PG location RLS test skipped: throwaway_test_pool returned None ({url})");
@@ -2050,7 +2054,7 @@ async fn pg_isolates_locations_by_tenant() {
 #[cfg_attr(not(feature = "pg-tests"), ignore)]
 #[tokio::test]
 async fn pg_integration_memo_sync_and_active_read() {
-    let url = std::env::var("OZ_TEST_PG_URL")
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
     let Some((pool, db_name, admin_pool)) = throwaway_test_pool(&url, "oz_memo").await else {
         eprintln!("PG memo integration test skipped: throwaway_test_pool returned None ({url})");
@@ -2268,7 +2272,7 @@ async fn pg_integration_memo_sync_and_active_read() {
 #[cfg_attr(not(feature = "pg-tests"), ignore)]
 #[tokio::test]
 async fn pg_create_sale_batches_product_lookup() {
-    let url = std::env::var("OZ_TEST_PG_URL")
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
     // Throwaway DB: this writes a sale header + its lines, the same
     // `sales`/`sale_lines` rows the concurrent-transition test locks; on the
@@ -2648,7 +2652,7 @@ fn throwaway_test_pool_never_returns_none_silently() {
 #[cfg_attr(not(feature = "pg-tests"), ignore)]
 #[tokio::test]
 async fn pg_list_products_folds_several_stock_rows_into_one_product() {
-    let url = std::env::var("OZ_TEST_PG_URL")
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
     let Some((pool, db_name, admin_pool)) = throwaway_test_pool(&url, "oz_products_fold").await
     else {
@@ -2772,7 +2776,7 @@ async fn pg_list_products_folds_several_stock_rows_into_one_product() {
 #[cfg_attr(not(feature = "pg-tests"), ignore)]
 #[tokio::test]
 async fn pg_list_products_returns_a_product_with_no_stock_summary_row() {
-    let url = std::env::var("OZ_TEST_PG_URL")
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
     let Some((pool, db_name, admin_pool)) = throwaway_test_pool(&url, "oz_products_nostock").await
     else {
@@ -2876,7 +2880,7 @@ async fn pg_list_products_returns_a_product_with_no_stock_summary_row() {
 #[cfg_attr(not(feature = "pg-tests"), ignore)]
 #[tokio::test]
 async fn pg_list_products_pages_are_disjoint_and_exhaustive() {
-    let url = std::env::var("OZ_TEST_PG_URL")
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
     let Some((pool, db_name, admin_pool)) = throwaway_test_pool(&url, "oz_products_pages").await
     else {
@@ -2992,7 +2996,7 @@ async fn pg_list_products_pages_are_disjoint_and_exhaustive() {
 #[cfg_attr(not(feature = "pg-tests"), ignore)]
 #[tokio::test]
 async fn pg_list_products_page_restarts_the_walk_when_the_cursor_row_is_gone() {
-    let url = std::env::var("OZ_TEST_PG_URL")
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
     let Some((pool, db_name, admin_pool)) = throwaway_test_pool(&url, "oz_products_gone").await
     else {
@@ -3091,7 +3095,7 @@ async fn pg_list_products_page_restarts_the_walk_when_the_cursor_row_is_gone() {
 #[cfg_attr(not(feature = "pg-tests"), ignore)]
 #[tokio::test]
 async fn pg_create_product_rejects_an_unknown_category() {
-    let url = std::env::var("OZ_TEST_PG_URL")
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
     let Some((pool, db_name, admin_pool)) = throwaway_test_pool(&url, "oz_products_cat").await
     else {
@@ -3168,7 +3172,7 @@ use kasirmu_core::{Refund, RefundLine};
 const DRAIN_DAY: &str = "2026-12-25";
 
 async fn drain_harness_pool() -> (deadpool_postgres::Pool, String, deadpool_postgres::Pool) {
-    let url = std::env::var("OZ_TEST_PG_URL")
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
     throwaway_test_pool(&url, "oz_drain")
         .await

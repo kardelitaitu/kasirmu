@@ -82,7 +82,7 @@ fn create_tax_rate_args_debug() {
         effective_to: None,
     };
     let d = format!("{args:?}");
-    assert!(d.contains("T"));
+    assert!(d.contains('T'));
 }
 
 // ── UpdateTaxRateArgs ───────────────────────────────────────────────
@@ -111,7 +111,7 @@ fn update_tax_rate_args_debug() {
         effective_to: None,
     };
     let d = format!("{args:?}");
-    assert!(d.contains("N"));
+    assert!(d.contains('N'));
 }
 
 // ── SetCategoryTaxRatesArgs ─────────────────────────────────────────
@@ -138,7 +138,7 @@ fn set_category_tax_rates_args_debug() {
         tax_rate_ids: vec!["t1".into()],
     };
     let d = format!("{args:?}");
-    assert!(d.contains("c"));
+    assert!(d.contains('c'));
 }
 
 // ── CategoryTaxRateRow ──────────────────────────────────────────────

@@ -12,6 +12,12 @@
 
 use std::process::Command;
 
+/// Env var names as consts: DeepSource RS-W1015 flags string literals
+/// passed directly to `env` functions.
+const OZ_ADMIN_KEY_ENV: &str = "OZ_ADMIN_KEY";
+const OZ_API_PORT_ENV: &str = "OZ_API_PORT";
+const OZ_DB_PATH_ENV: &str = "OZ_DB_PATH";
+
 /// Absolute path to the compiled `kasirmu-cloud` binary.
 ///
 /// Cargo sets `CARGO_BIN_EXE_<name>` at *runtime* for integration tests (not
@@ -188,8 +194,8 @@ fn validate_config_flag_rejects_bad_port() {
         cmd.env_remove(var);
     }
     let output = cmd
-        .env("OZ_ADMIN_KEY", "test-admin-key")
-        .env("OZ_API_PORT", "0")
+        .env(OZ_ADMIN_KEY_ENV, "test-admin-key")
+        .env(OZ_API_PORT_ENV, "0")
         .arg("--validate-config")
         .output()
         .expect("spawn");
@@ -209,8 +215,8 @@ fn validate_config_flag_accepts_clean_env() {
         cmd.env_remove(var);
     }
     let output = cmd
-        .env("OZ_ADMIN_KEY", "test-admin-key")
-        .env("OZ_API_PORT", "3099")
+        .env(OZ_ADMIN_KEY_ENV, "test-admin-key")
+        .env(OZ_API_PORT_ENV, "3099")
         .arg("--validate-config")
         .output()
         .expect("spawn");
@@ -255,9 +261,9 @@ fn boot_with_admin_key_serves_health() {
         cmd.env_remove(var);
     }
     let mut child = cmd
-        .env("OZ_ADMIN_KEY", "test-admin-key")
-        .env("OZ_DB_PATH", &db)
-        .env("OZ_API_PORT", port.to_string())
+        .env(OZ_ADMIN_KEY_ENV, "test-admin-key")
+        .env(OZ_DB_PATH_ENV, &db)
+        .env(OZ_API_PORT_ENV, port.to_string())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .spawn()

@@ -11,6 +11,11 @@ use tower::ServiceExt;
 use crate::DEFAULT_CORS_ORIGINS;
 use crate::router;
 
+/// Env var names as consts: DeepSource RS-W1015 flags string literals
+/// passed directly to `env` functions.
+const OZ_TOPOLOGY_SIGNING_KEY_ENV: &str = "OZ_TOPOLOGY_SIGNING_KEY";
+const KASIRMU_TOPOLOGY_SIGNING_KEY_ENV: &str = "KASIRMU_TOPOLOGY_SIGNING_KEY";
+
 const TEST_SECRET: &str = "test-secret-key-32b-length-ok!";
 
 fn test_app() -> (axum::Router, Arc<Mutex<rusqlite::Connection>>) {
@@ -1097,8 +1102,8 @@ fn signing_roundtrip_and_refusals() {
 fn resolved_signing_key_falls_back_to_api_secret_then_dev_key() {
     // Env overrides are process-global; only assert the fallback shape
     // when neither override is set in this environment.
-    if std::env::var("OZ_TOPOLOGY_SIGNING_KEY").is_err()
-        && std::env::var("KASIRMU_TOPOLOGY_SIGNING_KEY").is_err()
+    if std::env::var(OZ_TOPOLOGY_SIGNING_KEY_ENV).is_err()
+        && std::env::var(KASIRMU_TOPOLOGY_SIGNING_KEY_ENV).is_err()
     {
         let (key_id, key) = resolved_topology_signing_key("api-secret-value");
         assert!(!key_id.is_empty());

@@ -257,7 +257,7 @@ async fn push_retry_after_auth_refresh(
             Some("push rejected (401) and token refresh failed".into()),
         );
     }
-    let (retry_cfg, _, _) = {
+    let (retry_cfg, ..) = {
         let db_clone = db.clone();
         tokio::task::spawn_blocking(move || {
             let conn = db_clone.blocking_lock();

@@ -994,7 +994,7 @@ fn diff_rows(
         }
     }
     for stem in actual.keys() {
-        if !pinned.iter().any(|(s, _, _)| s == stem) {
+        if !pinned.iter().any(|(s, ..)| s == stem) {
             let (calls, keys) = &actual[stem];
             // TWO DIFFERENT FACTS, and the earlier single wording was false for one
             // of them. A module with gate calls is real debt: it enforces
@@ -1209,7 +1209,7 @@ fn permission_value(name: &str) -> &'static str {
 /// including the `*` owner, silently breaking the command.
 #[test]
 fn all_gated_permission_keys_are_registered() {
-    for (_, _, keys) in PINNED_DESKTOP.iter().chain(PINNED_TABLET) {
+    for (.., keys) in PINNED_DESKTOP.iter().chain(PINNED_TABLET) {
         for key in *keys {
             let value = permission_value(key);
             assert!(
@@ -1787,7 +1787,7 @@ fn expected_permission_value(name: &str) -> String {
 #[test]
 fn permission_value_resolves_each_key_to_its_own_constant() {
     let mut checked = 0usize;
-    for (_, _, keys) in PINNED_DESKTOP.iter().chain(PINNED_TABLET) {
+    for (.., keys) in PINNED_DESKTOP.iter().chain(PINNED_TABLET) {
         for key in *keys {
             let got = permission_value(key);
             let want = expected_permission_value(key);

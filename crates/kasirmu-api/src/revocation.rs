@@ -275,11 +275,13 @@ struct CachedTable {
 /// Snapshots keyed by the RESOLVED signing secret — the same partition
 /// `JWT_CACHE` uses, so two mounts with different secrets never share a record.
 static TABLES: LazyLock<RwLock<HashMap<String, CachedTable>>> =
+    // skipcq -- RwLock<HashMap> deliberate: tiny per-secret snapshot registry read on every request; whole-map guard keeps snapshot publish atomic with the STATE_LOCK refresh protocol, no sharding benefit
     LazyLock::new(|| RwLock::new(HashMap::new()));
 
 /// Persistence handles keyed the same way, registered by the mount that owns
 /// the secret (see [`install_backend`]).
 static BACKENDS: LazyLock<RwLock<HashMap<String, Backend>>> =
+    // skipcq -- RwLock<HashMap> deliberate: tiny per-secret backend registry written once per mount (entry/or_insert first-wins under one lock); no sharding benefit
     LazyLock::new(|| RwLock::new(HashMap::new()));
 
 /// Serializes snapshot refreshes and revokes, so a revoke can never be

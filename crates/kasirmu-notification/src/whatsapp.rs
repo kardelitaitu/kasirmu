@@ -26,6 +26,12 @@ use crate::{
     TemplateParameter,
 };
 
+/// Env var names as consts: DeepSource RS-W1015 flags string literals
+/// passed directly to `env` functions.
+const WHATSAPP_PHONE_NUMBER_ID_ENV: &str = "WHATSAPP_PHONE_NUMBER_ID";
+const WHATSAPP_ACCESS_TOKEN_ENV: &str = "WHATSAPP_ACCESS_TOKEN";
+const WHATSAPP_APP_SECRET_ENV: &str = "WHATSAPP_APP_SECRET";
+
 #[cfg(test)]
 type HmacSha256 = Hmac<Sha256>;
 
@@ -217,9 +223,8 @@ impl WhatsAppClient {
                 ))),
             }
         }
-        let phone_number_id = required_env("WHATSAPP_PHONE_NUMBER_ID")?;
-        let access_token = required_env("WHATSAPP_ACCESS_TOKEN")?;
-        const WHATSAPP_APP_SECRET_ENV: &str = "WHATSAPP_APP_SECRET";
+        let phone_number_id = required_env(WHATSAPP_PHONE_NUMBER_ID_ENV)?;
+        let access_token = required_env(WHATSAPP_ACCESS_TOKEN_ENV)?;
         let app_secret = std::env::var(WHATSAPP_APP_SECRET_ENV)
             .ok()
             .map(|v| v.trim().to_owned())

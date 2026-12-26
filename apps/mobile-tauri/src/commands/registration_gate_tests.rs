@@ -1856,7 +1856,7 @@ fn denied_setting_names() -> BTreeSet<String> {
         let Some(tail) = decl.find("];") else {
             continue;
         };
-        let region = &decl[..tail + 1];
+        let region = &decl[..=tail];
         let Some(open) = region.rfind("&[") else {
             continue;
         };

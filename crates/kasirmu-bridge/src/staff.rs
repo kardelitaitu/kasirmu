@@ -1485,7 +1485,7 @@ pub async fn update_staff_scoped(
 
     let profile = match &args.profile {
         Some(p) => Some(p.clone().into_profile()),
-        None => previous_profile.and_then(|(_, _, _, _, _, p)| p),
+        None => previous_profile.and_then(|(.., p)| p),
     };
     let (assignment, staff_code) = {
         let db = ctx.lock_global().await;

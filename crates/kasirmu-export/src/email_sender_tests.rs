@@ -1322,7 +1322,7 @@ fn load_analytics_bundle_zero_and_overflow_lookback_mean_today() {
         let schedule = pipeline_schedule(&["daily_revenue"], lookback);
         let today = Utc::now().format("%Y-%m-%d").to_string();
         load_analytics_bundle(&source, &schedule, "Corner Shop").unwrap();
-        let (config, _, _) = source.seen.borrow().clone().unwrap();
+        let (config, ..) = source.seen.borrow().clone().unwrap();
         assert_eq!(config.end_date, today, "lookback {lookback}");
         assert_eq!(
             config.start_date, today,
@@ -1385,7 +1385,7 @@ fn generate_filtered_report_email_is_load_then_render() {
         !email.html_body.contains("Daily Revenue"),
         "the schedule's report_types must filter the generated email"
     );
-    let (config, _, _) = source.seen.borrow().clone().unwrap();
+    let (config, ..) = source.seen.borrow().clone().unwrap();
     assert_eq!(
         config.start_date,
         (Utc::now() - chrono::Duration::days(3))

@@ -384,10 +384,10 @@ async fn update_staff_scoped_records_two_events_when_the_pin_rotates() {
 
     let rows = audit_rows(&bridge).await;
     assert_eq!(rows.len(), 2, "profile + rotation, got {rows:?}");
-    assert!(rows.iter().all(|(_, a, _, _, _)| a == "user.update"));
+    assert!(rows.iter().all(|(_, a, ..)| a == "user.update"));
     let reasons: Vec<&str> = rows
         .iter()
-        .map(|(_, _, _, _, d)| {
+        .map(|(.., d)| {
             if d.contains("pin_rotated") {
                 "pin_rotated"
             } else {
@@ -400,7 +400,7 @@ async fn update_staff_scoped_records_two_events_when_the_pin_rotates() {
     // The rotation is separable WITHOUT inventing an uncatalogued action.
     assert_eq!(
         rows.iter()
-            .filter(|(_, a, _, _, _)| a == "user.pin_change")
+            .filter(|(_, a, ..)| a == "user.pin_change")
             .count(),
         0,
         "no uncatalogued action string may be emitted"

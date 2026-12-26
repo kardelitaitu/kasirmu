@@ -244,7 +244,7 @@ fn register_terminal_args_debug() {
         metadata: None,
     };
     let d = format!("{args:?}");
-    assert!(d.contains("N"));
+    assert!(d.contains('N'));
 }
 
 #[test]
@@ -281,7 +281,7 @@ fn update_terminal_args_debug() {
         metadata: None,
     };
     let d = format!("{args:?}");
-    assert!(d.contains("x"));
+    assert!(d.contains('x'));
 }
 
 #[test]

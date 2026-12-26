@@ -3,6 +3,10 @@ use rsa::PrivateKey;
 use rsa::pkcs8::{DecodePublicKey, EncodePublicKey};
 use rsa::signature::SignatureEncoding;
 
+/// Env var names as consts: DeepSource RS-W1015 flags string literals
+/// passed directly to `env` functions.
+const KASIRMU_LICENSE_CHILD_ENV: &str = "KASIRMU_LICENSE_CHILD";
+
 /// Generate a test RSA key pair and return (private, public_pem).
 fn generate_test_keypair() -> (PrivateKey, String) {
     let mut rng = rand::rng();
@@ -773,7 +777,7 @@ async fn every_door_refuses_malformed_success_bodies() {
 /// env set) drives every public door against it.
 #[tokio::test]
 async fn public_doors_honour_env_override_in_child_process() {
-    if std::env::var_os("KASIRMU_LICENSE_CHILD").is_some() {
+    if std::env::var_os(KASIRMU_LICENSE_CHILD_ENV).is_some() {
         let ping = ping_license_server().await;
         assert!(ping.ok, "{ping:?}");
         #[cfg(debug_assertions)]
@@ -827,7 +831,7 @@ async fn public_doors_honour_env_override_in_child_process() {
                 "tests::public_doors_honour_env_override_in_child_process",
                 "--nocapture",
             ])
-            .env("KASIRMU_LICENSE_CHILD", "1")
+            .env(KASIRMU_LICENSE_CHILD_ENV, "1")
             .env(crate::server_origin::ORIGIN_ENV_OVERRIDE, &base)
             .output()
             .unwrap()

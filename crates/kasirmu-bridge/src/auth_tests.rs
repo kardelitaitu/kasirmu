@@ -248,7 +248,7 @@ fn staff_login_args_debug() {
         device_id: Some("term-1".into()),
     };
     let d = format!("{args:?}");
-    assert!(d.contains("u"));
+    assert!(d.contains('u'));
 }
 
 #[test]

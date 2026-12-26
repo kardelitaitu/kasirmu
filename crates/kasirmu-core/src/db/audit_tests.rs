@@ -332,7 +332,7 @@ fn audit_log_unicode_in_details() {
     let entries = s.list_audit_entries(10, 0).unwrap();
     assert_eq!(entries.len(), 1);
     assert!(
-        entries[0].details.contains("🌏"),
+        entries[0].details.contains('🌏'),
         "emoji should survive round-trip"
     );
     assert!(
@@ -521,7 +521,7 @@ fn filtered_entries_limit_clamped_to_200() {
     assert_eq!(items.len(), 4);
     assert_eq!(total, 4);
     // 0 clamps to 1 and still returns a row.
-    let (items, _, _) = store(&conn)
+    let (items, ..) = store(&conn)
         .list_audit_entries_filtered(None, None, None, None, 0)
         .unwrap();
     assert_eq!(items.len(), 1);

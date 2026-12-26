@@ -19,7 +19,7 @@ fn assert_not_implemented<T: std::fmt::Debug>(result: Result<T, MediaError>, op:
 }
 
 fn local() -> LocalStorage {
-    LocalStorage::new("/tmp/media")
+    LocalStorage::new("/fixtures/media")
 }
 
 fn object() -> ObjectStorage {

@@ -78,7 +78,7 @@ fn apply_customer_stats_on_completion(tx: &rusqlite::Transaction<'_>, sale_id: &
     let (customer_id, base_total_minor, total_minor, sale_currency) = match sale_row {
         Ok((Some(cid), base, total, currency)) => (cid, base, total, currency),
         // No customer attached (or row vanished): nothing to award.
-        Ok((None, _, _, _)) => return,
+        Ok((None, ..)) => return,
         Err(e) => {
             tracing::warn!(error = %e, sale_id, "loyalty award: sale lookup failed (non-fatal)");
             return;

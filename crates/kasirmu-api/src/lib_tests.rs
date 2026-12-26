@@ -7,6 +7,11 @@ use http_body_util::BodyExt;
 use serde_json::Value;
 use tower::ServiceExt;
 
+/// Env var names as consts: DeepSource RS-W1015 flags string literals
+/// passed directly to `env` functions.
+const OZ_API_SECRET_ENV: &str = "OZ_API_SECRET";
+const OZ_TEST_PG_URL_ENV: &str = "OZ_TEST_PG_URL";
+
 /// Helper: open an in-memory connection with all migrations pre-applied.
 fn fresh_conn() -> Connection {
     kasirmu_core::migrations::fresh_db()
@@ -1310,7 +1315,7 @@ fn api1_signing_secret_fallback_is_dev_constant() {
     // fallback path via an empty provided value and empty env is NOT
     // guaranteed. Instead assert the DEV constant through provided=None
     // only when the env var is absent in the test environment.
-    if std::env::var("OZ_API_SECRET").is_err() {
+    if std::env::var(OZ_API_SECRET_ENV).is_err() {
         let secret = crate::auth::signing_secret_for_tests();
         assert_eq!(secret, "oz-pos-dev-secret-change-in-production");
     }
@@ -2078,7 +2083,7 @@ async fn pg_router(
     deadpool_postgres::Pool,
     deadpool_postgres::Pool,
 )> {
-    let url = std::env::var("OZ_TEST_PG_URL")
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
     let Some((pool, db_name, admin_pool)) =
         crate::pg::tests::throwaway_test_pool(&url, prefix).await

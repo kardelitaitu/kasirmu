@@ -447,7 +447,7 @@ pub struct TestBridge {
     /// Per-store SQLite file manager (unique temp dir per instance).
     db_manager: StoreDatabaseManager,
     /// Token -> SessionContext map (shared Arc; tests mutate it directly).
-    sessions: Arc<RwLock<HashMap<String, SessionContext>>>,
+    sessions: Arc<RwLock<HashMap<String, SessionContext>>>, // skipcq -- RwLock<HashMap> deliberate: test twin of the production session store type; must match BridgeCtx exactly so prune/LRU whole-map semantics are exercised as shipped
     /// Session TTL seconds.
     session_ttl_seconds: i64,
     /// Cache layer for `Store::with_cache` (no-op unless Redis is reachable).
@@ -672,6 +672,7 @@ impl TestBridge {
     }
 
     pub fn sessions(&self) -> Arc<RwLock<HashMap<String, SessionContext>>> {
+        // skipcq -- RwLock<HashMap> deliberate: accessor for the test twin of the production session store type; must match BridgeCtx exactly
         Arc::clone(&self.sessions)
     }
 

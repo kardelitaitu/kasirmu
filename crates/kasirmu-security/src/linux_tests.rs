@@ -37,8 +37,8 @@ impl SecretServiceBackend for FakeBackend {
             .unwrap()
             .items
             .iter()
-            .filter(|(_, item_name, _)| *item_name == name)
-            .map(|(path, _, _)| path.clone())
+            .filter(|(_, item_name, ..)| *item_name == name)
+            .map(|(path, ..)| path.clone())
             .collect())
     }
 
@@ -56,8 +56,8 @@ impl SecretServiceBackend for FakeBackend {
             .unwrap()
             .items
             .iter()
-            .find(|(path, _, _)| path == item)
-            .map(|(_, _, bytes)| bytes.clone())
+            .find(|(path, ..)| path == item)
+            .map(|(.., bytes)| bytes.clone())
             .ok_or_else(|| SecurityError::KeyUnavailable("no such item".into()))
     }
 
@@ -66,7 +66,7 @@ impl SecretServiceBackend for FakeBackend {
             .lock()
             .unwrap()
             .items
-            .retain(|(path, _, _)| path != item);
+            .retain(|(path, ..)| path != item);
         Ok(())
     }
 
@@ -221,8 +221,8 @@ mod fake_service {
                 .unwrap()
                 .items
                 .iter()
-                .filter(|(_, item_attrs, _)| *item_attrs == attrs)
-                .map(|(path, _, _)| OwnedObjectPath::try_from(path.as_str()).unwrap())
+                .filter(|(_, item_attrs, ..)| *item_attrs == attrs)
+                .map(|(path, ..)| OwnedObjectPath::try_from(path.as_str()).unwrap())
                 .collect();
             (unlocked, Vec::new())
         }
@@ -265,8 +265,8 @@ mod fake_service {
                 .unwrap()
                 .items
                 .iter()
-                .find(|(path, _, _)| *path == self.path)
-                .map(|(_, _, bytes)| bytes.clone())
+                .find(|(path, ..)| *path == self.path)
+                .map(|(.., bytes)| bytes.clone())
                 .unwrap_or_default();
             (session, bytes, "text/plain".to_string())
         }
@@ -276,7 +276,7 @@ mod fake_service {
                 .lock()
                 .unwrap()
                 .items
-                .retain(|(path, _, _)| *path != self.path);
+                .retain(|(path, ..)| *path != self.path);
         }
     }
 }

@@ -14,6 +14,20 @@ use crate::{setup_daemons, setup_lan};
 use tauri::Manager;
 
 pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
+    init_logging_and_panic_hook(app);
+    handle_pending_restore(app);
+    install_at_rest_key_logged();
+    let app_handle = build_and_manage_state(app)?;
+    spawn_server_origin_attestation(app_handle.clone());
+    spawn_hardware_bootstrap(app);
+
+    setup_daemons::configure(app)?;
+    setup_lan::configure(app)?;
+
+    Ok(())
+}
+
+fn init_logging_and_panic_hook(app: &tauri::App) {
     // ── Structured logging: file sink first, stdout fallback ──────
     // Wiring landed 2026-09-29. On Android the resolved directory is
     // the platform config dir + `/logs`, i.e. app-private storage —
@@ -43,7 +57,9 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
 
     // ── Crash telemetry panic hook (Phase 2.2) ────────────────────
     kasirmu_bridge::diagnostics::install_panic_hook(log_dir.clone());
+}
 
+fn handle_pending_restore(app: &tauri::App) {
     // ── Pending restore request (C8, slice S4b) ───────────────────
     // Consumed BEFORE `AppState::new` below, which opens the database
     // and runs migrations. This is the only moment the swap is safe:
@@ -90,7 +106,9 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
             );
         }
     }
+}
 
+fn install_at_rest_key_logged() {
     // ── Per-install at-rest key (C1, slice S2b-2b) ────────────
     // Installed BEFORE `AppState::new` below, which opens the
     // database and is followed by the daemons that decrypt portable
@@ -149,7 +167,11 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
             );
         }
     }
+}
 
+fn build_and_manage_state(
+    app: &mut tauri::App,
+) -> Result<tauri::AppHandle, Box<dyn std::error::Error>> {
     let state =
         AppState::new(app.handle()).map_err(|e| Box::new(e) as Box<dyn std::error::Error>)?;
 
@@ -170,7 +192,56 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
     // isn't available yet.
     let app_handle = app.handle().clone();
     app.manage(state);
+    Ok(app_handle)
+}
 
+fn spawn_server_origin_attestation(derive_app_handle: tauri::AppHandle) {
+    // ── Attest the server origin (ADR #55) ──────────────────────
+    // The cascade is what makes `main -> fallback` real: it asks each
+    // compiled origin to prove it holds the license keypair and caches the
+    // winner for the process, which `license_server_url()` then prefers.
+    // Fire-and-forget on purpose: boot is never blocked on a probe, and an
+    // unreachable MAIN degrades to the canonical default exactly as it does
+    // today until the cascade resolves to the fallback.
+    platform_startup::spawn_once("server origin attestation", async move {
+        let nonce = kasirmu_core::attestation::generate_nonce();
+        match kasirmu_core::attestation::resolve_attested_origin(&nonce).await {
+            Some(resolved) => tracing::info!(
+                origin = %resolved.url,
+                source = resolved.source.as_str(),
+                "server origin attested"
+            ),
+            None => tracing::warn!(
+                "no server origin could be attested; staying on the compiled default"
+            ),
+        }
+        // ── Point sync at the origin we just resolved ─────────────
+        // Auth and sync are one host (ADR #55), so the sync URL is a fact
+        // this device already holds — asking an operator to retype it is
+        // asking for a value we resolved ourselves.
+        //
+        // Runs AFTER the cascade so it stores the attested winner rather
+        // than the compiled default, and writes only when nothing is
+        // configured: an explicit operator URL always wins. It does NOT
+        // enable sync and does NOT mint a credential, so sync still will
+        // not start — the pill keeps saying "Not configured" until a
+        // credential arrives. Enabling it here would draw a green dot over
+        // 401s, because the status probe asks a public endpoint.
+        {
+            let state = derive_app_handle.state::<AppState>();
+            let conn = state.db.lock().await;
+            let origin = kasirmu_core::attestation::resolved_origin().url;
+            if let Err(e) = kasirmu_core::derive_sync_url_if_unset(&conn, &origin) {
+                tracing::warn!(
+                    error = %e,
+                    "could not derive the sync server URL from the attested origin;                          sync settings left untouched"
+                );
+            }
+        }
+    });
+}
+
+fn spawn_hardware_bootstrap(app: &tauri::App) {
     // ── Hardware registry bootstrap ───────────────────────────
     // Same gap the desktop client had: AppState builds an empty
     // DriverRegistry and nothing registered into it, so every
@@ -178,115 +249,62 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
     // runtime. Config-driven only — DriverRegistry::discover()
     // is not called, because it binds whatever is attached under
     // hardware-derived ids and opens ports nobody named.
-    {
-        let hardware_app_handle = app.handle().clone();
-        // ── Attest the server origin (ADR #55) ──────────────────────
-        // The cascade is what makes `main -> fallback` real: it asks each
-        // compiled origin to prove it holds the license keypair and caches the
-        // winner for the process, which `license_server_url()` then prefers.
-        // Fire-and-forget on purpose: boot is never blocked on a probe, and an
-        // unreachable MAIN degrades to the canonical default exactly as it does
-        // today until the cascade resolves to the fallback.
-        // Captured by the attestation coroutine below; cloned here because
-        // `app_handle` is still used by later closures in this block.
-        let derive_app_handle = app_handle.clone();
-        platform_startup::spawn_once("server origin attestation", async move {
-            let nonce = kasirmu_core::attestation::generate_nonce();
-            match kasirmu_core::attestation::resolve_attested_origin(&nonce).await {
-                Some(resolved) => tracing::info!(
-                    origin = %resolved.url,
-                    source = resolved.source.as_str(),
-                    "server origin attested"
-                ),
-                None => tracing::warn!(
-                    "no server origin could be attested; staying on the compiled default"
-                ),
-            }
-            // ── Point sync at the origin we just resolved ─────────────
-            // Auth and sync are one host (ADR #55), so the sync URL is a fact
-            // this device already holds — asking an operator to retype it is
-            // asking for a value we resolved ourselves.
-            //
-            // Runs AFTER the cascade so it stores the attested winner rather
-            // than the compiled default, and writes only when nothing is
-            // configured: an explicit operator URL always wins. It does NOT
-            // enable sync and does NOT mint a credential, so sync still will
-            // not start — the pill keeps saying "Not configured" until a
-            // credential arrives. Enabling it here would draw a green dot over
-            // 401s, because the status probe asks a public endpoint.
-            {
-                let state = derive_app_handle.state::<AppState>();
-                let conn = state.db.lock().await;
-                let origin = kasirmu_core::attestation::resolved_origin().url;
-                if let Err(e) = kasirmu_core::derive_sync_url_if_unset(&conn, &origin) {
+    let hardware_app_handle = app.handle().clone();
+    platform_startup::spawn_once("hardware bootstrap", async move {
+        let state = hardware_app_handle.state::<AppState>();
+        let registry = state.registry.clone();
+        let base_dir = state
+            .db_path
+            .parent()
+            .unwrap_or_else(|| std::path::Path::new("."))
+            .to_path_buf();
+        let terminal_id = state
+            .terminal_id
+            .lock()
+            .await
+            .clone()
+            .unwrap_or_else(|| "unknown".to_string());
+        let (profile, terminals) = {
+            let conn = state.db.lock().await;
+            let store = kasirmu_core::db::Store::new(&conn);
+            (
+                platform_startup::hardware::load_profile(&conn, &terminal_id, &base_dir),
+                store.list_active_edc_terminals().unwrap_or_else(|e| {
                     tracing::warn!(
                         error = %e,
-                        "could not derive the sync server URL from the attested origin;                          sync settings left untouched"
+                        "could not read configured card terminals; \
+                         the card tender will fail closed"
                     );
-                }
+                    Vec::new()
+                }),
+            )
+        }; // Connection is !Send; guard dropped before any await.
+
+        let mut report = match profile {
+            Some(profile) => {
+                platform_startup::hardware::register_hardware(&registry, &profile).await
             }
-        });
-        platform_startup::spawn_once("hardware bootstrap", async move {
-            let state = hardware_app_handle.state::<AppState>();
-            let registry = state.registry.clone();
-            let base_dir = state
-                .db_path
-                .parent()
-                .unwrap_or_else(|| std::path::Path::new("."))
-                .to_path_buf();
-            let terminal_id = state
-                .terminal_id
-                .lock()
-                .await
-                .clone()
-                .unwrap_or_else(|| "unknown".to_string());
-            let (profile, terminals) = {
-                let conn = state.db.lock().await;
-                let store = kasirmu_core::db::Store::new(&conn);
-                (
-                    platform_startup::hardware::load_profile(&conn, &terminal_id, &base_dir),
-                    store.list_active_edc_terminals().unwrap_or_else(|e| {
-                        tracing::warn!(
-                            error = %e,
-                            "could not read configured card terminals; \
-                             the card tender will fail closed"
-                        );
-                        Vec::new()
-                    }),
-                )
-            }; // Connection is !Send; guard dropped before any await.
-
-            let mut report = match profile {
-                Some(profile) => {
-                    platform_startup::hardware::register_hardware(&registry, &profile).await
-                }
-                None => {
-                    tracing::info!(
-                        terminal_id = %terminal_id,
-                        "no hardware profile saved yet; nothing to register"
-                    );
-                    kasirmu_hal::BootstrapReport::default()
-                }
-            };
-            let terminals =
-                platform_startup::hardware::register_card_terminals(&registry, &terminals).await;
-            report.registered.extend(terminals.registered);
-            report.skipped.extend(terminals.skipped);
-            report.rejected.extend(terminals.rejected);
-
-            tracing::info!(%report, "hardware registry bootstrap complete");
-            for (id, reason) in &report.rejected {
-                tracing::warn!(
-                    device = %id,
-                    reason = %reason,
-                    "configured device could not be registered"
+            None => {
+                tracing::info!(
+                    terminal_id = %terminal_id,
+                    "no hardware profile saved yet; nothing to register"
                 );
+                kasirmu_hal::BootstrapReport::default()
             }
-        });
-    }
+        };
+        let terminals =
+            platform_startup::hardware::register_card_terminals(&registry, &terminals).await;
+        report.registered.extend(terminals.registered);
+        report.skipped.extend(terminals.skipped);
+        report.rejected.extend(terminals.rejected);
 
-    setup_daemons::configure(app)?;
-    setup_lan::configure(app)?;
-
-    Ok(())
+        tracing::info!(%report, "hardware registry bootstrap complete");
+        for (id, reason) in &report.rejected {
+            tracing::warn!(
+                device = %id,
+                reason = %reason,
+                "configured device could not be registered"
+            );
+        }
+    });
 }

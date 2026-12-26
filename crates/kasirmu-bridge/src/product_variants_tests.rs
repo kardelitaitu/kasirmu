@@ -145,7 +145,7 @@ fn create_product_variant_args_debug() {
         is_active: None,
     };
     let d = format!("{args:?}");
-    assert!(d.contains("S"));
+    assert!(d.contains('S'));
 }
 
 #[test]
@@ -178,7 +178,7 @@ fn update_product_variant_args_debug() {
         is_active: None,
     };
     let d = format!("{args:?}");
-    assert!(d.contains("S"));
+    assert!(d.contains('S'));
 }
 
 #[test]

@@ -150,7 +150,7 @@ fn open_cash_drawer_args_debug() {
         device_id: Some("d".into()),
     };
     let d = format!("{args:?}");
-    assert!(d.contains("d"));
+    assert!(d.contains('d'));
 }
 
 #[test]
@@ -180,7 +180,7 @@ fn scanner_info_serialize() {
 fn scanner_info_debug() {
     let info = ScannerInfo { id: "s".into() };
     let d = format!("{info:?}");
-    assert!(d.contains("s"));
+    assert!(d.contains('s'));
 }
 
 #[test]

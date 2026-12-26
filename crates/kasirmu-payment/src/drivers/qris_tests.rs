@@ -1,6 +1,10 @@
 use super::*;
 use crate::processor::PaymentProcessor as _;
 
+/// Env var names as consts: DeepSource RS-W1015 flags string literals
+/// passed directly to `env` functions.
+const MIDTRANS_SERVER_KEY_ENV: &str = "MIDTRANS_SERVER_KEY";
+
 fn test_key() -> String {
     "MID-server_test_key_123456".to_string()
 }
@@ -40,7 +44,7 @@ fn qris_base_url_custom_endpoint() {
 #[test]
 fn qris_from_env_missing_key() {
     let result = QrisPaymentProcessor::from_env();
-    match std::env::var("MIDTRANS_SERVER_KEY") {
+    match std::env::var(MIDTRANS_SERVER_KEY_ENV) {
         Ok(_) => assert!(result.is_ok()),
         Err(_) => {
             assert!(result.is_err());

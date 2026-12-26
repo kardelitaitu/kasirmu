@@ -1018,7 +1018,7 @@ fn wave2_brand_family_distinct_from_store_identity() {
 
     Settings::set_store_name(&conn, "Store Sentinel").unwrap();
     Settings::set_brand_primary_colour(&conn, "#123456").unwrap();
-    Settings::set_brand_logo_path(&conn, "/tmp/brand-logo.png").unwrap();
+    Settings::set_brand_logo_path(&conn, "/fixtures/brand-logo.png").unwrap();
     Settings::set_brand_store_name(&conn, "Brand Sentinel").unwrap();
 
     assert_eq!(
@@ -1027,7 +1027,7 @@ fn wave2_brand_family_distinct_from_store_identity() {
     );
     assert_eq!(
         Settings::get_brand_logo_path(&conn).unwrap(),
-        Some("/tmp/brand-logo.png".into())
+        Some("/fixtures/brand-logo.png".into())
     );
     assert_eq!(
         Settings::get_brand_store_name(&conn).unwrap(),

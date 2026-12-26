@@ -441,7 +441,7 @@ fn update_customer_args_debug() {
         notes: None,
     };
     let d = format!("{args:?}");
-    assert!(d.contains("U"));
+    assert!(d.contains('U'));
 }
 
 #[test]
@@ -459,7 +459,7 @@ fn delete_customer_args_debug() {
         id: "c".into(),
     };
     let d = format!("{args:?}");
-    assert!(d.contains("c"));
+    assert!(d.contains('c'));
 }
 
 #[test]

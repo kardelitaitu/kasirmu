@@ -448,7 +448,7 @@ async fn staff_login_records_a_failure_event_with_its_classifier() {
 
     let rows = audit_rows(&app).await;
     assert_eq!(rows.len(), 1);
-    let (_, action, outcome, _, details) = &rows[0];
+    let (_, action, outcome, .., details) = &rows[0];
     assert_eq!(action, "login.failed");
     assert_eq!(outcome, "failure");
     assert!(

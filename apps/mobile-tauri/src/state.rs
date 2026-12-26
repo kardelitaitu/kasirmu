@@ -113,7 +113,7 @@ pub struct AppState {
 
     /// In-memory session store mapping opaque session tokens to resolved
     /// [`SessionContext`] values. ADR #4 / ADR #7.
-    pub session_store: Arc<RwLock<HashMap<String, SessionContext>>>,
+    pub session_store: Arc<RwLock<HashMap<String, SessionContext>>>, // skipcq -- RwLock<HashMap> deliberate: session mint prunes expired entries (retain) and LRU-evicts by scanning created_at under one write lock; a sharded map cannot do whole-map prune/evict atomically
 
     /// Session TTL in seconds. Read from `session.ttl_seconds` setting
     /// at startup; defaults to 86400 (24 hours). Set to 0 to disable

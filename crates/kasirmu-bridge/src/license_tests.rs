@@ -14,6 +14,11 @@ use kasirmu_core::crypto::{decrypt_api_key, encrypt_api_key, encrypt_license_api
 use kasirmu_core::error::CoreError;
 use kasirmu_core::subscription::TenantSubscription;
 
+/// Env var names as consts: DeepSource RS-W1015 flags string literals
+/// passed directly to `env` functions.
+const KASIRMU_BRIDGE_LICENSE_CHILD_ENV: &str = "KASIRMU_BRIDGE_LICENSE_CHILD";
+const OZ_LICENSE_SERVER_URL_ENV: &str = "OZ_LICENSE_SERVER_URL";
+
 #[test]
 fn clock_tampered_serializes_camel_case() {
     let status = LicenseVerificationStatus::ClockTampered;
@@ -1826,7 +1831,7 @@ async fn slice17_child_sequence() {
 
 #[tokio::test]
 async fn slice17_server_bound_doors_against_loopback_stub() {
-    if std::env::var_os("KASIRMU_BRIDGE_LICENSE_CHILD").is_some() {
+    if std::env::var_os(KASIRMU_BRIDGE_LICENSE_CHILD_ENV).is_some() {
         slice17_child_sequence().await;
         return;
     }
@@ -1897,8 +1902,8 @@ async fn slice17_server_bound_doors_against_loopback_stub() {
                 "license::license_tests::slice17_server_bound_doors_against_loopback_stub",
                 "--nocapture",
             ])
-            .env("KASIRMU_BRIDGE_LICENSE_CHILD", "1")
-            .env("OZ_LICENSE_SERVER_URL", &base)
+            .env(KASIRMU_BRIDGE_LICENSE_CHILD_ENV, "1")
+            .env(OZ_LICENSE_SERVER_URL_ENV, &base)
             .output()
             .unwrap()
     })

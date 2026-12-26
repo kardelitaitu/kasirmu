@@ -93,7 +93,7 @@ fn open_shift_args_debug() {
         opening_balance_minor: 100,
     };
     let d = format!("{args:?}");
-    assert!(d.contains("u"));
+    assert!(d.contains('u'));
 }
 
 #[test]
@@ -114,7 +114,7 @@ fn close_shift_args_debug() {
         notes: None,
     };
     let d = format!("{args:?}");
-    assert!(d.contains("s"));
+    assert!(d.contains('s'));
 }
 
 #[test]
@@ -160,7 +160,7 @@ fn create_cash_payout_args_debug() {
         reason: "R".into(),
     };
     let d = format!("{args:?}");
-    assert!(d.contains("R"));
+    assert!(d.contains('R'));
 }
 
 #[tokio::test]

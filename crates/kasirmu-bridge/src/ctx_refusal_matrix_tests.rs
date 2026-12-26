@@ -125,7 +125,7 @@ async fn permission_denial_matrix_per_role() {
     ];
     let rows: Vec<(String, &str, i64)> = cases
         .iter()
-        .map(|(role, _, _)| (format!("user-{role}"), *role, 1))
+        .map(|(role, ..)| (format!("user-{role}"), *role, 1))
         .collect();
     let conn = crate::testing::temp_conn();
     Store::new(&conn).seed_default_roles().unwrap();

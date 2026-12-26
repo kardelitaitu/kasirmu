@@ -54,7 +54,7 @@ impl FakeBackend {
             .unwrap()
             .items
             .iter()
-            .filter(|(_, attrs, _)| attrs == &attributes(name))
+            .filter(|(_, attrs, ..)| attrs == &attributes(name))
             .count()
     }
 
@@ -79,8 +79,8 @@ impl SecretServiceBackend for FakeBackend {
             .unwrap()
             .items
             .iter()
-            .filter(|(_, item_attrs, _)| item_attrs == attrs)
-            .map(|(path, _, _)| path.clone())
+            .filter(|(_, item_attrs, ..)| item_attrs == attrs)
+            .map(|(path, ..)| path.clone())
             .collect())
     }
 
@@ -101,8 +101,8 @@ impl SecretServiceBackend for FakeBackend {
             .unwrap()
             .items
             .iter()
-            .find(|(path, _, _)| path == item)
-            .map(|(_, _, bytes)| bytes.clone())
+            .find(|(path, ..)| path == item)
+            .map(|(.., bytes)| bytes.clone())
             .ok_or_else(|| SecurityError::KeyUnavailable("no such item".into()))
     }
 
@@ -112,7 +112,7 @@ impl SecretServiceBackend for FakeBackend {
             .lock()
             .unwrap()
             .items
-            .retain(|(path, _, _)| path != item);
+            .retain(|(path, ..)| path != item);
         Ok(())
     }
 

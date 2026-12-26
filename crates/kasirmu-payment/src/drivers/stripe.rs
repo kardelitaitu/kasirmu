@@ -33,6 +33,10 @@ use crate::error::PaymentError;
 use crate::processor::require_positive_amount;
 use crate::types::{PaymentMethod, PaymentPhase, PaymentReceipt, PaymentRequest, PaymentResult};
 
+/// Env var names as consts: DeepSource RS-W1015 flags string literals
+/// passed directly to `env` functions.
+const STRIPE_SECRET_KEY_ENV: &str = "STRIPE_SECRET_KEY";
+
 /// Default base URL for the Stripe API.
 const STRIPE_API_BASE: &str = "https://api.stripe.com/v1";
 
@@ -205,8 +209,8 @@ impl StripePaymentProcessor {
     /// Read `STRIPE_SECRET_KEY` from the environment.
     fn secret_key_from_env() -> Result<String, PaymentError> {
         crate::processor::require_env_key(
-            "STRIPE_SECRET_KEY",
-            std::env::var("STRIPE_SECRET_KEY").ok(),
+            STRIPE_SECRET_KEY_ENV,
+            std::env::var(STRIPE_SECRET_KEY_ENV).ok(),
         )
     }
 

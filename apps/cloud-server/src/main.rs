@@ -971,9 +971,9 @@ async fn health_handler(
         sync_queue_depth,
         last_sync_at,
         rls_posture,
-        rls_protected_tables: rls_counts.map(|(protected, _, _)| protected),
-        rls_forced_tables: rls_counts.map(|(_, forced, _)| forced),
-        rls_granted_tables: rls_counts.map(|(_, _, granted)| granted),
+        rls_protected_tables: rls_counts.map(|(protected, ..)| protected),
+        rls_forced_tables: rls_counts.map(|(_, forced, ..)| forced),
+        rls_granted_tables: rls_counts.map(|(.., granted)| granted),
         // Read per request, never cached: the answer describes the process
         // that is answering, and it costs one env read plus one hex decode.
         portable_derivation_uses_master_key: kasirmu_core::crypto::master_key_derivation_active(),

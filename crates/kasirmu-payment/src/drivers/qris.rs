@@ -61,6 +61,10 @@ use crate::error::PaymentError;
 use crate::processor::require_positive_amount;
 use crate::types::{PaymentMethod, PaymentPhase, PaymentReceipt, PaymentRequest, PaymentResult};
 
+/// Env var names as consts: DeepSource RS-W1015 flags string literals
+/// passed directly to `env` functions.
+const MIDTRANS_SERVER_KEY_ENV: &str = "MIDTRANS_SERVER_KEY";
+
 /// Base URL for the Midtrans API (production).
 const MIDTRANS_API_BASE: &str = "https://api.midtrans.com/v2";
 
@@ -305,8 +309,8 @@ impl QrisPaymentProcessor {
     /// Read `MIDTRANS_SERVER_KEY` from the environment.
     fn server_key_from_env() -> Result<String, PaymentError> {
         crate::processor::require_env_key(
-            "MIDTRANS_SERVER_KEY",
-            std::env::var("MIDTRANS_SERVER_KEY").ok(),
+            MIDTRANS_SERVER_KEY_ENV,
+            std::env::var(MIDTRANS_SERVER_KEY_ENV).ok(),
         )
     }
 

@@ -632,7 +632,7 @@ async fn daemon_surfaces_plan_required_without_retry_or_quarantine() {
     }
 
     // The item stays pending — no quarantine, no mark_all_failed.
-    let (_, pending, _) = tokio::task::spawn_blocking({
+    let (_, pending, ..) = tokio::task::spawn_blocking({
         let db = db.clone();
         move || {
             let conn = db.blocking_lock();

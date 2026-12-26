@@ -87,6 +87,11 @@
 use kasirmu_core::{Settings, Store, migrations};
 use rusqlite::Connection;
 
+/// Env var names as consts: DeepSource RS-W1015 flags string literals
+/// passed directly to `env` functions.
+const OZ_PIN_CHILD_CT_ENV: &str = "OZ_PIN_CHILD_CT";
+const OZ_MASTER_KEY_ENV: &str = "OZ_MASTER_KEY";
+
 /// Written through every setter, read back from every column. Chosen so it is
 /// never valid base64 in any alphabet (`.` and `#` are absent from all four),
 /// which keeps the sentinel itself from being shape-ambiguous.
@@ -1080,7 +1085,7 @@ fn stored_ciphertext_names_its_envelope_version_and_key() {
 #[test]
 #[ignore = "child probe: run by the branch pin with OZ_MASTER_KEY injected"]
 fn decision_pin_child_probe_under_master_key() {
-    let Ok(ct) = std::env::var("OZ_PIN_CHILD_CT") else {
+    let Ok(ct) = std::env::var(OZ_PIN_CHILD_CT_ENV) else {
         println!("OZ-PIN not-spawned");
         return;
     };
@@ -1128,10 +1133,10 @@ fn decision_pin_reads_are_branch_tolerant() {
             "--ignored",
         ])
         .env(
-            "OZ_MASTER_KEY",
+            OZ_MASTER_KEY_ENV,
             "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
         )
-        .env("OZ_PIN_CHILD_CT", &portable)
+        .env(OZ_PIN_CHILD_CT_ENV, &portable)
         .output()
         .expect("spawn the child probe");
     let stdout = String::from_utf8_lossy(&out.stdout);

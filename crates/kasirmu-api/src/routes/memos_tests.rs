@@ -5,6 +5,10 @@ use axum::http::StatusCode;
 use std::sync::Arc;
 use tokio::sync::Mutex;
 
+/// Env var names as consts: DeepSource RS-W1015 flags string literals
+/// passed directly to `env` functions.
+const OZ_TEST_PG_URL_ENV: &str = "OZ_TEST_PG_URL";
+
 fn state(admin_key: Option<&str>, allow_terminal_credentials: bool) -> AppState {
     AppState {
         db: Arc::new(Mutex::new(kasirmu_core::migrations::fresh_db())),
@@ -249,7 +253,7 @@ fn memo_row(id: &str, terminal_id: &str) -> MemoSyncRow {
 #[cfg_attr(not(feature = "pg-tests"), ignore)]
 #[tokio::test]
 async fn pg_integration_memo_handlers_roundtrip() {
-    let url = std::env::var("OZ_TEST_PG_URL")
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
     let Some((pool, db_name, admin_pool)) =
         crate::pg::tests::throwaway_test_pool(&url, "oz_routes_memo").await

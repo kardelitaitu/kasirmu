@@ -14,6 +14,10 @@ use kasirmu_core::{Currency, Money, Refund, RefundLine, Sale, SaleLine, SaleStat
 
 use super::*;
 
+/// Env var names as consts: DeepSource RS-W1015 flags string literals
+/// passed directly to `env` functions.
+const OZ_TEST_PG_URL_ENV: &str = "OZ_TEST_PG_URL";
+
 /// A lazily-built pool: nothing connects until `get()`, which the validation
 /// paths must never reach.
 async fn unreachable_pool() -> Pool {
@@ -161,7 +165,7 @@ fn refund_for(sale: &Sale, total: i64) -> Refund {
 /// `pg_tests.rs` harness. `None` only when no database could be created;
 /// callers report that without naming a cause they did not observe.
 async fn sales_throwaway(prefix: &str) -> Option<(Pool, String, deadpool_postgres::Pool)> {
-    let url = std::env::var("OZ_TEST_PG_URL")
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@127.0.0.1:15432/postgres".into());
     crate::pg::tests::throwaway_test_pool(&url, prefix).await
 }

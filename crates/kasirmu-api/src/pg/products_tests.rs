@@ -8,6 +8,10 @@
 
 use super::*;
 
+/// Env var names as consts: DeepSource RS-W1015 flags string literals
+/// passed directly to `env` functions.
+const OZ_TEST_PG_URL_ENV: &str = "OZ_TEST_PG_URL";
+
 // -- The stock fold (pure) --------------------------------------------------
 
 /// A product stocked at SEVERAL locations must still be ONE product row, and
@@ -120,7 +124,7 @@ fn stock_aggregate_is_scoped_to_the_current_row() {
 async fn throwaway_or_skip(
     prefix: &str,
 ) -> Option<(deadpool_postgres::Pool, String, deadpool_postgres::Pool)> {
-    let url = std::env::var("OZ_TEST_PG_URL")
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@127.0.0.1:15432/postgres".into());
     let pool = crate::pg::tests::throwaway_test_pool(&url, prefix).await;
     if pool.is_none() {

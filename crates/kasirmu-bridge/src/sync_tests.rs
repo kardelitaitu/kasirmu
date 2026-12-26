@@ -1383,7 +1383,7 @@ async fn slice11_sync_scoped_doors_refuse_invalid_session() {
             SyncPullArgs {
                 confirm_destructive: true
             },
-            Path::new("/tmp/slice11-main.db"),
+            Path::new("/fixtures/slice11-main.db"),
         )
         .await,
         Err(BridgeError::InvalidSession)
@@ -1443,7 +1443,7 @@ async fn slice11_sync_manage_gate_is_exact_and_unconfigured_doors_answer() {
         SyncPullArgs {
             confirm_destructive: true,
         },
-        Path::new("/tmp/slice11-main.db"),
+        Path::new("/fixtures/slice11-main.db"),
     )
     .await
     .unwrap();
@@ -1559,7 +1559,7 @@ async fn slice11_sync_manage_gate_is_exact_and_unconfigured_doors_answer() {
             SyncPullArgs {
                 confirm_destructive: true
             },
-            Path::new("/tmp/slice11-main.db"),
+            Path::new("/fixtures/slice11-main.db"),
         )
         .await,
         Err(BridgeError::PermissionDenied(_))
@@ -1737,7 +1737,7 @@ async fn slice11_sync_pull_consent_gate_order() {
         SyncPullArgs {
             confirm_destructive: false,
         },
-        Path::new("/tmp/slice11-main.db"),
+        Path::new("/fixtures/slice11-main.db"),
     )
     .await
     .expect_err("pull without consent must refuse");
@@ -1754,7 +1754,7 @@ async fn slice11_sync_pull_consent_gate_order() {
             SyncPullArgs {
                 confirm_destructive: false
             },
-            Path::new("/tmp/slice11-main.db"),
+            Path::new("/fixtures/slice11-main.db"),
         )
         .await,
         Err(BridgeError::PermissionDenied(_))

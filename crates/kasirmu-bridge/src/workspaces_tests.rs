@@ -60,7 +60,7 @@ fn workspace_screen_dto_debug() {
     };
     let d = format!("{dto:?}");
     assert!(d.contains("pos"));
-    assert!(d.contains("1"));
+    assert!(d.contains('1'));
 }
 
 #[test]

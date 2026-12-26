@@ -40,6 +40,10 @@ use crate::PaymentProcessor;
 use crate::error::PaymentError;
 use crate::types::{PaymentReceipt, PaymentRequest, PaymentResult};
 
+/// Env var names as consts: DeepSource RS-W1015 flags string literals
+/// passed directly to `env` functions.
+const PADDLE_API_KEY_ENV: &str = "PADDLE_API_KEY";
+
 /// Base URL for the Paddle Billing API (production).
 ///
 /// PLANNED: used once the real HTTP client is implemented.
@@ -89,8 +93,8 @@ impl PaddlePaymentProcessor {
     /// Returns [`PaymentError::Network`] if the env var is not set.
     pub fn from_env() -> Result<Self, PaymentError> {
         let key = crate::processor::require_env_key(
-            "PADDLE_API_KEY",
-            std::env::var("PADDLE_API_KEY").ok(),
+            PADDLE_API_KEY_ENV,
+            std::env::var(PADDLE_API_KEY_ENV).ok(),
         )?;
         Ok(Self::new(&key))
     }

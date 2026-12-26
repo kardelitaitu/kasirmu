@@ -10,6 +10,10 @@ use std::sync::Arc;
 use tokio::sync::Mutex;
 use tower::ServiceExt;
 
+/// Env var names as consts: DeepSource RS-W1015 flags string literals
+/// passed directly to `env` functions.
+const OZ_TEST_PG_URL_ENV: &str = "OZ_TEST_PG_URL";
+
 fn state_with(admin_key: Option<&str>) -> AppState {
     AppState {
         db: Arc::new(Mutex::new(kasirmu_core::migrations::fresh_db())),
@@ -645,7 +649,7 @@ async fn put_rejects_invalid_tenant() {
 async fn test_pool(
     prefix: &str,
 ) -> Option<(deadpool_postgres::Pool, String, deadpool_postgres::Pool)> {
-    let url = std::env::var("OZ_TEST_PG_URL")
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
     crate::pg::tests::throwaway_test_pool(&url, prefix).await
 }

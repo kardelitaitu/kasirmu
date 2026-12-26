@@ -685,9 +685,9 @@ fn malicious_script_multi_vector_attack_blocked() {
         r#"
 pcall(function() os.execute("rm -rf /") end)
 pcall(function() io.open("/etc/passwd") end)
-pcall(function() dofile("/tmp/evil.lua") end)
+pcall(function() dofile("/fixtures/evil.lua") end)
 pcall(function() require("socket") end)
-pcall(function() loadfile("/tmp/evil.luac") end)
+pcall(function() loadfile("/fixtures/evil.luac") end)
 pcall(function() load("return 1") end)
 pcall(function() debug.sethook() end)
 pcall(function() rawget(_G, "os") end)

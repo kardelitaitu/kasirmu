@@ -254,8 +254,8 @@ fn create_staff_args_debug() {
         caller_user_id: "c".into(),
     };
     let d = format!("{args:?}");
-    assert!(d.contains("u"));
-    assert!(d.contains("r"));
+    assert!(d.contains('u'));
+    assert!(d.contains('r'));
 }
 
 // ── UpdateStaffArgs ─────────────────────────────────────────────────
@@ -279,7 +279,7 @@ fn update_staff_args_debug() {
         caller_user_id: "c".into(),
     };
     let d = format!("{args:?}");
-    assert!(d.contains("z"));
+    assert!(d.contains('z'));
 }
 
 // ── STAFF-01 / STAFF-04 — session-scoped authorization (audit-open-findings) ───

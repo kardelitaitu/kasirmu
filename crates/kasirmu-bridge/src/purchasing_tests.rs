@@ -333,7 +333,7 @@ fn po_line_input_debug() {
         unit_cost_minor: 100,
     };
     let d = format!("{args:?}");
-    assert!(d.contains("P"));
+    assert!(d.contains('P'));
 }
 
 // ── CreatePurchaseOrderArgs ─────────────────────────────────────────

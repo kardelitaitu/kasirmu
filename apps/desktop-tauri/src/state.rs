@@ -91,6 +91,11 @@ pub(crate) use db_open::open_store_connection;
 #[cfg(test)]
 pub(crate) use db_open::sqlite_header_uses_wal;
 
+/// Env var names as consts: DeepSource RS-W1015 flags string literals
+/// passed directly to `env` functions.
+const COMPUTERNAME_ENV: &str = "COMPUTERNAME";
+const HOSTNAME_ENV: &str = "HOSTNAME";
+
 /// Shared application state.
 pub struct AppState {
     /// SQLite connection for the local store. Wrapped in `Arc<Mutex<..>>` so
@@ -170,7 +175,7 @@ pub struct AppState {
     ///
     /// Tokens are randomly-generated UUIDs created during login/session
     /// resolution. Commands look up their context via [`AppState::resolve_session`].
-    pub session_store: Arc<RwLock<HashMap<String, SessionContext>>>,
+    pub session_store: Arc<RwLock<HashMap<String, SessionContext>>>, // skipcq -- RwLock<HashMap> deliberate: session mint prunes expired entries (retain) and LRU-evicts by scanning created_at under one write lock; a sharded map cannot do whole-map prune/evict atomically
 
     /// Session TTL in seconds. Read from `session.ttl_seconds` setting
     /// at startup; defaults to 86400 (24 hours). Set to 0 to disable
@@ -395,8 +400,8 @@ impl AppState {
         let terminal_id: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
         let reg = kasirmu_core::Settings::load_features(&conn).unwrap_or_default();
         if reg.is_enabled(kasirmu_core::Feature::MultiTerminal) {
-            let device_id = std::env::var("COMPUTERNAME")
-                .or_else(|_| std::env::var("HOSTNAME"))
+            let device_id = std::env::var(COMPUTERNAME_ENV)
+                .or_else(|_| std::env::var(HOSTNAME_ENV))
                 .unwrap_or_default();
             if !device_id.is_empty() {
                 let store = kasirmu_core::db::Store::new(&conn);

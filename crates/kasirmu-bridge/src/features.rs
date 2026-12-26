@@ -23,6 +23,12 @@ use platform_kernel::ModuleStatus;
 
 use crate::ctx::BridgeCtx;
 use crate::error::BridgeError;
+
+/// Env var names as consts: DeepSource RS-W1015 flags string literals
+/// passed directly to `env` functions.
+const COMPUTERNAME_ENV: &str = "COMPUTERNAME";
+const HOSTNAME_ENV: &str = "HOSTNAME";
+
 /// A single feature with its current state and metadata.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, specta::Type)]
 pub struct FeatureDto {
@@ -372,8 +378,8 @@ pub fn feature_to_module_id(feature: Feature) -> Option<&'static str> {
 /// falling back to `"unknown-device"`. This identifier is used to
 /// auto-register the terminal when multi-terminal mode is enabled.
 fn device_hostname() -> String {
-    std::env::var("COMPUTERNAME")
-        .or_else(|_| std::env::var("HOSTNAME"))
+    std::env::var(COMPUTERNAME_ENV)
+        .or_else(|_| std::env::var(HOSTNAME_ENV))
         .unwrap_or_else(|_| "unknown-device".to_string())
 }
 

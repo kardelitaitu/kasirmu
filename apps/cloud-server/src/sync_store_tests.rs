@@ -320,7 +320,7 @@ async fn sqlite_snapshot_carries_tax_rate_scope_and_window() {
     }
 
     let store = SyncStore::sqlite(conn);
-    let (_, tax_rates, _) = store.snapshot_all("tenant-hub").await.unwrap();
+    let (_, tax_rates, ..) = store.snapshot_all("tenant-hub").await.unwrap();
     assert_eq!(tax_rates.len(), 2);
     let rated = tax_rates
         .iter()
@@ -379,7 +379,7 @@ async fn sqlite_tax_rate_projection_carries_every_contract_field() {
     }
 
     let store = SyncStore::sqlite(conn);
-    let (_, tax_rates, _) = store.snapshot_all("tenant-keys").await.unwrap();
+    let (_, tax_rates, ..) = store.snapshot_all("tenant-keys").await.unwrap();
     assert_eq!(tax_rates.len(), 1);
     assert_key_sets_match("tax rate", &tax_rates[0], &contract_keys);
 }

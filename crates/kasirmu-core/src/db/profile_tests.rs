@@ -729,7 +729,7 @@ fn unreadable_seal_is_preserved_while_cleared_fields_still_clear() {
         params![user.id],
     )
     .unwrap();
-    let (id_seal, _, _) = stored_seals(&conn, &user.id);
+    let (id_seal, ..) = stored_seals(&conn, &user.id);
 
     // Readable pay and every plaintext column still round-trip normally, and a
     // genuinely cleared optional field is cleared — the guard must not make the

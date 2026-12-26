@@ -12,6 +12,10 @@ use std::sync::Arc;
 use tokio::sync::Mutex;
 use tower::ServiceExt;
 
+/// Env var names as consts: DeepSource RS-W1015 flags string literals
+/// passed directly to `env` functions.
+const OZ_TEST_PG_URL_ENV: &str = "OZ_TEST_PG_URL";
+
 // ── Helpers ──────────────────────────────────────────────────────────
 
 /// A unique scratch directory for image storage, kept INSIDE the checkout.
@@ -1196,7 +1200,7 @@ async fn re_upload_of_a_held_hash_is_not_charged_twice() {
 #[cfg_attr(not(feature = "pg-tests"), ignore)]
 #[tokio::test]
 async fn pg_backend_upload_fetch_quota_and_gc() {
-    let url = std::env::var("OZ_TEST_PG_URL")
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
     let Some((pool, db_name, admin_pool)) =
         crate::pg::tests::throwaway_test_pool(&url, "oz_img").await

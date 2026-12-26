@@ -1073,7 +1073,7 @@ fn an_under_tot_tender_prints_a_balance_due_line() {
         text.contains("BALANCE DUE"),
         "an under-total tender must say what is still owed:\n{text}"
     );
-    assert!(text.contains("7"), "the marker carries the amount:\n{text}");
+    assert!(text.contains('7'), "the marker carries the amount:\n{text}");
 
     // A settled receipt prints no marker.
     r.balance_due = None;
