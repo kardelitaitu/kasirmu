@@ -204,18 +204,12 @@ let mockEdcTerminals: MockEdcTerminalRow[] = [
   },
 ];
 
+// skipcq: JS-0067 -- ES module scope, not the global scope
 export function createPaymentHandlers(deps: PaymentDeps): Record<string, MockHandler> {
   const { unwrapArgs } = deps;
   return {
 
   // ── EDC card-present terminal ──────────────────────────────────────
-  'edc_terminal_status': (args) => {
-    const a = unwrapArgs<{ terminalId?: string }>(args);
-    if (a.terminalId && !mockEdcTerminals.some((t) => t.id === a.terminalId)) {
-      throw new Error(`EDC card terminal '${a.terminalId}' not found`);
-    }
-    return { status: 'ready' };
-  },
   'edc_terminal_status_scoped': (args) => {
     const a = unwrapArgs<{ terminalId?: string }>(args);
     if (a.terminalId && !mockEdcTerminals.some((t) => t.id === a.terminalId)) {

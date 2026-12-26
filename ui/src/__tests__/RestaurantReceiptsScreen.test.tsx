@@ -1,9 +1,10 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { readScoped } from '@/utils/scopedStorage';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { readScoped, writeScoped } from '@/utils/scopedStorage';
+import { useWorkspace } from '@/contexts/WorkspaceContext';
 import fs from 'node:fs';
 import path from 'node:path';
 import userEvent from '@testing-library/user-event';
-import { fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { renderWithProviders } from '@/__tests__/test-utils/render';
 import { ThemeProvider } from '@/app/ThemeProvider';
 import { ZoomProvider } from '@/contexts/ZoomContext';
@@ -14,6 +15,7 @@ import RestaurantReceiptsScreen from '@/features/restaurant/screens/RestaurantRe
 import type * as SettingsApi from '@/api/settings';
 import type * as ReceiptFormatApi from '@/api/receipt-format';
 import type * as HardwareApi from '@/api/hardware';
+import type * as LocationsApi from '@/api/locations';
 import type * as SalesApi from '@/api/sales';
 import type * as KdsApi from '@/api/kds';
 
@@ -56,6 +58,22 @@ vi.mock('@/api/settings', async (importOriginal) => {
     // Not previously a vi.fn(): the hardware read was never driven from this suite,
     // which is exactly why the failed-hardware recovery gap went unnoticed.
     getHardwareSettingsScoped: vi.fn(),
+    // The write half of the same pair. It was left as the REAL wrapper, so any case
+    // that reached `hw.save()` fell through to `invoke` and rejected inside jsdom —
+    // which is why the terminal-profile save arm had never been executed.
+    setHardwareSettingsScoped: vi.fn().mockResolvedValue(undefined),
+  };
+});
+
+vi.mock('@/api/locations', async (importOriginal) => {
+  const actual = await importOriginal<typeof LocationsApi>();
+  return {
+    ...actual,
+    // The scoped receipt FORMAT is read only after this primary-location hop. Left
+    // real, the hop went through the tauri invoke stub and REJECTED, and the
+    // overlay's own catch swallowed it — so no test in this file ever reached the
+    // overlay at all, which is why :585-672 measured zero statements.
+    getPrimaryLocationScoped: vi.fn().mockResolvedValue({ id: 'ws-1' }),
   };
 });
 
@@ -97,6 +115,9 @@ vi.mock('@/api/hardware', async () => {
     listDisplays: vi.fn(() => Promise.resolve([])),
     displayShow: vi.fn(() => Promise.resolve()),
     displayClear: vi.fn(() => Promise.resolve()),
+    // The drawer kick is a real IPC in the app; without a stub the Test Cash Drawer
+    // button throws inside its own try and only the failure arm could ever run.
+    openCashDrawerScoped: vi.fn().mockResolvedValue({ opened: true }),
   };
 });
 
@@ -118,6 +139,7 @@ vi.mock('@/api/kds', async (importOriginal) => {
 
 import { printSalesReceipt } from '@/api/sales';
 import { printKdsChitScoped } from '@/api/kds';
+import { openCashDrawerScoped } from '@/api/hardware';
 import { TEST_PRINT_CODES } from '@/features/restaurant/screens/receiptLogic';
 
 import salesFtl from '@/locales/sales.ftl?raw';
@@ -633,15 +655,15 @@ describe('RestaurantReceiptsScreen — printer hardware', () => {
 
     const [, payload] = vi.mocked(printSalesReceipt).mock.calls[0]!;
     // self-consistency: the two line prices are the submitted subtotal.
-    const lineTotal = payload.items!.reduce((sum, it) => sum + it.totalPrice!.minorUnits, 0);
-    expect(lineTotal).toBe(payload.subtotal.minorUnits);
+    const lineTotal = payload.items!.reduce((sum, it) => sum + (it.totalPrice!.minorUnits ?? it.totalPrice!.minor_units), 0);
+    expect(lineTotal).toBe((payload.subtotal.minorUnits ?? payload.subtotal.minor_units));
 
     // EXCLUSIVE: tax sits ON TOP of the subtotal rather than being carved out of it.
-    expect(payload.tax!.minorUnits).toBe(
-      Math.round(payload.subtotal.minorUnits * (10 / 100)),
+    expect((payload.tax!.minorUnits ?? payload.tax!.minor_units)).toBe(
+      Math.round((payload.subtotal.minorUnits ?? payload.subtotal.minor_units) * (10 / 100)),
     );
-    expect(payload.total.minorUnits).toBe(
-      payload.subtotal.minorUnits + payload.tax!.minorUnits,
+    expect((payload.total.minorUnits ?? payload.total.minor_units)).toBe(
+      (payload.subtotal.minorUnits ?? payload.subtotal.minor_units) + (payload.tax!.minorUnits ?? payload.tax!.minor_units),
     );
   });
 
@@ -913,6 +935,136 @@ describe('RestaurantReceiptsScreen — back nav & save', () => {
       expect(readScoped('resto_rcpt_header_title', 'default')).toBe('REMOTE RESTO');
       expect(readScoped('resto_rcpt_tax_rate', 'default')).toBe('12');
     });
+  });
+
+  it('applies EVERY remote preference key, truncating and validating each', async () => {
+    // One merged prefs object, all fourteen keys, because the merge arm at
+    // RestaurantReceiptsScreen.tsx:456-535 is a chain of independent `if`s: the
+    // existing case sent two keys, which covered two. Each key has its own rule —
+    // two are length-capped, two are validated against a closed set, one is a
+    // NUMBER clamped to 0..100, and the rest are stringified booleans — so the
+    // assertions below are one per rule, not one per key.
+    const { getUserPreferencesScoped } = await import('@/api/settings');
+    const long = 'X'.repeat(60);
+    vi.mocked(getUserPreferencesScoped).mockResolvedValueOnce({
+      resto_rcpt_header_title: long,
+      resto_rcpt_header_line1: long,
+      resto_rcpt_header_line2: long,
+      resto_rcpt_logo_pos: 'left',
+      resto_rcpt_font_size: 'large',
+      resto_rcpt_show_code: 'true',
+      resto_rcpt_show_dt: 'true',
+      resto_rcpt_show_staff: 'true',
+      resto_rcpt_show_footer: 'true',
+      resto_rcpt_show_item_notes: 'true',
+      resto_rcpt_thousands_sep: 'true',
+      resto_rcpt_show_decimals: 'true',
+      resto_rcpt_tax_rate: '150',
+      resto_rcpt_logo: 'data:image/png;base64,AAAA',
+    });
+
+    localStorage.clear();
+    try {
+      await renderScreen();
+
+      await waitFor(() => {
+        expect(readScoped('resto_rcpt_header_title', 'default')).toBe('X'.repeat(26));
+        expect(readScoped('resto_rcpt_header_line1', 'default')).toBe('X'.repeat(49));
+        expect(readScoped('resto_rcpt_header_line2', 'default')).toBe('X'.repeat(49));
+        expect(readScoped('resto_rcpt_logo_pos', 'default')).toBe('left');
+        expect(readScoped('resto_rcpt_font_size', 'default')).toBe('large');
+        for (const key of [
+          'resto_rcpt_show_code', 'resto_rcpt_show_dt', 'resto_rcpt_show_staff',
+          'resto_rcpt_show_footer', 'resto_rcpt_show_item_notes',
+          'resto_rcpt_thousands_sep', 'resto_rcpt_show_decimals',
+        ]) {
+          expect(readScoped(key, 'default'), key).toBe('true');
+        }
+        // 150 is out of range, so it is CLAMPED rather than refused or written raw.
+        expect(readScoped('resto_rcpt_tax_rate', 'default')).toBe('100');
+        expect(readScoped('resto_rcpt_logo', 'default')).toBe('data:image/png;base64,AAAA');
+      });
+
+      // The cap is also what the operator sees: the input holds 26 characters, not 60.
+      const titleInput = screen.getByLabelText(/Receipt Title/i) as HTMLInputElement;
+      const line1Input = screen.getByLabelText(/Header Line 1/i) as HTMLInputElement;
+      expect(titleInput.value).toHaveLength(26);
+      expect(line1Input.value).toHaveLength(49);
+      // Remote values are the SAVED state, not pending edits.
+      expect(screen.getByTestId('restaurant-receipts-save-btn')).toBeDisabled();
+    } finally {
+      localStorage.clear();
+    }
+  });
+
+  it('refuses an out-of-set logo position, an unknown font size and a non-numeric tax rate', async () => {
+    // The other side of the same merge: a value outside the closed set must be
+    // IGNORED, not coerced. `:467` checks the set before casting, `:473` does the
+    // same for the font size, and `:521-527` refuses a NaN tax rate — three
+    // separate refusals, and silence is the required outcome for each.
+    const { getUserPreferencesScoped } = await import('@/api/settings');
+    vi.mocked(getUserPreferencesScoped).mockResolvedValueOnce({
+      resto_rcpt_logo_pos: 'diagonal',
+      resto_rcpt_font_size: 'gigantic',
+      resto_rcpt_tax_rate: 'not-a-number',
+    });
+
+    localStorage.clear();
+    try {
+      await renderScreen();
+      await waitFor(() => expect(screen.getByText(/All changes saved/i)).toBeInTheDocument());
+
+      expect(readScoped('resto_rcpt_logo_pos', 'default')).toBeNull();
+      expect(readScoped('resto_rcpt_font_size', 'default')).toBeNull();
+      expect(readScoped('resto_rcpt_tax_rate', 'default')).toBeNull();
+      expect(screen.getByTestId('restaurant-receipts-save-btn')).toBeDisabled();
+    } finally {
+      localStorage.clear();
+    }
+  });
+
+  it('keeps the seeded layout when the scoped format answers null fields', async () => {
+    // `:585-671` merges the scoped format into state one field at a time, and every
+    // field is `value !== null ? value : cur`. The existing format case sends
+    // numbers, so it covers the WRITE side only; nulls are the other half, and they
+    // are what a store that has never configured a printer returns.
+    const { getReceiptFormatScoped } = await import('@/api/receipt-format');
+    // `as never`: the DTO type says these fields are booleans/numbers, while the
+    // bridge answers null for a field the store never configured — which is exactly
+    // the shape the merge guards (`:594-671`) exist to absorb. Typing the fixture
+    // as the DTO would forbid the only answer that exercises the guarded side.
+    vi.mocked(getReceiptFormatScoped).mockResolvedValueOnce({
+      layout: {
+        paperWidthMm: null,
+        marginTopMm: null,
+        marginBottomMm: null,
+        marginLeftMm: null,
+        marginRightMm: null,
+        showLogo: null,
+        printCopies: null,
+        showTableNumber: null,
+        footerNote: null,
+      },
+      content: { showTax: null, showCurrency: null, footerText: '', decimalSeparator: 'dot', requiredFields: [] },
+      contentSource: 'workspace',
+      layoutSource: 'workspace',
+    } as never);
+
+    localStorage.clear();
+    try {
+      await renderScreen({ tablesEnabled: true });
+      await waitFor(() => expect(screen.getByText(/All changes saved/i)).toBeInTheDocument());
+
+      // Nothing became dirty, and the geometry still holds numbers rather than
+      // NaN/empty (a null written through would blank the input).
+      expect(screen.getByTestId('restaurant-receipts-save-btn')).toBeDisabled();
+      for (const label of [/^Top/i, /^Bottom/i, /^Left/i, /^Right/i]) {
+        const input = screen.getByLabelText(label) as HTMLInputElement;
+        expect(input.value, String(label)).toMatch(/^\d+$/);
+      }
+    } finally {
+      localStorage.clear();
+    }
   });
 
   it('renders test print button with stationary label container', async () => {
@@ -1382,5 +1534,734 @@ describe('RestaurantReceiptsScreen — printer-hardware i18n sweep (no hardcoded
   });
 });
 
+describe('RestaurantReceiptsScreen — Bluetooth bridge, logo file and hardware test buttons', () => {
+  /**
+   * The screen talks to Android through the global `__kasirmuNative` bridge
+   * (`refreshBluetoothDevices`, :228-253) and reacts to a permission answer through a
+   * CustomEvent listener (:255-266). Both are unreachable from the render alone: the
+   * bridge is optional, the effect only runs when a printer is set to Bluetooth, and a
+   * jsdom document never dispatches a native event on its own.
+   */
+  type NativeBridge = {
+    hasBluetoothPermissions?: () => boolean;
+    requestBluetoothPermissions?: () => void;
+    getPairedBluetoothDevices?: () => string;
+  };
+  const setNative = (bridge: NativeBridge) => {
+    (window as unknown as { __kasirmuNative?: NativeBridge }).__kasirmuNative = bridge;
+  };
+  const connSelect = () => document.querySelector('#resto-hw-printer-conn') as HTMLSelectElement;
+  const chooseConnection = (value: string) => {
+    fireEvent.change(connSelect(), { target: { value } });
+  };
+  const pairedPicker = () => Array.from(document.querySelectorAll('select')).find(
+    (sel) => Array.from(sel.options).some((o) => /Printer-\d\d \(/.test(o.textContent ?? '')),
+  ) as HTMLSelectElement | undefined;
+
+  afterEach(() => {
+    delete (window as unknown as { __kasirmuNative?: NativeBridge }).__kasirmuNative;
+    (openCashDrawerScoped as unknown as { mockClear: () => void }).mockClear();
+  });
+
+  it('asks the Android bridge for Bluetooth permission when Bluetooth is chosen without it', async () => {
+    const request = vi.fn();
+    setNative({ hasBluetoothPermissions: () => false, requestBluetoothPermissions: request });
+    await renderScreen();
+
+    chooseConnection('bluetooth');
+
+    // Choosing Bluetooth without the runtime grant must ASK. A silent no-op leaves the
+    // operator on a screen that looks configured while the printer can never connect.
+    expect(request).toHaveBeenCalledTimes(1);
+    // ...and the manual MAC field appears, because the device was not bonded yet.
+    expect(document.querySelector('#resto-hw-printer-path')).toBeInTheDocument();
+  });
+
+  it('lists paired devices from the bridge and writes the chosen address', async () => {
+    const request = vi.fn();
+    setNative({
+      hasBluetoothPermissions: () => true,
+      requestBluetoothPermissions: request,
+      getPairedBluetoothDevices: () => JSON.stringify([
+        { name: 'Printer-01', address: 'AA:BB:CC:DD:EE:01' },
+        { name: 'Printer-02', address: 'AA:BB:CC:DD:EE:02' },
+      ]),
+    });
+    await renderScreen();
+
+    chooseConnection('bluetooth');
+    expect(request).not.toHaveBeenCalled();
+
+    const picker = await waitFor(() => {
+      const found = pairedPicker();
+      expect(found).toBeTruthy();
+      return found!;
+    });
+    // The option text pairs the name with the address, and the value is the address.
+    expect(Array.from(picker.options).map((o) => o.textContent)).toEqual([
+      expect.stringMatching(/Choose|select/i),
+      'Printer-01 (AA:BB:CC:DD:EE:01)',
+      'Printer-02 (AA:BB:CC:DD:EE:02)',
+    ]);
+
+    fireEvent.change(picker, { target: { value: 'AA:BB:CC:DD:EE:02' } });
+    expect((document.querySelector('#resto-hw-printer-path') as HTMLInputElement).value)
+      .toBe('AA:BB:CC:DD:EE:02');
+  });
+
+  it('survives a malformed paired-device payload', async () => {
+    setNative({ hasBluetoothPermissions: () => true, getPairedBluetoothDevices: () => 'not json at all' });
+    await renderScreen();
+
+    chooseConnection('bluetooth');
+
+    // The JSON.parse is guarded: a bridge that answers garbage leaves the mac field
+    // usable and no paired picker, instead of taking the whole screen down.
+    expect(document.querySelector('#resto-hw-printer-path')).toBeInTheDocument();
+    expect(pairedPicker()).toBeUndefined();
+  });
+
+  it('takes a grant from the native result event and refreshes the device list', async () => {
+    setNative({ hasBluetoothPermissions: () => false });
+    await renderScreen();
+
+    chooseConnection('bluetooth');
+    expect(screen.getByText(/Grant Bluetooth Permission/)).toBeInTheDocument();
+
+    // The operator tapped the button in the App or Settings; Android answers here.
+    setNative({
+      hasBluetoothPermissions: () => true,
+      getPairedBluetoothDevices: () => JSON.stringify([{ name: 'Printer-09', address: 'AA:00:00:00:00:09' }]),
+    });
+    window.dispatchEvent(new CustomEvent('kasirmu:bluetoothPermissionResult', { detail: { granted: true } }));
+
+    await waitFor(() => expect(screen.getByText(/Printer-09 \(AA:00:00:00:00:09\)/)).toBeInTheDocument());
+    expect(screen.queryByText(/Grant Bluetooth Permission/)).toBeNull();
+  });
+
+  it('brings the grant button back when the native answer revokes the permission', async () => {
+    setNative({ hasBluetoothPermissions: () => true, getPairedBluetoothDevices: () => '[]' });
+    await renderScreen();
+
+    chooseConnection('bluetooth');
+    expect(screen.queryByText(/Grant Bluetooth Permission/)).toBeNull();
+
+    window.dispatchEvent(new CustomEvent('kasirmu:bluetoothPermissionResult', { detail: { granted: false } }));
+
+    // A revoke answer is a real state, not a no-op: the button is the only way back.
+    await waitFor(() => expect(screen.getByText(/Grant Bluetooth Permission/)).toBeInTheDocument());
+  });
+
+  it('carries the paper size and both device paths into the profile', async () => {
+    await renderScreen();
+
+    chooseConnection('network');
+    const host = document.querySelector('#resto-hw-printer-path') as HTMLInputElement;
+    fireEvent.change(host, { target: { value: '192.168.1.9:9100' } });
+    expect(host.value).toBe('192.168.1.9:9100');
+
+    const paper = document.querySelector('#resto-hw-printer-paper') as HTMLSelectElement;
+    fireEvent.change(paper, { target: { value: '58' } });
+    expect(paper.value).toBe('58');
+
+    const kitchen = document.querySelector('#resto-hw-kitchen-conn') as HTMLSelectElement;
+    fireEvent.change(kitchen, { target: { value: 'serial' } });
+    const kitchenPath = document.querySelector('#resto-hw-kitchen-path') as HTMLInputElement;
+    fireEvent.change(kitchenPath, { target: { value: 'COM3' } });
+    expect(kitchenPath.value).toBe('COM3');
+  });
+
+  it('refuses a logo file above 2 MB', async () => {
+    await renderScreen();
+
+    const fileInput = document.querySelector('input[type="file"]') as HTMLInputElement;
+    const tooBig = new File([new Uint8Array(2 * 1024 * 1024 + 1)], 'big.png', { type: 'image/png' });
+    fireEvent.change(fileInput, { target: { files: [tooBig] } });
+
+    // The size guard precedes the FileReader, so nothing was read and no logo landed.
+    await waitFor(() => expect(screen.getByText(/Logo file too large/)).toBeInTheDocument());
+    expect(document.querySelector('.resto-logo-thumb')).toBeNull();
+    expect(screen.queryByRole('button', { name: /Remove Logo/i })).toBeNull();
+  });
+
+  it('loads a fitting logo file through the FileReader and previews it', async () => {
+    await renderScreen();
+
+    const fileInput = document.querySelector('input[type="file"]') as HTMLInputElement;
+    const fits = new File([new Uint8Array([137, 80, 78, 71])], 'logo.png', { type: 'image/png' });
+    fireEvent.change(fileInput, { target: { files: [fits] } });
+
+    // The receipt PREVIEW beside it also renders the logo with the same alt text, so the
+    // thumbnail is addressed by its own class rather than by the accessible name.
+    const preview = await waitFor(() => {
+      const img = document.querySelector('.resto-logo-thumb') as HTMLImageElement | null;
+      expect(img).toBeTruthy();
+      expect(img!.src.startsWith('data:image/png;base64,')).toBe(true);
+      return img!;
+    });
+    expect(preview).toBeInTheDocument();
+    // A logo is now set, so the remove control exists and the field shows the sentinel.
+    expect(screen.getByRole('button', { name: /Remove Logo/i })).toBeInTheDocument();
+  });
+
+  it('reports an unconfirmed test print as an error code rather than a success', async () => {
+    vi.mocked(printSalesReceipt).mockResolvedValueOnce({ printed: false } as never);
+    await renderScreen();
+
+    fireEvent.click(screen.getByTestId('restaurant-receipts-test-print-btn'));
+
+    // The screen holds the result for at least 500 ms on purpose (the pulse the operator
+    // watches), so this needs a longer wait than the default 1 s only under load.
+    const status = await screen.findByTestId('restaurant-receipts-test-print-status', {}, { timeout: 4000 });
+    expect(status).toHaveClass('resto-test-print-status--error');
+    expect(within(status).getByText(TEST_PRINT_CODES.ERR_UNCONFIRMED)).toBeInTheDocument();
+  });
+
+  it('warns that a test print uses the last saved settings when the form is dirty', async () => {
+    await renderScreen();
+
+    const title = screen.getByLabelText(/Receipt Title/i);
+    await userEvent.setup().clear(title);
+    await userEvent.setup().type(title, 'DRAFT ONLY');
+
+    fireEvent.click(screen.getByTestId('restaurant-receipts-test-print-btn'));
+
+    // The warning must appear BEFORE the print, and the print must still happen: the
+    // operator asked for a test, not for a blocking dialog.
+    await waitFor(() => expect(screen.getByText(/Unsaved Changes/)).toBeInTheDocument());
+    expect(screen.getByText(/Test print uses last saved settings/)).toBeInTheDocument();
+  });
+
+  it('asks for a Bluetooth MAC before testing a Bluetooth printer', async () => {
+    setNative({ hasBluetoothPermissions: () => true, getPairedBluetoothDevices: () => '[]' });
+    await renderScreen();
+
+    chooseConnection('bluetooth');
+    fireEvent.click(screen.getByTestId('restaurant-receipts-test-print-btn'));
+
+    // The Bluetooth arm has its own wording: an empty MAC is not a "port" mistake.
+    await waitFor(() => expect(screen.getByText(/Bluetooth MAC address is required/)).toBeInTheDocument());
+    const status = screen.getByTestId('restaurant-receipts-test-print-status');
+    expect(within(status).getByText(TEST_PRINT_CODES.ERR_MISSING_PORT)).toBeInTheDocument();
+    expect(printSalesReceipt).not.toHaveBeenCalled();
+  });
+
+  it('reports the three drawer-kick outcomes', async () => {
+    await renderScreen();
+
+    fireEvent.click(screen.getByTestId('restaurant-receipts-test-drawer-btn'));
+    await waitFor(() => expect(openCashDrawerScoped).toHaveBeenCalled());
+    await waitFor(() => expect(screen.getByText(/Drawer Signal Sent/)).toBeInTheDocument());
+
+    vi.mocked(openCashDrawerScoped).mockResolvedValueOnce({ opened: false } as never);
+    fireEvent.click(screen.getByTestId('restaurant-receipts-test-drawer-btn'));
+    // An unconfirmed kick is a WARNING, not a success: the drawer may not have moved.
+    await waitFor(() => expect(screen.getByText(/Drawer Kick Unconfirmed/)).toBeInTheDocument());
+
+    vi.mocked(openCashDrawerScoped).mockRejectedValueOnce(new Error('no printer on this terminal'));
+    fireEvent.click(screen.getByTestId('restaurant-receipts-test-drawer-btn'));
+    await waitFor(() => expect(screen.getByText(/Drawer Kick Failed/)).toBeInTheDocument());
+
+    // Three kicks, three outcomes, and the button never stayed stuck in its busy state.
+    expect(screen.getByTestId('restaurant-receipts-test-drawer-btn')).not.toBeDisabled();
+  });
+
+  it('reports an unconfirmed kitchen chit as a warning', async () => {
+    vi.mocked(printKdsChitScoped).mockResolvedValueOnce(false);
+    await renderScreen();
+
+    const kitchen = document.querySelector('#resto-hw-kitchen-conn') as HTMLSelectElement;
+    fireEvent.change(kitchen, { target: { value: 'network' } });
+    fireEvent.change(document.querySelector('#resto-hw-kitchen-path') as HTMLInputElement, {
+      target: { value: '192.168.1.200:9100' },
+    });
+
+    fireEvent.click(screen.getByTestId('restaurant-kitchen-test-chit-btn'));
+
+    // `res === false` is the printer saying it could not confirm; the chit is NOT sent.
+    await waitFor(
+      () => expect(screen.getByText(/Printer completed operation without confirming/)).toBeInTheDocument(),
+      { timeout: 4000 },
+    );
+    expect(screen.queryByText(/Kitchen Chit Sent/)).toBeNull();
+  });
+});
 
 
+
+
+describe('RestaurantReceiptsScreen — scoped cache seeds and stale-session guards', () => {
+  // Where these cases come from: measured 2026-12-26 over this file plus the four
+  // suites that mount the screen, 627/691 statements. What was left was the
+  // localStorage overlay (the eight per-store keys the screen reads before its
+  // defaults land), the Bluetooth permission bridge, the logo FILE input, and the
+  // three hardware test buttons' no-session arms.
+  const wsToken = { current: 'mock-session-token' as string | null };
+
+  beforeEach(() => {
+    wsToken.current = 'mock-session-token';
+    localStorage.clear();
+    // The global stub hands back one frozen object; these cases need the token
+    // to differ per test, so the implementation reads the mutable box instead.
+    vi.mocked(useWorkspace).mockImplementation(
+      () =>
+        ({
+          sessionToken: wsToken.current,
+          terminalId: '',
+          resolvedStoreId: 'default',
+        }) as unknown as ReturnType<typeof useWorkspace>,
+    );
+  });
+
+  it('seeds the layout switches, tax rate, logo and logo position from the scoped cache', async () => {
+    // Every one of these keys differs from the screen's default, so a case that
+    // passed without the overlay would have to fail here.
+    writeScoped('resto_rcpt_show_code', 'default', 'false');
+    writeScoped('resto_rcpt_show_dt', 'default', 'false');
+    writeScoped('resto_rcpt_show_staff', 'default', 'false');
+    writeScoped('resto_rcpt_show_footer', 'default', 'false');
+    writeScoped('resto_rcpt_show_item_notes', 'default', 'false');
+    writeScoped('resto_rcpt_show_decimals', 'default', 'true');
+    writeScoped('resto_rcpt_thousands_sep', 'default', 'false');
+    writeScoped('resto_rcpt_tax_rate', 'default', '7.5');
+    writeScoped('resto_rcpt_logo', 'default', 'data:image/png;base64,seed');
+    writeScoped('resto_rcpt_logo_pos', 'default', 'right');
+
+    await renderScreen();
+
+    expect(screen.getByRole('switch', { name: 'Show Receipt Code' })).toHaveAttribute('aria-checked', 'false');
+    expect(screen.getByRole('switch', { name: /Show Date/ })).toHaveAttribute('aria-checked', 'false');
+    expect(screen.getByRole('switch', { name: 'Show Staff Name' })).toHaveAttribute('aria-checked', 'false');
+    expect(screen.getByRole('switch', { name: 'Show Footer Note' })).toHaveAttribute('aria-checked', 'false');
+    expect(screen.getByRole('switch', { name: 'Show Menu Order Notes' })).toHaveAttribute('aria-checked', 'false');
+    expect(screen.getByRole('switch', { name: 'Show Decimals' })).toHaveAttribute('aria-checked', 'true');
+    // The store row carries no grouping value in this harness, so the cache is
+    // allowed to seed it; the store setting wins whenever it is present.
+    expect(screen.getByRole('switch', { name: 'Show Thousands Separator' })).toHaveAttribute('aria-checked', 'false');
+    expect(document.querySelector('#resto-tax-rate')).toHaveValue(7.5);
+    expect(document.querySelector('.resto-receipt-logo')?.getAttribute('src')).toBe('data:image/png;base64,seed');
+    const group = screen.getByRole('group', { name: 'Logo Position' });
+    expect(within(group).getByRole('button', { name: 'Right' }).className).toContain('resto-segmented-btn--active');
+  });
+
+  it('asks the native bridge for Bluetooth permission only when it reports none', async () => {
+    const request = vi.fn();
+    const bridge = {
+      hasBluetoothPermissions: () => false,
+      requestBluetoothPermissions: request,
+    };
+    (window as unknown as { __kasirmuNative?: typeof bridge }).__kasirmuNative = bridge;
+
+    await renderScreen();
+    const kitchen = document.querySelector('#resto-hw-kitchen-conn') as HTMLSelectElement;
+    fireEvent.change(kitchen, { target: { value: 'bluetooth' } });
+    expect(request).toHaveBeenCalledTimes(1);
+
+    // ... and stays silent once the bridge says the permission is held.
+    bridge.hasBluetoothPermissions = () => true;
+    fireEvent.change(kitchen, { target: { value: 'usb' } });
+    fireEvent.change(kitchen, { target: { value: 'bluetooth' } });
+    expect(request).toHaveBeenCalledTimes(1);
+
+    delete (window as unknown as { __kasirmuNative?: unknown }).__kasirmuNative;
+  });
+
+  it('ignores an empty logo pick, refuses an oversized file, then accepts a small PNG', async () => {
+    await renderScreen();
+    const input = document.querySelector('input[type="file"]') as HTMLInputElement;
+
+    fireEvent.change(input, { target: { files: [] } });
+    expect(screen.queryByText(/too large/i)).toBeNull();
+
+    const oversized = new File([new Uint8Array(2 * 1024 * 1024 + 1)], 'huge.png', { type: 'image/png' });
+    fireEvent.change(input, { target: { files: [oversized] } });
+    expect(await screen.findByText(/Logo file too large/)).toBeInTheDocument();
+
+    const small = new File([new Uint8Array([137, 80, 78, 71])], 'logo.png', { type: 'image/png' });
+    fireEvent.change(input, { target: { files: [small] } });
+    await waitFor(() =>
+      expect(document.querySelector('.resto-receipt-logo')?.getAttribute('src')).toMatch(
+        /^data:image\/png;base64,/,
+      ),
+    );
+  });
+
+  it('refuses all three hardware test buttons once the session is gone', async () => {
+    wsToken.current = null;
+    await renderScreen();
+
+    fireEvent.click(screen.getByTestId('restaurant-receipts-test-print-btn'));
+    // The code appears twice: once in the toast title and once in the test-print
+    // result panel that the refusal paints.
+    expect(
+      (await screen.findAllByText(new RegExp(TEST_PRINT_CODES.ERR_AUTH_REQUIRED))).length,
+    ).toBeGreaterThan(0);
+
+    // Both the chit and the drawer report the same authentication sentence.
+    fireEvent.click(screen.getByTestId('restaurant-receipts-preview-test-chit-btn'));
+    fireEvent.click(screen.getByTestId('restaurant-receipts-test-drawer-btn'));
+    await waitFor(() =>
+      expect(screen.getAllByText(bundleValue('restaurant-drawer-auth-title')).length).toBeGreaterThanOrEqual(2),
+    );
+    expect(openCashDrawerScoped).not.toHaveBeenCalled();
+    expect(printKdsChitScoped).not.toHaveBeenCalled();
+  });
+
+  it('refuses a kitchen chit when the kitchen printer is off, hostless, portless or MAC-less', async () => {
+    await renderScreen();
+    const kitchen = document.querySelector('#resto-hw-kitchen-conn') as HTMLSelectElement;
+    const chit = () => screen.getByTestId('restaurant-receipts-preview-test-chit-btn');
+    // The path field is rendered only for a non-disabled connection, so it is
+    // resolved after each switch rather than once at mount.
+    const pathInput = () => document.querySelector('#resto-hw-kitchen-path') as HTMLInputElement;
+
+    fireEvent.change(kitchen, { target: { value: 'disabled' } });
+    fireEvent.click(chit());
+    expect(await screen.findByText(new RegExp(TEST_PRINT_CODES.ERR_PRINTER_DISABLED))).toBeInTheDocument();
+
+    fireEvent.change(kitchen, { target: { value: 'network' } });
+    fireEvent.change(pathInput(), { target: { value: '' } });
+    fireEvent.click(chit());
+    expect(await screen.findByText(new RegExp(TEST_PRINT_CODES.ERR_MISSING_HOST))).toBeInTheDocument();
+
+    fireEvent.change(kitchen, { target: { value: 'usb' } });
+    fireEvent.click(chit());
+    expect(await screen.findByText(new RegExp(TEST_PRINT_CODES.ERR_MISSING_PORT))).toBeInTheDocument();
+
+    // Bluetooth gets its own wording: the port IS the MAC address.
+    fireEvent.change(kitchen, { target: { value: 'bluetooth' } });
+    fireEvent.click(chit());
+    expect(
+      await screen.findByText(bundleValue('restaurant-test-print-bt-mac-required')),
+    ).toBeInTheDocument();
+    expect(printKdsChitScoped).not.toHaveBeenCalled();
+  });
+});
+
+describe('RestaurantReceiptsScreen — interactive controls and the back guard', () => {
+  // Measured 2026-12-26, after the cache-seed cases above took the screen to
+  // 661/691 statements. What was still unexecuted was every control those cases
+  // only READ: the paper-width pair, the layout switches, the tax-rounding pair,
+  // the logo picker and its focus handler, the printer card's Bluetooth grant,
+  // and the unsaved-changes dialog (whose Save arm also sits behind the
+  // Escape-inside-a-dialog guard at :1408).
+  const wsToken = { current: 'mock-session-token' as string | null };
+
+  beforeEach(() => {
+    wsToken.current = 'mock-session-token';
+    localStorage.clear();
+    vi.mocked(useWorkspace).mockImplementation(
+      () =>
+        ({
+          sessionToken: wsToken.current,
+          terminalId: '',
+          resolvedStoreId: 'default',
+        }) as unknown as ReturnType<typeof useWorkspace>,
+    );
+  });
+
+  it('drives the paper buttons, the layout switches and the rounding pair', async () => {
+    await renderScreen();
+
+    const paperGroup = screen.getByRole('group', { name: 'Paper Width' });
+    const standard = within(paperGroup).getByRole('button', { name: '80 mm (Standard)' });
+    const compact = within(paperGroup).getByRole('button', { name: '58 mm (Compact)' });
+    expect(standard.className).toContain('resto-segmented-btn--active');
+
+    fireEvent.click(compact);
+    expect(compact.className).toContain('resto-segmented-btn--active');
+    // The STANDARD direction is the one no suite ever pressed: every earlier case
+    // narrowed the roll and stopped there, so the way back was unexecuted.
+    fireEvent.click(standard);
+    expect(standard.className).toContain('resto-segmented-btn--active');
+
+    const code = screen.getByRole('switch', { name: 'Show Receipt Code' });
+    expect(code).toHaveAttribute('aria-checked', 'true');
+    fireEvent.click(code);
+    expect(code).toHaveAttribute('aria-checked', 'false');
+
+    const staff = screen.getByRole('switch', { name: 'Show Staff Name' });
+    fireEvent.click(staff);
+    expect(staff).toHaveAttribute('aria-checked', 'false');
+    fireEvent.click(staff);
+    expect(staff).toHaveAttribute('aria-checked', 'true');
+
+    // The rounding pair renders INSIDE the tax block, so it is driven before the
+    // Show Tax switch can unmount it.
+    const rounding = screen.getByRole('group', { name: 'Tax Rounding' });
+    const halfUp = within(rounding).getByRole('button', { name: 'Round Half Up' });
+    fireEvent.click(halfUp);
+    expect(halfUp.className).toContain('resto-segmented-btn--active');
+
+    const tax = screen.getByRole('switch', { name: 'Show Tax' });
+    const taxBefore = tax.getAttribute('aria-checked');
+    fireEvent.click(tax);
+    expect(tax.getAttribute('aria-checked')).not.toBe(taxBefore);
+
+    // Date OFF with staff ON is the only path that moves the staff name onto the
+    // FIRST metadata row (:1788-1789). With the date line on, the name shares its
+    // row with the timestamp, so finding the name alone would prove nothing.
+    const date = screen.getByRole('switch', { name: /Show Date/ });
+    expect(date).toHaveAttribute('aria-checked', 'true');
+    fireEvent.click(date);
+    expect(date).toHaveAttribute('aria-checked', 'false');
+    const rows = document.querySelectorAll('.resto-receipt-meta');
+    expect(rows.length).toBeGreaterThan(0);
+    expect(within(rows[0] as HTMLElement).getByText('Test')).toBeInTheDocument();
+  });
+
+  it('flips the table-number and order-notes switches when tables are on', async () => {
+    await renderScreen({ tablesEnabled: true });
+
+    const table = screen.getByRole('switch', { name: 'Show Table Number' });
+    const before = table.getAttribute('aria-checked');
+    fireEvent.click(table);
+    expect(table.getAttribute('aria-checked')).not.toBe(before);
+
+    const notes = screen.getByRole('switch', { name: 'Show Menu Order Notes' });
+    fireEvent.click(notes);
+    expect(notes).toHaveAttribute('aria-checked', 'false');
+  });
+
+  it('keeps the operator edits when the scoped format lands after them', async () => {
+    // The overlay arms (:589-672) only fire when the operator has ALREADY changed a
+    // field by the time the scoped format arrives — the guard that keeps a late read
+    // from stomping a live edit. Every other case resolves the format first, so the
+    // whole guard was unexecuted until this deferred read existed.
+    const formatApi = await import('@/api/receipt-format');
+    let release: ((value: unknown) => void) | null = null;
+    vi.mocked(formatApi.getReceiptFormatScoped).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          release = resolve as (value: unknown) => void;
+        }) as unknown as ReturnType<typeof formatApi.getReceiptFormatScoped>,
+    );
+
+    await renderScreen({ tablesEnabled: true });
+
+    // Edits made while the scoped format is still in flight.
+    fireEvent.click(screen.getByRole('button', { name: '58 mm (Compact)' }));
+    fireEvent.change(screen.getByLabelText(/Top/i), { target: { value: '20' } });
+    fireEvent.change(screen.getByLabelText(/Bottom/i), { target: { value: '20' } });
+    fireEvent.change(screen.getByLabelText(/Left/i), { target: { value: '10' } });
+    fireEvent.change(screen.getByLabelText(/Right/i), { target: { value: '10' } });
+    const tableSwitch = screen.getByRole('switch', { name: 'Show Table Number' });
+    const tableBefore = tableSwitch.getAttribute('aria-checked');
+    fireEvent.click(tableSwitch);
+    const taxSwitch = screen.getByRole('switch', { name: 'Show Tax' });
+    const taxBefore = taxSwitch.getAttribute('aria-checked');
+    fireEvent.click(taxSwitch);
+    fireEvent.change(document.querySelector('#resto-rcpt-footer') as HTMLTextAreaElement, {
+      target: { value: 'Thanks — typed while the format was still loading' },
+    });
+
+    expect(release).not.toBeNull();
+    await act(async () => {
+      release?.({
+        layout: {
+          paperWidthMm: 80,
+          marginTopMm: 5,
+          marginBottomMm: 8,
+          marginLeftMm: 3,
+          marginRightMm: 3,
+          showLogo: null,
+          printCopies: null,
+          showTableNumber: true,
+          footerNote: 'Brought to you by the lateness guard',
+        },
+        content: {
+          showTax: true,
+          showCurrency: true,
+          footerText: '',
+          decimalSeparator: 'dot',
+          requiredFields: [],
+        },
+        contentSource: 'workspace',
+        layoutSource: 'workspace',
+      } as unknown as Awaited<ReturnType<typeof formatApi.getReceiptFormatScoped>>);
+    });
+
+    // None of the eight overlaid fields was overwritten.
+    const compact = within(screen.getByRole('group', { name: 'Paper Width' })).getByRole('button', {
+      name: '58 mm (Compact)',
+    });
+    expect(compact.className).toContain('resto-segmented-btn--active');
+    expect(screen.getByLabelText(/Top/i)).toHaveValue(20);
+    expect(screen.getByLabelText(/Bottom/i)).toHaveValue(20);
+    expect(screen.getByLabelText(/Left/i)).toHaveValue(10);
+    expect(screen.getByLabelText(/Right/i)).toHaveValue(10);
+    // Flipped away from the pre-format values and left there.
+    expect(tableSwitch.getAttribute('aria-checked')).not.toBe(tableBefore);
+    expect(taxSwitch.getAttribute('aria-checked')).not.toBe(taxBefore);
+    expect(document.querySelector('#resto-rcpt-footer')).toHaveValue(
+      'Thanks — typed while the format was still loading',
+    );
+  });
+
+  it('drops a scoped layout read that lands after the screen is gone', async () => {
+    // Two cancelled guards sit on this path: :581 (after the primary-location hop)
+    // and :585 (after the format read). Their only observable effect is the ABSENCE
+    // of a state write, which React 19 does not report — so what this case proves is
+    // that the path was REACHED and released without throwing, not what it skipped.
+    // Without the guards the same releases would write state on an unmounted tree.
+    const formatApi = await import('@/api/receipt-format');
+    const locationsApi = await import('@/api/locations');
+    const formatCalls = () => vi.mocked(formatApi.getReceiptFormatScoped).mock.calls.length;
+
+    // A box, not a bare `let`: a top-level call on a variable that is only ever
+    // assigned inside a callback is narrowed to `null` and fails typecheck.
+    const primaryBox: { release: ((value: unknown) => void) | null } = { release: null };
+    vi.mocked(locationsApi.getPrimaryLocationScoped).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          primaryBox.release = resolve as (value: unknown) => void;
+        }) as unknown as ReturnType<typeof locationsApi.getPrimaryLocationScoped>,
+    );
+
+    const callsBefore = formatCalls();
+    const view = await renderScreen();
+    expect(primaryBox.release).not.toBeNull();
+    view.unmount();
+    // :581 — the hop answers after the unmount; the effect body must stop there.
+    primaryBox.release?.({ id: 'ws-1' } as unknown as Awaited<ReturnType<typeof locationsApi.getPrimaryLocationScoped>>);
+    expect(formatCalls()).toBe(callsBefore);
+
+    const formatBox: { release: ((value: unknown) => void) | null } = { release: null };
+    vi.mocked(locationsApi.getPrimaryLocationScoped).mockResolvedValue(
+      { id: 'ws-1' } as unknown as Awaited<ReturnType<typeof locationsApi.getPrimaryLocationScoped>>,
+    );
+    vi.mocked(formatApi.getReceiptFormatScoped).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          formatBox.release = resolve as (value: unknown) => void;
+        }) as unknown as ReturnType<typeof formatApi.getReceiptFormatScoped>,
+    );
+
+    const second = await renderScreen();
+    await waitFor(() => expect(formatBox.release).not.toBeNull());
+    second.unmount();
+    // :585 — the format answers after the unmount.
+    formatBox.release?.({
+      layout: {
+        paperWidthMm: 58,
+        marginTopMm: 5,
+        marginBottomMm: 8,
+        marginLeftMm: 3,
+        marginRightMm: 3,
+        showLogo: null,
+        printCopies: null,
+        showTableNumber: true,
+        footerNote: 'late',
+      },
+      content: {
+        showTax: true,
+        showCurrency: true,
+        footerText: '',
+        decimalSeparator: 'dot',
+        requiredFields: [],
+      },
+      contentSource: 'workspace',
+      layoutSource: 'workspace',
+    } as unknown as Awaited<ReturnType<typeof formatApi.getReceiptFormatScoped>>);
+    expect(document.querySelector('.restaurant-settings-screen')).toBeNull();
+  });
+
+  it('opens the file picker from Choose Logo and selects a stored data URL on focus', async () => {
+    // The preview shows the localized sentinel for an uploaded logo, never the
+    // bytes, so the field must be selected WHOLE on focus to be type-over-able.
+    writeScoped('resto_rcpt_logo', 'default', 'data:image/png;base64,seed');
+    await renderScreen();
+
+    const picker = document.querySelector('input[type="file"]') as HTMLInputElement;
+    const clickSpy = vi.spyOn(picker, 'click').mockImplementation(() => {});
+    fireEvent.click(screen.getByRole('button', { name: 'Choose Logo' }));
+    expect(clickSpy).toHaveBeenCalledTimes(1);
+    clickSpy.mockRestore();
+
+    const urlInput = screen.getByLabelText('Or paste Image URL / SVG code') as HTMLInputElement;
+    fireEvent.focus(urlInput);
+    expect(urlInput.selectionStart).toBe(0);
+    expect(urlInput.selectionEnd).toBe(urlInput.value.length);
+  });
+
+  it('grants Bluetooth from the printer card and keeps the MAC that is typed', async () => {
+    const request = vi.fn();
+    (window as unknown as { __kasirmuNative?: unknown }).__kasirmuNative = {
+      hasBluetoothPermissions: () => false,
+      requestBluetoothPermissions: request,
+    };
+
+    await renderScreen({ terminalId: 'term-1' });
+    fireEvent.change(document.querySelector('#resto-hw-printer-conn') as HTMLSelectElement, {
+      target: { value: 'bluetooth' },
+    });
+
+    // Selecting Bluetooth already asks the bridge once; the button is the SECOND,
+    // operator-initiated ask, so the count is cleared before pressing it.
+    const grant = await screen.findByRole('button', { name: 'Grant Bluetooth Permission' });
+    request.mockClear();
+    fireEvent.click(grant);
+    expect(request).toHaveBeenCalledTimes(1);
+
+    const mac = document.querySelector('#resto-hw-printer-path') as HTMLInputElement;
+    fireEvent.change(mac, { target: { value: 'AA:BB:CC:DD:EE:FF' } });
+    expect(mac).toHaveValue('AA:BB:CC:DD:EE:FF');
+
+    delete (window as unknown as { __kasirmuNative?: unknown }).__kasirmuNative;
+  });
+
+  it('keeps Escape inside the unsaved dialog and saves from it', async () => {
+    const onBack = vi.fn();
+    await renderScreen({ onBack });
+
+    // Dirty the form so Back intercepts instead of navigating.
+    fireEvent.click(screen.getByRole('switch', { name: 'Show Receipt Code' }));
+    fireEvent.click(screen.getByTestId('restaurant-receipts-back-btn'));
+
+    const dialog = await screen.findByRole('dialog');
+    // An Escape raised INSIDE a dialog belongs to that dialog: the screen's own
+    // document listener must return at :1408 before preventDefault/back-navigation.
+    fireEvent.keyDown(dialog, { key: 'Escape' });
+    expect(onBack).not.toHaveBeenCalled();
+    // ...and the dialog is the one that consumed it (it fades out over 300 ms).
+    await waitFor(() => expect(screen.queryByTestId('unsaved-dialog-save')).toBeNull());
+
+    fireEvent.click(screen.getByTestId('restaurant-receipts-back-btn'));
+    fireEvent.click(await screen.findByTestId('unsaved-dialog-save'));
+    await waitFor(() => expect(screen.queryByTestId('unsaved-dialog-save')).toBeNull());
+    // Save from the dialog persists and stays put — only Discard navigates away.
+    expect(setSettingScopedMock).toHaveBeenCalled();
+    expect(onBack).not.toHaveBeenCalled();
+  });
+
+  it('persists the terminal hardware profile next to the receipt settings', async () => {
+    const settingsApi = await import('@/api/settings');
+    vi.mocked(settingsApi.getHardwareSettingsScoped).mockResolvedValue({
+      printerConnection: 'auto',
+      printerDevicePath: '',
+      printerPaperSize: '80',
+      scannerDeviceId: '',
+      scannerInputMode: 'auto',
+      scaleConnection: 'none',
+      scaleDevicePath: '',
+      scaleBaudRate: 9600,
+      scaleZeroOnBoot: false,
+      kitchenPrinterConnection: 'auto',
+      kitchenPrinterDevicePath: '',
+      schemaVersion: 1,
+      soundVolume: 100,
+      darkMode: false,
+      scaleAutoZero: false,
+    });
+    const setHw = vi.mocked(settingsApi.setHardwareSettingsScoped);
+
+    await renderScreen({ terminalId: 'term-1' });
+    expect(screen.getByTestId('restaurant-receipts-save-btn')).toBeDisabled();
+
+    fireEvent.click(screen.getByRole('switch', { name: 'Show Receipt Code' }));
+    fireEvent.click(screen.getByTestId('restaurant-receipts-save-btn'));
+    // :1208 — the profile save is queued only when BOTH a terminal id and a loaded
+    // profile exist; without this case the whole branch was dead in the suite.
+    await waitFor(() => expect(setHw).toHaveBeenCalledTimes(1));
+  });
+});

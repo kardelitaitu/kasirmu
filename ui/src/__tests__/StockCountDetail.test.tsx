@@ -38,8 +38,9 @@ const {
 vi.mock('@/api/inventoryCounts', () => ({
   getStockCount: () => mockGetStockCount(),
   getStockCountScoped: () => mockGetStockCount(),
-  addCountLine: () => mockAddCountLine(),
-  addCountLineScoped: () => mockAddCountLine(),
+  // Args forwarded: the add payload (sku, name, expected qty) is the assertion.
+  addCountLine: (...args: unknown[]) => mockAddCountLine(...args),
+  addCountLineScoped: (...args: unknown[]) => mockAddCountLine(...args),
   // Arguments forwarded, not dropped: a counted-qty assertion has to see WHAT was
   // written, which is the whole point of the uncounted-vs-zero cases below.
   updateCountLine: (...args: unknown[]) => mockUpdateCountLine(...args),
@@ -429,5 +430,182 @@ describe('StockCountDetail — an empty count field is not a physical zero', () 
         expect.objectContaining({ lineId: 'line-2', countedQty: null }),
       );
     });
+  });
+});
+
+describe('StockCountDetail — the add-line form and the write failures', () => {
+  const catalogue = [
+    { sku: 'SKU-001', name: 'Widget', stock_qty: 100, barcode: '9990001' },
+    { sku: 'SKU-002', name: 'Gadget', stock_qty: 50, barcode: null },
+  ] as never[];
+
+  function renderDetail() {
+    return renderWithFluentSync(
+      <ToastProvider><StockCountDetail countId="sc-1" onBack={vi.fn()} /></ToastProvider>,
+      stockCountingFtl,
+      sharedFtl,
+    );
+  }
+
+  /** Type into the catalogue search and let the filtered list render. */
+  async function search(term: string) {
+    const box = screen.getByRole('searchbox');
+    await act(async () => {
+      fireEvent.change(box, { target: { value: term } });
+    });
+    return box;
+  }
+
+  beforeEach(() => {
+    mockGetStockCount.mockResolvedValue(sampleCount);
+    mockGetLines.mockResolvedValue(sampleLines);
+    mockListProducts.mockResolvedValue(catalogue);
+    mockAddCountLine.mockResolvedValue({});
+    mockUpdateCountLine.mockResolvedValue({});
+    mockRemoveCountLine.mockResolvedValue(undefined);
+    mockUpdateStatus.mockResolvedValue(undefined);
+  });
+
+  it('adds the product the search picked, then re-reads the count', async () => {
+    const user = userEvent.setup();
+    renderDetail();
+    await waitFor(() => expect(screen.getByRole('searchbox')).toBeInTheDocument());
+
+    await search('wid');
+    const hit = document.querySelector('.sc-add-line-item')!;
+    expect(hit).toHaveTextContent('Widget');
+    expect(hit).toHaveTextContent('SKU-001');
+    expect(hit).toHaveTextContent('100');
+
+    await user.click(hit as HTMLElement);
+    // Picking a product seeds the expected quantity from its stock on hand and
+    // closes the result list.
+    expect(document.querySelector('.sc-add-line-selected')).toHaveTextContent('Widget (SKU-001)');
+    const qty = screen.getByLabelText('Expected Qty') as HTMLInputElement;
+    expect(qty.value).toBe('100');
+    expect(screen.getByRole('searchbox')).toHaveValue('');
+
+    await user.clear(qty);
+    await user.type(qty, '7');
+    await user.click(screen.getByRole('button', { name: 'Add' }));
+
+    await waitFor(() => expect(mockAddCountLine).toHaveBeenCalledTimes(1));
+    expect(mockAddCountLine).toHaveBeenCalledWith(
+      expect.any(String),
+      { countId: 'sc-1', sku: 'SKU-001', productName: 'Widget', expectedQty: 7 },
+    );
+    // The line is written, then the count is re-read so the table shows it.
+    await waitFor(() => expect(mockGetStockCount).toHaveBeenCalledTimes(2));
+    expect(document.querySelector('.sc-add-line-form')).toBeNull();
+  });
+
+  it('matches the search on SKU and barcode as well as on the name', async () => {
+    renderDetail();
+    await waitFor(() => expect(screen.getByRole('searchbox')).toBeInTheDocument());
+
+    await search('sku-002');
+    expect(Array.from(document.querySelectorAll('.sc-add-line-item')))
+      .toHaveLength(1);
+    expect(document.querySelector('.sc-add-line-item')).toHaveTextContent('Gadget');
+
+    await search('9990001');
+    expect(document.querySelector('.sc-add-line-item')).toHaveTextContent('Widget');
+  });
+
+  it('refuses a fractional expected quantity without writing a line', async () => {
+    const user = userEvent.setup();
+    renderDetail();
+    await waitFor(() => expect(screen.getByRole('searchbox')).toBeInTheDocument());
+
+    await search('wid');
+    await user.click(document.querySelector('.sc-add-line-item')! as HTMLElement);
+    const qty = screen.getByLabelText('Expected Qty') as HTMLInputElement;
+    // type=number drops the dot from typed text, so set it outright.
+    fireEvent.change(qty, { target: { value: '7.5' } });
+    await user.click(screen.getByRole('button', { name: 'Add' }));
+
+    expect(screen.getByRole('alert')).toHaveTextContent(/whole number/i);
+    expect(mockAddCountLine).not.toHaveBeenCalled();
+  });
+
+  it('keeps the picked product when the add write fails', async () => {
+    const user = userEvent.setup();
+    mockAddCountLine.mockRejectedValueOnce(new Error('ipc down'));
+    renderDetail();
+    await waitFor(() => expect(screen.getByRole('searchbox')).toBeInTheDocument());
+
+    await search('wid');
+    await user.click(document.querySelector('.sc-add-line-item')! as HTMLElement);
+    await user.click(screen.getByRole('button', { name: 'Add' }));
+
+    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent(/Failed to add line/));
+    // The selection survives, so the operator can retry without searching again.
+    expect(document.querySelector('.sc-add-line-selected')).toHaveTextContent('Widget (SKU-001)');
+  });
+
+  it('reports a failed line removal', async () => {
+    mockRemoveCountLine.mockRejectedValueOnce(new Error('ipc down'));
+    renderDetail();
+    await waitFor(() => expect(document.querySelectorAll('.sc-remove-btn')).toHaveLength(3));
+
+    await act(async () => {
+      fireEvent.click(document.querySelectorAll('.sc-remove-btn')[0]!);
+    });
+
+    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent(/Failed to remove line/));
+  });
+
+  it('re-reads the count after a line is removed', async () => {
+    renderDetail();
+    await waitFor(() => expect(document.querySelectorAll('.sc-remove-btn')).toHaveLength(3));
+    expect(mockGetStockCount).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      fireEvent.click(document.querySelectorAll('.sc-remove-btn')[1]!);
+    });
+
+    await waitFor(() => expect(mockRemoveCountLine).toHaveBeenCalledTimes(1));
+    // The deleted row is gone from the table because the count is re-read, not
+    // because the screen spliced its own copy.
+    await waitFor(() => expect(mockGetStockCount).toHaveBeenCalledTimes(2));
+    expect(document.querySelector('.sc-detail-err')).toBeNull();
+  });
+
+  it('reports a failed start-count write', async () => {
+    mockUpdateStatus.mockRejectedValueOnce(new Error('ipc down'));
+    renderDetail();
+    const start = await screen.findByRole('button', { name: 'Start Counting' });
+
+    await act(async () => {
+      fireEvent.click(start);
+    });
+
+    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent(/Failed to start count/));
+    // The count stays a draft, so the button is still offered.
+    expect(screen.getByRole('button', { name: 'Start Counting' })).toBeInTheDocument();
+  });
+
+  it('reports a failed counted-quantity write', async () => {
+    mockUpdateCountLine.mockRejectedValueOnce(new Error('ipc down'));
+    renderDetail();
+    const field = await screen.findByLabelText('Counted quantity for SKU-001');
+
+    await act(async () => {
+      fireEvent.change(field, { target: { value: '42' } });
+    });
+
+    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent(/Failed to update line/));
+  });
+
+  it('reports a failed count read instead of rendering an empty count', async () => {
+    mockGetStockCount.mockRejectedValueOnce(new Error('ipc down'));
+    renderDetail();
+
+    // A failed read leaves no count, so the screen renders its load-error
+    // panel with a Retry button rather than an empty count.
+    await waitFor(() =>
+      expect(document.querySelector('.sc-load-error')).toHaveTextContent(/Failed to load stock counts/),
+    );
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument();
   });
 });

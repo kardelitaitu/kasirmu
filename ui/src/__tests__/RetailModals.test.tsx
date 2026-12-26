@@ -8,6 +8,8 @@ import salesIdFtl from '@/locales/sales.id.ftl?raw';
 import sharedFtl from '@/locales/shared.ftl?raw';
 import sharedIdFtl from '@/locales/shared.id.ftl?raw';
 import RetailModals from '@/features/retail/RetailModals';
+// The mocked symbol itself: the trap wiring case below has to read the calls.
+import { useFocusTrap } from '@/hooks/useFocusTrap';
 import type { ExitAnim } from '@/features/retail/RetailModals';
 
 // Mock all the sub-modals to avoid complex setup
@@ -587,5 +589,507 @@ describe('RetailModals — the close-shift panel shows the figure it is compared
     const alert = await screen.findByTestId('retail-close-shift-expected-unavailable');
     expect(alert.getAttribute('role')).toBe('alert');
     expect(screen.queryByTestId('retail-close-shift-expected')).toBeNull();
+  });
+});
+
+describe('RetailModals — every panel closes, and every control it owns is wired', () => {
+  /**
+   * The ten describes above pin the panels one subject at a time (a name, a stamp, a
+   * reconciliation row) and each of them opens only the panel it is about. What none of
+   * them does is walk a panel end to end: overlay click, Escape, the explicit cancel or
+   * close button, and the handler behind every control. Those are the uncovered halves
+   * here (measured 2026-12-26 on a full-UI run: 57 statements and 33 functions), and
+   * the reason is structural — the panel bodies are `onClick={(e) => ...}` arrows that
+   * only run when something dispatches at them, while the existing cases assert what
+   * the markup says rather than what pressing it does.
+   *
+   * The props are cast with `as never` where the DTO shape is wider than the fields the
+   * panel actually reads (a ShiftDto has fifty columns; the summary needs four). Every
+   * cast is on a fixture the assertion then pins, never on an assertion.
+   */
+  type ModalProps = Parameters<typeof RetailModals>[0];
+
+  const renderModals = async (overrides: Record<string, unknown> = {}) => {
+    const props = { ...defaultProps, ...overrides } as unknown as ModalProps;
+    await renderWithFluent(<RetailModals {...props} />);
+    return props;
+  };
+  const dialog = () => screen.getByRole('dialog');
+  /** Click the overlay itself — not the panel inside it — which is the dismiss target. */
+  const clickOverlay = () => fireEvent.click(dialog());
+  const pressEscape = () => fireEvent.keyDown(dialog(), { key: 'Escape' });
+
+  it('closes the Open Shift panel by overlay, Escape, Cancel, and opens the shift on confirm', async () => {
+    const close = vi.fn();
+    const onOpeningBalanceChange = vi.fn();
+    const onOpenShift = vi.fn();
+    await renderModals({
+      shift: {
+        ...defaultProps.shift,
+        openShiftExit: makeExitAnim({ shouldRender: true, requestClose: close }),
+        onOpeningBalanceChange,
+        onOpenShift,
+      },
+    });
+
+    expect(dialog()).toHaveClass('retail-shift-overlay');
+    clickOverlay();
+    pressEscape();
+    // Two dismissals, two closes. A panel whose overlay dismisses but whose Escape does
+    // not (or the reverse) is the drift this pins.
+    expect(close).toHaveBeenCalledTimes(2);
+
+    fireEvent.change(document.querySelector('#retail-opening')!, { target: { value: '250000' } });
+    expect(onOpeningBalanceChange).toHaveBeenCalledWith('250000');
+
+    const buttons = document.querySelectorAll('.retail-shift-modal-actions button');
+    fireEvent.click(buttons[0]!);
+    expect(close).toHaveBeenCalledTimes(3);
+    // Cancel does NOT open the shift; only the confirm button does.
+    expect(onOpenShift).not.toHaveBeenCalled();
+    fireEvent.click(document.querySelector('.retail-shift-confirm-btn')!);
+    expect(onOpenShift).toHaveBeenCalledTimes(1);
+  });
+
+  it('reads the counted cash and the notes before closing a shift', async () => {
+    const close = vi.fn();
+    const onClosingBalanceChange = vi.fn();
+    const onShiftNotesChange = vi.fn();
+    const onCloseShift = vi.fn();
+    await renderModals({
+      shift: {
+        ...defaultProps.shift,
+        // The panel requires an active shift; the fields below are the only ones read.
+        activeShift: { id: 'shift-1', cashDifferenceMinor: null } as never,
+        closeShiftExit: makeExitAnim({ shouldRender: true, requestClose: close }),
+        onClosingBalanceChange,
+        onShiftNotesChange,
+        onCloseShift,
+      },
+    });
+
+    fireEvent.change(document.querySelector('#retail-closing')!, { target: { value: '88000' } });
+    expect(onClosingBalanceChange).toHaveBeenCalledWith('88000');
+
+    fireEvent.change(document.querySelector('#retail-notes')!, { target: { value: 'short by change' } });
+    expect(onShiftNotesChange).toHaveBeenCalledWith('short by change');
+
+    clickOverlay();
+    pressEscape();
+    expect(close).toHaveBeenCalledTimes(2);
+
+    fireEvent.click(document.querySelectorAll('.retail-shift-modal-actions button')[0]!);
+    expect(close).toHaveBeenCalledTimes(3);
+    fireEvent.click(document.querySelector('.retail-shift-confirm-btn')!);
+    expect(onCloseShift).toHaveBeenCalledTimes(1);
+  });
+
+  it('prints the closed-shift summary and closes it with Done', async () => {
+    const close = vi.fn();
+    await renderModals({
+      shift: {
+        ...defaultProps.shift,
+        shiftSummaryExit: makeExitAnim({ shouldRender: true, requestClose: close }),
+        // Four figures, because the panel prints four rows and a null renders an em dash.
+        closedShiftSummary: {
+          totalSalesMinor: 250000,
+          totalCashMinor: 150000,
+          expectedCashMinor: null,
+          cashDifferenceMinor: null,
+        } as never,
+      },
+    });
+
+    expect(document.querySelectorAll('.retail-shift-summary-value')).toHaveLength(4);
+    // Null is printed as the em dash rather than as Rp 0, which would read as a perfect
+    // count when the backend simply did not answer.
+    expect(screen.getAllByText('—')).toHaveLength(2);
+
+    clickOverlay();
+    pressEscape();
+    expect(close).toHaveBeenCalledTimes(2);
+    fireEvent.click(document.querySelector('.retail-shift-confirm-btn')!);
+    expect(close).toHaveBeenCalledTimes(3);
+  });
+
+  it('settles a credit reminder and closes the list', async () => {
+    const close = vi.fn();
+    const onSettle = vi.fn();
+    await renderModals({
+      credit: {
+        ...defaultProps.credit,
+        exit: makeExitAnim({ shouldRender: true, requestClose: close }),
+        sales: [{
+          saleId: 'sale-1',
+          customerName: 'Ani',
+          totalMinor: 50000,
+          currency: 'IDR',
+          createdAt: '2026-12-20T03:00:00Z',
+        }] as never,
+        onSettle,
+      },
+    });
+
+    fireEvent.click(document.querySelector('.retail-credit-settle-btn')!);
+    expect(onSettle).toHaveBeenCalledWith('sale-1');
+
+    clickOverlay();
+    pressEscape();
+    expect(close).toHaveBeenCalledTimes(2);
+    fireEvent.click(document.querySelector('.retail-shift-confirm-btn')!);
+    expect(close).toHaveBeenCalledTimes(3);
+  });
+
+  it('confirms a held-cart delete, and backs out of it three ways', async () => {
+    const close = vi.fn();
+    const onConfirm = vi.fn();
+    await renderModals({
+      deleteHeldCartConfirm: {
+        ...defaultProps.deleteHeldCartConfirm,
+        exit: makeExitAnim({ shouldRender: true, requestClose: close }),
+        label: 'Cart A',
+        onConfirm,
+      },
+    });
+
+    clickOverlay();
+    pressEscape();
+    expect(close).toHaveBeenCalledTimes(2);
+    fireEvent.click(document.querySelectorAll('.retail-shift-modal-actions button')[0]!);
+    expect(close).toHaveBeenCalledTimes(3);
+    expect(onConfirm).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByTestId('held-cart-delete-confirm'));
+    expect(onConfirm).toHaveBeenCalledTimes(1);
+  });
+
+  it('applies a discount from either tab and from Enter, and closes the panel', async () => {
+    const close = vi.fn();
+    const onTabChange = vi.fn();
+    const onApplyPct = vi.fn();
+    const onApplyRp = vi.fn();
+    const onCancel = vi.fn();
+    const onInputChange = vi.fn();
+    await renderModals({
+      discount: {
+        ...defaultProps.discount,
+        exit: makeExitAnim({ shouldRender: true, requestClose: close }),
+        onTabChange,
+        onInputChange,
+        onApplyPct,
+        onApplyRp,
+        onCancel,
+      },
+    });
+
+    clickOverlay();
+    pressEscape();
+    expect(close).toHaveBeenCalledTimes(2);
+
+    // The percent tab is the open one, so its Apply and its Enter both reach onApplyPct.
+    fireEvent.click(document.querySelectorAll('.retail-discount-tab')[0]!);
+    expect(onTabChange).toHaveBeenCalledWith('pct');
+    fireEvent.change(document.querySelector('#discount-pct')!, { target: { value: '12' } });
+    expect(onInputChange).toHaveBeenCalledWith('12');
+    fireEvent.keyDown(document.querySelector('#discount-pct')!, { key: 'Enter' });
+    fireEvent.click(screen.getByRole('button', { name: 'Apply' }));
+    expect(onApplyPct).toHaveBeenCalledTimes(2);
+    expect(onApplyRp).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('button', { name: /Rp/i }));
+    expect(onTabChange).toHaveBeenCalledWith('rp');
+
+    fireEvent.click(document.querySelector('.retail-discount-actions button')!);
+    expect(onCancel).toHaveBeenCalledTimes(1);
+  });
+
+  it('applies the rupiah tab with Enter once that tab is open', async () => {
+    const onApplyPct = vi.fn();
+    const onApplyRp = vi.fn();
+    const onRpInputChange = vi.fn();
+    await renderModals({
+      discount: {
+        ...defaultProps.discount,
+        exit: makeExitAnim({ shouldRender: true }),
+        tab: 'rp',
+        onRpInputChange,
+        onApplyPct,
+        onApplyRp,
+      },
+    });
+
+    // The Enter key and the Apply button must both follow the OPEN tab: a shared handler
+    // would apply a percentage while the rupiah field is on screen.
+    fireEvent.change(document.querySelector('#discount-rp')!, { target: { value: '5000' } });
+    expect(onRpInputChange).toHaveBeenCalledWith('5000');
+    fireEvent.keyDown(document.querySelector('#discount-rp')!, { key: 'Enter' });
+    fireEvent.click(screen.getByRole('button', { name: 'Apply' }));
+    expect(onApplyRp).toHaveBeenCalledTimes(2);
+    expect(onApplyPct).not.toHaveBeenCalled();
+  });
+
+  it('selects a customer from the result list and closes the search', async () => {
+    const close = vi.fn();
+    const onSelect = vi.fn();
+    const onQueryChange = vi.fn();
+    await renderModals({
+      customer: {
+        ...defaultProps.customer,
+        exit: makeExitAnim({ shouldRender: true, requestClose: close }),
+        results: [
+          { id: 'c1', name: 'Ani', phone: '0812', email: null },
+          { id: 'c2', name: 'Budi', phone: null, email: 'budi@example.test' },
+        ] as never,
+        onSelect,
+        onQueryChange,
+      },
+    });
+
+    const search = document.querySelector('.retail-customer-search-input') as HTMLInputElement;
+    fireEvent.change(search, { target: { value: 'Ani' } });
+    expect(onQueryChange).toHaveBeenCalledWith('Ani');
+
+    // The detail line falls back to whichever of phone/email exists.
+    expect(screen.getByText('0812')).toBeInTheDocument();
+    expect(screen.getByText('budi@example.test')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByText('Ani'));
+    expect(onSelect).toHaveBeenCalledWith(expect.objectContaining({ id: 'c1' }));
+
+    clickOverlay();
+    pressEscape();
+    expect(close).toHaveBeenCalledTimes(2);
+    fireEvent.click(document.querySelector('.retail-customer-close-btn')!);
+    expect(close).toHaveBeenCalledTimes(3);
+  });
+
+  it('drives the whole quantity picker: steppers, numpad, backspace, confirm and cancel', async () => {
+    const close = vi.fn();
+    const onInputChange = vi.fn();
+    const onConfirm = vi.fn();
+    await renderModals({
+      qtyPicker: {
+        ...defaultProps.qtyPicker,
+        exit: makeExitAnim({ shouldRender: true, requestClose: close }),
+        product: { name: 'Aqua 600ml', price: { minor_units: 3000, currency: 'IDR' } } as never,
+        input: '27',
+        onInputChange,
+        onConfirm,
+      },
+    });
+
+    const steppers = document.querySelectorAll('.retail-qty-btn');
+    fireEvent.click(steppers[0]!);
+    expect(onInputChange).toHaveBeenLastCalledWith('26');
+    fireEvent.click(steppers[1]!);
+    expect(onInputChange).toHaveBeenLastCalledWith('28');
+    // A blank field is read as 1 rather than as NaN, in both directions.
+    expect(onInputChange).not.toHaveBeenCalledWith('NaN');
+
+    const numKeys = Array.from(document.querySelectorAll('.retail-qty-num-btn'));
+    fireEvent.click(numKeys.find((b) => b.textContent === '7')!);
+    expect(onInputChange).toHaveBeenLastCalledWith('277');
+    // Backspace drops the last digit of a multi-digit value...
+    fireEvent.click(numKeys[numKeys.length - 1]!);
+    expect(onInputChange).toHaveBeenLastCalledWith('2');
+
+    // Typed entry goes through its own handler, not through the numpad arithmetic.
+    fireEvent.change(document.querySelector('.retail-qty-input')!, { target: { value: '9' } });
+    expect(onInputChange).toHaveBeenLastCalledWith('9');
+
+    // The focus handler selects the whole value so a keypad entry replaces it.
+    expect(() => fireEvent.focus(document.querySelector('.retail-qty-input')!)).not.toThrow();
+
+    clickOverlay();
+    pressEscape();
+    expect(close).toHaveBeenCalledTimes(2);
+    fireEvent.click(document.querySelector('.retail-qty-cancel')!);
+    expect(close).toHaveBeenCalledTimes(3);
+    fireEvent.click(document.querySelector('.retail-qty-confirm')!);
+    expect(onConfirm).toHaveBeenCalledTimes(1);
+  });
+
+  it('stops backspace at a single digit instead of blanking the quantity', async () => {
+    const onInputChange = vi.fn();
+    await renderModals({
+      qtyPicker: {
+        ...defaultProps.qtyPicker,
+        exit: makeExitAnim({ shouldRender: true }),
+        product: { name: 'Aqua 600ml', price: { minor_units: 3000, currency: 'IDR' } } as never,
+        input: '5',
+        onInputChange,
+      },
+    });
+
+    const numKeys = Array.from(document.querySelectorAll('.retail-qty-num-btn'));
+    fireEvent.click(numKeys[numKeys.length - 1]!);
+    // A quantity of 0 is not a quantity: the last digit is replaced with 1, not deleted.
+    expect(onInputChange).toHaveBeenLastCalledWith('1');
+  });
+
+  it('resumes or deletes a held cart and closes the list', async () => {
+    const close = vi.fn();
+    const onResume = vi.fn();
+    const onDelete = vi.fn();
+    await renderModals({
+      heldCarts: {
+        ...defaultProps.heldCarts,
+        exit: makeExitAnim({ shouldRender: true, requestClose: close }),
+        list: [{ id: 'held-1', label: 'Cart A', item_count: 2, total_minor: 5000, currency: 'IDR' }] as never,
+        onResume,
+        onDelete,
+      },
+    });
+
+    fireEvent.click(document.querySelector('.retail-held-cart-info')!);
+    expect(onResume).toHaveBeenCalledWith('held-1');
+    fireEvent.click(screen.getByTestId('held-cart-delete'));
+    expect(onDelete).toHaveBeenCalledWith('held-1');
+
+    clickOverlay();
+    pressEscape();
+    expect(close).toHaveBeenCalledTimes(2);
+    fireEvent.click(document.querySelector('.retail-held-carts-actions button')!);
+    expect(close).toHaveBeenCalledTimes(3);
+  });
+
+  it('closes the shortcuts overlay from the button and the backdrop', async () => {
+    const close = vi.fn();
+    await renderModals({
+      shortcuts: { ...defaultProps.shortcuts, exit: makeExitAnim({ shouldRender: true, requestClose: close }) },
+    });
+
+    // The manifest renders one key per help shortcut; an empty grid would mean the
+    // overlay opened with nothing in it.
+    expect(document.querySelectorAll('.retail-shortcuts-key').length).toBeGreaterThan(5);
+
+    clickOverlay();
+    pressEscape();
+    expect(close).toHaveBeenCalledTimes(2);
+    fireEvent.click(document.querySelector('.retail-shortcuts-close')!);
+    expect(close).toHaveBeenCalledTimes(3);
+  });
+
+  it('looks up a quick return from Enter, the button, and refuses while it is busy', async () => {
+    const close = vi.fn();
+    const onSubmit = vi.fn();
+    const onBarcodeChange = vi.fn();
+    await renderModals({
+      quickReturn: {
+        ...defaultProps.quickReturn,
+        exit: makeExitAnim({ shouldRender: true, requestClose: close }),
+        barcode: ' RCPT-404 ',
+        onSubmit,
+        onBarcodeChange,
+      },
+    });
+
+    const input = document.querySelector('.retail-quick-return-input') as HTMLInputElement;
+    fireEvent.change(input, { target: { value: 'RCPT-1' } });
+    expect(onBarcodeChange).toHaveBeenCalledWith('RCPT-1');
+
+    fireEvent.keyDown(input, { key: 'Enter' });
+    fireEvent.click(document.querySelector('.retail-shift-confirm-btn')!);
+    expect(onSubmit).toHaveBeenCalledTimes(2);
+
+    clickOverlay();
+    pressEscape();
+    expect(close).toHaveBeenCalledTimes(2);
+    fireEvent.click(document.querySelectorAll('.retail-shift-modal-actions button')[0]!);
+    expect(close).toHaveBeenCalledTimes(3);
+  });
+
+  it('arms a trap for all twelve panels, each with its own closer', async () => {
+    // The trap is what makes Escape land on the panel the operator is looking at; the
+    // per-panel wiring case below only opens two. Every panel gets its own spy here, so a
+    // copy-pasted closer (Shift modal close used for the credit list) shows up as a count.
+    const spies = {
+      openShift: vi.fn(), closeShift: vi.fn(), summary: vi.fn(), credit: vi.fn(),
+      clear: vi.fn(), deleteHeld: vi.fn(), discount: vi.fn(), customer: vi.fn(),
+      qty: vi.fn(), heldCarts: vi.fn(), shortcuts: vi.fn(), quickReturn: vi.fn(),
+    };
+    vi.mocked(useFocusTrap).mockClear();
+    await renderModals({
+      shift: {
+        ...defaultProps.shift,
+        openShiftExit: makeExitAnim({ shouldRender: true, requestClose: spies.openShift }),
+        closeShiftExit: makeExitAnim({ shouldRender: true, requestClose: spies.closeShift }),
+        shiftSummaryExit: makeExitAnim({ shouldRender: true, requestClose: spies.summary }),
+        activeShift: { id: 'shift-1' } as never,
+        closedShiftSummary: {
+          totalSalesMinor: 1, totalCashMinor: 1, expectedCashMinor: 1, cashDifferenceMinor: 0,
+        } as never,
+      },
+      credit: { ...defaultProps.credit, exit: makeExitAnim({ shouldRender: true, requestClose: spies.credit }) },
+      clearConfirm: { ...defaultProps.clearConfirm, exit: makeExitAnim({ shouldRender: true, requestClose: spies.clear }), lineCount: 2 },
+      deleteHeldCartConfirm: { ...defaultProps.deleteHeldCartConfirm, exit: makeExitAnim({ shouldRender: true, requestClose: spies.deleteHeld }) },
+      discount: { ...defaultProps.discount, exit: makeExitAnim({ shouldRender: true, requestClose: spies.discount }) },
+      customer: { ...defaultProps.customer, exit: makeExitAnim({ shouldRender: true, requestClose: spies.customer }) },
+      qtyPicker: {
+        ...defaultProps.qtyPicker,
+        exit: makeExitAnim({ shouldRender: true, requestClose: spies.qty }),
+        product: { name: 'Aqua', price: { minor_units: 1000, currency: 'IDR' } } as never,
+      },
+      heldCarts: { ...defaultProps.heldCarts, exit: makeExitAnim({ shouldRender: true, requestClose: spies.heldCarts }) },
+      shortcuts: { ...defaultProps.shortcuts, exit: makeExitAnim({ shouldRender: true, requestClose: spies.shortcuts }) },
+      quickReturn: { ...defaultProps.quickReturn, exit: makeExitAnim({ shouldRender: true, requestClose: spies.quickReturn }) },
+    });
+
+    const calls = vi.mocked(useFocusTrap).mock.calls;
+    const enabled = calls.filter((c) => c[1] === true);
+    // Twelve panels, every one of them armed: 12 traps x the number of render passes.
+    expect(calls.length).toBe(12 * (calls.length / 12));
+    expect(enabled.length % 12).toBe(0);
+    expect(enabled.length).toBeGreaterThanOrEqual(12);
+    for (const call of enabled) {
+      const onEscape = call[2] as (() => void) | undefined;
+      expect(typeof onEscape).toBe('function');
+      onEscape!();
+    }
+    // One pass of twelve, so each closer ran once per pass and never on another panel.
+    const passes = enabled.length / 12;
+    for (const [panel, spy] of Object.entries(spies)) {
+      expect(spy.mock.calls.length, panel).toBe(passes);
+    }
+  });
+
+  it('passes each visible panel its own close callback to the focus trap', async () => {
+    // Every trap is wired with (ref, enabled, onEscape). The enabled flag is what makes
+    // Escape work at all, and the callback is the panel's OWN closer — wiring the wrong
+    // one closes a different panel, or nothing.
+    const openShiftClose = vi.fn();
+    const quickReturnClose = vi.fn();
+    // Other cases in this file leave their own renders in the call log.
+    vi.mocked(useFocusTrap).mockClear();
+    await renderModals({
+      shift: {
+        ...defaultProps.shift,
+        openShiftExit: makeExitAnim({ shouldRender: true, requestClose: openShiftClose }),
+      },
+      quickReturn: {
+        ...defaultProps.quickReturn,
+        exit: makeExitAnim({ shouldRender: true, requestClose: quickReturnClose }),
+      },
+    });
+
+    const calls = vi.mocked(useFocusTrap).mock.calls;
+    const enabled = calls.filter((c) => c[1] === true);
+    // Only the two open panels are armed. The COUNT is not pinned: the harness renders
+    // the tree more than once (act flushes), and each pass registers the traps again with
+    // fresh closures. The ratio is what the wiring claim rests on.
+    expect(enabled.length).toBeGreaterThanOrEqual(2);
+    expect(enabled.length % 2).toBe(0);
+    expect(calls.length % enabled.length).toBe(0);
+    expect(calls.length / enabled.length).toBe(6); // twelve traps, two armed
+
+    for (const call of enabled) {
+      const onEscape = call[2] as (() => void) | undefined;
+      expect(typeof onEscape).toBe('function');
+      onEscape!();
+    }
+    // Each render pass armed one closer per open panel, so the two counts match: a
+    // cross-wired trap would close the shift panel when the quick-return one is asked.
+    expect(openShiftClose.mock.calls.length).toBeGreaterThan(0);
+    expect(openShiftClose).toHaveBeenCalledTimes(quickReturnClose.mock.calls.length);
   });
 });

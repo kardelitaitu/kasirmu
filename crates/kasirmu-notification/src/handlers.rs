@@ -95,6 +95,28 @@ impl NotificationLimiter {
         }))
     }
 
+    /// Reserve one queue slot; `false` when the queue is full.
+    /// Explicit CAS loop: `fetch_update` is deprecated on the CI
+    /// toolchain and its replacement `try_update` postdates the
+    /// workspace MSRV.
+    fn try_reserve(&self) -> bool {
+        let mut queued = self.queued.load(Ordering::SeqCst);
+        loop {
+            if queued >= self.max_queued {
+                return false;
+            }
+            match self.queued.compare_exchange_weak(
+                queued,
+                queued + 1,
+                Ordering::SeqCst,
+                Ordering::SeqCst,
+            ) {
+                Ok(_) => return true,
+                Err(actual) => queued = actual,
+            }
+        }
+    }
+
     #[cfg(test)]
     fn queued_count(&self) -> usize {
         self.queued.load(Ordering::SeqCst)
@@ -173,12 +195,7 @@ where
         error!("notification dropped: no Tokio runtime on publisher thread");
         return false;
     }
-    let reserved = limiter
-        .queued
-        .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |queued| {
-            (queued < limiter.max_queued).then_some(queued + 1)
-        });
-    if reserved.is_err() {
+    if !limiter.try_reserve() {
         error!(
             cap = limiter.max_queued,
             "notification dropped: spawn queue full"

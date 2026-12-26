@@ -130,7 +130,16 @@ WORKFLOWS = ROOT / ".github" / "workflows"
 # exited 0. A field is unvalidated by definition until something reads it.
 GATE_FIELDS = frozenset({
     "id", "label", "status", "runners", "ci", "self_test", "budget_note",
-    "note", "_note", "_runner_note", "_parser_note",
+    "note", "_note", "_runner_note", "_parser_note", "hooks",
+})
+
+# Hook-entry vocabulary (de1fafc6e): per-gate hook metadata consumed by
+# scripts/dev/generate-hook-gates.py, which validates surface-specific key
+# sets fail-closed. This set is the union, so a misspelled hook key stops
+# here too instead of silently dropping a hook claim.
+HOOK_FIELDS = frozenset({
+    "surface", "section", "order", "folded_label", "mode",
+    "tier", "area", "label", "skip_label", "advisory",
 })
 
 # Statuses that spend gate budget. required-on-push blocks on push, so it counts:
@@ -248,7 +257,13 @@ def schema_findings(manifest: dict) -> list[str]:
         for key in sorted(set(gate.get("runners") or {}) - RUNNER_FIELDS):
             out.append("%s: unknown runners.* key %r" % (gid, key))
         for key in sorted(set(gate.get("ci") or {}) - CI_FIELDS):
-            out.append("%s: unknown ci.* key %r" % (gid, key))
+            out.append(f"{gid}: unknown ci.* key {key!r}")
+        for hook in gate.get("hooks") or []:
+            if not isinstance(hook, dict):
+                out.append(f"{gid}: hooks entry is not an object: {hook!r}")
+                continue
+            for key in sorted(set(hook) - HOOK_FIELDS):
+                out.append(f"{gid}: unknown hooks.* key {key!r}")
     return out
 
 
@@ -515,6 +530,13 @@ def _self_test() -> int:
          {"id": "g", "label": "G", "status": "required", "runners": {"check.shh": ["x"]}}, 1),
         ("ci.steps is a known key, not a typo of ci.step",
          {"id": "g", "label": "G", "status": "required", "ci": {"workflow": "w", "job": "j", "steps": []}}, 0),
+        ("hooks is a known key with a graded sub-vocabulary",
+         {"id": "g", "label": "G", "status": "required",
+          "hooks": [{"surface": "pre-push", "tier": 0, "area": "static",
+                     "order": 1, "label": "x"}]}, 0),
+        ("an unknown hooks.* key is a finding",
+         {"id": "g", "label": "G", "status": "required",
+          "hooks": [{"surface": "pre-push", "ordre": 1}]}, 1),
         ("budget_note is a known key, read by the budget axis",
          {"id": "g", "label": "G", "status": "required",
           "budget_note": "net-new: a reason long enough to review"}, 0),

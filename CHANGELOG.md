@@ -42,6 +42,12 @@ this project adheres to [Semantic Versioning](https://semver.org/).
 > dated entries that mention `docs/releases/release-process.md` are release-time records left as
 > written. Re-base a pointer by prepending `records/` when a file must resolve.
 
+## [0.0.44] — 2026-12-26
+
+Release notes: see docs/records/releases/CHANGELOG-0.0.44.md (reviewed before tagging).
+
+---
+
 ## [0.0.43] — 2026-12-22
 
 - **Docs correction (2026-12-25):** earlier entries' "FIFO oldest-credit" / "FIFO refund reversal" phrasing (0.0.12 and the ADR-19 entry) is superseded by the ratified split credit rule: full refunds and pending-sale voids restore forward, oldest deduction first; partial refunds credit in reverse, most recent deduction first, offset by units already credited so a sequence of partials telescopes to the full per-location credit. No behaviour changed; the code (`crates/kasirmu-core/src/db/refunds/credit.rs`) already implemented the split rule. See ADR-19 §5.3 as corrected.

@@ -1,7 +1,6 @@
 import { useState, useEffect, useCallback } from 'react';
 import { useLocalization } from '@fluent/react';
 import { useToast } from '@/components/Toast';
-import { getKeyRotationInfo } from '@/api/security';
 
 const ROTATION_DAYS = 90;
 const STORAGE_KEY = 'oz-key-created-at';
@@ -17,22 +16,12 @@ export function setLocalCreatedAt(iso: string) {
 }
 
 /**
- * Get the key age in days, trying the backend first and falling back
- * to localStorage. Returns null if not tracked.
+ * Get the key age in days from localStorage. Returns null if not tracked.
+ * The unscoped backend read was deleted in the Wave 5 census; the scoped
+ * door requires security:manage and this reminder mounts outside the
+ * workspace provider, so it keeps the local cache it always fell back to.
  */
 export async function getKeyAgeDays(): Promise<number | null> {
-  try {
-    const status = await getKeyRotationInfo();
-    // Sync localStorage cache from authoritative backend value
-    if (status.created_at) {
-      setLocalCreatedAt(status.created_at);
-    }
-    if (status.age_days !== null) {
-      return status.age_days;
-    }
-  } catch {
-    // Backend unavailable — fall through to localStorage
-  }
 
   const stored = getLocalCreatedAt();
   if (!stored) return null;

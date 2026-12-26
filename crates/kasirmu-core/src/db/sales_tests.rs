@@ -414,7 +414,7 @@ fn create_sale_rejects_negative_line_tax_amount() {
 fn list_sales_empty_db() {
     let conn = fresh();
     let sales = store(&conn).list_sales().unwrap();
-    assert!(sales.is_empty());
+    assert_eq!(sales, []);
 }
 
 #[test]
@@ -437,7 +437,7 @@ fn list_sales_returns_all() {
     assert_eq!(sales[0].id, sale2.id);
     assert_eq!(sales[1].id, sale.id);
     // Lines should be empty (not loaded).
-    assert!(sales[0].lines.is_empty());
+    assert_eq!(sales[0].lines, []);
 }
 
 #[test]
@@ -458,7 +458,7 @@ fn update_sale_status_active() {
         .update_sale_status(&sale.id, SaleStatus::Active)
         .unwrap();
     assert_eq!(updated.status, SaleStatus::Active);
-    assert!(!updated.updated_at.is_empty());
+    assert_ne!(updated.updated_at, "");
 }
 
 #[test]
@@ -593,7 +593,7 @@ fn hold_cart_creates_and_list() {
     let id = s
         .hold_cart("Cart 1", r#"{"items":[]}"#, 0, 0, "USD", "hold", None, None)
         .unwrap();
-    assert!(!id.is_empty());
+    assert_ne!(id, "");
 
     let carts = s.list_held_carts().unwrap();
     assert_eq!(carts.len(), 1);
@@ -680,7 +680,7 @@ fn get_held_cart_found() {
     assert_eq!(full.item_count, 3);
     assert_eq!(full.total_minor, 1500);
     assert_eq!(full.currency, "EUR");
-    assert!(!full.created_at.is_empty());
+    assert_ne!(full.created_at, "");
 }
 
 #[test]
@@ -2390,7 +2390,7 @@ fn complete_sale_deduction_sufficient_stock_succeeds() {
 
     assert_eq!(result.sale_id, sale.id);
     assert_eq!(result.status, SaleStatus::Pending);
-    assert!(!result.deduct_tx_id.as_str().is_empty());
+    assert_ne!(result.deduct_tx_id.as_str(), "");
 
     // Verify the sale row exists and is completed.
     let loaded = s.get_sale(&sale.id).unwrap().unwrap();
@@ -3047,9 +3047,11 @@ fn complete_sale_deduction_rejects_overflowing_payment_split_sum() {
                 field, "payments",
                 "expected field 'payments', got '{field}'"
             );
+            // MONEY-BOUNDS: the i64::MAX leg is now refused by the amount
+            // ceiling before the sum is even attempted.
             assert!(
-                message.contains("overflow"),
-                "expected an overflow message, got: {message}"
+                message.contains("overflow") || message.contains("exceeds the maximum"),
+                "expected an overflow/ceiling message, got: {message}"
             );
         }
         other => panic!("overflowing split sum must not complete the sale, got: {other:?}"),
@@ -3414,10 +3416,12 @@ fn complete_sale_deduction_bom_quantity_overflow_returns_validation_error() {
 
     // Composite 'service' product with a BOM recipe: the composite does
     // not track inventory, so only the ingredient path runs.
-    let (_burger_id, bun_id) = seed_bom_composite(&conn, "BURGER", "BUN", 10, 3);
+    // MONEY-BOUNDS: keep the sale total (3 minor) under the amount ceiling
+    // so the BOM multiply is the refusal under test, not the ceiling.
+    let (_burger_id, bun_id) = seed_bom_composite(&conn, "BURGER", "BUN", 10, i64::MAX / 2);
 
-    // (i64::MAX / 2) * 3 overflows i64.
-    let sale = make_single_line_sale("BURGER", i64::MAX / 2, 1);
+    // 3 * (i64::MAX / 2) overflows i64.
+    let sale = make_single_line_sale("BURGER", 3, 1);
     let result = s.complete_sale_deduction(&sale, None, &[], "cashier-1", None);
 
     match result {
@@ -3456,10 +3460,11 @@ fn complete_sale_with_resolved_shortfalls_bom_quantity_overflow_returns_validati
     let conn = fresh();
     let s = store(&conn);
 
-    let (_burger_id, bun_id) = seed_bom_composite(&conn, "BURGER", "BUN", 10, 3);
+    let (_burger_id, bun_id) = seed_bom_composite(&conn, "BURGER", "BUN", 10, i64::MAX / 2);
 
-    // No resolutions: the non-resolution BOM path runs.
-    let sale = make_single_line_sale("BURGER", i64::MAX / 2, 1);
+    // No resolutions: the non-resolution BOM path runs. Sale total stays
+    // under the MONEY-BOUNDS ceiling; the BOM multiply overflows.
+    let sale = make_single_line_sale("BURGER", 3, 1);
     let result =
         s.complete_sale_with_resolved_shortfalls(&sale, None, &[], "cashier-1", None, &[], &[]);
 
@@ -3723,7 +3728,11 @@ fn checkout_stamps_estimate_note_when_the_client_claims_one() {
         )
         .unwrap();
     let parsed: serde_json::Value = serde_json::from_str(&note).unwrap();
-    assert_eq!(parsed["estimated"], true, "the claim is recorded");
+    assert_eq!(
+        parsed["estimated"].as_bool(),
+        Some(true),
+        "the claim is recorded"
+    );
     assert_eq!(
         parsed["computed_tax"], 70,
         "the tax is CORE's computed number, not a client string"
@@ -4483,7 +4492,7 @@ fn list_sales_for_customer_no_sales_returns_empty() {
     let (items, total) = store(&conn)
         .list_sales_for_customer("cust-ghost", 100, 0)
         .unwrap();
-    assert!(items.is_empty());
+    assert_eq!(items, []);
     assert_eq!(total, 0);
 }
 
@@ -4572,7 +4581,7 @@ fn resolve_best_tax_rates_returns_empty_when_no_rates_exist() {
     let rates = s.resolve_best_tax_rates_for_sku("TEST-SKU").unwrap();
 
     // Assert: Empty vector should be returned
-    assert!(rates.is_empty());
+    assert_eq!(rates, []);
 }
 
 #[test]
@@ -4681,7 +4690,7 @@ fn list_sales_by_user_filters_correctly() {
 
     // Filter by unknown user — should get 0.
     let unknown = s.list_sales_by_user("nobody").unwrap();
-    assert!(unknown.is_empty());
+    assert_eq!(unknown, []);
 }
 
 // ── CRM-06: lifetime spend projection maintained at completion ─
@@ -6909,5 +6918,39 @@ fn held_cart_db_failures_surface_as_db_errors() {
     assert!(
         matches!(err, CoreError::Db(_)),
         "delete_held_cart: got {err:?}"
+    );
+}
+
+// -- MONEY-BOUNDS: sane upper ceiling at sale ingest -----------------------
+
+#[test]
+fn money_ceiling_sale_total_above_ceiling_refused_boundary_accepted() {
+    // 1_000_000_000_000 minor units is the documented ceiling: Rp 1 trillion
+    // (IDR exponent 0) or USD 10 billion (exponent 2) for ONE sale.
+    let conn = fresh();
+    let s = store(&conn);
+    let mut sale = Sale::from_cart(&make_cart()).unwrap();
+    sale.total = price(1_000_000_000_001);
+    let err = s.create_sale(&sale).unwrap_err();
+    assert!(
+        matches!(err, CoreError::Validation { field, .. } if field == "total"),
+        "over-ceiling total must be a field-named Validation, got {err:?}"
+    );
+    sale.total = price(1_000_000_000_000);
+    s.create_sale(&sale).unwrap();
+}
+
+#[test]
+fn money_ceiling_unit_price_above_ceiling_refused() {
+    // A crafted line can carry a huge unit price under a small total; the
+    // unit price is what later qty multiplication and COGS read.
+    let conn = fresh();
+    let s = store(&conn);
+    let mut sale = Sale::from_cart(&make_cart()).unwrap();
+    sale.lines[0].unit_price = price(i64::MAX);
+    let err = s.create_sale(&sale).unwrap_err();
+    assert!(
+        matches!(err, CoreError::Validation { field, .. } if field == "unit_price"),
+        "over-ceiling unit price must be a field-named Validation, got {err:?}"
     );
 }

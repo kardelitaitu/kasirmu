@@ -465,7 +465,7 @@ impl AppState {
         tracing::info!(
             cache_healthy = cache.is_healthy(),
             ?db_path,
-            plugins_loaded = plugins.try_lock().map(|g| g.is_some()).unwrap_or(false),
+            plugins_loaded = plugins.try_lock().is_ok_and(|g| g.is_some()),
             "AppState initialised"
         );
 

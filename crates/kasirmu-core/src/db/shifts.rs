@@ -52,6 +52,19 @@ impl Store<'_> {
                 message: "opening_balance_minor must be ≥ 0".into(),
             });
         }
+        // MONEY-BOUNDS (Wave 7): ceiling twin of the sign guard — the
+        // counted opening float feeds the expected-cash fold at close, so
+        // an over-ceiling count poisons reconciliation the same way an
+        // over-ceiling sale does (see foundation::money::MAX_MINOR_UNITS).
+        if !foundation::money::minor_within_ceiling(opening_balance_minor) {
+            return Err(CoreError::Validation {
+                field: "opening_balance_minor",
+                message: format!(
+                    "opening_balance_minor {opening_balance_minor} exceeds the maximum of {} minor units",
+                    foundation::money::MAX_MINOR_UNITS
+                ),
+            });
+        }
 
         let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
         let id = uuid::Uuid::now_v7().to_string();
@@ -195,6 +208,17 @@ impl Store<'_> {
             return Err(CoreError::Validation {
                 field: "closing_balance_minor",
                 message: "closing_balance_minor must be ≥ 0".into(),
+            });
+        }
+        // MONEY-BOUNDS (Wave 7): ceiling twin of the sign guard above, and
+        // of open_shift — the two doors take the same counted quantity.
+        if !foundation::money::minor_within_ceiling(closing_balance_minor) {
+            return Err(CoreError::Validation {
+                field: "closing_balance_minor",
+                message: format!(
+                    "closing_balance_minor {closing_balance_minor} exceeds the maximum of {} minor units",
+                    foundation::money::MAX_MINOR_UNITS
+                ),
             });
         }
 
@@ -645,9 +669,18 @@ impl Store<'_> {
             params![user, start, end],
             |r| r.get(0),
         )?;
-        let cogs_minor = cogs_minor - refunded_cost_minor;
-        let net_revenue_minor = gross_revenue_minor - refunded_revenue_minor;
-        let gross_profit_minor = net_revenue_minor - cogs_minor;
+        // MONEY-BOUNDS: checked subtractions — each SQL SUM fits i64 on
+        // its own, but gross minus a (poisoned) negative refund total
+        // overflows; refuse rather than wrap net revenue/profit.
+        let sub = |a: i64, b: i64| -> Result<i64, CoreError> {
+            a.checked_sub(b).ok_or_else(|| CoreError::Validation {
+                field: "total_minor",
+                message: "shift report total overflow".into(),
+            })
+        };
+        let cogs_minor = sub(cogs_minor, refunded_cost_minor)?;
+        let net_revenue_minor = sub(gross_revenue_minor, refunded_revenue_minor)?;
+        let gross_profit_minor = sub(net_revenue_minor, cogs_minor)?;
         let gross_margin_percent = if net_revenue_minor > 0 {
             gross_profit_minor as f64 / net_revenue_minor as f64 * 100.0
         } else {

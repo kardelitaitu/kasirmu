@@ -78,16 +78,73 @@ fn test_token(state: &AppState, tenant_id: &str) -> String {
 }
 
 fn make_webp_body() -> Vec<u8> {
-    // Minimal valid WebP (RIFF + WEBP + 1px black VP8L)
-    // Length: 30 bytes total
-    let mut data = Vec::with_capacity(30);
+    // Minimal header-valid WebP: a 1x1 VP8L chunk. RIFF size is the file
+    // size minus 8; the VP8L chunk declares 5 payload bytes (the 0x2f
+    // signature plus the packed 14-bit width-1 / height-1 fields, both 0
+    // here), followed by the even-alignment pad byte.
+    let mut data = Vec::with_capacity(26);
     data.extend_from_slice(b"RIFF"); // 0-3
-    data.extend_from_slice(&22u32.to_le_bytes()); // 4-7: file size - 8
+    data.extend_from_slice(&18u32.to_le_bytes()); // 4-7: file size - 8
     data.extend_from_slice(b"WEBP"); // 8-11
     data.extend_from_slice(b"VP8L"); // 12-15: lossless chunk tag
-    data.extend_from_slice(&[0x2f, 0x00, 0x00, 0x00, 0x00]); // 16-20: chunk header + initial
-    data.push(0x00); // 21: padding
-    data.extend_from_slice(&[0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]);
+    data.extend_from_slice(&5u32.to_le_bytes()); // 16-19: chunk payload size
+    data.push(0x2f); // 20: VP8L signature
+    data.extend_from_slice(&0u32.to_le_bytes()); // 21-24: (1-1) | (1-1) << 14
+    data.push(0x00); // 25: pad to even chunk size
+    data
+}
+
+/// Wrap `chunks` (FourCC, payload) in a RIFF/WEBP container with correct
+/// RIFF and chunk sizes and even-alignment padding.
+fn webp_container(chunks: &[(&[u8; 4], Vec<u8>)]) -> Vec<u8> {
+    let mut data = Vec::new();
+    data.extend_from_slice(b"RIFF");
+    data.extend_from_slice(&0u32.to_le_bytes()); // patched below
+    data.extend_from_slice(b"WEBP");
+    for (tag, payload) in chunks {
+        data.extend_from_slice(*tag);
+        data.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+        data.extend_from_slice(payload);
+        if payload.len() % 2 == 1 {
+            data.push(0);
+        }
+    }
+    let riff_size = (data.len() - 8) as u32;
+    data[4..8].copy_from_slice(&riff_size.to_le_bytes());
+    data
+}
+
+/// A VP8 (lossy) header declaring `width`x`height`: 3-byte frame tag
+/// (keyframe, show_frame), the 9d 01 2a start code, then the two 14-bit
+/// dimension fields (scale bits zero).
+fn webp_vp8(width: u32, height: u32) -> Vec<u8> {
+    let mut payload = vec![0x10, 0x00, 0x00, 0x9d, 0x01, 0x2a];
+    payload.extend_from_slice(&((width & 0x3fff) as u16).to_le_bytes());
+    payload.extend_from_slice(&((height & 0x3fff) as u16).to_le_bytes());
+    webp_container(&[(b"VP8 ", payload)])
+}
+
+/// A VP8L (lossless) header declaring `width`x`height` (stored minus one
+/// in 14-bit fields after the 0x2f signature).
+fn webp_vp8l(width: u32, height: u32) -> Vec<u8> {
+    let packed = (width - 1) | ((height - 1) << 14);
+    let mut payload = vec![0x2f];
+    payload.extend_from_slice(&packed.to_le_bytes());
+    webp_container(&[(b"VP8L", payload)])
+}
+
+/// A VP8X (extended) header declaring a `width`x`height` canvas (stored
+/// minus one in 24-bit fields), followed by `inner` as the image chunk.
+fn webp_vp8x(width: u32, height: u32, inner: Vec<u8>) -> Vec<u8> {
+    let mut payload = vec![0x00, 0x00, 0x00, 0x00]; // flags + reserved
+    payload.extend_from_slice(&(width - 1).to_le_bytes()[..3]);
+    payload.extend_from_slice(&(height - 1).to_le_bytes()[..3]);
+    // `inner` is a whole container; lift its chunks (everything past the
+    // 12-byte RIFF/WEBP header) in after the VP8X chunk.
+    let mut data = webp_container(&[(b"VP8X", payload)]);
+    data.extend_from_slice(&inner[12..]);
+    let riff_size = (data.len() - 8) as u32;
+    data[4..8].copy_from_slice(&riff_size.to_le_bytes());
     data
 }
 
@@ -108,6 +165,18 @@ fn is_valid_hash16_accepts_correct_hash() {
     assert!(!is_valid_hash16("abcdef0123456789Z")); // 17 chars
     assert!(!is_valid_hash16("ABCDEF0123456789")); // uppercase
     assert!(!is_valid_hash16("abcdef012345678!")); // invalid char
+}
+
+#[test]
+fn frame_end_rejects_overflow_and_overrun() {
+    assert_eq!(frame_end(4, 10, 20), Some(14));
+    assert_eq!(frame_end(4, 17, 20), None, "frame past the body");
+    assert_eq!(
+        frame_end(usize::MAX - 1, 4, usize::MAX),
+        None,
+        "offset + frame_len must be checked, never wrap"
+    );
+    assert_eq!(frame_end(0, usize::MAX, usize::MAX), Some(usize::MAX));
 }
 
 #[test]
@@ -564,10 +633,14 @@ fn make_webp_bodies(n: usize, body_len: usize) -> Vec<Vec<u8>> {
     (0..n)
         .map(|i| {
             let mut b = make_webp_body();
-            b.resize(body_len.max(16), 0);
-            // Distinguish the bodies past the 16-byte WebP header, so the
-            // size is preserved and the hashes still differ.
-            b[12..16].copy_from_slice(&(i as u32).to_be_bytes());
+            b.resize(body_len.max(30), 0);
+            // Distinguish the bodies in the trailing bytes, past the WebP
+            // header, so the size is preserved and the hashes still differ
+            // without corrupting the chunk tag or dimension fields.
+            let end = b.len();
+            b[end - 4..].copy_from_slice(&(i as u32).to_be_bytes());
+            let riff_size = (b.len() - 8) as u32;
+            b[4..8].copy_from_slice(&riff_size.to_le_bytes());
             b
         })
         .collect()
@@ -991,6 +1064,75 @@ async fn spine_lookup_failure_fails_closed() {
     cleanup(&dir);
 }
 
+/// The missing-set endpoint must bound its candidate list: an unbounded
+/// `?hashes=` list turns one request into an unbounded set-difference
+/// query (and an unbounded response). The cap matches the image-push
+/// scheduler's largest batch knob (`OZ_IMG_PUSH_BATCH` max 1024), so a
+/// legitimate client can never trip it.
+#[tokio::test]
+async fn missing_rejects_more_than_the_hash_cap() {
+    let (state, dir, _scratch) = temp_image_dir();
+    let token = test_token(&state, "tenant-a");
+    let app = router(state);
+
+    let at_cap: Vec<String> = (0..1024).map(|i| format!("{i:016x}")).collect();
+    let resp = app
+        .clone()
+        .oneshot(image_req(
+            "GET",
+            &format!("/api/v1/images:missing?hashes={}", at_cap.join(",")),
+            &token,
+            Vec::new(),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK, "1024 hashes is at the cap");
+    assert_eq!(
+        body_json(resp).await["missing_hashes"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1024
+    );
+
+    let over_cap: Vec<String> = (0..1025).map(|i| format!("{i:016x}")).collect();
+    let resp = app
+        .oneshot(image_req(
+            "GET",
+            &format!("/api/v1/images:missing?hashes={}", over_cap.join(",")),
+            &token,
+            Vec::new(),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(
+        body_json(resp).await["error"],
+        "missing exceeds 1024 hashes"
+    );
+    cleanup(&dir);
+}
+
+/// A frame length prefix of `u32::MAX` must be one `rejected` result,
+/// never an overflowing `offset + frame_len` (which wraps on 32-bit
+/// targets and panics in debug builds).
+#[tokio::test]
+async fn batch_frame_length_u32_max_is_rejected_not_overflowing() {
+    let (state, dir, _scratch) = temp_image_dir();
+    let token = test_token(&state, "tenant-a");
+    let mut body = u32::MAX.to_be_bytes().to_vec();
+    body.extend_from_slice(b"abc");
+    let resp = router(state)
+        .oneshot(image_req("POST", "/api/v1/images", &token, body))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::CREATED);
+    let json = body_json(resp).await;
+    assert_eq!(json["results"].as_array().unwrap().len(), 1);
+    assert_eq!(json["results"][0]["status"], "rejected");
+    cleanup(&dir);
+}
+
 #[tokio::test]
 async fn missing_with_no_valid_hashes_is_bad_request() {
     let (state, dir, _scratch) = temp_image_dir();
@@ -1120,7 +1262,8 @@ async fn within_quota_upload_succeeds_and_is_counted() {
 
     // A different image may use the remaining headroom but not exceed it.
     let mut img2 = img.clone();
-    img2[16] ^= 0x01; // past the WebP header: still a valid body, new hash
+    let last = img2.len() - 1;
+    img2[last] ^= 0x01; // trailing pad byte: still a valid body, new hash
     let quota = img.len() as u64 + img2.len() as u64;
     let resp = put_image_with_quota(
         state.clone(),
@@ -1272,7 +1415,10 @@ async fn pg_backend_upload_fetch_quota_and_gc() {
     // `img.len()` bytes, so a DIFFERENT image cannot fit under a smaller cap
     // (re-sending the identical body would be a duplicate, correctly allowed).
     let mut img2 = img.clone();
-    img2[16] ^= 0x01;
+    // Byte 21 is the packed VP8L width-1 field: 1x1 -> 2x1 stays a
+    // bounded WebP with a different hash. (Byte 16 is the chunk size;
+    // flipping it makes the container malformed and the 400 wins.)
+    img2[21] ^= 0x01;
     let resp = put_image_with_quota(
         state.clone(),
         claims.clone(),
@@ -1323,4 +1469,202 @@ async fn pg_backend_upload_fetch_quota_and_gc() {
     drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     crate::pg::tests::drop_throwaway_db(&admin_pool, &db_name).await;
     cleanup(&dir);
+}
+
+// ── WebP dimension bounds (decompression-bomb refusal) ───────────────
+//
+// The client transcodes every product/avatar image to a 512 px longest
+// edge before upload, so a stored WebP declaring more than that on either
+// side was never produced by the pipeline: a few dozen bytes can declare
+// a 16383x16383 canvas that a tablet decoder would try to allocate
+// (~1 GiB of RGBA) on display. Every header kind that carries dimensions
+// (VP8 lossy, VP8L lossless, VP8X extended canvas — and the image chunk
+// inside a VP8X container, whose declared size must not exceed the
+// canvas) is refused at BOTH upload doors.
+
+#[tokio::test]
+async fn put_image_rejects_webp_declaring_huge_dimensions() {
+    let (state, dir, _scratch) = temp_image_dir();
+    let app = router(state.clone());
+    let token = test_token(&state, "tenant-a");
+    let bodies = [
+        ("vp8 lossy", webp_vp8(16383, 16383)),
+        ("vp8l lossless", webp_vp8l(16384, 16384)),
+        (
+            "vp8x canvas",
+            webp_vp8x(1_000_000, 1_000_000, webp_vp8l(1, 1)),
+        ),
+        (
+            "vp8x canvas small, inner frame huge",
+            webp_vp8x(512, 512, webp_vp8(16383, 16383)),
+        ),
+        ("one side over the ceiling", webp_vp8l(513, 1)),
+        ("other side over the ceiling", webp_vp8(1, 513)),
+    ];
+    for (name, body) in bodies {
+        let resp = app
+            .clone()
+            .oneshot(image_req("PUT", "/api/v1/images", &token, body))
+            .await
+            .unwrap();
+        assert_eq!(
+            resp.status(),
+            StatusCode::BAD_REQUEST,
+            "{name}: a WebP declaring dimensions past the 512 px pipeline              ceiling must be refused, not stored"
+        );
+    }
+    let stored = std::fs::read_dir(&dir).unwrap().count();
+    assert_eq!(stored, 0, "no refused body may reach the volume");
+    cleanup(&dir);
+}
+
+#[tokio::test]
+async fn put_image_accepts_webp_at_the_dimension_ceiling() {
+    // 512x512 is exactly what the transcode pipeline emits for a square
+    // source; the boundary itself must pass for every header kind.
+    let (state, dir, _scratch) = temp_image_dir();
+    let app = router(state.clone());
+    let token = test_token(&state, "tenant-a");
+    for body in [
+        webp_vp8(512, 512),
+        webp_vp8l(512, 512),
+        webp_vp8x(512, 512, webp_vp8(512, 512)),
+        webp_vp8x(512, 256, webp_vp8l(512, 256)),
+    ] {
+        let resp = app
+            .clone()
+            .oneshot(image_req("PUT", "/api/v1/images", &token, body))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::CREATED);
+    }
+    cleanup(&dir);
+}
+
+#[tokio::test]
+async fn batch_rejects_huge_dimension_frame_and_stores_the_rest() {
+    let (state, dir, _scratch) = temp_image_dir();
+    let app = router(state.clone());
+    let token = test_token(&state, "tenant-a");
+    let huge = webp_vp8l(16384, 16384);
+    let valid = make_webp_body();
+    let mut framed = Vec::new();
+    for img in [&huge, &valid] {
+        framed.extend_from_slice(&(img.len() as u32).to_be_bytes());
+        framed.extend_from_slice(img);
+    }
+    let resp = app
+        .oneshot(image_req("POST", "/api/v1/images", &token, framed))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::CREATED);
+    let json = body_json(resp).await;
+    assert_eq!(json["results"][0]["status"], "rejected");
+    assert!(json["results"][0]["hash"].is_null());
+    assert_eq!(json["results"][1]["status"], "stored");
+    cleanup(&dir);
+}
+
+// ── Legacy volume residue: serve-side gate + sweep ───────────────────
+
+/// Plant a legacy file directly on the volume (bypassing the upload
+/// doors, as a pre-dimension-gate store would hold it) plus its spine
+/// row, then fetch it through the router.
+async fn plant_and_fetch(body: &[u8]) -> (StatusCode, Vec<u8>) {
+    let (state, dir, _scratch) = temp_image_dir();
+    let hash = sha256_hex16(body);
+    std::fs::write(dir.join(format!("{hash}.webp")), body).unwrap();
+    {
+        let db = state.db.lock().await;
+        Store::new(&db)
+            .ref_image("tenant-a", &hash, body.len() as i64)
+            .unwrap();
+    }
+    let token = test_token(&state, "tenant-a");
+    let app = router(state);
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri(format!("/api/v1/images/{hash}"))
+                .header("authorization", format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = resp.status();
+    let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+    (status, bytes.to_vec())
+}
+
+#[tokio::test]
+async fn get_image_refuses_legacy_oversize_dimension_file() {
+    // 16384x16384 declared canvas, tiny body: the decompression bomb a
+    // pre-gate volume may still hold. Serve-side must refuse it, not
+    // redistribute it to a tablet decoder.
+    let (status, _) = plant_and_fetch(&webp_vp8l(16384, 16384)).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn get_image_refuses_legacy_oversize_byte_file() {
+    let mut body = make_webp_body();
+    body.resize(MAX_IMAGE_BYTES + 1, 0);
+    let (status, _) = plant_and_fetch(&body).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn get_image_refuses_hash_mismatched_file() {
+    // File content does not hash to its name: not the image the spine
+    // row describes, never serve it under that identity.
+    let (state, dir, _scratch) = temp_image_dir();
+    let hash = sha256_hex16(&make_webp_body());
+    std::fs::write(dir.join(format!("{hash}.webp")), webp_vp8l(2, 2)).unwrap();
+    {
+        let db = state.db.lock().await;
+        Store::new(&db).ref_image("tenant-a", &hash, 26).unwrap();
+    }
+    let token = test_token(&state, "tenant-a");
+    let resp = router(state)
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri(format!("/api/v1/images/{hash}"))
+                .header("authorization", format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+}
+
+#[test]
+fn audit_image_volume_reports_and_quarantines_oversize() {
+    let (dir, _scratch) = scratch_image_dir();
+    std::fs::create_dir_all(&dir).unwrap();
+    let good = make_webp_body();
+    let good_hash = sha256_hex16(&good);
+    std::fs::write(dir.join(format!("{good_hash}.webp")), &good).unwrap();
+    let bomb = webp_vp8l(16384, 16384);
+    let bomb_hash = sha256_hex16(&bomb);
+    std::fs::write(dir.join(format!("{bomb_hash}.webp")), &bomb).unwrap();
+    std::fs::write(dir.join("not-an-image.txt"), b"junk").unwrap();
+
+    let report = audit_image_volume(&dir, false);
+    assert_eq!(report.scanned, 2);
+    assert_eq!(report.ok, 1);
+    assert_eq!(report.refused, vec![bomb_hash.clone()]);
+    assert!(
+        dir.join(format!("{bomb_hash}.webp")).exists(),
+        "report mode moves nothing"
+    );
+
+    let report = audit_image_volume(&dir, true);
+    assert_eq!(report.quarantined, 1);
+    assert!(!dir.join(format!("{bomb_hash}.webp")).exists());
+    assert!(dir.join(format!("{bomb_hash}.webp.quarantine")).exists());
+    assert!(dir.join(format!("{good_hash}.webp")).exists());
 }

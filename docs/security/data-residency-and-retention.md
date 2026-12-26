@@ -69,8 +69,8 @@ Cloud Postgres (row-level-security enforced on all tenant-bearing tables —
   one narrow exception since `20260920_audit_retention.sql`: DELETE is allowed
   only while a `settings` row with key `audit.retention_sweep_active` exists,
   which `Store::sweep_audit_retention` writes around its own deletes
-  (`SWEEP_MARKER_KEY`, `crates/kasirmu-core/src/db/audit.rs:790`, inserted at :875-878
-  and removed at :928-930, both inside the one transaction the sweep opens). An auditor asking whether audit rows can be
+  (`SWEEP_MARKER_KEY`, `crates/kasirmu-core/src/db/audit.rs:805`, inserted at :890-894
+  and removed at :943-946, both inside the one transaction the sweep opens). An auditor asking whether audit rows can be
   deleted therefore gets a two-part answer: not by any ordinary path, and yes
   by the tier retention sweep, which announces itself in the same database.
 - **Ops**: `offline_queue`, `sent_reports`, `exchange_rates`,
@@ -96,7 +96,7 @@ counters/latencies, not user tracking, and the license server exposes no metrics
 (runbook §2) — precise about which process, because the deployed image answers `/metrics`
 anyway: Caddy routes it to `localhost:3099`, and that is `kasirmu-cloud`
 (`apps/unified/Caddyfile:110-112`, `apps/unified/supervisord.conf:3`,
-`apps/cloud-server/src/config.rs:440-442` — `OZ_API_PORT`, default `3099`). Since the M4
+`apps/cloud-server/src/config.rs:492-494` — `OZ_API_PORT`, default `3099`). Since the M4
 change (`eabf2e6e3`) that scrape is credential-gated too: `/metrics` requires
 `X-Admin-Key`, an unauthenticated request gets `401` (runbook §1), and the metrics carry
 no tenant label — so what leaves the process is readable only by an operator holding the
@@ -147,7 +147,7 @@ edit. Deferred as such — an unsigned local override would let a tenant extend 
 retention window their own compliance story depends on, which inverts the point.
 
 **Retained is not the same as visible.** The tier gate on reading the audit surface
-is Premium-or-above (`require_audit_tier`, `crates/kasirmu-bridge/src/audit.rs:270`), while the
+is Premium-or-above (`require_audit_tier`, `crates/kasirmu-bridge/src/audit.rs:297`), while the
 retention schedule sweeps Plus and Pro data too. So a Plus tenant's audit rows age
 out on a 90-day window that they cannot inspect. That is consistent with the box
 text as written — paid tiers *retain*, Premium and above *receive* the views — but

@@ -10,7 +10,7 @@
 //! product-variants / gift-cards / tax / history / branding / refunds /
 //! tables / inventory-counts / kds / offline / desktop-link /
 //! health / data / memo / kds-device / local-api / payables / email / security /
-//! terminals / license / workspaces).
+//! terminals / license / workspaces / updater).
 //! Every other command keeps
 //! dispatching through `generate_handler!` in `app_builder`.
 //!
@@ -151,12 +151,10 @@ pub(crate) const PILOT_COMMANDS: &[&str] = &[
     "set_credit_settings_scoped",
     "list_credit_sales_scoped",
     "settle_credit_scoped",
-    "get_hardware_settings",
     "get_hardware_settings_scoped",
     "set_hardware_settings_scoped",
     "get_user_preferences_scoped",
     "set_user_preferences_scoped",
-    "get_setting",
     "get_setting_scoped",
     "gateway_status",
     "set_setting_scoped",
@@ -280,7 +278,6 @@ pub(crate) const PILOT_COMMANDS: &[&str] = &[
     "bootstrap_owner",
     "void_sale_scoped",
     "open_product_images",
-    "read_scale_weight",
     "read_scale_weight_scoped",
     "list_scale_devices_scoped",
     "set_avatar_scoped",
@@ -436,6 +433,9 @@ pub(crate) const PILOT_COMMANDS: &[&str] = &[
     "list_workspace_screens",
     "list_all_workspaces_scoped",
     "resolve_boot_store",
+    "check_app_update",
+    "start_apk_download",
+    "prepare_and_launch_update",
 ];
 
 /// `kds:orders-changed` — bare KDS refetch signal (payload JSON `null`).
@@ -590,12 +590,10 @@ pub(crate) fn builder() -> tauri_specta::Builder<tauri::Wry> {
             commands::settings::set_credit_settings_scoped,
             commands::settings::list_credit_sales_scoped,
             commands::settings::settle_credit_scoped,
-            commands::settings::get_hardware_settings,
             commands::settings::get_hardware_settings_scoped,
             commands::settings::set_hardware_settings_scoped,
             commands::settings::get_user_preferences_scoped,
             commands::settings::set_user_preferences_scoped,
-            commands::settings::get_setting,
             commands::settings::get_setting_scoped,
             commands::settings::gateway_status,
             commands::settings::set_setting_scoped,
@@ -719,7 +717,6 @@ pub(crate) fn builder() -> tauri_specta::Builder<tauri::Wry> {
             commands::staff::bootstrap_owner,
             commands::void::void_sale_scoped,
             commands::browser::open_product_images,
-            commands::scale::read_scale_weight,
             commands::scale::read_scale_weight_scoped,
             commands::scale::list_scale_devices_scoped,
             commands::avatars::set_avatar_scoped,
@@ -875,11 +872,18 @@ pub(crate) fn builder() -> tauri_specta::Builder<tauri::Wry> {
             commands::workspaces::list_workspace_screens,
             commands::workspaces::list_all_workspaces_scoped,
             commands::workspaces::resolve_boot_store,
+            commands::updater::check_app_update,
+            commands::updater::start_apk_download,
+            commands::updater::prepare_and_launch_update,
         ])
         // ProcessRefundArgs is reachable from no registered command
         // (only the scoped twin is); typ-export it so ui/src/api/sales.ts
         // keeps the generated shape under its existing name.
         .typ::<kasirmu_bridge::refunds::ProcessRefundArgs>()
+        // DownloadProgressPayload rides the update-download-progress
+        // event, unreachable from any command; typ-export it so
+        // ui/src/api/updater.ts keeps the generated shape.
+        .typ::<commands::updater::DownloadProgressPayload>()
         .events(tauri_specta::collect_events![
             KdsOrdersChangedEvent,
             KdsCourseFiredEvent,
@@ -911,7 +915,7 @@ fn route_through_logged_invoke(generated: &str) -> Result<String, String> {
          // void + browser + scale + avatars + regional + bundles + features\n\
          // products-images + receipt-format + kds-routing + subscription + setup + product-variants\n\
          // gift-cards + tax + history + branding + refunds\n\
-         // tables + inventory-counts + kds + offline + desktop-link\n         // health + data + memo + kds-device + local-api + payables + email + security\n         // terminals + license + workspaces\n\
+         // tables + inventory-counts + kds + offline + desktop-link\n         // health + data + memo + kds-device + local-api + payables + email + security\n         // terminals + license + workspaces + updater\n\
          // (plan-specta-ipc-pilot) +\n\
          // KDS events. Calls route through loggedInvoke (ERR-06 + timeout), never raw invoke.\n",
     );

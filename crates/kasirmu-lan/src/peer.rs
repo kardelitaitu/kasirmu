@@ -17,6 +17,10 @@
 
 use super::*;
 
+/// One process-wide warning for an open v2 enrolment, so a busy LAN cannot
+/// flood the log with a line per accepted peer.
+static UNPINNED_PEER_WARNING: std::sync::Once = std::sync::Once::new();
+
 // ── Uplink identity binding (G2) ────────────────────────────────────
 
 /// Top-level fields by which an uplink event claims a terminal identity.
@@ -120,6 +124,61 @@ fn dispatch_uplink(
     }
 }
 
+/// Burst of uplink lines one peer may dispatch at once. A reconnecting
+/// terminal replaying queued KDS/table/CRDT mutations is bursty but human
+/// scale; 120 lines is far past any legitimate burst.
+const UPLINK_BURST: f64 = 120.0;
+/// Sustained uplink lines per second per peer after the burst. Every
+/// dispatched line costs a re-broadcast to all peers plus synchronous DB
+/// work in the handler, so an unbounded flood from one authenticated (or
+/// loopback) peer was a CPU/DB/amplification DoS against every terminal.
+const UPLINK_REFILL_PER_SEC: f64 = 20.0;
+
+/// Per-peer token bucket for incoming lines (phase 3).
+struct UplinkRateLimiter {
+    tokens: f64,
+    last: std::time::Instant,
+    dropped: u64,
+}
+
+impl UplinkRateLimiter {
+    fn new(now: std::time::Instant) -> Self {
+        Self {
+            tokens: UPLINK_BURST,
+            last: now,
+            dropped: 0,
+        }
+    }
+    /// Take one token if available at `now`.
+    fn allow_at(&mut self, now: std::time::Instant) -> bool {
+        let elapsed = now.saturating_duration_since(self.last).as_secs_f64();
+        self.tokens = (self.tokens + elapsed * UPLINK_REFILL_PER_SEC).min(UPLINK_BURST);
+        self.last = now;
+        if self.tokens >= 1.0 {
+            self.tokens -= 1.0;
+            true
+        } else {
+            self.dropped += 1;
+            false
+        }
+    }
+}
+
+/// One peer write with the send deadline applied. Every phase uses this:
+/// the uplink phase-3 loop had it, but replay (phase 2), the plain
+/// discovery response (phase 1) and the no-uplink phase-3 loop wrote
+/// unbounded, so a peer that stopped reading pinned its task and its
+/// connection slot forever on those paths.
+async fn send_line_timed(conn: &mut PeerTx, line: &str) -> std::io::Result<()> {
+    match tokio::time::timeout(PEER_SEND_TIMEOUT, conn.send_line(line)).await {
+        Ok(result) => result,
+        Err(_) => Err(std::io::Error::new(
+            std::io::ErrorKind::TimedOut,
+            "LAN peer stopped reading",
+        )),
+    }
+}
+
 /// A peer request for KDS discovery information.
 ///
 /// `want_queue` opts the response into a live `active_queue` snapshot
@@ -140,6 +199,25 @@ struct DiscoverMsg {
     device_id: Option<String>,
 }
 
+/// Fuzz seam for the private [`DiscoverMsg`] deserialization
+/// (tools/fuzz `lan_parse`): parse one wire line exactly as phase 1
+/// does — deserialize, require `op == "discover"`, normalise the
+/// subscription — and report `(want_queue, want_tables, subscription)`.
+/// `None` is every refusal phase 1 treats as "not a discover line".
+/// Doc-hidden and side-effect free; production code must use the
+/// peer handler, not this.
+#[doc(hidden)]
+pub fn fuzz_parse_discover_msg(
+    text: &str,
+) -> Option<(bool, bool, Option<crate::PeerSubscription>)> {
+    let d = serde_json::from_str::<DiscoverMsg>(text).ok()?;
+    if d.op != "discover" {
+        return None;
+    }
+    let subscription = subscription_from_discover(d.station_ids, d.device_id);
+    Some((d.want_queue, d.want_tables, subscription))
+}
+
 /// Build the subscription one `discover` line negotiates.
 ///
 /// An empty `device_id` spells "no identity" here exactly as it does
@@ -150,18 +228,40 @@ struct DiscoverMsg {
 /// empty-id peer would drain and fill. Normalising at this single
 /// ingestion point keeps the subscription, the identity binding and
 /// the replay key in agreement.
+/// Longest `device_id` that may bind an identity. Real ids are UUIDs or
+/// short terminal names; the id is cloned into replay-queue keys (one
+/// clone per buffered event in the eviction index) and written to logs,
+/// so an unbounded id from a 64 KiB discover line multiplies across the
+/// replay buffer.
+const MAX_DEVICE_ID_LEN: usize = 128;
+/// Most stations one subscription may name, and the longest station id.
+/// A kitchen has a handful of stations; the list is retained for the
+/// connection's life and compared against every KDS event.
+const MAX_STATION_IDS: usize = 64;
+const MAX_STATION_ID_LEN: usize = 128;
+
 fn subscription_from_discover(
     station_ids: Vec<String>,
     device_id: Option<String>,
 ) -> Option<PeerSubscription> {
-    kds_sync::subscription_from_wire(station_ids, device_id.filter(|id| !id.is_empty()))
+    // Oversized identity fields are refused, not truncated: truncation
+    // could collide two distinct devices onto one replay queue / uplink
+    // identity. An oversized device_id binds nothing (fail closed for
+    // identity claims); oversized station entries are dropped.
+    let device_id = device_id.filter(|id| !id.is_empty() && id.len() <= MAX_DEVICE_ID_LEN);
+    let station_ids: Vec<String> = station_ids
+        .into_iter()
+        .filter(|id| !id.is_empty() && id.len() <= MAX_STATION_ID_LEN)
+        .take(MAX_STATION_IDS)
+        .collect();
+    kds_sync::subscription_from_wire(station_ids, device_id)
 }
 
 // ── Peer handler ─────────────────────────────────────────────────────
 
 /// Read events from the broadcast channel and forward them to one peer.
 ///
-/// Phase 0 authenticates the noise-psk-v1 transport when a PSK is
+/// Phase 0 authenticates the noise-psk-v2 transport when a PSK is
 /// configured — the legacy cleartext `{"op":"hello","psk":...}` hello
 /// is refused (G2: the PSK must never cross the wire); loopback binds
 /// without a PSK keep the original passive-connect behavior. Phase 1
@@ -241,23 +341,26 @@ pub(crate) async fn handle_peer(
         offline_buffer,
         psk,
         None,
+        false,
         discovery_payload,
         kds_queue,
         table_provider,
         lease_provider,
         uplink_handler,
+        None,
+        None,
     )
     .await;
 }
 
 /// One accepted peer, from handshake through teardown, with optional v2 material.
 ///
-/// Eleven parameters, all of them values the accept loop already holds (the v2
-/// config is optional so a v1-only deployment passes None). Phase 0 negotiates
-/// the protocol version from the first selector byte: v2 is served only when
-/// psk_v2 is present, v1 is still served read-only for one release, and a v2
-/// selector on a server without v2 material is refused rather than answered
-/// with a weaker handshake.
+/// Phase 0 negotiates the protocol version from the first selector
+/// byte: only noise-psk-v2 is served (v1 was removed 2026-12-26), and
+/// only when psk_v2 material is present. `require_psk` closes the
+/// plain loopback door: when set, a peer is refused unless it
+/// completes the v2 handshake — including when no material could be
+/// provisioned, which fails closed instead of degrading to plain.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn handle_peer_with_auth(
     stream: TcpStream,
@@ -266,11 +369,14 @@ pub(crate) async fn handle_peer_with_auth(
     offline_buffer: OfflineReplayBuffer,
     psk: Option<Arc<String>>,
     psk_v2: Option<Arc<PskV2Config>>,
+    require_psk: bool,
     discovery_payload: Option<Arc<String>>,
     kds_queue: Option<KdsQueueProvider>,
     table_provider: Option<TableStateProvider>,
     lease_provider: Option<TableLeaseProvider>,
     uplink_handler: Option<UplinkHandler>,
+    handshake: Option<HandshakeSlot>,
+    enrolment_observer: Option<Arc<LanPeerEnrolmentObserver>>,
 ) {
     let timeout_dur = std::time::Duration::from_secs(PSK_HANDSHAKE_TIMEOUT_SECS);
     // Per-peer kds-sync subscription; None = receive everything
@@ -289,23 +395,21 @@ pub(crate) async fn handle_peer_with_auth(
     // Two readers must never cover one stream at once.
     let mut reader = BufReader::new(stream);
 
-    // Phase 0: authentication (only when a PSK is configured - the
-    // external-bind mode). Two versions exist on the wire:
-    //   0x01 = noise-psk-v1, READ-ONLY this release: still served so
-    //          in-field peers keep working, with a deprecation warning
-    //          logged on every use.
-    //   0x02 = noise-psk-v2: Argon2id PSK from a per-store salt plus a
-    //          per-device static key, with the version and salt bound
-    //          into the handshake prologue.
-    // A v1 peer is still served while this server holds v2 material (that
-    // is the one-release compatibility window), but nothing here can
-    // silently downgrade a v2 attempt: negotiate_version refuses a 0x02
-    // selector on a server without v2 material instead of answering it as
-    // v1, and the v2 initiator has no automatic v1 retry.
-    // '{' was the legacy-psk-v1 cleartext JSON hello; it is refused
-    // outright (G2), correct PSK or not, so the PSK can never be
-    // harvested off the wire from a downgraded peer.
-    let mut conn: PeerTx = if psk.is_some() || psk_v2.is_some() {
+    // Phase 0: authentication. Only noise-psk-v2 (0x02) is served:
+    // v1 (0x01, SHA-256 PSK derivation) was removed 2026-12-26 and is
+    // refused with an upgrade message, as is the legacy cleartext
+    // hello ('{'). Plain sessions exist only when the caller did not
+    // require a PSK; the desktop shell always requires one (it
+    // auto-provisions loopback material), so a plain session there is
+    // impossible even on 127.0.0.1.
+    let mut conn: PeerTx = if psk.is_some() || psk_v2.is_some() || require_psk {
+        if psk_v2.is_none() && require_psk {
+            tracing::error!(
+                peer = %peer_addr,
+                "LAN peer refused — PSK required but no noise-psk-v2 material is provisioned; failing closed rather than serving plain"
+            );
+            return;
+        }
         let mut sel = [0u8; 1];
         match tokio::time::timeout(timeout_dur, reader.read_exact(&mut sel)).await {
             Ok(Ok(_)) => {}
@@ -319,42 +423,6 @@ pub(crate) async fn handle_peer_with_auth(
             }
         }
         match negotiate_version(sel[0], psk_v2.is_some()) {
-            Some(PskVersion::V1) => {
-                let Some(expected_psk) = psk.as_ref() else {
-                    tracing::warn!(
-                        peer = %peer_addr,
-                        "LAN handshake rejected — peer asked for noise-psk-v1 but no v1 PSK is configured"
-                    );
-                    return;
-                };
-                tracing::warn!(
-                    peer = %peer_addr,
-                    "LAN peer authenticated with the DEPRECATED noise-psk-v1 handshake;                      it is read-only and will be removed next release — re-pair the device                      to move it to noise-psk-v2"
-                );
-                // The reader already owns this borrow of the stream: the
-                // selector read may have buffered message 1 (or more)
-                // into it, so the handshake must consume through the
-                // same reader to keep the frame sequence in wire order.
-                match tokio::time::timeout(
-                    timeout_dur,
-                    noise_handshake_responder(&mut reader, expected_psk),
-                )
-                .await
-                {
-                    Ok(Ok(state)) => {
-                        tracing::debug!(peer = %peer_addr, "LAN noise-psk-v1 handshake accepted (read-only)");
-                        PeerTx::new_noise(reader, state)
-                    }
-                    Ok(Err(e)) => {
-                        tracing::warn!(peer = %peer_addr, error = %e, "LAN noise-psk-v1 handshake rejected");
-                        return;
-                    }
-                    Err(_elapsed) => {
-                        tracing::warn!(peer = %peer_addr, "LAN noise-psk-v1 handshake timed out");
-                        return;
-                    }
-                }
-            }
             Some(PskVersion::V2) => {
                 let Some(cfg) = psk_v2.as_ref() else {
                     // Unreachable: negotiate_version only returns V2 when
@@ -372,14 +440,60 @@ pub(crate) async fn handle_peer_with_auth(
                 .await
                 {
                     Ok(Ok((state, remote))) => {
-                        if let Some(key) = remote {
-                            tracing::debug!(
+                        // Pin enrolment: report a first-seen unpinned
+                        // key BEFORE the pin refusal below, so a new
+                        // terminal can be approved from the pending
+                        // list without reopening enrolment. The
+                        // handshake has proved the key; nothing else
+                        // about the peer is trusted yet, and a refused
+                        // peer still gets no frame.
+                        if let (Some(observer), Some(key)) = (&enrolment_observer, &remote)
+                            && !cfg.is_pinned(key)
+                        {
+                            observer.observe(key, &peer_addr);
+                        }
+                        // Accepted-peer pinning (M6 residual): the handshake
+                        // proves the peer knows the passphrase and the salt; it
+                        // does not prove WHICH device it is. With a pin list, a
+                        // key that is not on it is refused here — before any
+                        // frame is exchanged.
+                        if !cfg.peer_key_allowed(remote.as_ref()) {
+                            tracing::warn!(
+                                peer = %peer_addr,
+                                remote_static = %remote.map(hex::encode).unwrap_or_else(|| "missing".to_string()),
+                                "LAN noise-psk-v2 peer static key is not pinned — refusing; add it to {}",
+                                PskV2Config::PINNED_PEERS_SETTING
+                            );
+                            return;
+                        }
+                        match remote {
+                            Some(key) if cfg.requires_pinning() => tracing::debug!(
                                 peer = %peer_addr,
                                 remote_static = %hex::encode(key),
-                                "LAN noise-psk-v2 handshake accepted (per-device static key)"
-                            );
-                        } else {
-                            tracing::debug!(peer = %peer_addr, "LAN noise-psk-v2 handshake accepted");
+                                "LAN noise-psk-v2 handshake accepted (pinned device key)"
+                            ),
+                            Some(key) => {
+                                // Enrolment is still open: the key is logged so
+                                // an operator can copy it into the pin list.
+                                UNPINNED_PEER_WARNING.call_once(|| {
+                                    tracing::warn!(
+                                        "LAN noise-psk-v2 has NO pinned peers: any holder of the \
+                                         passphrase AND the store salt can connect. Pin device keys in {} \
+                                         (each handshake logs its key below)",
+                                        PskV2Config::PINNED_PEERS_SETTING
+                                    );
+                                });
+                                tracing::info!(
+                                    peer = %peer_addr,
+                                    remote_static = %hex::encode(key),
+                                    "LAN noise-psk-v2 peer accepted while the pin list is empty — \
+                                     recorded as pending pin enrolment"
+                                );
+                            }
+                            None => tracing::debug!(
+                                peer = %peer_addr,
+                                "LAN noise-psk-v2 handshake accepted (no peer static key reported)"
+                            ),
                         }
                         PeerTx::new_noise(reader, state)
                     }
@@ -396,7 +510,12 @@ pub(crate) async fn handle_peer_with_auth(
                 }
             }
             None => {
-                if sel[0] == b'{' {
+                if sel[0] == NOISE_MAGIC_BYTE {
+                    tracing::warn!(
+                        peer = %peer_addr,
+                        "LAN handshake rejected — noise-psk-v1 was removed (weak SHA-256 PSK derivation); update the peer to a build that speaks noise-psk-v2 and re-pair it"
+                    );
+                } else if sel[0] == b'{' {
                     tracing::warn!(
                         peer = %peer_addr,
                         "LAN handshake rejected — legacy cleartext PSK hello is no longer accepted; use noise-psk-v2"
@@ -414,6 +533,12 @@ pub(crate) async fn handle_peer_with_auth(
     } else {
         PeerTx::Plain(reader)
     };
+
+    // Authentication is done (or this is a plain loopback session, which
+    // never handshakes): return the pre-auth permit so the handshake
+    // budget only ever counts sockets that have not yet proved the PSK.
+    // Every early return above drops it with the task instead.
+    drop(handshake);
 
     // Phase 1: Handle discovery request (if enabled). KDS devices send
     // `{"op":"discover"}` after connecting to learn the Restaurant POS
@@ -469,7 +594,7 @@ pub(crate) async fn handle_peer_with_auth(
                                     if matches!(sent, Ok(Ok(()))) {
                                         tracing::debug!(
                                             peer = %peer_addr,
-                                            "KDS discovery response sent (noise-psk-v1)"
+                                            "KDS discovery response sent (noise-psk-v2)"
                                         );
                                         answered = true;
                                     }
@@ -554,7 +679,17 @@ pub(crate) async fn handle_peer_with_auth(
                                 subscription.as_ref(),
                             );
                             let response = format!("{response}\n");
-                            if let Err(e) = stream.get_mut().write_all(response.as_bytes()).await {
+                            let sent = tokio::time::timeout(
+                                timeout_dur,
+                                stream.get_mut().write_all(response.as_bytes()),
+                            )
+                            .await;
+                            if let Err(e) = sent.unwrap_or_else(|_| {
+                                Err(std::io::Error::new(
+                                    std::io::ErrorKind::TimedOut,
+                                    "discovery response write timed out",
+                                ))
+                            }) {
                                 tracing::debug!(
                                     peer = %peer_addr,
                                     error = %e,
@@ -658,7 +793,7 @@ pub(crate) async fn handle_peer_with_auth(
         if !should_deliver(subscription.as_ref(), &event) {
             continue;
         }
-        if let Err(e) = conn.send_line(&event).await {
+        if let Err(e) = send_line_timed(&mut conn, &event).await {
             tracing::debug!(
                 peer = %peer_addr,
                 error = %e,
@@ -685,6 +820,7 @@ pub(crate) async fn handle_peer_with_auth(
     heartbeat.tick().await;
 
     if let Some(handler) = uplink_handler {
+        let mut uplink_limiter = UplinkRateLimiter::new(std::time::Instant::now());
         loop {
             tokio::select! {
                 biased;
@@ -698,14 +834,9 @@ pub(crate) async fn handle_peer_with_auth(
                             // A peer that stops reading must not pin this task (and
                             // its events) forever: the send has a deadline, and a
                             // missed deadline is treated exactly like a write error.
-                            match tokio::time::timeout(
-                                PEER_SEND_TIMEOUT,
-                                conn.send_line(&msg),
-                            )
-                            .await
-                            {
-                                Ok(Ok(())) => {}
-                                Ok(Err(e)) => {
+                            match send_line_timed(&mut conn, &msg).await {
+                                Ok(()) => {}
+                                Err(e) if e.kind() != std::io::ErrorKind::TimedOut => {
                                     tracing::debug!(
                                         peer = %peer_addr,
                                         error = %e,
@@ -749,6 +880,23 @@ pub(crate) async fn handle_peer_with_auth(
                 incoming_res = conn.read_line() => {
                     match incoming_res {
                         Ok(Some(line)) => {
+                            // Rate-limit every incoming line, not only
+                            // uplinks: decrypt/parse cost is paid either
+                            // way, and excess is dropped (not a
+                            // disconnect, which would force a reconnect
+                            // snapshot and amplify the flood).
+                            if !uplink_limiter.allow_at(std::time::Instant::now()) {
+                                if uplink_limiter.dropped == 1
+                                    || uplink_limiter.dropped.is_multiple_of(1000)
+                                {
+                                    tracing::warn!(
+                                        peer = %peer_addr,
+                                        dropped = uplink_limiter.dropped,
+                                        "LAN peer uplink rate limit exceeded — dropping excess lines"
+                                    );
+                                }
+                                continue;
+                            }
                             let trimmed = line.trim();
                             if is_uplink_line(trimmed) {
                                 dispatch_uplink(
@@ -773,13 +921,8 @@ pub(crate) async fn handle_peer_with_auth(
                 _ = heartbeat.tick() => {
                     // The heartbeat is a write like any other: a peer that stopped
                     // reading must not pin this task on an otherwise idle link.
-                    match tokio::time::timeout(
-                        PEER_SEND_TIMEOUT,
-                        conn.send_line("{\"type\":\"ping\"}"),
-                    )
-                    .await
-                    {
-                        Ok(Err(e)) => {
+                    match send_line_timed(&mut conn, "{\"type\":\"ping\"}").await {
+                        Err(e) if e.kind() != std::io::ErrorKind::TimedOut => {
                             tracing::debug!(
                                 peer = %peer_addr,
                                 error = %e,
@@ -795,7 +938,7 @@ pub(crate) async fn handle_peer_with_auth(
                             );
                             return;
                         }
-                        Ok(Ok(())) => {}
+                        Ok(()) => {}
                     }
                 }
             }
@@ -811,7 +954,7 @@ pub(crate) async fn handle_peer_with_auth(
                             if !should_deliver(subscription.as_ref(), &msg) {
                                 continue;
                             }
-                            if let Err(e) = conn.send_line(&msg).await {
+                            if let Err(e) = send_line_timed(&mut conn, &msg).await {
                                 tracing::debug!(
                                     peer = %peer_addr,
                                     error = %e,
@@ -839,7 +982,7 @@ pub(crate) async fn handle_peer_with_auth(
                 }
 
                 _ = heartbeat.tick() => {
-                    if let Err(e) = conn.send_line("{\"type\":\"ping\"}").await {
+                    if let Err(e) = send_line_timed(&mut conn, "{\"type\":\"ping\"}").await {
                         tracing::debug!(
                             peer = %peer_addr,
                             error = %e,

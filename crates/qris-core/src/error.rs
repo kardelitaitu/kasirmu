@@ -14,6 +14,17 @@ pub enum QrisError {
         got: usize,
     },
 
+    /// The whole payload exceeds the total-size cap; refused before any
+    /// CRC or TLV work, so a crafted oversize string cannot buy
+    /// unbounded parsing from a caller that hands us untrusted text.
+    #[error("payload too long: at most {max} bytes, got {got}")]
+    TooLong {
+        /// The total-size cap in bytes.
+        max: usize,
+        /// The payload's length in bytes.
+        got: usize,
+    },
+
     /// A TLV field has a non-numeric or out-of-range length specifier.
     #[error("tag {tag:02} has an invalid length field: {reason}")]
     BadLength {

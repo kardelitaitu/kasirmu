@@ -1,7 +1,7 @@
 {
  "_generated_by": "scripts/dev/generate-docs-index.mjs",
  "_note": "GENERATED — never hand-edit. Regenerate: node scripts/dev/generate-docs-index.mjs",
- "count": 1036,
+ "count": 1039,
  "docs": [
   {
    "path": "docs/README.md",
@@ -2601,7 +2601,7 @@
    "path": "docs/decisions/2026-12-26-adr85-lan-trust-model.md",
    "class": "claims",
    "title": "ADR-85: LAN trust model",
-   "lines": 88,
+   "lines": 110,
    "headings": [
     "ADR-85: LAN trust model",
     "1. Context",
@@ -2609,7 +2609,7 @@
     "3. Consequences",
     "4. Open questions"
    ],
-   "keywords": "asserted bound boundary broadcast byte cannot capped claim crates credential derivation device handshake holder identity kasirmu key leases network noise passphrase peer pencabutan psk refused revocation rotation ruling secret settings shop static terminal"
+   "keywords": "asserted auto bound boundary broadcast cannot claim crates credential derivation device events handshake holder identity key loopback material noise passphrase peer pencabutan plain psk refused revocation ruling sealed settings shop still terminal v1 v2"
   },
   {
    "path": "docs/decisions/2026-12-26-adr86-tls-transport-policy.md",
@@ -2729,7 +2729,7 @@
    "path": "docs/guides/developer/QUICKSTART.md",
    "class": "claims",
    "title": "Quickstart",
-   "lines": 380,
+   "lines": 388,
    "headings": [
     "Quickstart",
     "Prerequisites",
@@ -2751,7 +2751,7 @@
     "Drift guard reports findings on day 1",
     "Where to go next"
    ],
-   "keywords": "agents any app below cli clippy command crates every feature features file files fmt gate git grep job name never node pre push red release rust staged step targets v2 v26 warning workspace yml",
+   "keywords": "agents any app below cli clippy command crates every feature features file files fmt gate grep hook job name never node pre push red release rust staged step targets v2 v26 warning workspace yml",
    "audited": "2026-12-09"
   },
   {
@@ -2780,22 +2780,22 @@
    "path": "docs/guides/developer/api-reference.md",
    "class": "claims",
    "title": "API Reference — kasir.mu",
-   "lines": 1070,
+   "lines": 1065,
    "headings": [
     "API Reference — kasir.mu",
     "commands::analytics (7)",
     "commands::audit (8)",
     "commands::auth (13)",
     "commands::avatars (3)",
-    "commands::branding (7)",
+    "commands::branding (6)",
     "commands::browser (2)",
     "commands::bundles (6)",
-    "commands::categories (5)",
+    "commands::categories (4)",
     "commands::currencies (6)",
     "commands::customers (7)",
     "commands::data (10)",
-    "commands::edc (11)",
-    "commands::email (4)",
+    "commands::edc (10)",
+    "commands::email (3)",
     "commands::exchangerates (5)",
     "commands::features (4)",
     "commands::fiscal (7)",
@@ -2809,8 +2809,9 @@
     "commands::kds (9)",
     "commands::kdsdevice (6)",
     "commands::kdsrouting (3)",
+    "commands::lanpeers (3)",
     "commands::legalentities (4)",
-    "commands::license (17)",
+    "commands::license (14)",
     "commands::localapi (6)",
     "commands::localpayment (6)",
     "commands::loyalty (8)",
@@ -2829,9 +2830,9 @@
     "commands::receiptformat (3)",
     "commands::regional (3)",
     "commands::reports (25)",
-    "commands::scale (3)",
-    "commands::security (3)",
-    "commands::settings (20)",
+    "commands::scale (2)",
+    "commands::security (2)",
+    "commands::settings (18)",
     "commands::setup (5)",
     "commands::shifts (8)",
     "commands::staff (16)",
@@ -2852,7 +2853,7 @@
     "Retired by a rename, with no unscoped twin (3 names)",
     "Defined but in no handler (3 names)"
    ],
-   "keywords": "active adr apps bindings both cancel card cart cashier check count create current delete desktop device dinamis entity every export generate gift items jeda karyawan kategori key kuota langganan lanjutkan legal licence line lines lisensi listed local lokasi loyalitas module name number open opname order pajak pause payment pelanggan pembayaran pengguna penjualan primary print produk profile quota rate read receipt record registered resolved resume retur return row sale scoped sections session set sinkronisasi specta src status stock stok store struk summary surface table tablet tauri tenant token toko transfer update user variant workspace write",
+   "keywords": "active adr apps bindings both cancel card cart cashier check count create delete desktop device dinamis entity every export generate gift items jeda karyawan kategori key kuota langganan lanjutkan legal licence line lines lisensi listed local lokasi loyalitas module name number open opname order pajak pause payment pelanggan pembayaran pending pengguna penjualan primary print produk profile quota rate read receipt record registered resolved resume retur return row sale scoped sections session set sinkronisasi specta src status stock stok store struk summary surface table tablet tauri tenant token toko transfer update user variant workspace write",
    "audited": "2026-10-11"
   },
   {
@@ -3225,7 +3226,7 @@
     "Step 3: Create Play Store Release Submission",
     "🚀 3. CI/CD Automated Store Build Workflows"
    ],
-   "keywords": "aab adr apk artifact bak bundle cashier cli click complete conf dev file github ios json kasir keystore live main mobile msi name never output policy pos produk push retired runs sideload sideloading tauri toko upload version yml",
+   "keywords": "aab adr apk artifact bak bundle cashier cli click complete conf dev file github ios json kasir keystore live main mobile msi name never output package pos produk push retired runs sideload sideloading tauri toko upload version yml",
    "audited": "2026-12-08"
   },
   {
@@ -3822,7 +3823,7 @@
    "path": "docs/operations/agent-gates.md",
    "class": "claims",
    "title": "Agent Ops Handbook",
-   "lines": 3583,
+   "lines": 3584,
    "headings": [
     "Agent Ops Handbook",
     "Which section to read when a gate surprises you",
@@ -3958,7 +3959,7 @@
    "path": "docs/operations/ci-pipeline.md",
    "class": "claims",
    "title": "CI Pipeline Documentation",
-   "lines": 565,
+   "lines": 570,
    "headings": [
     "CI Pipeline Documentation",
     "Job Matrix",
@@ -3974,14 +3975,14 @@
     "Retiring a gate",
     "Removing a gate"
    ],
-   "keywords": "added advisory android audit bak bindings block blocking build cargo checker cli clippy comment coverage deploy dev dispatch dmg docker drift every fails file fmt ftl github guard ipc json key kuota list live main manifest migration needs never nextest northflank note nothing opname parity path push quota read records release required restored retired row run rust self shell specta static step still stock stok tag test typecheck updater v0 verify website yml",
+   "keywords": "added advisory android audit bak bindings block blocking build cargo checker cli clippy comment coverage deploy dev dispatch dmg docker drift every fails file fmt ftl github guard ipc json key kuota list live main manifest migration needs never nextest nightly northflank nothing opname parity path push quota read records release required restored retired row run rust self shell specta static step still stock stok tag test typecheck updater v0 verify website yml",
    "audited": "2026-12-20"
   },
   {
    "path": "docs/operations/docker-deployment.md",
    "class": "claims",
    "title": "Docker Deployment Guide — Full-Stack kasir.mu",
-   "lines": 634,
+   "lines": 674,
    "headings": [
     "Docker Deployment Guide — Full-Stack kasir.mu",
     "Architecture Overview",
@@ -3994,6 +3995,7 @@
     "Reverse Proxy & TLS (Caddy)",
     "1. Bind the app ports to localhost only",
     "2. Start Caddy",
+    "Edge limits and client-IP trust",
     "3. Point clients at the HTTPS base URL",
     "Environment Variables Reference",
     "Required in Production",
@@ -4019,7 +4021,7 @@
     "Security Notes",
     "Related"
    ],
-   "keywords": "adr any api apply auth both cadangan cashier closed cloud compose config connect container data database default depends directory embedded endpoint env fails fast file flag generate health healthy host kasirmu licence lisensi migrate missing msys name network never open ops ozpos parse password pengguna plan pocketbase pos private project read schema secret server services set signing sinkronisasi src string sync test time tmp unset user v1 var variable waits yml",
+   "keywords": "adr any api apply auth binary both cadangan cashier closed cloud compose config container data database default directory endpoint env example fails fast file flag generate health healthy host kasirmu licence lisensi migrate min missing msys name needs network never open ops ozpos parse password pengguna plan pocketbase pos private project published rate read schema secret server set signing sinkronisasi src sync time tmp unset user v1 var variable yml",
    "audited": "2026-10-11"
   },
   {
@@ -4105,6 +4107,22 @@
    ],
    "keywords": "adb android app array cannot command empty entries error gate key last log message name parity pengguna records route sections session settings shell since src start tablet tauri tool topology user walk without",
    "audited": "2026-12-08"
+  },
+  {
+   "path": "docs/operations/lan-noise-pinning.md",
+   "class": "claims",
+   "title": "LAN peer pinning (noise-psk-v2)",
+   "lines": 71,
+   "headings": [
+    "LAN peer pinning (noise-psk-v2)",
+    "The setting",
+    "Two states",
+    "How to pin",
+    "What this does not do yet",
+    "Related code"
+   ],
+   "keywords": "accepted announces any applies array byte closed crates desktop device empty enrolment every handshake hex holding json kasirmu key list log open passphrase pinned public read salt server src static store toko v1 value",
+   "audited": "2026-12-26"
   },
   {
    "path": "docs/operations/matrix-timing.md",
@@ -4403,7 +4421,7 @@
    "path": "docs/plans/_active/plan-docs-system-and-budget.md",
    "class": "in-flight",
    "title": "docs/plans/active/plan-docs-system-and-budget.md — make docs/ a system, not a pile",
-   "lines": 1509,
+   "lines": 1512,
    "headings": [
     "docs/plans/active/plan-docs-system-and-budget.md — make docs/ a system, not a pile",
     "0. Scope card",
@@ -4443,7 +4461,7 @@
    "path": "docs/plans/_active/plan-january-2027-successor.md",
    "class": "in-flight",
    "title": "Plan: January 2027 successor — freeze closed, PP 33/2026 first, Wave 3, ARCH-01",
-   "lines": 167,
+   "lines": 172,
    "headings": [
     "Plan: January 2027 successor — freeze closed, PP 33/2026 first, Wave 3, ARCH-01",
     "1. The freeze is over",
@@ -4454,14 +4472,14 @@
     "6. Carried criteria and open items",
     "7. What this plan does not decide"
    ],
-   "keywords": "acceptance adr close consent floor jan paths purge quiet recorded refund retur run schema slices specta tenant tree v0 work",
+   "keywords": "adr close consent coverage floor jan paths purge quiet recorded refund retur run schema slices specta tenant tree v0 work",
    "token": "plan"
   },
   {
    "path": "docs/plans/_active/plan-security-remediation-0.0.43.md",
    "class": "in-flight",
    "title": "Plan - Security remediation for the 2026-12-26 audit",
-   "lines": 171,
+   "lines": 196,
    "headings": [
     "Plan - Security remediation for the 2026-12-26 audit",
     "1. Operating rules",
@@ -4473,7 +4491,7 @@
     "7. External red observed during acceptance (not this plan's item) — RESOLVED 2026-12-26",
     "8. Addendum 2026-12-26 — the red POS suite, closed"
    ],
-   "keywords": "api bridge cashier device discount diskon every kasir kasirmu key kuota landed medium penjualan plugin quota sale scope src still test v1 v2 wave",
+   "keywords": "api bridge cashier discount diskon every image kasir kasirmu key kuota landed medium penjualan plugin quota row sale scope src test token v1 v2",
    "token": "plan"
   },
   {
@@ -4495,7 +4513,7 @@
    "path": "docs/plans/_active/todo-audit-and-analytics-deferred-index.md",
    "class": "in-flight",
    "title": "Deferred items index — analytics and UI surfaces pending a human look",
-   "lines": 1938,
+   "lines": 1961,
    "headings": [
     "Deferred items index — analytics and UI surfaces pending a human look",
     "Completed (no longer open)",
@@ -4653,7 +4671,7 @@
     "50. Coverage floors decision brief (2026-12-26, doc-audit)",
     "51. Specta registry + coverage floors after 2026-12-26 landings — correction forward; §49/§50 stand as dated records"
    ],
-   "keywords": "bindings both bridge cabang cadangan call core crates dmg every files grep jeda karyawan kasirmu kategori lane lanjutkan licence lisensi loyalitas never opname outlet pajak pause pelanggan produk question rather refund resume retur rule stok toko tsx v2 v7 verify",
+   "keywords": "bindings both bridge cabang cadangan call core crates dmg every files grep jeda json karyawan kasirmu kategori lane lanjutkan licence lisensi loyalitas never opname outlet pajak pause pelanggan produk rather refund resume retur rule stok toko tsx v2 v7 verify",
    "audited": "2026-10-11",
    "token": "todo"
   },
@@ -4727,7 +4745,7 @@
     "Recommended defaults",
     "Counting"
    ],
-   "keywords": "already amplop bundle cli closed cloud day envelope kuota money payments pembayaran penjualan pin quota report reprint round sale tenant tender unique",
+   "keywords": "already amplop bundle cli closed cloud day envelope money payments pembayaran penjualan pin report reprint round sale tenant tender unique",
    "token": "todo"
   },
   {
@@ -5126,6 +5144,23 @@
    ],
    "keywords": "boot both candidate crypto every fallback kasirmu keychain lanjutkan legacy master must read resume row security static test v1",
    "audited": "2026-10-11",
+   "token": "done-plan"
+  },
+  {
+   "path": "docs/plans/_done/done-plan-coverage-completeness.md",
+   "class": "in-flight",
+   "title": "Plan: Coverage completeness, floors and fresh canonical baseline",
+   "lines": 136,
+   "headings": [
+    "Plan: Coverage completeness, floors and fresh canonical baseline",
+    "Origin",
+    "Phases and what landed",
+    "Phase 0 details — fresh canonical baseline",
+    "Acceptance evidence (2026-12-26)",
+    "Caveats recorded with the measurement",
+    "Follow-ups (outside this plan)"
+   ],
+   "keywords": "both branches cabang crate denominators identical json kasirmu lines measured outlet pair passed run rust snapshot specta test v8 workspace",
    "token": "done-plan"
   },
   {
@@ -6458,7 +6493,7 @@
    "path": "docs/records/README.md",
    "class": "generated",
    "title": "Engineering Records",
-   "lines": 869,
+   "lines": 870,
    "headings": [
     "Engineering Records",
     "Architectural Decision Records (docs/decisions/)",
@@ -16413,6 +16448,46 @@
    "audited": "2026-09-29"
   },
   {
+   "path": "docs/records/campaigns/testing-coverage-campaign-2026-12-26.md",
+   "class": "records",
+   "title": "Testing lane — the coverage campaign of 2026-12-25/26",
+   "lines": 2298,
+   "headings": [
+    "Testing lane — the coverage campaign of 2026-12-25/26",
+    "2026-12-26 — Testing lane: grader defects, four red pins, UI ratchet, seven floors, and a red HEAD repaired",
+    "Round 4 — ShiftManagementScreen write paths",
+    "Round 7 — PosScreen: sidebar/admin surfaces, then a crash in four listeners",
+    "Round 8 — PosScreen: table release, modifiers, promotions, shortcuts",
+    "Round 9 — the api branch floor, the ui ratchet, and two more screens (2026-12-26, evening)",
+    "Round 9 — RestaurantReceiptsScreen, RetailModals, WarehouseCountFlow",
+    "Round 10 — KdsHamburgerPanel, StockCountDetail, TopologyScreen (goal round 9)",
+    "Sales History: the sort controls never rendered, and seven cases that say so",
+    "Menu editor: the failure arms and the pickers nobody clicks in a demo",
+    "Analytics: the keyboard is a second client of the same handlers",
+    "Round 11 — handler-layer suites and a spinner race (2026-12-26, continued)",
+    "Round 12 — RetailPos cart affordances, then a verified UI floor ratchet",
+    "Round 13 — VendorBillsScreen refusal/failure arms",
+    "Round 14 — purchasing picks up its last handlers, and six red test typings",
+    "Round 15 — PosScreen: choosing a table inside management, and Shift+T",
+    "Round 20 — 2026-12-26 21:4x — KdsTicketCard rendered through its own handler layer",
+    "Round 21 — 2026-12-26 21:4x — TopologyScreen: deep links, the §B gates, the revision-restore seam",
+    "Round 26 — AppShell.tsx: 81.0% → 95.06% statements",
+    "Round 28 — menu editor guards, payments hydration, and 15 red topology tests",
+    "Round 29 — 2026-12-26 — RestaurantReceiptsScreen 90.7% → 99.4%, and the overlay that never ran",
+    "Round 31 — the committed split, the replaced tab, and a failed check print",
+    "Round 32 — the drawer refusal, a restored tab's location, a refused delete, presets",
+    "Round 33 — the retail drawer, the document Escape ladder, and dead modal props",
+    "Round 34 — the scale, the scan door, and a dead customer read",
+    "Round 35 — the manager price override, through the PIN gate",
+    "Round 36 — the third door into a quantity, and a fresh PaymentModal baseline",
+    "Round 37 — the Kasbon tender, an asserted QRIS, and five harness locks",
+    "Round 38 — the shortfall retry's receipt (2026-12-27)",
+    "Round 39 — a split tender through a shortfall, and a measured-pair ratchet (2026-12-27)",
+    "Round 40 — StockTransfersScreen 85.0% -> 98.2%, and the five guards that stay (2026-12-27)"
+   ],
+   "keywords": "bindings both button cabang functions harga lanjutkan lines lokasi open outlet pelanggan pembayaran refund resume retur row specta src struk suite v8"
+  },
+  {
    "path": "docs/records/findings/2026-10-23-guide-pairing-one-sided.md",
    "class": "records",
    "title": "The guide hreflang rule accepts a one-sided pair",
@@ -16565,9 +16640,29 @@
    "path": "docs/records/findings/audit-open-findings.md",
    "class": "records",
    "title": "Audit Open Findings — Consolidated",
-   "lines": 17891,
+   "lines": 18290,
    "headings": [
     "Audit Open Findings — Consolidated",
+    "LAN-PIN-ENROLMENT-01 — PARTIAL (2026-12-26, Waves 6-7; UI + events landed, operator pinning only)",
+    "LAN-PASSPHRASE-STRENGTH-01 — PARTIAL (2026-12-26, Wave 6; set door gated, stored weak keys remain)",
+    "IMAGE-HASH-DIMENSION-BOUNDS-01 — CLOSED (2026-12-26, Wave 6)",
+    "GATE-SELFTEST-COMPLETENESS-01 — CLOSED (2026-12-26, Wave 7)",
+    "RECEIPT-BOUNDS-01 — CLOSED (2026-12-26, Wave 6)",
+    "MONEY-AMOUNT-CEILING-01 — CLOSED (2026-12-26, Waves 6-7; door census re-graded complete)",
+    "PLUGIN-SCRIPT-TOCTOU-01 — CLOSED (2026-12-26, Wave 6, High)",
+    "IPC-PARITY-UNSCOPED-SALES-01 — CLOSED (2026-12-26, Wave 6)",
+    "FUZZ-NIGHTLY-CI-01 — PARTIAL (2026-12-26, Wave 6; first-run proof pending)",
+    "PLUGIN-SQL-DDL-BYPASS-01 — CLOSED (2026-12-26, High)",
+    "PLUGIN-SQL-AUTHORIZER-01 — OPEN (2026-12-26, deferred by ruling)",
+    "KNOWN-DEFAULT-OWNER-PIN-01 — CLOSED (2026-12-26, High)",
+    "GIFT-CARD-RNG-01 — CLOSED (2026-12-26)",
+    "MIDTRANS-ORDER-ID-ENTROPY-01 — CLOSED (2026-12-26)",
+    "SECRET-DEBUG-DERIVE-01 — CLOSED (2026-12-26, gate wired)",
+    "PIN-LOCKOUT-BACKOFF-01 — CLOSED (2026-12-26, High)",
+    "WEB-LOGIN-TIMING-ORACLE-01 — CLOSED (2026-12-26)",
+    "NETWORK-DOORS-01 — CLOSED (2026-12-26, High)",
+    "IPC-CENSUS-01 — CLOSED (2026-12-26, High)",
+    "PARSER-BOUNDS-01 — CLOSED (2026-12-26)",
     "RESTORE-CANDIDATE-SCHEMA-AUDIT-01 — CLOSED (2026-12-26)",
     "RESTORE-CANDIDATE-SHA-PIN-01 — CLOSED (2026-12-26, mobile twin landed same day)",
     "LUA-INVOCATION-BUDGET-01 — CLOSED (2026-12-26)",
@@ -17190,7 +17285,7 @@
     "INVENTORY-STAMPS-DEVICE-ZONE-01 — six inventory stamps read the till's clock instead of the store's day (FIXED 2026-12-25 round 124, UI lane)",
     "RETAIL-CLOSE-SHIFT-NO-EXPECTATION-01 — the retail till asked for counted cash without showing what it would be compared against (FIXED 2026-12-25 round 125, UI lane)"
    ],
-   "keywords": "amplop cabang cadangan call cancel cargo dinamis diskon follow harga karyawan kategori kuota langganan lanjutkan license lisensi lokasi loyalitas opname outlet pajak pelanggan pembayaran pencabutan pengguna penjualan printing produk resume retur scripts sinkronisasi src stok struk tauri toko tsx v1 v2 v7 verify",
+   "keywords": "amplop cabang cadangan call cancel cargo case dinamis diskon follow harga karyawan kategori kuota langganan lanjutkan license lisensi lokasi loyalitas opname outlet pajak pelanggan pembayaran pencabutan pengguna penjualan printing produk resume retur sinkronisasi src stok struk tauri toko tsx v1 v2 v4 v7 verify",
    "audited": "2026-09-29"
   },
   {
@@ -17545,12 +17640,13 @@
    "path": "docs/records/journal/JOURNAL-part-13.md",
    "class": "records",
    "title": "Engineering Journal - part 13",
-   "lines": 12,
+   "lines": 20,
    "headings": [
     "Engineering Journal - part 13",
-    "2026-12-26 — Journal rotation: part 12 frozen, part 13 opened"
+    "2026-12-26 — Journal rotation: part 12 frozen, part 13 opened",
+    "2026-12-27 — PR #160 shard-2 RLS red was a stale test fixture, not the CI schema"
    ],
-   "keywords": "allowlisted append budget cap check commit entries lines"
+   "keywords": "check commit count cutover expected lines name set"
   },
   {
    "path": "docs/records/journal/JOURNAL-part-2.md",

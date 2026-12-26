@@ -252,10 +252,11 @@ pub async fn fetch_snapshot_from_server(config: &SyncConfig) -> Result<Snapshot,
 
     let resp = ensure_http_success(resp).await?;
 
-    let snapshot: Snapshot = resp
-        .json()
-        .await
-        .map_err(|e| SyncHttpError::Parse(e.to_string()))?;
+    // 64 MiB snapshot cap: whole reference catalog, generous by design
+    // (see SYNC_SNAPSHOT_MAX_BYTES) but a gzip bomb is refused on its
+    // decompressed size instead of buffering to EOF.
+    let snapshot: Snapshot =
+        read_sync_response_json(resp, SYNC_SNAPSHOT_MAX_BYTES, "snapshot").await?;
 
     Ok(snapshot)
 }
@@ -273,9 +274,9 @@ pub async fn fetch_snapshot_from_server(config: &SyncConfig) -> Result<Snapshot,
 ///    is the honest variant, and it is the one every sibling already used.
 /// 2. **No caller branches on the variant.** The only match on the pull
 ///    result that names a variant is `matches!(snapshot, Err(AuthExpired))`
-///    (crates/kasirmu-bridge/src/sync.rs:874); the error is otherwise consumed
+///    (crates/kasirmu-bridge/src/sync.rs:898); the error is otherwise consumed
 ///    by a catch-all `Err(e) => Ok(PullResult { error: Some(e.to_string()), .. })`
-///    (:976-982). So the
+///    (:1000-1006). So the
 ///    variant carries no behaviour for a caller to lose — but the MESSAGE
 ///    does reach an operator through that `to_string()`, which is why the
 ///    wording is now the shared one and not a pull-only second phrasing.
@@ -531,6 +532,13 @@ fn upsert_products(
         // the local copy, the convention the tax-rate arm below already uses.
         if p.price_minor < 0 {
             tracing::warn!(sku = %p.sku, price_minor = p.price_minor, "snapshot product skipped: negative price");
+            continue;
+        }
+        // MONEY-BOUNDS: ceiling twin of the sign guard above — the local
+        // product doors refuse a price above MAX_MINOR_UNITS, so a
+        // snapshot must not smuggle one in. Same skip-the-row convention.
+        if !foundation::money::minor_within_ceiling(p.price_minor) {
+            tracing::warn!(sku = %p.sku, price_minor = p.price_minor, "snapshot product skipped: price above ceiling");
             continue;
         }
         let id =

@@ -1,0 +1,1 @@
+function apply_discount(lines) return 0 end

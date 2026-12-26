@@ -882,7 +882,7 @@ fn recovery_snapshot_path_that_is_a_directory_refuses_before_touching_live() {
     live_db(&candidate, "candidate");
     hot_sidecars(&live);
     let before = sha256(&live);
-    std::fs::create_dir(pre_restore_snapshot_path(&live)).unwrap();
+    std::fs::create_dir_all(pre_restore_snapshot_path(&live)).unwrap();
 
     let err = restore_from(&candidate, &live).unwrap_err();
     assert!(
@@ -964,7 +964,7 @@ fn recovery_blocked_wal_sidecar_aborts_before_the_swap() {
     live_db(&live, "live");
     live_db(&candidate, "candidate");
     let before = sha256(&live);
-    std::fs::create_dir(sidecar_path(&live, "-wal")).unwrap();
+    std::fs::create_dir_all(sidecar_path(&live, "-wal")).unwrap();
 
     let err = restore_from(&candidate, &live).unwrap_err().to_string();
 

@@ -27,7 +27,7 @@ fn create_payout_on_open_shift() {
     assert_eq!(payout.shift_id, shift_id);
     assert_eq!(payout.amount_minor, 5000);
     assert_eq!(payout.reason, "bank drop");
-    assert!(!payout.id.is_empty());
+    assert_ne!(payout.id, "");
 }
 
 #[test]
@@ -82,7 +82,7 @@ fn list_payouts_empty() {
     let (s, shift_id) = seed_user_and_shift(&conn);
 
     let payouts = s.list_cash_payouts(&shift_id).unwrap();
-    assert!(payouts.is_empty());
+    assert_eq!(payouts, []);
 }
 
 #[test]
@@ -107,7 +107,7 @@ fn payout_large_amount_accepted() {
         .create_cash_payout(&shift_id, 10_000_000, "large bank drop")
         .unwrap();
     assert_eq!(payout.amount_minor, 10_000_000);
-    assert!(!payout.created_at.is_empty());
+    assert_ne!(payout.created_at, "");
 
     let total = s.get_total_payouts_for_shift(&shift_id).unwrap();
     assert_eq!(total, 10_000_000);
@@ -209,7 +209,7 @@ fn payout_created_at_is_set() {
     let (s, shift_id) = seed_user_and_shift(&conn);
 
     let payout = s.create_cash_payout(&shift_id, 500, "test").unwrap();
-    assert!(!payout.created_at.is_empty());
+    assert_ne!(payout.created_at, "");
     assert!(payout.created_at.contains('T')); // ISO-8601 format
 }
 
@@ -521,4 +521,21 @@ fn payout_refused_when_shift_closes_between_read_and_write() {
     // The mailbox is cleared so a later run cannot send into this
     // test's dead channel; both connections close at scope end.
     A_WAITING_TX.lock().unwrap().take();
+}
+
+#[test]
+fn money_ceiling_cash_payout_above_ceiling_refused_boundary_accepted() {
+    let conn = fresh();
+    let (s, shift_id) = seed_user_and_shift(&conn);
+    let err = s
+        .create_cash_payout(&shift_id, 1_000_000_000_001, "huge drop")
+        .unwrap_err();
+    assert!(
+        matches!(err, CoreError::Validation { field, .. } if field == "amount_minor"),
+        "over-ceiling payout must be a field-named Validation, got {err:?}"
+    );
+    let payout = s
+        .create_cash_payout(&shift_id, 1_000_000_000_000, "max drop")
+        .unwrap();
+    assert_eq!(payout.amount_minor, 1_000_000_000_000);
 }

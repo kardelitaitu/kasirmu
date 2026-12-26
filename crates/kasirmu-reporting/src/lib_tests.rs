@@ -23,5 +23,5 @@ fn io_error_display() {
 #[test]
 fn error_is_debug() {
     let err = ReportingError::InvalidWindow("x".into());
-    assert!(!format!("{err:?}").is_empty());
+    assert_ne!(format!("{err:?}"), "");
 }

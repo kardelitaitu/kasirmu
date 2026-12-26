@@ -3765,3 +3765,1199 @@ describe('PaymentModal — a points redemption cannot ride on a split or gateway
       vi.useRealTimers();
     }
   });
+
+describe('PaymentModal — checkout fan-out and payload mapping', () => {
+  // The four cases below exist because these are the payloads the BACKEND acts on,
+  // and until now nothing asserted them: the promotion preview feeds the figure the
+  // cashier quotes, modifiersJson is what the kitchen ticket and the audit trail
+  // read, serials are the warranty record, and publish_course_fired is the ONLY
+  // signal a fired course gives the kitchen display.
+
+  it('previews the promoted total from the raw lines, before any cart exists', async () => {
+    invokeMock.mockImplementation((cmd: string) => {
+      if (cmd === 'preview_promoted_total_from_lines_scoped') {
+        return Promise.resolve({ baseTotalMinor: 900, totalMinor: 800, discounts: [] });
+      }
+      return DEFAULT_INVOKE_IMPL(cmd);
+    });
+
+    await renderWithFluent(
+      <PaymentModal
+        open
+        lineItems={[lineItem()]}
+        total={usd(700)}
+        promotionIds={['p1']}
+        discountPercent={10}
+        tipMinor={50}
+        serviceChargeMinor={25}
+        userId="test-user-id"
+        sessionToken="mock-token"
+        onComplete={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => {
+      const calls = invokeMock.mock.calls as unknown as Array<[string, unknown]>;
+      expect(calls.some((c) => c[0] === 'preview_promoted_total_from_lines_scoped')).toBe(true);
+    });
+
+    const calls = invokeMock.mock.calls as unknown as Array<[string, unknown]>;
+    const preview = calls.find((c) => c[0] === 'preview_promoted_total_from_lines_scoped');
+    const args = (preview?.[1] as { args: Record<string, unknown> }).args;
+    // The preview must carry the SAME figures checkout will charge — the lines, the
+    // promotion, the tip and the service charge — or the quoted total and the
+    // charged total diverge, which is the complaint this preview exists to prevent.
+    expect(args['promotionIds']).toEqual(['p1']);
+    expect(args['discountPercent']).toBe(10);
+    expect(args['tipMinor']).toBe(50);
+    expect(args['serviceChargeMinor']).toBe(25);
+    expect(args['lines']).toEqual([
+      { sku: 'COFFEE', qty: 2, unitPriceMinor: 350, unitPriceCurrency: 'USD' },
+    ]);
+  });
+
+  it('still completes the sale when the promotion preview fails', async () => {
+    // The preview is display-only support. A failed preview must not block a sale
+    // the backend will re-validate anyway.
+    invokeMock.mockImplementation((cmd: string) => {
+      if (cmd === 'preview_promoted_total_from_lines_scoped') {
+        return Promise.reject(new Error('engine unavailable'));
+      }
+      return DEFAULT_INVOKE_IMPL(cmd);
+    });
+
+    await renderWithFluent(
+      <PaymentModal
+        open
+        lineItems={[lineItem()]}
+        total={usd(700)}
+        promotionIds={['p1']}
+        userId="test-user-id"
+        sessionToken="mock-token"
+        onComplete={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => {
+      const calls = invokeMock.mock.calls as unknown as Array<[string, unknown]>;
+      expect(calls.some((c) => c[0] === 'preview_promoted_total_from_lines_scoped')).toBe(true);
+    });
+
+    const input = screen.getByLabelText(/amount tendered/i);
+    await userEvent.type(input, '10');
+    await userEvent.click(screen.getByTestId('settle-button'));
+
+    await waitFor(() => {
+      const calls = invokeMock.mock.calls as unknown as Array<[string, unknown]>;
+      expect(calls.some((c) => c[0] === 'complete_sale_scoped')).toBe(true);
+    });
+    // The receipt step is reached, which is the observable proof the checkout was not
+    // abandoned by the failed preview.
+    expect(await screen.findByRole('button', { name: /Print Receipt/i })).toBeTruthy();
+  });
+
+  it('serializes a line modifier and its note into modifiersJson on add_line', async () => {
+    await renderWithFluent(
+      <PaymentModal
+        open
+        lineItems={[
+          lineItem({
+            modifiers: [
+              {
+                groupId: 'grp-1',
+                groupName: 'Milk',
+                modifierId: 'mod-1',
+                modifierName: 'Oat',
+                priceMinor: 50,
+              },
+            ],
+            note: '  no sugar  ',
+          }),
+        ]}
+        total={usd(750)}
+        userId="test-user-id"
+        sessionToken="mock-token"
+        onComplete={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    // The GATEWAY path, not the cash one: this is the settle route that builds a
+    // backend cart line by line (start_sale -> add_line -> complete_sale), and it is
+    // therefore the only place the modifier serialization below runs. Driving cash
+    // here would pass or fail for the wrong reason: cash sends its lines inline.
+    await userEvent.click(await screen.findByRole('radio', { name: /qris/i }));
+    await userEvent.click(
+      await screen.findByRole('button', { name: /pay with qr|payment-qris-pay/i }),
+    );
+    await userEvent.click(await screen.findByRole('button', { name: /qris-poll-double-confirm/i }));
+
+    await waitFor(() => {
+      const calls = invokeMock.mock.calls as unknown as Array<[string, unknown]>;
+      // The SCOPED twin: a session-scoped modal routes through add_line_scoped, and
+      // the bare name this case first asserted on is never emitted (measured).
+      expect(calls.some((c) => c[0] === 'add_line_scoped')).toBe(true);
+    });
+
+    const calls = invokeMock.mock.calls as unknown as Array<[string, unknown]>;
+    const addLine = calls.find((c) => c[0] === 'add_line_scoped');
+    const args = (addLine?.[1] as { args: { modifiersJson?: string; note?: string } }).args;
+    expect(args.modifiersJson, 'the modifier and the note must both be serialized').toBeTruthy();
+    const parsed = JSON.parse(args.modifiersJson ?? '[]') as Array<{
+      name: string; choice: string; price_minor: number;
+    }>;
+    expect(parsed).toEqual([
+      { name: 'Milk', choice: 'Oat', price_minor: 50 },
+      { name: 'Note', choice: 'no sugar', price_minor: 0 },
+    ]);
+    // The note is TRIMMED in the serialized form and carried verbatim alongside it.
+    expect(args.note).toBe('  no sugar  ');
+  });
+
+  it('sends only the serials that were actually typed', async () => {
+    // A blank serial is "not recorded", not an empty warranty entry: the mapping
+    // filters them, and a line with no serial must not appear in the payload.
+    await renderWithFluent(
+      <PaymentModal
+        open
+        lineItems={[lineItem(), lineItem({ id: 'line-2' as LineId, sku: 'TEA' as Sku, name: 'Tea' })]}
+        total={usd(1050)}
+        serialNumbers={{ 'line-1': 'SN-1', 'line-2': '   ' }}
+        userId="test-user-id"
+        sessionToken="mock-token"
+        onComplete={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    const input = screen.getByLabelText(/amount tendered/i);
+    await userEvent.type(input, '20');
+    await userEvent.click(screen.getByTestId('settle-button'));
+
+    await waitFor(() => {
+      const calls = invokeMock.mock.calls as unknown as Array<[string, unknown]>;
+      expect(calls.some((c) => c[0] === 'complete_sale_scoped')).toBe(true);
+    });
+
+    const calls = invokeMock.mock.calls as unknown as Array<[string, unknown]>;
+    const complete = calls.find((c) => c[0] === 'complete_sale_scoped');
+    const args = (complete?.[1] as { args: { serialNumbers?: Array<{ sku: string; serial: string }> } }).args;
+    expect(args.serialNumbers).toEqual([{ sku: 'COFFEE', serial: 'SN-1' }]);
+  });
+
+  it('publishes one course-fired event per fired course, carrying its own items', async () => {
+    invokeMock.mockImplementation((cmd: string) => {
+      if (cmd === 'create_kds_order_from_sale_scoped') {
+        return Promise.resolve([{ id: 'kds-1', display_number: 42 }]);
+      }
+      if (cmd === 'print_kds_chit_scoped') return Promise.resolve();
+      return DEFAULT_INVOKE_IMPL(cmd);
+    });
+
+    await renderWithFluent(
+      <PaymentModal
+        open
+        lineItems={[
+          lineItem({ id: 'line-1' as LineId, courseId: 'main', coursingStatus: 'fired' }),
+          lineItem({ id: 'line-2' as LineId, sku: 'TEA' as Sku, name: 'Tea', qty: 1,
+            courseId: 'dessert', coursingStatus: 'fired' }),
+          // 'beverage' and 'hold' are the real union members (domain.ts:45, :98) --
+          // the first draft used the legacy spellings 'drinks'/'held' and tsc caught it.
+          lineItem({ id: 'line-3' as LineId, sku: 'WATER' as Sku, name: 'Water', qty: 1,
+            courseId: 'beverage', coursingStatus: 'hold' }),
+        ]}
+        total={usd(1750)}
+        userId="test-user-id"
+        sessionToken="mock-token"
+        onComplete={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    const input = screen.getByLabelText(/amount tendered/i);
+    await userEvent.type(input, '20');
+    await userEvent.click(screen.getByTestId('settle-button'));
+
+    await waitFor(() => {
+      const calls = invokeMock.mock.calls as unknown as Array<[string, unknown]>;
+      expect(calls.filter((c) => c[0] === 'publish_course_fired_scoped').length).toBe(2);
+    });
+
+    const calls = invokeMock.mock.calls as unknown as Array<[string, unknown]>;
+    const published = calls
+      .filter((c) => c[0] === 'publish_course_fired_scoped')
+      .map((c) => (c[1] as {
+        args: { saleId: string; courseId: string; displayNumber: number | null;
+          items: Array<{ sku: string; qty: number; name: string }> };
+      }).args);
+
+    const main = published.find((p) => p.courseId === 'main');
+    expect(main?.saleId).toBe('sale-1');
+    expect(main?.displayNumber).toBe(42);
+    expect(main?.items).toEqual([{ sku: 'COFFEE', qty: 2, name: 'Coffee' }]);
+    const dessert = published.find((p) => p.courseId === 'dessert');
+    expect(dessert?.items).toEqual([{ sku: 'TEA', qty: 1, name: 'Tea' }]);
+    // The HELD course is not fired, so it is not published at all.
+    expect(published.some((p) => p.courseId === 'beverage')).toBe(false);
+  });
+
+  it('warns, and still completes, when publishing a fired course fails', async () => {
+    // The sale is committed before the publish; a failure must reach the cashier
+    // (the kitchen display does not know the course is away) without failing it.
+    invokeMock.mockImplementation((cmd: string) => {
+      if (cmd === 'create_kds_order_from_sale_scoped') {
+        return Promise.resolve([{ id: 'kds-1', display_number: 7 }]);
+      }
+      if (cmd === 'print_kds_chit_scoped') return Promise.resolve();
+      if (cmd === 'publish_course_fired_scoped') {
+        return Promise.reject(new Error('kds offline'));
+      }
+      return DEFAULT_INVOKE_IMPL(cmd);
+    });
+
+    const onComplete = vi.fn();
+    await renderWithFluent(
+      <PaymentModal
+        open
+        lineItems={[lineItem({ courseId: 'main', coursingStatus: 'fired' })]}
+        total={usd(700)}
+        userId="test-user-id"
+        sessionToken="mock-token"
+        onComplete={onComplete}
+        onClose={vi.fn()}
+      />,
+    );
+
+    const input = screen.getByLabelText(/amount tendered/i);
+    await userEvent.type(input, '10');
+    await userEvent.click(screen.getByTestId('settle-button'));
+
+    await waitFor(() => {
+      const calls = invokeMock.mock.calls as unknown as Array<[string, unknown]>;
+      expect(calls.some((c) => c[0] === 'publish_course_fired_scoped')).toBe(true);
+    });
+
+    // The warning names the kitchen, which is the action the cashier must take.
+    await waitFor(() => {
+      expect(document.body.textContent ?? '').toMatch(/kitchen/i);
+    });
+    // And the sale is NOT rolled back: the receipt step still arrives.
+    expect(await screen.findByRole('button', { name: /Print Receipt/i })).toBeTruthy();
+  });
+});
+
+// ── Rail fallback: an operator must not strand the cashier on a hidden tender ──
+//
+// WHY THIS DESCRIBE EXISTS. PaymentModal's four rail effects
+// (PaymentModal.tsx:412-492) were unreachable from the existing cases because
+// every one of them either left the rail list absent (fail-open) or switched off
+// a rail that was NOT the selected tender. The arms only run when the rail the
+// cashier is STANDING ON disappears — at which point the effect has to move the
+// selection to a tender that is still on, or Complete would submit a method the
+// operator switched off. The last arm, both universal rails gone, has no universal
+// default left to assume (:477-489).
+//
+// This harness renders the modal on the Restaurant POS terminal (the file's
+// beforeEach declares it), which is what makes the open_bill fallback reachable.
+describe('PaymentModal — rail fallback when the selected tender disappears', () => {
+  const rail = (enabled: boolean, railCode: string) => ({
+    railCode,
+    label: railCode,
+    isEnabled: enabled,
+    scope: 'location' as const,
+    parameters: '{}',
+  });
+
+  const mountWithRails = async (rails: unknown[]) => {
+    const original = (invokeMock.getMockImplementation() ??
+      (() => Promise.resolve({}))) as (c: string) => Promise<unknown>;
+    invokeMock.mockImplementation((c: string) => {
+      if (c === 'get_primary_location_scoped') return Promise.resolve({ id: 'loc-1' });
+      if (c === 'get_local_payment_methods_scoped') return Promise.resolve(rails);
+      return original(c);
+    });
+    const view = await renderInAct(
+      withFluent(
+        <ToastProvider>
+          <PaymentModal
+            open
+            sessionToken="mock-token"
+            lineItems={[lineItem()]}
+            total={usd(700)}
+            userId="test-user-id"
+            onComplete={vi.fn()}
+            onClose={vi.fn()}
+          />
+        </ToastProvider>,
+        salesFtl,
+      ),
+    );
+    return { view, restore: () => invokeMock.mockImplementation(original) };
+  };
+
+  it('moves off cash to the card rail when only cash is switched off', async () => {
+    const { view, restore } = await mountWithRails([rail(false, 'cash'), rail(true, 'card')]);
+    try {
+      await waitFor(() => expect(screen.getByRole('radio', { name: /card/i })).toBeChecked());
+      // The hidden tender is not rendered at all — the fallback is not cosmetic.
+      expect(screen.queryByRole('radio', { name: /^cash$/i })).toBeNull();
+    } finally {
+      restore();
+      view.unmount();
+    }
+  });
+
+  it('moves off card to the cash rail when only card is switched off', async () => {
+    const { view, restore } = await mountWithRails([rail(true, 'cash'), rail(false, 'card')]);
+    try {
+      await userEvent.click(await screen.findByRole('radio', { name: /^card$/i }));
+    } catch {
+      // A hidden tab cannot be clicked; the assertion below is the point either way.
+    }
+    try {
+      await waitFor(() => expect(screen.getByRole('radio', { name: /^cash$/i })).toBeChecked());
+    } finally {
+      restore();
+      view.unmount();
+    }
+  });
+
+  it('falls to credit when BOTH universal rails are gone', async () => {
+    const { view, restore } = await mountWithRails([
+      rail(false, 'cash'),
+      rail(false, 'card'),
+      rail(true, 'credit'),
+      rail(true, 'qris'),
+    ]);
+    try {
+      // Neither cash nor card is offered, so the only tender left that can take a
+      // whole payment is credit — and the selection must land there, not on a
+      // method the operator has already refused.
+      await waitFor(() => expect(screen.getByRole('radio', { name: /credit/i })).toBeChecked());
+      expect(screen.queryByRole('radio', { name: /^cash$/i })).toBeNull();
+      expect(screen.queryByRole('radio', { name: /^card$/i })).toBeNull();
+    } finally {
+      restore();
+      view.unmount();
+    }
+  });
+
+  it('falls to qris when cash, card and credit are all gone', async () => {
+    const { view, restore } = await mountWithRails([
+      rail(false, 'cash'),
+      rail(false, 'card'),
+      rail(false, 'credit'),
+      rail(true, 'qris'),
+    ]);
+    try {
+      await waitFor(() => expect(screen.getByRole('radio', { name: /qris/i })).toBeChecked());
+    } finally {
+      restore();
+      view.unmount();
+    }
+  });
+
+  it('falls to the open bill tender on a Restaurant POS when every wired rail is gone', async () => {
+    const { view, restore } = await mountWithRails([
+      rail(false, 'cash'),
+      rail(false, 'card'),
+      rail(false, 'credit'),
+      rail(false, 'qris'),
+    ]);
+    try {
+      // The last resort: a dine-in tab. It is restaurant-only, which is why this
+      // file mounts the Restaurant POS terminal in its beforeEach.
+      await waitFor(() => expect(screen.getByRole('radio', { name: /open bill/i })).toBeChecked());
+    } finally {
+      restore();
+      view.unmount();
+    }
+  });
+});
+
+// ── Settlement failure arms ─────────────────────────────────────────
+//
+// WHY THIS DESCRIBE EXISTS. Two blocks in PaymentModal decide what a FAILED
+// `finalize_sale` means for money already captured, and neither had ever run:
+//
+//  · the gateway settle path (settleGatewaySale, :1223-1243) is called with
+//    `voidOnFinalizeFailure: true` by the manual QRIS route (useGatewayQr.ts:111)
+//    — a captured gateway payment can be voided because the money is pending,
+//  · the direct/cash tail (:1763-1786) is the FINALIZE-VOID-PAID-01 ruling: a
+//    failed finalize does NOT void, because the cash is already in the drawer and
+//    `void_pending_sale` would restore stock for a sale the customer paid for.
+//
+// The two arms therefore differ in the one direction that matters, and a copy-paste
+// between them is a stock-restoring money bug. Both are pinned below, together with
+// the void-failure arm and the stock-warning toasts.
+describe('PaymentModal — settlement failure arms', () => {
+  const originalImpl = () =>
+    (invokeMock.getMockImplementation() ?? (() => Promise.resolve({}))) as (
+      c: string,
+      args?: unknown,
+    ) => Promise<unknown>;
+
+  /** Override one command, keeping every other case's default. */
+  const withCommand = (cmd: string, impl: (c: string, args?: unknown) => Promise<unknown>) => {
+    const prev = originalImpl();
+    invokeMock.mockImplementation((c: string, args?: unknown) =>
+      c === cmd ? impl(c, args) : prev(c, args),
+    );
+    return () => invokeMock.mockImplementation(prev);
+  };
+
+  const mount = (props: Record<string, unknown> = {}) =>
+    renderWithFluent(
+      <PaymentModal
+        open
+        lineItems={[lineItem()]}
+        total={usd(700)}
+        userId="test-user-id"
+        sessionToken="mock-token"
+        onComplete={vi.fn()}
+        onClose={vi.fn()}
+        {...props}
+      />,
+    );
+
+  const alertsText = () => screen.queryAllByRole('alert').map((a) => a.textContent ?? '').join(' | ');
+
+  async function payCash(): Promise<void> {
+    await userEvent.type(await screen.findByLabelText(/amount tendered/i), '10');
+    await userEvent.click(screen.getByTestId('settle-button'));
+  }
+
+  async function payQrisGateway(): Promise<void> {
+    await userEvent.click(await screen.findByRole('radio', { name: /qris/i }));
+    await userEvent.click(await screen.findByRole('button', { name: /pay with qr|payment-qris-pay/i }));
+    await userEvent.click(await screen.findByRole('button', { name: /qris-poll-double-confirm/i }));
+  }
+
+  it('does NOT void a CASH sale whose finalize failed: the money is already taken', async () => {
+    const restore = withCommand('finalize_sale', () => Promise.reject(new Error('db busy')));
+    const view = await mount();
+    try {
+      await payCash();
+
+      await waitFor(() => expect(alertsText()).toMatch(/could not be finalised/i));
+      // The ruling (FINALIZE-VOID-PAID-01): voiding here restores stock for a sale
+      // the customer has paid for, so the pending sale is left for the repair path.
+      expect(
+        invokeMock.mock.calls.some(([cmd]) => cmd === 'void_pending_sale'),
+        'a paid cash sale was voided after a failed finalize',
+      ).toBe(false);
+      // The failure is surfaced, not swallowed into a receipt screen.
+      expect(screen.queryByRole('button', { name: /print receipt/i })).toBeNull();
+    } finally {
+      restore();
+      view.unmount();
+    }
+  });
+
+  it('DOES void a GATEWAY sale whose finalize failed, because that capture is still pending', async () => {
+    const restore = withCommand('finalize_sale', () => Promise.reject(new Error('db busy')));
+    const view = await mount();
+    try {
+      await payQrisGateway();
+
+      await waitFor(() => expect(alertsText()).toMatch(/could not be finalised/i));
+      expect(
+        invokeMock.mock.calls.some(([cmd]) => cmd === 'void_pending_sale'),
+        'the gateway route passes voidOnFinalizeFailure: true and must void',
+      ).toBe(true);
+    } finally {
+      restore();
+      view.unmount();
+    }
+  });
+
+  it('reports a void that also failed, because the pending sale is still open', async () => {
+    const restore = withCommand('finalize_sale', () => Promise.reject(new Error('db busy')));
+    const restoreVoid = withCommand('void_pending_sale', () =>
+      Promise.reject(new Error('locked')),
+    );
+    const view = await mount();
+    try {
+      await payQrisGateway();
+
+      await waitFor(() => expect(alertsText()).toMatch(/still open and must be cleared manually/i));
+      expect(alertsText()).toMatch(/could not be finalised/i);
+    } finally {
+      restoreVoid();
+      restore();
+      view.unmount();
+    }
+  });
+
+  it('warns per stock shortfall but still reaches the receipt on a cash sale', async () => {
+    const restore = withCommand('complete_sale_scoped', () =>
+      Promise.resolve({
+        saleId: 'sale-1',
+        total: null,
+        lineCount: 1,
+        stockWarnings: [
+          { productName: 'Coffee', requestedQty: 2, qtyAvailable: 1 },
+          { productName: 'Tea', requestedQty: 1, qtyAvailable: 0 },
+        ],
+      }),
+    );
+    const view = await mount();
+    try {
+      await payCash();
+
+      // One toast per warning line, not one summary: the cashier restocks per item.
+      await waitFor(() => expect(alertsText()).toMatch(/Coffee/i));
+      await waitFor(() => expect(alertsText()).toMatch(/Tea/i));
+      // The sale is committed — the warning is informational, so the receipt step
+      // must still arrive.
+      expect(await screen.findByRole('button', { name: /print receipt/i })).toBeTruthy();
+    } finally {
+      restore();
+      view.unmount();
+    }
+  });
+
+  it('tells the cashier the kitchen ticket failed while the gateway sale still completes', async () => {
+    const restore = withCommand('finalize_sale', () => Promise.resolve(null));
+    const restoreKds = withCommand('create_kds_order_from_sale_scoped', () =>
+      Promise.reject(new Error('kds offline')),
+    );
+    const view = await mount();
+    try {
+      await payQrisGateway();
+
+      await waitFor(() => expect(alertsText()).toMatch(/kitchen ticket could not be created/i));
+      // The kitchen is told to work from the printed chit; the sale itself is done.
+      expect(invokeMock.mock.calls.some(([cmd]) => cmd === 'finalize_sale')).toBe(true);
+    } finally {
+      restoreKds();
+      restore();
+      view.unmount();
+    }
+  });
+
+  it('warns per stock shortfall on the GATEWAY path too, which has its own copy', async () => {
+    // settleGatewaySale carries a second copy of the stock-warning loop (:1245-1257)
+    // separate from the cash tail's. The cash case above cannot see this one, and a
+    // dropped copy here means a gateway sale quietly oversells.
+    const restore = withCommand('complete_sale_scoped', () =>
+      Promise.resolve({
+        saleId: 'sale-1',
+        total: null,
+        lineCount: 1,
+        stockWarnings: [{ productName: 'Matcha', requestedQty: 3, qtyAvailable: 0 }],
+      }),
+    );
+    const view = await mount();
+    try {
+      await payQrisGateway();
+
+      await waitFor(() => expect(alertsText()).toMatch(/Matcha/i));
+      // The gateway sale is still finalised: the warning describes stock, not the
+      // payment.
+      expect(invokeMock.mock.calls.some(([cmd]) => cmd === 'finalize_sale')).toBe(true);
+    } finally {
+      restore();
+      view.unmount();
+    }
+  });
+});
+
+
+// ── The Kasbon tender ─────────────────────────────────────────────────
+//
+// WHY THIS DESCRIBE EXISTS. `pay_later` is the retail-only accounts-receivable
+// tender. Its three money paths had never executed in ANY suite: the
+// receivables-summary effect (PaymentModal.tsx:418-439), the receivable row the
+// completed sale writes (:1834-1848), and the loyalty redeem that follows a
+// completed sale (:1263-1282). Every suite either mounts on the restaurant
+// terminal (where the tender is withheld) or never selects it, and
+// `PayLaterTender.test.tsx` mounts the PANEL, not the modal.
+//
+// This suite already intercepts `invoke` for the whole modal, so the receivable
+// commands are arranged the same way the checkout commands are; the api modules
+// need no test-utils factory for this file.
+describe('PaymentModal — the Kasbon tender', () => {
+  const customer = { id: 'cust-1', name: 'Ada', phone: null, email: null, notes: '', created_at: '', updated_at: '' };
+
+  /** Layer extra command answers over the suite's own invoke implementation. */
+  function withCommands(extra: Record<string, unknown>): () => void {
+    // Typed loose on purpose: the suite's own implementation is declared for the
+    // commands it answers, and this layer forwards everything else to it verbatim.
+    const original = invokeMock.getMockImplementation()! as unknown as (
+      cmd: string,
+      payload?: unknown,
+    ) => Promise<unknown>;
+    invokeMock.mockImplementation((...callArgs: unknown[]) => {
+      const cmd = callArgs[0] as string;
+      if (cmd in extra) {
+        const value = extra[cmd];
+        if (value instanceof Error) return Promise.reject(value);
+        return Promise.resolve(value);
+      }
+      return original(cmd, callArgs[1]);
+    });
+    return () => invokeMock.mockImplementation(original);
+  }
+
+  // The tender list is built from the modal's OWN rails fetch, not a prop, and
+  // `visibleMethods()` drops a rail that has an explicit disabled row. The rows here
+  // are what a merchant who turned Kasbon on has saved; cash/card stay offered
+  // because no row exists for them (fail-open, per `coreRailWithheld`).
+  const KASBON_RAILS = [
+    { railCode: 'pay_later', label: 'Kasbon', isEnabled: true, scope: 'location', parameters: '{}' },
+    { railCode: 'qris', label: 'QRIS', isEnabled: true, scope: 'location', parameters: '{}' },
+  ];
+
+  const mountKasbon = async (
+    extra: Record<string, unknown> = {},
+    onComplete = vi.fn(),
+  ) => {
+    // Kasbon is a STORE-POS tender: PaymentModal.tsx:2949 gates the row on
+    // !isRestaurantPos, and this suite's default workspace is the restaurant one.
+    // Scope is read during render, so it must be swapped before mount.
+    const prevScope = vi.mocked(useWorkspaceScope).getMockImplementation();
+    vi.mocked(useWorkspaceScope).mockReturnValue({
+      storeId: 'store-1',
+      instanceId: 'instance-1',
+      typeKey: 'store-pos',
+    });
+    // Rails are read ON MOUNT, so the layering has to be installed before render.
+    // A well-formed, EMPTY balance by default: the panel formats the outstanding
+    // total, so an unanswered read leaves `outstandingTotal` undefined and the panel
+    // throws before the footer renders. Cases override this to state a real balance.
+    const restoreCommands = withCommands({
+      get_local_payment_methods_scoped: KASBON_RAILS,
+      get_customer_receivables_summary_scoped: {
+        customerId: 'cust-1',
+        outstandingTotal: { minor_units: 0, currency: 'USD' },
+        openCount: 0,
+        hasOverdue: false,
+      },
+      ...extra,
+    });
+    const restore = () => {
+      restoreCommands();
+      if (prevScope) vi.mocked(useWorkspaceScope).mockImplementation(prevScope);
+      else vi.mocked(useWorkspaceScope).mockReset();
+    };
+    const view = await renderWithFluent(
+      <PaymentModal
+        open
+        sessionToken="mock-token"
+        lineItems={[lineItem()]}
+        total={usd(700)}
+        userId="test-user-id"
+        selectedCustomer={customer}
+        onComplete={onComplete}
+        onClose={vi.fn()}
+      />,
+    );
+    return { view, restore };
+  };
+
+  // Addressed by ID, not by role name: the tender radio's label is a Fluent
+  // <Localized> span inside the same <label>, and this harness's accessible-name
+  // computation does not fold it in, so a role query finds nothing while the
+  // control is plainly on screen.
+  const kasbonRadio = () => document.getElementById('payment-method-pay-later') as HTMLInputElement | null;
+  const chooseKasbon = async () => {
+    await waitFor(() => expect(kasbonRadio()).not.toBeNull());
+    fireEvent.click(kasbonRadio()!);
+    await waitFor(() => expect(screen.getByTestId('settle-button')).toBeEnabled());
+  };
+
+  it('reads the customer kasbon balance and shows what is already owed', async () => {
+    const { view, restore } = await mountKasbon({
+      get_customer_receivables_summary_scoped: {
+        customerId: 'cust-1',
+        outstandingTotal: { minor_units: 500000, currency: 'USD' },
+        openCount: 2,
+        hasOverdue: true,
+      },
+    });
+    try {
+      await chooseKasbon();
+
+      expect(await screen.findByTestId('pay-later-customer-details')).toBeInTheDocument();
+      // The overdue flag is the reason the summary is fetched at all: a cashier
+      // approving more credit for an overdue customer is the risk this naming
+      // surface exists for.
+      expect(screen.getByText(/Has Overdue/i)).toBeInTheDocument();
+      view.unmount();
+    } finally {
+      restore();
+    }
+  });
+
+  it('warns that the credit-limit check was skipped when the balance cannot be read', async () => {
+    const { view, restore } = await mountKasbon({
+      get_customer_receivables_summary_scoped: new Error('ar service down'),
+    });
+    try {
+      await chooseKasbon();
+
+      expect(await screen.findByText(/kasbon balance could not be read/i)).toBeInTheDocument();
+      view.unmount();
+    } finally {
+      restore();
+    }
+  });
+
+  it('writes the receivable row for the sale it just completed', async () => {
+    const onComplete = vi.fn();
+    const { view, restore } = await mountKasbon({ create_receivable_scoped: {} }, onComplete);
+    try {
+      await chooseKasbon();
+      await userEvent.click(screen.getByTestId('settle-button'));
+
+      await waitFor(() => {
+        type Payload = {
+          args: { customerId: string; saleId: string; source: string; reference: string; amount: unknown };
+          sessionToken: string;
+        };
+        const calls = invokeMock.mock.calls as unknown as Array<[string, Payload]>;
+        const write = calls.find((c) => c[0] === 'create_receivable_scoped');
+        expect(write, 'the completed credit sale left no receivable row').toBeDefined();
+        // The generated wrapper passes `{ args, sessionToken }` — the DTO sits one
+        // level down, and `get_sale` answering null makes the reference the fallback
+        // the receipt prints when no display code came back.
+        const payload = write![1];
+        expect(payload.sessionToken).toBe('mock-token');
+        expect(payload.args.customerId).toBe('cust-1');
+        expect(payload.args.saleId).toBe('sale-1');
+        expect(payload.args.source).toBe('pos');
+        expect(payload.args.reference).toBe('SALE-sale-1');
+        expect(payload.args.amount).toEqual({ minor_units: 700, currency: 'USD' });
+      });
+      view.unmount();
+    } finally {
+      restore();
+    }
+  });
+
+  it('says so when the sale succeeded but the receivable row did not', async () => {
+    const { view, restore } = await mountKasbon({
+      create_receivable_scoped: new Error('ledger locked'),
+    });
+    try {
+      await chooseKasbon();
+      await userEvent.click(screen.getByTestId('settle-button'));
+
+      // The money changed hands: rolling the sale back is worse than telling the
+      // cashier to record the receivable by hand.
+      expect(await screen.findByText(/could not be created — record it manually/)).toBeInTheDocument();
+      view.unmount();
+    } finally {
+      restore();
+    }
+  });
+});
+
+describe('PaymentModal — a manual QRIS the cashier asserts', () => {
+  const mount = () =>
+    renderWithFluent(
+      <PaymentModal
+        open
+        sessionToken="mock-token"
+        lineItems={[lineItem()]}
+        total={usd(700)}
+        userId="test-user-id"
+        onComplete={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+  // WHY THIS CASE EXISTS. PaymentModal.tsx:1080 finalizeGatewaySale builds the
+  // receipt from the sale it just completed, and NOTHING exercised that block: the
+  // only journey that used to reach it was points + manual QRIS, and
+  // LOYALTY-TENDER-NOT-IN-SALE-01 made that combination refuse before a QR is shown
+  // (the gateway split is built from the discounted payable while the sale records
+  // the full total, so validate_payment_splits_cover_total refuses the settlement
+  // after the customer may already have paid). A plain asserted-payment sale is the
+  // honest way back in, and the receipt step is the proof the tail ran.
+  it('settles the asserted payment and builds the receipt the cashier is shown', async () => {
+    const view = await mount();
+    await userEvent.click(await screen.findByRole('radio', { name: /qris/i }));
+
+    // This file REPLACES QrisQrDisplay with a stub (see the vi.mock at the top): the
+    // manual instance is the button below, and it fires the confirmed callback TWICE
+    // for one scan on purpose. The real dialog's markup and its 1200 ms confirmed
+    // window are pinned in QrisQrDisplay.test.tsx — nothing here can assert them.
+    await userEvent.click(await screen.findByRole('button', { name: /pay with qr/i }));
+    await userEvent.click(
+      await screen.findByRole('button', { name: /qris-poll-double-confirm/i }),
+    );
+
+    await waitFor(() => {
+      type Payload = {
+        sessionToken: string;
+        args: { paymentSplits: Array<Record<string, unknown>> };
+      };
+      const calls = invokeMock.mock.calls as unknown as Array<[string, Payload]>;
+      const write = calls.find((c) => c[0] === 'complete_sale_scoped');
+      expect(write, 'the asserted payment never reached complete_sale_scoped').toBeDefined();
+      // The cashier's assertion is recorded in the payment row or the gateway cannot
+      // reconcile it: 'confirmed' is the vocabulary the CHECK accepts.
+      expect(write![1].args.paymentSplits[0]).toMatchObject({
+        gatewayReference: expect.stringMatching(/^QR-\d+-[A-Z0-9]{6}$/),
+        gatewayStatus: 'confirmed',
+        gatewayResponse: 'QRIS payment confirmed',
+      });
+      // The settlement names the sale the modal was shown, and it is finalized.
+      const finalize = calls.find((c) => c[0] === 'finalize_sale');
+      if (finalize) expect((finalize[1] as unknown as { saleId: string }).saleId).toBe('sale-1');
+      expect(
+        calls.some((c) => c[0] === 'get_sale_scoped'),
+        'the gateway tail never read the completed sale back',
+      ).toBe(true);
+    }, { timeout: 5000 });
+
+    // Skip is the dismiss on the RECEIPT step, which renders only once the gateway
+    // tail built receiptArgs — that is the surface this case exists to prove.
+    expect(
+      await screen.findByRole('button', { name: /^skip$/i }, { timeout: 5000 }),
+    ).toBeInTheDocument();
+    view.unmount();
+  });
+});
+
+describe('PaymentModal — resolving a stock shortfall', () => {
+  const SHORTFALL = {
+    requiresResolution: true,
+    shortfalls: [
+      {
+        sku: 'COFFEE',
+        productName: 'Coffee',
+        requestedQty: 5,
+        primaryQtyAvailable: 2,
+        deficit: 3,
+        primaryLocationId: 'main',
+        alternatives: [{ locationId: 'alt-1', locationName: 'Warehouse', qtyAvailable: 10 }],
+      },
+    ],
+  };
+
+  // The committed sale read back after the retry. Line one carries a 350 unit
+  // price against a 600 line total — the override shape
+  // RECEIPT-PRINTS-CATALOG-PRICE-01 exists for — and a tax amount; line two
+  // carries neither, so both arms of the two conditional spreads run.
+  const SALE_DETAIL = {
+    id: 'sale-2',
+    total: { minor_units: 700, currency: 'USD' },
+    subtotal: { minor_units: 700, currency: 'USD' },
+    taxTotal: { minor_units: 70, currency: 'USD' },
+    lineCount: 2,
+    status: 'Completed',
+    paymentMethod: 'card',
+    tenderedMinor: null,
+    userId: 'test-user-id',
+    createdAt: '2026-12-26T10:00:00Z',
+    lines: [
+      {
+        id: 'sl-1',
+        sale_id: 'sale-2',
+        sku: 'COFFEE',
+        qty: 2,
+        unit_price: { minor_units: 350, currency: 'USD' },
+        line_total: { minor_units: 600, currency: 'USD' },
+        line_position: 1,
+        tax_amount: { minor_units: 60, currency: 'USD' },
+        tax_rate_id: null,
+      },
+      {
+        id: 'sl-2',
+        sale_id: 'sale-2',
+        sku: 'TEA',
+        qty: 1,
+        unit_price: { minor_units: 100, currency: 'USD' },
+        line_total: { minor_units: 100, currency: 'USD' },
+        line_position: 2,
+        tax_rate_id: null,
+      },
+    ],
+    displayCode: 'INV/2026/001',
+    taxEstimateNote: null,
+    fakturPajak: null,
+    statutoryNumber: null,
+    discountPercent: 0,
+  };
+
+  /** Reject the first submission with the real tagged AppError the backend sends. */
+  const withShortfall = (extra: Record<string, unknown> = {}) => {
+    const original = (invokeMock.getMockImplementation() ??
+      (() => Promise.resolve({}))) as (cmd: string) => Promise<unknown>;
+    invokeMock.mockImplementation((cmd: string) => {
+      if (cmd in extra) {
+        const value = extra[cmd];
+        if (value instanceof Error) return Promise.reject(value);
+        return Promise.resolve(value);
+      }
+      if (cmd === 'complete_sale_scoped') {
+        return Promise.reject({
+          kind: 'core',
+          subKind: 'validation',
+          message: 'validation error: stock: ' + JSON.stringify(SHORTFALL),
+        });
+      }
+      if (cmd === 'get_sale_scoped') return Promise.resolve(SALE_DETAIL);
+      return original(cmd);
+    });
+    return () => invokeMock.mockImplementation(original);
+  };
+
+  const mountAndShortfall = async (
+    extraProps: Partial<React.ComponentProps<typeof PaymentModal>> = {},
+  ) => {
+    const view = await renderWithFluent(
+      <PaymentModal
+        open
+        sessionToken="mock-token"
+        lineItems={[lineItem()]}
+        total={usd(700)}
+        userId="test-user-id"
+        onComplete={vi.fn()}
+        onClose={vi.fn()}
+        {...extraProps}
+      />,
+    );
+    await userEvent.click(screen.getByLabelText(/Card/));
+    await userEvent.click(screen.getByTestId('settle-button'));
+    expect(await screen.findByText('Insufficient Stock')).toBeInTheDocument();
+    return view;
+  };
+
+  // The retry path builds its OWN PrintSalesReceiptArgs (it does not call the
+  // builders in payment/completedSale.ts), so every rule those builders encode —
+  // the store-calendar date, the frozen display code, the PAID unit price on an
+  // overridden line, the per-line tax only when the read-back covers the cart —
+  // has to be re-proved here or it silently rots on the one surface a customer keeps.
+  it('commits the resolved retry and prints the committed sale, not the cart', async () => {
+    const restore = withShortfall({
+      complete_sale_with_resolved_shortfalls_scoped: {
+        saleId: 'sale-2',
+        total: { minor_units: 700, currency: 'USD' },
+        lineCount: 2,
+      },
+    });
+    try {
+      const view = await mountAndShortfall();
+      await userEvent.click(screen.getByRole('button', { name: /confirm & continue/i }));
+
+      type RetryPayload = { args: { resolutions: unknown[]; cartId: string; attemptId?: string } };
+      await waitFor(() => {
+        const calls = invokeMock.mock.calls as unknown as Array<[string, RetryPayload]>;
+        const retry = calls.find((c) => c[0] === 'complete_sale_with_resolved_shortfalls_scoped');
+        expect(retry, 'the retry never reached the scoped command').toBeDefined();
+        expect(retry![1].args.resolutions).toHaveLength(1);
+        // A synthesised cart id, because the retry cannot reuse the first one.
+        expect(retry![1].args.cartId).toMatch(/^resolved-\d+$/);
+      });
+
+      // The receipt is built from the sale that was just committed: its frozen
+      // hierarchy code, not the synthetic SALE-<uuid> fallback.
+      expect(await screen.findByText('INV/2026/001')).toBeInTheDocument();
+      // 600 over a qty of 2 prints 300 a unit, never the 350 catalogue price.
+      // The receipt body, measured: "COFFEE 2 $ 3,00 $ 6,00 / Tax: $ 0,60". The
+      // decimal separator is a COMMA (the print locale is not en-US even though
+      // the paper date reads English), the unit price is the PAID 300 from
+      // 600 over a qty of 2 — not the 350 catalogue price — and the per-line tax
+      // renders because the read-back covers the cart.
+      const receipt = document.querySelector('.receipt-preview') ?? document.body;
+      const receiptText = receipt.textContent ?? '';
+      expect(receiptText).toContain('COFFEE');
+      expect(receiptText).toContain('3,00');
+      expect(receiptText).toContain('0,60');
+      expect(receiptText).toContain('7,00');
+      expect(receiptText).not.toContain('3,50');
+      expect(screen.getByRole('button', { name: /print receipt/i })).toBeInTheDocument();
+      view.unmount();
+    } finally {
+      restore();
+    }
+  });
+
+  // Serial numbers are re-derived from the CURRENT props, not from the first
+  // submission: the retry builds its own args and would otherwise drop the
+  // serials the cashier typed while the shortfall dialog was open. A blank
+  // serial is not a serial, and an entry whose line is gone falls back to the
+  // raw id rather than sending an empty SKU.
+  it('re-derives the serial numbers for the retry and drops blanks', async () => {
+    const restore = withShortfall({
+      complete_sale_with_resolved_shortfalls_scoped: {
+        saleId: 'sale-2',
+        // No total: the retry then has to take the committed sale's figures.
+        lineCount: 2,
+      },
+    });
+    try {
+      const view = await mountAndShortfall({
+        serialNumbers: { 'line-1': 'SN-9', 'line-2': '   ', 'line-9': 'SN-7' },
+      });
+      await userEvent.click(screen.getByRole('button', { name: /confirm & continue/i }));
+
+      type RetryPayload = { args: { serialNumbers?: Array<{ sku: string; serial: string }> } };
+      await waitFor(() => {
+        const calls = invokeMock.mock.calls as unknown as Array<[string, RetryPayload]>;
+        const retry = calls.find((c) => c[0] === 'complete_sale_with_resolved_shortfalls_scoped');
+        expect(retry, 'the retry never reached the scoped command').toBeDefined();
+        expect(retry![1].args.serialNumbers).toEqual([
+          { sku: 'COFFEE', serial: 'SN-9' },
+          { sku: 'line-9', serial: 'SN-7' },
+        ]);
+      });
+      view.unmount();
+    } finally {
+      restore();
+    }
+  });
+
+  it('cancels the sale and says why when the cashier backs out', async () => {
+    const restore = withShortfall();
+    try {
+      const view = await mountAndShortfall();
+      await userEvent.click(screen.getByRole('button', { name: /cancel sale/i }));
+
+      expect(
+        await screen.findByText(/sale cancelled due to insufficient stock/i),
+      ).toBeInTheDocument();
+      expect(screen.queryByText('Insufficient Stock')).toBeNull();
+      view.unmount();
+    } finally {
+      restore();
+    }
+  });
+});
+
+describe('PaymentModal — what a line carries into the sale', () => {
+  // The modifier list and the free-text note share ONE modifiersJson column
+  // (FRONTEND-03 era shape), so a cart line that has both must send both, in
+  // that order, with the note pinned at price 0. The scoped path is the one a
+  // device actually runs; the unscoped twin is pinned elsewhere.
+  it('sends the modifier list and the note as one modifiersJson column', async () => {
+    await renderWithFluent(
+      <PaymentModal
+        open
+        sessionToken="mock-token"
+        lineItems={[
+          lineItem({
+            modifiers: [
+              {
+                groupId: 'g-milk',
+                groupName: 'Milk',
+                modifierId: 'm-oat',
+                modifierName: 'Oat',
+                priceMinor: 100,
+              },
+            ],
+            note: 'extra hot',
+          }),
+        ]}
+        total={usd(700)}
+        userId="test-user-id"
+        onComplete={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+    await userEvent.click(screen.getByLabelText(/Card/));
+    await userEvent.click(screen.getByTestId('settle-button'));
+
+    type AddLinePayload = { args: { modifiersJson?: string } };
+    await waitFor(() => {
+      const calls = invokeMock.mock.calls as unknown as Array<[string, AddLinePayload]>;
+      const addLine = calls.find((c) => c[0] === 'add_line_scoped');
+      expect(addLine, 'the line never reached add_line_scoped').toBeDefined();
+      expect(JSON.parse(addLine![1].args.modifiersJson ?? '[]')).toEqual([
+        { name: 'Milk', choice: 'Oat', price_minor: 100 },
+        { name: 'Note', choice: 'extra hot', price_minor: 0 },
+      ]);
+    });
+  });
+});
+
+// ── A split tender and a stock shortfall in the same sale ──────────────────
+// The retry builds its OWN payment rows from paymentSplitsFromState(), and on a
+// split sale that is a non-empty list — the mapping arm at PaymentModal.tsx:2427.
+// Every other case here is single-tender, so that arm had never run.
+describe('PaymentModal — a split tender survives a stock shortfall', () => {
+  it('maps each split onto the retry receipt', async () => {
+    const shortfall = {
+      requiresResolution: true,
+      shortfalls: [
+        {
+          sku: 'COFFEE',
+          productName: 'Coffee',
+          requestedQty: 2,
+          primaryQtyAvailable: 1,
+          deficit: 1,
+          primaryLocationId: 'main',
+          alternatives: [],
+        },
+      ],
+    };
+    invokeMock.mockImplementation((cmd: string): Promise<unknown> => {
+      if (cmd === 'get_enabled_features') return Promise.resolve({ features: ['gift-cards'] });
+      if (cmd === 'complete_sale_scoped') {
+        return Promise.reject({
+          kind: 'core',
+          subKind: 'validation',
+          message: 'validation error: stock: ' + JSON.stringify(shortfall),
+        });
+      }
+      if (cmd === 'complete_sale_with_resolved_shortfalls_scoped') {
+        // No total and no read-back: the receipt then has to fall back to the
+        // retry result, which is the other half of the same builder.
+        return Promise.resolve({ saleId: 'sale-2', lineCount: 1 });
+      }
+      if (cmd === 'get_sale_scoped') return Promise.resolve(null);
+      return DEFAULT_INVOKE_IMPL(cmd);
+    });
+
+    await renderWithFluent(
+      <PaymentModal
+        open
+        sessionToken="mock-token"
+        lineItems={[lineItem()]}
+        total={usd(700)}
+        userId="test-user-id"
+        onComplete={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    // Split mode: 100 cash + 600 by gift card naming a real card.
+    await userEvent.click(screen.getByLabelText(/split payment across methods/i));
+    const amounts = () =>
+      Array.from(document.querySelectorAll<HTMLInputElement>('.payment-split-amount-input'));
+    await waitFor(() => expect(amounts().length).toBeGreaterThanOrEqual(2));
+    await userEvent.type(amounts()[0]!, '1');
+    await userEvent.type(amounts()[1]!, '6');
+    const row2 = document.querySelectorAll<HTMLElement>('.payment-split-row')[1]!;
+    await userEvent.click(within(row2).getByRole('radio', { name: /gift card/i }));
+    const cardInput = document.querySelector<HTMLInputElement>('.payment-split-gift-card-input')!;
+    await userEvent.type(cardInput, 'GC-0001-2345');
+
+    await userEvent.click(screen.getByTestId('settle-button'));
+    expect(await screen.findByText('Insufficient Stock')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: /confirm & continue/i }));
+
+    type RetryPayload = {
+      args: { paymentSplits?: Array<Record<string, unknown>> };
+    };
+    await waitFor(() => {
+      const calls = invokeMock.mock.calls as unknown as Array<[string, RetryPayload]>;
+      const retry = calls.find((c) => c[0] === 'complete_sale_with_resolved_shortfalls_scoped');
+      expect(retry, 'the retry never reached the scoped command').toBeDefined();
+      // Two mapped rows, in entry order. The tender the cashier typed is
+      // carried through untouched: the retry does not re-derive the split.
+      expect(retry![1].args.paymentSplits).toHaveLength(2);
+      expect(
+        retry![1].args.paymentSplits?.map((ps) => `${ps['method']}:${ps['amountMinor']}`),
+      ).toEqual(['cash:100', 'gift_card:600']);
+    });
+    // The retry result's sale id reaches the paper when the read-back is absent.
+    expect(await screen.findByText('SALE-sale-2')).toBeInTheDocument();
+  });
+});

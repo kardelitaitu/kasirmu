@@ -11,7 +11,7 @@ fn new_role() {
     let r = Role::new("role-lite", "Lite");
     assert_eq!(r.id, "role-lite");
     assert_eq!(r.name, "Lite");
-    assert!(r.description.is_empty());
+    assert_eq!(r.description, "");
     assert_eq!(r.permissions, "[]");
 }
 
@@ -41,7 +41,7 @@ fn role_serde_roundtrip() {
 fn new_permission() {
     let p = Permission::new("sales:void");
     assert_eq!(p.name, "sales:void");
-    assert!(p.description.is_empty());
+    assert_eq!(p.description, "");
 }
 
 #[test]
@@ -267,8 +267,8 @@ fn role_preset_empty_permissions_json() {
 #[test]
 fn role_preset_into_role_timestamps() {
     let role = ROLE_PRESETS[0].into_role();
-    assert!(!role.created_at.is_empty());
-    assert!(!role.updated_at.is_empty());
+    assert_ne!(role.created_at, "");
+    assert_ne!(role.updated_at, "");
     assert!(role.created_at.contains('T'));
 }
 

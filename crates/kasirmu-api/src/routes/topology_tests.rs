@@ -207,7 +207,7 @@ async fn multi_store_tenant_pro_is_admitted() {
 
     assert_eq!(resp.status(), StatusCode::OK);
     let json = body_json(resp).await;
-    assert_eq!(json["valid"], true);
+    assert_eq!(json["valid"].as_bool(), Some(true));
     assert_eq!(json["branchId"], "loc-main");
     assert_eq!(json["summary"]["created"], 1);
 }
@@ -478,8 +478,8 @@ async fn publish_signs_payload_and_writes_audit_trail() {
     let json = body_json(resp).await;
     let signature = json["signature"].as_str().unwrap();
     let key_id = json["keyId"].as_str().unwrap();
-    assert!(!signature.is_empty());
-    assert!(!key_id.is_empty());
+    assert_ne!(signature, "");
+    assert_ne!(key_id, "");
 
     // Verify database row and audit log
     let conn = db.lock().await;
@@ -1106,7 +1106,7 @@ fn resolved_signing_key_falls_back_to_api_secret_then_dev_key() {
         && std::env::var(KASIRMU_TOPOLOGY_SIGNING_KEY_ENV).is_err()
     {
         let (key_id, key) = resolved_topology_signing_key("api-secret-value");
-        assert!(!key_id.is_empty());
+        assert_ne!(key_id, "");
         assert_eq!(key, b"api-secret-value");
         let (_, dev_key) = resolved_topology_signing_key("");
         assert!(!dev_key.is_empty(), "dev fallback key is never empty");
@@ -1347,7 +1347,7 @@ async fn publish_with_supplied_envelope_stores_it_verbatim() {
         serde_json::from_str(json["revisions"][0]["diagram"].as_str().unwrap()).unwrap();
     assert_eq!(diagram["rendered"], "pre-rendered-by-author");
     assert_eq!(json["revisions"][0]["changeNote"], "with envelope");
-    assert_eq!(json["revisions"][0]["pinned"], false);
+    assert_eq!(json["revisions"][0]["pinned"].as_bool(), Some(false));
 }
 
 #[tokio::test]

@@ -107,6 +107,15 @@ pub enum TopologyReplicationError {
         received: String,
     },
 
+    /// Organization boundary violation.
+    #[error("org mismatch: expected `{expected}`, received `{received}`")]
+    OrgMismatch {
+        /// Expected organization ID.
+        expected: String,
+        /// Remote organization ID in revision.
+        received: String,
+    },
+
     /// Branch boundary violation.
     #[error("branch mismatch: expected `{expected}`, received `{received}`")]
     BranchMismatch {
@@ -132,7 +141,7 @@ pub enum TopologyReplicationError {
 // ── Replication Models ─────────────────────────────────────────────────
 
 /// Remote revision item fetched from `/api/v1/topology/revisions/pull`.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RemoteTopologyRevision {
     /// Revision row ID.
@@ -175,6 +184,34 @@ pub struct RemoteTopologyRevision {
     pub key_id: Option<String>,
     /// Cryptographic signature.
     pub signature: Option<String>,
+}
+
+/// Redacted: secret-named fields never print (check-secret-debug gate).
+impl std::fmt::Debug for RemoteTopologyRevision {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RemoteTopologyRevision")
+            .field("id", &self.id)
+            .field("branch_id", &self.branch_id)
+            .field("revision", &self.revision)
+            .field("base_revision", &self.base_revision)
+            .field("change_note", &self.change_note)
+            .field("diagram", &self.diagram)
+            .field("workspace_creations", &self.workspace_creations)
+            .field("workspace_updates", &self.workspace_updates)
+            .field("workspace_archives", &self.workspace_archives)
+            .field("node_count", &self.node_count)
+            .field("wire_count", &self.wire_count)
+            .field("contract_schema_version", &self.contract_schema_version)
+            .field("pinned", &self.pinned)
+            .field("published_at", &self.published_at)
+            .field("published_by", &self.published_by)
+            .field("tenant_id", &self.tenant_id)
+            .field("org_id", &self.org_id)
+            .field("actor", &self.actor)
+            .field("key_id", &self.key_id)
+            .field("signature", &"<redacted>")
+            .finish()
+    }
 }
 
 /// Trusted signing key registry for additive key rotation (ADR-66 D4 & T10).
@@ -322,7 +359,17 @@ pub fn verify_remote_topology_revision<'a>(
         });
     }
 
-    // 2. Branch containment check (D6 & T9)
+    // 2. Organization containment check: the config names the expected
+    // org scope, so a same-tenant revision signed for another org is
+    // still outside this terminal's boundary.
+    if item.org_id != config.org_id {
+        return Err(TopologyReplicationError::OrgMismatch {
+            expected: config.org_id.clone(),
+            received: item.org_id.clone(),
+        });
+    }
+
+    // 3. Branch containment check (D6 & T9)
     if item.branch_id != config.branch_id {
         return Err(TopologyReplicationError::BranchMismatch {
             expected: config.branch_id.clone(),
@@ -330,7 +377,7 @@ pub fn verify_remote_topology_revision<'a>(
         });
     }
 
-    // 3. Diagram presence (deflated revisions cannot be applied)
+    // 4. Diagram presence (deflated revisions cannot be applied)
     let diagram = item
         .diagram
         .as_deref()
@@ -338,7 +385,7 @@ pub fn verify_remote_topology_revision<'a>(
             revision: item.revision,
         })?;
 
-    // 4. Key trust check (ADR-66 D4 & T10)
+    // 5. Key trust check (ADR-66 D4 & T10)
     let key_id = item
         .key_id
         .as_deref()
@@ -348,7 +395,7 @@ pub fn verify_remote_topology_revision<'a>(
         .get(key_id)
         .ok_or_else(|| TopologyReplicationError::UntrustedKeyId(key_id.to_string()))?;
 
-    // 5. Signature verification (ADR-66 D4 & T4)
+    // 6. Signature verification (ADR-66 D4 & T4)
     let signature = item
         .signature
         .as_deref()
@@ -368,7 +415,7 @@ pub fn verify_remote_topology_revision<'a>(
         });
     }
 
-    // 6. Semantic deserialization & invariant validation (I3 & T4)
+    // 7. Semantic deserialization & invariant validation (I3 & T4)
     let parsed: Value =
         serde_json::from_str(diagram).map_err(|e| TopologyReplicationError::InvalidTopology {
             revision: item.revision,

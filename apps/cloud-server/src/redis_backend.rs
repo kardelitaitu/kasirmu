@@ -47,7 +47,13 @@ const RATE_LIMIT_KEY_PREFIX: &str = "oz:rate_limit";
 ///
 /// Returns:
 ///   `{1, 0}` — allowed (consumed one token)
-///   `{0, retry_after}` — denied, retry after this many seconds (f64)
+///   `{0, retry_after_ms}` — denied, retry after this many milliseconds
+///
+/// Milliseconds, not fractional seconds: Redis converts Lua numbers in a
+/// reply to integers, truncating `0.5` to `0` — a denied caller was told
+/// to retry immediately (`Retry-After: 0`), and any sub-second refill
+/// rate diverged from the in-process bucket. The script ceils to whole
+/// milliseconds so the advertised wait never undershoots the token.
 const TOKEN_BUCKET_LUA: &str = r#"
 local key = KEYS[1]
 local capacity = tonumber(ARGV[1])
@@ -78,8 +84,8 @@ if tokens >= 1 then
     return {1, 0}
 else
     local deficit = 1 - tokens
-    local retry_after = deficit / refill
-    return {0, retry_after}
+    local retry_after_ms = math.ceil((deficit / refill) * 1000)
+    return {0, retry_after_ms}
 end
 "#;
 
@@ -97,26 +103,43 @@ pub struct RedisBackend {
 impl RedisBackend {
     /// Open a connection to Redis at `url` and verify it is reachable via
     /// `PING`.  Returns `Ok(Some(Self))` on success, `Ok(None)` if the
-    /// connection was refused (logged as a warning — the caller should
-    /// fall back to the in-process implementation), and `Err` on a
-    /// genuinely malformed URL (a configuration error).
+    /// connection was refused or did not answer within 5 seconds
+    /// (logged as a warning — the caller should fall back to the
+    /// in-process implementation), and `Err` on a genuinely malformed
+    /// URL (a configuration error).
     pub async fn connect(url: &str) -> Result<Option<Self>, String> {
         let client = redis::Client::open(url).map_err(|e| format!("invalid REDIS_URL: {e}"))?;
-        match ConnectionManager::new(client).await {
-            Ok(conn) => {
-                let backend = Self { conn };
-                if backend.ping().await {
-                    tracing::info!("Redis backend connected");
-                    Ok(Some(backend))
-                } else {
-                    tracing::warn!("Redis backend: PING failed — falling back to in-process");
+        // Bound the whole attempt: ConnectionManager retries a refused
+        // connection indefinitely, so without a deadline an unreachable
+        // Redis hangs boot forever and the documented in-process
+        // fallback is never reached. Five seconds is generous for a
+        // same-network cache and short against a hung deploy.
+        let attempt = async {
+            match ConnectionManager::new(client).await {
+                Ok(conn) => {
+                    let backend = Self { conn };
+                    if backend.ping().await {
+                        tracing::info!("Redis backend connected");
+                        Ok(Some(backend))
+                    } else {
+                        tracing::warn!("Redis backend: PING failed — falling back to in-process");
+                        Ok(None)
+                    }
+                }
+                Err(e) => {
+                    tracing::warn!(
+                        "Redis backend unavailable ({}); falling back to in-process",
+                        e
+                    );
                     Ok(None)
                 }
             }
-            Err(e) => {
+        };
+        match tokio::time::timeout(std::time::Duration::from_secs(5), attempt).await {
+            Ok(result) => result,
+            Err(_) => {
                 tracing::warn!(
-                    "Redis backend unavailable ({}); falling back to in-process",
-                    e
+                    "Redis backend did not answer within 5s; falling back to in-process"
                 );
                 Ok(None)
             }
@@ -248,8 +271,10 @@ impl RedisBackend {
             .map_err(|e| format!("Redis rate_limit script failed: {e}"))?;
 
         match result {
-            (1, _) => Ok(None),            // allowed
-            (0, retry) => Ok(Some(retry)), // denied
+            (1, _) => Ok(None), // allowed
+            // Denied: the script returns whole milliseconds (see
+            // TOKEN_BUCKET_LUA — fractional seconds would truncate to 0).
+            (0, retry_ms) => Ok(Some(retry_ms / 1000.0)),
             _ => Err(format!(
                 "unexpected Redis rate_limit result: ({}, {})",
                 result.0, result.1

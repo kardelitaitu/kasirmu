@@ -894,7 +894,7 @@ describe('CloudSyncSettings', () => {
     });
   });
 
-  it('shows the upgrade prompt when sync_run reports planRequired', async () => {
+  it('shows the upgrade prompt when sync_run reports plan_required', async () => {
     // ADR sync-plan-gating: a free tenant's sync attempt must render a
     // dedicated "requires a paid plan" block, not a generic sync error.
     invokeMock.mockImplementation((cmd: string) => {
@@ -906,7 +906,7 @@ describe('CloudSyncSettings', () => {
           synced: 0,
           failed: 0,
           error: 'cloud sync requires a paid plan',
-          planRequired: true,
+          plan_required: true,
         });
       }
       return defaultImpl(cmd);
@@ -936,7 +936,7 @@ describe('CloudSyncSettings', () => {
           synced: 0,
           failed: 0,
           error: 'network unreachable',
-          planRequired: false,
+          plan_required: false,
         });
       }
       return defaultImpl(cmd);

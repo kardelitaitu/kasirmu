@@ -149,7 +149,12 @@ until that passes.
   amounts) before the next deploy. January programmes assume no signed release is
   blocked on lane work; if provisioning slips, release dates slip, programme dates do
   not silently absorb it.
-- **Coverage:** canonical workspace coverage run still owed; bridge floor ratchets
+- **Coverage:** canonical workspace baseline is measured (2026-12-26, Phase 0:
+  snapshot `847b991d3`, identical denominators `141414` lines: run1 82.93%
+  (117281), run2 82.89% (117213), regions 81.60% / 81.55%; 38 floors and the 43-package workspace-membership guard green;
+  UI pair `67f5709eb`, 90.96% lines, 34 area floors green; recorded in
+  `scripts/coverage-floors.json` `_measured_workspace_2026_12_26` and archived as
+  `docs/plans/_done/done-plan-coverage-completeness.md`). Bridge floor ratchets
   continue per measurement. No January programme may lower a floor or raise a ceiling
   without the recorded-act discipline in §1.
 

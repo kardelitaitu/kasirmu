@@ -375,7 +375,8 @@ fn lua_override_uses_winning_rate_statutory_rounding() {
     assert_eq!(breakdown.len(), 1);
     assert_eq!(breakdown[0]["rate_bps"], 1500, "should use override rate");
     assert_eq!(
-        breakdown[0]["is_inclusive"], false,
+        breakdown[0]["is_inclusive"].as_bool(),
+        Some(false),
         "should use override inclusive"
     );
     assert_eq!(

@@ -842,6 +842,13 @@ fn export_csv_neutralises_formula_cells() {
     assert_eq!(super::neutralize_csv_cell("\rfoo"), "'\rfoo");
     assert_eq!(super::neutralize_csv_cell("plain"), "plain");
     assert_eq!(super::neutralize_csv_cell(""), "");
+    // Leading whitespace/control padding is trimmed by spreadsheets before
+    // the formula check, so it must not smuggle a trigger past the prefix.
+    assert_eq!(super::neutralize_csv_cell(" =2+5"), "' =2+5");
+    assert_eq!(super::neutralize_csv_cell("\t=2+5"), "'\t=2+5");
+    assert_eq!(super::neutralize_csv_cell("|calc"), "'|calc");
+    assert_eq!(super::neutralize_csv_cell("%calc"), "'%calc");
+    assert_eq!(super::neutralize_csv_cell(" plain"), " plain");
 }
 
 /// A sale whose id reaches the CSV with a leading `=` must be neutralised in

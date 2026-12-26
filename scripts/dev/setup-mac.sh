@@ -1,20 +1,105 @@
 #!/usr/bin/env bash
 # One-time Apple Silicon macOS developer setup for kasir.mu.
 #
-# Configures machine-local Cargo parallelism (matched to Performance cores),
-# unpacked macOS split-debuginfo, sccache (20 GB, or custom SCCACHE_DIR on an
-# external APFS TB4 SSD), and checks required CLI tools.
+# Enables the repo git hooks (core.hooksPath=.githooks; a fresh clone has it
+# unset because git config is not versioned, so no gates run until set),
+# verifies Python >= 3.12 for the gates, configures machine-local Cargo
+# parallelism (matched to Performance cores), unpacked macOS split-debuginfo,
+# sccache (20 GB, or custom SCCACHE_DIR on an external APFS TB4 SSD), checks
+# required CLI tools, and finally runs scripts/dev/doctor.sh — a doctor
+# failure makes setup fail as incomplete.
+#
+# Hooks clobber rule: setup sets core.hooksPath only when it is unset (or
+# already .githooks). A foreign value is never silently overwritten: setup
+# warns loudly, leaves it untouched, and exits nonzero as incomplete. To
+# overwrite a foreign value deliberately, run doctor.sh --fix (explicit
+# consent; it prints old -> new).
 #
 # Usage:
 #   bash scripts/dev/setup-mac.sh
+#   bash scripts/dev/setup-mac.sh --hooks-only   # only the hooksPath step
 #   SCCACHE_DIR=/Volumes/MySSD/.sccache SCCACHE_CACHE_SIZE=50G bash scripts/dev/setup-mac.sh
+#
+# --hooks-only touches nothing but this repo's git config (no HOME, .cargo,
+# or .zprofile writes), so it is safe to run anywhere, including tests.
 
 set -euo pipefail
+
+HOOKS_ONLY=0
+for arg in "$@"; do
+  case "${arg}" in
+    --help|-h)
+      sed -n '2,${/^#/!q; s/^# \{0,1\}//; p;}' "$0"
+      exit 0
+      ;;
+    --hooks-only)
+      HOOKS_ONLY=1
+      ;;
+    *)
+      echo "setup-mac.sh: unknown argument: ${arg} (try --help)" >&2
+      exit 2
+      ;;
+  esac
+done
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
+
+# Non-login shells miss Homebrew and the rustup shims; probe the standard
+# locations instead of trusting PATH alone (same prefixes as doctor.sh).
+export PATH="/opt/homebrew/bin:/usr/local/bin:/opt/homebrew/opt/rustup/bin:${HOME}/.cargo/bin:${PATH}"
+
+ensure_hooks_path() {
+  local current
+  current="$(git -C "${REPO_ROOT}" config core.hooksPath 2>/dev/null || true)"
+  case "${current}" in
+    .githooks)
+      echo "==> core.hooksPath already .githooks"
+      return 0
+      ;;
+    "")
+      if git -C "${REPO_ROOT}" config core.hooksPath .githooks; then
+        echo "==> Set core.hooksPath to .githooks (was unset; fresh clones have no hooks until set)"
+        return 0
+      fi
+      echo "ERROR: could not set core.hooksPath in ${REPO_ROOT} (not a git checkout?)" >&2
+      return 1
+      ;;
+    *)
+      echo "ERROR: core.hooksPath is '${current}', not .githooks — refusing to overwrite it." >&2
+      echo "       Hooks from .githooks will NOT run. If '${current}' is stale, overwrite it" >&2
+      echo "       deliberately with: bash scripts/dev/doctor.sh --fix" >&2
+      return 1
+      ;;
+  esac
+}
+
+verify_python() {
+  local candidate
+  for candidate in python3.13 python3.12 python3.14 python3; do
+    if command -v "${candidate}" >/dev/null 2>&1 \
+      && "${candidate}" -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 12) else 1)' 2>/dev/null; then
+      echo "==> Python >= 3.12: ${candidate} ($("${candidate}" --version 2>&1)) at $(command -v "${candidate}")"
+      return 0
+    fi
+  done
+  echo "ERROR: Python >= 3.12 not found (system python3 is $(python3 --version 2>&1)); gates need it — brew install python@3.12" >&2
+  return 1
+}
+
+if [[ "${HOOKS_ONLY}" -eq 1 ]]; then
+  ensure_hooks_path || exit 1
+  exit 0
+fi
 
 if [[ "$(uname -s)" != "Darwin" ]]; then
   echo "ERROR: scripts/dev/setup-mac.sh is intended for macOS." >&2
   exit 1
 fi
+
+SETUP_INCOMPLETE=0
+ensure_hooks_path || SETUP_INCOMPLETE=1
+verify_python || SETUP_INCOMPLETE=1
 
 P_CORES="$(sysctl -n hw.perflevel0.logicalcpu 2>/dev/null || sysctl -n hw.ncpu)"
 JOBS="${CARGO_BUILD_JOBS:-$P_CORES}"
@@ -102,5 +187,25 @@ for tool in git brew rustup cargo sccache cargo-nextest node npm docker; do
 done
 
 echo ""
+echo "==> Running doctor (scripts/dev/doctor.sh):"
+if [[ -f "${REPO_ROOT}/scripts/dev/doctor.sh" ]]; then
+  if ! bash "${REPO_ROOT}/scripts/dev/doctor.sh"; then
+    echo "ERROR: doctor reported FAIL items (above)." >&2
+    SETUP_INCOMPLETE=1
+  fi
+else
+  echo "ERROR: scripts/dev/doctor.sh not found under ${REPO_ROOT}." >&2
+  SETUP_INCOMPLETE=1
+fi
+
+echo ""
 echo "Tip: Exclude your dev/worktree folders from Spotlight (System Settings -> Spotlight -> Search Privacy)"
 echo "     and format any external TB4 NVMe SSD as APFS so scripts/dev/new-mac-worktree.sh can instant-clone target/."
+
+if [[ "${SETUP_INCOMPLETE}" -ne 0 ]]; then
+  echo "" >&2
+  echo "ERROR: setup incomplete — fix the ERROR/FAIL items above, then re-run: bash scripts/dev/setup-mac.sh" >&2
+  exit 1
+fi
+echo ""
+echo "==> Setup complete (hooks enabled, doctor green)."

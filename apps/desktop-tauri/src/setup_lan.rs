@@ -68,9 +68,21 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
         // store's persisted salt and hold this device's own static key. Both
         // live in one sealed setting (see load_or_create_psk_v2), never as
         // plaintext, and the Argon2id key is never re-derived per handshake.
-        let psk_v2 = psk
-            .as_deref()
-            .and_then(|passphrase| load_or_create_psk_v2(&db, passphrase));
+        // PSK required even on loopback (owner ruling 2026-12-26): a
+        // plain loopback session gave any local process full read of
+        // events/snapshots plus uplink under a self-asserted device_id.
+        // No own terminal dials loopback (the tablet is a LAN peer and
+        // already needs the operator PSK for an external bind), so when
+        // no operator PSK is set we auto-provision a random loopback
+        // passphrase sealed in its own setting — no UX step, and it
+        // never enables an external bind (the bind guard above already
+        // fell back to 127.0.0.1 without an operator PSK). If material
+        // cannot be provisioned the forwarder fails closed
+        // (with_require_psk), never plain.
+        let psk_v2 = match psk.as_deref() {
+            Some(passphrase) => load_or_create_psk_v2(&db, passphrase),
+            None => load_or_create_loopback_psk_v2(&db),
+        };
         (format!("{bind}:9180"), psk, psk_v2)
     };
     // ── kds-sync: discovery payload + live queue provider ──────
@@ -96,13 +108,8 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
             restaurant_pos_id,
             devices: Vec::new(),
             version: env!("CARGO_PKG_VERSION").to_string(),
-            // Advertise v2 when this terminal holds v2 material; v1 stays
-            // listed because it is still served read-only this release.
-            transports: if lan_psk_v2.is_some() {
-                vec!["noise-psk-v2".into(), "noise-psk-v1".into()]
-            } else {
-                vec!["noise-psk-v1".into()]
-            },
+            // v2 only: v1 serving was removed 2026-12-26.
+            transports: vec!["noise-psk-v2".into()],
             active_queue: None,
             table_states: None,
             active_leases: None,
@@ -148,6 +155,7 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
         (json, provider, table_provider, table_lease_provider)
     };
     let mut forwarder = crate::lan_server::LanEventForwarder::new(lan_bind_addr, lan_psk)
+        .with_require_psk(true)
         .with_discovery(kds_discovery_json)
         .with_kds_queue(kds_queue_provider)
         .with_table_provider(table_provider)
@@ -155,6 +163,24 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
     if let Some(psk_v2) = lan_psk_v2 {
         forwarder = forwarder.with_psk_v2(psk_v2);
     }
+    // Pin enrolment: the accept path reports each first-seen unpinned
+    // device key once; persist it as pending so an operator can
+    // approve/reject it through the lan_peers doors instead of
+    // copying a key out of the log. The callback runs in the peer
+    // task, so persistence spawns onto the global DB lock rather
+    // than blocking the handshake. A pinned key is never reported,
+    // and a refused (unpinned, enrolment closed) key still is: that
+    // is how a new terminal enrols without reopening enrolment.
+    let enrolment_db = app.state::<AppState>().db.clone();
+    let forwarder = forwarder.with_first_seen_peer_callback(std::sync::Arc::new(
+        move |key_hex: String, peer_addr: String| {
+            let db = enrolment_db.clone();
+            tokio::spawn(async move {
+                let conn = db.lock().await;
+                record_pending_lan_peer(&conn, &key_hex, &peer_addr, unix_now_secs());
+            });
+        },
+    ));
     let handle = forwarder.handle();
 
     let uplink_db_manager = app.state::<AppState>().db_manager.clone();
@@ -482,15 +508,119 @@ const NOISE_V2_SETTING: &str = "lan_server.noise_v2";
 /// it is never written in plaintext.
 ///
 /// Returns None instead of a half-working identity: if the material cannot be
-/// generated, sealed, persisted or opened, this terminal serves noise-psk-v1
-/// read-only for this release and the operator sees an error line. A v2
+/// generated, sealed, persisted or opened, this terminal refuses LAN
+/// peers (fail closed) and the operator sees an error line. A v2
 /// identity that is not persisted is worse than no v2 at all, because it would
 /// look healthy until the next restart.
 fn load_or_create_psk_v2(
     db: &rusqlite::Connection,
     passphrase: &str,
 ) -> Option<kasirmu_lan::PskV2Config> {
-    match kasirmu_core::Settings::get(db, NOISE_V2_SETTING) {
+    let config = load_or_create_psk_v2_material(db, passphrase, NOISE_V2_SETTING)?;
+    Some(apply_pinned_peers(db, config))
+}
+
+/// Sealed random passphrase protecting the loopback listener when no
+/// operator PSK is configured. Separate from `lan_server.psk` so
+/// auto-provisioning can never silently enable an external bind or
+/// masquerade as an operator-set credential.
+const LOOPBACK_PSK_SETTING: &str = "lan_server.loopback_psk";
+/// Sealed v2 material for the loopback passphrase (own slot: setting an
+/// operator PSK later must not reuse a salt paired under a different
+/// passphrase).
+const LOOPBACK_NOISE_V2_SETTING: &str = "lan_server.loopback_noise_v2";
+
+/// Auto-provision loopback v2 material: load the sealed random
+/// passphrase, or mint and persist one. Any failure returns None and
+/// the forwarder fails closed.
+fn load_or_create_loopback_psk_v2(db: &rusqlite::Connection) -> Option<kasirmu_lan::PskV2Config> {
+    let passphrase = match kasirmu_core::Settings::get(db, LOOPBACK_PSK_SETTING) {
+        Ok(Some(sealed)) => match kasirmu_core::crypto::decrypt_lan_psk(&sealed) {
+            Ok(passphrase) if !passphrase.trim().is_empty() => passphrase,
+            _ => {
+                tracing::error!(
+                    "sealed loopback LAN passphrase could not be opened; refusing LAN peers"
+                );
+                return None;
+            }
+        },
+        Ok(None) => {
+            // 32 random bytes as hex: a passphrase no human types, so
+            // entropy is the whole credential.
+            let passphrase = kasirmu_lan::PskV2Config::fresh_static_secret_hex().ok()?;
+            let sealed = kasirmu_core::crypto::encrypt_lan_psk(&passphrase).ok()?;
+            kasirmu_core::Settings::set(db, LOOPBACK_PSK_SETTING, &sealed).ok()?;
+            tracing::info!(
+                "auto-provisioned loopback LAN passphrase (sealed); plain loopback sessions are refused"
+            );
+            passphrase
+        }
+        Err(e) => {
+            tracing::error!(error = %e, "could not read loopback LAN passphrase; refusing LAN peers");
+            return None;
+        }
+    };
+    load_or_create_psk_v2_material(db, &passphrase, LOOPBACK_NOISE_V2_SETTING)
+}
+
+/// Adopt the operator's peer pin list
+/// (`kasirmu_lan::PskV2Config::PINNED_PEERS_SETTING`) onto the loaded identity.
+///
+/// A missing or blank value is the documented enrolment mode, logged loudly at
+/// startup so it is never on by accident. A MALFORMED value is ignored with an
+/// error rather than pinning a subset: half a pin list is worse than none,
+/// because the operator would believe enrolment was closed.
+fn apply_pinned_peers(
+    db: &rusqlite::Connection,
+    config: kasirmu_lan::PskV2Config,
+) -> kasirmu_lan::PskV2Config {
+    let setting = kasirmu_lan::PskV2Config::PINNED_PEERS_SETTING;
+    let raw = match kasirmu_core::Settings::get(db, setting) {
+        Ok(raw) => raw,
+        Err(e) => {
+            tracing::error!(error = %e, setting, "could not read the LAN peer pin list; enrolment stays open");
+            return config;
+        }
+    };
+    match kasirmu_lan::PskV2Config::parse_pinned_peers(raw.as_deref()) {
+        Ok(keys) if keys.is_empty() => {
+            tracing::warn!(
+                setting,
+                "LAN noise-psk-v2 pin list is EMPTY: enrolment is open, so any holder of the \
+                 passphrase AND the store salt can connect. Each first-seen device key is \
+                 recorded as pending (lan_server.noise_v2.pending_peers); approve the keys \
+                 you trust to close enrolment"
+            );
+            config
+        }
+        Ok(keys) => {
+            tracing::info!(
+                setting,
+                pinned = keys.len(),
+                salt = %config.salt_hex(),
+                "LAN noise-psk-v2 peer pinning enabled: only these device keys are accepted"
+            );
+            config.with_pinned_peers(keys)
+        }
+        Err(e) => {
+            tracing::error!(
+                error = %e,
+                setting,
+                "the LAN peer pin list is malformed; IGNORING it and keeping enrolment open \
+                 (fix the JSON array of 32-byte hex keys)"
+            );
+            config
+        }
+    }
+}
+
+/// Material loader behind [`load_or_create_psk_v2`] (no pin list).
+fn load_or_create_psk_v2_material(
+    db: &rusqlite::Connection,
+    passphrase: &str,
+    setting: &str,
+) -> Option<kasirmu_lan::PskV2Config> {
+    match kasirmu_core::Settings::get(db, setting) {
         Ok(Some(sealed)) => match kasirmu_lan::PskV2Config::unseal(passphrase, &sealed) {
             Ok(config) => {
                 tracing::info!(
@@ -502,7 +632,7 @@ fn load_or_create_psk_v2(
             Err(e) => {
                 tracing::error!(
                     error = %e,
-                    "sealed LAN noise-psk-v2 material could not be opened; this terminal will                      serve noise-psk-v1 read-only until it is re-provisioned"
+                    "sealed LAN noise-psk-v2 material could not be opened; this terminal will                      refuse LAN peers (fail closed, no plain/v1 fallback) until it is re-provisioned"
                 );
                 None
             }
@@ -514,12 +644,12 @@ fn load_or_create_psk_v2(
                     Err(e) => {
                         tracing::error!(
                             error = %e,
-                            "could not seal LAN noise-psk-v2 material; staying on noise-psk-v1"
+                            "could not seal LAN noise-psk-v2 material; refusing LAN peers until re-provisioned"
                         );
                         return None;
                     }
                 };
-                match kasirmu_core::Settings::set(db, NOISE_V2_SETTING, &sealed) {
+                match kasirmu_core::Settings::set(db, setting, &sealed) {
                     Ok(()) => {
                         tracing::info!(
                             salt = %config.salt_hex(),
@@ -533,7 +663,7 @@ fn load_or_create_psk_v2(
                         // would mint a new salt and every paired peer would fail.
                         tracing::error!(
                             error = %e,
-                            "could not persist LAN noise-psk-v2 material; staying on noise-psk-v1"
+                            "could not persist LAN noise-psk-v2 material; refusing LAN peers until re-provisioned"
                         );
                         None
                     }
@@ -542,7 +672,7 @@ fn load_or_create_psk_v2(
             Err(e) => {
                 tracing::error!(
                     error = %e,
-                    "could not generate LAN noise-psk-v2 material; staying on noise-psk-v1"
+                    "could not generate LAN noise-psk-v2 material; refusing LAN peers until re-provisioned"
                 );
                 None
             }
@@ -550,9 +680,224 @@ fn load_or_create_psk_v2(
         Err(e) => {
             tracing::error!(
                 error = %e,
-                "could not read LAN noise-psk-v2 material; staying on noise-psk-v1"
+                "could not read LAN noise-psk-v2 material; refusing LAN peers until re-provisioned"
             );
             None
         }
+    }
+}
+
+/// Unix seconds now, for pending-entry timestamps.
+fn unix_now_secs() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+/// Persist one first-seen unpinned device key as pending enrolment.
+///
+/// The pending setting, this structured log line, and a catalogued
+/// `lan.peer.*` security event (Wave 7) are the enrolment record:
+/// `lan.peer.first_seen` while enrolment is open, and
+/// `lan.peer.pin_mismatch` (failure) when a pin list is in force
+/// and this key was refused. A malformed
+/// pending value is left untouched (evidence, and the bridge doors
+/// refuse until an operator fixes it); a malformed pin list records
+/// anyway, because that state already leaves enrolment open.
+fn record_pending_lan_peer(db: &rusqlite::Connection, key_hex: &str, peer_addr: &str, now: i64) {
+    use kasirmu_lan::enrolment::{
+        PENDING_PEERS_SETTING, PendingRecordOutcome, parse_pending_peers, record_pending_peer,
+        serialize_pending_peers,
+    };
+    let pinned_raw =
+        kasirmu_core::Settings::get(db, kasirmu_lan::PskV2Config::PINNED_PEERS_SETTING)
+            .ok()
+            .flatten();
+    let pinned: Vec<String> = kasirmu_lan::PskV2Config::parse_pinned_peers(pinned_raw.as_deref())
+        .map(|keys| keys.iter().map(hex::encode).collect())
+        .unwrap_or_default();
+    let pending_raw = match kasirmu_core::Settings::get(db, PENDING_PEERS_SETTING) {
+        Ok(raw) => raw,
+        Err(e) => {
+            tracing::error!(error = %e, peer = %peer_addr, "could not read pending LAN peers; first-seen key not recorded");
+            return;
+        }
+    };
+    let mut pending = match parse_pending_peers(pending_raw.as_deref()) {
+        Ok(pending) => pending,
+        Err(e) => {
+            tracing::error!(
+                error = %e,
+                peer = %peer_addr,
+                peer_key = %key_hex,
+                "pending LAN peer list is malformed; leaving it untouched and not recording this key"
+            );
+            return;
+        }
+    };
+    match record_pending_peer(&mut pending, &pinned, key_hex, peer_addr, now) {
+        Ok(outcome) => {
+            if let Err(e) = kasirmu_core::Settings::set(
+                db,
+                PENDING_PEERS_SETTING,
+                &serialize_pending_peers(&pending),
+            ) {
+                tracing::error!(error = %e, peer = %peer_addr, "could not persist pending LAN peer");
+                return;
+            }
+            if outcome == PendingRecordOutcome::Added {
+                let (action, outcome_str) = if pinned.is_empty() {
+                    (
+                        kasirmu_core::db::audit_security::SECURITY_ACTION_LAN_PEER_FIRST_SEEN,
+                        "success",
+                    )
+                } else {
+                    (
+                        kasirmu_core::db::audit_security::SECURITY_ACTION_LAN_PEER_PIN_MISMATCH,
+                        "failure",
+                    )
+                };
+                let store = kasirmu_core::db::Store::new(db);
+                // Desktop tier policy matches the bridge doors
+                // (debug_upgrade true; cfg-gated inside core).
+                if let Err(e) = store.record_security_event(
+                    &kasirmu_core::db::audit_security::SecurityEvent::lan_peer(
+                        kasirmu_core::db::audit_security::SYSTEM_ACTOR,
+                        action,
+                        outcome_str,
+                        key_hex.to_lowercase(),
+                        Some(peer_addr),
+                    ),
+                    true,
+                ) {
+                    tracing::warn!(error = %e, peer = %peer_addr, "LAN peer security event write failed");
+                }
+            }
+            match outcome {
+                PendingRecordOutcome::Added => tracing::warn!(
+                    peer = %peer_addr,
+                    peer_key = %key_hex,
+                    "LAN peer pending pin approval: approve or reject it in settings; \
+                     it expires from the pending list in 7 days"
+                ),
+                PendingRecordOutcome::Updated => tracing::info!(
+                    peer = %peer_addr,
+                    peer_key = %key_hex,
+                    "LAN peer pending pin approval seen again"
+                ),
+                PendingRecordOutcome::SkippedPinned => {}
+                PendingRecordOutcome::Full => tracing::warn!(
+                    peer = %peer_addr,
+                    peer_key = %key_hex,
+                    "pending LAN peer list is full; first-seen key not recorded"
+                ),
+            }
+        }
+        Err(e) => {
+            tracing::warn!(error = %e, peer = %peer_addr, "first-seen LAN peer key not recorded");
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn key_hex(byte: u8) -> String {
+        hex::encode([byte; 32])
+    }
+
+    fn pending_keys(db: &rusqlite::Connection) -> Vec<String> {
+        let raw =
+            kasirmu_core::Settings::get(db, kasirmu_lan::enrolment::PENDING_PEERS_SETTING).unwrap();
+        kasirmu_lan::enrolment::parse_pending_peers(raw.as_deref())
+            .unwrap()
+            .into_iter()
+            .map(|peer| peer.key)
+            .collect()
+    }
+
+    #[test]
+    fn first_seen_key_is_persisted_as_pending_once() {
+        let db = kasirmu_core::migrations::fresh_db();
+        record_pending_lan_peer(&db, &key_hex(1), "192.168.1.40:51000", 1_800_000_000);
+        record_pending_lan_peer(&db, &key_hex(1), "192.168.1.40:51001", 1_800_000_060);
+        assert_eq!(pending_keys(&db), vec![key_hex(1)]);
+    }
+
+    #[test]
+    fn pinned_key_is_not_recorded_as_pending() {
+        let db = kasirmu_core::migrations::fresh_db();
+        kasirmu_core::Settings::set(
+            &db,
+            kasirmu_lan::PskV2Config::PINNED_PEERS_SETTING,
+            &format!("[\"{}\"]", key_hex(2)),
+        )
+        .unwrap();
+        record_pending_lan_peer(&db, &key_hex(2), "192.168.1.41:51000", 1_800_000_000);
+        assert_eq!(pending_keys(&db), [] as [std::string::String; 0]);
+    }
+
+    #[test]
+    fn malformed_pending_list_is_left_untouched() {
+        let db = kasirmu_core::migrations::fresh_db();
+        kasirmu_core::Settings::set(
+            &db,
+            kasirmu_lan::enrolment::PENDING_PEERS_SETTING,
+            "[{\"key\":\"zz\"}]",
+        )
+        .unwrap();
+        record_pending_lan_peer(&db, &key_hex(3), "192.168.1.42:51000", 1_800_000_000);
+        let raw = kasirmu_core::Settings::get(&db, kasirmu_lan::enrolment::PENDING_PEERS_SETTING)
+            .unwrap();
+        assert_eq!(raw.as_deref(), Some("[{\"key\":\"zz\"}]"));
+    }
+
+    fn lan_audit_actions(db: &rusqlite::Connection) -> Vec<(String, String, String)> {
+        let mut stmt = db
+            .prepare(
+                "SELECT action, target_id, outcome FROM audit_log \
+                 WHERE action LIKE 'lan.peer.%' ORDER BY created_at, rowid",
+            )
+            .unwrap();
+        stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    }
+
+    #[test]
+    fn first_seen_key_writes_a_catalogued_security_event() {
+        let db = kasirmu_core::migrations::fresh_db();
+        record_pending_lan_peer(&db, &key_hex(21), "192.168.1.40:51000", 1_800_000_000);
+        assert_eq!(
+            lan_audit_actions(&db),
+            vec![(
+                "lan.peer.first_seen".to_string(),
+                key_hex(21),
+                "success".to_string()
+            )]
+        );
+    }
+
+    #[test]
+    fn unpinned_key_under_a_closed_pin_list_is_a_pin_mismatch_event() {
+        let db = kasirmu_core::migrations::fresh_db();
+        kasirmu_core::Settings::set(
+            &db,
+            kasirmu_lan::PskV2Config::PINNED_PEERS_SETTING,
+            &format!("[\"{}\"]", key_hex(22)),
+        )
+        .unwrap();
+        record_pending_lan_peer(&db, &key_hex(23), "192.168.1.41:51000", 1_800_000_000);
+        assert_eq!(
+            lan_audit_actions(&db),
+            vec![(
+                "lan.peer.pin_mismatch".to_string(),
+                key_hex(23),
+                "failure".to_string()
+            )]
+        );
     }
 }

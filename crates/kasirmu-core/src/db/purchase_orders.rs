@@ -248,6 +248,18 @@ impl Store<'_> {
                     message: "unit cost must not be negative".into(),
                 });
             }
+            // MONEY-BOUNDS: ceiling twin of the sign guard above (see
+            // foundation::money::MAX_MINOR_UNITS).
+            if !foundation::money::minor_within_ceiling(line.unit_cost_minor) {
+                return Err(CoreError::Validation {
+                    field: "unit_cost_minor",
+                    message: format!(
+                        "unit cost {} exceeds the maximum of {} minor units",
+                        line.unit_cost_minor,
+                        foundation::money::MAX_MINOR_UNITS
+                    ),
+                });
+            }
             // MONEY-05: CreatePoLineInput arrives over IPC (untrusted) and
             // dev/test builds disable overflow checks, so a bare `*` silently
             // wraps and the PO is persisted with a corrupt subtotal. Match the
@@ -264,6 +276,20 @@ impl Store<'_> {
                     field: "subtotal",
                     message: "purchase order subtotal overflow".into(),
                 })?;
+        }
+        // MONEY-BOUNDS: the order total is one amount — it becomes the
+        // payable on receipt — so it is capped like a sale total, after
+        // the checked accumulation above has had its say on overflow.
+        // Lines are non-negative, so capping the subtotal caps every
+        // line total with it.
+        if !foundation::money::minor_within_ceiling(subtotal) {
+            return Err(CoreError::Validation {
+                field: "subtotal",
+                message: format!(
+                    "purchase order subtotal {subtotal} exceeds the maximum of {} minor units",
+                    foundation::money::MAX_MINOR_UNITS
+                ),
+            });
         }
 
         // PO-FREE-TEXT-SKU-01. A line's SKU is free text in the form

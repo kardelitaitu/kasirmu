@@ -258,6 +258,46 @@ docker run -d --name kasirmu-caddy \
 > the Compose network, change the `reverse_proxy` upstreams to
 > `127.0.0.1:3099` and `127.0.0.1:8080`.
 
+### Edge limits and client-IP trust
+
+Both shipped Caddyfiles (`ops/gateway/Caddyfile.example` and the unified
+image's `apps/unified/Caddyfile`) bound the edge to what the apps behind it
+already enforce, so the proxy is never the softest door:
+
+| Limit | Edge | App behind it |
+|---|---|---|
+| Header read window | 10s | cloud 10s, licence 10s |
+| Header size | 65536 bytes | cloud 64 KiB, licence 64 KiB |
+| Body read window | 30s | cloud 30s request deadline |
+| Request body | 2097152 bytes (cloud routes), 262144 bytes (licence routes) | cloud 2 MiB, licence 256 KiB |
+| Write window | 2m | sync snapshot to a slow terminal |
+| Idle keep-alive | 1m | licence 1m |
+
+Client-IP trust is part of the same contract. Only private-range peers (the
+platform edge or the Compose network) may speak for a client
+(`trusted_proxies static private_ranges`), the forwarded chain is parsed
+right-to-left (`trusted_proxies_strict`, so a client-prepended
+`X-Forwarded-For` entry can never become a rate-limit key), and every
+`reverse_proxy` overwrites `X-Forwarded-For`/`X-Real-IP` with the single
+parsed client IP. The cloud token-mint limiter (30/min/IP) and the licence
+limiters (admin auth failures 10/15min/IP, OTP and login lanes) therefore
+key on the real client. **If a public CDN is placed in front of Caddy, add
+the CDN's published ranges to `trusted_proxies`** — otherwise every client
+collapses onto the CDN edge addresses and shares one rate-limit bucket. If
+you replace Caddy with another proxy, it must provide the same guarantees:
+overwrite (never append to a client-supplied) `X-Forwarded-For`, and apply
+equivalent timeout and size caps.
+
+Edge rate limiting itself needs the `mholt/caddy-ratelimit` plugin — stock
+Caddy has no `rate_limit` handler, and the unified image ships the stock
+binary. Conservative zones (token mint 30/min/IP, licence admin 60/min/IP,
+general 1200/min/IP) ship commented in both Caddyfiles; uncomment them only
+in a binary built with
+`xcaddy build --with github.com/mholt/caddy-ratelimit`. A live `rate_limit`
+directive on the stock binary refuses to adapt and the container does not
+boot, which is why the app-level limiters above remain the enforced layer
+until the image is rebuilt with the plugin.
+
 ### 3. Point clients at the HTTPS base URL
 
 After TLS is live, configure POS terminals to use the `https://` base URL
@@ -291,8 +331,8 @@ needed.
 |----------|---------|---------|-------------|
 | `OZ_API_PORT` | `3099` | pos-cloud-server | HTTP listen port |
 | `RUST_LOG` | `info` | pos-cloud-server | Log level (debug, info, warn, error) |
-| `OZ_DB_PATH` | `var/kasir.db` (compose sets `/data/kasir.db`) | pos-cloud-server | SQLite database path — the compiled default at `apps/cloud-server/src/config.rs:475` is relative, which is why compose pins an absolute path (`ops/docker/docker-compose.yml:67`) |
-| `OZ_REDIS_URL` | *(unset)* | pos-cloud-server | Redis connection string, read as `OZ_REDIS_URL` (`apps/cloud-server/src/config.rs:554`) and consumed by `connect_redis` at `apps/cloud-server/src/main.rs:372`. **Compose exports the bare `REDIS_URL`** (`ops/docker/docker-compose.yml:81`), which nothing in Rust reads — on this stack the rate limiter falls back to in-process. Set `OZ_REDIS_URL` to use the Redis container. |
+| `OZ_DB_PATH` | `var/kasir.db` (compose sets `/data/kasir.db`) | pos-cloud-server | SQLite database path — the compiled default at `apps/cloud-server/src/config.rs:527` is relative, which is why compose pins an absolute path (`ops/docker/docker-compose.yml:72`) |
+| `OZ_REDIS_URL` | *(unset)* | pos-cloud-server | Redis connection string, read as `OZ_REDIS_URL` (`apps/cloud-server/src/config.rs:606`) and consumed by `connect_redis` at `apps/cloud-server/src/main.rs:391`. **Compose exports the bare `REDIS_URL`** (`ops/docker/docker-compose.yml:86`), which nothing in Rust reads — on this stack the rate limiter falls back to in-process. Set `OZ_REDIS_URL` to use the Redis container. |
 
 > **Not a variable: `REDIS_CACHE_TTL`.** This table used to list it as a server knob.
 > It has no reader in any language here — the only surviving trace is the settings key

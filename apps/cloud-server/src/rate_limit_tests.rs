@@ -22,7 +22,9 @@ async fn token_bucket_refills_over_time() {
     assert!(!bucket.try_consume(), "11th should be denied");
 
     // Advance time by 500ms (should have 5 tokens)
-    bucket.last_refill = Instant::now() - Duration::from_millis(500);
+    bucket.last_refill = Instant::now()
+        .checked_sub(Duration::from_millis(500))
+        .unwrap();
     assert!(bucket.try_consume(), "should have refilled after 500ms");
     assert!(bucket.try_consume());
     assert!(bucket.try_consume());
@@ -36,7 +38,9 @@ async fn token_bucket_respects_capacity() {
     let mut bucket = TokenBucket::new(5, 100.0); // cap 5, refill 100/sec
 
     // Advance time by 1 hour (should have capacity'd tokens)
-    bucket.last_refill = Instant::now() - Duration::from_secs(3600);
+    bucket.last_refill = Instant::now()
+        .checked_sub(Duration::from_secs(3600))
+        .unwrap();
     bucket.refill();
     assert!(
         (bucket.tokens - 5.0).abs() < f64::EPSILON,
@@ -499,4 +503,206 @@ fn client_ip_falls_back_to_x_real_ip_then_unknown() {
         .body(axum::body::Body::empty())
         .unwrap();
     assert_eq!(client_ip(&bare), "unknown");
+}
+
+#[test]
+fn client_ip_rejects_garbage_forwarded_values() {
+    // Behind a private peer the forwarded header is the bucket key, so a
+    // value that does not parse as an IP must not mint a fresh bucket per
+    // request: rotating garbage strings would dodge the mint limit and
+    // grow the bucket map. Non-IP values collapse to the shared bucket.
+    for header in ["not-an-ip", "1.2.3.4.5", "x".repeat(64).as_str()] {
+        let req = Request::builder()
+            .uri("/api/v1/tokens")
+            .header("x-forwarded-for", header)
+            .body(axum::body::Body::empty())
+            .unwrap();
+        assert_eq!(client_ip(&req), "unknown", "garbage XFF {header:?}");
+    }
+    let req = Request::builder()
+        .uri("/api/v1/tokens")
+        .header("x-real-ip", "also-not-an-ip")
+        .body(axum::body::Body::empty())
+        .unwrap();
+    assert_eq!(client_ip(&req), "unknown", "garbage X-Real-IP");
+    // A parseable IPv6 forwarded hop still keys per client.
+    let req = Request::builder()
+        .uri("/api/v1/tokens")
+        .header("x-forwarded-for", "2001:db8::1, 10.0.0.1")
+        .body(axum::body::Body::empty())
+        .unwrap();
+    assert_eq!(client_ip(&req), "2001:db8::1");
+}
+
+#[tokio::test]
+async fn payment_routes_are_rate_limited_per_tenant() {
+    // payment_router layers rate_limit_middleware, but RATE_LIMITS had
+    // no payment prefix, so check_rate_limit answered Ok forever: a
+    // tenant token could mint QRIS charges (an upstream Midtrans call
+    // each) without bound.
+    let limiter = RateLimiterState::new();
+    for i in 0..60 {
+        let result = limiter
+            .check_rate_limit("tenant-a", "/api/payment/midtrans/qris")
+            .await;
+        assert!(result.is_ok(), "request {i} should be allowed");
+    }
+    let result = limiter
+        .check_rate_limit("tenant-a", "/api/payment/midtrans/qris")
+        .await;
+    assert!(result.is_err(), "61st payment request should be limited");
+    // Another tenant keeps its own bucket.
+    assert!(
+        limiter
+            .check_rate_limit("tenant-b", "/api/payment/midtrans/qris")
+            .await
+            .is_ok()
+    );
+}
+
+// ── IPv6 / IPv4-mapped proxy peers ────────────────────────────────
+
+fn request_with_peer(peer: &str) -> Request<axum::body::Body> {
+    use axum::extract::ConnectInfo;
+    use std::net::SocketAddr;
+
+    let mut req = Request::builder()
+        .uri("/api/v1/tokens")
+        .header("x-forwarded-for", "198.51.100.23, 10.0.0.1")
+        .body(axum::body::Body::empty())
+        .unwrap();
+    let addr: SocketAddr = format!("[{peer}]:5555")
+        .parse()
+        .unwrap_or_else(|_| format!("{peer}:5555").parse().expect("peer addr"));
+    req.extensions_mut().insert(ConnectInfo(addr));
+    req
+}
+
+/// A proxy on a dual-stack socket presents IPv4 clients as IPv4-mapped
+/// IPv6 peers (`::ffff:10.0.0.1`). `Ipv6Addr::is_loopback` and friends do
+/// not see through the mapping, so a mapped private/loopback proxy peer
+/// was classified as a public client: the forwarded hop was ignored and
+/// every client behind that proxy shared ONE mint bucket keyed on the
+/// proxy itself — 30 attempts a minute for the whole deployment, and a
+/// trivial lockout of legitimate token minting by any one caller.
+#[test]
+fn client_ip_sees_through_ipv4_mapped_proxy_peers() {
+    for peer in ["::ffff:10.0.0.1", "::ffff:127.0.0.1", "::ffff:192.168.1.1"] {
+        assert_eq!(
+            client_ip(&request_with_peer(peer)),
+            "198.51.100.23",
+            "mapped proxy peer {peer} must defer to the forwarded hop"
+        );
+    }
+    // A mapped PUBLIC peer is still unforgeable and still wins.
+    assert_eq!(
+        client_ip(&request_with_peer("::ffff:203.0.113.9")),
+        "::ffff:203.0.113.9",
+        "a mapped public peer must win over a client-supplied header"
+    );
+}
+
+/// Native IPv6 proxy peers: loopback, unique-local and link-local defer
+/// to the forwarded hop; a public IPv6 peer wins over the header.
+#[test]
+fn client_ip_classifies_native_ipv6_peers() {
+    for peer in ["::1", "fd00::1", "fe80::1"] {
+        assert_eq!(
+            client_ip(&request_with_peer(peer)),
+            "198.51.100.23",
+            "IPv6 proxy peer {peer} must defer to the forwarded hop"
+        );
+    }
+    assert_eq!(
+        client_ip(&request_with_peer("2001:db8::9")),
+        "2001:db8::9",
+        "a public IPv6 peer must win over a client-supplied header"
+    );
+}
+
+// ── Background cleanup task ───────────────────────────────────────
+
+/// Backdate every bucket so the next sweep sees them as stale.
+async fn backdate_all_buckets(limiter: &RateLimiterState, age: Duration) {
+    for shard in limiter.shards.iter() {
+        for bucket in shard.write().await.values_mut() {
+            bucket.last_refill = Instant::now().checked_sub(age).unwrap();
+        }
+    }
+}
+
+/// The cleanup task is the only thing bounding bucket-map growth from
+/// rotating tenant/IP keys. Past the lazy threshold it must actually
+/// sweep stale buckets on its interval; a task that never sweeps (or
+/// dies on spawn) leaks one bucket per key forever.
+#[tokio::test(start_paused = true)]
+async fn cleanup_task_sweeps_stale_buckets_past_the_threshold() {
+    let limiter = RateLimiterState::new();
+    for i in 0..501 {
+        limiter
+            .check_token_rate_limit(&format!("198.51.100.{i}"))
+            .await
+            .expect("first mint per IP allowed");
+    }
+    assert_eq!(limiter.bucket_count().await, 501);
+    backdate_all_buckets(&limiter, Duration::from_secs(301)).await;
+
+    let stop = start_rate_limit_cleanup(limiter.clone());
+    // Let the spawned task register its interval timer before advancing
+    // paused time, or the sleep starts after the advance and never fires.
+    for _ in 0..20 {
+        tokio::task::yield_now().await;
+    }
+    tokio::time::advance(Duration::from_secs(121)).await;
+    for _ in 0..100 {
+        if limiter.bucket_count().await == 0 {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(
+        limiter.bucket_count().await,
+        0,
+        "stale buckets past the threshold must be swept on the interval"
+    );
+    drop(stop); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+}
+
+/// Below the lazy threshold the sweep is deliberately skipped (the map
+/// is small; taking every shard lock each interval buys nothing) — pin
+/// the threshold so it cannot silently become an unconditional sweep
+/// that also evicts buckets a slow-but-live tenant is still using.
+#[tokio::test(start_paused = true)]
+async fn cleanup_task_leaves_a_small_bucket_map_alone() {
+    let limiter = RateLimiterState::new();
+    for i in 0..10 {
+        limiter
+            .check_token_rate_limit(&format!("203.0.113.{i}"))
+            .await
+            .expect("first mint per IP allowed");
+    }
+    backdate_all_buckets(&limiter, Duration::from_secs(301)).await;
+
+    let stop = start_rate_limit_cleanup(limiter.clone());
+    // Let the spawned task register its interval timer before advancing
+    // paused time, or the sleep starts after the advance and never fires.
+    for _ in 0..20 {
+        tokio::task::yield_now().await;
+    }
+    tokio::time::advance(Duration::from_secs(121)).await;
+    for _ in 0..20 {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(
+        limiter.bucket_count().await,
+        10,
+        "a small bucket map is left for the direct cleanup path"
+    );
+    // Dropping the sender is the documented stop signal; the task must
+    // observe it rather than sweeping forever after shutdown begins.
+    drop(stop); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    for _ in 0..20 {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(limiter.bucket_count().await, 10);
 }

@@ -873,7 +873,7 @@ fn every_merged_ref_resolves() {
     let spec = openapi_spec();
     let mut refs = Vec::new();
     collect(&spec, &mut refs);
-    assert!(!refs.is_empty());
+    assert_ne!(refs, [] as [std::string::String; 0]);
     for pointer in &refs {
         let mut cur = &spec;
         for seg in pointer.trim_start_matches("#/").split('/') {

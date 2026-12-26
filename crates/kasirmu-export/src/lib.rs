@@ -282,13 +282,23 @@ pub const CLOUD_EXPORT_SETTINGS_KEY: &str = "cloud_export_config";
 /// Neutralising prefix for a cell a spreadsheet would evaluate as a
 /// formula. The rule matches the CLI writer and the UI escapers
 /// (CLI-EXPORT-CSV-FORMULA-01): a cell beginning with `=`, `+`, `-`,
-/// `@`, TAB or CR gets a leading `'`, so the three CSV surfaces cannot
+/// `@`, TAB or CR gets a leading `'`, so the CSV surfaces cannot
 /// disagree about a cell — negative totals included, deliberately.
+///
+/// Spreadsheets also trim leading whitespace/control characters before
+/// the formula check, so the trigger scan skips that padding (` =2+5`
+/// evaluates like `=2+5`) and `|`/`%` triggers are covered too — the
+/// same rule the bridge audit export and the CLI writer apply.
 fn csv_formula_prefix(value: &str) -> &'static str {
-    match value.chars().next() {
-        Some('=' | '+' | '-' | '@' | '\t' | '\r') => "'",
-        _ => "",
-    }
+    let formula = value.chars().next().is_some_and(char::is_control)
+        || matches!(
+            value
+                .trim_start_matches(|c: char| c.is_whitespace() || c.is_control())
+                .chars()
+                .next(),
+            Some('=' | '+' | '-' | '@' | '|' | '%')
+        );
+    if formula { "'" } else { "" }
 }
 
 /// Whether a cell must be quoted: it contains the delimiter, a quote,

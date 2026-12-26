@@ -1,8 +1,8 @@
 # Freeze-Window Plan — v0.0.42 · 2026-12-15 → 2026-12-31
 
 > **SUPERSEDED 2026-12-26** by maintainer ruling: the freeze is declared over ahead of
-> its nominal close. Successor: 
-> (PP 33/2026 first, then Wave 3, then ARCH-01). This file stays in  until
+> its nominal close. Successor: `docs/plans/_active/plan-january-2027-successor.md`
+> (PP 33/2026 first, then Wave 3, then ARCH-01). This file stays in `_active/` until
 > its close criteria are recorded or dropped by name, per successor §6.
 
 > Successor to `docs/plans/_done/done-plan-next-30-days.md` (archived 2026-12-08 after its

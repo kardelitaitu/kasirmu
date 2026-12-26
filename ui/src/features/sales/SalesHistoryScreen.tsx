@@ -47,6 +47,32 @@ import { isFullyRefunded } from './fullyRefunded';
 
 const STATUS_OPTIONS = ['All', 'Completed', 'Pending', 'Voided'] as const;
 
+type SalesSortKey = 'id' | 'createdAt' | 'total' | 'lineCount' | 'status' | 'paymentMethod';
+
+/** Text search over sale ID, displayCode, payment method, faktur pajak and user_id. */
+function saleMatchesSearch(s: SaleListItem, q: string): boolean {
+  return (
+    s.id.toLowerCase().includes(q) ||
+    (s.displayCode ?? '').toLowerCase().includes(q) ||
+    (s.fakturPajak ?? '').toLowerCase().includes(q) ||
+    (s.paymentMethod ?? '').toLowerCase().includes(q) ||
+    (s.userId ?? '').toLowerCase().includes(q)
+  );
+}
+
+function compareSales(a: SaleListItem, b: SaleListItem, sortKey: SalesSortKey, sortAsc: boolean): number {
+  const dir = sortAsc ? 1 : -1;
+  switch (sortKey) {
+    case 'id':            return a.id.localeCompare(b.id) * dir;
+    case 'createdAt':     return (new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime()) * dir;
+    case 'total':         return (a.total.minor_units - b.total.minor_units) * dir;
+    case 'lineCount':     return (a.lineCount - b.lineCount) * dir;
+    case 'status':        return a.status.localeCompare(b.status) * dir;
+    case 'paymentMethod': return (a.paymentMethod ?? '').localeCompare(b.paymentMethod ?? '') * dir;
+    default:              return 0;
+  }
+}
+
 /**
  * R3: the ceiling on how many sale rows this screen fetches in one call.
  *
@@ -302,6 +328,10 @@ export default function SalesHistoryScreen({ onBack, hideTitle }: SalesHistorySc
   const [staffUnknown, setStaffUnknown] = useState(false);
   const [detail, setDetail] = useState<SaleDetail | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
+  // Generation of the current detail open. Closing during the first
+  // read bumps it, so the late answer cannot reopen a drawer the
+  // operator already dismissed.
+  const detailGenRef = useRef(0);
   /**
    * The open sale's PRIMARY read did not answer.
    *
@@ -396,7 +426,7 @@ export default function SalesHistoryScreen({ onBack, hideTitle }: SalesHistorySc
   const [searchQuery, setSearchQuery] = useState('');
 
   // ── Sorting ─────────────────────────────────────────────────────
-  type SortKey = 'id' | 'createdAt' | 'total' | 'lineCount' | 'status' | 'paymentMethod';
+  type SortKey = SalesSortKey;
   const [sortKey, setSortKey] = useState<SortKey>('createdAt');
   const [sortAsc, setSortAsc] = useState(false);
 
@@ -540,15 +570,7 @@ export default function SalesHistoryScreen({ onBack, hideTitle }: SalesHistorySc
   const filteredSales = useMemo(() => {
     const filtered = sales.filter((s) => {
       // Text search: match against sale ID, displayCode, payment method, or user_id.
-      if (searchQuery) {
-        const q = searchQuery.toLowerCase();
-        const idMatch = s.id.toLowerCase().includes(q);
-        const codeMatch = (s.displayCode ?? '').toLowerCase().includes(q);
-        const fpMatch = (s.fakturPajak ?? '').toLowerCase().includes(q);
-        const pmMatch = (s.paymentMethod ?? '').toLowerCase().includes(q);
-        const uidMatch = (s.userId ?? '').toLowerCase().includes(q);
-        if (!idMatch && !codeMatch && !fpMatch && !pmMatch && !uidMatch) return false;
-      }
+      if (searchQuery && !saleMatchesSearch(s, searchQuery.toLowerCase())) return false;
 
       // Status filter.
       // Status filter. `statusFilter` holds the chip's display value ('Completed') while
@@ -577,19 +599,7 @@ export default function SalesHistoryScreen({ onBack, hideTitle }: SalesHistorySc
       return true;
     });
 
-    // Sort.
-    filtered.sort((a, b) => {
-      const dir = sortAsc ? 1 : -1;
-      switch (sortKey) {
-        case 'id':            return a.id.localeCompare(b.id) * dir;
-        case 'createdAt':     return (new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime()) * dir;
-        case 'total':         return (a.total.minor_units - b.total.minor_units) * dir;
-        case 'lineCount':     return (a.lineCount - b.lineCount) * dir;
-        case 'status':        return a.status.localeCompare(b.status) * dir;
-        case 'paymentMethod': return (a.paymentMethod ?? '').localeCompare(b.paymentMethod ?? '') * dir;
-        default:              return 0;
-      }
-    });
+    filtered.sort((a, b) => compareSales(a, b, sortKey, sortAsc));
 
     return filtered;
   }, [sales, searchQuery, statusFilter, cashierFilter, dateFrom, dateTo, sortKey, sortAsc, storeTz]);
@@ -604,6 +614,7 @@ export default function SalesHistoryScreen({ onBack, hideTitle }: SalesHistorySc
 
   // ── Detail modal (P2-4: cached) ────────────────────────────────
   const openDetail = useCallback(async (id: string) => {
+    const gen = ++detailGenRef.current;
     // Check cache first to avoid re-fetching recently viewed sales
     const cached = detailCacheRef.current.get(id);
     if (cached) {
@@ -611,6 +622,7 @@ export default function SalesHistoryScreen({ onBack, hideTitle }: SalesHistorySc
       setDetailLoading(false);
       // Still fetch refunds (they may have changed)
       const refundData = await settleRead('refunds', listRefundsScoped(sessionToken!, id));
+      if (gen !== detailGenRef.current) return;
       setRefundsUnknown(!refundData.ok);
       setRefunds(refundData.ok ? refundData.value : []);
       // Margin is a live report (costs can change) — always refresh.
@@ -654,6 +666,7 @@ export default function SalesHistoryScreen({ onBack, hideTitle }: SalesHistorySc
             : Promise.resolve([] as SaleLineMarginDto[]),
         ),
       ]);
+      if (gen !== detailGenRef.current) return;
       if (!saleRead.ok) {
         // An UNANSWERED sale read is not an empty one. Say so: the modal cannot open, so
         // the toast is the only surface that can carry the news (detailLoadFailed below
@@ -687,17 +700,22 @@ export default function SalesHistoryScreen({ onBack, hideTitle }: SalesHistorySc
         type: 'error',
       });
     } finally {
-      setDetailLoading(false);
+      if (gen === detailGenRef.current) setDetailLoading(false);
     }
   }, [sessionToken, addToast, l10n]);
 
   const closeDetail = useCallback(() => {
+    detailGenRef.current += 1;
+    setDetailLoading(false);
     setDetail(null);
     setRefunds([]);
     setLineMargins([]);
   }, []);
 
-  const detailExit = useExitAnimation(!!detail, closeDetail);
+  // The drawer is open from the first read, not only once it lands:
+  // keying the exit on `detail` alone left Escape/close inert during
+  // loading and the late answer reopened a dismissed drawer.
+  const detailExit = useExitAnimation(!!detail || detailLoading, closeDetail);
 
   const handleReprint = useCallback(async () => {
     if (!detail) return;
@@ -1482,55 +1500,52 @@ export default function SalesHistoryScreen({ onBack, hideTitle }: SalesHistorySc
           <Localized id="sales-history-table-aria" attrs={{ 'aria-label': true }}>
             <table className="sales-history-table" aria-label={l10n.getString('sales-history-aria')}>
             <thead>
+              {/*
+                ⚠️ Do NOT wrap these <th> cells in <Localized>, as the six sortable
+                ones originally were: Fluent's Localized replaces an element child's
+                CONTENT with the translation, so wrapping the <th> deleted the sort
+                <button> inside it and column sorting was unreachable in the UI
+                (the aria-sort attribute still moved, so nothing failed loudly).
+                The label span is localized INSIDE the button instead — measured
+                2026-12-26 while adding the sort cases.
+              */}
               <tr>
-                <Localized id="sales-history-col-receipt">
-                  <th className="sales-history-th" aria-sort={sortKey === 'id' ? (sortAsc ? 'ascending' : 'descending') : 'none'}>
-                    <button type="button" className="sales-history-sort-btn" onClick={() => toggleSort('id')}>
-                      Receipt
-                      {sortKey === 'id' && <span className="sales-history-sort-arrow" aria-hidden="true">{sortAsc ? ' \u25B2' : ' \u25BC'}</span>}
-                    </button>
-                  </th>
-                </Localized>
-                <Localized id="sales-history-col-date">
-                  <th className="sales-history-th" aria-sort={sortKey === 'createdAt' ? (sortAsc ? 'ascending' : 'descending') : 'none'}>
-                    <button type="button" className="sales-history-sort-btn" onClick={() => toggleSort('createdAt')}>
-                      Date
-                      {sortKey === 'createdAt' && <span className="sales-history-sort-arrow" aria-hidden="true">{sortAsc ? ' \u25B2' : ' \u25BC'}</span>}
-                    </button>
-                  </th>
-                </Localized>
-                <Localized id="sales-history-col-total">
-                  <th className="sales-history-th" aria-sort={sortKey === 'total' ? (sortAsc ? 'ascending' : 'descending') : 'none'}>
-                    <button type="button" className="sales-history-sort-btn" onClick={() => toggleSort('total')}>
-                      Total
-                      {sortKey === 'total' && <span className="sales-history-sort-arrow" aria-hidden="true">{sortAsc ? ' \u25B2' : ' \u25BC'}</span>}
-                    </button>
-                  </th>
-                </Localized>
-                <Localized id="sales-history-col-items">
-                  <th className="sales-history-th" aria-sort={sortKey === 'lineCount' ? (sortAsc ? 'ascending' : 'descending') : 'none'}>
-                    <button type="button" className="sales-history-sort-btn" onClick={() => toggleSort('lineCount')}>
-                      Items
-                      {sortKey === 'lineCount' && <span className="sales-history-sort-arrow" aria-hidden="true">{sortAsc ? ' \u25B2' : ' \u25BC'}</span>}
-                    </button>
-                  </th>
-                </Localized>
-                <Localized id="sales-history-col-status">
-                  <th className="sales-history-th" aria-sort={sortKey === 'status' ? (sortAsc ? 'ascending' : 'descending') : 'none'}>
-                    <button type="button" className="sales-history-sort-btn" onClick={() => toggleSort('status')}>
-                      Status
-                      {sortKey === 'status' && <span className="sales-history-sort-arrow" aria-hidden="true">{sortAsc ? ' \u25B2' : ' \u25BC'}</span>}
-                    </button>
-                  </th>
-                </Localized>
-                <Localized id="sales-history-col-payment">
-                  <th className="sales-history-th" aria-sort={sortKey === 'paymentMethod' ? (sortAsc ? 'ascending' : 'descending') : 'none'}>
-                    <button type="button" className="sales-history-sort-btn" onClick={() => toggleSort('paymentMethod')}>
-                      Payment
-                      {sortKey === 'paymentMethod' && <span className="sales-history-sort-arrow" aria-hidden="true">{sortAsc ? ' \u25B2' : ' \u25BC'}</span>}
-                    </button>
-                  </th>
-                </Localized>
+                <th className="sales-history-th" aria-sort={sortKey === 'id' ? (sortAsc ? 'ascending' : 'descending') : 'none'}>
+                  <button type="button" className="sales-history-sort-btn" onClick={() => toggleSort('id')}>
+                    <Localized id="sales-history-col-receipt"><span>Receipt</span></Localized>
+                    {sortKey === 'id' && <span className="sales-history-sort-arrow" aria-hidden="true">{sortAsc ? ' \u25B2' : ' \u25BC'}</span>}
+                  </button>
+                </th>
+                <th className="sales-history-th" aria-sort={sortKey === 'createdAt' ? (sortAsc ? 'ascending' : 'descending') : 'none'}>
+                  <button type="button" className="sales-history-sort-btn" onClick={() => toggleSort('createdAt')}>
+                    <Localized id="sales-history-col-date"><span>Date</span></Localized>
+                    {sortKey === 'createdAt' && <span className="sales-history-sort-arrow" aria-hidden="true">{sortAsc ? ' \u25B2' : ' \u25BC'}</span>}
+                  </button>
+                </th>
+                <th className="sales-history-th" aria-sort={sortKey === 'total' ? (sortAsc ? 'ascending' : 'descending') : 'none'}>
+                  <button type="button" className="sales-history-sort-btn" onClick={() => toggleSort('total')}>
+                    <Localized id="sales-history-col-total"><span>Total</span></Localized>
+                    {sortKey === 'total' && <span className="sales-history-sort-arrow" aria-hidden="true">{sortAsc ? ' \u25B2' : ' \u25BC'}</span>}
+                  </button>
+                </th>
+                <th className="sales-history-th" aria-sort={sortKey === 'lineCount' ? (sortAsc ? 'ascending' : 'descending') : 'none'}>
+                  <button type="button" className="sales-history-sort-btn" onClick={() => toggleSort('lineCount')}>
+                    <Localized id="sales-history-col-items"><span>Items</span></Localized>
+                    {sortKey === 'lineCount' && <span className="sales-history-sort-arrow" aria-hidden="true">{sortAsc ? ' \u25B2' : ' \u25BC'}</span>}
+                  </button>
+                </th>
+                <th className="sales-history-th" aria-sort={sortKey === 'status' ? (sortAsc ? 'ascending' : 'descending') : 'none'}>
+                  <button type="button" className="sales-history-sort-btn" onClick={() => toggleSort('status')}>
+                    <Localized id="sales-history-col-status"><span>Status</span></Localized>
+                    {sortKey === 'status' && <span className="sales-history-sort-arrow" aria-hidden="true">{sortAsc ? ' \u25B2' : ' \u25BC'}</span>}
+                  </button>
+                </th>
+                <th className="sales-history-th" aria-sort={sortKey === 'paymentMethod' ? (sortAsc ? 'ascending' : 'descending') : 'none'}>
+                  <button type="button" className="sales-history-sort-btn" onClick={() => toggleSort('paymentMethod')}>
+                    <Localized id="sales-history-col-payment"><span>Payment</span></Localized>
+                    {sortKey === 'paymentMethod' && <span className="sales-history-sort-arrow" aria-hidden="true">{sortAsc ? ' \u25B2' : ' \u25BC'}</span>}
+                  </button>
+                </th>
                 <Localized id="sales-history-col-cashier">
                   <th><span>Cashier</span></th>
                 </Localized>
@@ -1818,7 +1833,14 @@ export default function SalesHistoryScreen({ onBack, hideTitle }: SalesHistorySc
       )}
 
       {/* ── Detail modal ────────────────────────────────────────── */}
-      {detailExit.shouldRender && detail && (
+      {/* The loading OR the open flag can carry this panel, not only the open flag.
+          A cold open sets `detailLoading` at once but cannot set `detail` until the
+          sale read answers, so gating on `detail` alone left the whole modal — header,
+          skeleton and all — unmounted for the length of that read: the operator tapped
+          a sale and nothing happened, with no difference between a slow answer and a
+          dead control. The skeleton exists for exactly that window; it was unreachable
+          until this gate let the panel open on the loading flag alone. */}
+      {(detailExit.shouldRender || detailLoading) && (
         <Localized id="sales-history-detail-overlay-aria" attrs={{ 'aria-label': true }}>
         <div className={`sales-history-overlay${detailExit.exiting ? ' sales-history-overlay--exiting' : ''}`} role="dialog" aria-modal="true" aria-label={l10n.getString('sale-detail-aria')}>
           <div ref={detailPanelRef} className={`sales-history-modal${detailExit.exiting ? ' sales-history-modal--exiting' : ''}`}>
@@ -1868,7 +1890,7 @@ export default function SalesHistoryScreen({ onBack, hideTitle }: SalesHistorySc
 </tbody>
                 </table>
               </div>
-            ) : (
+            ) : detail && (
               <div className="sales-history-modal-body">
                 <div className="sales-history-detail-meta">
                   <div>

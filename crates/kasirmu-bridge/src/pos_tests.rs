@@ -218,7 +218,7 @@ fn set_cart_discount_args_debug() {
 fn start_sale_args_default_currency() {
     let json = r#"{}"#;
     let args: StartSaleArgs = serde_json::from_str(json).unwrap();
-    assert!(args.currency.is_empty());
+    assert_eq!(args.currency, "");
 }
 
 #[test]
@@ -640,7 +640,10 @@ fn runtime_plan_selects_stock_target_for_pos_source() {
         runtime_stock_target_instances(&plan, "pos-main"),
         vec!["warehouse-main"]
     );
-    assert!(runtime_stock_target_instances(&plan, "other-pos").is_empty());
+    assert_eq!(
+        runtime_stock_target_instances(&plan, "other-pos"),
+        [] as [std::string::String; 0]
+    );
 }
 
 #[test]
@@ -673,7 +676,10 @@ fn runtime_plan_does_not_treat_operation_feed_to_kds_as_stock() {
             "target_node_kind": "workspace"
         }]
     });
-    assert!(runtime_stock_target_instances(&plan, "restaurant-pos").is_empty());
+    assert_eq!(
+        runtime_stock_target_instances(&plan, "restaurant-pos"),
+        [] as [std::string::String; 0]
+    );
 }
 
 #[test]
@@ -3096,7 +3102,7 @@ fn plugin_dir(name: &str, lua: &str, permissions: &[&str]) -> tempfile::TempDir 
     // instead of `C:\WINDOWS\TEMP` on this project's Windows machines.
     let dir = kasirmu_test_support::tempdir_with_prefix("kasirmu-bridge-plugin-");
     let plugin_dir = dir.path().join(name);
-    std::fs::create_dir(&plugin_dir).unwrap();
+    std::fs::create_dir_all(&plugin_dir).unwrap();
     let perms = permissions
         .iter()
         .map(|p| format!("\"{p}\""))
@@ -5244,5 +5250,1604 @@ async fn add_line_refuses_ghost_cart_negative_price_and_currency_mismatch() {
             .lines()
             .is_empty(),
         "no refused add may leave a line behind"
+    );
+}
+
+// ── Slice 19c: checkout doors (serial/invoice, plugin errors, refusals) ──
+
+#[test]
+fn slice19c_resolve_plugin_discount_refuses_out_of_range_percents() {
+    use super::checkout::resolve_plugin_discount;
+
+    let hook = |percent: i64, label: Option<&str>| {
+        Some(kasirmu_lua::DiscountResult {
+            percent,
+            label: label.map(str::to_owned),
+        })
+    };
+    let queued = |percent: i64, target: &str| {
+        vec![kasirmu_plugin::manager::PendingDiscount {
+            plugin_id: "slice19c".into(),
+            target: target.into(),
+            percent,
+        }]
+    };
+
+    // Both doors validate 0..=100 before the u8 narrowing: 150 must
+    // refuse, never truncate to a valid-looking percent, and a negative
+    // must refuse rather than wrap.
+    for percent in [101, 150, -1] {
+        let err = resolve_plugin_discount(hook(percent, None), vec![]).unwrap_err();
+        assert!(
+            matches!(err, BridgeError::Invalid(ref m)
+                if m.contains(&format!("Lua returned invalid discount percent: {percent}"))),
+            "hook percent {percent} must refuse, got {err:?}"
+        );
+        let err = resolve_plugin_discount(None, queued(percent, "cart")).unwrap_err();
+        assert!(
+            matches!(err, BridgeError::Invalid(ref m)
+                if m.contains(&format!("Plugin returned invalid discount percent: {percent}"))),
+            "queued percent {percent} must refuse, got {err:?}"
+        );
+    }
+    // The percent check precedes the target check: an out-of-range
+    // line-targeted discount reports the percent, the first defect.
+    let err = resolve_plugin_discount(None, queued(150, "line:SKU-1")).unwrap_err();
+    assert!(
+        matches!(err, BridgeError::Invalid(ref m) if m.contains("invalid discount percent")),
+        "got {err:?}"
+    );
+
+    // Boundaries and labels: 0 and 100 are honoured, an unlabelled hook
+    // discount and a queued discount both take the human label, and a
+    // hook label is kept verbatim.
+    assert_eq!(
+        resolve_plugin_discount(hook(0, None), vec![]).unwrap(),
+        Some((0, "Lua Rule".into()))
+    );
+    assert_eq!(
+        resolve_plugin_discount(hook(100, Some("House")), vec![]).unwrap(),
+        Some((100, "House".into()))
+    );
+    assert_eq!(
+        resolve_plugin_discount(None, queued(25, "cart")).unwrap(),
+        Some((25, "Lua Rule".into()))
+    );
+    assert_eq!(resolve_plugin_discount(None, vec![]).unwrap(), None);
+}
+
+#[test]
+fn slice19c_stamp_tender_states_defaults_and_preserves_explicit() {
+    use super::checkout::stamp_tender_states;
+
+    let mut splits = vec![
+        tender_split("cash", 100),
+        tender_split("CASH", 100),
+        tender_split("card", 100),
+        tender_split("credit", 100),
+        tender_split("open_bill", 100),
+        tender_split("pay_later", 100),
+    ];
+    // A card leg the gateway already corroborated, and one whose state
+    // the caller stated explicitly: the stamp must not overwrite either.
+    let mut corroborated = tender_split("card", 100);
+    corroborated.gateway_reference = Some("gw-19c".into());
+    splits.push(corroborated);
+    let mut explicit = tender_split("card", 100);
+    explicit.gateway_status = Some("settled".into());
+    splits.push(explicit);
+
+    stamp_tender_states(&mut splits);
+    let states: Vec<Option<&str>> = splits.iter().map(|s| s.gateway_status.as_deref()).collect();
+    assert_eq!(
+        states,
+        vec![
+            Some("settled"),     // cash is settled at record time
+            Some("settled"),     // method casing does not change that
+            Some("unconfirmed"), // uncorroborated electronic tender
+            Some("pending"),     // deferred methods
+            Some("pending"),
+            Some("pending"),
+            Some("confirmed"), // gateway reference corroborates
+            Some("settled"),   // explicit state preserved
+        ]
+    );
+}
+
+#[tokio::test]
+async fn slice19c_complete_sale_serial_numbers_and_invoice_document_kind() {
+    let bridge = replay_guard_bridge();
+
+    let settle = |cart_id: CartId, document_kind: Option<&str>| {
+        let ctx = bridge.ctx();
+        let document_kind = document_kind.map(str::to_owned);
+        async move {
+            complete_sale_scoped(
+                &ctx,
+                "replay-tok",
+                CompleteSaleScopedArgs {
+                    cart_id,
+                    payment_method: "CASH".into(),
+                    tendered_minor: Some(5000),
+                    customer_id: None,
+                    payment_splits: None,
+                    customer_name: Some("Walk-in".into()),
+                    serial_numbers: Some(vec![
+                        SerialNumberArg {
+                            sku: "REPLAY-COFFEE".into(),
+                            serial: "SN-19C-1".into(),
+                        },
+                        SerialNumberArg {
+                            sku: "NO-SUCH-SKU".into(),
+                            serial: "SN-19C-GHOST".into(),
+                        },
+                    ]),
+                    base_currency: None,
+                    base_total_minor: None,
+                    tender_rate_millionths: None,
+                    tip_minor: None,
+                    service_charge_minor: None,
+                    promotion_ids: None,
+                    attempt_id: None,
+                    tax_estimated: None,
+                    document_kind,
+                },
+            )
+            .await
+        }
+    };
+
+    // No legal entity / invoice sequence is configured yet: asking for
+    // an invoice must not fail the sale (the number is best-effort at
+    // this door), and it must not mint one either.
+    let first = settle(bridge_cart_350(&bridge).await, Some("invoice"))
+        .await
+        .unwrap();
+    assert!(
+        first
+            .statutory_number
+            .as_deref()
+            .is_none_or(|n| !n.starts_with("TAX-INV/")),
+        "no invoice sequence configured, no invoice number: {:?}",
+        first.statutory_number
+    );
+    {
+        let store_conn = bridge
+            .db_manager()
+            .open_store("store-replay-guard")
+            .unwrap();
+        let db = store_conn.lock().unwrap();
+        let serial: Option<String> = db
+            .query_row(
+                "SELECT serial_number FROM sale_lines WHERE sale_id = ?1",
+                rusqlite::params![first.sale_id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            serial.as_deref(),
+            Some("SN-19C-1"),
+            "the matching line carries its captured serial; the ghost SKU is ignored"
+        );
+        let payment: (String, Option<String>, Option<String>) = db
+            .query_row(
+                "SELECT method, gateway_reference, gateway_status FROM payments WHERE sale_id = ?1",
+                rusqlite::params![first.sale_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(payment.0, "cash", "the header method is stored lowercased");
+        assert_eq!(payment.1.as_deref(), Some("Walk-in"));
+        assert_eq!(payment.2.as_deref(), Some("settled"));
+    }
+
+    // Configure the entity + invoice sequence at the resolved primary
+    // location. No receipt sequence exists, so the deduction claims no
+    // statutory number and the invoice claim is the one that lands.
+    {
+        let store_conn = bridge
+            .db_manager()
+            .open_store("store-replay-guard")
+            .unwrap();
+        let db = store_conn.lock().unwrap();
+        db.execute_batch(
+            "INSERT INTO legal_entities (id, tenant_id, name, legal_name,
+                    registration_number, tax_id, status, country_code, locale,
+                    timezone, currency, created_at, updated_at)
+             VALUES ('ent-19c', 'default', 'Ent 19c', '', '', '', 'active', 'ID', '', '', '',
+                     '2026-09-01T00:00:00.000Z', '2026-09-01T00:00:00.000Z');
+             INSERT INTO locations (id, name, address, tax_id, currency, timezone, locale,
+                                    is_primary, legal_entity_id, created_at, updated_at)
+             VALUES ('replay-location', 'Replay Location', '', '', 'USD', 'UTC', '', 0,
+                     'ent-19c', '2026-09-01T00:00:00.000Z', '2026-09-01T00:00:00.000Z');",
+        )
+        .unwrap();
+        Store::new(&db)
+            .upsert_document_number_sequence(
+                "ent-19c",
+                "invoice",
+                "TAX-INV/",
+                kasirmu_core::db::fiscal::ResetPeriod::Never,
+                5,
+                "2026-09-01T00:00:00.000Z",
+            )
+            .unwrap();
+    }
+
+    let invoiced = settle(bridge_cart_350(&bridge).await, Some("invoice"))
+        .await
+        .unwrap();
+    assert_eq!(
+        invoiced.statutory_number.as_deref(),
+        Some("TAX-INV/00001"),
+        "document_kind invoice claims the invoice sequence"
+    );
+
+    // A receipt-kind sale does not consume the invoice counter.
+    let receipt = settle(bridge_cart_350(&bridge).await, Some("receipt"))
+        .await
+        .unwrap();
+    assert!(
+        receipt
+            .statutory_number
+            .as_deref()
+            .is_none_or(|n| !n.starts_with("TAX-INV/")),
+        "receipt kind must not claim an invoice number: {:?}",
+        receipt.statutory_number
+    );
+    let invoiced2 = settle(bridge_cart_350(&bridge).await, Some("invoice"))
+        .await
+        .unwrap();
+    assert_eq!(
+        invoiced2.statutory_number.as_deref(),
+        Some("TAX-INV/00002"),
+        "the invoice counter advanced only for invoice-kind sales"
+    );
+}
+
+fn slice19c_shortfall_args(
+    lines: Vec<CartLineData>,
+    currency: &str,
+) -> CompleteSaleWithResolvedShortfallsArgs {
+    CompleteSaleWithResolvedShortfallsArgs {
+        cart_id: CartId::new(),
+        payment_method: "cash".into(),
+        tendered_minor: Some(5000),
+        customer_id: None,
+        payment_splits: None,
+        customer_name: None,
+        serial_numbers: None,
+        lines,
+        total_minor: 350,
+        currency: currency.into(),
+        discount_percent: 0,
+        discount_label: None,
+        promotion_ids: None,
+        resolutions: vec![],
+        base_currency: None,
+        base_total_minor: None,
+        tender_rate_millionths: None,
+        tip_minor: None,
+        service_charge_minor: None,
+        attempt_id: None,
+    }
+}
+
+fn slice19c_line(qty: i64, unit_price_currency: Option<&str>) -> CartLineData {
+    CartLineData {
+        sku: "REPLAY-COFFEE".into(),
+        qty,
+        unit_price_minor: 350,
+        unit_price_currency: unit_price_currency.map(str::to_owned),
+        course: None,
+        modifiers_json: None,
+        note: None,
+    }
+}
+
+#[tokio::test]
+async fn slice19c_shortfall_door_refuses_unpriceable_reconstructions() {
+    let bridge = replay_guard_bridge();
+    let ctx = bridge.ctx();
+
+    // The reconstructed basket is caller-supplied: every way it can be
+    // unpriceable refuses as Invalid before a sale row exists — never
+    // a panic, never a silently re-stamped currency.
+    let cases: Vec<(CompleteSaleWithResolvedShortfallsArgs, &str)> = vec![
+        (
+            slice19c_shortfall_args(vec![slice19c_line(1, None)], "US"),
+            "invalid currency code",
+        ),
+        (
+            slice19c_shortfall_args(vec![slice19c_line(0, None)], "USD"),
+            "qty must be positive",
+        ),
+        (
+            slice19c_shortfall_args(vec![slice19c_line(-2, None)], "USD"),
+            "qty must be positive",
+        ),
+        (
+            slice19c_shortfall_args(vec![slice19c_line(1, Some("XX"))], "USD"),
+            "invalid unit price currency",
+        ),
+        (
+            slice19c_shortfall_args(vec![slice19c_line(1, Some("EUR"))], "USD"),
+            "currency",
+        ),
+    ];
+    for (args, needle) in cases {
+        let err = complete_sale_with_resolved_shortfalls_scoped(&ctx, "replay-tok", args)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, BridgeError::Invalid(ref m) if m.to_lowercase().contains(needle)),
+            "expected Invalid containing {needle:?}, got {err:?}"
+        );
+    }
+    let store_conn = bridge
+        .db_manager()
+        .open_store("store-replay-guard")
+        .unwrap();
+    let db = store_conn.lock().unwrap();
+    let sales: i64 = db
+        .query_row("SELECT COUNT(*) FROM sales", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(sales, 0, "no refused reconstruction may write a sale");
+}
+
+#[tokio::test]
+async fn slice19c_shortfall_door_carries_line_and_tender_fields() {
+    let bridge = replay_guard_bridge();
+    let ctx = bridge.ctx();
+
+    // The retry door rebuilds the basket from the request body, so the
+    // fields the first submission carried — course (normalized),
+    // modifiers, discount label, tip, service charge — must survive
+    // the reconstruction onto the persisted sale. (The line note is
+    // accepted by the reconstruction; it is a kitchen note and is not
+    // persisted on the sale line.)
+    let mut args = slice19c_shortfall_args(
+        vec![CartLineData {
+            sku: "REPLAY-COFFEE".into(),
+            qty: 1,
+            unit_price_minor: 350,
+            unit_price_currency: None,
+            course: Some(" drinks ".into()),
+            modifiers_json: Some("[\"extra shot\"]".into()),
+            note: Some("no onion".into()),
+        }],
+        "USD",
+    );
+    args.discount_percent = 10;
+    args.discount_label = Some("Senior".into());
+    args.tip_minor = Some(25);
+    args.service_charge_minor = Some(15);
+    args.customer_name = Some("Walk-in".into());
+    let settled = complete_sale_with_resolved_shortfalls_scoped(&ctx, "replay-tok", args)
+        .await
+        .unwrap();
+
+    let store_conn = bridge
+        .db_manager()
+        .open_store("store-replay-guard")
+        .unwrap();
+    let db = store_conn.lock().unwrap();
+    let line: (Option<String>, Option<String>) = db
+        .query_row(
+            "SELECT course, modifiers_json FROM sale_lines WHERE sale_id = ?1",
+            rusqlite::params![settled.sale_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(line.0.as_deref(), Some("beverage"), "course is normalized");
+    assert_eq!(line.1.as_deref(), Some("[\"extra shot\"]"));
+    let sale: (i64, Option<String>, i64, i64) = db
+        .query_row(
+            "SELECT discount_percent, discount_label, tip_minor, service_charge_minor \
+             FROM sales WHERE id = ?1",
+            rusqlite::params![settled.sale_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .unwrap();
+    assert_eq!(sale, (10, Some("Senior".into()), 25, 15));
+}
+
+#[tokio::test]
+async fn slice19c_unknown_promotion_refuses_both_checkout_doors_without_a_sale() {
+    let bridge = replay_guard_bridge();
+    let ctx = bridge.ctx();
+
+    // A promotion id the engine cannot resolve refuses at BOTH doors;
+    // neither may settle at the undiscounted total as if the caller
+    // had not asked for the promotion.
+    let cart_id = bridge_cart_350(&bridge).await;
+    let err = complete_sale_scoped(
+        &ctx,
+        "replay-tok",
+        CompleteSaleScopedArgs {
+            cart_id,
+            payment_method: "cash".into(),
+            tendered_minor: Some(5000),
+            customer_id: None,
+            payment_splits: None,
+            customer_name: None,
+            serial_numbers: None,
+            base_currency: None,
+            base_total_minor: None,
+            tender_rate_millionths: None,
+            tip_minor: None,
+            service_charge_minor: None,
+            promotion_ids: Some(vec!["ghost-promo".into()]),
+            attempt_id: None,
+            tax_estimated: None,
+            document_kind: None,
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        format!("{err}").contains("ghost-promo"),
+        "the main door names the unresolvable promotion, got {err:?}"
+    );
+
+    let mut args = slice19c_shortfall_args(vec![slice19c_line(1, None)], "USD");
+    args.promotion_ids = Some(vec!["ghost-promo".into()]);
+    let err = complete_sale_with_resolved_shortfalls_scoped(&ctx, "replay-tok", args)
+        .await
+        .unwrap_err();
+    assert!(
+        format!("{err}").contains("ghost-promo"),
+        "the shortfall door names the unresolvable promotion, got {err:?}"
+    );
+
+    let store_conn = bridge
+        .db_manager()
+        .open_store("store-replay-guard")
+        .unwrap();
+    let db = store_conn.lock().unwrap();
+    let sales: i64 = db
+        .query_row("SELECT COUNT(*) FROM sales", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(
+        sales, 0,
+        "a refused promotion writes no sale at either door"
+    );
+}
+
+#[tokio::test]
+async fn slice19c_complete_sale_ghost_cart_and_missing_permission_refuse() {
+    let bridge = replay_guard_bridge();
+    let ctx = bridge.ctx();
+
+    let err = settle_replay_cart(&bridge, "replay-tok", CartId::new(), None)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, BridgeError::Invalid(ref m) if m.contains("cart not found")),
+        "a ghost cart refuses as Invalid, got {err:?}"
+    );
+
+    // audit:view is not sales:process — both checkout doors deny
+    // before touching a cart or a basket.
+    let auditor = bridge
+        .token_granting(kasirmu_core::permissions::AUDIT_VIEW)
+        .await;
+    let err = settle_replay_cart(&bridge, &auditor, CartId::new(), None)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, BridgeError::PermissionDenied(_)),
+        "the main door denies without sales:process, got {err:?}"
+    );
+    let err = complete_sale_with_resolved_shortfalls_scoped(
+        &ctx,
+        &auditor,
+        slice19c_shortfall_args(vec![slice19c_line(1, None)], "USD"),
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        matches!(err, BridgeError::PermissionDenied(_)),
+        "the shortfall door denies without sales:process, got {err:?}"
+    );
+}
+
+#[tokio::test]
+async fn slice19c_plugin_hook_errors_refuse_checkout() {
+    // A validate_order hook that ERRORS (rather than returning a
+    // refusal list) is an Internal refusal, not a pass.
+    let dir = plugin_dir(
+        "validator-boom",
+        "function validate_order(lines, total_minor, currency)\n    error(\"boom-validate\")\nend\n",
+        &["cart:read"],
+    );
+    let plugins = tokio::sync::Mutex::new(Some(dev_plugin_manager(dir.path())));
+    let bridge = plugin_gate_bridge(
+        "role-plugin-validate-boom",
+        "user-plugin-validate-boom",
+        &["sales:process"],
+    );
+    let ctx = ctx_with_plugins(&bridge, &plugins);
+    let err = settle_plugin_gate_cart(&ctx).await.unwrap_err();
+    assert!(
+        format!("{err}").contains("boom-validate"),
+        "the hook error surfaces, got {err:?}"
+    );
+
+    // A legacy apply_discount hook returning an out-of-range percent
+    // is dropped fail-safe at the Lua parse site (LUA-2): the sale
+    // settles UNDISCOUNTED, never at a truncated percent. The
+    // resolve_plugin_discount range check behind it is defence in
+    // depth, pinned directly above.
+    let dir = plugin_dir(
+        "discounter-150",
+        "function apply_discount(lines)\n    return { percent = 150 }\nend\n",
+        &["cart:read", "cart:write"],
+    );
+    let plugins = tokio::sync::Mutex::new(Some(dev_plugin_manager(dir.path())));
+    let bridge = plugin_gate_bridge(
+        "role-plugin-discount-150",
+        "user-plugin-discount-150",
+        &["sales:process", "sales:discount"],
+    );
+    let ctx = ctx_with_plugins(&bridge, &plugins);
+    let settled = settle_plugin_gate_cart(&ctx).await.unwrap();
+    assert_eq!(
+        settled.total.map(|m| m.minor_units),
+        Some(1000),
+        "an out-of-range hook percent discounts nothing"
+    );
+
+    // The queued door validates at the oz.apply_discount binding: an
+    // out-of-range percent errors inside the hook and refuses the sale.
+    let dir = plugin_dir(
+        "queuer-150",
+        "function on_sale_before(sale)\n    oz.apply_discount(\"cart\", 150)\nend\noz.register_hook(\"sale.before_complete\", \"on_sale_before\")\n",
+        &["cart:read", "cart:write"],
+    );
+    let plugins = tokio::sync::Mutex::new(Some(dev_plugin_manager(dir.path())));
+    let bridge = plugin_gate_bridge(
+        "role-plugin-queue-150",
+        "user-plugin-queue-150",
+        &["sales:process", "sales:discount"],
+    );
+    let ctx = ctx_with_plugins(&bridge, &plugins);
+    let err = settle_plugin_gate_cart(&ctx).await.unwrap_err();
+    assert!(
+        format!("{err}").contains("percent must be between 0 and 100"),
+        "got {err:?}"
+    );
+
+    // A calc_line_tax hook that errors refuses the sale rather than
+    // silently taxing at the DB rate.
+    let dir = plugin_dir(
+        "taxer-boom",
+        "function calc_line_tax(sku, qty, unit_price_minor, currency)\n    error(\"boom-tax\")\nend\n",
+        &["tax:write"],
+    );
+    let plugins = tokio::sync::Mutex::new(Some(dev_plugin_manager(dir.path())));
+    let bridge = plugin_gate_bridge(
+        "role-plugin-tax-boom",
+        "user-plugin-tax-boom",
+        &["sales:process"],
+    );
+    let ctx = ctx_with_plugins(&bridge, &plugins);
+    let err = settle_plugin_gate_cart(&ctx).await.unwrap_err();
+    assert!(
+        format!("{err}").contains("boom-tax"),
+        "the tax hook error surfaces, got {err:?}"
+    );
+}
+
+// ── Slice 20d: cart doors (catalog variants, lock, course, publish) ──
+
+#[tokio::test]
+async fn s20d_catalog_variant_prices_gate_add_line() {
+    // A variant with no price of its own sells at the PARENT price
+    // (`product_variants.price_minor` NULL means "use parent price"), and a
+    // priced variant sells at its own price. Either way a process-only
+    // cashier adding below that catalog price needs SALES_OVERRIDE_PRICE;
+    // at the catalog price the add is ordinary work.
+    let bridge = bridge_with_permissions(
+        "role-s20d-variant",
+        "user-s20d-variant",
+        &["sales:process"],
+        "s20d-variant",
+    );
+    let started = start_sale_scoped(
+        &bridge.ctx(),
+        "tok",
+        StartSaleArgs {
+            currency: "USD".into(),
+        },
+    )
+    .await
+    .unwrap();
+    {
+        let conn = bridge.ctx().db_manager.open_store("s20d-variant").unwrap();
+        let db = conn.lock().unwrap();
+        db.execute_batch(
+            "INSERT INTO products (id, sku, name, price_minor, currency, product_type)
+                 VALUES ('s20d-parent', 'S20D-PARENT', 'Parent', 1000, 'USD', 'retail');
+             INSERT INTO product_variants (id, parent_sku, name, sku, price_minor, currency)
+                 VALUES ('s20d-var-free', 'S20D-PARENT', 'Plain', 'S20D-PLAIN', NULL, NULL),
+                        ('s20d-var-priced', 'S20D-PARENT', 'Large', 'S20D-LARGE', 1500, 'USD');",
+        )
+        .unwrap();
+        let store = Store::new(&db);
+        assert_eq!(
+            catalog_unit_price(&store, "S20D-PLAIN")
+                .unwrap()
+                .map(|m| m.minor_units),
+            Some(1000),
+            "an unpriced variant inherits the parent catalog price"
+        );
+        assert_eq!(
+            catalog_unit_price(&store, "S20D-LARGE")
+                .unwrap()
+                .map(|m| m.minor_units),
+            Some(1500),
+            "a priced variant uses its own catalog price"
+        );
+        assert_eq!(
+            catalog_unit_price(&store, "S20D-GHOST").unwrap(),
+            None,
+            "an unknown SKU has no catalog price"
+        );
+    }
+    let add = |sku: &str, unit_price_minor: i64| AddLineArgs {
+        cart_id: started.cart_id,
+        sku: Sku::new(sku),
+        qty: 1,
+        unit_price_minor,
+        unit_price_currency: None,
+        course: None,
+        modifiers_json: None,
+        note: None,
+    };
+    for (sku, price) in [("S20D-PLAIN", 1), ("S20D-LARGE", 1000)] {
+        let err = add_line_scoped(&bridge.ctx(), "tok", add(sku, price))
+            .await
+            .expect_err("below-catalog variant add must need override permission");
+        assert!(
+            matches!(err, BridgeError::PermissionDenied(ref m) if m.contains("sales:override_price")),
+            "{sku} at {price} must be PermissionDenied, got {err:?}"
+        );
+    }
+    assert!(
+        load_cart(&bridge, "s20d-variant", &started.cart_id)
+            .lines()
+            .is_empty(),
+        "refused variant adds leave no lines behind"
+    );
+    add_line_scoped(&bridge.ctx(), "tok", add("S20D-PLAIN", 1000))
+        .await
+        .unwrap();
+    add_line_scoped(&bridge.ctx(), "tok", add("S20D-LARGE", 1500))
+        .await
+        .unwrap();
+    assert_eq!(
+        load_cart(&bridge, "s20d-variant", &started.cart_id).line_count(),
+        2
+    );
+}
+
+#[tokio::test]
+async fn s20d_add_line_without_deduction_lock_refused() {
+    // A cart persisted without the ADR-19 deduction-location lock (never
+    // created via start_sale_scoped) must refuse add_line, not silently
+    // deduct from an unchosen location.
+    let bridge = owner_bridge("s20d-no-lock");
+    let cart = kasirmu_core::Cart::new("USD".parse::<Currency>().unwrap());
+    let cart_id = cart.id();
+    {
+        let conn = bridge.ctx().db_manager.open_store("s20d-no-lock").unwrap();
+        let db = conn.lock().unwrap();
+        Store::new(&db).save_active_cart(&cart, None).unwrap();
+    }
+    let err = add_line_scoped(
+        &bridge.ctx(),
+        "tok",
+        AddLineArgs {
+            cart_id,
+            sku: Sku::new("S20D-ITEM"),
+            qty: 1,
+            unit_price_minor: 1000,
+            unit_price_currency: None,
+            course: None,
+            modifiers_json: None,
+            note: None,
+        },
+    )
+    .await
+    .expect_err("a cart with no deduction lock must refuse add_line");
+    assert!(
+        matches!(err, BridgeError::Invalid(ref m) if m.contains("deduction location lock")),
+        "got {err:?}"
+    );
+    assert_eq!(load_cart(&bridge, "s20d-no-lock", &cart_id).lines(), []);
+}
+
+#[tokio::test]
+async fn s20d_start_sale_invalid_stored_default_currency_refused() {
+    // The empty-currency arm reads the store default; a corrupt stored
+    // default must refuse as Invalid, not fall back to USD or panic, and
+    // must not persist a cart.
+    let bridge = owner_bridge("s20d-bad-default");
+    {
+        let conn = bridge
+            .ctx()
+            .db_manager
+            .open_store("s20d-bad-default")
+            .unwrap();
+        let db = conn.lock().unwrap();
+        kasirmu_core::Settings::set_default_currency(&db, "NOT-A-CODE").unwrap();
+    }
+    let err = start_sale_scoped(
+        &bridge.ctx(),
+        "tok",
+        StartSaleArgs {
+            currency: String::new(),
+        },
+    )
+    .await
+    .expect_err("a corrupt stored default currency must be refused");
+    assert!(
+        matches!(err, BridgeError::Invalid(ref m) if m.contains("invalid default currency")),
+        "got {err:?}"
+    );
+    let conn = bridge
+        .ctx()
+        .db_manager
+        .open_store("s20d-bad-default")
+        .unwrap();
+    let db = conn.lock().unwrap();
+    let carts: i64 = db
+        .query_row("SELECT COUNT(*) FROM active_carts", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(carts, 0, "a refused start persists no cart");
+}
+
+#[tokio::test]
+async fn s20d_start_sale_needs_sales_process_and_creates_nothing() {
+    let bridge = bridge_with_permissions(
+        "role-s20d-view",
+        "user-s20d-view",
+        &["sales:view"],
+        "s20d-view",
+    );
+    let err = start_sale_scoped(
+        &bridge.ctx(),
+        "tok",
+        StartSaleArgs {
+            currency: "USD".into(),
+        },
+    )
+    .await
+    .expect_err("starting a sale must need SALES_PROCESS");
+    assert!(
+        matches!(err, BridgeError::PermissionDenied(ref m) if m.contains("sales:process")),
+        "got {err:?}"
+    );
+    let conn = bridge.ctx().db_manager.open_store("s20d-view").unwrap();
+    let db = conn.lock().unwrap();
+    let carts: i64 = db
+        .query_row("SELECT COUNT(*) FROM active_carts", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(carts, 0);
+}
+
+#[tokio::test]
+async fn s20d_publish_course_fired_success_and_permission_gate() {
+    let bridge = owner_bridge("s20d-publish");
+    {
+        let conn = bridge.ctx().db_manager.open_store("s20d-publish").unwrap();
+        let db = conn.lock().unwrap();
+        db.execute(
+            "INSERT INTO sales (id, status, total_minor, currency, line_count, created_at, updated_at)
+             VALUES ('s20d-sale', 'completed', 2000, 'USD', 2,
+                     '2026-12-26T00:00:00.000Z', '2026-12-26T00:00:00.000Z')",
+            [],
+        )
+        .unwrap();
+    }
+    // Legacy course name normalizes; items ride along; display number kept.
+    publish_course_fired_scoped(
+        &bridge.ctx(),
+        "tok",
+        PublishCourseFiredArgs {
+            sale_id: "s20d-sale".into(),
+            course_id: "drinks".into(),
+            display_number: Some(7),
+            items: vec![PublishCourseFiredItem {
+                sku: "S20D-TEA".into(),
+                qty: 2,
+                name: "Tea".into(),
+            }],
+        },
+    )
+    .await
+    .unwrap();
+    // An empty item list for a real sale is a no-op publish, not an error.
+    publish_course_fired_scoped(
+        &bridge.ctx(),
+        "tok",
+        PublishCourseFiredArgs {
+            sale_id: "s20d-sale".into(),
+            course_id: "main".into(),
+            display_number: None,
+            items: vec![],
+        },
+    )
+    .await
+    .unwrap();
+
+    let view_only = bridge_with_permissions(
+        "role-s20d-publish-view",
+        "user-s20d-publish-view",
+        &["sales:view"],
+        "s20d-publish-view",
+    );
+    let err = publish_course_fired_scoped(
+        &view_only.ctx(),
+        "tok",
+        PublishCourseFiredArgs {
+            sale_id: "s20d-sale".into(),
+            course_id: "main".into(),
+            display_number: None,
+            items: vec![],
+        },
+    )
+    .await
+    .expect_err("publishing a fired course must need SALES_PROCESS");
+    assert!(
+        matches!(err, BridgeError::PermissionDenied(ref m) if m.contains("sales:process")),
+        "got {err:?}"
+    );
+}
+
+#[tokio::test]
+async fn s20d_add_line_persists_course_modifiers_note_and_integer_total() {
+    let bridge = owner_bridge("s20d-line-fields");
+    let started = start_sale_scoped(
+        &bridge.ctx(),
+        "tok",
+        StartSaleArgs {
+            currency: "USD".into(),
+        },
+    )
+    .await
+    .unwrap();
+    let added = add_line_scoped(
+        &bridge.ctx(),
+        "tok",
+        AddLineArgs {
+            cart_id: started.cart_id,
+            sku: Sku::new("S20D-TEA"),
+            qty: 3,
+            unit_price_minor: 333,
+            unit_price_currency: None,
+            course: Some("drinks".into()),
+            modifiers_json: Some(r#"[{"name":"less sugar"}]"#.into()),
+            note: Some("less ice".into()),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        added.line_total.map(|m| m.minor_units),
+        Some(999),
+        "3 x 333 minor units, integer arithmetic"
+    );
+    // Blank course/modifiers/note normalize to absent, never empty strings.
+    add_line_scoped(
+        &bridge.ctx(),
+        "tok",
+        AddLineArgs {
+            cart_id: started.cart_id,
+            sku: Sku::new("S20D-CAKE"),
+            qty: 1,
+            unit_price_minor: 500,
+            unit_price_currency: None,
+            course: Some("  ".into()),
+            modifiers_json: Some("  ".into()),
+            note: Some("".into()),
+        },
+    )
+    .await
+    .unwrap();
+    let cart = load_cart(&bridge, "s20d-line-fields", &started.cart_id);
+    assert_eq!(cart.lines()[0].course.as_deref(), Some("beverage"));
+    assert_eq!(
+        cart.lines()[0].modifiers_json.as_deref(),
+        Some(r#"[{"name":"less sugar"}]"#)
+    );
+    assert_eq!(cart.lines()[0].note.as_deref(), Some("less ice"));
+    assert_eq!(cart.lines()[1].course, None);
+    assert_eq!(cart.lines()[1].modifiers_json, None);
+    assert_eq!(cart.lines()[1].note, None);
+    assert_eq!(cart.total().map(|m| m.minor_units), Some(1499));
+}
+
+#[tokio::test]
+async fn s20d_set_line_course_status_normalization_and_clear() {
+    let bridge = owner_bridge("s20d-course-status");
+    let (cart_id, line_id) = started_cart_with_line(&bridge).await;
+    let set = |course: Option<&str>, status: Option<&str>| SetLineCourseArgs {
+        cart_id,
+        line_id,
+        course: course.map(str::to_owned),
+        coursing_status: status.map(str::to_owned),
+    };
+    // Explicit status is trimmed/lowercased.
+    set_line_course_scoped(&bridge.ctx(), "tok", set(Some("main"), Some(" FIRED ")))
+        .await
+        .unwrap();
+    let cart = load_cart(&bridge, "s20d-course-status", &cart_id);
+    assert_eq!(cart.lines()[0].coursing_status.as_deref(), Some("fired"));
+    // A blank explicit status clears the status but keeps the course.
+    set_line_course_scoped(&bridge.ctx(), "tok", set(Some("main"), Some("  ")))
+        .await
+        .unwrap();
+    let cart = load_cart(&bridge, "s20d-course-status", &cart_id);
+    assert_eq!(cart.lines()[0].course.as_deref(), Some("main"));
+    assert_eq!(cart.lines()[0].coursing_status, None);
+    // Clearing the course clears the status even when a status is sent
+    // alongside (the args contract: "When course is cleared, coursing
+    // status is cleared") — a fired status must not outlive its course.
+    set_line_course_scoped(&bridge.ctx(), "tok", set(Some("main"), Some("fired")))
+        .await
+        .unwrap();
+    set_line_course_scoped(&bridge.ctx(), "tok", set(Some(""), Some("fired")))
+        .await
+        .unwrap();
+    let cart = load_cart(&bridge, "s20d-course-status", &cart_id);
+    assert_eq!(cart.lines()[0].course, None);
+    assert_eq!(
+        cart.lines()[0].coursing_status,
+        None,
+        "a cleared course must not keep a coursing status"
+    );
+}
+
+#[tokio::test]
+async fn s20d_discount_hundred_percent_label_and_clear() {
+    let bridge = owner_bridge("s20d-discount-100");
+    let (cart_id, _line_id) = started_cart_with_line(&bridge).await;
+    set_cart_discount_scoped(
+        &bridge.ctx(),
+        "tok",
+        SetCartDiscountScopedArgs {
+            cart_id,
+            percent: 100,
+            label: Some("Staff meal".into()),
+        },
+    )
+    .await
+    .unwrap();
+    let cart = load_cart(&bridge, "s20d-discount-100", &cart_id);
+    assert_eq!(cart.discount_percent(), 100);
+    assert_eq!(cart.discount_label(), Some("Staff meal"));
+    assert_eq!(
+        cart.total().map(|m| m.minor_units),
+        Some(0),
+        "100% discount zeroes the payable, never negative"
+    );
+    // Clearing with 0 also drops the label, even if one is sent.
+    set_cart_discount_scoped(
+        &bridge.ctx(),
+        "tok",
+        SetCartDiscountScopedArgs {
+            cart_id,
+            percent: 0,
+            label: Some("Staff meal".into()),
+        },
+    )
+    .await
+    .unwrap();
+    let cart = load_cart(&bridge, "s20d-discount-100", &cart_id);
+    assert_eq!(cart.discount_percent(), 0);
+    assert_eq!(cart.discount_label(), None);
+    assert_eq!(cart.total().map(|m| m.minor_units), Some(1000));
+}
+
+#[tokio::test]
+async fn s20d_compute_cart_tax_nonzero_exclusive_integer() {
+    let bridge = owner_bridge("s20d-tax");
+    {
+        let conn = bridge.ctx().db_manager.open_store("s20d-tax").unwrap();
+        let db = conn.lock().unwrap();
+        Store::new(&db)
+            .create_tax_rate("VAT 11%", 1100, true, false)
+            .unwrap();
+    }
+    let tax = compute_cart_tax_scoped(
+        &bridge.ctx(),
+        "tok",
+        vec![kasirmu_core::db::CartLineTaxInput {
+            sku: "S20D-ITEM".into(),
+            qty: 2,
+            unit_price_minor: 1000,
+        }],
+        "USD".into(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(tax.tax_minor, 220, "11% of 2000 minor units");
+    assert!(tax.has_exclusive, "the seeded rate is exclusive");
+}
+
+#[tokio::test]
+async fn s20d_override_price_extreme_minor_units() {
+    let bridge = owner_bridge("s20d-override-extreme");
+    let (cart_id, line_id) = started_cart_with_line(&bridge).await;
+    override_line_price_scoped(
+        &bridge.ctx(),
+        "tok",
+        OverrideLinePriceScopedArgs {
+            cart_id,
+            line_id,
+            new_price_minor: i64::MAX,
+        },
+    )
+    .await
+    .unwrap();
+    let cart = load_cart(&bridge, "s20d-override-extreme", &cart_id);
+    assert_eq!(
+        cart.lines()[0].overridden_price.map(|m| m.minor_units),
+        Some(i64::MAX),
+        "the extreme price persists verbatim in minor units"
+    );
+    assert_eq!(
+        cart.lines()[0].total().map(|m| m.minor_units),
+        Some(i64::MAX),
+        "qty 1 x i64::MAX is representable"
+    );
+}
+
+// ── Slice 22c: checkout doors (shortfall reconstruction guards) ─────
+
+fn slice22c_sales_count(bridge: &crate::testing::TestBridge) -> i64 {
+    let store_conn = bridge
+        .db_manager()
+        .open_store("store-replay-guard")
+        .unwrap();
+    let db = store_conn.lock().unwrap();
+    db.query_row("SELECT COUNT(*) FROM sales", [], |r| r.get(0))
+        .unwrap()
+}
+
+#[tokio::test]
+async fn slice22c_shortfall_door_persists_serial_numbers() {
+    let bridge = replay_guard_bridge();
+    let ctx = bridge.ctx();
+
+    // The retry door accepts the same serial capture as the main
+    // door, so a serial-tracked item settled after a stock resolution
+    // must carry its serial onto the sale line — not silently drop
+    // the capture the cashier made.
+    let mut args = slice19c_shortfall_args(vec![slice19c_line(1, None)], "USD");
+    args.serial_numbers = Some(vec![
+        SerialNumberArg {
+            sku: "REPLAY-COFFEE".into(),
+            serial: "SN-22C-1".into(),
+        },
+        SerialNumberArg {
+            sku: "NO-SUCH-SKU".into(),
+            serial: "SN-22C-GHOST".into(),
+        },
+    ]);
+    let settled = complete_sale_with_resolved_shortfalls_scoped(&ctx, "replay-tok", args)
+        .await
+        .unwrap();
+
+    let store_conn = bridge
+        .db_manager()
+        .open_store("store-replay-guard")
+        .unwrap();
+    let db = store_conn.lock().unwrap();
+    let serial: Option<String> = db
+        .query_row(
+            "SELECT serial_number FROM sale_lines WHERE sale_id = ?1",
+            rusqlite::params![settled.sale_id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        serial.as_deref(),
+        Some("SN-22C-1"),
+        "the matching line carries its captured serial; the ghost SKU is ignored"
+    );
+}
+
+#[tokio::test]
+async fn slice22c_shortfall_door_refuses_negative_price_blank_sku_and_empty_lines() {
+    let bridge = replay_guard_bridge();
+    let ctx = bridge.ctx();
+
+    // A negative-priced ghost line beside a catalog line is a discount
+    // no gate approved: add_line refuses a negative unit price at
+    // creation, so the reconstruction door must refuse one too —
+    // otherwise 350 of coffee settles for 50.
+    let negative = slice19c_shortfall_args(
+        vec![
+            slice19c_line(1, None),
+            CartLineData {
+                sku: "GHOST-CREDIT".into(),
+                qty: 1,
+                unit_price_minor: -300,
+                unit_price_currency: None,
+                course: None,
+                modifiers_json: None,
+                note: None,
+            },
+        ],
+        "USD",
+    );
+    // A blank SKU reaches `Sku::new`, which panics on empty input:
+    // an IPC caller's bad line must be an error, never a panic
+    // (the F08 shape the qty guard already covers).
+    let blank_sku = slice19c_shortfall_args(
+        vec![CartLineData {
+            sku: "   ".into(),
+            qty: 1,
+            unit_price_minor: 100,
+            unit_price_currency: None,
+            course: None,
+            modifiers_json: None,
+            note: None,
+        }],
+        "USD",
+    );
+    // No lines at all is not a sale: the preview door refuses an
+    // empty cart, and this door must not mint a zero sale instead.
+    let empty = slice19c_shortfall_args(vec![], "USD");
+
+    for (args, needle) in [
+        (negative, "unit price"),
+        (blank_sku, "sku"),
+        (empty, "empty"),
+    ] {
+        let err = complete_sale_with_resolved_shortfalls_scoped(&ctx, "replay-tok", args)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, BridgeError::Invalid(ref m) if m.to_lowercase().contains(needle)),
+            "expected Invalid containing {needle:?}, got {err:?}"
+        );
+    }
+    assert_eq!(
+        slice22c_sales_count(&bridge),
+        0,
+        "no refused reconstruction may write a sale"
+    );
+}
+
+#[tokio::test]
+async fn slice22c_complete_sale_empty_cart_refuses_and_keeps_the_cart() {
+    let bridge = replay_guard_bridge();
+    let ctx = bridge.ctx();
+
+    let started = start_sale_scoped(
+        &ctx,
+        "replay-tok",
+        StartSaleArgs {
+            currency: "USD".into(),
+        },
+    )
+    .await
+    .unwrap();
+
+    // Settling a cart with no lines refuses as Invalid, and the cart
+    // survives the refusal so the cashier can keep ringing into it —
+    // a second settle answers the same refusal, not "cart not found".
+    for _ in 0..2 {
+        let err = settle_replay_cart(&bridge, "replay-tok", started.cart_id, None)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, BridgeError::Invalid(ref m) if m.to_lowercase().contains("empty")),
+            "empty cart must refuse as empty, got {err:?}"
+        );
+    }
+    assert_eq!(slice22c_sales_count(&bridge), 0);
+}
+
+#[tokio::test]
+async fn slice22c_shortfall_negative_discount_percent_clamps_to_no_discount() {
+    let bridge = replay_guard_bridge();
+    let ctx = bridge.ctx();
+
+    // A negative discount percent is clamped to zero at this door
+    // (the shared checkout clamp), never turned into a surcharge on
+    // top of the catalog total.
+    let mut args = slice19c_shortfall_args(vec![slice19c_line(1, None)], "USD");
+    args.discount_percent = -50;
+    let settled = complete_sale_with_resolved_shortfalls_scoped(&ctx, "replay-tok", args)
+        .await
+        .unwrap();
+    assert_eq!(
+        settled.total.map(|m| m.minor_units),
+        Some(350),
+        "negative discount settles at the undiscounted total"
+    );
+
+    let store_conn = bridge
+        .db_manager()
+        .open_store("store-replay-guard")
+        .unwrap();
+    let db = store_conn.lock().unwrap();
+    let stored: i64 = db
+        .query_row(
+            "SELECT discount_percent FROM sales WHERE id = ?1",
+            rusqlite::params![settled.sale_id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(stored, 0, "no discount is stamped for a negative percent");
+}
+
+#[tokio::test]
+async fn slice22c_complete_sale_tax_estimated_claim_stamps_the_note() {
+    let bridge = replay_guard_bridge();
+
+    // F2-6: the client's tax-estimated claim crosses this door into
+    // the persisted stamp (claim + core's computed tax); without the
+    // claim no stamp is written.
+    let settle = |cart_id: CartId, tax_estimated: Option<bool>| {
+        let ctx = bridge.ctx();
+        async move {
+            complete_sale_scoped(
+                &ctx,
+                "replay-tok",
+                CompleteSaleScopedArgs {
+                    cart_id,
+                    payment_method: "cash".into(),
+                    tendered_minor: Some(5000),
+                    customer_id: None,
+                    payment_splits: None,
+                    customer_name: None,
+                    serial_numbers: None,
+                    base_currency: None,
+                    base_total_minor: None,
+                    tender_rate_millionths: None,
+                    tip_minor: None,
+                    service_charge_minor: None,
+                    promotion_ids: None,
+                    attempt_id: None,
+                    tax_estimated,
+                    document_kind: None,
+                },
+            )
+            .await
+            .unwrap()
+        }
+    };
+
+    let claimed = settle(bridge_cart_350(&bridge).await, Some(true)).await;
+    let plain = settle(bridge_cart_350(&bridge).await, None).await;
+
+    let store_conn = bridge
+        .db_manager()
+        .open_store("store-replay-guard")
+        .unwrap();
+    let db = store_conn.lock().unwrap();
+    let note = |sale_id: &str| -> Option<String> {
+        db.query_row(
+            "SELECT tax_estimate_note FROM sales WHERE id = ?1",
+            rusqlite::params![sale_id],
+            |r| r.get(0),
+        )
+        .unwrap()
+    };
+    let claimed_note = note(&claimed.sale_id).expect("claimed estimate is stamped");
+    assert!(
+        claimed_note.contains("\"estimated\":true"),
+        "stamp carries the claim: {claimed_note}"
+    );
+    assert!(
+        claimed_note.contains("\"computed_tax\":"),
+        "stamp carries core's computed tax: {claimed_note}"
+    );
+    assert_eq!(note(&plain.sale_id), None, "no claim, no stamp");
+}
+
+// ── Slice 23c: checkout doors (guard scan, empty splits, route, collision) ──
+
+#[tokio::test]
+async fn slice23c_shortfall_blank_sku_after_off_catalog_line_refuses_not_panics() {
+    let bridge = replay_guard_bridge();
+    let ctx = bridge.ctx();
+
+    // The override scan used to `break` on the first off-catalog line,
+    // so every later line skipped the blank-SKU guard and reached
+    // `Sku::new`, which panics on empty input. A caller's bad line must
+    // be an Invalid refusal wherever it sits in the basket.
+    let mut off_catalog = slice19c_line(1, None);
+    off_catalog.unit_price_minor = 300;
+    let args = slice19c_shortfall_args(
+        vec![
+            off_catalog,
+            CartLineData {
+                sku: "   ".into(),
+                qty: 1,
+                unit_price_minor: 100,
+                unit_price_currency: None,
+                course: None,
+                modifiers_json: None,
+                note: None,
+            },
+        ],
+        "USD",
+    );
+    let err = complete_sale_with_resolved_shortfalls_scoped(&ctx, "replay-tok", args)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, BridgeError::Invalid(ref m) if m.to_lowercase().contains("sku")),
+        "blank SKU after an off-catalog line must refuse as Invalid, got {err:?}"
+    );
+    assert_eq!(slice22c_sales_count(&bridge), 0);
+}
+
+#[tokio::test]
+async fn slice23c_shortfall_negative_price_after_off_catalog_line_refuses() {
+    let bridge = replay_guard_bridge();
+    let ctx = bridge.ctx();
+
+    // Same scan, money side: a negative-priced ghost line after an
+    // off-catalog line skipped the unit-price guard and reached core
+    // as a -300 line total, instead of refusing as Invalid at the
+    // door like the same line in first position.
+    let mut off_catalog = slice19c_line(1, None);
+    off_catalog.unit_price_minor = 300;
+    let args = slice19c_shortfall_args(
+        vec![
+            off_catalog,
+            CartLineData {
+                sku: "GHOST-CREDIT".into(),
+                qty: 1,
+                unit_price_minor: -300,
+                unit_price_currency: None,
+                course: None,
+                modifiers_json: None,
+                note: None,
+            },
+        ],
+        "USD",
+    );
+    let err = complete_sale_with_resolved_shortfalls_scoped(&ctx, "replay-tok", args)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, BridgeError::Invalid(ref m) if m.to_lowercase().contains("unit price")),
+        "negative price after an off-catalog line must refuse as Invalid, got {err:?}"
+    );
+    assert_eq!(slice22c_sales_count(&bridge), 0);
+}
+
+#[tokio::test]
+async fn slice23c_empty_payment_splits_settle_as_single_tender_at_both_doors() {
+    let bridge = replay_guard_bridge();
+    let ctx = bridge.ctx();
+
+    // `PaymentKind::stamped_method` documents `None`/empty splits as a
+    // single tender whose leg the caller synthesizes from the header,
+    // but both doors only synthesized on `None`: an explicit empty
+    // list reached core as zero tenders and refused a sale the header
+    // had already stamped as a single cash tender.
+    let main = complete_sale_scoped(
+        &ctx,
+        "replay-tok",
+        CompleteSaleScopedArgs {
+            cart_id: bridge_cart_350(&bridge).await,
+            payment_method: "CASH".into(),
+            tendered_minor: Some(5000),
+            customer_id: None,
+            payment_splits: Some(vec![]),
+            customer_name: Some("Walk-in".into()),
+            serial_numbers: None,
+            base_currency: None,
+            base_total_minor: None,
+            tender_rate_millionths: None,
+            tip_minor: None,
+            service_charge_minor: None,
+            promotion_ids: None,
+            attempt_id: None,
+            tax_estimated: None,
+            document_kind: None,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(main.total.map(|m| m.minor_units), Some(350));
+
+    let mut shortfall_args = slice19c_shortfall_args(vec![slice19c_line(1, None)], "USD");
+    shortfall_args.payment_splits = Some(vec![]);
+    shortfall_args.customer_name = Some("Walk-in".into());
+    let shortfall =
+        complete_sale_with_resolved_shortfalls_scoped(&ctx, "replay-tok", shortfall_args)
+            .await
+            .unwrap();
+    assert_eq!(shortfall.total.map(|m| m.minor_units), Some(350));
+
+    // Each sale carries exactly the synthesized header leg, stamped as
+    // a single tender — never the split marker, never zero payments.
+    let store_conn = bridge
+        .db_manager()
+        .open_store("store-replay-guard")
+        .unwrap();
+    let db = store_conn.lock().unwrap();
+    for sale_id in [&main.sale_id, &shortfall.sale_id] {
+        let header: Option<String> = db
+            .query_row(
+                "SELECT payment_method FROM sales WHERE id = ?1",
+                rusqlite::params![sale_id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(header.as_deref(), Some("cash"), "single-tender stamp");
+        let payments: Vec<(String, i64, Option<String>)> = db
+            .prepare(
+                "SELECT method, amount_minor, gateway_reference FROM payments \
+                 WHERE sale_id = ?1",
+            )
+            .unwrap()
+            .query_map(rusqlite::params![sale_id], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(
+            payments,
+            vec![("cash".to_string(), 350, Some("Walk-in".to_string()))],
+            "the synthesized leg carries the header method, total and customer name"
+        );
+    }
+}
+
+#[tokio::test]
+async fn slice23c_shortfall_retry_allocates_across_the_topology_route() {
+    // The main door's route deduction is pinned by
+    // `scoped_sale_deducts_from_topology_warehouse_not_pos_location`;
+    // the shortfall door resolves the same route into stock locations,
+    // but no test ever gave it a plan, so its allocation loop never
+    // ran. Route head holds 1 of 3, the second warehouse the rest,
+    // and a third instance bound to the head's location must not
+    // double-count it.
+    let store_id = "store-s23c-route";
+    let global = crate::testing::temp_conn();
+    let runtime_key = format!("{TOPOLOGY_RUNTIME_SETTING_KEY}/{store_id}");
+    let route = |target: &str| {
+        serde_json::json!({
+            "source_instance_id": "pos-s23c",
+            "target_instance_id": target,
+            "from_port_id": "stock-out",
+            "to_port_id": "stock-in",
+            "relationship_type": "stock-routing"
+        })
+    };
+    let runtime_plan = serde_json::json!({
+        "routes": [route("wh-s23c-a"), route("wh-s23c-b"), route("wh-s23c-a2")]
+    });
+    kasirmu_core::Settings::set(&global, &runtime_key, &runtime_plan.to_string()).unwrap();
+    {
+        let identity_store = Store::new(&global);
+        identity_store.seed_default_roles().unwrap();
+        global
+            .execute(
+                "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at)
+                 VALUES ('s23c-user', 's23c-user', 'hash', 'S23c User', 'role-owner', 1, '2026-08-09T00:00:00Z', '2026-08-09T00:00:00Z')",
+                [],
+            )
+            .unwrap();
+    }
+    let bridge = crate::testing::TestBridge::new().with_conn(global);
+    {
+        let store_conn = bridge.db_manager().open_store(store_id).unwrap();
+        let db = store_conn.lock().unwrap();
+        db.execute_batch(
+            "INSERT OR IGNORE INTO locations (id, name, is_primary) VALUES ('store-s23c-route', 'S23c Route', 0);
+             INSERT INTO inventory_locations (id, name, type) VALUES
+                ('loc-s23c-pos', 'S23c POS', 'store'),
+                ('loc-s23c-a', 'S23c Warehouse A', 'warehouse'),
+                ('loc-s23c-b', 'S23c Warehouse B', 'warehouse');
+             INSERT INTO workspace_instances (id, type_key, location_id, name, bound_location_id) VALUES
+                ('pos-s23c', 'restaurant-pos', 'store-s23c-route', 'S23c POS', 'loc-s23c-pos'),
+                ('wh-s23c-a', 'warehouse', 'store-s23c-route', 'S23c WH A', 'loc-s23c-a'),
+                ('wh-s23c-b', 'warehouse', 'store-s23c-route', 'S23c WH B', 'loc-s23c-b'),
+                ('wh-s23c-a2', 'warehouse', 'store-s23c-route', 'S23c WH A2', 'loc-s23c-a');
+             INSERT INTO products (id, sku, name, price_minor, currency, product_type)
+                VALUES ('s23c-product', 'S23C-COFFEE', 'S23c Coffee', 1000, 'USD', 'retail');
+             INSERT INTO stock_summary (item_id, location_id, qty) VALUES
+                ('s23c-product', 'loc-s23c-pos', 20),
+                ('s23c-product', 'loc-s23c-a', 1),
+                ('s23c-product', 'loc-s23c-b', 20);",
+        )
+        .unwrap();
+    }
+    bridge.sessions().write().unwrap().insert(
+        "s23c-tok".into(),
+        SessionContext::new(
+            "s23c-user".into(),
+            "role-owner".into(),
+            "s23c-terminal".into(),
+            store_id.into(),
+            "pos-s23c".into(),
+            "restaurant-pos".into(),
+            None,
+            0,
+        ),
+    );
+
+    let mut args = slice19c_shortfall_args(
+        vec![CartLineData {
+            sku: "S23C-COFFEE".into(),
+            qty: 3,
+            unit_price_minor: 1000,
+            unit_price_currency: None,
+            course: None,
+            modifiers_json: None,
+            note: None,
+        }],
+        "USD",
+    );
+    args.total_minor = 3000;
+    let settled =
+        complete_sale_with_resolved_shortfalls_scoped(&bridge.ctx(), "s23c-tok", args).await;
+    if !seeded_row_loads() {
+        assert_signature_denial(&bridge, settled, "free").await;
+        return;
+    }
+    let settled = settled.unwrap();
+    assert_eq!(settled.total.map(|m| m.minor_units), Some(3000));
+
+    let store_conn = bridge.db_manager().open_store(store_id).unwrap();
+    let db = store_conn.lock().unwrap();
+    let qty_at = |location: &str| -> i64 {
+        db.query_row(
+            "SELECT qty FROM stock_summary WHERE item_id = 's23c-product' AND location_id = ?1",
+            rusqlite::params![location],
+            |r| r.get(0),
+        )
+        .unwrap()
+    };
+    assert_eq!(qty_at("loc-s23c-pos"), 20, "POS stock is off-route");
+    assert_eq!(qty_at("loc-s23c-a"), 0, "route head funds 1 of 3");
+    assert_eq!(qty_at("loc-s23c-b"), 18, "second warehouse funds the rest");
+}
+
+#[tokio::test]
+async fn slice23c_shortfall_caller_split_key_collision_refuses_without_a_second_sale() {
+    let bridge = replay_guard_bridge();
+    let ctx = bridge.ctx();
+
+    // With no attempt id the door stamps nothing, so a caller-supplied
+    // split key that already settled must collide on the UNIQUE index
+    // and refuse through the collision arm — never settle a second
+    // sale under a key another sale owns, and never hand back the
+    // first sale's receipt for an attempt this submission cannot name.
+    let mut first_args = slice19c_shortfall_args(vec![slice19c_line(1, None)], "USD");
+    first_args.attempt_id = Some("att-23c-collision".into());
+    complete_sale_with_resolved_shortfalls_scoped(&ctx, "replay-tok", first_args)
+        .await
+        .unwrap();
+
+    let mut split = tender_split("cash", 350);
+    split.idempotency_key = Some("att-23c-collision:0".into());
+    let mut second_args = slice19c_shortfall_args(vec![slice19c_line(1, None)], "USD");
+    second_args.payment_splits = Some(vec![split]);
+    let err = complete_sale_with_resolved_shortfalls_scoped(&ctx, "replay-tok", second_args)
+        .await
+        .unwrap_err();
+    assert!(
+        format!("{err:?}").contains("idempotency_key"),
+        "the collision must surface as the key conflict, got {err:?}"
+    );
+    assert_eq!(
+        slice22c_sales_count(&bridge),
+        1,
+        "the collided retry writes no second sale"
     );
 }

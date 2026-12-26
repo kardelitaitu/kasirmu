@@ -32,6 +32,12 @@ pub mod keys {
 /// therefore a call-site change, never a `Cargo.toml` change.
 pub use platform_core::settings::{IngestPolicy, IngestPolicyKind};
 
+/// Largest number of distinct keys the settings table may hold under an
+/// untrusted ingest policy. Re-exported so a lane importing a whole
+/// settings arm can preflight its distinct-key count against the same
+/// cap `set_with_policy` enforces per row, instead of restating 8192.
+pub use platform_core::settings::MAX_SETTINGS_KEYS;
+
 /// Typed access to the `settings` table.
 ///
 /// Raw get/set/remove/batch operations are delegated to

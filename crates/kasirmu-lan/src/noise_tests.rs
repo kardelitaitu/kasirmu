@@ -181,7 +181,7 @@ async fn noise_frame_zero_length_is_an_empty_frame_not_eof() {
     let (mut a, mut b) = tokio::io::duplex(64);
     write_frame(&mut a, &[]).await.unwrap();
     let frame = read_frame(&mut b).await.unwrap();
-    assert!(frame.is_empty());
+    assert_eq!(frame, [] as [u8; 0]);
 }
 
 #[tokio::test]
@@ -859,16 +859,11 @@ fn v2_argon2_parameters_meet_the_documented_owasp_floor() {
 }
 
 #[test]
-fn negotiation_keeps_v1_read_only_and_refuses_to_serve_v2_as_v1() {
-    // v1 is still accepted, with or without v2 material (read-only window).
-    assert_eq!(
-        negotiate_version(NOISE_MAGIC_BYTE, false),
-        Some(PskVersion::V1)
-    );
-    assert_eq!(
-        negotiate_version(NOISE_MAGIC_BYTE, true),
-        Some(PskVersion::V1)
-    );
+fn negotiation_refuses_v1_and_refuses_to_serve_v2_as_v1() {
+    // v1 serving is dropped (owner ruling 2026-12-26): the SHA-256 PSK
+    // derivation is offline-brute-forceable from a captured handshake.
+    assert_eq!(negotiate_version(NOISE_MAGIC_BYTE, false), None);
+    assert_eq!(negotiate_version(NOISE_MAGIC_BYTE, true), None);
     // v2 only when this server holds v2 material.
     assert_eq!(
         negotiate_version(NOISE_V2_MAGIC_BYTE, true),
@@ -882,21 +877,23 @@ fn negotiation_keeps_v1_read_only_and_refuses_to_serve_v2_as_v1() {
 }
 
 #[tokio::test]
-async fn v1_peer_still_completes_a_handshake_on_a_v2_capable_server() {
+async fn v1_selector_is_refused_even_on_a_v2_capable_server() {
     let (client, mut server) = tokio::io::duplex(8192);
     let srv = tokio::spawn(async move {
         let mut sel = [0u8; 1];
         server.read_exact(&mut sel).await.expect("selector");
-        assert_eq!(negotiate_version(sel[0], true), Some(PskVersion::V1));
-        noise_handshake_responder(&mut server, PSK).await
+        assert_eq!(negotiate_version(sel[0], true), None);
+        Err::<(), _>(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "noise-psk-v1 removed",
+        ))
     });
     let mut client = client;
-    let state = noise_handshake_initiator(&mut client, PSK)
-        .await
-        .expect("a v1 peer must still complete");
-    let server_state = srv.await.expect("join").expect("v1 responder");
-    drop(state); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
-    drop(server_state); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    // The old peer gets no session: the responder refuses the selector
+    // and drops the connection (its handshake then fails on EOF).
+    let outcome = noise_handshake_initiator(&mut client, PSK).await;
+    assert!(outcome.is_err(), "a v1 peer must not complete");
+    assert!(srv.await.expect("join").is_err());
 }
 
 #[tokio::test]
@@ -1065,4 +1062,124 @@ fn sealed_v2_material_is_not_plaintext_and_round_trips() {
     bytes[last] = if bytes[last] == b'A' { b'B' } else { b'A' };
     let tampered = String::from_utf8(bytes).expect("ascii");
     assert!(PskV2Config::unseal(V2_PASS, &tampered).is_err());
+}
+#[test]
+fn the_pin_list_parses_only_a_json_array_of_32_byte_hex_keys() {
+    assert_eq!(
+        PskV2Config::parse_pinned_peers(None).unwrap(),
+        [] as [[u8; 32]; 0]
+    );
+    assert_eq!(
+        PskV2Config::parse_pinned_peers(Some("   ")).unwrap(),
+        [] as [[u8; 32]; 0]
+    );
+    assert_eq!(
+        PskV2Config::parse_pinned_peers(Some("[]")).unwrap(),
+        [] as [[u8; 32]; 0]
+    );
+    let key_hex = hex::encode([9u8; 32]);
+    let parsed = PskV2Config::parse_pinned_peers(Some(&format!("[\"{key_hex}\"]"))).unwrap();
+    assert_eq!(parsed, vec![[9u8; 32]]);
+    assert!(PskV2Config::parse_pinned_peers(Some("\"not-an-array\"")).is_err());
+    assert!(PskV2Config::parse_pinned_peers(Some("[\"zz\"]")).is_err());
+    assert!(
+        PskV2Config::parse_pinned_peers(Some("[\"0011\"]")).is_err(),
+        "a key that is not 32 bytes must refuse, not be padded"
+    );
+}
+
+#[test]
+fn peer_key_policy_is_open_until_a_pin_exists() {
+    let (config, public_hex) = PskV2Config::generate(V2_PASS).expect("config");
+    assert!(
+        config.peer_key_allowed(None),
+        "an empty pin list is the enrolment mode and must not block"
+    );
+    assert!(!config.requires_pinning());
+
+    let key: [u8; 32] = hex::decode(public_hex).unwrap().try_into().unwrap();
+    let pinned = config.with_pinned_peers([key]);
+    assert!(pinned.requires_pinning());
+    assert!(
+        pinned.peer_key_allowed(Some(&key)),
+        "the pinned key is accepted"
+    );
+    assert!(
+        !pinned.peer_key_allowed(Some(&[7u8; 32])),
+        "a different device key must be refused once the list is closed"
+    );
+    assert!(
+        !pinned.peer_key_allowed(None),
+        "a handshake that reports no peer static key cannot be checked and must be refused"
+    );
+}
+
+#[tokio::test]
+async fn a_closed_pin_list_distinguishes_the_two_real_device_identities() {
+    let (host, _) = PskV2Config::generate(V2_PASS).expect("host");
+    let salt_hex = host.salt_hex();
+    let trusted =
+        PskV2Config::from_stored(V2_PASS, &salt_hex, &fresh_secret_hex()).expect("trusted");
+    let stranger =
+        PskV2Config::from_stored(V2_PASS, &salt_hex, &fresh_secret_hex()).expect("stranger");
+
+    let (mut client, mut server) = tokio::io::duplex(8192);
+    let srv = tokio::spawn(async move { serve_v2(&mut server, &host).await });
+    let (trusted_state, _) = noise_handshake_initiator_v2(&mut client, &trusted)
+        .await
+        .expect("trusted handshake");
+    let (_, trusted_key) = srv.await.expect("join").expect("responder");
+    let trusted_key = trusted_key.expect("the responder learns the trusted device key");
+
+    let closed = PskV2Config::from_stored(V2_PASS, &salt_hex, &fresh_secret_hex())
+        .expect("host again")
+        .with_pinned_peers([trusted_key]);
+    assert!(closed.peer_key_allowed(Some(&trusted_key)));
+
+    let host2 =
+        PskV2Config::from_stored(V2_PASS, &salt_hex, &fresh_secret_hex()).expect("host two");
+    let (mut client2, mut server2) = tokio::io::duplex(8192);
+    let srv2 = tokio::spawn(async move { serve_v2(&mut server2, &host2).await });
+    let (stranger_state, _) = noise_handshake_initiator_v2(&mut client2, &stranger)
+        .await
+        .expect("stranger handshake");
+    let (_, stranger_key) = srv2.await.expect("join").expect("responder two");
+    let stranger_key = stranger_key.expect("the responder learns the stranger key");
+
+    assert_ne!(stranger_key, trusted_key, "two devices, two identities");
+    assert!(
+        !closed.peer_key_allowed(Some(&stranger_key)),
+        "the pinned store must refuse a second device identity"
+    );
+    drop(trusted_state);
+    drop(stranger_state);
+}
+
+// -- LAN passphrase strength gate (re-exported from foundation) ------
+
+#[test]
+fn lan_passphrase_gate_refuses_weak_and_accepts_strong_sentence() {
+    // The gate is reachable from the noise module that owns the
+    // handshake it protects; the refusal matrix itself is pinned in
+    // foundation::lan_passphrase tests.
+    assert_eq!(
+        validate_lan_passphrase("kasir1234567"),
+        Err(LanPassphraseError::CommonPassword)
+    );
+    assert_eq!(
+        validate_lan_passphrase("kucing oranye tidur di atas meja kayu"),
+        Ok(())
+    );
+}
+
+#[test]
+fn existing_weak_passphrase_still_derives_v2_material() {
+    // Strength is a set/change-door rule, never a startup rule: a
+    // store that already holds a weak passphrase must keep deriving
+    // its v2 material until the operator rotates it, not brick its
+    // LAN on upgrade.
+    assert!(validate_lan_passphrase("hunter2").is_err());
+    let (_config, public_hex) =
+        PskV2Config::generate("hunter2").expect("weak stored passphrase still derives");
+    assert_eq!(public_hex.len(), 64);
 }

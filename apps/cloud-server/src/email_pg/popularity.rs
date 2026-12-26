@@ -136,7 +136,7 @@ pub async fn category_popularity_pg(
 /// queries of `kasirmu_core::db::popularity::Store::category_popularity_trend`
 /// against Postgres, with the ADR #37 blend evaluated by the shared
 /// `score_from_raw` helper.
-async fn category_popularity_trend_pg(
+pub(crate) async fn category_popularity_trend_pg(
     pool: &Pool,
     start_date: &str,
     end_date: &str,
@@ -206,12 +206,19 @@ async fn category_popularity_trend_pg(
         std::collections::HashMap::new();
     {
         // Sales: units + distinct transactions per (period, category).
+        // Lines resolve to their product through the product_id
+        // snapshot first (the SQLite twin does the same): joining on the
+        // line SKU alone drops every sale made before a SKU rename from
+        // trend/forecast. The SKU fallback stays tenant-scoped.
         let sql = format!(
             "SELECT {s_period} AS period_start, p.category_id,
                     SUM(sl.qty)::bigint AS units, COUNT(DISTINCT sl.sale_id) AS txns
              FROM sale_lines sl
              JOIN sales s ON sl.sale_id = s.id
-             JOIN products p ON p.sku = sl.sku AND p.tenant_id = s.tenant_id
+             JOIN products p ON p.tenant_id = s.tenant_id
+               AND p.id = COALESCE(sl.product_id,
+                     (SELECT MIN(p2.id) FROM products p2
+                      WHERE p2.sku = sl.sku AND p2.tenant_id = s.tenant_id))
              WHERE s.status = 'completed'
                AND s.tenant_id = $3
                AND s.created_at::date BETWEEN $1 AND $2
@@ -406,10 +413,10 @@ pub async fn category_forecast_pg(
             .rev()
             .collect::<Vec<(chrono::NaiveDate, f64)>>();
         let f = if granularity == "daily" && tail.len() >= 7 {
-            let next = tail
-                .last()
-                .map(|(d, _)| *d + chrono::Duration::days(1))
-                .unwrap_or_else(|| chrono::Utc::now().date_naive());
+            let next = tail.last().map_or_else(
+                || chrono::Utc::now().date_naive(),
+                |(d, _)| *d + chrono::Duration::days(1),
+            );
             seasonal_daily_forecast(&tail, next)
         } else {
             let units: Vec<f64> = tail.iter().map(|(_, u)| *u).collect();

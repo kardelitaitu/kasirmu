@@ -16,7 +16,10 @@ use kasirmu_core::sync_client::SyncConfig;
 #[test]
 fn build_batches_empty() {
     let batches = build_batches(&[], MAX_BATCH_BYTES);
-    assert!(batches.is_empty());
+    assert_eq!(
+        batches,
+        [] as [std::vec::Vec<kasirmu_core::OfflineQueueItem>; 0]
+    );
 }
 
 #[test]
@@ -443,7 +446,7 @@ fn sync_error_server_migrated_debug() {
 #[test]
 fn sync_error_debug() {
     let err = SyncError::Transport("e".into());
-    assert!(!format!("{err:?}").is_empty());
+    assert_ne!(format!("{err:?}"), "");
 }
 
 #[test]
@@ -2798,4 +2801,31 @@ fn import_snapshot_large_catalog_imports_every_row() {
     let imported = import_snapshot(&store, &audit_snapshot(products, vec![], vec![])).unwrap();
     assert_eq!(imported, 2000);
     assert_eq!(table_count(&store, "products"), 2000);
+}
+
+#[test]
+fn money_ceiling_import_snapshot_rejects_over_ceiling_price_boundary_accepted() {
+    let conn = kasirmu_core::migrations::fresh_db();
+    let store = Store::new(&conn);
+    let over = transport::SyncSnapshotResponse {
+        version: 1,
+        products: vec![product("HUGE-PRICE", "Huge Price", 1_000_000_000_001)],
+        tax_rates: vec![],
+        users: vec![],
+    };
+    let result = import_snapshot(&store, &over);
+    assert!(
+        result.is_err(),
+        "product with over-ceiling price_minor must be rejected"
+    );
+    assert!(!verify_product_sku_exists("HUGE-PRICE", &store));
+
+    let at_max = transport::SyncSnapshotResponse {
+        version: 1,
+        products: vec![product("MAX-PRICE", "Max Price", 1_000_000_000_000)],
+        tax_rates: vec![],
+        users: vec![],
+    };
+    assert_eq!(import_snapshot(&store, &at_max).unwrap(), 1);
+    assert!(verify_product_sku_exists("MAX-PRICE", &store));
 }

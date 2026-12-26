@@ -342,7 +342,7 @@ end
 fn validate_order_no_hook() {
     let lua = runtime();
     let errors = lua.validate_order(&[], 0, "USD").unwrap();
-    assert!(errors.is_empty());
+    assert_eq!(errors, [] as [std::string::String; 0]);
 }
 
 /// A `validate_order` hook returning a non-table must fail closed.
@@ -545,7 +545,10 @@ fn multiple_scripts_can_be_loaded() {
     }];
     assert!(lua.apply_discount(&lines).unwrap().is_some());
     assert!(lua.calc_line_tax("X", 1, 100, "USD").unwrap().is_some());
-    assert!(lua.validate_order(&lines, 100, "USD").unwrap().is_empty());
+    assert_eq!(
+        lua.validate_order(&lines, 100, "USD").unwrap(),
+        [] as [std::string::String; 0]
+    );
 }
 
 #[test]
@@ -877,7 +880,7 @@ fn real_example_validate_order_works_in_sandbox() {
         currency: "USD".into(),
     }];
     let errors = lua.validate_order(&lines, 700, "USD").unwrap();
-    assert!(errors.is_empty());
+    assert_eq!(errors, [] as [std::string::String; 0]);
 }
 
 /// The fuzz-target sandbox contract, pinned here so the harness and
@@ -1089,7 +1092,10 @@ fn validate_order_defined_as_non_function_fails_closed() {
 
     let lua = runtime();
     lua.load_str("validate_order = nil").unwrap();
-    assert!(lua.validate_order(&[], 0, "USD").unwrap().is_empty());
+    assert_eq!(
+        lua.validate_order(&[], 0, "USD").unwrap(),
+        [] as [std::string::String; 0]
+    );
 }
 
 /// The per-plugin env door must fail closed the same way: a plugin
@@ -1343,13 +1349,15 @@ fn plugin_env_cannot_reach_shared_globals_via_env_metatable() {
     );
 
     // Neither the global door nor another plugin may see the hijack.
-    assert!(lua.validate_order(&[], 0, "USD").unwrap().is_empty());
+    assert_eq!(
+        lua.validate_order(&[], 0, "USD").unwrap(),
+        [] as [std::string::String; 0]
+    );
     assert!(lua.apply_discount(&[]).unwrap().is_none());
     let env_b = plugin_env(&lua);
-    assert!(
-        lua.validate_order_in_env(&env_b, &[], 0, "USD")
-            .unwrap()
-            .is_empty()
+    assert_eq!(
+        lua.validate_order_in_env(&env_b, &[], 0, "USD").unwrap(),
+        [] as [std::string::String; 0]
     );
     assert!(
         attack.is_err(),
@@ -1374,7 +1382,10 @@ fn load_str_in_env_points_g_at_the_plugin_env() {
     )
     .unwrap();
 
-    assert!(lua.validate_order(&[], 0, "USD").unwrap().is_empty());
+    assert_eq!(
+        lua.validate_order(&[], 0, "USD").unwrap(),
+        [] as [std::string::String; 0]
+    );
     assert_eq!(
         lua.validate_order_in_env(&env_a, &[], 0, "USD").unwrap(),
         vec!["own".to_string()]
@@ -1454,10 +1465,9 @@ fn legitimate_metatable_and_library_use_still_works_in_env() {
     assert_eq!(env.get::<String>("probe_str_mt").unwrap(), "protected");
     assert_eq!(env.get::<String>("probe_env_mt").unwrap(), "protected");
     assert!(env.get::<i64>("probe_pairs").unwrap() > 5);
-    assert!(
-        lua.validate_order_in_env(&env, &[], 0, "USD")
-            .unwrap()
-            .is_empty()
+    assert_eq!(
+        lua.validate_order_in_env(&env, &[], 0, "USD").unwrap(),
+        [] as [std::string::String; 0]
     );
 }
 
@@ -1532,7 +1542,10 @@ fn failed_env_load_leaves_no_hook_or_helper_live() {
         lua.validate_order_in_env(&env, &[], 0, "USD").unwrap(),
         vec!["own".to_string()]
     );
-    assert!(lua.validate_order(&[], 0, "USD").unwrap().is_empty());
+    assert_eq!(
+        lua.validate_order(&[], 0, "USD").unwrap(),
+        [] as [std::string::String; 0]
+    );
 }
 
 #[test]

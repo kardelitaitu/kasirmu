@@ -42,8 +42,8 @@ succeeds, `"degraded"` otherwise:
 polling `/health` (see §5). The field that tells you which backend the server is on
 (`sqlite` during the cutover window, `postgres` after) is **`db`** — *not* `db_kind`,
 which this page named until 2026-10-11 and which no response carries. The struct
-field is `db` (`apps/cloud-server/src/main.rs:647`, the `uptime_seconds` sibling); the two are easy to conflate
-because the *local variable* that feeds it is called `db_kind` (`:807`), and the
+field is `db` (`apps/cloud-server/src/main.rs:676`, the `uptime_seconds` sibling); the two are easy to conflate
+because the *local variable* that feeds it is called `db_kind` (`:835`), and the
 variable name is not the wire name. `rls_posture` and `db_connected` ride in the
 same response and are the fields to read for isolation and reachability.
 
@@ -1240,13 +1240,13 @@ the sync daemon (`platform/sync/src/daemon.rs:464`, the `unwrap_or(false)` fallb
 pairing path at `apps/desktop-tauri/src/sync_bootstrap.rs:377`; `set_pg_sync_password` from <!-- dead-ref: ok: verified 2026-10-19; cites the set_sync_terminal_secret call at :377; the anchor word on that line belongs to the previous clause -->
 `crates/kasirmu-bridge/src/sync.rs:315`. Those three keys have a walkable ladder.
 `set_rate_sync_api_key` (`platform/core/src/settings/typed.rs:702`) and
-`set_lan_server_psk` (`platform/core/src/settings/typed.rs:818`) have **no production
+`set_lan_server_psk` (`platform/core/src/settings/typed.rs:839`) have **no production
 caller at all** — the only hits are their own definitions, the never-invoked
-`crates/kasirmu-core/src/settings.rs:989` facade wrapper, tests and comments, and
+`crates/kasirmu-core/src/settings.rs:995` facade wrapper, tests and comments, and
 `crates/kasirmu-core/tests/integration/credential_storage_form.rs:272` already records one of them in
 those terms. So the only production write of `rate_sync.api_key` and `lan_server.psk`
-is `platform/core/src/settings/typed.rs:693` <!-- dead-ref: ok: verified 2026-12-26; :693 IS the Self::set write inside set_rate_sync_api_key; the anchor literal rate_sync.api_key lives in keys.rs --> and
-`platform/core/src/settings/typed.rs:803`, inside setters nobody invokes, while both
+is `platform/core/src/settings/typed.rs:705` <!-- dead-ref: ok: verified 2026-12-26; :705 IS the Self::set write inside set_rate_sync_api_key; the anchor literal rate_sync.api_key lives in keys.rs --> and
+`platform/core/src/settings/typed.rs:850`, inside setters nobody invokes, while both
 keys are refused by the generic funnel as manager-owned. For those two rows this step
 is a shape to copy, not a lane to walk: there is no in-app re-save to perform, so
 rotate at whoever holds the value and let the lane that owns it write it. Re-run step 1
@@ -1601,7 +1601,7 @@ database flag defaulting to `./var/kasir.db` (`crates/kasirmu-cli/src/cli.rs:39-
 `restore --input` takes the backup path (`:68-73`). It checkpoints the WAL, closes the
 connection, then hands the swap to `restore_from` — validate, snapshot, drop the
 `-wal`/`-shm` sidecars, stage and verify, atomic rename, re-verify, roll back on failure
-(`run_restore` at `crates/kasirmu-cli/src/commands/backup.rs:441`, with the CLI-4 rationale at `:424-430`). It prints the candidate's verdict reason
+(`run_restore` at `crates/kasirmu-cli/src/commands/backup.rs:461`, with the CLI-4 rationale at `:444-452`). It prints the candidate's verdict reason
 and the pre-restore snapshot path. §11 covers the boot-time request path and the rest of the
 recovery surface.
 
@@ -1803,10 +1803,10 @@ A `Refused` reason always carries the verdict name and the validator's own sente
 
 ### 11.4 The verdict enum — never a bare bool
 
-`CandidateVerdict` (`crates/kasirmu-core/src/db/recovery.rs:59-68`) has exactly four values,
+`CandidateVerdict` (`crates/kasirmu-core/src/db/recovery.rs:124-134`) has exactly four values,
 each carrying a human-readable `reason`. The wire names are spelled out rather than derived
 from `Debug`, so a refactor cannot silently change what the file and the IPC surface say
-(`crates/kasirmu-bridge/src/data/restore.rs:75-86`).
+(`crates/kasirmu-bridge/src/data/restore.rs:86-93`).
 
 | Verdict | Meaning | Restorable? | What the boot does |
 |---|---|---|---|
@@ -1837,8 +1837,8 @@ compose: the file §10 protects is a legal restore candidate under §11.
 
 The claim is an exclusive OS advisory lock held on the open lock file
 (`try_lock_exclusive`, `platform/instance-guard/src/file_lock.rs:54`), taken by
-`BootLock::acquire` (`apps/desktop-tauri/src/recovery.rs:290`; tablet twin
-`apps/mobile-tauri/src/recovery.rs:295`). The lock lives as long as the boot's open handle:
+`BootLock::acquire` (`apps/desktop-tauri/src/recovery.rs:309`; tablet twin
+`apps/mobile-tauri/src/recovery.rs:314`). The lock lives as long as the boot's open handle:
 it is released on **every** exit path, success or refusal, and by the kernel if the process
 dies. The lock file itself stays on disk on purpose; its mere existence never blocks a later
 boot. Pinned on both shells by `refuses_a_double_boot_holding_the_lock`
@@ -1860,9 +1860,9 @@ cases, and they are not the same:
 - **Another process holds the database itself** (the app is still running, a `sqlite3` shell has
   it open, a backup tool is mid-copy). `restore_from` deletes the `-wal`/`-shm` sidecars,
   stages a copy beside the live file and renames over it
-  (`restore_from` at `crates/kasirmu-core/src/db/recovery.rs:668-816`). Those are plain filesystem operations with
+  (`restore_from` at `crates/kasirmu-core/src/db/recovery.rs:760-908`). Those are plain filesystem operations with
   **no retry and no wait**: any failure — an open handle, a read-only directory, a permissions
-  problem — rolls the swap back from `<db>.pre-restore.db` and returns an error (`:757-816`),
+  problem — rolls the swap back from `<db>.pre-restore.db` and returns an error (`:847-907`),
   which the boot path reports as `Outcome::Refused`. **The restore does not wait for the other
   process to finish and does not run later.** It fails, the live database is left as it was, and
   the request stays on disk for the next boot.

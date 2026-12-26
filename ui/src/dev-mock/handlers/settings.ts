@@ -71,7 +71,7 @@ export const licenseHandlers: Record<string, MockHandler> = {
   'check_license_status': () => ({ tenantId: 'tenant-1', status: 'active', tier: MOCK_TIER_NAMES[getMockTier()], active: true, deviceRevoked: false, hardwareVerified: true, expiresAt: null, graceUntil: null, maxLocations: getMockTierCaps().maxLocations }),
   'get_device_id': () => 'mock-device-id-001',
   'activate_license': () => true,
-  'renew_license': () => true,
+  'renew_license_scoped': () => true,
 };
 
 // ═══════════════════════════════════════════════════════════════
@@ -209,16 +209,20 @@ export const settingsHandlers: Record<string, MockHandler> = {
 // deliberately omits it.
 const mockPgSyncSettings: {
   enabled: boolean;
-  host: string;
-  port: string;
-  dbname: string;
-  user: string;
+  host: string | null;
+  port: string | null;
+  dbname: string | null;
+  user: string | null;
+  hasPassword: boolean;
+  requireTls: boolean;
 } = {
   enabled: false,
-  host: '',
-  port: '5432',
-  dbname: '',
-  user: '',
+  host: null,
+  port: null,
+  dbname: null,
+  user: null,
+  hasPassword: false,
+  requireTls: false,
 };
 
 // Mirrors platform/sync/src/pg_daemon.rs PgDaemonStatus (serde camelCase).
@@ -228,25 +232,31 @@ const mockPgStatus = {
   lastPushed: 0,
   lastPulled: 0,
   lastError: null as string | null,
+  idleReason: null as string | null,
   pendingCount: 0,
   deadLetterCount: 0,
 };
 
 // One shared update path for both spellings: a missing field keeps its stored
 // value and `password` is never persisted on the mock (the read must not echo it).
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function applyPgSyncSettingsUpdate(payload: unknown): void {
-  const input = unwrapFlat<{
-    enabled?: boolean;
-    host?: string;
-    port?: string;
-    dbname?: string;
-    user?: string;
-  }>(payload);
-  if (typeof input.enabled === 'boolean') mockPgSyncSettings.enabled = input.enabled;
-  if (typeof input.host === 'string') mockPgSyncSettings.host = input.host;
-  if (typeof input.port === 'string') mockPgSyncSettings.port = input.port;
-  if (typeof input.dbname === 'string') mockPgSyncSettings.dbname = input.dbname;
-  if (typeof input.user === 'string') mockPgSyncSettings.user = input.user;
+  const input = unwrapFlat<Record<string, unknown>>(payload);
+  // A field is stored only when it arrives with its declared type; a missing
+  // or mistyped field keeps the stored value.
+  const typedFields = [
+    ['enabled', 'boolean'],
+    ['host', 'string'],
+    ['port', 'string'],
+    ['dbname', 'string'],
+    ['user', 'string'],
+    ['requireTls', 'boolean'],
+  ] as const;
+  const stored = mockPgSyncSettings as Record<string, unknown>;
+  for (const [field, kind] of typedFields) {
+    if (typeof input[field] === kind) stored[field] = input[field];
+  }
+  if (typeof input['password'] === 'string' && input['password']) mockPgSyncSettings.hasPassword = true;
 }
 
 // `...mockPgStatusCounts` keeps the two count fields out of the object literal
@@ -263,7 +273,7 @@ export const settingsWriteHandlers: Record<string, MockHandler> = {
   'set_settings_scoped': (args) => writeMockSettings((unwrapSettings(args))['entries']),
 
 // PG sync
-  'get_sync_plan': () => ({ pushed: 0, pulled: 0, conflicts: 0 }),
+  'get_sync_plan': () => ({ ok: true, plan: 'free', status: 'ok' }),
   'get_pg_sync_settings': () => ({ ...mockPgSyncSettings }),
   'update_pg_sync_settings': (payload) => {
     applyPgSyncSettingsUpdate(payload);
@@ -279,7 +289,7 @@ export const settingsWriteHandlers: Record<string, MockHandler> = {
     return true;
   },
   // DEV-MOCK-PG-SYNC-NULL-01 (round 16, 2026-12-24). The five scoped PostgreSQL
-  // sync commands (ui/src/api/offline.ts:223-240) had no `_scoped` handler and no
+  // sync commands (ui/src/api/offline.ts:159-180) had no `_scoped` handler and no
   // unscoped base for applyScopedAliases to mirror, so each warned "Unhandled
   // command" and resolved null. SettingsPage.tsx:196 reads `pg_sync_status_scoped`
   // for the nav's dead-letter badge and the DTO field is camelCase

@@ -98,13 +98,21 @@ fn barcode_code39_data_integrity() {
 }
 
 #[test]
-fn barcode_clamps_data_over_255_bytes_preventing_truncation() {
+fn barcode_over_255_bytes_is_refused_whole_not_truncated() {
+    // Was: data clamped to 255, printing a valid-looking barcode for a
+    // DIFFERENT (truncated) code than the caller asked for. The GS k
+    // length byte cannot carry more, so oversize refuses whole — no
+    // command at all, like empty data (HAL-2).
     let large_data = vec![b'A'; 300];
-    let cmd = barcode(BarcodeType::Code128, &large_data);
-    // Preamble is 10 bytes: GS h A0 (3), GS H 02 (3), GS k 73 255 (4)
+    assert_eq!(barcode(BarcodeType::Code128, &large_data), [] as [u8; 0]);
+    assert_eq!(
+        barcode(BarcodeType::Code128, &vec![b'A'; 256]),
+        [] as [u8; 0]
+    );
+    // Exactly at the length-byte ceiling still prints whole.
+    let cmd = barcode(BarcodeType::Code128, &vec![b'A'; 255]);
     assert!(cmd.windows(4).any(|w| w == [0x1D, 0x6B, 73, 255]));
     assert_eq!(cmd.len(), 10 + 255);
-    assert_eq!(&cmd[10..], &vec![b'A'; 255][..]);
 }
 
 // ── QR code commands ─────────────────────────────────────────────
@@ -160,8 +168,8 @@ fn hal2_empty_barcode_and_qr_emit_no_command() {
     // emitted model/size/store/print commands, and an empty barcode a
     // GS k with n=0. There is nothing to encode, so the honest output is
     // no command at all rather than asking the printer to render nothing.
-    assert!(barcode(BarcodeType::Code128, b"").is_empty());
-    assert!(qr_code(b"", 4).is_empty());
+    assert_eq!(barcode(BarcodeType::Code128, b""), [] as [u8; 0]);
+    assert_eq!(qr_code(b"", 4), [] as [u8; 0]);
 }
 
 // ── HAL-1 regression: column widths are character cells, not bytes ────

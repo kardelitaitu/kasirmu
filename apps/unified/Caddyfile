@@ -58,7 +58,7 @@
 #
 # OPERATORS still reach the admin UI, just not through :80: exec or
 # port-forward into the container and open http://127.0.0.1:8080/_/
-# (supervisord runs `pocketbase serve --http=0.0.0.0:8080`, while the
+# (supervisord runs `pocketbase serve --http=127.0.0.1:8080`, while the
 # image publishes only :80 — ops/docker/Dockerfile.unified:260). The same
 # tunnel serves superuser tooling, e.g. the schema import.
 #
@@ -70,6 +70,52 @@
 # goes to PocketBase for its non-admin surface; the admin paths are
 # refused by the explicit deny handles that precede it.
 
+{
+	# ── Edge limits (NETWORK-DOORS-01) ───────────────────────────────────
+	# The apps behind this edge bound every door (cloud: 2 MiB body, 30s
+	# request, 10s header, 64 KiB headers; licence: 256 KiB body, 10s
+	# header, 64 KiB headers). The edge must not be softer than what it
+	# fronts: same header window and cap, body-read window aligned to the
+	# cloud request deadline, write window generous enough for a sync
+	# snapshot to a slow terminal, idle reaped at a minute. Exact byte
+	# counts, because Caddy size units are decimal (64KB would be 64000).
+	#
+	# Client-IP parsing: only private-range peers (the platform edge /
+	# compose network) may speak for a client, parsed right-to-left
+	# (trusted_proxies_strict) so a client-prepended X-Forwarded-For entry
+	# can never become the rate-limit key. Every reverse_proxy below then
+	# overwrites X-Forwarded-For/X-Real-IP with the single parsed
+	# {client_ip}: downstream first-hop keying (cloud token-mint limiter)
+	# and hop-count keying (licence limiters) both key on the real client.
+	# If a public CDN is ever placed in front, add ITS ranges here —
+	# otherwise every client collapses onto the CDN edge addresses.
+	servers {
+		timeouts {
+			read_body 30s
+			read_header 10s
+			write 2m
+			idle 1m
+		}
+		max_header_size 65536
+		trusted_proxies static private_ranges
+		trusted_proxies_strict
+		client_ip_headers X-Forwarded-For
+	}
+}
+
+(proxy_headers) {
+	header_up X-Forwarded-For {client_ip}
+	header_up X-Real-IP {client_ip}
+}
+
+(licence_body_cap) {
+	# Licence router cap: 256 KiB (largest per-handler cap, the payment
+	# webhooks). The site-level 2 MiB cap below is the cloud bound.
+	request_body {
+		max_size 262144
+	}
+}
+
 (security_headers) {
 	header X-Content-Type-Options nosniff
 	header X-Frame-Options DENY
@@ -79,6 +125,42 @@
 }
 
 :80 {
+	# Rate limiting at the edge needs the mholt/caddy-ratelimit plugin:
+	# stock Caddy has no rate_limit handler, so these zones stay
+	# COMMENTED until the binary is built with
+	#   xcaddy build --with github.com/mholt/caddy-ratelimit
+	# (a live directive on the stock binary refuses to adapt and the
+	# container does not boot). Until then the app-level limiters are
+	# the enforced layer: token mint 30/min/IP, licence admin auth
+	# failures 10/15min/IP, OTP/login lanes per IP and per account.
+	# rate_limit {
+	#	zone unified_token_mint {
+	#		match {
+	#			path /api/v1/tokens
+	#		}
+	#		key {client_ip}
+	#		events 30
+	#		window 1m
+	#	}
+	#	zone unified_licence_admin {
+	#		match {
+	#			path /api/v1/admin/*
+	#		}
+	#		key {client_ip}
+	#		events 60
+	#		window 1m
+	#	}
+	#	zone unified_general {
+	#		key {client_ip}
+	#		events 1200
+	#		window 1m
+	#	}
+	# }
+	# Cloud whole-router body cap: 2 MiB. Licence handles tighten this
+	# to 256 KiB via the licence_body_cap snippet.
+	request_body {
+		max_size 2097152
+	}
 	# ── PocketBase administration surface — DENIED on this listener ──
 	#
 	# PocketBase's own admin routes: the admin SPA, the generic record /
@@ -155,60 +237,92 @@
 	# License-server custom hook prefixes (must precede /api/v1/*).
 	handle /api/v1/license/* {
 		import security_headers
-		reverse_proxy localhost:8080
+		import licence_body_cap
+		reverse_proxy localhost:8080 {
+			import proxy_headers
+		}
 	}
 	handle /api/v1/web/* {
 		import security_headers
-		reverse_proxy localhost:8080
+		import licence_body_cap
+		reverse_proxy localhost:8080 {
+			import proxy_headers
+		}
 	}
 	handle /api/v1/admin/* {
 		import security_headers
-		reverse_proxy localhost:8080
+		import licence_body_cap
+		reverse_proxy localhost:8080 {
+			import proxy_headers
+		}
 	}
 		handle /api/v1/desktop/* {
 		import security_headers
-		reverse_proxy localhost:8080
+		import licence_body_cap
+		reverse_proxy localhost:8080 {
+			import proxy_headers
+		}
 	}
 
 	handle /api/v1/paddle/* {
 		import security_headers
-		reverse_proxy localhost:8080
+		import licence_body_cap
+		reverse_proxy localhost:8080 {
+			import proxy_headers
+		}
 	}
 
 	handle /api/v1/pairing/* {
 		import security_headers
-		reverse_proxy localhost:8080
+		import licence_body_cap
+		reverse_proxy localhost:8080 {
+			import proxy_headers
+		}
 	}
 
 	handle /api/v1/midtrans/* {
 		import security_headers
-		reverse_proxy localhost:8080
+		import licence_body_cap
+		reverse_proxy localhost:8080 {
+			import proxy_headers
+		}
 	}
 
 	# ── Rust sync server — its explicit /api paths (before /api/*) ───
 	handle /api/v1/* {
 		import security_headers
-		reverse_proxy localhost:3099
+		reverse_proxy localhost:3099 {
+			import proxy_headers
+		}
 	}
 	handle /api/sync/* {
 		import security_headers
-		reverse_proxy localhost:3099
+		reverse_proxy localhost:3099 {
+			import proxy_headers
+		}
 	}
 	handle /api/webhooks/* {
 		import security_headers
-		reverse_proxy localhost:3099
+		reverse_proxy localhost:3099 {
+			import proxy_headers
+		}
 	}
 	handle /api/openapi.json {
 		import security_headers
-		reverse_proxy localhost:3099
+		reverse_proxy localhost:3099 {
+			import proxy_headers
+		}
 	}
 	handle /api/docs* {
 		import security_headers
-		reverse_proxy localhost:3099
+		reverse_proxy localhost:3099 {
+			import proxy_headers
+		}
 	}
 	handle /api/health {
 		import security_headers
 		reverse_proxy localhost:3099 {
+			import proxy_headers
 			health_uri /health
 			health_interval 5s
 			health_timeout 3s
@@ -216,7 +330,9 @@
 	}
 	handle /metrics {
 		import security_headers
-		reverse_proxy localhost:3099
+		reverse_proxy localhost:3099 {
+			import proxy_headers
+		}
 	}
 
 	# ── Everything else under /api → PocketBase (client auth routes) ─
@@ -224,13 +340,18 @@
 	# non-admin /api paths left over (PocketBase's remaining router).
 	handle /api/* {
 		import security_headers
-		reverse_proxy localhost:8080
+		import licence_body_cap
+		reverse_proxy localhost:8080 {
+			import proxy_headers
+		}
 	}
 
 	# ── Catch-all → sync (health, anything else) ─────────────────────
 	handle {
 		import security_headers
-		reverse_proxy localhost:3099
+		reverse_proxy localhost:3099 {
+			import proxy_headers
+		}
 	}
 
 	encode gzip

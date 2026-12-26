@@ -397,27 +397,40 @@ func TestRegister_ThenVerifyCompletesSignup(t *testing.T) {
 	}
 }
 
-// TestRegister_RejectsExistingAccount pins the EXISTING 409 behavior — this is
-// the refutation of the review premise that register does not answer 409 for a
-// taken identity (the check lives at web_password.go "Reject existing accounts").
-// That check sits deliberately BEFORE the OZ_SMTP_HOST gate so a duplicate-email
-// attempt gets its client error even when email delivery is down. The ordering
-// is load-bearing and its intent is documented nowhere outside the code
-// comment: DO NOT move it below the SMTP gate, or a caller asking "is this
-// identity taken?" starts receiving the server's delivery problem (503)
-// instead of the account answer (409).
-func TestRegister_RejectsExistingAccount(t *testing.T) {
+// TestRegister_ExistingAccountUniformResponse: security ruling
+// 2026-12-26 — register must not enumerate accounts. An existing email
+// gets the identical 200 {"status":"ok"} as a fresh signup (the owner
+// is notified by email instead), and the existing tenant is untouched.
+func TestRegister_ExistingAccountUniformResponse(t *testing.T) {
 	resetRateLimiters()
 	app, se := setupDirectApp(t)
 	defer app.Cleanup()
 
 	seedTenant(t, app, "existingacct001", "existingacct001", "active")
 
+	t.Setenv("OZ_SMTP_HOST", "test.local")
+	var noticeTo string
+	origNotice := sendExistingAccountEmail
+	sendExistingAccountEmail = func(to string) error { noticeTo = to; return nil }
+	defer func() { sendExistingAccountEmail = origNotice }()
+
 	rec := webRequest(t, se, http.MethodPost, "/api/v1/web/register",
 		`{"email":"existingacct001@example.com","password":"RegisterPw!1"}`,
 		"http://localhost:4321", "")
-	if rec.Code != http.StatusConflict {
-		t.Fatalf("expected 409 for an existing account, got %d: %s", rec.Code, rec.Body.String())
+	if noticeTo != "existingacct001@example.com" {
+		t.Errorf("existing-account notice must go to the inbox owner, got %q", noticeTo)
+	}
+	webOtpStore.mu.Lock()
+	_, codeStored := webOtpStore.codes["existingacct001@example.com"]
+	webOtpStore.mu.Unlock()
+	if codeStored {
+		t.Error("uniform register must not issue a confirmation code for an existing account")
+	}
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected uniform 200 for an existing account, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if rec.Body.String() != "{\"status\":\"ok\"}\n" && rec.Body.String() != "{\"status\":\"ok\"}" {
+		t.Errorf("existing-account body must be identical to fresh signup, got %s", rec.Body.String())
 	}
 	// The existing tenant's password must NOT have been overwritten.
 	tenant, err := app.FindFirstRecordByData("tenants", "email", "existingacct001@example.com")
@@ -425,13 +438,13 @@ func TestRegister_RejectsExistingAccount(t *testing.T) {
 		t.Fatalf("tenant should still exist: %v", err)
 	}
 	if tenant.GetString("password_hash") != "" {
-		t.Error("409 must not set a password on the existing tenant")
+		t.Error("uniform register must not set a password on the existing tenant")
 	}
 	if tenant.GetString("status") != "active" {
-		t.Errorf("409 must not mutate the existing tenant status, got %q", tenant.GetString("status"))
+		t.Errorf("uniform register must not mutate the existing tenant status, got %q", tenant.GetString("status"))
 	}
 	if tenant.GetBool("email_verified") {
-		t.Error("409 must not flip email_verified on the existing tenant")
+		t.Error("uniform register must not flip email_verified on the existing tenant")
 	}
 }
 
@@ -509,7 +522,7 @@ func TestRegister_RateLimited(t *testing.T) {
 	defer app.Cleanup()
 
 	// 3 attempts allowed per email per 15 min (first creates the tenant,
-	// the next two 409 — the limiter counts every attempt).
+	// the next two get the uniform response — the limiter counts every attempt).
 	for i := 0; i < 3; i++ {
 		rec := webRequest(t, se, http.MethodPost, "/api/v1/web/register",
 			`{"email":"regspam0000001@example.com","password":"RegisterPw!1"}`,
@@ -1106,14 +1119,13 @@ func TestEnsurePasswordHashField_MigratesExistingCollection(t *testing.T) {
 
 // ── admin identity reservation (self-signup squat guard) ────────────
 
-// TestRegister_ReservedAdminEmailRefused409 drives the createTenant guard
-// through /web/register: the reserved admin address is refused with the
-// EXISTING duplicate-email 409 (which already reveals existence for every
-// address — nothing new leaks), no confirmation code is sent, and no row
-// is created. Case and whitespace variants are refused the same way: the
-// guard normalizes before comparing, so they cannot walk past it while
-// still matching the EqualFold admin gate.
-func TestRegister_ReservedAdminEmailRefused409(t *testing.T) {
+// TestRegister_ReservedAdminEmailUniformResponse drives the createTenant
+// guard through /web/register: the reserved admin address gets the same
+// uniform 200 as every other address (no enumeration), no confirmation
+// code is sent, and no row is created. Case and whitespace variants are
+// refused the same way: the guard normalizes before comparing, so they
+// cannot walk past it while still matching the EqualFold admin gate.
+func TestRegister_ReservedAdminEmailUniformResponse(t *testing.T) {
 	resetRateLimiters()
 	app, se := setupDirectApp(t)
 	defer app.Cleanup()
@@ -1122,6 +1134,10 @@ func TestRegister_ReservedAdminEmailRefused409(t *testing.T) {
 	var sentCode string
 	restore := stubOTPEmail(t, &sentCode)
 	defer restore()
+	notices := 0
+	origNotice := sendExistingAccountEmail
+	sendExistingAccountEmail = func(to string) error { notices++; return nil }
+	defer func() { sendExistingAccountEmail = origNotice }()
 
 	// Exactly the per-email register budget: every attempt normalizes
 	// onto the same reserved address, so a 4th would rate-limit instead
@@ -1135,16 +1151,16 @@ func TestRegister_ReservedAdminEmailRefused409(t *testing.T) {
 		rec := webRequest(t, se, http.MethodPost, "/api/v1/web/register",
 			`{"email":"`+a+`","password":"RegisterPw!1"}`,
 			"http://localhost:4321", "")
-		if rec.Code != http.StatusConflict {
-			t.Errorf("attempt %q: expected the existing 409, got %d: %s", a, rec.Code, rec.Body.String())
+		if rec.Code != http.StatusOK {
+			t.Errorf("attempt %q: expected the uniform 200, got %d: %s", a, rec.Code, rec.Body.String())
 			continue
 		}
 		var resp map[string]string
 		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
 			t.Fatalf("bad response JSON: %v", err)
 		}
-		if resp["error"] != "an account with this email already exists" {
-			t.Errorf("attempt %q: expected the standard duplicate-email error, got %q", a, resp["error"])
+		if resp["status"] != "ok" {
+			t.Errorf("attempt %q: expected the uniform ok body, got %q", a, rec.Body.String())
 		}
 		if sentCode != "" {
 			t.Errorf("attempt %q: no confirmation code may be sent for the reserved address, got %q", a, sentCode)
@@ -1153,6 +1169,9 @@ func TestRegister_ReservedAdminEmailRefused409(t *testing.T) {
 		if tenant, _ := app.FindFirstRecordByData("tenants", "email", defaultAdminEmail); tenant != nil {
 			t.Errorf("attempt %q: no tenants row may be created for the reserved admin address", a)
 		}
+	}
+	if notices != len(attempts) {
+		t.Errorf("reserved attempts must notify the mailbox owner, got %d notices for %d attempts", notices, len(attempts))
 	}
 }
 

@@ -431,7 +431,7 @@ kasir.mu/
 │   ├─ kasirmu-cli/         Internal CLI tool (ADR-79 G7.4 + D-CLI: not published, internal workflow artifact only) for data import/export and maintenance
 │   ├─ kasirmu-crypto/      Cryptographic primitives (key generation, hashing, encryption)
 │   ├─ kasirmu-hal/         Hardware abstraction layer (printers, scanners, cash drawers, customer displays, scales, EDC payment terminals)
-│   ├─ kasirmu-lan/         Headless LAN event forwarder to KDS tablet peers (legacy-psk-v1 + noise-psk-v1)
+│   ├─ kasirmu-lan/         Headless LAN event forwarder to KDS tablet peers (noise-psk-v2 only; v1 removed 2026-12-26)
 │   ├─ kasirmu-local-api/   Loopback REST API server for the register (embeds the kasirmu-api router on 127.0.0.1)
 │   ├─ kasirmu-license/     Licence verification/CRL/server-origin (extracted from core 2026-12-25; core re-exports, `license_cache` SQLite half stays in core)
 │   ├─ kasirmu-logging/     Structured logging setup
@@ -583,7 +583,7 @@ All 6 restructuring phases have been completed.
   The 131-file history was squashed into `20260813_init.sql` — not `init.sql`. `kasirmu_core::migrations::run(conn)` is invoked at
   **application-state construction**, not by a platform subsystem:
   `apps/desktop-tauri/src/state.rs:294` (`migrations::run`), `apps/mobile-tauri/src/state.rs:239` (`migrations::run`),
-  `pool_size`/`max_attempts` at `apps/cloud-server/src/db.rs:128` and `apply_schema` at `:137` (file and in-memory), `migrations::run` at `crates/kasirmu-api/src/lib.rs:588`
+  `migrations::run` at `apps/cloud-server/src/db.rs:147` and `:156` (file and in-memory), `migrations::run` at `crates/kasirmu-api/src/lib.rs:677`
   (inside `build_serve_state`, called by `serve()`) and `crates/kasirmu-cli`. The `:212`/`:117`/`:134`/`:457` citations this line carried were
   correct when written and have drifted with the files they name — re-derive with
   `git grep -n 'migrations::run' -- apps crates`.

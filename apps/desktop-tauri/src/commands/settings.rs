@@ -136,26 +136,6 @@ fn app_data_dir(state: &AppState) -> Result<std::path::PathBuf, AppError> {
         .ok_or_else(|| AppError::Internal("db_path has no parent directory".into()))
 }
 
-#[tauri::command]
-/// Get hardware settings for the current terminal from the DB.
-///
-/// Read order (the `hardware_profiles` DB row is the authoritative store):
-/// 1. DB (`hardware_profiles` table) — canonical store.
-/// 2. JSON file (`terminal_profiles/<id>.json`) — one-time seed, read only when
-///    no row exists; the row it writes then wins on every later read.
-/// 3. Old SQLite settings — legacy seed, reached only under that same condition.
-///
-/// Returns defaults only when none of the above have saved values.
-pub async fn get_hardware_settings(
-    state: State<'_, AppState>,
-) -> Result<HardwareSettingsDto, AppError> {
-    let base_dir = app_data_dir(&state)?;
-    let ctx = state.bridge_ctx();
-    kasirmu_bridge::settings::get_hardware_settings(&ctx, &base_dir)
-        .await
-        .map_err(Into::into)
-}
-
 /// Set hardware settings resolved from a session token. ADR #7.
 ///
 /// Writes to both DB (canonical) and JSON file (fallback).
@@ -221,21 +201,6 @@ pub async fn set_user_preferences_scoped(
 }
 
 // ── Generic key-value settings ────────────────────────────────
-
-/// Read a single setting value by key.
-///
-/// Returns `None` when the key does not exist.
-#[tauri::command]
-#[specta::specta]
-pub async fn get_setting(
-    key: String,
-    state: State<'_, AppState>,
-) -> Result<Option<String>, AppError> {
-    let ctx = state.bridge_ctx();
-    kasirmu_bridge::settings::get_setting(&ctx, &key)
-        .await
-        .map_err(Into::into)
-}
 
 /// Report which payment gateways have credentials configured.
 ///
@@ -306,7 +271,7 @@ pub async fn get_credit_settings_scoped(
         .map_err(Into::into)
 }
 
-/// Scoped variant of `get_setting` (ADR #7).
+/// Read a single setting value by key (settings:read).
 #[tauri::command]
 #[specta::specta]
 pub async fn get_setting_scoped(

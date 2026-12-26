@@ -10,7 +10,11 @@ describe('localizedServerError', () => {
     expect(localizedServerError(id, 400, 'invalid or expired code', 'login.errorSend')).toBe(
       'Kode tidak valid atau kedaluwarsa. Silakan coba lagi.',
     );
-    expect(localizedServerError(id, 409, 'an account with this email already exists', 'signup.errorRegister')).toContain('sudah terdaftar');
+    // Retired: register no longer 409s existing accounts (uniform 200),
+    // so the dead message must fall back, never reveal existence.
+    const retired = localizedServerError(id, 409, 'an account with this email already exists', 'signup.errorRegister');
+    expect(retired).toContain('Tidak dapat membuat akun');
+    expect(retired).not.toContain('sudah terdaftar');
     expect(localizedServerError(id, 423, 'too many failed attempts — try again in 30 seconds', 'login.errorSend')).toContain('Demi keamanan');
   });
 

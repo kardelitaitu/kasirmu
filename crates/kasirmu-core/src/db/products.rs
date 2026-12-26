@@ -319,6 +319,15 @@ impl Store<'_> {
                 field: "price",
                 message: format!("variant price must be >= 0, got {}", m.minor_units),
             }),
+            // MONEY-BOUNDS: ceiling twin of the sign guard above.
+            Some(m) if !m.within_ceiling() => Err(CoreError::Validation {
+                field: "price",
+                message: format!(
+                    "variant price {} exceeds the maximum of {} minor units",
+                    m.minor_units,
+                    foundation::money::MAX_MINOR_UNITS
+                ),
+            }),
             Some(m) => Ok((
                 Some(m.minor_units),
                 Some(

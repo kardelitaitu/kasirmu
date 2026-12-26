@@ -304,7 +304,7 @@ fn variants_empty_list() {
     let s = store(&conn);
 
     let loaded = s.list_product_variants("VARIANT-EMPTY").unwrap();
-    assert!(loaded.is_empty());
+    assert_eq!(loaded, [] as [kasirmu_core::ProductVariant; 0]);
 }
 
 #[test]

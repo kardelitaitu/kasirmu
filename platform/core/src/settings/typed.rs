@@ -815,7 +815,36 @@ impl Settings {
     }
 
     /// Set the LAN server pre-shared key (transparently encrypted at rest).
+    ///
+    /// Strength-gated: the passphrase is offline-guessable from a
+    /// captured noise-psk-v2 handshake plus the non-secret salt, so a
+    /// weak value is refused with [`PlatformError::Validation`] and
+    /// nothing is written (a refused rotation keeps the working key).
+    /// The rules are the canonical `foundation::lan_passphrase` gate
+    /// that `kasirmu-lan` re-exports from its noise module; this crate
+    /// cannot depend on `kasirmu-lan` (cycle through `kasirmu-core`),
+    /// so both doors call the bottom-tier validator directly.
+    ///
+    /// An empty or whitespace-only value CLEARS the key: an
+    /// unauthenticated LAN is a legitimate operator choice (the bind
+    /// guard confines it to loopback), and [`Self::lan_psk_state`]
+    /// already classifies a blank stored value as
+    /// [`LanPskState::Unset`], so the setter agrees instead of storing
+    /// a blank credential. A non-blank value is stored exactly as
+    /// given, surrounding space included.
+    ///
+    /// Reads are not gated: a weak passphrase already on disk keeps
+    /// reading back through [`Self::get_lan_server_psk`] so an upgrade
+    /// never bricks a store's LAN before the operator rotates it.
     pub fn set_lan_server_psk(conn: &Connection, psk: &str) -> Result<(), PlatformError> {
+        if psk.trim().is_empty() {
+            Self::remove(conn, keys::LAN_SERVER_PSK)?;
+            return Ok(());
+        }
+        foundation::validate_lan_passphrase(psk).map_err(|e| PlatformError::Validation {
+            field: keys::LAN_SERVER_PSK,
+            message: e.to_string(),
+        })?;
         let encrypted = kasirmu_crypto::encrypt_lan_psk(psk)
             .map_err(|e| PlatformError::Internal(e.to_string()))?;
         Self::set(conn, keys::LAN_SERVER_PSK, &encrypted)

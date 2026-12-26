@@ -1,0 +1,276 @@
+//! LAN peer pin enrolment command bodies — the operator doors over
+//! the pending list the desktop's LAN accept path records.
+//!
+//! A device whose static key is not pinned is reported on first
+//! sighting into `lan_server.noise_v2.pending_peers` (see
+//! `kasirmu_lan::enrolment`). These doors let an operator with
+//! `settings:edit` list those entries, approve one into
+//! `lan_server.noise_v2.pinned_peers`, or reject it. Entries expire
+//! 7 days after first sighting and are pruned on every read/write;
+//! approving after expiry is refused.
+//!
+//! The settings live in the GLOBAL database: that is where the
+//! desktop LAN setup reads the pin list at startup, so these doors
+//! read/write the same rows or they would approve into a list nobody
+//! loads. A newly approved pin takes effect on the next desktop
+//! start — the running forwarder holds its pin list immutably — and
+//! approving the FIRST pin closes enrolment for every other device
+//! at that restart, which the UI must say out loud.
+//!
+//! Decisions are structured-logged with the acting user AND written
+//! as catalogued `lan.peer.*` security events (Wave 7), so an
+//! approval that installs a trusted terminal is on the same
+//! tamper-evident trail as a staff creation.
+
+use serde::{Deserialize, Serialize};
+
+use kasirmu_lan::enrolment::{
+    ApproveOutcome, EnrolmentError, PENDING_PEERS_SETTING, PendingLanPeer, approve_pending_peer,
+    parse_pending_peers, prune_expired_pending, reject_pending_peer, serialize_pending_peers,
+};
+
+use kasirmu_core::db::Store;
+use kasirmu_core::db::audit_security::{
+    SECURITY_ACTION_LAN_PEER_APPROVED, SECURITY_ACTION_LAN_PEER_REJECTED, SecurityEvent,
+};
+
+use crate::auth::record_security_event;
+use crate::ctx::BridgeCtx;
+use crate::error::BridgeError;
+
+/// One pending LAN peer awaiting an operator decision.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, specta::Type)]
+pub struct PendingLanPeerDto {
+    /// Device static public key, lowercase hex.
+    pub key: String,
+    /// Unix seconds of the first sighting; expiry runs from here.
+    pub first_seen: i64,
+    /// Unix seconds of the most recent recorded sighting.
+    pub last_seen: i64,
+    /// Peer socket address at the most recent recorded sighting.
+    pub addr: String,
+}
+
+impl From<PendingLanPeer> for PendingLanPeerDto {
+    fn from(peer: PendingLanPeer) -> Self {
+        Self {
+            key: peer.key,
+            first_seen: peer.first_seen,
+            last_seen: peer.last_seen,
+            addr: peer.addr,
+        }
+    }
+}
+
+/// Arguments for approve/reject: the pending device key.
+#[derive(Debug, Deserialize, specta::Type)]
+pub struct LanPeerKeyArgs {
+    /// Device static public key, hex.
+    pub key: String,
+}
+
+fn now_secs() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+/// Load (pending, pinned-hex) from the global settings. A malformed
+/// value on either side refuses the door: approving against a list
+/// we cannot parse could pin less (or more) than the operator sees,
+/// and overwriting it would destroy the evidence.
+fn load_state(
+    db: &rusqlite::Connection,
+) -> Result<(Vec<PendingLanPeer>, Vec<String>), BridgeError> {
+    let pending_raw = kasirmu_core::Settings::get(db, PENDING_PEERS_SETTING)?;
+    let pending = parse_pending_peers(pending_raw.as_deref()).map_err(|e| {
+        BridgeError::Invalid(format!(
+            "{e}; fix or clear {PENDING_PEERS_SETTING} before managing LAN peers"
+        ))
+    })?;
+    let pinned_setting = kasirmu_lan::PskV2Config::PINNED_PEERS_SETTING;
+    let pinned_raw = kasirmu_core::Settings::get(db, pinned_setting)?;
+    let pinned = kasirmu_lan::PskV2Config::parse_pinned_peers(pinned_raw.as_deref())
+        .map_err(|e| {
+            BridgeError::Invalid(format!(
+                "{e}; fix or clear {pinned_setting} before managing LAN peers"
+            ))
+        })?
+        .iter()
+        .map(hex::encode)
+        .collect();
+    Ok((pending, pinned))
+}
+
+fn persist_pending(
+    db: &rusqlite::Connection,
+    pending: &[PendingLanPeer],
+) -> Result<(), BridgeError> {
+    kasirmu_core::Settings::set(db, PENDING_PEERS_SETTING, &serialize_pending_peers(pending))?;
+    Ok(())
+}
+
+/// Remaining pending entries as DTOs, oldest first sighting first so
+/// the entry closest to expiry is judged first.
+fn to_dtos(mut pending: Vec<PendingLanPeer>) -> Vec<PendingLanPeerDto> {
+    pending.sort_by_key(|peer| peer.first_seen);
+    pending.into_iter().map(PendingLanPeerDto::from).collect()
+}
+
+fn enrolment_refusal(error: EnrolmentError) -> BridgeError {
+    BridgeError::Invalid(error.to_string())
+}
+
+/// List LAN peers pending pin approval.
+///
+/// Prunes expired entries (and any row whose key is already pinned)
+/// and persists the pruned list, so what the operator sees is what
+/// is stored.
+///
+/// # Errors
+///
+/// [`BridgeError::InvalidSession`] for a dead token,
+/// [`BridgeError::PermissionDenied`] without `settings:edit`, and
+/// [`BridgeError::Invalid`] for a malformed pending/pinned setting.
+pub async fn list_pending_lan_peers_scoped(
+    ctx: &BridgeCtx<'_>,
+    session_token: &str,
+) -> Result<Vec<PendingLanPeerDto>, BridgeError> {
+    let session = ctx.resolve_session(session_token)?;
+    ctx.require_session_permission(&session, kasirmu_core::permissions::SETTINGS_EDIT)
+        .await?;
+    let db = ctx.lock_global().await;
+    let (mut pending, pinned) = load_state(&db)?;
+    let before = pending.len();
+    prune_expired_pending(&mut pending, now_secs());
+    pending.retain(|peer| !pinned.contains(&peer.key));
+    if pending.len() != before {
+        persist_pending(&db, &pending)?;
+    }
+    Ok(to_dtos(pending))
+}
+
+/// Approve one pending LAN peer into the pin list.
+///
+/// The move persists pending+ pinned in one batch. The pin takes
+/// effect on the next desktop start (see the module doc).
+///
+/// # Errors
+///
+/// As [`list_pending_lan_peers_scoped`], plus
+/// [`BridgeError::Invalid`] when the key is not pending or its
+/// enrolment window has expired (the expired entry is pruned and
+/// that pruning persisted before refusing).
+pub async fn approve_lan_peer_scoped(
+    ctx: &BridgeCtx<'_>,
+    session_token: &str,
+    args: LanPeerKeyArgs,
+) -> Result<Vec<PendingLanPeerDto>, BridgeError> {
+    let session = ctx.resolve_session(session_token)?;
+    ctx.require_session_permission(&session, kasirmu_core::permissions::SETTINGS_EDIT)
+        .await?;
+    let db = ctx.lock_global().await;
+    let (mut pending, mut pinned) = load_state(&db)?;
+    match approve_pending_peer(&mut pending, &mut pinned, &args.key, now_secs()) {
+        Ok(outcome) => {
+            let pinned_json = serde_json::to_string(&pinned)
+                .map_err(|e| BridgeError::Internal(format!("serialising pin list: {e}")))?;
+            kasirmu_core::Settings::set_batch(
+                &db,
+                &[
+                    (
+                        PENDING_PEERS_SETTING.to_string(),
+                        serialize_pending_peers(&pending),
+                    ),
+                    (
+                        kasirmu_lan::PskV2Config::PINNED_PEERS_SETTING.to_string(),
+                        pinned_json,
+                    ),
+                ],
+            )?;
+            if outcome != ApproveOutcome::AlreadyPinned {
+                record_security_event(
+                    &Store::new(&db),
+                    &SecurityEvent::lan_peer(
+                        &session.user_id,
+                        SECURITY_ACTION_LAN_PEER_APPROVED,
+                        "success",
+                        args.key.to_lowercase(),
+                        None::<String>,
+                    ),
+                    ctx.debug_upgrade,
+                );
+            }
+            tracing::info!(
+                actor = %session.user_id,
+                peer_key = %args.key.to_lowercase(),
+                already_pinned = outcome == ApproveOutcome::AlreadyPinned,
+                "LAN peer pin approved; takes effect on next desktop start"
+            );
+            Ok(to_dtos(pending))
+        }
+        Err(error) => {
+            // The refusal may have pruned expired rows; persist that
+            // pruning so the stored list matches what was judged.
+            let _ = persist_pending(&db, &pending);
+            tracing::warn!(
+                actor = %session.user_id,
+                peer_key = %args.key.to_lowercase(),
+                error = %error,
+                "LAN peer pin approval refused"
+            );
+            Err(enrolment_refusal(error))
+        }
+    }
+}
+
+/// Reject one pending LAN peer: drop its entry. The device is not
+/// blocked — if it reconnects it enrols again and is judged again —
+/// but nothing it did before the rejection carries over.
+///
+/// # Errors
+///
+/// As [`list_pending_lan_peers_scoped`], plus
+/// [`BridgeError::Invalid`] when the key is not pending.
+pub async fn reject_lan_peer_scoped(
+    ctx: &BridgeCtx<'_>,
+    session_token: &str,
+    args: LanPeerKeyArgs,
+) -> Result<Vec<PendingLanPeerDto>, BridgeError> {
+    let session = ctx.resolve_session(session_token)?;
+    ctx.require_session_permission(&session, kasirmu_core::permissions::SETTINGS_EDIT)
+        .await?;
+    let db = ctx.lock_global().await;
+    let (mut pending, _pinned) = load_state(&db)?;
+    match reject_pending_peer(&mut pending, &args.key, now_secs()) {
+        Ok(()) => {
+            persist_pending(&db, &pending)?;
+            record_security_event(
+                &Store::new(&db),
+                &SecurityEvent::lan_peer(
+                    &session.user_id,
+                    SECURITY_ACTION_LAN_PEER_REJECTED,
+                    "success",
+                    args.key.to_lowercase(),
+                    None::<String>,
+                ),
+                ctx.debug_upgrade,
+            );
+            tracing::info!(
+                actor = %session.user_id,
+                peer_key = %args.key.to_lowercase(),
+                "LAN peer enrolment rejected"
+            );
+            Ok(to_dtos(pending))
+        }
+        Err(error) => {
+            let _ = persist_pending(&db, &pending);
+            Err(enrolment_refusal(error))
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "lan_peers_tests.rs"]
+mod tests;

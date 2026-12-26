@@ -2612,10 +2612,7 @@ fn throwaway_test_pool_never_returns_none_silently() {
         .expect("the helper moved; this guard now grades nothing");
     // The body ends at the next top-level item.
     let rest = &src[start..];
-    let end = rest[1..]
-        .find("\nasync fn ")
-        .map(|i| i + 1)
-        .unwrap_or(rest.len());
+    let end = rest[1..].find("\nasync fn ").map_or(rest.len(), |i| i + 1);
     let body = &rest[..end];
 
     // A bare `.ok()?` is the silent shape R17 names.

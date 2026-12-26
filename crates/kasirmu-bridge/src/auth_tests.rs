@@ -36,7 +36,7 @@ fn no_bridge_module_timestamps_a_credential_from_a_defaulted_clock() {
     ];
 
     for (name, source) in sources {
-        let compact: String = source.chars().filter(|c| !c.is_whitespace()).collect();
+        let compact: String = source.split_whitespace().collect();
         assert!(
             !compact.contains("duration_since(UNIX_EPOCH).unwrap_or_default()")
                 && !compact.contains("duration_since(std::time::UNIX_EPOCH).unwrap_or_default()"),
@@ -73,7 +73,7 @@ fn no_bridge_module_timestamps_a_credential_from_a_defaulted_clock() {
 #[test]
 fn no_bridge_module_answers_an_unreadable_ledger_with_the_wall_clock() {
     let source = include_str!("auth.rs");
-    let compact: String = source.chars().filter(|c| !c.is_whitespace()).collect();
+    let compact: String = source.split_whitespace().collect();
 
     assert!(
         !compact.contains("compute_max_ledger_timestamp(&db){Ok(ts)=>chrono::DateTime::parse_from_rfc3339(&ts).map(|dt|dt.with_timezone(&chrono::Utc)).unwrap_or_else(|_|chrono::Utc::now()),Err(_)=>chrono::Utc::now(),}"),
@@ -119,7 +119,7 @@ fn timing_mask_degrades_to_a_non_constant_seed() {
     let copies = [("auth/session.rs", include_str!("auth/session.rs"))];
 
     for (name, source) in copies {
-        let compact: String = source.chars().filter(|c| !c.is_whitespace()).collect();
+        let compact: String = source.split_whitespace().collect();
 
         // The mask itself must be present, or this assertion is vacuous for that copy.
         assert!(
@@ -188,7 +188,7 @@ fn no_bridge_module_defaults_a_deduction_location() {
     ];
 
     for (name, source) in sources {
-        let compact: String = source.chars().filter(|c| !c.is_whitespace()).collect();
+        let compact: String = source.split_whitespace().collect();
         assert!(
             !compact.contains("resolve_primary_location(..None,)||get_default_location_id()")
                 && !compact.contains("get_default_location_id()),"),
@@ -618,6 +618,148 @@ async fn create_session_allows_real_owner() {
     assert_eq!(app.sessions().read().unwrap().len(), 1);
 }
 
+// ── Session scope derivation (Wave5 IPC residuals) ──────────────────
+//
+// type_key and terminal_id arrive as caller arguments, but neither is
+// the caller's to choose: type_key is a property of the workspace
+// instance row (claiming an entitled type for an unentitled instance
+// walked straight past the ADR #5 tier gate), and terminal_id is the
+// device identity the shell resolved, optionally pinned to a store /
+// instance by the terminal binding. Mismatched claims must refuse.
+
+fn owner_session_args(instance_id: &str, type_key: &str, terminal_id: &str) -> CreateSessionArgs {
+    CreateSessionArgs {
+        user_id: "user-owner".into(),
+        role_id: "role-owner".into(),
+        store_id: "default".into(),
+        instance_id: instance_id.into(),
+        type_key: type_key.into(),
+        terminal_id: terminal_id.into(),
+        picker_ticket: test_picker_ticket("user-owner"),
+        org_id: None,
+    }
+}
+
+#[tokio::test]
+async fn create_session_refuses_a_forged_type_key_for_an_unentitled_instance() {
+    // The instance row says kds (Free tier: not entitled); the caller
+    // claims store-pos. Before derivation, the tier gate judged the
+    // CLAIM and minted a kds session on a Free tenant.
+    let conn = crate::testing::temp_conn();
+    seed_owner(&conn);
+    let app = test_app(conn);
+
+    let result = create_session(
+        &app.ctx(),
+        &owner_session_args("default-kds", "store-pos", "terminal-1"),
+    )
+    .await;
+    assert!(
+        matches!(result, Err(BridgeError::Invalid(_))),
+        "a type_key that disagrees with the instance row must not mint, got {result:?}"
+    );
+    assert_eq!(app.sessions().read().unwrap().len(), 0);
+}
+
+#[tokio::test]
+async fn create_session_refuses_a_mismatched_type_key_on_an_entitled_instance() {
+    let conn = crate::testing::temp_conn();
+    seed_owner(&conn);
+    let app = test_app(conn);
+
+    let result = create_session(
+        &app.ctx(),
+        &owner_session_args("default-restaurant-pos", "admin", "terminal-1"),
+    )
+    .await;
+    assert!(
+        matches!(result, Err(BridgeError::Invalid(_))),
+        "the session type must come from the instance row, not the caller, got {result:?}"
+    );
+    assert_eq!(app.sessions().read().unwrap().len(), 0);
+}
+
+#[tokio::test]
+async fn create_session_refuses_a_terminal_bound_to_another_instance() {
+    // The claimed device is a registered terminal pinned by its binding
+    // to the store-pos instance; opening a restaurant-pos session under
+    // that identity is a forged terminal claim.
+    let conn = crate::testing::temp_conn();
+    seed_owner(&conn);
+    conn.execute(
+        "INSERT INTO terminals (id, name, device_id, bound_location_id, bound_instance_id, binding_signature)
+         VALUES ('term-bound', 'Bound', 'dev-bound', 'default', 'default-store-pos', 'sig')",
+        [],
+    )
+    .unwrap();
+    let app = test_app(conn);
+
+    let result = create_session(
+        &app.ctx(),
+        &owner_session_args("default-restaurant-pos", "restaurant-pos", "dev-bound"),
+    )
+    .await;
+    assert!(
+        matches!(result, Err(BridgeError::Invalid(_))),
+        "a terminal bound elsewhere must not mint here, got {result:?}"
+    );
+    assert_eq!(app.sessions().read().unwrap().len(), 0);
+}
+
+#[tokio::test]
+async fn create_session_refuses_a_terminal_the_shell_did_not_resolve() {
+    // The shell resolved this device's identity into the bridge context
+    // (mobile get_device_id cache / desktop multi-terminal registration);
+    // a caller naming a different terminal is forging the attribution
+    // every sale and audit row will carry.
+    let conn = crate::testing::temp_conn();
+    seed_owner(&conn);
+    let app = test_app(conn).with_terminal_id("device-real");
+
+    let result = create_session(
+        &app.ctx(),
+        &owner_session_args("default-restaurant-pos", "restaurant-pos", "device-forged"),
+    )
+    .await;
+    assert!(
+        matches!(result, Err(BridgeError::Invalid(_))),
+        "a terminal_id the shell did not resolve must not mint, got {result:?}"
+    );
+    assert_eq!(app.sessions().read().unwrap().len(), 0);
+}
+
+#[tokio::test]
+async fn create_session_derives_type_and_canonical_terminal_from_the_rows() {
+    // Claiming the DEVICE id of a registered, correctly bound terminal
+    // mints a session carrying the terminal ROW id and the instance
+    // row's type_key — the derived values, not the caller's spellings.
+    let conn = crate::testing::temp_conn();
+    seed_owner(&conn);
+    conn.execute(
+        "INSERT INTO terminals (id, name, device_id, bound_location_id, bound_instance_id, binding_signature)
+         VALUES ('term-registered', 'Registered', 'dev-registered', 'default', 'default-restaurant-pos', 'sig')",
+        [],
+    )
+    .unwrap();
+    let app = test_app(conn);
+
+    let settled = create_session(
+        &app.ctx(),
+        &owner_session_args("default-restaurant-pos", "restaurant-pos", "dev-registered"),
+    )
+    .await;
+    if !seeded_row_loads() {
+        assert_refused_by_the_seeded_row(&app, settled, "free").await;
+        return;
+    }
+    let result = settled.unwrap();
+    assert_eq!(result.context.type_key, "restaurant-pos");
+    assert_eq!(
+        result.context.terminal_id, "term-registered",
+        "the session must carry the terminal row id, not the claimed device id"
+    );
+}
+
 #[tokio::test]
 async fn create_session_denies_tier_disallowed_workspace_type() {
     // ADR #5: the tenant subscription gates which workspace types a
@@ -785,9 +927,12 @@ async fn create_session_allows_a_canceled_tenant() {
 #[tokio::test]
 async fn create_session_outside_pre_expiry_window_operates_locally() {
     // ADR #58 §2.3: Outside the 3-day window, a paid tenant operates locally on its
-    // stored signature without requiring an online check.
+    // stored signature without requiring an online check. The tier is
+    // PAID on purpose: on the seeded Free row this case never evaluated
+    // the window at all (slice 21a).
     let conn = crate::testing::temp_conn();
     seed_owner(&conn);
+    set_tier(&conn, "premium");
     // 30 days in the future (well outside the 3-day window)
     let future_expiry = (chrono::Utc::now() + chrono::Duration::days(30)).to_rfc3339();
     conn.execute(
@@ -812,18 +957,35 @@ async fn create_session_outside_pre_expiry_window_operates_locally() {
     )
     .await;
 
+    if !seeded_row_reaches_a_paid_tier() {
+        assert_refused_by_the_seeded_row(&app, res, "premium").await;
+        return;
+    }
     assert!(
         res.is_ok(),
         "session creation succeeds locally outside the 3-day window"
+    );
+    // The check never ran, and no fingerprint was written. (Since
+    // slice24d an unactivated status check also writes none, so this
+    // assertion alone no longer separates the two doors; the window
+    // polling itself is pinned at the injected-future seam by the
+    // s21a_pre_expiry cases.)
+    let db = app.ctx().lock_global().await;
+    assert_eq!(
+        Settings::get(&db, platform_core::settings::keys::HARDWARE_FINGERPRINT).unwrap(),
+        None,
+        "outside the window no online check may run"
     );
 }
 
 #[tokio::test]
 async fn create_session_inside_pre_expiry_window_fails_open_on_transport_failure() {
     // ADR #58 §2.3 / §2.4: Inside the 3-day window, a check is triggered, but transport failure
-    // fails open so offline merchants can still open sessions.
+    // fails open so offline merchants can still open sessions. Paid
+    // tier on purpose, as above: Free never enters the window.
     let conn = crate::testing::temp_conn();
     seed_owner(&conn);
+    set_tier(&conn, "premium");
     // 1 day in the future (inside the 3-day window)
     let near_expiry = (chrono::Utc::now() + chrono::Duration::days(1)).to_rfc3339();
     conn.execute(
@@ -848,9 +1010,26 @@ async fn create_session_inside_pre_expiry_window_fails_open_on_transport_failure
     )
     .await;
 
+    if !seeded_row_reaches_a_paid_tier() {
+        assert_refused_by_the_seeded_row(&app, res, "premium").await;
+        return;
+    }
     assert!(
         res.is_ok(),
         "session creation fails open within the 3-day window when server is unreachable"
+    );
+    // No licence is activated in the harness, so the status check the
+    // window triggers refuses as unactivated — and since slice24d
+    // that refusal is side-effect free: it must not mint (and
+    // persist) a hardware fingerprint on the way out. The old
+    // observable here was exactly that mint; window entry itself is
+    // pinned at the injected-future seam by the s21a_pre_expiry
+    // cases, and this door pins fail-open plus the absent mint.
+    let db = app.ctx().lock_global().await;
+    assert_eq!(
+        Settings::get(&db, platform_core::settings::keys::HARDWARE_FINGERPRINT).unwrap(),
+        None,
+        "an unactivated status check inside the window must not mint a fingerprint"
     );
 }
 
@@ -1075,7 +1254,7 @@ async fn refresh_picker_ticket_returns_fresh_ticket() {
     let result = refresh_picker_ticket(&app.ctx(), &session_token).unwrap();
 
     // The fresh ticket must be a valid, non-empty HMAC ticket.
-    assert!(!result.picker_ticket.is_empty());
+    assert_ne!(result.picker_ticket, "");
 
     // Verify it against the process secret — must bind the same user.
     let now = SystemTime::now()
@@ -1193,7 +1372,7 @@ async fn refreshed_picker_ticket_can_be_used_for_create_session() {
 
     assert_eq!(result.context.user_id, "user-owner");
     assert_eq!(result.context.role_id, "role-owner");
-    assert!(!result.session_token.is_empty());
+    assert_ne!(result.session_token, "");
 }
 
 // ── S1: PIN minimum length enforcement ──────────────────────────────
@@ -1577,7 +1756,7 @@ async fn destroy_session_with_an_unknown_token_records_nothing() {
     // wiring.
     let app = login_app(Some("premium"));
     destroy_session(&app.ctx(), "never-issued").await.unwrap();
-    assert!(audit_rows(&app).await.is_empty());
+    assert_eq!(audit_rows(&app).await, []);
 }
 
 #[tokio::test]
@@ -2194,7 +2373,7 @@ async fn l194_switch_organization_happy_path_returns_label_and_token() {
         .await
         .unwrap();
 
-    assert!(!switched.session_token.is_empty());
+    assert_ne!(switched.session_token, "");
     assert_eq!(switched.context.org_label.as_deref(), Some("Alpha Co"));
     assert_eq!(app.sessions().read().unwrap().len(), 1);
     assert!(
@@ -3369,5 +3548,1770 @@ async fn staff_login_never_adopts_another_users_registered_device_id() {
     assert_ne!(
         second.device_id, owner.device_id,
         "one user's device must not become another user's identity"
+    );
+}
+
+// ── Slice 19a: auth/session doors the suite never reached ───────────
+//
+// check_username / has_users / session_keepalive had no direct test at
+// all, and the impersonation refusal arms, the device-registry
+// recovery arms and the security-event sink's skip/failure arms were
+// exercised only incidentally. These pin the behaviour, not the shape:
+// uniform pre-auth answers, keepalive expiry arithmetic and eviction,
+// poisoned-lock postures per door, and fail-closed impersonation.
+
+fn s19a_insert_session(app: &TestBridge, token: &str, user_id: &str, expires_at: Option<i64>) {
+    app.sessions().write().unwrap().insert(
+        token.into(),
+        SessionContext::new(
+            user_id.into(),
+            "role-owner".into(),
+            "terminal-1".into(),
+            "default".into(),
+            "default-restaurant-pos".into(),
+            "restaurant-pos".into(),
+            expires_at,
+            0,
+        ),
+    );
+}
+
+fn s19a_poison_sessions(app: &TestBridge) {
+    let sessions = app.sessions();
+    let poisoner = std::thread::spawn(move || {
+        let _guard = sessions.write().unwrap();
+        panic!("poison the session map for the test");
+    });
+    assert!(poisoner.join().is_err());
+}
+
+#[tokio::test]
+async fn s19a_check_username_is_uniform_for_known_inactive_and_unknown() {
+    // STAFF-06: the pre-auth door must not be an enumeration oracle —
+    // an active account, a deactivated account and no account at all
+    // all answer proceed:true, and case/whitespace variants of a real
+    // name answer the same as the canonical spelling.
+    let conn = crate::testing::temp_conn();
+    seed_owner(&conn);
+    conn.execute(
+        "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at)
+         VALUES ('user-off', 'dormant', 'hash', 'Dormant', 'role-owner', 0, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z')",
+        [],
+    )
+    .unwrap();
+    let app = test_app(conn);
+
+    for username in ["owner", "  OWNER ", "dormant", "no-such-user"] {
+        let result = check_username(
+            &app.ctx(),
+            &CheckUsernameArgs {
+                username: username.into(),
+            },
+        )
+        .await
+        .unwrap_or_else(|e| panic!("{username:?} must proceed uniformly: {e:?}"));
+        assert!(result.proceed, "{username:?} must answer proceed:true");
+    }
+
+    // The one refusal is syntactic: a blank username is Invalid, and
+    // it is refused before any lookup could leak existence.
+    for blank in ["", "   "] {
+        let err = check_username(
+            &app.ctx(),
+            &CheckUsernameArgs {
+                username: blank.into(),
+            },
+        )
+        .await
+        .expect_err("a blank username must be refused");
+        assert!(matches!(err, BridgeError::Invalid(_)), "got {err:?}");
+    }
+}
+
+#[tokio::test]
+async fn s19a_has_users_tracks_the_roster_and_propagates_db_failure() {
+    // Startup chooses bootstrap-vs-login on this answer, so both
+    // directions matter: an empty roster is false, one account is true.
+    let conn = crate::testing::temp_conn();
+    let app = test_app(conn);
+    assert!(
+        !has_users(&app.ctx()).await.unwrap().has_users,
+        "a fresh device has no users and must offer bootstrap"
+    );
+
+    let conn = crate::testing::temp_conn();
+    seed_owner(&conn);
+    let app = test_app(conn);
+    assert!(
+        has_users(&app.ctx()).await.unwrap().has_users,
+        "one seeded account flips the answer"
+    );
+
+    // A broken roster is a Core fault, never a false that would offer
+    // owner bootstrap over an existing install.
+    let conn = crate::testing::temp_conn();
+    conn.execute_batch("PRAGMA foreign_keys = OFF; DROP TABLE users;")
+        .unwrap();
+    let app = test_app(conn);
+    let err = has_users(&app.ctx())
+        .await
+        .expect_err("an unreadable roster must not answer false");
+    assert!(matches!(err, BridgeError::Core { .. }), "got {err:?}");
+}
+
+#[test]
+fn s19a_session_keepalive_extends_evicts_and_refuses() {
+    // Live session, positive TTL: expiry moves to now+ttl in both the
+    // answer and the stored row.
+    let app = TestBridge::new()
+        .with_conn(crate::testing::temp_conn())
+        .with_session_ttl(3600);
+    let before = now_unix_secs().unwrap();
+    s19a_insert_session(&app, "live-tok", "user-owner", Some(before + 60));
+    let result = session_keepalive(&app.ctx(), "live-tok").unwrap();
+    let after = now_unix_secs().unwrap();
+    let expires = result.expires_at.expect("positive TTL sets an expiry");
+    assert!(
+        (before + 3600..=after + 3600).contains(&expires),
+        "expiry must be now+ttl: {expires} not in [{}, {}]",
+        before + 3600,
+        after + 3600
+    );
+    assert_eq!(
+        app.sessions()
+            .read()
+            .unwrap()
+            .get("live-tok")
+            .unwrap()
+            .expires_at,
+        Some(expires),
+        "the stored session carries the refreshed expiry"
+    );
+
+    // Unknown token: the same InvalidSession every command returns.
+    let err = session_keepalive(&app.ctx(), "never-issued")
+        .expect_err("an unknown token must not keep alive");
+    assert!(matches!(err, BridgeError::InvalidSession), "got {err:?}");
+
+    // Expired token: refused AND evicted, so it cannot be revived by
+    // a later keepalive racing the sweep.
+    s19a_insert_session(&app, "dead-tok", "user-owner", Some(1));
+    let err = session_keepalive(&app.ctx(), "dead-tok")
+        .expect_err("an expired token must not keep alive");
+    assert!(matches!(err, BridgeError::InvalidSession), "got {err:?}");
+    assert!(
+        !app.sessions().read().unwrap().contains_key("dead-tok"),
+        "the expired session is evicted, not left to resolve again"
+    );
+
+    // No-TTL mode (0 and negative): the answer is None and the stored
+    // expiry is cleared, matching insert_session's development mode.
+    for ttl in [0, -30] {
+        let app = TestBridge::new()
+            .with_conn(crate::testing::temp_conn())
+            .with_session_ttl(ttl);
+        s19a_insert_session(&app, "live-tok", "user-owner", Some(i64::MAX / 2));
+        let result = session_keepalive(&app.ctx(), "live-tok").unwrap();
+        assert_eq!(result.expires_at, None, "ttl {ttl} means no expiry");
+        assert_eq!(
+            app.sessions()
+                .read()
+                .unwrap()
+                .get("live-tok")
+                .unwrap()
+                .expires_at,
+            None,
+            "ttl {ttl} clears the stored expiry"
+        );
+    }
+}
+
+#[tokio::test]
+async fn s19a_poisoned_session_map_posture_per_door() {
+    // Each door's poison posture is deliberate and different:
+    // keepalive/destroy report Internal (a fault, not a credential
+    // refusal), while the revocation sweep reports 0 dropped rather
+    // than failing the verdict that triggered it.
+    let app = test_app(crate::testing::temp_conn());
+    s19a_insert_session(&app, "tok-1", "user-owner", None);
+    s19a_poison_sessions(&app);
+
+    let err =
+        session_keepalive(&app.ctx(), "tok-1").expect_err("keepalive on a poisoned map must fault");
+    assert!(matches!(err, BridgeError::Internal(_)), "got {err:?}");
+
+    let err = destroy_session(&app.ctx(), "tok-1")
+        .await
+        .expect_err("destroy on a poisoned map must fault");
+    assert!(matches!(err, BridgeError::Internal(_)), "got {err:?}");
+
+    assert_eq!(
+        invalidate_all_sessions(&app.ctx()),
+        0,
+        "the revocation sweep never fails its caller"
+    );
+}
+
+#[tokio::test]
+async fn s19a_destroy_session_for_a_vanished_user_still_logs_out() {
+    // The account row is gone (deleted by another host) but the token
+    // is live: logout must still succeed and evict, recording the
+    // event with an empty username rather than failing the door.
+    let app = login_app(Some("premium"));
+    s19a_insert_session(&app, "ghost-tok", "user-vanished", None);
+
+    destroy_session(&app.ctx(), "ghost-tok").await.unwrap();
+    assert!(
+        !app.sessions().read().unwrap().contains_key("ghost-tok"),
+        "the token is evicted even though its user row is gone"
+    );
+    let rows = audit_rows(&app).await;
+    assert_eq!(rows.len(), 1, "the logout is still recorded: {rows:?}");
+    assert_eq!(rows[0].1, "logout");
+    assert_eq!(rows[0].0, "user-vanished");
+}
+
+#[tokio::test]
+async fn s19a_impersonate_refuses_dead_blank_unknown_and_out_of_scope() {
+    let conn = crate::testing::temp_conn();
+    seed_owner(&conn);
+    conn.execute_batch(
+        "INSERT INTO roles (id, name, description, permissions, created_at, updated_at) VALUES
+            ('role-lite', 'Lite', 'Limited', '[\"sales:view\"]', '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');
+         INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at)
+         VALUES ('user-lite', 'lite', 'hash', 'Lite', 'role-lite', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');
+         INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at)
+         VALUES ('user-off', 'dormant', 'hash', 'Dormant', 'role-owner', 0, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');",
+    )
+    .unwrap();
+    let app = test_app(conn);
+    s19a_insert_session(&app, "op-tok", "user-owner", None);
+
+    // Dead operator token first: no capability check is even reached.
+    let err = impersonate_user_scoped(&app.ctx(), "never-issued", "user-lite")
+        .await
+        .expect_err("a dead operator token must not impersonate");
+    assert!(matches!(err, BridgeError::InvalidSession), "got {err:?}");
+
+    // Blank target is a syntactic refusal.
+    for blank in ["", "   "] {
+        let err = impersonate_user_scoped(&app.ctx(), "op-tok", blank)
+            .await
+            .expect_err("a blank target must be refused");
+        assert!(matches!(err, BridgeError::Invalid(_)), "got {err:?}");
+    }
+
+    // Unknown target names no user.
+    let err = impersonate_user_scoped(&app.ctx(), "op-tok", "user-ghost")
+        .await
+        .expect_err("an unknown target must be refused");
+    assert!(matches!(err, BridgeError::Invalid(_)), "got {err:?}");
+
+    // A target the operator's instance does not reach — a lite user
+    // with no workspace assignment, and a deactivated owner — is a
+    // tenant-scope denial, and neither mints a session.
+    for target in ["user-lite", "user-off"] {
+        let err = impersonate_user_scoped(&app.ctx(), "op-tok", target)
+            .await
+            .expect_err("an out-of-scope target must be denied");
+        assert!(
+            matches!(err, BridgeError::PermissionDenied(_)),
+            "{target}: got {err:?}"
+        );
+    }
+    assert_eq!(
+        app.sessions().read().unwrap().len(),
+        1,
+        "only the operator session exists; refusals mint nothing"
+    );
+}
+
+#[tokio::test]
+async fn s19a_switch_organization_missing_user_keeps_old_token() {
+    // The assignment still covers the org but the user row vanished:
+    // the switch refuses as Invalid and — critically — the old token
+    // is NOT invalidated, because invalidation happens only after
+    // every check has passed.
+    let conn = crate::testing::temp_conn();
+    seed_legal_entity(&conn, "default", "org-a", "Alpha Co");
+    let (app, uid) = l194_app_with(conn, None);
+    s19a_insert_session(&app, "switch-tok", &uid, None);
+    {
+        let db = app.ctx().lock_global().await;
+        db.execute_batch("PRAGMA foreign_keys = OFF;").unwrap();
+        db.execute("DELETE FROM users WHERE id = ?1", [&uid])
+            .unwrap();
+    }
+
+    let err = switch_organization(&app.ctx(), "switch-tok", "org-a", "1234")
+        .await
+        .expect_err("a vanished user must not switch organization");
+    assert!(matches!(err, BridgeError::Invalid(_)), "got {err:?}");
+    assert!(
+        app.sessions().read().unwrap().contains_key("switch-tok"),
+        "a refused switch leaves the old token live"
+    );
+}
+
+#[test]
+fn s19a_device_registry_recovers_from_malformed_and_missing_rows() {
+    let conn = crate::testing::temp_conn();
+
+    // Nothing registered yet.
+    assert_eq!(
+        read_registered_device_ids(&conn, "user-owner"),
+        [] as [std::string::String; 0]
+    );
+    assert_eq!(accept_registered_device(&conn, "user-owner", None), None);
+    assert_eq!(
+        accept_registered_device(&conn, "user-owner", Some("dev-1")),
+        None,
+        "an unregistered claim is never accepted"
+    );
+
+    // A malformed registry value reads as empty (the safe direction:
+    // mint fresh, never adopt), and issuing over it repairs the row.
+    Settings::set(&conn, &device_registry_key("user-owner"), "not-json{").unwrap();
+    assert_eq!(
+        read_registered_device_ids(&conn, "user-owner"),
+        [] as [std::string::String; 0]
+    );
+    let minted = issue_device_id(&conn, "user-owner");
+    assert_eq!(
+        read_registered_device_ids(&conn, "user-owner"),
+        vec![minted.clone()],
+        "issuing over a malformed registry starts a clean list"
+    );
+    assert_eq!(
+        accept_registered_device(&conn, "user-owner", Some(&minted)),
+        Some(minted),
+        "the issued id is accepted when presented back"
+    );
+    // Another account's registry does not vouch for this id.
+    assert_eq!(
+        accept_registered_device(&conn, "user-other", Some("dev-1")),
+        None
+    );
+}
+
+#[test]
+fn s19a_device_registry_caps_at_eight_evicting_the_oldest() {
+    let conn = crate::testing::temp_conn();
+    // Literal 8, not MAX_REGISTERED_DEVICE_IDS: seeding and asserting
+    // through the constant would let a cap change pass unnoticed.
+    let seeded: Vec<String> = (0..8).map(|n| format!("dev-{n}")).collect();
+    Settings::set(
+        &conn,
+        &device_registry_key("user-owner"),
+        &serde_json::to_string(&seeded).unwrap(),
+    )
+    .unwrap();
+
+    let minted = issue_device_id(&conn, "user-owner");
+    let ids = read_registered_device_ids(&conn, "user-owner");
+    assert_eq!(ids.len(), 8, "the cap holds at eight registered devices");
+    assert_eq!(
+        ids.first().map(String::as_str),
+        Some("dev-1"),
+        "oldest evicted"
+    );
+    assert_eq!(ids.last(), Some(&minted), "the minted id is newest");
+    assert!(
+        !ids.iter().any(|id| id == "dev-0"),
+        "the evicted id is no longer registered"
+    );
+}
+
+#[test]
+fn s19a_device_registry_survives_a_broken_settings_table() {
+    // Registration is best-effort: with the settings table gone the
+    // read answers empty and issuing still returns a usable id
+    // instead of failing the login that asked for it.
+    let conn = crate::testing::temp_conn();
+    conn.execute_batch("PRAGMA foreign_keys = OFF; DROP TABLE settings;")
+        .unwrap();
+    assert_eq!(
+        read_registered_device_ids(&conn, "user-owner"),
+        [] as [std::string::String; 0]
+    );
+    let minted = issue_device_id(&conn, "user-owner");
+    assert!(!minted.is_empty(), "a device id is still issued");
+}
+
+#[test]
+fn s19a_record_security_event_skip_write_and_failure_arms() {
+    // Free tier: the recorder skips silently and writes nothing.
+    let conn = crate::testing::temp_conn();
+    {
+        let store = Store::new(&conn);
+        record_security_event(
+            &store,
+            &SecurityEvent::logout("user-owner", "owner", Some("term-1")),
+            false,
+        );
+        let rows: i64 = conn
+            .query_row("SELECT COUNT(*) FROM audit_log", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(rows, 0, "a Free tenant keeps no security trail");
+    }
+
+    // Paid tier: the event lands.
+    let conn = crate::testing::temp_conn();
+    set_tier(&conn, "premium");
+    {
+        let store = Store::new(&conn);
+        record_security_event(
+            &store,
+            &SecurityEvent::logout("user-owner", "owner", Some("term-1")),
+            false,
+        );
+        let rows: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM audit_log WHERE action = 'logout'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(rows, 1, "a paid tenant records the event");
+    }
+
+    // Broken audit table on a paid tier: the failure is swallowed —
+    // authentication must never fail because its audit write did.
+    let conn = crate::testing::temp_conn();
+    set_tier(&conn, "premium");
+    conn.execute_batch("PRAGMA foreign_keys = OFF; DROP TABLE audit_log;")
+        .unwrap();
+    let store = Store::new(&conn);
+    record_security_event(
+        &store,
+        &SecurityEvent::logout("user-owner", "owner", Some("term-1")),
+        false,
+    );
+}
+
+#[tokio::test]
+async fn s19a_staff_login_empty_device_claim_is_no_claim() {
+    // An empty-string device_id is filtered before the registry
+    // lookup, so the login is issued a fresh registered id exactly
+    // as if the client presented none.
+    let app = login_app(Some("premium"));
+    let result = staff_login(&app.ctx(), &device_args(Some("")))
+        .await
+        .unwrap();
+    assert_ne!(result.device_id, "");
+    let second = staff_login(&app.ctx(), &device_args(Some(&result.device_id)))
+        .await
+        .unwrap();
+    assert_eq!(
+        second.device_id, result.device_id,
+        "the issued id was registered and is accepted back"
+    );
+}
+
+#[tokio::test]
+async fn s19a_create_session_refuses_terminal_bound_to_another_store() {
+    // Bound-location arm (distinct from the bound-instance arm): a
+    // registered terminal pinned to another store cannot open a
+    // session here even when it carries no instance binding.
+    let conn = crate::testing::temp_conn();
+    seed_owner(&conn);
+    conn.execute_batch(
+        "INSERT INTO locations (id, name) VALUES ('store-other', 'Other Store');
+         INSERT INTO terminals (id, name, device_id, bound_location_id)
+         VALUES ('term-elsewhere', 'Elsewhere', 'dev-elsewhere', 'store-other');",
+    )
+    .unwrap();
+    let app = test_app(conn);
+
+    let result = create_session(
+        &app.ctx(),
+        &owner_session_args("default-restaurant-pos", "restaurant-pos", "dev-elsewhere"),
+    )
+    .await;
+    assert!(
+        matches!(result, Err(BridgeError::Invalid(_))),
+        "a terminal bound to another store must not mint here, got {result:?}"
+    );
+    assert_eq!(app.sessions().read().unwrap().len(), 0);
+}
+
+#[tokio::test]
+async fn s19a_create_session_shell_terminal_spellings_both_match() {
+    // The shell identity and the claim may spell the same terminal
+    // two ways — row id vs device id — and either direction must
+    // match, while the session always carries the row id.
+    for (shell, claim) in [
+        ("term-registered", "dev-registered"),
+        ("dev-registered", "term-registered"),
+    ] {
+        let conn = crate::testing::temp_conn();
+        seed_owner(&conn);
+        conn.execute(
+            "INSERT INTO terminals (id, name, device_id, bound_location_id, bound_instance_id, binding_signature)
+             VALUES ('term-registered', 'Registered', 'dev-registered', 'default', 'default-restaurant-pos', 'sig')",
+            [],
+        )
+        .unwrap();
+        let app = test_app(conn).with_terminal_id(shell);
+
+        let settled = create_session(
+            &app.ctx(),
+            &owner_session_args("default-restaurant-pos", "restaurant-pos", claim),
+        )
+        .await;
+        if !seeded_row_loads() {
+            assert_refused_by_the_seeded_row(&app, settled, "free").await;
+            continue;
+        }
+        let result = settled
+            .unwrap_or_else(|e| panic!("shell {shell:?} claim {claim:?} name one terminal: {e:?}"));
+        assert_eq!(result.context.terminal_id, "term-registered");
+    }
+}
+
+#[tokio::test]
+async fn s19a_create_session_without_subscription_row_defaults_to_free() {
+    // No tenant_subscription row at all (a store DB that predates
+    // provisioning): the gate defaults to Free rather than refusing,
+    // so a Free-entitled workspace still opens.
+    let conn = crate::testing::temp_conn();
+    seed_owner(&conn);
+    conn.execute("DELETE FROM tenant_subscription", []).unwrap();
+    let app = test_app(conn);
+
+    let result = create_session(
+        &app.ctx(),
+        &owner_session_args("default-restaurant-pos", "restaurant-pos", "terminal-1"),
+    )
+    .await;
+    assert!(
+        result.is_ok(),
+        "an absent subscription row defaults to Free, got {result:?}"
+    );
+}
+
+#[test]
+fn s19a_refresh_picker_ticket_busy_identity_db_fails_open() {
+    // Documented posture: the liveness re-check is a downgrade guard,
+    // so a busy identity DB must not become a new failure mode — the
+    // ticket mints even for an account deactivated since login, and
+    // create_session re-derives authority on the next step. With the
+    // lock free the same account is refused (pinned elsewhere).
+    let conn = crate::testing::temp_conn();
+    seed_owner(&conn);
+    conn.execute("UPDATE users SET is_active = 0 WHERE id = 'user-owner'", [])
+        .unwrap();
+    let app = test_app(conn);
+    s19a_insert_session(&app, "tok-1", "user-owner", None);
+
+    let ctx = app.ctx();
+    let _busy = ctx.db.try_lock().expect("identity DB starts free");
+    let result = refresh_picker_ticket(&ctx, "tok-1")
+        .expect("a busy identity DB must not refuse the refresh");
+    let now = now_unix_secs().unwrap();
+    assert_eq!(
+        picker::verify_picker_ticket(TEST_PICKER_SECRET, &result.picker_ticket, now).as_deref(),
+        Some("user-owner"),
+        "the minted ticket stays bound to the session user"
+    );
+}
+
+// ── Slice 20a: auth/session gate order, ghost ids, edge spellings ───
+//
+// The s19a slice pinned the doors that had no direct test; this slice
+// pins the arms around them: which refusal wins when two apply (gate
+// order), what a ghost id does to state that must survive, and which
+// spellings are canonicalised versus taken literally. Every refusal
+// asserts the error variant (and Core sub-kind where one exists) plus
+// the state that must be untouched, never the message alone.
+
+#[tokio::test]
+async fn s20a_pre_auth_doors_broken_db_is_core_never_a_default_answer() {
+    // A blank username is refused syntactically BEFORE the roster is
+    // read, so it stays Invalid even when the users table is gone;
+    // a well-formed name on the same broken DB is a Core fault, never
+    // a uniform proceed that would hide a dead identity DB.
+    let conn = crate::testing::temp_conn();
+    conn.execute_batch("PRAGMA foreign_keys = OFF; DROP TABLE users;")
+        .unwrap();
+    let app = test_app(conn);
+    let err = check_username(
+        &app.ctx(),
+        &CheckUsernameArgs {
+            username: "   ".into(),
+        },
+    )
+    .await
+    .expect_err("a blank username must refuse before any lookup");
+    assert!(matches!(err, BridgeError::Invalid(_)), "got {err:?}");
+    let err = check_username(
+        &app.ctx(),
+        &CheckUsernameArgs {
+            username: "owner".into(),
+        },
+    )
+    .await
+    .expect_err("an unreadable roster must not answer proceed");
+    assert!(
+        matches!(
+            err,
+            BridgeError::Core {
+                sub_kind: kasirmu_core::CoreErrorKind::Db,
+                ..
+            }
+        ),
+        "got {err:?}"
+    );
+
+    // list_organizations: an empty enumeration is an honest empty
+    // list, but a broken table is Core — an empty list on a fault
+    // would silently offer no org to switch to.
+    let conn = crate::testing::temp_conn();
+    conn.execute_batch("PRAGMA foreign_keys = OFF; DELETE FROM legal_entities;")
+        .unwrap();
+    let app = test_app(conn);
+    assert!(
+        list_organizations(&app.ctx()).await.unwrap().is_empty(),
+        "no device-local entities means an empty enumeration"
+    );
+    let conn = crate::testing::temp_conn();
+    conn.execute_batch("PRAGMA foreign_keys = OFF; DROP TABLE legal_entities;")
+        .unwrap();
+    let app = test_app(conn);
+    let err = list_organizations(&app.ctx())
+        .await
+        .expect_err("a broken entity table must not answer empty");
+    assert!(
+        matches!(
+            err,
+            BridgeError::Core {
+                sub_kind: kasirmu_core::CoreErrorKind::Db,
+                ..
+            }
+        ),
+        "got {err:?}"
+    );
+}
+
+#[tokio::test]
+async fn s20a_destroy_session_is_idempotent_and_leaves_peers_live() {
+    // Logout replay must be a no-op: the second destroy of the same
+    // token, an empty token and a never-issued token all succeed,
+    // record nothing, and leave the peer session untouched. Exactly
+    // one logout event exists at the end.
+    let app = login_app(Some("premium"));
+    s19a_insert_session(&app, "tok-a", "user-owner", None);
+    s19a_insert_session(&app, "tok-b", "user-owner", None);
+
+    destroy_session(&app.ctx(), "tok-a").await.unwrap();
+    destroy_session(&app.ctx(), "tok-a").await.unwrap();
+    destroy_session(&app.ctx(), "").await.unwrap();
+    destroy_session(&app.ctx(), "never-issued").await.unwrap();
+
+    {
+        let sessions = app.sessions();
+        let sessions = sessions.read().unwrap();
+        assert_eq!(sessions.len(), 1, "only the peer session survives");
+        assert!(sessions.contains_key("tok-b"), "the peer stays live");
+    }
+    let rows = audit_rows(&app).await;
+    assert_eq!(
+        rows.len(),
+        1,
+        "one real logout, no phantom events: {rows:?}"
+    );
+    assert_eq!(rows[0].1, "logout");
+}
+
+#[tokio::test]
+async fn s20a_invalidate_all_on_empty_then_every_door_refuses() {
+    // The revocation sweep on an empty map drops 0 (not an error),
+    // and after a real sweep the dropped tokens are dead at every
+    // door that resolves them, while destroy stays a quiet no-op.
+    let app = login_app(None);
+    assert_eq!(invalidate_all_sessions(&app.ctx()), 0);
+    s19a_insert_session(&app, "tok-1", "user-owner", None);
+    s19a_insert_session(&app, "tok-2", "user-owner", None);
+    assert_eq!(invalidate_all_sessions(&app.ctx()), 2);
+    assert_eq!(
+        invalidate_all_sessions(&app.ctx()),
+        0,
+        "a second sweep has nothing left to drop"
+    );
+
+    let err =
+        session_keepalive(&app.ctx(), "tok-1").expect_err("a swept token must not keep alive");
+    assert!(matches!(err, BridgeError::InvalidSession), "got {err:?}");
+    let err = refresh_picker_ticket(&app.ctx(), "tok-2")
+        .expect_err("a swept token must not mint a picker ticket");
+    assert!(matches!(err, BridgeError::InvalidSession), "got {err:?}");
+    destroy_session(&app.ctx(), "tok-1").await.unwrap();
+    assert!(app.sessions().read().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn s20a_switch_organization_refusals_keep_the_old_token() {
+    // Dead token, blank org, an org that exists only in another
+    // tenant, and a blank PIN: four different refusals, and the live
+    // session survives every one — invalidation happens only after
+    // all checks pass, so a refused switch never strands the user.
+    let conn = crate::testing::temp_conn();
+    seed_legal_entity(&conn, "default", "org-a", "Alpha Co");
+    seed_legal_entity(&conn, "other", "org-x", "Cross Tenant Co");
+    let (app, uid) = l194_app_with(conn, None);
+    s19a_insert_session(&app, "switch-tok", &uid, None);
+
+    let err = switch_organization(&app.ctx(), "never-issued", "org-a", "1234")
+        .await
+        .expect_err("a dead token must not switch");
+    assert!(matches!(err, BridgeError::InvalidSession), "got {err:?}");
+
+    for (org_id, pin) in [
+        ("", "1234"),
+        ("   ", "1234"),
+        ("org-x", "1234"),
+        ("org-a", ""),
+    ] {
+        let err = switch_organization(&app.ctx(), "switch-tok", org_id, pin)
+            .await
+            .expect_err("a refused switch case must refuse");
+        assert!(
+            matches!(err, BridgeError::Invalid(_)),
+            "org {org_id:?}: got {err:?}"
+        );
+        assert!(
+            app.sessions().read().unwrap().contains_key("switch-tok"),
+            "a refused switch (org {org_id:?}) leaves the old token live"
+        );
+    }
+    assert_eq!(
+        app.sessions().read().unwrap().len(),
+        1,
+        "no refusal minted a replacement session"
+    );
+}
+
+#[tokio::test]
+async fn s20a_verify_pin_edge_pins_are_false_and_share_the_login_limiter() {
+    // verify_pin has no length gate of its own (unlike staff_login):
+    // a short, empty or padded PIN is simply a wrong PIN — Ok(false),
+    // not Invalid — and each failure lands in the SAME per-account
+    // bucket staff_login reads, so three verify failures lock the
+    // login door even for the correct PIN.
+    let app = login_app(None);
+    s19a_insert_session(&app, "tok-verify", "user-owner", None);
+
+    for pin in ["", "123", " 1234"] {
+        assert!(
+            !verify_pin(&app.ctx(), "tok-verify", pin).await.unwrap(),
+            "pin {pin:?} is wrong, not malformed"
+        );
+    }
+    let err = staff_login(&app.ctx(), &slice12b_login_args("owner", "1234"))
+        .await
+        .expect_err("verify_pin failures must arm the staff_login limiter");
+    assert!(matches!(err, BridgeError::Invalid(_)), "got {err:?}");
+    assert!(
+        app.sessions().read().unwrap().contains_key("tok-verify"),
+        "the lockout refuses the login, it does not kill the live session"
+    );
+}
+
+#[tokio::test]
+async fn s20a_staff_login_canonicalises_username_but_not_the_device_claim() {
+    // The username is trimmed and lower-cased before lookup, so the
+    // padded upper-case spelling logs in as the same account. A
+    // whitespace device claim is not the empty claim: it is an
+    // unregistered id, replaced by a minted one that is then
+    // registered and accepted back verbatim.
+    let app = login_app(None);
+    let result = staff_login(
+        &app.ctx(),
+        &StaffLoginArgs {
+            username: "  OWNER ".into(),
+            pin: "1234".into(),
+            device_id: Some("   ".into()),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(result.session.user_id, "user-owner");
+    assert_ne!(
+        result.device_id, "   ",
+        "a whitespace claim is never adopted as the device identity"
+    );
+    assert_ne!(result.device_id.trim(), "");
+
+    let second = staff_login(
+        &app.ctx(),
+        &StaffLoginArgs {
+            username: "owner".into(),
+            pin: "1234".into(),
+            device_id: Some(result.device_id.clone()),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        second.device_id, result.device_id,
+        "the minted id was registered and is accepted back"
+    );
+}
+
+#[tokio::test]
+async fn s20a_create_session_literal_spellings_refuse_without_minting() {
+    // Only the EMPTY org_id means "no org scope" (pinned in slice
+    // 12b); a whitespace org is a lookup that finds nothing. Role
+    // and type_key are taken literally too — padded spellings do
+    // not match the rows, and none of these refusals mints.
+    let conn = crate::testing::temp_conn();
+    seed_owner(&conn);
+    let app = test_app(conn);
+
+    let mut args = slice12b_create_args();
+    args.org_id = Some("   ".into());
+    let err = create_session(&app.ctx(), &args)
+        .await
+        .expect_err("a whitespace org_id is an unknown organization");
+    assert!(matches!(err, BridgeError::Invalid(_)), "got {err:?}");
+
+    for role_id in ["", " role-owner "] {
+        let mut args = slice12b_create_args();
+        args.role_id = role_id.into();
+        let err = create_session(&app.ctx(), &args)
+            .await
+            .expect_err("a literal role spelling has no instance access");
+        assert!(matches!(err, BridgeError::Invalid(_)), "got {err:?}");
+    }
+
+    let mut args = slice12b_create_args();
+    args.type_key = " restaurant-pos ".into();
+    let err = create_session(&app.ctx(), &args)
+        .await
+        .expect_err("a padded type_key disagrees with the instance row");
+    assert!(matches!(err, BridgeError::Invalid(_)), "got {err:?}");
+
+    assert_eq!(
+        app.sessions().read().unwrap().len(),
+        0,
+        "no literal-spelling refusal minted a session"
+    );
+}
+
+#[tokio::test]
+async fn s20a_create_session_device_revoked_spellings() {
+    // The cached revocation verdict is matched case-insensitively
+    // but literally: "TRUE" locks the device, while a padded or
+    // non-boolean value is the documented fail-open arm (an
+    // unparseable cache must never brick a till) and mints.
+    for (verdict, mints) in [
+        ("TRUE", false),
+        ("True", false),
+        (" true ", true),
+        ("1", true),
+        ("yes", true),
+        ("false", true),
+    ] {
+        let conn = crate::testing::temp_conn();
+        seed_owner(&conn);
+        Settings::set(
+            &conn,
+            platform_core::settings::keys::DEVICE_REVOKED,
+            verdict,
+        )
+        .unwrap();
+        let app = test_app(conn);
+        let result = create_session(&app.ctx(), &slice12b_create_args()).await;
+        if mints {
+            assert!(
+                result.is_ok(),
+                "verdict {verdict:?} is not a revocation and must mint: {result:?}"
+            );
+            assert_eq!(app.sessions().read().unwrap().len(), 1);
+        } else {
+            let err = result.expect_err("a revoked verdict must refuse");
+            assert!(
+                matches!(err, BridgeError::Invalid(_)),
+                "verdict {verdict:?}: got {err:?}"
+            );
+            assert_eq!(app.sessions().read().unwrap().len(), 0);
+        }
+    }
+}
+
+#[tokio::test]
+async fn s20a_refresh_picker_ticket_ghost_user_is_invalid_session() {
+    // A live token whose account row never existed (or was purged)
+    // fails the live-roster re-check exactly like a deactivated
+    // account: InvalidSession, and no ticket. The control session
+    // for a real account still refreshes and stays bound to it.
+    let conn = crate::testing::temp_conn();
+    seed_owner(&conn);
+    let app = test_app(conn);
+    s19a_insert_session(&app, "ghost-tok", "user-ghost", None);
+    s19a_insert_session(&app, "owner-tok", "user-owner", None);
+
+    let err = refresh_picker_ticket(&app.ctx(), "ghost-tok")
+        .expect_err("a ghost account must not mint a picker ticket");
+    assert!(matches!(err, BridgeError::InvalidSession), "got {err:?}");
+
+    let refreshed = refresh_picker_ticket(&app.ctx(), "owner-tok").unwrap();
+    let now = now_unix_secs().unwrap();
+    assert_eq!(
+        picker::verify_picker_ticket(TEST_PICKER_SECRET, &refreshed.picker_ticket, now).as_deref(),
+        Some("user-owner"),
+        "the control refresh stays bound to the session user"
+    );
+}
+
+// ── Slice 21a: auth doors behind unreachable arms ───────────────────
+//
+// The uncovered remainder of auth.rs was concentrated in arms a door
+// test cannot reach: a pre-epoch clock, a session-token collision, a
+// verifier library failure, the pre-expiry window's unreadable-ledger
+// and successful-refresh legs (validate_clock_rollback refuses first
+// at the door; a successful check needs a licence server), and the
+// non-fatal seed failures inside create_session. Each seam below
+// injects exactly that one unreachable input; everything else runs
+// the real door.
+
+#[test]
+fn s21a_clock_refusal_arms_never_default() {
+    // A readable clock passes through in whole seconds.
+    assert_eq!(
+        unix_secs_from(Ok(std::time::Duration::from_secs(42))),
+        Some(42)
+    );
+    // A pre-epoch clock refuses: None, never 0 — 0 is the value that
+    // would make every expired picker ticket verify.
+    let before_epoch = UNIX_EPOCH
+        .checked_sub(std::time::Duration::from_secs(1))
+        .expect("one second before the epoch is representable");
+    assert_eq!(
+        unix_secs_from(before_epoch.duration_since(UNIX_EPOCH)),
+        None
+    );
+    // A duration beyond i64 seconds refuses instead of wrapping into
+    // a negative (already-expired, or worse, far-future) timestamp.
+    assert_eq!(
+        unix_secs_from(Ok(std::time::Duration::from_secs(u64::MAX))),
+        None
+    );
+
+    // The door-facing refusal: the caller's exact text as Internal,
+    // and a readable reading passes through untouched.
+    assert_eq!(now_or_refuse_from(Some(7), "refused").unwrap(), 7);
+    match now_or_refuse_from(None, "refused") {
+        Err(BridgeError::Internal(message)) => assert_eq!(message, "refused"),
+        other => panic!("expected the clock refusal as Internal, got {other:?}"),
+    }
+    assert!(
+        now_unix_secs().is_some_and(|now| now > 1_700_000_000),
+        "the real clock reads as a current Unix second"
+    );
+}
+
+#[test]
+fn s21a_insert_session_token_collision_overwrites_the_old_context() {
+    // A minted token collides only with astronomical improbability,
+    // but the arm's behaviour is pinned: the new context replaces
+    // the old under the same token, the map does not grow, and the
+    // returned token is the colliding one.
+    let app = test_app(crate::testing::temp_conn());
+    let first = insert_session_with_token(
+        &app.ctx(),
+        "tok-collide".into(),
+        "user-owner",
+        "role-owner",
+        "terminal-1",
+        "default",
+        "instance-1",
+        "store-pos",
+        1_000,
+        None,
+    )
+    .unwrap();
+    let second = insert_session_with_token(
+        &app.ctx(),
+        "tok-collide".into(),
+        "user-other",
+        "role-staff",
+        "terminal-2",
+        "default",
+        "instance-2",
+        "restaurant-pos",
+        2_000,
+        Some(9_999),
+    )
+    .unwrap();
+    assert_eq!(first, "tok-collide");
+    assert_eq!(second, "tok-collide");
+    let sessions = app.sessions();
+    let map = sessions.read().unwrap();
+    assert_eq!(map.len(), 1, "a collision overwrites, never duplicates");
+    let context = map.get("tok-collide").expect("the token resolves");
+    assert_eq!(context.user_id, "user-other");
+    assert_eq!(context.role_id, "role-staff");
+    assert_eq!(context.terminal_id, "terminal-2");
+    assert_eq!(context.created_at, 2_000);
+    assert_eq!(context.expires_at, Some(9_999));
+}
+
+/// A verifier whose library call always fails — the arm the real
+/// argon2 verifier retains for a library fault (a malformed stored
+/// hash fails closed as `Ok(false)` one layer down, so this Err is
+/// otherwise unreachable from a door test).
+struct FailingVerifier;
+
+impl PinVerifier for FailingVerifier {
+    fn verify(&self, _pin: &str, _phc_hash: &str) -> Result<bool, BridgeError> {
+        Err(BridgeError::Internal("verifier boom".into()))
+    }
+}
+
+#[tokio::test]
+async fn s21a_staff_login_verifier_failure_is_internal_on_every_arm() {
+    // Unknown, deactivated and known accounts all propagate the
+    // verifier failure as the same Internal — a library fault must
+    // not become a cheaper, distinguishable channel on the arms
+    // that pay the dummy verification, and no audit row is written
+    // for a login that never reached a verdict.
+    for (username, deactivate) in [("ghost", false), ("owner", true), ("owner", false)] {
+        let app = login_app(Some("premium"));
+        if deactivate {
+            let db = app.ctx().lock_global().await;
+            Store::new(&db)
+                .update_user("user-owner", "owner", "Owner", "role-owner", false)
+                .unwrap();
+        }
+        let err = staff_login_with(
+            &app.ctx(),
+            &slice12b_login_args(username, "1234"),
+            &FailingVerifier,
+        )
+        .await
+        .expect_err("a verifier failure must refuse the login");
+        match err {
+            BridgeError::Internal(message) => assert_eq!(message, "verifier boom"),
+            other => panic!("{username} deactivate={deactivate}: got {other:?}"),
+        }
+        assert!(
+            audit_rows(&app).await.is_empty(),
+            "{username} deactivate={deactivate}: no verdict, no audit row"
+        );
+    }
+}
+
+/// An RFC3339 expiry `days` from now (negative: in the past).
+fn s21a_expiry(days: i64) -> String {
+    (chrono::Utc::now() + chrono::Duration::days(days)).to_rfc3339()
+}
+
+/// A paid-tenant app plus its loaded subscription row, for driving
+/// the pre-expiry seam directly.
+async fn s21a_paid_app(expires_at: Option<String>) -> (TestBridge, TenantSubscription) {
+    let conn = crate::testing::temp_conn();
+    seed_owner(&conn);
+    set_tier(&conn, "premium");
+    conn.execute(
+        "UPDATE tenant_subscription SET expires_at = ?1 WHERE tenant_id = 'default'",
+        [expires_at],
+    )
+    .unwrap();
+    let app = test_app(conn);
+    let sub = {
+        let db = app.ctx().lock_global().await;
+        TenantSubscription::load(&db, "default")
+            .unwrap()
+            .expect("the seeded subscription row exists")
+    };
+    (app, sub)
+}
+
+/// A boxed status-check future for the pre-expiry seam.
+type S21aCheckFuture =
+    std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), BridgeError>> + Send>>;
+
+/// A status-check future that records whether it was ever polled.
+fn s21a_check(
+    result: Result<(), BridgeError>,
+) -> (
+    std::sync::Arc<std::sync::atomic::AtomicBool>,
+    S21aCheckFuture,
+) {
+    let ran = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let ran_in_check = std::sync::Arc::clone(&ran);
+    let future = Box::pin(async move {
+        ran_in_check.store(true, Ordering::SeqCst);
+        result
+    });
+    (ran, future)
+}
+
+#[tokio::test]
+async fn s21a_pre_expiry_no_check_cases_never_poll_the_check() {
+    // Free, perpetual, unparseable-expiry, outside-window and
+    // already-expired paid rows owe no online check: the future is
+    // dropped unpolled and the stored row stands.
+    let (app, base) = s21a_paid_app(Some(s21a_expiry(1))).await;
+    let mut cases: Vec<TenantSubscription> = Vec::new();
+    let mut free = base.clone();
+    free.tier = kasirmu_core::subscription::SubscriptionTier::Free;
+    cases.push(free);
+    let mut perpetual = base.clone();
+    perpetual.expires_at = None;
+    cases.push(perpetual);
+    let mut unparseable = base.clone();
+    unparseable.expires_at = Some("not-a-date".into());
+    cases.push(unparseable);
+    let mut outside = base.clone();
+    outside.expires_at = Some(s21a_expiry(30));
+    cases.push(outside);
+    let mut expired = base.clone();
+    expired.expires_at = Some(s21a_expiry(-1));
+    cases.push(expired);
+
+    for mut sub in cases {
+        let before = sub.status.clone();
+        let (ran, check) = s21a_check(Ok(()));
+        refresh_subscription_in_pre_expiry_window(&app.ctx(), &mut sub, check).await;
+        assert!(
+            !ran.load(Ordering::SeqCst),
+            "tier {:?} expiry {:?} owes no check",
+            sub.tier,
+            sub.expires_at
+        );
+        assert_eq!(sub.status, before, "the stored row stands");
+    }
+}
+
+#[tokio::test]
+async fn s21a_pre_expiry_unreadable_ledger_skips_the_window() {
+    // The MSL-32 arm: an unreadable ledger is NOT answered with the
+    // wall clock. Both shapes — an unparseable ledger timestamp and
+    // a failed ledger read — skip the window, so the check never
+    // runs even though wall-clock now is inside it. (Substituting
+    // Utc::now() here would poll the check and turn this red.)
+    // Through the door this is unreachable: validate_clock_rollback
+    // refuses on the same ledger first.
+    for poison in ["garbage-ledger", "dropped-sales"] {
+        let (app, mut sub) = s21a_paid_app(Some(s21a_expiry(1))).await;
+        {
+            let db = app.ctx().lock_global().await;
+            if poison == "garbage-ledger" {
+                db.execute(
+                    "INSERT INTO audit_log (id, user_id, action, target_type, target_id, details, outcome, created_at)
+                     VALUES ('aud-poison', 'user-owner', 'login', 'user', 'user-owner', '{}', 'success', 'zzzz-not-a-timestamp')",
+                    [],
+                )
+                .unwrap();
+            } else {
+                db.execute_batch("PRAGMA foreign_keys = OFF; DROP TABLE sales;")
+                    .unwrap();
+            }
+        }
+        let before = sub.status.clone();
+        let (ran, check) = s21a_check(Ok(()));
+        refresh_subscription_in_pre_expiry_window(&app.ctx(), &mut sub, check).await;
+        assert!(
+            !ran.load(Ordering::SeqCst),
+            "{poison}: an unreadable ledger must skip the window, not read the wall clock"
+        );
+        assert_eq!(sub.status, before);
+    }
+}
+
+#[tokio::test]
+async fn s21a_pre_expiry_check_failure_keeps_the_stored_row() {
+    // Inside the window the check runs; its failure fails open into
+    // grace (§2.4) — the stored row is kept exactly as loaded.
+    let (app, mut sub) = s21a_paid_app(Some(s21a_expiry(1))).await;
+    let before = sub.status.clone();
+    let (ran, check) = s21a_check(Err(BridgeError::Internal("transport down".into())));
+    refresh_subscription_in_pre_expiry_window(&app.ctx(), &mut sub, check).await;
+    assert!(
+        ran.load(Ordering::SeqCst),
+        "inside the window the check runs"
+    );
+    assert_eq!(sub.status, before, "a failed check keeps the stored row");
+}
+
+#[tokio::test]
+async fn s21a_pre_expiry_successful_check_adopts_a_verified_fresh_row() {
+    // The refresh verdict lands through the reload: a row the check
+    // rewrote as revoked is adopted, so the caller's revocation
+    // refusal (outside the window) can act on it in the same mint.
+    let (app, mut sub) = s21a_paid_app(Some(s21a_expiry(1))).await;
+    let before = sub.status.clone();
+    {
+        let db = app.ctx().lock_global().await;
+        set_subscription_status(&db, "revoked");
+    }
+    let (ran, check) = s21a_check(Ok(()));
+    refresh_subscription_in_pre_expiry_window(&app.ctx(), &mut sub, check).await;
+    assert!(ran.load(Ordering::SeqCst));
+    if seeded_row_reaches_a_paid_tier() {
+        assert_eq!(
+            sub.status, "revoked",
+            "a verified fresh row replaces the stored one"
+        );
+        assert_eq!(
+            sub.lifecycle_state(),
+            kasirmu_core::subscription::SubscriptionLifecycleState::Revoked
+        );
+    } else {
+        // Release: the sentinel-signed paid row cannot verify, so
+        // the reload is refused and the stored row stands — the
+        // same fail-closed fork the door fixtures pin.
+        assert_eq!(sub.status, before);
+    }
+}
+
+#[tokio::test]
+async fn s21a_pre_expiry_successful_check_rejects_unverifiable_or_missing_fresh_row() {
+    // A successful transport leg does not make the reloaded row
+    // trustworthy: a tampered signature, or a row that vanished
+    // under the check, leaves the stored subscription in place.
+    for poison in ["tampered-signature", "deleted-row"] {
+        let (app, mut sub) = s21a_paid_app(Some(s21a_expiry(1))).await;
+        let before = sub.status.clone();
+        {
+            let db = app.ctx().lock_global().await;
+            if poison == "tampered-signature" {
+                db.execute(
+                    "UPDATE tenant_subscription SET signature = 'tampered', status = 'revoked'
+                     WHERE tenant_id = 'default'",
+                    [],
+                )
+                .unwrap();
+            } else {
+                db.execute("DELETE FROM tenant_subscription", []).unwrap();
+            }
+        }
+        let (ran, check) = s21a_check(Ok(()));
+        refresh_subscription_in_pre_expiry_window(&app.ctx(), &mut sub, check).await;
+        assert!(ran.load(Ordering::SeqCst), "{poison}: the check ran");
+        assert_eq!(
+            sub.status, before,
+            "{poison}: an unverifiable fresh row must not replace the stored one"
+        );
+    }
+}
+
+/// Break one store-DB table by renaming it away, the way a damaged
+/// store file presents to the seeders: every query against it fails.
+fn s21a_break_store_table(app: &TestBridge, table: &str) {
+    let ctx = app.ctx();
+    let store_conn = ctx
+        .db_manager
+        .open_store("default")
+        .expect("store db opens");
+    let guard = store_conn.lock().expect("store db lock");
+    guard
+        .execute_batch(&format!(
+            "PRAGMA foreign_keys = OFF; ALTER TABLE {table} RENAME TO {table}_s21a_broken;"
+        ))
+        .unwrap_or_else(|e| panic!("breaking store table {table}: {e}"));
+}
+
+#[tokio::test]
+async fn s21a_create_session_seed_failures_are_non_fatal() {
+    // Each starter seed (catalog, tax, currency, location) is a
+    // convenience copy: its failure is logged and the session still
+    // mints. Breaking the store table each seed reads first drives
+    // its Err arm through the real door; making any seed fatal
+    // turns the corresponding case red.
+    // Catalog: the store products count fails.
+    let conn = crate::testing::temp_conn();
+    seed_owner(&conn);
+    let app = test_app(conn);
+    s21a_break_store_table(&app, "products");
+    create_session(&app.ctx(), &slice12b_create_args())
+        .await
+        .expect("a failed catalog seed must not cost the session");
+    assert_eq!(app.sessions().read().unwrap().len(), 1);
+
+    // Tax: a local provisioning row makes the seed run, and the
+    // store tax_rates count fails.
+    let conn = crate::testing::temp_conn();
+    seed_owner(&conn);
+    Store::new(&conn)
+        .provision_terminal(&kasirmu_core::db::provisioning::ProvisioningRecord {
+            terminal_id: "terminal-1".into(),
+            tenant_id: None,
+            location_id: None,
+            owner_user_id: None,
+            device_id: None,
+            mode: kasirmu_core::db::provisioning::ProvisioningMode::Local,
+            home_region: "global".into(),
+            provisioned_at: "2026-12-10T00:00:00.000Z".into(),
+        })
+        .unwrap();
+    let app = test_app(conn);
+    s21a_break_store_table(&app, "tax_rates");
+    create_session(&app.ctx(), &slice12b_create_args())
+        .await
+        .expect("a failed tax seed must not cost the session");
+    assert_eq!(app.sessions().read().unwrap().len(), 1);
+
+    // Currency: the wizard currency exists globally, and the store
+    // settings read fails.
+    let conn = crate::testing::temp_conn();
+    seed_owner(&conn);
+    kasirmu_core::Settings::set_default_currency(&conn, "SGD").unwrap();
+    let app = test_app(conn);
+    s21a_break_store_table(&app, "settings");
+    create_session(&app.ctx(), &slice12b_create_args())
+        .await
+        .expect("a failed currency seed must not cost the session");
+    assert_eq!(app.sessions().read().unwrap().len(), 1);
+
+    // Location: a linked provisioning row bound to the wizard
+    // location makes the seed run (tax stays snapshot-owned), and
+    // the store locations count fails.
+    let conn = crate::testing::temp_conn();
+    seed_owner(&conn);
+    conn.execute(
+        "INSERT INTO locations (id, name, currency, timezone, is_primary, tenant_id)
+         VALUES ('wizard-loc', 'Toko Utama', 'IDR', 'Asia/Jakarta', 0, 'default')",
+        [],
+    )
+    .unwrap();
+    Store::new(&conn)
+        .provision_terminal(&kasirmu_core::db::provisioning::ProvisioningRecord {
+            terminal_id: "terminal-1".into(),
+            tenant_id: Some("tenant-1".into()),
+            location_id: Some("wizard-loc".into()),
+            owner_user_id: None,
+            mode: kasirmu_core::db::provisioning::ProvisioningMode::Linked,
+            device_id: Some("dev-1".into()),
+            home_region: "global".into(),
+            provisioned_at: "2026-12-10T00:00:00.000Z".into(),
+        })
+        .unwrap();
+    let app = test_app(conn);
+    s21a_break_store_table(&app, "locations");
+    create_session(&app.ctx(), &slice12b_create_args())
+        .await
+        .expect("a failed location seed must not cost the session");
+    assert_eq!(app.sessions().read().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn s21a_create_session_replication_failure_and_poisoned_store_lock_refuse() {
+    // Unlike the seeds, session-user replication IS the authorization
+    // invariant: a store DB that cannot take the user row refuses
+    // the mint as Internal, and no session is created.
+    let conn = crate::testing::temp_conn();
+    seed_owner(&conn);
+    let app = test_app(conn);
+    s21a_break_store_table(&app, "users");
+    let err = create_session(&app.ctx(), &slice12b_create_args())
+        .await
+        .expect_err("a store that cannot replicate the user must refuse");
+    match err {
+        BridgeError::Internal(message) => assert!(
+            message.contains("replicating session user"),
+            "got: {message}"
+        ),
+        other => panic!("expected the replication Internal, got {other:?}"),
+    }
+    assert_eq!(app.sessions().read().unwrap().len(), 0);
+
+    // A poisoned store-DB lock is likewise an Internal refusal with
+    // its exact text, never a panic across the IPC boundary. (The
+    // panic line on stderr is the poisoner's.)
+    let conn = crate::testing::temp_conn();
+    seed_owner(&conn);
+    let app = test_app(conn);
+    let store_conn = app
+        .ctx()
+        .db_manager
+        .open_store("default")
+        .expect("store db opens");
+    let poisoner_conn = std::sync::Arc::clone(&store_conn);
+    let poisoner = std::thread::spawn(move || {
+        let _guard = poisoner_conn.lock().expect("store db lock");
+        panic!("scripted store lock poison");
+    });
+    assert!(poisoner.join().is_err(), "the poisoner must panic");
+    let err = create_session(&app.ctx(), &slice12b_create_args())
+        .await
+        .expect_err("a poisoned store lock must refuse");
+    match err {
+        BridgeError::Internal(message) => {
+            assert!(message.contains("store db lock poisoned"), "got: {message}")
+        }
+        other => panic!("expected the poisoned-lock Internal, got {other:?}"),
+    }
+    assert_eq!(app.sessions().read().unwrap().len(), 0);
+}
+
+// ── Slice 24a: auth doors — result redaction, instance-row truth,
+// starter-catalog seed, unopenable store, broken-table fail-closed,
+// eviction logging ─────────────────────────────────────────────────
+
+#[test]
+fn s24a_create_session_result_debug_never_prints_the_token() {
+    // The session token is a bearer credential; the result's Debug
+    // is hand-written to redact it, and this pins that the redaction
+    // is real rather than a comment: the context still prints (it is
+    // display data), the token value never does.
+    let result = CreateSessionResult {
+        session_token: "s24a-live-token-value".into(),
+        context: SessionContextDto {
+            user_id: "user-owner".into(),
+            role_id: "role-owner".into(),
+            store_id: "default".into(),
+            instance_id: "default-restaurant-pos".into(),
+            type_key: "restaurant-pos".into(),
+            terminal_id: "terminal-1".into(),
+            org_label: None,
+        },
+    };
+    let debug = format!("{result:?}");
+    assert!(
+        !debug.contains("s24a-live-token-value"),
+        "the token must never reach a log line: {debug}"
+    );
+    assert!(debug.contains("<redacted>"), "{debug}");
+    assert!(
+        debug.contains("user-owner") && debug.contains("default-restaurant-pos"),
+        "the display context still prints: {debug}"
+    );
+}
+
+#[tokio::test]
+async fn s24a_explicit_assignment_to_a_missing_inactive_or_foreign_instance_refuses() {
+    // `verify_instance_access`'s explicit-assignment step answers
+    // from the assignment row alone — it does not re-check that the
+    // instance exists, is active, or belongs to the claimed store.
+    // The type_key derivation behind it is therefore the door's
+    // guard: an assignment naming a ghost, deactivated or
+    // other-store instance must refuse with the uniform denial and
+    // mint nothing, never a session scoped to a workspace that is
+    // not there.
+    for (label, instance_id, seed) in [
+        ("ghost instance", "ghost-instance", ""),
+        (
+            "inactive instance",
+            "inactive-pos",
+            "INSERT INTO workspace_instances (id, type_key, location_id, name, status)
+             VALUES ('inactive-pos', 'restaurant-pos', 'default', 'Inactive POS', 'inactive');",
+        ),
+        (
+            "other-store instance",
+            "foreign-pos",
+            "INSERT INTO locations (id, name, is_primary) VALUES ('other-store', 'Other', 0);
+             INSERT INTO workspace_instances (id, type_key, location_id, name, status)
+             VALUES ('foreign-pos', 'restaurant-pos', 'other-store', 'Foreign POS', 'active');",
+        ),
+    ] {
+        let conn = crate::testing::temp_conn();
+        Store::new(&conn).seed_default_roles().unwrap();
+        conn.execute_batch(&format!(
+            "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at)
+             VALUES ('user-cashier', 'cashier', 'hash', 'Cashier', 'role-staff', 1,
+                     '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');
+             {seed}
+             PRAGMA foreign_keys = OFF;
+             INSERT INTO user_workspace_instances (user_id, instance_id, is_default)
+             VALUES ('user-cashier', '{instance_id}', 0);
+             PRAGMA foreign_keys = ON;"
+        ))
+        .unwrap();
+        let app = test_app(conn);
+        let err = create_session(
+            &app.ctx(),
+            &CreateSessionArgs {
+                user_id: "user-cashier".into(),
+                role_id: "role-staff".into(),
+                store_id: "default".into(),
+                instance_id: instance_id.into(),
+                type_key: "restaurant-pos".into(),
+                terminal_id: "terminal-1".into(),
+                picker_ticket: test_picker_ticket("user-cashier"),
+                org_id: None,
+            },
+        )
+        .await
+        .expect_err("an assignment to a non-live instance must not mint");
+        assert!(
+            matches!(&err, BridgeError::Invalid(msg) if msg.contains("does not have access")),
+            "{label}: {err:?}"
+        );
+        assert_eq!(
+            app.sessions().read().unwrap().len(),
+            0,
+            "{label}: no session is minted"
+        );
+    }
+}
+
+#[tokio::test]
+async fn s24a_corrupt_instance_type_key_fails_closed_as_a_core_fault() {
+    // A type_key stored as a blob (snapshot corruption, a hand
+    // edit) passes the owner bypass's existence count and then
+    // fails to decode as the session's type. That is a data fault
+    // surfacing as Core — never a session minted on a guessed type,
+    // and never the uniform denial that would hide the corruption.
+    let conn = crate::testing::temp_conn();
+    seed_owner(&conn);
+    conn.execute_batch(
+        "PRAGMA foreign_keys = OFF;
+         INSERT INTO workspace_instances (id, type_key, location_id, name, status)
+         VALUES ('typed-pos', x'deadbeef', 'default', 'Typed POS', 'active');
+         PRAGMA foreign_keys = ON;",
+    )
+    .unwrap();
+    let app = test_app(conn);
+    let mut args = slice12b_create_args();
+    args.instance_id = "typed-pos".into();
+    let err = create_session(&app.ctx(), &args)
+        .await
+        .expect_err("a corrupt type_key must not mint");
+    assert!(
+        matches!(err, BridgeError::Core { .. }),
+        "the decode fault surfaces as Core: {err:?}"
+    );
+    assert_eq!(app.sessions().read().unwrap().len(), 0);
+}
+
+#[tokio::test]
+async fn s24a_create_session_seeds_the_starter_catalog_into_the_store_db() {
+    // F14a's catalog half, the success arm: provisioning seeds the
+    // SMPL-* samples into the GLOBAL db, the POS reads the STORE db,
+    // and create_session is the seam that copies them — with their
+    // stock rows, or the menu renders present-but-unavailable.
+    let conn = crate::testing::temp_conn();
+    seed_owner(&conn);
+    conn.execute_batch(
+        "INSERT INTO products (id, sku, name, price_minor, currency, is_active, product_type, version, created_at, updated_at, price_updated_at)
+         VALUES ('sample-1', 'SMPL-REST-01', 'Americano', 2500000, 'IDR', 1, 'restaurant', 1,
+                 '2026-12-10T00:00:00.000Z', '2026-12-10T00:00:00.000Z', '2026-12-10T00:00:00.000Z');
+         INSERT INTO inventory (product_id, qty, updated_at)
+         VALUES ('sample-1', 100, '2026-12-10T00:00:00.000Z');",
+    )
+    .unwrap();
+    let app = test_app(conn);
+    create_session(&app.ctx(), &slice12b_create_args())
+        .await
+        .expect("owner session must mint");
+
+    let store_conn = app.ctx().db_manager.open_store("default").unwrap();
+    let guard = store_conn.lock().unwrap();
+    let (name, qty): (String, i64) = guard
+        .query_row(
+            "SELECT p.name, i.qty FROM products p
+             JOIN inventory i ON i.product_id = p.id
+             WHERE p.sku = 'SMPL-REST-01'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .expect("the sample catalog must land in the store db with its stock");
+    assert_eq!(name, "Americano");
+    assert_eq!(
+        qty, 100,
+        "a seeded sample without stock renders unavailable"
+    );
+}
+
+#[tokio::test]
+async fn s24a_create_session_unopenable_store_refuses_as_internal() {
+    // The store db is opened before user replication: a data
+    // directory that cannot hold it (here a plain file where the
+    // directory belongs) is an Internal fault naming the open, and
+    // no session is minted into a store that does not exist.
+    let scratch = kasirmu_test_support::ScratchDir::new("kasirmu-bridge-s24a");
+    let blocker = scratch.path().join("not-a-directory");
+    std::fs::write(&blocker, b"s24a").unwrap();
+    let manager = platform_core::StoreDatabaseManager::new(blocker, kasirmu_core::migrations::ALL);
+    let conn = crate::testing::temp_conn();
+    seed_owner(&conn);
+    let app = TestBridge::new()
+        .with_conn(conn)
+        .with_picker_ticket_secret(TEST_PICKER_SECRET.to_vec())
+        .with_db_manager_scratch(manager, scratch);
+
+    let err = create_session(&app.ctx(), &slice12b_create_args())
+        .await
+        .expect_err("an unopenable store must refuse the mint");
+    assert!(
+        matches!(&err, BridgeError::Internal(msg) if msg.contains("opening store db")),
+        "{err:?}"
+    );
+    assert_eq!(app.sessions().read().unwrap().len(), 0);
+}
+
+#[tokio::test]
+async fn s24a_broken_tables_fail_closed_at_the_auth_doors() {
+    // A missing table behind a gate is a fault that surfaces, never
+    // an answer the gate invents: no org coverage verdict, no
+    // instance-access verdict, and no PIN comparison without the
+    // limiter having recorded the attempt first.
+    //
+    // Org coverage: the assignments read faults.
+    let conn = crate::testing::temp_conn();
+    seed_owner(&conn);
+    seed_legal_entity(&conn, "default", "org-a", "Alpha Co");
+    conn.execute_batch("ALTER TABLE assignments RENAME TO assignments_away;")
+        .unwrap();
+    let app = test_app(conn);
+    let mut args = slice12b_create_args();
+    args.org_id = Some("org-a".into());
+    let err = create_session(&app.ctx(), &args)
+        .await
+        .expect_err("a broken assignments table must refuse");
+    assert!(matches!(err, BridgeError::Core { .. }), "{err:?}");
+    assert_eq!(app.sessions().read().unwrap().len(), 0);
+
+    // Instance access: the store-access read faults.
+    let conn = crate::testing::temp_conn();
+    seed_owner(&conn);
+    conn.execute_batch("ALTER TABLE user_location_access RENAME TO ula_away;")
+        .unwrap();
+    let app = test_app(conn);
+    let err = create_session(&app.ctx(), &slice12b_create_args())
+        .await
+        .expect_err("a broken store-access table must refuse");
+    assert!(matches!(err, BridgeError::Core { .. }), "{err:?}");
+    assert_eq!(app.sessions().read().unwrap().len(), 0);
+
+    // Login limiter: the attempt cannot be recorded, so the PIN is
+    // never compared and no ticket is minted — the correct PIN
+    // included.
+    let app = login_app(None);
+    {
+        let db = app.ctx().lock_global().await;
+        db.execute_batch("ALTER TABLE login_attempts RENAME TO login_attempts_away;")
+            .unwrap();
+    }
+    let err = staff_login(&app.ctx(), &slice12b_login_args("owner", "1234"))
+        .await
+        .expect_err("an unrecordable attempt must refuse the login");
+    assert!(matches!(err, BridgeError::Core { .. }), "{err:?}");
+
+    // Verify-PIN limiter: the same contract on the session door.
+    let app = login_app(None);
+    s19a_insert_session(&app, "tok-verify", "user-owner", None);
+    {
+        let db = app.ctx().lock_global().await;
+        db.execute_batch("ALTER TABLE login_attempts RENAME TO login_attempts_away;")
+            .unwrap();
+    }
+    let err = verify_pin(&app.ctx(), "tok-verify", "1234")
+        .await
+        .expect_err("an unrecordable attempt must refuse verify_pin");
+    assert!(matches!(err, BridgeError::Core { .. }), "{err:?}");
+}
+
+#[test]
+fn s24a_session_eviction_logs_the_eviction_without_the_raw_token() {
+    // At the cap the mint evicts the oldest session and says so in
+    // the log — with the evicted token MASKED. A raw token in that
+    // line would hand anyone reading the log a live credential
+    // (the evicted one is dead, but the shape must never print one).
+    #[derive(Clone, Default)]
+    struct Capture(std::sync::Arc<Mutex<Vec<String>>>);
+
+    impl tracing::Subscriber for Capture {
+        fn enabled(&self, _metadata: &tracing::Metadata<'_>) -> bool {
+            true
+        }
+
+        fn new_span(&self, _span: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+            tracing::span::Id::from_u64(1)
+        }
+
+        fn record(&self, _span: &tracing::span::Id, _values: &tracing::span::Record<'_>) {}
+
+        fn record_follows_from(&self, _span: &tracing::span::Id, _follows: &tracing::span::Id) {}
+
+        fn event(&self, event: &tracing::Event<'_>) {
+            struct Visitor(Vec<String>);
+            impl tracing::field::Visit for Visitor {
+                fn record_debug(
+                    &mut self,
+                    field: &tracing::field::Field,
+                    value: &dyn std::fmt::Debug,
+                ) {
+                    self.0.push(format!("{}={value:?}", field.name()));
+                }
+            }
+            let mut visitor = Visitor(Vec::new());
+            event.record(&mut visitor);
+            self.0.lock().unwrap().push(visitor.0.join(" "));
+        }
+
+        fn enter(&self, _span: &tracing::span::Id) {}
+
+        fn exit(&self, _span: &tracing::span::Id) {}
+    }
+
+    let app = test_app(crate::testing::temp_conn());
+    {
+        let sessions = app.sessions();
+        let mut map = sessions.write().unwrap();
+        for n in 0..256 {
+            map.insert(
+                format!("live-{n}"),
+                SessionContext::new(
+                    "user-owner".into(),
+                    "role-owner".into(),
+                    "terminal-1".into(),
+                    "default".into(),
+                    "instance-1".into(),
+                    "store-pos".into(),
+                    None,
+                    n,
+                ),
+            );
+        }
+    }
+    let capture = Capture::default();
+    let token = tracing::subscriber::with_default(capture.clone(), || {
+        insert_session(
+            &app.ctx(),
+            "user-owner",
+            "role-owner",
+            "terminal-1",
+            "default",
+            "instance-1",
+            "store-pos",
+            10_000,
+        )
+        .unwrap()
+    });
+    let sessions = app.sessions();
+    let map = sessions.read().unwrap();
+    assert_eq!(map.len(), 256, "the cap holds after eviction");
+    assert!(!map.contains_key("live-0"), "the oldest is evicted");
+    assert!(map.contains_key(&token), "the new session is present");
+    let logged = capture.0.lock().unwrap().join("\n");
+    assert!(
+        logged.contains("evicted oldest session"),
+        "the eviction is logged: {logged}"
+    );
+    assert!(
+        !logged.contains("live-0"),
+        "the evicted token is masked, never raw: {logged}"
+    );
+}
+
+#[tokio::test]
+async fn s24a_create_session_poisoned_session_map_refuses_the_mint() {
+    // Every gate passes and the mint itself faults: a poisoned
+    // session map is Internal, never a session result carrying a
+    // token nothing recorded.
+    let conn = crate::testing::temp_conn();
+    seed_owner(&conn);
+    let app = test_app(conn);
+    s19a_poison_sessions(&app);
+    let err = create_session(&app.ctx(), &slice12b_create_args())
+        .await
+        .expect_err("a poisoned session map must refuse the mint");
+    assert!(
+        matches!(&err, BridgeError::Internal(msg) if msg.contains("session store lock poisoned")),
+        "{err:?}"
     );
 }

@@ -21,7 +21,7 @@ next: none | perf: N/A
 //! branches: the Postgres arm passes `tenant_id` into `crate::pg::*`, and the
 //! SQLite arm — reachable whenever `AppState.pg` is `None`, which
 //! `kasirmu-api`'s own `AppState` documents as "dev, tests, SQLite branch" and
-//! the cloud server's `DbPool::Sqlite` branch selects (`apps/cloud-server/src/main.rs:354`)
+//! the cloud server's `DbPool::Sqlite` branch selects (`apps/cloud-server/src/main.rs:337`)
 //! — passes it into `Store::{create,get,update*}_for_tenant`, which bind it on
 //! the sales row, every sale_lines row, and both other reads' predicates. A
 //! tenant claim is never substituted with `'default'`: the `'default'`-tenant

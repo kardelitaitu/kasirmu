@@ -193,10 +193,15 @@ fn is_subscription_event(event_type: &str) -> bool {
 /// `.canceled`, `charge.refunded` and every future event type are
 /// acknowledged and ignored. A signature authenticates the event; only
 /// these two type+status pairs state that money was captured.
+///
+/// A Charge object never carries status `"captured"`: its status enum is
+/// `succeeded`/`pending`/`failed`, capture is the boolean `captured`, and
+/// the money actually taken is `amount_captured`. The handler checks
+/// those two fields as well, so a partial capture cannot finalise a
+/// sale it did not fully pay for.
 fn stripe_paid_status(event_type: &str) -> Option<&'static str> {
     match event_type {
-        "payment_intent.succeeded" => Some("succeeded"),
-        "charge.captured" => Some("captured"),
+        "payment_intent.succeeded" | "charge.captured" => Some("succeeded"),
         _ => None,
     }
 }
@@ -776,7 +781,24 @@ async fn stripe_webhook_handler(
     //    is not payment for this sale.
     let (sale_id, tenant_id, expected_minor, expected_currency) =
         lookup_sale_by_gateway_reference(&state, &payment_id).await?;
-    let event_amount = object.get("amount").and_then(|v| v.as_i64());
+    // The paid amount is the money actually collected, never the
+    // authorised total: for a charge capture that is
+    // `amount_captured`, and only when `captured` is true; for a
+    // PaymentIntent it is `amount_received`. Kasirmu creates
+    // manual-capture intents, so a partial capture reaches
+    // `succeeded` with `amount_received` below `amount` -- reading
+    // `amount` on either shape would let a partial capture finalise
+    // the full sale. A missing collected-amount field reads as no
+    // amount and falls into the mismatch arm below, never as the
+    // authorised amount.
+    let event_amount = if event.r#type == "charge.captured" {
+        match object.get("captured").and_then(|v| v.as_bool()) {
+            Some(true) => object.get("amount_captured").and_then(|v| v.as_i64()),
+            _ => None,
+        }
+    } else {
+        object.get("amount_received").and_then(|v| v.as_i64())
+    };
     let event_currency = object.get("currency").and_then(|v| v.as_str());
     if event_amount != Some(expected_minor)
         || !event_currency.is_some_and(|c| c.eq_ignore_ascii_case(&expected_currency))

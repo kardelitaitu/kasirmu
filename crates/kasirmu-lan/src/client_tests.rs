@@ -67,8 +67,10 @@ async fn lan_client_noise_connects_and_receives_table_event() {
     };
     let discover_json = serde_json::to_string(&discover).unwrap();
 
-    let forwarder =
-        LanEventForwarder::new(bind_addr.clone(), Some(psk.into())).with_discovery(discover_json);
+    let forwarder = LanEventForwarder::new(bind_addr.clone(), Some(psk.into()))
+        .with_psk_v2(PskV2Config::generate(psk).unwrap().0)
+        .with_require_psk(true)
+        .with_discovery(discover_json);
     let handle = forwarder.handle();
     tokio::spawn(forwarder.run());
 
@@ -78,6 +80,7 @@ async fn lan_client_noise_connects_and_receives_table_event() {
     let config = LanClientConfig {
         server_addr: bind_addr,
         psk: Some(psk.into()),
+        noise_static_secret_hex: None,
         device_id: Some("tablet-a".into()),
         station_ids: vec![],
         want_queue: false,
@@ -138,6 +141,7 @@ async fn lan_client_plain_connects_and_receives_event() {
     let config = LanClientConfig {
         server_addr: bind_addr,
         psk: None,
+        noise_static_secret_hex: None,
         device_id: Some("tablet-b".into()),
         station_ids: vec![],
         want_queue: false,
@@ -191,6 +195,8 @@ async fn lan_client_sends_uplink_and_triggers_server_handler() {
     let discover_json = serde_json::to_string(&discover).unwrap();
 
     let forwarder = LanEventForwarder::new(bind_addr.clone(), Some("secret-uplink".into()))
+        .with_psk_v2(PskV2Config::generate("secret-uplink").unwrap().0)
+        .with_require_psk(true)
         .with_discovery(discover_json)
         .with_uplink_handler(Arc::new(move |msg| {
             let _ = uplink_received_tx.try_send(msg);
@@ -202,6 +208,7 @@ async fn lan_client_sends_uplink_and_triggers_server_handler() {
     let config = LanClientConfig {
         server_addr: bind_addr,
         psk: Some("secret-uplink".into()),
+        noise_static_secret_hex: None,
         device_id: Some("tablet-kds".into()),
         station_ids: vec!["grill".into()],
         want_queue: false,
@@ -229,4 +236,62 @@ async fn lan_client_sends_uplink_and_triggers_server_handler() {
     assert!(received.contains("tablet-kds"));
 
     client_handle.stop();
+}
+
+#[tokio::test]
+async fn lan_client_reconnects_when_discovery_is_never_answered() {
+    // A fake or wedged server that accepts and then goes silent must not
+    // pin the client forever: the discovery wait is bounded, the client
+    // drops the connection and redials (observed as a second accept).
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    let accepts = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let sink = std::sync::Arc::clone(&accepts);
+    let server = tokio::spawn(async move {
+        let mut held = Vec::new();
+        while let Ok((stream, _)) = listener.accept().await {
+            sink.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            held.push(stream); // never answer discovery
+        }
+    });
+    let config = LanClientConfig {
+        server_addr: addr,
+        psk: None,
+        noise_static_secret_hex: None,
+        device_id: Some("tablet-slow".into()),
+        station_ids: vec![],
+        want_queue: false,
+        want_tables: false,
+    };
+    let (handle, _event_rx) = start_lan_client(config);
+    let deadline = std::time::Instant::now() + Duration::from_secs(9);
+    while accepts.load(std::sync::atomic::Ordering::SeqCst) < 2
+        && std::time::Instant::now() < deadline
+    {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let seen = accepts.load(std::sync::atomic::Ordering::SeqCst);
+    handle.stop();
+    server.abort();
+    assert!(
+        seen >= 2,
+        "client never redialled a silent server (accepts={seen}); discovery wait is unbounded"
+    );
+}
+
+#[test]
+fn lan_client_config_debug_redacts_secrets() {
+    let cfg = LanClientConfig {
+        server_addr: "127.0.0.1:9180".into(),
+        psk: Some("psk-canary-value".into()),
+        noise_static_secret_hex: Some("static-secret-canary".into()),
+        device_id: Some("tablet-1".into()),
+        station_ids: vec![],
+        want_queue: false,
+        want_tables: false,
+    };
+    let rendered = format!("{cfg:?}");
+    assert!(!rendered.contains("psk-canary-value"), "{rendered}");
+    assert!(!rendered.contains("static-secret-canary"), "{rendered}");
+    assert!(rendered.contains("[redacted]"), "{rendered}");
 }

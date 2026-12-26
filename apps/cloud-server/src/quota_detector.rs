@@ -103,13 +103,6 @@ pub struct QuotaAlertState {
 }
 
 impl QuotaAlertState {
-    /// Create a new empty alert state tracker.
-    pub fn new() -> Self {
-        Self {
-            last_alerts: Arc::new(Mutex::new(HashMap::new())),
-        }
-    }
-
     /// Check whether an alert for `(tenant_id, condition)` is currently suppressed by cooldown.
     ///
     /// O-M28: Uses borrowed `&str` lookups against `Arc<str>` keys with zero heap allocations.
@@ -713,41 +706,74 @@ pub fn start_quota_detector_loop_sqlite(
     db: Arc<Mutex<rusqlite::Connection>>,
     config: CloudServerConfig,
 ) {
-    let state = QuotaAlertState::new();
-    tokio::spawn(async move {
-        info!("quota_detector (sqlite): background loop started (interval = 24h)");
+    tokio::spawn(quota_detector_loop_sqlite(
+        db,
+        config,
         // Initial run after 15 seconds to allow migrations and initial sync to settle
-        tokio::time::sleep(Duration::from_secs(15)).await;
+        Duration::from_secs(15),
+        Duration::from_secs(86400),
+    ));
+}
+
+/// The SQLite loop body, cadence-parameterised so tests can drive
+/// the initial delay and the daily tick in milliseconds instead of
+/// waiting out the production 15s/24h (a paused tokio clock cannot
+/// be used: the scan and SMTP send are real IO whose timers the
+/// paused clock would expire instantly). One `QuotaAlertState` for
+/// the loop's whole life — rebuilding it per cycle would forget
+/// every cooldown and re-alert daily.
+async fn quota_detector_loop_sqlite(
+    db: Arc<Mutex<rusqlite::Connection>>,
+    config: CloudServerConfig,
+    initial_delay: Duration,
+    scan_interval: Duration,
+) {
+    let state = QuotaAlertState::default();
+    info!("quota_detector (sqlite): background loop started (interval = 24h)");
+    tokio::time::sleep(initial_delay).await;
+    run_quota_scan_cycle_sqlite(&db, &config, &state).await;
+
+    let mut interval = tokio::time::interval(scan_interval);
+    interval.tick().await; // consume initial tick
+
+    loop {
+        interval.tick().await;
         run_quota_scan_cycle_sqlite(&db, &config, &state).await;
-
-        let mut interval = tokio::time::interval(Duration::from_secs(86400));
-        interval.tick().await; // consume initial tick
-
-        loop {
-            interval.tick().await;
-            run_quota_scan_cycle_sqlite(&db, &config, &state).await;
-        }
-    });
+    }
 }
 
 /// Start the background quota detection loop on PostgreSQL.
 /// Runs every 24 hours (with an initial run shortly after boot).
 pub fn start_quota_detector_loop_pg(pool: deadpool_postgres::Pool, config: CloudServerConfig) {
-    let state = QuotaAlertState::new();
-    tokio::spawn(async move {
-        info!("quota_detector (pg): background loop started (interval = 24h)");
+    tokio::spawn(quota_detector_loop_pg(
+        pool,
+        config,
         // Initial run after 15 seconds to allow migrations and initial sync to settle
-        tokio::time::sleep(Duration::from_secs(15)).await;
+        Duration::from_secs(15),
+        Duration::from_secs(86400),
+    ));
+}
+
+/// The PostgreSQL loop body; cadence seam for the same reason as
+/// [`quota_detector_loop_sqlite`].
+async fn quota_detector_loop_pg(
+    pool: deadpool_postgres::Pool,
+    config: CloudServerConfig,
+    initial_delay: Duration,
+    scan_interval: Duration,
+) {
+    let state = QuotaAlertState::default();
+    info!("quota_detector (pg): background loop started (interval = 24h)");
+    tokio::time::sleep(initial_delay).await;
+    run_quota_scan_cycle_pg(&pool, &config, &state).await;
+
+    let mut interval = tokio::time::interval(scan_interval);
+    interval.tick().await; // consume initial tick
+
+    loop {
+        interval.tick().await;
         run_quota_scan_cycle_pg(&pool, &config, &state).await;
-
-        let mut interval = tokio::time::interval(Duration::from_secs(86400));
-        interval.tick().await; // consume initial tick
-
-        loop {
-            interval.tick().await;
-            run_quota_scan_cycle_pg(&pool, &config, &state).await;
-        }
-    });
+    }
 }
 
 #[cfg(test)]

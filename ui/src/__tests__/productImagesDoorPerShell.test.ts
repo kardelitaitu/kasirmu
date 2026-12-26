@@ -40,11 +40,11 @@ describe('product images: one door per shell', () => {
   });
 
   it('the tablet door invokes the command the tablet actually registers', async () => {
-    await openProductImagesOnTablet('SKU-1');
+    await openProductImagesOnTablet('tok', 'SKU-1');
     expect(invokes.calls.map((c) => c.cmd)).toEqual(['open_product_images']);
-    // No session token: the tablet command takes only the sku. Asserting its
-    // ABSENCE is what stops a future "unify the signatures" edit re-breaking this.
-    expect(invokes.calls[0]?.args).toEqual({ sku: 'SKU-1' });
+    // Wave5: the tablet door now takes the session token and gates on
+    // PRODUCTS_READ, matching the desktop twin (BR-S4).
+    expect(invokes.calls[0]?.args).toEqual({ sessionToken: 'tok', sku: 'SKU-1' });
   });
 
   it('the screen guards the site and routes each shell to its own door', async () => {

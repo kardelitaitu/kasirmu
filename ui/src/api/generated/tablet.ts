@@ -10,7 +10,7 @@
 // gift-cards + tax + history + branding + refunds
 // tables + inventory-counts + kds + offline + desktop-link
          // health + data + memo + kds-device + local-api + payables + email + security
-         // terminals + license + workspaces
+         // terminals + license + workspaces + updater
 // (plan-specta-ipc-pilot) +
 // KDS events. Calls route through loggedInvoke (ERR-06 + timeout), never raw invoke.
 
@@ -641,12 +641,6 @@ export const commands = {
 	listCreditSalesScoped: (sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<CreditSaleDto_Serialize[]>("list_credit_sales_scoped", { sessionToken }, options),
 	/**  Settle a credit sale resolved from a session token. ADR #7. */
 	settleCreditScoped: (sessionToken: string, saleId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("settle_credit_scoped", { sessionToken, saleId }, options),
-	/**
-	 *  Get hardware settings for the current terminal. The canonical
-	 *  `hardware_profiles` row is authoritative; the JSON profile and the
-	 *  legacy settings keys are one-time seeds (bridge body).
-	 */
-	getHardwareSettings: (options?: InvokeOptions) => __TAURI_INVOKE<HardwareSettingsDto_Serialize>("get_hardware_settings", undefined, options),
 	/**  Get hardware settings resolved from a session token. ADR #7. */
 	getHardwareSettingsScoped: (sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<HardwareSettingsDto_Serialize>("get_hardware_settings_scoped", { sessionToken }, options),
 	/**
@@ -668,11 +662,6 @@ export const commands = {
 	 *  Uses `session.user_id` for the preference write.
 	 */
 	setUserPreferencesScoped: (sessionToken: string, prefs: UserPrefEntry[], options?: InvokeOptions) => __TAURI_INVOKE<null>("set_user_preferences_scoped", { sessionToken, prefs }, options),
-	/**
-	 *  Read a single setting value by key. Returns `None` when the key
-	 *  does not exist; secret keys are refused by the shared deny list.
-	 */
-	getSetting: (key: string, options?: InvokeOptions) => __TAURI_INVOKE<string | null>("get_setting", { key }, options),
 	/**  Scoped variant of `get_setting` (ADR #7). */
 	getSettingScoped: (sessionToken: string, key: string, options?: InvokeOptions) => __TAURI_INVOKE<string | null>("get_setting_scoped", { sessionToken, key }, options),
 	/**
@@ -1066,14 +1055,7 @@ export const commands = {
 	 *  ADR #38 D2/D3: the query is `name` plus `brand` (when the product
 	 *  has one), percent-encoded server-side. The URL is https-only.
 	 */
-	openProductImages: (sku: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("open_product_images", { sku }, options),
-	/**
-	 *  Read the current weight from the registered weight scale.
-	 * 
-	 *  Uses the default scale registered under the "default" key.
-	 *  Returns `None` if no scale is registered.
-	 */
-	readScaleWeight: (options?: InvokeOptions) => __TAURI_INVOKE<WeightReading | null>("read_scale_weight", undefined, options),
+	openProductImages: (sessionToken: string, sku: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("open_product_images", { sessionToken, sku }, options),
 	/**  Session-scoped variant of `read_scale_weight`. */
 	readScaleWeightScoped: (sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<WeightReading | null>("read_scale_weight_scoped", { sessionToken }, options),
 	/**  List all registered weight scales resolved from a session token. ADR #7. */
@@ -1609,7 +1591,7 @@ export const commands = {
 	 *  bound does not exist in `kasirmu-core`:
 	 * 
 	 *  * `Store::list_sales_with_history_cap(&self, days: Option<i64>)
-	 *    -> Result<(Vec<Sale>, bool), CoreError>` (`crates/kasirmu-core/src/db/sales_crud.rs:437`)
+	 *    -> Result<(Vec<Sale>, bool), CoreError>` (`crates/kasirmu-core/src/db/sales_crud.rs:494`)
 	 *    builds its clause from a `FROM …` fragment and forwards to the private
 	 *    `list_sales_sql` (`:469`), which appends no LIMIT. Its callers are
 	 *    `crates/kasirmu-bridge/src/history.rs:87` (the DESKTOP path), this file
@@ -2000,9 +1982,9 @@ export const commands = {
 	 *  Refused 2026-09-16. The body is otherwise statement-identical to
 	 *  [`kasirmu_bridge::offline::delete_offline_item_scoped`]: same gate
 	 *  (`SYNC_MANAGE`), same order, same SQL. The one delta is the log text — this
-	 *  shell logs `"offline queue item deleted"` (line 446 here) where the bridge logs
+	 *  shell logs `"offline queue item deleted"` (line 491 here) where the bridge logs
 	 *  `"offline queue item deleted (scoped)"`
-	 *  (`crates/kasirmu-bridge/src/offline.rs:417`). §4 pins log text byte-identical, and
+	 *  (`crates/kasirmu-bridge/src/offline.rs:429`). §4 pins log text byte-identical, and
 	 *  the `resolve_boot_store` refusal set that precedent.
 	 * 
 	 *  This is a **decision rather than work**: reconcile the `(scoped)` suffix on
@@ -2017,9 +1999,9 @@ export const commands = {
 	 *  Refused 2026-09-16 on the same ground as [`delete_offline_item_scoped`]. The
 	 *  SQL is already shared — this door calls `run_requeue_remote_failure`, the
 	 *  bridge's own helper — and the gate matches, so nothing but the log text
-	 *  differs: `"dead-lettered remote item requeued for sync retry"` here (line 479)
+	 *  differs: `"dead-lettered remote item requeued for sync retry"` here (line 520)
 	 *  against `"dead-lettered remote item requeued (scoped)"` in the twin
-	 *  (`crates/kasirmu-bridge/src/offline.rs:439`). §4 pins log text byte-identical.
+	 *  (`crates/kasirmu-bridge/src/offline.rs:451`). §4 pins log text byte-identical.
 	 */
 	requeueRemoteFailureScoped: (sessionToken: string, args: RequeueRemoteFailureArgs, options?: InvokeOptions) => __TAURI_INVOKE<null>("requeue_remote_failure_scoped", { sessionToken, args }, options),
 	/**
@@ -2361,6 +2343,12 @@ export const commands = {
 	 *  because of a stale binding.
 	 */
 	resolveBootStore: (deviceId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<BootResolution_Serialize>("resolve_boot_store", { deviceId }, options),
+	/**  Query release manifest and check for available Android updates. */
+	checkAppUpdate: (sessionToken: string, customManifestUrl: string | null, options?: InvokeOptions) => __TAURI_INVOKE<UpdateCheckResult_Serialize>("check_app_update", { sessionToken, customManifestUrl }, options),
+	/**  Download APK streaming with resume and SHA-256 verification. */
+	startApkDownload: (sessionToken: string, url: string, expectedSha256: string, fileName: string, expectedSizeBytes: number, options?: InvokeOptions) => __TAURI_INVOKE<string>("start_apk_download", { sessionToken, url, expectedSha256, fileName, expectedSizeBytes }, options),
+	/**  Create safety SQLite backup snapshot before installing update. */
+	prepareAndLaunchUpdate: (sessionToken: string, apkPath: string, options?: InvokeOptions) => __TAURI_INVOKE<PrepareUpdateResult_Serialize>("prepare_and_launch_update", { sessionToken, apkPath }, options),
 };
 
 /** Events */
@@ -4511,9 +4499,16 @@ export type CreateSessionArgs_Deserialize = {
 	store_id: string,
 	/**  The resolved workspace instance ID. */
 	instance_id: string,
-	/**  The workspace type key (derived from the instance). */
+	/**
+	 *  The workspace type key — a CLAIM, validated against the instance
+	 *  row; the session carries the row's value, never this one.
+	 */
 	type_key: string,
-	/**  The terminal/device ID. */
+	/**
+	 *  The terminal/device ID — a CLAIM, validated against the identity
+	 *  the shell resolved and the terminal's binding; the session
+	 *  carries the registered terminal row id when one resolves.
+	 */
 	terminal_id: string,
 	/**
 	 *  HMAC-signed picker ticket from `staff_login`/`bootstrap_owner`.
@@ -4545,9 +4540,16 @@ export type CreateSessionArgs_Serialize = {
 	store_id: string,
 	/**  The resolved workspace instance ID. */
 	instance_id: string,
-	/**  The workspace type key (derived from the instance). */
+	/**
+	 *  The workspace type key — a CLAIM, validated against the instance
+	 *  row; the session carries the row's value, never this one.
+	 */
 	type_key: string,
-	/**  The terminal/device ID. */
+	/**
+	 *  The terminal/device ID — a CLAIM, validated against the identity
+	 *  the shell resolved and the terminal's binding; the session
+	 *  carries the registered terminal row id when one resolves.
+	 */
 	terminal_id: string,
 	/**
 	 *  HMAC-signed picker ticket from `staff_login`/`bootstrap_owner`.
@@ -4780,7 +4782,7 @@ export type CreateTaxRateArgs_Serialize = {
  *  emitted `sale_id` / `customer_name` / `total_minor` / `created_at` /
  *  `settled_at` / `cashier_name` while its only consumer — the retail credit
  *  list — reads the camelCase names its interface declares
- *  (`ui/src/api/settings.ts:79`; read at the retail credit modals and filtered
+ *  (`ui/src/api/settings.ts:78`; read at the retail credit modals and filtered
  *  in the retail POS screen). Every field but `currency` was
  *  therefore `undefined` against a real backend: em-dash customer, NaN amount,
  *  "Invalid Date", a Settle button that sent `sale_id: undefined`, and — the
@@ -4806,7 +4808,7 @@ export type CreditSaleDto = CreditSaleDto_Serialize | CreditSaleDto_Deserialize;
  *  emitted `sale_id` / `customer_name` / `total_minor` / `created_at` /
  *  `settled_at` / `cashier_name` while its only consumer — the retail credit
  *  list — reads the camelCase names its interface declares
- *  (`ui/src/api/settings.ts:79`; read at the retail credit modals and filtered
+ *  (`ui/src/api/settings.ts:78`; read at the retail credit modals and filtered
  *  in the retail POS screen). Every field but `currency` was
  *  therefore `undefined` against a real backend: em-dash customer, NaN amount,
  *  "Invalid Date", a Settle button that sent `sale_id: undefined`, and — the
@@ -4847,7 +4849,7 @@ export type CreditSaleDto_Deserialize = {
  *  emitted `sale_id` / `customer_name` / `total_minor` / `created_at` /
  *  `settled_at` / `cashier_name` while its only consumer — the retail credit
  *  list — reads the camelCase names its interface declares
- *  (`ui/src/api/settings.ts:79`; read at the retail credit modals and filtered
+ *  (`ui/src/api/settings.ts:78`; read at the retail credit modals and filtered
  *  in the retail POS screen). Every field but `currency` was
  *  therefore `undefined` against a real backend: em-dash customer, NaN amount,
  *  "Invalid Date", a Settle button that sent `sale_id: undefined`, and — the
@@ -5395,6 +5397,25 @@ export type DocumentNumberSequence = {
 	updatedAt: string,
 };
 
+/**
+ *  Download progress payload emitted via `update-download-progress`.
+ *  camelCase on the wire: the renderer listener (UpdateSettingsCard.tsx) reads
+ *  speedBytesPerSec and divides it, so a snake_case payload rendered the
+ *  literal string "NaN MB/s".
+ */
+export type DownloadProgressPayload = {
+	/**  Number of bytes received so far. */
+	receivedBytes: number,
+	/**  Total expected file size in bytes. */
+	totalBytes: number,
+	/**  Percentage downloaded (0.0 to 100.0). */
+	percentage: number | null,
+	/**  Instantaneous speed in bytes per second. */
+	speedBytesPerSec: number,
+	/**  Estimated time to completion in seconds. */
+	etaSeconds: number,
+};
+
 /**  Result of a card-present sale/refund/void/inquiry. */
 export type EdcResultDto = EdcResultDto_Serialize | EdcResultDto_Deserialize;
 
@@ -5606,8 +5627,9 @@ export type EnqueueOfflineArgs_Deserialize = {
 	/**  JSON-serialized payload for the action. */
 	payload: string,
 	/**
-	 *  Optional tenant / store ID (OFF-09). Defaults to "default" for
-	 *  single-store deployments.
+	 *  Tenant / store ID (OFF-09), retained on the wire for compatibility
+	 *  but IGNORED: the staged tenant is always "default", and a caller
+	 *  must not file queue work under another tenant.
 	 */
 	tenantId?: string | null,
 	/**  Optional sync priority tier (OFF-09): "critical" | "normal" | "low". */
@@ -5621,8 +5643,9 @@ export type EnqueueOfflineArgs_Serialize = {
 	/**  JSON-serialized payload for the action. */
 	payload: string,
 	/**
-	 *  Optional tenant / store ID (OFF-09). Defaults to "default" for
-	 *  single-store deployments.
+	 *  Tenant / store ID (OFF-09), retained on the wire for compatibility
+	 *  but IGNORED: the staged tenant is always "default", and a caller
+	 *  must not file queue work under another tenant.
 	 */
 	tenantId: string | null,
 	/**  Optional sync priority tier (OFF-09): "critical" | "normal" | "low". */
@@ -8359,7 +8382,12 @@ export type OpenShiftScopedArgs = OpenShiftScopedArgs_Serialize | OpenShiftScope
 
 /**  Args for `open_shift_scoped` — without `user_id`. */
 export type OpenShiftScopedArgs_Deserialize = {
-	/**  ID of the associated terminal. */
+	/**
+	 *  Legacy wire field, IGNORED: the shift is attributed to the
+	 *  session's terminal, never a caller-claimed one (the same rule
+	 *  sales and inventory shifts already apply). Kept so existing
+	 *  clients keep deserializing.
+	 */
 	terminalId?: string | null,
 	/**  Opening Balance Minor. */
 	openingBalanceMinor: number,
@@ -8367,7 +8395,12 @@ export type OpenShiftScopedArgs_Deserialize = {
 
 /**  Args for `open_shift_scoped` — without `user_id`. */
 export type OpenShiftScopedArgs_Serialize = {
-	/**  ID of the associated terminal. */
+	/**
+	 *  Legacy wire field, IGNORED: the shift is attributed to the
+	 *  session's terminal, never a caller-claimed one (the same rule
+	 *  sales and inventory shifts already apply). Kept so existing
+	 *  clients keep deserializing.
+	 */
 	terminalId: string | null,
 	/**  Opening Balance Minor. */
 	openingBalanceMinor: number,
@@ -8692,6 +8725,45 @@ export type PoLineInput = {
 	qty: number,
 	/**  Unit Cost Minor. */
 	unit_cost_minor: number,
+};
+
+/**
+ *  Result of preparing an update (after pre-update backup).
+ * 
+ *  camelCase on the wire, matching ui/src/api/updater.ts.
+ */
+export type PrepareUpdateResult = PrepareUpdateResult_Serialize | PrepareUpdateResult_Deserialize;
+
+/**
+ *  Result of preparing an update (after pre-update backup).
+ * 
+ *  camelCase on the wire, matching ui/src/api/updater.ts.
+ */
+export type PrepareUpdateResult_Deserialize = {
+	/**  Whether preparation and backup succeeded. */
+	ready: boolean,
+	/**  Local filesystem path to the verified APK. */
+	apkPath: string,
+	/**  Path to the pre-update SQLite backup snapshot. */
+	backupPath?: string | null,
+	/**  Version string before applying update. */
+	previousVersion: string,
+};
+
+/**
+ *  Result of preparing an update (after pre-update backup).
+ * 
+ *  camelCase on the wire, matching ui/src/api/updater.ts.
+ */
+export type PrepareUpdateResult_Serialize = {
+	/**  Whether preparation and backup succeeded. */
+	ready: boolean,
+	/**  Local filesystem path to the verified APK. */
+	apkPath: string,
+	/**  Path to the pre-update SQLite backup snapshot. */
+	backupPath: string | null,
+	/**  Version string before applying update. */
+	previousVersion: string,
 };
 
 /**  One cart line for the lines-based promotion preview. */
@@ -13533,6 +13605,134 @@ export type UpdateCategoryArgs = {
 export type UpdateCategoryResult = {
 	/**  Unique identifier. */
 	id: string,
+};
+
+/**
+ *  Result returned to frontend upon update check.
+ * 
+ *  camelCase on the wire, because this struct exists only to be handed to the
+ *  renderer and ui/src/api/updater.ts types the answer that way. It used to
+ *  serialise snake_case while the TypeScript declared camelCase, so the tablet
+ *  card read undefined for every field: the check reported "Your application
+ *  is up to date." with an update published, and the download button had no URL.
+ *  updater_tests.rs pins the keys now.
+ * 
+ *  The field NAMES also moved to meet the UI (notes -> release_notes,
+ *  size_bytes -> file_size_bytes, target_platform -> abi_matched) rather than
+ *  making the renderer learn a second vocabulary for the same three facts.
+ */
+export type UpdateCheckResult = UpdateCheckResult_Serialize | UpdateCheckResult_Deserialize;
+
+/**
+ *  Result returned to frontend upon update check.
+ * 
+ *  camelCase on the wire, because this struct exists only to be handed to the
+ *  renderer and ui/src/api/updater.ts types the answer that way. It used to
+ *  serialise snake_case while the TypeScript declared camelCase, so the tablet
+ *  card read undefined for every field: the check reported "Your application
+ *  is up to date." with an update published, and the download button had no URL.
+ *  updater_tests.rs pins the keys now.
+ * 
+ *  The field NAMES also moved to meet the UI (notes -> release_notes,
+ *  size_bytes -> file_size_bytes, target_platform -> abi_matched) rather than
+ *  making the renderer learn a second vocabulary for the same three facts.
+ */
+export type UpdateCheckResult_Deserialize = {
+	/**  Whether a strictly newer version is available. */
+	updateAvailable: boolean,
+	/**  Current running app version. */
+	currentVersion: string,
+	/**  Latest version reported by the remote manifest. */
+	latestVersion: string,
+	/**  Remote release date. */
+	releaseDate?: string | null,
+	/**  Remote changelog and release notes. */
+	releaseNotes?: string | null,
+	/**  Download URL for the resolved device ABI. */
+	downloadUrl?: string | null,
+	/**  Size of the APK binary in bytes. */
+	fileSizeBytes?: number | null,
+	/**  Expected SHA-256 digest of the APK. */
+	sha256?: string | null,
+	/**  Matched platform key (e.g. "android-arm64-v8a"). */
+	abiMatched?: string | null,
+	/**  Minimum version the release still supports, echoed from the manifest. */
+	minSupportedVersion?: string | null,
+	/**
+	 *  True when the running build is BELOW `min_supported_version`.
+	 * 
+	 *  This is the manifest's force-upgrade signal, and it was dead: the
+	 *  generator emitted the field, `mergeManifest` kept the lowest value across
+	 *  fragments, and this struct parsed it into `min_supported_version` — and
+	 *  then nothing read it. A tablet below the floor was told "up to date" like
+	 *  any other, so a release that genuinely needed a reinstall could not say so.
+	 *  It is computed here rather than in the renderer so the two shells (and the
+	 *  dev-mock) cannot disagree about it.
+	 */
+	belowMinSupported: boolean,
+	/**
+	 *  True when a newer release exists but carries no asset for this device's
+	 *  ABI — so there is nothing installable here, and "up to date" would be
+	 *  false. Distinct from `update_available: false`, which most often means
+	 *  the running build IS current.
+	 */
+	releaseWithoutAsset: boolean,
+};
+
+/**
+ *  Result returned to frontend upon update check.
+ * 
+ *  camelCase on the wire, because this struct exists only to be handed to the
+ *  renderer and ui/src/api/updater.ts types the answer that way. It used to
+ *  serialise snake_case while the TypeScript declared camelCase, so the tablet
+ *  card read undefined for every field: the check reported "Your application
+ *  is up to date." with an update published, and the download button had no URL.
+ *  updater_tests.rs pins the keys now.
+ * 
+ *  The field NAMES also moved to meet the UI (notes -> release_notes,
+ *  size_bytes -> file_size_bytes, target_platform -> abi_matched) rather than
+ *  making the renderer learn a second vocabulary for the same three facts.
+ */
+export type UpdateCheckResult_Serialize = {
+	/**  Whether a strictly newer version is available. */
+	updateAvailable: boolean,
+	/**  Current running app version. */
+	currentVersion: string,
+	/**  Latest version reported by the remote manifest. */
+	latestVersion: string,
+	/**  Remote release date. */
+	releaseDate: string | null,
+	/**  Remote changelog and release notes. */
+	releaseNotes: string | null,
+	/**  Download URL for the resolved device ABI. */
+	downloadUrl: string | null,
+	/**  Size of the APK binary in bytes. */
+	fileSizeBytes: number | null,
+	/**  Expected SHA-256 digest of the APK. */
+	sha256: string | null,
+	/**  Matched platform key (e.g. "android-arm64-v8a"). */
+	abiMatched: string | null,
+	/**  Minimum version the release still supports, echoed from the manifest. */
+	minSupportedVersion: string | null,
+	/**
+	 *  True when the running build is BELOW `min_supported_version`.
+	 * 
+	 *  This is the manifest's force-upgrade signal, and it was dead: the
+	 *  generator emitted the field, `mergeManifest` kept the lowest value across
+	 *  fragments, and this struct parsed it into `min_supported_version` — and
+	 *  then nothing read it. A tablet below the floor was told "up to date" like
+	 *  any other, so a release that genuinely needed a reinstall could not say so.
+	 *  It is computed here rather than in the renderer so the two shells (and the
+	 *  dev-mock) cannot disagree about it.
+	 */
+	belowMinSupported: boolean,
+	/**
+	 *  True when a newer release exists but carries no asset for this device's
+	 *  ABI — so there is nothing installable here, and "up to date" would be
+	 *  false. Distinct from `update_available: false`, which most often means
+	 *  the running build IS current.
+	 */
+	releaseWithoutAsset: boolean,
 };
 
 /**  Arguments for updating a stock-count line. */

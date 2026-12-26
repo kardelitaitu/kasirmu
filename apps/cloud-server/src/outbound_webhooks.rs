@@ -82,7 +82,6 @@ pub struct WebhookEndpoint {
 
 /// One row decoded from `webhook_endpoints` (secret included — internal
 /// fan-out use only; never serialize this shape).
-#[derive(Debug)]
 struct EndpointRow {
     id: String,
     tenant_id: String,
@@ -92,6 +91,22 @@ struct EndpointRow {
     active: bool,
     created_at: String,
     updated_at: String,
+}
+
+/// Redacted: secret-named fields never print (check-secret-debug gate).
+impl std::fmt::Debug for EndpointRow {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EndpointRow")
+            .field("id", &self.id)
+            .field("tenant_id", &self.tenant_id)
+            .field("url", &self.url)
+            .field("secret", &"<redacted>")
+            .field("events", &self.events)
+            .field("active", &self.active)
+            .field("created_at", &self.created_at)
+            .field("updated_at", &self.updated_at)
+            .finish()
+    }
 }
 
 impl EndpointRow {
@@ -777,29 +792,52 @@ fn is_public_v6(ip: Ipv6Addr) -> bool {
         return false;
     }
     let s = ip.segments();
-    if (s[0] & 0xfe00) == 0xfc00 {
-        return false; // fc00::/7 unique local
+    if v6_non_public_prefix(&s) {
+        return false;
     }
-    if (s[0] & 0xffc0) == 0xfe80 {
-        return false; // fe80::/10 link-local
-    }
-    if (s[0] & 0xff00) == 0xff00 {
-        return false; // ff00::/8 multicast
-    }
-    if s[0] == 0x2001 && s[1] == 0x0db8 {
-        return false; // 2001:db8::/32 documentation
-    }
-    // 2002::/16 6to4: the IPv4 target sits in bits 16..48.
-    if s[0] == 0x2002 {
-        let v4 = Ipv4Addr::new((s[1] >> 8) as u8, s[1] as u8, (s[2] >> 8) as u8, s[2] as u8);
-        return is_public_v4(v4);
-    }
-    // 64:ff9b::/96 NAT64: the IPv4 target sits in the last 32 bits.
-    if s[0] == 0x0064 && s[1] == 0xff9b && s[2] == 0 && s[3] == 0 && s[4] == 0 && s[5] == 0 {
-        let v4 = Ipv4Addr::new((s[6] >> 8) as u8, s[6] as u8, (s[7] >> 8) as u8, s[7] as u8);
+    if let Some(v4) = v6_embedded_v4(&s) {
         return is_public_v4(v4);
     }
     true
+}
+
+/// Prefixes that are never a public webhook destination: ULA, link-local,
+/// multicast, documentation, local-use NAT64, IPv4-compatible, Teredo.
+fn v6_non_public_prefix(s: &[u16; 8]) -> bool {
+    (s[0] & 0xfe00) == 0xfc00 // fc00::/7 unique local
+        || (s[0] & 0xffc0) == 0xfe80 // fe80::/10 link-local
+        || (s[0] & 0xff00) == 0xff00 // ff00::/8 multicast
+        || (s[0] == 0x2001 && s[1] == 0x0db8) // 2001:db8::/32 documentation
+        // 64:ff9b:1::/48 local-use NAT64 (RFC 8215): embedding format
+        // depends on the translator, so no address in it can be vetted.
+        || (s[0] == 0x0064 && s[1] == 0xff9b && s[2] == 1)
+        // ::/96 deprecated IPv4-compatible range.
+        || (s[0] == 0 && s[1] == 0 && s[2] == 0 && s[3] == 0 && s[4] == 0 && s[5] == 0)
+        // Teredo 2001:0000::/32 tunnelling prefix.
+        || (s[0] == 0x2001 && s[1] == 0)
+}
+
+/// Transition prefixes carrying an embedded IPv4 target: 6to4
+/// (2002::/16, target in bits 16..48) and NAT64 (64:ff9b::/96, target
+/// in the last 32 bits).
+fn v6_embedded_v4(s: &[u16; 8]) -> Option<Ipv4Addr> {
+    if s[0] == 0x2002 {
+        return Some(Ipv4Addr::new(
+            (s[1] >> 8) as u8,
+            s[1] as u8,
+            (s[2] >> 8) as u8,
+            s[2] as u8,
+        ));
+    }
+    if s[0] == 0x0064 && s[1] == 0xff9b && s[2] == 0 && s[3] == 0 && s[4] == 0 && s[5] == 0 {
+        return Some(Ipv4Addr::new(
+            (s[6] >> 8) as u8,
+            s[6] as u8,
+            (s[7] >> 8) as u8,
+            s[7] as u8,
+        ));
+    }
+    None
 }
 
 /// True when host is an IP literal (no DNS involved, so nothing to pin).

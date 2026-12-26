@@ -990,7 +990,7 @@ fn prune_period_prefix_cannot_keep_a_longer_period_by_accident() {
     record_recipient_delivered(&store, "2026-W50", "owner@example.com").unwrap();
 
     assert_eq!(prune_stale_deliveries(&store, "2026-12-2").unwrap(), 2);
-    assert!(store.keys().is_empty());
+    assert_eq!(store.keys(), [] as [std::string::String; 0]);
 }
 
 #[test]

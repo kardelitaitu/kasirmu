@@ -94,7 +94,7 @@ export const analyticsHandlers: Record<string, MockHandler> = {
   // serde (the scoped one being the path the UI actually drives).
   'get_over_quota_report': getMockOverQuotaReport,
   'get_over_quota_report_scoped': getMockOverQuotaReport,
-  'get_report_schedule': () => ({
+  'get_report_schedule_scoped': () => ({
     enabled: false,
     cadence: 'daily',
     report_types: ['daily_revenue', 'top_products'],

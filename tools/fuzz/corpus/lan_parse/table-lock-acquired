@@ -1,0 +1,1 @@
+{"type":"table.lock_acquired","table_id":"t1","terminal_id":"term-1","lease_ttl_ms":30000,"acquired_at":"2026-12-26T00:00:00Z"}

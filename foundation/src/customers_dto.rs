@@ -57,21 +57,6 @@ pub struct CreateCustomerScopedArgs {
     pub notes: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
-/// Createcustomerargs.
-pub struct CreateCustomerArgs {
-    /// ID of the associated user.
-    pub user_id: String,
-    /// Display name.
-    pub name: String,
-    /// Email address.
-    pub email: Option<String>,
-    /// Phone number.
-    pub phone: Option<String>,
-    /// Notes.
-    pub notes: Option<String>,
-}
-
 /// Arguments for updating a customer in the session's store.
 #[derive(Debug, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
@@ -86,32 +71,6 @@ pub struct UpdateCustomerScopedArgs {
     pub phone: Option<String>,
     /// Notes.
     pub notes: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
-/// Updatecustomerargs.
-pub struct UpdateCustomerArgs {
-    /// ID of the associated user.
-    pub user_id: String,
-    /// Unique identifier.
-    pub id: String,
-    /// Display name.
-    pub name: String,
-    /// Email address.
-    pub email: Option<String>,
-    /// Phone number.
-    pub phone: Option<String>,
-    /// Notes.
-    pub notes: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
-/// Deletecustomerargs.
-pub struct DeleteCustomerArgs {
-    /// ID of the associated user.
-    pub user_id: String,
-    /// Unique identifier.
-    pub id: String,
 }
 
 /// Bounded page of search results (CUST-06) — server-side query with an

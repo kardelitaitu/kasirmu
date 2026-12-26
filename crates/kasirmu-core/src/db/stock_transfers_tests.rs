@@ -1349,7 +1349,13 @@ fn receive_with_a_bogus_line_rolls_back_the_valid_credit() {
             ],
         )
         .unwrap_err();
-    assert!(matches!(err, CoreError::Db(_)), "got {err:?}");
+    // A bogus line id is a client addressing error: NotFound naming the
+    // line, not a raw Db query-returned-no-rows fault (stk18d).
+    assert!(
+        matches!(&err, CoreError::NotFound { entity, id }
+            if *entity == "stock_transfer_line" && id == "no-such-line"),
+        "got {err:?}"
+    );
     assert_eq!(
         store(&conn).get_transfer(&t.id).unwrap().unwrap().status,
         "in_transit"

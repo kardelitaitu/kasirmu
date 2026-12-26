@@ -9,7 +9,8 @@ echo   (serving the prototypes/ folder - single source)
 echo ============================================
 echo.
 
-REM ---- 1. Local python server (port 8765, all interfaces) ----
+REM ---- 1. Local python server (port 8765, loopback only; the tunnel
+REM ---- below is the only way in, so the LAN gets no directory listing) ----
 where python >nul 2>nul
 if errorlevel 1 (
     echo [ERROR] Python not found on PATH.
@@ -17,7 +18,7 @@ if errorlevel 1 (
     exit /b 1
 )
 echo [1/2] Starting local server on port 8765 ...
-start "KDS local server" /min cmd /c "python -m http.server 8765 --bind 0.0.0.0"
+start "KDS local server" /min cmd /c "python -m http.server 8765 --bind 127.0.0.1"
 REM If port 8765 is already in use, the existing server keeps serving - fine.
 
 REM ---- 2. Cloudflare tunnel ----

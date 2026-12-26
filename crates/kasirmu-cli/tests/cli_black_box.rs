@@ -954,7 +954,7 @@ fn migrate_check_never_creates_the_file_it_inspects() {
         &["--db", missing.to_str().unwrap(), "migrate", "--check"],
     );
     assert_eq!(code(&out), 1, "stderr: {}", stderr(&out));
-    assert!(out.stdout.is_empty());
+    assert_eq!(out.stdout, [] as [u8; 0]);
     assert!(
         stderr(&out).contains("no database"),
         "stderr: {}",
@@ -1328,7 +1328,7 @@ fn quiet_suppresses_progress_on_maintenance_lanes() {
     assert_eq!(code(&init), 0, "stderr: {}", stderr(&init));
     assert!(!stderr(&init).contains("seeding database with preset"));
     assert!(!stderr(&init).contains("seeding currencies"));
-    assert!(stderr(&init).contains("default admin PIN"));
+    assert!(stderr(&init).contains("one-time admin PIN"));
     assert!(stderr(&init).contains("database initialised successfully"));
 
     let backup_path = std::path::Path::new(&store.db).with_file_name("quiet-backup.db");

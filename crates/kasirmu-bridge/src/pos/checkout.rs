@@ -493,8 +493,7 @@ pub async fn complete_sale_with_resolved_shortfalls_scoped(
     };
     let deduction_instance_id = stock_target_instance_ids
         .first()
-        .map(String::as_str)
-        .unwrap_or(&session.instance_id);
+        .map_or(session.instance_id.as_str(), String::as_str);
     let conn = ctx
         .db_manager
         .open_store(&session.store_id)
@@ -566,6 +565,14 @@ pub async fn complete_sale_with_resolved_shortfalls_scoped(
     // held and checked after releasing it, as in add_line — the check
     // reads the global database and awaiting it under the store guard
     // makes the future non-Send.
+    // No lines is not a sale: without this the reconstruction minted
+    // a zero-total sale (and a receipt number) for an empty basket,
+    // where the preview door refuses an empty cart outright.
+    if args.lines.is_empty() {
+        return Err(BridgeError::Invalid(
+            "lines must not be empty: a sale needs at least one line".into(),
+        ));
+    }
     let needs_override = {
         let db = conn
             .lock()
@@ -573,13 +580,31 @@ pub async fn complete_sale_with_resolved_shortfalls_scoped(
         let store = Store::new(&db);
         let mut needs_override = false;
         for line_data in &args.lines {
+            // The reconstruction is caller-supplied, so it takes the
+            // same line guards add_line applies at creation: a blank
+            // SKU must refuse here instead of panicking in `Sku::new`
+            // below (the F08 shape), and a negative unit price must
+            // refuse as Invalid at the door instead of reaching core
+            // as a negative line total beside a catalog line.
+            if line_data.sku.trim().is_empty() {
+                return Err(BridgeError::Invalid("sku must not be empty".into()));
+            }
             let unit_price = shortfall_line_unit_price(line_data, currency)?;
+            if unit_price.minor_units < 0 {
+                return Err(BridgeError::Invalid(format!(
+                    "unit price must be >= 0, got {}",
+                    unit_price.minor_units
+                )));
+            }
             if let Some(catalog) = catalog_unit_price(&store, &line_data.sku)?
                 && (catalog.currency != unit_price.currency
                     || catalog.minor_units != unit_price.minor_units)
             {
+                // No break: the scan is also the line-guard pass
+                // above, so stopping at the first off-catalog line
+                // would let a later blank SKU panic in Sku::new and
+                // a later negative price reach core unrefused.
                 needs_override = true;
-                break;
             }
         }
         needs_override
@@ -690,6 +715,16 @@ pub async fn complete_sale_with_resolved_shortfalls_scoped(
     sale.tender_rate_millionths = args.tender_rate_millionths;
     sale.tip_minor = args.tip_minor.unwrap_or(0);
     sale.service_charge_minor = args.service_charge_minor.unwrap_or(0);
+    // The serial capture the cashier made crosses this door too: the
+    // main door stamps it onto the matching sale line, and dropping
+    // it here lost the serial for every shortfall-resolved sale.
+    if let Some(ref serial_numbers) = args.serial_numbers {
+        for sn in serial_numbers {
+            if let Some(line) = sale.lines.iter_mut().find(|l| l.sku == sn.sku) {
+                line.serial_number = Some(sn.serial.clone());
+            }
+        }
+    }
 
     let sale_id = sale.id.clone();
 
@@ -734,7 +769,11 @@ pub async fn complete_sale_with_resolved_shortfalls_scoped(
             chrono::Utc::now(),
         )?;
 
-        let mut splits = if let Some(ref splits) = args.payment_splits {
+        let mut splits = if let Some(splits) = args
+            .payment_splits
+            .as_ref()
+            .filter(|splits| !splits.is_empty())
+        {
             splits.clone()
         } else {
             vec![PaymentSplitArg {
@@ -857,8 +896,7 @@ pub async fn complete_sale_scoped(
     };
     let deduction_instance_id = stock_target_instance_ids
         .first()
-        .map(String::as_str)
-        .unwrap_or(&session.instance_id);
+        .map_or(session.instance_id.as_str(), String::as_str);
     let conn = ctx
         .db_manager
         .open_store(&session.store_id)
@@ -942,6 +980,15 @@ pub async fn complete_sale_scoped(
         let cart = store
             .load_active_cart(&args.cart_id)?
             .ok_or_else(|| BridgeError::Invalid(format!("cart not found: {}", args.cart_id)))?;
+        // An empty cart is not a sale: settling one minted a
+        // zero-total sale and consumed a receipt number. Refuse
+        // BEFORE deleting, so the cashier keeps the cart to ring
+        // into instead of losing it to the refusal.
+        if cart.line_count() == 0 {
+            return Err(BridgeError::Invalid(
+                "cart is empty: a sale needs at least one line".into(),
+            ));
+        }
         store.delete_active_cart(&args.cart_id)?;
         cart // db lock dropped here
     };
@@ -1074,7 +1121,11 @@ pub async fn complete_sale_scoped(
             chrono::Utc::now(),
         )?;
 
-        let mut splits = if let Some(ref splits) = args.payment_splits {
+        let mut splits = if let Some(splits) = args
+            .payment_splits
+            .as_ref()
+            .filter(|splits| !splits.is_empty())
+        {
             let mut s = splits.clone();
             for split in &mut s {
                 split.method = split.method.to_ascii_lowercase();
@@ -1191,7 +1242,7 @@ pub async fn complete_sale_scoped(
             sale_id: sale_id.clone(),
             store_id: Some(session.store_id.clone()),
             line_items,
-            total_minor: total.map(|m| m.minor_units).unwrap_or(0),
+            total_minor: total.map_or(0, |m| m.minor_units),
             currency: String::from_utf8_lossy(&sale.currency.0).into_owned(),
             customer_id: args.customer_id.clone(),
         };

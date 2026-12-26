@@ -2,7 +2,9 @@
 
 use std::io::Write;
 
-use super::{run_image_gc_cycle, run_image_gc_cycle_pg};
+use super::{
+    run_image_gc_cycle, run_image_gc_cycle_pg, start_image_gc_loop, start_image_gc_loop_pg,
+};
 
 /// Helper: seed an image_refs row with a given refcount and age.
 fn seed_ref(
@@ -362,4 +364,356 @@ async fn pg_gc_cycle_keeps_shared_files_and_reclaims_lone_orphans() {
         0,
         "an orphan with no file left is swept without failing the cycle"
     );
+}
+
+// ── Loop entry points and fail-closed arms ───────────────────────────
+// The cycle bodies above were exercised directly, but the two
+// `start_*_loop` entry points main() actually calls were not: a wiring
+// slip that waited for the first hourly tick (or never spawned) would
+// leave orphaned files accumulating for an hour after every deploy
+// while every cycle test stayed green. The refusal arms below are the
+// other half: a cycle that cannot read its spine must delete NOTHING,
+// on either backend, for every distinct failure point.
+
+/// Poll `cond` until it holds or ~15s pass; returns the final value.
+/// The loop tests assert an effect of a spawned task, so they must wait
+/// for it rather than sleep a fixed guess.
+async fn wait_until(mut cond: impl FnMut() -> bool) -> bool {
+    for _ in 0..150 {
+        if cond() {
+            return true;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    cond()
+}
+
+/// The SQLite loop must run a cycle immediately on start, not after the
+/// first hourly tick: an orphan already past grace at boot is reclaimed
+/// within seconds of `start_image_gc_loop` returning.
+#[tokio::test]
+async fn gc_loop_runs_a_cycle_immediately_on_start() {
+    let scratch = kasirmu_test_support::ScratchDir::new("oz-gc-loop");
+    let dir = scratch.path().to_path_buf();
+    std::fs::create_dir_all(&dir).unwrap();
+    let hash = "2222222222222222";
+    let file_path = dir.join(format!("{hash}.webp"));
+    std::fs::write(&file_path, b"orphan from before the restart").unwrap();
+
+    let conn = kasirmu_core::migrations::fresh_db();
+    seed_ref(&conn, "tenant-a", hash, 0, 90_000);
+    let db = std::sync::Arc::new(tokio::sync::Mutex::new(conn));
+
+    start_image_gc_loop(db.clone(), dir.clone());
+
+    assert!(
+        wait_until(|| !file_path.exists()).await,
+        "the loop's immediate first cycle must reclaim a boot-time orphan, \
+         not wait for the hourly tick"
+    );
+    let conn = db.lock().await;
+    let rows: i64 = conn
+        .query_row("SELECT COUNT(*) FROM image_refs", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(rows, 0, "the orphaned row is swept by the first cycle");
+}
+
+/// Tenant listing succeeds but the per-tenant sweep itself fails (here
+/// `image_refs` is a view: readable, not deletable). The cycle must keep
+/// every file — a failed sweep proves nothing about which files are
+/// still needed — and return normally so the daemon task survives.
+#[tokio::test]
+async fn gc_cycle_keeps_files_when_the_sweep_itself_fails() {
+    let scratch = kasirmu_test_support::ScratchDir::new("oz-gc-view");
+    let dir = scratch.path().to_path_buf();
+    std::fs::create_dir_all(&dir).unwrap();
+    let file_path = dir.join("3333333333333333.webp");
+    std::fs::write(&file_path, b"must survive a failing sweep").unwrap();
+
+    let conn = kasirmu_core::migrations::fresh_db();
+    conn.execute_batch(
+        "DROP TABLE image_refs;
+         CREATE VIEW image_refs AS
+           SELECT 'tenant-a' AS tenant_id, '3333333333333333' AS hash,
+                  0 AS refcount, 100 AS bytes,
+                  '2000-01-01T00:00:00.000Z' AS updated_at;",
+    )
+    .unwrap();
+    let db = std::sync::Arc::new(tokio::sync::Mutex::new(conn));
+
+    run_image_gc_cycle(&db, &dir).await;
+
+    assert!(
+        file_path.exists(),
+        "a sweep that errored must not delete the file it failed to judge"
+    );
+}
+
+/// A pool whose every checkout fails fast: nothing listens on port 1
+/// (same construction as main_tests::unreachable_pg_pool).
+fn unreachable_pg_pool() -> deadpool_postgres::Pool {
+    use std::str::FromStr;
+    let config =
+        tokio_postgres::Config::from_str("postgres://postgres:postgres@127.0.0.1:1/postgres")
+            .expect("valid unreachable URL");
+    let manager = deadpool_postgres::Manager::new(config, tokio_postgres::NoTls);
+    deadpool_postgres::Pool::builder(manager)
+        .max_size(1)
+        .runtime(deadpool_postgres::Runtime::Tokio1)
+        .wait_timeout(Some(std::time::Duration::from_secs(2)))
+        .create_timeout(Some(std::time::Duration::from_secs(2)))
+        .build()
+        .expect("unreachable pool build")
+}
+
+/// The PG cycle with no reachable database skips the cycle and deletes
+/// nothing, instead of panicking the daemon task or treating the
+/// failure as an empty spine.
+#[tokio::test]
+async fn pg_gc_cycle_with_unreachable_pool_deletes_nothing() {
+    let scratch = kasirmu_test_support::ScratchDir::new("oz-gc-pg-down");
+    let dir = scratch.path().to_path_buf();
+    std::fs::create_dir_all(&dir).unwrap();
+    let file_path = dir.join("4444444444444444.webp");
+    std::fs::write(&file_path, b"must survive a database outage").unwrap();
+
+    run_image_gc_cycle_pg(&unreachable_pg_pool(), &dir).await;
+
+    assert!(
+        file_path.exists(),
+        "no database means no sweep: the file must be left alone"
+    );
+}
+
+/// The Postgres loop likewise runs a cycle immediately on start.
+#[cfg_attr(not(feature = "pg-tests"), ignore)]
+#[tokio::test]
+async fn pg_gc_loop_runs_a_cycle_immediately_on_start() {
+    let Some(pool) = pg_pool().await else { return };
+    let pid = std::process::id();
+    let tenant = format!("tenant-gc-loop-{pid}");
+    let hash = format!("gcloop{pid}");
+    let scratch = kasirmu_test_support::ScratchDir::new("oz-gc-pg-loop");
+    let dir = scratch.path().to_path_buf();
+    std::fs::create_dir_all(&dir).unwrap();
+    let file_path = dir.join(format!("{hash}.webp"));
+    std::fs::write(&file_path, b"orphan from before the restart").unwrap();
+    seed_ref_pg(&pool, &tenant, &hash, 0, "2000-01-01T00:00:00.000Z").await;
+
+    start_image_gc_loop_pg(pool.clone(), dir.clone());
+
+    assert!(
+        wait_until(|| !file_path.exists()).await,
+        "the PG loop's immediate first cycle must reclaim a boot-time orphan"
+    );
+    assert_eq!(ref_rows_pg(&pool, &tenant, &hash).await, 0);
+}
+
+/// Create a process-unique throwaway database (mirrors prune_tests.rs)
+/// for the refusal tests that must mutate schema/roles without touching
+/// the shared test database other PG tests sweep in parallel.
+async fn throwaway_pg_db(prefix: &str) -> Option<(String, String, deadpool_postgres::Pool)> {
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
+        .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
+    let admin_pool = match crate::db::DbPool::connect_postgres(&url, false, 4, false).await {
+        Ok(crate::db::DbPool::Postgres(p)) => p,
+        Ok(_) => unreachable!("connect_postgres with a postgres:// URL returns Postgres"),
+        Err(e) => {
+            eprintln!("PG test skipped: {e}");
+            #[cfg(not(feature = "pg-tests"))]
+            return None;
+            #[cfg(feature = "pg-tests")]
+            panic!("PG test enabled but the resource is unreachable - see the skip message above");
+        }
+    };
+    let admin = admin_pool.get().await.expect("admin client");
+    let db_name = format!("{prefix}_{}", std::process::id());
+    admin
+        .batch_execute(&format!("DROP DATABASE IF EXISTS {db_name} WITH (FORCE);"))
+        .await
+        .expect("drop stale throwaway database");
+    if let Err(e) = admin
+        .execute(&format!("CREATE DATABASE {db_name}"), &[])
+        .await
+    {
+        eprintln!("PG test skipped: cannot CREATE DATABASE ({e})");
+        #[cfg(not(feature = "pg-tests"))]
+        return None;
+        #[cfg(feature = "pg-tests")]
+        panic!("PG test enabled but the resource is unreachable - see the skip message above");
+    }
+    let (base, query) = match url.split_once('?') {
+        Some((b, q)) => (b, Some(q)),
+        None => (url.as_str(), None),
+    };
+    let (head, _old_db) = base
+        .rsplit_once('/')
+        .expect("URL must have a database path");
+    let db_url = match query {
+        Some(q) => format!("{head}/{db_name}?{q}"),
+        None => format!("{head}/{db_name}"),
+    };
+    Some((db_url, db_name, admin_pool))
+}
+
+async fn schema_pool(db_url: &str) -> deadpool_postgres::Pool {
+    match crate::db::DbPool::connect_postgres(db_url, false, 4, true).await {
+        Ok(crate::db::DbPool::Postgres(p)) => p,
+        Ok(_) => unreachable!("connect_postgres with a postgres:// URL returns Postgres"),
+        Err(e) => panic!("throwaway schema pool: {e}"),
+    }
+}
+
+async fn drop_throwaway(admin_pool: &deadpool_postgres::Pool, db_name: &str) {
+    let admin = admin_pool.get().await.expect("admin client");
+    admin
+        .batch_execute(&format!("DROP DATABASE IF EXISTS {db_name} WITH (FORCE);"))
+        .await
+        .expect("drop throwaway database");
+}
+
+/// **M8 residual, end to end.** Post-cutover the app role is FORCE-RLS
+/// enforced, so its cross-tenant GC reads would see only one tenant and
+/// the IMG-01 guard could answer "nobody needs this file" for a file
+/// another tenant still serves. The cycle must refuse the whole sweep
+/// under such a role — file AND row survive — even though the role
+/// holds SELECT/DELETE grants — and even a permissive policy — that
+/// would let a sweep proceed, so the guard is the only thing standing
+/// between this role and a deletion it cannot judge cross-tenant.
+#[cfg_attr(not(feature = "pg-tests"), ignore)]
+#[tokio::test]
+async fn pg_gc_cycle_refuses_under_a_role_that_cannot_see_all_refs() {
+    let Some((db_url, db_name, admin_pool)) = throwaway_pg_db("cloud_gc_rls").await else {
+        return;
+    };
+    let pool = schema_pool(&db_url).await;
+    let pid = std::process::id();
+    let tenant = format!("tenant-gc-rls-{pid}");
+    let hash = format!("gcrls{pid}");
+    let scratch = kasirmu_test_support::ScratchDir::new("oz-gc-pg-rls");
+    let dir = scratch.path().to_path_buf();
+    std::fs::create_dir_all(&dir).unwrap();
+    let file_path = dir.join(format!("{hash}.webp"));
+    std::fs::write(&file_path, b"a file the restricted sweep must not judge").unwrap();
+    seed_ref_pg(&pool, &tenant, &hash, 0, "2000-01-01T00:00:00.000Z").await;
+
+    let role = format!("oz_gc_restricted_{pid}");
+    {
+        let admin = pool.get().await.unwrap();
+        admin
+            .batch_execute(&format!(
+                "DROP ROLE IF EXISTS {role};
+                 CREATE ROLE {role} LOGIN PASSWORD 'gc-restricted-test';
+                 GRANT CONNECT ON DATABASE {db_name} TO {role};
+                 GRANT USAGE ON SCHEMA public TO {role};
+                 GRANT SELECT, DELETE, UPDATE ON image_refs TO {role};
+                 ALTER TABLE image_refs ENABLE ROW LEVEL SECURITY;
+                 ALTER TABLE image_refs FORCE ROW LEVEL SECURITY;
+                 CREATE POLICY gc_probe_permissive ON image_refs
+                   FOR ALL TO {role} USING (true) WITH CHECK (true);"
+            ))
+            .await
+            .expect("restricted role setup");
+    }
+    // Same host/database, restricted credentials.
+    let (scheme, rest) = db_url.split_once("://").expect("URL scheme");
+    let (_creds, host_db) = rest.rsplit_once('@').expect("URL credentials");
+    let restricted_url = format!("{scheme}://{role}:gc-restricted-test@{host_db}");
+    let restricted =
+        match crate::db::DbPool::connect_postgres(&restricted_url, false, 2, false).await {
+            Ok(crate::db::DbPool::Postgres(p)) => p,
+            Ok(_) => unreachable!("connect_postgres with a postgres:// URL returns Postgres"),
+            Err(e) => panic!("restricted pool: {e}"),
+        };
+
+    run_image_gc_cycle_pg(&restricted, &dir).await;
+
+    assert!(
+        file_path.exists(),
+        "a role that cannot see all of image_refs must not delete files"
+    );
+    assert_eq!(
+        ref_rows_pg(&pool, &tenant, &hash).await,
+        1,
+        "the refused cycle sweeps no rows either"
+    );
+
+    drop(restricted); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    {
+        let admin = pool.get().await.unwrap();
+        admin
+            .batch_execute(&format!(
+                "DROP POLICY IF EXISTS gc_probe_permissive ON image_refs;
+                 ALTER TABLE image_refs NO FORCE ROW LEVEL SECURITY;
+                 REVOKE ALL ON image_refs FROM {role};
+                 REVOKE ALL ON SCHEMA public FROM {role};
+                 REVOKE ALL ON DATABASE {db_name} FROM {role};
+                 DROP ROLE IF EXISTS {role};"
+            ))
+            .await
+            .expect("restricted role cleanup");
+    }
+    drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    drop_throwaway(&admin_pool, &db_name).await;
+}
+
+/// The two PG read failures after the posture check: the tenant listing
+/// failing and the per-tenant sweep failing must each keep every file
+/// and row. Schema is mutated in a throwaway database (renamed columns)
+/// so the failures are real server errors, not mocks.
+#[cfg_attr(not(feature = "pg-tests"), ignore)]
+#[tokio::test]
+async fn pg_gc_cycle_keeps_files_when_tenant_or_sweep_reads_fail() {
+    let Some((db_url, db_name, admin_pool)) = throwaway_pg_db("cloud_gc_err").await else {
+        return;
+    };
+    let pool = schema_pool(&db_url).await;
+    let pid = std::process::id();
+    let tenant = format!("tenant-gc-err-{pid}");
+    let hash = format!("gcerr{pid}");
+    let scratch = kasirmu_test_support::ScratchDir::new("oz-gc-pg-err");
+    let dir = scratch.path().to_path_buf();
+    std::fs::create_dir_all(&dir).unwrap();
+    let file_path = dir.join(format!("{hash}.webp"));
+    std::fs::write(&file_path, b"must survive unreadable spine reads").unwrap();
+    seed_ref_pg(&pool, &tenant, &hash, 0, "2000-01-01T00:00:00.000Z").await;
+
+    // Phase 1: tenant listing cannot run.
+    {
+        let admin = pool.get().await.unwrap();
+        admin
+            .batch_execute("ALTER TABLE image_refs RENAME COLUMN tenant_id TO tenant_id_x;")
+            .await
+            .unwrap();
+    }
+    run_image_gc_cycle_pg(&pool, &dir).await;
+    assert!(
+        file_path.exists(),
+        "a failed tenant listing must delete nothing"
+    );
+    {
+        let admin = pool.get().await.unwrap();
+        admin
+            .batch_execute(
+                "ALTER TABLE image_refs RENAME COLUMN tenant_id_x TO tenant_id;
+                 ALTER TABLE image_refs RENAME COLUMN updated_at TO updated_at_x;",
+            )
+            .await
+            .unwrap();
+    }
+
+    // Phase 2: listing works, the per-tenant sweep cannot run.
+    run_image_gc_cycle_pg(&pool, &dir).await;
+    assert!(
+        file_path.exists(),
+        "a failed per-tenant sweep must delete nothing"
+    );
+    assert_eq!(
+        ref_rows_pg(&pool, &tenant, &hash).await,
+        1,
+        "the orphaned row survives both failed cycles for a later retry"
+    );
+
+    drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    drop_throwaway(&admin_pool, &db_name).await;
 }

@@ -37,7 +37,7 @@
 //! the bridge's shape *is* the desktop's original body, and this shell is the
 //! divergent side of a two-shell fork.
 //!
-//! **One door is ported.** [`list_categories`](crate::commands::categories::list_categories) shares
+//! **One door is ported.** The retired unscoped `list_categories` door shared
 //! [`kasirmu_bridge::categories::run_list_categories`] — §1b.9's "port the query,
 //! keep the door": this door resolves no session, so it is ledger-neutral, and
 //! only the statement moves. The instrument still prints this pair as
@@ -76,20 +76,6 @@ use crate::state::AppState;
 /// `String`) and **neither side carried `#[serde(rename_all)]`**, so the wire
 /// spelling is unchanged. Nothing outside this module names the type.
 pub use kasirmu_bridge::categories::CategoryDto;
-
-/// Fetch all categories, ordered by name.
-///
-/// The query is shared with the bridge rather than duplicated (ADR #49 §1b.9 —
-/// "port the query, keep the door"). This door resolves **no** session, so
-/// delegating its whole body would be ledger-neutral; what moves is the
-/// statement. `run_list_categories` is the same `Store::list_categories` call
-/// and the same `CategoryDto` mapping, and the returned DTO is the same type
-/// this module re-exports, so the wire shape does not move.
-#[command]
-pub async fn list_categories(state: State<'_, AppState>) -> Result<Vec<CategoryDto>, AppError> {
-    let db = state.db.lock().await;
-    kasirmu_bridge::categories::run_list_categories(&db).map_err(AppError::from)
-}
 
 // ── Create category ──────────────────────────────────────────────────
 
@@ -286,6 +272,8 @@ pub async fn list_categories_scoped(
     session_token: String,
     state: State<'_, AppState>,
 ) -> Result<Vec<CategoryDto>, AppError> {
+    let session = state.resolve_session(&session_token)?;
+    require_permission_for_session(&state, &session, permissions::PRODUCTS_READ).await?;
     let (_session, conn_arc) = state.resolve_scope(&session_token)?;
     let db_guard = conn_arc
         .lock()

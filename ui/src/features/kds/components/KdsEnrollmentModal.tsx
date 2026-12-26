@@ -65,6 +65,216 @@ export function addStationToList(
   return [...stations, trimmed];
 }
 
+/** Failure banner shared by the form and error steps. It used to live inside
+ * the `step === 'form'` branch, so entering the error step HID the message
+ * and its Retry button: the operator saw a spinner-shaped dead end with only
+ * "Done", and the retry path was unreachable code. Hoisting it lets both
+ * steps show the same banner. */
+const EnrollmentErrorBanner = ({
+  error,
+  onRetry,
+}: {
+  error: string | null;
+  onRetry: () => void;
+}) => {
+  const { l10n } = useLocalization();
+  if (!error) return null;
+  return (
+    <div className="kds-enrollment-error" role="alert">
+      <span>{error}</span>
+      <button
+        type="button"
+        className="kds-enrollment-retry"
+        onClick={onRetry}
+        data-testid="kds-enrollment-error-retry"
+      >
+        {requiredLocalized(l10n, 'retry')}
+      </button>
+    </div>
+  );
+};
+
+/** Props for the enrollment step body. */
+interface EnrollmentBodyProps {
+  step: EnrollmentStep;
+  name: string;
+  setName: (value: string) => void;
+  stationInput: string;
+  setStationInput: (value: string) => void;
+  stations: string[];
+  error: string | null;
+  nameRef: React.RefObject<HTMLInputElement | null>;
+  addStation: () => void;
+  removeStation: (station: string) => void;
+  handleStationKeyDown: (e: React.KeyboardEvent) => void;
+  onRetry: () => void;
+}
+
+/** The step-specific body: device form, error banner, or generating spinner. */
+const EnrollmentBody = ({
+  step,
+  name,
+  setName,
+  stationInput,
+  setStationInput,
+  stations,
+  error,
+  nameRef,
+  addStation,
+  removeStation,
+  handleStationKeyDown,
+  onRetry,
+}: EnrollmentBodyProps) => {
+  const { l10n } = useLocalization();
+  return (
+    <>
+      {/* Step: Device Form */}
+      {step === 'form' && (
+        <div className="kds-enrollment-body">
+          <div className="kds-enrollment-field">
+            <label
+              className="kds-enrollment-label"
+              htmlFor="kds-enrollment-name"
+            >
+              {requiredLocalized(l10n, 'kds-enrollment-name-label')}
+            </label>
+            <input
+              ref={nameRef}
+              id="kds-enrollment-name"
+              className="kds-enrollment-input"
+              type="text"
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder={requiredLocalized(
+                l10n,
+                'kds-enrollment-name-placeholder',
+              )}
+              aria-label={requiredLocalized(
+                l10n,
+                'kds-enrollment-name-aria',
+              )}
+              data-testid="kds-enrollment-name-input"
+            />
+          </div>
+
+          <div className="kds-enrollment-field">
+            <label className="kds-enrollment-label">
+              {requiredLocalized(l10n, 'kds-enrollment-stations-label')}
+            </label>
+            <div className="kds-enrollment-station-input-wrap">
+              <input
+                className="kds-enrollment-input"
+                type="text"
+                value={stationInput}
+                onChange={(e) => setStationInput(e.target.value)}
+                onKeyDown={handleStationKeyDown}
+                onBlur={addStation}
+                placeholder={requiredLocalized(
+                  l10n,
+                  'kds-enrollment-stations-placeholder',
+                )}
+                aria-label={requiredLocalized(
+                  l10n,
+                  'kds-enrollment-stations-aria',
+                )}
+                data-testid="kds-enrollment-station-input"
+              />
+            </div>
+            {stations.length > 0 && (
+              <ul className="kds-enrollment-station-list">
+                {stations.map((s) => (
+                  <li key={s} className="kds-enrollment-station-tag">
+                    <span>{s}</span>
+                    <button
+                      type="button"
+                      className="kds-enrollment-station-remove"
+                      onClick={() => removeStation(s)}
+                      aria-label={requiredLocalized(
+                        l10n,
+                        'kds-enrollment-station-remove-aria',
+                        { station: s },
+                      )}
+                      data-testid="kds-enrollment-station-remove"
+                    >
+                      &times;
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+            <p className="kds-enrollment-station-hint">
+              {requiredLocalized(l10n, 'kds-enrollment-stations-hint')}
+            </p>
+          </div>
+
+          {/* Error */}
+          <EnrollmentErrorBanner error={error} onRetry={onRetry} />
+        </div>
+      )}
+
+      {/* Step: Error -- the same banner the form step shows. */}
+      {step === 'error' && (
+        <div className="kds-enrollment-body"><EnrollmentErrorBanner error={error} onRetry={onRetry} /></div>
+      )}
+
+      {/* Step: Generating */}
+      {step === 'generating' && (
+        <div className="kds-enrollment-body kds-enrollment-generating">
+          <div className="kds-enrollment-spinner" />
+          <p>{requiredLocalized(l10n, 'kds-enrollment-generating')}</p>
+        </div>
+      )}
+    </>
+  );
+};
+
+/** The step-specific footer actions. */
+const EnrollmentFooter = ({
+  step,
+  name,
+  onClose,
+  handleEnroll,
+}: {
+  step: EnrollmentStep;
+  name: string;
+  onClose: () => void;
+  handleEnroll: () => void;
+}) => {
+  const { l10n } = useLocalization();
+  return (
+    <div className="kds-enrollment-footer">
+        {step === 'form' && (
+          <>
+            <button
+              className="kds-enrollment-cancel"
+              onClick={onClose}
+              data-testid="kds-enrollment-cancel"
+            >
+              {requiredLocalized(l10n, 'kds-enrollment-cancel')}
+            </button>
+            <button
+              className="kds-enrollment-confirm"
+              onClick={handleEnroll}
+              disabled={!name.trim()}
+              data-testid="kds-enrollment-create"
+            >
+              {requiredLocalized(l10n, 'kds-enrollment-create-btn')}
+            </button>
+          </>
+        )}
+        {step === 'error' && (
+          <button
+            className="kds-enrollment-done"
+            onClick={onClose}
+            data-testid="kds-enrollment-done"
+          >
+            {requiredLocalized(l10n, 'kds-enrollment-done')}
+          </button>
+        )}
+    </div>
+  );
+};
+
 export const KdsEnrollmentModal = memo(function KdsEnrollmentModal({
   sessionToken,
   restaurantPosId,
@@ -192,6 +402,11 @@ export const KdsEnrollmentModal = memo(function KdsEnrollmentModal({
     }
   }, [name, stations, sessionToken, restaurantPosId, l10n, onEnrolled, onClose]);
 
+  const handleRetry = useCallback(() => {
+    setError(null);
+    setStep('form');
+  }, []);
+
   const handleBackdropClick = useCallback(
     (e: React.MouseEvent) => {
       if (e.target === e.currentTarget) onClose();
@@ -230,146 +445,26 @@ export const KdsEnrollmentModal = memo(function KdsEnrollmentModal({
           </button>
         </div>
 
-        {/* Step: Device Form */}
-        {step === 'form' && (
-          <div className="kds-enrollment-body">
-            <div className="kds-enrollment-field">
-              <label
-                className="kds-enrollment-label"
-                htmlFor="kds-enrollment-name"
-              >
-                {requiredLocalized(l10n, 'kds-enrollment-name-label')}
-              </label>
-              <input
-                ref={nameRef}
-                id="kds-enrollment-name"
-                className="kds-enrollment-input"
-                type="text"
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                placeholder={requiredLocalized(
-                  l10n,
-                  'kds-enrollment-name-placeholder',
-                )}
-                aria-label={requiredLocalized(
-                  l10n,
-                  'kds-enrollment-name-aria',
-                )}
-                data-testid="kds-enrollment-name-input"
-              />
-            </div>
-
-            <div className="kds-enrollment-field">
-              <label className="kds-enrollment-label">
-                {requiredLocalized(l10n, 'kds-enrollment-stations-label')}
-              </label>
-              <div className="kds-enrollment-station-input-wrap">
-                <input
-                  className="kds-enrollment-input"
-                  type="text"
-                  value={stationInput}
-                  onChange={(e) => setStationInput(e.target.value)}
-                  onKeyDown={handleStationKeyDown}
-                  onBlur={addStation}
-                  placeholder={requiredLocalized(
-                    l10n,
-                    'kds-enrollment-stations-placeholder',
-                  )}
-                  aria-label={requiredLocalized(
-                    l10n,
-                    'kds-enrollment-stations-aria',
-                  )}
-                  data-testid="kds-enrollment-station-input"
-                />
-              </div>
-              {stations.length > 0 && (
-                <ul className="kds-enrollment-station-list">
-                  {stations.map((s) => (
-                    <li key={s} className="kds-enrollment-station-tag">
-                      <span>{s}</span>
-                      <button
-                        type="button"
-                        className="kds-enrollment-station-remove"
-                        onClick={() => removeStation(s)}
-                        aria-label={requiredLocalized(
-                          l10n,
-                          'kds-enrollment-station-remove-aria',
-                          { station: s },
-                        )}
-                        data-testid="kds-enrollment-station-remove"
-                      >
-                        &times;
-                      </button>
-                    </li>
-                  ))}
-                </ul>
-              )}
-              <p className="kds-enrollment-station-hint">
-                {requiredLocalized(l10n, 'kds-enrollment-stations-hint')}
-              </p>
-            </div>
-
-            {/* Error */}
-            {error && (
-              <div className="kds-enrollment-error" role="alert">
-                <span>{error}</span>
-                <button
-                  type="button"
-                  className="kds-enrollment-retry"
-                  onClick={() => {
-                    setError(null);
-                    setStep('form');
-                  }}
-                  data-testid="kds-enrollment-error-retry"
-                >
-                  {requiredLocalized(l10n, 'retry')}
-                </button>
-              </div>
-            )}
-          </div>
-        )}
-
-        {/* Step: Generating */}
-        {step === 'generating' && (
-          <div className="kds-enrollment-body kds-enrollment-generating">
-            <div className="kds-enrollment-spinner" />
-            <p>{requiredLocalized(l10n, 'kds-enrollment-generating')}</p>
-          </div>
-        )}
-
-
-
-        {/* Footer */}
-        <div className="kds-enrollment-footer">
-          {step === 'form' && (
-            <>
-              <button
-                className="kds-enrollment-cancel"
-                onClick={onClose}
-                data-testid="kds-enrollment-cancel"
-              >
-                {requiredLocalized(l10n, 'kds-enrollment-cancel')}
-              </button>
-              <button
-                className="kds-enrollment-confirm"
-                onClick={handleEnroll}
-                disabled={!name.trim()}
-                data-testid="kds-enrollment-create"
-              >
-                {requiredLocalized(l10n, 'kds-enrollment-create-btn')}
-              </button>
-            </>
-          )}
-          {step === 'error' && (
-            <button
-              className="kds-enrollment-done"
-              onClick={onClose}
-              data-testid="kds-enrollment-done"
-            >
-              {requiredLocalized(l10n, 'kds-enrollment-done')}
-            </button>
-          )}
-        </div>
+        <EnrollmentBody
+          step={step}
+          name={name}
+          setName={setName}
+          stationInput={stationInput}
+          setStationInput={setStationInput}
+          stations={stations}
+          error={error}
+          nameRef={nameRef}
+          addStation={addStation}
+          removeStation={removeStation}
+          handleStationKeyDown={handleStationKeyDown}
+          onRetry={handleRetry}
+        />
+        <EnrollmentFooter
+          step={step}
+          name={name}
+          onClose={onClose}
+          handleEnroll={handleEnroll}
+        />
       </div>
     </div>
   );

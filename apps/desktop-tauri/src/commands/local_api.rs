@@ -24,7 +24,7 @@ use std::sync::Arc;
 use rusqlite::Connection;
 use tauri::Manager;
 
-use crate::commands::authz::require_permission_for_session;
+use crate::commands::authz::{require_permission_for_session, require_permission_for_user_scoped};
 use crate::error::AppError;
 use crate::local_api::{self, LocalApiStatus};
 use crate::state::AppState;
@@ -317,6 +317,38 @@ pub async fn local_api_set_port_scoped(
     run_set_port(&state, image_dir_for(&app)?, port).await
 }
 
+/// Branch-scope gate for the caller-supplied served store.
+///
+/// The command wrapper's session gate evaluates the SESSION store; the
+/// store the API will serve is an argument, so it must ALSO sit inside
+/// the caller's assignment branches — otherwise a branch-scoped
+/// `settings:edit` holder could point the loopback API (and its minted
+/// tokens) at another branch's database. Empty means the primary store,
+/// so the reset is gated on the primary it resolves to, not skipped.
+/// Global assignments and legacy users stay unrestricted (the scoped
+/// checker's documented carve-outs), mirroring the terminals binding fix.
+async fn authorize_set_store_target(
+    state: &AppState,
+    session: &kasirmu_core::session::SessionContext,
+    store_id: &str,
+) -> Result<(), AppError> {
+    let db = state.db.lock().await;
+    let trimmed = store_id.trim();
+    let target = if trimmed.is_empty() {
+        local_api::primary_store_id(&db)
+    } else {
+        trimmed.to_string()
+    };
+    let store = kasirmu_core::db::Store::new(&db);
+    require_permission_for_user_scoped(
+        &store,
+        &session.user_id,
+        permissions::SETTINGS_EDIT,
+        Some(&target),
+        Some(&session.type_key),
+    )
+}
+
 /// Choose which store the local API serves. Empty string resets to the
 /// primary store. Running servers restart against the new target.
 #[tauri::command]
@@ -329,6 +361,7 @@ pub async fn local_api_set_store_scoped(
 ) -> Result<LocalApiStatus, AppError> {
     let session = state.resolve_session(&session_token)?;
     require_permission_for_session(&state, &session, permissions::SETTINGS_EDIT).await?;
+    authorize_set_store_target(&state, &session, &store_id).await?;
     run_set_store(&state, image_dir_for(&app)?, &store_id).await
 }
 

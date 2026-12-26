@@ -50,9 +50,6 @@ export const setBrandStoreName = (
 ): Promise<void> =>
   commands.setBrandStoreNameScoped(sessionToken, name).then(() => undefined);
 
-/** Open a file picker dialog to select a logo image. Returns the chosen path or null. */
-export const pickLogoFile = (): Promise<string | null> => desktopCommands.pickLogoFile();
-
 /**
  * Pick a logo file resolved from a session token. ADR #7.
  *

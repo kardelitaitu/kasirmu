@@ -36,8 +36,6 @@ pub struct ParsedCrlSets {
     pub revoked_tenants: HashSet<String>,
     /// Set of revoked machine/device identifiers.
     pub revoked_devices: HashSet<String>,
-    /// Set of revoked license keys (cleartext).
-    pub revoked_keys: HashSet<String>,
     /// Set of revoked license key SHA-256 hex digests.
     pub revoked_key_hashes: HashSet<String>,
 }
@@ -46,20 +44,21 @@ impl From<&CrlPayload> for ParsedCrlSets {
     fn from(crl: &CrlPayload) -> Self {
         let revoked_tenants = crl.revoked_tenants.iter().cloned().collect();
         let revoked_devices = crl.revoked_devices.iter().cloned().collect();
-        let mut revoked_keys = HashSet::with_capacity(crl.entries.len());
         let mut revoked_key_hashes = HashSet::with_capacity(crl.entries.len());
         for entry in &crl.entries {
-            if !entry.key.is_empty() {
-                revoked_keys.insert(entry.key.clone());
-            }
             if !entry.key_hash.is_empty() {
                 revoked_key_hashes.insert(entry.key_hash.clone());
+            } else if !entry.key.is_empty() {
+                // Old-server payload: cleartext present, hash absent.
+                // Derive the digest and drop the cleartext — it is
+                // never stored or re-emitted.
+                use sha2::Digest;
+                revoked_key_hashes.insert(hex::encode(Sha256::digest(entry.key.as_bytes())));
             }
         }
         Self {
             revoked_tenants,
             revoked_devices,
-            revoked_keys,
             revoked_key_hashes,
         }
     }
@@ -87,11 +86,8 @@ impl ParsedCrlSets {
             return true;
         }
 
-        // 3. Check license key (exact or SHA-256 hex digest)
+        // 3. Check license key by SHA-256 hex digest (hash-only CRL)
         if let Some(key) = license_key {
-            if self.revoked_keys.contains(key) {
-                return true;
-            }
             use sha2::Digest;
             let mut hasher = Sha256::new();
             hasher.update(key.as_bytes());
@@ -113,7 +109,10 @@ static PARSED_CRL_CACHE: RwLock<Option<(String, Arc<ParsedCrlSets>)>> = RwLock::
 /// An entry in the Certificate/Licence Revocation List (ADR #58 §2.1/§2.2).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct CrlEntry {
-    /// The license key in cleartext.
+    /// Legacy cleartext key from old-server payloads. Parsed for
+    /// backward compatibility (its digest is derived), never
+    /// serialised: the public CRL and the local cache are hash-only.
+    #[serde(default, skip_serializing)]
     pub key: String,
     /// SHA-256 hex digest of the key.
     pub key_hash: String,
@@ -146,12 +145,22 @@ pub struct CrlPayload {
 }
 
 /// Response returned by GET /api/v1/license/crl.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct CrlResponse {
     /// Canonical JSON string of `CrlPayload`.
     pub payload: String,
     /// Base64 RSA-2048 `PKCS1v15` SHA-256 signature over payload.
     pub signature: String,
+}
+
+/// Redacted: secret-named fields never print (check-secret-debug gate).
+impl std::fmt::Debug for CrlResponse {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CrlResponse")
+            .field("payload", &self.payload)
+            .field("signature", &"<redacted>")
+            .finish()
+    }
 }
 
 // ── Signature Verification ──────────────────────────────────────────

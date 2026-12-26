@@ -40,6 +40,8 @@ async fn distributed_table_leases_sync_and_reconcile_over_lan() {
     let discover_json = serde_json::to_string(&base_discover).unwrap();
 
     let forwarder = LanEventForwarder::new(bind_addr.clone(), Some(psk.into()))
+        .with_psk_v2(kasirmu_lan::PskV2Config::generate(psk).unwrap().0)
+        .with_require_psk(true)
         .with_discovery(discover_json)
         .with_table_leases(lease_provider);
     let handle = forwarder.handle();
@@ -76,6 +78,7 @@ async fn distributed_table_leases_sync_and_reconcile_over_lan() {
     let config_a = LanClientConfig {
         server_addr: bind_addr.clone(),
         psk: Some(psk.into()),
+        noise_static_secret_hex: None,
         device_id: Some("term-waiter-1".into()),
         station_ids: vec![],
         want_queue: false,
@@ -94,6 +97,7 @@ async fn distributed_table_leases_sync_and_reconcile_over_lan() {
     let config_b = LanClientConfig {
         server_addr: bind_addr.clone(),
         psk: Some(psk.into()),
+        noise_static_secret_hex: None,
         device_id: Some("term-waiter-2".into()),
         station_ids: vec![],
         want_queue: false,
@@ -195,6 +199,7 @@ async fn distributed_table_leases_sync_and_reconcile_over_lan() {
     let config_c = LanClientConfig {
         server_addr: bind_addr.clone(),
         psk: Some(psk.into()),
+        noise_static_secret_hex: None,
         device_id: Some("term-waiter-3".into()),
         station_ids: vec![],
         want_queue: false,

@@ -128,9 +128,8 @@ pub async fn list_audit_log_scoped(
     let (session, conn) = ctx.resolve_scope(session_token)?;
     require_audit_tier(ctx).await?;
     require_audit_permission(ctx, &session.user_id, permissions::AUDIT_VIEW).await?;
-    let db = conn
-        .lock()
-        .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+    validate_cursor_pair(args.before_created_at.as_deref(), args.before_id.as_deref())?;
+    let db = lock_store(&conn)?;
     let store = Store::new(&db);
     let (items, total, has_more) = store.list_audit_entries_filtered(
         args.outcome.as_deref(),
@@ -206,6 +205,7 @@ pub async fn list_security_events_scoped(
     let (session, _store_conn) = ctx.resolve_scope(session_token)?;
     require_audit_tier(ctx).await?;
     require_audit_permission(ctx, &session.user_id, permissions::AUDIT_VIEW).await?;
+    validate_cursor_pair(args.before_created_at.as_deref(), args.before_id.as_deref())?;
     let db = ctx.lock_global().await;
     let store = Store::new(&db);
     let (items, total, has_more) = store.list_security_events(
@@ -220,6 +220,33 @@ pub async fn list_security_events_scoped(
         total,
         has_more,
     })
+}
+
+/// Lock the session store's connection, mapping a poisoned lock to the
+/// one Internal message every audit door reports. A poisoned lock means a
+/// previous holder panicked mid-write; faulting is the only honest answer
+/// — proceeding on a possibly torn connection is not.
+fn lock_store(
+    conn: &std::sync::Mutex<rusqlite::Connection>,
+) -> Result<std::sync::MutexGuard<'_, rusqlite::Connection>, BridgeError> {
+    conn.lock()
+        .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))
+}
+
+/// A keyset cursor is a `(created_at, id)` pair. Half a cursor — or an
+/// empty half — must refuse rather than silently restart at the first
+/// page, which would hand the caller duplicates dressed as progress.
+fn validate_cursor_pair(
+    before_created_at: Option<&str>,
+    before_id: Option<&str>,
+) -> Result<(), BridgeError> {
+    match (before_created_at, before_id) {
+        (None, None) => Ok(()),
+        (Some(created_at), Some(id)) if !created_at.is_empty() && !id.is_empty() => Ok(()),
+        _ => Err(BridgeError::Invalid(
+            "audit cursor requires both beforeCreatedAt and beforeId".to_string(),
+        )),
+    }
 }
 
 /// Users and roles are global authentication records (ADR #4 / ADR #7);
@@ -345,20 +372,55 @@ pub async fn get_audit_review_status_scoped(
     let (session, conn) = ctx.resolve_scope(session_token)?;
     require_audit_tier(ctx).await?;
     require_audit_permission(ctx, &session.user_id, permissions::AUDIT_VIEW).await?;
-    let db = conn
-        .lock()
-        .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+    let db = lock_store(&conn)?;
     let store = Store::new(&db);
     let checkpoint = store.latest_review_checkpoint()?;
     let unreviewed_count = match &checkpoint {
-        Some(cp) => store.count_audit_entries_after(&cp.reviewed_through_created_at)?,
-        // No checkpoint yet — everything is unreviewed.
-        None => store.count_audit_entries_after("1970-01-01T00:00:00.000Z")?,
+        // Strictly after the (created_at, id) high-water mark, so entries
+        // sharing its timestamp but sorting after its id still count; the
+        // `audit.review` event a mark writes never counts against itself.
+        Some(cp) => store.count_audit_entries_after_cursor(
+            &cp.reviewed_through_created_at,
+            &cp.reviewed_through_id,
+        )?,
+        // No checkpoint yet — everything reviewable is unreviewed.
+        None => store.count_audit_entries_after_cursor("1970-01-01T00:00:00.000Z", "")?,
     };
     Ok(AuditReviewStatusDto {
         checkpoint: checkpoint.map(ReviewCheckpointDto::from),
         unreviewed_count,
     })
+}
+
+/// Validate and normalize a review mark before it is persisted.
+///
+/// The checkpoint is a high-water mark the unreviewed badge trusts, so a
+/// garbage timestamp or empty id must refuse rather than suppress or
+/// scramble the count. The timestamp is stored in the fixed-width UTC
+/// millis form every `audit_log.created_at` carries, because the badge
+/// and cursor comparisons are string comparisons — an offset form of the
+/// same instant would sort differently. A future mark is allowed: after a
+/// clock rollback the newest entry legitimately carries a timestamp ahead
+/// of the reviewer's clock, and refusing it would block reviewing it.
+fn normalize_review_mark(args: &MarkAuditReviewedArgs) -> Result<(String, String), BridgeError> {
+    if args.reviewed_through_id.trim().is_empty() {
+        return Err(BridgeError::Invalid(
+            "reviewedThroughId must not be empty".to_string(),
+        ));
+    }
+    let parsed =
+        chrono::DateTime::parse_from_rfc3339(&args.reviewed_through_created_at).map_err(|_| {
+            BridgeError::Invalid(format!(
+                "invalid reviewedThroughCreatedAt {:?}: expected an RFC-3339 timestamp",
+                args.reviewed_through_created_at
+            ))
+        })?;
+    Ok((
+        parsed
+            .with_timezone(&chrono::Utc)
+            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+        args.reviewed_through_id.clone(),
+    ))
 }
 
 /// Persist a server-side review checkpoint for the session's store (AUD-04).
@@ -374,17 +436,16 @@ pub async fn mark_audit_reviewed_scoped(
     let (session, conn) = ctx.resolve_scope(session_token)?;
     require_audit_tier(ctx).await?;
     require_audit_permission(ctx, &session.user_id, permissions::AUDIT_VIEW).await?;
-    let db = conn
-        .lock()
-        .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+    let (reviewed_through_created_at, reviewed_through_id) = normalize_review_mark(&args)?;
+    let db = lock_store(&conn)?;
     let store = Store::new(&db);
     let cp = kasirmu_core::AuditReviewCheckpoint {
         id: uuid::Uuid::now_v7().to_string(),
         store_id: session.store_id.clone(),
         reviewer_user_id: session.user_id.clone(),
         reviewed_at: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
-        reviewed_through_created_at: args.reviewed_through_created_at,
-        reviewed_through_id: args.reviewed_through_id,
+        reviewed_through_created_at,
+        reviewed_through_id,
     };
     store.save_review_checkpoint(&cp)?;
     Ok(ReviewCheckpointDto::from(cp))
@@ -415,11 +476,39 @@ pub struct AuditExportDto {
     pub requested_by: String,
 }
 
+/// Whether a spreadsheet would evaluate this cell as a formula.
+///
+/// Spreadsheets trim leading whitespace/control characters before the
+/// formula check, so ` =2+5` and a TAB-prefixed `@SUM(A1)` evaluate
+/// exactly like `=2+5` — the trigger scan skips that padding. A cell
+/// whose first character is itself a control character is also
+/// neutralised (the long-standing TAB/CR rule the CLI/export writers
+/// apply), so every Rust CSV surface agrees about a cell.
+fn csv_cell_is_formula(field: &str) -> bool {
+    if field.chars().next().is_some_and(char::is_control) {
+        return true;
+    }
+    matches!(
+        field
+            .trim_start_matches(|c: char| c.is_whitespace() || c.is_control())
+            .chars()
+            .next(),
+        Some('=' | '+' | '-' | '@' | '|' | '%')
+    )
+}
+
 /// Build an RFC-4180 CSV row from the given fields (quotes embedded quotes).
+///
+/// Formula cells (leading `=`, `+`, `-`, `@`, `|` or `%`) get a leading `'` inside
+/// the quotes, before any padding, so the spreadsheet treats the cell
+/// as text instead of evaluating attacker-controlled audit details.
 pub fn csv_row(fields: &[&str]) -> String {
     let escaped: Vec<String> = fields
         .iter()
-        .map(|f| format!("\"{}\"", f.replace('\"', "\"\"")))
+        .map(|f| {
+            let prefix = if csv_cell_is_formula(f) { "'" } else { "" };
+            format!("\"{prefix}{}\"", f.replace('"', "\"\""))
+        })
         .collect();
     escaped.join(",")
 }
@@ -467,9 +556,7 @@ pub async fn export_audit_log_scoped(
     // every other scoped audit mutation, e.g. mark_audit_reviewed_scoped), so
     // the export action is visible in the store-scoped audit log. The guard
     // never crosses an await, keeping the command future Send.
-    let db = conn
-        .lock()
-        .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+    let db = lock_store(&conn)?;
     let store = Store::new(&db);
     let entries =
         store.list_audit_entries_export(args.outcome.as_deref(), args.query.as_deref())?;
@@ -527,6 +614,16 @@ fn normalize_day_bound(day: &str, end_of_day: bool) -> Result<String, BridgeErro
     let parsed = chrono::NaiveDate::parse_from_str(day.trim(), "%Y-%m-%d").map_err(|_| {
         BridgeError::Invalid(format!("invalid date filter {day:?}: expected YYYY-MM-DD"))
     })?;
+    // The bound is compared as a fixed-width string, so a year outside
+    // 0000..=9999 — or an end bound rolling into a five-digit year, which
+    // sorts before every four-digit timestamp — must refuse rather than
+    // silently invert the range.
+    {
+        use chrono::Datelike;
+        if !(0..=9999).contains(&parsed.year()) {
+            return Err(BridgeError::Invalid(format!("date out of range: {day:?}")));
+        }
+    }
     let bound = if end_of_day {
         parsed
             .succ_opt()
@@ -534,6 +631,12 @@ fn normalize_day_bound(day: &str, end_of_day: bool) -> Result<String, BridgeErro
     } else {
         parsed
     };
+    {
+        use chrono::Datelike;
+        if bound.year() > 9999 {
+            return Err(BridgeError::Invalid(format!("date out of range: {day:?}")));
+        }
+    }
     Ok(format!("{}T00:00:00.000Z", bound.format("%Y-%m-%d")))
 }
 
@@ -608,9 +711,7 @@ pub async fn export_security_events_scoped(
     })
     .to_string();
     {
-        let db = conn
-            .lock()
-            .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+        let db = lock_store(&conn)?;
         Store::new(&db).log_audit(&kasirmu_core::AuditEntry::new(
             session.user_id.clone(),
             "system.export",

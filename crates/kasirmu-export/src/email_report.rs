@@ -36,7 +36,7 @@ use crate::{AnalyticsBundle, ExportError, SettingsStore};
 ///   "use_tls": true
 /// }
 /// ```
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct SmtpConfig {
     /// SMTP server hostname.
     pub host: String,
@@ -57,6 +57,18 @@ pub struct SmtpConfig {
     /// Whether to use STARTTLS (true) or plaintext (false).
     /// Port 465 typically uses implicit TLS via lettre's TlsParameters.
     pub use_tls: bool,
+}
+impl std::fmt::Debug for SmtpConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SmtpConfig")
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .field("username", &self.username)
+            .field("password", &"<redacted>")
+            .field("from", &self.from)
+            .field("use_tls", &self.use_tls)
+            .finish()
+    }
 }
 
 impl Default for SmtpConfig {

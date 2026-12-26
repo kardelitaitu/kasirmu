@@ -84,7 +84,7 @@ fn rls_cutover_prose_counts_match_its_own_arrays() {
 /// WHY THIS EXISTS. The documented post-cutover role (`oz_app`, see
 /// `scripts/db/rls-cutover.sql`) is a NON-owner: it reaches a table only when a
 /// GRANT names it. The protected set is the generator's curated RLS_TABLES
-/// (31 tables, pinned against the generator by
+/// (32 tables, pinned against the generator by
 /// `db_rls_tests.rs::rls_table_reference_count_is_pinned_against_the_generator_list`),
 /// and `rls-cutover.sql` step 2 claims in its own comment to grant "DML on
 /// every tenant-scoped table (same list as RLS_SQL in
@@ -102,7 +102,7 @@ fn rls_cutover_prose_counts_match_its_own_arrays() {
 ///
 /// WHY IT MATTERS ON THE MONEY PATH. The cloud server mounts the full
 /// `kasirmu_api` router (`main.rs:1043` `build_router_with_plan_cache`;
-/// `crates/kasirmu-api/src/lib.rs:441` mounts `POST /api/v1/sales`). On the PG
+/// `crates/kasirmu-api/src/lib.rs:467` mounts `POST /api/v1/sales`). On the PG
 /// branch its handler claims idempotency FIRST (`routes/sales.rs:352`
 /// `claim_sale_idempotency` → `pg/sales.rs:511`
 /// `INSERT INTO sale_idempotency ...`), so an idempotent PG sale write needs a
@@ -480,6 +480,68 @@ async fn from_env_detects_postgres_url() {
     );
 }
 
+/// A `DATABASE_URL` that is set but is not a Postgres URL must refuse
+/// the boot, never silently fall back to a fresh local SQLite file:
+/// health would go green on empty tenants while writes split-brain
+/// away from the real Postgres. Empty/whitespace is the
+/// docker-compose pass-through shape and still means SQLite (cf.
+/// `OZ_ADMIN_KEY`); a padded Postgres URL is trimmed and routed.
+/// The refusal must never echo the URL -- it carries the password.
+#[serial(pg_rls_cutover)]
+#[tokio::test]
+async fn non_postgres_database_url_refuses_instead_of_sqlite_fallback() {
+    let lookup = fake_env(&[
+        ("DATABASE_URL", None),
+        ("OZ_DB_PATH", Some(":memory:")),
+        ("OZ_ADMIN_KEY", Some("test-admin-key")),
+    ]);
+    let base = CloudServerConfig::from_lookup(lookup).expect("config should parse");
+
+    for url in [
+        "mysql://user:secret@localhost/db",
+        "POSTGRES://localhost/db",
+        "postgres:/localhost",
+        "sqlite:///tmp/kasir.db",
+    ] {
+        let mut config = base.clone();
+        config.database_url = Some(url.to_string());
+        let err = DbPool::from_config_with_retries(&config, 1)
+            .await
+            .expect_err("a non-Postgres DATABASE_URL must refuse, not boot on SQLite");
+        let msg = err.to_string();
+        assert!(
+            msg.contains("DATABASE_URL"),
+            "refusal must name DATABASE_URL for {url:?}: {msg}"
+        );
+        assert!(
+            !msg.contains("secret"),
+            "refusal must never echo the URL credentials: {msg}"
+        );
+    }
+
+    for url in ["", "   "] {
+        let mut config = base.clone();
+        config.database_url = Some(url.to_string());
+        let pool = DbPool::from_config_with_retries(&config, 1)
+            .await
+            .expect("empty DATABASE_URL is the compose pass-through shape: SQLite");
+        assert!(pool.is_sqlite());
+    }
+
+    // Padded Postgres URL: trimmed, then routed to PG (dead port,
+    // one attempt) -- not a config refusal and not SQLite.
+    let mut config = base.clone();
+    config.database_url = Some(" postgresql://127.0.0.1:1/db ".to_string());
+    let err = DbPool::from_config_with_retries(&config, 1)
+        .await
+        .expect_err("padded Postgres URL must route to PG and fail to connect");
+    let msg = err.to_string();
+    assert!(
+        msg.contains("Connection") || msg.contains("connection"),
+        "expected connection error, got: {msg}"
+    );
+}
+
 #[test]
 fn db_error_sqlite_display() {
     let err = DbError::Sqlite(rusqlite::Error::InvalidColumnName("x".into()));
@@ -517,7 +579,7 @@ fn db_error_migration_display() {
 #[test]
 fn db_error_debug() {
     let err = DbError::Config("test".into());
-    assert!(!format!("{err:?}").is_empty());
+    assert_ne!(format!("{err:?}"), "");
 }
 
 #[test]
@@ -1250,22 +1312,23 @@ async fn pg_integration_rls_force_blocks_owner() {
         .batch_execute(CUTOVER)
         .await
         .expect("cutover script must be idempotent");
-    // Count FORCEd tables among the 24 tables THIS script FORCEs (its step-3
+    // Count FORCEd tables among the 25 tables THIS script FORCEs (its step-3
     // loop, verbatim) only — a stray probe table must not skew the proof.
     //
     // Was 19: the list here had drifted three tables behind the script it
     // counts, so it silently ignored midtrans_transactions, sync_conflicts and
     // sync_entity_vectors — three tables the script does FORCE. The assertion
-    // passed because it was measuring a subset of its own subject. Now it
-    // names all 24.
+    // passed because it was measuring a subset of its own subject. It then
+    // drifted again by one when image_refs joined the protected set and step 3
+    // grew to 25. Now it names all 25.
     //
-    // NOT 31: the generator's RLS_TABLES list is 31, but this test executes
+    // NOT 32: the generator's RLS_TABLES list is 32, but this test executes
     // rls-cutover.sql ALONE (include_str! above). The remaining 7 are forced by
     // scripts/db/rls-cutover-force-remaining.sql, which this test does not run.
     let forced: i64 = client
         .query_one(
             "SELECT count(*) FROM pg_class c
-             JOIN unnest(ARRAY['bundle_items','memo_locations','memo_recipients',
+             JOIN unnest(ARRAY['bundle_items','image_refs','memo_locations','memo_recipients',
                                'memos','midtrans_transactions','offline_queue','product_activity',
                                'product_bundles','product_taxes','product_variants',
                                'products','refunds','sales','sent_reports','stripe_customers',
@@ -1279,7 +1342,7 @@ async fn pg_integration_rls_force_blocks_owner() {
         .expect("count should succeed")
         .get(0);
     assert_eq!(
-        forced, 24,
+        forced, 25,
         "the cutover must FORCE every tenant-scoped table"
     );
     client
@@ -1289,12 +1352,12 @@ async fn pg_integration_rls_force_blocks_owner() {
     let forced: i64 = client
         .query_one(
             "SELECT count(*) FROM pg_class c
-             JOIN unnest(ARRAY['bundle_items','memo_locations','memo_recipients',
+             JOIN unnest(ARRAY['bundle_items','image_refs','memo_locations','memo_recipients',
                                'memos','midtrans_transactions','offline_queue','product_activity',
                                'product_bundles','product_taxes','product_variants',
                                'products','refunds','sales','sent_reports','stripe_customers',
                                'sync_conflicts','sync_entity_vectors','sync_terminals','tax_rates',
-                               'tenant_plans','tenant_subscription','users']) AS t(name)
+                               'tenant_plans','tenant_subscription','users','snapshot_versions','webhook_endpoints']) AS t(name)
                ON c.relname = t.name
              WHERE c.relforcerowsecurity",
             &[],
@@ -1812,21 +1875,27 @@ async fn pg_integration_rls_posture_matches_the_live_server() {
     }
 
     // ── 3a. Negative control (in-process): the verdict must CHANGE. ──
+    // The probe's table count is DERIVED from the pinned expected set, never a
+    // literal: it was hardcoded at 31, so when image_refs joined the protected
+    // set (32) every non-bypass probe read IncompletePolicySet { present: 31,
+    // actual: 31, expected: 32 } and this test failed deterministically in CI
+    // for a fixture reason, not a schema one.
+    let probe_total = EXPECTED_RLS_TABLES.len() as u32;
     let probe = |is_superuser: bool, can_bypass_rls: bool, forced: u32| RlsFacts {
         role: "probe".into(),
         is_superuser,
         can_bypass_rls,
         forced_tables: forced,
-        protected_tables: 31,
-        expected_tables_present: 31,
-        tenant_scoped_policy_tables: 31,
-        rls_enabled_tables: 31,
-        granted_tables: 31,
+        protected_tables: probe_total,
+        expected_tables_present: probe_total,
+        tenant_scoped_policy_tables: probe_total,
+        rls_enabled_tables: probe_total,
+        granted_tables: probe_total,
     };
-    let superuser_verdict = RlsPosture::from_facts(&probe(true, false, 31));
-    let bypassrls_verdict = RlsPosture::from_facts(&probe(false, true, 31));
+    let superuser_verdict = RlsPosture::from_facts(&probe(true, false, probe_total));
+    let bypassrls_verdict = RlsPosture::from_facts(&probe(false, true, probe_total));
     let owner_verdict = RlsPosture::from_facts(&probe(false, false, 0));
-    let enforced_verdict = RlsPosture::from_facts(&probe(false, false, 31));
+    let enforced_verdict = RlsPosture::from_facts(&probe(false, false, probe_total));
     let empty_verdict = RlsPosture::from_facts(&RlsFacts {
         role: "probe".into(),
         is_superuser: false,
@@ -1840,14 +1909,26 @@ async fn pg_integration_rls_posture_matches_the_live_server() {
     });
     assert_eq!(
         superuser_verdict,
-        RlsPosture::BypassedBySuperuser { tables: 31 }
+        RlsPosture::BypassedBySuperuser {
+            tables: probe_total
+        }
     );
     assert_eq!(
         bypassrls_verdict,
-        RlsPosture::BypassedByRoleAttribute { tables: 31 }
+        RlsPosture::BypassedByRoleAttribute {
+            tables: probe_total
+        }
     );
-    assert_eq!(owner_verdict, RlsPosture::BypassedByOwnerRole { total: 31 });
-    assert_eq!(enforced_verdict, RlsPosture::Enforced { tables: 31 });
+    assert_eq!(
+        owner_verdict,
+        RlsPosture::BypassedByOwnerRole { total: probe_total }
+    );
+    assert_eq!(
+        enforced_verdict,
+        RlsPosture::Enforced {
+            tables: probe_total
+        }
+    );
     assert_eq!(empty_verdict, RlsPosture::NoProtectedTables);
     assert_ne!(
         superuser_verdict, owner_verdict,
@@ -2234,4 +2315,85 @@ async fn pg_rls_cutover_acceptance_builds_a_cluster_from_scripts() {
     let _ = admin
         .batch_execute(&format!("DROP DATABASE IF EXISTS {db_name} WITH (FORCE);"))
         .await;
+}
+
+/// `describe_pg_error` is the only thing standing between an
+/// operator and the literal string `db error` when a migration or
+/// RLS read fails (the 2026-09-18 outage shape). A server-raised
+/// error carrying every diagnostic field must render all of them —
+/// message, SQLSTATE, constraint, table, column, detail, hint —
+/// and a failure where the server never answered (connection
+/// refused) must fall back to the transport error's own message
+/// without inventing a SQLSTATE.
+#[cfg_attr(not(feature = "pg-tests"), ignore)]
+#[tokio::test]
+async fn pg_integration_describe_pg_error_renders_server_detail_not_db_error() {
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
+        .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
+    let pool = match DbPool::connect_postgres(&url, false, 1, false).await {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("PG integration test skipped: {e}");
+            #[cfg(not(feature = "pg-tests"))]
+            return;
+            #[cfg(feature = "pg-tests")]
+            panic!("PG test enabled but the resource is unreachable - see the skip message above");
+        }
+    };
+    let client = pool.pg_client().await.expect("pg_client");
+    let err = client
+        .batch_execute(
+            "DO $$ BEGIN \
+               RAISE EXCEPTION 'probe migration failure' \
+                 USING ERRCODE = '42P01', \
+                       DETAIL = 'probe detail', \
+                       HINT = 'probe hint', \
+                       COLUMN = 'probe_column', \
+                       CONSTRAINT = 'probe_constraint', \
+                       TABLE = 'probe_table'; \
+             END $$",
+        )
+        .await
+        .expect_err("the raised exception must surface as an error");
+    assert_eq!(
+        err.to_string(),
+        "db error",
+        "precondition: the bare Display really is the useless string"
+    );
+    let rendered = describe_pg_error(&err);
+    for needle in [
+        "probe migration failure",
+        "SQLSTATE 42P01",
+        "constraint=probe_constraint",
+        "table=probe_table",
+        "column=probe_column",
+        "detail=probe detail",
+        "hint=probe hint",
+    ] {
+        assert!(
+            rendered.contains(needle),
+            "rendered error must carry {needle:?}: {rendered}"
+        );
+    }
+
+    // No server answer: no DbError fields exist, so the transport
+    // message is rendered as-is.
+    let refused = tokio_postgres::connect(
+        "host=127.0.0.1 port=1 user=postgres dbname=postgres connect_timeout=2",
+        tokio_postgres::NoTls,
+    )
+    .await;
+    let Err(refused) = refused else {
+        panic!("connecting to port 1 must be refused");
+    };
+    assert!(
+        refused.as_db_error().is_none(),
+        "precondition: a refused connect has no server error: {refused}"
+    );
+    let rendered = describe_pg_error(&refused);
+    assert_eq!(rendered, refused.to_string());
+    assert!(
+        !rendered.contains("SQLSTATE"),
+        "no SQLSTATE may be invented for a transport failure: {rendered}"
+    );
 }

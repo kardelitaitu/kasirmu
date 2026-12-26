@@ -511,9 +511,15 @@ fn sync_min_app_version_garbage_refuses_startup() {
 #[test]
 fn stripe_pro_price_ids_parse_comma_list_blank_is_empty() {
     // Empty is the fail-closed default: no price may grant Pro.
-    assert!(parse_price_id_list(None).is_empty());
-    assert!(parse_price_id_list(Some(String::default())).is_empty());
-    assert!(parse_price_id_list(Some("  , ,".into())).is_empty());
+    assert_eq!(parse_price_id_list(None), [] as [std::string::String; 0]);
+    assert_eq!(
+        parse_price_id_list(Some(String::default())),
+        [] as [std::string::String; 0]
+    );
+    assert_eq!(
+        parse_price_id_list(Some("  , ,".into())),
+        [] as [std::string::String; 0]
+    );
     assert_eq!(
         parse_price_id_list(Some(" price_a ,price_b ".into())),
         vec!["price_a".to_string(), "price_b".to_string()]
@@ -802,5 +808,71 @@ fn malformed_master_key_is_not_the_full_posture() {
     assert!(
         !posture.ok(),
         "a malformed master key is a posture failure, not a waiver"
+    );
+}
+
+/// The manual Debug impl exists so a config dump can never leak a
+/// credential into a log line. Every secret-bearing field must be
+/// redacted — including the URL fields, whose userinfo carries a
+/// password — while non-secret fields stay visible for diagnosis and
+/// an absent secret still reads as absent, not as a configured one.
+#[test]
+fn debug_never_prints_secret_values() {
+    let config = CloudServerConfig::from_lookup(lookup_of(&[
+        ("OZ_ADMIN_KEY", "sentinel-admin-key"),
+        ("OZ_API_SECRET", "sentinel-api-secret"),
+        (
+            "DATABASE_URL",
+            "postgres://oz:sentinel-db-password@db.internal:5432/oz",
+        ),
+        ("STRIPE_WEBHOOK_SECRET", "sentinel-stripe-secret"),
+        ("SQUARE_WEBHOOK_SIGNATURE_KEY", "sentinel-square-key"),
+        ("MIDTRANS_SERVER_KEY", "sentinel-midtrans-key"),
+        (
+            "OZ_REDIS_URL",
+            "redis://:sentinel-redis-password@cache:6379",
+        ),
+        ("OZ_SMTP_PASSWORD", "sentinel-smtp-password"),
+        ("OZ_API_PORT", "3199"),
+    ]))
+    .expect("config with every secret set parses");
+
+    let rendered = format!("{config:?}");
+    for sentinel in [
+        "sentinel-admin-key",
+        "sentinel-api-secret",
+        "sentinel-db-password",
+        "sentinel-stripe-secret",
+        "sentinel-square-key",
+        "sentinel-midtrans-key",
+        "sentinel-redis-password",
+        "sentinel-smtp-password",
+    ] {
+        assert!(
+            !rendered.contains(sentinel),
+            "Debug output leaked {sentinel}: {rendered}"
+        );
+    }
+    assert!(
+        rendered.contains("<redacted>"),
+        "configured secrets must read as redacted: {rendered}"
+    );
+    assert!(
+        rendered.contains("3199"),
+        "non-secret fields stay visible for diagnosis: {rendered}"
+    );
+
+    // Absent secrets read as absent: redaction must not invent a
+    // configured credential where none was set.
+    let bare = CloudServerConfig::from_lookup(lookup_of(&[("OZ_ALLOW_OPEN_MINT", "1")]))
+        .expect("waived config parses");
+    let rendered = format!("{bare:?}");
+    assert!(
+        rendered.contains("admin_key: None"),
+        "absent admin key must read as None: {rendered}"
+    );
+    assert!(
+        rendered.contains("database_url: None"),
+        "absent database URL must read as None: {rendered}"
     );
 }

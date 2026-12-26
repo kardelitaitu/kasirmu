@@ -299,7 +299,7 @@ fn qris_parse_error_empty() {
     let json = r#"{"status_code": "500", "status_message": ""}"#;
     let err: MidtransErrorResponse = serde_json::from_str(json).unwrap();
     assert_eq!(err.status_code, "500");
-    assert!(err.status_message.is_empty());
+    assert_eq!(err.status_message, "");
 }
 
 #[test]
@@ -323,7 +323,7 @@ fn qris_clone_preserves_config() {
 #[test]
 fn qris_base64_encoding() {
     let encoded = base64_standard("test:key");
-    assert!(!encoded.is_empty());
+    assert_ne!(encoded, "");
     assert!(!encoded.contains('\n'));
 }
 

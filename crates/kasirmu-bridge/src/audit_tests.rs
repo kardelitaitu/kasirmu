@@ -78,6 +78,28 @@ fn csv_row_quotes_embedded_quotes_and_commas() {
 }
 
 #[test]
+fn csv_row_neutralises_formula_cells_after_leading_whitespace_or_control() {
+    // Spreadsheets trim leading whitespace/control characters before
+    // deciding a cell is a formula, so the neutralising quote must go at
+    // the very start of the cell, before that padding.
+    let row = csv_row(&[
+        "=2+5",
+        " =2+5",
+        "\t@SUM(A1)",
+        "\u{1}+2",
+        "-2",
+        "|calc",
+        "%calc",
+        " plain",
+        "",
+    ]);
+    assert_eq!(
+        row,
+        "\"'=2+5\",\"' =2+5\",\"'\t@SUM(A1)\",\"'\u{1}+2\",\"'-2\",\"'|calc\",\"'%calc\",\" plain\",\"\""
+    );
+}
+
+#[test]
 fn csv_row_empty_and_nullable_fields() {
     let row = csv_row(&["id-1", "", "user-1"]);
     assert_eq!(row, "\"id-1\",\"\",\"user-1\"");
@@ -653,4 +675,937 @@ fn slice6_scoped_audit_args_deserialize_refuses_negative_and_overflow_limit() {
         let parsed: Result<ListSecurityEventsScopedArgs, _> = serde_json::from_str(json);
         assert!(parsed.is_err(), "{json} must not deserialize");
     }
+}
+
+// ── Slice 22d: audit doors ──────────────────────────────────────────
+
+fn s22d_store_conn(bridge: &TestBridge) -> std::sync::Arc<std::sync::Mutex<rusqlite::Connection>> {
+    bridge.ctx().resolve_scope("tok").unwrap().1
+}
+
+/// Seed rows into the STORE audit log (the file the scoped commands read),
+/// as `(id, action, target_type, target_id, details, outcome, created_at)`.
+#[allow(clippy::type_complexity)]
+fn s22d_seed_store(
+    bridge: &TestBridge,
+    rows: &[(&str, &str, Option<&str>, Option<&str>, &str, &str, &str)],
+) {
+    let conn = s22d_store_conn(bridge);
+    let db = conn.lock().unwrap();
+    for (id, action, target_type, target_id, details, outcome, created_at) in rows {
+        db.execute(
+            "INSERT INTO audit_log (id, user_id, action, target_type, target_id, details, outcome, created_at)
+             VALUES (?1, 'user-owner', ?2, ?3, ?4, ?5, ?6, ?7)",
+            rusqlite::params![id, action, target_type, target_id, details, outcome, created_at],
+        )
+        .unwrap();
+    }
+}
+
+fn s22d_list_args(
+    limit: u64,
+    outcome: Option<&str>,
+    query: Option<&str>,
+    before: Option<(&str, &str)>,
+) -> ListAuditLogScopedArgs {
+    ListAuditLogScopedArgs {
+        limit,
+        outcome: outcome.map(str::to_string),
+        query: query.map(str::to_string),
+        before_created_at: before.map(|b| b.0.to_string()),
+        before_id: before.map(|b| b.1.to_string()),
+    }
+}
+
+/// In the paid-tier profile the door itself must answer; in the fail-closed
+/// profile the tier gate answers first, and the assertion says so instead of
+/// pretending the door was reached.
+fn s22d_assert_internal_or_tier<T: std::fmt::Debug>(res: Result<T, BridgeError>, door: &str) {
+    if seeded_row_reaches_a_paid_tier() {
+        match res {
+            Err(BridgeError::Internal(msg)) => {
+                assert!(msg.contains("store db lock"), "{door}: {msg}")
+            }
+            other => panic!("{door}: a poisoned store lock must fault, got {other:?}"),
+        }
+    } else {
+        assert!(
+            matches!(res, Err(BridgeError::PermissionDenied(_))),
+            "{door}: release denies at the tier gate first: {res:?}"
+        );
+    }
+}
+
+fn s22d_assert_invalid_or_tier<T: std::fmt::Debug>(res: Result<T, BridgeError>, door: &str) {
+    if seeded_row_reaches_a_paid_tier() {
+        assert!(
+            matches!(res, Err(BridgeError::Invalid(_))),
+            "{door}: malformed input must be Invalid, got {res:?}"
+        );
+    } else {
+        assert!(
+            matches!(res, Err(BridgeError::PermissionDenied(_))),
+            "{door}: release denies at the tier gate first: {res:?}"
+        );
+    }
+}
+
+fn s22d_assert_db_or_tier<T: std::fmt::Debug>(res: Result<T, BridgeError>, door: &str) {
+    if seeded_row_reaches_a_paid_tier() {
+        assert!(
+            matches!(
+                res,
+                Err(BridgeError::Core {
+                    sub_kind: kasirmu_core::CoreErrorKind::Db,
+                    ..
+                })
+            ),
+            "{door}: a broken table must surface as a Db error, not an empty page: {res:?}"
+        );
+    } else {
+        assert!(
+            matches!(res, Err(BridgeError::PermissionDenied(_))),
+            "{door}: release denies at the tier gate first: {res:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn slice22d_mark_reviewed_round_trip_counts_cursor_and_reaches_zero() {
+    // The high-water mark is a (created_at, id) pair: entries sharing the
+    // checkpoint timestamp but sorting after its id are still unreviewed.
+    // And marking through the newest entry must reach a zero badge — the
+    // `audit.review` event the mark itself writes is the act of reviewing,
+    // not a new event awaiting review, or the badge could never clear.
+    let bridge = app_for("user-owner", "role-owner", "premium");
+    s22d_seed_store(
+        &bridge,
+        &[
+            (
+                "a-0",
+                "sale.completed",
+                None,
+                None,
+                "{}",
+                "success",
+                "2026-01-01T09:00:00.000Z",
+            ),
+            (
+                "a-1",
+                "sale.completed",
+                None,
+                None,
+                "{}",
+                "success",
+                "2026-01-01T10:00:00.000Z",
+            ),
+            (
+                "a-2",
+                "sale.void",
+                None,
+                None,
+                "{}",
+                "success",
+                "2026-01-01T10:00:00.000Z",
+            ),
+            (
+                "a-3",
+                "sale.completed",
+                None,
+                None,
+                "{}",
+                "success",
+                "2026-01-01T10:00:00.000Z",
+            ),
+            (
+                "a-4",
+                "sale.completed",
+                None,
+                None,
+                "{}",
+                "success",
+                "2026-01-01T11:00:00.000Z",
+            ),
+        ],
+    );
+    let ctx = bridge.ctx();
+    let before = get_audit_review_status_scoped(&ctx, "tok").await;
+    // An offset-form mark for the same instant as a-2: stored normalized to
+    // the fixed-width UTC form the string comparisons rely on.
+    let marked = mark_audit_reviewed_scoped(
+        &ctx,
+        "tok",
+        MarkAuditReviewedArgs {
+            reviewed_through_created_at: "2026-01-01T12:00:00.000+02:00".into(),
+            reviewed_through_id: "a-2".into(),
+        },
+    )
+    .await;
+    let after = get_audit_review_status_scoped(&ctx, "tok").await;
+    if seeded_row_reaches_a_paid_tier() {
+        let before = before.expect("premium opens the status door");
+        assert!(before.checkpoint.is_none());
+        assert_eq!(
+            before.unreviewed_count, 5,
+            "no checkpoint: everything counts"
+        );
+        let marked = marked.expect("premium opens the mark door");
+        assert_eq!(marked.store_id, "default");
+        assert_eq!(marked.reviewer_user_id, "user-owner");
+        assert_eq!(
+            marked.reviewed_through_created_at,
+            "2026-01-01T10:00:00.000Z"
+        );
+        assert_eq!(marked.reviewed_through_id, "a-2");
+        assert_ne!(marked.id, "");
+        assert!(marked.reviewed_at.ends_with('Z'), "{}", marked.reviewed_at);
+        let after = after.expect("status after mark");
+        let cp = after.checkpoint.expect("the checkpoint just written");
+        assert_eq!(cp.id, marked.id);
+        assert_eq!(cp.reviewed_through_id, "a-2");
+        assert_eq!(
+            after.unreviewed_count, 2,
+            "a-3 (same timestamp, later id) and a-4 remain; the audit.review \
+             event the mark wrote must not count against itself"
+        );
+        // Marking through the newest entry clears the badge entirely.
+        mark_audit_reviewed_scoped(
+            &ctx,
+            "tok",
+            MarkAuditReviewedArgs {
+                reviewed_through_created_at: "2026-01-01T11:00:00.000Z".into(),
+                reviewed_through_id: "a-4".into(),
+            },
+        )
+        .await
+        .expect("second mark");
+        let cleared = get_audit_review_status_scoped(&ctx, "tok")
+            .await
+            .expect("status after second mark");
+        assert_eq!(
+            cleared.unreviewed_count, 0,
+            "the badge must be reachable to zero"
+        );
+    } else {
+        for res in [before.map(|_| ()), marked.map(|_| ()), after.map(|_| ())] {
+            assert!(
+                matches!(res, Err(BridgeError::PermissionDenied(_))),
+                "release denies at the tier gate: {res:?}"
+            );
+        }
+        // The cursor count itself, asked directly so the claim holds in
+        // this profile too: save the same checkpoint through the store and
+        // count strictly after its (created_at, id) pair.
+        let conn = s22d_store_conn(&bridge);
+        let db = conn.lock().unwrap();
+        let store = Store::new(&db);
+        store
+            .save_review_checkpoint(&kasirmu_core::AuditReviewCheckpoint {
+                id: "cp-s22d".into(),
+                store_id: "default".into(),
+                reviewer_user_id: "user-owner".into(),
+                reviewed_at: "2026-01-01T12:00:00.000Z".into(),
+                reviewed_through_created_at: "2026-01-01T10:00:00.000Z".into(),
+                reviewed_through_id: "a-2".into(),
+            })
+            .unwrap();
+        assert_eq!(
+            store
+                .count_audit_entries_after_cursor("2026-01-01T10:00:00.000Z", "a-2")
+                .unwrap(),
+            2,
+            "a-3 and a-4; the audit.review event must not count"
+        );
+    }
+}
+
+#[test]
+fn slice22d_normalize_day_bound_fixed_width_and_leap() {
+    // Leap day is a real day only in a leap year.
+    assert_eq!(
+        normalize_day_bound("2024-02-29", false).unwrap(),
+        "2024-02-29T00:00:00.000Z"
+    );
+    assert_eq!(
+        normalize_day_bound("2024-02-29", true).unwrap(),
+        "2024-03-01T00:00:00.000Z"
+    );
+    assert!(matches!(
+        normalize_day_bound("2026-02-29", false),
+        Err(BridgeError::Invalid(_))
+    ));
+    // The bound is compared as a fixed-width string in SQLite. A bound
+    // that rolls into a five-digit year ("10000-01-01...") sorts BEFORE
+    // every four-digit timestamp, so it would silently invert the range;
+    // it must refuse instead. The last representable day still works as
+    // an inclusive start, and the day before it as an exclusive end.
+    assert_eq!(
+        normalize_day_bound("9999-12-31", false).unwrap(),
+        "9999-12-31T00:00:00.000Z"
+    );
+    assert_eq!(
+        normalize_day_bound("9999-12-30", true).unwrap(),
+        "9999-12-31T00:00:00.000Z"
+    );
+    for (day, end) in [
+        ("9999-12-31", true),
+        ("10000-01-01", false),
+        ("10000-01-01", true),
+    ] {
+        assert!(
+            matches!(normalize_day_bound(day, end), Err(BridgeError::Invalid(_))),
+            "{day} end={end} must refuse rather than break fixed-width order"
+        );
+    }
+}
+
+#[tokio::test]
+async fn slice22d_half_cursor_is_refused_not_restarted() {
+    // A keyset cursor is a pair. Half a cursor silently restarting at the
+    // first page would hand the caller duplicates dressed as progress.
+    let bridge = app_for("user-owner", "role-owner", "premium");
+    let ctx = bridge.ctx();
+    for (created, id) in [
+        (Some("2026-01-01T10:00:00.000Z"), None),
+        (None, Some("a-2")),
+        (Some(""), Some("")),
+        (Some("2026-01-01T10:00:00.000Z"), Some("")),
+    ] {
+        let mut args = s22d_list_args(10, None, None, None);
+        args.before_created_at = created.map(str::to_string);
+        args.before_id = id.map(str::to_string);
+        s22d_assert_invalid_or_tier(
+            list_audit_log_scoped(&ctx, "tok", args).await,
+            "list half-cursor",
+        );
+        s22d_assert_invalid_or_tier(
+            list_security_events_scoped(
+                &ctx,
+                "tok",
+                ListSecurityEventsScopedArgs {
+                    limit: 10,
+                    outcome: None,
+                    query: None,
+                    before_created_at: created.map(str::to_string),
+                    before_id: id.map(str::to_string),
+                },
+            )
+            .await,
+            "security half-cursor",
+        );
+    }
+}
+
+#[tokio::test]
+async fn slice22d_mark_reviewed_refuses_garbage_mark() {
+    // A checkpoint is a high-water mark the badge trusts. A garbage
+    // timestamp or empty id would suppress or scramble the count, so the
+    // mark refuses before anything is written.
+    let bridge = app_for("user-owner", "role-owner", "premium");
+    s22d_seed_store(
+        &bridge,
+        &[(
+            "a-1",
+            "sale.completed",
+            None,
+            None,
+            "{}",
+            "success",
+            "2026-01-01T10:00:00.000Z",
+        )],
+    );
+    let ctx = bridge.ctx();
+    for (created, id) in [
+        ("not-a-date", "a-1"),
+        ("2026-01-01", "a-1"),
+        ("2026-13-01T10:00:00.000Z", "a-1"),
+        ("", "a-1"),
+        ("2026-01-01T10:00:00.000Z", ""),
+        ("2026-01-01T10:00:00.000Z", "   "),
+    ] {
+        s22d_assert_invalid_or_tier(
+            mark_audit_reviewed_scoped(
+                &ctx,
+                "tok",
+                MarkAuditReviewedArgs {
+                    reviewed_through_created_at: created.into(),
+                    reviewed_through_id: id.into(),
+                },
+            )
+            .await,
+            "garbage mark",
+        );
+    }
+    if seeded_row_reaches_a_paid_tier() {
+        let status = get_audit_review_status_scoped(&ctx, "tok")
+            .await
+            .expect("status");
+        assert!(status.checkpoint.is_none(), "no refused mark may persist");
+        assert_eq!(status.unreviewed_count, 1);
+    }
+}
+
+#[tokio::test]
+async fn slice22d_list_and_export_filter_doors() {
+    let bridge = app_for("user-owner", "role-owner", "premium");
+    s22d_seed_store(
+        &bridge,
+        &[
+            (
+                "r-1",
+                "sale.completed",
+                Some("sale"),
+                Some("s-1"),
+                "{\"total\":10}",
+                "success",
+                "2026-01-01T09:00:00.000Z",
+            ),
+            (
+                "r-2",
+                "sale.void",
+                Some("sale"),
+                Some("s-2"),
+                "=2+5,\"quoted\"",
+                "failure",
+                "2026-01-01T10:00:00.000Z",
+            ),
+            (
+                "r-3",
+                "login",
+                None,
+                None,
+                "plain",
+                "success",
+                "2026-01-01T11:00:00.000Z",
+            ),
+            (
+                "r-4",
+                "sale.void",
+                Some("sale"),
+                Some("s-3"),
+                "line1\nline2",
+                "failure",
+                "2026-01-01T12:00:00.000Z",
+            ),
+        ],
+    );
+    let ctx = bridge.ctx();
+    if !seeded_row_reaches_a_paid_tier() {
+        assert!(matches!(
+            list_audit_log_scoped(&ctx, "tok", s22d_list_args(10, None, None, None)).await,
+            Err(BridgeError::PermissionDenied(_))
+        ));
+        // The filter semantics behind the gate, asked of the store directly.
+        let conn = s22d_store_conn(&bridge);
+        let db = conn.lock().unwrap();
+        let store = Store::new(&db);
+        let (items, total, _) = store
+            .list_audit_entries_filtered(Some("failure"), Some("void"), None, None, 10)
+            .unwrap();
+        assert_eq!((items.len(), total), (2, 2));
+        assert_eq!(
+            store
+                .list_audit_entries_export(Some("failure"), None)
+                .unwrap()
+                .len(),
+            2
+        );
+        return;
+    }
+
+    // Newest-first keyset walk over the store page.
+    let first = list_audit_log_scoped(&ctx, "tok", s22d_list_args(2, None, None, None))
+        .await
+        .expect("first page");
+    assert_eq!(first.total, 4);
+    assert!(first.has_more);
+    assert_eq!(
+        first
+            .items
+            .iter()
+            .map(|e| e.id.as_str())
+            .collect::<Vec<_>>(),
+        ["r-4", "r-3"]
+    );
+    assert!(first.items[1].target_type.is_none());
+    let last = first.items.last().unwrap();
+    let second = list_audit_log_scoped(
+        &ctx,
+        "tok",
+        s22d_list_args(2, None, None, Some((&last.created_at, &last.id))),
+    )
+    .await
+    .expect("second page");
+    assert_eq!(
+        second
+            .items
+            .iter()
+            .map(|e| e.id.as_str())
+            .collect::<Vec<_>>(),
+        ["r-2", "r-1"]
+    );
+    assert!(!second.has_more);
+
+    // Outcome + query narrow both the page and the total; DTO fields ride
+    // through untouched.
+    let voids = list_audit_log_scoped(
+        &ctx,
+        "tok",
+        s22d_list_args(10, Some("failure"), Some("void"), None),
+    )
+    .await
+    .expect("filtered page");
+    assert_eq!((voids.items.len(), voids.total), (2, 2));
+    let by_target = list_audit_log_scoped(&ctx, "tok", s22d_list_args(10, None, Some("s-2"), None))
+        .await
+        .expect("target query");
+    assert_eq!(by_target.items.len(), 1);
+    assert_eq!(by_target.items[0].target_type.as_deref(), Some("sale"));
+    assert_eq!(by_target.items[0].outcome, "failure");
+
+    // Filtered export: formula cell neutralised, quotes doubled, embedded
+    // newline kept inside its quoted field, success row excluded.
+    let exported = export_audit_log_scoped(
+        &ctx,
+        "tok",
+        ExportAuditLogArgs {
+            outcome: Some("failure".into()),
+            query: None,
+        },
+    )
+    .await
+    .expect("filtered export");
+    assert_eq!(exported.row_count, 2);
+    assert_eq!(exported.requested_by, "user-owner");
+    assert!(exported.csv.starts_with('\u{FEFF}'));
+    assert!(
+        exported.csv.contains("\"'=2+5,\"\"quoted\"\"\""),
+        "{}",
+        exported.csv
+    );
+    assert!(
+        exported.csv.contains("\"line1\nline2\""),
+        "{}",
+        exported.csv
+    );
+    assert!(!exported.csv.contains("login"), "{}", exported.csv);
+
+    // The handoff is itself auditable, with its filter scope recorded.
+    let handoff = list_audit_log_scoped(
+        &ctx,
+        "tok",
+        s22d_list_args(10, None, Some("system.export"), None),
+    )
+    .await
+    .expect("handoff row");
+    assert_eq!(handoff.items.len(), 1);
+    assert!(
+        handoff.items[0].details.contains("\"outcome\":\"failure\""),
+        "{}",
+        handoff.items[0].details
+    );
+    assert!(
+        handoff.items[0].details.contains("\"row_count\":2"),
+        "{}",
+        handoff.items[0].details
+    );
+    let all = export_audit_log_scoped(
+        &ctx,
+        "tok",
+        ExportAuditLogArgs {
+            outcome: None,
+            query: None,
+        },
+    )
+    .await
+    .expect("full export");
+    assert_eq!(all.row_count, 5, "four seeded rows plus the first handoff");
+    assert!(all.csv.contains("system.export"));
+}
+
+#[tokio::test]
+async fn slice22d_poisoned_store_lock_refuses_every_audit_door() {
+    let bridge = app_for("user-owner", "role-owner", "premium");
+    let conn = s22d_store_conn(&bridge);
+    let poisoner = std::thread::spawn(move || {
+        let _guard = conn.lock().expect("store lock");
+        panic!("scripted store lock poison");
+    });
+    assert!(poisoner.join().is_err());
+    let ctx = bridge.ctx();
+    s22d_assert_internal_or_tier(
+        list_audit_log_scoped(&ctx, "tok", s22d_list_args(10, None, None, None)).await,
+        "list",
+    );
+    s22d_assert_internal_or_tier(get_audit_review_status_scoped(&ctx, "tok").await, "status");
+    s22d_assert_internal_or_tier(
+        mark_audit_reviewed_scoped(
+            &ctx,
+            "tok",
+            MarkAuditReviewedArgs {
+                reviewed_through_created_at: "2026-01-01T10:00:00.000Z".into(),
+                reviewed_through_id: "a-1".into(),
+            },
+        )
+        .await,
+        "mark",
+    );
+    s22d_assert_internal_or_tier(
+        export_audit_log_scoped(
+            &ctx,
+            "tok",
+            ExportAuditLogArgs {
+                outcome: None,
+                query: None,
+            },
+        )
+        .await,
+        "export",
+    );
+    // The security export reads the global DB first; its store-lock door is
+    // the self-audit write, and it must fault rather than report a handoff
+    // that was never recorded.
+    s22d_assert_internal_or_tier(
+        export_security_events_scoped(
+            &ctx,
+            "tok",
+            ExportSecurityEventsArgs {
+                actor: None,
+                date_from: None,
+                date_to: None,
+            },
+        )
+        .await,
+        "security export",
+    );
+}
+
+#[tokio::test]
+async fn slice22d_broken_store_tables_refuse_not_empty() {
+    // audit_log gone: reads and the export fault as Db errors, and a mark
+    // rolls its checkpoint back with the failed audit.review insert.
+    let bridge = app_for("user-owner", "role-owner", "premium");
+    {
+        let conn = s22d_store_conn(&bridge);
+        let db = conn.lock().unwrap();
+        db.execute_batch("PRAGMA foreign_keys = OFF; DROP TABLE audit_log;")
+            .unwrap();
+    }
+    let ctx = bridge.ctx();
+    s22d_assert_db_or_tier(
+        list_audit_log_scoped(&ctx, "tok", s22d_list_args(10, None, None, None)).await,
+        "list without audit_log",
+    );
+    s22d_assert_db_or_tier(
+        get_audit_review_status_scoped(&ctx, "tok").await,
+        "status without audit_log",
+    );
+    s22d_assert_db_or_tier(
+        export_audit_log_scoped(
+            &ctx,
+            "tok",
+            ExportAuditLogArgs {
+                outcome: None,
+                query: None,
+            },
+        )
+        .await,
+        "export without audit_log",
+    );
+    s22d_assert_db_or_tier(
+        mark_audit_reviewed_scoped(
+            &ctx,
+            "tok",
+            MarkAuditReviewedArgs {
+                reviewed_through_created_at: "2026-01-01T10:00:00.000Z".into(),
+                reviewed_through_id: "a-1".into(),
+            },
+        )
+        .await,
+        "mark without audit_log",
+    );
+    if seeded_row_reaches_a_paid_tier() {
+        let conn = s22d_store_conn(&bridge);
+        let db = conn.lock().unwrap();
+        let checkpoints: i64 = db
+            .query_row("SELECT COUNT(*) FROM audit_review_checkpoints", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(checkpoints, 0, "the failed mark must roll back atomically");
+    }
+
+    // Checkpoint table gone: status and mark fault, the plain list (which
+    // never reads checkpoints) still answers in the paid profile.
+    let bridge = app_for("user-owner", "role-owner", "premium");
+    {
+        let conn = s22d_store_conn(&bridge);
+        let db = conn.lock().unwrap();
+        db.execute_batch("PRAGMA foreign_keys = OFF; DROP TABLE audit_review_checkpoints;")
+            .unwrap();
+    }
+    let ctx = bridge.ctx();
+    s22d_assert_db_or_tier(
+        get_audit_review_status_scoped(&ctx, "tok").await,
+        "status without checkpoints",
+    );
+    s22d_assert_db_or_tier(
+        mark_audit_reviewed_scoped(
+            &ctx,
+            "tok",
+            MarkAuditReviewedArgs {
+                reviewed_through_created_at: "2026-01-01T10:00:00.000Z".into(),
+                reviewed_through_id: "a-1".into(),
+            },
+        )
+        .await,
+        "mark without checkpoints",
+    );
+    if seeded_row_reaches_a_paid_tier() {
+        let page = list_audit_log_scoped(&ctx, "tok", s22d_list_args(10, None, None, None))
+            .await
+            .expect("the list does not read checkpoints");
+        assert_eq!(page.total, 0);
+    }
+}
+
+#[tokio::test]
+async fn slice22d_permission_split_view_vs_export() {
+    // audit:view and audit:export are separate grants: a viewer (the
+    // Auditor shape) reads and marks but cannot export; an exporter-only
+    // session cannot read the log it exports from.
+    let conn = seeded_conn("premium");
+    conn.execute_batch(
+        "INSERT INTO roles (id, name, description, permissions, created_at, updated_at) VALUES
+           ('role-view', 'View', 'View', '[\"audit:view\"]', '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z'),
+           ('role-export', 'Export', 'Export', '[\"audit:export\"]', '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');
+         INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at) VALUES
+           ('user-view', 'view', 'hash', 'View', 'role-view', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z'),
+           ('user-export', 'export', 'hash', 'Export', 'role-export', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');",
+    )
+    .unwrap();
+    let bridge = TestBridge::new().with_conn(conn);
+    for (token, user, role) in [
+        ("tok-view", "user-view", "role-view"),
+        ("tok-export", "user-export", "role-export"),
+    ] {
+        bridge.sessions().write().unwrap().insert(
+            token.into(),
+            kasirmu_core::session::SessionContext::new(
+                user.into(),
+                role.into(),
+                "terminal-1".into(),
+                "default".into(),
+                "instance-1".into(),
+                "pos".into(),
+                None,
+                0,
+            ),
+        );
+    }
+    let ctx = bridge.ctx();
+    // The permission gate itself, profile-independent.
+    assert!(
+        require_audit_permission(&ctx, "user-view", permissions::AUDIT_VIEW)
+            .await
+            .is_ok()
+    );
+    assert!(matches!(
+        require_audit_permission(&ctx, "user-view", permissions::AUDIT_EXPORT).await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+    assert!(matches!(
+        require_audit_permission(&ctx, "user-export", permissions::AUDIT_VIEW).await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+    assert!(
+        require_audit_permission(&ctx, "user-export", permissions::AUDIT_EXPORT)
+            .await
+            .is_ok()
+    );
+
+    if !seeded_row_reaches_a_paid_tier() {
+        // Release: the tier gate stands in front of every door; the direct
+        // gate assertions above carry the split claim in this profile.
+        assert!(matches!(
+            list_audit_log_scoped(&ctx, "tok-view", s22d_list_args(10, None, None, None)).await,
+            Err(BridgeError::PermissionDenied(_))
+        ));
+        return;
+    }
+    assert!(
+        list_audit_log_scoped(&ctx, "tok-view", s22d_list_args(10, None, None, None))
+            .await
+            .is_ok()
+    );
+    assert!(
+        get_audit_review_status_scoped(&ctx, "tok-view")
+            .await
+            .is_ok()
+    );
+    assert!(matches!(
+        export_audit_log_scoped(
+            &ctx,
+            "tok-view",
+            ExportAuditLogArgs {
+                outcome: None,
+                query: None
+            }
+        )
+        .await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+    assert!(matches!(
+        export_security_events_scoped(
+            &ctx,
+            "tok-view",
+            ExportSecurityEventsArgs {
+                actor: None,
+                date_from: None,
+                date_to: None
+            },
+        )
+        .await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+    assert!(matches!(
+        list_audit_log_scoped(&ctx, "tok-export", s22d_list_args(10, None, None, None)).await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+    assert!(matches!(
+        get_audit_review_status_scoped(&ctx, "tok-export").await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+    assert!(
+        export_audit_log_scoped(
+            &ctx,
+            "tok-export",
+            ExportAuditLogArgs {
+                outcome: None,
+                query: None
+            }
+        )
+        .await
+        .is_ok()
+    );
+    assert!(
+        export_security_events_scoped(
+            &ctx,
+            "tok-export",
+            ExportSecurityEventsArgs {
+                actor: None,
+                date_from: None,
+                date_to: None
+            },
+        )
+        .await
+        .is_ok()
+    );
+}
+
+#[tokio::test]
+async fn slice22d_enterprise_tier_opens_audit_gate() {
+    let bridge = app_for("user-owner", "role-owner", "enterprise");
+    let ctx = bridge.ctx();
+    let tier = require_audit_tier(&ctx).await;
+    let page = list_audit_log_scoped(&ctx, "tok", s22d_list_args(10, None, None, None)).await;
+    let db = ctx.lock_global().await;
+    assert_gate_projection(&db, "enterprise");
+    drop(db);
+    if seeded_row_reaches_a_paid_tier() {
+        assert!(tier.is_ok(), "Enterprise is Premium+: {:?}", tier.err());
+        assert!(page.is_ok(), "{page:?}");
+    } else {
+        assert!(matches!(tier, Err(BridgeError::PermissionDenied(_))));
+        assert!(matches!(page, Err(BridgeError::PermissionDenied(_))));
+    }
+}
+
+#[test]
+fn slice22d_dto_and_args_doors() {
+    // From-conversions carry every field, including the Some targets the
+    // empty-page tests never reach.
+    let dto = AuditEntryDto::from(kasirmu_core::AuditEntry {
+        id: "a-9".into(),
+        user_id: "user-9".into(),
+        action: "sale.void".into(),
+        target_type: Some("sale".into()),
+        target_id: Some("s-9".into()),
+        details: "{\"reason\":\"x\"}".into(),
+        outcome: "failure".into(),
+        created_at: "2026-01-01T10:00:00.000Z".into(),
+    });
+    let json = serde_json::to_value(&dto).unwrap();
+    assert_eq!(json["target_type"], "sale");
+    assert_eq!(json["target_id"], "s-9");
+    assert_eq!(json["outcome"], "failure");
+
+    let cp = ReviewCheckpointDto::from(kasirmu_core::AuditReviewCheckpoint {
+        id: "cp-9".into(),
+        store_id: "default".into(),
+        reviewer_user_id: "user-9".into(),
+        reviewed_at: "2026-01-02T10:00:00.000Z".into(),
+        reviewed_through_created_at: "2026-01-01T10:00:00.000Z".into(),
+        reviewed_through_id: "a-9".into(),
+    });
+    let status = AuditReviewStatusDto {
+        checkpoint: Some(cp),
+        unreviewed_count: 3,
+    };
+    let json = serde_json::to_value(&status).unwrap();
+    assert_eq!(json["checkpoint"]["reviewed_through_id"], "a-9");
+    assert_eq!(json["unreviewed_count"], 3);
+    let page = AuditLogPageDto {
+        items: vec![dto],
+        total: 7,
+        has_more: true,
+    };
+    let json = serde_json::to_value(&page).unwrap();
+    assert_eq!(json["total"], 7);
+    assert_eq!(json["has_more"], true);
+    assert_eq!(json["items"][0]["id"], "a-9");
+
+    // Wire shapes: camelCase in, missing required fields refused.
+    let mark: MarkAuditReviewedArgs = serde_json::from_str(
+        r#"{"reviewedThroughCreatedAt":"2026-01-01T10:00:00.000Z","reviewedThroughId":"a-9"}"#,
+    )
+    .unwrap();
+    assert_eq!(mark.reviewed_through_id, "a-9");
+    for bad in [
+        r#"{}"#,
+        r#"{"reviewedThroughCreatedAt":"2026-01-01T10:00:00.000Z"}"#,
+        r#"{"reviewed_through_created_at":"2026-01-01T10:00:00.000Z","reviewed_through_id":"a-9"}"#,
+    ] {
+        assert!(
+            serde_json::from_str::<MarkAuditReviewedArgs>(bad).is_err(),
+            "{bad}"
+        );
+    }
+    let sec: ExportSecurityEventsArgs =
+        serde_json::from_str(r#"{"actor":"system","dateFrom":"2026-08-01","dateTo":"2026-08-05"}"#)
+            .unwrap();
+    assert_eq!(sec.actor.as_deref(), Some("system"));
+    assert_eq!(sec.date_from.as_deref(), Some("2026-08-01"));
+    assert_eq!(sec.date_to.as_deref(), Some("2026-08-05"));
+    assert!(serde_json::from_str::<ExportSecurityEventsArgs>(r#"{"actor":42}"#).is_err());
+    let scoped: ListAuditLogScopedArgs = serde_json::from_str(
+        r#"{"limit":5,"outcome":"failure","query":"void","beforeCreatedAt":"2026-01-01T10:00:00.000Z","beforeId":"a-9"}"#,
+    )
+    .unwrap();
+    assert_eq!(scoped.limit, 5);
+    assert_eq!(scoped.before_id.as_deref(), Some("a-9"));
+
+    // Formula triggers in first position, padding-only cells, and the
+    // empty export shape.
+    assert_eq!(
+        csv_row(&["+2", "@SUM(A1)", "   ", "\u{1}"]),
+        "\"'+2\",\"'@SUM(A1)\",\"   \",\"'\u{1}\""
+    );
+    assert_eq!(csv_row(&["\u{a0}=2+5"]), "\"'\u{a0}=2+5\"");
+    assert_eq!(
+        audit_csv(&[]),
+        "\u{FEFF}id,created_at,user_id,action,target_type,target_id,outcome,details\n"
+    );
+    assert_eq!(default_limit(), 100);
+    assert_eq!(default_limit_u64(), 100);
 }

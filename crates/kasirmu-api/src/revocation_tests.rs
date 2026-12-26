@@ -211,6 +211,46 @@ fn pruning_drops_expired_denials_and_keeps_live_ones() {
 }
 
 #[test]
+fn pruning_drops_a_terminal_cutoff_only_once_its_tokens_have_expired() {
+    let mut table = RevocationTable::default();
+    table.revoke_terminal_at("till-a", 1_000);
+    let claims = claim("j-terminal", 1_000, Some("till-a"));
+    assert_eq!(table.reason(&claims), Some(RevocationCause::Terminal));
+
+    // One second inside the horizon the covered token could still be alive:
+    // exp = iat + cap, so the cutoff must stay.
+    table.prune(1_000 + TERMINAL_CUTOFF_HORIZON_SECS - 1);
+    assert!(
+        table.terminals.contains_key("till-a"),
+        "a cutoff is kept while a token it covers may still be unexpired"
+    );
+
+    // At the horizon every token the cutoff covers is at or past its own exp.
+    table.prune(1_000 + TERMINAL_CUTOFF_HORIZON_SECS);
+    assert!(
+        table.terminals.is_empty(),
+        "a cutoff older than the terminal lifetime cap revokes nothing: {table:?}"
+    );
+    assert_eq!(table.reason(&claims), None);
+}
+
+#[test]
+fn a_later_terminal_revoke_sweeps_cutoffs_that_have_run_out() {
+    let now = 40 * 24 * 3600;
+    let mut table = RevocationTable::default();
+    table.revoke_terminal_at("till-stale", 0);
+    table.revoke_terminal_at("till-a", now);
+    assert!(
+        table.terminals.contains_key("till-a"),
+        "the live cutoff survives the write"
+    );
+    assert!(
+        !table.terminals.contains_key("till-stale"),
+        "a write prunes the entries that can no longer revoke anything: {table:?}"
+    );
+}
+
+#[test]
 fn the_record_round_trips_through_its_json_document() {
     let mut table = RevocationTable::default();
     table.revoke_all_at(10);

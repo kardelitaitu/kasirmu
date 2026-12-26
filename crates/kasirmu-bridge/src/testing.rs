@@ -123,7 +123,7 @@ pub fn temp_conn() -> Connection {
 /// `verify_license_signature` (`crates/kasirmu-license/src/crl.rs:170`)
 /// takes only `(payload, signature_base64)`: no key parameter, and it reads the
 /// key from the build-time `include_str!` of `crates/kasirmu-license/oz-license.key.pub`
-/// (`:53`) through `load_public_key()` (`crates/kasirmu-license/src/crl.rs:274`) and the
+/// (`:53`) through `load_public_key()` (`crates/kasirmu-license/src/crl.rs:283`) and the
 /// RSA verify at `crates/kasirmu-license/src/crl.rs:170`. That is the PUBLIC half of a keypair whose PRIVATE half is not
 /// in this checkout — `*.key` is git-ignored (`.gitignore:69`) and
 /// `crates/kasirmu-core/oz-license.key` is absent from disk — so nothing a test
@@ -131,7 +131,7 @@ pub fn temp_conn() -> Connection {
 /// accepts. Nor is there a seam to inject one: no parameter, no trait, no
 /// thread-local, no injected verifier, and all FOUR call sites reach it
 /// directly: `crates/kasirmu-core/src/subscription.rs:294` (`TenantSubscription::verify_signature`),
-/// `license.rs:732` (the stored settings pair), and
+/// `license.rs:810` (the stored settings pair), and
 /// `crates/kasirmu-license/src/lib.rs:485` and `:530` — the two server-response
 /// verifications on activate and refresh. Four, not two: a lane that greps four
 /// callers against a block that names two concludes this proof is STALE and
@@ -179,7 +179,7 @@ pub fn temp_conn() -> Connection {
 /// # Scope limit — this answers about the SUBSCRIPTION READ only
 ///
 /// It does NOT extend to the settings pair `get_license_status` reads. That pair
-/// (`license.payload` / `license.signature`, `license.rs:664-665`) is a different
+/// (`license.payload` / `license.signature`, `license.rs:806-807`) is a different
 /// seed shape on a different table, and `temp_conn()` seeds NEITHER key:
 /// `kasirmu_core::migrations::fresh_db` applies `20260813_init.sql`, which inserts the
 /// `tenant_subscription` default row (`:1513`) and no `license.payload` or
@@ -191,13 +191,13 @@ pub fn temp_conn() -> Connection {
 /// fork on them, because that command forks on its own, three ways, and not one
 /// of the three projects the fail-closed pair:
 ///
-/// - `license.rs:594-601` — a STORED pair that will not verify yields
+/// - `license.rs:810-818` — a STORED pair that will not verify yields
 ///   `InvalidSignature` with `tier: None` (and `payload: None`), in BOTH profiles;
-/// - `license.rs:698-708` — no stored pair yields `Missing` with `tier: None` in
-///   release, while `license.rs:685-697` yields `is_active: true` / `Valid` /
+/// - `license.rs:929-938` — no stored pair yields `Missing` with `tier: None` in
+///   release, while `license.rs:918-928` yields `is_active: true` / `Valid` /
 ///   `tier: Some("free")` in DEBUG — opposite projections of the same absent row,
 ///   neither of them the `Unavailable` + Free pair the consts pin;
-/// - `license.rs:659-668` — a third fork: an EXPIRED payload that verified reads
+/// - `license.rs:873-883` — a third fork: an EXPIRED payload that verified reads
 ///   `Valid` / `is_active: true` in debug and `Expired` in release.
 ///
 /// Check those ranges before reusing this answer there. Asserting `FAIL_CLOSED_TIER`
@@ -219,7 +219,7 @@ pub fn temp_conn() -> Connection {
 /// 2. `TenantSubscription::load` returning `Err` — a missing or mis-shaped table
 ///    is indistinguishable from an empty one here (`subscription.rs:438-473`);
 /// 3. `load_public_key()` failing before the signature is ever looked at
-///    (`crates/kasirmu-license/src/crl.rs:274` → the RSA verify at `:170`);
+///    (`crates/kasirmu-license/src/crl.rs:283` → the RSA verify at `:170`);
 /// 4. the base64 decode rejecting the 14 sentinel bytes — the ONE cause this
 ///    fixture vocabulary is actually about (`:398-404`);
 /// 5. a genuine RSA mismatch against the embedded key (`:406-418`).
@@ -356,7 +356,7 @@ pub const FAIL_CLOSED_GATES_LOCKED: bool = false;
 /// `free`-stamped row.
 ///
 /// A command that propagates the seeded subscription row (`sub.verify_signature()?` -
-/// `staff.rs:1198`, `auth.rs:1018`, `terminals.rs:482`, `workspaces.rs:415`,
+/// `staff.rs:1198`, `auth.rs:1018`, `terminals.rs:508`, `workspaces.rs:415`,
 /// `inventory` create-location and the profile-scoped location commands) returns an
 /// ERROR when the row it reads does not verify. Since 19-09-26 that is NOT the release
 /// profile: `verify_signature` honours the bootstrap sentinel whenever `tier_key()` is

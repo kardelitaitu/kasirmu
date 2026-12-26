@@ -463,6 +463,8 @@ pub async fn list_products_scoped(
     state: State<'_, AppState>,
 ) -> Result<Vec<ProductDto>, AppError> {
     let mut products = {
+        let session = state.resolve_session(&session_token)?;
+        require_permission_for_session(&state, &session, permissions::PRODUCTS_READ).await?;
         let (_session, conn_arc) = state.resolve_scope(&session_token)?;
         let db_guard = conn_arc
             .lock()
@@ -480,6 +482,8 @@ pub async fn list_warehouse_products_scoped(
     session_token: String,
     state: State<'_, AppState>,
 ) -> Result<Vec<ProductDto>, AppError> {
+    let session = state.resolve_session(&session_token)?;
+    require_permission_for_session(&state, &session, permissions::INVENTORY_ADJUST).await?;
     let (_session, conn_arc) = state.resolve_scope(&session_token)?;
     let db_guard = conn_arc
         .lock()
@@ -496,6 +500,8 @@ pub async fn lookup_by_barcode_scoped(
     state: State<'_, AppState>,
 ) -> Result<Option<ProductDto>, AppError> {
     validate_not_empty("barcode", &barcode).map_err(|e| AppError::Invalid(e.to_string()))?;
+    let session = state.resolve_session(&session_token)?;
+    require_permission_for_session(&state, &session, permissions::PRODUCTS_READ).await?;
     let (_session, conn_arc) = state.resolve_scope(&session_token)?;
     let db_guard = conn_arc
         .lock()
@@ -512,6 +518,8 @@ pub async fn lookup_product_by_sku_scoped(
     state: State<'_, AppState>,
 ) -> Result<Option<ProductDto>, AppError> {
     validate_not_empty("sku", &sku).map_err(|e| AppError::Invalid(e.to_string()))?;
+    let session = state.resolve_session(&session_token)?;
+    require_permission_for_session(&state, &session, permissions::PRODUCTS_READ).await?;
     let (_session, conn_arc) = state.resolve_scope(&session_token)?;
     let db_guard = conn_arc
         .lock()
@@ -635,7 +643,7 @@ pub async fn update_product_scoped(
     state: State<'_, AppState>,
 ) -> Result<UpdateProductResult, AppError> {
     // R10 gate-KIND + gate-ORDER, 2026-09-25: adopt the scope-aware form the bridge twin
-    // uses (`kasirmu-bridge/src/products.rs:746`, `:752`) and run BOTH gates BEFORE the
+    // uses (`kasirmu-bridge/src/products.rs:773`, `:779`) and run BOTH gates BEFORE the
     // store is opened. The cost gate is conditional, so it has to be asked here rather
     // than hoisted into a helper.
     let session = state.resolve_session(&session_token)?;
@@ -687,6 +695,8 @@ pub async fn get_product_track_serial_scoped(
     sku: String,
     state: State<'_, AppState>,
 ) -> Result<bool, AppError> {
+    let session = state.resolve_session(&session_token)?;
+    require_permission_for_session(&state, &session, permissions::PRODUCTS_READ).await?;
     let (_session, conn_arc) = state.resolve_scope(&session_token)?;
     let track_serial = {
         let db_guard = conn_arc
@@ -706,6 +716,8 @@ pub async fn get_product_track_serial_batch_scoped(
     skus: Vec<String>,
     state: State<'_, AppState>,
 ) -> Result<Vec<SerialTrackRow>, AppError> {
+    let session = state.resolve_session(&session_token)?;
+    require_permission_for_session(&state, &session, permissions::PRODUCTS_READ).await?;
     let (_session, conn_arc) = state.resolve_scope(&session_token)?;
     let rows = {
         let db_guard = conn_arc

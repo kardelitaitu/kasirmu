@@ -866,8 +866,7 @@ pub async fn adjust_stock(
         )
         .await
         .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?
-        .map(|r| r.get::<_, i64>(0))
-        .unwrap_or(0);
+        .map_or(0, |r| r.get::<_, i64>(0));
 
     let new_qty = previous_qty
         .checked_add(delta)
@@ -918,16 +917,21 @@ pub async fn adjust_stock(
 // [`list_missing_hashes`] because that was already this layer's one image
 // query.
 //
-// SCOPE NOTE: `image_refs` is RLS-EXEMPT (`RLS_EXEMPT` in
-// `scripts/db/generate-pg-migration.py`), so there is no
-// `tenant_isolation` policy to catch a forgotten predicate: every
-// tenant-scoped statement below carries `tenant_id = $1` explicitly, and
-// that predicate IS the isolation boundary. The prologue still sets
-// `oz.tenant_id` LOCAL per this module's invariant, so moving the table
-// into the curated RLS list later needs no change here. The two
-// deliberately cross-tenant reads are the GC's own lookups
-// ([`image_ref_tenants`], [`image_hash_still_referenced`]) — see their
-// docs.
+// SCOPE NOTE (updated 2026-12-26, M8 residual): `image_refs` is now in the
+// curated RLS list (`RLS_TABLES`), so the `tenant_isolation` policy is a
+// backstop for a forgotten predicate — every tenant-scoped statement below
+// still carries `tenant_id = $1` explicitly, and that predicate remains the
+// primary boundary.
+//
+// THE CROSS-TENANT EXCEPTION IS GUARDED, NOT ASSUMED. The two GC lookups
+// ([`image_ref_tenants`], [`image_hash_still_referenced`]) are deliberately
+// global: the sweep must visit every tenant, and the IMG-01 guard asks "does
+// ANY tenant still need this file". Under RLS a non-bypassing role sees only
+// one tenant, which would make the guard answer "no" for a file another tenant
+// still uses — silent data loss — and would also empty the sweep list. The GC
+// cycle therefore calls [`image_refs_globally_visible`] first and refuses to
+// sweep when the role cannot see the whole table; see that function and
+// `apps/cloud-server/src/image_gc.rs`.
 
 /// Increment a tenant's refcount for `hash`, recording `bytes` on first
 /// insert.
@@ -943,6 +947,11 @@ pub async fn ref_image(
     hash: &str,
     bytes: i64,
 ) -> Result<(), PgError> {
+    // Same hash16 grammar the SQLite setter enforces: a stored hash is
+    // later interpolated into `{hash}.webp` paths and image URLs.
+    let hash = kasirmu_core::db::Hash16::parse(hash)
+        .map_err(|_| PgError::Validation("hash must be 16 lowercase hex characters".into()))?;
+    let hash = hash.as_str();
     let mut client = pool
         .get()
         .await
@@ -1107,12 +1116,60 @@ pub async fn image_refs_present(
     Ok(hashes.iter().map(|h| present.contains(*h)).collect())
 }
 
+/// Whether the connected role can see ALL of `image_refs` — the precondition
+/// for the GC's two cross-tenant reads.
+///
+/// RLS makes a table visible only through its policy, which is per tenant, so a
+/// non-bypassing role would read a partial table. For the GC that is not a
+/// weaker answer, it is a WRONG one: [`image_hash_still_referenced`] would
+/// answer "nobody needs this file" for a file another tenant still uses, and
+/// [`image_ref_tenants`] would hand the sweep a list that omits tenants. The
+/// cycle therefore asks this first and declines to sweep rather than deleting a
+/// shared file.
+///
+/// True when ANY of these holds for the current role:
+/// * it is a superuser;
+/// * it has `BYPASSRLS`;
+/// * the table has no RLS enabled (the policy is inert);
+/// * it owns the table and the table is not FORCEd (the owner bypass).
+///
+/// A false answer is not an error: it is the signal that the deployment is on
+/// the enforcement side of `scripts/db/rls-cutover.sql` and the GC needs a
+/// role that can see the whole table.
+pub async fn image_refs_globally_visible(
+    client: &deadpool_postgres::Client,
+) -> Result<bool, PgError> {
+    let row = client
+        .query_one(
+            "SELECT c.relrowsecurity,
+                    c.relforcerowsecurity,
+                    current_setting('is_superuser') = 'on',
+                    COALESCE((SELECT r.rolbypassrls FROM pg_roles r
+                               WHERE r.rolname = current_user), false),
+                    pg_get_userbyid(c.relowner) = current_user
+               FROM pg_class c
+              WHERE c.oid = 'public.image_refs'::regclass",
+            &[],
+        )
+        .await
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
+    let rls_enabled: bool = row.get(0);
+    let forced: bool = row.get(1);
+    let is_superuser: bool = row.get(2);
+    let bypass_rls: bool = row.get(3);
+    let is_owner: bool = row.get(4);
+    Ok(is_superuser || bypass_rls || !rls_enabled || (is_owner && !forced))
+}
+
 /// Every tenant that still has rows in `image_refs` — the cloud GC's sweep
 /// list.
 ///
-/// Deliberately NOT tenant-scoped: the loop exists to visit every tenant, and
-/// `image_refs` is RLS-exempt, so there is no policy to open per tenant. It
-/// returns tenant ids only — no path, hash or byte count crosses tenants.
+/// Deliberately NOT tenant-scoped: the loop exists to visit every tenant. Since
+/// `image_refs` carries the `tenant_isolation` policy, this read is only
+/// complete when the calling role sees the whole table — the GC cycle checks
+/// [`image_refs_globally_visible`] before calling it, and a role that cannot
+/// see everything gets an empty list rather than a partial sweep. It returns
+/// tenant ids only — no path, hash or byte count crosses tenants.
 pub async fn image_ref_tenants(pool: &Pool) -> Result<Vec<String>, PgError> {
     let client = pool
         .get()

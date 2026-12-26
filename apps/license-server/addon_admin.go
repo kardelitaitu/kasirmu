@@ -55,6 +55,7 @@ func handleAddLicenseAddon(app core.App) func(e *core.RequestEvent) error {
 
 		// ── Parse request ─────────────────────────────────────
 		var req AddonPurchaseRequest
+		e.Request.Body = http.MaxBytesReader(e.Response, e.Request.Body, adminMaxBodyBytes)
 		if err := json.NewDecoder(e.Request.Body).Decode(&req); err != nil {
 			return e.JSON(http.StatusBadRequest, map[string]any{"error": "invalid JSON body"})
 		}
@@ -141,6 +142,7 @@ func handleRemoveLicenseAddon(app core.App) func(e *core.RequestEvent) error {
 
 		// ── Parse request ─────────────────────────────────────
 		var req AddonRemoveRequest
+		e.Request.Body = http.MaxBytesReader(e.Response, e.Request.Body, adminMaxBodyBytes)
 		if err := json.NewDecoder(e.Request.Body).Decode(&req); err != nil {
 			return e.JSON(http.StatusBadRequest, map[string]any{"error": "invalid JSON body"})
 		}

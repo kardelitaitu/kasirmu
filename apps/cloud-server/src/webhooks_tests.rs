@@ -408,7 +408,7 @@ async fn stripe_webhook_valid_signature_happy_path() {
 
     let app = webhooks_router(state.clone());
 
-    let payload = br#"{"id":"evt_test_happy","type":"payment_intent.succeeded","data":{"object":{"id":"pi_3NcdefghIJklmnOPQRSTUvwx","amount":1000,"currency":"usd","status":"succeeded"}}}"#;
+    let payload = br#"{"id":"evt_test_happy","type":"payment_intent.succeeded","data":{"object":{"id":"pi_3NcdefghIJklmnOPQRSTUvwx","amount":1000,"amount_received":1000,"currency":"usd","status":"succeeded"}}}"#;
     let signature = stripe_signature(payload, secret);
 
     let req = Request::builder()
@@ -558,14 +558,14 @@ async fn stripe_amount_or_currency_mismatch_never_finalizes() {
         (
             "evt_amount_low",
             serde_json::json!({
-                "id": "pi_amount_gate", "amount": 1,
+                "id": "pi_amount_gate", "amount": 1, "amount_received": 1,
                 "currency": "usd", "status": "succeeded",
             }),
         ),
         (
             "evt_currency_wrong",
             serde_json::json!({
-                "id": "pi_amount_gate", "amount": 1000,
+                "id": "pi_amount_gate", "amount": 1000, "amount_received": 1000,
                 "currency": "eur", "status": "succeeded",
             }),
         ),
@@ -576,6 +576,60 @@ async fn stripe_amount_or_currency_mismatch_never_finalizes() {
         assert_eq!(json["status"], "ignored", "{event_id} must be ignored");
     }
     assert_eq!(finalize_queue_count(&state).await, 0);
+}
+
+#[tokio::test]
+async fn stripe_partial_capture_intent_never_finalizes_the_full_sale() {
+    // A PaymentIntent's `amount` is the authorised total; the money
+    // actually collected is `amount_received`. Kasirmu's own Stripe
+    // driver creates manual-capture intents, so a partial capture
+    // (operator/dashboard/API) reaches `succeeded` with
+    // `amount_received` below `amount` -- the same hazard the
+    // charge.captured arm already guards via `amount_captured`.
+    // Reading `amount` here would finalise a sale that was only
+    // part-paid; a missing `amount_received` must not default to the
+    // authorised amount either.
+    let state = test_state_with_stripe("whsec_pi_partial_capture");
+    {
+        let conn = state.db.lock().await;
+        seed_payment(&conn, "pi_partial_capture", "sale-pi-partial-capture");
+    }
+    // Seeded payment row is 1000 USD.
+    for (event_id, object) in [
+        (
+            "evt_pi_partial",
+            serde_json::json!({
+                "id": "pi_partial_capture", "amount": 1000,
+                "amount_received": 400,
+                "currency": "usd", "status": "succeeded",
+            }),
+        ),
+        (
+            "evt_pi_no_received",
+            serde_json::json!({
+                "id": "pi_partial_capture", "amount": 1000,
+                "currency": "usd", "status": "succeeded",
+            }),
+        ),
+    ] {
+        let (status, json) =
+            post_stripe_payment_object(&state, event_id, "payment_intent.succeeded", object).await;
+        assert_eq!(status, StatusCode::OK, "{event_id} must be acknowledged");
+        assert_eq!(json["status"], "ignored", "{event_id} must not finalise");
+        assert_eq!(json["reason"], "amount_currency_mismatch");
+    }
+    assert_eq!(finalize_queue_count(&state).await, 0);
+
+    let full = serde_json::json!({
+        "id": "pi_partial_capture", "amount": 1000, "amount_received": 1000,
+        "currency": "usd", "status": "succeeded",
+    });
+    let (status, json) =
+        post_stripe_payment_object(&state, "evt_pi_full", "payment_intent.succeeded", full).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(json["status"], "accepted");
+    assert_eq!(json["sale_id"], "sale-pi-partial-capture");
+    assert_eq!(finalize_queue_count(&state).await, 1);
 }
 
 // ── Subscription lifecycle → tenant plan (ADR sync-plan-gating) ──
@@ -1458,7 +1512,7 @@ async fn pg_integration_webhooks_restricted_role_after_cutover() {
 
     // ── Proof 2: payment webhook — resolve sale → enqueue under tenant ──
     let payload = format!(
-        r#"{{"id":"{event_id}","type":"payment_intent.succeeded","data":{{"object":{{"id":"{gateway_ref}","amount":700,"currency":"usd","status":"succeeded"}}}}}}"#
+        r#"{{"id":"{event_id}","type":"payment_intent.succeeded","data":{{"object":{{"id":"{gateway_ref}","amount":700,"amount_received":700,"currency":"usd","status":"succeeded"}}}}}}"#
     );
     let signature = stripe_signature(payload.as_bytes(), secret);
     let req = Request::builder()
@@ -1918,7 +1972,7 @@ async fn post_stripe_event(
     let payload = serde_json::json!({
         "id": event_id,
         "type": "payment_intent.succeeded",
-        "data": { "object": { "id": payment_id, "amount": 1000, "currency": "usd", "status": "succeeded" } },
+        "data": { "object": { "id": payment_id, "amount": 1000, "amount_received": 1000, "currency": "usd", "status": "succeeded" } },
     });
     let bytes = serde_json::to_vec(&payload).unwrap();
     let signature = stripe_signature(&bytes, &secret);
@@ -2297,4 +2351,575 @@ async fn stripe_signed_garbage_and_missing_payment_id_are_400() {
         .unwrap();
     assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
     assert_eq!(finalize_queue_count(&state).await, 0);
+}
+
+#[tokio::test]
+async fn stripe_charge_captured_real_shape_finalizes_only_full_capture() {
+    // A real Stripe Charge object never carries status "captured": its
+    // status enum is succeeded/pending/failed, capture is the boolean
+    // `captured`, and the money actually taken is `amount_captured`
+    // (which is below `amount` on a partial capture). The gate must
+    // read that shape: a full capture finalises, a partial or
+    // uncaptured charge must not finalise a sale it did not pay for.
+    let state = test_state_with_stripe("whsec_charge_captured");
+    {
+        let conn = state.db.lock().await;
+        seed_payment(&conn, "pi_charge_captured", "sale-charge-captured");
+    }
+    // Seeded payment row is 1000 USD.
+    for (event_id, object) in [
+        (
+            "evt_charge_partial",
+            serde_json::json!({
+                "id": "ch_partial", "payment_intent": "pi_charge_captured",
+                "amount": 1000, "amount_captured": 400, "captured": true,
+                "currency": "usd", "status": "succeeded",
+            }),
+        ),
+        (
+            "evt_charge_uncaptured",
+            serde_json::json!({
+                "id": "ch_uncaptured", "payment_intent": "pi_charge_captured",
+                "amount": 1000, "amount_captured": 0, "captured": false,
+                "currency": "usd", "status": "succeeded",
+            }),
+        ),
+    ] {
+        let (status, json) =
+            post_stripe_payment_object(&state, event_id, "charge.captured", object).await;
+        assert_eq!(status, StatusCode::OK, "{event_id} must be acknowledged");
+        assert_eq!(json["status"], "ignored", "{event_id} must not finalise");
+    }
+    assert_eq!(finalize_queue_count(&state).await, 0);
+
+    let full = serde_json::json!({
+        "id": "ch_full", "payment_intent": "pi_charge_captured",
+        "amount": 1000, "amount_captured": 1000, "captured": true,
+        "currency": "usd", "status": "succeeded",
+    });
+    let (status, json) =
+        post_stripe_payment_object(&state, "evt_charge_full", "charge.captured", full.clone())
+            .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(json["status"], "accepted");
+    assert_eq!(json["sale_id"], "sale-charge-captured");
+    assert_eq!(finalize_queue_count(&state).await, 1);
+
+    // Redelivery of the same event id is deduplicated, not re-applied.
+    let (status, json) =
+        post_stripe_payment_object(&state, "evt_charge_full", "charge.captured", full).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(json["status"], "already_processed");
+    assert_eq!(finalize_queue_count(&state).await, 1);
+}
+
+async fn post_square_event(
+    state: &CloudServerState,
+    payload: &str,
+    signature: &str,
+) -> (StatusCode, serde_json::Value) {
+    let resp = webhooks_router(state.clone())
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/webhooks/square")
+                .header("Content-Type", "application/json")
+                .header("x-square-hmacsha256-signature", signature)
+                .body(Body::from(payload.to_owned()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = resp.status();
+    let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+    let json = serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null);
+    (status, json)
+}
+
+fn square_completed_payload(event_id: &str, payment_id: &str) -> String {
+    let created_at = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    format!(
+        r#"{{"merchant_id":"m_001","type":"payment.updated","event_id":"{event_id}","created_at":"{created_at}","data":{{"type":"payment","id":"{payment_id}","object":{{"payment":{{"id":"{payment_id}","status":"COMPLETED","amount_money":{{"amount":1000,"currency":"USD"}}}}}}}}}}"#
+    )
+}
+
+#[tokio::test]
+async fn square_invalid_signature_is_401_and_does_not_burn_the_event_id() {
+    // A forged delivery must be refused AND leave no dedup row: if the
+    // refusal recorded the event id, the genuine redelivery that
+    // follows would be swallowed as already_processed and the paid
+    // sale would never finalise.
+    let secret = "sq0csp-invalid-sig-key";
+    let url = "https://example.com/api/webhooks/square";
+    let state = test_state_with_square(secret, url);
+    {
+        let conn = state.db.lock().await;
+        seed_payment(&conn, "pmt_square_badsig", "sale-square-badsig");
+    }
+    let payload = square_completed_payload("evt_sq_badsig", "pmt_square_badsig");
+
+    let (status, _) = post_square_event(
+        &state,
+        &payload,
+        "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(finalize_queue_count(&state).await, 0);
+
+    let signature = square_signature(payload.as_bytes(), url, secret);
+    let (status, json) = post_square_event(&state, &payload, &signature).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(json["status"], "accepted");
+    assert_eq!(json["sale_id"], "sale-square-badsig");
+    assert_eq!(finalize_queue_count(&state).await, 1);
+}
+
+#[tokio::test]
+async fn square_duplicate_delivery_finalizes_once() {
+    // Square delivers at-least-once; the same event id twice must
+    // enqueue exactly one finalize_sale.
+    let secret = "sq0csp-duplicate-key";
+    let url = "https://example.com/api/webhooks/square";
+    let state = test_state_with_square(secret, url);
+    {
+        let conn = state.db.lock().await;
+        seed_payment(&conn, "pmt_square_dup", "sale-square-dup");
+    }
+    let payload = square_completed_payload("evt_sq_dup", "pmt_square_dup");
+    let signature = square_signature(payload.as_bytes(), url, secret);
+
+    let (status, json) = post_square_event(&state, &payload, &signature).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(json["status"], "accepted");
+
+    let (status, json) = post_square_event(&state, &payload, &signature).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(json["status"], "already_processed");
+    assert_eq!(finalize_queue_count(&state).await, 1);
+}
+
+// ── Failure-injection: Postgres and SQLite error arms ───────────────
+
+/// A pool whose backend refuses connections immediately: every `get()`
+/// fails, so each call site's `map_err` arm runs without a live database.
+fn unreachable_pg_pool() -> deadpool_postgres::Pool {
+    use deadpool_postgres::Manager;
+    use std::str::FromStr;
+
+    let config =
+        tokio_postgres::Config::from_str("postgres://postgres:postgres@127.0.0.1:1/postgres")
+            .expect("valid dead pool URL");
+    let manager = Manager::new(config, tokio_postgres::NoTls);
+    deadpool_postgres::Pool::builder(manager)
+        .runtime(deadpool_postgres::Runtime::Tokio1)
+        .max_size(1)
+        .wait_timeout(Some(std::time::Duration::from_millis(200)))
+        .create_timeout(Some(std::time::Duration::from_millis(200)))
+        .build()
+        .expect("dead pool build")
+}
+
+fn dead_pg_state() -> CloudServerState {
+    let mut state = test_state();
+    state.pg = Some(unreachable_pg_pool());
+    state
+}
+
+#[tokio::test]
+async fn subscription_mapping_write_with_dead_pg_is_500() {
+    let state = dead_pg_state();
+    let object = serde_json::json!({
+        "customer": "cus_dead_pg_write",
+        "metadata": { "tenant_id": "t-dead-pg-write" },
+    });
+    let (status, message) = resolve_subscription_tenant(&state, &object)
+        .await
+        .expect_err("an unreachable mapping store must not resolve silently");
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(
+        message.contains("failed to record stripe customer mapping"),
+        "got {message:?}"
+    );
+}
+
+#[tokio::test]
+async fn subscription_mapping_lookup_with_dead_pg_is_500() {
+    let state = dead_pg_state();
+    let object = serde_json::json!({ "customer": "cus_dead_pg_lookup" });
+    let (status, message) = resolve_subscription_tenant(&state, &object)
+        .await
+        .expect_err("an unreachable mapping store must not resolve silently");
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(
+        message.contains("failed to look up stripe customer mapping"),
+        "got {message:?}"
+    );
+}
+
+#[tokio::test]
+async fn dedup_read_with_dead_pg_is_500() {
+    let state = dead_pg_state();
+    let (status, message) = event_already_processed(&state, "evt_dead_pg_dedup")
+        .await
+        .expect_err("a dedup read that cannot connect must not answer like a new event");
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(
+        message.contains("failed to read the webhook dedup state"),
+        "got {message:?}"
+    );
+}
+
+#[tokio::test]
+async fn dedup_record_with_dead_pg_is_500() {
+    let state = dead_pg_state();
+    let (status, message) = record_event_processed(
+        &state,
+        "evt_dead_pg_record",
+        "stripe",
+        Some("payment_intent.succeeded"),
+    )
+    .await
+    .expect_err("a dedup write that cannot connect must not answer as recorded");
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(
+        message.contains("failed to acquire database connection"),
+        "got {message:?}"
+    );
+}
+
+#[tokio::test]
+async fn sale_lookup_with_dead_pg_is_500() {
+    let state = dead_pg_state();
+    let (status, message) = lookup_sale_by_gateway_reference(&state, "pi_dead_pg")
+        .await
+        .expect_err("a lookup that cannot connect must not answer as a missing sale");
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(
+        message.contains("failed to acquire database connection"),
+        "got {message:?}"
+    );
+}
+
+#[tokio::test]
+async fn enqueue_with_dead_pg_is_500() {
+    let state = dead_pg_state();
+    let (status, message) = enqueue_finalize_sale(&state, "sale-dead-pg", "t-dead-pg")
+        .await
+        .expect_err("an enqueue that cannot connect must not answer as accepted");
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(
+        message.contains("failed to enqueue finalize_sale"),
+        "got {message:?}"
+    );
+}
+
+#[test]
+fn base64_padding_in_data_positions_is_refused() {
+    // Padding only belongs in the last two positions of the final quartet;
+    // a '=' in a data position would silently decode as a zero sextet.
+    assert_eq!(decode_base64("=AAA"), None);
+    assert_eq!(decode_base64("A=AA"), None);
+    assert_eq!(decode_base64("A==="), None);
+    assert!(decode_base64("AAAA").is_some());
+    assert!(decode_base64("AA==").is_some());
+}
+
+#[tokio::test]
+async fn subscription_mapping_write_failure_sqlite_is_500() {
+    let state = test_state();
+    {
+        let conn = state.db.lock().await;
+        conn.execute("DROP TABLE stripe_customers", [])
+            .expect("drop stripe_customers");
+    }
+    let object = serde_json::json!({
+        "customer": "cus_sqlite_fail_write",
+        "metadata": { "tenant_id": "t-sqlite-fail" },
+    });
+    let (status, message) = resolve_subscription_tenant(&state, &object)
+        .await
+        .expect_err("a broken mapping write must not resolve silently");
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(
+        message.contains("failed to record stripe customer mapping"),
+        "got {message:?}"
+    );
+}
+
+#[tokio::test]
+async fn subscription_mapping_lookup_failure_sqlite_is_500() {
+    let state = test_state();
+    {
+        let conn = state.db.lock().await;
+        conn.execute("DROP TABLE stripe_customers", [])
+            .expect("drop stripe_customers");
+    }
+    let object = serde_json::json!({ "customer": "cus_sqlite_fail_lookup" });
+    let (status, message) = resolve_subscription_tenant(&state, &object)
+        .await
+        .expect_err("a broken mapping read must not resolve silently");
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(
+        message.contains("failed to look up stripe customer mapping"),
+        "got {message:?}"
+    );
+}
+
+#[tokio::test]
+async fn subscription_plan_update_failure_sqlite_is_500() {
+    let mut state = test_state();
+    state.stripe_pro_price_ids = vec!["price_pro_test".to_owned()];
+    {
+        let conn = state.db.lock().await;
+        conn.execute("DROP TABLE tenant_plans", [])
+            .expect("drop tenant_plans");
+    }
+    // No `customer` field: tenant resolution from metadata succeeds without
+    // touching `stripe_customers`, so the plan write is the failing step.
+    let event = StripeEvent {
+        id: "evt_sqlite_plan_fail".into(),
+        r#type: "customer.subscription.created".into(),
+        data: StripeEventData {
+            object: serde_json::json!({
+                "id": "sub_sqlite_plan_fail",
+                "status": "active",
+                "metadata": { "tenant_id": "t-sqlite-plan-fail" },
+                "items": { "data": [{ "price": { "id": "price_pro_test" } }] },
+            }),
+        },
+    };
+    let (status, message) = handle_subscription_event(&state, &event)
+        .await
+        .expect_err("a failed plan write must not answer accepted");
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(
+        message.contains("failed to set tenant plan"),
+        "got {message:?}"
+    );
+}
+
+#[tokio::test]
+async fn enqueue_failure_sqlite_is_500() {
+    let state = test_state();
+    {
+        let conn = state.db.lock().await;
+        conn.execute("DROP TABLE offline_queue", [])
+            .expect("drop offline_queue");
+    }
+    let (status, message) = enqueue_finalize_sale(&state, "sale-sqlite-fail", "t-sqlite-fail")
+        .await
+        .expect_err("a failed enqueue must not answer accepted");
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(
+        message.contains("failed to enqueue finalize_sale"),
+        "got {message:?}"
+    );
+}
+
+/// Postgres error arms that need real `pool.get()` success followed by a
+/// failing statement: one throwaway database with each table dropped in turn.
+#[cfg_attr(not(feature = "pg-tests"), ignore)]
+#[tokio::test]
+async fn pg_integration_webhook_pg_failures_are_500_not_silent() {
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
+        .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
+    let admin_pool = match crate::db::DbPool::connect_postgres(&url, false, 5, false).await {
+        Ok(crate::db::DbPool::Postgres(p)) => p,
+        Ok(_) => unreachable!("connect_postgres with a postgres:// URL returns Postgres"),
+        Err(e) => {
+            eprintln!("PG webhook failure test skipped: {e}");
+            #[cfg(not(feature = "pg-tests"))]
+            return;
+            #[cfg(feature = "pg-tests")]
+            panic!("PG test enabled but the resource is unreachable - see the skip message above");
+        }
+    };
+    let admin = admin_pool.get().await.expect("admin client");
+
+    // Sweep stale throwaway DBs from crashed runs, excluding any this
+    // process is currently creating.
+    let own_prefix = format!("oz_wh_fail_{}_", std::process::id());
+    let stale: Vec<String> = admin
+        .query(
+            "SELECT d.datname FROM pg_database d
+             WHERE d.datname LIKE 'oz_wh_fail_%'
+               AND NOT EXISTS (SELECT 1 FROM pg_stat_activity a WHERE a.datname = d.datname)",
+            &[],
+        )
+        .await
+        .expect("stale database query")
+        .iter()
+        .map(|r| r.get::<_, String>(0))
+        .filter(|name| !name.starts_with(&own_prefix))
+        .collect();
+    for d in &stale {
+        let _ = admin
+            .batch_execute(&format!("DROP DATABASE IF EXISTS {d} WITH (FORCE);"))
+            .await;
+    }
+
+    let db_name = format!(
+        "oz_wh_fail_{}_{}",
+        std::process::id(),
+        uuid::Uuid::now_v7().simple()
+    );
+    admin
+        .batch_execute(&format!("CREATE DATABASE {db_name}"))
+        .await
+        .expect("create throwaway database");
+    let (base, _old_db) = url
+        .rsplit_once('/')
+        .expect("OZ_TEST_PG_URL must carry a database path");
+    let db_url = format!("{base}/{db_name}");
+    let schema_pool = match crate::db::DbPool::connect_postgres(&db_url, false, 5, true).await {
+        Ok(crate::db::DbPool::Postgres(p)) => p,
+        _ => unreachable!("schema pool is postgres"),
+    };
+    let state = CloudServerState {
+        db: Arc::new(Mutex::new(fresh_db())),
+        pg: Some(schema_pool.clone()),
+        started_at: Instant::now(),
+        health_depth_cache: crate::HealthDepthCache::default(),
+        stripe_webhook_secret: Some("whsec_pg_fail".into()),
+        square_webhook_signature_key: None,
+        square_webhook_url: None,
+        midtrans_server_key: None,
+        midtrans_sandbox: false,
+        midtrans_qris_acquirer: None,
+        stripe_pro_price_ids: vec!["price_pro_test".to_owned()],
+    };
+
+    // 1. Missing stripe_customers: the metadata write and the mapping read
+    //    must surface as 500 naming the operation, not as "no tenant".
+    {
+        let client = schema_pool.get().await.expect("schema client");
+        client
+            .batch_execute("DROP TABLE stripe_customers")
+            .await
+            .expect("drop stripe_customers");
+    }
+    let write_object = serde_json::json!({
+        "customer": "cus_pg_fail_write",
+        "metadata": { "tenant_id": "t-pg-fail" },
+    });
+    let (status, message) = resolve_subscription_tenant(&state, &write_object)
+        .await
+        .expect_err("a failed mapping write must not resolve silently");
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(
+        message.contains("failed to record stripe customer mapping"),
+        "got {message:?}"
+    );
+    let lookup_object = serde_json::json!({ "customer": "cus_pg_fail_lookup" });
+    let (status, message) = resolve_subscription_tenant(&state, &lookup_object)
+        .await
+        .expect_err("a failed mapping read must not resolve silently");
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(
+        message.contains("failed to look up stripe customer mapping"),
+        "got {message:?}"
+    );
+
+    // 2. Missing tenant_plans: a resolved subscription must not report
+    //    "unchanged" when the plan write itself fails.
+    {
+        let client = schema_pool.get().await.expect("schema client");
+        client
+            .batch_execute("DROP TABLE tenant_plans")
+            .await
+            .expect("drop tenant_plans");
+    }
+    let event = StripeEvent {
+        id: format!("evt_pg_fail_plan_{}", uuid::Uuid::now_v7()),
+        r#type: "customer.subscription.created".into(),
+        data: StripeEventData {
+            object: serde_json::json!({
+                "id": "sub_pg_fail",
+                "status": "active",
+                "metadata": { "tenant_id": "t-pg-fail-plan" },
+                "items": { "data": [{ "price": { "id": "price_pro_test" } }] },
+            }),
+        },
+    };
+    let (status, message) = handle_subscription_event(&state, &event)
+        .await
+        .expect_err("a failed plan write must not answer accepted");
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(
+        message.contains("failed to set tenant plan"),
+        "got {message:?}"
+    );
+
+    // 3. Missing processed_webhooks: the dedup read and write both fail closed.
+    {
+        let client = schema_pool.get().await.expect("schema client");
+        client
+            .batch_execute("DROP TABLE processed_webhooks")
+            .await
+            .expect("drop processed_webhooks");
+    }
+    let (status, message) = event_already_processed(&state, "evt_pg_fail_dedup")
+        .await
+        .expect_err("a failed dedup read must not answer like a new event");
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(
+        message.contains("failed to read the webhook dedup state"),
+        "got {message:?}"
+    );
+    let (status, message) = record_event_processed(
+        &state,
+        "evt_pg_fail_dedup",
+        "stripe",
+        Some("payment_intent.succeeded"),
+    )
+    .await
+    .expect_err("a failed dedup write must not answer as recorded");
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(
+        message.contains("failed to record the webhook event as processed"),
+        "got {message:?}"
+    );
+
+    // 4. Missing payments: the sale lookup is 500, not a permanent 404.
+    {
+        let client = schema_pool.get().await.expect("schema client");
+        client
+            .batch_execute("DROP TABLE payments")
+            .await
+            .expect("drop payments");
+    }
+    let (status, message) = lookup_sale_by_gateway_reference(&state, "pi_pg_fail")
+        .await
+        .expect_err("a failed sale lookup must not answer as a missing sale");
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(
+        message.contains("failed to read the gateway reference mapping"),
+        "got {message:?}"
+    );
+
+    // 5. Missing offline_queue: the finalize enqueue failure is a 500.
+    {
+        let client = schema_pool.get().await.expect("schema client");
+        client
+            .batch_execute("DROP TABLE offline_queue")
+            .await
+            .expect("drop offline_queue");
+    }
+    let (status, message) = enqueue_finalize_sale(&state, "sale-pg-fail", "t-pg-fail")
+        .await
+        .expect_err("a failed enqueue must not answer as accepted");
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(
+        message.contains("failed to enqueue finalize_sale"),
+        "got {message:?}"
+    );
+
+    drop(state); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    drop(schema_pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    drop(admin_pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    admin
+        .batch_execute(&format!("DROP DATABASE IF EXISTS {db_name} WITH (FORCE);"))
+        .await
+        .expect("drop throwaway database");
 }

@@ -11,6 +11,96 @@ use super::Store;
 use crate::error::CoreError;
 use rusqlite::OptionalExtension;
 
+/// A validated image content hash: exactly 16 lowercase hex characters
+/// (the first 16 hex chars of the SHA-256 of the transcoded WebP bytes).
+///
+/// This is the shared grammar every image-hash consumer assumes: the
+/// value is interpolated into filesystem paths (`{hash}.webp`) and URLs
+/// (`/api/v1/images/{hash}`), so anything outside the grammar — a
+/// traversal-shaped string, an uppercase variant, a truncated digest —
+/// must be refused at the setter that would STORE it, not discovered by
+/// whichever consumer later builds a path from it. The core setters that
+/// write hash strings (`ref_image`, `enqueue_image_push`,
+/// `set_product_image`, `set_user_avatar`, profile writes) all parse
+/// through here; read-side lookups deliberately do not, so a legacy or
+/// synced row outside the grammar still answers "absent" instead of
+/// erroring a whole listing.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct Hash16(String);
+
+impl Hash16 {
+    /// Parse `value` as a hash16, refusing anything outside the grammar.
+    ///
+    /// The refused value is deliberately NOT echoed into the error: it is
+    /// caller-controlled and may carry control characters or be
+    /// arbitrarily long, and the error reaches logs and the wire.
+    pub fn parse(value: &str) -> Result<Self, CoreError> {
+        if Self::is_valid(value) {
+            Ok(Self(value.to_owned()))
+        } else {
+            Err(CoreError::Validation {
+                field: "hash",
+                message: "hash must be 16 lowercase hex characters".into(),
+            })
+        }
+    }
+
+    /// Whether `value` is inside the hash16 grammar, without allocating.
+    pub fn is_valid(value: &str) -> bool {
+        value.len() == 16
+            && value
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+    }
+
+    /// The hash as a string slice, for binding into SQL / paths / URLs.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Display for Hash16 {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::ops::Deref for Hash16 {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl AsRef<str> for Hash16 {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::borrow::Borrow<str> for Hash16 {
+    fn borrow(&self) -> &str {
+        &self.0
+    }
+}
+
+impl TryFrom<&str> for Hash16 {
+    type Error = CoreError;
+
+    fn try_from(value: &str) -> Result<Self, CoreError> {
+        Self::parse(value)
+    }
+}
+
+impl std::str::FromStr for Hash16 {
+    type Err = CoreError;
+
+    fn from_str(value: &str) -> Result<Self, CoreError> {
+        Self::parse(value)
+    }
+}
+
 /// The smallest SQLite ceiling this module must keep working on:
 /// `SQLITE_MAX_VARIABLE_NUMBER` is 32 766 on the bundled rusqlite
 /// 3.4x engine but **999** on any pre-3.32 build, so a data-driven statement
@@ -59,6 +149,7 @@ impl Store<'_> {
     /// first insert. Idempotent when the (tenant, hash) pair already exists
     /// (refcount simply increases).
     pub fn ref_image(&self, tenant_id: &str, hash: &str, bytes: i64) -> Result<(), CoreError> {
+        let hash = Hash16::parse(hash)?;
         let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
         self.conn.execute(
             "INSERT INTO image_refs (tenant_id, hash, refcount, bytes, updated_at)
@@ -67,7 +158,7 @@ impl Store<'_> {
                  refcount = refcount + 1,
                  bytes = excluded.bytes,
                  updated_at = excluded.updated_at",
-            rusqlite::params![tenant_id, hash, bytes, now],
+            rusqlite::params![tenant_id, hash.as_str(), bytes, now],
         )?;
         Ok(())
     }
@@ -286,11 +377,12 @@ impl Store<'_> {
     /// Enqueue a hash for upload. Idempotent: if the hash is already in the
     /// queue, the existing row is kept (no-op).
     pub fn enqueue_image_push(&self, hash: &str, size_bytes: i64) -> Result<(), CoreError> {
+        let hash = Hash16::parse(hash)?;
         let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
         self.conn.execute(
             "INSERT OR IGNORE INTO image_push_queue (hash, size_bytes, next_attempt_at, enqueued_at)
              VALUES (?1, ?2, ?3, ?3)",
-            rusqlite::params![hash, size_bytes, now],
+            rusqlite::params![hash.as_str(), size_bytes, now],
         )?;
         Ok(())
     }

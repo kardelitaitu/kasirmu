@@ -241,6 +241,30 @@ async fn offline_write_paths_refuse_without_sync_manage() {
             .unwrap_err(),
         BridgeError::PermissionDenied(_)
     ));
+    // Wave 5 census: enqueue injects an arbitrary action/payload into the
+    // sync queue and list_pending dumps queued payloads verbatim; both are
+    // SYNC_MANAGE doors like the four write paths below, not session reads.
+    assert!(matches!(
+        enqueue_offline_scoped(
+            &bridge.ctx(),
+            EnqueueOfflineArgs {
+                action: "complete_sale".into(),
+                payload: "{}".into(),
+                tenant_id: None,
+                priority: None,
+            },
+            &token
+        )
+        .await
+        .unwrap_err(),
+        BridgeError::PermissionDenied(_)
+    ));
+    assert!(matches!(
+        list_pending_offline_scoped(&bridge.ctx(), &token)
+            .await
+            .unwrap_err(),
+        BridgeError::PermissionDenied(_)
+    ));
     assert!(matches!(
         retry_offline_sync_scoped(&bridge.ctx(), &token)
             .await
@@ -362,4 +386,345 @@ async fn offline_scoped_refuses_invalid_session() {
             .unwrap_err(),
         BridgeError::InvalidSession
     ));
+}
+
+// ── off15: enqueue/list/delete state transitions, summary, dead-letter ──
+
+fn off15_args(action: &str, tenant_id: Option<&str>, priority: Option<&str>) -> EnqueueOfflineArgs {
+    EnqueueOfflineArgs {
+        action: action.into(),
+        payload: "{\"n\":1}".into(),
+        tenant_id: tenant_id.map(str::to_string),
+        priority: priority.map(str::to_string),
+    }
+}
+
+/// Enqueue defaults tenant/priority, ignores a caller-supplied tenant
+/// (the row always lands in the staged `default` tenant — a caller must
+/// not file queue work under another tenant), honours an explicit
+/// priority, and a junk priority can never escalate past Normal. The queued rows are
+/// then visible through pending list, count and list-all, and delete
+/// removes exactly the named row (deleting again is a no-op success).
+#[tokio::test]
+async fn off15_enqueue_defaults_explicit_and_junk_priority_then_delete() {
+    let bridge = crate::testing::TestBridge::new();
+    let token = bridge.token_granting(permissions::SYNC_MANAGE).await;
+    let ctx = bridge.ctx();
+
+    let bare = enqueue_offline_scoped(&ctx, off15_args("complete_sale", None, None), &token)
+        .await
+        .unwrap();
+    assert_eq!(bare.tenant_id, "default");
+    assert_eq!(bare.priority, "normal");
+    assert_eq!(bare.status, "pending");
+    assert_eq!(bare.retry_count, 0);
+    assert!(bare.last_error.is_none());
+    assert!(bare.synced_at.is_none());
+    assert!(!bare.id.is_empty() && !bare.created_at.is_empty());
+
+    let scoped = enqueue_offline_scoped(
+        &ctx,
+        off15_args("void_sale", Some("store-a"), Some("critical")),
+        &token,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        scoped.tenant_id, "default",
+        "caller tenant_id must be ignored"
+    );
+    assert_eq!(scoped.priority, "critical");
+
+    let junk = enqueue_offline_scoped(
+        &ctx,
+        off15_args("refund_sale", None, Some("urgent-please")),
+        &token,
+    )
+    .await
+    .unwrap();
+    assert_eq!(junk.priority, "normal", "junk priority must not escalate");
+
+    assert_eq!(pending_offline_count_scoped(&ctx, &token).await.unwrap(), 3);
+    let pending = list_pending_offline_scoped(&ctx, &token).await.unwrap();
+    assert_eq!(pending.len(), 3);
+    assert!(pending.iter().all(|i| i.status == "pending"));
+    assert_eq!(
+        list_all_offline_scoped(&ctx, &token).await.unwrap().len(),
+        3
+    );
+
+    delete_offline_item_scoped(&ctx, bare.id.clone(), &token)
+        .await
+        .unwrap();
+    assert_eq!(pending_offline_count_scoped(&ctx, &token).await.unwrap(), 2);
+    // Deleting the same id again, and an id that never existed, are
+    // both no-op successes rather than errors.
+    delete_offline_item_scoped(&ctx, bare.id, &token)
+        .await
+        .unwrap();
+    delete_offline_item_scoped(&ctx, "never-existed".into(), &token)
+        .await
+        .unwrap();
+    assert_eq!(pending_offline_count_scoped(&ctx, &token).await.unwrap(), 2);
+}
+
+/// The summary counts every status bucket and reports the sync
+/// timing fields; list-all carries the full DTO while the pending
+/// list carries only pending rows.
+#[tokio::test]
+async fn off15_summary_counts_and_timing_from_seeded_queue() {
+    let bridge = crate::testing::TestBridge::new();
+    let token = bridge.token_granting(permissions::SYNC_MANAGE).await;
+    {
+        let conn = bridge.db_manager().open_store("store-pin").unwrap();
+        let db = conn.lock().unwrap();
+        db.execute_batch(
+            "INSERT INTO offline_queue
+                (id, action, payload, status, retry_count, last_error, created_at, synced_at, tenant_id, priority)
+             VALUES
+                ('q-pend-old', 'complete_sale', '{}', 'pending',  0, NULL,       '2026-01-01T00:00:00Z', NULL,                   'store-a', 'low'),
+                ('q-pend-new', 'void_sale',     '{}', 'pending',  2, 'timeout',  '2026-01-03T00:00:00Z', NULL,                   'store-a', 'critical'),
+                ('q-synced',   'complete_sale', '{}', 'synced',   1, NULL,       '2026-01-02T00:00:00Z', '2026-01-04T00:00:00Z', 'default', 'normal'),
+                ('q-failed',   'refund_sale',   '{}', 'failed',   5, 'rejected', '2026-01-02T12:00:00Z', NULL,                   'default', 'normal'),
+                ('q-conflict', 'complete_sale', '{}', 'synced',   0, 'resolved: conflict (server-wins)', '2026-01-05T00:00:00Z', '2026-01-03T01:00:00Z', 'default', 'normal');",
+        )
+        .unwrap();
+    }
+    let ctx = bridge.ctx();
+
+    let summary = offline_queue_status_summary_scoped(&ctx, &token)
+        .await
+        .unwrap();
+    assert_eq!(summary.pending_count, 2);
+    assert_eq!(summary.synced_count, 2);
+    assert_eq!(summary.failed_count, 1);
+    assert_eq!(summary.conflict_count, 1);
+    assert_eq!(
+        summary.last_synced_at.as_deref(),
+        Some("2026-01-04T00:00:00Z")
+    );
+    assert_eq!(
+        summary.oldest_pending_at.as_deref(),
+        Some("2026-01-01T00:00:00Z")
+    );
+
+    let pending = list_pending_offline_scoped(&ctx, &token).await.unwrap();
+    assert_eq!(pending.len(), 2);
+    assert!(pending.iter().all(|i| i.status == "pending"));
+
+    let all = list_all_offline_scoped(&ctx, &token).await.unwrap();
+    assert_eq!(all.len(), 5);
+    let failed = all.iter().find(|i| i.id == "q-failed").unwrap();
+    assert_eq!(failed.action, "refund_sale");
+    assert_eq!(failed.retry_count, 5);
+    assert_eq!(failed.last_error.as_deref(), Some("rejected"));
+    assert_eq!(failed.tenant_id, "default");
+    assert_eq!(failed.priority, "normal");
+    let synced = all.iter().find(|i| i.id == "q-synced").unwrap();
+    assert_eq!(synced.synced_at.as_deref(), Some("2026-01-04T00:00:00Z"));
+    // The DTO wire shape is camelCase.
+    let json = serde_json::to_value(failed).unwrap();
+    assert_eq!(json["retryCount"], 5);
+    assert_eq!(json["lastError"], "rejected");
+    assert_eq!(json["tenantId"], "default");
+    assert!(json.get("createdAt").is_some());
+}
+
+/// Dead-letter flow through the scoped doors: a retained failure is
+/// listed with its payload/attempts, a not-yet-dead-lettered failure
+/// refuses requeue, and a dead-lettered one requeues exactly once.
+#[tokio::test]
+async fn off15_remote_failure_list_and_requeue_transitions() {
+    let bridge = crate::testing::TestBridge::new();
+    let token = bridge.token_granting(permissions::SYNC_MANAGE).await;
+    {
+        let conn = bridge.db_manager().open_store("store-pin").unwrap();
+        let db = conn.lock().unwrap();
+        let store = Store::new(&db);
+        // max_attempts 3: first record is retained but not quarantined.
+        assert!(
+            !store
+                .record_remote_failure("item-live", "complete_sale", "{\"a\":1}", "boom", 3)
+                .unwrap()
+        );
+        // max_attempts 1: immediately dead-lettered.
+        assert!(
+            store
+                .record_remote_failure("item-dead", "void_sale", "{\"b\":2}", "gone", 1)
+                .unwrap()
+        );
+    }
+    let ctx = bridge.ctx();
+
+    let failures = list_remote_failures_scoped(&ctx, &token).await.unwrap();
+    assert_eq!(failures.len(), 2);
+    let dead = failures.iter().find(|f| f.item_id == "item-dead").unwrap();
+    assert_eq!(dead.action, "void_sale");
+    assert_eq!(dead.payload, "{\"b\":2}");
+    assert_eq!(dead.attempts, 1);
+    assert_eq!(dead.last_error, "gone");
+    assert!(dead.dead_lettered);
+    let live = failures.iter().find(|f| f.item_id == "item-live").unwrap();
+    assert!(!live.dead_lettered);
+    let json = serde_json::to_value(dead).unwrap();
+    assert_eq!(json["itemId"], "item-dead");
+    assert_eq!(json["deadLettered"], true);
+
+    // Not quarantined yet: requeue refuses and keeps the row.
+    assert!(
+        requeue_remote_failure_scoped(
+            &ctx,
+            RequeueRemoteFailureArgs {
+                item_id: "item-live".into()
+            },
+            &token,
+        )
+        .await
+        .is_err()
+    );
+    assert_eq!(
+        list_remote_failures_scoped(&ctx, &token)
+            .await
+            .unwrap()
+            .len(),
+        2
+    );
+
+    // Dead-lettered: requeue succeeds once, then the id is unknown.
+    requeue_remote_failure_scoped(
+        &ctx,
+        RequeueRemoteFailureArgs {
+            item_id: "item-dead".into(),
+        },
+        &token,
+    )
+    .await
+    .unwrap();
+    let remaining = list_remote_failures_scoped(&ctx, &token).await.unwrap();
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining[0].item_id, "item-live");
+    assert!(
+        requeue_remote_failure_scoped(
+            &ctx,
+            RequeueRemoteFailureArgs {
+                item_id: "item-dead".into()
+            },
+            &token,
+        )
+        .await
+        .is_err(),
+        "a second requeue of the same id must refuse"
+    );
+}
+
+/// The session-only reads (count, summary, remote-failure list) stay
+/// open to a session without SYNC_MANAGE, while every payload or
+/// write door refuses it — the Wave 5 split, pinned from both sides.
+#[tokio::test]
+async fn off15_session_only_reads_open_while_payload_doors_refuse() {
+    let bridge = crate::testing::TestBridge::new();
+    let reader = bridge.token_granting(permissions::PRODUCTS_READ).await;
+    let ctx = bridge.ctx();
+
+    assert_eq!(
+        pending_offline_count_scoped(&ctx, &reader).await.unwrap(),
+        0
+    );
+    let summary = offline_queue_status_summary_scoped(&ctx, &reader)
+        .await
+        .unwrap();
+    assert_eq!(summary.pending_count, 0);
+    assert!(
+        list_remote_failures_scoped(&ctx, &reader)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
+
+/// Every scoped door refuses a bogus session as InvalidSession,
+/// including the session-only reads.
+#[tokio::test]
+async fn off15_all_doors_refuse_invalid_session() {
+    let bridge = crate::testing::TestBridge::new();
+    let ctx = bridge.ctx();
+
+    assert!(matches!(
+        enqueue_offline_scoped(&ctx, off15_args("complete_sale", None, None), "bogus").await,
+        Err(BridgeError::InvalidSession)
+    ));
+    assert!(matches!(
+        list_all_offline_scoped(&ctx, "bogus").await,
+        Err(BridgeError::InvalidSession)
+    ));
+    assert!(matches!(
+        offline_queue_status_summary_scoped(&ctx, "bogus").await,
+        Err(BridgeError::InvalidSession)
+    ));
+    assert!(matches!(
+        retry_offline_sync_scoped(&ctx, "bogus").await,
+        Err(BridgeError::InvalidSession)
+    ));
+    assert!(matches!(
+        delete_offline_item_scoped(&ctx, "x".into(), "bogus").await,
+        Err(BridgeError::InvalidSession)
+    ));
+    assert!(matches!(
+        requeue_remote_failure_scoped(
+            &ctx,
+            RequeueRemoteFailureArgs {
+                item_id: "x".into()
+            },
+            "bogus",
+        )
+        .await,
+        Err(BridgeError::InvalidSession)
+    ));
+    assert!(matches!(
+        list_remote_failures_scoped(&ctx, "bogus").await,
+        Err(BridgeError::InvalidSession)
+    ));
+}
+
+/// Retry with sync configured but an empty queue is a zero-count
+/// success (no server is contacted for an empty batch), distinct
+/// from the unconfigured refusal.
+#[tokio::test]
+async fn off15_retry_configured_empty_queue_is_zero_success() {
+    let bridge = crate::testing::TestBridge::new();
+    let token = bridge.token_granting(permissions::SYNC_MANAGE).await;
+    {
+        let conn = bridge.db_manager().open_store("store-pin").unwrap();
+        let db = conn.lock().unwrap();
+        crate::sync::update_sync_settings_data(
+            &db,
+            &crate::sync::UpdateSyncSettingsArgs {
+                server_url: Some("http://127.0.0.1:9".into()),
+                api_key: None,
+                enabled: true,
+            },
+        )
+        .unwrap();
+    }
+    let ctx = bridge.ctx();
+    let result = retry_offline_sync_scoped(&ctx, &token).await.unwrap();
+    assert_eq!(result.synced_count, 0);
+    assert_eq!(result.failed_count, 0);
+    assert_eq!(result.total_count, 0);
+    assert!(!result.plan_required);
+}
+
+/// The `run_*` helpers surface a broken table as an error instead of
+/// an empty success.
+#[test]
+fn off15_run_helpers_error_on_broken_tables() {
+    let conn = fresh_conn();
+    conn.execute_batch("DROP TABLE offline_queue;").unwrap();
+    assert!(run_list_pending_offline(&conn).is_err());
+
+    let conn = fresh_conn();
+    conn.execute_batch("DROP TABLE sync_remote_failures;")
+        .unwrap();
+    assert!(run_list_remote_failures(&conn).is_err());
+    assert!(run_requeue_remote_failure(&conn, "item-dead").is_err());
 }

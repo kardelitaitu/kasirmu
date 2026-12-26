@@ -212,8 +212,8 @@ fn sync_settings_serialize() {
     };
     let json = serde_json::to_value(&s).unwrap();
     assert_eq!(json["serverUrl"], "https://sync.example.com");
-    assert_eq!(json["hasApiKey"], true);
-    assert_eq!(json["enabled"], true);
+    assert_eq!(json["hasApiKey"].as_bool(), Some(true));
+    assert_eq!(json["enabled"].as_bool(), Some(true));
     // The resolved origin is diagnostics, not a setting: it must reach the UI under
     // its camelCase keys or the settings surface cannot show which tier won.
     assert_eq!(json["resolvedOrigin"], "https://license.kasir.mu");
@@ -231,8 +231,8 @@ fn sync_settings_no_url_disabled() {
     };
     let json = serde_json::to_value(&s).unwrap();
     assert!(json["serverUrl"].is_null());
-    assert_eq!(json["hasApiKey"], false);
-    assert_eq!(json["enabled"], false);
+    assert_eq!(json["hasApiKey"].as_bool(), Some(false));
+    assert_eq!(json["enabled"].as_bool(), Some(false));
 }
 // ── The probe fallback is a two-profile pair, not one debug-only test ──
 //
@@ -542,13 +542,13 @@ fn pg_sync_settings_dto_serialize_camel_case() {
         require_tls: true,
     };
     let json = serde_json::to_value(&dto).unwrap();
-    assert_eq!(json["enabled"], true);
+    assert_eq!(json["enabled"].as_bool(), Some(true));
     assert_eq!(json["host"], "db.example.com");
     assert_eq!(json["port"], "5432");
     assert_eq!(json["dbname"], "oz_sync");
     assert_eq!(json["user"], "sync_user");
-    assert_eq!(json["hasPassword"], true);
-    assert_eq!(json["requireTls"], true);
+    assert_eq!(json["hasPassword"].as_bool(), Some(true));
+    assert_eq!(json["requireTls"].as_bool(), Some(true));
 }
 
 #[test]
@@ -1593,8 +1593,8 @@ async fn slice11_sync_settings_scoped_crud_and_validation_refusals() {
     assert!(initial.server_url.is_none());
     assert!(!initial.has_api_key);
     assert!(!initial.enabled);
-    assert!(!initial.resolved_origin.is_empty());
-    assert!(!initial.resolved_origin_source.is_empty());
+    assert_ne!(initial.resolved_origin, "");
+    assert_ne!(initial.resolved_origin_source, "");
     // The two settings reads are deliberately ungated (key/password
     // reduced to presence bools): a non-manage session still reads.
     assert!(get_sync_settings_scoped(&ctx, &other).await.is_ok());
@@ -2881,4 +2881,2035 @@ fn s17_empty_settings_read_as_unconfigured_and_pg_port_zero_refused() {
             if msg.contains("host") && msg.contains("database name") && msg.contains("user")),
         "{err:?}"
     );
+}
+
+#[test]
+fn sync_secret_args_debug_never_prints_secret() {
+    let a = UpdateSyncSettingsArgs {
+        server_url: None,
+        api_key: Some("sk-live-SECRETVALUE".into()),
+        enabled: false,
+    };
+    assert!(
+        !format!("{a:?}").contains("SECRETVALUE"),
+        "api_key leaked in Debug"
+    );
+    let b = UpdatePgSyncSettingsArgs {
+        enabled: false,
+        host: None,
+        port: None,
+        dbname: None,
+        user: None,
+        password: Some("pg-SECRETVALUE".into()),
+        require_tls: None,
+    };
+    assert!(
+        !format!("{b:?}").contains("SECRETVALUE"),
+        "pg password leaked in Debug"
+    );
+}
+
+#[test]
+fn staff_login_args_debug_never_prints_pin() {
+    let a = crate::auth::StaffLoginArgs {
+        username: "u".into(),
+        pin: "SECRETVALUE".into(),
+        device_id: None,
+    };
+    assert!(!format!("{a:?}").contains("SECRETVALUE"));
+}
+
+// ── Slice 20b: sync doors — ghost scopes, stuck backups, wire edges ──
+
+#[test]
+fn s20b_pre_pull_backup_ghost_scopes_and_stuck_files() {
+    let (dir, _scratch) = unique_backup_dir();
+    let store_db = store_db_in(&dir, "s20b");
+
+    // A scope with no file stem matches nothing, and a candidate
+    // with no file name is never a backup.
+    assert!(!is_pre_pull_backup(
+        Path::new("/"),
+        &dir.join("store-s20b.sync-pull-20260101000000.backup.db")
+    ));
+    assert!(!is_pre_pull_backup(&store_db, Path::new("/")));
+    // A scope with no parent has nowhere to rotate.
+    assert_eq!(
+        prune_pre_pull_backups(Path::new("/"), 0, None),
+        [] as [std::path::PathBuf; 0]
+    );
+
+    // A matching name that is a DIRECTORY cannot be removed: it is
+    // reported as not removed, left in place, and does not stop the
+    // rotation of the real files around it.
+    let stuck = dir.join("store-s20b.sync-pull-20260103000000.backup.db");
+    std::fs::create_dir(&stuck).unwrap();
+    let older = write_backup(&store_db, "20260101000000");
+    let newer = write_backup(&store_db, "20260102000000");
+    let removed = prune_pre_pull_backups(&store_db, 1, None);
+    assert_eq!(removed, vec![older], "only the older real file rotates out");
+    assert!(stuck.is_dir(), "the stuck directory survives untouched");
+    assert!(newer.is_file(), "the newest real file is the survivor");
+
+    // A protected path that is NOT on disk must not consume the
+    // keep budget: the newest real file still survives.
+    let ghost = dir.join("store-s20b.sync-pull-20260104000000.backup.db");
+    let removed = prune_pre_pull_backups(&store_db, 1, Some(&ghost));
+    assert!(
+        removed.is_empty(),
+        "ghost protection starves nobody: {removed:?}"
+    );
+    assert!(newer.is_file());
+
+    // Disposal after success with the backup path stuck as a
+    // directory: no panic, the directory remains, and the orphan
+    // rotation still runs.
+    dispose_pre_pull_backup(&store_db, &store_db, &stuck, true);
+    assert!(stuck.is_dir());
+    assert!(newer.is_file(), "one orphan is still kept after disposal");
+}
+
+#[tokio::test]
+async fn s20b_conflicts_trailing_slash_base_and_no_key_no_auth() {
+    // A stored base with trailing slashes must not produce a double
+    // slash in the request path, and with no stored key the request
+    // carries no Authorization header at all.
+    let (url, server) = s17_server(vec![
+        (200, r#"{"conflicts":[]}"#.to_string()),
+        (200, "{}".to_string()),
+    ])
+    .await;
+    let bridge = crate::testing::TestBridge::new();
+    let manage = bridge.token_granting(permissions::SYNC_MANAGE).await;
+    let ctx = bridge.ctx();
+    {
+        let global = ctx.lock_global().await;
+        Settings::set_sync_server_url(&global, &format!("{url}///")).unwrap();
+    }
+    let conflicts = list_sync_conflicts_scoped(
+        &ctx,
+        &manage,
+        ListSyncConflictsArgs {
+            status: Some("open".into()),
+            severity: None,
+        },
+    )
+    .await
+    .unwrap();
+    assert!(conflicts.is_empty());
+    assert!(
+        resolve_sync_conflict_scoped(
+            &ctx,
+            &manage,
+            ResolveSyncConflictArgs {
+                id: "conf-s20b".into(),
+                resolution: "local".into(),
+            },
+        )
+        .await
+        .unwrap()
+    );
+    let requests = server.await.unwrap();
+    assert_eq!(requests.len(), 2);
+    assert!(
+        requests[0].starts_with("GET /api/sync/conflicts?status=open "),
+        "{}",
+        requests[0]
+    );
+    assert!(
+        requests[1].starts_with("POST /api/sync/conflicts/conf-s20b/resolve "),
+        "{}",
+        requests[1]
+    );
+    for request in &requests {
+        assert!(
+            !request.to_ascii_lowercase().contains("authorization:"),
+            "no stored key, no auth header: {request}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn s20b_conflicts_whitespace_or_slash_url_is_unconfigured() {
+    // A stored URL that trims to nothing is the unconfigured answer
+    // at both conflict doors, never a request to a nonsense base.
+    let bridge = crate::testing::TestBridge::new();
+    let manage = bridge.token_granting(permissions::SYNC_MANAGE).await;
+    let ctx = bridge.ctx();
+    for stored in ["   ", "///", "/"] {
+        {
+            let global = ctx.lock_global().await;
+            Settings::set_sync_server_url(&global, stored).unwrap();
+        }
+        assert!(
+            list_sync_conflicts_scoped(&ctx, &manage, ListSyncConflictsArgs::default())
+                .await
+                .unwrap()
+                .is_empty(),
+            "{stored:?} must read as unconfigured"
+        );
+        assert!(
+            !resolve_sync_conflict_scoped(
+                &ctx,
+                &manage,
+                ResolveSyncConflictArgs {
+                    id: "conf-s20b".into(),
+                    resolution: "local".into(),
+                },
+            )
+            .await
+            .unwrap(),
+            "{stored:?} must read as unconfigured"
+        );
+    }
+}
+
+#[test]
+fn s20b_pg_disabled_save_writes_fields_and_password_verbatim() {
+    let conn = crate::testing::temp_conn();
+    // Disabled: the target validation stands down (operator
+    // mid-edit), fields are stored trimmed, and the password is a
+    // credential — stored byte-for-byte, padding included.
+    update_pg_sync_settings_data(
+        &conn,
+        &UpdatePgSyncSettingsArgs {
+            enabled: false,
+            host: Some(" db.example.com ".into()),
+            port: Some(" 70000 ".into()),
+            dbname: Some(" kasirmu ".into()),
+            user: Some(" sync_user ".into()),
+            password: Some("  padded-secret  ".into()),
+            require_tls: Some(true),
+        },
+    )
+    .unwrap();
+    let pg = run_get_pg_sync_settings(&conn).unwrap();
+    assert!(!pg.enabled);
+    assert_eq!(pg.host.as_deref(), Some("db.example.com"));
+    assert_eq!(pg.port.as_deref(), Some("70000"));
+    assert_eq!(pg.dbname.as_deref(), Some("kasirmu"));
+    assert!(pg.has_password);
+    assert!(pg.require_tls);
+    assert_eq!(
+        Settings::get_pg_sync_password(&conn).unwrap().as_deref(),
+        Some("  padded-secret  "),
+        "trimming a credential would silently change the secret"
+    );
+
+    // The same port on an ENABLED save refuses and changes nothing.
+    let err = update_pg_sync_settings_data(
+        &conn,
+        &UpdatePgSyncSettingsArgs {
+            enabled: true,
+            host: Some("other.example.com".into()),
+            port: Some("70000".into()),
+            dbname: Some("kasirmu".into()),
+            user: Some("sync_user".into()),
+            password: None,
+            require_tls: None,
+        },
+    )
+    .expect_err("an out-of-range port must refuse an enabled save");
+    assert!(matches!(err, BridgeError::Invalid(_)), "{err:?}");
+    let pg = run_get_pg_sync_settings(&conn).unwrap();
+    assert!(!pg.enabled, "the refused save must not flip the flag");
+    assert_eq!(pg.host.as_deref(), Some("db.example.com"));
+
+    // A whitespace-only port on an enabled save is an absent port,
+    // not a parse failure: the save lands and the port clears.
+    update_pg_sync_settings_data(
+        &conn,
+        &UpdatePgSyncSettingsArgs {
+            enabled: true,
+            host: Some("db.example.com".into()),
+            port: Some("   ".into()),
+            dbname: Some("kasirmu".into()),
+            user: Some("sync_user".into()),
+            password: None,
+            require_tls: None,
+        },
+    )
+    .unwrap();
+    let pg = run_get_pg_sync_settings(&conn).unwrap();
+    assert!(pg.enabled);
+    assert!(pg.port.is_none());
+    assert!(
+        pg.has_password,
+        "an absent password preserves the stored one"
+    );
+}
+
+#[test]
+fn s20b_sync_settings_empty_key_clears_and_none_preserves() {
+    let conn = crate::testing::temp_conn();
+    let save = |api_key: Option<String>| {
+        update_sync_settings_data(
+            &conn,
+            &UpdateSyncSettingsArgs {
+                server_url: Some("https://sync.example.com".into()),
+                api_key,
+                enabled: true,
+            },
+        )
+        .unwrap();
+    };
+    save(Some("key-one".into()));
+    assert_eq!(
+        Settings::get_sync_api_key(&conn).unwrap().as_deref(),
+        Some("key-one")
+    );
+    // None is the masked untouched field: preserve.
+    save(None);
+    assert_eq!(
+        Settings::get_sync_api_key(&conn).unwrap().as_deref(),
+        Some("key-one")
+    );
+    // Some("") is an explicit clear: the stored key becomes empty.
+    save(Some(String::new()));
+    assert_eq!(
+        Settings::get_sync_api_key(&conn).unwrap().as_deref(),
+        Some(""),
+        "an explicit empty key clears, it does not preserve"
+    );
+}
+
+#[tokio::test]
+async fn s20b_store_linked_terminal_whitespace_server_url_still_stores() {
+    // The credential is earned by the link, not by the mint: a
+    // stored server URL that is only whitespace makes the token
+    // mint fail quietly, and the terminal halves still land.
+    let bridge = crate::testing::TestBridge::new();
+    let ctx = bridge.ctx();
+    {
+        let global = ctx.lock_global().await;
+        Settings::set_sync_server_url(&global, "   ").unwrap();
+        Settings::set_sync_api_key(&global, "prior-key").unwrap();
+    }
+    let cred = kasirmu_core::desktop_link::TerminalCredential {
+        issued: true,
+        terminal_id: Some("term-s20b".into()),
+        device_secret: Some("secret-s20b".into()),
+        reason: None,
+    };
+    assert!(
+        store_linked_terminal(&ctx, Some(&cred)).await.unwrap(),
+        "an issued credential stores even when the mint cannot run"
+    );
+    let global = ctx.lock_global().await;
+    assert!(Settings::is_sync_enabled(&global).unwrap());
+    assert_eq!(
+        Settings::get_sync_terminal_id(&global).unwrap().as_deref(),
+        Some("term-s20b")
+    );
+    assert_eq!(
+        Settings::get_sync_api_key(&global).unwrap().as_deref(),
+        Some("prior-key"),
+        "a failed mint must not blank the stored key"
+    );
+}
+
+#[tokio::test]
+async fn s20b_get_sync_settings_empty_rows_read_absent() {
+    // Cleared rows are present-but-empty: the scoped read reports
+    // them as absent, exactly like a never-configured install.
+    let bridge = crate::testing::TestBridge::new();
+    let manage = bridge.token_granting(permissions::SYNC_MANAGE).await;
+    {
+        let conn = bridge.db_manager().open_store("store-pin").unwrap();
+        let db = conn.lock().unwrap();
+        update_sync_settings_data(
+            &db,
+            &UpdateSyncSettingsArgs {
+                server_url: Some(String::new()),
+                api_key: Some(String::new()),
+                enabled: false,
+            },
+        )
+        .unwrap();
+    }
+    let dto = get_sync_settings_scoped(&bridge.ctx(), &manage)
+        .await
+        .unwrap();
+    assert!(dto.server_url.is_none());
+    assert!(!dto.has_api_key);
+    assert!(!dto.enabled);
+}
+
+#[tokio::test]
+async fn s20b_sync_pull_backup_failure_refuses_before_apply() {
+    // Phase 3 is a hard gate: when the pre-pull backup cannot be
+    // written, the pull refuses and the fetched snapshot is never
+    // applied. The backup name carries a second-resolution
+    // timestamp, so directories squat the next few seconds' names.
+    let snapshot = r#"{"version":1,"products":[{"id":null,"sku":"S20B-1","name":"Must Not Land","price_minor":100,"currency":"IDR","category_id":null,"barcode":null,"created_at":null,"updated_at":null,"price_updated_at":null}],"tax_rates":[],"users":[]}"#;
+    let (url, server) = s17_server(vec![(200, snapshot.to_string())]).await;
+    let bridge = crate::testing::TestBridge::new();
+    let manage = bridge.token_granting(permissions::SYNC_MANAGE).await;
+    s17_configure(&bridge, &url, Some("key-1"), false);
+
+    let store_db = bridge
+        .db_manager()
+        .checked_store_db_path("store-pin")
+        .unwrap();
+    let now = chrono::Utc::now();
+    for offset in -1..=5 {
+        let stamp = (now + chrono::Duration::seconds(offset))
+            .format("%Y%m%d%H%M%S")
+            .to_string();
+        let squat = pre_pull_backup_path(&store_db, &stamp);
+        let _ = std::fs::create_dir(&squat);
+    }
+
+    let ctx = bridge.ctx();
+    let main_db = store_db.with_file_name("main.db");
+    let err = sync_pull_scoped(
+        &ctx,
+        &manage,
+        SyncPullArgs {
+            confirm_destructive: true,
+        },
+        &main_db,
+    )
+    .await
+    .expect_err("an unwritable pre-pull backup must refuse the pull");
+    assert!(
+        matches!(&err, BridgeError::Internal(m) if m.contains("sync-pull backup failed")),
+        "{err:?}"
+    );
+    let landed: i64 = {
+        let conn = bridge.db_manager().open_store("store-pin").unwrap();
+        let db = conn.lock().unwrap();
+        db.query_row(
+            "SELECT COUNT(*) FROM products WHERE sku = 'S20B-1'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap()
+    };
+    assert_eq!(landed, 0, "the snapshot must not apply without its backup");
+    assert_eq!(server.await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn s20b_sync_run_refresh_then_config_disabled_leaves_queue() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    // Push answers AuthExpired; during the refresh the operator
+    // disables sync, so the retry config read finds nothing. The
+    // run reports the original failure, the fresh key is still
+    // persisted, and the queue item stays pending — no retry push
+    // is attempted against a config that no longer exists.
+    let bridge = crate::testing::TestBridge::new();
+    let manage = bridge.token_granting(permissions::SYNC_MANAGE).await;
+    let store_db = bridge
+        .db_manager()
+        .checked_store_db_path("store-pin")
+        .unwrap();
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        let mut requests = Vec::new();
+        for (code, body) in [
+            (401u16, r#"{"error":"token_expired"}"#.to_string()),
+            (200, r#"{"token":{"token":"fresh-s20b-key"}}"#.to_string()),
+        ] {
+            let accepted =
+                tokio::time::timeout(std::time::Duration::from_secs(10), listener.accept()).await;
+            let Ok(Ok((mut socket, _))) = accepted else {
+                break;
+            };
+            let mut raw = Vec::new();
+            let mut buf = vec![0_u8; 8192];
+            loop {
+                let n = socket.read(&mut buf).await.unwrap_or(0);
+                if n == 0 {
+                    break;
+                }
+                raw.extend_from_slice(&buf[..n]);
+                let text = String::from_utf8_lossy(&raw);
+                if let Some(split) = text.find("\r\n\r\n") {
+                    let content_length = text[..split]
+                        .lines()
+                        .find_map(|line| {
+                            let (name, value) = line.split_once(':')?;
+                            name.eq_ignore_ascii_case("content-length")
+                                .then(|| value.trim().parse::<usize>().unwrap_or(0))
+                        })
+                        .unwrap_or(0);
+                    if raw.len() >= split + 4 + content_length {
+                        break;
+                    }
+                }
+            }
+            requests.push(String::from_utf8_lossy(&raw).into_owned());
+            if code == 200 {
+                // The refresh is in flight: disable sync underneath it.
+                let conn = rusqlite::Connection::open(&store_db).unwrap();
+                Settings::set_sync_enabled(&conn, false).unwrap();
+            }
+            let reason = if code == 200 { "OK" } else { "Unauthorized" };
+            let response = format!(
+                "HTTP/1.1 {code} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = socket.write_all(response.as_bytes()).await;
+        }
+        requests
+    });
+
+    s17_configure(&bridge, &url, Some("stale-key"), true);
+    {
+        let conn = bridge.db_manager().open_store("store-pin").unwrap();
+        let db = conn.lock().unwrap();
+        Settings::set_sync_terminal_id(&db, "term-s20b").unwrap();
+        Settings::set_sync_terminal_secret(&db, "secret-s20b").unwrap();
+    }
+    let result = sync_run_scoped(&bridge.ctx(), &manage).await.unwrap();
+    assert_eq!((result.synced, result.failed), (0, 0), "{result:?}");
+    assert!(
+        result.error.is_some(),
+        "the expired push reports its error: {result:?}"
+    );
+    assert!(!result.plan_required);
+    assert_eq!(
+        s17_pending(&bridge),
+        1,
+        "the item stays queued for a later run"
+    );
+    assert_eq!(
+        s17_stored_key(&bridge).as_deref(),
+        Some("fresh-s20b-key"),
+        "the refreshed key persists even though the retry never ran"
+    );
+    let requests = server.await.unwrap();
+    assert_eq!(requests.len(), 2, "push + refresh only, no retry push");
+}
+
+// ── Slice 21b: sync doors — refresh-disable pull twin, queue faults ──
+
+/// Scripted loopback server (the `s17_server` shape) with a one-shot
+/// hook run just before the response at `hook_at` is written, so a
+/// test can change local state while a request is in flight — the
+/// operator acting during the refresh, or the queue table vanishing
+/// under an accepted push.
+async fn s21b_hooked_server(
+    responses: Vec<(u16, String)>,
+    hook_at: usize,
+    hook: impl FnOnce() + Send + 'static,
+) -> (String, tokio::task::JoinHandle<Vec<String>>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let handle = tokio::spawn(async move {
+        let mut hook = Some(hook);
+        let mut requests = Vec::new();
+        for (index, (code, body)) in responses.into_iter().enumerate() {
+            let accepted =
+                tokio::time::timeout(std::time::Duration::from_secs(10), listener.accept()).await;
+            let Ok(Ok((mut socket, _))) = accepted else {
+                break;
+            };
+            let mut raw = Vec::new();
+            let mut buf = vec![0_u8; 8192];
+            loop {
+                let n = socket.read(&mut buf).await.unwrap_or(0);
+                if n == 0 {
+                    break;
+                }
+                raw.extend_from_slice(&buf[..n]);
+                let text = String::from_utf8_lossy(&raw);
+                if let Some(split) = text.find("\r\n\r\n") {
+                    let content_length = text[..split]
+                        .lines()
+                        .find_map(|line| {
+                            let (name, value) = line.split_once(':')?;
+                            name.eq_ignore_ascii_case("content-length")
+                                .then(|| value.trim().parse::<usize>().unwrap_or(0))
+                        })
+                        .unwrap_or(0);
+                    if raw.len() >= split + 4 + content_length {
+                        break;
+                    }
+                }
+            }
+            requests.push(String::from_utf8_lossy(&raw).into_owned());
+            if index == hook_at
+                && let Some(hook) = hook.take()
+            {
+                hook();
+            }
+            let reason = match code {
+                200 => "OK",
+                401 => "Unauthorized",
+                _ => "Internal Server Error",
+            };
+            let response = format!(
+                "HTTP/1.1 {code} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = socket.write_all(response.as_bytes()).await;
+        }
+        requests
+    });
+    (url, handle)
+}
+
+#[tokio::test]
+async fn s21b_sync_pull_refresh_then_config_disabled_reports_expiry() {
+    // The pull twin of s20b's run scenario: the snapshot answers
+    // AuthExpired, the refresh mints a fresh key, but sync was
+    // disabled while the mint was in flight, so the retry config
+    // read finds nothing. No second snapshot is fetched against a
+    // config that no longer exists; the original expiry is the
+    // reported error, the fresh key still persists, and nothing was
+    // applied so no recovery backup is retained.
+    let bridge = crate::testing::TestBridge::new();
+    let manage = bridge.token_granting(permissions::SYNC_MANAGE).await;
+    let store_db = bridge
+        .db_manager()
+        .checked_store_db_path("store-pin")
+        .unwrap();
+    let hook_db = store_db.clone();
+    let (url, server) = s21b_hooked_server(
+        vec![
+            (401, r#"{"error":"token_expired"}"#.to_string()),
+            (
+                200,
+                r#"{"token":{"token":"fresh-s21b-pull-key"}}"#.to_string(),
+            ),
+        ],
+        1,
+        move || {
+            let conn = rusqlite::Connection::open(&hook_db).unwrap();
+            Settings::set_sync_enabled(&conn, false).unwrap();
+        },
+    )
+    .await;
+    s17_configure(&bridge, &url, Some("stale-key"), false);
+    {
+        let conn = bridge.db_manager().open_store("store-pin").unwrap();
+        let db = conn.lock().unwrap();
+        Settings::set_sync_terminal_id(&db, "term-s21b").unwrap();
+        Settings::set_sync_terminal_secret(&db, "secret-s21b").unwrap();
+    }
+    let main_db = store_db.with_file_name("main.db");
+    let result = sync_pull_scoped(
+        &bridge.ctx(),
+        &manage,
+        SyncPullArgs {
+            confirm_destructive: true,
+        },
+        &main_db,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        (
+            result.products_pulled,
+            result.tax_rates_pulled,
+            result.users_pulled
+        ),
+        (0, 0, 0),
+        "{result:?}"
+    );
+    assert!(
+        result
+            .error
+            .as_deref()
+            .is_some_and(|e| e.contains("token expired")),
+        "the original expiry is reported, not a retry verdict: {result:?}"
+    );
+    assert_eq!(
+        s17_stored_key(&bridge).as_deref(),
+        Some("fresh-s21b-pull-key"),
+        "the refreshed key persists even though the retry never ran"
+    );
+    assert_eq!(
+        s17_backup_count(&bridge),
+        0,
+        "nothing applied, no backup kept"
+    );
+    let requests = server.await.unwrap();
+    assert_eq!(requests.len(), 2, "snapshot + mint only, no retry snapshot");
+    assert!(
+        requests[1].starts_with("POST /api/v1/tokens "),
+        "{}",
+        requests[1]
+    );
+}
+
+#[tokio::test]
+async fn s21b_sync_run_pending_read_failure_propagates() {
+    // A queue that cannot even be listed is a fault, not an empty
+    // queue: the run must refuse rather than report a clean
+    // synced-0 no-op over a backlog it never read.
+    let bridge = crate::testing::TestBridge::new();
+    let manage = bridge.token_granting(permissions::SYNC_MANAGE).await;
+    s17_configure(&bridge, "http://127.0.0.1:1", Some("key-1"), true);
+    {
+        let conn = bridge.db_manager().open_store("store-pin").unwrap();
+        let db = conn.lock().unwrap();
+        db.execute_batch("ALTER TABLE offline_queue RENAME TO offline_queue_away;")
+            .unwrap();
+    }
+    let err = sync_run_scoped(&bridge.ctx(), &manage)
+        .await
+        .expect_err("an unreadable queue must refuse, not answer synced 0");
+    assert!(
+        format!("{err:?}").contains("offline_queue"),
+        "the fault names the queue: {err:?}"
+    );
+    {
+        let conn = bridge.db_manager().open_store("store-pin").unwrap();
+        let db = conn.lock().unwrap();
+        db.execute_batch("ALTER TABLE offline_queue_away RENAME TO offline_queue;")
+            .unwrap();
+    }
+    assert_eq!(s17_pending(&bridge), 1, "the item was never touched");
+}
+
+#[tokio::test]
+async fn s21b_sync_run_apply_failure_propagates_not_synced() {
+    // The server accepted the item, but recording that verdict
+    // locally fails (the queue table vanishes mid-push). The run
+    // must surface the fault instead of reporting the item synced:
+    // a synced report over an unrecorded verdict would tell the
+    // operator the sale reached the cloud while the queue still
+    // holds it for a duplicate push.
+    let bridge = crate::testing::TestBridge::new();
+    let manage = bridge.token_granting(permissions::SYNC_MANAGE).await;
+    let store_db = bridge
+        .db_manager()
+        .checked_store_db_path("store-pin")
+        .unwrap();
+    let (url, server) = s21b_hooked_server(
+        vec![(200, r#"{"results":[{"outcome":"accepted"}]}"#.to_string())],
+        0,
+        move || {
+            let conn = rusqlite::Connection::open(&store_db).unwrap();
+            conn.execute_batch("ALTER TABLE offline_queue RENAME TO offline_queue_away;")
+                .unwrap();
+        },
+    )
+    .await;
+    s17_configure(&bridge, &url, Some("key-1"), true);
+    let err = sync_run_scoped(&bridge.ctx(), &manage)
+        .await
+        .expect_err("an unrecordable verdict must refuse, not report synced");
+    assert!(
+        format!("{err:?}").contains("offline_queue"),
+        "the fault names the queue: {err:?}"
+    );
+    assert_eq!(server.await.unwrap().len(), 1, "one push, no retry");
+    {
+        let conn = bridge.db_manager().open_store("store-pin").unwrap();
+        let db = conn.lock().unwrap();
+        db.execute_batch("ALTER TABLE offline_queue_away RENAME TO offline_queue;")
+            .unwrap();
+    }
+    assert_eq!(
+        s17_pending(&bridge),
+        1,
+        "the accepted-but-unrecorded item stays pending for the next cycle"
+    );
+}
+
+// ── Slice 22a: sync door arms the line count hides ──────────────────
+//
+// The scoped doors share one shape (resolve → gate → open store), so a
+// session whose store id cannot name a file exercises the open-store
+// refusal arm of every door at once; the second-batch totals and the
+// conflict-credential DB failures pin arms a single-batch / healthy-DB
+// suite never reaches.
+
+#[tokio::test]
+async fn s22a_sync_doors_with_unopenable_store_refuse_internal() {
+    let bridge = crate::testing::TestBridge::new();
+    let _manage = bridge.token_granting(permissions::SYNC_MANAGE).await;
+    // Same seeded user/role `token_granting` minted, but the session is
+    // bound to a store id that cannot name a file inside the data dir.
+    bridge.sessions().write().unwrap().insert(
+        "s22a-bad-store-token".into(),
+        kasirmu_core::session::SessionContext::new(
+            "user-pin-sync:manage".into(),
+            "role-pin-sync:manage".into(),
+            "terminal-pin".into(),
+            "../escape".into(),
+            "instance-pin".into(),
+            "pos".into(),
+            None,
+            0,
+        ),
+    );
+    let bad = "s22a-bad-store-token";
+    let ctx = bridge.ctx();
+
+    // Every door must refuse as Internal naming the store open — never
+    // fall back to the global DB or another store, and never panic.
+    macro_rules! refused {
+        ($label:expr, $call:expr) => {{
+            let err = $call.await.expect_err($label);
+            assert!(
+                matches!(&err, BridgeError::Internal(msg) if msg.contains("opening store db") || msg.contains("refused store id")),
+                "{}: {err:?}",
+                $label
+            );
+        }};
+    }
+    refused!("get settings", get_sync_settings_scoped(&ctx, bad));
+    refused!(
+        "update settings",
+        update_sync_settings_scoped(
+            &ctx,
+            bad,
+            UpdateSyncSettingsArgs {
+                server_url: Some("https://sync.example.com".into()),
+                api_key: None,
+                enabled: true,
+            },
+        )
+    );
+    refused!("get pg settings", get_pg_sync_settings_scoped(&ctx, bad));
+    refused!(
+        "update pg settings",
+        update_pg_sync_settings_scoped(
+            &ctx,
+            bad,
+            UpdatePgSyncSettingsArgs {
+                enabled: false,
+                host: None,
+                port: None,
+                dbname: None,
+                user: None,
+                password: None,
+                require_tls: None,
+            },
+        )
+    );
+    refused!("request token", request_sync_token_scoped(&ctx, bad));
+    refused!("get plan", get_sync_plan_scoped(&ctx, bad));
+    refused!("probe", test_sync_connection_scoped(&ctx, bad));
+    refused!("run", sync_run_scoped(&ctx, bad));
+    refused!(
+        "pull",
+        sync_pull_scoped(
+            &ctx,
+            bad,
+            SyncPullArgs {
+                confirm_destructive: true
+            },
+            Path::new("/tmp/s22a-main.db"),
+        )
+    );
+    refused!(
+        "settings sink",
+        settings_changed_sink_scoped(&ctx, bad, "sync.enabled", Some("true".into()))
+    );
+
+    // The conflict doors under the scoped-store credential policy read
+    // credentials through the same unopenable store.
+    let mut scoped_ctx = bridge.ctx();
+    scoped_ctx.sync_conflict_credentials = crate::ctx::SyncConflictCredentials::ScopedStore;
+    refused!(
+        "list conflicts",
+        list_sync_conflicts_scoped(&scoped_ctx, bad, ListSyncConflictsArgs::default())
+    );
+    refused!(
+        "resolve conflict",
+        resolve_sync_conflict_scoped(
+            &scoped_ctx,
+            bad,
+            ResolveSyncConflictArgs {
+                id: "conf-1".into(),
+                resolution: "local".into(),
+            },
+        )
+    );
+}
+
+#[tokio::test]
+async fn s22a_sync_run_second_batch_failure_keeps_first_batch_totals() {
+    // A plan gate / transport failure on batch two must report batch
+    // one's synced total, not zero: those items really left the queue,
+    // and reporting 0 would invite a duplicate re-push of money rows.
+    for (code, body, plan_required, needle) in [
+        (403_u16, r#"{"error":"plan_required"}"#, true, "paid plan"),
+        (500, r#"{"error":"boom"}"#, false, "500"),
+    ] {
+        let accepted = format!(
+            r#"{{"results":[{}]}}"#,
+            vec![r#"{"outcome":"accepted"}"#; 100].join(",")
+        );
+        let (url, server) = s17_server(vec![(200, accepted), (code, body.to_string())]).await;
+        let bridge = crate::testing::TestBridge::new();
+        let manage = bridge.token_granting(permissions::SYNC_MANAGE).await;
+        s17_configure(&bridge, &url, Some("key-1"), false);
+        {
+            let conn = bridge.db_manager().open_store("store-pin").unwrap();
+            let db = conn.lock().unwrap();
+            let store = Store::new(&db);
+            for i in 0..105 {
+                store
+                    .enqueue_offline_priority(
+                        &format!("s22a-item-{i}"),
+                        r#"{"n":1}"#,
+                        kasirmu_core::offline::SyncPriority::Normal,
+                    )
+                    .unwrap();
+            }
+        }
+        let result = sync_run_scoped(&bridge.ctx(), &manage).await.unwrap();
+        assert_eq!(
+            (result.synced, result.failed),
+            (100, 0),
+            "{code}: first-batch total must survive: {result:?}"
+        );
+        assert_eq!(result.plan_required, plan_required, "{code}: {result:?}");
+        assert!(
+            result.error.as_deref().is_some_and(|e| e.contains(needle)),
+            "{code}: {result:?}"
+        );
+        assert_eq!(s17_pending(&bridge), 5, "{code}: batch two stays queued");
+        assert_eq!(server.await.unwrap().len(), 2, "{code}: two pushes");
+    }
+}
+
+#[tokio::test]
+async fn s22a_conflict_credentials_db_failure_surfaces_not_empty() {
+    // Global-DB policy: a broken settings table is a fault, not "no
+    // conflicts" — an empty list would tell a manager the queue is
+    // clear when it was never read.
+    let bridge = crate::testing::TestBridge::new();
+    let manage = bridge.token_granting(permissions::SYNC_MANAGE).await;
+    let ctx = bridge.ctx();
+    {
+        let global = ctx.lock_global().await;
+        global
+            .execute_batch("ALTER TABLE settings RENAME TO settings_away;")
+            .unwrap();
+    }
+    let err = list_sync_conflicts_scoped(&ctx, &manage, ListSyncConflictsArgs::default())
+        .await
+        .expect_err("broken global settings must surface");
+    assert!(
+        matches!(&err, BridgeError::Internal(msg) if msg.contains("settings")),
+        "{err:?}"
+    );
+    let err = resolve_sync_conflict_scoped(
+        &ctx,
+        &manage,
+        ResolveSyncConflictArgs {
+            id: "conf-1".into(),
+            resolution: "local".into(),
+        },
+    )
+    .await
+    .expect_err("broken global settings must surface on resolve too");
+    assert!(matches!(err, BridgeError::Internal(_)), "{err:?}");
+    {
+        let global = ctx.lock_global().await;
+        global
+            .execute_batch("ALTER TABLE settings_away RENAME TO settings;")
+            .unwrap();
+    }
+
+    // Scoped-store policy: the same fault in the session store.
+    let mut scoped_ctx = bridge.ctx();
+    scoped_ctx.sync_conflict_credentials = crate::ctx::SyncConflictCredentials::ScopedStore;
+    {
+        let conn = bridge.db_manager().open_store("store-pin").unwrap();
+        let db = conn.lock().unwrap();
+        db.execute_batch("ALTER TABLE settings RENAME TO settings_away;")
+            .unwrap();
+    }
+    let err = list_sync_conflicts_scoped(&scoped_ctx, &manage, ListSyncConflictsArgs::default())
+        .await
+        .expect_err("broken store settings must surface");
+    assert!(
+        format!("{err:?}").contains("settings"),
+        "the fault names the settings read: {err:?}"
+    );
+    {
+        let conn = bridge.db_manager().open_store("store-pin").unwrap();
+        let db = conn.lock().unwrap();
+        db.execute_batch("ALTER TABLE settings_away RENAME TO settings;")
+            .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn s22a_sync_plan_url_without_key_is_not_configured() {
+    // Enabled + URL but no API key: the plan door must answer
+    // not-configured without touching the network (closed port), not
+    // fetch with an empty bearer.
+    let bridge = crate::testing::TestBridge::new();
+    let manage = bridge.token_granting(permissions::SYNC_MANAGE).await;
+    s17_configure(&bridge, "http://127.0.0.1:1", None, false);
+    let plan = get_sync_plan_scoped(&bridge.ctx(), &manage).await.unwrap();
+    assert!(!plan.ok && plan.plan.is_none(), "{plan:?}");
+    assert!(plan.status.contains("not configured"), "{}", plan.status);
+}
+
+#[tokio::test]
+async fn s22a_sync_pull_refresh_retry_failure_reports_and_disposes_backup() {
+    // Refresh succeeds, the retried snapshot fetch fails: the fresh
+    // key stays stored, the failure is the reported error, and the
+    // pre-pull backup is disposed (nothing was applied, so there is
+    // nothing to recover — retaining it would strand a plaintext DB
+    // clone beside the live file).
+    let (url, server) = s17_server(vec![
+        (401, r#"{"error":"token_expired"}"#.to_string()),
+        (200, r#"{"token":{"token":"fresh-s22a-key"}}"#.to_string()),
+        (500, r#"{"error":"snapshot down"}"#.to_string()),
+    ])
+    .await;
+    let bridge = crate::testing::TestBridge::new();
+    let manage = bridge.token_granting(permissions::SYNC_MANAGE).await;
+    s17_configure(&bridge, &url, Some("stale-key"), false);
+    {
+        let conn = bridge.db_manager().open_store("store-pin").unwrap();
+        let db = conn.lock().unwrap();
+        Settings::set_sync_terminal_id(&db, "term-s22a").unwrap();
+        Settings::set_sync_terminal_secret(&db, "secret-s22a").unwrap();
+    }
+    let main_db = bridge
+        .db_manager()
+        .checked_store_db_path("store-pin")
+        .unwrap()
+        .with_file_name("main.db");
+    let result = sync_pull_scoped(
+        &bridge.ctx(),
+        &manage,
+        SyncPullArgs {
+            confirm_destructive: true,
+        },
+        &main_db,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        (
+            result.products_pulled,
+            result.tax_rates_pulled,
+            result.users_pulled
+        ),
+        (0, 0, 0),
+        "{result:?}"
+    );
+    assert!(
+        result.error.as_deref().is_some_and(|e| e.contains("500")),
+        "{result:?}"
+    );
+    assert_eq!(s17_stored_key(&bridge).as_deref(), Some("fresh-s22a-key"));
+    assert_eq!(
+        s17_backup_count(&bridge),
+        0,
+        "backup disposed on fetch failure"
+    );
+    assert_eq!(server.await.unwrap().len(), 3);
+}
+
+// ── Slice 23a: sync doors — poisoned locks, broken/corrupt settings,
+// atomic saves, session revocation mid-cycle, truncated conflict body ──
+
+fn s23a_poison_store_lock(bridge: &crate::testing::TestBridge) {
+    let conn = bridge.db_manager().open_store("store-pin").unwrap();
+    let handle = std::thread::spawn(move || {
+        let _guard = conn.lock().unwrap();
+        panic!("s23a deliberate poison");
+    });
+    assert!(handle.join().is_err(), "the poisoning thread must panic");
+    // The mutex is now poisoned for every later lock attempt.
+    assert!(
+        bridge
+            .db_manager()
+            .open_store("store-pin")
+            .unwrap()
+            .lock()
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn s23a_poisoned_store_lock_refuses_every_scoped_door() {
+    // A poisoned store mutex means a previous holder panicked mid-write:
+    // the connection state is unknown, so every door must refuse as
+    // Internal naming the lock — never unwrap (panic the command), never
+    // fall back to the global DB, and never answer a default DTO that
+    // reads as "sync unconfigured".
+    let bridge = crate::testing::TestBridge::new();
+    let manage = bridge.token_granting(permissions::SYNC_MANAGE).await;
+    s23a_poison_store_lock(&bridge);
+    let ctx = bridge.ctx();
+
+    macro_rules! refused {
+        ($label:expr, $call:expr) => {{
+            let err = $call.await.expect_err($label);
+            assert!(
+                matches!(&err, BridgeError::Internal(msg) if msg.contains("store db lock")),
+                "{}: {err:?}",
+                $label
+            );
+        }};
+    }
+    refused!("get settings", get_sync_settings_scoped(&ctx, &manage));
+    refused!(
+        "update settings",
+        update_sync_settings_scoped(
+            &ctx,
+            &manage,
+            UpdateSyncSettingsArgs {
+                server_url: Some("https://sync.example.com".into()),
+                api_key: None,
+                enabled: true,
+            },
+        )
+    );
+    refused!(
+        "get pg settings",
+        get_pg_sync_settings_scoped(&ctx, &manage)
+    );
+    refused!(
+        "update pg settings",
+        update_pg_sync_settings_scoped(
+            &ctx,
+            &manage,
+            UpdatePgSyncSettingsArgs {
+                enabled: false,
+                host: None,
+                port: None,
+                dbname: None,
+                user: None,
+                password: None,
+                require_tls: None,
+            },
+        )
+    );
+    refused!("request token", request_sync_token_scoped(&ctx, &manage));
+    refused!("get plan", get_sync_plan_scoped(&ctx, &manage));
+    refused!("probe", test_sync_connection_scoped(&ctx, &manage));
+    refused!("run", sync_run_scoped(&ctx, &manage));
+    refused!(
+        "pull",
+        sync_pull_scoped(
+            &ctx,
+            &manage,
+            SyncPullArgs {
+                confirm_destructive: true
+            },
+            Path::new("/tmp/s23a-main.db"),
+        )
+    );
+
+    // Conflict doors under the scoped-store credential policy lock the
+    // same poisoned store to read credentials.
+    let mut scoped_ctx = bridge.ctx();
+    scoped_ctx.sync_conflict_credentials = crate::ctx::SyncConflictCredentials::ScopedStore;
+    refused!(
+        "list conflicts",
+        list_sync_conflicts_scoped(&scoped_ctx, &manage, ListSyncConflictsArgs::default())
+    );
+    refused!(
+        "resolve conflict",
+        resolve_sync_conflict_scoped(
+            &scoped_ctx,
+            &manage,
+            ResolveSyncConflictArgs {
+                id: "conf-1".into(),
+                resolution: "local".into(),
+            },
+        )
+    );
+
+    // The settings-changed sink is a documented no-op: it authenticates
+    // and touches no store state, so a poisoned store lock does not
+    // refuse it. Pinning this keeps the no-op honest — if it ever grows
+    // a store write, this assertion is the reminder to gate it.
+    settings_changed_sink_scoped(&ctx, &manage, "sync.enabled", Some("true".into()))
+        .await
+        .expect("the no-op sink must not need the store lock");
+}
+
+fn s23a_rename_store_settings(bridge: &crate::testing::TestBridge, away: bool) {
+    let conn = bridge.db_manager().open_store("store-pin").unwrap();
+    let db = conn.lock().unwrap();
+    let sql = if away {
+        "ALTER TABLE settings RENAME TO settings_away;"
+    } else {
+        "ALTER TABLE settings_away RENAME TO settings;"
+    };
+    db.execute_batch(sql).unwrap();
+}
+
+#[tokio::test]
+async fn s23a_broken_settings_table_surfaces_from_every_door() {
+    // A missing settings table is a fault, not "unconfigured": doors
+    // that answered defaults here would hide a broken store behind a
+    // calm Settings screen and a daemon that silently never runs.
+    let bridge = crate::testing::TestBridge::new();
+    let manage = bridge.token_granting(permissions::SYNC_MANAGE).await;
+    let ctx = bridge.ctx();
+
+    s23a_rename_store_settings(&bridge, true);
+    macro_rules! refused {
+        ($label:expr, $call:expr) => {{
+            let err = $call.await.expect_err($label);
+            assert!(
+                format!("{err:?}").contains("settings"),
+                "{}: the fault must name the settings read: {err:?}",
+                $label
+            );
+        }};
+    }
+    refused!("get settings", get_sync_settings_scoped(&ctx, &manage));
+    refused!(
+        "update settings",
+        update_sync_settings_scoped(
+            &ctx,
+            &manage,
+            UpdateSyncSettingsArgs {
+                server_url: Some("https://sync.example.com".into()),
+                api_key: None,
+                enabled: true,
+            },
+        )
+    );
+    refused!(
+        "get pg settings",
+        get_pg_sync_settings_scoped(&ctx, &manage)
+    );
+    refused!(
+        "update pg settings",
+        update_pg_sync_settings_scoped(
+            &ctx,
+            &manage,
+            UpdatePgSyncSettingsArgs {
+                enabled: false,
+                host: None,
+                port: None,
+                dbname: None,
+                user: None,
+                password: None,
+                require_tls: None,
+            },
+        )
+    );
+    refused!("request token", request_sync_token_scoped(&ctx, &manage));
+    refused!("get plan", get_sync_plan_scoped(&ctx, &manage));
+    refused!("probe", test_sync_connection_scoped(&ctx, &manage));
+    refused!("run", sync_run_scoped(&ctx, &manage));
+    refused!(
+        "pull",
+        sync_pull_scoped(
+            &ctx,
+            &manage,
+            SyncPullArgs {
+                confirm_destructive: true
+            },
+            Path::new("/tmp/s23a-main.db"),
+        )
+    );
+    let mut scoped_ctx = bridge.ctx();
+    scoped_ctx.sync_conflict_credentials = crate::ctx::SyncConflictCredentials::ScopedStore;
+    refused!(
+        "list conflicts scoped",
+        list_sync_conflicts_scoped(&scoped_ctx, &manage, ListSyncConflictsArgs::default())
+    );
+    s23a_rename_store_settings(&bridge, false);
+
+    // The unscoped doors read the global connection: same contract.
+    {
+        let global = ctx.lock_global().await;
+        global
+            .execute_batch("ALTER TABLE settings RENAME TO settings_away;")
+            .unwrap();
+    }
+    let err = test_sync_connection(&ctx)
+        .await
+        .expect_err("broken global settings must surface on the probe");
+    assert!(format!("{err:?}").contains("settings"), "{err:?}");
+    let err = update_sync_settings(
+        &ctx,
+        UpdateSyncSettingsArgs {
+            server_url: Some("https://sync.example.com".into()),
+            api_key: None,
+            enabled: true,
+        },
+    )
+    .await
+    .expect_err("broken global settings must surface on the save");
+    assert!(format!("{err:?}").contains("settings"), "{err:?}");
+    let cred = kasirmu_core::desktop_link::TerminalCredential {
+        issued: true,
+        terminal_id: Some("term-s23a".into()),
+        device_secret: Some("secret-s23a".into()),
+        reason: None,
+    };
+    let err = store_linked_terminal(&ctx, Some(&cred))
+        .await
+        .expect_err("a credential that cannot be stored is not stored");
+    assert!(format!("{err:?}").contains("settings"), "{err:?}");
+    {
+        let global = ctx.lock_global().await;
+        global
+            .execute_batch("ALTER TABLE settings_away RENAME TO settings;")
+            .unwrap();
+        // Nothing half-landed: no terminal id, sync not enabled.
+        assert_eq!(Settings::get_sync_terminal_id(&global).unwrap(), None);
+        assert!(!Settings::is_sync_enabled(&global).unwrap());
+    }
+}
+
+#[tokio::test]
+async fn s23a_corrupt_stored_secret_fails_closed_at_every_door() {
+    // A ciphertext-shaped value that decrypts under no derivation must
+    // refuse, never be handed to the transport as a bearer key and
+    // never read as "no key configured" (which would downgrade the
+    // probe/plan/conflict doors to unauthenticated answers).
+    let bridge = crate::testing::TestBridge::new();
+    let manage = bridge.token_granting(permissions::SYNC_MANAGE).await;
+    {
+        let conn = bridge.db_manager().open_store("store-pin").unwrap();
+        let db = conn.lock().unwrap();
+        Settings::set_sync_server_url(&db, "http://127.0.0.1:1").unwrap();
+        Settings::set_sync_enabled(&db, true).unwrap();
+        db.execute(
+            "INSERT INTO settings (key, value) VALUES ('sync_api_key', 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA') \
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            [],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO settings (key, value) VALUES ('pg_sync.password', 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA') \
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            [],
+        )
+        .unwrap();
+    }
+    let ctx = bridge.ctx();
+    assert!(get_sync_settings_scoped(&ctx, &manage).await.is_err());
+    assert!(test_sync_connection_scoped(&ctx, &manage).await.is_err());
+    assert!(get_sync_plan_scoped(&ctx, &manage).await.is_err());
+    assert!(sync_run_scoped(&ctx, &manage).await.is_err());
+    assert!(
+        sync_pull_scoped(
+            &ctx,
+            &manage,
+            SyncPullArgs {
+                confirm_destructive: true
+            },
+            Path::new("/tmp/s23a-main.db"),
+        )
+        .await
+        .is_err()
+    );
+    assert!(get_pg_sync_settings_scoped(&ctx, &manage).await.is_err());
+    let mut scoped_ctx = bridge.ctx();
+    scoped_ctx.sync_conflict_credentials = crate::ctx::SyncConflictCredentials::ScopedStore;
+    let err = list_sync_conflicts_scoped(&scoped_ctx, &manage, ListSyncConflictsArgs::default())
+        .await
+        .expect_err("corrupt scoped key must refuse the conflict list");
+    // The scoped-store arm propagates the typed core error; the
+    // global arm below maps it to Internal. Either way it refuses.
+    assert!(
+        format!("{err:?}").contains("sync_api_key"),
+        "the refusal names the corrupt setting: {err:?}"
+    );
+
+    // Global-DB policy twin: probe and conflict list read the global key.
+    {
+        let global = ctx.lock_global().await;
+        Settings::set_sync_server_url(&global, "http://127.0.0.1:1").unwrap();
+        global
+            .execute(
+                "INSERT INTO settings (key, value) VALUES ('sync_api_key', 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA') \
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                [],
+            )
+            .unwrap();
+    }
+    assert!(test_sync_connection(&ctx).await.is_err());
+    let err = list_sync_conflicts_scoped(&ctx, &manage, ListSyncConflictsArgs::default())
+        .await
+        .expect_err("corrupt global key must refuse the conflict list");
+    assert!(
+        matches!(&err, BridgeError::Internal(msg) if !msg.is_empty()),
+        "{err:?}"
+    );
+
+    // The PG DTO free function on its own connection.
+    let conn = crate::testing::temp_conn();
+    conn.execute(
+        "INSERT INTO settings (key, value) VALUES ('pg_sync.password', 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA')",
+        [],
+    )
+    .unwrap();
+    assert!(run_get_pg_sync_settings(&conn).is_err());
+}
+
+#[test]
+fn s23a_settings_saves_roll_back_atomically_on_a_late_failure() {
+    // Both saves claim one transaction. A failure on the LAST write
+    // must roll the earlier writes back: a half-saved target (new URL,
+    // old key, still disabled — or new PG host with the old password)
+    // is a configuration nobody chose.
+    let conn = crate::testing::temp_conn();
+    update_sync_settings_data(
+        &conn,
+        &UpdateSyncSettingsArgs {
+            server_url: Some("https://old.example.com".into()),
+            api_key: Some("old-key".into()),
+            enabled: false,
+        },
+    )
+    .unwrap();
+    // The enabled flag is written last, as the value '1'.
+    conn.execute_batch(
+        "CREATE TRIGGER s23a_boom_ins BEFORE INSERT ON settings \
+         WHEN NEW.value = '1' BEGIN SELECT RAISE(ABORT, 's23a boom'); END; \
+         CREATE TRIGGER s23a_boom_upd BEFORE UPDATE ON settings \
+         WHEN NEW.value = '1' BEGIN SELECT RAISE(ABORT, 's23a boom'); END;",
+    )
+    .unwrap();
+    let err = update_sync_settings_data(
+        &conn,
+        &UpdateSyncSettingsArgs {
+            server_url: Some("https://new.example.com".into()),
+            api_key: Some("new-key".into()),
+            enabled: true,
+        },
+    )
+    .expect_err("the late enabled write must fail the save");
+    assert!(format!("{err:?}").contains("s23a boom"), "{err:?}");
+    conn.execute_batch("DROP TRIGGER s23a_boom_ins; DROP TRIGGER s23a_boom_upd;")
+        .unwrap();
+    assert_eq!(
+        Settings::get_sync_server_url(&conn).unwrap().as_deref(),
+        Some("https://old.example.com"),
+        "the URL write rolled back with the failed save"
+    );
+    assert_eq!(
+        Settings::get_sync_api_key(&conn).unwrap().as_deref(),
+        Some("old-key")
+    );
+    assert!(!Settings::is_sync_enabled(&conn).unwrap());
+
+    // PG twin: the user field is written after enabled/host/port/dbname.
+    update_pg_sync_settings_data(
+        &conn,
+        &UpdatePgSyncSettingsArgs {
+            enabled: false,
+            host: Some("old-host".into()),
+            port: Some("5432".into()),
+            dbname: Some("old-db".into()),
+            user: Some("old-user".into()),
+            password: Some("old-pass".into()),
+            require_tls: Some(true),
+        },
+    )
+    .unwrap();
+    conn.execute_batch(
+        "CREATE TRIGGER s23a_pg_boom_ins BEFORE INSERT ON settings \
+         WHEN NEW.value = 's23a-boom-user' BEGIN SELECT RAISE(ABORT, 's23a pg boom'); END; \
+         CREATE TRIGGER s23a_pg_boom_upd BEFORE UPDATE ON settings \
+         WHEN NEW.value = 's23a-boom-user' BEGIN SELECT RAISE(ABORT, 's23a pg boom'); END;",
+    )
+    .unwrap();
+    let err = update_pg_sync_settings_data(
+        &conn,
+        &UpdatePgSyncSettingsArgs {
+            enabled: true,
+            host: Some("new-host".into()),
+            port: Some("6432".into()),
+            dbname: Some("new-db".into()),
+            user: Some("s23a-boom-user".into()),
+            password: Some("new-pass".into()),
+            require_tls: Some(false),
+        },
+    )
+    .expect_err("the user write must fail the PG save");
+    assert!(format!("{err:?}").contains("s23a pg boom"), "{err:?}");
+    conn.execute_batch("DROP TRIGGER s23a_pg_boom_ins; DROP TRIGGER s23a_pg_boom_upd;")
+        .unwrap();
+    let dto = run_get_pg_sync_settings(&conn).unwrap();
+    assert!(!dto.enabled, "the enabled write rolled back");
+    assert_eq!(dto.host.as_deref(), Some("old-host"));
+    assert_eq!(dto.port.as_deref(), Some("5432"));
+    assert_eq!(dto.dbname.as_deref(), Some("old-db"));
+    assert_eq!(dto.user.as_deref(), Some("old-user"));
+    assert!(dto.has_password);
+    assert!(
+        dto.require_tls,
+        "the TLS requirement survived the failed save"
+    );
+    assert_eq!(
+        Settings::get_pg_sync_password(&conn).unwrap().as_deref(),
+        Some("old-pass")
+    );
+}
+
+#[tokio::test]
+async fn s23a_store_linked_terminal_mint_persist_failure_surfaces() {
+    // The link earned a credential and the server minted a token, but
+    // persisting that token fails: the caller must see the failure,
+    // not Ok(true) over a half-configured install. The terminal
+    // credential itself is already stored (the daemon can refresh
+    // from it), which is exactly why surfacing — not rolling back —
+    // is the contract pinned here.
+    let (url, server) = s17_server(vec![(
+        200,
+        r#"{"token":{"token":"minted-s23a-key"}}"#.to_string(),
+    )])
+    .await;
+    let bridge = crate::testing::TestBridge::new();
+    let ctx = bridge.ctx();
+    {
+        let global = ctx.lock_global().await;
+        Settings::set_sync_server_url(&global, &url).unwrap();
+        global
+            .execute_batch(
+                "CREATE TRIGGER s23a_key_boom_ins BEFORE INSERT ON settings \
+                 WHEN NEW.key = 'sync_api_key' BEGIN SELECT RAISE(ABORT, 's23a key boom'); END; \
+                 CREATE TRIGGER s23a_key_boom_upd BEFORE UPDATE ON settings \
+                 WHEN NEW.key = 'sync_api_key' BEGIN SELECT RAISE(ABORT, 's23a key boom'); END;",
+            )
+            .unwrap();
+    }
+    let cred = kasirmu_core::desktop_link::TerminalCredential {
+        issued: true,
+        terminal_id: Some("term-s23a".into()),
+        device_secret: Some("secret-s23a".into()),
+        reason: None,
+    };
+    let err = store_linked_terminal(&ctx, Some(&cred))
+        .await
+        .expect_err("the minted token could not be persisted");
+    assert!(format!("{err:?}").contains("s23a key boom"), "{err:?}");
+    {
+        let global = ctx.lock_global().await;
+        global
+            .execute_batch("DROP TRIGGER s23a_key_boom_ins; DROP TRIGGER s23a_key_boom_upd;")
+            .unwrap();
+        assert_eq!(
+            Settings::get_sync_terminal_id(&global).unwrap().as_deref(),
+            Some("term-s23a")
+        );
+        assert!(Settings::is_sync_enabled(&global).unwrap());
+        assert_eq!(Settings::get_sync_api_key(&global).unwrap(), None);
+    }
+    assert_eq!(server.await.unwrap().len(), 1, "one mint request");
+}
+
+#[tokio::test]
+async fn s23a_session_revoked_mid_sync_run_stops_the_cycle() {
+    // Revocation during the refresh: the fresh key must NOT be
+    // persisted under a session that no longer exists, and the queue
+    // item stays pending.
+    let bridge = crate::testing::TestBridge::new();
+    let manage = bridge.token_granting(permissions::SYNC_MANAGE).await;
+    let sessions = bridge.sessions();
+    let revoked = manage.clone();
+    let (url, server) = s21b_hooked_server(
+        vec![
+            (401, r#"{"error":"token_expired"}"#.to_string()),
+            (200, r#"{"token":{"token":"fresh-s23a-key"}}"#.to_string()),
+        ],
+        1,
+        move || {
+            sessions.write().unwrap().remove(&revoked);
+        },
+    )
+    .await;
+    s17_configure(&bridge, &url, Some("stale-key"), true);
+    {
+        let conn = bridge.db_manager().open_store("store-pin").unwrap();
+        let db = conn.lock().unwrap();
+        Settings::set_sync_terminal_id(&db, "term-s23a").unwrap();
+        Settings::set_sync_terminal_secret(&db, "secret-s23a").unwrap();
+    }
+    let err = sync_run_scoped(&bridge.ctx(), &manage)
+        .await
+        .expect_err("a revoked session must stop the run");
+    assert!(matches!(err, BridgeError::InvalidSession), "{err:?}");
+    assert_eq!(s17_pending(&bridge), 1, "the item stays queued");
+    assert_eq!(
+        s17_stored_key(&bridge).as_deref(),
+        Some("stale-key"),
+        "the fresh key is not persisted for a revoked session"
+    );
+    assert_eq!(server.await.unwrap().len(), 2, "push + refresh only");
+}
+
+#[tokio::test]
+async fn s23a_session_revoked_after_accepted_push_leaves_item_pending() {
+    // The server accepted the batch but the session died before the
+    // write-back phase: the item must stay pending locally (the
+    // re-push is absorbed by the duplicate-id outcome), never be
+    // marked synced by a phase running without a session.
+    let bridge = crate::testing::TestBridge::new();
+    let manage = bridge.token_granting(permissions::SYNC_MANAGE).await;
+    let sessions = bridge.sessions();
+    let revoked = manage.clone();
+    let (url, server) = s21b_hooked_server(
+        vec![(200, r#"{"results":[{"outcome":"accepted"}]}"#.to_string())],
+        0,
+        move || {
+            sessions.write().unwrap().remove(&revoked);
+        },
+    )
+    .await;
+    s17_configure(&bridge, &url, Some("key-1"), true);
+    let err = sync_run_scoped(&bridge.ctx(), &manage)
+        .await
+        .expect_err("a revoked session must stop the write-back");
+    assert!(matches!(err, BridgeError::InvalidSession), "{err:?}");
+    assert_eq!(
+        s17_pending(&bridge),
+        1,
+        "not marked synced without a session"
+    );
+    assert_eq!(server.await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn s23a_session_revoked_mid_sync_pull_applies_nothing() {
+    // Pull twin: revocation during the refresh stops the cycle
+    // before any backup is taken or snapshot applied, and the fresh
+    // key is not persisted.
+    let bridge = crate::testing::TestBridge::new();
+    let manage = bridge.token_granting(permissions::SYNC_MANAGE).await;
+    let sessions = bridge.sessions();
+    let revoked = manage.clone();
+    let (url, server) = s21b_hooked_server(
+        vec![
+            (401, r#"{"error":"token_expired"}"#.to_string()),
+            (200, r#"{"token":{"token":"fresh-s23a-key"}}"#.to_string()),
+        ],
+        1,
+        move || {
+            sessions.write().unwrap().remove(&revoked);
+        },
+    )
+    .await;
+    s17_configure(&bridge, &url, Some("stale-key"), false);
+    {
+        let conn = bridge.db_manager().open_store("store-pin").unwrap();
+        let db = conn.lock().unwrap();
+        Settings::set_sync_terminal_id(&db, "term-s23a").unwrap();
+        Settings::set_sync_terminal_secret(&db, "secret-s23a").unwrap();
+    }
+    let main_db = bridge
+        .db_manager()
+        .checked_store_db_path("store-pin")
+        .unwrap()
+        .with_file_name("main.db");
+    let err = sync_pull_scoped(
+        &bridge.ctx(),
+        &manage,
+        SyncPullArgs {
+            confirm_destructive: true,
+        },
+        &main_db,
+    )
+    .await
+    .expect_err("a revoked session must stop the pull");
+    assert!(matches!(err, BridgeError::InvalidSession), "{err:?}");
+    assert_eq!(s17_stored_key(&bridge).as_deref(), Some("stale-key"));
+    assert_eq!(s17_backup_count(&bridge), 0, "no backup for a stopped pull");
+    assert_eq!(server.await.unwrap().len(), 2, "snapshot + refresh only");
+}
+
+#[tokio::test]
+async fn s23a_conflict_list_truncated_body_is_a_read_failure() {
+    // A body that ends before its Content-Length is a transport
+    // failure, not an empty conflict queue: a manager must never be
+    // told "no conflicts" because the answer was cut off.
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        if let Ok((mut socket, _)) = listener.accept().await {
+            let mut buf = vec![0_u8; 4096];
+            let _ = socket.read(&mut buf).await;
+            // Promise 100 bytes, send 2, then close.
+            let _ = socket
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 100\r\nConnection: close\r\n\r\n{}",
+                )
+                .await;
+            let _ = socket.shutdown().await;
+        }
+    });
+    let bridge = crate::testing::TestBridge::new();
+    let manage = bridge.token_granting(permissions::SYNC_MANAGE).await;
+    let ctx = bridge.ctx();
+    {
+        let global = ctx.lock_global().await;
+        Settings::set_sync_server_url(&global, &url).unwrap();
+        Settings::set_sync_api_key(&global, "key-1").unwrap();
+    }
+    let err = list_sync_conflicts_scoped(&ctx, &manage, ListSyncConflictsArgs::default())
+        .await
+        .expect_err("a truncated body must not read as an empty queue");
+    assert!(
+        matches!(&err, BridgeError::Internal(msg) if msg.contains("conflict list read failed")),
+        "{err:?}"
+    );
+    server.await.unwrap();
+}
+
+// ── Slice 24a: sync doors — store faults that arrive MID-CYCLE ────
+//
+// The scoped doors' first store access is already pinned against a
+// poisoned lock (s23a), an unopenable store id (s22a) and a broken
+// settings table (s23a). What none of those reach is the SECOND and
+// later store accesses inside one push/pull cycle: the credentials
+// read after a 401, the fresh-key persist after a refresh, the
+// write-back after an accepted push, the backup and apply phases of
+// a pull. Each carries its own open/lock error mapping, and a fault
+// landing there must surface as Internal — never as a synced count,
+// a persisted key, or an applied snapshot the store never took.
+//
+// The fault is injected from the loopback server's hook, at the exact
+// HTTP boundary after which the phase under test runs: either the
+// store mutex is poisoned (a previous holder panicked mid-write) or
+// the store is closed out of the manager cache and its file replaced
+// by a directory, so the next open fails the way a damaged data
+// directory fails.
+
+/// (label, scripted responses, hook index, expected request count)
+type S24aScenario = (&'static str, Vec<(u16, String)>, usize, usize);
+
+#[derive(Clone, Copy)]
+enum S24aStoreFault {
+    PoisonLock,
+    BlockOpen,
+}
+
+impl S24aStoreFault {
+    fn label(self) -> &'static str {
+        match self {
+            Self::PoisonLock => "poisoned store lock",
+            Self::BlockOpen => "blocked store open",
+        }
+    }
+
+    fn needle(self) -> &'static str {
+        match self {
+            Self::PoisonLock => "store db lock",
+            Self::BlockOpen => "opening store db",
+        }
+    }
+}
+
+/// The hook that lands `fault` on the session store (`store-pin`)
+/// while a sync cycle is between HTTP phases.
+fn s24a_fault_hook(
+    bridge: &crate::testing::TestBridge,
+    fault: S24aStoreFault,
+) -> Box<dyn FnOnce() + Send + 'static> {
+    match fault {
+        S24aStoreFault::PoisonLock => {
+            let conn = bridge.db_manager().open_store("store-pin").unwrap();
+            Box::new(move || {
+                let poisoner = std::thread::spawn(move || {
+                    let _guard = conn.lock().unwrap();
+                    panic!("s24a deliberate poison");
+                });
+                assert!(poisoner.join().is_err(), "the poisoning thread must panic");
+            })
+        }
+        S24aStoreFault::BlockOpen => {
+            let manager = bridge.db_manager().clone();
+            let path = manager.checked_store_db_path("store-pin").unwrap();
+            Box::new(move || {
+                manager.close_store("store-pin");
+                std::fs::rename(&path, path.with_extension("s24a-away")).unwrap();
+                std::fs::create_dir(&path).unwrap();
+            })
+        }
+    }
+}
+
+/// Undo `BlockOpen` so the store can be reopened and its state read:
+/// the database file was renamed aside, never deleted, precisely so
+/// the assertions below read the state the faulted cycle left.
+fn s24a_restore_blocked_open(bridge: &crate::testing::TestBridge) {
+    let manager = bridge.db_manager();
+    let path = manager.checked_store_db_path("store-pin").unwrap();
+    manager.close_store("store-pin");
+    std::fs::remove_dir(&path).unwrap();
+    std::fs::rename(path.with_extension("s24a-away"), &path).unwrap();
+}
+
+/// `(pending queue depth, stored sync key, pulled-product count)` as
+/// the faulted cycle left them. A poisoned mutex cannot be read
+/// through, so that arm reads the database file directly; a blocked
+/// open is restored first and read through the manager.
+fn s24a_store_state(
+    bridge: &crate::testing::TestBridge,
+    fault: S24aStoreFault,
+) -> (usize, Option<String>, i64) {
+    let read = |db: &Connection| {
+        let pending = Store::new(db).list_pending_offline().unwrap().len();
+        let key = Settings::get_sync_api_key(db).unwrap();
+        let pulled: i64 = db
+            .query_row(
+                "SELECT COUNT(*) FROM products WHERE sku = 'S24A-1'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        (pending, key, pulled)
+    };
+    match fault {
+        S24aStoreFault::PoisonLock => {
+            let path = bridge
+                .db_manager()
+                .checked_store_db_path("store-pin")
+                .unwrap();
+            let conn = Connection::open(&path).unwrap();
+            read(&conn)
+        }
+        S24aStoreFault::BlockOpen => {
+            s24a_restore_blocked_open(bridge);
+            let conn = bridge.db_manager().open_store("store-pin").unwrap();
+            let db = conn.lock().unwrap();
+            read(&db)
+        }
+    }
+}
+
+fn s24a_seed_terminal_credentials(bridge: &crate::testing::TestBridge) {
+    let conn = bridge.db_manager().open_store("store-pin").unwrap();
+    let db = conn.lock().unwrap();
+    Settings::set_sync_terminal_id(&db, "term-s24a").unwrap();
+    Settings::set_sync_terminal_secret(&db, "secret-s24a").unwrap();
+}
+
+#[tokio::test]
+async fn s24a_sync_run_store_fault_mid_cycle_surfaces_and_keeps_queue() {
+    // Three phases, each faulted at its own HTTP boundary. In every
+    // case the answer is the Internal fault, the queue item stays
+    // pending, and no fresh key is persisted: a cycle that could not
+    // reach its store must not report progress it did not record.
+    let scenarios: [S24aScenario; 3] = [
+        (
+            "credentials read after a 401",
+            vec![(401, r#"{"error":"token_expired"}"#.to_string())],
+            0,
+            1,
+        ),
+        (
+            "fresh-key persist after a refresh",
+            vec![
+                (401, r#"{"error":"token_expired"}"#.to_string()),
+                (200, r#"{"token":{"token":"fresh-s24a-key"}}"#.to_string()),
+            ],
+            1,
+            2,
+        ),
+        (
+            "write-back after an accepted push",
+            vec![(200, r#"{"results":[{"outcome":"accepted"}]}"#.to_string())],
+            0,
+            1,
+        ),
+    ];
+    for fault in [S24aStoreFault::PoisonLock, S24aStoreFault::BlockOpen] {
+        for (label, responses, hook_at, expected_requests) in &scenarios {
+            let bridge = crate::testing::TestBridge::new();
+            let manage = bridge.token_granting(permissions::SYNC_MANAGE).await;
+            let (url, server) =
+                s21b_hooked_server(responses.clone(), *hook_at, s24a_fault_hook(&bridge, fault))
+                    .await;
+            s17_configure(&bridge, &url, Some("stale-key"), true);
+            s24a_seed_terminal_credentials(&bridge);
+
+            let err = sync_run_scoped(&bridge.ctx(), &manage)
+                .await
+                .expect_err("a store fault mid-cycle must surface, not report a sync");
+            assert!(
+                matches!(&err, BridgeError::Internal(msg) if msg.contains(fault.needle())),
+                "{} / {label}: {err:?}",
+                fault.label()
+            );
+            assert_eq!(
+                server.await.unwrap().len(),
+                *expected_requests,
+                "{} / {label}: the cycle stops at the faulted phase",
+                fault.label()
+            );
+            let (pending, key, _) = s24a_store_state(&bridge, fault);
+            assert_eq!(
+                pending,
+                1,
+                "{} / {label}: the item stays queued",
+                fault.label()
+            );
+            assert_eq!(
+                key.as_deref(),
+                Some("stale-key"),
+                "{} / {label}: no fresh key is persisted past the fault",
+                fault.label()
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn s24a_sync_pull_store_fault_mid_cycle_applies_nothing() {
+    // The pull twin: credentials, persist and backup phases faulted
+    // at their HTTP boundaries. Nothing is applied, no recovery
+    // backup is stranded beside the live database, and the stored
+    // key is untouched.
+    let snapshot = r#"{"version":1,"products":[{"id":null,"sku":"S24A-1","name":"Pulled Widget","price_minor":15000,"currency":"IDR","category_id":null,"barcode":null,"created_at":null,"updated_at":null,"price_updated_at":null}],"tax_rates":[],"users":[]}"#;
+    let scenarios: [S24aScenario; 3] = [
+        (
+            "credentials read after a 401",
+            vec![(401, r#"{"error":"token_expired"}"#.to_string())],
+            0,
+            1,
+        ),
+        (
+            "fresh-key persist after a refresh",
+            vec![
+                (401, r#"{"error":"token_expired"}"#.to_string()),
+                (200, r#"{"token":{"token":"fresh-s24a-key"}}"#.to_string()),
+            ],
+            1,
+            2,
+        ),
+        (
+            "backup phase after a fetched snapshot",
+            vec![(200, snapshot.to_string())],
+            0,
+            1,
+        ),
+    ];
+    for fault in [S24aStoreFault::PoisonLock, S24aStoreFault::BlockOpen] {
+        for (label, responses, hook_at, expected_requests) in &scenarios {
+            let bridge = crate::testing::TestBridge::new();
+            let manage = bridge.token_granting(permissions::SYNC_MANAGE).await;
+            let (url, server) =
+                s21b_hooked_server(responses.clone(), *hook_at, s24a_fault_hook(&bridge, fault))
+                    .await;
+            s17_configure(&bridge, &url, Some("stale-key"), false);
+            s24a_seed_terminal_credentials(&bridge);
+            let main_db = bridge
+                .db_manager()
+                .checked_store_db_path("store-pin")
+                .unwrap()
+                .with_file_name("main.db");
+
+            let err = sync_pull_scoped(
+                &bridge.ctx(),
+                &manage,
+                SyncPullArgs {
+                    confirm_destructive: true,
+                },
+                &main_db,
+            )
+            .await
+            .expect_err("a store fault mid-pull must surface, not report a pull");
+            assert!(
+                matches!(&err, BridgeError::Internal(msg) if msg.contains(fault.needle())),
+                "{} / {label}: {err:?}",
+                fault.label()
+            );
+            assert_eq!(
+                server.await.unwrap().len(),
+                *expected_requests,
+                "{} / {label}: the pull stops at the faulted phase",
+                fault.label()
+            );
+            assert_eq!(
+                s17_backup_count(&bridge),
+                0,
+                "{} / {label}: no backup is stranded by a faulted pull",
+                fault.label()
+            );
+            let (_, key, pulled) = s24a_store_state(&bridge, fault);
+            assert_eq!(
+                pulled,
+                0,
+                "{} / {label}: the snapshot is not applied",
+                fault.label()
+            );
+            assert_eq!(
+                key.as_deref(),
+                Some("stale-key"),
+                "{} / {label}: no fresh key is persisted past the fault",
+                fault.label()
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn s24a_sync_pull_unopenable_store_refuses_before_any_fetch() {
+    // The pull's first store access sits behind the checked-path
+    // gate, so s22a's escaping store id never reaches it. A store id
+    // that names a valid path whose file cannot be opened (a
+    // directory sits where the database belongs) must refuse as
+    // Internal naming the open — never as "not configured", which
+    // would tell the operator to configure a store that is damaged.
+    let bridge = crate::testing::TestBridge::new();
+    let manage = bridge.token_granting(permissions::SYNC_MANAGE).await;
+    let store_db = bridge
+        .db_manager()
+        .checked_store_db_path("store-pin")
+        .unwrap();
+    std::fs::create_dir_all(store_db.parent().unwrap()).unwrap();
+    std::fs::create_dir(&store_db).unwrap();
+    let main_db = store_db.with_file_name("main.db");
+
+    let err = sync_pull_scoped(
+        &bridge.ctx(),
+        &manage,
+        SyncPullArgs {
+            confirm_destructive: true,
+        },
+        &main_db,
+    )
+    .await
+    .expect_err("an unopenable store must refuse the pull");
+    assert!(
+        matches!(&err, BridgeError::Internal(msg) if msg.contains("opening store db")),
+        "{err:?}"
+    );
+    assert_eq!(
+        s17_backup_count(&bridge),
+        0,
+        "no backup is taken for a pull that never opened its store"
+    );
+}
+
+#[tokio::test]
+async fn s24a_probe_without_a_url_answers_not_configured_and_no_auth_verdict() {
+    // The release build's unconfigured answer: a debug build always
+    // falls back to the local probe URL, so this arm is pinned at
+    // the shared helper both doors call. `auth: None` is the point —
+    // no credential check was made, so the status bar must not draw
+    // a verdict over a key that was never presented.
+    let none = probe_resolved_sync_url(None, Some("key-1")).await;
+    assert!(!none.ok, "{none:?}");
+    assert_eq!(none.status, "No server URL configured");
+    assert_eq!(none.latency_ms, None);
+    assert_eq!(none.auth, None);
+
+    // The Some arm really probes the URL it was given.
+    let (url, server) = s17_server(vec![(200, r#"{"status":"ok"}"#.to_string())]).await;
+    let some = probe_resolved_sync_url(Some(url), None).await;
+    assert!(some.ok, "{some:?}");
+    assert!(some.latency_ms.is_some(), "{some:?}");
+    let requests = server.await.unwrap();
+    assert_eq!(requests.len(), 1);
+    assert!(requests[0].starts_with("GET /health "), "{}", requests[0]);
 }

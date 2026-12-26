@@ -12,7 +12,7 @@
 //! reconnect of the same bound `device_id` — positive and
 //! filter-respecting, (3) the reconnect snapshot served from
 //! `AppState::kds_queue_cache` with byte-identity of the plain
-//! (non-opting) discovery response. Peers speak noise-psk-v1 only: the
+//! (non-opting) discovery response. Peers speak noise-psk-v2 only: the
 //! subscription and identity binding ride the encrypted discover frame
 //! (G2 removed the legacy cleartext hello).
 //!
@@ -31,7 +31,6 @@
 use std::net::SocketAddr;
 use std::time::Duration;
 
-use sha2::{Digest, Sha256};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpSocket, TcpStream};
 
@@ -40,12 +39,12 @@ use crate::lan_server::{KdsDiscoverResponse, KdsQueueProvider, LanEventForwarder
 use super::*;
 
 /// PSK the live forwarder is started with — every peer must complete the
-/// noise-psk-v1 handshake with it (the PSK itself never crosses the wire).
+/// noise-psk-v2 handshake with it (the PSK itself never crosses the wire).
 const PSK: &str = "kds-live-test-psk";
 
 /// Discovery payload shaped exactly like the lib.rs one (hand-built so the
 /// byte-identity assertion has a fixed reference).
-const PAYLOAD: &str = r#"{"restaurant_pos_id":"pos-live-1","devices":[],"version":"0.0.37-live","transports":["noise-psk-v1"]}"#;
+const PAYLOAD: &str = r#"{"restaurant_pos_id":"pos-live-1","devices":[],"version":"0.0.37-live","transports":["noise-psk-v2"]}"#;
 
 /// Non-`kds.*` line broadcast after the last event: `should_deliver` has
 /// "no opinion" about it, so every peer gets it — the end-of-stream mark.
@@ -93,7 +92,10 @@ async fn spawn_live_forwarder(provider: KdsQueueProvider) -> (LanEventForwarder,
         let port = probe.local_addr().expect("probe local_addr").port();
         drop(probe);
         let addr: SocketAddr = format!("127.0.0.1:{port}").parse().expect("server addr");
+        let (v2_cfg, _) = crate::lan_server::PskV2Config::generate(PSK).expect("v2 material");
         let fwd = LanEventForwarder::new(addr.to_string(), Some(PSK.to_string()))
+            .with_psk_v2(v2_cfg)
+            .with_require_psk(true)
             .with_discovery(PAYLOAD.to_string())
             .with_kds_queue(provider.clone());
         let hub = fwd.clone();
@@ -132,17 +134,17 @@ fn discover_unscoped(device: &str) -> String {
     serde_json::json!({ "op": "discover", "device_id": device }).to_string()
 }
 
-// ── noise-psk-v1 reference initiator (mirrors kasirmu-lan lib_tests) ──
+// ── noise-psk-v2 reference initiator (mirrors kasirmu-lan lib_tests) ──
 //
 // The desktop crate cannot reach kasirmu-lan's crate-private noise
 // helpers, so the wire constants and key derivations are restated here;
 // they must stay in sync with `crates/kasirmu-lan/src/noise.rs`
-// (selector byte, pattern, SHA-256 PSK expansion, domain-separated
-// static key). If they drift, every handshake below fails loudly.
+// (selector byte, salt announcement, Argon2id PSK, prologue). If they
+// drift, every handshake below fails loudly.
 
-/// noise-psk-v1 protocol selector byte (first byte on the stream).
-const NOISE_MAGIC_BYTE: u8 = 0x01;
-/// Noise handshake pattern for noise-psk-v1.
+/// noise-psk-v2 protocol selector byte (first byte on the stream).
+const NOISE_MAGIC_BYTE: u8 = 0x02;
+/// Noise handshake pattern for noise-psk-v2.
 const NOISE_PATTERN: &str = "Noise_XXpsk3_25519_ChaChaPoly_SHA256";
 /// Maximum frame (ciphertext) size — the Noise protocol hard cap.
 const NOISE_MAX_FRAME: usize = 65535;
@@ -183,14 +185,32 @@ async fn noise_begin(stream: &mut TcpStream) -> snow::HandshakeState {
         .write_all(&[NOISE_MAGIC_BYTE])
         .await
         .expect("peer write noise selector");
+    // Responder announces the public store salt before message 1.
+    let salt = read_frame(stream).await.expect("salt announcement");
+    assert_eq!(salt.len(), 16, "salt announcement length");
     let params: snow::params::NoiseParams = NOISE_PATTERN.parse().expect("noise pattern");
-    let static_key: [u8; 32] = Sha256::digest(format!("oz-pos-lan-static|{PSK}").as_bytes()).into();
-    let psk_bytes: [u8; 32] = Sha256::digest(PSK.as_bytes()).into();
+    let argon_params = argon2::Params::new(19 * 1024, 2, 1, Some(32)).expect("argon params");
+    let argon = argon2::Argon2::new(
+        argon2::Algorithm::Argon2id,
+        argon2::Version::V0x13,
+        argon_params,
+    );
+    let mut psk_bytes = [0u8; 32];
+    argon
+        .hash_password_into(PSK.as_bytes(), &salt, &mut psk_bytes)
+        .expect("argon2id derive");
+    let keypair = snow::Builder::new(params.clone())
+        .generate_keypair()
+        .expect("noise static keypair");
+    let mut prologue = b"kasirmu-lan noise-psk-v2|".to_vec();
+    prologue.extend_from_slice(&salt);
     let mut hs = snow::Builder::new(params)
-        .local_private_key(&static_key)
+        .local_private_key(&keypair.private)
         .expect("noise static key")
         .psk(3, &psk_bytes)
         .expect("noise psk")
+        .prologue(&prologue)
+        .expect("noise prologue")
         .build_initiator()
         .expect("noise initiator");
     let mut buf = vec![0u8; NOISE_MAX_FRAME];
@@ -238,7 +258,7 @@ async fn noise_recv(
     )
 }
 
-/// One connected noise-psk-v1 peer. Reads decrypt whole frames, so no
+/// One connected noise-psk-v2 peer. Reads decrypt whole frames, so no
 /// buffered bytes can be coalesce-dropped between reads.
 struct LanPeer {
     /// Local (peer-side) socket port.
@@ -711,7 +731,7 @@ async fn kds_lan_live_reconnect_snapshot_serves_seeded_queue_cache() {
         .expect("want_queue discovery response parses as KdsDiscoverResponse");
     assert_eq!(parsed.restaurant_pos_id, "pos-live-1");
     assert_eq!(parsed.version, "0.0.37-live");
-    assert_eq!(parsed.transports, vec!["noise-psk-v1".to_string()]);
+    assert_eq!(parsed.transports, vec!["noise-psk-v2".to_string()]);
     let queue = parsed
         .active_queue
         .expect("want_queue must receive the snapshot");
@@ -752,7 +772,7 @@ async fn kds_lan_live_reconnect_snapshot_serves_seeded_queue_cache() {
 /// FIXED in `crates/kasirmu-lan/src/lib.rs` (13-09-26): one
 /// connection-level `BufReader` now serves every read from the first
 /// byte through the phase-1 discovery request, so the buffered
-/// discover frame survives the phase handoff. On noise-psk-v1 the
+/// discover frame survives the phase handoff. On noise-psk-v2 the
 /// pipelined shape is handshake message 3 + the encrypted discover
 /// frame in a single write; this is the active unpaced proof.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

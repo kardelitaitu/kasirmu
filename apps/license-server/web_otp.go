@@ -382,26 +382,45 @@ func (wl *windowLimiter) sweep() {
 	}
 }
 
+// allWindowLimiters is every windowLimiter in the process. The sweep
+// loop and its test both read this list: a limiter added here is swept,
+// and a limiter missing here grows its per-IP entry map for the life of
+// the process (pairingStart/pairingClaim were missing exactly that way).
+func allWindowLimiters() []*windowLimiter {
+	return []*windowLimiter{
+		otpRequestLimiter,
+		otpVerifyLimiter,
+		otpIPLimiter,
+		apiRotationLimiter,
+		recoverLimiter,
+		webLoginLimiter,
+		webRegisterLimiter,
+		webResetRequestLimiter,
+		webResetVerifyLimiter,
+		exchangeConsumeLimiter,
+		oauthStartLimiter,
+		webResumeLimiter,
+		webPauseLimiter,
+		adminAuthFailureLimiter,
+		pairingStartLimiter,
+		pairingClaimLimiter,
+	}
+}
+
+// sweepAllWindowLimiters drops expired entries from every limiter.
+func sweepAllWindowLimiters() {
+	for _, wl := range allWindowLimiters() {
+		wl.sweep()
+	}
+}
+
 // windowSweepLoop is the background cleanup goroutine for all window
 // limiters (bounded by the same 30-min cadence as the OTP store).
 func windowSweepLoop() {
 	ticker := time.NewTicker(webSweepInterval)
 	defer ticker.Stop()
 	for range ticker.C {
-		otpRequestLimiter.sweep()
-		otpVerifyLimiter.sweep()
-		otpIPLimiter.sweep()
-		apiRotationLimiter.sweep()
-		recoverLimiter.sweep()
-		webLoginLimiter.sweep()
-		webRegisterLimiter.sweep()
-		webResetRequestLimiter.sweep()
-		webResetVerifyLimiter.sweep()
-		exchangeConsumeLimiter.sweep()
-		oauthStartLimiter.sweep()
-		webResumeLimiter.sweep()
-		webPauseLimiter.sweep()
-		adminAuthFailureLimiter.sweep()
+		sweepAllWindowLimiters()
 	}
 }
 
@@ -840,11 +859,10 @@ func createTenantForEmail(app core.App, email string) (*core.Record, error) {
 // If a concurrent request wins the unique-email race, the existing record
 // is returned instead of failing.
 // errReservedAdminEmail marks a createTenant call for the deployment's
-// admin identity. Callers answer it with their EXISTING enumeration-free
-// shapes: request-otp with the same bare 200 {"status":"ok"} it returns
-// for a non-active tenant (no code), and /web/register with its existing
-// 409 — which already reveals existence for every address, so nothing
-// new leaks.
+// admin identity. Callers answer it with their enumeration-free shapes:
+// request-otp with the same bare 200 {"status":"ok"} it returns for a
+// non-active tenant (no code), and /web/register with the same uniform
+// 200 {"status":"ok"} it returns for every address (ruling 2026-12-26).
 var errReservedAdminEmail = errors.New("tenants: email is reserved for the deployment admin identity")
 
 // reservedAdminEmails returns the lowercase set of emails createTenant

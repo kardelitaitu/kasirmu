@@ -65,6 +65,7 @@ const UPDATE_CHECK: UpdateCheckResult = {
   updateAvailable: false,
   currentVersion: '',
   latestVersion: '',
+  releaseDate: null,
   releaseNotes: null,
   downloadUrl: null,
   sha256: null,

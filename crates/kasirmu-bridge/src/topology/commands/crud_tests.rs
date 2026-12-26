@@ -550,3 +550,478 @@ fn apply_workspace_crud_free_tier_rejects_any_kds() {
         "Free tier must reject any KDS creation: {err}"
     );
 }
+
+// ── topo15: CRUD refusal paths and batch atomicity ──────────────────
+//
+// The quota cases above cover the counting; these cover the validation
+// boundary in front of it. Every refusal must be the right variant AND
+// leave the store DB byte-identical in the rows it would have touched —
+// Apply is all-or-nothing, so a half-applied batch is the bug class.
+
+fn topo15_creation(id: &str, type_key: &str, store_id: &str) -> CreateInstanceRequest {
+    CreateInstanceRequest {
+        id: id.into(),
+        type_key: type_key.into(),
+        store_id: store_id.into(),
+        name: format!("Workspace {id}"),
+        description: None,
+        colour: None,
+        purpose_key: None,
+    }
+}
+
+fn topo15_row_field(ctx: &BridgeCtx<'_>, id: &str, column: &str) -> Option<String> {
+    let conn = ctx.db_manager.open_store("default").unwrap();
+    let db = conn.lock().unwrap();
+    db.query_row(
+        &format!("SELECT {column} FROM workspace_instances WHERE id = ?1"),
+        rusqlite::params![id],
+        |row| row.get::<_, Option<String>>(0),
+    )
+    .ok()
+    .flatten()
+}
+
+fn topo15_seed_foreign_owned(ctx: &BridgeCtx<'_>, id: &str) {
+    // A row physically in the default store DB but owned by another store:
+    // the ownership check, not the file location, is the boundary.
+    let conn = ctx.db_manager.open_store("default").unwrap();
+    let db = conn.lock().unwrap();
+    db.execute(
+        "INSERT OR IGNORE INTO locations (id, name) VALUES ('other-store', 'Other Store')",
+        [],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO workspace_instances \
+         (id, type_key, location_id, name, status, last_accessed_at) \
+         VALUES (?1, 'store-pos', 'other-store', 'Foreign', 'active', \
+                 strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))",
+        rusqlite::params![id],
+    )
+    .unwrap();
+}
+
+#[test]
+fn topo15_crud_empty_creation_fields_refuse_without_write() {
+    let tb = TestBridge::new();
+    let ctx = tb.ctx();
+    for mut creation in [
+        topo15_creation("", "store-pos", "default"),
+        topo15_creation("ws-1", "  ", "default"),
+        topo15_creation("ws-1", "store-pos", ""),
+        topo15_creation("ws-1", "store-pos", "default"),
+    ] {
+        if creation.id == "ws-1"
+            && creation.type_key == "store-pos"
+            && !creation.store_id.is_empty()
+        {
+            creation.name = "   ".into();
+        }
+        let err = apply_workspace_crud(
+            &ctx,
+            "default",
+            SubscriptionTier::Premium,
+            &[creation],
+            &[],
+            &[],
+        )
+        .unwrap_err();
+        assert!(
+            matches!(err, BridgeError::Invalid(_)),
+            "blank creation fields must refuse as Invalid, got {err:?}"
+        );
+    }
+    assert_eq!(topo15_row_field(&ctx, "ws-1", "name"), None);
+}
+
+#[test]
+fn topo15_crud_creation_for_other_store_is_permission_denied() {
+    let tb = TestBridge::new();
+    let ctx = tb.ctx();
+    let creation = topo15_creation("ws-foreign", "store-pos", "other-store");
+    let err = apply_workspace_crud(
+        &ctx,
+        "default",
+        SubscriptionTier::Premium,
+        &[creation],
+        &[],
+        &[],
+    )
+    .unwrap_err();
+    assert!(
+        matches!(err, BridgeError::PermissionDenied(message) if message.contains("other-store")),
+        "cross-store creation must be denied naming the target store"
+    );
+    assert_eq!(topo15_row_field(&ctx, "ws-foreign", "name"), None);
+}
+
+#[test]
+fn topo15_crud_tier_disallowed_type_is_permission_denied() {
+    let tb = TestBridge::new();
+    let ctx = tb.ctx();
+    // Warehouse is Premium+; Pro must refuse at the type gate, before quota.
+    let creation = topo15_creation("ws-wh", "warehouse", "default");
+    let err = apply_workspace_crud(
+        &ctx,
+        "default",
+        SubscriptionTier::Pro,
+        &[creation],
+        &[],
+        &[],
+    )
+    .unwrap_err();
+    assert!(
+        matches!(err, BridgeError::PermissionDenied(message) if message.contains("warehouse")),
+        "tier-disallowed type must be denied naming the type"
+    );
+    assert_eq!(topo15_row_field(&ctx, "ws-wh", "name"), None);
+    // The same creation is legitimate on Premium.
+    let creation = topo15_creation("ws-wh", "warehouse", "default");
+    apply_workspace_crud(
+        &ctx,
+        "default",
+        SubscriptionTier::Premium,
+        &[creation],
+        &[],
+        &[],
+    )
+    .unwrap();
+    assert_eq!(
+        topo15_row_field(&ctx, "ws-wh", "status").as_deref(),
+        Some("active")
+    );
+}
+
+#[test]
+fn topo15_crud_empty_creation_purpose_refuses_without_write() {
+    let tb = TestBridge::new();
+    let ctx = tb.ctx();
+    let mut creation = topo15_creation("ws-purpose", "store-pos", "default");
+    creation.purpose_key = Some("   ".into());
+    let err = apply_workspace_crud(
+        &ctx,
+        "default",
+        SubscriptionTier::Premium,
+        &[creation],
+        &[],
+        &[],
+    )
+    .unwrap_err();
+    assert!(matches!(err, BridgeError::Invalid(_)));
+    assert_eq!(topo15_row_field(&ctx, "ws-purpose", "name"), None);
+}
+
+#[test]
+fn topo15_crud_update_unknown_or_foreign_workspace_denied() {
+    let tb = TestBridge::new();
+    let ctx = tb.ctx();
+    topo15_seed_foreign_owned(&ctx, "ws-foreign");
+    for id in ["no-such-workspace", "ws-foreign"] {
+        let updates = vec![UpdateInstanceRequest {
+            id: id.into(),
+            name: "Renamed".into(),
+            purpose_key: None,
+        }];
+        let err = apply_workspace_crud(
+            &ctx,
+            "default",
+            SubscriptionTier::Premium,
+            &[],
+            &updates,
+            &[],
+        )
+        .unwrap_err();
+        assert!(
+            matches!(err, BridgeError::PermissionDenied(_)),
+            "updating {id} from the wrong store must be denied, got {err:?}"
+        );
+    }
+    assert_eq!(
+        topo15_row_field(&ctx, "ws-foreign", "name").as_deref(),
+        Some("Foreign"),
+        "a denied update must not rename the foreign row"
+    );
+}
+
+#[test]
+fn topo15_crud_archive_unknown_or_foreign_workspace_denied() {
+    let tb = TestBridge::new();
+    let ctx = tb.ctx();
+    topo15_seed_foreign_owned(&ctx, "ws-foreign");
+    for id in ["no-such-workspace", "ws-foreign"] {
+        let err = apply_workspace_crud(
+            &ctx,
+            "default",
+            SubscriptionTier::Premium,
+            &[],
+            &[],
+            &[id.to_string()],
+        )
+        .unwrap_err();
+        assert!(
+            matches!(err, BridgeError::PermissionDenied(_)),
+            "archiving {id} from the wrong store must be denied, got {err:?}"
+        );
+    }
+    assert_eq!(
+        topo15_row_field(&ctx, "ws-foreign", "status").as_deref(),
+        Some("active"),
+        "a denied archive must not change the foreign row"
+    );
+}
+
+#[test]
+fn topo15_crud_duplicate_creation_id_rolls_back_whole_batch() {
+    let tb = TestBridge::new();
+    let ctx = tb.ctx();
+    // Second creation collides with the seeded register; the first
+    // creation in the same batch must roll back with it.
+    let batch = vec![
+        topo15_creation("ws-first", "store-pos", "default"),
+        topo15_creation("default-store-pos", "store-pos", "default"),
+    ];
+    let err = apply_workspace_crud(&ctx, "default", SubscriptionTier::Premium, &batch, &[], &[])
+        .unwrap_err();
+    assert!(
+        matches!(err, BridgeError::Internal(ref message) if message.contains("already exists")),
+        "duplicate id must refuse as Internal, got {err:?}"
+    );
+    assert_eq!(
+        topo15_row_field(&ctx, "ws-first", "name"),
+        None,
+        "batch atomicity: the earlier creation must not survive"
+    );
+
+    // Duplicates within the batch itself refuse the same way.
+    let batch = vec![
+        topo15_creation("ws-twice", "store-pos", "default"),
+        topo15_creation("ws-twice", "store-pos", "default"),
+    ];
+    assert!(
+        apply_workspace_crud(&ctx, "default", SubscriptionTier::Premium, &batch, &[], &[],)
+            .is_err()
+    );
+    assert_eq!(topo15_row_field(&ctx, "ws-twice", "name"), None);
+}
+
+#[test]
+fn topo15_crud_create_persists_optional_fields_and_defaults() {
+    let tb = TestBridge::new();
+    let ctx = tb.ctx();
+    let mut full = topo15_creation("ws-full", "admin", "default");
+    full.description = Some("Back office".into());
+    full.colour = Some("#ff8800".into());
+    full.purpose_key = Some("ops".into());
+    let bare = topo15_creation("ws-bare", "admin", "default");
+    apply_workspace_crud(
+        &ctx,
+        "default",
+        SubscriptionTier::Premium,
+        &[full, bare],
+        &[],
+        &[],
+    )
+    .unwrap();
+    assert_eq!(
+        topo15_row_field(&ctx, "ws-full", "description").as_deref(),
+        Some("Back office")
+    );
+    assert_eq!(
+        topo15_row_field(&ctx, "ws-full", "colour").as_deref(),
+        Some("#ff8800")
+    );
+    assert_eq!(
+        topo15_row_field(&ctx, "ws-full", "purpose_key").as_deref(),
+        Some("ops")
+    );
+    assert_eq!(
+        topo15_row_field(&ctx, "ws-bare", "description").as_deref(),
+        Some("")
+    );
+    assert_eq!(topo15_row_field(&ctx, "ws-bare", "colour"), None);
+    assert_eq!(
+        topo15_row_field(&ctx, "ws-bare", "purpose_key").as_deref(),
+        Some("general")
+    );
+}
+
+#[test]
+fn topo15_crud_update_rename_and_purpose_and_empty_purpose_rollback() {
+    let tb = TestBridge::new();
+    let ctx = tb.ctx();
+    let updates = vec![UpdateInstanceRequest {
+        id: "default-kds".into(),
+        name: "Grill Display".into(),
+        purpose_key: Some("kitchen".into()),
+    }];
+    apply_workspace_crud(
+        &ctx,
+        "default",
+        SubscriptionTier::Premium,
+        &[],
+        &updates,
+        &[],
+    )
+    .unwrap();
+    assert_eq!(
+        topo15_row_field(&ctx, "default-kds", "name").as_deref(),
+        Some("Grill Display")
+    );
+    assert_eq!(
+        topo15_row_field(&ctx, "default-kds", "purpose_key").as_deref(),
+        Some("kitchen")
+    );
+
+    // Empty purpose refuses AND rolls the rename in the same batch back.
+    let updates = vec![UpdateInstanceRequest {
+        id: "default-kds".into(),
+        name: "Should Not Stick".into(),
+        purpose_key: Some("  ".into()),
+    }];
+    let err = apply_workspace_crud(
+        &ctx,
+        "default",
+        SubscriptionTier::Premium,
+        &[],
+        &updates,
+        &[],
+    )
+    .unwrap_err();
+    assert!(matches!(err, BridgeError::Invalid(_)));
+    assert_eq!(
+        topo15_row_field(&ctx, "default-kds", "name").as_deref(),
+        Some("Grill Display"),
+        "a refused purpose must roll back the rename"
+    );
+}
+
+#[test]
+fn topo15_crud_mixed_batch_create_update_archive_commits_together() {
+    let tb = TestBridge::new();
+    let ctx = tb.ctx();
+    let creations = vec![topo15_creation("ws-new", "store-pos", "default")];
+    let updates = vec![UpdateInstanceRequest {
+        id: "default-admin".into(),
+        name: "Office".into(),
+        purpose_key: None,
+    }];
+    apply_workspace_crud(
+        &ctx,
+        "default",
+        SubscriptionTier::Premium,
+        &creations,
+        &updates,
+        &["default-warehouse".to_string()],
+    )
+    .unwrap();
+    assert_eq!(
+        topo15_row_field(&ctx, "ws-new", "status").as_deref(),
+        Some("active")
+    );
+    assert_eq!(
+        topo15_row_field(&ctx, "default-admin", "name").as_deref(),
+        Some("Office")
+    );
+    assert_eq!(
+        topo15_row_field(&ctx, "default-warehouse", "status").as_deref(),
+        Some("archived")
+    );
+}
+
+#[test]
+fn topo15_crud_empty_batch_is_ok_and_duplicate_archive_is_idempotent() {
+    let tb = TestBridge::new();
+    let ctx = tb.ctx();
+    apply_workspace_crud(&ctx, "default", SubscriptionTier::Free, &[], &[], &[]).unwrap();
+    // The same archive listed twice (canvas diff artefact) archives once
+    // and does not error the batch.
+    apply_workspace_crud(
+        &ctx,
+        "default",
+        SubscriptionTier::Premium,
+        &[],
+        &[],
+        &["default-kds".to_string(), "default-kds".to_string()],
+    )
+    .unwrap();
+    assert_eq!(
+        topo15_row_field(&ctx, "default-kds", "status").as_deref(),
+        Some("archived")
+    );
+}
+
+#[test]
+fn topo15_crud_archiving_suspended_pos_does_not_free_quota() {
+    // Only an ACTIVE archived register frees a slot: a quota_suspended
+    // register was not consuming one, so archiving it must not let the
+    // batch project under the limit.
+    let tb = TestBridge::new();
+    let ctx = tb.ctx();
+    seed_workspace(
+        &ctx,
+        "pos-suspended",
+        "store-pos",
+        "default",
+        "Suspended POS",
+        "quota_suspended",
+    );
+    // Pro limit 5, active 2: creating 4 projects to 6 unless the suspended
+    // archive wrongly frees one (then 5).
+    let four_new: Vec<CreateInstanceRequest> = (1..=4)
+        .map(|i| topo15_creation(&format!("pos-new-{i}"), "store-pos", "default"))
+        .collect();
+    let err = apply_workspace_crud(
+        &ctx,
+        "default",
+        SubscriptionTier::Pro,
+        &four_new,
+        &[],
+        &["pos-suspended".to_string()],
+    )
+    .unwrap_err();
+    assert!(
+        matches!(err, BridgeError::PermissionDenied(ref message) if message.contains("quota exceeded")),
+        "archiving a suspended register must not free quota, got {err:?}"
+    );
+    assert_eq!(topo15_row_field(&ctx, "pos-new-1", "name"), None);
+    assert_eq!(
+        topo15_row_field(&ctx, "pos-suspended", "status").as_deref(),
+        Some("quota_suspended"),
+        "a quota-refused batch must not archive anything"
+    );
+}
+
+#[test]
+fn topo15_crud_archiving_suspended_kds_does_not_free_quota() {
+    let tb = TestBridge::new();
+    let ctx = tb.ctx();
+    seed_workspace(
+        &ctx,
+        "kds-suspended",
+        "kds",
+        "default",
+        "Suspended KDS",
+        "quota_suspended",
+    );
+    // Pro KDS limit 2, active 1: creating 2 projects to 3 unless the
+    // suspended archive wrongly frees one (then 2).
+    let two_new = vec![
+        topo15_creation("kds-new-1", KDS, "default"),
+        topo15_creation("kds-new-2", KDS, "default"),
+    ];
+    let err = apply_workspace_crud(
+        &ctx,
+        "default",
+        SubscriptionTier::Pro,
+        &two_new,
+        &[],
+        &["kds-suspended".to_string()],
+    )
+    .unwrap_err();
+    assert!(
+        matches!(err, BridgeError::PermissionDenied(ref message) if message.contains("KDS screen quota exceeded")),
+        "archiving a suspended KDS must not free quota, got {err:?}"
+    );
+    assert_eq!(topo15_row_field(&ctx, "kds-new-1", "name"), None);
+}

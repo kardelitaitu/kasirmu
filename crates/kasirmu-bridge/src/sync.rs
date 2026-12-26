@@ -84,7 +84,7 @@ pub async fn store_linked_terminal(
 }
 
 /// Get the current sync configuration settings.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct SyncSettingsDto {
     /// Server Url.
@@ -104,7 +104,7 @@ pub struct SyncSettingsDto {
 }
 
 /// Update sync settings.
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdateSyncSettingsArgs {
     /// Server Url.
@@ -113,6 +113,16 @@ pub struct UpdateSyncSettingsArgs {
     pub api_key: Option<String>,
     /// Enabled.
     pub enabled: bool,
+}
+
+impl std::fmt::Debug for UpdateSyncSettingsArgs {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("UpdateSyncSettingsArgs")
+            .field("server_url", &self.server_url)
+            .field("api_key", &self.api_key.as_ref().map(|_| "<redacted>"))
+            .field("enabled", &self.enabled)
+            .finish()
+    }
 }
 
 /// Reject a save that would claim sync is on while it cannot run: `enabled`
@@ -183,7 +193,7 @@ pub fn update_sync_settings_data(
 /// PostgreSQL sync configuration (the PG transport's connection settings).
 /// `has_password` reports whether a secret is stored — the password itself
 /// is never echoed back to the front-end.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct PgSyncSettingsDto {
     /// Whether PostgreSQL sync is enabled.
@@ -216,7 +226,7 @@ pub fn run_get_pg_sync_settings(conn: &Connection) -> Result<PgSyncSettingsDto, 
 }
 
 /// Update PG sync settings.
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdatePgSyncSettingsArgs {
     /// Whether PostgreSQL sync is enabled.
@@ -238,6 +248,20 @@ pub struct UpdatePgSyncSettingsArgs {
     /// field preserves the stored requirement instead of silently
     /// stripping TLS (mirror of the password handling above).
     pub require_tls: Option<bool>,
+}
+
+impl std::fmt::Debug for UpdatePgSyncSettingsArgs {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("UpdatePgSyncSettingsArgs")
+            .field("enabled", &self.enabled)
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .field("dbname", &self.dbname)
+            .field("user", &self.user)
+            .field("password", &self.password.as_ref().map(|_| "<redacted>"))
+            .field("require_tls", &self.require_tls)
+            .finish()
+    }
 }
 
 /// Reject an `enabled` PG sync save whose connection fields cannot work: the
@@ -368,7 +392,7 @@ pub fn resolve_sync_probe_url(
 }
 
 /// Arguments for `sync_pull`.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct SyncPullArgs {
     /// Must be `true` to proceed with the destructive pull.
@@ -572,23 +596,36 @@ pub async fn test_sync_connection(
         // the same answer: `/health` is public, so reachability alone would
         // draw a green pill over a refused credential.
         let api_key = Settings::get_sync_api_key(&db)?;
-        let allow_local_fallback = saved
-            .as_deref()
-            .map(|value| value.trim().is_empty())
-            .unwrap_or(true);
+        let allow_local_fallback = saved.as_deref().is_none_or(|value| value.trim().is_empty());
         (saved, api_key, allow_local_fallback)
     }; // db lock dropped here
     let resolved = resolve_sync_probe_url(None, saved, allow_local_fallback);
+    Ok(probe_resolved_sync_url(resolved, api_key.as_deref()).await)
+}
+
+/// Probe the resolved sync URL, or answer "not configured" when there
+/// is none.
+///
+/// One definition for both probe doors: the unscoped and scoped
+/// variants carried byte-identical copies of this match, and the
+/// `None` arm is reachable only in a release build (a debug build's
+/// local fallback always supplies a URL when none is saved), so
+/// neither door's tests could reach it. As a free function the arm
+/// the release build actually runs is the arm the tests pin.
+async fn probe_resolved_sync_url(
+    resolved: Option<String>,
+    api_key: Option<&str>,
+) -> sync_client::PingResult {
     match resolved {
-        Some(u) => Ok(sync_client::probe_sync_connection(&u, api_key.as_deref()).await),
+        Some(u) => sync_client::probe_sync_connection(&u, api_key).await,
         // No URL to probe, so no credential check was made: `auth: None` is the
         // documented value for a reachability-only answer (`PingResult::auth`).
-        None => Ok(sync_client::PingResult {
+        None => sync_client::PingResult {
             ok: false,
             status: "No server URL configured".into(),
             latency_ms: None,
             auth: None,
-        }),
+        },
     }
 }
 
@@ -613,24 +650,11 @@ pub async fn test_sync_connection_scoped(
         // See `test_sync_connection`: the credential verdict rides the same
         // probe so a refused key cannot render green.
         let api_key = Settings::get_sync_api_key(&db)?;
-        let allow_local_fallback = saved
-            .as_deref()
-            .map(|value| value.trim().is_empty())
-            .unwrap_or(true);
+        let allow_local_fallback = saved.as_deref().is_none_or(|value| value.trim().is_empty());
         (saved, api_key, allow_local_fallback)
     }; // conn + db dropped here
     let resolved = resolve_sync_probe_url(None, saved, allow_local_fallback);
-    match resolved {
-        Some(u) => Ok(sync_client::probe_sync_connection(&u, api_key.as_deref()).await),
-        // No URL to probe, so no credential check was made: `auth: None` is the
-        // documented value for a reachability-only answer (`PingResult::auth`).
-        None => Ok(sync_client::PingResult {
-            ok: false,
-            status: "No server URL configured".into(),
-            latency_ms: None,
-            auth: None,
-        }),
-    }
+    Ok(probe_resolved_sync_url(resolved, api_key.as_deref()).await)
 }
 
 // ── Scoped variants (ADR #7) ────────────────────────────────────
@@ -809,7 +833,7 @@ pub async fn sync_run_scoped(
     })
 }
 
-pub mod backup;
+pub use kasirmu_security::pre_pull_backup as backup;
 // The pre-pull backup family is private to the sync MODULE: the helpers take
 // paths rather than a context, and `sync_tests.rs` reaches them through
 // `use super::*`. Nothing outside `sync` needs them, so there is no re-export.
@@ -1017,7 +1041,7 @@ pub async fn settings_changed_sink_scoped(
 // tablet reads the session's scoped store. Preserved, not collapsed.
 
 /// Filters accepted by [`list_sync_conflicts_scoped`].
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize, specta::Type)]
 pub struct ListSyncConflictsArgs {
     /// `open` | `resolved` | `dismissed`; omitted means every status.
     pub status: Option<String>,
@@ -1026,7 +1050,7 @@ pub struct ListSyncConflictsArgs {
 }
 
 /// Arguments for [`resolve_sync_conflict_scoped`].
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, specta::Type)]
 pub struct ResolveSyncConflictArgs {
     /// Row to resolve.
     pub id: String,
@@ -1035,7 +1059,7 @@ pub struct ResolveSyncConflictArgs {
 }
 
 /// One flagged divergence, as returned by the cloud.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 pub struct SyncConflictDto {
     /// Row id.
     pub id: String,
@@ -1119,7 +1143,11 @@ async fn sync_server_credentials(
             (url, key)
         }
     };
-    let url = url.unwrap_or_default().trim_end_matches('/').to_string();
+    let url = url
+        .unwrap_or_default()
+        .trim()
+        .trim_end_matches('/')
+        .to_string();
     if url.is_empty() {
         Ok(None)
     } else {

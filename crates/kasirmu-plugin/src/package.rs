@@ -33,6 +33,11 @@ use crate::error::PluginError;
 
 /// Maximum number of entries allowed in an `.kasirpkg` archive (PLG-06).
 const MAX_ARCHIVE_ENTRIES: usize = 512;
+/// Maximum archive file size, in bytes (128 MiB). Refused from metadata
+/// (or buffer length) BEFORE `ZipArchive::new` parses a central directory
+/// out of the file. Twice the total-uncompressed cap leaves room for
+/// incompressible entries plus zip overhead.
+const MAX_ARCHIVE_BYTES: u64 = 128 * 1024 * 1024;
 /// Maximum compressed size of a single entry, in bytes (PLG-06).
 const MAX_ENTRY_COMPRESSED_SIZE: u64 = 8 * 1024 * 1024; // 8 MiB
 /// Maximum uncompressed size of a single entry, in bytes (PLG-06).
@@ -81,6 +86,35 @@ pub(crate) fn sanitise_entry_name(name: &str) -> Result<String, PluginError> {
                 )));
             }
             _ => {}
+        }
+        // Windows silently rewrites these, so the extracted name would not
+        // be the validated name: trailing dot/space are stripped, a colon
+        // opens an alternate data stream, and the reserved device names
+        // (with or without an extension) address devices, not files.
+        if component.ends_with('.') || component.ends_with(' ') {
+            return Err(PluginError::Archive(format!(
+                "entry name '{name}' has a component ending in a dot or space — rejected"
+            )));
+        }
+        if component.contains(':') {
+            return Err(PluginError::Archive(format!(
+                "entry name '{name}' contains a colon — rejected"
+            )));
+        }
+        let stem = component
+            .split('.')
+            .next()
+            .unwrap_or(component)
+            .to_ascii_uppercase();
+        let reserved = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+            || (stem.len() == 4
+                && (stem.starts_with("COM") || stem.starts_with("LPT"))
+                && stem.as_bytes()[3].is_ascii_digit()
+                && stem.as_bytes()[3] != b'0');
+        if reserved {
+            return Err(PluginError::Archive(format!(
+                "entry name '{name}' uses a reserved device name — rejected"
+            )));
         }
     }
     Ok(normalised)
@@ -182,6 +216,13 @@ impl KasirpkArchive {
     /// exists and is valid JSON, and classifies all entries by extension.
     pub fn open(path: impl AsRef<Path>) -> Result<Self, PluginError> {
         let path = path.as_ref().to_path_buf();
+        let size = std::fs::metadata(&path)?.len();
+        if size > MAX_ARCHIVE_BYTES {
+            return Err(PluginError::Archive(format!(
+                "archive is {size} bytes, which exceeds the maximum archive size \
+                 ({MAX_ARCHIVE_BYTES} bytes) — rejected before parsing"
+            )));
+        }
         let file = std::fs::File::open(&path)?;
         let mut reader = std::io::BufReader::new(file);
         Self::from_reader(&mut reader, path)
@@ -191,6 +232,13 @@ impl KasirpkArchive {
     ///
     /// Used primarily in tests and when loading from a network source.
     pub fn from_bytes(bytes: &[u8], name: impl Into<PathBuf>) -> Result<Self, PluginError> {
+        if bytes.len() as u64 > MAX_ARCHIVE_BYTES {
+            return Err(PluginError::Archive(format!(
+                "archive is {} bytes, which exceeds the maximum archive size \
+                 ({MAX_ARCHIVE_BYTES} bytes) — rejected before parsing",
+                bytes.len()
+            )));
+        }
         let path: PathBuf = name.into();
         let mut reader = std::io::Cursor::new(bytes);
         Self::from_reader(&mut reader, path)

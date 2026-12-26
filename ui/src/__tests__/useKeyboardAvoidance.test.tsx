@@ -8,7 +8,8 @@ import { useKeyboardAvoidance } from '@/hooks/useKeyboardAvoidance';
 // skipcq: JS-0067 -- ES module scope, not the global scope
 function TestHarness({ options }: { options?: { selector?: string; scrollPadding?: number } }) {
   const { containerRef } = useKeyboardAvoidance(options);
-  return <div ref={containerRef as React.RefObject<HTMLDivElement | null>} data-testid="container" />;
+  // React 19 types the hook's ref as RefObject<T | null>; a DOM ref prop wants Ref<T>.
+  return <div ref={containerRef as unknown as React.Ref<HTMLDivElement>} data-testid="container" />;
 }
 
 // ── Tests ──────────────────────────────────────────────────────────────

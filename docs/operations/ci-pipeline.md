@@ -16,7 +16,7 @@
 > below it went unlisted. **The Workflow column is what tells you where a row
 > actually runs.**
 
-> ✅ **What is live.** GitHub executes **SEVEN** workflows (repro: `ls .github/workflows/*.yml`, re-measured 2026-12-25 → `android.yml`, `cli-package-dev.yml`, `dev-ci.yml`, `docker-digest-drift.yml`, `release.yml`, `website-visual-baselines.yml`, `website.yml`; `docker-digest-drift.yml` was restored on 2026-10-24 in `54d877434` as an advisory issue-opener after seven pins rotted for two months with nothing alerting): `release.yml` on `v*` tags, `dev-ci.yml` on `pull_request` + `push` to main + `workflow_dispatch`, `android.yml` on a `v*` tag or `workflow_dispatch` only (deliberately no PR trigger — `sed -n '38,42p' .github/workflows/android.yml`), and `website.yml` on `push` to main path-filtered to `website/**` + `prototypes/**`, plus `workflow_dispatch`. **This paragraph said TWO until 2026-09-23**, which was correct when written on 2026-09-14 and false from 2026-09-22, when `android.yml` was restored from `attic/` — a count that grows by one and is re-derived by nothing. **It said THREE until 2026-09-24**, when `website.yml` was restored from `attic/website.yml.bak`. Retired here is the earlier claim that `dev-ci.yml` was the only workflow GitHub executes. For `dev-ci.yml`, Every
+> ✅ **What is live.** GitHub executes **EIGHT** workflows (repro: `ls .github/workflows/*.yml`, re-measured 2026-12-26 → `android.yml`, `cli-package-dev.yml`, `dev-ci.yml`, `docker-digest-drift.yml`, `fuzz-nightly.yml`, `release.yml`, `website-visual-baselines.yml`, `website.yml`; `docker-digest-drift.yml` was restored on 2026-10-24 in `54d877434` as an advisory issue-opener after seven pins rotted for two months with nothing alerting): `release.yml` on `v*` tags, `dev-ci.yml` on `pull_request` + `push` to main + `workflow_dispatch`, `android.yml` on a `v*` tag or `workflow_dispatch` only (deliberately no PR trigger — `sed -n '38,42p' .github/workflows/android.yml`), and `website.yml` on `push` to main path-filtered to `website/**` + `prototypes/**`, plus `workflow_dispatch`. **This paragraph said TWO until 2026-09-23**, which was correct when written on 2026-09-14 and false from 2026-09-22, when `android.yml` was restored from `attic/` — a count that grows by one and is re-derived by nothing. **It said THREE until 2026-09-24**, when `website.yml` was restored from `attic/website.yml.bak`. Retired here is the earlier claim that `dev-ci.yml` was the only workflow GitHub executes. For `dev-ci.yml`, Every
 > one of its jobs now has a row here, and `verify-ci-docs-drift.py` enforces that
 > — it compares the docs against every job in every live workflow and reports any
 > it cannot find. That check **previously** compared only against a file named
@@ -142,7 +142,7 @@ the other direction: the retired `ci.yml` job `rust-clippy` has a live successor
 
 <!-- BEGIN GENERATED gate matrix: scripts/dev/generate-ci-gate-matrix.py from scripts/gates.json -- do not hand-edit -->
 
-183 gates in `scripts/gates.json`: 155 required, 12 advisory, 16 retired. 150 name a CI job; 33 name none (local-only or retired -- the Status column tells which).
+187 gates in `scripts/gates.json`: 159 required, 12 advisory, 16 retired. 154 name a CI job; 33 name none (local-only or retired -- the Status column tells which).
 
 | Gate | Job | Status | Runners |
 |------|-----|--------|---------|
@@ -198,6 +198,7 @@ the other direction: the retired `ci.yml` job `rust-clippy` has a live successor
 | `migration` — Migration smoke | `migration` (dev-ci.yml) | Required | `check.sh` (migration smoke test; migration idempotency) |
 | `script-tests` — Node script tests | `static-gates` (dev-ci.yml) | Required | `check.sh` (script tests) |
 | `register-hygiene` — Register hygiene (the audit's own record) | `static-gates` (dev-ci.yml) | Required | `check.sh` (register hygiene; register hygiene self-test) |
+| `secret-debug` — Secret debug (no derived Debug on secret-named fields) | `static-gates` (dev-ci.yml) | Required | `check.sh` (secret debug; secret debug self-test) |
 | `gate-completeness` — Gate roster completeness | `static-gates` (dev-ci.yml) | Required | `check.sh` (gate completeness; gate completeness self-test) |
 | `skill-drift` — Skill drift guard | `static-gates` (dev-ci.yml) | Required | `check.sh` (skill-drift) |
 | `skill-drift-tests` — Skill drift guard self-tests | `static-gates` (dev-ci.yml) | Required | `check.sh` (skill-drift-guard-tests) |
@@ -329,6 +330,9 @@ the other direction: the retired `ci.yml` job `rust-clippy` has a live successor
 | `ipc-bindings` — IPC Specta bindings drift | `static-gates` (dev-ci.yml) | Required | `check.sh` (ipc bindings; ipc bindings self-test) |
 | `ci-gate-matrix` — CI gate matrix freshness | `ci-docs-drift` (dev-ci.yml) | Required | `check.sh` (ci gate matrix freshness; ci gate matrix self-test) |
 | `shell-shims` — Shell shim generation drift | `static-gates` (dev-ci.yml) | Required | `check.sh` (shell shims; shell shims self-test) |
+| `rust-compile` — Rust compile (cargo check) | `cargo-check` (dev-ci.yml) | Required | — |
+| `website-astro-check` — Website astro check | `website` (dev-ci.yml) | Required | — |
+| `hook-gates` — hook gate lists parity | `static-gates` (dev-ci.yml) | Required | `check.sh` (hook gates; hook gates self-test) |
 
 <!-- END GENERATED gate matrix -->
 
@@ -359,6 +363,7 @@ the other direction: the retired `ci.yml` job `rust-clippy` has a live successor
 | `docker-digest-drift.yml` | 🟢 **LIVE** (restored 2026-10-24 from `attic/docker-digest-drift.yml.bak`) | schedule (weekly, Monday 05:00 UTC) + `workflow_dispatch` | Docker digest drift check — re-resolves all **12** `image:tag@sha256:` pins and, on drift, **opens an issue** rather than failing a branch. Advisory by design: the images use moving tags (`bookworm-slim`, `2-alpine`, `16-alpine`, `7-alpine`) so their index digest is expected to move — caddy alone moves ~4x a month — and a blocking job would be permanently red, which is the failure this file exists to prevent. One job, `check`; three steps (checkout, run the gate, `if: failure()` open an issue). Restored because pins were rotting with **nothing alerting**: on 2026-10-23 a by-hand run found 7 drifted references across 5 images, the oldest pinned artifact four months stale, and one of them (debian) security-relevant. The gate itself fails closed (exit 2) when its pin pattern matches nothing, so a scan reading zero files cannot report a clean supply chain. |
 | `cli-package-dev.yml` | 🟢 **LIVE** (manual-only) | `workflow_dispatch` | Unsigned CLI packaging proof while release signing is skipped: same three-target matrix/layout/smoke/checksum/internal-artifact naming as release cli-package, uploads `internal-cli-dev-*` only, never a release asset (ADR-79 D-CLI) |
 | `website-visual-baselines.yml` | 🟢 **LIVE** (manual-only) | `workflow_dispatch` | Linux half of the website visual-regression baselines: dispatch, download the artefact, review the PNGs, commit them beside the darwin baselines. One job, `generate`; read-only token, uploads an artefact and never commits. Not a merge gate — baseline generation is a deliberate human act |
+| `fuzz-nightly.yml` | 🟢 **LIVE** (added 2026-12-26, Wave 6) | schedule (nightly 03:17 UTC) + `workflow_dispatch` | Coverage-guided libFuzzer runs of all ten `tools/fuzz` targets, one matrix leg per target with only its feature tier linked (bundled SQLite in the lightweight parsers conflicts with libFuzzer signal handling), 300s per target by default, committed seed corpora under `tools/fuzz/corpus/` grown between runs via actions/cache, crash inputs uploaded as artifacts. Not a merge gate — `dev-ci.yml#fuzz-typecheck` already typechecks every target per Rust change; this workflow is the runner the typecheck cannot be (libFuzzer+ASAN linking is Linux-only). Read-only token, SHA-pinned actions, `persist-credentials: false` |
 | `docker-persistence.yml` | 🔴 retired `.bak` | schedule | Docker persistence check |
 | `website.yml` | 🟢 **LIVE** (restored 2026-09-24 from `attic/website.yml.bak`, which stays as the historical copy) | `push` → main (path-filtered: `website/**`, `prototypes/**`) + `workflow_dispatch` | Builds the Astro site, runs its typecheck/tests/link/SEO gates, then deploys it with `scripts/release/wrangler-deploy.sh` and verifies one origin per declared route. One job, `deploy`; **no PR trigger** — `dev-ci.yml#website` already gates PRs. The retired copy's docs-portal half (Rust + mdBook into `public/docs-portal`) is deliberately not restored: production does not serve the portal (`/docs-portal/intro.html` → 404) |
 

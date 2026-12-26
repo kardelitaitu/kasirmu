@@ -120,7 +120,7 @@ fn set_category_tax_rates_args_deserialize() {
 fn set_category_tax_rates_args_deserialize_empty_ids() {
     let json = r##"{"category_id":"cat2","tax_rate_ids":[]}"##;
     let args: SetCategoryTaxRatesArgs = serde_json::from_str(json).unwrap();
-    assert!(args.tax_rate_ids.is_empty());
+    assert_eq!(args.tax_rate_ids, [] as [std::string::String; 0]);
 }
 
 #[test]
@@ -154,7 +154,10 @@ fn category_tax_rate_row_serialize() {
     };
     let json = serde_json::to_value(&row).unwrap();
     assert_eq!(json["category_id"], "cat2");
-    assert!(json["tax_rate_ids"].as_array().unwrap().is_empty());
+    assert_eq!(
+        json["tax_rate_ids"].as_array().unwrap().as_slice(),
+        [] as [std::string::String; 0]
+    );
 }
 
 // -- scoped tax authoring + DTO join (B1, Option B side-channel) ------
@@ -700,4 +703,153 @@ fn rounding_mode_wire_is_the_core_serde_snake_case() {
         serde_json::to_value(map).unwrap(),
         serde_json::json!({ "r-none": null }),
     );
+}
+
+/// Tablet twin of the bridge tax scope-arm gate: a location-scoped
+/// `settings:edit` holder may author only their own location's rates —
+/// not another location's, another entity's, or the tenant-global arm.
+#[tokio::test]
+async fn tax_create_update_refuse_scope_arm_outside_assignment() {
+    use kasirmu_core::db::assignments::{AssignmentSpec, ScopeMode, ScopeType};
+
+    let conn = kasirmu_core::migrations::fresh_db();
+    conn.execute_batch(
+        "INSERT INTO roles (id, name, description, permissions, created_at, updated_at) VALUES
+            ('role-branch-edit', 'BranchEdit', 'Branch settings editor', '[\"settings:edit\"]', '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');
+         INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at)
+         VALUES ('user-branch-edit', 'branch-edit', 'hash', 'Branch Edit', 'role-branch-edit', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');",
+    )
+    .unwrap();
+    Store::new(&conn)
+        .set_assignment(
+            "user-branch-edit",
+            "role-branch-edit",
+            &AssignmentSpec {
+                scope_mode: ScopeMode::Scoped,
+                branches_all: false,
+                branches: vec!["store-pin".into()],
+                workspaces_all: true,
+                workspaces: vec![],
+                scope_type: ScopeType::Location,
+                scope_id: Some("store-pin".into()),
+            },
+        )
+        .unwrap();
+
+    let temp_dir = tempdir();
+    let mut state = AppState::for_test_with_conn(conn);
+    state.db_manager =
+        StoreDatabaseManager::new(temp_dir.path().to_path_buf(), kasirmu_core::migrations::ALL);
+    let foreign_id = {
+        let conn = state.db_manager.open_store("store-pin").unwrap();
+        let db = conn.lock().unwrap();
+        db.execute(
+            "INSERT OR IGNORE INTO locations (id, name, address, tax_id, currency, timezone, is_primary, created_at, updated_at)
+             VALUES ('store-pin', 'Pin', '', '', 'USD', 'UTC', 0, 'x', 'x'),
+                    ('other-location', 'Other', '', '', 'USD', 'UTC', 0, 'x', 'x')",
+            [],
+        )
+        .unwrap();
+        Store::new(&db)
+            .create_tax_rate_scoped(
+                "Foreign VAT",
+                900,
+                false,
+                false,
+                &kasirmu_core::db::tax::TaxRateScope::Location("other-location".into()),
+                &kasirmu_core::db::tax::TaxRateWindow::default(),
+            )
+            .unwrap()
+            .id
+    };
+    state.session_store.write().unwrap().insert(
+        "branch-token".into(),
+        SessionContext::new(
+            "user-branch-edit".into(),
+            "role-branch-edit".into(),
+            "terminal-1".into(),
+            "store-pin".into(),
+            "instance-1".into(),
+            "pos".into(),
+            None,
+            0,
+        ),
+    );
+    let app = tauri::test::mock_builder()
+        .manage(state)
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .unwrap();
+
+    let create = |legal_entity_id: Option<&str>, location_id: Option<&str>| CreateTaxRateArgs {
+        name: "Scoped VAT".into(),
+        rate_bps: 1100,
+        is_default: false,
+        is_inclusive: false,
+        legal_entity_id: legal_entity_id.map(str::to_string),
+        location_id: location_id.map(str::to_string),
+        effective_from: None,
+        effective_to: None,
+    };
+    let made = create_tax_rate_scoped(
+        "branch-token".into(),
+        create(None, Some("store-pin")),
+        app.state(),
+    )
+    .await
+    .unwrap();
+    for args in [
+        create(None, Some("other-location")),
+        create(Some("other-entity"), None),
+        create(None, None),
+    ] {
+        assert!(
+            matches!(
+                create_tax_rate_scoped("branch-token".into(), args, app.state()).await,
+                Err(AppError::PermissionDenied(_))
+            ),
+            "create scope arm outside assignment must refuse"
+        );
+    }
+    let update = |legal_entity_id: Option<&str>, location_id: Option<&str>| UpdateTaxRateArgs {
+        id: made.id.clone(),
+        name: "Scoped VAT 2".into(),
+        rate_bps: 1200,
+        is_default: false,
+        is_inclusive: false,
+        legal_entity_id: legal_entity_id.map(str::to_string),
+        location_id: location_id.map(str::to_string),
+        effective_from: None,
+        effective_to: None,
+    };
+    for args in [
+        update(None, Some("other-location")),
+        update(Some("other-entity"), None),
+        update(None, None),
+    ] {
+        assert!(
+            matches!(
+                update_tax_rate_scoped("branch-token".into(), args, app.state()).await,
+                Err(AppError::PermissionDenied(_))
+            ),
+            "update scope arm outside assignment must refuse"
+        );
+    }
+    // Moving another location's rate into the caller's arm gates the
+    // stored arm too.
+    let mut steal = update(None, Some("store-pin"));
+    steal.id = foreign_id;
+    assert!(
+        matches!(
+            update_tax_rate_scoped("branch-token".into(), steal, app.state()).await,
+            Err(AppError::PermissionDenied(_))
+        ),
+        "update must gate the rate's stored scope arm, not only the new one"
+    );
+    update_tax_rate_scoped(
+        "branch-token".into(),
+        update(None, Some("store-pin")),
+        app.state(),
+    )
+    .await
+    .unwrap();
 }

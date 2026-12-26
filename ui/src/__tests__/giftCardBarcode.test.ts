@@ -9,7 +9,7 @@
  * Do not copy this directive onto a file that renders or touches browser state —
  * it will fail with "document is not defined" rather than silently degrade.
  */
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { isGiftCardBarcode, generateGiftCardNumber } from '@/utils/giftCardBarcode';
 
 describe('isGiftCardBarcode', () => {
@@ -88,5 +88,13 @@ describe('generateGiftCardNumber', () => {
     const code = generateGiftCardNumber();
     const body = code.slice(3); // Remove 'GC-'
     expect(/^[A-Z0-9]+$/.test(body)).toBe(true);
+  });
+});
+
+describe('generateGiftCardNumber entropy source', () => {
+  it('uses crypto.getRandomValues, never Math.random (bearer instrument)', () => {
+    const mathSpy = vi.spyOn(Math, 'random').mockImplementation(() => { throw new Error('Math.random used'); });
+    try { expect(isGiftCardBarcode(generateGiftCardNumber())).toBe(true); }
+    finally { mathSpy.mockRestore(); }
   });
 });

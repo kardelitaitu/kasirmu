@@ -63,7 +63,7 @@ fn staff_member_dto_serialize() {
     let json = serde_json::to_value(&dto).unwrap();
     assert_eq!(json["username"], "asmith");
     assert_eq!(json["role_name"], "Cashier");
-    assert_eq!(json["is_active"], false);
+    assert_eq!(json["is_active"].as_bool(), Some(false));
 }
 
 // ── RoleDto ─────────────────────────────────────────────────────────
@@ -325,7 +325,7 @@ async fn bootstrap_owner_mints_verifiable_picker_ticket() {
         Some(result.session.user_id.as_str()),
         "bootstrap must mint a ticket bound to the new owner"
     );
-    assert!(!result.picker_ticket.is_empty());
+    assert_ne!(result.picker_ticket, "");
     assert_eq!(result.session.role_id, "role-owner");
 }
 

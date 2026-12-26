@@ -24,7 +24,14 @@ What this does NOT do.  It does not run coverage; `cargo llvm-cov` does, and it
 aborts on ANY failing test, so coverage is coupled to suite greenness by
 construction (measured 2026-09-27: an unrelated in-flight test failure in
 kasirmu-bridge aborted a workspace run).  This script only grades a JSON report
-that a prior run produced, which keeps the gate cheap, offline and testable.
+produced by a prior run, which keeps the gate cheap, offline and testable.
+
+What it DOES enforce beyond the floors.  Every package declared by the Cargo
+workspace must carry either a floor in `floors` or an explicit reasoned entry in
+`_exemptions`; a package with neither fails the gate instead of silently escaping
+it.  The workspace member list is derived from the root Cargo.toml globs and each
+member's [package].name, never hand-listed, so adding a crate cannot slip past
+the gate.
 
 How the report it grades must be produced.  The full protocol lives in
 scripts/coverage-floors.json under _measurement_protocol, beside the floors it
@@ -41,15 +48,18 @@ Run:
     python scripts/verify/verify-coverage-floors.py                    # uses coverage-probe.json
     python scripts/verify/verify-coverage-floors.py --json path.json   # grade a specific report
     python scripts/verify/verify-coverage-floors.py --self-test        # prove both directions
-Exit 0 = every named crate at or above its floor, 1 = a crate below, missing, or
+Exit 0 = every workspace package has a floor or an exemption, and every named crate
+is at or above its floor; 1 = a crate below, missing, a package unaccounted for, or
 the report unreadable.
 """
 from __future__ import annotations
 
 import argparse
+from types import SimpleNamespace
 import io
 import json
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -168,6 +178,12 @@ CRATE_PREFIXES = {
     # Logging floor added 2026-12-26 (see _ratchet_logging_2026_12_26
     # in scripts/coverage-floors.json); previously unfloored.
     "kasirmu-logging": "crates/kasirmu-logging/",
+    # Tauri shell floors added 2026-12-26 (see _ratchet_shells_2026_12_26 in
+    # scripts/coverage-floors.json); previously excluded from the coverage
+    # run. Generated command shims and *.generated.rs are excluded from the
+    # denominator here -- they are drift-graded by verify-shell-shims.py.
+    "kasirmu-app": "apps/desktop-tauri/",
+    "kasirmu-mobile": "apps/mobile-tauri/",
 }
 
 
@@ -180,7 +196,140 @@ def load_floors(path: Path) -> dict[str, float]:
     return {k: float(v) for k, v in floors.items()}
 
 
-def crate_line_pct(report: dict, prefix: str) -> tuple[float, int, int] | None:
+def load_exemptions(path: Path) -> dict[str, str]:
+    """Read the explicit no-floor exemptions; each needs a package and a reason."""
+    doc = json.loads(path.read_text(encoding="utf-8"))
+    ex = doc.get("_exemptions")
+    if not isinstance(ex, dict):
+        raise ValueError(f"{path} declares no _exemptions table")
+    out: dict[str, str] = {}
+    for name, reason in ex.items():
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError(f"{path} has an exemption without a package name")
+        if not isinstance(reason, str) or not reason.strip():
+            raise ValueError(f"{path} exemption {name!r} has no reason")
+        out[name] = reason
+    return out
+
+
+def _toml_section(text: str, name: str) -> str | None:
+    """The body of a TOML table header `[name]`, or None when absent."""
+    m = re.search(r"(?ms)^\[" + re.escape(name) + r"\]\s*$(.*?)(?=^\[|\Z)", text)
+    return m.group(1) if m else None
+
+
+def _workspace_members(root: Path, manifest: Path) -> tuple[list[str], set[Path]]:
+    text = manifest.read_text(encoding="utf-8")
+    ws = _toml_section(text, "workspace")
+    if ws is None:
+        raise ValueError(f"{manifest} declares no [workspace] table")
+    members_match = re.search(r"(?ms)^members\s*=\s*\[(.*?)\]", ws)
+    if members_match is None:
+        raise ValueError(f"{manifest} declares no [workspace].members")
+    members = re.findall(r'"([^"]+)"', members_match.group(1))
+    if not members:
+        raise ValueError(f"{manifest} declares an empty [workspace].members list")
+    excludes: set[Path] = set()
+    exclude_match = re.search(r"(?ms)^exclude\s*=\s*\[(.*?)\]", ws)
+    if exclude_match is not None:
+        for pattern in re.findall(r'"([^"]+)"', exclude_match.group(1)):
+            for excluded in root.glob(pattern):
+                excludes.add(excluded.resolve())
+    return members, excludes
+
+
+def _member_package_name(path: Path) -> str:
+    cargo = path / "Cargo.toml"
+    if not cargo.is_file():
+        raise ValueError(f"workspace member {path} has no Cargo.toml")
+    pkg = _toml_section(cargo.read_text(encoding="utf-8"), "package")
+    name_m = re.search(r'(?m)^name\s*=\s*"([^"]+)"', pkg or "")
+    if name_m is None:
+        raise ValueError(f"workspace member {cargo} declares no [package].name")
+    return name_m.group(1)
+
+
+def workspace_packages(root: Path) -> dict[str, str]:
+    """Map every Cargo workspace package name to its repo-relative directory.
+
+    Derived from the root Cargo.toml `[workspace].members` globs and each
+    member's `[package].name` -- never hand-listed, so a newly added crate is
+    graded the moment its directory exists. `exclude` globs are honoured.
+    """
+    manifest = root / "Cargo.toml"
+    members, excludes = _workspace_members(root, manifest)
+    packages: dict[str, str] = {}
+    for pattern in members:
+        matches = sorted(root.glob(pattern))
+        if not matches:
+            raise ValueError(f"{manifest} member pattern {pattern!r} matches nothing")
+        for path in matches:
+            if not path.is_dir() or path.resolve() in excludes:
+                continue
+            rel = path.resolve().relative_to(root.resolve()).as_posix()
+            packages[_member_package_name(path)] = rel
+    if not packages:
+        raise ValueError(f"{manifest} declares no workspace packages")
+    return packages
+
+
+def workspace_coverage_failures(root: Path, floors: dict[str, float],
+                                exemptions: dict[str, str]) -> list[str]:
+    """Failures for workspace packages lacking a floor or an exemption."""
+    packages = workspace_packages(root)
+    messages: list[str] = []
+    for name in sorted(packages):
+        if name in floors and name in exemptions:
+            messages.append(
+                f"FAIL  {name}: both floored and listed in _exemptions -- keep one")
+        elif name not in floors and name not in exemptions:
+            messages.append(
+                f"FAIL  {name}: workspace package has no floor and no _exemptions entry "
+                f"(add a floor to floors, or an explicit reason to _exemptions)")
+    for name in sorted(exemptions):
+        if name not in packages:
+            messages.append(
+                f"FAIL  {name}: _exemptions names a package that is not in the workspace")
+    for name in sorted(floors):
+        if name not in packages:
+            messages.append(
+                f"FAIL  {name}: floors names a package that is not in the workspace")
+    return messages
+
+
+def shell_shim_excludes(root: Path, prefix: str) -> tuple[str, ...]:
+    """Generated command files under a Tauri shell prefix, derived, never listed.
+
+    The two shells carry one file per manifest domain in
+    scripts/shell-shims/manifest.json, rendered verbatim by gen-shell-shims.py
+    and byte-diffed by verify-shell-shims.py. They are graded for drift, not for
+    coverage, so they stay out of the shell floor's denominator. A non-shell
+    prefix returns () without touching disk. A shell prefix whose manifest is
+    missing or unreadable raises -- the exclusion must not silently slip.
+    """
+    p = prefix.rstrip("/")
+    parts = p.split("/")
+    if len(parts) != 2 or parts[0] != "apps" or not parts[1].endswith("-tauri"):
+        return ()
+    manifest_path = root / "scripts" / "shell-shims" / "manifest.json"
+    doc = json.loads(manifest_path.read_text(encoding="utf-8"))
+    excludes = []
+    for domain in doc.get("domains", []):
+        module = domain.get("module") if isinstance(domain, dict) else None
+        if isinstance(module, str) and module:
+            excludes.append(f"{p}/src/commands/{module}.rs")
+    return tuple(excludes)
+
+
+def _is_generated_excluded(path: str, exclude: tuple[str, ...]) -> bool:
+    """True when a report file is generated shim output, not graded code."""
+    if path.endswith(".generated.rs"):
+        return True
+    return any(path == e or path.endswith("/" + e) for e in exclude)
+
+
+def crate_line_pct(report: dict, prefix: str,
+                   exclude: tuple[str, ...] = ()) -> tuple[float, int, int] | None:
     """Line coverage for one crate prefix, or None when nothing matched.
 
     Returns (percent, covered, total). None is deliberately distinct from 0.0:
@@ -191,6 +340,9 @@ def crate_line_pct(report: dict, prefix: str) -> tuple[float, int, int] | None:
     Summing covered/total across files rather than averaging per-file
     percentages is what makes a large uncovered file count proportionally. A
     mean-of-percentages would weight a 5-line file the same as a 5000-line one.
+
+    `exclude` names generated files (exact repo-relative paths); *.generated.rs
+    is always excluded. A excluded-everything match reads as None (refused).
     """
     covered = 0
     total = 0
@@ -198,6 +350,8 @@ def crate_line_pct(report: dict, prefix: str) -> tuple[float, int, int] | None:
     for f in report["data"][0].get("files", []):
         p = f["filename"].replace("\\", "/")
         if p.startswith(prefix) or f"/{prefix}" in p:
+            if _is_generated_excluded(p, exclude):
+                continue
             matched += 1
             lines = f["summary"]["lines"]
             covered += lines["covered"]
@@ -207,8 +361,10 @@ def crate_line_pct(report: dict, prefix: str) -> tuple[float, int, int] | None:
     return (100.0 * covered / total, covered, total)
 
 
-def grade(report: dict, floors: dict[str, float]) -> tuple[int, list[str]]:
+def grade(report: dict, floors: dict[str, float],
+          excludes: dict[str, tuple[str, ...]] | None = None) -> tuple[int, list[str]]:
     """Grade a report against the floors. Returns (exit_code, messages)."""
+    excludes = excludes or {}
     messages: list[str] = []
     failed = False
 
@@ -222,7 +378,7 @@ def grade(report: dict, floors: dict[str, float]) -> tuple[int, list[str]]:
             failed = True
             continue
 
-        measured = crate_line_pct(report, prefix)
+        measured = crate_line_pct(report, prefix, excludes.get(crate, ()))
         if measured is None:
             messages.append(
                 f"FAIL  {crate}: no files under {prefix!r} in the report -- "
@@ -275,34 +431,7 @@ def _report(entries: dict[str, tuple[int, int]]) -> dict:
     }
 
 
-def self_test(*, _ladder_owner=None) -> int:
-    """Prove the gate fires on a shortfall and stays quiet when satisfied.
-
-    A gate proven only in the pass direction is decoration. Each case below
-    plants the failure it must catch.
-
-    The ladder tail is OWNED by the first caller only. Rung 5 runs this whole
-    function inside the outer ladder; if it owned the tail too, the nested
-    ladder would be silent for the wrong reason and a DROPPED top-level call
-    would be indistinguishable from a guarded nested one -- the r263 shape,
-    one level down. _ladder_owner separates the two; nothing else does.
-
-    _ladder_owner=None (the default) means "I do not know who my caller is", and
-    then the GUARD decides: if a ladder is already running this call is the nested
-    one and hands its tail back, and if not it owns the ladder. A literal default
-    of False was measured 2026-11-09 to make the top-level --self-test skip its own
-    ladder entirely, while rung 5 stayed green because the guard was never asked.
-    main() states True explicitly, because main() is never inside a ladder.
-    """
-    if _ladder_owner is None:
-        _ladder_owner = not _LADDER_RUNNING
-    failures: list[str] = []
-
-    def expect(label: str, cond: bool) -> None:
-        print(f"  {'ok  ' if cond else 'FAIL'}  {label}")
-        if not cond:
-            failures.append(label)
-
+def _self_test_grade_cases(expect) -> None:
     floors = {"foundation": 97.0, "platform-sync": 66.0}
 
     # (1) everything comfortably above its floor -> exit 0.
@@ -380,6 +509,8 @@ def self_test(*, _ladder_owner=None) -> int:
     code, _ = grade(skewed, {"platform-sync": 66.0})
     expect("many small covered lines cannot mask one large uncovered file", code == 1)
 
+
+def _self_test_manifest_cases(expect) -> None:
     # (7) load_floors() -- the one function that touches disk. Every case above hands
     #     grade() a dict literal, so this had no case at all and the sabotage sweep found
     #     it SURVIVED on 2026-11-06: a body replaced by `return {}` would have gated every
@@ -403,76 +534,233 @@ def self_test(*, _ladder_owner=None) -> int:
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
+    # (7b) every Cargo workspace package must have a floor or an explicit
+    #      _exemptions entry; membership is derived from Cargo.toml members
+    #      globs, so a newly added crate cannot slip past the gate.
+    tmp = tempfile.mkdtemp(dir=fixture_root())
+    try:
+        base = Path(tmp)
+        (base / "Cargo.toml").write_text(
+            '[workspace]\nmembers = ["crates/*"]\n', encoding="utf-8")
+        for d, n in (("crates/worked", "worked"), ("crates/newbie", "newbie")):
+            (base / d).mkdir(parents=True, exist_ok=True)
+            (base / d / "Cargo.toml").write_text(
+                f'[package]\nname = "{n}"\n', encoding="utf-8")
+        expect(
+            "workspace_packages() derives package names from members globs",
+            workspace_packages(base) == {
+                "worked": "crates/worked", "newbie": "crates/newbie"},
+        )
+        ws_failures = workspace_coverage_failures(base, {"worked": 80.0}, {})
+        expect(
+            "an unfloored, unexempted workspace package is refused by name",
+            any("newbie" in m and "no floor and no _exemptions entry" in m
+                for m in ws_failures),
+        )
+        expect(
+            "  ...and a floored package is not reported",
+            not any("worked" in m for m in ws_failures),
+        )
+        expect(
+            "  ...and an explicit _exemptions entry clears it",
+            workspace_coverage_failures(
+                base, {"worked": 80.0}, {"newbie": "lifecycle stub"}) == [],
+        )
+        overlap = workspace_coverage_failures(
+            base, {"worked": 80.0}, {"worked": "duplicate"})
+        expect(
+            "  ...but a package both floored and exempt is refused",
+            any("worked" in m and "both floored" in m for m in overlap),
+        )
+        stray = workspace_coverage_failures(
+            base, {"worked": 80.0, "ghost": 50.0},
+            {"newbie": "stub", "absurd": "x"},
+        )
+        expect(
+            "  ...and floors/_exemptions naming non-members are refused",
+            any("ghost" in m and "not in the workspace" in m for m in stray)
+            and any("absurd" in m and "not in the workspace" in m for m in stray),
+        )
+        try:
+            load_exemptions(base / "no-manifest.json")
+            expect("a manifest with no _exemptions table is refused", False)
+        except (OSError, ValueError):
+            expect("a manifest with no _exemptions table is refused", True)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def _self_test_shim_cases(expect) -> None:
+    # (8) generated shell shims are excluded by DERIVATION from the shim
+    #     manifest (never a hand-list), and *.generated.rs always; a shell
+    #     whose only files are generated must read as unmeasured, not 0%.
+    tmp = tempfile.mkdtemp(dir=fixture_root())
+    try:
+        base = Path(tmp)
+        (base / "scripts" / "shell-shims").mkdir(parents=True, exist_ok=True)
+        (base / "scripts" / "shell-shims" / "manifest.json").write_text(
+            json.dumps({"domains": [{"module": "alpha"}, {"module": "beta"}]}),
+            encoding="utf-8",
+        )
+        expect(
+            "shell_shim_excludes() derives both generated paths for a shell prefix",
+            shell_shim_excludes(base, "apps/desktop-tauri/") == (
+                "apps/desktop-tauri/src/commands/alpha.rs",
+                "apps/desktop-tauri/src/commands/beta.rs",
+            ),
+        )
+        expect(
+            "  ...and touches no manifest for a non-shell prefix",
+            shell_shim_excludes(base / "absent", "crates/kasirmu-core/") == (),
+        )
+        shim_report = _report(
+            {
+                "apps/desktop-tauri/src/commands/alpha.rs": (0, 100),
+                "apps/desktop-tauri/src/commands/reg.generated.rs": (0, 50),
+                "apps/desktop-tauri/src/main.rs": (90, 100),
+            }
+        )
+        measured = crate_line_pct(
+            shim_report, "apps/desktop-tauri/",
+            shell_shim_excludes(base, "apps/desktop-tauri/"),
+        )
+        expect(
+            "a generated shim and *.generated.rs cannot enter the shell denominator",
+            measured == (90.0, 90, 100),
+        )
+        expect(
+            "  ...and a shell whose only files are generated reads as unmeasured",
+            crate_line_pct(
+                shim_report, "apps/desktop-tauri/src/commands/",
+                ("apps/desktop-tauri/src/commands/alpha.rs",),
+            ) is None,
+        )
+        try:
+            shell_shim_excludes(base / "no-manifest", "apps/mobile-tauri/")
+            expect("a shell prefix with no manifest is refused", False)
+        except (OSError, ValueError):
+            expect("a shell prefix with no manifest is refused, not silently ignored", True)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def _shell_case(run, argv, want_rc, needles, label) -> bool:
+    rc, text = run(*argv)
+    if rc != want_rc or any(n not in text for n in needles):
+        print(f"  x {label} (rc={rc!r} text={text[-90:]!r})", file=sys.stderr)
+        return False
+    return True
+
+
+def _self_test_shell_cases() -> int | None:
+    """main() through argv+root; case count, or None on first refusal."""
+    floors_doc = json.dumps({
+        "floors": {"foundation": 97.0, "platform-sync": 66.0},
+        "_exemptions": {},
+    })
+    healthy = _report({"foundation/src/a.rs": (980, 1000), "platform/sync/src/b.rs": (700, 1000)})
+    regressed = _report({"foundation/src/a.rs": (980, 1000), "platform/sync/src/b.rs": (600, 1000)})
+
+    def write_workspace(b, pkgs):
+        b.mkdir(parents=True, exist_ok=True)
+        members = ", ".join(f'"{d}"' for d in pkgs)
+        (b / "Cargo.toml").write_text(
+            f"[workspace]\nmembers = [{members}]\n", encoding="utf-8")
+        for d, n in pkgs.items():
+            (b / d).mkdir(parents=True, exist_ok=True)
+            (b / d / "Cargo.toml").write_text(
+                f'[package]\nname = "{n}"\n', encoding="utf-8")
+
+    with tempfile.TemporaryDirectory() as tmp:
+        base = Path(tmp)
+
+        def run(*extra):
+            out, err = io.StringIO(), io.StringIO()
+            try:
+                with redirect_stdout(out), redirect_stderr(err):
+                    rc = main(argv=list(extra), root=base)
+            except SystemExit as se:
+                return se.code, out.getvalue() + err.getvalue()
+            return rc, out.getvalue() + err.getvalue()
+
+        (base / "scripts").mkdir(parents=True, exist_ok=True)
+        (base / "scripts" / "coverage-floors.json").write_text(floors_doc, encoding="utf-8")
+        (base / "coverage-probe.json").write_text(json.dumps(healthy), encoding="utf-8")
+        write_workspace(base, {"foundation": "foundation", "platform/sync": "platform-sync"})
+        (base / "probe-bad.json").write_text(json.dumps(regressed), encoding="utf-8")
+        (base / "probe-empty.json").write_text(json.dumps({"data": []}), encoding="utf-8")
+        (base / "shallow.json").write_text(json.dumps({"floors": {}}), encoding="utf-8")
+        cases = [
+            # (S1) the DEFAULT paths resolve under the root: no argv paths at all
+            ((), 0, ["coverage floors: OK."],
+             "default report+floors under the root must grade OK"),
+            # (S2) RELATIVE argv paths follow the root too, and a regression fails
+            (("--json", "probe-bad.json", "--floors", "scripts/coverage-floors.json"),
+             1, ["FAIL  platform-sync", "coverage floors: FAIL"],
+             "a relative regression report must fail naming the crate"),
+            # (S3) a missing report is a named refusal, not a crash
+            (("--json", "absent.json"), 1, ["cannot read the coverage report"],
+             "a missing report must be refused with the regen command"),
+            # (S4) an empty report reads as a broken run, not 0% everywhere
+            (("--json", "probe-empty.json"), 1, ["contains no measured files"],
+             "an empty report must fail as a broken run"),
+            # (S5) a missing floors manifest refuses with the manifest path
+            (("--floors", "no-floors.json"), 1, ["cannot read the floors manifest"],
+             "a missing floors manifest must be refused"),
+            # (S6) a manifest declaring no floors is the same refusal
+            (("--floors", "shallow.json"), 1, ["cannot read the floors manifest"],
+             "a floor-less manifest must be refused"),
+        ]
+        for argv, want_rc, needles, label in cases:
+            if not _shell_case(run, argv, want_rc, needles, label):
+                return None
+        return len(cases)
+
+
+def self_test(*, _ladder_owner=None) -> int:
+    """Prove the gate fires on a shortfall and stays quiet when satisfied.
+
+    A gate proven only in the pass direction is decoration. Each case below
+    plants the failure it must catch.
+
+    The ladder tail is OWNED by the first caller only. Rung 5 runs this whole
+    function inside the outer ladder; if it owned the tail too, the nested
+    ladder would be silent for the wrong reason and a DROPPED top-level call
+    would be indistinguishable from a guarded nested one -- the r263 shape,
+    one level down. _ladder_owner separates the two; nothing else does.
+
+    _ladder_owner=None (the default) means "I do not know who my caller is", and
+    then the GUARD decides: if a ladder is already running this call is the nested
+    one and hands its tail back, and if not it owns the ladder. A literal default
+    of False was measured 2026-11-09 to make the top-level --self-test skip its own
+    ladder entirely, while rung 5 stayed green because the guard was never asked.
+    main() states True explicitly, because main() is never inside a ladder.
+    """
+    if _ladder_owner is None:
+        _ladder_owner = not _LADDER_RUNNING
+    failures: list[str] = []
+
+    def expect(label: str, cond: bool) -> None:
+        print(f"  {'ok  ' if cond else 'FAIL'}  {label}")
+        if not cond:
+            failures.append(label)
+
+    _self_test_grade_cases(expect)
+    _self_test_manifest_cases(expect)
+    _self_test_shim_cases(expect)
+    shell = 0
+    if _ladder_owner:
+        shell_cases = _self_test_shell_cases()
+        if shell_cases is None:
+            return 1
+        shell = shell_cases
+
     # r197: the shell -- main() graded through argv and a contract root, the
     # r166..r196 pattern (runs BEFORE the summary, so its refusals are
     # counted like any other case). The fixtures are RELATIVE names plus
     # root: a root-dropping main resolves them against the repo and
     # refuses on a report that does not exist there, which is the kill.
     # OWNER only: rung 5 runs this whole function inside the outer ladder.
-    if _ladder_owner:
-        shell = 0
-        FLOORS_DOC = json.dumps({"floors": {"foundation": 97.0, "platform-sync": 66.0}})
-        HEALTHY = _report({"foundation/src/a.rs": (980, 1000), "platform/sync/src/b.rs": (700, 1000)})
-        REGRESSED = _report({"foundation/src/a.rs": (980, 1000), "platform/sync/src/b.rs": (600, 1000)})
-        with tempfile.TemporaryDirectory() as tmp:
-            base = Path(tmp)
-            def run(*extra):
-                out, err = io.StringIO(), io.StringIO()
-                try:
-                    with redirect_stdout(out), redirect_stderr(err):
-                        rc = main(argv=list(extra), root=base)
-                except SystemExit as se:
-                    return se.code, out.getvalue() + err.getvalue()
-                return rc, out.getvalue() + err.getvalue()
-            # (S1) the DEFAULT paths resolve under the root: no argv paths at all
-            shell += 1
-            (base / "scripts").mkdir(parents=True, exist_ok=True)
-            (base / "scripts" / "coverage-floors.json").write_text(FLOORS_DOC, encoding="utf-8")
-            (base / "coverage-probe.json").write_text(json.dumps(HEALTHY), encoding="utf-8")
-            rc, text = run()
-            if rc != 0 or "coverage floors: OK." not in text:
-                print("  x default report+floors under the root must grade OK (rc=%r text=%r)"
-                      % (rc, text[-90:]), file=sys.stderr)
-                return 1
-            # (S2) RELATIVE argv paths follow the root too, and a regression fails
-            shell += 1
-            (base / "probe-bad.json").write_text(json.dumps(REGRESSED), encoding="utf-8")
-            rc, text = run("--json", "probe-bad.json", "--floors", "scripts/coverage-floors.json")
-            if rc != 1 or "FAIL  platform-sync" not in text or "coverage floors: FAIL" not in text:
-                print("  x a relative regression report must fail naming the crate (rc=%r text=%r)"
-                      % (rc, text[-90:]), file=sys.stderr)
-                return 1
-            # (S3) a missing report is a named refusal, not a crash
-            shell += 1
-            rc, text = run("--json", "absent.json")
-            if rc != 1 or "cannot read the coverage report" not in text:
-                print("  x a missing report must be refused with the regen command (rc=%r text=%r)"
-                      % (rc, text[-90:]), file=sys.stderr)
-                return 1
-            # (S4) an empty report reads as a broken run, not 0% everywhere
-            shell += 1
-            (base / "probe-empty.json").write_text(json.dumps({"data": []}), encoding="utf-8")
-            rc, text = run("--json", "probe-empty.json")
-            if rc != 1 or "contains no measured files" not in text:
-                print("  x an empty report must fail as a broken run (rc=%r text=%r)"
-                      % (rc, text[-90:]), file=sys.stderr)
-                return 1
-            # (S5) a missing floors manifest refuses with the manifest path
-            shell += 1
-            rc, text = run("--floors", "no-floors.json")
-            if rc != 1 or "cannot read the floors manifest" not in text:
-                print("  x a missing floors manifest must be refused (rc=%r text=%r)"
-                      % (rc, text[-90:]), file=sys.stderr)
-                return 1
-            # (S6) a manifest declaring no floors is the same refusal
-            shell += 1
-            (base / "shallow.json").write_text(json.dumps({"floors": {}}), encoding="utf-8")
-            rc, text = run("--floors", "shallow.json")
-            if rc != 1 or "cannot read the floors manifest" not in text:
-                print("  x a floor-less manifest must be refused (rc=%r text=%r)"
-                      % (rc, text[-90:]), file=sys.stderr)
-                return 1
-
     print()
     if failures:
         print(f"self-test: FAIL ({len(failures)})")
@@ -541,6 +829,221 @@ def shell_ladder() -> int:
         _LADDER_RUNNING = False
 
 
+def _ladder_rungs_1_3(ctx) -> bool:
+    base, build, run_main = ctx.base, ctx.build, ctx.grade
+    floors_doc, ws_standard = ctx.floors_doc, ctx.ws_standard
+    default_report, BAD_REPORT = ctx.DEFAULT_REPORT, ctx.BAD_REPORT
+    # rung 1 -- the KILLING rung, and it must die on a VERDICT.
+    #
+    # The first draft of this rung passed a HEALTHY fixture report and asked
+    # for "coverage floors: OK." while forbidding the words "cannot read".
+    # A root-blind mutant then read THIS checkout, found no coverage-probe.json
+    # there, and failed on the SCOPE REFUSAL -- which is not the defect being
+    # graded. Measured 2026-11-09 on the mutant: rc=1 said='... --json
+    # --output-path C:...' i.e. the "generate one with" refusal. Per this arc's
+    # rule a mutation that dies on a scope refusal proves nothing about rung 1.
+    #
+    # So the fixture carries a REGRESSED report at the default path and the
+    # rung asks for the FAIL VERDICT naming the fixture's own crate. Both
+    # readings now reach the grading code -- the correct one reads the
+    # fixture, a root-blind one reads this checkout -- and only the correct
+    # root produces the named verdict. A refusal is explicitly NOT a pass.
+    one = ctx.one = build(base / "one", {
+        **floors_doc, **ws_standard(),
+        default_report: json.dumps(_report({
+            "foundation/src/a.rs": (980, 1000),
+            "platform/sync/src/b.rs": (600, 1000)})),
+    })
+    rc, said = run_main(one)
+    if (rc != 1
+            or "FAIL  platform-sync" not in said
+            or "coverage floors: FAIL" not in said
+            or "cannot read" in said):
+        print(f"  x rung 1: the FIXTURE's own regressed default report must be "
+              "VERDICTED rc 1 naming platform-sync -- a root-blind main reads "
+              f"this checkout instead and refuses (rc={rc!r} said={said[-400:]!r})", file=sys.stderr)
+        return False
+
+    # rung 2 -- the POSITIVE floor: the same default paths holding a HEALTHY
+    # report must grade OK. Rung 1 now kills on a regression, so an arm that
+    # simply always answers rc 1 passes rung 1 and dies here.
+    two = build(base / "two", {
+        **floors_doc, **ws_standard(),
+        default_report: json.dumps(_report({
+            "foundation/src/a.rs": (980, 1000),
+            "platform/sync/src/b.rs": (700, 1000)})),
+    })
+    rc, said = run_main(two)
+    if (rc != 0
+            or "coverage floors: OK." not in said
+            or "ok    platform-sync" not in said
+            or "FAIL" in said):
+        print(f"  x rung 2: a healthy report at the default path under the "
+              f"fixture root must grade OK (rc={rc!r} said={said[-400:]!r})", file=sys.stderr)
+        return False
+
+    # rung 3 -- RELATIVE argv paths follow the root.
+    three = build(base / "three", {
+        **floors_doc, **ws_standard(),
+        BAD_REPORT: json.dumps(_report({
+            "foundation/src/a.rs": (980, 1000),
+            "platform/sync/src/b.rs": (600, 1000)})),
+    })
+    rc, said = run_main(three, ("--json", BAD_REPORT,
+                             "--floors", "scripts/coverage-floors.json"))
+    if (rc != 1
+            or "FAIL  platform-sync" not in said
+            or "cannot read" in said):
+        print(f"  x rung 3: a relative --json/--floors must resolve under the "
+              f"fixture root and verdict the crate (rc={rc!r} said={said[-400:]!r})", file=sys.stderr)
+        return False
+    return True
+
+
+def _ladder_rungs_4_6(ctx) -> bool:
+    base, build, run_main = ctx.base, ctx.build, ctx.grade
+    floors_doc, ws_standard = ctx.floors_doc, ctx.ws_standard
+    workspace_files = ctx.workspace_files
+    one = ctx.one
+    default_report = ctx.DEFAULT_REPORT
+    ABS_REPORT, GONE = ctx.ABS_REPORT, ctx.GONE
+    # rung 4 -- an ABSOLUTE report outside the root still wins.
+    four = build(base / "four", {
+        **floors_doc, **ws_standard(),
+        ABS_REPORT: json.dumps(_report({
+            "foundation/src/a.rs": (980, 1000),
+            "platform/sync/src/b.rs": (600, 1000)})),
+    })
+    rc, said = run_main(four, ("--json", str(four / ABS_REPORT)))
+    if rc != 1 or "FAIL  platform-sync" not in said:
+        print(f"  x rung 4: an absolute --json must be honoured over the root "
+              f"(rc={rc!r} said={said[-400:]!r})", file=sys.stderr)
+        return False
+
+    # rung 4b -- a report absent from the root is a named refusal that repeats
+    # the ROOT-derived path, so the refusal itself proves which tree was read.
+    rc, said = run_main(one, ("--json", GONE))
+    if (rc != 1
+            or "cannot read the coverage report" not in said
+            or GONE.replace("/", os.sep) not in said.replace("/", os.sep)
+            or str(one) not in said):
+        print(f"  x rung 4b: a missing report must be refused naming a path "
+              f"under the FIXTURE root (rc={rc!r} said={said[-400:]!r})",
+              file=sys.stderr)
+        return False
+
+    # rung 5 -- --self-test through argv, run INSIDE this ladder. MEASURED
+    # 2026-11-09, and it is the one place this file's convention is easy to
+    # misread: the nested call is inside a running ladder, so the guard takes
+    # the hand-back in shell_ladder() BEFORE self_test() decides ownership --
+    # the owner flag is never consulted, and requiring the nested "LADDER OK"
+    # line here failed a correct run. What this rung can demand is rc 0, every
+    # inline case passing and no traceback, plus the nested ladder returning
+    # WITHOUT its own success line -- which is what "guard took the hand-back"
+    # looks like from outside. A second, UNGUARDED ladder would print one.
+    rc, said = run_main(one, ("--self-test",))
+    if (rc != 0
+            or "self-test: all cases passed" not in said
+            or "FAIL  " in said
+            or "Traceback" in said
+            or "LADDER OK" in said):
+        print(f"  x rung 5: --self-test through argv must exit 0, pass every "
+              "inline case and let the guard take the nested ladder's hand-back "
+              f"(rc={rc!r} said={said[-400:]!r})", file=sys.stderr)
+        return False
+
+    # rung 6 -- a floored shell crate grades with its generated shims
+    # excluded through main(): a manifest-derived shim and a
+    # *.generated.rs file cannot depress the 90/100 handwritten lines.
+    six = build(base / "six", {
+        **workspace_files({"apps/desktop-tauri": "kasirmu-app"}),
+        "scripts/coverage-floors.json": json.dumps({
+            "floors": {"kasirmu-app": 80.0}, "_exemptions": {}}),
+        "scripts/shell-shims/manifest.json": json.dumps({"domains": [{"module": "alpha"}]}),
+        default_report: json.dumps(_report({
+            "apps/desktop-tauri/src/commands/alpha.rs": (0, 100),
+            "apps/desktop-tauri/src/commands/reg.generated.rs": (0, 50),
+            "apps/desktop-tauri/src/main.rs": (90, 100),
+        })),
+    })
+    rc, said = run_main(six)
+    if rc != 0 or "ok    kasirmu-app: 90.0% >= 80.0%" not in said:
+        print(f"  x rung 6: a floored shell must grade over its handwritten "
+              f"lines with generated shims excluded (rc={rc!r} said={said[-400:]!r})", file=sys.stderr)
+        return False
+    return True
+
+
+def _ladder_rungs_7_9(ctx) -> bool:
+    base, build, run_main = ctx.base, ctx.build, ctx.grade
+    floors_doc = ctx.floors_doc
+    workspace_files = ctx.workspace_files
+    default_report = ctx.DEFAULT_REPORT
+    # rung 7 -- a floored shell whose shim manifest is missing is a named
+    # refusal, never a silent pass or a crash.
+    seven = build(base / "seven", {
+        **workspace_files({"apps/mobile-tauri": "kasirmu-mobile"}),
+        "scripts/coverage-floors.json": json.dumps({
+            "floors": {"kasirmu-mobile": 80.0}, "_exemptions": {}}),
+        default_report: json.dumps(_report({
+            "apps/mobile-tauri/src/main.rs": (90, 100),
+        })),
+    })
+    rc, said = run_main(seven)
+    if rc != 1 or "cannot read the shell shim manifest" not in said:
+        print(f"  x rung 7: a shell floor with no shim manifest must be "
+              f"refused by name (rc={rc!r} said={said[-400:]!r})",
+              file=sys.stderr)
+        return False
+
+    # rung 8 -- phase 1: a workspace member with neither a floor nor an
+    # exemption fails through main(), naming the package.
+    eight = build(base / "eight", {
+        **floors_doc,
+        **workspace_files({
+            "foundation": "foundation",
+            "platform/sync": "platform-sync",
+            "crates/newbie": "newbie",
+        }),
+        default_report: json.dumps(_report({
+            "foundation/src/a.rs": (980, 1000),
+            "platform/sync/src/b.rs": (700, 1000),
+        })),
+    })
+    rc, said = run_main(eight)
+    if (rc != 1
+            or "FAIL  newbie: workspace package has no floor and no "
+               "_exemptions entry" not in said
+            or "coverage floors: FAIL" not in said):
+        print(f"  x rung 8: a workspace member with no floor and no exemption "
+              f"must fail naming the package (rc={rc!r} said={said[-400:]!r})", file=sys.stderr)
+        return False
+
+    # rung 9 -- the same workspace passes once the member carries a
+    # reasoned exemption, so the gate is not simply refusing every workspace.
+    nine = build(base / "nine", {
+        **workspace_files({
+            "foundation": "foundation",
+            "platform/sync": "platform-sync",
+            "crates/newbie": "newbie",
+        }),
+        "scripts/coverage-floors.json": json.dumps({
+            "floors": {"foundation": 97.0, "platform-sync": 66.0},
+            "_exemptions": {"newbie": "lifecycle stub"},
+        }),
+        default_report: json.dumps(_report({
+            "foundation/src/a.rs": (980, 1000),
+            "platform/sync/src/b.rs": (700, 1000),
+        })),
+    })
+    rc, said = run_main(nine)
+    if rc != 0 or "coverage floors: OK." not in said:
+        print(f"  x rung 9: the same workspace with a reasoned exemption must "
+              f"grade OK (rc={rc!r} said={said[-400:]!r})", file=sys.stderr)
+        return False
+    return True
+
+
 def _shell_ladder_body() -> int:
     """Grade main()'s ROOT seam on throwaway trees that live OUTSIDE this repo.
 
@@ -591,11 +1094,13 @@ def _shell_ladder_body() -> int:
     runs the root-blind mutant; this note is not the proof.
     """
 
-    shell = 0
-    FLOORS_DOC = json.dumps({"floors": {"foundation": 97.0, "platform-sync": 66.0}})
+    FLOORS_DOC = json.dumps({
+        "floors": {"foundation": 97.0, "platform-sync": 66.0},
+        "_exemptions": {},
+    })
     # Fixture-relative names nothing in this repository has, so a verdict that
     # NAMES one cannot have come from a scan of the real tree.
-    DEFAULT_REPORT = "coverage-probe.json"
+    default_report = "coverage-probe.json"
     BAD_REPORT = "zz-fixprobe/regressed.json"
     ABS_REPORT = "zz-fixprobe/absolute.json"
     GONE = "zz-fixprobe/absent.json"
@@ -624,117 +1129,163 @@ def _shell_ladder_body() -> int:
         base = Path(td).resolve()
         floors_doc = {"scripts/coverage-floors.json": FLOORS_DOC}
 
-        # rung 1 -- the KILLING rung, and it must die on a VERDICT.
-        #
-        # The first draft of this rung passed a HEALTHY fixture report and asked
-        # for "coverage floors: OK." while forbidding the words "cannot read".
-        # A root-blind mutant then read THIS checkout, found no coverage-probe.json
-        # there, and failed on the SCOPE REFUSAL -- which is not the defect being
-        # graded. Measured 2026-11-09 on the mutant: rc=1 said='... --json
-        # --output-path C:...' i.e. the "generate one with" refusal. Per this arc's
-        # rule a mutation that dies on a scope refusal proves nothing about rung 1.
-        #
-        # So the fixture carries a REGRESSED report at the default path and the
-        # rung asks for the FAIL VERDICT naming the fixture's own crate. Both
-        # readings now reach the grading code -- the correct one reads the
-        # fixture, a root-blind one reads this checkout -- and only the correct
-        # root produces the named verdict. A refusal is explicitly NOT a pass.
-        one = build(base / "one", dict(floors_doc, **{DEFAULT_REPORT: json.dumps(_report({
-            "foundation/src/a.rs": (980, 1000),
-            "platform/sync/src/b.rs": (600, 1000)}))}))
-        rc, said = grade(one)
-        if (rc != 1
-                or "FAIL  platform-sync" not in said
-                or "coverage floors: FAIL" not in said
-                or "cannot read" in said):
-            print("  x rung 1: the FIXTURE's own regressed default report must be "
-                  "VERDICTED rc 1 naming platform-sync -- a root-blind main reads "
-                  "this checkout instead and refuses (rc=%r said=%r)"
-                  % (rc, said[-400:]), file=sys.stderr)
-            return 1
-        shell += 1
+        def workspace_files(pkgs):
+            """Fixture files for a workspace of directory -> package name."""
+            members = ", ".join(f'"{d}"' for d in pkgs)
+            files = {"Cargo.toml": f"[workspace]\nmembers = [{members}]\n"}
+            for d, n in pkgs.items():
+                files[d + "/Cargo.toml"] = f'[package]\nname = "{n}"\n'
+            return files
 
-        # rung 2 -- the POSITIVE floor: the same default paths holding a HEALTHY
-        # report must grade OK. Rung 1 now kills on a regression, so an arm that
-        # simply always answers rc 1 passes rung 1 and dies here.
-        two = build(base / "two", dict(floors_doc, **{DEFAULT_REPORT: json.dumps(_report({
-            "foundation/src/a.rs": (980, 1000),
-            "platform/sync/src/b.rs": (700, 1000)}))}))
-        rc, said = grade(two)
-        if (rc != 0
-                or "coverage floors: OK." not in said
-                or "ok    platform-sync" not in said
-                or "FAIL" in said):
-            print("  x rung 2: a healthy report at the default path under the "
-                  "fixture root must grade OK (rc=%r said=%r)"
-                  % (rc, said[-400:]), file=sys.stderr)
-            return 1
-        shell += 1
+        def ws_standard():
+            return workspace_files({
+                "foundation": "foundation",
+                "platform/sync": "platform-sync",
+            })
 
-        # rung 3 -- RELATIVE argv paths follow the root.
-        three = build(base / "three", dict(floors_doc, **{BAD_REPORT: json.dumps(_report({
-            "foundation/src/a.rs": (980, 1000),
-            "platform/sync/src/b.rs": (600, 1000)}))}))
-        rc, said = grade(three, ("--json", BAD_REPORT,
-                                 "--floors", "scripts/coverage-floors.json"))
-        if (rc != 1
-                or "FAIL  platform-sync" not in said
-                or "cannot read" in said):
-            print("  x rung 3: a relative --json/--floors must resolve under the "
-                  "fixture root and verdict the crate (rc=%r said=%r)"
-                  % (rc, said[-400:]), file=sys.stderr)
-            return 1
-        shell += 1
-
-        # rung 4 -- an ABSOLUTE report outside the root still wins.
-        four = build(base / "four", dict(floors_doc, **{ABS_REPORT: json.dumps(_report({
-            "foundation/src/a.rs": (980, 1000),
-            "platform/sync/src/b.rs": (600, 1000)}))}))
-        rc, said = grade(four, ("--json", str(four / ABS_REPORT)))
-        if rc != 1 or "FAIL  platform-sync" not in said:
-            print("  x rung 4: an absolute --json must be honoured over the root "
-                  "(rc=%r said=%r)" % (rc, said[-400:]), file=sys.stderr)
-            return 1
-        shell += 1
-
-        # rung 4b -- a report absent from the root is a named refusal that repeats
-        # the ROOT-derived path, so the refusal itself proves which tree was read.
-        rc, said = grade(one, ("--json", GONE))
-        if (rc != 1
-                or "cannot read the coverage report" not in said
-                or GONE.replace("/", os.sep) not in said.replace("/", os.sep)
-                or str(one) not in said):
-            print("  x rung 4b: a missing report must be refused naming a path "
-                  "under the FIXTURE root (rc=%r said=%r)" % (rc, said[-400:]),
-                  file=sys.stderr)
-            return 1
-        shell += 1
-
-        # rung 5 -- --self-test through argv, run INSIDE this ladder. MEASURED
-        # 2026-11-09, and it is the one place this file's convention is easy to
-        # misread: the nested call is inside a running ladder, so the guard takes
-        # the hand-back in shell_ladder() BEFORE self_test() decides ownership --
-        # the owner flag is never consulted, and requiring the nested "LADDER OK"
-        # line here failed a correct run. What this rung can demand is rc 0, every
-        # inline case passing and no traceback, plus the nested ladder returning
-        # WITHOUT its own success line -- which is what "guard took the hand-back"
-        # looks like from outside. A second, UNGUARDED ladder would print one.
-        rc, said = grade(one, ("--self-test",))
-        if (rc != 0
-                or "self-test: all cases passed" not in said
-                or "FAIL  " in said
-                or "Traceback" in said
-                or "LADDER OK" in said):
-            print("  x rung 5: --self-test through argv must exit 0, pass every "
-                  "inline case and let the guard take the nested ladder's hand-back "
-                  "(rc=%r said=%r)" % (rc, said[-400:]), file=sys.stderr)
-            return 1
-        shell += 1
+        ctx = SimpleNamespace(
+            base=base, build=build, grade=grade, floors_doc=floors_doc,
+            ws_standard=ws_standard, workspace_files=workspace_files,
+            DEFAULT_REPORT=default_report,
+            BAD_REPORT=BAD_REPORT, ABS_REPORT=ABS_REPORT, GONE=GONE,
+        )
+        shell = 0
+        for rung_group, rung_count in (
+            (_ladder_rungs_1_3, 3),
+            (_ladder_rungs_4_6, 4),  # rungs 4, 4b, 5, 6
+            (_ladder_rungs_7_9, 3),
+        ):
+            if not rung_group(ctx):
+                return 1
+            shell += rung_count
 
     print("LADDER OK (%d shell rungs through main(): fixture default paths, "
           "fixture regression, relative argv, absolute argv, missing report, "
-          "nested --self-test)" % shell)
+          "generated-shim exclusion, missing shim manifest, nested --self-test, "
+          "unfloored member, exempted member)"
+          % shell)
     return 0
+
+
+def _against_base(p, base: Path):
+    """A CLI path resolved against the contract root; absolute paths win."""
+    if p is None:
+        return None
+    q = Path(p)
+    return q if q.is_absolute() else base / q
+
+
+def _parse_main_args(argv, root):
+    """(namespace with resolved --json/--floors, contract root)."""
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--json", type=Path, default=None,
+                    help="llvm-cov JSON report to grade (default: <root>/coverage-probe.json)")
+    ap.add_argument("--floors", type=Path, default=None,
+                    help="floors manifest (default: <root>/scripts/coverage-floors.json)")
+    ap.add_argument("--self-test", action="store_true",
+                    help="prove the gate fires in both directions, then exit")
+    ns = ap.parse_args(argv)
+    base = ROOT if root is None else Path(root).resolve()
+    ns.json = _against_base(ns.json, base) or base / "coverage-probe.json"
+    ns.floors = _against_base(ns.floors, base) or base / "scripts" / "coverage-floors.json"
+    return ns, base
+
+
+def _load_floors_and_exemptions(floors_path: Path):
+    """(floors, exemptions), or None after printing why the manifest refused."""
+    try:
+        floors = load_floors(floors_path)
+    except (OSError, ValueError) as e:
+        print(f"FAIL  cannot read the floors manifest {floors_path}: {e}", file=sys.stderr)
+        return None
+    try:
+        exemptions = load_exemptions(floors_path)
+    except (OSError, ValueError) as e:
+        print(f"FAIL  cannot read _exemptions from the floors manifest {floors_path}: {e}",
+              file=sys.stderr)
+        return None
+    return floors, exemptions
+
+
+def _workspace_gate_ok(base: Path, floors: dict, exemptions: dict) -> bool:
+    """Every workspace package floored or exempt; prints the refusal otherwise."""
+    try:
+        ws_failures = workspace_coverage_failures(base, floors, exemptions)
+    except (OSError, ValueError) as e:
+        print(
+            f"FAIL  cannot read the workspace manifest {base / 'Cargo.toml'} "
+            f"to check floor/exemption coverage: {e}",
+            file=sys.stderr,
+        )
+        return False
+    if not ws_failures:
+        return True
+    for m in ws_failures:
+        print(m)
+    print()
+    print(
+        "coverage floors: FAIL. Every workspace package needs a floor in "
+        "scripts/coverage-floors.json or a reasoned entry in its _exemptions table."
+    )
+    return False
+
+
+def _shell_excludes(base: Path, floors: dict):
+    """Generated-shim exclusions per floored crate, or None after printing."""
+    try:
+        return {
+            crate: shell_shim_excludes(base, prefix)
+            for crate, prefix in CRATE_PREFIXES.items()
+            if crate in floors
+        }
+    except (OSError, json.JSONDecodeError) as e:
+        print(
+            f"FAIL  cannot read the shell shim manifest for generated-file "
+            f"exclusion under {base / 'scripts' / 'shell-shims' / 'manifest.json'}: {e}",
+            file=sys.stderr,
+        )
+        return None
+
+
+def _load_report(json_path: Path):
+    """The llvm-cov report dict, or None after printing why it refused."""
+    try:
+        report = json.loads(json_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as e:
+        print(
+            f"FAIL  cannot read the coverage report {json_path}: {e}\n"
+            f"Generate one with:\n"
+            f"  cargo llvm-cov nextest --workspace --all-features \\\n"
+            f"    --json --output-path {json_path}\n"
+            f"  All workspace members including the two Tauri shells are\n"
+            f"  covered; generated shell shims and *.generated.rs stay out of\n"
+            f"  the shell floor (see scripts/coverage-floors.json).",
+            file=sys.stderr,
+        )
+        return None
+    if not report.get("data") or not report["data"][0].get("files"):
+        print(
+            f"FAIL  {json_path} contains no measured files -- an empty report "
+            f"reads as 0% everywhere, which is a broken run, not a coverage result",
+            file=sys.stderr,
+        )
+        return None
+    return report
+
+
+def _print_verdict(code: int, messages: list) -> int:
+    for m in messages:
+        print(m)
+    print()
+    if code:
+        print(
+            "coverage floors: FAIL. If the loss is intended, lower the floor in "
+            "scripts/coverage-floors.json and update _measured in the same commit "
+            "-- the manifest documents why that must be deliberate."
+        )
+    else:
+        print("coverage floors: OK.")
+    return code
 
 
 def main(argv=None, root=None) -> int:
@@ -748,71 +1299,23 @@ def main(argv=None, root=None) -> int:
     owner=False, so the guard is not the only thing standing between the run and
     a second ladder. Root changes where the inputs are read from, nothing else;
     the grading math is untouched."""
-    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--json", type=Path, default=None,
-                    help="llvm-cov JSON report to grade (default: <root>/coverage-probe.json)")
-    ap.add_argument("--floors", type=Path, default=None,
-                    help="floors manifest (default: <root>/scripts/coverage-floors.json)")
-    ap.add_argument("--self-test", action="store_true",
-                    help="prove the gate fires in both directions, then exit")
-    ns = ap.parse_args(argv)
-    base = ROOT if root is None else Path(root).resolve()
-
-    def against_base(p):
-        q = Path(p) if p is not None else None
-        if q is None:
-            return None
-        return q if q.is_absolute() else base / q
-
-    ns.json = against_base(ns.json) or base / "coverage-probe.json"
-    ns.floors = against_base(ns.floors) or base / "scripts" / "coverage-floors.json"
-
+    ns, base = _parse_main_args(argv, root)
     if ns.self_test:
         return self_test(_ladder_owner=True)
-
-    try:
-        floors = load_floors(ns.floors)
-    except (OSError, ValueError, json.JSONDecodeError) as e:
-        print(f"FAIL  cannot read the floors manifest {ns.floors}: {e}", file=sys.stderr)
+    loaded = _load_floors_and_exemptions(ns.floors)
+    if loaded is None:
         return 1
-
-    try:
-        report = json.loads(ns.json.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as e:
-        print(
-            f"FAIL  cannot read the coverage report {ns.json}: {e}\n"
-            "Generate one with:\n"
-            "  cargo llvm-cov --workspace --all-features \\\n"
-            "    --exclude kasirmu-app --exclude kasirmu-mobile \\\n"
-            f"    --json --output-path {ns.json}\n"
-            "  Only the two Tauri shells are excluded; kasirmu-bridge is\n"
-            "  included and floored since 2026-12-25 (see\n"
-            "  _measured_bridge_2026_12_25 in scripts/coverage-floors.json).",
-            file=sys.stderr,
-        )
+    floors, exemptions = loaded
+    if not _workspace_gate_ok(base, floors, exemptions):
         return 1
-
-    if not report.get("data") or not report["data"][0].get("files"):
-        print(
-            f"FAIL  {ns.json} contains no measured files -- an empty report "
-            "reads as 0% everywhere, which is a broken run, not a coverage result",
-            file=sys.stderr,
-        )
+    excludes = _shell_excludes(base, floors)
+    if excludes is None:
         return 1
-
-    code, messages = grade(report, floors)
-    for m in messages:
-        print(m)
-    print()
-    if code:
-        print(
-            "coverage floors: FAIL. If the loss is intended, lower the floor in "
-            "scripts/coverage-floors.json and update _measured in the same commit "
-            "-- the manifest documents why that must be deliberate."
-        )
-    else:
-        print("coverage floors: OK.")
-    return code
+    report = _load_report(ns.json)
+    if report is None:
+        return 1
+    code, messages = grade(report, floors, excludes)
+    return _print_verdict(code, messages)
 
 
 if __name__ == "__main__":

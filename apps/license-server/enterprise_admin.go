@@ -54,6 +54,7 @@ func handleGenerateEnterpriseCode(app core.App) func(e *core.RequestEvent) error
 
 		// ── Parse request body ─────────────────────────────────
 		var req GenerateCodeRequest
+		e.Request.Body = http.MaxBytesReader(e.Response, e.Request.Body, adminMaxBodyBytes)
 		if err := json.NewDecoder(e.Request.Body).Decode(&req); err != nil {
 			// Allow empty body — all fields are optional
 			req = GenerateCodeRequest{}

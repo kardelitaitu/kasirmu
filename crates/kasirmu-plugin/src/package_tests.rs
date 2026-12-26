@@ -83,8 +83,8 @@ fn open_kasirpkg_empty_zip_with_manifest() {
     let bytes = build_kasirpkg(&[("manifest.json", manifest)]);
     let archive = KasirpkArchive::from_bytes(&bytes, "empty.kasirpkg").unwrap();
     assert!(archive.manifest().is_some());
-    assert!(archive.scripts().is_empty());
-    assert!(archive.migrations().is_empty());
+    assert_eq!(archive.scripts(), [] as [&str; 0]);
+    assert_eq!(archive.migrations(), [] as [&str; 0]);
     assert!(!archive.has_scripts());
     assert!(!archive.has_migrations());
     assert_eq!(archive.len(), 1);
@@ -433,8 +433,8 @@ fn other_entry_types() {
 
     let archive = KasirpkArchive::from_bytes(&bytes, "other.kasirpkg").unwrap();
     // Scripts and migrations should be empty
-    assert!(archive.scripts().is_empty());
-    assert!(archive.migrations().is_empty());
+    assert_eq!(archive.scripts(), [] as [&str; 0]);
+    assert_eq!(archive.migrations(), [] as [&str; 0]);
     // But entries count includes manifest + other files
     assert_eq!(archive.len(), 4);
 }
@@ -977,5 +977,51 @@ fn directory_entries_are_skipped_and_extract_creates_parents() {
     assert!(
         !dest2.path().join("scripts/notes.txt").exists(),
         "other files are not extracted by the scripts/migrations door"
+    );
+}
+
+/// Parser bound: entry components Windows would silently rewrite or treat
+/// as devices/ADS refuse — trailing dot/space, any colon, reserved names.
+#[test]
+fn sanitise_entry_name_rejects_windows_rewritten_components() {
+    for name in [
+        "scripts/a.lua.",
+        "scripts/a.lua ",
+        "dir./a.lua",
+        "dir /a.lua",
+        "a.lua:ads",
+        "scripts/CON",
+        "scripts/con.lua",
+        "NUL.txt",
+        "aux/a.lua",
+        "com1.lua",
+        "LPT9",
+    ] {
+        assert!(
+            sanitise_entry_name(name).is_err(),
+            "{name:?} must be rejected"
+        );
+    }
+    // Lookalikes that are ordinary names stay accepted.
+    for name in ["console.lua", "com10.lua", "a.b.lua", ".hidden.lua"] {
+        assert!(sanitise_entry_name(name).is_ok(), "{name:?} must pass");
+    }
+}
+
+/// Parser bound: open() refuses an archive file past the size cap from its
+/// metadata, before ZipArchive parses a central directory out of it.
+#[test]
+fn open_refuses_a_sparse_oversize_archive_from_metadata() {
+    let dir = kasirmu_test_support::tempdir();
+    let path = dir.path().join("huge.kasirpkg");
+    let file = std::fs::File::create(&path).unwrap();
+    file.set_len(128 * 1024 * 1024 + 1).unwrap();
+    drop(file);
+    let err = KasirpkArchive::open(&path)
+        .expect_err("oversize archive must refuse")
+        .to_string();
+    assert!(
+        err.contains("exceeds the maximum archive size"),
+        "got: {err}"
     );
 }

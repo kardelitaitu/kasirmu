@@ -315,4 +315,95 @@ describe('ReceivePoModal', () => {
     expect(screen.getByRole('radio', { name: /On Account \(Beli Tempo\)/i })).toBeInTheDocument();
     expect(screen.queryByTestId('receive-po-tablet-on-account-unavailable')).toBeNull();
   });
+// ── Handler arms the earlier cases left untouched ─────────────────────────
+  //
+  // The two term cards are divs with role="radio" and handlers of their own: a click and
+  // a keydown each. The earlier cases only ever CLICKED On Account and never touched the
+  // Cash card, so the cash onClick (:168) and BOTH onKeyDown arrows (:173, :192) sat
+  // unexecuted. The three On-Account fields likewise had no case driving their onChange
+  // (:254 due date, :269 note), and a refused receipt had no case at all (:112).
+
+  it('reports a refused receipt in the modal and keeps it open', async () => {
+    vi.mocked(purchasingApi.receivePurchaseOrderScoped).mockRejectedValueOnce(
+      new Error('po is not approved'),
+    );
+    const onReceived = vi.fn();
+    const onClose = vi.fn();
+
+    await renderWithFluent(
+      <ReceivePoModal po={samplePo} sessionToken="tok-test" onClose={onClose} onReceived={onReceived} />,
+      purchasingFtl,
+      sharedFtl,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /Confirm Receipt/i }));
+
+    await waitFor(() =>
+      expect(screen.getByRole('alert')).toHaveTextContent(/could not receive|failed to receive/i),
+    );
+    // Nothing may be announced to the host as received, and the modal stays for a retry.
+    expect(onReceived).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+  });
+
+  it('switches back to Cash by clicking the card and by keyboard on both cards', async () => {
+    await renderWithFluent(
+      <ReceivePoModal po={samplePo} sessionToken="tok-test" onClose={vi.fn()} onReceived={vi.fn()} />,
+      purchasingFtl,
+      sharedFtl,
+    );
+
+    const cash = screen.getByRole('radio', { name: /Cash \(Paid Now\)/i });
+    const onAccount = screen.getByRole('radio', { name: /On Account \(Beli Tempo\)/i });
+    expect(cash).toHaveAttribute('aria-checked', 'true');
+
+    // Keyboard: Space on On Account selects it (the arrow at :192).
+    fireEvent.keyDown(onAccount, { key: ' ' });
+    expect(onAccount).toHaveAttribute('aria-checked', 'true');
+    expect(cash).toHaveAttribute('aria-checked', 'false');
+
+    // Click back to Cash (the onClick at :168).
+    fireEvent.click(cash);
+    expect(cash).toHaveAttribute('aria-checked', 'true');
+
+    // Keyboard: Enter on On Account selects it, then Space on Cash returns (the arrow at :173).
+    fireEvent.keyDown(onAccount, { key: 'Enter' });
+    expect(onAccount).toHaveAttribute('aria-checked', 'true');
+    fireEvent.keyDown(cash, { key: 'Enter' });
+    expect(cash).toHaveAttribute('aria-checked', 'true');
+
+    // Any other key is inert — the term must not change under a stray keystroke.
+    fireEvent.keyDown(onAccount, { key: 'a' });
+    expect(cash).toHaveAttribute('aria-checked', 'true');
+  });
+
+  it('sends the edited due date and note on the payable, trimmed', async () => {
+    await renderWithFluent(
+      <ReceivePoModal po={samplePo} sessionToken="tok-test" onClose={vi.fn()} onReceived={vi.fn()} />,
+      purchasingFtl,
+      sharedFtl,
+    );
+
+    fireEvent.click(screen.getByRole('radio', { name: /On Account/i }));
+
+    const due = document.querySelector('input[type="date"]') as HTMLInputElement;
+    fireEvent.change(due, { target: { value: '2027-02-28' } });
+    expect(due.value).toBe('2027-02-28');
+
+    const note = screen.getByPlaceholderText(/optional remarks/i);
+    fireEvent.change(note, { target: { value: '  driver took 2 crates back  ' } });
+
+    fireEvent.click(screen.getByRole('button', { name: /Confirm Receipt/i }));
+
+    await waitFor(() => expect(payablesApi.createPayableScoped).toHaveBeenCalledTimes(1));
+    const payload = vi.mocked(payablesApi.createPayableScoped).mock.calls[0]![1];
+    expect(payload).toMatchObject({
+      dueDate: '2027-02-28',
+      note: 'driver took 2 crates back',
+      amount: { minor_units: 5000000, currency: 'IDR' },
+    });
+    // The invoice ref was left blank, so the key must be absent rather than empty.
+    expect(payload).not.toHaveProperty('reference');
+  });
 });

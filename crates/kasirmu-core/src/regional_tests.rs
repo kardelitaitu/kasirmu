@@ -636,7 +636,10 @@ fn load_active_market_profile_no_legal_entity_country_code() {
     let profile = load_active_market_profile(&conn, "loc-bare").unwrap();
     assert_eq!(profile.country_code, "");
     assert_eq!(profile.tax_regime, "NONE");
-    assert!(profile.enabled_payment_rails.is_empty());
+    assert_eq!(
+        profile.enabled_payment_rails,
+        [] as [std::string::String; 0]
+    );
 }
 
 #[test]
@@ -769,10 +772,10 @@ fn sea_regional_presets_cover_all_six_phase_two_markets() {
         let preset = regional_preset_for_country(code)
             .unwrap_or_else(|| panic!("preset for {code} must exist"));
         assert_eq!(preset.country_code, code);
-        assert!(!preset.currency.is_empty());
-        assert!(!preset.default_locale.is_empty());
-        assert!(!preset.default_timezone.is_empty());
-        assert!(!preset.tax_regime.is_empty());
+        assert_ne!(preset.currency, "");
+        assert_ne!(preset.default_locale, "");
+        assert_ne!(preset.default_timezone, "");
+        assert_ne!(preset.tax_regime, "");
     }
 }
 

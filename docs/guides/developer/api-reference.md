@@ -235,12 +235,11 @@ and 70 references, so they are live code documented at the wrong layer, not dead
 - **`get_own_avatar_scoped`** [D+T] — Read the SESSION user's own avatar hash, or null when none is set.
 - **`set_avatar_scoped`** [D+T] — Set `user_id`'s avatar from the image at `source_path`.
 
-### `commands::branding` (7)
+### `commands::branding` (6)
 
 - **`get_brand_settings`** [D+T] — Load all brand settings at once.
 - **`get_brand_settings_scoped`** [D+T] — Load all brand settings resolved from a session token. ADR #7.
-- **`pick_logo_file`** [D] — Open a native file picker filtered to image files and return the
-- **`pick_logo_file_scoped`** [D] — Session-scoped variant of [`pick_logo_file`].
+- **`pick_logo_file_scoped`** [D] — Open a native file picker filtered to image files and return the picked path (SETTINGS_EDIT).
 - **`set_brand_logo_path_scoped`** [D+T] — Set the brand logo path (scoped — two-phase db access).
 - **`set_brand_primary_colour_scoped`** [D+T] — Scoped variant of `set_brand_primary_colour` (ADR #7).
 - **`set_brand_store_name_scoped`** [D+T] — Scoped variant of `set_brand_store_name` (ADR #7).
@@ -259,11 +258,10 @@ and 70 references, so they are live code documented at the wrong layer, not dead
 - **`lookup_bundle_by_sku_scoped`** [D+T] — Scoped variant of `lookup_bundle_by_sku` (ADR #7).
 - **`update_bundle_scoped`** [D+T] — Scoped variant of `update_bundle` (ADR #7).
 
-### `commands::categories` (5)
+### `commands::categories` (4)
 
 - **`create_category_scoped`** [D+T] — Create category in the store resolved from a session token (CAT-01).
 - **`delete_category_scoped`** [D+T] — Delete a category in the store resolved from a session token (CAT-01/02).
-- **`list_categories`** [T] — Fetch all categories, ordered by name.
 - **`list_categories_scoped`** [D+T] — Fetch all categories for the store resolved from a session token. ADR #7.
 - **`update_category_scoped`** [D+T] — Update a category in the store resolved from a session token (CAT-01).
 
@@ -300,12 +298,11 @@ and 70 references, so they are live code documented at the wrong layer, not dead
 - **`restore_prepare`** [D] — Request a restore of the named candidate on the next boot (gated).
 - **`restore_status`** [D] — Report whether a restore request is pending beside the live database.
 
-### `commands::edc` (11)
+### `commands::edc` (10)
 
 - **`edc_refund`** [D+T] — Refund a previously captured card transaction.
 - **`edc_sale`** [D+T] — Process a card-present sale (authorize + capture in one call).
-- **`edc_terminal_status`** [D] — Query the EDC terminal's current status.
-- **`edc_terminal_status_scoped`** [D+T] — Session-scoped variant of [`edc_terminal_status`].
+- **`edc_terminal_status_scoped`** [D+T] — Query the EDC terminal's current status (session-scoped).
 - **`edc_void`** [D+T] — Void a pending authorisation before capture.
 
 - **`create_edc_terminal_scoped`** [D+T] — Create a new card-payment terminal (session-scoped).
@@ -315,10 +312,9 @@ and 70 references, so they are live code documented at the wrong layer, not dead
 - **`edc_inquiry`** [D+T] — Query or reconcile transaction status by invoice reference.
 - **`edc_settle`** [D+T] — Perform batch settlement on the EDC terminal.
 
-### `commands::email` (4)
+### `commands::email` (3)
 
-- **`get_report_schedule`** [D] — Get the current report schedule configuration.
-- **`get_report_schedule_scoped`** [D] — Session-scoped variant of [`get_report_schedule`].
+- **`get_report_schedule_scoped`** [D] — Get the current report schedule configuration (session-scoped).
 - **`save_report_schedule`** [D] — Save the report schedule configuration.
 - **`send_test_report`** [D] — Send a test report email using the currently configured SMTP
 
@@ -487,6 +483,12 @@ Statutory number series and fiscal schemes, per legal entity. Desktop and tablet
 - **`get_kds_routing_rules_scoped`** [D+T] — List the KDS routing rules of the session's restaurant, highest priority first (lower number wins).
 - **`save_kds_routing_rules_scoped`** [D+T] — Replace the complete KDS routing rule set of the session's restaurant.
 
+### `commands::lan_peers` (3)
+
+- **`approve_lan_peer_scoped`** [D] — Approve one pending LAN peer into the pin list (takes effect on the next desktop start; settings:edit).
+- **`list_pending_lan_peers_scoped`** [D] — List LAN peers pending pin approval, expired entries pruned (settings:edit).
+- **`reject_lan_peer_scoped`** [D] — Reject one pending LAN peer, dropping its enrolment entry (settings:edit).
+
 ### `commands::legal_entities` (4)
 
 > Added 08-09-26. Every command in this module was registered and
@@ -500,7 +502,7 @@ A legal entity is the contracting body an organization registers; tenants hang o
 - **`list_legal_entities_scoped`** [D+T] — List Legal Entities for the authenticated Organization/Tenant.
 - **`update_legal_entity_scoped`** [D+T] — Update a Legal Entity for the authenticated Organization/Tenant.
 
-### `commands::license` (17)
+### `commands::license` (14)
 
 - **`activate_license`** [D] — Activates a license key for the given email, phone, and machine ID.
 - **`check_license_status`** [D+T] — Checks the license status against the PocketBase license server.
@@ -511,12 +513,9 @@ A legal entity is the contracting body an organization registers; tenants hang o
 - **`get_license_status_scoped`** [D] — Session-scoped variant of [`get_license_status`].
 - **`get_machine_id`** [D] — Retrieves the unique hardware identifier for this installation.
 - **`get_machine_id_scoped`** [D] — Session-scoped variant of [`get_machine_id`].
-- **`pause_subscription`** [D] — Pause the current subscription for 1–3 months.
-- **`pause_subscription_scoped`** [D] — Session-scoped variant of [`pause_subscription`].
-- **`renew_license`** [D] — Renews an existing license subscription with a new license key.
-- **`renew_license_scoped`** [D] — Session-scoped variant of [`renew_license`].
-- **`resume_subscription`** [D] — Resume a paused subscription.
-- **`resume_subscription_scoped`** [D] — Session-scoped variant of [`resume_subscription`].
+- **`pause_subscription_scoped`** [D] — Pause the current subscription for 1–3 months (session-scoped).
+- **`renew_license_scoped`** [D] — Renew an existing license subscription with a new license key (session-scoped).
+- **`resume_subscription_scoped`** [D] — Resume a paused subscription (session-scoped).
 - **`test_auth_connection`** [D] — Ping the license server's `/api/health` endpoint to verify reachability.
 - **`test_auth_connection_scoped`** [D] — Session-scoped variant of [`test_auth_connection`].
 
@@ -749,28 +748,24 @@ compiled cold-boot market profile.
 - **`get_voided_sales_summary_scoped`** [D+T] — Get voided-sale totals for the session's store.
 - **`get_weekly_revenue_scoped`** [D+T] — Get weekly revenue for the session's store.
 
-### `commands::scale` (3)
+### `commands::scale` (2)
 
 - **`list_scale_devices_scoped`** [D+T] — List scale devices (scoped).
-- **`read_scale_weight`** [T] — Read the current weight from the registered weight scale.
-- **`read_scale_weight_scoped`** [D+T] — Read scale weight (scoped).
+- **`read_scale_weight_scoped`** [D+T] — Read the current weight from the registered weight scale (scoped).
 
-### `commands::security` (3)
+### `commands::security` (2)
 
-- **`get_key_rotation_info`** [D] — Get the current key rotation status (key age, creation timestamp).
-- **`get_key_rotation_info_scoped`** [D] — Session-scoped variant of [`get_key_rotation_info`].
+- **`get_key_rotation_info_scoped`** [D] — Get the current key rotation status (key age, creation timestamp; session-scoped).
 - **`rotate_encryption_key_scoped`** [D] — Session-scoped variant of [`rotate_encryption_key`].
 
-### `commands::settings` (20)
+### `commands::settings` (18)
 
 - **`gateway_status`** [D+T] — Report which payment gateways have credentials configured.
 - **`get_credit_settings_scoped`** [D+T] — Scoped variant of `get_credit_settings` (ADR #7).
 - **`get_deployment_info`** [D+T] — Read-only deployment metadata for the signed-in operator. Authenticates the session and checks `settings:read` inline (category 2 unscoped command).
-- **`get_hardware_settings`** [T] — Get hardware settings for the current terminal from the DB.
 - **`get_hardware_settings_scoped`** [D+T] — Get hardware settings (scoped — multi-phase with session validation).
 - **`get_receipt_settings_scoped`** [D+T] — Get receipt settings resolved from a session token. ADR #7.
-- **`get_setting`** [D+T] — Read a single setting value by key.
-- **`get_setting_scoped`** [D+T] — Scoped variant of `get_setting` (ADR #7).
+- **`get_setting_scoped`** [D+T] — Read a single setting value by key, resolved from a session token (ADR #7).
 - **`get_store_settings_scoped`** [D+T] — Get store settings resolved from a session token. ADR #7.
 - **`get_user_preferences_scoped`** [D+T] — Get user preferences resolved from a session token. ADR #7.
 - **`list_credit_sales_scoped`** [D+T] — List credit sales for the store resolved from a session token. ADR #7.

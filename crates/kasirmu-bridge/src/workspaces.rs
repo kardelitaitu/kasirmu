@@ -480,6 +480,15 @@ pub async fn create_workspace_instance_scoped(
     // the store connection.
     ctx.require_session_permission(&session, permissions::STAFF_UPDATE)
         .await?;
+    // The row is written into the SESSION store's database, so a
+    // caller-supplied store_id naming any other store would mislabel
+    // the instance (and charge another store's quota). The session
+    // store is the only store this door may create in.
+    if req.store_id != session.store_id {
+        return Err(BridgeError::PermissionDenied(
+            "workspace instance store_id must match the session store".into(),
+        ));
+    }
 
     // ADR #5: Load subscription from the GLOBAL database first.
     // Also validates the system clock has not been rolled back.
@@ -624,6 +633,31 @@ pub fn remediation_target(
     Ok(id.to_string())
 }
 
+/// Authorize a remediation target store against the caller's assignment.
+///
+/// `require_session_permission` evaluates the SESSION store; an explicit
+/// cross-store target must ALSO sit inside the caller's branch scope, or
+/// a branch-scoped `workspaces:switch` holder could suspend/recover
+/// another branch's registers. Global assignments and legacy users
+/// without an assignment row stay unrestricted (the scoped checker's
+/// documented carve-outs), which keeps the owner-facing cross-store
+/// remediation card working.
+async fn authorize_remediation_target(
+    ctx: &BridgeCtx<'_>,
+    session: &kasirmu_core::session::SessionContext,
+    target: &str,
+) -> Result<(), BridgeError> {
+    let global_db = ctx.lock_global().await;
+    let global_store = Store::new(&global_db);
+    ctx.require_user_permission_scoped(
+        &global_store,
+        &session.user_id,
+        permissions::WORKSPACES_SWITCH,
+        Some(target),
+        Some(&session.type_key),
+    )
+}
+
 /// Recover `QuotaSuspended` workspace instances after a tier upgrade. ADR #5 Phase 3b.
 ///
 /// Iterates the target store's database, restores suspended instances up to
@@ -647,6 +681,7 @@ pub async fn recover_workspace_instances_scoped(
         let global_db: tokio::sync::MutexGuard<'_, rusqlite::Connection> = ctx.lock_global().await;
         remediation_target(&global_db, &session.store_id, store_id)?
     };
+    authorize_remediation_target(ctx, &session, &target).await?;
 
     // Load subscription from the GLOBAL database.
     let sub = {
@@ -698,6 +733,7 @@ pub async fn suspend_surplus_workspace_instances_scoped(
         let global_db: tokio::sync::MutexGuard<'_, rusqlite::Connection> = ctx.lock_global().await;
         remediation_target(&global_db, &session.store_id, store_id)?
     };
+    authorize_remediation_target(ctx, &session, &target).await?;
 
     // Load subscription from the GLOBAL database.
     let sub = {
@@ -750,6 +786,29 @@ pub async fn list_workspace_screens_scoped(
         .collect())
 }
 
+/// Staff-reach gate for a caller-supplied target user (argument-trust
+/// residual): workspace-instance membership is staff administration, so
+/// the target must sit inside the caller's staff reach — the same
+/// `caller_staff_reach` verdict the staff doors enforce. Org-global
+/// Owner/Admin callers are unrestricted; a caller with no assignment
+/// row is refused fail-closed (the backfill migration gives every real
+/// user a row).
+async fn authorize_workspace_target_user(
+    ctx: &BridgeCtx<'_>,
+    session: &kasirmu_core::session::SessionContext,
+    target_user_id: &str,
+) -> Result<(), BridgeError> {
+    let global = ctx.lock_global().await;
+    let store = Store::new(&global);
+    let reach = crate::staff::caller_staff_reach(&store, &session.user_id)?;
+    if !crate::staff::staff_within_reach(&store, &reach, target_user_id)? {
+        return Err(BridgeError::PermissionDenied(
+            "target user is outside your staff scope".into(),
+        ));
+    }
+    Ok(())
+}
+
 /// Replace all instance assignments for a user. Caller permission from session. ADR #7.
 pub async fn set_user_workspace_instances_scoped(
     ctx: &BridgeCtx<'_>,
@@ -761,6 +820,7 @@ pub async fn set_user_workspace_instances_scoped(
     let session = ctx.resolve_session(session_token)?;
     ctx.require_session_permission(&session, permissions::STAFF_UPDATE)
         .await?;
+    authorize_workspace_target_user(ctx, &session, &user_id).await?;
     // A default outside the assigned set would silently leave the user
     // with no default at all; refuse it by name before touching any row.
     if let Some(default_id) = &default_instance_id
@@ -820,6 +880,7 @@ pub async fn get_user_workspace_instances_scoped(
     let session = ctx.resolve_session(session_token)?;
     ctx.require_session_permission(&session, permissions::STAFF_READ)
         .await?;
+    authorize_workspace_target_user(ctx, &session, &user_id).await?;
     let conn = ctx
         .db_manager
         .open_store(&session.store_id)

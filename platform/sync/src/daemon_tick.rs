@@ -294,6 +294,13 @@ async fn push_retry_after_auth_refresh(
 /// than the exact host, and cross-domain moves are refused either way.
 fn registrable_domain(host: &str) -> String {
     let host = host.trim_end_matches('.').to_ascii_lowercase();
+    // Every loopback spelling names the same machine, so they share
+    // one domain: without this, the loopback-pair exception below
+    // could never fire for a 127.0.0.1 <-> localhost move, which the
+    // domain check refused as cross-domain first.
+    if is_loopback_host(&host) {
+        return "localhost".to_owned();
+    }
     if host.parse::<std::net::IpAddr>().is_ok() || !host.contains('.') {
         return host;
     }

@@ -411,7 +411,15 @@ impl Store<'_> {
         // the grand total summed across currencies is meaningless.
         let mut totals: std::collections::HashMap<String, i64> = std::collections::HashMap::new();
         for row in &rows {
-            *totals.entry(row.currency.clone()).or_insert(0) += row.total_minor;
+            // MONEY-BOUNDS: checked — category rows can each fit i64
+            // while the per-currency grand total does not.
+            let total = totals.entry(row.currency.clone()).or_insert(0);
+            *total = total
+                .checked_add(row.total_minor)
+                .ok_or_else(|| CoreError::Validation {
+                    field: "total_minor",
+                    message: "category breakdown total overflow".into(),
+                })?;
         }
         for row in &mut rows {
             let grand = totals.get(&row.currency).copied().unwrap_or(0);

@@ -9,6 +9,9 @@ use tauri::State;
 use tauri::command;
 
 use kasirmu_core::Settings;
+use kasirmu_core::permissions;
+
+use crate::commands::authz::require_permission_for_session;
 
 use crate::error::AppError;
 use crate::state::AppState;
@@ -82,6 +85,8 @@ pub async fn get_brand_settings_scoped(
     session_token: String,
     state: State<'_, AppState>,
 ) -> Result<BrandSettingsDto, AppError> {
+    let session = state.resolve_session(&session_token)?;
+    require_permission_for_session(&state, &session, permissions::SETTINGS_READ).await?;
     let (_session, conn_arc) = state.resolve_scope(&session_token)?;
     let db_guard = conn_arc
         .lock()
@@ -103,6 +108,8 @@ pub async fn set_brand_primary_colour_scoped(
     colour: String,
     state: State<'_, AppState>,
 ) -> Result<(), AppError> {
+    let session = state.resolve_session(&session_token)?;
+    require_permission_for_session(&state, &session, permissions::SETTINGS_EDIT).await?;
     let (_session, conn_arc) = state.resolve_scope(&session_token)?;
     let db_guard = conn_arc
         .lock()
@@ -120,6 +127,8 @@ pub async fn set_brand_logo_path_scoped(
     path: String,
     state: State<'_, AppState>,
 ) -> Result<(), AppError> {
+    let session = state.resolve_session(&session_token)?;
+    require_permission_for_session(&state, &session, permissions::SETTINGS_EDIT).await?;
     let (_session, conn_arc) = state.resolve_scope(&session_token)?;
 
     // BR-S2: this shell used to persist the caller's string verbatim, so the H-3
@@ -160,6 +169,8 @@ pub async fn set_brand_store_name_scoped(
     name: String,
     state: State<'_, AppState>,
 ) -> Result<(), AppError> {
+    let session = state.resolve_session(&session_token)?;
+    require_permission_for_session(&state, &session, permissions::SETTINGS_EDIT).await?;
     let (_session, conn_arc) = state.resolve_scope(&session_token)?;
     let db_guard = conn_arc
         .lock()

@@ -276,8 +276,7 @@ fn unique_entities(items: &[DetectionInput<'_>]) -> Vec<(String, String)> {
 /// The state a push is compared against for one key (absent ⇒ unseen entity).
 fn state_of(plan: &Plan, key: &(String, String)) -> StoredState {
     plan.get(key)
-        .map(|step| step.state.clone())
-        .unwrap_or((None, None))
+        .map_or((None, None), |step| step.state.clone())
 }
 
 /// Parse a stored vector column exactly as the single-item form does:

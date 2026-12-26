@@ -969,3 +969,167 @@ describe('SettingsNavTree (flat IA)', () => {
     });
   });
 });
+
+// ── Coverage ceiling, measured (2026-12-26) ──────────────────────
+// SettingsNavTree.tsx is at 226/230 statements, 60/60 functions, 180/202
+// branches over this file plus SettingsPage.test.tsx. The four statements left
+// are unreachable by construction, not by omission:
+//   :353  the localStorage.removeItem arm of debouncedPersist's run() — the
+//         only caller passes String(sidebarCollapsed), never null.
+//   :559  highlightLabel's !q early return — it is only called from a branch
+//         that already required a non-empty query.
+//   :580  the substring fallback highlight — needs a label that CONTAINS the
+//         query while Fuse reported no 'label' match; every label the index
+//         holds produces one whenever it contains the query.
+//   :670  the !nextKey guard after the modular index — flatKeys is non-empty
+//         and idx is a valid member, so next is always in range.
+// ─────────────────────────────────────────────────────────────────
+// ── Chrome seams: the three interactive surfaces the reading tests never
+//    drove — the resize separator's drag, the keyboard-hint popover, and a
+//    pinned row's own click. Kept in this file (not a sibling) because the
+//    harness above already resolves every label from the real bundles.
+describe('SettingsNavTree — chrome seams (resize drag, shortcut hints, pinned rows)', () => {
+  beforeEach(() => {
+    localStorage.clear();
+    vi.clearAllMocks();
+    fluentState.locale = 'en';
+  });
+
+  it('opens the keyboard-hint popover from its toggle and dismisses it on an outside press', async () => {
+    const user = userEvent.setup();
+    render(<SettingsNavTree {...defaultProps} />);
+
+    const toggle = screen.getByRole('button', { name: ftlResolve(settingsFtl, 'settings-shortcut-btn-aria') });
+    await user.click(toggle);
+
+    const popover = screen.getByRole('tooltip');
+    expect(popover.classList.contains('settings-shortcuts-popover')).toBe(true);
+    expect(popover.textContent).toContain(ftlResolve(settingsFtl, 'settings-shortcuts-title'));
+
+    // One row per hint, each with its keycaps and the bundle-resolved sentence.
+    const rows = Array.from(popover.querySelectorAll('.settings-shortcuts-row'));
+    expect(rows).toHaveLength(3);
+    const rowText = rows.map((r) => r.textContent ?? '');
+    expect(rowText[0]).toContain('↑');
+    expect(rowText[0]).toContain('↓');
+    expect(rowText[0]).toContain(ftlResolve(settingsFtl, 'settings-shortcuts-desc-navigate'));
+    expect(rowText[1]).toContain('Home');
+    expect(rowText[1]).toContain('End');
+    expect(rowText[1]).toContain(ftlResolve(settingsFtl, 'settings-shortcuts-desc-firstlast'));
+    expect(rowText[2]).toContain('Esc');
+    expect(rowText[2]).toContain(ftlResolve(settingsFtl, 'settings-shortcuts-desc-close'));
+
+    // A press INSIDE the popover is not "outside": the hints stay up.
+    fireEvent.mouseDown(popover.querySelector('.settings-shortcuts-title')!);
+    expect(screen.getByRole('tooltip')).toBeInTheDocument();
+
+    // A press anywhere else dismisses them.
+    fireEvent.mouseDown(document.body);
+    expect(screen.queryByRole('tooltip')).toBeNull();
+
+    // And the toggle itself still closes them when they are open.
+    await user.click(toggle);
+    expect(screen.getByRole('tooltip')).toBeInTheDocument();
+    await user.click(toggle);
+    expect(screen.queryByRole('tooltip')).toBeNull();
+  });
+
+  it('resizes the sidebar by dragging the separator and persists the released width', () => {
+    render(<SettingsNavTree {...defaultProps} />);
+
+    const sidebar = screen.getByTestId('settings-sidebar') as HTMLElement;
+    const separator = screen.getByRole('separator');
+    expect(separator.getAttribute('aria-valuenow')).toBe('250');
+    expect(sidebar.style.width).toBe('');
+
+    // Drag right 60px from the 250px default.
+    fireEvent.mouseDown(separator, { clientX: 300 });
+    fireEvent.mouseMove(document, { clientX: 360 });
+    expect(separator.getAttribute('aria-valuenow')).toBe('310');
+    expect(sidebar.style.width).toBe('310px');
+
+    // Past the 400px maximum the geometry clamps.
+    fireEvent.mouseMove(document, { clientX: 5000 });
+    expect(separator.getAttribute('aria-valuenow')).toBe('400');
+
+    // Nothing is written until the button comes up.
+    expect(localStorage.getItem('settings-sidebar-width')).toBeNull();
+    fireEvent.mouseUp(document);
+    expect(localStorage.getItem('settings-sidebar-width')).toBe('400');
+
+    // After release the drag is over: later pointer travel changes nothing.
+    fireEvent.mouseMove(document, { clientX: 100 });
+    expect(separator.getAttribute('aria-valuenow')).toBe('400');
+  });
+
+  it('ignores travel after the first release when a drag starts twice', () => {
+    render(<SettingsNavTree {...defaultProps} />);
+
+    const separator = screen.getByRole('separator');
+    // Two presses without travel in between: the first mouseup releases the
+    // drag at the width it started from and writes that width.
+    fireEvent.mouseDown(separator, { clientX: 300 });
+    fireEvent.mouseDown(separator, { clientX: 300 });
+    fireEvent.mouseUp(document);
+    expect(localStorage.getItem('settings-sidebar-width')).toBe('250');
+
+    // The listener the second press registered is still attached, but the drag
+    // is over: it must not resize, and its own mouseup must not write again.
+    fireEvent.mouseMove(document, { clientX: 400 });
+    expect(separator.getAttribute('aria-valuenow')).toBe('250');
+    fireEvent.mouseUp(document);
+    expect(localStorage.getItem('settings-sidebar-width')).toBe('250');
+  });
+
+  it('a drag still in flight when the sidebar unmounts cannot resize it', () => {
+    const { unmount } = render(<SettingsNavTree {...defaultProps} />);
+    const separator = screen.getByRole('separator');
+
+    fireEvent.mouseDown(separator, { clientX: 300 });
+    // The sidebar goes away mid-drag (route change, drawer close): the unmount
+    // cleanup clears the drag flag, so the still-attached listener is inert.
+    unmount();
+    expect(() => fireEvent.mouseMove(document, { clientX: 380 })).not.toThrow();
+    // Releasing afterwards finishes the cleanup it started.
+    expect(() => fireEvent.mouseUp(document)).not.toThrow();
+  });
+
+  it('navigates from a pinned row and records the pin list in localStorage', () => {
+    const onNavigate = vi.fn();
+    render(<SettingsNavTree {...defaultProps} onNavigate={onNavigate} />);
+
+    const firstPin = document.querySelector<HTMLButtonElement>('.settings-nav-pin-btn');
+    expect(firstPin).toBeTruthy();
+    fireEvent.click(firstPin!);
+
+    const pinnedGroup = document.querySelector<HTMLElement>('.settings-sidebar-pinned');
+    expect(pinnedGroup).toBeTruthy();
+    expect(pinnedGroup!.getAttribute('role')).toBe('list');
+    expect(localStorage.getItem('settings-pinned-sections')).toBe(JSON.stringify([NAV_ITEMS[0]!.key]));
+
+    // The pinned copy of the row navigates exactly like the main-list copy.
+    const pinnedRow = within(pinnedGroup!).getByRole('button', { name: labelOf(NAV_ITEMS[0]!.key) });
+    fireEvent.click(pinnedRow);
+    expect(onNavigate).toHaveBeenCalledWith(NAV_ITEMS[0]!.key);
+  });
+
+  it('keeps the arrow shortcuts off controls that live outside the sidebar', () => {
+    const onNavigate = vi.fn();
+    render(<SettingsNavTree {...defaultProps} onNavigate={onNavigate} />);
+
+    const outside = document.createElement('button');
+    outside.textContent = 'detail pane control';
+    document.body.appendChild(outside);
+    try {
+      // A control in the detail pane keeps its own arrow keys.
+      fireKey('ArrowDown', outside);
+      expect(onNavigate).not.toHaveBeenCalled();
+
+      // From the sidebar itself the flat order still cycles.
+      fireKey('ArrowDown', screen.getByTestId('settings-sidebar'));
+      expect(onNavigate).toHaveBeenCalledWith(NAV_ITEMS[1]!.key);
+    } finally {
+      outside.remove();
+    }
+  });
+});

@@ -42,7 +42,7 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 
 use crate::error::PluginError;
-use crate::manifest::{Permission, permission_from_str};
+use crate::manifest::{Permission, permission_from_str, read_sidecar_bounded};
 
 /// File name of the operator grant store, resolved inside the plugins dir.
 pub const GRANTS_FILE_NAME: &str = "plugin-grants.json";
@@ -141,18 +141,17 @@ pub fn ungranted(declared: &[Permission], granted: &[Permission]) -> Vec<Permiss
 pub fn load(plugins_dir: &Path) -> Result<PluginGrants, PluginError> {
     let path = PluginGrants::path_in(plugins_dir);
 
-    let content = match std::fs::read_to_string(&path) {
-        Ok(content) => content,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(PluginGrants::empty());
-        }
-        Err(e) => {
-            return Err(PluginError::Manifest(format!(
-                "cannot read plugin grants file {}: {e}",
-                path.display()
-            )));
-        }
-    };
+    // Absent is legitimate (no grants recorded); present is read bounded.
+    if !path.exists() {
+        return Ok(PluginGrants::empty());
+    }
+    let content = read_sidecar_bounded(&path, "plugin grants file").map_err(|e| match e {
+        PluginError::Manifest(msg) => PluginError::Manifest(msg.replace(
+            &format!("plugin grants file {:?}", path),
+            &format!("plugin grants file {}", path.display()),
+        )),
+        other => other,
+    })?;
 
     let file: GrantsFile = serde_json::from_str(&content).map_err(|e| {
         PluginError::Manifest(format!(
@@ -172,8 +171,23 @@ pub fn load(plugins_dir: &Path) -> Result<PluginGrants, PluginError> {
         )));
     }
 
+    if file.grants.len() > 1024 {
+        return Err(PluginError::Manifest(format!(
+            "plugin grants file {} grants {} plugins, which exceeds the maximum of 1024",
+            path.display(),
+            file.grants.len()
+        )));
+    }
     let mut grants = HashMap::with_capacity(file.grants.len());
     for (plugin_id, names) in file.grants {
+        if names.len() > 64 {
+            return Err(PluginError::Manifest(format!(
+                "plugin grants file {} grants {} permissions to plugin {plugin_id:?}, \
+                 which exceeds the maximum of 64",
+                path.display(),
+                names.len()
+            )));
+        }
         let mut perms = Vec::with_capacity(names.len());
         for name in &names {
             match permission_from_str(name) {

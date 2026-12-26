@@ -2242,7 +2242,7 @@ dependencies = [
 
 [[package]]
 name = "foundation"
-version = "0.0.43"
+version = "0.0.44"
 dependencies = [
  "anyhow",
  "chrono",
@@ -3494,7 +3494,7 @@ dependencies = [
 
 [[package]]
 name = "kasirmu-api"
-version = "0.0.43"
+version = "0.0.44"
 dependencies = [
  "axum",
  "chrono",
@@ -3503,6 +3503,8 @@ dependencies = [
  "hex",
  "hmac 0.13.0",
  "http-body-util",
+ "hyper",
+ "hyper-util",
  "jsonwebtoken",
  "kasirmu-core",
  "kasirmu-test-support",
@@ -3523,9 +3525,10 @@ dependencies = [
 
 [[package]]
 name = "kasirmu-app"
-version = "0.0.43"
+version = "0.0.44"
 dependencies = [
  "anyhow",
+ "argon2",
  "chrono",
  "foundation",
  "hex",
@@ -3587,7 +3590,7 @@ dependencies = [
 
 [[package]]
 name = "kasirmu-bridge"
-version = "0.0.43"
+version = "0.0.44"
 dependencies = [
  "chrono",
  "foundation",
@@ -3597,6 +3600,7 @@ dependencies = [
  "kasirmu-core",
  "kasirmu-crypto",
  "kasirmu-hal",
+ "kasirmu-lan",
  "kasirmu-lua",
  "kasirmu-plugin",
  "kasirmu-reporting",
@@ -3625,7 +3629,7 @@ dependencies = [
 
 [[package]]
 name = "kasirmu-cli"
-version = "0.0.43"
+version = "0.0.44"
 dependencies = [
  "anyhow",
  "argon2",
@@ -3651,7 +3655,7 @@ dependencies = [
 
 [[package]]
 name = "kasirmu-cloud"
-version = "0.0.43"
+version = "0.0.44"
 dependencies = [
  "axum",
  "bytes",
@@ -3694,7 +3698,7 @@ dependencies = [
 
 [[package]]
 name = "kasirmu-core"
-version = "0.0.43"
+version = "0.0.44"
 dependencies = [
  "aead",
  "aes-gcm",
@@ -3733,7 +3737,7 @@ dependencies = [
 
 [[package]]
 name = "kasirmu-crypto"
-version = "0.0.43"
+version = "0.0.44"
 dependencies = [
  "aes-gcm",
  "base64 0.23.1",
@@ -3746,7 +3750,7 @@ dependencies = [
 
 [[package]]
 name = "kasirmu-export"
-version = "0.0.43"
+version = "0.0.44"
 dependencies = [
  "base64 0.23.1",
  "chrono",
@@ -3767,7 +3771,7 @@ dependencies = [
 
 [[package]]
 name = "kasirmu-hal"
-version = "0.0.43"
+version = "0.0.44"
 dependencies = [
  "async-trait",
  "hex",
@@ -3786,7 +3790,7 @@ dependencies = [
 
 [[package]]
 name = "kasirmu-lan"
-version = "0.0.43"
+version = "0.0.44"
 dependencies = [
  "anyhow",
  "argon2",
@@ -3805,7 +3809,7 @@ dependencies = [
 
 [[package]]
 name = "kasirmu-license"
-version = "0.0.43"
+version = "0.0.44"
 dependencies = [
  "base64 0.23.1",
  "hex",
@@ -3824,7 +3828,7 @@ dependencies = [
 
 [[package]]
 name = "kasirmu-local-api"
-version = "0.0.43"
+version = "0.0.44"
 dependencies = [
  "axum",
  "chrono",
@@ -3845,7 +3849,7 @@ dependencies = [
 
 [[package]]
 name = "kasirmu-logging"
-version = "0.0.43"
+version = "0.0.44"
 dependencies = [
  "chrono",
  "filetime",
@@ -3859,7 +3863,7 @@ dependencies = [
 
 [[package]]
 name = "kasirmu-lua"
-version = "0.0.43"
+version = "0.0.44"
 dependencies = [
  "mlua",
  "serde",
@@ -3870,7 +3874,7 @@ dependencies = [
 
 [[package]]
 name = "kasirmu-media"
-version = "0.0.43"
+version = "0.0.44"
 dependencies = [
  "async-trait",
  "image",
@@ -3881,7 +3885,7 @@ dependencies = [
 
 [[package]]
 name = "kasirmu-mobile"
-version = "0.0.43"
+version = "0.0.44"
 dependencies = [
  "anyhow",
  "chrono",
@@ -3936,7 +3940,7 @@ dependencies = [
 
 [[package]]
 name = "kasirmu-notification"
-version = "0.0.43"
+version = "0.0.44"
 dependencies = [
  "async-trait",
  "foundation",
@@ -3957,7 +3961,7 @@ dependencies = [
 
 [[package]]
 name = "kasirmu-payment"
-version = "0.0.43"
+version = "0.0.44"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -3979,7 +3983,7 @@ dependencies = [
 
 [[package]]
 name = "kasirmu-plugin"
-version = "0.0.43"
+version = "0.0.44"
 dependencies = [
  "base64 0.23.1",
  "chrono",
@@ -4005,7 +4009,7 @@ dependencies = [
 
 [[package]]
 name = "kasirmu-reporting"
-version = "0.0.43"
+version = "0.0.44"
 dependencies = [
  "chrono",
  "kasirmu-core",
@@ -4018,7 +4022,7 @@ dependencies = [
 
 [[package]]
 name = "kasirmu-security"
-version = "0.0.43"
+version = "0.0.44"
 dependencies = [
  "chrono",
  "hex",
@@ -4032,6 +4036,7 @@ dependencies = [
  "specta",
  "thiserror 2.0.24",
  "tokio",
+ "tracing",
  "uuid",
  "windows-sys 0.101.0",
  "zbus",
@@ -4040,7 +4045,7 @@ dependencies = [
 
 [[package]]
 name = "kasirmu-test-support"
-version = "0.0.43"
+version = "0.0.44"
 dependencies = [
  "tempfile",
  "uuid",
@@ -4483,7 +4488,7 @@ dependencies = [
 
 [[package]]
 name = "modules-crm"
-version = "0.0.43"
+version = "0.0.44"
 dependencies = [
  "anyhow",
  "chrono",
@@ -4500,7 +4505,7 @@ dependencies = [
 
 [[package]]
 name = "modules-currency"
-version = "0.0.43"
+version = "0.0.44"
 dependencies = [
  "foundation",
  "kasirmu-core",
@@ -4517,7 +4522,7 @@ dependencies = [
 
 [[package]]
 name = "modules-giftcards"
-version = "0.0.43"
+version = "0.0.44"
 dependencies = [
  "anyhow",
  "foundation",
@@ -4530,7 +4535,7 @@ dependencies = [
 
 [[package]]
 name = "modules-inventory"
-version = "0.0.43"
+version = "0.0.44"
 dependencies = [
  "anyhow",
  "chrono",
@@ -4547,7 +4552,7 @@ dependencies = [
 
 [[package]]
 name = "modules-kitchen"
-version = "0.0.43"
+version = "0.0.44"
 dependencies = [
  "anyhow",
  "foundation",
@@ -4560,7 +4565,7 @@ dependencies = [
 
 [[package]]
 name = "modules-loyalty"
-version = "0.0.43"
+version = "0.0.44"
 dependencies = [
  "anyhow",
  "chrono",
@@ -4577,7 +4582,7 @@ dependencies = [
 
 [[package]]
 name = "modules-promotions"
-version = "0.0.43"
+version = "0.0.44"
 dependencies = [
  "anyhow",
  "foundation",
@@ -4590,7 +4595,7 @@ dependencies = [
 
 [[package]]
 name = "modules-purchasing"
-version = "0.0.43"
+version = "0.0.44"
 dependencies = [
  "anyhow",
  "foundation",
@@ -4603,7 +4608,7 @@ dependencies = [
 
 [[package]]
 name = "modules-reporting"
-version = "0.0.43"
+version = "0.0.44"
 dependencies = [
  "foundation",
  "platform-kernel",
@@ -4613,7 +4618,7 @@ dependencies = [
 
 [[package]]
 name = "modules-sales"
-version = "0.0.43"
+version = "0.0.44"
 dependencies = [
  "anyhow",
  "chrono",
@@ -4630,7 +4635,7 @@ dependencies = [
 
 [[package]]
 name = "modules-settings"
-version = "0.0.43"
+version = "0.0.44"
 dependencies = [
  "anyhow",
  "chrono",
@@ -4647,7 +4652,7 @@ dependencies = [
 
 [[package]]
 name = "modules-staff"
-version = "0.0.43"
+version = "0.0.44"
 dependencies = [
  "anyhow",
  "chrono",
@@ -4665,7 +4670,7 @@ dependencies = [
 
 [[package]]
 name = "modules-tax"
-version = "0.0.43"
+version = "0.0.44"
 dependencies = [
  "anyhow",
  "chrono",
@@ -4682,7 +4687,7 @@ dependencies = [
 
 [[package]]
 name = "modules-terminal"
-version = "0.0.43"
+version = "0.0.44"
 dependencies = [
  "anyhow",
  "chrono",
@@ -5581,7 +5586,7 @@ checksum = "19f132c84eca552bf34cab8ec81f1c1dcc229b811638f9d283dceabe58c5569e"
 
 [[package]]
 name = "platform-core"
-version = "0.0.43"
+version = "0.0.44"
 dependencies = [
  "argon2",
  "chrono",
@@ -5602,7 +5607,7 @@ dependencies = [
 
 [[package]]
 name = "platform-instance-guard"
-version = "0.0.43"
+version = "0.0.44"
 dependencies = [
  "libc",
  "serde",
@@ -5613,7 +5618,7 @@ dependencies = [
 
 [[package]]
 name = "platform-kernel"
-version = "0.0.43"
+version = "0.0.44"
 dependencies = [
  "anyhow",
  "foundation",
@@ -5626,7 +5631,7 @@ dependencies = [
 
 [[package]]
 name = "platform-startup"
-version = "0.0.43"
+version = "0.0.44"
 dependencies = [
  "anyhow",
  "chrono",
@@ -5664,7 +5669,7 @@ dependencies = [
 
 [[package]]
 name = "platform-sync"
-version = "0.0.43"
+version = "0.0.44"
 dependencies = [
  "axum",
  "chrono",
@@ -5681,6 +5686,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.11.0",
+ "specta",
  "thiserror 2.0.24",
  "tokio",
  "tokio-postgres",

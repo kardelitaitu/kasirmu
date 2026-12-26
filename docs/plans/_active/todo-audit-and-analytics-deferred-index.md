@@ -1930,8 +1930,31 @@ Gates manifest re-count 2026-12-26: 182 rows (section 39 said 179).
   same way in this sweep. Pilot-plan archive-as-earned still awaits
   maintainer ratification of the expanded scope or a successor plan.
 - Coverage: §50's brief (13 floored / 21 unfloored, bridge floor 63.5) is
-  overtaken — `scripts/coverage-floors.json` now carries 36 floor entries
-  including kasirmu-bridge at 83.1, kasirmu-cloud at 76.3 and
-  kasirmu-security at 90.0, with kasirmu-test-support exempt by tier
-  ruling and apps/cloud-server critical-tier pending canonical
-  measurement. Read §50 as the decision brief it was, not current state.
+  overtaken — `scripts/coverage-floors.json` now carries 38 floor entries
+  including kasirmu-bridge at 94.2 (ratcheted 2026-12-26, `1e1d4b14b`,
+  measured 96.21;
+  both Tauri shells floored the same day, kasirmu-app 13.2 /
+  kasirmu-mobile 41.4, `c3d1828b1`), kasirmu-cloud
+  at 88.1 (phase-4 ratchet `59b958af1`, measured 90.13; the same commit
+  raised kasirmu-core to 88.3, modules-inventory to 90.5 and
+  platform-sync to 88.5) and kasirmu-security at 90.0. Since `c335598c4`
+  every workspace package must carry a floor or an explicit `_exemptions`
+  entry (5 at HEAD: kasirmu-test-support by tier ruling plus the
+  giftcards/kitchen/promotions/purchasing lifecycle stubs), enforced by
+  `verify-coverage-floors.py` enumerating the Cargo workspace. Read §50 as the decision
+  brief it was, not current state.
+- Phase 0 baseline closed 2026-12-26 (the canonical run that was owed):
+  snapshot `847b991d3`, two sequential
+  `cargo llvm-cov nextest --workspace --all-features --ignore-run-fail`
+  runs with identical denominators 141414 lines: run1 117281 = 82.93%,
+  run2 117213 = 82.89% (regions 81.60% / 81.55%), 38 floors and the 43-package workspace-membership
+  guard (38 floored + 5 `_exemptions`) green; UI pair on snapshot
+  `67f5709eb`: 33259-33268/36564 lines = 90.96-90.98%, 34 area floors
+  green, suite 920 files green. Recorded in
+  `scripts/coverage-floors.json` (`_measured_workspace_2026_12_26`,
+  refreshed `_measured` / `_measured_ui`); plan archived earned as
+  `docs/plans/_done/done-plan-coverage-completeness.md`. Caveat: 15
+  tests failed at the Rust snapshot under nextest retries and
+  `--ignore-run-fail` (listed in the manifest block), and the branch
+  moved during measurement (Rust pinned to `847b991d3`, UI to
+  `67f5709eb`).

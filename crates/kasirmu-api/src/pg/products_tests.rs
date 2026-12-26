@@ -648,3 +648,80 @@ async fn pg_get_and_list_are_tenant_scoped_and_map_every_field() {
     drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     crate::pg::tests::drop_throwaway_db(&admin_pool, &db_name).await;
 }
+
+/// `image_refs` is a curated RLS table, but the GC's two lookups must see every
+/// tenant. The visibility probe is what stands between a FORCE-enforced role and
+/// a sweep that deletes a file another tenant still references, so it is pinned
+/// on both sides: a superuser connection reads `true`, and a plain role with
+/// FORCE RLS reads `false`.
+#[tokio::test]
+#[cfg_attr(not(feature = "pg-tests"), ignore)]
+async fn image_refs_globally_visible_tracks_bypass_and_force() {
+    let Some((pool, db_name, admin_pool)) = throwaway_or_skip("image_refs_visible").await else {
+        return;
+    };
+    let role = format!(
+        "oz_gc_probe_{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.subsec_nanos())
+            .unwrap_or(0)
+    );
+
+    let admin = admin_pool.get().await.unwrap();
+    admin
+        .execute(&format!("CREATE ROLE {role} NOLOGIN"), &[])
+        .await
+        .expect("create probe role");
+    // The table lives in the THROWAWAY database; admin_pool is connected
+    // to the base database, where image_refs does not exist.
+    let schema = pool.get().await.unwrap();
+    schema
+        .execute("ALTER TABLE image_refs ENABLE ROW LEVEL SECURITY", &[])
+        .await
+        .expect("enable RLS");
+    schema
+        .execute("ALTER TABLE image_refs FORCE ROW LEVEL SECURITY", &[])
+        .await
+        .expect("force RLS");
+
+    let trusted = image_refs_globally_visible(&pool.get().await.unwrap())
+        .await
+        .expect("probe as superuser");
+    assert!(trusted, "a superuser sees the whole table");
+
+    let probe = pool.get().await.unwrap();
+    probe
+        .execute(&format!("SET ROLE {role}"), &[])
+        .await
+        .expect("assume the probe role");
+    let enforced = image_refs_globally_visible(&probe)
+        .await
+        .expect("probe as the enforced role");
+    probe.execute("RESET ROLE", &[]).await.expect("reset role");
+
+    schema
+        .execute("ALTER TABLE image_refs NO FORCE ROW LEVEL SECURITY", &[])
+        .await
+        .expect("unforce RLS");
+    schema
+        .execute("ALTER TABLE image_refs DISABLE ROW LEVEL SECURITY", &[])
+        .await
+        .expect("disable RLS");
+    admin
+        .execute(&format!("DROP ROLE {role}"), &[])
+        .await
+        .expect("drop probe role");
+
+    assert!(
+        !enforced,
+        "a non-bypassing role under FORCE RLS must report itself untrusted: the GC \
+         would otherwise delete a file another tenant still references"
+    );
+
+    drop(probe);
+    drop(schema);
+    drop(admin);
+    drop(pool);
+    crate::pg::tests::drop_throwaway_db(&admin_pool, &db_name).await;
+}

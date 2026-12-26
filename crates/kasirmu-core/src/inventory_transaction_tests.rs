@@ -3,7 +3,7 @@ use super::*;
 #[test]
 fn inventory_transaction_id_constructors() {
     let s = InventoryTransactionId::new();
-    assert!(!s.as_str().is_empty());
+    assert_ne!(s.as_str(), "");
     let from_str = InventoryTransactionId::from("abc-123");
     assert_eq!(from_str.as_str(), "abc-123");
     let from_string = InventoryTransactionId::from(String::from("xyz-789"));
@@ -75,7 +75,7 @@ fn inventory_transaction_line_serde_roundtrip() {
 #[test]
 fn id_default_returns_new_uuid() {
     let id = InventoryTransactionId::default();
-    assert!(!id.as_str().is_empty());
+    assert_ne!(id.as_str(), "");
 }
 
 #[test]
@@ -249,7 +249,7 @@ fn transaction_empty_notes() {
         notes: String::new(),
         created_at: "2026-01-01T00:00:00Z".into(),
     };
-    assert!(tx.notes.is_empty());
+    assert_eq!(tx.notes, "");
 }
 
 #[test]

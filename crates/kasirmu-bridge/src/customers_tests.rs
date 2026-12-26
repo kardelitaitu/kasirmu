@@ -370,65 +370,29 @@ fn customer_dto_serialize() {
 }
 
 #[test]
-fn create_customer_args_deserialize_minimal() {
-    let json = r##"{"user_id":"u1","name":"Alice"}"##;
-    let args: CreateCustomerArgs = serde_json::from_str(json).unwrap();
-    assert_eq!(args.name, "Alice");
-    assert_eq!(args.email, None);
-    assert_eq!(args.notes, None);
-}
-
-#[test]
-fn create_customer_args_debug() {
-    let args = CreateCustomerArgs {
-        user_id: "u1".into(),
-        name: "Test".into(),
-        email: None,
-        phone: None,
-        notes: None,
-    };
-    let d = format!("{args:?}");
-    assert!(d.contains("Test"));
-}
-
-#[test]
-fn update_customer_args_deserialize() {
-    let json = r##"{"user_id":"u2","id":"c1","name":"Alice Updated"}"##;
-    let args: UpdateCustomerArgs = serde_json::from_str(json).unwrap();
-    assert_eq!(args.name, "Alice Updated");
-    assert_eq!(args.email, None);
-}
-
-#[test]
-fn update_customer_args_debug() {
-    let args = UpdateCustomerArgs {
-        user_id: "u2".into(),
-        id: "c1".into(),
-        name: "U".into(),
-        email: None,
-        phone: None,
-        notes: None,
-    };
-    let d = format!("{args:?}");
-    assert!(d.contains('U'));
-}
-
-#[test]
-fn delete_customer_args_deserialize() {
-    let json = r##"{"user_id":"u3","id":"c99"}"##;
-    let args: DeleteCustomerArgs = serde_json::from_str(json).unwrap();
-    assert_eq!(args.id, "c99");
-    assert_eq!(args.user_id, "u3");
-}
-
-#[test]
-fn delete_customer_args_debug() {
-    let args = DeleteCustomerArgs {
-        user_id: "u".into(),
-        id: "c".into(),
-    };
-    let d = format!("{args:?}");
-    assert!(d.contains('c'));
+fn no_global_customer_door_trusts_a_caller_named_user() {
+    // Wave5 IPC residuals: the five *_global operations authorized a
+    // caller-supplied user_id (list/get had no gate at all) and were
+    // reachable from nowhere — both shells register only the scoped
+    // doors, and no CLI/API crate depends on this bridge. They are
+    // deleted, not gated; this pin keeps a latent user_id-trusting door
+    // from regrowing beside the scoped surface.
+    let source = include_str!("customers.rs");
+    for door in [
+        "pub async fn list_global",
+        "pub async fn get_global",
+        "pub async fn create_global",
+        "pub async fn update_global",
+        "pub async fn delete_global",
+        "pub struct CreateCustomerArgs",
+        "pub struct UpdateCustomerArgs",
+        "pub struct DeleteCustomerArgs",
+    ] {
+        assert!(
+            !source.contains(door),
+            "{door} is back: customer authority must derive from the session"
+        );
+    }
 }
 
 #[test]
@@ -981,4 +945,515 @@ async fn delete_customer_scoped_manager_cannot_erase_transacted_customer() {
     delete_scoped(&state.ctx(), "owner-token", "cust-1")
         .await
         .unwrap();
+}
+
+// ── Slice 19a: customer doors' happy paths and refusal matrix ───────
+//
+// get/update happy paths, search pagination, history tier/sales
+// mapping, the plain-delete audit arm, direct gate helpers and the
+// poisoned-store-lock posture of every scoped door were unpinned.
+
+fn s19a_owner_state() -> TestBridge {
+    let conn = crate::testing::temp_conn();
+    seed_owner_user(&conn);
+    let state = TestBridge::new().with_conn(conn);
+    state.sessions().write().unwrap().insert(
+        "owner-token".into(),
+        SessionContext::new(
+            "user-owner".into(),
+            "role-owner".into(),
+            "terminal-1".into(),
+            "store-a".into(),
+            "instance-1".into(),
+            "pos".into(),
+            None,
+            0,
+        ),
+    );
+    state
+}
+
+fn s19a_lite_state() -> TestBridge {
+    // View-only: every write door and the delete door must deny,
+    // while reads pass the gate (and then hit the store).
+    let conn = crate::testing::temp_conn();
+    let store = Store::new(&conn);
+    store.seed_default_roles().unwrap();
+    conn.execute_batch(
+        "INSERT INTO roles (id, name, description, permissions, created_at, updated_at) VALUES
+            ('role-lite', 'Lite', 'Limited', '[\"customers:view\"]', '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');
+         INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at)
+         VALUES ('user-lite', 'lite', 'hash', 'Lite', 'role-lite', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');",
+    )
+    .unwrap();
+    let state = TestBridge::new().with_conn(conn);
+    state.sessions().write().unwrap().insert(
+        "lite-token".into(),
+        SessionContext::new(
+            "user-lite".into(),
+            "role-lite".into(),
+            "terminal-1".into(),
+            "store-a".into(),
+            "instance-1".into(),
+            "pos".into(),
+            None,
+            0,
+        ),
+    );
+    state
+}
+
+#[tokio::test]
+async fn s19a_customer_create_get_update_round_trip_full_fields() {
+    let state = s19a_owner_state();
+
+    // Create trims the name and carries email/phone/notes verbatim.
+    let created = create_scoped(
+        &state.ctx(),
+        "owner-token",
+        &CreateCustomerScopedArgs {
+            name: "  Alice Liddell  ".into(),
+            email: Some("alice@example.com".into()),
+            phone: Some("+6281234567890".into()),
+            notes: Some("VIP".into()),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(created.name, "Alice Liddell", "the stored name is trimmed");
+    assert_eq!(created.email.as_deref(), Some("alice@example.com"));
+    assert_eq!(created.phone.as_deref(), Some("+6281234567890"));
+    assert_eq!(created.notes, "VIP");
+
+    // Get by id returns the same row; an unknown id is None, not an
+    // error — the read door distinguishes absent from broken.
+    let fetched = get_scoped(&state.ctx(), &created.id, "owner-token")
+        .await
+        .unwrap()
+        .expect("the created customer must be readable by id");
+    assert_eq!(fetched.id, created.id);
+    assert_eq!(fetched.name, "Alice Liddell");
+    assert!(
+        get_scoped(&state.ctx(), "cust-ghost", "owner-token")
+            .await
+            .unwrap()
+            .is_none(),
+        "an unknown id reads as absent"
+    );
+
+    // Update rewrites every field (name trimmed again) and the next
+    // get observes exactly the updated row.
+    let updated = update_scoped(
+        &state.ctx(),
+        "owner-token",
+        &UpdateCustomerScopedArgs {
+            id: created.id.clone(),
+            name: "  Alice Kingsleigh ".into(),
+            email: Some("alice.k@example.co.id".into()),
+            phone: None,
+            notes: Some("moved".into()),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(updated.name, "Alice Kingsleigh");
+    assert_eq!(updated.email.as_deref(), Some("alice.k@example.co.id"));
+    assert_eq!(updated.phone, None, "an omitted phone clears the field");
+    assert_eq!(updated.notes, "moved");
+
+    let fetched = get_scoped(&state.ctx(), &created.id, "owner-token")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(fetched.name, "Alice Kingsleigh");
+    assert_eq!(fetched.notes, "moved");
+}
+
+#[tokio::test]
+async fn s19a_customer_doors_refuse_invalid_session_and_missing_grants() {
+    // Every scoped door refuses a dead token as InvalidSession —
+    // except that create/update validate fields FIRST, so a malformed
+    // payload on a dead token is Invalid (the documented gate order).
+    let state = s19a_owner_state();
+    assert!(matches!(
+        list_scoped(&state.ctx(), "missing-token").await,
+        Err(BridgeError::InvalidSession)
+    ));
+    assert!(matches!(
+        get_scoped(&state.ctx(), "cust-1", "missing-token").await,
+        Err(BridgeError::InvalidSession)
+    ));
+    assert!(matches!(
+        update_scoped(&state.ctx(), "missing-token", &update_args("cust-1", "Ada")).await,
+        Err(BridgeError::InvalidSession)
+    ));
+    assert!(matches!(
+        history_scoped(&state.ctx(), "missing-token", "cust-1", None, None).await,
+        Err(BridgeError::InvalidSession)
+    ));
+    assert!(matches!(
+        create_scoped(&state.ctx(), "missing-token", &create_args("")).await,
+        Err(BridgeError::Invalid(_))
+    ));
+    assert!(matches!(
+        update_scoped(&state.ctx(), "missing-token", &update_args("cust-1", "  ")).await,
+        Err(BridgeError::Invalid(_))
+    ));
+
+    // A view-only role passes reads but every write door denies.
+    let state = s19a_lite_state();
+    assert!(list_scoped(&state.ctx(), "lite-token").await.is_ok());
+    assert!(matches!(
+        create_scoped(&state.ctx(), "lite-token", &create_args("Ada")).await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+    assert!(matches!(
+        update_scoped(&state.ctx(), "lite-token", &update_args("cust-1", "Ada")).await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+    assert!(matches!(
+        delete_scoped(&state.ctx(), "lite-token", "cust-1").await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+}
+
+#[tokio::test]
+async fn s19a_customer_search_paginates_with_stable_total() {
+    let state = s19a_owner_state();
+    {
+        let store_a = state.db_manager().open_store("store-a").unwrap();
+        let db = store_a.lock().unwrap();
+        for n in 0..5 {
+            seed_customer_in_store(&db, &format!("cust-{n}"), &format!("Ali {n}"));
+        }
+        seed_customer_in_store(&db, "cust-z", "Zed");
+    }
+
+    // Default page: every match, total counts matches only.
+    let page = search_scoped(&state.ctx(), "owner-token", "Ali", None, None)
+        .await
+        .unwrap();
+    assert_eq!(page.total, 5);
+    assert_eq!(page.items.len(), 5);
+
+    // Bounded pages slice without changing the total, and the last
+    // partial page plus an offset past the end behave.
+    let first = search_scoped(&state.ctx(), "owner-token", "Ali", Some(2), Some(0))
+        .await
+        .unwrap();
+    assert_eq!((first.total, first.items.len()), (5, 2));
+    let last = search_scoped(&state.ctx(), "owner-token", "Ali", Some(2), Some(4))
+        .await
+        .unwrap();
+    assert_eq!((last.total, last.items.len()), (5, 1));
+    let past = search_scoped(&state.ctx(), "owner-token", "Ali", Some(2), Some(99))
+        .await
+        .unwrap();
+    assert_eq!((past.total, past.items.len()), (5, 0));
+    let ids: Vec<&str> = first
+        .items
+        .iter()
+        .chain(last.items.iter())
+        .map(|c| c.id.as_str())
+        .collect();
+    assert_eq!(ids.len(), 3);
+    assert!(
+        !ids.contains(&"cust-z"),
+        "a non-matching customer never enters the page"
+    );
+}
+
+#[tokio::test]
+async fn s19a_customer_history_maps_tier_sales_and_empty_arms() {
+    let state = s19a_owner_state();
+    let tier_name = {
+        let store_a = state.db_manager().open_store("store-a").unwrap();
+        let db = store_a.lock().unwrap();
+        let store = Store::new(&db);
+        seed_customer_in_store(&db, "cust-1", "Alice");
+        seed_customer_in_store(&db, "cust-2", "Bob");
+        store.get_or_create_loyalty_account("cust-1").unwrap();
+        // Attach a real seeded tier and non-trivial balances so the
+        // summary mapping (points / lifetime / tier name) is pinned
+        // with values a defaulted mapping could not produce.
+        let (tier_id, tier_name): (String, String) = db
+            .query_row(
+                "SELECT id, name FROM loyalty_tiers ORDER BY min_points DESC LIMIT 1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        db.execute(
+            "UPDATE loyalty_accounts SET points = 42, lifetime_points = 4242, tier_id = ?1
+             WHERE customer_id = 'cust-1'",
+            [&tier_id],
+        )
+        .unwrap();
+        for (id, total, currency, lines, status) in [
+            ("s-1", 2500, "IDR", 3, "completed"),
+            ("s-2", 99000, "IDR", 1, "completed"),
+        ] {
+            db.execute(
+                "INSERT INTO sales (id, total_minor, currency, line_count, status, customer_id, created_at, updated_at, subtotal_minor, tax_total_minor)
+                 VALUES (?1, ?2, ?3, ?4, ?5, 'cust-1', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z', ?2, 0)",
+                rusqlite::params![id, total, currency, lines, status],
+            )
+            .unwrap();
+        }
+        tier_name
+    };
+
+    let history = history_scoped(&state.ctx(), "owner-token", "cust-1", None, None)
+        .await
+        .unwrap();
+    let loyalty = history.loyalty.expect("loyalty account was seeded");
+    assert_eq!(loyalty.points, 42);
+    assert_eq!(loyalty.lifetime_points, 4242);
+    assert_eq!(loyalty.tier_name.as_deref(), Some(tier_name.as_str()));
+    assert_eq!(history.sales_total, 2);
+    assert_eq!(history.sales.len(), 2);
+    let mut totals: Vec<i64> = history.sales.iter().map(|s| s.total_minor).collect();
+    totals.sort_unstable();
+    assert_eq!(totals, vec![2500, 99000]);
+    assert!(history.sales.iter().all(|s| s.currency == "IDR"));
+    assert!(history.sales.iter().all(|s| !s.status.is_empty()));
+    assert!(history.sales.iter().any(|s| s.line_count == 3));
+
+    // Pagination bounds the sales page, not the total.
+    let page = history_scoped(&state.ctx(), "owner-token", "cust-1", Some(1), Some(1))
+        .await
+        .unwrap();
+    assert_eq!(page.sales.len(), 1);
+    assert_eq!(page.sales_total, 2);
+
+    // No loyalty account and no sales: both arms answer empty, not
+    // an error.
+    let empty = history_scoped(&state.ctx(), "owner-token", "cust-2", None, None)
+        .await
+        .unwrap();
+    assert!(empty.loyalty.is_none());
+    assert!(empty.sales.is_empty());
+    assert_eq!(empty.sales_total, 0);
+}
+
+#[tokio::test]
+async fn s19a_customer_plain_delete_audits_and_unknown_id_refuses() {
+    let state = s19a_owner_state();
+    {
+        let store_a = state.db_manager().open_store("store-a").unwrap();
+        let db = store_a.lock().unwrap();
+        seed_customer_in_store(&db, "cust-1", "Alice");
+    }
+
+    delete_scoped(&state.ctx(), "owner-token", "cust-1")
+        .await
+        .unwrap();
+    {
+        let store_a = state.db_manager().open_store("store-a").unwrap();
+        let db = store_a.lock().unwrap();
+        let (action, actor, details): (String, String, String) = db
+            .query_row(
+                "SELECT action, user_id, details FROM audit_log
+                 WHERE target_type = 'customer' AND target_id = 'cust-1'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(
+            action, "customer.deleted",
+            "a hard delete audits as deleted"
+        );
+        assert_eq!(actor, "user-owner");
+        assert!(
+            !details.contains("Alice"),
+            "audit details carry no identity"
+        );
+    }
+
+    // Deleting an id that names no row is a typed Core refusal, not
+    // a silent success.
+    let err = delete_scoped(&state.ctx(), "owner-token", "cust-ghost")
+        .await
+        .expect_err("an unknown customer must not delete cleanly");
+    assert!(matches!(err, BridgeError::Core { .. }), "got {err:?}");
+}
+
+#[tokio::test]
+async fn s19a_customer_delete_survives_a_broken_audit_table() {
+    // The audit write is swallowed on failure: the delete has already
+    // committed, so answering Err would tell the caller the opposite
+    // of what happened to the customer.
+    let state = s19a_owner_state();
+    {
+        let store_a = state.db_manager().open_store("store-a").unwrap();
+        let db = store_a.lock().unwrap();
+        seed_customer_in_store(&db, "cust-1", "Alice");
+        db.execute_batch("PRAGMA foreign_keys = OFF; DROP TABLE audit_log;")
+            .unwrap();
+    }
+
+    delete_scoped(&state.ctx(), "owner-token", "cust-1")
+        .await
+        .expect("a failed audit write must not fail the delete");
+    assert!(
+        list_scoped(&state.ctx(), "owner-token")
+            .await
+            .unwrap()
+            .is_empty(),
+        "the customer is gone despite the audit failure"
+    );
+}
+
+#[tokio::test]
+async fn s19a_customer_gate_helpers_answer_directly() {
+    // require_customer_permission / actor_is_owner are the shared
+    // gates every door rides; pin them at the seam as well as
+    // through the doors.
+    let conn = crate::testing::temp_conn();
+    seed_owner_user(&conn);
+    conn.execute(
+        "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at)
+         VALUES ('user-manager', 'manager', 'hash', 'Manager', 'role-manager', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z')",
+        [],
+    )
+    .unwrap();
+    let state = TestBridge::new().with_conn(conn);
+
+    require_customer_permission(&state.ctx(), "user-owner", permissions::CUSTOMERS_DELETE)
+        .await
+        .unwrap();
+    let err = require_customer_permission(&state.ctx(), "user-ghost", permissions::CUSTOMERS_VIEW)
+        .await
+        .expect_err("an unknown user holds no customer permission");
+    assert!(
+        matches!(err, BridgeError::PermissionDenied(_)),
+        "got {err:?}"
+    );
+
+    assert!(actor_is_owner(&state.ctx(), "user-owner").await.unwrap());
+    assert!(!actor_is_owner(&state.ctx(), "user-manager").await.unwrap());
+    assert!(
+        !actor_is_owner(&state.ctx(), "user-ghost").await.unwrap(),
+        "an unknown actor is not an owner, and that is an answer, not an error"
+    );
+}
+
+#[tokio::test]
+async fn s19a_customer_poisoned_store_lock_is_internal_for_every_door() {
+    // A poisoned store connection is a fault (Internal), never a
+    // permission or session refusal, on every scoped door.
+    let state = s19a_owner_state();
+    let conn = state.db_manager().open_store("store-a").unwrap();
+    let poisoner = std::thread::spawn(move || {
+        let _guard = conn.lock().unwrap();
+        panic!("poison the store lock for the test");
+    });
+    assert!(poisoner.join().is_err());
+
+    let results: Vec<(&str, Result<(), BridgeError>)> = vec![
+        (
+            "list",
+            list_scoped(&state.ctx(), "owner-token").await.map(|_| ()),
+        ),
+        (
+            "get",
+            get_scoped(&state.ctx(), "cust-1", "owner-token")
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "create",
+            create_scoped(&state.ctx(), "owner-token", &create_args("Ada"))
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "update",
+            update_scoped(&state.ctx(), "owner-token", &update_args("cust-1", "Ada"))
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "delete",
+            delete_scoped(&state.ctx(), "owner-token", "cust-1").await,
+        ),
+        (
+            "search",
+            search_scoped(&state.ctx(), "owner-token", "Ada", None, None)
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "history",
+            history_scoped(&state.ctx(), "owner-token", "cust-1", None, None)
+                .await
+                .map(|_| ()),
+        ),
+    ];
+    for (door, result) in results {
+        assert!(
+            matches!(&result, Err(BridgeError::Internal(msg)) if msg.contains("store db lock")),
+            "{door} with a poisoned store lock must refuse Internal: {result:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn s19a_customer_broken_store_table_is_core_for_every_door() {
+    // With the customers table gone, every door surfaces the Core
+    // fault instead of an empty page or a phantom success.
+    let state = s19a_owner_state();
+    {
+        let store_a = state.db_manager().open_store("store-a").unwrap();
+        let db = store_a.lock().unwrap();
+        db.execute_batch("PRAGMA foreign_keys = OFF; DROP TABLE customers;")
+            .unwrap();
+    }
+
+    let results: Vec<(&str, Result<(), BridgeError>)> = vec![
+        (
+            "list",
+            list_scoped(&state.ctx(), "owner-token").await.map(|_| ()),
+        ),
+        (
+            "get",
+            get_scoped(&state.ctx(), "cust-1", "owner-token")
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "create",
+            create_scoped(&state.ctx(), "owner-token", &create_args("Ada"))
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "update",
+            update_scoped(&state.ctx(), "owner-token", &update_args("cust-1", "Ada"))
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "delete",
+            delete_scoped(&state.ctx(), "owner-token", "cust-1").await,
+        ),
+        (
+            "search",
+            search_scoped(&state.ctx(), "owner-token", "Ada", None, None)
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "history",
+            history_scoped(&state.ctx(), "owner-token", "cust-1", None, None)
+                .await
+                .map(|_| ()),
+        ),
+    ];
+    for (door, result) in results {
+        assert!(
+            matches!(&result, Err(BridgeError::Core { .. })),
+            "{door} with a broken customers table must refuse Core: {result:?}"
+        );
+    }
 }

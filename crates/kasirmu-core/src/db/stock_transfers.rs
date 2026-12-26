@@ -673,12 +673,24 @@ impl Store<'_> {
 
         for rl in received_lines {
             // Validate that received_qty does not exceed the line's ordered qty.
-            let (ordered_qty, previous_received_qty): (i64, i64) = tx.query_row(
-                "SELECT qty, received_qty FROM stock_transfer_lines
-                 WHERE id = ?1 AND transfer_id = ?2",
-                params![rl.line_id, id],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )?;
+            // A line id that is unknown — or belongs to another transfer —
+            // is a client addressing error, classified NotFound exactly as
+            // remove_transfer_line classifies a missing line, not a raw
+            // Db "query returned no rows" fault.
+            let (ordered_qty, previous_received_qty): (i64, i64) = tx
+                .query_row(
+                    "SELECT qty, received_qty FROM stock_transfer_lines
+                     WHERE id = ?1 AND transfer_id = ?2",
+                    params![rl.line_id, id],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .map_err(|error| match error {
+                    rusqlite::Error::QueryReturnedNoRows => CoreError::NotFound {
+                        entity: "stock_transfer_line",
+                        id: rl.line_id.clone(),
+                    },
+                    other => CoreError::Db(other),
+                })?;
             if rl.received_qty < 0 {
                 return Err(CoreError::Validation {
                     field: "received_qty",

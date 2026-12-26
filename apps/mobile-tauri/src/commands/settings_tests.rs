@@ -1519,14 +1519,25 @@ fn decision_pin_run_get_setting_refuses_the_key_the_status_bar_hook_asks_for() {
 /// pinned here: which function the body names.
 #[test]
 fn decision_pin_both_read_doors_on_both_shells_reach_the_refused_function() {
-    for (label, src) in [
-        ("tablet settings.rs", TABLET_SETTINGS_RS),
-        ("kasirmu-bridge settings.rs", BRIDGE_SETTINGS_RS),
+    // Wave5 census: the tablet's unscoped `get_setting` door was deleted
+    // (the desktop census removed its last UI wrapper); only the scoped
+    // tablet door and both bridge doors remain to pin.
+    for (label, src, signatures) in [
+        (
+            "tablet settings.rs",
+            TABLET_SETTINGS_RS,
+            &["pub async fn get_setting_scoped("][..],
+        ),
+        (
+            "kasirmu-bridge settings.rs",
+            BRIDGE_SETTINGS_RS,
+            &[
+                "pub async fn get_setting(",
+                "pub async fn get_setting_scoped(",
+            ][..],
+        ),
     ] {
-        for signature in [
-            "pub async fn get_setting(",
-            "pub async fn get_setting_scoped(",
-        ] {
+        for signature in signatures {
             let body = read_door_body(src, signature);
             // ADR #49 moved the tablet's body into the bridge, so a shell door
             // may now name the SHARED door instead of the local
@@ -1577,7 +1588,7 @@ fn decision_pin_both_read_doors_on_both_shells_reach_the_refused_function() {
 //
 #[test]
 fn wire_pin_credit_sale_carries_every_key_the_renderer_declares() {
-    // ui/src/api/settings.ts:79 — CreditSaleDto. The renderer reads it as
+    // ui/src/api/settings.ts:78 — CreditSaleDto. The renderer reads it as
     // camelCase in three places: features/retail/RetailModals.tsx:375-389
     // (`c.saleId` as the row key and again for Settle, `c.customerName`,
     // `c.totalMinor`, `c.createdAt`) and features/retail/RetailPosScreen.tsx:1274
@@ -1750,7 +1761,7 @@ fn wire_pin_credit_settings_carries_every_key_the_renderer_declares() {
 
 #[test]
 fn wire_pin_user_pref_entry_carries_every_key_the_renderer_declares() {
-    // ui/src/api/settings.ts:289 — UserPrefEntry. Single-word fields, so this
+    // ui/src/api/settings.ts:241 — UserPrefEntry. Single-word fields, so this
     // pin is cheap insurance against a future rename_all on the struct.
     const PAYLOAD: &str = r#"{"key": "cardsize", "value": "large"}"#;
     assert_wire_matches::<UserPrefEntry>(PAYLOAD, &["key", "value"], "UserPrefEntry");
@@ -2333,8 +2344,8 @@ fn pin_hardware_settings_dto_carries_every_renderer_key() {
     assert_eq!(back["scaleConnection"], "serial");
     assert_eq!(back["kitchenPrinterDevicePath"], "192.168.1.50");
     assert_eq!(back["soundVolume"], 55);
-    assert_eq!(back["darkMode"], true);
-    assert_eq!(back["scaleAutoZero"], true);
+    assert_eq!(back["darkMode"].as_bool(), Some(true));
+    assert_eq!(back["scaleAutoZero"].as_bool(), Some(true));
 }
 
 #[tokio::test]

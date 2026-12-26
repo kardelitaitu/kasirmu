@@ -260,7 +260,7 @@ fn tls_config_json_default_resolution() {
     assert!(restored.key_path.is_none());
     assert!(restored.ca_path.is_none());
     assert!(!restored.insecure_skip_verify);
-    assert!(restored.alpn_protocols.is_empty());
+    assert_eq!(restored.alpn_protocols, [] as [std::string::String; 0]);
 
     // Partial JSON with only one field set: validate must succeed
     // because the others default to None.

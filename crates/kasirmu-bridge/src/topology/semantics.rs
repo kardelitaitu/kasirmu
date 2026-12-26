@@ -284,3 +284,7 @@ pub(crate) fn require_load_id(value: &Value, what: &str) -> Result<(), BridgeErr
     }
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "semantics_tests.rs"]
+mod semantics_tests;

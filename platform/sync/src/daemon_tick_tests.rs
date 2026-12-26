@@ -2627,3 +2627,91 @@ fn apply_pulled_page_anchor_persist_failure_surfaces() {
     );
     assert!(events.is_empty());
 }
+
+// ── ADR #11 migration refusal matrix (direct pins) ────────────
+//
+// The daemon-level tests pin the refusal end to end for cross-domain
+// and plain-http targets, but the guard's own arms — unparseable
+// either end, a hostless target, plain http inside the same
+// registrable domain, and the https-to-http loopback downgrade —
+// were unexecuted. This write decides where the bearer credential
+// and the terminal-secret refresh go next, so every refusal arm
+// needs a pin that fails if the arm is dropped, plus the accepts
+// that prove legitimate moves still pass.
+
+#[test]
+fn migration_refusal_names_each_refused_shape() {
+    // A configured URL that no longer parses cannot anchor a
+    // same-domain comparison, so nothing may move away from it.
+    assert_eq!(
+        migration_refusal("not a url", "https://sync.kasir.mu"),
+        Some("current server URL does not parse")
+    );
+    assert_eq!(
+        migration_refusal("https://sync.kasir.mu", "not a url"),
+        Some("migration target does not parse")
+    );
+    // A hostless target (file:, data:) parses but names no server.
+    assert_eq!(
+        migration_refusal("https://sync.kasir.mu", "file:///etc/passwd"),
+        Some("migration target has no host")
+    );
+    // Plain http inside the SAME registrable domain is still
+    // refused: same-domain is not a cleartext licence.
+    assert_eq!(
+        migration_refusal("http://sync.kasir.mu", "http://api.kasir.mu"),
+        Some("migration target is not https")
+    );
+    // Loopback-to-loopback http is the development exception, but
+    // it never licenses an https-to-http downgrade.
+    assert_eq!(
+        migration_refusal("https://127.0.0.1:8443", "http://127.0.0.1:8080"),
+        Some("https-to-http downgrade")
+    );
+}
+
+#[test]
+fn migration_refusal_accepts_legitimate_moves() {
+    // Same registrable domain over https, subdomain to subdomain.
+    assert_eq!(
+        migration_refusal("https://sync.kasir.mu", "https://api.kasir.mu"),
+        None
+    );
+    // The loopback development pair over http.
+    assert_eq!(
+        migration_refusal("http://127.0.0.1:8080", "http://localhost:9090"),
+        None
+    );
+    // Upgrading the loopback pair to https.
+    assert_eq!(
+        migration_refusal("http://localhost:8080", "https://localhost:8443"),
+        None
+    );
+}
+
+/// A blank target and a redirect with no configured server to
+/// migrate FROM both keep the configuration untouched: persisting
+/// either would silently disable or invent sync.
+#[tokio::test]
+async fn persist_migration_url_keeps_config_on_blank_or_unconfigured() {
+    let db = seed_db(|conn| {
+        Settings::set_sync_server_url(conn, "https://sync.kasir.mu").unwrap();
+    });
+    persist_migration_url(&db, "   ").await;
+    let conn = db.lock().await;
+    assert_eq!(
+        Settings::get_sync_server_url(&conn).unwrap().as_deref(),
+        Some("https://sync.kasir.mu"),
+        "a blank migration target must keep the configured server"
+    );
+    drop(conn);
+
+    let unconfigured = seed_db(|_| {});
+    persist_migration_url(&unconfigured, "https://api.kasir.mu").await;
+    let conn = unconfigured.lock().await;
+    assert_eq!(
+        Settings::get_sync_server_url(&conn).unwrap(),
+        None,
+        "a redirect with no configured server must not invent one"
+    );
+}

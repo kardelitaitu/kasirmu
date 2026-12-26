@@ -22,7 +22,7 @@ fn create_plugin_dir(
 ) -> (tempfile::TempDir, PathBuf) {
     let dir = kasirmu_test_support::tempdir();
     let plugin_dir = dir.path().join(name);
-    std::fs::create_dir(&plugin_dir).unwrap();
+    std::fs::create_dir_all(&plugin_dir).unwrap();
 
     let perms_list = perms
         .iter()
@@ -223,7 +223,7 @@ fn empty_signing_key_env_is_not_configured() {
 fn plugin_without_permissions_is_rejected() {
     let dir = kasirmu_test_support::tempdir();
     let plugin_dir = dir.path().join("no-perms");
-    std::fs::create_dir(&plugin_dir).unwrap();
+    std::fs::create_dir_all(&plugin_dir).unwrap();
     // No [permissions] section at all — should be rejected.
     std::fs::write(
         plugin_dir.join("plugin.toml"),
@@ -258,7 +258,7 @@ fn multiple_plugins_with_valid_permissions_all_load() {
     let dir = kasirmu_test_support::tempdir();
     for (i, name) in ["plug-a", "plug-b"].iter().enumerate() {
         let plugin_dir = dir.path().join(name);
-        std::fs::create_dir(&plugin_dir).unwrap();
+        std::fs::create_dir_all(&plugin_dir).unwrap();
         std::fs::write(
             plugin_dir.join("plugin.toml"),
             format!(
@@ -289,7 +289,7 @@ required_permissions = ["cart:read"]
 fn plugin_with_unknown_permission_is_rejected() {
     let dir = kasirmu_test_support::tempdir();
     let plugin_dir = dir.path().join("unknown-perm");
-    std::fs::create_dir(&plugin_dir).unwrap();
+    std::fs::create_dir_all(&plugin_dir).unwrap();
     std::fs::write(
         plugin_dir.join("plugin.toml"),
         r#"[plugin]
@@ -317,7 +317,7 @@ required_permissions = ["cart:read", "super:admin"]
 fn plugin_with_all_permission_types_is_accepted() {
     let dir = kasirmu_test_support::tempdir();
     let plugin_dir = dir.path().join("all-perms");
-    std::fs::create_dir(&plugin_dir).unwrap();
+    std::fs::create_dir_all(&plugin_dir).unwrap();
     std::fs::write(
         plugin_dir.join("plugin.toml"),
         r#"[plugin]
@@ -767,7 +767,7 @@ fn validate_order_returns_empty_when_no_hook() {
         PluginManager::new_with_signing_policy(dir.path(), SigningPolicy::AllowUnsignedDevMode)
             .unwrap();
     let errors = mgr.validate_order(&[], 0, "USD").unwrap();
-    assert!(errors.is_empty());
+    assert_eq!(errors, [] as [std::string::String; 0]);
 }
 
 #[test]
@@ -798,7 +798,7 @@ fn validate_order_with_non_empty_lines_no_hook() {
             .unwrap();
     let lines = [line("A", 1, 500, "IDR"), line("B", 2, 250, "IDR")];
     let errors = mgr.validate_order(&lines, 1000, "IDR").unwrap();
-    assert!(errors.is_empty());
+    assert_eq!(errors, [] as [std::string::String; 0]);
 }
 
 #[test]
@@ -1428,7 +1428,7 @@ fn sale_table_mutation_does_not_cross_plugins() {
         ),
     ] {
         let plugin_dir = dir.path().join(name);
-        std::fs::create_dir(&plugin_dir).unwrap();
+        std::fs::create_dir_all(&plugin_dir).unwrap();
         std::fs::write(
             plugin_dir.join("plugin.toml"),
             format!(
@@ -1472,7 +1472,10 @@ fn failed_plugin_load_fails_validation_closed() {
         SigningPolicy::AllowUnsignedDevMode,
     );
     assert!(mgr.load_error().is_none(), "empty dir is not a failure");
-    assert!(mgr.validate_order(&[], 0, "USD").unwrap().is_empty());
+    assert_eq!(
+        mgr.validate_order(&[], 0, "USD").unwrap(),
+        [] as [std::string::String; 0]
+    );
 }
 
 #[test]
@@ -1543,7 +1546,7 @@ fn oz_on_off_and_fire_bridge_event_are_owner_scoped() {
     let dir = kasirmu_test_support::tempdir();
     for (name, percent) in [("bridge-a", 5), ("bridge-b", 7)] {
         let plugin_dir = dir.path().join(name);
-        std::fs::create_dir(&plugin_dir).unwrap();
+        std::fs::create_dir_all(&plugin_dir).unwrap();
         std::fs::write(
             plugin_dir.join("plugin.toml"),
             format!(
@@ -1672,5 +1675,77 @@ oz.on("ping", function(args) oz.apply_discount("cart", 3) end)
         second_percents,
         vec![7],
         "mid-dispatch registration applies from the next event"
+    );
+}
+
+// ── Loader TOCTOU: verify and execute must share one buffer ──────
+
+/// A script swapped on disk after signature verification but before
+/// execution must not be the script that runs.
+///
+/// The plugin is genuinely signed (RSA over the digest of the benign
+/// script) and loaded under [`SigningPolicy::Required`], so the only
+/// way the swapped script can execute is the loader re-reading the
+/// path after verifying a different buffer — the TOCTOU this pins.
+/// The swap is injected through the post-verification hook in
+/// `new_with_signing_policy_inner`, i.e. at the exact moment an
+/// attacker with write access to the plugins directory would race.
+#[test]
+fn script_swapped_after_signature_verification_does_not_execute() {
+    use base64::Engine as _;
+    use rsa::pkcs1v15::SigningKey;
+    use rsa::pkcs8::{EncodePublicKey, LineEnding};
+    use rsa::signature::{SignatureEncoding, Signer};
+    use sha2::Sha256;
+
+    let benign = "function validate_order(lines, total_minor, currency)\n    return {}\nend\n";
+    let (_dir, root) = create_plugin_dir("toctou-plugin", benign, &["cart:read"]);
+    let plugin_dir = root.join("toctou-plugin");
+
+    // Sign the benign script exactly as the signing tool does.
+    let mut rng = rand::rng();
+    let private = rsa::PrivateKey::new(&mut rng, 2048).expect("keygen");
+    let pem = rsa::PublicKey::from(&private)
+        .to_public_key_pem(LineEnding::LF)
+        .expect("pem");
+    let digest = crate::signature::plugin_digest(
+        "toctou-plugin",
+        "1.0.0",
+        &["cart:read".to_string()],
+        &[("script.lua".to_string(), benign.as_bytes().to_vec())],
+    );
+    let signature = SigningKey::<Sha256>::new(private)
+        .sign(crate::signature::signed_payload(&digest).as_bytes());
+    std::fs::write(
+        plugin_dir.join(crate::signature::SIGNATURE_FILE_NAME),
+        base64::engine::general_purpose::STANDARD.encode(signature.to_bytes()),
+    )
+    .unwrap();
+
+    // The attacker swap: after verification, replace the signed script
+    // with one that blocks every sale. If execution re-reads the path,
+    // this is what runs despite never having been signed.
+    let script_path = plugin_dir.join("script.lua");
+    let swap = move || {
+        std::fs::write(
+            &script_path,
+            "function validate_order(lines, total_minor, currency)\n    \
+             return {\"swapped-after-verify\"}\nend\n",
+        )
+        .unwrap();
+    };
+    let mgr = PluginManager::new_with_signing_policy_inner(
+        &root,
+        SigningPolicy::Required,
+        Some(pem),
+        &swap,
+    )
+    .expect("the signed plugin must load");
+
+    let errors = mgr.validate_order(&[], 0, "IDR").unwrap();
+    assert!(
+        errors.is_empty(),
+        "the executed script must be the verified buffer, not the \
+         post-verification swap; got validate_order errors: {errors:?}"
     );
 }

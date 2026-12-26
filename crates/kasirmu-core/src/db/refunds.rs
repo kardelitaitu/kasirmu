@@ -75,6 +75,58 @@ impl Store<'_> {
                 message: "refund amounts must be non-negative, line qty positive".into(),
             });
         }
+        // MONEY-BOUNDS (Wave 7): checked fold of the line totals across ALL
+        // sale lines — the per-sale-line claimed-value fold below cannot
+        // see this sum, and a wrapped total would read as a small refund.
+        // Overflow only: the sum may legitimately exceed the header total
+        // (sale-level discounts), so it is not capped at the ceiling.
+        refund
+            .lines
+            .iter()
+            .try_fold(0_i64, |acc, line| {
+                acc.checked_add(line.line_total.minor_units)
+            })
+            .ok_or_else(|| CoreError::Validation {
+                field: "refund_line.line_total",
+                message: "refund line totals overflow".into(),
+            })?;
+        // MONEY-BOUNDS (Wave 7): cap every caller-supplied figure at the
+        // ceiling, field-named — the sale-total bound below only caps the
+        // refund if the SALE was capped, and a legacy/synced sale above
+        // the ceiling would otherwise admit a refund above it (poisoning
+        // shift cash reconciliation and revenue netting).
+        if !refund.total.within_ceiling() {
+            return Err(CoreError::Validation {
+                field: "total",
+                message: format!(
+                    "refund total {} exceeds the maximum of {} minor units",
+                    refund.total.minor_units,
+                    foundation::money::MAX_MINOR_UNITS
+                ),
+            });
+        }
+        for line in &refund.lines {
+            if !line.unit_price.within_ceiling() {
+                return Err(CoreError::Validation {
+                    field: "refund_line.unit_price",
+                    message: format!(
+                        "refund line unit price {} exceeds the maximum of {} minor units",
+                        line.unit_price.minor_units,
+                        foundation::money::MAX_MINOR_UNITS
+                    ),
+                });
+            }
+            if !line.line_total.within_ceiling() {
+                return Err(CoreError::Validation {
+                    field: "refund_line.line_total",
+                    message: format!(
+                        "refund line total {} exceeds the maximum of {} minor units",
+                        line.line_total.minor_units,
+                        foundation::money::MAX_MINOR_UNITS
+                    ),
+                });
+            }
+        }
         let refund_currency = canonical_money_currency(&refund.total, "currency")?;
         let cur_str = refund_currency.to_string();
         // Line currencies likewise: a line denominated unlike its

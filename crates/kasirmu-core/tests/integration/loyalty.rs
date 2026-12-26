@@ -617,7 +617,7 @@ fn refund_before_its_sale_is_credited_swallows_the_under_count() {
 /// FINALIZE-REFUNDS-READ-FAULT-ACCRUES-GROSS-01. `apply_customer_stats_on_
 /// completion` counts the refunded amount to keep `finalize_sale` from
 /// accruing money the customer already got back. That read used `.unwrap_or(0)`
-/// — the exact shape `crates/kasirmu-core/src/db/refunds.rs:147` records as
+/// — the exact shape `crates/kasirmu-core/src/db/refunds.rs:231` records as
 /// fixed ("never be mistaken for 'no refunds yet' via unwrap_or(0)"), and here
 /// the mistake is larger than the over-refund guard's: an unreadable refunds
 /// table means "nothing was refunded", so the customer is credited loyalty

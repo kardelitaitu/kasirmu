@@ -42,6 +42,11 @@ use super::{
 /// drift.
 pub(super) const RESTORE_REQUEST_SUFFIX: &str = ".restore-request.json";
 
+/// Largest restore-request JSON any reader will buffer (64 KiB) — the same
+/// cap the desktop/mobile boot consumers apply, so status and boot judge
+/// the same file the same way.
+const MAX_RESTORE_REQUEST_BYTES: u64 = 64 * 1024;
+
 /// Path of the restore request file for a live database.
 pub(super) fn restore_request_path(db_path: &Path) -> PathBuf {
     let name = db_path
@@ -229,8 +234,8 @@ pub async fn restore_prepare(
     // Staging the restore candidate and writing the pre-restore snapshot
     // requires candidate_size + live_db_size + safety margin.
     if let Ok(space) = platform_instance_guard::get_disk_space(db_path) {
-        let candidate_size = std::fs::metadata(candidate).map(|m| m.len()).unwrap_or(0);
-        let live_size = std::fs::metadata(db_path).map(|m| m.len()).unwrap_or(0);
+        let candidate_size = std::fs::metadata(candidate).map_or(0, |m| m.len());
+        let live_size = std::fs::metadata(db_path).map_or(0, |m| m.len());
         let required_bytes = candidate_size
             .saturating_add(live_size)
             .saturating_add(50 * 1024 * 1024);
@@ -273,6 +278,27 @@ pub async fn restore_prepare(
     })
 }
 
+/// Read the request file with the [`MAX_RESTORE_REQUEST_BYTES`] cap
+/// applied during the read, not after buffering it whole.
+fn read_restore_request_bounded(request_path: &Path) -> Result<Vec<u8>, String> {
+    use std::io::Read as _;
+    let mut bytes = Vec::new();
+    std::fs::File::open(request_path)
+        .and_then(|file| {
+            file.take(MAX_RESTORE_REQUEST_BYTES + 1)
+                .read_to_end(&mut bytes)
+        })
+        .map_err(|e| format!("reading '{}': {e}", request_path.display()))?;
+    if bytes.len() as u64 > MAX_RESTORE_REQUEST_BYTES {
+        return Err(format!(
+            "the restore request '{}' exceeds the maximum restore-request size \
+             ({MAX_RESTORE_REQUEST_BYTES} bytes); refusing to parse it",
+            request_path.display()
+        ));
+    }
+    Ok(bytes)
+}
+
 /// Report whether a restore request is pending, and what it names.
 ///
 /// The boot path consumes the request (slice S4); until it does, this is how a
@@ -294,12 +320,10 @@ pub async fn restore_status(db_path: &Path) -> Result<RestoreStatus, BridgeError
             error: None,
         });
     }
-    let read = std::fs::read(&request_path)
-        .map_err(|e| format!("reading '{}': {e}", request_path.display()))
-        .and_then(|bytes| {
-            serde_json::from_slice::<RestoreRequest>(&bytes)
-                .map_err(|e| format!("parsing '{}': {e}", request_path.display()))
-        });
+    let read = read_restore_request_bounded(&request_path).and_then(|bytes| {
+        serde_json::from_slice::<RestoreRequest>(&bytes)
+            .map_err(|e| format!("parsing '{}': {e}", request_path.display()))
+    });
     Ok(match read {
         Ok(request) => RestoreStatus {
             pending: true,
@@ -317,3 +341,7 @@ pub async fn restore_status(db_path: &Path) -> Result<RestoreStatus, BridgeError
         },
     })
 }
+
+#[cfg(test)]
+#[path = "restore_tests.rs"]
+mod tests;

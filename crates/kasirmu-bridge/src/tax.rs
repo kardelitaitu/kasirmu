@@ -201,7 +201,7 @@ pub async fn require_tax_permission(
 }
 
 /// Project a core scope onto its wire form.
-fn scope_dto(s: &kasirmu_core::db::tax::TaxRateScope) -> TaxRateScopeDto {
+pub fn scope_dto(s: &kasirmu_core::db::tax::TaxRateScope) -> TaxRateScopeDto {
     use kasirmu_core::db::tax::TaxRateScope;
     match s {
         TaxRateScope::Global => TaxRateScopeDto {
@@ -223,7 +223,7 @@ fn scope_dto(s: &kasirmu_core::db::tax::TaxRateScope) -> TaxRateScopeDto {
 }
 
 /// Project a core validity window onto its wire form.
-fn window_dto(w: &kasirmu_core::db::tax::TaxRateWindow) -> TaxRateWindowDto {
+pub fn window_dto(w: &kasirmu_core::db::tax::TaxRateWindow) -> TaxRateWindowDto {
     TaxRateWindowDto {
         effective_from: w.effective_from.clone(),
         effective_to: w.effective_to.clone(),
@@ -231,7 +231,7 @@ fn window_dto(w: &kasirmu_core::db::tax::TaxRateWindow) -> TaxRateWindowDto {
 }
 
 /// Project a core `TaxRate` onto the wire DTO, with scope/window unfilled.
-fn to_dto(r: kasirmu_core::tax_rate::TaxRate) -> TaxRateDto {
+pub fn to_dto(r: kasirmu_core::tax_rate::TaxRate) -> TaxRateDto {
     let display_rate = r.display_rate();
     TaxRateDto {
         id: r.id,
@@ -493,6 +493,70 @@ pub async fn list_rates_scoped(
     rows
 }
 
+/// Resource-gate a caller-supplied tax scope arm (argument-trust
+/// residual): the arm names whose rates the write will govern, so the
+/// caller's assignment must COVER it — a legal-entity arm needs entity
+/// (or organization) coverage, a location arm that location (or its
+/// entity / organization), and the tenant-global arm is org-wide, so
+/// only organization coverage may author it. Legacy users without an
+/// assignment row stay unrestricted (the resource gate's documented
+/// carve-out). Both-set keeps the existing order: permission first,
+/// then the mutual-exclusion refusal.
+async fn authorize_tax_scope(
+    ctx: &BridgeCtx<'_>,
+    session: &kasirmu_core::session::SessionContext,
+    legal_entity_id: Option<&str>,
+    location_id: Option<&str>,
+) -> Result<(), BridgeError> {
+    use kasirmu_core::db::assignments::ScopeType;
+    let (scope_type, scope_id) = match (legal_entity_id, location_id) {
+        (Some(entity), None) => (ScopeType::LegalEntity, entity),
+        (None, Some(location)) => (ScopeType::Location, location),
+        (None, None) => (ScopeType::Organization, ""),
+        (Some(_), Some(_)) => {
+            ctx.require_session_permission(session, kasirmu_core::permissions::SETTINGS_EDIT)
+                .await?;
+            scoped_scope(legal_entity_id, location_id)?;
+            return Ok(());
+        }
+    };
+    ctx.require_permission_for_session_resource(
+        session,
+        kasirmu_core::permissions::SETTINGS_EDIT,
+        scope_type,
+        scope_id,
+    )
+    .await
+}
+
+/// Resource-gate the arm a rate is STORED under, so moving another
+/// scope's rate into the caller's own arm cannot launder the write.
+/// A rate with no scope row (or no rate at all) gates as the global
+/// arm — fail-closed for scoped callers, and the core still produces
+/// its not-found refusal for organization/legacy callers.
+async fn authorize_stored_tax_scope(
+    ctx: &BridgeCtx<'_>,
+    session: &kasirmu_core::session::SessionContext,
+    conn: &std::sync::Mutex<Connection>,
+    rate_id: &str,
+) -> Result<(), BridgeError> {
+    let stored = {
+        let db = conn
+            .lock()
+            .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+        Store::new(&db)
+            .list_tax_rate_scopes()?
+            .into_iter()
+            .find(|info| info.id == rate_id)
+            .map(|info| info.scope)
+    };
+    let (legal_entity_id, location_id) = match &stored {
+        Some(scope) => scope.scope_columns(),
+        None => (None, None),
+    };
+    authorize_tax_scope(ctx, session, legal_entity_id, location_id).await
+}
+
 /// Create a tax rate in the store resolved from a session token. ADR #7.
 ///
 /// TAX-01: resolves the store from the session, enforces `SETTINGS_EDIT`
@@ -508,10 +572,13 @@ pub async fn create_rate_scoped(
     args: &CreateTaxRateArgs,
 ) -> Result<TaxRateDto, BridgeError> {
     let session = ctx.resolve_session(session_token)?;
-    require_tax_permission(
+    ctx.require_session_permission(&session, kasirmu_core::permissions::SETTINGS_EDIT)
+        .await?;
+    authorize_tax_scope(
         ctx,
-        &session.user_id,
-        kasirmu_core::permissions::SETTINGS_EDIT,
+        &session,
+        args.legal_entity_id.as_deref(),
+        args.location_id.as_deref(),
     )
     .await?;
     let conn = ctx.resolve_store(session_token)?;
@@ -536,13 +603,17 @@ pub async fn update_rate_scoped(
     args: &UpdateTaxRateArgs,
 ) -> Result<TaxRateDto, BridgeError> {
     let session = ctx.resolve_session(session_token)?;
-    require_tax_permission(
+    ctx.require_session_permission(&session, kasirmu_core::permissions::SETTINGS_EDIT)
+        .await?;
+    authorize_tax_scope(
         ctx,
-        &session.user_id,
-        kasirmu_core::permissions::SETTINGS_EDIT,
+        &session,
+        args.legal_entity_id.as_deref(),
+        args.location_id.as_deref(),
     )
     .await?;
     let conn = ctx.resolve_store(session_token)?;
+    authorize_stored_tax_scope(ctx, &session, &conn, &args.id).await?;
     let db = conn
         .lock()
         .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;

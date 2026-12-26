@@ -53,7 +53,10 @@ fn get_tax_rate_filters_inactive() {
 fn list_tax_rates_empty() {
     let conn = fresh();
     let repo = TaxRepository::new(&conn);
-    assert!(repo.list_tax_rates().unwrap().is_empty());
+    assert_eq!(
+        repo.list_tax_rates().unwrap(),
+        [] as [foundation::TaxRate; 0]
+    );
 }
 
 #[test]

@@ -23,7 +23,7 @@ fn route_through_logged_invoke(generated: &str) -> Result<String, String> {
          // void + browser + scale + avatars + regional + bundles + features\n\
          // products-images + receipt-format + kds-routing + subscription + setup + product-variants\n\
          // gift-cards + tax + history + branding + refunds\n\
-         // tables + inventory-counts + kds + offline + desktop-link\n         // health + data + memo + kds-device + local-api + payables + email + security\n         // terminals + license + workspaces\n\
+         // tables + inventory-counts + kds + offline + desktop-link\n         // health + data + memo + kds-device + local-api + payables + email + security\n         // terminals + license + workspaces + hardware + sync\n\
          // (plan-specta-ipc-pilot) +\n\
          // KDS events. Calls route through loggedInvoke (ERR-06 + timeout), never raw invoke.\n",
     );

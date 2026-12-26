@@ -52,6 +52,20 @@ pub const SECURITY_ACTION_USER_CREATE: &str = "user.create";
 /// `user.update` row carrying `reason = "pin_rotated"`.
 pub const SECURITY_ACTION_USER_UPDATE: &str = "user.update";
 
+/// LAN peer pin enrolment: a device static key nobody had pinned was
+/// seen for the first time and recorded as pending (enrolment open).
+pub const SECURITY_ACTION_LAN_PEER_FIRST_SEEN: &str = "lan.peer.first_seen";
+/// LAN peer pin enrolment: an operator approved a pending key into
+/// the pin list. Actor is the operator; target is the peer key.
+pub const SECURITY_ACTION_LAN_PEER_APPROVED: &str = "lan.peer.approved";
+/// LAN peer pin enrolment: an operator rejected a pending key.
+pub const SECURITY_ACTION_LAN_PEER_REJECTED: &str = "lan.peer.rejected";
+/// LAN peer pin enrolment: an unpinned key presented while a pin
+/// list was in force, so the peer was refused before any frame.
+/// Outcome is `failure`; this is the row an investigator wants when
+/// a rogue terminal with the passphrase probes the shop LAN.
+pub const SECURITY_ACTION_LAN_PEER_PIN_MISMATCH: &str = "lan.peer.pin_mismatch";
+
 /// The security-event action set, and the allow-list
 /// `Store::list_security_events` (in `kasirmu-core`, above this crate)
 /// filters the audit table by.
@@ -67,6 +81,10 @@ pub const SECURITY_ACTIONS: &[&str] = &[
     SECURITY_ACTION_IMPERSONATE_START,
     SECURITY_ACTION_IMPERSONATE_STOP,
     SECURITY_ACTION_ORG_SWITCH,
+    SECURITY_ACTION_LAN_PEER_FIRST_SEEN,
+    SECURITY_ACTION_LAN_PEER_APPROVED,
+    SECURITY_ACTION_LAN_PEER_REJECTED,
+    SECURITY_ACTION_LAN_PEER_PIN_MISMATCH,
 ];
 
 /// `audit_log.user_id` for an event with no resolved account — the unknown
@@ -295,6 +313,34 @@ impl SecurityEvent {
             reason: None,
             device_id: device_id.map(Into::into),
             subject_id: Some(org_id.into()),
+        }
+    }
+
+    /// A LAN peer pin-enrolment event. `actor_id` is the operator
+    /// for approve/reject and [`SYSTEM_ACTOR`] for the accept-path
+    /// observations (first-seen / pin-mismatch), where no session
+    /// exists. The peer static key (hex) is the subject and lands in
+    /// `target_id`; the peer socket address rides `device_id`, the
+    /// same "where did this come from" slot login events use. There
+    /// is no username in this flow, so `username` carries the actor
+    /// id verbatim rather than inventing a name.
+    #[must_use]
+    pub fn lan_peer(
+        actor_id: impl Into<String>,
+        action: &'static str,
+        outcome: &'static str,
+        peer_key_hex: impl Into<String>,
+        peer_addr: Option<impl Into<String>>,
+    ) -> Self {
+        let actor_id = actor_id.into();
+        Self {
+            username: actor_id.clone(),
+            user_id: actor_id,
+            action,
+            outcome,
+            reason: None,
+            device_id: peer_addr.map(Into::into),
+            subject_id: Some(peer_key_hex.into()),
         }
     }
 

@@ -7,7 +7,7 @@
 # lint-i18n — and it never calls check.sh. So a red pre-push is not a failure of
 # this matrix, and a green push does not mean these steps ran.
 # Nothing here mirrors .github/workflows/ci.yml either: that workflow was
-# retired to ci.yml.bak in 23c96330. There are SEVEN live workflows, not two, and
+# retired to ci.yml.bak in 23c96330. There are EIGHT live workflows, not two, and
 # this line said "two" for months after the others were reinstated:
 #   dev-ci.yml    PRs and pushes to main
 #   release.yml   v* tags
@@ -15,9 +15,11 @@
 #   website.yml   marketing site deploy
 #   docker-digest-drift.yml  restored 54d877434, advisory issue-opener
 #   website-visual-baselines.yml  manual-only Linux visual baseline generator
+#   cli-package-dev.yml  manual-only unsigned CLI packaging proof
+#   fuzz-nightly.yml     nightly coverage-guided fuzz runs, not a merge gate
 # Count them rather than trust this comment:
 #   ls .github/workflows/*.yml
-# See docs/operations/ci-pipeline.md, which now says six throughout.
+# See docs/operations/ci-pipeline.md, which now says eight throughout.
 # NOTE for whoever adds the next workflow: this comment AND the matching line in
 # docs/operations/agent-gates.md are both policed by verify-agents-mirrors.py,
 # which fails on a live workflow the docs do not count. Restoring the digest-drift
@@ -612,7 +614,6 @@ if [ -n "${CHECK_FROM:-}" ] && [ "${CHECK_FROM}" -gt "$((step_counter + 1))" ]; 
         step "coverage floors self-test" "$PYTHON scripts/verify/verify-coverage-floors.py --self-test" true
     elif cargo llvm-cov nextest \
         --workspace --all-features \
-        --exclude kasirmu-app --exclude kasirmu-mobile \
         --json --output-path coverage-probe.json >/dev/null 2>&1; then
         step "coverage floors" "scripts/coverage-floors.json (ratchet)" "$PYTHON" scripts/verify/verify-coverage-floors.py
         step "coverage floors self-test" "$PYTHON scripts/verify/verify-coverage-floors.py --self-test" "$PYTHON" scripts/verify/verify-coverage-floors.py --self-test
@@ -911,6 +912,8 @@ step "gate roster self-test" "$PYTHON scripts/checks/check-gate-runners.py --sel
 # Gate: scripts/gates.json -> "gate-completeness".
 step "gate completeness" "$PYTHON scripts/verify/verify-gate-completeness.py" "$PYTHON" scripts/verify/verify-gate-completeness.py
 step "gate completeness self-test" "$PYTHON scripts/verify/verify-gate-completeness.py --self-test" "$PYTHON" scripts/verify/verify-gate-completeness.py --self-test
+step "hook gates" "$PYTHON scripts/verify/verify-hook-gates.py" "$PYTHON" scripts/verify/verify-hook-gates.py
+step "hook gates self-test" "$PYTHON scripts/verify/verify-hook-gates.py --self-test" "$PYTHON" scripts/verify/verify-hook-gates.py --self-test
 
 # ── Namespace governance — soft rules for module seams (Round 4) ────────
 # ADR-62 named the seams; docs/architecture/module-namespace-governance.md names
@@ -1614,6 +1617,10 @@ step "runner commands self-test" "$PYTHON scripts/verify/verify-runner-commands.
 # the honest-limits marker are checked on every run.
 step "register hygiene" "$PYTHON scripts/checks/check-register-hygiene.py" "$PYTHON" scripts/checks/check-register-hygiene.py
 step "register hygiene self-test" "$PYTHON scripts/checks/check-register-hygiene.py --self-test" "$PYTHON" scripts/checks/check-register-hygiene.py --self-test
+# Wave 5: derived Debug on secret-named fields prints credentials into
+# any future {:?} log; 19 structs fixed in 068d9674f, 22 more at wiring.
+step "secret debug" "$PYTHON scripts/checks/check-secret-debug.py" "$PYTHON" scripts/checks/check-secret-debug.py
+step "secret debug self-test" "$PYTHON scripts/checks/check-secret-debug.py --self-test" "$PYTHON" scripts/checks/check-secret-debug.py --self-test
 
 step "self-tests wired" "$PYTHON scripts/verify/verify-selftests-wired.py" "$PYTHON" scripts/verify/verify-selftests-wired.py
 step "self-tests wired self-test" "$PYTHON scripts/verify/verify-selftests-wired.py --self-test" "$PYTHON" scripts/verify/verify-selftests-wired.py --self-test

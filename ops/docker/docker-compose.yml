@@ -61,7 +61,12 @@ services:
       # file, so it carries the ops/docker/ prefix.
       dockerfile: ops/docker/Dockerfile.server
     ports:
-      - "${OZ_API_PORT:-3099}:${OZ_API_PORT:-3099}"
+      # Loopback only: the same-host reverse proxy (Caddy) is the sole
+      # public door (TLS + admin deny list + trusted X-Forwarded-For).
+      # All-interfaces publish would serve plain HTTP directly and make
+      # rate-limit client-IP keys spoofable. External publish = explicit
+      # operator edit, never the shipped default.
+      - "127.0.0.1:${OZ_API_PORT:-3099}:${OZ_API_PORT:-3099}"
     environment:
       # Runtime database — SQLite by default.
       OZ_DB_PATH: /data/kasir.db
@@ -140,7 +145,9 @@ services:
       context: ./apps/license-server
       dockerfile: Dockerfile
     ports:
-      - "8080:8080"
+      # Loopback only, same rule as pos-cloud-server above: Caddy on
+      # this host is the sole public door to the licence API.
+      - "127.0.0.1:8080:8080"
     environment:
       # REQUIRED — Compose fails fast if unset (DOCKER-04). Generate keys:
       # bash scripts/release/generate-license-keys.sh / .\scripts\release\generate-license-keys.ps1
@@ -169,7 +176,11 @@ services:
   redis:
     image: public.ecr.aws/docker/library/redis:7-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
     ports:
-      - "6379:6379"
+      # Loopback only: redis has no AUTH here and services reach it on
+      # the compose network; publishing on all interfaces exposed an
+      # unauthenticated redis to the LAN (Wave5 network doors). The
+      # prod override unpublishes it entirely.
+      - "127.0.0.1:6379:6379"
     volumes:
       - redis_data:/data
     healthcheck:

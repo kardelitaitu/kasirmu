@@ -254,7 +254,19 @@ mod debt;
 /// The 510 -> 509 step, 2026-12-26: the deprecated caller-named-user
 /// `settings::set_setting` was deregistered and deleted; writers use the
 /// session-derived `set_setting_scoped`.
-const REGISTERED_FLOOR: usize = 509;
+/// The 509 -> 501 step, 2026-12-26 (Wave 5 census): eight unjustified
+/// unscoped twins deleted (branding::pick_logo_file,
+/// email::get_report_schedule, edc::edc_terminal_status,
+/// security::get_key_rotation_info, license::renew_license,
+/// license::pause_subscription, license::resume_subscription,
+/// settings::get_setting); their gated scoped twins survive.
+/// The 501 -> 504 step, 2026-12-26 (Wave 6 LAN pin enrolment): the
+/// three `lan_peers` doors (`list_pending_lan_peers_scoped`,
+/// `approve_lan_peer_scoped`, `reject_lan_peer_scoped`) arrive ALREADY
+/// GATED on `settings:edit` in `kasirmu_bridge::lan_peers`, so no
+/// ceiling, class count or ledger row moves; this equality is the
+/// only leg that sees them land.
+const REGISTERED_FLOOR: usize = 504;
 /// How far the GENERATED ledger's total may lag the tree before the ledger is overdue a
 /// regeneration. It is not slack on this floor — the floor is measured, not padded — and
 /// the hard pin on the ledger's own rows is
@@ -516,12 +528,28 @@ fn fn_sources(dir: &Path, want: &BTreeSet<String>) -> BTreeMap<String, Vec<Strin
             while j < chars.len() && chars[j] != '(' && chars[j] != '<' {
                 j += 1;
             }
+            // A generic fn (`fn door_with<F>(...)`) puts its parameter
+            // list after the type parameters; skipping the definition
+            // read the key-rotation doors as ungated debt although
+            // their `_with` helpers enforce security:manage.
+            if j < chars.len() && chars[j] == '<' {
+                match scan(&chars, j, '<', '>') {
+                    Some(close) => j = close + 1,
+                    None => {
+                        i += 1;
+                        continue;
+                    }
+                }
+                while j < chars.len() && chars[j] == ' ' {
+                    j += 1;
+                }
+            }
             if j >= chars.len() || chars[j] != '(' {
                 i += 1;
                 continue;
             }
             let name: String = chars[i + 2..j].iter().collect();
-            let name = name.trim().to_string();
+            let name = name.split('<').next().unwrap_or("").trim().to_string();
             if want.contains(&name)
                 && let Some((sig, body)) = grab(&chars, j)
             {
@@ -718,12 +746,26 @@ fn all_fn_sources(src: &str) -> Vec<(String, String)> {
         while j < chars.len() && chars[j] != '(' && chars[j] != '<' {
             j += 1;
         }
+        // Generic definitions: see fn_sources — the parameter list
+        // follows the type parameters.
+        if j < chars.len() && chars[j] == '<' {
+            match scan(&chars, j, '<', '>') {
+                Some(close) => j = close + 1,
+                None => {
+                    i += 1;
+                    continue;
+                }
+            }
+            while j < chars.len() && chars[j] == ' ' {
+                j += 1;
+            }
+        }
         if j >= chars.len() || chars[j] != '(' {
             i += 1;
             continue;
         }
         let name: String = chars[i + 2..j].iter().collect();
-        let name = name.trim().to_string();
+        let name = name.split('<').next().unwrap_or("").trim().to_string();
         if !name.is_empty()
             && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
             && let Some((sig, body)) = grab(&chars, j)
@@ -1061,6 +1103,23 @@ fn classifier_follows_directory_modules_aliases_and_helper_gates() {
     ));
 }
 
+#[test]
+fn scanner_indexes_generic_helper_definitions() {
+    // The key-rotation shape: the gate lives in a generic `_with`
+    // helper. A scanner that stops at `<` never indexes it and the
+    // door reads as ungated debt.
+    let src = "pub async fn rotate_scoped(ctx: &Ctx, session_token: &str) -> R { \
+               rotate_scoped_with(ctx, session_token, door()).await } \
+               async fn rotate_scoped_with<F>(ctx: &Ctx, session_token: &str, door: F) -> R \
+               where F: Future { ctx.require_session_permission(&s, permissions::SECURITY_MANAGE) }";
+    let fns = all_fn_sources(src);
+    let helper = fns
+        .iter()
+        .find(|(name, _)| name == "rotate_scoped_with")
+        .expect("generic helper must be indexed");
+    assert!(names_permission(&helper.1));
+}
+
 fn run_sweep() -> &'static Sweep {
     static SWEEP: std::sync::OnceLock<Sweep> = std::sync::OnceLock::new();
     SWEEP.get_or_init(|| {
@@ -1369,6 +1428,534 @@ pub struct ByDesignEntry {
 /// judgement that no name deserves an exemption, it is a record that nobody has measured
 /// one yet.
 pub const BY_DESIGN_UNGATED: &[ByDesignEntry] = &[];
+
+/// Wave 5 census classification of EVERY debt-ledger row (2026-12-26).
+///
+/// Why this table and not BY_DESIGN_UNGATED: that list's activation rules
+/// (args none/session_token only, a registered gated twin, a caller census)
+/// describe a narrow metadata exemption, and most justified rows here are
+/// pre-session doors with caller arguments and no twin (login, activation,
+/// pairing). Populating it would also break the partition design: the
+/// generator's measured ledger is `run_sweep().ungated`, which includes
+/// by-design names, so regeneration would re-add them to the ledger and
+/// trip the disjointness leg. The census therefore lives here, keyed to the
+/// ledger by `census_classification_covers_the_ledger_exactly`: a new
+/// ungated command fails that leg (and the floor/ledger legs) until a
+/// person classifies it, and a paid row fails until its entry is deleted.
+///
+/// Classes: `unauthenticated-justified` = pre-session by necessity (login,
+/// setup, license activation, health metadata, revoked-proof export);
+/// `session-justified` = own-data or read-only low-risk behind a session.
+/// Anything else is unjustified and must be gated or deleted, not listed.
+/// The Wave 5 pass found twelve unjustified rows and fixed all twelve:
+/// eight unscoped twins deleted (pick_logo_file, get_report_schedule,
+/// edc_terminal_status, get_key_rotation_info, renew_license,
+/// pause_subscription, resume_subscription, get_setting) and four doors
+/// gated on SYNC_MANAGE (enqueue_offline_scoped,
+/// list_pending_offline_scoped, get_sync_settings_scoped,
+/// get_pg_sync_settings_scoped). 105 debt rows -> 93 (40 + 53).
+pub const CENSUS_CLASSIFICATION: &[(&str, &str, &str)] = &[
+    (
+        "auth::staff_login",
+        "unauthenticated-justified",
+        "credential check that mints the picker ticket; no session can exist yet",
+    ),
+    (
+        "auth::staff_check_username",
+        "unauthenticated-justified",
+        "pre-login username probe; always answers proceed, timing-masked, discloses nothing",
+    ),
+    (
+        "auth::has_users",
+        "unauthenticated-justified",
+        "boot gate: whether first-run bootstrap is needed; boolean only",
+    ),
+    (
+        "auth::create_session",
+        "unauthenticated-justified",
+        "creates the session; authenticated by the signed picker ticket, user derived from ticket",
+    ),
+    (
+        "auth::destroy_session",
+        "session-justified",
+        "destroys only the caller's own session token",
+    ),
+    (
+        "auth::session_keepalive",
+        "session-justified",
+        "extends only the caller's own session",
+    ),
+    (
+        "auth::verify_pin",
+        "session-justified",
+        "verifies the session user's own PIN, rate-limited",
+    ),
+    (
+        "auth::refresh_picker_ticket",
+        "session-justified",
+        "mints a picker ticket for the session user only, liveness re-checked",
+    ),
+    (
+        "auth::list_organizations",
+        "unauthenticated-justified",
+        "pre-session org picker on workspace home; id+name only",
+    ),
+    (
+        "auth::switch_organization",
+        "session-justified",
+        "own-session switch gated by assignment coverage plus PIN re-authentication (predicate false positive)",
+    ),
+    (
+        "branding::get_brand_settings",
+        "unauthenticated-justified",
+        "lock/login screen branding: store name, logo path, colour",
+    ),
+    (
+        "data::export_data_without_session",
+        "unauthenticated-justified",
+        "revoked-state export; refused without persisted revoked proof (predicate false positive)",
+    ),
+    (
+        "edc::edc_terminal_status_scoped",
+        "session-justified",
+        "POS tender preflight; terminal ready/busy status only",
+    ),
+    (
+        "staff::bootstrap_owner",
+        "unauthenticated-justified",
+        "first-run owner creation; refused once any user exists",
+    ),
+    (
+        "currencies::currency_info",
+        "unauthenticated-justified",
+        "static currency metadata for a caller-named code",
+    ),
+    (
+        "currencies::currency_info_scoped",
+        "session-justified",
+        "static currency metadata, session form",
+    ),
+    (
+        "currencies::list_currencies_scoped",
+        "session-justified",
+        "currency catalogue read for payment UI",
+    ),
+    (
+        "currencies::get_default_currency",
+        "unauthenticated-justified",
+        "boot currency formatting before login; code only",
+    ),
+    (
+        "features::list_all_features",
+        "unauthenticated-justified",
+        "compiled feature registry plus enabled flags; setup/boot read",
+    ),
+    (
+        "features::list_all_features_scoped",
+        "session-justified",
+        "feature registry read, session form",
+    ),
+    (
+        "health::ping",
+        "unauthenticated-justified",
+        "liveness metadata",
+    ),
+    (
+        "health::ping_scoped",
+        "session-justified",
+        "liveness metadata, session form",
+    ),
+    (
+        "health::version",
+        "unauthenticated-justified",
+        "build version metadata for update banner",
+    ),
+    (
+        "health::version_scoped",
+        "session-justified",
+        "build version metadata, session form",
+    ),
+    (
+        "health::get_device_id",
+        "unauthenticated-justified",
+        "device identity shown on activation/provisioning screens",
+    ),
+    (
+        "health::get_device_id_scoped",
+        "session-justified",
+        "device identity, session form",
+    ),
+    (
+        "health::get_local_ip",
+        "unauthenticated-justified",
+        "LAN address for pairing/status display",
+    ),
+    (
+        "health::get_local_ip_scoped",
+        "session-justified",
+        "LAN address, session form",
+    ),
+    (
+        "health::get_storage_health",
+        "unauthenticated-justified",
+        "disk space totals for low-storage warning; no paths or contents",
+    ),
+    (
+        "health::record_crash_report",
+        "unauthenticated-justified",
+        "renderer crash report append to app log; must work when session is broken",
+    ),
+    (
+        "hardware::print_edc_settlement_slip_scoped",
+        "session-justified",
+        "prints caller-supplied settlement slip at own terminal (BRIDGE-7 ruling)",
+    ),
+    (
+        "settings::get_user_preferences_scoped",
+        "session-justified",
+        "caller's own preferences only",
+    ),
+    (
+        "settings::set_user_preferences_scoped",
+        "session-justified",
+        "writes caller's own preferences only",
+    ),
+    (
+        "setup::get_enabled_features",
+        "unauthenticated-justified",
+        "boot feature flags before login",
+    ),
+    (
+        "setup::get_preset_features",
+        "unauthenticated-justified",
+        "setup wizard store-type presets before any session",
+    ),
+    (
+        "setup::get_first_run_state",
+        "unauthenticated-justified",
+        "boot provisioning state for the terminal",
+    ),
+    (
+        "products::lookup_by_barcode_scoped",
+        "session-justified",
+        "POS barcode lookup in session store",
+    ),
+    (
+        "products::lookup_product_by_sku_scoped",
+        "session-justified",
+        "POS SKU lookup in session store",
+    ),
+    (
+        "products::record_product_search_scoped",
+        "session-justified",
+        "records caller's own product search",
+    ),
+    (
+        "avatars::get_own_avatar_scoped",
+        "session-justified",
+        "caller's own avatar only",
+    ),
+    (
+        "promotions::list_promotions_scoped",
+        "session-justified",
+        "POS promotion read in session store",
+    ),
+    (
+        "promotions::get_promotion_scoped",
+        "session-justified",
+        "POS promotion read in session store",
+    ),
+    (
+        "promotions::get_sale_promotions_scoped",
+        "session-justified",
+        "sale-time promotion evaluation read",
+    ),
+    (
+        "shifts::get_active_shift_scoped",
+        "session-justified",
+        "caller's own active shift only",
+    ),
+    (
+        "tables::list_tables_scoped",
+        "session-justified",
+        "floor-plan read for POS",
+    ),
+    (
+        "tables::get_table_scoped",
+        "session-justified",
+        "floor-plan read for POS",
+    ),
+    (
+        "tables::list_sections_scoped",
+        "session-justified",
+        "section names for POS floor plan",
+    ),
+    (
+        "workspaces::list_workspaces",
+        "unauthenticated-justified",
+        "picker listing authenticated by signed picker ticket plus assignment filter (predicate false positive)",
+    ),
+    (
+        "workspaces::list_workspace_screens",
+        "unauthenticated-justified",
+        "picker screens authenticated by signed picker ticket plus store-access check (predicate false positive)",
+    ),
+    (
+        "workspaces::list_workspaces_scoped",
+        "session-justified",
+        "workspace picker every authenticated role must reach; assignment-filtered",
+    ),
+    (
+        "workspaces::list_workspaces_for_store_scoped",
+        "session-justified",
+        "picker read, named store scope-filtered through assignment",
+    ),
+    (
+        "workspaces::get_workspace_instance_scoped",
+        "session-justified",
+        "picker instance read, store scope-checked",
+    ),
+    (
+        "workspaces::resolve_boot_store",
+        "unauthenticated-justified",
+        "boot store resolution before login; store id only",
+    ),
+    (
+        "workspaces::list_workspace_screens_scoped",
+        "session-justified",
+        "picker screen layout metadata for session store",
+    ),
+    (
+        "license::activate_license",
+        "unauthenticated-justified",
+        "license activation creates the entitlement; pre-session by necessity",
+    ),
+    (
+        "desktop_link::link_device_google",
+        "unauthenticated-justified",
+        "device-link account step before any staff session; device credentials authenticate",
+    ),
+    (
+        "desktop_link::link_device_email_request",
+        "unauthenticated-justified",
+        "device-link emailed code request, pre-session",
+    ),
+    (
+        "desktop_link::link_device_email_consume",
+        "unauthenticated-justified",
+        "device-link emailed code consume, pre-session",
+    ),
+    (
+        "desktop_link::request_email_login_code",
+        "unauthenticated-justified",
+        "wizard email sign-in; creates the session",
+    ),
+    (
+        "desktop_link::verify_email_login_code",
+        "unauthenticated-justified",
+        "wizard email sign-in; creates the session",
+    ),
+    (
+        "desktop_link::login_with_email_password",
+        "unauthenticated-justified",
+        "wizard email sign-in; creates the session",
+    ),
+    (
+        "desktop_link::start_device_pairing",
+        "unauthenticated-justified",
+        "device pairing start on activation screen, pre-session",
+    ),
+    (
+        "desktop_link::poll_device_pairing",
+        "unauthenticated-justified",
+        "device pairing poll on activation screen, pre-session",
+    ),
+    (
+        "license::get_machine_id",
+        "unauthenticated-justified",
+        "machine id shown on activation screen",
+    ),
+    (
+        "license::get_machine_id_scoped",
+        "session-justified",
+        "machine id, session form",
+    ),
+    (
+        "license::get_hardware_fingerprint",
+        "unauthenticated-justified",
+        "fingerprint shown on activation screen",
+    ),
+    (
+        "license::get_hardware_fingerprint_scoped",
+        "session-justified",
+        "fingerprint, session form",
+    ),
+    (
+        "license::get_license_status",
+        "unauthenticated-justified",
+        "boot license gate reads local status before login",
+    ),
+    (
+        "license::get_license_status_scoped",
+        "session-justified",
+        "license status, session form",
+    ),
+    (
+        "license::check_license_status",
+        "unauthenticated-justified",
+        "boot gate server status check with stored device credential",
+    ),
+    (
+        "license::check_license_status_scoped",
+        "session-justified",
+        "license status check, session form",
+    ),
+    (
+        "license::test_auth_connection",
+        "unauthenticated-justified",
+        "lock-screen auth-server reachability pill; no stored key needed",
+    ),
+    (
+        "license::test_auth_connection_scoped",
+        "session-justified",
+        "auth-server reachability, session form",
+    ),
+    (
+        "subscription::get_subscription_capabilities",
+        "unauthenticated-justified",
+        "app-start entitlement caps for tier gates; fail-closed Free on tamper",
+    ),
+    (
+        "topology::load_topology",
+        "session-justified",
+        "topology editor read; session required by ruling, write is separately gated",
+    ),
+    (
+        "topology::load_topology_template",
+        "session-justified",
+        "template read; session required, write separately gated",
+    ),
+    (
+        "topology::list_topology_templates",
+        "session-justified",
+        "template name list for editor",
+    ),
+    (
+        "offline::offline_queue_status_summary_scoped",
+        "session-justified",
+        "queue counts/status only, no payloads",
+    ),
+    (
+        "offline::pending_offline_count_scoped",
+        "session-justified",
+        "queue count only",
+    ),
+    (
+        "pos::get_cart_deduction_location_scoped",
+        "session-justified",
+        "caller's own active cart deduction location",
+    ),
+    (
+        "settings::gateway_status",
+        "unauthenticated-justified",
+        "status-bar gateway presence booleans only; credentials never leave backend",
+    ),
+    (
+        "memo::list_active_memos_scoped",
+        "session-justified",
+        "active memo banner read for signed-in staff",
+    ),
+    (
+        "memo::acknowledge_memo_scoped",
+        "session-justified",
+        "acknowledges as the session user only",
+    ),
+    (
+        "hardware::stop_scanner_scoped",
+        "session-justified",
+        "stops own terminal scanner (BRIDGE-7 ruling)",
+    ),
+    (
+        "hardware::list_displays_scoped",
+        "session-justified",
+        "customer-display ids for POS (BRIDGE-7 ruling)",
+    ),
+    (
+        "hardware::display_show_scoped",
+        "session-justified",
+        "shows POS lines on own customer display (BRIDGE-7 ruling)",
+    ),
+    (
+        "hardware::discover_hardware_scoped",
+        "session-justified",
+        "status-bar device discovery at own terminal (BRIDGE-7 ruling)",
+    ),
+    (
+        "hardware::display_clear_scoped",
+        "session-justified",
+        "clears own customer display (BRIDGE-7 ruling)",
+    ),
+    (
+        "scale::read_scale_weight_scoped",
+        "session-justified",
+        "per-register scale read, not store data",
+    ),
+    (
+        "scale::list_scale_devices_scoped",
+        "session-justified",
+        "per-register scale device list",
+    ),
+    (
+        "sync::pg_sync_status_scoped",
+        "session-justified",
+        "daemon status read for settings/status display",
+    ),
+    (
+        "sync::test_sync_connection",
+        "unauthenticated-justified",
+        "lock-screen sync pill; probes settings-derived URL only, caller cannot name a target",
+    ),
+    (
+        "sync::settings_changed_sink_scoped",
+        "session-justified",
+        "deliberate no-op sink; authenticates then takes no action",
+    ),
+];
+
+/// The census table covers the debt ledger exactly: no unclassified debt,
+/// no stale classification, class agrees with the measured state.
+#[test]
+fn census_classification_covers_the_ledger_exactly() {
+    let classified: BTreeMap<&str, (&str, &str)> = CENSUS_CLASSIFICATION
+        .iter()
+        .map(|(name, class, why)| (*name, (*class, *why)))
+        .collect();
+    assert_eq!(
+        classified.len(),
+        CENSUS_CLASSIFICATION.len(),
+        "duplicate census entries"
+    );
+    let ledger: BTreeMap<&str, &str> = debt::DEBT_LEDGER.iter().copied().collect();
+    for (name, state) in &ledger {
+        let Some((class, why)) = classified.get(name) else {
+            panic!(
+                "{name} is on the debt ledger with no census classification: classify it here, or gate/delete it if unjustified"
+            );
+        };
+        assert!(!why.is_empty(), "{name} classified with no justification");
+        match (*class, *state) {
+            ("unauthenticated-justified", "no_session_resolution")
+            | ("session-justified", "resolves_session_names_no_permission") => {}
+            _ => panic!("{name}: class {class} disagrees with measured state {state}"),
+        }
+    }
+    for name in classified.keys() {
+        assert!(
+            ledger.contains_key(name),
+            "{name} is classified but no longer on the ledger: delete the stale census entry"
+        );
+    }
+}
 
 /// Leg 1 — the floor, measured from the TREE. Two hazards, and the second is why this leg
 /// stopped reading the ledger: a glob or include_str path that stopped matching must not
@@ -2714,7 +3301,7 @@ fn pin_classifies_a_computed_name_built_behind_the_wrapper() {
     // suppresses only the offender.
     let (sites, _, offenders) = classify_invoke_surface(computed, true);
     assert_eq!(sites, 1, "toleration must not shrink the denominator");
-    assert!(offenders.is_empty());
+    assert_eq!(offenders, [] as [usize; 0]);
 
     // Toleration is a claim about a PATH, so it is tested as one. The four surviving
     // production computed sites live in two real files, and a fix that stopped tolerating
@@ -3105,7 +3692,7 @@ fn drift_pin_the_shell_router_registers_commands_and_defines_none() {
         })
         .map(|line| {
             let trimmed = line.trim();
-            trimmed[..trimmed.find('(').unwrap_or(trimmed.len())].to_string()
+            trimmed[..trimmed.find('(').unwrap_or(trimmed.len())].to_string() // skipcq: RS-W1031 -- len() is O(1); clippy::unnecessary_lazy_evaluations prefers unwrap_or here
         })
         .collect();
     assert_eq!(

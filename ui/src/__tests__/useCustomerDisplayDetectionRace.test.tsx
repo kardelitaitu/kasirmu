@@ -70,10 +70,13 @@ describe('useCustomerDisplay — detection resolving after the cart already has 
     expect(hw.show).toHaveBeenCalledTimes(1);
     const [token, payload] = hw.show.mock.calls[0] as unknown as [
       string,
-      { displayId: string; line1: string; line2: string },
+      // Wire keys are snake_case: DisplayShowArgs has no serde rename in
+      // kasirmu-bridge::hardware, and the generated type says display_id. A camelCase
+      // expectation here would pin the exact key the backend silently drops.
+      { display_id: string; line1: string; line2: string },
     ];
     expect(token).toBe('sess');
-    expect(payload.displayId).toBe('pole-1');
+    expect(payload.display_id).toBe('pole-1');
     expect(payload.line2.trim()).toBe('2 items');
   });
 

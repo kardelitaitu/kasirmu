@@ -108,7 +108,7 @@ impl From<Terminal> for TerminalDto {
 }
 
 /// Arguments for registering a new terminal.
-#[derive(Debug, Deserialize, specta::Type)]
+#[derive(Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct RegisterTerminalArgs {
     /// Display name.
@@ -121,6 +121,18 @@ pub struct RegisterTerminalArgs {
     pub metadata: Option<String>,
 }
 
+/// Redacted: secret-named fields never print (check-secret-debug gate).
+impl std::fmt::Debug for RegisterTerminalArgs {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RegisterTerminalArgs")
+            .field("name", &self.name)
+            .field("device_id", &self.device_id)
+            .field("terminal_secret", &"<redacted>")
+            .field("metadata", &self.metadata)
+            .finish()
+    }
+}
+
 /// Result of registering a new terminal.
 #[derive(Debug, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
@@ -130,7 +142,7 @@ pub struct RegisterTerminalResult {
 }
 
 /// Arguments for updating a terminal.
-#[derive(Debug, Deserialize, specta::Type)]
+#[derive(Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdateTerminalArgs {
     /// Unique identifier.
@@ -145,6 +157,20 @@ pub struct UpdateTerminalArgs {
     pub is_active: Option<bool>,
     /// Metadata.
     pub metadata: Option<String>,
+}
+
+/// Redacted: secret-named fields never print (check-secret-debug gate).
+impl std::fmt::Debug for UpdateTerminalArgs {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("UpdateTerminalArgs")
+            .field("id", &self.id)
+            .field("name", &self.name)
+            .field("device_id", &self.device_id)
+            .field("terminal_secret", &"<redacted>")
+            .field("is_active", &self.is_active)
+            .field("metadata", &self.metadata)
+            .finish()
+    }
 }
 
 /// Result of updating a terminal.

@@ -18,9 +18,10 @@ import { useResendCooldown } from '../lib/use-resend-cooldown';
  * proof clears any pre-verification password hash (pre-hijack defence), so
  * the chosen password only becomes a credential when set again from the
  * verified session — automatically here (same session proved both), with an
- * explicit retry/skip step only on failure. Existing accounts are rejected
- * (409), unlike request-otp's
- * register-or-login. The strength meter mirrors the server policy (≥8 chars,
+ * explicit retry/skip step only on failure. Register answers a uniform
+ * 200 check-inbox for fresh and existing addresses alike (no account
+ * enumeration): existing owners get a sign-in notice, no code. The
+ * strength meter mirrors the server policy (≥8 chars,
  * ≥3 of 4 classes) and gates submit. After verify: ?next= or the dashboard.
  * Degrades to "not configured" when PUBLIC_LICENSE_API_URL is unset.
  */
@@ -61,7 +62,6 @@ export const SIGNUP_FORM_LABELS = [
   'signup.email',
   'signup.emailPlaceholder',
   'signup.validEmailLabel',
-  'signup.errorExists',
   'signup.errorPasswordPolicy',
   'signup.errorRegister',
   ...AUTH_FLOW_LABELS,
@@ -253,10 +253,6 @@ export default function SignupForm({ locale, labels }: Props) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email: email.trim().toLowerCase(), password, password_confirm: confirm }),
       });
-      if (res.status === 409) {
-        setError(t(labels, 'signup.errorExists'));
-        return;
-      }
       if (!res.ok) {
         const body = await res.json().catch(() => ({})) as { error?: string };
         setServiceFault(isServiceFaultStatus(res.status));

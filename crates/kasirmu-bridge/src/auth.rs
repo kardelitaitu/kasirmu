@@ -59,7 +59,17 @@ use crate::error::BridgeError;
 /// module boundary leaves exactly the duplicates ADR-49 creates. Reach for this
 /// helper rather than a fresh `SystemTime::now()` in any new caller.
 pub(crate) fn now_unix_secs() -> Option<i64> {
-    match SystemTime::now().duration_since(UNIX_EPOCH) {
+    unix_secs_from(SystemTime::now().duration_since(UNIX_EPOCH))
+}
+
+/// The fail-closed reading of a clock result, split from
+/// [`now_unix_secs`] so both refusal arms are reachable from a test:
+/// a pre-epoch clock (`Err`) and a duration too large for `i64`
+/// seconds both answer `None`, never 0 and never a wrapped value.
+fn unix_secs_from(
+    since_epoch: Result<std::time::Duration, std::time::SystemTimeError>,
+) -> Option<i64> {
+    match since_epoch {
         Ok(d) => i64::try_from(d.as_secs()).ok(),
         Err(e) => {
             tracing::error!(
@@ -70,10 +80,24 @@ pub(crate) fn now_unix_secs() -> Option<i64> {
         }
     }
 }
+
+/// The current Unix second, or the caller's refusal when the clock is
+/// unreadable. Each credential door names its own refusal text; the
+/// shared part is that `None` is an `Internal` denial, never a
+/// defaulted timestamp the door proceeds with.
+fn now_or_refuse(refusal: &str) -> Result<i64, BridgeError> {
+    now_or_refuse_from(now_unix_secs(), refusal)
+}
+
+/// [`now_or_refuse`] over an injected reading, so the refusal arm is
+/// testable without setting the machine clock before the epoch.
+fn now_or_refuse_from(now: Option<i64>, refusal: &str) -> Result<i64, BridgeError> {
+    now.ok_or_else(|| BridgeError::Internal(refusal.to_owned()))
+}
 use crate::picker;
 
 /// Arguments for the `staff_login` command.
-#[derive(Debug, Deserialize, specta::Type)]
+#[derive(Deserialize, specta::Type)]
 pub struct StaffLoginArgs {
     /// Staff username (case-sensitive).
     pub username: String,
@@ -90,6 +114,15 @@ pub struct StaffLoginArgs {
     /// brute-force from a single terminal stays bounded.
     #[serde(default)]
     pub device_id: Option<String>,
+}
+impl std::fmt::Debug for StaffLoginArgs {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StaffLoginArgs")
+            .field("username", &self.username)
+            .field("pin", &"<redacted>")
+            .field("device_id", &self.device_id)
+            .finish()
+    }
 }
 
 /// Result of a successful staff login.
@@ -124,9 +157,12 @@ pub struct CreateSessionArgs {
     pub store_id: String,
     /// The resolved workspace instance ID.
     pub instance_id: String,
-    /// The workspace type key (derived from the instance).
+    /// The workspace type key — a CLAIM, validated against the instance
+    /// row; the session carries the row's value, never this one.
     pub type_key: String,
-    /// The terminal/device ID.
+    /// The terminal/device ID — a CLAIM, validated against the identity
+    /// the shell resolved and the terminal's binding; the session
+    /// carries the registered terminal row id when one resolves.
     pub terminal_id: String,
     /// HMAC-signed picker ticket from `staff_login`/`bootstrap_owner`.
     /// Used to authenticate the caller's identity before minting a session.
@@ -146,12 +182,22 @@ pub struct CreateSessionArgs {
 }
 
 /// Result of `create_session` — returns the opaque session token.
-#[derive(Debug, Serialize, specta::Type)]
+#[derive(Serialize, specta::Type)]
 pub struct CreateSessionResult {
     /// Opaque session token to be passed with every subsequent command.
     pub session_token: String,
     /// The resolved session context (for frontend display).
     pub context: SessionContextDto,
+}
+
+/// Redacted: secret-named fields never print (check-secret-debug gate).
+impl std::fmt::Debug for CreateSessionResult {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CreateSessionResult")
+            .field("session_token", &"<redacted>")
+            .field("context", &self.context)
+            .finish()
+    }
 }
 
 /// Lightweight session context DTO for the frontend.
@@ -293,8 +339,46 @@ pub fn insert_session_at(
     now_ts: i64,
     expires_at: Option<i64>,
 ) -> Result<String, BridgeError> {
-    let token = uuid::Uuid::now_v7().to_string();
+    // Wave 5: session tokens are bearer credentials, not identifiers.
+    // UUIDv7 embeds a millisecond timestamp and carries only ~62 random
+    // bits; two v4 UUIDs give 244 random bits with no structure to guess.
+    let token = format!(
+        "{}{}",
+        uuid::Uuid::new_v4().simple(),
+        uuid::Uuid::new_v4().simple()
+    );
+    insert_session_with_token(
+        ctx,
+        token,
+        user_id,
+        role_id,
+        terminal_id,
+        store_id,
+        instance_id,
+        type_key,
+        now_ts,
+        expires_at,
+    )
+}
 
+/// [`insert_session_at`] with the token supplied, so the collision arm
+/// is reachable: a minted token collides with a live one only with
+/// astronomical improbability, but the overwrite it performs (the new
+/// context replaces the old under the same token) is behaviour a test
+/// can pin once the token is an input.
+#[allow(clippy::too_many_arguments)] // the flat list IS the session row, plus the token
+fn insert_session_with_token(
+    ctx: &BridgeCtx<'_>,
+    token: String,
+    user_id: &str,
+    role_id: &str,
+    terminal_id: &str,
+    store_id: &str,
+    instance_id: &str,
+    type_key: &str,
+    now_ts: i64,
+    expires_at: Option<i64>,
+) -> Result<String, BridgeError> {
     {
         let mut session_store = ctx
             .sessions
@@ -574,11 +658,8 @@ async fn staff_login_with(
     // `create_session` hands out the opaque session token afterwards.
     // Fail closed: a pre-epoch clock would mint a ticket whose expiry is
     // meaningless, and `now_ts` also rides the session's `created_at`.
-    let Some(now_ts) = now_unix_secs() else {
-        return Err(BridgeError::Internal(
-            "system clock is before the UNIX epoch; refusing to mint a session".into(),
-        ));
-    };
+    let now_ts =
+        now_or_refuse("system clock is before the UNIX epoch; refusing to mint a session")?;
     let picker_ticket = picker::sign_picker_ticket(
         &ctx.picker_ticket_secret,
         &user.id,
@@ -744,11 +825,8 @@ pub async fn create_session(
     // `verify_picker_ticket` compares the ticket's expiry against this value, so
     // a 0 here satisfies the check for every ticket ever minted — an expired
     // ticket would verify and a session would be minted from it.
-    let Some(now_ts) = now_unix_secs() else {
-        return Err(BridgeError::Internal(
-            "system clock is before the UNIX epoch; refusing to verify a picker ticket".into(),
-        ));
-    };
+    let now_ts =
+        now_or_refuse("system clock is before the UNIX epoch; refusing to verify a picker ticket")?;
     let verified_user_id =
         picker::verify_picker_ticket(&ctx.picker_ticket_secret, &args.picker_ticket, now_ts)
             .ok_or_else(|| {
@@ -804,8 +882,26 @@ pub async fn create_session(
     };
 
     // Server-side authorization: verify the user has a valid role assignment
-    // for the requested workspace instance (ADR #4 / ADR #7).
-    {
+    // for the requested workspace instance (ADR #4 / ADR #7), then DERIVE
+    // the session scope the caller does not get to choose:
+    //
+    // - `type_key` is a property of the instance row. Judging the caller's
+    //   claim instead let an unentitled instance (kds on Free) mint by
+    //   claiming an entitled type — the ADR #5 gate below must judge the
+    //   row, and a claim that disagrees with the row is refused outright
+    //   rather than silently corrected, so a confused client fails loudly
+    //   instead of opening a workspace it did not ask for.
+    // - `terminal_id` is the device identity the SHELL resolved
+    //   (`ctx.terminal_id`: the mobile get_device_id cache, the desktop
+    //   multi-terminal registration), optionally pinned to a store /
+    //   instance by the terminal binding. A claim naming a different
+    //   terminal than the shell resolved, or a registered terminal bound
+    //   to another store/instance, is refused. An unregistered, unbound
+    //   claim stands as the device identity (the desktop hostname path —
+    //   no row exists to derive from), and a registered claim resolves
+    //   to the terminal ROW id the session then carries.
+    let shell_terminal_id = ctx.terminal_id().await;
+    let (derived_type_key, derived_terminal_id) = {
         let db = ctx.lock_global().await;
         let store = Store::new(&db);
         if !store.verify_instance_access(
@@ -824,7 +920,99 @@ pub async fn create_session(
                 "User does not have access to this workspace instance".into(),
             ));
         }
-    }
+
+        let instance_type: Option<String> = db
+            .query_row(
+                "SELECT type_key FROM workspace_instances
+                 WHERE id = ?1 AND location_id = ?2 AND status = 'active'",
+                rusqlite::params![args.instance_id, args.store_id],
+                |row| row.get(0),
+            )
+            .map(Some)
+            .or_else(|e| match e {
+                rusqlite::Error::QueryReturnedNoRows => Ok(None),
+                other => Err(other),
+            })
+            .map_err(kasirmu_core::CoreError::from)?;
+        let Some(derived_type_key) = instance_type else {
+            // verify_instance_access already required an active instance
+            // in this store on every path that returns true; a missing
+            // row here means the two reads disagree, so fail closed with
+            // the same uniform denial.
+            return Err(BridgeError::Invalid(
+                "User does not have access to this workspace instance".into(),
+            ));
+        };
+        if derived_type_key != args.type_key {
+            tracing::warn!(
+                user_id = %args.user_id,
+                instance_id = %args.instance_id,
+                claimed_type_key = %args.type_key,
+                instance_type_key = %derived_type_key,
+                "session creation denied — type_key does not match the instance row"
+            );
+            return Err(BridgeError::Invalid(
+                "Workspace type does not match the workspace instance".into(),
+            ));
+        }
+
+        let resolved_terminal = store.resolve_terminal_row_id("default", &args.terminal_id)?;
+        if let Some(row_id) = resolved_terminal.as_deref() {
+            if let Some(bound_store) = store.get_terminal_bound_location(row_id)?
+                && bound_store != args.store_id
+            {
+                tracing::warn!(
+                    user_id = %args.user_id,
+                    terminal_id = %row_id,
+                    bound_store_id = %bound_store,
+                    store_id = %args.store_id,
+                    "session creation denied — terminal is bound to another store"
+                );
+                return Err(BridgeError::Invalid(
+                    "Terminal is bound to another workspace".into(),
+                ));
+            }
+            if let Some((bound_store, bound_instance, _signature)) =
+                store.get_terminal_binding(row_id)?
+                && (bound_store != args.store_id || bound_instance != args.instance_id)
+            {
+                tracing::warn!(
+                    user_id = %args.user_id,
+                    terminal_id = %row_id,
+                    bound_store_id = %bound_store,
+                    bound_instance_id = %bound_instance,
+                    instance_id = %args.instance_id,
+                    "session creation denied — terminal is bound to another instance"
+                );
+                return Err(BridgeError::Invalid(
+                    "Terminal is bound to another workspace".into(),
+                ));
+            }
+        }
+        if let Some(shell_terminal) = shell_terminal_id.as_deref() {
+            // The claim may spell the shell identity directly (mobile:
+            // the device id) or resolve to it (desktop: the hostname
+            // resolves to the registered row the shell cached). Anything
+            // else names a terminal this device is not.
+            let shell_row = store.resolve_terminal_row_id("default", shell_terminal)?;
+            let claim_matches_shell = args.terminal_id == shell_terminal
+                || resolved_terminal.as_deref() == Some(shell_terminal)
+                || (resolved_terminal.is_some() && resolved_terminal == shell_row);
+            if !claim_matches_shell {
+                tracing::warn!(
+                    user_id = %args.user_id,
+                    claimed_terminal_id = %args.terminal_id,
+                    shell_terminal_id = %shell_terminal,
+                    "session creation denied — terminal_id is not this device"
+                );
+                return Err(BridgeError::Invalid(
+                    "Terminal does not match this device".into(),
+                ));
+            }
+        }
+        let derived_terminal_id = resolved_terminal.unwrap_or_else(|| args.terminal_id.clone());
+        (derived_type_key, derived_terminal_id)
+    };
 
     // Uphold the authorization invariant before the session exists: scoped
     // commands authorize the session user in the STORE DB, and the desktop can
@@ -920,7 +1108,7 @@ pub async fn create_session(
         match platform_core::database::starter_tax_rates::ensure_starter_tax_rates_in_store(
             &global,
             &store_guard,
-            &args.terminal_id,
+            &derived_terminal_id,
         ) {
             Ok(0) => {}
             Ok(n) => tracing::info!(
@@ -985,7 +1173,7 @@ pub async fn create_session(
         match platform_core::database::starter_location::ensure_primary_location_in_store(
             &global,
             &store_guard,
-            &args.terminal_id,
+            &derived_terminal_id,
         ) {
             Ok(false) => {}
             Ok(true) => tracing::info!(
@@ -1018,15 +1206,15 @@ pub async fn create_session(
         sub.verify_signature()?;
         sub
     };
-    if !sub.allows_workspace_type(&args.type_key) {
+    if !sub.allows_workspace_type(&derived_type_key) {
         tracing::warn!(
             user_id = %args.user_id,
-            type_key = %args.type_key,
+            type_key = %derived_type_key,
             "session creation denied — workspace type not entitled by tenant subscription"
         );
         return Err(BridgeError::Invalid(format!(
             "Workspace type '{}' is not entitled by the tenant subscription",
-            args.type_key
+            derived_type_key
         )));
     }
 
@@ -1039,6 +1227,125 @@ pub async fn create_session(
     // an online status check is triggered. Per §2.4, transport failures fail open into
     // grace, so an outage does not brick the till; but a successful check refreshes
     // the lease or returns an authoritative revocation/downgrade verdict.
+    // The status check is passed as an unpolled future: it runs only
+    // if the window is actually entered, so a Free tenant, a perpetual
+    // licence and an outside-window paid tenant never touch the
+    // network path at all.
+    refresh_subscription_in_pre_expiry_window(
+        ctx,
+        &mut sub,
+        crate::license::check_license_status(ctx),
+    )
+    .await;
+
+    // ADR #58 §2.5: a REVOKED tenant gets no new session, therefore no app.
+    //
+    // This is the tenant-level arm, distinct from §2.4a.2's per-DEVICE check
+    // above: revoking one tablet must not end a multi-terminal business, and
+    // revoking the TENANT must end every one of them.
+    //
+    // Only this arm locks. §2.3's pre-expiry window deliberately does NOT
+    // refuse on a failed check — it continues into §2.2 grace, because
+    // refusing there would let our own outage lock every till approaching
+    // renewal (§2.4). The window's job is to make the check happen, so a
+    // `revoked` verdict reaches the device at all; the verdict is what locks.
+    if sub.lifecycle_state() == kasirmu_core::subscription::SubscriptionLifecycleState::Revoked {
+        tracing::warn!(
+            user_id = %args.user_id,
+            terminal_id = %derived_terminal_id,
+            "session creation denied — this tenant has been revoked by an administrator"
+        );
+        return Err(BridgeError::Invalid(
+            "This account has been revoked. Contact your administrator.".into(),
+        ));
+    }
+
+    // ADR #58 §2.4a.2: refuse a session on a device a tenant admin revoked.
+    //
+    // The verdict is the *cached* server answer (written by
+    // `license::check_license_status`), so this is a local read and cannot
+    // block on the network — §2.7 forbids a network call that could brick a
+    // register. The terminal identity was derived and validated above,
+    // so no new plumbing is needed.
+    //
+    // Fail-open by construction: an absent or unparseable value reads as
+    // "not revoked", because a missing cache must never lock a till (§2.4).
+    {
+        let conn = ctx.lock_global().await;
+        let revoked = Settings::get(&conn, keys::DEVICE_REVOKED)?
+            .map(|v| v.eq_ignore_ascii_case("true"))
+            .unwrap_or(false);
+        if revoked {
+            tracing::warn!(
+                user_id = %args.user_id,
+                terminal_id = %derived_terminal_id,
+                "session creation denied — this device has been revoked by an administrator"
+            );
+            return Err(BridgeError::Invalid(
+                "This device has been revoked. Contact your administrator.".into(),
+            ));
+        }
+    }
+
+    let token = insert_session(
+        ctx,
+        &args.user_id,
+        &args.role_id,
+        &derived_terminal_id,
+        &args.store_id,
+        &args.instance_id,
+        &derived_type_key,
+        now_ts,
+    )?;
+
+    tracing::info!(
+        user_id = %args.user_id,
+        store_id = %args.store_id,
+        instance_id = %args.instance_id,
+        ttl_seconds = %ctx.session_ttl_seconds,
+        "session created"
+    );
+
+    Ok(CreateSessionResult {
+        session_token: token,
+        context: SessionContextDto {
+            // args is borrowed (the shim owns it), so the DTO clones the six
+            // ids rather than moving them out.
+            user_id: args.user_id.clone(),
+            role_id: args.role_id.clone(),
+            store_id: args.store_id.clone(),
+            instance_id: args.instance_id.clone(),
+            type_key: derived_type_key,
+            terminal_id: derived_terminal_id,
+            org_label,
+        },
+    })
+}
+
+/// ADR #58 §2.3: refresh `sub` from the licence server when a paid
+/// tenant is inside its 3-day pre-expiry window.
+///
+/// Split out of [`create_session`] with the status check injected as
+/// a future, because the arms that matter most are unreachable
+/// through the door: `validate_clock_rollback` runs first there and
+/// refuses on the same unreadable ledger this window must skip, and
+/// a successful online check needs a licence server. The future is
+/// polled ONLY inside the window — constructing it at the call site
+/// runs nothing — so the no-check cases (Free, perpetual, outside
+/// the window, unreadable ledger) are observable as "the check
+/// never ran", not merely "the session minted anyway".
+///
+/// A successful check reloads the row and adopts it only when its
+/// signature verifies: the refresh may carry a revocation or
+/// downgrade verdict, and the checks that refuse on it sit in the
+/// caller, after this returns.
+async fn refresh_subscription_in_pre_expiry_window<T, F>(
+    ctx: &BridgeCtx<'_>,
+    sub: &mut TenantSubscription,
+    check: F,
+) where
+    F: std::future::Future<Output = Result<T, BridgeError>>,
+{
     if sub.tier != kasirmu_core::subscription::SubscriptionTier::Free
         && let Some(ref expires_at_str) = sub.expires_at
         && let Ok(expiry_dt) = chrono::DateTime::parse_from_rfc3339(expires_at_str)
@@ -1097,99 +1404,16 @@ pub async fn create_session(
             );
             // Best-effort check: if online, updates cache/CRL and sweeps sessions on revocation.
             // If network fails, fails open into grace per §2.4.
-            if crate::license::check_license_status(ctx).await.is_ok() {
+            if check.await.is_ok() {
                 let db = ctx.lock_global().await;
                 if let Ok(Some(fresh_sub)) = TenantSubscription::load(&db, &sub.tenant_id)
                     && fresh_sub.verify_signature().is_ok()
                 {
-                    sub = fresh_sub;
+                    *sub = fresh_sub;
                 }
             }
         }
     }
-
-    // ADR #58 §2.5: a REVOKED tenant gets no new session, therefore no app.
-    //
-    // This is the tenant-level arm, distinct from §2.4a.2's per-DEVICE check
-    // above: revoking one tablet must not end a multi-terminal business, and
-    // revoking the TENANT must end every one of them.
-    //
-    // Only this arm locks. §2.3's pre-expiry window deliberately does NOT
-    // refuse on a failed check — it continues into §2.2 grace, because
-    // refusing there would let our own outage lock every till approaching
-    // renewal (§2.4). The window's job is to make the check happen, so a
-    // `revoked` verdict reaches the device at all; the verdict is what locks.
-    if sub.lifecycle_state() == kasirmu_core::subscription::SubscriptionLifecycleState::Revoked {
-        tracing::warn!(
-            user_id = %args.user_id,
-            terminal_id = %args.terminal_id,
-            "session creation denied — this tenant has been revoked by an administrator"
-        );
-        return Err(BridgeError::Invalid(
-            "This account has been revoked. Contact your administrator.".into(),
-        ));
-    }
-
-    // ADR #58 §2.4a.2: refuse a session on a device a tenant admin revoked.
-    //
-    // The verdict is the *cached* server answer (written by
-    // `license::check_license_status`), so this is a local read and cannot
-    // block on the network — §2.7 forbids a network call that could brick a
-    // register. `args.terminal_id` is already resolved by the caller, so no
-    // new plumbing is needed.
-    //
-    // Fail-open by construction: an absent or unparseable value reads as
-    // "not revoked", because a missing cache must never lock a till (§2.4).
-    {
-        let conn = ctx.lock_global().await;
-        let revoked = Settings::get(&conn, keys::DEVICE_REVOKED)?
-            .map(|v| v.eq_ignore_ascii_case("true"))
-            .unwrap_or(false);
-        if revoked {
-            tracing::warn!(
-                user_id = %args.user_id,
-                terminal_id = %args.terminal_id,
-                "session creation denied — this device has been revoked by an administrator"
-            );
-            return Err(BridgeError::Invalid(
-                "This device has been revoked. Contact your administrator.".into(),
-            ));
-        }
-    }
-
-    let token = insert_session(
-        ctx,
-        &args.user_id,
-        &args.role_id,
-        &args.terminal_id,
-        &args.store_id,
-        &args.instance_id,
-        &args.type_key,
-        now_ts,
-    )?;
-
-    tracing::info!(
-        user_id = %args.user_id,
-        store_id = %args.store_id,
-        instance_id = %args.instance_id,
-        ttl_seconds = %ctx.session_ttl_seconds,
-        "session created"
-    );
-
-    Ok(CreateSessionResult {
-        session_token: token,
-        context: SessionContextDto {
-            // args is borrowed (the shim owns it), so the DTO clones the six
-            // ids rather than moving them out.
-            user_id: args.user_id.clone(),
-            role_id: args.role_id.clone(),
-            store_id: args.store_id.clone(),
-            instance_id: args.instance_id.clone(),
-            type_key: args.type_key.clone(),
-            terminal_id: args.terminal_id.clone(),
-            org_label,
-        },
-    })
 }
 
 /// Verify the current session user's PIN.
@@ -1214,11 +1438,17 @@ pub async fn verify_pin(
     let session = ctx.resolve_session(session_token)?;
     let db = ctx.lock_global().await;
     let store = Store::new(&db);
+    // Wave 5: key the limiter by username, the same bucket staff_login
+    // uses. Keying by user_id gave this door a second, independent
+    // allowance, doubling the achievable PIN guess rate across doors.
+    let user = store
+        .get_user(&session.user_id)?
+        .ok_or_else(|| BridgeError::Invalid("user not found".into()))?;
 
     // Record the attempt up front (same flow as staff_login: the counter
     // is cleared on success, failures stay counted).
     if let Err(retry_after) = store.record_login_attempt_scoped(
-        &session.user_id,
+        &user.username,
         None,
         kasirmu_core::db::staff::LoginLimits {
             max_attempts: 5,         // per-account max
@@ -1238,14 +1468,11 @@ pub async fn verify_pin(
         )));
     }
 
-    let user = store
-        .get_user(&session.user_id)?
-        .ok_or_else(|| BridgeError::Invalid("user not found".into()))?;
     let valid = kasirmu_core::auth::verify_pin(pin, &user.pin_hash)
         .map_err(|e| BridgeError::Internal(format!("PIN verification failed: {e}")))?;
     if valid {
         // PIN correct — clear the limiter for this account.
-        store.clear_login_attempts(&session.user_id)?;
+        store.clear_login_attempts(&user.username)?;
     }
     Ok(valid)
 }
@@ -1316,11 +1543,7 @@ pub fn refresh_picker_ticket(
         }
     }
 
-    let Some(now_ts) = now_unix_secs() else {
-        return Err(BridgeError::Internal(
-            "cannot read the system clock; refusing to mint a picker ticket".into(),
-        ));
-    };
+    let now_ts = now_or_refuse("cannot read the system clock; refusing to mint a picker ticket")?;
 
     let picker_ticket = picker::sign_picker_ticket(
         &ctx.picker_ticket_secret,

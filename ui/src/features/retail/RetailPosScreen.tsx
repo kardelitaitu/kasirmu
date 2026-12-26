@@ -951,7 +951,7 @@ export default function RetailPosScreen({ onNavigate }: RetailPosScreenProps) {
     // site: a branch one module down is invisible to it, and a tablet-only
     // command reached unguarded from a shared screen is the C40 shape.
     if (isTabletShell()) {
-      openProductImagesOnTablet(p.sku).catch(() => {});
+      openProductImagesOnTablet(sessionToken, p.sku).catch(() => {});
     } else {
       openProductImagesScoped(sessionToken, p.sku).catch(() => {});
     }
@@ -1665,6 +1665,14 @@ export default function RetailPosScreen({ onNavigate }: RetailPosScreenProps) {
       const cleanupCorrupt = async () => {
         await deleteHeldCartScoped(sessionToken, cartId).catch(() => {});
         setHeldCartId(null);
+        // Drop the row and close the list, exactly as the successful resume below
+        // does. Without this the corrupt tab stayed ON OFFER after its data had been
+        // deleted: tapping it again ran getHeldCartScoped, got null and stopped at
+        // `if (!full) return;` — no modal change, no toast, a dead control with no way
+        // for the cashier to learn why. That is the same defect the successful path's
+        // comment records for a resumed cart, reached through the corrupt arm instead.
+        setHeldCartsList((prev) => prev.filter((c) => c.id !== cartId));
+        setShowHeldCartsList(false);
         addToast({ message: requiredLocalized(l10nRef.current, 'retail-toast-corrupt-cart'), type: 'error' });
       };
       let data: Record<string, unknown>;

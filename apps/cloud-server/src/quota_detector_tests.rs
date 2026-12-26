@@ -247,7 +247,7 @@ fn test_unlimited_tier_no_violations() {
 
 #[tokio::test]
 async fn test_alert_cooldown_state() {
-    let state = QuotaAlertState::new();
+    let state = QuotaAlertState::default();
     let t0 = Instant::now();
 
     assert!(
@@ -293,7 +293,7 @@ async fn test_alert_cooldown_state() {
 
 #[tokio::test]
 async fn test_alert_cooldown_prunes_expired_tenants_on_insert() {
-    let state = QuotaAlertState::new();
+    let state = QuotaAlertState::default();
     let t0 = Instant::now();
 
     state
@@ -425,7 +425,7 @@ fn test_location_quota_unlimited_enterprise() {
 
 #[tokio::test]
 async fn test_location_quota_alert_cooldown() {
-    let state = QuotaAlertState::new();
+    let state = QuotaAlertState::default();
     let t0 = Instant::now();
 
     assert!(
@@ -1060,7 +1060,7 @@ async fn recv_mail(rx: &mut tokio::sync::mpsc::Receiver<String>, why: &str) -> S
 
 #[tokio::test]
 async fn process_violation_without_smtp_sends_nothing_and_stamps_no_cooldown() {
-    let state = QuotaAlertState::new();
+    let state = QuotaAlertState::default();
     let config = quota_config(None, "operator@kasir.mu");
     let v = sample_violation("tenant-no-smtp");
     let now = Instant::now();
@@ -1081,7 +1081,7 @@ async fn process_violation_without_smtp_sends_nothing_and_stamps_no_cooldown() {
 #[tokio::test]
 async fn process_violation_within_cooldown_sends_nothing() {
     let (port, mut rx) = fake_smtp_relay().await;
-    let state = QuotaAlertState::new();
+    let state = QuotaAlertState::default();
     let config = quota_config(Some(port), "operator@kasir.mu");
     let v = sample_violation("tenant-suppressed");
     let now = Instant::now();
@@ -1102,7 +1102,7 @@ async fn process_violation_within_cooldown_sends_nothing() {
 #[tokio::test]
 async fn process_violation_delivered_alert_stamps_cooldown_and_escapes_html() {
     let (port, mut rx) = fake_smtp_relay().await;
-    let state = QuotaAlertState::new();
+    let state = QuotaAlertState::default();
     let config = quota_config(Some(port), "operator@kasir.mu");
     // Markup in the tenant id must reach the HTML part escaped and the
     // text part verbatim.
@@ -1139,7 +1139,7 @@ async fn process_violation_delivered_alert_stamps_cooldown_and_escapes_html() {
 #[tokio::test]
 async fn process_violation_failed_delivery_stamps_nothing_and_retry_succeeds() {
     let (port, mut rx) = fake_smtp_relay().await;
-    let state = QuotaAlertState::new();
+    let state = QuotaAlertState::default();
     let v = sample_violation("tenant-retry");
     let now = Instant::now();
 
@@ -1177,7 +1177,7 @@ async fn run_quota_scan_cycle_sqlite_alerts_once_then_cooldown_suppresses() {
     seed_location(&conn, tenant, "loc-2");
     let db = Arc::new(Mutex::new(conn));
     let config = quota_config(Some(port), "operator@kasir.mu");
-    let state = QuotaAlertState::new();
+    let state = QuotaAlertState::default();
 
     run_quota_scan_cycle_sqlite(&db, &config, &state).await;
     let mail = recv_mail(&mut rx, "sqlite scan cycle").await;
@@ -1206,7 +1206,7 @@ async fn run_quota_scan_cycle_sqlite_broken_schema_returns_without_alerting() {
         .expect("drop tenant_plans");
     let db = Arc::new(Mutex::new(conn));
     let config = quota_config(Some(port), "operator@kasir.mu");
-    let state = QuotaAlertState::new();
+    let state = QuotaAlertState::default();
 
     // The error arm logs and returns: no panic, no fabricated alert,
     // no cooldown stamped for a scan that never ran.
@@ -1453,7 +1453,7 @@ async fn pg_integration_run_quota_scan_cycle_alerts_then_broken_scan_is_silent()
     }
     drop(client); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
-    let state = QuotaAlertState::new();
+    let state = QuotaAlertState::default();
     run_quota_scan_cycle_pg(pg_pool, &config, &state).await;
     // A shared database may hold other tenants' violations too; drain
     // until our tenant's alert arrives.
@@ -1488,7 +1488,7 @@ async fn pg_integration_run_quota_scan_cycle_alerts_then_broken_scan_is_silent()
         .await
         .is_ok()
     {}
-    let broken_state = QuotaAlertState::new();
+    let broken_state = QuotaAlertState::default();
     run_quota_scan_cycle_pg(pg_pool, &config, &broken_state).await;
     assert_no_mail(&mut rx, "broken pg scan cycle").await;
     assert_eq!(broken_state.active_tenant_count().await, 0);
@@ -1502,5 +1502,171 @@ async fn pg_integration_run_quota_scan_cycle_alerts_then_broken_scan_is_silent()
         .await;
     let _ = client
         .execute("DELETE FROM tenant_plans WHERE tenant_id = ", &[&tenant])
+        .await;
+}
+
+// ── Loop entry points + dimension identity pins ─────────────────────
+//
+// The scan cycles were exercised directly, but the `start_*_loop`
+// entry points `main` actually calls were not: a wiring slip there
+// (wrong delay, a loop that never ticks, a state rebuilt per cycle
+// so the cooldown never suppresses) would leave every cycle test
+// green while production never alerted — or alerted daily. The
+// cadence seam drives the initial delay and the daily interval in
+// milliseconds on the real clock; the cooldown stamps
+// `std::time::Instant`, so the next tick lands inside the real
+// 7-day window and must stay silent.
+
+/// The three dimensions must carry distinct, stable condition keys:
+/// the cooldown table is keyed by them, so a collision would let a
+/// products alert suppress a staff alert for 7 days. Labels are the
+/// operator-facing names in the alert subject/body.
+#[test]
+fn dimension_condition_keys_and_labels_are_distinct_and_stable() {
+    let dims = [
+        (
+            QuotaDimensionKind::Products,
+            CONDITION_PRODUCTS_OVER_QUOTA,
+            "products",
+        ),
+        (
+            QuotaDimensionKind::Staff,
+            CONDITION_STAFF_OVER_QUOTA,
+            "staff members",
+        ),
+        (
+            QuotaDimensionKind::Locations,
+            CONDITION_LOCATIONS_OVER_QUOTA,
+            "locations",
+        ),
+    ];
+    let mut keys = std::collections::HashSet::new();
+    for (dim, key, label) in dims {
+        assert_eq!(dim.condition_key(), key, "{dim:?} condition key");
+        assert_eq!(dim.label(), label, "{dim:?} label");
+        assert!(keys.insert(key), "condition key {key} used twice");
+        let (subject, body) = render_quota_alert(&TenantQuotaViolation {
+            tenant_id: "tenant-dim".into(),
+            tier: SubscriptionTier::Free,
+            dimension: dim,
+            observed_count: 2,
+            allowed_cap: 1,
+        });
+        assert!(
+            subject.contains(label) && body.contains(label),
+            "{dim:?} alert must name its dimension:\n{subject}\n{body}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn quota_detector_loop_sqlite_alerts_after_delay_then_daily_tick_is_suppressed() {
+    let (port, mut rx) = fake_smtp_relay().await;
+    let conn = setup_test_db();
+    let tenant = "tenant-loop-over";
+    seed_location(&conn, tenant, "loc-1");
+    seed_location(&conn, tenant, "loc-2");
+    let db = Arc::new(Mutex::new(conn));
+    let config = quota_config(Some(port), "operator@kasir.mu");
+
+    tokio::spawn(quota_detector_loop_sqlite(
+        db,
+        config,
+        Duration::from_millis(400),
+        Duration::from_millis(200),
+    ));
+
+    // Nothing before the initial settle delay elapses.
+    assert_no_mail(&mut rx, "quota loop before its initial delay").await;
+    let mail = recv_mail(&mut rx, "quota loop initial cycle").await;
+    assert!(
+        mail.contains(tenant) && mail.contains("locations"),
+        "initial loop cycle alerts for the over-quota tenant:\n{mail}"
+    );
+
+    // The next ticks reuse the same cooldown state: still inside
+    // the 7-day window, so no repeat alert. A loop that rebuilt
+    // state per cycle would mail again here (the 300ms negative
+    // window spans at least one 200ms tick).
+    assert_no_mail(&mut rx, "quota loop daily tick inside cooldown").await;
+}
+
+#[cfg_attr(not(feature = "pg-tests"), ignore)]
+#[tokio::test]
+async fn pg_integration_quota_detector_loop_pg_alerts_after_delay_then_daily_tick_is_suppressed() {
+    // Apply the schema on this pool: on a dedicated empty database
+    // no earlier test has created the tables this loop scans, and
+    // the test must not depend on suite ordering to have them.
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
+        .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
+    let pool = match crate::db::DbPool::connect_postgres(&url, false, 2, true).await {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("PG integration test skipped: {e}");
+            #[cfg(not(feature = "pg-tests"))]
+            return;
+            #[cfg(feature = "pg-tests")]
+            panic!("PG test enabled but the resource is unreachable - see the skip message above");
+        }
+    };
+    let crate::db::DbPool::Postgres(pg_pool) = &pool else {
+        unreachable!("connect_postgres returns a Postgres pool");
+    };
+    let (port, mut rx) = fake_smtp_relay().await;
+    let config = quota_config(Some(port), "operator@kasir.mu");
+    let tenant = format!("quota-loop-pg-{}", std::process::id());
+
+    let client = pool.pg_client().await.expect("pg_client");
+    client
+        .execute(
+            "INSERT INTO tenant_plans (tenant_id, plan, updated_at) VALUES ($1, 'free', now()::text)",
+            &[&tenant],
+        )
+        .await
+        .expect("seed tenant_plans row");
+    for i in 1..=2 {
+        client
+            .execute(
+                "INSERT INTO locations (id, tenant_id, name) VALUES ($1, $2, 'Quota Probe')",
+                &[&format!("{tenant}-loc{i}"), &tenant],
+            )
+            .await
+            .expect("seed location");
+    }
+    drop(client); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+
+    tokio::spawn(quota_detector_loop_pg(
+        pg_pool.clone(),
+        config,
+        Duration::from_millis(400),
+        Duration::from_millis(200),
+    ));
+
+    // A shared database may hold other tenants' violations too; drain
+    // until our tenant's alert arrives.
+    let mut ours = None;
+    for _ in 0..32 {
+        let mail = recv_mail(&mut rx, "pg quota loop initial cycle").await;
+        if mail.contains(&tenant) {
+            ours = Some(mail);
+            break;
+        }
+    }
+    assert!(ours.is_some(), "pg quota loop alerted for {tenant}");
+
+    // Daily tick inside the cooldown: no repeat for our tenant
+    // (other tenants' first-cycle stragglers are drained first).
+    while tokio::time::timeout(Duration::from_millis(100), rx.recv())
+        .await
+        .is_ok()
+    {}
+    assert_no_mail(&mut rx, "pg quota loop daily tick inside cooldown").await;
+
+    let client = pool.pg_client().await.expect("pg_client");
+    let _ = client
+        .execute("DELETE FROM locations WHERE tenant_id = $1", &[&tenant])
+        .await;
+    let _ = client
+        .execute("DELETE FROM tenant_plans WHERE tenant_id = $1", &[&tenant])
         .await;
 }

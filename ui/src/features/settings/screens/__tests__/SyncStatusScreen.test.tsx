@@ -115,7 +115,7 @@ describe('SyncStatusScreen', () => {
   // A pull overwrites local rows. One click must open the dialog, not act.
   it('never pulls on the first click — the destructive action needs confirmation', async () => {
     const user = userEvent.setup();
-    const syncPull = vi.fn().mockResolvedValue({ productsPulled: 0, taxRatesPulled: 0, usersPulled: 0 });
+    const syncPull = vi.fn().mockResolvedValue({ products_pulled: 0, tax_rates_pulled: 0, users_pulled: 0 });
     render({ syncPull });
     await user.click(screen.getByRole('button', { name: /pull from server/i }));
     expect(syncPull).not.toHaveBeenCalled();

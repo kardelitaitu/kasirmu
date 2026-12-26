@@ -94,7 +94,7 @@ pub fn to_staff_dto_with_role_name(
             .and_then(|p| p.national_id.as_deref())
             .map(mask_last4)
             .unwrap_or_else(|| "****".to_string()),
-        is_profile_complete: profile.map(|p| p.is_complete()).unwrap_or(false),
+        is_profile_complete: profile.is_some_and(|p| p.is_complete()),
         assignment: assignment_dto(assignment),
         created_at: if user.created_at.is_empty() {
             None
@@ -133,8 +133,7 @@ pub fn assignment_dto(assignment: Option<&Assignment>) -> AssignmentDto {
             workspace_keys: a.workspaces.clone(),
             scope_type: a
                 .scope_type
-                .map(ScopeType::as_str)
-                .unwrap_or("organization")
+                .map_or("organization", ScopeType::as_str)
                 .to_string(),
             scope_id: a.scope_id.clone(),
         },
@@ -522,11 +521,17 @@ fn is_org_global_caller(store: &Store<'_>, user_id: &str) -> Result<bool, Bridge
         || role_id == kasirmu_core::builtin_roles::ADMIN)
 }
 
-/// The caller's staff reach: `None` is unrestricted (org-global Owner/Admin,
-/// or a legacy caller with no assignment row — spec 0048 ruling 5, kept by
-/// owner ruling 2026-12-26); `Some(assignment)` restricts reads and writes
-/// alike to accounts that assignment covers. A corrupt caller row refuses,
-/// never reads as unrestricted.
+/// The caller's staff reach: `Some(assignment)` restricts reads and writes
+/// alike to accounts that assignment covers, and `None` — meaning
+/// "unrestricted" — is reserved for an org-global Owner/Admin.
+///
+/// A caller with no assignment row is DENIED. It used to be the widest reach
+/// the schema could express (spec 0048 ruling 5), which made the accounts the
+/// RBAC model knew least about the ones able to rewrite anyone's staff record;
+/// `20261227_staff_assignment_backfill.sql` now gives every existing user the
+/// org-wide row that reading implied, so an absent row can only mean a user
+/// this database does not know, and it fails closed. A corrupt caller row also
+/// refuses — never reads as unrestricted.
 pub(crate) fn caller_staff_reach(
     store: &Store<'_>,
     caller_user_id: &str,
@@ -535,8 +540,12 @@ pub(crate) fn caller_staff_reach(
         return Ok(None);
     }
     match store.assignment_for_scope_verdict(caller_user_id) {
-        Ok(reach) => Ok(reach),
-        Err(CoreError::PermissionDenied(_)) => Err(staff_scope_refusal()),
+        Ok(Some(reach)) => Ok(Some(reach)),
+        // Deny-by-default (H3 residual, 2026-12-26): no row is not "no limits".
+        // The backfill migration gives every migrated user the org-wide row the
+        // absent row used to imply, so this arm can only fire for a user the
+        // database does not know — and that caller must not administer staff.
+        Ok(None) | Err(CoreError::PermissionDenied(_)) => Err(staff_scope_refusal()),
         Err(other) => Err(other.into()),
     }
 }
@@ -569,9 +578,12 @@ pub(crate) fn staff_within_reach(
 /// Arms, in order:
 /// - **org-global caller** (Owner/Admin, `is_org_global_caller`) → allowed;
 ///   this is the path every existing legit flow takes.
-/// - **caller with no assignment row** → allowed: spec 0048 ruling 5 keeps a
-///   row-less legacy user outside the scope contest (a corrupt row is refused,
-///   never read as "no assignment").
+/// - **caller with no assignment row** → REFUSED (deny-by-default, H3
+///   residual closed 2026-12-26). The backfill migration
+///   (`20261227_staff_assignment_backfill.sql`) gives every migrated user the
+///   org-wide row the absent row used to imply, so an absent row now means a
+///   user this database does not know. A corrupt row is refused too, never
+///   read as "no assignment".
 /// - **`target_user_id` given** → the target's assignment must be covered
 ///   ([`Store::assignment_covers_assignment`]). A target row that is missing or
 ///   unreadable is not covered, and a NONEXISTENT target returns the same

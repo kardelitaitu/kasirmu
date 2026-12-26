@@ -39,9 +39,12 @@ export function escapeCsv(value: string): string {
 /**
  * CSV formula injection (OWASP): a cell beginning with `=`, `+`, `-`, `@`,
  * TAB or CR is evaluated by Excel / LibreOffice / Google Sheets as a formula.
- * Neutralise by prefixing a single quote so the cell is always text. Mirrored
+ * Leading spaces/tabs do not help: spreadsheet apps trim that padding
+ * before deciding, so ` =cmd` is a formula too and is neutralised the
+ * same way. Neutralise by prefixing a single quote so the cell is always
+ * text. Mirrored
  * in `ui/src/features/reports/csv.ts` — the two must not drift.
  */
 function neutralizeFormula(s: string): string {
-  return /^[=+\-@\t\r]/.test(s) ? `'${s}` : s;
+  return /^(?:[ \t]*[=+\-@]|[\t\r])/.test(s) ? `'${s}` : s;
 }

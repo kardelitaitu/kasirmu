@@ -89,8 +89,7 @@ next: none — all open COR findings from the closed campaign resolved | perf: N
 //  * `unnecessary_wraps` (1) — `location_resolver` keeps `Result` on a path that
 //    is currently infallible so the caller's `?` chain does not change shape
 //    when it grows a fallible branch.
-#![allow(clippy::implicit_hasher)]
-#![allow(clippy::unnecessary_wraps)]
+#![allow(clippy::implicit_hasher, clippy::unnecessary_wraps)]
 // Intent judgements on match arms and file-name checks:
 //  * `match_wildcard_for_single_variants` (2) — the `_` arm is deliberate: it is
 //    the "any future variant" arm in a test asserting today's behaviour.
@@ -98,6 +97,12 @@ next: none — all open COR findings from the closed campaign resolved | perf: N
 //    against `.sql` / `.pg.sql` on purpose; `Path::extension()` returns only the
 //    last component and cannot express the `.pg.sql` case.
 #![allow(clippy::match_wildcard_for_single_variants)]
+// `deprecated_attributes_without_since` (newer clippy than the pinned
+// 1.98.1, hence `unknown_lints` in the same attribute): the seven
+// `#[deprecated]` items here predate any recorded deprecation version, and
+// inventing a `since` would state a release fact nobody verified. The note
+// on each item names the replacement, which is the actionable half.
+#![allow(unknown_lints, clippy::deprecated_attributes_without_since)]
 #![allow(clippy::case_sensitive_file_extension_comparisons)]
 
 /// Immutable audit log — cash management and data-modification events.
@@ -121,7 +126,7 @@ pub mod cash_payout;
 /// Product category tree.
 pub mod category;
 /// Startup configuration validator — checks env vars before the app boots.
-pub mod config_validator;
+pub use foundation::config_validator;
 /// Cryptographic helpers — encrypt sensitive data at rest.
 pub mod crypto;
 /// Customer profiles and contact data.
@@ -152,7 +157,7 @@ pub mod inventory_transaction;
 /// kasir.mu package metadata reader (`.kasirpkg` bundles).
 pub mod kasirpkg;
 /// Kitchen Display System order pipeline.
-pub mod kds;
+pub use foundation::kds;
 /// Organization/Tenant legal business identity.
 pub mod legal_entity;
 /// Licence cache/store lane (SQLite half; pure+HTTP in kasirmu-license).
@@ -293,13 +298,13 @@ pub mod migrations;
 /// Money and currency primitives (re-exported from `foundation`).
 pub mod money;
 /// Offline queue — queued mutations for sync when connectivity returns.
-pub mod offline;
+pub use foundation::offline;
 /// Accounts Payable (Hutang) domain model — status machine and row shapes.
 pub mod payable;
 /// Payment processing and split-tender allocation.
 pub mod payment;
 /// Product popularity scoring (ADR #37) — pure decayed/smoothed blend.
-pub mod popularity;
+pub use foundation::popularity;
 /// Product catalog — SKU, price, type, metadata.
 pub mod product;
 /// Product bundles — sell multiple SKUs as one item.
@@ -313,7 +318,7 @@ pub mod promotion_engine;
 /// Purchase orders — order stock from suppliers.
 pub mod purchase_order;
 /// Sliding-window rate limiter for login PIN attempts.
-pub mod rate_limiter;
+pub use foundation::rate_limiter;
 /// Accounts Receivable (Piutang / Jual Tempo / Kasbon) domain model — status machine and row shapes.
 pub mod receivable;
 /// Product recipes — bill-of-materials for make-from-scratch items.
@@ -384,6 +389,11 @@ pub use foundation::topology;
 pub mod user;
 /// Per-user display preferences (card size, font size, etc.).
 pub mod user_preferences;
+/// WebP dimension-header parsing and the 512 px product-image ceiling.
+///
+/// Lives in `foundation` since 2026-12-26 (core-ceiling extraction);
+/// re-exported so `kasirmu_core::webp::…` call sites are unchanged.
+pub use foundation::webp;
 /// Workspace type keys — the vertical a workspace instance is licensed for.
 ///
 /// Lives in `foundation` since 2026-12-25 (core-ceiling policy E extraction);

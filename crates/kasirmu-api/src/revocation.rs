@@ -48,6 +48,14 @@
 //! sufficient for the single-container deployment, and the honest limit if the
 //! server is ever scaled out.
 //!
+//! The record is BOUNDED. A denied `jti` stays until its own `exp`; a
+//! per-terminal cutoff stays for [`crate::revocation::TERMINAL_CUTOFF_HORIZON_SECS`] (the terminal
+//! token cap), after which every token it covers is past the lifetime cap and
+//! refused by `exp` alone — so the document cannot grow one dead entry per
+//! revoked device forever. That bound is also why no `token_epoch` column was
+//! added to `sync_terminals`: the `iat`-vs-cutoff comparison is the same kill
+//! switch without a schema change (see [`crate::revocation::SETTINGS_KEY`]).
+//!
 //! Cutoffs are epoch SECONDS and a token is revoked when `iat <= cutoff`, so the
 //! comparison is coarse by one second in the fail-closed direction: a token
 //! minted in the same second as the revoke is also refused (the client simply
@@ -68,14 +76,27 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex as AsyncMutex;
 
 use crate::AppState;
-use crate::auth::{ApiTokenClaims, signing_secret};
+use crate::auth::{ApiTokenClaims, MAX_TERMINAL_TOKEN_HOURS, signing_secret};
 
 /// Settings key holding the whole revocation record as one JSON document.
 ///
 /// The value shape is [`RevocationTable`]. Kept out of the `sync_terminals`
-/// table on purpose: adding a column there is a migration, and a migration
-/// needs explicit owner approval (project rule).
+/// table on purpose: adding a column there is a migration, and the
+/// per-terminal `iat`-vs-cutoff comparison already gives the same kill switch
+/// without one. A cutoff entry expires with the tokens it covers (see
+/// [`crate::revocation::TERMINAL_CUTOFF_HORIZON_SECS`]), so the document does not accumulate dead
+/// device entries.
 pub const SETTINGS_KEY: &str = "auth.token_revocations";
+
+/// How long a per-terminal cutoff must be kept before it can prove nothing.
+///
+/// A cutoff revokes every token whose `iat` is at or before it, and this
+/// server refuses any token whose stated lifetime exceeds the cap
+/// ([`MAX_TERMINAL_TOKEN_HOURS`]) — at mint AND again at validation. So once a
+/// cutoff is older than that cap, every token it covers has expired on its own
+/// and the entry can go: [`RevocationTable::prune`] drops it, which is what
+/// keeps `terminals` from growing one dead entry per revoked device forever.
+pub const TERMINAL_CUTOFF_HORIZON_SECS: i64 = MAX_TERMINAL_TOKEN_HOURS * 3600;
 
 /// How long a loaded snapshot is served before the store is re-read.
 ///
@@ -191,9 +212,18 @@ impl RevocationTable {
         self.denied.insert(jti.to_owned(), exp);
     }
 
-    /// Drop denylist entries whose token has already expired.
+    /// Drop entries that can no longer revoke anything.
+    ///
+    /// The denylist keeps an entry until the token's own `exp`. A per-terminal
+    /// cutoff keeps its entry for [`crate::revocation::TERMINAL_CUTOFF_HORIZON_SECS`] after the
+    /// cutoff, because after that every token it covers is past the lifetime cap
+    /// and therefore invalid by `exp` alone — see that constant's safety
+    /// argument. Pruning can only ever shorten the record's reach over tokens
+    /// that are already expired.
     pub fn prune(&mut self, now: i64) {
         self.denied.retain(|_, exp| *exp > now);
+        let horizon = now.saturating_sub(TERMINAL_CUTOFF_HORIZON_SECS);
+        self.terminals.retain(|_, cutoff| *cutoff > horizon);
     }
 
     /// True when the record revokes nothing (the common case).

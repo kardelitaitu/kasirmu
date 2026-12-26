@@ -1081,11 +1081,9 @@ async fn slice11_recipe_crud_through_scoped_doors() {
     slice11_seed_store_products(&bridge);
     let ctx = bridge.ctx();
 
-    assert!(
-        get_recipe_scoped(&ctx, &read, "p-burger")
-            .await
-            .unwrap()
-            .is_empty()
+    assert_eq!(
+        get_recipe_scoped(&ctx, &read, "p-burger").await.unwrap(),
+        []
     );
     assert!(
         get_recipe_scoped(&ctx, &read, "p-ghost")
@@ -1130,11 +1128,9 @@ async fn slice11_recipe_crud_through_scoped_doors() {
             .unwrap(),
         1
     );
-    assert!(
-        get_recipe_scoped(&ctx, &read, "p-burger")
-            .await
-            .unwrap()
-            .is_empty()
+    assert_eq!(
+        get_recipe_scoped(&ctx, &read, "p-burger").await.unwrap(),
+        []
     );
     assert_eq!(
         delete_recipe_scoped(&ctx, &update, "p-burger")
@@ -1515,4 +1511,228 @@ async fn slice11_list_and_delete_scoped_exact_gates_and_crud() {
         .await,
         Err(BridgeError::InvalidSession)
     ));
+}
+
+// ── Slice 22c: product doors (tax assignment atomicity, attributes) ──
+
+/// Seed one active and one archived tax rate in the session store
+/// (`store-1`, where `seeded_cost_gate_bridge` sessions resolve).
+fn slice22c_seed_tax_rates(bridge: &TestBridge) {
+    let conn = bridge.db_manager().open_store("store-1").unwrap();
+    let db = conn.lock().unwrap();
+    db.execute_batch(
+        "INSERT INTO tax_rates (id, name, rate_bps, is_default, is_inclusive, is_active)
+             VALUES ('rate-s22c-active', 'VAT 11%', 1100, 0, 0, 1),
+                    ('rate-s22c-archived', 'Old VAT', 1000, 0, 0, 0);",
+    )
+    .unwrap();
+}
+
+#[tokio::test]
+async fn slice22c_create_with_unresolvable_tax_rate_leaves_no_product() {
+    let bridge = seeded_cost_gate_bridge();
+    slice22c_seed_tax_rates(&bridge);
+    let ctx = bridge.ctx();
+
+    // An unknown or archived rate id refuses the WHOLE create: the
+    // product must not be left behind half-created, or the corrected
+    // retry dies on the duplicate SKU the failed attempt planted.
+    for rate in ["rate-s22c-ghost", "rate-s22c-archived"] {
+        let mut args = create_args("SKU-S22C-TAX", 0);
+        args.tax_rate_ids = vec![rate.into()];
+        let err = create_scoped(&ctx, "manager-token", &args)
+            .await
+            .expect_err("unresolvable tax rate must refuse the create");
+        assert!(
+            !matches!(
+                err,
+                BridgeError::PermissionDenied(_) | BridgeError::InvalidSession
+            ),
+            "{rate} must refuse on the rate, got {err:?}"
+        );
+        assert!(
+            lookup_product_by_sku(&ctx, "manager-token", "SKU-S22C-TAX")
+                .await
+                .unwrap()
+                .is_none(),
+            "{rate}: a refused create leaves no product behind"
+        );
+    }
+
+    // The corrected retry with the active rate lands under the same
+    // SKU and carries the assignment.
+    let mut args = create_args("SKU-S22C-TAX", 0);
+    args.tax_rate_ids = vec!["rate-s22c-active".into()];
+    create_scoped(&ctx, "manager-token", &args).await.unwrap();
+    let dto = lookup_product_by_sku(&ctx, "manager-token", "SKU-S22C-TAX")
+        .await
+        .unwrap()
+        .expect("corrected create lands");
+    assert_eq!(dto.tax_rate_ids, vec!["rate-s22c-active".to_string()]);
+}
+
+#[tokio::test]
+async fn slice22c_update_with_unresolvable_tax_rate_leaves_product_unchanged() {
+    let bridge = seeded_cost_gate_bridge();
+    slice22c_seed_tax_rates(&bridge);
+    let ctx = bridge.ctx();
+
+    let mut create = create_args("SKU-S22C-UPD", 0);
+    create.tax_rate_ids = vec!["rate-s22c-active".into()];
+    create_scoped(&ctx, "manager-token", &create).await.unwrap();
+
+    // A rename/reprice bundled with a bad rate id refuses as a whole:
+    // the operator must not be told the update failed while the
+    // catalog silently took the new name and price.
+    let mut bad = update_args("SKU-S22C-UPD", None);
+    bad.name = "Renamed".into();
+    bad.price_minor = 999;
+    bad.tax_rate_ids = vec!["rate-s22c-ghost".into()];
+    update_scoped(&ctx, "manager-token", &bad)
+        .await
+        .expect_err("unresolvable tax rate must refuse the update");
+    let dto = lookup_product_by_sku(&ctx, "manager-token", "SKU-S22C-UPD")
+        .await
+        .unwrap()
+        .expect("product survives the refused update");
+    assert_eq!(dto.name, "SKU-S22C-UPD", "refused update must not rename");
+    assert_eq!(
+        dto.price.minor_units, 100,
+        "refused update must not reprice"
+    );
+    assert_eq!(
+        dto.tax_rate_ids,
+        vec!["rate-s22c-active".to_string()],
+        "refused update must not touch the assignments"
+    );
+
+    // The same update with the assignment cleared lands in full.
+    let mut good = update_args("SKU-S22C-UPD", None);
+    good.name = "Renamed".into();
+    good.price_minor = 999;
+    update_scoped(&ctx, "manager-token", &good).await.unwrap();
+    let dto = lookup_product_by_sku(&ctx, "manager-token", "SKU-S22C-UPD")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(dto.name, "Renamed");
+    assert_eq!(dto.price.minor_units, 999);
+    assert!(dto.tax_rate_ids.is_empty(), "empty list clears assignments");
+}
+
+#[tokio::test]
+async fn slice22c_record_product_search_swallows_tracking_failure() {
+    let bridge = TestBridge::new();
+    let update = bridge.token_granting(permissions::PRODUCTS_UPDATE).await;
+    slice11_seed_store_products(&bridge);
+    let ctx = bridge.ctx();
+
+    // Control: the signal records while the ledger exists.
+    record_product_search(&ctx, &update, "BURGER")
+        .await
+        .unwrap();
+
+    // ADR #37 D3: with the ledger gone the tracking write fails, and
+    // the door still answers Ok — a popularity signal must never fail
+    // the add-to-cart it rides on.
+    {
+        let conn = bridge.db_manager().open_store("store-pin").unwrap();
+        let db = conn.lock().unwrap();
+        db.execute_batch("DROP TABLE product_activity").unwrap();
+    }
+    record_product_search(&ctx, &update, "BURGER")
+        .await
+        .expect("tracking failure is logged, never propagated");
+}
+
+#[tokio::test]
+async fn slice22c_create_and_patch_product_attributes_round_trip() {
+    let bridge = seeded_cost_gate_bridge();
+    let ctx = bridge.ctx();
+
+    let mut create = create_args("SKU-S22C-ATTR", 0);
+    create.brand = Some("Acme".into());
+    create.rack_location = Some("A3".into());
+    create.notes = Some("fragile".into());
+    create.unit = Some("pcs".into());
+    create.is_active = false;
+    create.barcode = Some("8990002".into());
+    create_scoped(&ctx, "manager-token", &create).await.unwrap();
+
+    let dto = lookup_product_by_sku(&ctx, "manager-token", "SKU-S22C-ATTR")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(dto.brand.as_deref(), Some("Acme"));
+    assert_eq!(dto.rack_location.as_deref(), Some("A3"));
+    assert_eq!(dto.notes.as_deref(), Some("fragile"));
+    assert_eq!(dto.unit.as_deref(), Some("pcs"));
+    assert!(!dto.is_active, "created inactive stays inactive");
+    assert_eq!(dto.barcode.as_deref(), Some("8990002"));
+
+    // PATCH semantics: an explicit null clears brand, an absent notes
+    // field keeps the stored note, is_active flips back on.
+    let mut patch = update_args("SKU-S22C-ATTR", None);
+    patch.barcode = Some("8990002".into());
+    patch.brand = Some(None);
+    patch.is_active = Some(true);
+    update_scoped(&ctx, "manager-token", &patch).await.unwrap();
+    let dto = lookup_product_by_sku(&ctx, "manager-token", "SKU-S22C-ATTR")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(dto.brand, None, "explicit null clears the brand");
+    assert_eq!(
+        dto.notes.as_deref(),
+        Some("fragile"),
+        "absent notes field keeps the stored note"
+    );
+    assert_eq!(dto.rack_location.as_deref(), Some("A3"));
+    assert!(dto.is_active);
+}
+
+#[tokio::test]
+async fn slice22c_create_without_subscription_row_refuses_internal() {
+    // A global DB with roles/users but NO tenant_subscription row:
+    // the quota gate cannot price the tier, so the create refuses as
+    // Internal before any product write — never a silent free pass.
+    let conn = fresh_conn();
+    Store::new(&conn).seed_default_roles().unwrap();
+    conn.execute_batch(
+        "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at)
+             VALUES ('user-manager', 'manager', 'hash', 'Manager', 'role-manager', 1,
+                     '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');
+         DELETE FROM tenant_subscription;",
+    )
+    .unwrap();
+    let bridge = TestBridge::new().with_conn(conn);
+    bridge.sessions().write().unwrap().insert(
+        "manager-token".into(),
+        SessionContext::new(
+            "user-manager".into(),
+            "role-manager".into(),
+            "terminal-1".into(),
+            "store-1".into(),
+            "instance-1".into(),
+            "pos".into(),
+            None,
+            0,
+        ),
+    );
+    let ctx = bridge.ctx();
+
+    let err = create_scoped(&ctx, "manager-token", &create_args("SKU-S22C-NOSUB", 0))
+        .await
+        .expect_err("missing subscription must refuse the create");
+    assert!(
+        matches!(err, BridgeError::Internal(ref m) if m.contains("subscription")),
+        "missing subscription refuses as Internal naming it, got {err:?}"
+    );
+    assert!(
+        lookup_product_by_sku(&ctx, "manager-token", "SKU-S22C-NOSUB")
+            .await
+            .unwrap()
+            .is_none(),
+        "no product is written past the quota gate"
+    );
 }

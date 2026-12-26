@@ -53,7 +53,7 @@ fn tax_rate_dto_serialize() {
     };
     let json = serde_json::to_value(&dto).unwrap();
     assert_eq!(json["name"], "GST");
-    assert_eq!(json["is_inclusive"], true);
+    assert_eq!(json["is_inclusive"].as_bool(), Some(true));
 }
 
 // ── CreateTaxRateArgs ───────────────────────────────────────────────
@@ -128,7 +128,7 @@ fn set_category_tax_rates_args_deserialize() {
 fn set_category_tax_rates_args_deserialize_empty() {
     let json = r##"{"category_id":"cat2","tax_rate_ids":[]}"##;
     let args: SetCategoryTaxRatesArgs = serde_json::from_str(json).unwrap();
-    assert!(args.tax_rate_ids.is_empty());
+    assert_eq!(args.tax_rate_ids, [] as [std::string::String; 0]);
 }
 
 #[test]
@@ -161,7 +161,10 @@ fn category_tax_rate_row_serialize() {
     };
     let json = serde_json::to_value(&row).unwrap();
     assert_eq!(json["category_id"], "cat2");
-    assert!(json["tax_rate_ids"].as_array().unwrap().is_empty());
+    assert_eq!(
+        json["tax_rate_ids"].as_array().unwrap().as_slice(),
+        [] as [std::string::String; 0]
+    );
 }
 
 // -- scoped tax authoring + DTO join (B1, Option B side-channel) ------
@@ -1089,4 +1092,137 @@ async fn slice13_tax_validation_refusals_preserve_state() {
     let cat_rows = list_category_rates_scoped(&ctx, &read).await.unwrap();
     assert_eq!(cat_rows.len(), 1);
     assert_eq!(cat_rows[0].tax_rate_ids, vec![seed.id.clone()]);
+}
+
+/// Argument-trust residual: the scope arm is caller-supplied, so create
+/// and update must resource-gate it — a location-scoped `settings:edit`
+/// holder may author only their own location's rates, not another
+/// location's, another entity's, or the tenant-global arm (which is
+/// org-wide and requires organization coverage).
+#[tokio::test]
+async fn tax_create_update_refuse_scope_arm_outside_assignment() {
+    use kasirmu_core::db::assignments::{AssignmentSpec, ScopeMode, ScopeType};
+
+    let tb = TestBridge::new();
+    let edit = tb
+        .token_granting(kasirmu_core::permissions::SETTINGS_EDIT)
+        .await;
+    let ctx = tb.ctx();
+    {
+        let global = ctx.lock_global().await;
+        Store::new(&global)
+            .set_assignment(
+                "user-pin-settings:edit",
+                "role-pin-settings:edit",
+                &AssignmentSpec {
+                    scope_mode: ScopeMode::Scoped,
+                    branches_all: false,
+                    branches: vec!["store-pin".into()],
+                    workspaces_all: true,
+                    workspaces: vec![],
+                    scope_type: ScopeType::Location,
+                    scope_id: Some("store-pin".into()),
+                },
+            )
+            .unwrap();
+    }
+    // The session store DB needs the caller's location row for the
+    // control create to pass core scope-target validation.
+    {
+        let conn = tb.db_manager().open_store("store-pin").unwrap();
+        let db = conn.lock().unwrap();
+        db.execute(
+            "INSERT OR IGNORE INTO locations (id, name, address, tax_id, currency, timezone, is_primary, created_at, updated_at)
+             VALUES ('store-pin', 'Pin', '', '', 'USD', 'UTC', 0, 'x', 'x'),
+                    ('other-location', 'Other', '', '', 'USD', 'UTC', 0, 'x', 'x')",
+            [],
+        )
+        .unwrap();
+    }
+    let create = |legal_entity_id: Option<&str>, location_id: Option<&str>| CreateTaxRateArgs {
+        name: "Scoped VAT".into(),
+        rate_bps: 1100,
+        is_default: false,
+        is_inclusive: false,
+        legal_entity_id: legal_entity_id.map(str::to_string),
+        location_id: location_id.map(str::to_string),
+        effective_from: None,
+        effective_to: None,
+    };
+
+    // Control: the caller's own location arm lands.
+    let made = create_rate_scoped(&ctx, &edit, &create(None, Some("store-pin")))
+        .await
+        .unwrap();
+    // Another location, another entity, and the global arm all refuse.
+    for args in [
+        create(None, Some("other-location")),
+        create(Some("other-entity"), None),
+        create(None, None),
+    ] {
+        assert!(
+            matches!(
+                create_rate_scoped(&ctx, &edit, &args).await,
+                Err(BridgeError::PermissionDenied(_))
+            ),
+            "create scope arm outside assignment must refuse: {:?} {:?}",
+            args.legal_entity_id,
+            args.location_id
+        );
+    }
+    let update = |legal_entity_id: Option<&str>, location_id: Option<&str>| UpdateTaxRateArgs {
+        id: made.id.clone(),
+        name: "Scoped VAT 2".into(),
+        rate_bps: 1200,
+        is_default: false,
+        is_inclusive: false,
+        legal_entity_id: legal_entity_id.map(str::to_string),
+        location_id: location_id.map(str::to_string),
+        effective_from: None,
+        effective_to: None,
+    };
+    for args in [
+        update(None, Some("other-location")),
+        update(Some("other-entity"), None),
+        update(None, None),
+    ] {
+        assert!(
+            matches!(
+                update_rate_scoped(&ctx, &edit, &args).await,
+                Err(BridgeError::PermissionDenied(_))
+            ),
+            "update scope arm outside assignment must refuse: {:?} {:?}",
+            args.legal_entity_id,
+            args.location_id
+        );
+    }
+    // Moving ANOTHER location's rate into the caller's arm is still a
+    // write to that location's rate: the stored arm is gated too.
+    let foreign = {
+        let conn = tb.db_manager().open_store("store-pin").unwrap();
+        let db = conn.lock().unwrap();
+        Store::new(&db)
+            .create_tax_rate_scoped(
+                "Foreign VAT",
+                900,
+                false,
+                false,
+                &kasirmu_core::db::tax::TaxRateScope::Location("other-location".into()),
+                &kasirmu_core::db::tax::TaxRateWindow::default(),
+            )
+            .unwrap()
+    };
+    let mut steal = update(None, Some("store-pin"));
+    steal.id = foreign.id;
+    assert!(
+        matches!(
+            update_rate_scoped(&ctx, &edit, &steal).await,
+            Err(BridgeError::PermissionDenied(_))
+        ),
+        "update must gate the rate's stored scope arm, not only the new one"
+    );
+    // Control: staying in the caller's location arm still updates.
+    update_rate_scoped(&ctx, &edit, &update(None, Some("store-pin")))
+        .await
+        .unwrap();
 }

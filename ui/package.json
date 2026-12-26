@@ -1,7 +1,7 @@
 {
   "name": "kasirmu-ui",
   "private": true,
-  "version": "0.0.43",
+  "version": "0.0.44",
   "type": "module",
   "description": "kasir.mu front-end: React 19 + Vite + TypeScript + @fluent/react.",
   "license": "SEE LICENSE IN ../LICENSE",

@@ -50,7 +50,6 @@ function stubListRows(rows: SyncConflictDto[]) {
 function makeConflict(overrides: Partial<SyncConflictDto> = {}): SyncConflictDto {
   return {
     id: 'sc-1',
-    tenant_id: 'tenant-1',
     entity_type: 'stock.adjusted',
     entity_id: 'SKU-42',
     local_terminal_id: 'T-A',
@@ -82,11 +81,17 @@ describe('SyncConflictReviewScreen — severity filter wiring', () => {
     stubListRows([makeConflict()]);
     renderScreen();
 
+    // Generated bindings forward an InvokeOptions argument; unset here, so
+    // the invoke mock records an explicit undefined third argument.
     await waitFor(() =>
-      expect(mockInvoke).toHaveBeenCalledWith('list_sync_conflicts_scoped', {
-        sessionToken: SESSION_TOKEN,
-        args: { status: 'open', severity: 'high' },
-      }),
+      expect(mockInvoke).toHaveBeenCalledWith(
+        'list_sync_conflicts_scoped',
+        {
+          sessionToken: SESSION_TOKEN,
+          args: { status: 'open', severity: 'high' },
+        },
+        undefined,
+      ),
     );
     await waitFor(() =>
       expect(screen.getByTestId('conflict-diff-viewer')).toBeInTheDocument(),
@@ -178,10 +183,14 @@ describe('SyncConflictReviewScreen — resolve action wiring', () => {
 
     await user.click(screen.getByRole('button', { name: 'Accept Store A' }));
     await waitFor(() =>
-      expect(mockInvoke).toHaveBeenCalledWith('resolve_sync_conflict_scoped', {
-        sessionToken: SESSION_TOKEN,
-        args: { id: 'sc-1', resolution: '{"quantity":-5}' },
-      }),
+      expect(mockInvoke).toHaveBeenCalledWith(
+        'resolve_sync_conflict_scoped',
+        {
+          sessionToken: SESSION_TOKEN,
+          args: { id: 'sc-1', resolution: '{"quantity":-5}' },
+        },
+        undefined,
+      ),
     );
     await waitFor(() =>
       expect(screen.getByText('No conflicts to review.')).toBeInTheDocument(),
@@ -197,10 +206,14 @@ describe('SyncConflictReviewScreen — resolve action wiring', () => {
 
     await user.click(screen.getByRole('button', { name: 'Accept Cloud' }));
     await waitFor(() =>
-      expect(mockInvoke).toHaveBeenCalledWith('resolve_sync_conflict_scoped', {
-        sessionToken: SESSION_TOKEN,
-        args: { id: 'sc-1', resolution: '{"quantity":3}' },
-      }),
+      expect(mockInvoke).toHaveBeenCalledWith(
+        'resolve_sync_conflict_scoped',
+        {
+          sessionToken: SESSION_TOKEN,
+          args: { id: 'sc-1', resolution: '{"quantity":3}' },
+        },
+        undefined,
+      ),
     );
   });
 
@@ -212,10 +225,14 @@ describe('SyncConflictReviewScreen — resolve action wiring', () => {
 
     await user.click(screen.getByRole('button', { name: 'Custom Merge' }));
     await waitFor(() =>
-      expect(mockInvoke).toHaveBeenCalledWith('resolve_sync_conflict_scoped', {
-        sessionToken: SESSION_TOKEN,
-        args: { id: 'sc-1', resolution: 'custom' },
-      }),
+      expect(mockInvoke).toHaveBeenCalledWith(
+        'resolve_sync_conflict_scoped',
+        {
+          sessionToken: SESSION_TOKEN,
+          args: { id: 'sc-1', resolution: 'custom' },
+        },
+        undefined,
+      ),
     );
   });
 

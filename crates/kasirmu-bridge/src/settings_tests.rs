@@ -3590,7 +3590,7 @@ async fn s16_get_deployment_info_answers_a_reader() {
     let read = tb.token_granting(permissions::SETTINGS_READ).await;
     let info = get_deployment_info(&tb.ctx(), &read).await.unwrap();
     assert_eq!(info.app_version, build_deployment_info().app_version);
-    assert!(!info.app_version.is_empty());
+    assert_ne!(info.app_version, "");
 }
 
 /// The gate-free global readers answer from the global DB: receipt,
@@ -3722,5 +3722,755 @@ async fn s16_set_setting_refuses_a_live_session_without_edit_permission() {
         get_setting(&ctx, "store.name").await.unwrap(),
         None,
         "the refused deprecated write stored nothing"
+    );
+}
+
+// ── s20c: uncovered settings doors/arms ─────────────────────────────
+//
+// Slice 20c pins the arms the s16 door sweep did not reach: the tablet
+// StoreQueue enqueue policy (the harness ctx defaults to GlobalQueue),
+// warn-and-continue enqueue failures on all three write doors, the
+// hardware-profile failure arms (seed sync, JSON save, legacy cleanup,
+// canonical-write refusal), the partial/paid receivable settle arms,
+// and the store-open / poisoned-lock / expired-session refusals.
+
+fn s20c_store_queue_ctx<'a>(tb: &'a TestBridge) -> crate::ctx::BridgeCtx<'a> {
+    let mut ctx = tb.ctx();
+    ctx.settings_enqueue = SettingsEnqueueTarget::StoreQueue;
+    ctx
+}
+
+/// `(tenant_id, key, value)` for every pending `settings.update` row,
+/// sorted by the SQL order so assertions are deterministic.
+fn s20c_settings_queue(conn: &Connection) -> Vec<(String, String, String)> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT tenant_id, payload FROM offline_queue \
+             WHERE action = 'settings.update' ORDER BY tenant_id, payload",
+        )
+        .unwrap();
+    let rows = stmt
+        .query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })
+        .unwrap();
+    rows.map(|row| {
+        let (tenant, payload) = row.unwrap();
+        let value: serde_json::Value = serde_json::from_str(&payload).unwrap();
+        (
+            tenant,
+            value["key"].as_str().unwrap().to_string(),
+            value["value"].as_str().unwrap().to_string(),
+        )
+    })
+    .collect()
+}
+
+async fn s20c_global_queue(ctx: &crate::ctx::BridgeCtx<'_>) -> Vec<(String, String, String)> {
+    let conn = ctx.db.lock().await;
+    s20c_settings_queue(&conn)
+}
+
+fn s20c_store_queue(tb: &TestBridge) -> Vec<(String, String, String)> {
+    let arc = tb.db_manager().open_store("store-pin").unwrap();
+    let conn = arc.lock().unwrap();
+    s20c_settings_queue(&conn)
+}
+
+/// Tablet policy, single write: the sync item lands on the STORE queue
+/// under the staged "default" tenant, and nothing is offered on the
+/// global queue the desktop daemon drains.
+#[tokio::test]
+async fn s20c_store_queue_single_enqueues_on_store_db_default_tenant() {
+    let tb = TestBridge::new();
+    let edit = tb.token_granting(permissions::SETTINGS_EDIT).await;
+    let ctx = s20c_store_queue_ctx(&tb);
+
+    set_setting_scoped(&ctx, &edit, "store.name", "Tablet Warung")
+        .await
+        .unwrap();
+
+    assert_eq!(
+        s20c_store_queue(&tb),
+        [(
+            "default".to_string(),
+            "store.name".to_string(),
+            "Tablet Warung".to_string()
+        )],
+        "StoreQueue enqueues on the store db under the default tenant"
+    );
+    assert!(
+        s20c_global_queue(&ctx).await.is_empty(),
+        "StoreQueue must not also enqueue on the global queue"
+    );
+}
+
+/// Tablet policy, batch write: every written entry is enqueued on the
+/// store queue under "default"; the global queue stays empty.
+#[tokio::test]
+async fn s20c_store_queue_batch_enqueues_on_store_db_default_tenant() {
+    let tb = TestBridge::new();
+    let edit = tb.token_granting(permissions::SETTINGS_EDIT).await;
+    let ctx = s20c_store_queue_ctx(&tb);
+
+    set_settings_scoped(
+        &ctx,
+        &edit,
+        HashMap::from([
+            ("store.name".to_string(), "Batch Tablet".to_string()),
+            ("store.branch".to_string(), "Tablet Branch".to_string()),
+        ]),
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(
+        s20c_store_queue(&tb),
+        [
+            (
+                "default".to_string(),
+                "store.branch".to_string(),
+                "Tablet Branch".to_string()
+            ),
+            (
+                "default".to_string(),
+                "store.name".to_string(),
+                "Batch Tablet".to_string()
+            ),
+        ]
+    );
+    assert_eq!(s20c_global_queue(&ctx).await, []);
+}
+
+/// Desktop policy content pin: single and batch writes enqueue on the
+/// GLOBAL queue with tenant = the session store id, and the store
+/// queue (which only the tablet drains) receives nothing.
+#[tokio::test]
+async fn s20c_global_queue_enqueues_on_global_db_under_store_tenant() {
+    let tb = TestBridge::new();
+    let edit = tb.token_granting(permissions::SETTINGS_EDIT).await;
+    let ctx = tb.ctx();
+
+    set_setting_scoped(&ctx, &edit, "store.name", "Desktop Warung")
+        .await
+        .unwrap();
+    set_settings_scoped(
+        &ctx,
+        &edit,
+        HashMap::from([("store.branch".to_string(), "Desktop Branch".to_string())]),
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(
+        s20c_global_queue(&ctx).await,
+        [
+            (
+                "store-pin".to_string(),
+                "store.branch".to_string(),
+                "Desktop Branch".to_string()
+            ),
+            (
+                "store-pin".to_string(),
+                "store.name".to_string(),
+                "Desktop Warung".to_string()
+            ),
+        ],
+        "GlobalQueue enqueues on the global db under the store tenant"
+    );
+    assert!(
+        s20c_store_queue(&tb).is_empty(),
+        "GlobalQueue must not enqueue on the store queue"
+    );
+}
+
+/// A broken global queue does not fail a committed scoped write: the
+/// enqueue is warn-and-continue, and the stored value is the truth.
+#[tokio::test]
+async fn s20c_scoped_write_survives_a_broken_global_queue() {
+    let tb = TestBridge::new();
+    let read = tb.token_granting(permissions::SETTINGS_READ).await;
+    let edit = tb.token_granting(permissions::SETTINGS_EDIT).await;
+    let ctx = tb.ctx();
+    {
+        let conn = ctx.db.lock().await;
+        conn.execute_batch("ALTER TABLE offline_queue RENAME TO offline_queue_away;")
+            .unwrap();
+    }
+
+    set_setting_scoped(&ctx, &edit, "store.name", "Queue Down Warung")
+        .await
+        .expect("a failed enqueue must not fail the committed write");
+
+    assert_eq!(
+        get_setting_scoped(&ctx, "store.name", &read)
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("Queue Down Warung")
+    );
+}
+
+/// Same warn-and-continue contract on the tablet batch door: a broken
+/// store queue leaves both committed values readable.
+#[tokio::test]
+async fn s20c_store_queue_batch_survives_a_broken_store_queue() {
+    let tb = TestBridge::new();
+    let read = tb.token_granting(permissions::SETTINGS_READ).await;
+    let edit = tb.token_granting(permissions::SETTINGS_EDIT).await;
+    {
+        let arc = tb.db_manager().open_store("store-pin").unwrap();
+        let conn = arc.lock().unwrap();
+        conn.execute_batch("ALTER TABLE offline_queue RENAME TO offline_queue_away;")
+            .unwrap();
+    }
+    let ctx = s20c_store_queue_ctx(&tb);
+
+    set_settings_scoped(
+        &ctx,
+        &edit,
+        HashMap::from([
+            ("store.name".to_string(), "Store Queue Down".to_string()),
+            ("store.branch".to_string(), "Still Written".to_string()),
+        ]),
+    )
+    .await
+    .expect("a failed store-queue enqueue must not fail the batch");
+
+    assert_eq!(
+        get_setting_scoped(&ctx, "store.name", &read)
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("Store Queue Down")
+    );
+    assert_eq!(
+        get_setting_scoped(&ctx, "store.branch", &read)
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("Still Written")
+    );
+}
+
+/// The deprecated unscoped writer has the same contract: its enqueue
+/// failure is warned about, never returned, and the value lands.
+#[tokio::test]
+async fn s20c_deprecated_set_setting_survives_a_broken_global_queue() {
+    let tb = TestBridge::new();
+    let edit = tb.token_granting(permissions::SETTINGS_EDIT).await;
+    let ctx = tb.ctx();
+    let session = ctx.resolve_session(&edit).unwrap();
+    {
+        let conn = ctx.db.lock().await;
+        conn.execute_batch("ALTER TABLE offline_queue RENAME TO offline_queue_away;")
+            .unwrap();
+    }
+
+    set_setting(&ctx, "store.name", "Deprecated Warung", &session.user_id)
+        .await
+        .expect("a failed enqueue must not fail the deprecated write");
+
+    assert_eq!(
+        get_setting(&ctx, "store.name").await.unwrap().as_deref(),
+        Some("Deprecated Warung")
+    );
+}
+
+/// JSON-seed sync failure: when the canonical row cannot be written,
+/// the file profile is still returned, no row is pinned, and the next
+/// read retries the seed (a changed file wins) instead of being stuck
+/// with the first answer.
+#[tokio::test]
+async fn s20c_hw_json_seed_sync_failure_returns_file_and_retries() {
+    let (base, _scratch) = hw_base_dir();
+    let tb = TestBridge::new().with_terminal_id("t-s20c-seed-fail");
+    let ctx = tb.ctx();
+    {
+        let conn = ctx.db.lock().await;
+        conn.execute_batch(
+            "DROP TABLE hardware_profiles;
+             CREATE TABLE hardware_profiles (
+               terminal_id TEXT PRIMARY KEY,
+               profile_json TEXT NOT NULL,
+               schema_version INTEGER NOT NULL CHECK (schema_version < 0),
+               updated_at TEXT NOT NULL);",
+        )
+        .unwrap();
+    }
+    write_profile_file(&base, "t-s20c-seed-fail", &hw_profile("/file/seed-v1"));
+
+    let first = get_hardware_settings(&ctx, &base).await.unwrap();
+    assert_eq!(first.printer_device_path, "/file/seed-v1");
+
+    let rows: i64 = {
+        let conn = ctx.db.lock().await;
+        conn.query_row("SELECT COUNT(*) FROM hardware_profiles", [], |row| {
+            row.get(0)
+        })
+        .unwrap()
+    };
+    assert_eq!(rows, 0, "the failed sync must not pin a row");
+
+    write_profile_file(&base, "t-s20c-seed-fail", &hw_profile("/file/seed-v2"));
+    let second = get_hardware_settings(&ctx, &base).await.unwrap();
+    assert_eq!(
+        second.printer_device_path, "/file/seed-v2",
+        "with no row landed, the next read retries the JSON seed"
+    );
+}
+
+/// Legacy migration with an unwritable JSON fallback (the `.tmp` path
+/// is a directory): the canonical row still lands, the legacy keys are
+/// still cleaned up, and the caller gets the legacy profile.
+#[tokio::test]
+async fn s20c_hw_legacy_migration_survives_json_save_failure() {
+    let (base, _scratch) = hw_base_dir();
+    let tb = TestBridge::new().with_terminal_id("t-s20c-legacy-save");
+    let ctx = tb.ctx();
+    {
+        let conn = ctx.db.lock().await;
+        conn.execute(
+            "INSERT OR REPLACE INTO settings (key, value) \
+             VALUES ('printer.device_path', '/from/legacy-s20c')",
+            [],
+        )
+        .unwrap();
+    }
+    // Block the atomic-save temp path without touching the read path:
+    // `<id>.json` is absent (load answers None), `<id>.tmp` cannot be
+    // written (it is a directory).
+    let tmp_blocker =
+        TerminalProfile::profile_path(&base, "t-s20c-legacy-save").with_extension("tmp");
+    std::fs::create_dir_all(&tmp_blocker).unwrap();
+
+    let got = get_hardware_settings(&ctx, &base).await.unwrap();
+    assert_eq!(got.printer_device_path, "/from/legacy-s20c");
+
+    let conn = ctx.db.lock().await;
+    let row_exists: bool = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM hardware_profiles \
+             WHERE terminal_id = 't-s20c-legacy-save')",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(
+        row_exists,
+        "the canonical row lands despite the JSON failure"
+    );
+    let legacy: Option<String> = conn
+        .query_row(
+            "SELECT value FROM settings WHERE key = 'printer.device_path'",
+            [],
+            |row| row.get(0),
+        )
+        .optional()
+        .unwrap();
+    assert_eq!(
+        legacy, None,
+        "a landed row still retires the legacy keys when only the JSON copy failed"
+    );
+}
+
+/// Legacy cleanup failure for one key (a trigger aborts its DELETE):
+/// the migration still succeeds, that key survives for a later retry,
+/// and its sibling keys are still removed.
+#[tokio::test]
+async fn s20c_hw_legacy_cleanup_failure_keeps_only_the_blocked_key() {
+    let (base, _scratch) = hw_base_dir();
+    let tb = TestBridge::new().with_terminal_id("t-s20c-legacy-del");
+    let ctx = tb.ctx();
+    {
+        let conn = ctx.db.lock().await;
+        conn.execute_batch(
+            "INSERT OR REPLACE INTO settings (key, value) VALUES
+               ('printer.device_path', '/blocked/key'),
+               ('scanner.device_id', 'scan-s20c');
+             CREATE TRIGGER s20c_block_hw_delete
+               BEFORE DELETE ON settings
+               WHEN OLD.key = 'printer.device_path'
+               BEGIN SELECT RAISE(ABORT, 's20c blocked delete'); END;",
+        )
+        .unwrap();
+    }
+
+    let got = get_hardware_settings(&ctx, &base).await.unwrap();
+    assert_eq!(got.printer_device_path, "/blocked/key");
+    assert_eq!(got.scanner_device_id, "scan-s20c");
+
+    let conn = ctx.db.lock().await;
+    let remaining: Vec<String> = {
+        let mut stmt = conn
+            .prepare(
+                "SELECT key FROM settings \
+                 WHERE key IN ('printer.device_path', 'scanner.device_id') ORDER BY key",
+            )
+            .unwrap();
+        let rows = stmt.query_map([], |row| row.get::<_, String>(0)).unwrap();
+        rows.map(|row| row.unwrap()).collect()
+    };
+    assert_eq!(
+        remaining,
+        ["printer.device_path"],
+        "only the key whose delete failed survives the cleanup"
+    );
+}
+
+/// Scoped hardware write with an unwritable JSON fallback: the door
+/// still succeeds and the canonical DB row answers the next read.
+#[tokio::test]
+async fn s20c_set_hardware_survives_json_save_failure() {
+    let (base, _scratch) = hw_base_dir();
+    let tb = TestBridge::new().with_terminal_id("t-s20c-set-save");
+    let read = tb.token_granting(permissions::SETTINGS_READ).await;
+    let edit = tb.token_granting(permissions::SETTINGS_EDIT).await;
+    let ctx = tb.ctx();
+    let tmp_blocker = TerminalProfile::profile_path(&base, "t-s20c-set-save").with_extension("tmp");
+    std::fs::create_dir_all(&tmp_blocker).unwrap();
+
+    set_hardware_settings_scoped(&ctx, &edit, s16_hw_dto("/dev/s20c-printer"), &base)
+        .await
+        .expect("a failed JSON fallback must not fail the canonical write");
+
+    let got = get_hardware_settings_scoped(&ctx, &read, &base)
+        .await
+        .unwrap();
+    assert_eq!(got.printer_device_path, "/dev/s20c-printer");
+    assert!(
+        !TerminalProfile::profile_path(&base, "t-s20c-set-save").exists(),
+        "the JSON copy really did not land"
+    );
+}
+
+/// Scoped hardware write when the canonical DB write fails: the error
+/// propagates as a Db-kind core error and the JSON fallback is NOT
+/// written behind it (DB first, file second).
+#[tokio::test]
+async fn s20c_set_hardware_db_failure_propagates_and_writes_no_json() {
+    let (base, _scratch) = hw_base_dir();
+    let tb = TestBridge::new().with_terminal_id("t-s20c-set-db");
+    let edit = tb.token_granting(permissions::SETTINGS_EDIT).await;
+    let ctx = tb.ctx();
+    {
+        let conn = ctx.db.lock().await;
+        conn.execute_batch("ALTER TABLE hardware_profiles RENAME TO hardware_profiles_away;")
+            .unwrap();
+    }
+
+    let err = set_hardware_settings_scoped(&ctx, &edit, s16_hw_dto("/dev/s20c-db"), &base)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(
+            err,
+            BridgeError::Core {
+                sub_kind: kasirmu_core::CoreErrorKind::Db,
+                ..
+            }
+        ),
+        "a canonical-write failure must surface as a Db error, got {err:?}"
+    );
+    assert!(
+        !TerminalProfile::profile_path(&base, "t-s20c-set-db").exists(),
+        "the JSON fallback must not be written when the DB write failed"
+    );
+}
+
+/// A PARTIAL receivable refuses settlement exactly like an open one,
+/// and the tender row stays unstamped.
+#[tokio::test]
+async fn s20c_settle_credit_refuses_a_partial_receivable() {
+    let (bridge, sale_id) = credit_settlement_fixture("s-s20c-partial", "credit");
+    {
+        let conn = bridge.db_manager().open_store("default").unwrap();
+        let conn = conn.lock().unwrap();
+        conn.execute_batch(
+            "INSERT INTO customers (id, name, created_at, updated_at)
+               VALUES ('cust-p', 'Partial Customer', '2026-01-01', '2026-01-01');
+             INSERT INTO receivables (id, tenant_id, customer_id, sale_id, source, reference,
+                                      amount_minor, paid_minor, currency, status)
+               VALUES ('recv-p', 'default', 'cust-p', 's-s20c-partial', 'pos', 'KASBON-P',
+                       25000, 10000, 'IDR', 'partial');",
+        )
+        .expect("seeding the partial receivable");
+    }
+
+    let err = settle_credit_scoped(&bridge.ctx(), "tok", &sale_id)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, BridgeError::Invalid(_)),
+        "a partial receivable must refuse as Invalid, got {err:?}"
+    );
+    assert!(err.to_string().contains("recv-p"));
+
+    let settled: Option<String> = bridge
+        .db_manager()
+        .open_store("default")
+        .unwrap()
+        .lock()
+        .unwrap()
+        .query_row(
+            "SELECT settled_at FROM payments WHERE sale_id = ?1 AND method = 'credit'",
+            rusqlite::params![sale_id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(settled, None, "the refused settlement stamped nothing");
+}
+
+/// A PAID receivable does not block settlement (the guard is not
+/// over-broad), every credit tender row is stamped, and a cash tender
+/// on the same sale is left untouched.
+#[tokio::test]
+async fn s20c_settle_credit_after_paid_receivable_stamps_only_credit_rows() {
+    let (bridge, sale_id) = credit_settlement_fixture("s-s20c-paid", "credit");
+    {
+        let conn = bridge.db_manager().open_store("default").unwrap();
+        let conn = conn.lock().unwrap();
+        conn.execute_batch(
+            "INSERT INTO customers (id, name, created_at, updated_at)
+               VALUES ('cust-paid', 'Paid Customer', '2026-01-01', '2026-01-01');
+             INSERT INTO receivables (id, tenant_id, customer_id, sale_id, source, reference,
+                                      amount_minor, paid_minor, currency, status)
+               VALUES ('recv-paid', 'default', 'cust-paid', 's-s20c-paid', 'pos', 'KASBON-PAID',
+                       25000, 25000, 'IDR', 'paid');
+             INSERT INTO payments (id, sale_id, method, amount_minor, currency, created_at)
+               VALUES ('pay-s20c-credit-2', 's-s20c-paid', 'credit', 5000, 'IDR', '2026-01-01'),
+                      ('pay-s20c-cash', 's-s20c-paid', 'cash', 1000, 'IDR', '2026-01-01');",
+        )
+        .expect("seeding the paid receivable and extra tenders");
+    }
+
+    settle_credit_scoped(&bridge.ctx(), "tok", &sale_id)
+        .await
+        .expect("a paid receivable must not block settlement");
+
+    let conn = bridge.db_manager().open_store("default").unwrap();
+    let conn = conn.lock().unwrap();
+    let stamped = |method: &str| -> (i64, i64) {
+        conn.query_row(
+            "SELECT COUNT(*), COUNT(settled_at) FROM payments \
+             WHERE sale_id = ?1 AND method = ?2",
+            rusqlite::params![sale_id, method],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap()
+    };
+    assert_eq!(stamped("credit"), (2, 2), "both credit tenders settle");
+    assert_eq!(stamped("cash"), (1, 0), "the cash tender is untouched");
+}
+
+/// A poisoned store-db lock is an Internal refusal at every scoped
+/// door that takes that lock — never a panic, never a permission
+/// answer — while doors that never touch the store db still answer,
+/// and no refused write reaches the sync queue.
+#[tokio::test]
+async fn s20c_poisoned_store_lock_refuses_scoped_doors_as_internal() {
+    let (base, _scratch) = hw_base_dir();
+    let tb = TestBridge::new();
+    let read = tb.token_granting(permissions::SETTINGS_READ).await;
+    let edit = tb.token_granting(permissions::SETTINGS_EDIT).await;
+    let sales = tb.token_granting(permissions::SALES_VIEW).await;
+    let ctx = tb.ctx();
+
+    // Poison the store connection mutex: panic while holding it.
+    let arc = tb.db_manager().open_store("store-pin").unwrap();
+    let poisoner = std::thread::spawn(move || {
+        let _guard = arc.lock().unwrap();
+        panic!("s20c deliberate poison");
+    });
+    assert!(poisoner.join().is_err());
+
+    macro_rules! internal {
+        ($door:expr) => {
+            assert!(
+                matches!($door.await, Err(BridgeError::Internal(_))),
+                "a poisoned store lock must be Internal at every scoped door"
+            );
+        };
+    }
+    internal!(get_receipt_settings_scoped(&ctx, &read));
+    internal!(get_store_settings_scoped(&ctx, &read));
+    internal!(get_credit_settings_scoped(&ctx, &read));
+    internal!(list_credit_sales_scoped(&ctx, &sales));
+    internal!(get_user_preferences_scoped(&ctx, &read));
+    internal!(get_setting_scoped(&ctx, "store.name", &read));
+    internal!(set_receipt_settings_scoped(
+        &ctx,
+        &edit,
+        s16_receipt_dto("x")
+    ));
+    internal!(set_store_settings_scoped(
+        &ctx,
+        &edit,
+        s16_store_dto("x", "IDR")
+    ));
+    internal!(set_credit_settings_scoped(
+        &ctx,
+        &edit,
+        CreditSettingsDto {
+            enabled: true,
+            reminder_interval_hours: 24,
+            max_limit_minor: 1,
+        }
+    ));
+    internal!(settle_credit_scoped(&ctx, &edit, "s-1"));
+    internal!(set_user_preferences_scoped(
+        &ctx,
+        &edit,
+        vec![UserPrefEntry {
+            key: "theme".into(),
+            value: "dark".into(),
+        }]
+    ));
+    internal!(set_setting_scoped(&ctx, &edit, "store.name", "x"));
+    internal!(set_settings_scoped(
+        &ctx,
+        &edit,
+        HashMap::from([("store.name".to_string(), "x".to_string())])
+    ));
+
+    // Doors that never take the store lock still answer.
+    assert!(get_deployment_info(&ctx, &read).await.is_ok());
+    assert!(
+        get_hardware_settings_scoped(&ctx, &read, &base)
+            .await
+            .is_ok()
+    );
+    assert!(
+        s20c_global_queue(&ctx).await.is_empty(),
+        "no refused write may reach the sync queue"
+    );
+}
+
+/// When the store db cannot be opened at all (the manager root is a
+/// regular file), every store-backed scoped door refuses as Internal
+/// naming the open failure, while the global-db hardware doors and
+/// deployment info still answer.
+#[tokio::test]
+async fn s20c_unopenable_store_refuses_scoped_doors_as_internal() {
+    let (base, scratch) = hw_base_dir();
+    let blocker = scratch.path().join("not-a-directory");
+    std::fs::write(&blocker, b"s20c").unwrap();
+    let manager = platform_core::StoreDatabaseManager::new(blocker, kasirmu_core::migrations::ALL);
+    let tb = TestBridge::new().with_db_manager_scratch(manager, scratch);
+    let read = tb.token_granting(permissions::SETTINGS_READ).await;
+    let edit = tb.token_granting(permissions::SETTINGS_EDIT).await;
+    let sales = tb.token_granting(permissions::SALES_VIEW).await;
+    let ctx = tb.ctx();
+
+    macro_rules! internal {
+        ($door:expr) => {
+            assert!(
+                matches!($door.await, Err(BridgeError::Internal(_))),
+                "an unopenable store must be Internal at every scoped door"
+            );
+        };
+    }
+    internal!(get_receipt_settings_scoped(&ctx, &read));
+    internal!(get_store_settings_scoped(&ctx, &read));
+    internal!(get_credit_settings_scoped(&ctx, &read));
+    internal!(list_credit_sales_scoped(&ctx, &sales));
+    internal!(get_user_preferences_scoped(&ctx, &read));
+    internal!(get_setting_scoped(&ctx, "store.name", &read));
+    internal!(set_receipt_settings_scoped(
+        &ctx,
+        &edit,
+        s16_receipt_dto("x")
+    ));
+    internal!(set_store_settings_scoped(
+        &ctx,
+        &edit,
+        s16_store_dto("x", "IDR")
+    ));
+    internal!(set_credit_settings_scoped(
+        &ctx,
+        &edit,
+        CreditSettingsDto {
+            enabled: true,
+            reminder_interval_hours: 24,
+            max_limit_minor: 1,
+        }
+    ));
+    internal!(settle_credit_scoped(&ctx, &edit, "s-1"));
+    internal!(set_user_preferences_scoped(
+        &ctx,
+        &edit,
+        vec![UserPrefEntry {
+            key: "theme".into(),
+            value: "dark".into(),
+        }]
+    ));
+    internal!(set_setting_scoped(&ctx, &edit, "store.name", "x"));
+    internal!(set_settings_scoped(
+        &ctx,
+        &edit,
+        HashMap::from([("store.name".to_string(), "x".to_string())])
+    ));
+
+    // The explicit-open doors name the failure; check one directly.
+    let err = get_receipt_settings_scoped(&ctx, &read).await.unwrap_err();
+    assert!(
+        matches!(&err, BridgeError::Internal(message) if message.contains("opening store db")),
+        "the refusal must name the store open, got {err:?}"
+    );
+
+    // Global-db doors are unaffected by the broken store manager.
+    assert!(get_deployment_info(&ctx, &read).await.is_ok());
+    set_hardware_settings_scoped(&ctx, &edit, s16_hw_dto("/dev/s20c-global"), &base)
+        .await
+        .expect("hardware settings live in the global db");
+    let got = get_hardware_settings_scoped(&ctx, &read, &base)
+        .await
+        .unwrap();
+    assert_eq!(got.printer_device_path, "/dev/s20c-global");
+    assert!(
+        s20c_global_queue(&ctx).await.is_empty(),
+        "no refused write may reach the sync queue"
+    );
+}
+
+/// The deprecated writer's live-session check is per-user and
+/// expiry-aware: another user's live session does not authorise the
+/// caller id, and the caller's own expired session does not either.
+/// Neither attempt writes anything.
+#[tokio::test]
+async fn s20c_deprecated_set_setting_refuses_other_user_and_expired_session() {
+    let tb = TestBridge::new();
+    let edit = tb.token_granting(permissions::SETTINGS_EDIT).await;
+    let ctx = tb.ctx();
+    let session = ctx.resolve_session(&edit).unwrap();
+
+    // A live session exists — for somebody else.
+    let err = set_setting(&ctx, "store.name", "Borrowed Session", "user-not-live")
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, BridgeError::InvalidSession),
+        "another user's session must not authorise the caller, got {err:?}"
+    );
+
+    // Now expire the caller's own session in place.
+    {
+        let sessions_arc = tb.sessions();
+        let mut sessions = sessions_arc.write().unwrap();
+        let entry = sessions.get_mut(&edit).unwrap();
+        entry.expires_at = Some(1);
+    }
+    let err = set_setting(&ctx, "store.name", "Expired Session", &session.user_id)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, BridgeError::InvalidSession),
+        "an expired session must not authorise the deprecated write, got {err:?}"
+    );
+
+    assert_eq!(
+        get_setting(&ctx, "store.name").await.unwrap(),
+        None,
+        "neither refused deprecated write stored anything"
     );
 }

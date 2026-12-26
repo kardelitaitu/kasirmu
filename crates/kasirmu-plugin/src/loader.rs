@@ -4,6 +4,7 @@ crate: kasirmu-plugin | status: SAFE | lint: CLEAN
 findings: exemplary — PLG-02 script resolution: structural rejection of absolute/drive/UNC/dotdot and non-canonical paths, canonical containment check defeats symlink escape (in-directory symlinks permitted as documented), optional scripts tolerated, regular-file check; documented asymmetry: unsafe script path skips only that plugin (loud warn) while a manifest schema violation aborts the whole registry load (fail-closed, PLG-08 rationale: a typo must never look like loaded-and-doing-nothing)
 next: none | perf: N/A
 */
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
 
 use crate::error::PluginError;
@@ -13,15 +14,40 @@ use crate::package::sanitise_entry_name;
 /// Maximum allowable script file size (1 MiB) to guard against runaway allocations.
 pub const MAX_SCRIPT_FILE_SIZE: u64 = 1024 * 1024;
 
-/// A loaded plugin with its manifest and script paths.
+/// One plugin script, read from disk exactly once.
+///
+/// The loader reads each declared script into `contents` at resolve
+/// time, and every later stage — the content fingerprint
+/// ([`hash_plugin_set`]), signature verification, and Lua execution —
+/// consumes this buffer. Nothing re-reads `path` after the initial
+/// read, so swapping the file on disk between verification and
+/// execution cannot change what runs: the bytes that execute are the
+/// bytes that were verified (loader TOCTOU). `path` is retained for
+/// diagnostics only and must never be re-opened by a later stage.
+#[derive(Debug, Clone)]
+pub struct LoadedScript {
+    /// Canonical path the script was read from (diagnostics only —
+    /// see the struct docs; do not re-read it).
+    pub path: PathBuf,
+    /// Path relative to the plugin directory, `/`-separated on every
+    /// platform. This is the name the signature digest covers: an
+    /// absolute path would embed the install location and make a
+    /// signature unverifiable on another machine.
+    pub relative_path: String,
+    /// The exact script bytes read at load time.
+    pub contents: Vec<u8>,
+}
+
+/// A loaded plugin with its manifest and scripts.
 #[derive(Debug, Clone)]
 pub struct LoadedPlugin {
     /// The parsed plugin manifest.
     pub manifest: PluginManifest,
     /// Absolute path to the plugin directory.
     pub directory: PathBuf,
-    /// List of script files found on disk that match the manifest.
-    pub scripts: Vec<PathBuf>,
+    /// Scripts found on disk that match the manifest, already read
+    /// into memory (see [`LoadedScript`]).
+    pub scripts: Vec<LoadedScript>,
 }
 
 /// A registry of all loaded plugins.
@@ -97,13 +123,12 @@ pub fn hash_plugin_set(registry: &PluginRegistry) -> u64 {
         granted.hash(&mut hasher);
 
         for script in &plugin.scripts {
-            script.hash(&mut hasher);
-            // An unreadable script still contributes a stable marker, so a
-            // set that becomes unreadable is not mistaken for an unchanged one.
-            match std::fs::read(script) {
-                Ok(bytes) => bytes.hash(&mut hasher),
-                Err(e) => format!("<unreadable: {e}>").hash(&mut hasher),
-            }
+            script.path.hash(&mut hasher);
+            // The in-memory buffer, never a re-read: the fingerprint
+            // identifies the bytes this runtime verified and executes,
+            // so a later on-disk swap cannot make the recorded hash
+            // describe different code than the code that ran.
+            script.contents.hash(&mut hasher);
         }
     }
     hasher.finish()
@@ -124,12 +149,13 @@ pub fn hash_plugin_set(registry: &PluginRegistry) -> u64 {
 ///   plugin directory is permitted because the canonical containment check is
 ///   the authoritative boundary.
 ///
-/// Returns the canonicalised script paths on success, or an error that should
-/// cause the whole plugin to be rejected.
+/// Returns the resolved scripts — canonical path, plugin-relative
+/// name, and the bytes read exactly once — on success, or an error
+/// that should cause the whole plugin to be rejected.
 fn resolve_plugin_scripts(
     plugin_dir: &Path,
     scripts: &[String],
-) -> Result<Vec<PathBuf>, PluginError> {
+) -> Result<Vec<LoadedScript>, PluginError> {
     let canonical_dir = std::fs::canonicalize(plugin_dir).map_err(|e| {
         PluginError::Manifest(format!(
             "cannot canonicalise plugin directory {}: {e}",
@@ -149,21 +175,9 @@ fn resolve_plugin_scripts(
             continue;
         }
 
-        let meta = std::fs::metadata(&joined)
-            .map_err(|e| PluginError::Manifest(format!("script '{script}': {e}")))?;
-        if !meta.is_file() {
-            return Err(PluginError::Manifest(format!(
-                "script '{script}' is not a regular file"
-            )));
-        }
-        if meta.len() > MAX_SCRIPT_FILE_SIZE {
-            return Err(PluginError::Manifest(format!(
-                "script '{script}' exceeds maximum script file size ({MAX_SCRIPT_FILE_SIZE} bytes)"
-            )));
-        }
-
-        // Canonicalise and verify containment: a symlink pointing outside the
-        // plugin directory is rejected rather than followed.
+        // Canonicalise and verify containment BEFORE reading: a symlink
+        // pointing outside the plugin directory is rejected rather
+        // than followed, and its target is never even opened.
         let canonical = std::fs::canonicalize(&joined)
             .map_err(|e| PluginError::Manifest(format!("script '{script}': {e}")))?;
         if !canonical.starts_with(&canonical_dir) {
@@ -171,10 +185,81 @@ fn resolve_plugin_scripts(
                 "script '{script}' resolves outside the plugin directory (symlink?)"
             )));
         }
+        let relative_path = canonical
+            .strip_prefix(&canonical_dir)
+            .map(|rel| rel.to_string_lossy().replace('\\', "/"))
+            .unwrap_or_else(|_| script.clone());
 
-        resolved.push(canonical);
+        // Read the script exactly once, through this handle, bounded
+        // during the read. The buffer returned here is the single
+        // source every later stage consumes (fingerprint, signature
+        // digest, execution) — see `LoadedScript`.
+        let contents = read_script_once(&canonical, script)?;
+
+        resolved.push(LoadedScript {
+            path: canonical,
+            relative_path,
+            contents,
+        });
     }
     Ok(resolved)
+}
+
+/// Open `canonical` (already containment-checked) and read it once,
+/// enforcing the regular-file and size bounds on the opened handle.
+///
+/// The size cap is applied during the read (`take(MAX + 1)`), not
+/// from a prior `metadata` call, so a file that grows between a stat
+/// and the read cannot exceed the bound. On Unix the opened handle's
+/// device/inode are pinned against the canonical path's, closing the
+/// swap window between canonicalisation and open: if the path was
+/// replaced (e.g. with a symlink escaping the plugin directory) in
+/// between, the identities differ and the script is refused rather
+/// than read through the replacement.
+fn read_script_once(canonical: &Path, script: &str) -> Result<Vec<u8>, PluginError> {
+    #[cfg(unix)]
+    let pinned = {
+        use std::os::unix::fs::MetadataExt as _;
+        std::fs::metadata(canonical)
+            .map(|meta| (meta.dev(), meta.ino()))
+            .map_err(|e| PluginError::Manifest(format!("script '{script}': {e}")))?
+    };
+
+    let file = std::fs::File::open(canonical)
+        .map_err(|e| PluginError::Manifest(format!("script '{script}': {e}")))?;
+    let meta = file
+        .metadata()
+        .map_err(|e| PluginError::Manifest(format!("script '{script}': {e}")))?;
+    if !meta.is_file() {
+        return Err(PluginError::Manifest(format!(
+            "script '{script}' is not a regular file"
+        )));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        if (meta.dev(), meta.ino()) != pinned {
+            return Err(PluginError::Manifest(format!(
+                "script '{script}' changed while it was being opened — refused"
+            )));
+        }
+    }
+    if meta.len() > MAX_SCRIPT_FILE_SIZE {
+        return Err(PluginError::Manifest(format!(
+            "script '{script}' exceeds maximum script file size ({MAX_SCRIPT_FILE_SIZE} bytes)"
+        )));
+    }
+
+    let mut contents = Vec::new();
+    file.take(MAX_SCRIPT_FILE_SIZE + 1)
+        .read_to_end(&mut contents)
+        .map_err(|e| PluginError::Manifest(format!("script '{script}': {e}")))?;
+    if contents.len() as u64 > MAX_SCRIPT_FILE_SIZE {
+        return Err(PluginError::Manifest(format!(
+            "script '{script}' exceeds maximum script file size ({MAX_SCRIPT_FILE_SIZE} bytes)"
+        )));
+    }
+    Ok(contents)
 }
 
 /// Scan a directory for plugin manifests and load them.

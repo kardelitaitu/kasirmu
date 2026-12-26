@@ -43,7 +43,7 @@ fn location_profile_dto_serialize() {
     assert_eq!(v["id"], "sp2");
     assert_eq!(v["code"], "01");
     assert_eq!(v["name"], "Branch");
-    assert_eq!(v["is_primary"], false);
+    assert_eq!(v["is_primary"].as_bool(), Some(false));
     assert_eq!(v["currency"], "IDR");
     assert_eq!(v["timezone"], "Asia/Jakarta");
 }

@@ -105,7 +105,10 @@ this file** — the last reorg died of six homes for one concept.
   `docs/plans/`. Extending that script is coordinated with its owner; this plan may not edit it.
 - **B3** — `records/` retention: an audit with every finding closed, older than 90 days, gets a
   100% rename into `records/superseded/<date>-<name>.md` (date = its own stamp's date). Deletion is
-  still rejected — stamps are audit history (prior plan A4's trade, unchanged).
+  still rejected — stamps are audit history (prior plan A4's trade, unchanged). Stamp-relocation
+  archives (`records/audits/*-audit-stamps.md`) are exempt (2026-12-27): they are the permanent
+  stamp evidence live claim files point at, not closed audit records awaiting retention, and B3
+  otherwise grades them by their oldest relocated stamp.
 - **B4** — Every count in a CLAIM cites the command that derives it, or is absent.
 - **B5** — A new doc registers in `docs/README.md` (the map) or it does not exist.
 

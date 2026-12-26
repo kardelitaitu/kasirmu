@@ -1278,12 +1278,9 @@ async fn sqlite_concurrent_gift_card_redemption_is_flagged_end_to_end() {
     assert!(row.remote_payload.contains("7500"));
 
     // Tenant scoping survives the whole path.
-    assert!(
-        store
-            .list_conflicts("tenant-b", None, None)
-            .await
-            .unwrap()
-            .is_empty()
+    assert_eq!(
+        store.list_conflicts("tenant-b", None, None).await.unwrap(),
+        []
     );
 }
 
@@ -1634,12 +1631,9 @@ async fn sqlite_stale_push_is_dropped_without_flagging() {
         .await
         .unwrap();
 
-    assert!(
-        store
-            .list_conflicts("tenant-a", None, None)
-            .await
-            .unwrap()
-            .is_empty()
+    assert_eq!(
+        store.list_conflicts("tenant-a", None, None).await.unwrap(),
+        []
     );
 }
 
@@ -1744,12 +1738,9 @@ async fn sqlite_unstamped_payload_is_skipped_not_flagged() {
         .await
         .unwrap();
 
-    assert!(
-        store
-            .list_conflicts("tenant-a", None, None)
-            .await
-            .unwrap()
-            .is_empty()
+    assert_eq!(
+        store.list_conflicts("tenant-a", None, None).await.unwrap(),
+        []
     );
 }
 
@@ -1829,12 +1820,12 @@ async fn pg_integration_conflict_detection_end_to_end() {
             .unwrap(),
         "resolve must reach the row under RLS"
     );
-    assert!(
+    assert_eq!(
         store
             .list_conflicts(&tenant, Some("open"), None)
             .await
-            .unwrap()
-            .is_empty()
+            .unwrap(),
+        []
     );
     assert_eq!(
         store
@@ -1846,12 +1837,12 @@ async fn pg_integration_conflict_detection_end_to_end() {
     );
 
     // Another tenant sees nothing.
-    assert!(
+    assert_eq!(
         store
             .list_conflicts("pg-other-tenant", None, None)
             .await
-            .unwrap()
-            .is_empty()
+            .unwrap(),
+        []
     );
 
     drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
@@ -1911,13 +1902,7 @@ async fn pg_integration_causally_ordered_pushes_never_flag() {
             .unwrap();
     }
 
-    assert!(
-        store
-            .list_conflicts(&tenant, None, None)
-            .await
-            .unwrap()
-            .is_empty()
-    );
+    assert_eq!(store.list_conflicts(&tenant, None, None).await.unwrap(), []);
 
     drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     let url = std::env::var(OZ_TEST_PG_URL_ENV)
@@ -2121,12 +2106,12 @@ async fn sqlite_resolve_conflict_records_the_decision_once() {
     );
 
     // The open list is now empty…
-    assert!(
+    assert_eq!(
         store
             .list_conflicts("tenant-a", Some("open"), None)
             .await
-            .unwrap()
-            .is_empty()
+            .unwrap(),
+        []
     );
 
     // …and a second resolve must not overwrite the first decision. The audit
@@ -3422,7 +3407,7 @@ async fn sqlite_anchor_and_high_water_decode_failures_are_errors() {
         .newest_created_at("tenant-a")
         .await
         .expect_err("a decode failure on the high-water read must not look like an empty queue");
-    assert!(!err.is_empty());
+    assert_ne!(err, "");
 }
 
 /// The same contract against Postgres: a decode failure on `newest_created_at`
@@ -3462,7 +3447,7 @@ async fn pg_integration_anchor_and_high_water_decode_failures_are_errors() {
     let err = store.newest_created_at("tenant-a").await.expect_err(
         "a Postgres decode failure on the high-water read must not look like an empty queue",
     );
-    assert!(!err.is_empty());
+    assert_ne!(err, "");
 
     // Cleanup: drop the throwaway database (same pattern as the sibling PG tests).
     drop(store); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
@@ -4208,4 +4193,778 @@ async fn pg_integration_location_materialize_quota_axis() {
     let _ = client
         .batch_execute(&format!("DROP DATABASE IF EXISTS {db_name} WITH (FORCE);"))
         .await;
+}
+
+/// Drop a `throwaway_pool` database (the cleanup every PG test above
+/// inlines), factored out for the tests below.
+async fn pg_drop_throwaway_db(pool: deadpool_postgres::Pool, db_name: &str) {
+    drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
+        .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
+    let config = tokio_postgres::Config::from_str(&url).unwrap();
+    let mgr = deadpool_postgres::Manager::new(config, tokio_postgres::NoTls);
+    let admin = deadpool_postgres::Pool::builder(mgr)
+        .max_size(1)
+        .build()
+        .unwrap();
+    let client = admin.get().await.unwrap();
+    let _ = client
+        .batch_execute(&format!("DROP DATABASE IF EXISTS {db_name} WITH (FORCE);"))
+        .await;
+}
+
+/// The unfiltered Postgres pull shape (`since = None`, `cursor = None`)
+/// is the third query `pg_pull_items` builds, and the only one whose
+/// origin-filter placeholder is `$2`: a renumbering slip there would
+/// either error every cold pull or silently hand a terminal back its
+/// own pushes. The same test pins the PG twin of SYNC-10 — a row that
+/// cannot be decoded fails the whole pull loudly instead of vanishing
+/// from it — and that snapshot products carry their optional fields
+/// when present (and omit them when null) on Postgres.
+#[cfg_attr(not(feature = "pg-tests"), ignore)]
+#[tokio::test]
+async fn pg_integration_pull_unfiltered_shape_decode_failure_and_snapshot_optionals() {
+    let Some((pool, db_name)) = throwaway_pool().await else {
+        eprintln!("PG pull-shape test skipped: cannot create throwaway DB");
+        #[cfg(not(feature = "pg-tests"))]
+        return;
+        #[cfg(feature = "pg-tests")]
+        panic!("PG test enabled but the resource is unreachable - see the skip message above");
+    };
+    let tenant = format!("pg-pull-shape-{}", uuid::Uuid::now_v7());
+    let other = format!("pg-pull-other-{}", uuid::Uuid::now_v7());
+    let store = SyncStore::postgres(pool.clone());
+
+    let mut mine = sample_item(&format!("pg-shape-mine-{tenant}"));
+    mine.origin_terminal_id = Some("term-mine".into());
+    let unstamped = sample_item(&format!("pg-shape-null-{tenant}"));
+    let mut theirs = sample_item(&format!("pg-shape-theirs-{tenant}"));
+    theirs.origin_terminal_id = Some("term-peer".into());
+    let outcomes = store
+        .push_batch(&[mine, unstamped, theirs], &tenant)
+        .await
+        .unwrap();
+    assert!(outcomes.iter().all(|o| matches!(o, PushOutcome::Accepted)));
+    store
+        .push_batch(&[sample_item(&format!("pg-shape-other-{other}"))], &other)
+        .await
+        .unwrap();
+
+    // Unfiltered shape: tenant-scoped, in push order, honouring LIMIT.
+    let page = store
+        .pull_items(&tenant, None, None, None, 2)
+        .await
+        .unwrap();
+    assert_eq!(page.len(), 2, "LIMIT must bound the unfiltered pull");
+    assert!(page.iter().all(|item| item.tenant_id == tenant));
+    assert_eq!(page[0].origin_terminal_id.as_deref(), Some("term-mine"));
+
+    // Origin filter in this shape: own rows excluded, NULL origin and
+    // peer rows still delivered.
+    let pulled = store
+        .pull_items(&tenant, Some("term-mine"), None, None, 10)
+        .await
+        .unwrap();
+    let origins: Vec<Option<&str>> = pulled
+        .iter()
+        .map(|item| item.origin_terminal_id.as_deref())
+        .collect();
+    assert_eq!(
+        origins,
+        vec![None, Some("term-peer")],
+        "a terminal must never be handed back its own pushes, in any query shape"
+    );
+
+    // Snapshot optionals: present fields travel, null fields are omitted,
+    // and another tenant's product never appears.
+    {
+        let client = pool.get().await.unwrap();
+        client
+            .execute(
+                "INSERT INTO categories (id, name) VALUES ($1, $2)",
+                &[&format!("cat-{tenant}"), &format!("Cat {tenant}")],
+            )
+            .await
+            .unwrap();
+        client
+            .execute(
+                "INSERT INTO locations (id, name, tenant_id) VALUES ($1, 'Store One', $2)",
+                &[&format!("store-{tenant}"), &tenant],
+            )
+            .await
+            .unwrap();
+        client
+            .execute(
+                "INSERT INTO products (id, sku, name, price_minor, currency, category_id, \
+                 barcode, track_serial, store_id, brand, rack_location, notes, unit, \
+                 is_active, tenant_id, price_updated_at) \
+                 VALUES ($1, $2, 'Widget', 100, 'IDR', $4, '899123', 0, $5, \
+                 'Acme', 'A3', 'fragile', 'pcs', 1, $3, '2026-01-02T00:00:00.000Z')",
+                &[
+                    &format!("prod-full-{tenant}"),
+                    &format!("SKU-full-{tenant}"),
+                    &tenant,
+                    &format!("cat-{tenant}"),
+                    &format!("store-{tenant}"),
+                ],
+            )
+            .await
+            .unwrap();
+        client
+            .execute(
+                "INSERT INTO products (id, sku, name, price_minor, currency, track_serial, \
+                 is_active, tenant_id) VALUES ($1, $2, 'Bare', 50, 'IDR', 0, 1, $3)",
+                &[
+                    &format!("prod-bare-{tenant}"),
+                    &format!("SKU-bare-{tenant}"),
+                    &tenant,
+                ],
+            )
+            .await
+            .unwrap();
+        client
+            .execute(
+                "INSERT INTO products (id, sku, name, price_minor, currency, track_serial, \
+                 is_active, tenant_id) VALUES ($1, $2, 'Foreign', 50, 'IDR', 0, 1, $3)",
+                &[
+                    &format!("prod-foreign-{other}"),
+                    &format!("SKU-foreign-{other}"),
+                    &other,
+                ],
+            )
+            .await
+            .unwrap();
+    }
+    let (products, ..) = store.snapshot_all(&tenant).await.unwrap();
+    assert_eq!(products.len(), 2, "snapshot is tenant-scoped");
+    let full = products
+        .iter()
+        .find(|p| p["name"] == "Widget")
+        .expect("full product in snapshot");
+    for (key, want) in [
+        ("category_id", format!("cat-{tenant}")),
+        ("barcode", "899123".to_owned()),
+        ("store_id", format!("store-{tenant}")),
+        ("brand", "Acme".to_owned()),
+        ("rack_location", "A3".to_owned()),
+        ("notes", "fragile".to_owned()),
+        ("unit", "pcs".to_owned()),
+        ("price_updated_at", "2026-01-02T00:00:00.000Z".to_owned()),
+    ] {
+        assert_eq!(full[key], want, "optional field {key} must travel");
+    }
+    let bare = products
+        .iter()
+        .find(|p| p["name"] == "Bare")
+        .expect("bare product in snapshot");
+    for key in ["category_id", "barcode", "brand", "unit"] {
+        assert!(
+            bare.get(key).is_none(),
+            "null optional {key} is omitted, not emitted as null"
+        );
+    }
+    assert_eq!(
+        bare["price_updated_at"], "",
+        "a null price_updated_at reads as SQLite's empty-string spelling"
+    );
+
+    // SYNC-10 on Postgres: an undecodable row fails the whole pull.
+    // The NOT NULL on `payload` is dropped in this throwaway database
+    // so a NULL payload — which the row decoder cannot read as the
+    // String the item type holds — can exist at all.
+    let before = crate::metrics::SYNC_PULL_ROW_DECODE_FAILURES_TOTAL.get();
+    {
+        let client = pool.get().await.unwrap();
+        client
+            .batch_execute("ALTER TABLE offline_queue ALTER COLUMN payload DROP NOT NULL")
+            .await
+            .unwrap();
+        client
+            .execute(
+                "INSERT INTO offline_queue (id, action, payload, status, retry_count, \
+                 created_at, tenant_id) VALUES ($1, 'complete_sale', NULL, 'pending', \
+                 0, '2026-01-01T00:00:00.000Z', $2)",
+                &[&format!("pg-shape-bad-{tenant}"), &tenant],
+            )
+            .await
+            .unwrap();
+    }
+    let err = store
+        .pull_items(&tenant, None, None, None, 10)
+        .await
+        .expect_err("an undecodable row must fail the PG pull, never vanish from it");
+    assert!(err.contains("row decode failed"), "got: {err}");
+    assert!(
+        crate::metrics::SYNC_PULL_ROW_DECODE_FAILURES_TOTAL.get() >= before + 1.0,
+        "the decode failure must be counted for operators"
+    );
+
+    pg_drop_throwaway_db(pool, &db_name).await;
+}
+
+/// The Postgres location-delete materialize arm: a stale stamped delete
+/// must not remove a newer cloud copy, a fresh delete removes only the
+/// authenticated tenant's copy (another tenant's same local id stands),
+/// and an unstamped delete still deletes. The SQLite twin is pinned by
+/// `sqlite_location_stale_update_and_delete_guard`; a PG-only slip here
+/// would corrupt the locations quota count in production only.
+#[cfg_attr(not(feature = "pg-tests"), ignore)]
+#[tokio::test]
+async fn pg_integration_location_delete_materialize_guards() {
+    let Some((pool, db_name)) = throwaway_pool().await else {
+        eprintln!("PG location-delete test skipped: cannot create throwaway DB");
+        #[cfg(not(feature = "pg-tests"))]
+        return;
+        #[cfg(feature = "pg-tests")]
+        panic!("PG test enabled but the resource is unreachable - see the skip message above");
+    };
+    let tenant = format!("pg-loc-del-{}", uuid::Uuid::now_v7());
+    let other = format!("pg-loc-del-other-{}", uuid::Uuid::now_v7());
+    let store = SyncStore::postgres(pool.clone());
+
+    for (who, queue) in [(&tenant, "a"), (&other, "b")] {
+        let outcomes = store
+            .push_batch(
+                &[location_item(
+                    &format!("pg-loc-del-create-{queue}-{who}"),
+                    "location.created",
+                    location_payload("default", "Main", "2026-01-03T00:00:00.000Z"),
+                )],
+                who,
+            )
+            .await
+            .unwrap();
+        assert!(matches!(outcomes[0], PushOutcome::Accepted));
+    }
+
+    // Stale delete: older than the stored copy, so the copy stands.
+    let outcomes = store
+        .push_batch(
+            &[location_item(
+                &format!("pg-loc-del-stale-{tenant}"),
+                "location.deleted",
+                serde_json::json!({"id": "default", "updated_at": "2026-01-02T00:00:00.000Z"})
+                    .to_string(),
+            )],
+            &tenant,
+        )
+        .await
+        .unwrap();
+    assert!(matches!(outcomes[0], PushOutcome::Accepted));
+    {
+        let client = pool.get().await.unwrap();
+        assert_eq!(
+            crate::quota_detector::count_tenant_locations_pg(&client, &tenant)
+                .await
+                .unwrap(),
+            1,
+            "a delete older than the stored row must not remove it on PG"
+        );
+    }
+
+    // Fresh delete: removes this tenant's copy only.
+    let outcomes = store
+        .push_batch(
+            &[location_item(
+                &format!("pg-loc-del-fresh-{tenant}"),
+                "location.deleted",
+                serde_json::json!({"id": "default", "updated_at": "2026-01-04T00:00:00.000Z"})
+                    .to_string(),
+            )],
+            &tenant,
+        )
+        .await
+        .unwrap();
+    assert!(matches!(outcomes[0], PushOutcome::Accepted));
+    {
+        let client = pool.get().await.unwrap();
+        assert_eq!(
+            crate::quota_detector::count_tenant_locations_pg(&client, &tenant)
+                .await
+                .unwrap(),
+            0,
+            "a fresh delete removes the cloud copy"
+        );
+        assert_eq!(
+            crate::quota_detector::count_tenant_locations_pg(&client, &other)
+                .await
+                .unwrap(),
+            1,
+            "another tenant's same local id is a different cloud copy"
+        );
+    }
+
+    // Unstamped delete (no updated_at): still deletes.
+    let outcomes = store
+        .push_batch(
+            &[location_item(
+                &format!("pg-loc-del-unstamped-{other}"),
+                "location.deleted",
+                serde_json::json!({"id": "default"}).to_string(),
+            )],
+            &other,
+        )
+        .await
+        .unwrap();
+    assert!(matches!(outcomes[0], PushOutcome::Accepted));
+    {
+        let client = pool.get().await.unwrap();
+        assert_eq!(
+            crate::quota_detector::count_tenant_locations_pg(&client, &other)
+                .await
+                .unwrap(),
+            0,
+            "an unstamped delete removes the cloud copy"
+        );
+    }
+
+    pg_drop_throwaway_db(pool, &db_name).await;
+}
+
+/// Failure classification in the Postgres SAVEPOINT fallback, where the
+/// row-verdict / store-failure distinction decides whether a queued
+/// item is terminally failed or retried: a trigger refusing one
+/// location's materialize (a verdict on that row) rejects only that
+/// item and rolls its queue row back with it, while a store-class
+/// failure (SQLSTATE 57, operator intervention) — whether it strikes
+/// the materialize or the queue insert itself — aborts the page as
+/// `Err` so the terminal keeps every item pending.
+#[cfg_attr(not(feature = "pg-tests"), ignore)]
+#[tokio::test]
+async fn pg_integration_fallback_materialize_failure_classification() {
+    let Some((pool, db_name)) = throwaway_pool().await else {
+        eprintln!("PG fallback-classification test skipped: cannot create throwaway DB");
+        #[cfg(not(feature = "pg-tests"))]
+        return;
+        #[cfg(feature = "pg-tests")]
+        panic!("PG test enabled but the resource is unreachable - see the skip message above");
+    };
+    let store = SyncStore::postgres(pool.clone());
+
+    // One trigger family: locations named PoisonLoc are refused as a
+    // row verdict, StoreFailLoc fails as a store failure; queue rows
+    // carrying the storefail marker fail the same way at insert.
+    let suffix = uuid::Uuid::now_v7().simple().to_string();
+    {
+        let client = pool.get().await.unwrap();
+        client
+            .batch_execute(&format!(
+                "CREATE OR REPLACE FUNCTION loc_guard_{suffix}() RETURNS trigger AS $$
+                 BEGIN
+                     IF NEW.name = 'PoisonLoc' THEN
+                         RAISE EXCEPTION 'poison location refused by test trigger';
+                     END IF;
+                     IF NEW.name = 'StoreFailLoc' THEN
+                         RAISE EXCEPTION 'simulated operator intervention'
+                             USING ERRCODE = '57014';
+                     END IF;
+                     RETURN NEW;
+                 END; $$ LANGUAGE plpgsql;
+                 CREATE TRIGGER loc_guard_{suffix}_trg
+                     BEFORE INSERT ON locations
+                     FOR EACH ROW EXECUTE FUNCTION loc_guard_{suffix}();
+                 CREATE OR REPLACE FUNCTION queue_guard_{suffix}() RETURNS trigger AS $$
+                 BEGIN
+                     IF NEW.payload LIKE '%storefail%' THEN
+                         RAISE EXCEPTION 'simulated statement timeout'
+                             USING ERRCODE = '57014';
+                     END IF;
+                     RETURN NEW;
+                 END; $$ LANGUAGE plpgsql;
+                 CREATE TRIGGER queue_guard_{suffix}_trg
+                     BEFORE INSERT ON offline_queue
+                     FOR EACH ROW EXECUTE FUNCTION queue_guard_{suffix}();"
+            ))
+            .await
+            .unwrap();
+    }
+
+    // Row verdict: only the poison location is rejected; its queue row
+    // is rolled back with the materialize, the sibling lands.
+    let tenant = format!("pg-fallback-verdict-{}", uuid::Uuid::now_v7());
+    let outcomes = store
+        .push_batch(
+            &[
+                location_item(
+                    &format!("pg-fallback-poison-{tenant}"),
+                    "location.created",
+                    location_payload("poison", "PoisonLoc", "2026-01-02T00:00:00.000Z"),
+                ),
+                sample_item(&format!("pg-fallback-sibling-{tenant}")),
+            ],
+            &tenant,
+        )
+        .await
+        .unwrap();
+    match &outcomes[0] {
+        PushOutcome::Rejected { reason } => assert!(
+            reason.contains("poison location refused"),
+            "the verdict must carry the real refusal, got: {reason}"
+        ),
+        other => panic!("poison location must be Rejected, got {other:?}"),
+    }
+    assert!(
+        matches!(outcomes[1], PushOutcome::Accepted),
+        "the sibling must survive the poison item's rollback"
+    );
+    {
+        let client = pool.get().await.unwrap();
+        let queued: i64 = client
+            .query_one(
+                "SELECT COUNT(*) FROM offline_queue WHERE tenant_id = $1",
+                &[&tenant],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(
+            queued, 1,
+            "the rejected location's queue row rolls back with its materialize"
+        );
+        assert_eq!(
+            crate::quota_detector::count_tenant_locations_pg(&client, &tenant)
+                .await
+                .unwrap(),
+            0
+        );
+    }
+
+    // Store failure at materialize: the page aborts as Err and nothing
+    // from it is committed — the sibling stays pending on the terminal
+    // for the next cycle instead of being stranded as failed.
+    let tenant = format!("pg-fallback-store-{}", uuid::Uuid::now_v7());
+    let err = store
+        .push_batch(
+            &[
+                sample_item(&format!("pg-fallback-first-{tenant}")),
+                location_item(
+                    &format!("pg-fallback-storefail-{tenant}"),
+                    "location.created",
+                    location_payload("sf-loc", "StoreFailLoc", "2026-01-02T00:00:00.000Z"),
+                ),
+            ],
+            &tenant,
+        )
+        .await
+        .expect_err("a store failure must abort the page, not reject an item");
+    assert!(err.contains("location materialize aborted"), "got: {err}");
+    {
+        let client = pool.get().await.unwrap();
+        let queued: i64 = client
+            .query_one(
+                "SELECT COUNT(*) FROM offline_queue WHERE tenant_id = $1",
+                &[&tenant],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(queued, 0, "an aborted page commits nothing");
+    }
+
+    // Store failure at the queue insert itself: same Err contract.
+    let tenant = format!("pg-fallback-queue-{}", uuid::Uuid::now_v7());
+    let mut doomed = sample_item(&format!("pg-fallback-doomed-{tenant}"));
+    doomed.payload = r#"{"storefail":true}"#.to_owned();
+    let err = store
+        .push_batch(&[doomed], &tenant)
+        .await
+        .expect_err("a store failure at insert must abort the page");
+    assert!(err.contains("offline_queue insert aborted"), "got: {err}");
+
+    pg_drop_throwaway_db(pool, &db_name).await;
+}
+
+/// SQLSTATE class `42` (syntax error or access rule violation:
+/// `42501` insufficient_privilege, `42P01` undefined_table, `42703`
+/// undefined_column) is a property of the server/schema/permissions,
+/// never of the row being pushed. It must classify as a store failure
+/// (page aborted, handler 500, terminal keeps items pending) — not as
+/// a per-item terminal `Rejected`, which strands the queued sale
+/// forever when e.g. a migration or grant is missing.
+#[cfg_attr(not(feature = "pg-tests"), ignore)]
+#[tokio::test]
+async fn pg_integration_class42_error_aborts_page_not_terminal_reject() {
+    let Some((pool, db_name)) = throwaway_pool().await else {
+        eprintln!("PG class-42 test skipped: cannot create throwaway DB");
+        #[cfg(not(feature = "pg-tests"))]
+        return;
+        #[cfg(feature = "pg-tests")]
+        panic!("PG test enabled but the resource is unreachable - see the skip message above");
+    };
+    let store = SyncStore::postgres(pool.clone());
+    let suffix = uuid::Uuid::now_v7().simple().to_string();
+    {
+        let client = pool.get().await.unwrap();
+        client
+            .batch_execute(&format!(
+                "CREATE OR REPLACE FUNCTION class42_guard_{suffix}() RETURNS trigger AS $$
+                 BEGIN
+                     IF NEW.payload LIKE '%noperm%' THEN
+                         RAISE EXCEPTION 'permission denied for table offline_queue'
+                             USING ERRCODE = '42501';
+                     END IF;
+                     IF NEW.payload LIKE '%notable%' THEN
+                         RAISE EXCEPTION 'relation offline_queue does not exist'
+                             USING ERRCODE = '42P01';
+                     END IF;
+                     RETURN NEW;
+                 END; $$ LANGUAGE plpgsql;
+                 CREATE TRIGGER class42_guard_{suffix}_trg
+                     BEFORE INSERT ON offline_queue
+                     FOR EACH ROW EXECUTE FUNCTION class42_guard_{suffix}();"
+            ))
+            .await
+            .unwrap();
+    }
+
+    for (marker, label) in [("noperm", "42501"), ("notable", "42P01")] {
+        let tenant = format!("pg-class42-{label}-{}", uuid::Uuid::now_v7());
+        let mut item = sample_item(&format!("pg-class42-{label}-{tenant}"));
+        item.payload = format!(r#"{{"{marker}":true}}"#);
+        let err = store
+            .push_batch(&[item], &tenant)
+            .await
+            .expect_err("a class-42 store failure must abort the page, not reject the item");
+        assert!(
+            err.contains("offline_queue insert aborted"),
+            "{label} must abort as a store failure, got: {err}"
+        );
+        let client = pool.get().await.unwrap();
+        let queued: i64 = client
+            .query_one(
+                "SELECT COUNT(*) FROM offline_queue WHERE tenant_id = $1",
+                &[&tenant],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(queued, 0, "{label}: an aborted page commits nothing");
+    }
+
+    pg_drop_throwaway_db(pool, &db_name).await;
+}
+
+// ── Phase-4 coverage: fallback verdict arms + best-effort detection ──────
+
+/// The SQLite per-item fallback must classify a malformed location row as a
+/// per-item Rejected AND remove the queue row it just inserted: the item
+/// earned a terminal verdict, so it must not relay to peers.
+#[tokio::test]
+async fn sqlite_fallback_row_verdict_deletes_queue_row_and_rejects() {
+    let conn = fresh_db();
+    let store = SyncStore::sqlite(conn.clone());
+    {
+        let conn = conn.lock().await;
+        conn.execute_batch(
+            "CREATE TRIGGER force_fallback_rv BEFORE INSERT ON offline_queue
+             WHEN NEW.id = 'fb-poison-rv'
+             BEGIN SELECT RAISE(ABORT, 'force fallback'); END;
+             CREATE TRIGGER loc_row_verdict BEFORE INSERT ON locations
+             BEGIN SELECT RAISE(ABORT, 'location constraint refusal'); END;",
+        )
+        .unwrap();
+    }
+    let batch = vec![
+        location_item(
+            "fb-loc-row-verdict",
+            "location.created",
+            location_payload("loc-rv", "Main", "2026-01-02T00:00:00.000Z"),
+        ),
+        sample_item("fb-poison-rv"),
+    ];
+    let outcomes = store.push_batch(&batch, "tenant-fb-rv").await.unwrap();
+    assert!(
+        matches!(&outcomes[0], PushOutcome::Rejected { reason } if reason.contains("location constraint refusal")),
+        "expected the location row verdict to be rejected, got {:?}",
+        outcomes[0]
+    );
+    assert!(matches!(&outcomes[1], PushOutcome::Rejected { .. }));
+    let conn = conn.lock().await;
+    let queued: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM offline_queue WHERE id = 'fb-loc-row-verdict'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        queued, 0,
+        "a terminally rejected location must not stay queued"
+    );
+}
+
+/// A fallback failure that is NOT a row verdict (the locations table is
+/// gone) must abort the whole page so the handler answers 500 and every item
+/// stays pending for retry.
+#[tokio::test]
+async fn sqlite_fallback_store_failure_aborts_page() {
+    let conn = fresh_db();
+    let store = SyncStore::sqlite(conn.clone());
+    {
+        let conn = conn.lock().await;
+        conn.execute_batch(
+            "CREATE TRIGGER force_fallback_sf BEFORE INSERT ON offline_queue
+             WHEN NEW.id = 'fb-poison-sf'
+             BEGIN SELECT RAISE(ABORT, 'force fallback'); END;
+             ALTER TABLE locations RENAME TO locations_unavailable;",
+        )
+        .unwrap();
+    }
+    let batch = vec![
+        location_item(
+            "fb-loc-store-failure",
+            "location.created",
+            location_payload("loc-sf", "Main", "2026-01-02T00:00:00.000Z"),
+        ),
+        sample_item("fb-poison-sf"),
+    ];
+    let err = store
+        .push_batch(&batch, "tenant-fb-sf")
+        .await
+        .expect_err("a dispatch failure that is not a row verdict must abort the page");
+    assert!(err.contains("location materialize aborted"), "got: {err}");
+    let conn = conn.lock().await;
+    let queued: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM offline_queue WHERE tenant_id = 'tenant-fb-sf'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        queued, 0,
+        "an aborted page rollback must leave no queue row"
+    );
+}
+
+/// A duplicate id reached through the SQLite fallback must be reported with
+/// the duplicate-rejection prefix (not as a generic database error), because
+/// the terminal classifies that prefix differently from a terminal rejection.
+#[tokio::test]
+async fn sqlite_fallback_duplicate_id_reports_duplicate_prefix() {
+    let conn = fresh_db();
+    let store = SyncStore::sqlite(conn.clone());
+    store
+        .push_item(&sample_item("fb-dup"), "tenant-fb-dup")
+        .await
+        .unwrap();
+    {
+        let conn = conn.lock().await;
+        conn.execute_batch(
+            "CREATE TRIGGER force_fallback_dup BEFORE INSERT ON offline_queue
+             WHEN NEW.id = 'fb-poison-dup'
+             BEGIN SELECT RAISE(ABORT, 'force fallback'); END;",
+        )
+        .unwrap();
+    }
+    let batch = vec![sample_item("fb-dup"), sample_item("fb-poison-dup")];
+    let outcomes = store.push_batch(&batch, "tenant-fb-dup").await.unwrap();
+    match &outcomes[0] {
+        PushOutcome::Rejected { reason } => assert!(
+            reason.starts_with(kasirmu_core::sync_client::DUPLICATE_ID_REJECTION_PREFIX),
+            "got: {reason}"
+        ),
+        other => panic!("duplicate in fallback must be Rejected, got {other:?}"),
+    }
+    assert!(matches!(&outcomes[1], PushOutcome::Rejected { .. }));
+}
+
+/// Conflict detection is best-effort: a vector-bearing item must still be
+/// accepted when the vector table is missing — the metadata failure is
+/// logged and swallowed, never turned into a failed push.
+#[tokio::test]
+async fn sqlite_detect_page_failure_is_swallowed_and_push_succeeds() {
+    let conn = fresh_db();
+    let store = SyncStore::sqlite(conn.clone());
+    {
+        let conn = conn.lock().await;
+        conn.execute_batch("DROP TABLE sync_entity_vectors;")
+            .unwrap();
+    }
+    let mut item = sample_item("fb-detect-error");
+    item.payload = serde_json::json!({
+        "entity_id": "e-1",
+        "_terminal": "t1",
+        "_vector": { "t1": 1 },
+        "total": 100
+    })
+    .to_string();
+    let outcomes = store.push_batch(&[item], "tenant-fb-detect").await.unwrap();
+    assert!(
+        matches!(outcomes[0], PushOutcome::Accepted),
+        "detection failure must not cost the tenant their push"
+    );
+}
+
+/// A page where every item is malformed skips the inner dispatch entirely
+/// (valid stays empty) and reports each item as Rejected.
+#[tokio::test]
+async fn push_batch_all_malformed_skips_inner_and_rejects_each() {
+    let conn = fresh_db();
+    let store = SyncStore::sqlite(conn);
+    let batch = vec![location_item(
+        "fb-malformed-only",
+        "location.created",
+        serde_json::json!({ "id": 42 }).to_string(),
+    )];
+    let outcomes = store.push_batch(&batch, "tenant-fb-mal").await.unwrap();
+    assert!(matches!(&outcomes[0], PushOutcome::Rejected { .. }));
+}
+
+/// PG arm of the duplicate-in-fallback contract: multirow fails on the
+/// poison row, then the SAVEPOINT loop finds the duplicate (Ok(None)),
+/// releases its SAVEPOINT, and reports the duplicate prefix.
+#[cfg_attr(not(feature = "pg-tests"), ignore)]
+#[tokio::test]
+async fn pg_integration_fallback_duplicate_id_reports_duplicate_prefix() {
+    let Some((pool, db_name)) = throwaway_pool().await else {
+        eprintln!("PG fallback-duplicate test skipped: cannot create throwaway DB");
+        #[cfg(not(feature = "pg-tests"))]
+        return;
+        #[cfg(feature = "pg-tests")]
+        panic!("PG test enabled but the resource is unreachable - see the skip message above");
+    };
+    let tenant = format!("pg-fb-dup-{}", uuid::Uuid::now_v7());
+    let dup_id = format!("pg-fb-dup-row-{tenant}");
+    let poison_id = format!("pg-fb-poison-row-{tenant}");
+    let store = SyncStore::postgres(pool.clone());
+    let outcomes = store
+        .push_batch(&[sample_item(&dup_id)], &tenant)
+        .await
+        .unwrap();
+    assert!(matches!(outcomes[0], PushOutcome::Accepted));
+
+    let suffix = uuid::Uuid::now_v7().simple().to_string();
+    {
+        let client = pool.get().await.unwrap();
+        client
+            .batch_execute(&format!(
+                "CREATE OR REPLACE FUNCTION fb_dup_guard_{suffix}() RETURNS trigger AS $$
+                 BEGIN
+                     IF NEW.id = '{poison_id}' THEN
+                         RAISE EXCEPTION 'poison forces per-item fallback';
+                     END IF;
+                     RETURN NEW;
+                 END; $$ LANGUAGE plpgsql;
+                 CREATE TRIGGER fb_dup_guard_{suffix}_trg BEFORE INSERT ON offline_queue
+                     FOR EACH ROW EXECUTE FUNCTION fb_dup_guard_{suffix}();"
+            ))
+            .await
+            .unwrap();
+    }
+
+    let outcomes = store
+        .push_batch(&[sample_item(&dup_id), sample_item(&poison_id)], &tenant)
+        .await
+        .unwrap();
+    match &outcomes[0] {
+        PushOutcome::Rejected { reason } => assert!(
+            reason.starts_with(kasirmu_core::sync_client::DUPLICATE_ID_REJECTION_PREFIX),
+            "got: {reason}"
+        ),
+        other => panic!("duplicate in PG fallback must be Rejected, got {other:?}"),
+    }
+    assert!(matches!(&outcomes[1], PushOutcome::Rejected { .. }));
+
+    pg_drop_throwaway_db(pool, &db_name).await;
 }

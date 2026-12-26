@@ -10,6 +10,8 @@
 use super::*;
 use crate::conflict_resolution::Severity;
 
+const OZ_TEST_PG_URL_ENV: &str = "OZ_TEST_PG_URL";
+
 fn vv(json: &str) -> VersionVector {
     serde_json::from_str(json).unwrap()
 }
@@ -89,7 +91,7 @@ fn unique_entities_keeps_first_appearance_and_both_key_halves() {
         ],
         "first-appearance order is the statement order the queue sorts on"
     );
-    assert!(unique_entities(&[]).is_empty());
+    assert_eq!(unique_entities(&[]), []);
     assert_eq!(key_of("a", "b"), ("a".to_string(), "b".to_string()));
 }
 
@@ -937,12 +939,12 @@ async fn sqlite_insert_list_filters_order_and_resolve_refusals() {
         vec!["mid"],
         "both filters apply together"
     );
-    assert!(
+    assert_eq!(
         store
             .list_conflicts("tenant-a", Some("open"), Some("low"))
             .await
-            .unwrap()
-            .is_empty()
+            .unwrap(),
+        []
     );
     assert_eq!(
         ids(store.list_conflicts("tenant-b", None, None).await.unwrap()),
@@ -1003,12 +1005,9 @@ async fn sqlite_detect_empty_page_and_single_item_identical_then_stale() {
         .await
         .unwrap();
     assert_eq!(again, Some(Decision::Identical));
-    assert!(
-        store
-            .list_conflicts("tenant-a", None, None)
-            .await
-            .unwrap()
-            .is_empty()
+    assert_eq!(
+        store.list_conflicts("tenant-a", None, None).await.unwrap(),
+        []
     );
 
     let flagged = store
@@ -1093,4 +1092,478 @@ async fn sqlite_public_surface_errors_when_tables_are_gone() {
         payload: "{}",
     };
     assert!(store.detect_conflicts("tenant-a", &[input]).await.is_err());
+}
+
+// ── Postgres public surface: insert / list / resolve / detect ──────────
+//
+// The SQLite arms above prove the contract, but a PG deployment never
+// executes them: `insert_conflict` / `list_conflicts` / `resolve_conflict`
+// / single-item `detect_conflict` on `SyncStore::Postgres` — plus the
+// `*_locked_pg` helpers and `conflict_row_from_pg` they drive — had no
+// executed coverage at all (the batch form is exercised through
+// `push_batch` in `sync_store_tests.rs`, these single-row seams are not).
+// A PG-only divergence — a missing `oz.tenant_id` GUC making RLS hide
+// every row, a filter bound to the wrong parameter, a resolve that
+// overwrites a closed row's audit trail — would ship silently, and the
+// failure mode is a review queue that looks permanently clean or a
+// resolution record that lies.
+//
+// Each test runs in its own throwaway database (the established
+// pattern), dropped afterwards. Skip pattern matches the crate: ignored
+// without `pg-tests`, loud failure with it when Postgres is unreachable.
+
+/// Create a throwaway database, apply the schema, and return
+/// `(store, pool, db_name, admin_pool)`; the pool clone lets a test
+/// arrange rows directly, and the admin pool stays on the base DB so
+/// the caller can drop the throwaway. `None` = skip.
+async fn pg_throwaway_store(
+    prefix: &str,
+) -> Option<(
+    SyncStore,
+    deadpool_postgres::Pool,
+    String,
+    deadpool_postgres::Pool,
+)> {
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
+        .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
+    // Admin connection is raw (apply_schema = false): it only sweeps
+    // stale throwaways and creates this one, so it must not re-apply
+    // PG_INIT to the shared base DB.
+    let admin_pool = match crate::db::DbPool::connect_postgres(&url, false, 4, false).await {
+        Ok(crate::db::DbPool::Postgres(p)) => p,
+        Ok(_) => {
+            eprintln!("PG conflicts test skipped: OZ_TEST_PG_URL is not a Postgres URL");
+            #[cfg(feature = "pg-tests")]
+            panic!("PG test enabled but OZ_TEST_PG_URL is not a Postgres URL");
+            #[cfg(not(feature = "pg-tests"))]
+            return None;
+        }
+        Err(e) => {
+            eprintln!("PG conflicts test skipped: {e}");
+            #[cfg(feature = "pg-tests")]
+            panic!("PG test enabled but the resource is unreachable - see the skip message above");
+            #[cfg(not(feature = "pg-tests"))]
+            return None;
+        }
+    };
+    let admin = admin_pool.get().await.expect("admin client");
+    let db_name = format!(
+        "{prefix}_{}_{}",
+        std::process::id(),
+        &uuid::Uuid::new_v4().simple().to_string()[..8]
+    );
+    // Sweep stale throwaways a crashed run left behind: same prefix,
+    // no live session, never this test's own database.
+    let stale: Vec<String> = admin
+        .query(
+            "SELECT datname FROM pg_database \
+             WHERE datname LIKE $1 \
+               AND NOT EXISTS (SELECT 1 FROM pg_stat_activity a \
+                               WHERE a.datname = pg_database.datname)",
+            &[&format!("{prefix}\\_%")],
+        )
+        .await
+        .expect("stale database query")
+        .iter()
+        .map(|r| r.get::<_, String>(0))
+        .filter(|name| name != &db_name)
+        .collect();
+    for d in &stale {
+        admin
+            .batch_execute(&format!("DROP DATABASE IF EXISTS {d} WITH (FORCE);"))
+            .await
+            .expect("drop stale test database");
+    }
+    if let Err(e) = admin
+        .execute(&format!("CREATE DATABASE {db_name}"), &[])
+        .await
+    {
+        eprintln!("PG conflicts test skipped: cannot CREATE DATABASE ({e})");
+        #[cfg(feature = "pg-tests")]
+        panic!("PG test enabled but CREATE DATABASE failed - see the skip message above");
+        #[cfg(not(feature = "pg-tests"))]
+        return None;
+    }
+    drop(admin); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    let (base, query) = match url.split_once('?') {
+        Some((b, q)) => (b, Some(q)),
+        None => (url.as_str(), None),
+    };
+    let (head, _old_db) = base
+        .rsplit_once('/')
+        .expect("URL must have a database path");
+    let db_url = match query {
+        Some(q) => format!("{head}/{db_name}?{q}"),
+        None => format!("{head}/{db_name}"),
+    };
+    let pool = match crate::db::DbPool::connect_postgres(&db_url, false, 8, true).await {
+        Ok(crate::db::DbPool::Postgres(p)) => p,
+        Ok(_) => unreachable!("connect_postgres with a postgres:// URL returns Postgres"),
+        Err(e) => {
+            eprintln!("PG conflicts test skipped: {e}");
+            #[cfg(feature = "pg-tests")]
+            panic!("PG test enabled but the throwaway is unreachable - see the skip message above");
+            #[cfg(not(feature = "pg-tests"))]
+            return None;
+        }
+    };
+    let store = SyncStore::postgres(pool.clone());
+    Some((store, pool, db_name, admin_pool))
+}
+
+async fn pg_drop_throwaway(
+    store: SyncStore,
+    pool: deadpool_postgres::Pool,
+    db_name: &str,
+    admin_pool: deadpool_postgres::Pool,
+) {
+    drop(store); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    let admin = admin_pool.get().await.expect("admin client");
+    admin
+        .batch_execute(&format!("DROP DATABASE IF EXISTS {db_name} WITH (FORCE);"))
+        .await
+        .expect("drop throwaway conflicts database");
+}
+
+#[cfg_attr(not(feature = "pg-tests"), ignore)]
+#[tokio::test]
+async fn pg_insert_list_filters_order_and_resolve_refusals() {
+    let Some((store, pool, db_name, admin_pool)) = pg_throwaway_store("oz_conflicts_surface").await
+    else {
+        return;
+    };
+    for (id, severity) in [("old", "high"), ("mid", "low"), ("new", "high")] {
+        store
+            .insert_conflict(&conflict_row(id, "tenant-a", severity))
+            .await
+            .unwrap();
+    }
+    store
+        .insert_conflict(&conflict_row("other", "tenant-b", "high"))
+        .await
+        .unwrap();
+    // A duplicate id is a no-op, not an overwrite: the first row stands.
+    store
+        .insert_conflict(&conflict_row("new", "tenant-a", "low"))
+        .await
+        .unwrap();
+    {
+        let client = pool.get().await.unwrap();
+        for (id, created) in [
+            ("old", "2026-01-01T00:00:00.000Z"),
+            ("mid", "2026-01-02T00:00:00.000Z"),
+            ("new", "2026-01-03T00:00:00.000Z"),
+        ] {
+            client
+                .execute(
+                    "UPDATE sync_conflicts SET created_at = $2 WHERE id = $1",
+                    &[&id, &created],
+                )
+                .await
+                .unwrap();
+        }
+        client
+            .execute(
+                "UPDATE sync_conflicts SET status = 'dismissed' WHERE id = 'mid'",
+                &[],
+            )
+            .await
+            .unwrap();
+    }
+
+    let ids = |rows: Vec<SyncConflictRow>| rows.iter().map(|r| r.id.clone()).collect::<Vec<_>>();
+    // Newest first, tenant-scoped — and visible at all, which on PG
+    // means the oz.tenant_id GUC was set before the SELECT (RLS would
+    // otherwise hide every row and the queue would read clean).
+    let all = store.list_conflicts("tenant-a", None, None).await.unwrap();
+    assert_eq!(ids(all.clone()), vec!["new", "mid", "old"]);
+    // The insert hardcodes status 'open' and writes no audit fields,
+    // whatever the caller supplied; the duplicate insert changed nothing.
+    let new = &all[0];
+    assert_eq!(new.status, "open");
+    assert_eq!(new.severity, "high", "duplicate id must not overwrite");
+    assert_eq!(new.resolution, None);
+    assert_eq!(new.resolved_by, None);
+    assert_eq!(new.resolved_at, None);
+    assert_eq!(new.entity_type, "type-new");
+    assert_eq!(new.local_payload, "local-new");
+    assert_eq!(new.remote_payload, "remote-new");
+    assert_eq!(
+        ids(store
+            .list_conflicts("tenant-a", Some("open"), None)
+            .await
+            .unwrap()),
+        vec!["new", "old"]
+    );
+    assert_eq!(
+        ids(store
+            .list_conflicts("tenant-a", None, Some("high"))
+            .await
+            .unwrap()),
+        vec!["new", "old"]
+    );
+    assert_eq!(
+        ids(store
+            .list_conflicts("tenant-a", Some("dismissed"), Some("low"))
+            .await
+            .unwrap()),
+        vec!["mid"],
+        "both filters apply together"
+    );
+    assert_eq!(
+        store
+            .list_conflicts("tenant-a", Some("open"), Some("low"))
+            .await
+            .unwrap(),
+        []
+    );
+    assert_eq!(
+        ids(store.list_conflicts("tenant-b", None, None).await.unwrap()),
+        vec!["other"]
+    );
+
+    // Unknown id, another tenant's id, and an already-dismissed row all
+    // refuse to resolve, and a refused resolve writes no audit fields.
+    assert!(
+        !store
+            .resolve_conflict("tenant-a", "nope", "keep_local", "alice")
+            .await
+            .unwrap()
+    );
+    assert!(
+        !store
+            .resolve_conflict("tenant-b", "new", "keep_local", "mallory")
+            .await
+            .unwrap(),
+        "tenant B must not resolve tenant A's conflict"
+    );
+    assert!(
+        !store
+            .resolve_conflict("tenant-a", "mid", "keep_local", "alice")
+            .await
+            .unwrap()
+    );
+    let mid = &store
+        .list_conflicts("tenant-a", Some("dismissed"), None)
+        .await
+        .unwrap()[0];
+    assert_eq!(mid.resolution, None, "a refused resolve writes no audit");
+
+    // The owning tenant resolves an open row exactly once; the audit
+    // trail records who decided, and a second resolve cannot overwrite it.
+    assert!(
+        store
+            .resolve_conflict("tenant-a", "new", "keep_remote", "alice")
+            .await
+            .unwrap()
+    );
+    assert!(
+        !store
+            .resolve_conflict("tenant-a", "new", "keep_local", "bob")
+            .await
+            .unwrap(),
+        "resolving twice must not overwrite the first decision"
+    );
+    let resolved = &store
+        .list_conflicts("tenant-a", Some("resolved"), None)
+        .await
+        .unwrap()[0];
+    assert_eq!(resolved.id, "new");
+    assert_eq!(resolved.resolution.as_deref(), Some("keep_remote"));
+    assert_eq!(resolved.resolved_by.as_deref(), Some("alice"));
+    assert!(
+        resolved
+            .resolved_at
+            .as_deref()
+            .is_some_and(|t| !t.is_empty()),
+        "resolved_at must be stamped"
+    );
+
+    pg_drop_throwaway(store, pool, &db_name, admin_pool).await;
+}
+
+#[cfg_attr(not(feature = "pg-tests"), ignore)]
+#[tokio::test]
+async fn pg_detect_single_item_apply_identical_flag_stale_tenant_scoped() {
+    let Some((store, pool, db_name, admin_pool)) = pg_throwaway_store("oz_conflicts_detect").await
+    else {
+        return;
+    };
+    let first = store
+        .detect_conflict(
+            "tenant-a",
+            "gift_card.redeem",
+            "gc-1",
+            &vv(r#"{"t1":1}"#),
+            r#"{"_terminal":"t1","amount_minor":100}"#,
+        )
+        .await
+        .unwrap();
+    assert_eq!(first, Some(Decision::Apply));
+
+    // The same entity under another tenant is a first push there, not a
+    // comparison against tenant A's stored vector.
+    let other_tenant = store
+        .detect_conflict(
+            "tenant-b",
+            "gift_card.redeem",
+            "gc-1",
+            &vv(r#"{"t2":1}"#),
+            r#"{"_terminal":"t2","amount_minor":200}"#,
+        )
+        .await
+        .unwrap();
+    assert_eq!(other_tenant, Some(Decision::Apply));
+
+    // Same vector, different body: identical, and the stored body stands
+    // — proven by the flag row a later concurrent push raises against it.
+    let again = store
+        .detect_conflict(
+            "tenant-a",
+            "gift_card.redeem",
+            "gc-1",
+            &vv(r#"{"t1":1}"#),
+            r#"{"_terminal":"t1","amount_minor":999}"#,
+        )
+        .await
+        .unwrap();
+    assert_eq!(again, Some(Decision::Identical));
+    assert_eq!(
+        store.list_conflicts("tenant-a", None, None).await.unwrap(),
+        []
+    );
+
+    let flagged = store
+        .detect_conflict(
+            "tenant-a",
+            "gift_card.redeem",
+            "gc-1",
+            &vv(r#"{"t2":1}"#),
+            r#"{"_terminal":"t2","amount_minor":200}"#,
+        )
+        .await
+        .unwrap();
+    assert!(matches!(flagged, Some(Decision::Flag { .. })));
+    let rows = store.list_conflicts("tenant-a", None, None).await.unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].status, "open");
+    assert_eq!(rows[0].entity_type, "gift_card.redeem");
+    assert_eq!(rows[0].entity_id, "gc-1");
+    assert!(
+        rows[0].local_payload.contains("100"),
+        "the identical push must not have replaced the stored body: {}",
+        rows[0].local_payload
+    );
+    assert!(
+        rows[0].remote_payload.contains("200"),
+        "the flag row must carry the incoming body: {}",
+        rows[0].remote_payload
+    );
+    assert!(
+        store
+            .list_conflicts("tenant-b", None, None)
+            .await
+            .unwrap()
+            .is_empty(),
+        "tenant A's flag must not leak into tenant B's queue"
+    );
+
+    // Now dominated by the merged vector: stale, no second row.
+    let stale = store
+        .detect_conflict(
+            "tenant-a",
+            "gift_card.redeem",
+            "gc-1",
+            &vv(r#"{"t1":1}"#),
+            r#"{"_terminal":"t1","amount_minor":100}"#,
+        )
+        .await
+        .unwrap();
+    assert_eq!(stale, Some(Decision::Stale));
+    assert_eq!(
+        store
+            .list_conflicts("tenant-a", None, None)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+
+    // A causally later push dominates the merged vector and applies
+    // cleanly — the stored vector really advanced on PG.
+    let later = store
+        .detect_conflict(
+            "tenant-a",
+            "gift_card.redeem",
+            "gc-1",
+            &vv(r#"{"t1":1,"t2":2}"#),
+            r#"{"_terminal":"t2","amount_minor":300}"#,
+        )
+        .await
+        .unwrap();
+    assert_eq!(later, Some(Decision::Apply));
+    assert_eq!(
+        store
+            .list_conflicts("tenant-a", None, None)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+
+    pg_drop_throwaway(store, pool, &db_name, admin_pool).await;
+}
+
+#[cfg_attr(not(feature = "pg-tests"), ignore)]
+#[tokio::test]
+async fn pg_public_surface_errors_when_tables_are_gone() {
+    let Some((store, pool, db_name, admin_pool)) = pg_throwaway_store("oz_conflicts_errors").await
+    else {
+        return;
+    };
+    {
+        let client = pool.get().await.unwrap();
+        client
+            .batch_execute("DROP TABLE sync_conflicts; DROP TABLE sync_entity_vectors;")
+            .await
+            .unwrap();
+    }
+    // Every arm surfaces the failure as an error — never an empty list,
+    // a false "unknown id", or a swallowed detection.
+    assert!(
+        store
+            .insert_conflict(&conflict_row("x", "tenant-a", "high"))
+            .await
+            .is_err()
+    );
+    assert!(store.list_conflicts("tenant-a", None, None).await.is_err());
+    assert!(
+        store
+            .resolve_conflict("tenant-a", "x", "keep_local", "alice")
+            .await
+            .is_err()
+    );
+    assert!(
+        store
+            .detect_conflict(
+                "tenant-a",
+                "gift_card.redeem",
+                "gc-1",
+                &vv(r#"{"t1":1}"#),
+                "{}",
+            )
+            .await
+            .is_err()
+    );
+    let v = vv(r#"{"t1":1}"#);
+    let input = DetectionInput {
+        entity_type: "gift_card.redeem",
+        entity_id: "gc-1",
+        vector: &v,
+        payload: "{}",
+    };
+    assert!(store.detect_conflicts("tenant-a", &[input]).await.is_err());
+
+    pg_drop_throwaway(store, pool, &db_name, admin_pool).await;
 }

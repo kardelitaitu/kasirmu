@@ -1,8 +1,8 @@
 // ── EDC card-present payment terminal ──────────────────────────────
 //
 // Specta money slice 1 (2026-12-25): DTO types and command functions are
-// generated from Rust. The shared surface imports generated/tablet.ts;
-// the desktop-only unscoped status query uses generated/desktop.ts.
+// generated from Rust. The shared surface imports generated/tablet.ts.
+// The desktop-only unscoped status query was deleted in the Wave 5 census.
 // Generated calls route through loggedInvoke. Do not hand-mirror these
 // DTOs here. Response DTOs re-export the generated `_Serialize` shape;
 // terminal create/update arguments re-export `_Deserialize`.
@@ -10,7 +10,6 @@
 // hand unions claimed a narrower contract than Rust enforces.
 
 import { commands } from './generated/tablet';
-import { commands as desktopCommands } from './generated/desktop';
 import type {
   CreateEdcTerminalArgs_Deserialize,
   EdcResultDto_Serialize,
@@ -35,10 +34,6 @@ export type CreateEdcTerminalDto = CreateEdcTerminalArgs_Deserialize;
 export type UpdateEdcTerminalDto = UpdateEdcTerminalArgs_Deserialize;
 /** Result of an EDC batch settlement operation. */
 export type EdcSettlementDto = EdcSettlementDto_Serialize;
-
-/** Query an EDC terminal's current status (desktop-only unscoped door). */
-export const edcTerminalStatus = (terminalId?: string | null): Promise<EdcStatus> =>
-  desktopCommands.edcTerminalStatus(terminalId ?? null);
 
 /** Session-scoped status query — pre-flight before tender. */
 export const edcTerminalStatusScoped = (

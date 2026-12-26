@@ -98,22 +98,22 @@ G2 LAN HARDENING 25-12-26 — legacy-psk-v1 cleartext hello REMOVED (in-tree cli
 //!
 //! # Transports
 //!
-//! When a PSK is configured (external bind), the first stream byte
-//! must be `0x01` — **noise-psk-v1**: a
-//! `Noise_XXpsk3_25519_ChaChaPoly_SHA256` handshake in which the PSK
-//! is mixed into message 3 and never crosses the wire; a peer without
-//! the correct PSK cannot complete the handshake. Every message —
+//! The first stream byte must be `0x02` — **noise-psk-v2**: a
+//! `Noise_XXpsk3_25519_ChaChaPoly_SHA256` handshake whose PSK is
+//! Argon2id over the passphrase with a per-store salt (announced by
+//! the responder before message 1; the salt is public, the passphrase
+//! never crosses the wire). noise-psk-v1 (`0x01`, SHA-256 derivation)
+//! serving was removed 2026-12-26 and is refused with an upgrade
+//! message, as is the legacy cleartext hello (`'{'`). Every message —
 //! handshake and transport — is framed as a 4-byte big-endian length
 //! followed by the payload; in transport mode each frame carries
 //! exactly one JSON event (the frame boundary replaces the newline),
 //! including discovery requests/responses and heartbeats.
 //!
-//! The legacy-psk-v1 cleartext hello (`{"op":"hello","psk":"..."}`,
-//! first byte `'{'`) was removed in G2 (2026-12-25): it put the shop
-//! PSK on the wire in cleartext for any LAN observer to harvest, and
-//! the in-tree client already speaks noise-psk-v1. A `'{'` selector
-//! is now refused even with the correct PSK. Loopback binds without
-//! a PSK keep plain newline-delimited JSON (no secret to protect).
+//! Plain newline-delimited JSON exists only when the caller leaves
+//! `require_psk` off (library tests). The desktop shell always
+//! requires v2, auto-provisioning a sealed random loopback passphrase
+//! when no operator PSK is set, so loopback is not a plain door.
 //!
 //! # Trusted-shop boundary
 //!
@@ -160,6 +160,8 @@ use tokio::sync::broadcast;
 
 pub mod client;
 pub mod crdt_sync;
+/// LAN peer pin enrolment: pending list, expiry, first-seen observer.
+pub mod enrolment;
 mod handlers;
 mod kds_sync;
 mod noise;
@@ -170,14 +172,15 @@ pub mod table_sync;
 use replay::{OfflineReplayBuffer, ReplayKey};
 
 pub(crate) use noise::{
-    PeerTx, PskVersion, negotiate_version, noise_handshake_responder, noise_handshake_responder_v2,
+    NOISE_MAGIC_BYTE, PeerTx, PskVersion, negotiate_version, noise_handshake_responder_v2,
     read_frame, write_frame,
 };
 // Re-exported only for the reference noise initiator sequence in
 // `lib_tests.rs` (the module doc points at it).
 #[cfg(test)]
 pub(crate) use noise::{
-    NOISE_MAGIC_BYTE, NOISE_MAX_FRAME, NOISE_PATTERN, noise_psk_bytes, noise_static_secret,
+    NOISE_MAX_FRAME, NOISE_V2_MAGIC_BYTE, noise_handshake_initiator_v2_passphrase,
+    v2_initiator_state,
 };
 
 // Re-exported for the accept loop in `run()` and for the reference peer
@@ -193,6 +196,7 @@ pub use crdt_sync::{
     CRDT_EVENT_TAG_PREFIX, CrdtDeltaBroadcast, CrdtSyncEvent, CrdtSyncHandler,
     EVENT_CRDT_DELTA_BROADCAST,
 };
+pub use enrolment::{FirstSeenLanPeerCallback, LanPeerEnrolmentObserver, PendingLanPeer};
 pub use handlers::{CourseFiredHandler, SaleCompletedHandler};
 pub use kds_sync::{
     EVENT_LINE_ITEM_BUMPED, EVENT_ORDER_PLACED, EVENT_ORDER_READY, EVENT_ORDER_RECALLED,
@@ -200,7 +204,12 @@ pub use kds_sync::{
     KdsQueueProvider, KdsQueueSnapshot, KdsQueueTicket, KdsSyncEvent, KdsSyncHandler,
     PeerSubscription, TableLeaseProvider, TableStateProvider, event_station_scope, should_deliver,
 };
-pub use noise::{PskV2Config, PskV2Error};
+pub use noise::{
+    LAN_PASSPHRASE_MIN_CHARS, LAN_PASSPHRASE_MIN_ENTROPY_BITS, LanPassphraseError, PskV2Config,
+    PskV2Error, estimate_lan_passphrase_entropy_bits, validate_lan_passphrase,
+};
+#[doc(hidden)]
+pub use peer::fuzz_parse_discover_msg;
 pub use table_sync::{
     EVENT_TABLE_CLAIM_REQUESTED, EVENT_TABLE_LOCK_ACQUIRED, EVENT_TABLE_LOCK_RELEASED,
     EVENT_TABLE_STATUS_CHANGED, TABLE_EVENT_TAG_PREFIX, TableClaimRequested, TableLease,
@@ -296,23 +305,190 @@ const PSK_HANDSHAKE_TIMEOUT_SECS: u64 = 5;
 /// count and small enough that the worst case is survivable.
 pub(crate) const MAX_CONCURRENT_PEERS: usize = 64;
 
+/// How many of those slots one source address may hold at once.
+///
+/// The global cap alone let a single LAN host fill every slot with
+/// half-open handshakes (each held for the selector/handshake/discovery
+/// timeouts) and deny every legitimate terminal a new connection.
+/// Sixteen is far past the terminals one address legitimately presents
+/// (each tablet has its own LAN address) and leaves three quarters of
+/// the table for everyone else.
+pub(crate) const MAX_PEERS_PER_ADDRESS: usize = 16;
+
+/// How many of the peer slots may be in the pre-auth handshake at once.
+///
+/// The global and per-address caps alone still let a distributed
+/// slowloris fill the table: four hosts at 16 silent handshakes each
+/// take all 64 slots, each held for the selector plus handshake
+/// timeouts, and no legitimate terminal can join. Capping handshakes
+/// separately at a quarter of the table reserves the other three
+/// quarters for established (authenticated) peers: pre-auth sockets
+/// can never starve terminals that already proved the PSK, and the
+/// worst-case pre-auth task count drops from 64 to 16. A sustained
+/// flood can still saturate these 16 and delay *new* joins until a
+/// handshake times out — pre-auth, a legitimate terminal is
+/// indistinguishable from an attacker — but it cannot displace or
+/// block established peers.
+pub(crate) const MAX_CONCURRENT_HANDSHAKES: usize = 16;
+
+/// How many handshakes one source address may run at once.
+///
+/// Far below the established per-address cap: one terminal needs one
+/// handshake (a retry overlapping a dying attempt makes two), so four
+/// is generous, and saturating the global handshake budget now takes
+/// at least four distinct addresses instead of one host's 16 sockets
+/// counting four times over. Established peers keep the 16 cap above.
+pub(crate) const MAX_HANDSHAKES_PER_ADDRESS: usize = 4;
+
+/// Per-address slot accounting: every live peer, and the subset still
+/// in the pre-auth handshake.
+#[derive(Default)]
+struct AddressCounts {
+    total: usize,
+    handshaking: usize,
+}
+
 /// The connection slots a LAN server hands out, one per live peer.
 ///
-/// A slot is released when the peer task ends (the permit is owned by that task),
-/// so a crashed or disconnected peer never leaks capacity.
-pub(crate) struct PeerSlots(std::sync::Arc<tokio::sync::Semaphore>);
+/// A slot is released when the peer task ends (the guard is owned by that
+/// task), so a crashed or disconnected peer never leaks capacity. Each
+/// slot starts life holding a handshake permit (see
+/// [`MAX_CONCURRENT_HANDSHAKES`]); the peer task returns that permit
+/// once authentication completes, via [`PeerSlot::take_handshake`].
+pub(crate) struct PeerSlots {
+    semaphore: std::sync::Arc<tokio::sync::Semaphore>,
+    handshake_semaphore: std::sync::Arc<tokio::sync::Semaphore>,
+    per_address: std::sync::Mutex<std::collections::HashMap<std::net::IpAddr, AddressCounts>>,
+}
 
-impl PeerSlots {
-    /// Create `max` slots behind a shared handle.
-    pub(crate) fn new(max: usize) -> std::sync::Arc<Self> {
-        std::sync::Arc::new(Self(std::sync::Arc::new(tokio::sync::Semaphore::new(max))))
+/// One held peer slot; dropping it frees the global and per-address counts.
+pub(crate) struct PeerSlot {
+    _permit: tokio::sync::OwnedSemaphorePermit,
+    slots: std::sync::Arc<PeerSlots>,
+    address: std::net::IpAddr,
+    handshake: Option<HandshakeSlot>,
+}
+
+/// The pre-auth half of a peer slot; dropping it frees one global and
+/// per-address handshake permit. Handed to the peer task separately so
+/// it can be dropped the moment authentication completes, while the
+/// peer slot itself lives for the whole connection.
+pub(crate) struct HandshakeSlot {
+    _permit: tokio::sync::OwnedSemaphorePermit,
+    slots: std::sync::Arc<PeerSlots>,
+    address: std::net::IpAddr,
+}
+
+impl PeerSlot {
+    /// Detach the handshake permit so the peer task can release it
+    /// after authentication; `None` if already taken.
+    pub(crate) fn take_handshake(&mut self) -> Option<HandshakeSlot> {
+        self.handshake.take()
     }
 
-    /// Take one slot without waiting; `None` means the server is at capacity.
+    /// Release the handshake permit in place (authentication done).
+    #[cfg(test)]
+    pub(crate) fn finish_handshake(&mut self) {
+        self.handshake = None;
+    }
+}
+
+impl Drop for HandshakeSlot {
+    fn drop(&mut self) {
+        if let Ok(mut counts) = self.slots.per_address.lock()
+            && let Some(count) = counts.get_mut(&self.address)
+        {
+            count.handshaking = count.handshaking.saturating_sub(1);
+            // When the peer slot dropped first (task ended mid-handshake)
+            // this is the last count standing; remove the entry so the
+            // map cannot grow with every distinct source address seen.
+            if count.total == 0 && count.handshaking == 0 {
+                counts.remove(&self.address);
+            }
+        }
+    }
+}
+
+impl Drop for PeerSlot {
+    fn drop(&mut self) {
+        // `handshake` drops after this, freeing its own count.
+        if let Ok(mut counts) = self.slots.per_address.lock()
+            && let Some(count) = counts.get_mut(&self.address)
+        {
+            count.total = count.total.saturating_sub(1);
+            if count.total == 0 && count.handshaking == 0 {
+                counts.remove(&self.address);
+            }
+        }
+    }
+}
+
+impl PeerSlots {
+    /// Create `max` slots behind a shared handle. The handshake budget
+    /// scales down with a smaller table so it never exceeds it.
+    pub(crate) fn new(max: usize) -> std::sync::Arc<Self> {
+        std::sync::Arc::new(Self {
+            semaphore: std::sync::Arc::new(tokio::sync::Semaphore::new(max)),
+            handshake_semaphore: std::sync::Arc::new(tokio::sync::Semaphore::new(
+                MAX_CONCURRENT_HANDSHAKES.min(max),
+            )),
+            per_address: std::sync::Mutex::new(std::collections::HashMap::new()),
+        })
+    }
+
+    /// Take one slot for `address` without waiting; `None` means the
+    /// server is at its global cap, this address is at its own, or the
+    /// pre-auth handshake budget (global or per-address) is spent.
     pub(crate) fn try_hold(
         self: &std::sync::Arc<Self>,
-    ) -> Option<tokio::sync::OwnedSemaphorePermit> {
-        self.0.clone().try_acquire_owned().ok()
+        address: std::net::IpAddr,
+    ) -> Option<PeerSlot> {
+        {
+            let mut counts = self.per_address.lock().ok()?;
+            let count = counts.entry(address).or_default();
+            if count.total >= MAX_PEERS_PER_ADDRESS
+                || count.handshaking >= MAX_HANDSHAKES_PER_ADDRESS
+            {
+                return None;
+            }
+            count.total += 1;
+            count.handshaking += 1;
+        }
+        let permits = self
+            .semaphore
+            .clone()
+            .try_acquire_owned()
+            .and_then(|permit| {
+                self.handshake_semaphore
+                    .clone()
+                    .try_acquire_owned()
+                    .map(|handshake| (permit, handshake))
+            });
+        match permits {
+            Ok((permit, handshake_permit)) => Some(PeerSlot {
+                _permit: permit,
+                slots: std::sync::Arc::clone(self),
+                address,
+                handshake: Some(HandshakeSlot {
+                    _permit: handshake_permit,
+                    slots: std::sync::Arc::clone(self),
+                    address,
+                }),
+            }),
+            Err(_) => {
+                // Roll the per-address counts back: no slot was handed out.
+                if let Ok(mut counts) = self.per_address.lock()
+                    && let Some(count) = counts.get_mut(&address)
+                {
+                    count.total = count.total.saturating_sub(1);
+                    count.handshaking = count.handshaking.saturating_sub(1);
+                    if count.total == 0 && count.handshaking == 0 {
+                        counts.remove(&address);
+                    }
+                }
+                None
+            }
+        }
     }
 }
 
@@ -332,16 +508,19 @@ pub struct LanEventForwarder {
     /// Optional pre-shared key for external bind mode.
     /// A blank (`""`/whitespace) PSK is not usable: `run()` refuses a
     /// non-loopback bind behind one (see `bind_must_be_refused`).
-    /// When `Some`, peers must authenticate on connect via the
-    /// noise-psk-v1 handshake (first byte `0x01`) or the connection
-    /// is dropped; the legacy cleartext JSON hello is refused (G2).
-    /// The PSK never crosses the wire.
+    /// Operator passphrase, retained for bind policy. Peers authenticate
+    /// via noise-psk-v2 only (v1 removed 2026-12-26); the passphrase
+    /// itself never crosses the wire.
     psk: Option<Arc<String>>,
-    /// Optional noise-psk-v2 material: the Argon2id key (derived once from the
+    /// noise-psk-v2 material: the Argon2id key (derived once from the
     /// passphrase and the store's persisted salt) plus this device's own
-    /// static key. When Some, a peer may negotiate v2 with the 0x02 selector;
-    /// v1 stays available read-only for one release.
+    /// static key. Required to serve any peer when `require_psk` is set.
     psk_v2: Option<Arc<PskV2Config>>,
+    /// Refuse plain sessions: every peer must complete noise-psk-v2,
+    /// on loopback too, and missing material fails closed. The desktop
+    /// shell always sets this (auto-provisioning loopback material);
+    /// library tests may leave it off for plain-transport coverage.
+    require_psk: bool,
     /// Discovery payload returned when a peer sends `{"op":"discover"}`.
     /// Set at construction time; `None` disables discovery responses.
     discovery_payload: Option<Arc<String>>,
@@ -357,6 +536,10 @@ pub struct LanEventForwarder {
     lease_provider: Option<TableLeaseProvider>,
     /// Optional handler for processing uplink messages from connected peers.
     uplink_handler: Option<UplinkHandler>,
+    /// Pin-enrolment seam: reports each first-seen unpinned device
+    /// key once (see [`LanPeerEnrolmentObserver`]). `None` keeps the
+    /// log-only enrolment record.
+    enrolment_observer: Option<Arc<LanPeerEnrolmentObserver>>,
 }
 
 /// Callback for processing uplink lines received from connected LAN peers.
@@ -380,11 +563,13 @@ impl LanEventForwarder {
             bind_addr,
             psk: psk.map(Arc::new),
             psk_v2: None,
+            require_psk: false,
             discovery_payload: None,
             kds_queue: None,
             table_provider: None,
             lease_provider: None,
             uplink_handler: None,
+            enrolment_observer: None,
         }
     }
 
@@ -446,14 +631,28 @@ impl LanEventForwarder {
     }
 
     /// Attach noise-psk-v2 material (Argon2id PSK from the store's salt plus
-    /// this device's own static key).
-    ///
-    /// Adds the v2 selector (0x02) to what phase 0 accepts. v1 peers keep
-    /// working read-only for one release and are logged as deprecated. The
-    /// config is derived once by the caller and shared behind an Arc, so the
-    /// Argon2id key is never re-derived per handshake or per packet.
+    /// this device's own static key) — the only transport served.
     pub fn with_psk_v2(mut self, config: PskV2Config) -> Self {
         self.psk_v2 = Some(Arc::new(config));
+        self
+    }
+
+    /// Require noise-psk-v2 from every peer, loopback included; plain
+    /// sessions are refused and missing material fails closed.
+    pub fn with_require_psk(mut self, require: bool) -> Self {
+        self.require_psk = require;
+        self
+    }
+
+    /// Attach the pin-enrolment callback: invoked once per first-seen
+    /// unpinned device key with `(key_hex, peer_addr)`, after the
+    /// handshake proves the key and before any pin refusal, so a new
+    /// terminal can be approved from the pending list without
+    /// reopening enrolment. The seen set is capped
+    /// ([`enrolment::MAX_SEEN_LAN_PEER_KEYS`]); the callback runs in
+    /// the peer task and must not block.
+    pub fn with_first_seen_peer_callback(mut self, callback: FirstSeenLanPeerCallback) -> Self {
+        self.enrolment_observer = Some(Arc::new(LanPeerEnrolmentObserver::new(callback)));
         self
     }
 
@@ -507,10 +706,12 @@ impl LanEventForwarder {
 
         let psk = self.psk.clone();
         let psk_v2 = self.psk_v2.clone();
+        let require_psk = self.require_psk;
         let kds_queue = self.kds_queue.clone();
         let table_provider = self.table_provider.clone();
         let lease_provider = self.lease_provider.clone();
         let uplink = self.uplink_handler.clone();
+        let enrolment_observer = self.enrolment_observer.clone();
 
         let slots = PeerSlots::new(MAX_CONCURRENT_PEERS);
         loop {
@@ -521,7 +722,7 @@ impl LanEventForwarder {
 
                     // A host that keeps sockets open without speaking must not be
                     // able to grow the task table without bound.
-                    let Some(slot) = slots.try_hold() else {
+                    let Some(mut slot) = slots.try_hold(peer_addr.ip()) else {
                         tracing::warn!(
                             peer = %addr,
                             limit = MAX_CONCURRENT_PEERS,
@@ -544,6 +745,11 @@ impl LanEventForwarder {
                     let table_provider_clone = table_provider.clone();
                     let lease_provider_clone = lease_provider.clone();
                     let uplink_clone = uplink.clone();
+                    let enrolment_clone = enrolment_observer.clone();
+                    // The handshake permit travels with the task and is
+                    // dropped there once authentication completes; the
+                    // peer slot itself is held for the whole connection.
+                    let handshake = slot.take_handshake();
                     tokio::spawn(async move {
                         // Released when the peer task ends.
                         let _slot = slot;
@@ -554,17 +760,24 @@ impl LanEventForwarder {
                             buffer,
                             psk_clone,
                             psk_v2_clone,
+                            require_psk,
                             discovery,
                             kds_queue_clone,
                             table_provider_clone,
                             lease_provider_clone,
                             uplink_clone,
+                            handshake,
+                            enrolment_clone,
                         )
                         .await;
                     });
                 }
                 Err(e) => {
                     tracing::warn!(error = %e, "LAN accept failed");
+                    // Back off instead of spinning: a persistent accept
+                    // error (fd exhaustion under a connection flood) would
+                    // otherwise busy-loop a core for as long as it lasts.
+                    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
                 }
             }
         }
@@ -625,10 +838,8 @@ pub struct KdsDiscoverResponse {
     pub devices: Vec<kasirmu_core::kds::KdsDevice>,
     /// Application version.
     pub version: String,
-    /// LAN transports this POS accepts, in preference order. Since G2
-    /// that is only `"noise-psk-v1"` (encrypted, PSK never crosses the
-    /// wire); the legacy cleartext hello is refused. Clients should
-    /// use the first transport they support.
+    /// LAN transports this POS accepts, in preference order: only
+    /// `"noise-psk-v2"` (v1 and the cleartext hello are refused).
     pub transports: Vec<String>,
     /// Reconnect reconciliation (kds-sync): the live active-queue
     /// snapshot, present only when the peer's discovery request opted

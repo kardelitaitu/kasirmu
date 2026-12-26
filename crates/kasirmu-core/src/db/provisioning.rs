@@ -313,7 +313,7 @@ impl Store<'_> {
 /// Every field is needed because the row it feeds cannot be written from a
 /// partial input: a terminal with a location but no owner is not a working
 /// terminal, and §2.3 requires onboarding to END at a working terminal.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct ProvisionDeviceArgs {
     /// `terminals.device_id` — this device, not this terminal row.
     pub terminal_id: String,
@@ -353,6 +353,29 @@ pub struct ProvisionDeviceArgs {
     pub tax_preset: Option<String>,
     /// Whether to seed 5 starter sample products.
     pub seed_sample_products: Option<bool>,
+}
+
+/// Redacted: secret-named fields never print (check-secret-debug gate).
+impl std::fmt::Debug for ProvisionDeviceArgs {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProvisionDeviceArgs")
+            .field("terminal_id", &self.terminal_id)
+            .field("location_name", &self.location_name)
+            .field("currency", &self.currency)
+            .field("timezone", &self.timezone)
+            .field("owner_username", &self.owner_username)
+            .field("owner_display_name", &self.owner_display_name)
+            .field("owner_pin", &"<redacted>")
+            .field("preset", &self.preset)
+            .field("features", &self.features)
+            .field("location_kind", &self.location_kind)
+            .field("mode", &self.mode)
+            .field("tenant_id", &self.tenant_id)
+            .field("device_credential_id", &self.device_credential_id)
+            .field("tax_preset", &self.tax_preset)
+            .field("seed_sample_products", &self.seed_sample_products)
+            .finish()
+    }
 }
 
 /// What provisioning produced, including the ids the caller needs next.
@@ -536,7 +559,7 @@ fn provision_device_inner(
     // (scripts/db/generate-pg-migration.py RLS_TABLES) and this column was
     // previously left to its DEFAULT, so every provisioned location read
     // 'default' — the cloud quota detector counts locations per tenant
-    // (apps/cloud-server/src/quota_detector.rs:446) and would score a paying
+    // (apps/cloud-server/src/quota_detector.rs:439) and would score a paying
     // tenant 0. The value is the caller's own claim, the SAME one this
     // function already trusts for the peer `provisioning` row at step 6
     // below (which binds `args.tenant_id` verbatim), so the two rows cannot

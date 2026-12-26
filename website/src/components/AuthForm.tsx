@@ -72,7 +72,6 @@ export const AUTH_FORM_LABELS = [
   ...OTP_LABELS,
   ...PASSWORD_FIELD_LABELS,
   ...PASSWORD_STRENGTH_LABELS,
-  'signup.errorExists',
   'signup.errorRegister',
   ...AUTH_FLOW_LABELS,
 ] as const;

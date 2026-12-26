@@ -133,8 +133,8 @@ mod products;
 pub use products::{
     DEFAULT_PRODUCT_PAGE_LIMIT, MAX_PRODUCT_PAGE_LIMIT, ProductPage, adjust_stock, create_product,
     gc_images, get_product, image_bytes_used, image_hash_still_referenced, image_ref_exists,
-    image_ref_tenants, image_refs_present, list_missing_hashes, list_products, list_products_page,
-    ref_image,
+    image_ref_tenants, image_refs_globally_visible, image_refs_present, list_missing_hashes,
+    list_products, list_products_page, ref_image,
 };
 
 // ── Sales ─────────────────────────────────────────────────────────────

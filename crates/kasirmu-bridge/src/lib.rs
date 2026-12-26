@@ -86,6 +86,8 @@ pub mod kds;
 pub mod kds_device;
 /// KDS order-routing command bodies (Wave D). Not yet extracted.
 pub mod kds_routing;
+/// LAN peer pin enrolment doors (pending list approve/reject).
+pub mod lan_peers;
 /// Accounts-payable command bodies (Wave C). Not yet extracted.
 pub mod payables;
 /// POS cart, checkout and held-bill command bodies (Wave D). Not yet extracted.

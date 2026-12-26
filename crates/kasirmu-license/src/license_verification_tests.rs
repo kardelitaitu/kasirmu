@@ -368,7 +368,9 @@ fn test_crl_signature_verification_and_tamper_detection() {
         .expect("verify");
     assert_eq!(verified.issuer, "kasir.mu");
     assert_eq!(verified.entries.len(), 1);
-    assert_eq!(verified.entries[0].key, "OZ-PRO-COMPROMISED-01");
+    // Hash-only: cleartext never round-trips through serialisation.
+    assert_eq!(verified.entries[0].key, "");
+    assert_eq!(verified.entries[0].key_hash, "a".repeat(64));
     assert_eq!(
         verified.revoked_tenants,
         vec!["tenant-banned-99".to_string()]
@@ -844,4 +846,102 @@ async fn public_doors_honour_env_override_in_child_process() {
         "child failed: {}",
         String::from_utf8_lossy(&output.stderr)
     );
+}
+
+/// Secret-bearing wire types must never print their secrets through
+/// `Debug` (logs and panic messages format with `{:?}`/`{:#?}`), while
+/// the non-secret fields stay visible for diagnosis. Each sentinel is
+/// unique so a leak names the field that printed it.
+#[test]
+fn debug_output_redacts_every_secret_field() {
+    let activate_req = ActivateLicenseRequest {
+        key: "SENTINEL-activate-key".into(),
+        machine_id: "machine-visible".into(),
+        email: "owner@example.com".into(),
+        phone: "+62000".into(),
+        trial_vertical: Some("restaurant".into()),
+        bundle_id: Some("restaurant_starter".into()),
+        hardware_fingerprint: Some("hw_visible".into()),
+        api_key: Some("SENTINEL-activate-api-key".into()),
+    };
+    let activate_resp = ActivateLicenseResponse {
+        signed_payload: "SENTINEL-activate-payload".into(),
+        signature: "SENTINEL-activate-signature".into(),
+        tenant_id: "tenant-visible".into(),
+        api_key: "SENTINEL-activate-response-api-key".into(),
+    };
+    let renew_req = RenewLicenseRequest {
+        tenant_id: "tenant-visible".into(),
+        api_key: "SENTINEL-renew-api-key".into(),
+        key: "SENTINEL-renew-key".into(),
+        machine_id: "machine-visible".into(),
+    };
+    let renew_resp = RenewLicenseResponse {
+        signed_payload: "{\"tenant_id\":\"tenant-visible\"}".into(),
+        signature: "SENTINEL-renew-signature".into(),
+    };
+    let status_resp = LicenseStatusResponse {
+        tenant_id: "tenant-visible".into(),
+        status: "active".into(),
+        tier: "pro".into(),
+        active: true,
+        device_revoked: false,
+        hardware_verified: Some(true),
+        hardware_token: Some("SENTINEL-hardware-token".into()),
+        expires_at: Some("2027-01-01T00:00:00Z".into()),
+        grace_until: Some("2027-01-15T00:00:00Z".into()),
+        max_locations: Some(3),
+        max_stores: Some(3),
+    };
+
+    let cases: Vec<(String, Vec<&str>, Vec<&str>)> = vec![
+        (
+            format!("{activate_req:?} {activate_req:#?}"),
+            vec!["SENTINEL-activate-key", "SENTINEL-activate-api-key"],
+            vec!["machine-visible", "owner@example.com", "restaurant"],
+        ),
+        (
+            format!("{activate_resp:?} {activate_resp:#?}"),
+            vec![
+                "SENTINEL-activate-payload",
+                "SENTINEL-activate-signature",
+                "SENTINEL-activate-response-api-key",
+            ],
+            vec!["tenant-visible"],
+        ),
+        (
+            format!("{renew_req:?} {renew_req:#?}"),
+            vec!["SENTINEL-renew-api-key", "SENTINEL-renew-key"],
+            vec!["tenant-visible", "machine-visible"],
+        ),
+        (
+            format!("{renew_resp:?} {renew_resp:#?}"),
+            vec!["SENTINEL-renew-signature"],
+            vec!["tenant-visible"],
+        ),
+        (
+            format!("{status_resp:?} {status_resp:#?}"),
+            vec!["SENTINEL-hardware-token"],
+            vec!["tenant-visible", "active", "pro"],
+        ),
+    ];
+
+    for (rendered, secrets, visible) in cases {
+        for secret in secrets {
+            assert!(
+                !rendered.contains(secret),
+                "Debug output leaked {secret}: {rendered}"
+            );
+        }
+        assert!(
+            rendered.contains("<redacted>"),
+            "Debug output shows no redaction marker: {rendered}"
+        );
+        for field in visible {
+            assert!(
+                rendered.contains(field),
+                "Debug output lost non-secret field {field}: {rendered}"
+            );
+        }
+    }
 }

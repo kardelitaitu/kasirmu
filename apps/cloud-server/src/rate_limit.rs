@@ -19,6 +19,7 @@ next: none | perf: N/A
 //! | `GET  /api/sync/status` | 300 | per minute |
 //! | `GET  /api/sync/snapshot` | 50 | per minute |
 //! | `POST /api/v1/tokens` | 30 | per minute, per client IP |
+//! | `/api/payment/midtrans/*` | 60 | per minute |
 //!
 //! When exceeded, returns `429 Too Many Requests` with a `Retry-After` header.
 
@@ -80,6 +81,18 @@ const RATE_LIMITS: &[(&str, RateLimitConfig)] = &[
         RateLimitConfig {
             capacity: 300,
             refill_per_sec: 300.0 / 60.0, // 300/min
+        },
+    ),
+    // Payment: payment_router always layered this middleware, but with
+    // no prefix here check_rate_limit answered Ok forever, so a tenant
+    // token could mint QRIS charges — an upstream Midtrans call each —
+    // without bound. 60/min per tenant covers charge + settlement
+    // polling for a busy register; the prefix covers both routes.
+    (
+        "/api/payment/midtrans/",
+        RateLimitConfig {
+            capacity: 60,
+            refill_per_sec: 1.0, // 60/min
         },
     ),
 ];
@@ -222,7 +235,7 @@ impl RateLimiterState {
 
     /// Pick the shard lock for a bucket key (stable across calls).
     fn shard_for(&self, key: &str) -> Arc<BucketShard> {
-        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        let mut hasher = std::collections::hash_map::DefaultHasher::default();
         key.hash(&mut hasher);
         let idx = hasher.finish() as usize % SHARD_COUNT;
         self.shards[idx].clone()
@@ -302,7 +315,9 @@ impl RateLimiterState {
 
     /// Remove buckets that haven't been used in more than `max_age`.
     pub async fn cleanup_stale_buckets(&self, max_age: Duration) {
-        let cutoff = Instant::now() - max_age;
+        let cutoff = Instant::now()
+            .checked_sub(max_age)
+            .unwrap_or_else(Instant::now);
         for shard in self.shards.iter() {
             let mut buckets = shard.write().await;
             buckets.retain(|_, bucket| bucket.last_refill > cutoff);
@@ -430,6 +445,13 @@ pub async fn token_rate_limit_middleware(
 /// forwarded hop is the only per-client signal there is. With no peer information
 /// at all — the embedded server, which does not install `ConnectInfo` — the
 /// headers are used as before, then a shared `"unknown"` bucket.
+///
+/// The shipped Caddy edge overwrites both headers with the single parsed
+/// client IP (trusted_proxies_strict + header_up {client_ip}), so the first
+/// hop IS the client in the supported deployment. Defence in depth for a
+/// misconfigured edge: a forwarded value that does not parse as an IP is
+/// not a bucket key — rotating garbage strings must neither dodge the
+/// limit nor grow the bucket map, so they collapse to `"unknown"`.
 fn client_ip(request: &Request) -> String {
     if let Some(axum::extract::ConnectInfo(peer)) = request
         .extensions()
@@ -444,7 +466,7 @@ fn client_ip(request: &Request) -> String {
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.split(',').next())
         .map(str::trim)
-        .filter(|s| !s.is_empty())
+        .filter(|s| s.parse::<std::net::IpAddr>().is_ok())
     {
         return ip.to_string();
     }
@@ -453,7 +475,7 @@ fn client_ip(request: &Request) -> String {
         .get("x-real-ip")
         .and_then(|v| v.to_str().ok())
         .map(str::trim)
-        .filter(|s| !s.is_empty())
+        .filter(|s| s.parse::<std::net::IpAddr>().is_ok())
     {
         return ip.to_string();
     }
@@ -466,6 +488,14 @@ fn is_private_peer(ip: &std::net::IpAddr) -> bool {
     match ip {
         std::net::IpAddr::V4(v4) => v4.is_loopback() || v4.is_private() || v4.is_link_local(),
         std::net::IpAddr::V6(v6) => {
+            // A dual-stack proxy presents IPv4 peers as IPv4-mapped IPv6
+            // (the ::ffff:a.b.c.d form); the native IPv6 predicates do not see
+            // through the mapping, so classify the embedded IPv4 address
+            // or a mapped private proxy reads as a public client and
+            // every forwarded client shares the proxy's one bucket.
+            if let Some(v4) = v6.to_ipv4_mapped() {
+                return v4.is_loopback() || v4.is_private() || v4.is_link_local();
+            }
             v6.is_loopback() || v6.is_unique_local() || v6.is_unicast_link_local()
         }
     }

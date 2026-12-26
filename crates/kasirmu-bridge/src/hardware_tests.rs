@@ -157,7 +157,7 @@ fn open_cash_drawer_args_debug() {
 fn open_cash_drawer_result_serialize() {
     let result = OpenCashDrawerResult { opened: true };
     let json = serde_json::to_value(&result).unwrap();
-    assert_eq!(json["opened"], true);
+    assert_eq!(json["opened"].as_bool(), Some(true));
 }
 
 #[test]
@@ -306,7 +306,7 @@ fn keyboard_mode_offers_no_scanner_at_all() {
 fn a_disabled_scanner_offers_nothing() {
     // "none" is the explicit off switch added alongside the mode select.
     let got = crate::hardware::ids_for_mode(ids_of(&["scanner:usb:1"]), "none");
-    assert!(got.is_empty());
+    assert_eq!(got, [] as [std::string::String; 0]);
 }
 
 #[test]
@@ -1729,4 +1729,940 @@ async fn remaining_scoped_hardware_doors_refuse_unknown_session() {
     ] {
         assert!(matches!(err, BridgeError::InvalidSession), "{err:?}");
     }
+}
+
+// ── slice 19b: hardware doors/branches slice 12/18 left undistinguished ──
+// The scanner connect/poll failure arms (no mock failure injection exists,
+// so a scripted driver below), the receipt-config layer precedence, the
+// best-effort drawer pulse, credit-terms construction, the scoped raw
+// printer's own fault/low-paper arms, settlement-slip target/currency
+// resolution end to end, and USB discovery behind a valid session.
+
+/// A recording event sink shared by the slice-19b cases.
+#[derive(Default)]
+struct Sink19b(std::sync::Mutex<Vec<(String, serde_json::Value)>>);
+
+impl crate::ctx::EventSink for Sink19b {
+    fn emit(&self, event: &'static str, payload: serde_json::Value) {
+        self.0.lock().unwrap().push((event.to_owned(), payload));
+    }
+}
+
+impl Sink19b {
+    fn events(&self, name: &str) -> Vec<serde_json::Value> {
+        self.0
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(event, _)| event == name)
+            .map(|(_, payload)| payload.clone())
+            .collect()
+    }
+
+    async fn wait_for(&self, name: &str) -> Option<serde_json::Value> {
+        for _ in 0..250 {
+            if let Some(payload) = self.events(name).into_iter().next() {
+                return Some(payload);
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        None
+    }
+}
+
+/// One scripted connect outcome. `HalError` is not `Clone`, so the script
+/// stores the kind and builds a fresh error per attempt.
+#[derive(Clone, Copy)]
+enum ConnectStep {
+    NotFound,
+    Protocol,
+    Ok,
+}
+
+#[derive(Clone, Copy)]
+enum PollStep {
+    Barcode(&'static str),
+    Fail,
+    Empty,
+}
+
+#[derive(Default)]
+struct ScannerScript {
+    connect: std::collections::VecDeque<ConnectStep>,
+    poll: std::collections::VecDeque<PollStep>,
+    connect_calls: usize,
+}
+
+/// A `BarcodeScanner` whose connect/poll outcomes are scripted, because
+/// `MockBarcodeScanner` has no failure injection and the retry/error arms
+/// of `start_scanner_scoped` are exactly what needs pinning. The trait is
+/// `async_trait`-shaped, so the futures are spelled out by hand.
+#[derive(Clone, Default)]
+struct ScriptedScanner(std::sync::Arc<std::sync::Mutex<ScannerScript>>);
+
+impl ScriptedScanner {
+    fn new(connect: Vec<ConnectStep>, poll: Vec<PollStep>) -> Self {
+        Self(std::sync::Arc::new(std::sync::Mutex::new(ScannerScript {
+            connect: connect.into(),
+            poll: poll.into(),
+            connect_calls: 0,
+        })))
+    }
+
+    fn connect_calls(&self) -> usize {
+        self.0.lock().unwrap().connect_calls
+    }
+}
+
+impl kasirmu_hal::BarcodeScanner for ScriptedScanner {
+    fn connect<'life0, 'async_trait>(
+        &'life0 self,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<
+                    Output = Result<Box<dyn kasirmu_hal::BarcodeScanner>, kasirmu_hal::HalError>,
+                > + Send
+                + 'async_trait,
+        >,
+    >
+    where
+        'life0: 'async_trait,
+        Self: 'async_trait,
+    {
+        let script = self.0.clone();
+        let connected = self.clone();
+        Box::pin(async move {
+            let step = {
+                let mut guard = script.lock().unwrap();
+                guard.connect_calls += 1;
+                guard.connect.pop_front().unwrap_or(ConnectStep::Ok)
+            };
+            match step {
+                ConnectStep::NotFound => {
+                    Err(kasirmu_hal::HalError::NotFound("no scanner on COM7".into()))
+                }
+                ConnectStep::Protocol => Err(kasirmu_hal::HalError::Protocol(
+                    "garbled scanner handshake".into(),
+                )),
+                ConnectStep::Ok => Ok(Box::new(connected) as Box<dyn kasirmu_hal::BarcodeScanner>),
+            }
+        })
+    }
+
+    fn poll<'life0, 'async_trait>(
+        &'life0 mut self,
+        _timeout_ms: u32,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<
+                    Output = Result<Option<kasirmu_hal::Barcode>, kasirmu_hal::HalError>,
+                > + Send
+                + 'async_trait,
+        >,
+    >
+    where
+        'life0: 'async_trait,
+        Self: 'async_trait,
+    {
+        let script = self.0.clone();
+        Box::pin(async move {
+            let step = script
+                .lock()
+                .unwrap()
+                .poll
+                .pop_front()
+                .unwrap_or(PollStep::Empty);
+            match step {
+                PollStep::Barcode(code) => Ok(Some(kasirmu_hal::Barcode::new(code))),
+                PollStep::Fail => Err(kasirmu_hal::HalError::Protocol(
+                    "scanner read garbled".into(),
+                )),
+                PollStep::Empty => {
+                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                    Ok(None)
+                }
+            }
+        })
+    }
+
+    fn cancel<'life0, 'async_trait>(
+        &'life0 self,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<Output = Result<(), kasirmu_hal::HalError>>
+                + Send
+                + 'async_trait,
+        >,
+    >
+    where
+        'life0: 'async_trait,
+        Self: 'async_trait,
+    {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn device_info(&self) -> kasirmu_hal::DeviceInfo {
+        kasirmu_hal::DeviceInfo::new("scripted", "ScriptedScanner", "19b")
+    }
+}
+
+#[tokio::test]
+async fn scanner_not_found_connect_is_retried_silently_until_it_answers() {
+    // "No scanner reachable" is a state, not a fault: the first connect
+    // fails NotFound, nothing is emitted to the UI, and after the backoff
+    // the retry connects and scans flow.
+    let sink = std::sync::Arc::new(Sink19b::default());
+    let bridge = TestBridge::new().with_emitter(sink.clone());
+    seed_session(&bridge, "tok");
+    let scanner = ScriptedScanner::new(
+        vec![ConnectStep::NotFound, ConnectStep::Ok],
+        vec![PollStep::Barcode("8990001112223")],
+    );
+    bridge
+        .registry()
+        .register_scanner("scanner:serial:COM7", std::sync::Arc::new(scanner.clone()))
+        .await;
+    let ctx = bridge.ctx();
+
+    start_scanner_scoped(&ctx, "scanner:serial:COM7", "tok")
+        .await
+        .unwrap();
+    let payload = sink
+        .wait_for("barcode:scanned")
+        .await
+        .expect("the retried connect must eventually deliver the scan");
+    stop_scanner_scoped(&ctx, "tok").await.unwrap();
+
+    assert_eq!(payload["code"], "8990001112223");
+    assert_eq!(
+        scanner.connect_calls(),
+        2,
+        "one NotFound attempt plus the retry that connected"
+    );
+    assert!(
+        sink.events("barcode:error").is_empty(),
+        "a NotFound connect must never reach the UI as an error: {:?}",
+        sink.events("barcode:error")
+    );
+}
+
+#[tokio::test]
+async fn scanner_connect_and_poll_failures_emit_errors_and_recover() {
+    // A non-NotFound connect failure DOES reach the UI, the task still
+    // retries, and a poll failure emits and keeps polling rather than
+    // ending the scanner for the shift.
+    let sink = std::sync::Arc::new(Sink19b::default());
+    let bridge = TestBridge::new().with_emitter(sink.clone());
+    seed_session(&bridge, "tok");
+    let scanner = ScriptedScanner::new(
+        vec![ConnectStep::Protocol, ConnectStep::Ok],
+        vec![PollStep::Fail, PollStep::Barcode("8990001112224")],
+    );
+    bridge
+        .registry()
+        .register_scanner("scanner:hid:9", std::sync::Arc::new(scanner.clone()))
+        .await;
+    let ctx = bridge.ctx();
+
+    start_scanner_scoped(&ctx, "scanner:hid:9", "tok")
+        .await
+        .unwrap();
+    let payload = sink
+        .wait_for("barcode:scanned")
+        .await
+        .expect("the scanner must recover from both failures and deliver");
+    stop_scanner_scoped(&ctx, "tok").await.unwrap();
+
+    assert_eq!(payload["code"], "8990001112224");
+    let errors = sink.events("barcode:error");
+    assert_eq!(
+        errors.len(),
+        2,
+        "one connect error and one poll error, no more: {errors:?}"
+    );
+    assert!(
+        errors[0]["error"]
+            .as_str()
+            .is_some_and(|m| m.contains("garbled scanner handshake")),
+        "the connect error must carry the driver message: {errors:?}"
+    );
+    assert!(
+        errors[1]["error"]
+            .as_str()
+            .is_some_and(|m| m.contains("scanner read garbled")),
+        "the poll error must carry the driver message: {errors:?}"
+    );
+}
+
+#[tokio::test]
+async fn stopping_a_scanner_during_connect_backoff_cancels_the_retry() {
+    // The backoff wait is cancellable: stopping inside it must not leave
+    // a zombie retry that connects a scanner the operator turned off.
+    let sink = std::sync::Arc::new(Sink19b::default());
+    let bridge = TestBridge::new().with_emitter(sink.clone());
+    seed_session(&bridge, "tok");
+    let scanner = ScriptedScanner::new(
+        vec![ConnectStep::NotFound, ConnectStep::Ok],
+        vec![PollStep::Barcode("8990001112225")],
+    );
+    bridge
+        .registry()
+        .register_scanner("scanner:serial:COM8", std::sync::Arc::new(scanner.clone()))
+        .await;
+    let ctx = bridge.ctx();
+
+    start_scanner_scoped(&ctx, "scanner:serial:COM8", "tok")
+        .await
+        .unwrap();
+    // Let the first attempt fail and the task enter its 1s backoff.
+    tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+    assert_eq!(scanner.connect_calls(), 1);
+    stop_scanner_scoped(&ctx, "tok").await.unwrap();
+    // Well past the backoff: no second attempt may have happened.
+    tokio::time::sleep(std::time::Duration::from_millis(1_400)).await;
+    assert_eq!(
+        scanner.connect_calls(),
+        1,
+        "a stopped scanner must not retry its connect"
+    );
+    assert_eq!(sink.events("barcode:scanned"), [] as [serde_json::Value; 0]);
+}
+
+#[tokio::test]
+async fn starting_a_second_scanner_cancels_the_first() {
+    // One scanner at a time: the second start takes the cancel slot and
+    // the first task stops polling instead of double-emitting scans.
+    let sink = std::sync::Arc::new(Sink19b::default());
+    let bridge = TestBridge::new().with_emitter(sink.clone());
+    seed_session(&bridge, "tok");
+    let first = ScriptedScanner::new(vec![ConnectStep::Ok], vec![PollStep::Empty]);
+    let second = ScriptedScanner::new(
+        vec![ConnectStep::Ok],
+        vec![PollStep::Barcode("8990001112226")],
+    );
+    bridge
+        .registry()
+        .register_scanner("scanner:hid:first", std::sync::Arc::new(first))
+        .await;
+    bridge
+        .registry()
+        .register_scanner("scanner:hid:second", std::sync::Arc::new(second))
+        .await;
+    let ctx = bridge.ctx();
+
+    start_scanner_scoped(&ctx, "scanner:hid:first", "tok")
+        .await
+        .unwrap();
+    start_scanner_scoped(&ctx, "scanner:hid:second", "tok")
+        .await
+        .unwrap();
+    let payload = sink
+        .wait_for("barcode:scanned")
+        .await
+        .expect("the second scanner must deliver its scan");
+    stop_scanner_scoped(&ctx, "tok").await.unwrap();
+    assert_eq!(payload["code"], "8990001112226");
+    assert_eq!(
+        sink.events("barcode:scanned").len(),
+        1,
+        "only the second scanner may emit"
+    );
+}
+
+#[test]
+fn receipt_config_legacy_keys_drive_paper_decimal_flags_and_store_info() {
+    // The legacy layer is what a store that never wrote scoped rows
+    // prints with: narrow paper, comma decimals, tax hidden, currency
+    // shown, table number on, and the store identity from settings.
+    let bridge = TestBridge::new();
+    let store = bridge.db_manager().open_store("default").unwrap();
+    let guard = store.lock().expect("store db lock");
+    let set = |key: &str, value: &str| {
+        platform_core::settings::Settings::set(&guard, key, value).expect("seed setting");
+    };
+    set("store.name", "Kopi Senja");
+    set("store.address", "Jl. Merdeka 1");
+    set("store.tax_id", "01.234.567.8-999.000");
+    set("receipt.paper_width", "narrow");
+    set("receipt.decimal_separator", "comma");
+    set("receipt.show_tax", "0");
+    set("receipt.show_currency", "1");
+    set("receipt.show_table_number", "1");
+    set("receipt.footer", "Sampai jumpa");
+
+    let (config, info) = read_receipt_config_for_scope(&guard, None).expect("a config");
+    assert!(matches!(config.paper_width, receipt::PaperWidth::Narrow));
+    assert_eq!(config.decimal_separator, receipt::DecimalSeparator::Comma);
+    assert!(
+        !config.show_tax,
+        "receipt.show_tax=0 must hide the tax line"
+    );
+    assert!(config.show_currency);
+    assert!(config.show_table_number);
+    assert_eq!(config.footer.as_deref(), Some("Sampai jumpa"));
+    assert_eq!(info.name, "Kopi Senja");
+    assert_eq!(info.address, "Jl. Merdeka 1");
+    assert_eq!(info.tax_id.as_deref(), Some("01.234.567.8-999.000"));
+
+    // Decimal "none" is its own arm, and an empty grouping value is an
+    // ABSENT key (falls to the store currency), never an explicit none.
+    set("receipt.decimal_separator", "none");
+    set("currency.thousands_separator", "");
+    platform_core::settings::Settings::set_default_currency(&guard, "idr").expect("seed currency");
+    let (config, _) = read_receipt_config_for_scope(&guard, None).expect("a config");
+    assert_eq!(config.decimal_separator, receipt::DecimalSeparator::None);
+    assert_eq!(
+        config.grouping,
+        receipt::ThousandSeparator::Dot,
+        "an empty separator value must not override the IDR grouping default"
+    );
+}
+
+#[test]
+fn receipt_config_footer_precedence_entity_then_layout_then_legacy() {
+    // Footer chain: entity content, else the terminal layout note, else
+    // the legacy key. Each layer is only consulted when the one above
+    // carries nothing — an empty entity footer must not blank the rest.
+    let bridge = TestBridge::new();
+    let store = bridge.db_manager().open_store("default").unwrap();
+    let guard = store.lock().expect("store db lock");
+    platform_core::settings::Settings::set(&guard, "receipt.footer", "legacy footer")
+        .expect("seed legacy footer");
+    let now = "2026-12-26T00:00:00.000Z";
+    // Terminal layout with a footer note (scope_id is the terminal id
+    // read_receipt_config_for_scope is asked about).
+    guard
+        .execute(
+            "INSERT INTO receipt_formats \
+             (id, tenant_id, scope_type, scope_id, config, paper_width_mm, created_at, updated_at) \
+             VALUES ('rf-layout-19b', 'default', 'terminal', 'term-19b', ?1, 58, ?2, ?2)",
+            rusqlite::params![
+                r#"{"footer_note":"layout footer","show_table_number":true}"#,
+                now
+            ],
+        )
+        .expect("seed terminal layout");
+    // Entity content for the provisioned primary entity, footer EMPTY.
+    guard
+        .execute(
+            "INSERT INTO receipt_formats \
+             (id, tenant_id, scope_type, scope_id, config, paper_width_mm, created_at, updated_at) \
+             VALUES ('rf-entity-19b', 'default', 'legal_entity', \
+                     'default:default-legal-entity', ?1, NULL, ?2, ?2)",
+            rusqlite::params![
+                r#"{"footer_text":"","show_tax":false,"show_currency":true,"decimal_separator":"comma","tax_id_label":"NPWP"}"#,
+                now
+            ],
+        )
+        .expect("seed entity content");
+
+    let (config, info) = read_receipt_config_for_scope(&guard, Some("term-19b")).expect("a config");
+    assert_eq!(
+        config.footer.as_deref(),
+        Some("layout footer"),
+        "an empty entity footer falls through to the layout note, not to blank"
+    );
+    assert!(matches!(config.paper_width, receipt::PaperWidth::Narrow));
+    assert!(config.show_table_number);
+    assert!(
+        !config.show_tax,
+        "entity show_tax wins over legacy defaults"
+    );
+    assert!(config.show_currency);
+    assert_eq!(config.decimal_separator, receipt::DecimalSeparator::Comma);
+    assert_eq!(info.tax_id_label.as_deref(), Some("NPWP"));
+
+    // A non-empty entity footer outranks the layout note.
+    guard
+        .execute(
+            "UPDATE receipt_formats SET config = ?1 WHERE id = 'rf-entity-19b'",
+            rusqlite::params![
+                r#"{"footer_text":"entity footer","show_tax":true,"show_currency":false,"decimal_separator":"dot"}"#
+            ],
+        )
+        .expect("rewrite entity content");
+    let (config, _) = read_receipt_config_for_scope(&guard, Some("term-19b")).expect("a config");
+    assert_eq!(config.footer.as_deref(), Some("entity footer"));
+
+    // With neither scoped layer carrying a footer, the legacy key speaks.
+    guard
+        .execute(
+            "UPDATE receipt_formats SET config = '{}' WHERE id IN ('rf-entity-19b', 'rf-layout-19b')",
+            [],
+        )
+        .expect("blank scoped footers");
+    let (config, _) = read_receipt_config_for_scope(&guard, Some("term-19b")).expect("a config");
+    assert_eq!(config.footer.as_deref(), Some("legacy footer"));
+}
+
+#[tokio::test]
+async fn cash_receipt_drawer_pulse_failure_never_fails_the_print() {
+    // Best-effort pulse: a faulted drawer (and, separately, no drawer at
+    // all) must not turn a printed cash sale into a command failure.
+    // The tender spelling is the UI's uppercase "CASH" here, so the
+    // case-insensitive match is the arm under test.
+    let bridge = TestBridge::new();
+    let token = bridge
+        .token_granting(kasirmu_core::permissions::PAYMENTS_CASH)
+        .await;
+    let printer = std::sync::Arc::new(kasirmu_hal::drivers::mock::MockReceiptPrinter::default());
+    bridge
+        .registry()
+        .register_printer("default", printer.clone())
+        .await;
+    let drawer = std::sync::Arc::new(kasirmu_hal::drivers::mock::MockCashDrawer::default());
+    drawer.set_next_error(kasirmu_hal::HalError::Disconnected);
+    bridge
+        .registry()
+        .register_cash_drawer("default", drawer.clone())
+        .await;
+    let ctx = bridge.ctx();
+
+    let mut args = cash_sales_receipt_args();
+    args.payments[0].method = "CASH".into();
+    let ok = print_sales_receipt_scoped(&ctx, &token, args)
+        .await
+        .expect("a drawer fault must not fail a printed sale");
+    assert!(ok.printed);
+    assert_eq!(printer.printed_raw.lock().unwrap().len(), 1);
+    assert_eq!(
+        drawer.open_calls.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "the uppercase CASH tender must still attempt the pulse"
+    );
+
+    // No drawer registered at all: same printed result, no refusal.
+    let bare = TestBridge::new();
+    let bare_token = bare
+        .token_granting(kasirmu_core::permissions::PAYMENTS_CASH)
+        .await;
+    let bare_printer =
+        std::sync::Arc::new(kasirmu_hal::drivers::mock::MockReceiptPrinter::default());
+    bare.registry()
+        .register_printer("default", bare_printer.clone())
+        .await;
+    let ok = print_sales_receipt_scoped(&bare.ctx(), &bare_token, cash_sales_receipt_args())
+        .await
+        .expect("a missing drawer must not fail a printed sale");
+    assert!(ok.printed);
+    assert_eq!(bare_printer.printed_raw.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn run_print_receipt_inner_credit_terms_overrides_and_money_refusals() {
+    let sink = std::sync::Arc::new(Sink19b::default());
+    let bridge = TestBridge::new().with_emitter(sink.clone());
+    let printer = std::sync::Arc::new(kasirmu_hal::drivers::mock::MockReceiptPrinter::default());
+    bridge
+        .registry()
+        .register_printer("default", printer.clone())
+        .await;
+    let ctx = bridge.ctx();
+    let config = || receipt::ReceiptConfig::default();
+    let store_info = || receipt::StoreInfo {
+        name: "Kopi Senja".into(),
+        address: String::new(),
+        tax_id: Some("stored-tax-id".into()),
+        tax_id_label: Some("NPWP".into()),
+    };
+    let printed_text = |printer: &kasirmu_hal::drivers::mock::MockReceiptPrinter| {
+        printer
+            .printed_raw
+            .lock()
+            .unwrap()
+            .last()
+            .map(|bytes| String::from_utf8_lossy(bytes).into_owned())
+            .unwrap_or_default()
+    };
+
+    // Due date alone (no pay_later tender) still builds credit terms.
+    let mut args = cash_sales_receipt_args();
+    args.customer_name = Some("Pak Joko".into());
+    args.customer_phone = Some("081999888".into());
+    args.due_date = Some("2027-01-20".into());
+    run_print_receipt_inner(&ctx, args, config(), store_info())
+        .await
+        .unwrap();
+    let text = printed_text(&printer);
+    assert!(text.contains("NOTA PIUTANG / KASBON"), "{text}");
+    assert!(text.contains("Jatuh Tempo : 2027-01-20"), "{text}");
+    assert!(!text.contains("TOTAL HUTANG:"), "{text}");
+
+    // Outstanding balance alone (no due date, no pay_later) also builds
+    // credit terms.
+    let mut args = cash_sales_receipt_args();
+    args.customer_name = Some("Pak Joko".into());
+    args.outstanding_balance = Some(MoneyDto {
+        minor_units: 25_000,
+        currency: "IDR".into(),
+    });
+    run_print_receipt_inner(&ctx, args, config(), store_info())
+        .await
+        .unwrap();
+    let text = printed_text(&printer);
+    assert!(text.contains("NOTA PIUTANG / KASBON"), "{text}");
+    assert!(text.contains("TOTAL HUTANG:"), "{text}");
+    assert!(!text.contains("Jatuh Tempo"), "{text}");
+
+    // A customer name with no credit signal prints no kasbon block, and
+    // empty overrides leave the stored store identity alone.
+    let mut args = cash_sales_receipt_args();
+    args.customer_name = Some("Bu Sari".into());
+    args.store_name = Some(String::new());
+    args.tax_id = Some(String::new());
+    args.tax_id_label = Some(String::new());
+    run_print_receipt_inner(&ctx, args, config(), store_info())
+        .await
+        .unwrap();
+    let text = printed_text(&printer);
+    assert!(!text.contains("NOTA PIUTANG"), "{text}");
+    assert!(text.contains("Kopi Senja"), "{text}");
+    assert!(text.contains("stored-tax-id"), "{text}");
+
+    // Non-empty overrides replace name and tax identity on paper.
+    let mut args = cash_sales_receipt_args();
+    args.store_name = Some("Warung Override".into());
+    args.tax_id = Some("override-tax-id".into());
+    args.tax_id_label = Some("GST Reg No".into());
+    run_print_receipt_inner(&ctx, args, config(), store_info())
+        .await
+        .unwrap();
+    let text = printed_text(&printer);
+    assert!(text.contains("Warung Override"), "{text}");
+    assert!(text.contains("override-tax-id"), "{text}");
+    assert!(text.contains("GST Reg No"), "{text}");
+
+    // Every optional money field refuses a malformed currency before
+    // anything else prints — none may be silently dropped from paper.
+    let before = printer.printed_raw.lock().unwrap().len();
+    fn bad_money() -> Option<MoneyDto> {
+        Some(MoneyDto {
+            minor_units: 100,
+            currency: "INVALID".into(),
+        })
+    }
+    for mutate in [
+        (|a: &mut PrintSalesReceiptArgs| a.discount = bad_money())
+            as fn(&mut PrintSalesReceiptArgs),
+        |a: &mut PrintSalesReceiptArgs| a.service_charge = bad_money(),
+        |a: &mut PrintSalesReceiptArgs| a.tip = bad_money(),
+        |a: &mut PrintSalesReceiptArgs| a.tax = bad_money(),
+        |a: &mut PrintSalesReceiptArgs| a.balance_due = bad_money(),
+        |a: &mut PrintSalesReceiptArgs| {
+            a.customer_name = Some("Pak Joko".into());
+            a.outstanding_balance = bad_money();
+        },
+        |a: &mut PrintSalesReceiptArgs| a.payments[0].change = bad_money(),
+        |a: &mut PrintSalesReceiptArgs| a.subtotal.currency = "INVALID".into(),
+        |a: &mut PrintSalesReceiptArgs| a.total.currency = "INVALID".into(),
+    ] {
+        let mut args = cash_sales_receipt_args();
+        mutate(&mut args);
+        let err = run_print_receipt_inner(&ctx, args, config(), store_info())
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&err, BridgeError::Invalid(m) if m.contains("INVALID")),
+            "{err:?}"
+        );
+    }
+    assert_eq!(
+        printer.printed_raw.lock().unwrap().len(),
+        before,
+        "a refused money field must print nothing"
+    );
+
+    // The completion event reports items + the fixed chrome lines.
+    let events = sink.events("receipt:printed");
+    assert_eq!(
+        events.len(),
+        4,
+        "one event per successful print: {events:?}"
+    );
+    assert_eq!(events[0]["lines"], 6, "zero items plus six chrome lines");
+}
+
+#[tokio::test]
+async fn run_print_receipt_inner_kot_explicit_target_and_low_paper() {
+    let bridge = TestBridge::new();
+    let default_printer =
+        std::sync::Arc::new(kasirmu_hal::drivers::mock::MockReceiptPrinter::default());
+    let kitchen_printer =
+        std::sync::Arc::new(kasirmu_hal::drivers::mock::MockReceiptPrinter::default());
+    bridge
+        .registry()
+        .register_printer("default", default_printer.clone())
+        .await;
+    bridge
+        .registry()
+        .register_printer("kitchen", kitchen_printer.clone())
+        .await;
+    let ctx = bridge.ctx();
+    let config = || receipt::ReceiptConfig::default();
+    let store_info = || receipt::StoreInfo {
+        name: "Kopi Senja".into(),
+        address: String::new(),
+        tax_id: None,
+        tax_id_label: None,
+    };
+
+    // "kot" routes like "kitchen".
+    let mut args = cash_sales_receipt_args();
+    args.document_kind = Some("kot".into());
+    run_print_receipt_inner(&ctx, args, config(), store_info())
+        .await
+        .unwrap();
+    assert_eq!(kitchen_printer.printed_raw.lock().unwrap().len(), 1);
+    assert!(default_printer.printed_raw.lock().unwrap().is_empty());
+
+    // An explicit target outranks the document kind.
+    let mut args = cash_sales_receipt_args();
+    args.document_kind = Some("kitchen".into());
+    args.printer_target = Some("default".into());
+    run_print_receipt_inner(&ctx, args, config(), store_info())
+        .await
+        .unwrap();
+    assert_eq!(default_printer.printed_raw.lock().unwrap().len(), 1);
+    assert_eq!(kitchen_printer.printed_raw.lock().unwrap().len(), 1);
+
+    // Low paper warns and continues on the structured path too.
+    default_printer.set_status(kasirmu_hal::PrinterStatus {
+        paper: kasirmu_hal::PaperStatus::Low,
+        cover_open: false,
+        drawer_open: false,
+    });
+    run_print_receipt_inner(&ctx, cash_sales_receipt_args(), config(), store_info())
+        .await
+        .unwrap();
+    assert_eq!(default_printer.printed_raw.lock().unwrap().len(), 2);
+
+    // A print_raw HAL failure surfaces as Hardware, not a printed result.
+    default_printer.set_status(kasirmu_hal::PrinterStatus {
+        paper: kasirmu_hal::PaperStatus::Ok,
+        cover_open: false,
+        drawer_open: false,
+    });
+    default_printer.set_next_error(kasirmu_hal::HalError::Timeout(900));
+    let err = run_print_receipt_inner(&ctx, cash_sales_receipt_args(), config(), store_info())
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(
+            &err,
+            BridgeError::Hardware {
+                sub_kind: kasirmu_hal::HalErrorKind::Timeout,
+                ..
+            }
+        ),
+        "{err:?}"
+    );
+    assert_eq!(default_printer.printed_raw.lock().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn raw_receipt_doors_emit_and_scoped_twin_refuses_fault() {
+    // The unscoped raw door's success arm (event + line count, empty
+    // body included) and the scoped twin's own fault/low-paper arms —
+    // slice 12 pinned the scoped HAL error, not its status gate.
+    let sink = std::sync::Arc::new(Sink19b::default());
+    let bridge = TestBridge::new().with_emitter(sink.clone());
+    seed_session(&bridge, "tok");
+    let printer = std::sync::Arc::new(kasirmu_hal::drivers::mock::MockReceiptPrinter::default());
+    bridge
+        .registry()
+        .register_printer("default", printer.clone())
+        .await;
+    let ctx = bridge.ctx();
+
+    let ok = print_receipt(
+        &ctx,
+        PrintReceiptArgs {
+            body: "one\ntwo\nthree".into(),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(ok.printed_lines, 3);
+    let ok = print_receipt(
+        &ctx,
+        PrintReceiptArgs {
+            body: String::new(),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(ok.printed_lines, 0, "an empty body is zero lines, not one");
+    let events = sink.events("receipt:printed");
+    assert_eq!(events.len(), 2);
+    assert_eq!(events[0]["lines"], 3);
+    assert_eq!(events[1]["lines"], 0);
+
+    printer.set_status(kasirmu_hal::PrinterStatus {
+        paper: kasirmu_hal::PaperStatus::Ok,
+        cover_open: true,
+        drawer_open: false,
+    });
+    let err = print_receipt_scoped(
+        &ctx,
+        PrintReceiptArgs {
+            body: "line".into(),
+        },
+        "tok",
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        matches!(&err, BridgeError::Invalid(m) if m.contains("not ready")),
+        "{err:?}"
+    );
+
+    printer.set_status(kasirmu_hal::PrinterStatus {
+        paper: kasirmu_hal::PaperStatus::Low,
+        cover_open: false,
+        drawer_open: false,
+    });
+    let ok = print_receipt_scoped(
+        &ctx,
+        PrintReceiptArgs {
+            body: "line".into(),
+        },
+        "tok",
+    )
+    .await
+    .expect("low paper continues on the scoped twin too");
+    assert_eq!(ok.printed_lines, 1);
+    assert_eq!(printer.printed.lock().unwrap().len(), 3);
+}
+
+#[tokio::test]
+async fn settlement_slips_use_store_currency_terminal_and_registered_target() {
+    // EDC: no caller currency means the STORE default end to end (a USD
+    // store's 12345 prints 123.45), and the slip names the terminal.
+    let bridge = TestBridge::new().with_terminal_id("term-edc-19b");
+    seed_session(&bridge, "tok");
+    {
+        let store = bridge.db_manager().open_store("default").unwrap();
+        let guard = store.lock().expect("store db lock");
+        platform_core::settings::Settings::set_default_currency(&guard, "USD")
+            .expect("seed store currency");
+    }
+    let printer = std::sync::Arc::new(kasirmu_hal::drivers::mock::MockReceiptPrinter::default());
+    bridge
+        .registry()
+        .register_printer("default", printer.clone())
+        .await;
+    let ctx = bridge.ctx();
+    let ok = print_edc_settlement_slip_scoped(&ctx, edc_args(None, Some(12_345)), "tok")
+        .await
+        .unwrap();
+    assert!(ok.printed);
+    let text = raw_text(&printer);
+    assert!(text.contains("123.45"), "store USD exponent: {text}");
+    assert!(text.contains("term-edc-19b"), "slip names terminal: {text}");
+
+    // A print_raw failure on the EDC slip surfaces as Hardware.
+    printer.set_next_error(kasirmu_hal::HalError::Disconnected);
+    let err = print_edc_settlement_slip_scoped(&ctx, edc_args(None, Some(100)), "tok")
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(
+            &err,
+            BridgeError::Hardware {
+                sub_kind: kasirmu_hal::HalErrorKind::Disconnected,
+                ..
+            }
+        ),
+        "{err:?}"
+    );
+
+    // Kasbon: a REGISTERED target receives the slip, the default does
+    // not, and the completion event fires.
+    let sink = std::sync::Arc::new(Sink19b::default());
+    let kasbon_bridge = TestBridge::new().with_emitter(sink.clone());
+    let token = kasbon_bridge
+        .token_granting(kasirmu_core::permissions::RECEIVABLES_VIEW)
+        .await;
+    let default_printer =
+        std::sync::Arc::new(kasirmu_hal::drivers::mock::MockReceiptPrinter::default());
+    let office_printer =
+        std::sync::Arc::new(kasirmu_hal::drivers::mock::MockReceiptPrinter::default());
+    kasbon_bridge
+        .registry()
+        .register_printer("default", default_printer.clone())
+        .await;
+    kasbon_bridge
+        .registry()
+        .register_printer("office", office_printer.clone())
+        .await;
+    let ok = print_kasbon_settlement_slip_scoped(
+        &kasbon_bridge.ctx(),
+        kasbon_args(Some("office")),
+        &token,
+    )
+    .await
+    .unwrap();
+    assert!(ok.printed);
+    assert_eq!(office_printer.printed_raw.lock().unwrap().len(), 1);
+    assert!(
+        default_printer.printed_raw.lock().unwrap().is_empty(),
+        "a registered target must not also print on the default"
+    );
+    assert_eq!(sink.events("receipt:printed").len(), 1);
+    assert_eq!(sink.events("receipt:printed")[0]["lines"], 14);
+
+    // Kasbon print_raw failure surfaces as Hardware too.
+    office_printer.set_next_error(kasirmu_hal::HalError::Timeout(400));
+    let err = print_kasbon_settlement_slip_scoped(
+        &kasbon_bridge.ctx(),
+        kasbon_args(Some("office")),
+        &token,
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        matches!(
+            &err,
+            BridgeError::Hardware {
+                sub_kind: kasirmu_hal::HalErrorKind::Timeout,
+                ..
+            }
+        ),
+        "{err:?}"
+    );
+}
+
+#[tokio::test]
+async fn discover_hardware_scoped_answers_behind_a_valid_session() {
+    // The success arm: real USB enumeration answers (possibly empty on
+    // a headless host) instead of refusing a valid session. The probe
+    // folds enumeration failure into an empty list by design, so Ok is
+    // the contract on every host.
+    let bridge = TestBridge::new();
+    seed_session(&bridge, "tok");
+    let devices = discover_hardware_scoped(&bridge.ctx(), "tok")
+        .await
+        .expect("a valid session must get the discovery answer");
+    for device in &devices {
+        assert!(
+            device.vid != 0 || device.pid != 0,
+            "every discovered device carries a USB identity: {device:?}"
+        );
+    }
+}
+
+#[test]
+fn ids_for_mode_disabled_spellings_and_case_are_vetoes() {
+    // The settings card's other off spellings, with the trim/case
+    // normalisation the mode read applies.
+    for mode in ["disabled", " Disabled ", "NONE", " Keyboard "] {
+        let got =
+            crate::hardware::ids_for_mode(ids_of(&["scanner:usb:1", "scanner:serial:COM7"]), mode);
+        assert!(got.is_empty(), "mode {mode:?} must offer nothing");
+    }
+    let got = crate::hardware::ids_for_mode(
+        ids_of(&["scanner:usb:1", "scanner:serial:COM7"]),
+        " SERIAL ",
+    );
+    assert_eq!(got, ids_of(&["scanner:serial:COM7"]));
 }

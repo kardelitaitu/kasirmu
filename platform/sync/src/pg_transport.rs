@@ -67,6 +67,43 @@ pub struct PgTransport {
     terminal_id: Option<String>,
 }
 
+/// Max payload bytes accepted on a PG pull row: 2x the cloud push
+/// per-payload cap (512 KiB), so rows accepted before that cap
+/// existed still pull, while a poison row cannot make the daemon
+/// buffer/apply an unbounded payload. Past it the pull fails with a
+/// [`SyncError`] naming the size — loud and operator-fixable, never a
+/// panic or a silent skip (skipping would advance the cursor past a
+/// mutation).
+pub const PG_PULL_MAX_PAYLOAD_BYTES: usize = 1024 * 1024;
+
+/// Refuse a pulled payload past [`PG_PULL_MAX_PAYLOAD_BYTES`].
+fn check_pg_payload_cap(payload: &str) -> Result<(), SyncError> {
+    if payload.len() > PG_PULL_MAX_PAYLOAD_BYTES {
+        return Err(SyncError::Transport(format!(
+            "pg pull payload too large: {} bytes exceeds {PG_PULL_MAX_PAYLOAD_BYTES} byte cap",
+            payload.len()
+        )));
+    }
+    Ok(())
+}
+
+/// Map a column decode result to [`SyncError`], naming the column.
+/// The seam is generic over the error so it is testable without a
+/// live Postgres row (which cannot be constructed in a unit test).
+fn pg_decode<T, E: std::fmt::Display>(result: Result<T, E>, column: &str) -> Result<T, SyncError> {
+    result.map_err(|e| SyncError::Transport(format!("pg decode {column} failed: {e}")))
+}
+
+/// Read one column with `try_get`: a NULL in a non-Option column or a
+/// drifted column type is a [`SyncError`], where the panicking getter
+/// took the daemon down with it.
+fn pg_try_get<'a, T>(row: &'a tokio_postgres::Row, column: &str) -> Result<T, SyncError>
+where
+    T: tokio_postgres::types::FromSql<'a>,
+{
+    pg_decode(row.try_get(column), column)
+}
+
 /// Maximum rows returned per pull page (mirrors the HTTP server's 500).
 /// The transport fetches one extra row (501) to detect whether more pages
 /// exist (P-3 pagination).
@@ -794,26 +831,30 @@ impl PgTransport {
             .await
             .map_err(|e| SyncError::Transport(format!("pg snapshot products query failed: {e}")))?
             .into_iter()
-            .map(|row| super::transport::SnapshotProduct {
-                id: row.get("id"),
-                sku: row.get("sku"),
-                name: row.get("name"),
-                price_minor: row.get("price_minor"),
-                currency: row.get("currency"),
-                category_id: row.get("category_id"),
-                barcode: row.get("barcode"),
-                created_at: row.get("created_at"),
-                updated_at: row.get("updated_at"),
-                price_updated_at: row.get("price_updated_at"),
-                track_serial: row.get("track_serial"),
-                store_id: row.get("store_id"),
-                brand: row.get("brand"),
-                rack_location: row.get("rack_location"),
-                notes: row.get("notes"),
-                unit: row.get("unit"),
-                is_active: row.get("is_active"),
-            })
-            .collect();
+            .map(
+                |row| -> Result<super::transport::SnapshotProduct, SyncError> {
+                    Ok(super::transport::SnapshotProduct {
+                        id: pg_try_get(&row, "id")?,
+                        sku: pg_try_get(&row, "sku")?,
+                        name: pg_try_get(&row, "name")?,
+                        price_minor: pg_try_get(&row, "price_minor")?,
+                        currency: pg_try_get(&row, "currency")?,
+                        category_id: pg_try_get(&row, "category_id")?,
+                        barcode: pg_try_get(&row, "barcode")?,
+                        created_at: pg_try_get(&row, "created_at")?,
+                        updated_at: pg_try_get(&row, "updated_at")?,
+                        price_updated_at: pg_try_get(&row, "price_updated_at")?,
+                        track_serial: pg_try_get(&row, "track_serial")?,
+                        store_id: pg_try_get(&row, "store_id")?,
+                        brand: pg_try_get(&row, "brand")?,
+                        rack_location: pg_try_get(&row, "rack_location")?,
+                        notes: pg_try_get(&row, "notes")?,
+                        unit: pg_try_get(&row, "unit")?,
+                        is_active: pg_try_get(&row, "is_active")?,
+                    })
+                },
+            )
+            .collect::<Result<Vec<_>, SyncError>>()?;
 
         // The scope and validity-window columns are selected here because a
         // scoped rate that travels WITHOUT its scope lands as NULL at the
@@ -837,25 +878,28 @@ impl PgTransport {
             .await
             .map_err(|e| SyncError::Transport(format!("pg snapshot tax rates query failed: {e}")))?
             .into_iter()
-            .map(|row| super::transport::SnapshotTaxRate {
-                id: row.get("id"),
-                name: row.get("name"),
-                rate_bps: row.get("rate_bps"),
-                is_default: row.get("is_default"),
-                is_inclusive: row.get("is_inclusive"),
-                created_at: row.get("created_at"),
-                updated_at: row.get("updated_at"),
-                legal_entity_id: row.get("legal_entity_id"),
-                location_id: row.get("location_id"),
-                effective_from: row.get("effective_from"),
-                effective_to: row.get("effective_to"),
-                // Option-read so a NULL from any hub state lands as the ''
-                // sentinel rather than an error.
-                rounding_mode: row
-                    .get::<_, Option<String>>("rounding_mode")
-                    .unwrap_or_default(),
-            })
-            .collect();
+            .map(
+                |row| -> Result<super::transport::SnapshotTaxRate, SyncError> {
+                    Ok(super::transport::SnapshotTaxRate {
+                        id: pg_try_get(&row, "id")?,
+                        name: pg_try_get(&row, "name")?,
+                        rate_bps: pg_try_get(&row, "rate_bps")?,
+                        is_default: pg_try_get(&row, "is_default")?,
+                        is_inclusive: pg_try_get(&row, "is_inclusive")?,
+                        created_at: pg_try_get(&row, "created_at")?,
+                        updated_at: pg_try_get(&row, "updated_at")?,
+                        legal_entity_id: pg_try_get(&row, "legal_entity_id")?,
+                        location_id: pg_try_get(&row, "location_id")?,
+                        effective_from: pg_try_get(&row, "effective_from")?,
+                        effective_to: pg_try_get(&row, "effective_to")?,
+                        // Option-read so a NULL from any hub state lands as the ''
+                        // sentinel rather than an error.
+                        rounding_mode: pg_try_get::<Option<String>>(&row, "rounding_mode")?
+                            .unwrap_or_default(),
+                    })
+                },
+            )
+            .collect::<Result<Vec<_>, SyncError>>()?;
 
         let users = tx
             .query(
@@ -870,16 +914,18 @@ impl PgTransport {
             .await
             .map_err(|e| SyncError::Transport(format!("pg snapshot users query failed: {e}")))?
             .into_iter()
-            .map(|row| super::transport::SnapshotUser {
-                id: row.get("id"),
-                username: row.get("username"),
-                display_name: row.get("display_name"),
-                role_id: row.get("role_id"),
-                is_active: row.get("is_active"),
-                created_at: row.get("created_at"),
-                updated_at: row.get("updated_at"),
+            .map(|row| -> Result<super::transport::SnapshotUser, SyncError> {
+                Ok(super::transport::SnapshotUser {
+                    id: pg_try_get(&row, "id")?,
+                    username: pg_try_get(&row, "username")?,
+                    display_name: pg_try_get(&row, "display_name")?,
+                    role_id: pg_try_get(&row, "role_id")?,
+                    is_active: pg_try_get(&row, "is_active")?,
+                    created_at: pg_try_get(&row, "created_at")?,
+                    updated_at: pg_try_get(&row, "updated_at")?,
+                })
             })
-            .collect();
+            .collect::<Result<Vec<_>, SyncError>>()?;
 
         // Transaction drops here (read-only) → GUC resets on the pooled
         // connection.
@@ -1013,34 +1059,36 @@ impl PgTransport {
 
         let mut items: Vec<OfflineQueueItem> = rows
             .iter()
-            .map(|row| {
-                let status_str: String = row.get("status");
+            .map(|row| -> Result<OfflineQueueItem, SyncError> {
+                let status_str: String = pg_try_get(row, "status")?;
                 let status = match status_str.as_str() {
                     "synced" => OfflineQueueStatus::Synced,
                     "failed" => OfflineQueueStatus::Failed,
                     _ => OfflineQueueStatus::Pending,
                 };
-                OfflineQueueItem {
-                    id: row.get("id"),
-                    action: row.get("action"),
-                    payload: row.get("payload"),
+                let payload: String = pg_try_get(row, "payload")?;
+                check_pg_payload_cap(&payload)?;
+                Ok(OfflineQueueItem {
+                    id: pg_try_get(row, "id")?,
+                    action: pg_try_get(row, "action")?,
+                    payload,
                     status,
-                    retry_count: row.get("retry_count"),
-                    last_error: row.get("last_error"),
-                    created_at: row.get::<_, String>("created_at"),
+                    retry_count: pg_try_get(row, "retry_count")?,
+                    last_error: pg_try_get(row, "last_error")?,
+                    created_at: pg_try_get::<String>(row, "created_at")?,
                     // A remote row this terminal pushed as `pending` has a
                     // NULL synced_at until the remote stamps it; decoding as
-                    // Option (not String) avoids a panic on that first row.
-                    synced_at: row.get::<_, Option<String>>("synced_at"),
-                    tenant_id: row.get("tenant_id"),
+                    // Option (not String) avoids an error on that first row.
+                    synced_at: pg_try_get::<Option<String>>(row, "synced_at")?,
+                    tenant_id: pg_try_get(row, "tenant_id")?,
                     priority: kasirmu_core::offline::SyncPriority::Normal,
                     // NULL stays NULL: "unknown origin", never a default.
-                    origin_terminal_id: row.get("origin_terminal_id"),
-                    sale_id: row.get("sale_id"),
-                    v: u32::try_from(row.get::<_, i64>("v")).unwrap_or(u32::MAX),
-                }
+                    origin_terminal_id: pg_try_get(row, "origin_terminal_id")?,
+                    sale_id: pg_try_get(row, "sale_id")?,
+                    v: u32::try_from(pg_try_get::<i64>(row, "v")?).unwrap_or(u32::MAX),
+                })
             })
-            .collect();
+            .collect::<Result<Vec<_>, SyncError>>()?;
 
         let next_cursor = derive_next_cursor(&mut items);
 

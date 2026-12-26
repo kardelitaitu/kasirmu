@@ -1209,7 +1209,7 @@ export default function RestaurantReceiptsScreen({
       }
 
       // 3b. Persist the digit-grouping choice where the PRINTED receipt reads it.
-      //     `currency.thousands_separator` is the printer's own key (receipt.rs:193
+      //     `currency.thousands_separator` is the printer's own key (receipt.rs:236
       //     via ReceiptConfig.grouping); the localStorage key written below lives
       //     only in the browser and cannot reach a thermal printer.
       if (sessionToken) {
@@ -1402,7 +1402,10 @@ export default function RestaurantReceiptsScreen({
     const handler = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
       // Don't intercept if a modal/dropdown is already open and handling it.
-      if ((e.target as HTMLElement)?.closest('[role="dialog"]')) return;
+      // An Element, not a cast: a keydown dispatched on `document` (or any non-Element
+      // target) has no closest(), and the unguarded call threw inside the listener.
+      const target = e.target;
+      if (target instanceof Element && target.closest('[role="dialog"]')) return;
       e.preventDefault();
       e.stopPropagation();
       handleRequestBack();

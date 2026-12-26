@@ -345,8 +345,7 @@ impl QrisPaymentProcessor {
     fn order_id_for(request: &PaymentRequest) -> String {
         let raw = request.idempotency_key.as_deref().unwrap_or_default();
         let sanitised: String = raw
-            .chars()
-            .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+            .matches(|c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_')
             .collect();
         if sanitised.is_empty() {
             return Self::generate_order_id();

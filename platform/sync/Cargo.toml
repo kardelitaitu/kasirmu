@@ -12,6 +12,8 @@ description = "Sync engine: offline queue, HTTP transport, push/pull replication
 workspace = true
 
 [dependencies]
+# PgDaemonStatus/SyncIdleReason derive specta::Type for the generated IPC bindings (pg_sync_status_scoped).
+specta = { workspace = true }
 kasirmu-core = { workspace = true }
 foundation = { workspace = true }
 serde = { workspace = true }

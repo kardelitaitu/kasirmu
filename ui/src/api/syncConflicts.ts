@@ -4,8 +4,24 @@
 // vocabulary mirrors the `severity` CHECK constraint on `sync_conflicts`
 // (`high` | `medium` | `low`) — no second vocabulary may be invented here,
 // or the filter tabs would silently stop matching rows.
+//
+// Specta migration: both doors are collected on the desktop shell
+// (generated/desktop.ts); the tablet registers the same names
+// hand-written with identical bridge DTOs, so the generated calls
+// work on both shells until the tablet files join the registry.
+// Generated calls route through loggedInvoke; the severity/status
+// narrowing is kept as a documented UI-side intersection.
+//
+// Wire truth the hand mirror got wrong: `SyncConflictDto` carries no
+// `tenant_id`, and `resolve_sync_conflict_scoped` returns a boolean
+// (`false` when the row was not open), not a result object.
 
-import { loggedInvoke } from '@/utils/logged-invoke';
+import { commands as desktopCommands } from './generated/desktop';
+import type {
+  ListSyncConflictsArgs_Deserialize,
+  ResolveSyncConflictArgs as GeneratedResolveSyncConflictArgs,
+  SyncConflictDto_Serialize,
+} from './generated/desktop';
 
 /** How urgent a flagged conflict is. Mirrors the SQL CHECK constraint. */
 export type ConflictSeverity = 'high' | 'medium' | 'low';
@@ -13,46 +29,20 @@ export type ConflictSeverity = 'high' | 'medium' | 'low';
 /** Lifecycle of a conflict row. Mirrors the SQL CHECK constraint. */
 export type ConflictStatus = 'open' | 'resolved' | 'dismissed';
 
-/** A flagged divergence between two mutations of the same entity. */
-export interface SyncConflictDto {
-  id: string;
-  tenant_id: string;
-  entity_type: string;
-  entity_id: string;
-  local_terminal_id: string;
-  /** JSON version vector of the stored side. Never parsed here. */
-  local_vector: string;
-  /** JSON version vector of the incoming side. Never parsed here. */
-  remote_vector: string;
-  /** JSON body of the stored side. Never parsed here. */
-  local_payload: string;
-  /** JSON body of the incoming side. Never parsed here. */
-  remote_payload: string;
+/** A flagged divergence between two mutations of the same entity (generated, narrowed). */
+export type SyncConflictDto = Omit<SyncConflictDto_Serialize, 'severity' | 'status'> & {
   severity: ConflictSeverity;
   status: ConflictStatus;
-  resolution: string | null;
-  resolved_by: string | null;
-  resolved_at: string | null;
-  created_at: string;
-}
+};
 
-/** Optional filters for the list call. Omitted means "no filter". */
-///
-/// The `| undefined` union is required, not decorative: this project builds
-/// with `exactOptionalPropertyTypes`, so a caller that computes a filter
-/// conditionally (`cond ? value : undefined`) cannot assign to a plain
-/// optional property.
-export interface ListSyncConflictsArgs {
-  status?: ConflictStatus | undefined;
-  severity?: ConflictSeverity | undefined;
-}
+/** Optional filters for the list call. Omitted means "no filter" (generated, narrowed). */
+export type ListSyncConflictsArgs = Omit<ListSyncConflictsArgs_Deserialize, 'status' | 'severity'> & {
+  status?: ConflictStatus | null | undefined;
+  severity?: ConflictSeverity | null | undefined;
+};
 
-/** Arguments for resolving a conflict. */
-export interface ResolveSyncConflictArgs {
-  id: string;
-  /** The chosen side, or a custom merge payload as text. */
-  resolution: string;
-}
+/** Arguments for resolving a conflict (generated). */
+export type ResolveSyncConflictArgs = GeneratedResolveSyncConflictArgs;
 
 /** Human-readable labels for the severity filter tabs. */
 export const SEVERITY_ORDER: readonly ConflictSeverity[] = ['high', 'medium', 'low'];
@@ -66,23 +56,19 @@ export function asSeverity(value: string | null | undefined): ConflictSeverity {
 }
 
 /** List the current store's conflicts, newest first. */
+// skipcq: JS-0067 -- ES module scope, not the global scope
 export function listSyncConflictsScoped(
   sessionToken: string,
   args: ListSyncConflictsArgs = {},
 ): Promise<SyncConflictDto[]> {
-  return loggedInvoke<SyncConflictDto[]>('list_sync_conflicts_scoped', {
-    sessionToken,
-    args,
-  });
+  return desktopCommands.listSyncConflictsScoped(sessionToken, args as ListSyncConflictsArgs_Deserialize) as Promise<SyncConflictDto[]>;
 }
 
-/** Record a manager's decision on a conflict. */
+/** Record a manager's decision on a conflict. Returns `false` when the row was not open. */
+// skipcq: JS-0067 -- ES module scope, not the global scope
 export function resolveSyncConflictScoped(
   sessionToken: string,
   args: ResolveSyncConflictArgs,
-): Promise<{ id: string; status: string; resolution: string }> {
-  return loggedInvoke<{ id: string; status: string; resolution: string }>(
-    'resolve_sync_conflict_scoped',
-    { sessionToken, args },
-  );
+): Promise<boolean> {
+  return desktopCommands.resolveSyncConflictScoped(sessionToken, args);
 }

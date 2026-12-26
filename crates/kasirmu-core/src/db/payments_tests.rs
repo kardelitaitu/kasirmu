@@ -117,7 +117,7 @@ fn empty_splits_produces_no_payments() {
     let payments = store
         .create_payments(&sale_id, &[], &currency, now)
         .unwrap();
-    assert!(payments.is_empty());
+    assert_eq!(payments, []);
 }
 
 #[test]
@@ -125,7 +125,7 @@ fn list_payments_for_nonexistent_sale() {
     let conn = fresh();
     let store = store(&conn);
     let payments = store.list_payments_for_sale("nonexistent").unwrap();
-    assert!(payments.is_empty());
+    assert_eq!(payments, []);
 }
 
 #[test]
@@ -154,8 +154,8 @@ fn create_single_payment() {
     assert_eq!(payments[0].method, "cash");
     assert_eq!(payments[0].amount.minor_units, 1000);
     assert_eq!(payments[0].amount.currency, currency);
-    assert!(!payments[0].id.is_empty());
-    assert!(!payments[0].created_at.is_empty());
+    assert_ne!(payments[0].id, "");
+    assert_ne!(payments[0].created_at, "");
 }
 
 #[test]
@@ -862,6 +862,6 @@ fn an_idempotency_key_from_another_sale_is_refused() {
     );
 
     // B has no payments, and A's row is untouched.
-    assert!(s.list_payments_for_sale(&sale_b).unwrap().is_empty());
+    assert_eq!(s.list_payments_for_sale(&sale_b).unwrap(), []);
     assert_eq!(s.list_payments_for_sale(&sale_a).unwrap().len(), 1);
 }

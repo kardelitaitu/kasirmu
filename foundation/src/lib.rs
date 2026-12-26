@@ -74,6 +74,7 @@ pub mod audit;
 pub mod audit_security;
 pub mod barcode;
 pub mod cart;
+pub mod config_validator;
 pub mod constants;
 pub mod contact;
 pub mod contracts;
@@ -85,12 +86,17 @@ pub mod enums;
 pub mod errors;
 pub mod events;
 pub mod inventory;
+pub mod kds;
+pub mod lan_passphrase;
 pub mod loyalty;
 pub mod memo;
 pub mod money;
+pub mod offline;
 pub mod percentage;
+pub mod popularity;
 pub mod products_dto;
 pub mod profile;
+pub mod rate_limiter;
 pub mod receipt_code;
 pub mod receipt_format;
 pub mod sales;
@@ -102,6 +108,7 @@ pub mod timezone;
 pub mod topology;
 pub mod topology_model;
 pub mod validation;
+pub mod webp;
 pub mod workspace_type;
 
 pub use barcode::Barcode;
@@ -118,6 +125,10 @@ pub use errors::{ConflictError, NotFoundError, ValidationError};
 pub use inventory::{
     CANONICAL_DEFAULT_LOCATION_UUID, Category, Inventory, InventoryLocation, InventoryShift,
     LocationId, Product, ProductType, StockThreshold, WorkspaceInventoryLocation,
+};
+pub use lan_passphrase::{
+    LAN_PASSPHRASE_MIN_CHARS, LAN_PASSPHRASE_MIN_ENTROPY_BITS, LanPassphraseError,
+    estimate_lan_passphrase_entropy_bits, validate_lan_passphrase,
 };
 pub use loyalty::{
     GiftCard, GiftCardFilter, GiftCardTransaction, GiftCardWithTransactions, IssueGiftCardInput,
@@ -136,3 +147,4 @@ pub use validation::{
     validate_min_length, validate_money_range, validate_non_empty_bounded, validate_not_empty,
     validate_phone, validate_range, validate_regex, validate_sku, validate_string_length,
 };
+pub use webp::{MAX_IMAGE_DIMENSION, is_bounded_webp, is_webp_magic};

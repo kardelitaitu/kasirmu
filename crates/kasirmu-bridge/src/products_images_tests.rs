@@ -73,7 +73,7 @@ fn transcode_png_to_webp_under_caps() {
         "webp too large: {}",
         webp.len()
     );
-    assert!(!webp.is_empty());
+    assert_ne!(webp, [] as [u8; 0]);
 }
 
 #[test]
@@ -175,6 +175,80 @@ async fn ingest_refuses_oversized_file_before_sniffing() {
     let _ = std::fs::remove_file(&big);
 }
 
+/// The source path is caller-controlled: ingest must refuse anything
+/// that is not a regular file BEFORE opening it (opening a FIFO blocks
+/// until a writer appears; reading a device like /dev/zero never
+/// ends), and must refuse an oversize file from its metadata without
+/// reading it — a sparse file far past the cap, made unreadable here
+/// so only a metadata-first check can report the size refusal.
+#[tokio::test]
+async fn ingest_refuses_non_regular_and_sparse_oversize_sources() {
+    let scratch = kasirmu_test_support::ScratchDir::new("kasirmu-bridge-images-bounded");
+    let root = scratch.path().join("media");
+
+    // A directory is not a regular file.
+    let err = ingest_to_store(scratch.path().to_str().unwrap(), &root)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&err, BridgeError::Invalid(m) if m.contains("regular file")),
+        "directory: {err:?}"
+    );
+
+    // A sparse file one byte past the cap, unreadable: the refusal
+    // must come from metadata, before any read is attempted.
+    let sparse = scratch.path().join("sparse.png");
+    {
+        let file = std::fs::File::create(&sparse).unwrap();
+        file.set_len(MAX_INPUT_BYTES + 1).unwrap();
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&sparse, std::fs::Permissions::from_mode(0o000)).unwrap();
+    }
+    let err = ingest_to_store(sparse.to_str().unwrap(), &root)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&err, BridgeError::Invalid(m) if m.contains("exceeds")),
+        "sparse oversize must refuse on size before reading: {err:?}"
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&sparse, std::fs::Permissions::from_mode(0o600));
+    }
+
+    // Device and FIFO sources are refused without opening them; the
+    // timeout proves the FIFO open never blocks the ingest.
+    #[cfg(unix)]
+    {
+        let err = ingest_to_store("/dev/null", &root).await.unwrap_err();
+        assert!(
+            matches!(&err, BridgeError::Invalid(m) if m.contains("regular file")),
+            "device: {err:?}"
+        );
+        let fifo = scratch.path().join("source.fifo");
+        let made = std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .expect("mkfifo available on unix test hosts");
+        assert!(made.success(), "mkfifo fixture");
+        let err = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            ingest_to_store(fifo.to_str().unwrap(), &root),
+        )
+        .await
+        .expect("ingest must not block opening a FIFO")
+        .unwrap_err();
+        assert!(
+            matches!(&err, BridgeError::Invalid(m) if m.contains("regular file")),
+            "fifo: {err:?}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn set_image_refuses_bad_slot_and_without_permission() {
     let bridge = crate::testing::TestBridge::new();
@@ -222,4 +296,195 @@ async fn list_and_clear_images_unknown_product() {
     let update_token = bridge.token_granting(permissions::PRODUCTS_UPDATE).await;
     // Clearing an unassigned slot is refused or a no-op, never a panic.
     let _ = clear_image_scoped(&bridge.ctx(), &update_token, "no-such-product", 1).await;
+}
+
+// ── term15: ingest success/dedupe, set/list/clear, type refusals ────
+
+fn term15_write_source(dir: &std::path::Path, name: &str, bytes: &[u8]) -> String {
+    let path = dir.join(name);
+    std::fs::write(&path, bytes).unwrap();
+    path.to_str().unwrap().to_string()
+}
+
+#[tokio::test]
+async fn term15_ingest_stores_content_addressed_and_dedupes() {
+    let scratch = kasirmu_test_support::ScratchDir::new("kasirmu-bridge-images-term15");
+    let source = term15_write_source(scratch.path(), "source.png", &tiny_png_bytes());
+    let root = scratch.path().join("media");
+
+    let ingested = ingest_to_store(&source, &root).await.unwrap();
+    assert_eq!(ingested.hash16.len(), 16);
+    let stored = root
+        .join("images")
+        .join(format!("{}.webp", ingested.hash16));
+    let bytes = std::fs::read(&stored).unwrap();
+    assert_eq!(bytes.len(), ingested.byte_len);
+    assert!(bytes.starts_with(b"RIFF") && &bytes[8..12] == b"WEBP");
+    assert_eq!(ingested.hash16, sha256_hex16(&bytes));
+
+    // Dedupe hit: the existing file is left alone, byte for byte.
+    std::fs::write(&stored, b"sentinel").unwrap();
+    let again = ingest_to_store(&source, &root).await.unwrap();
+    assert_eq!(again.hash16, ingested.hash16);
+    assert_eq!(again.byte_len, ingested.byte_len);
+    assert_eq!(std::fs::read(&stored).unwrap(), b"sentinel");
+}
+
+#[tokio::test]
+async fn term15_ingest_refuses_directory_and_unwritable_root() {
+    let scratch = kasirmu_test_support::ScratchDir::new("kasirmu-bridge-images-term15-refuse");
+    // A directory is not a readable image file.
+    let err = ingest_to_store(scratch.path().to_str().unwrap(), scratch.path())
+        .await
+        .unwrap_err();
+    assert!(matches!(err, BridgeError::Invalid(_)), "{err:?}");
+    // A media root that is a plain file cannot host images/: Internal.
+    let source = term15_write_source(scratch.path(), "source.png", &tiny_png_bytes());
+    let file_root = scratch.path().join("not-a-dir");
+    std::fs::write(&file_root, b"x").unwrap();
+    let err = ingest_to_store(&source, &file_root).await.unwrap_err();
+    assert!(
+        matches!(&err, BridgeError::Internal(m) if m.contains("creating image store dir")),
+        "{err:?}"
+    );
+}
+
+#[tokio::test]
+async fn term15_set_list_clear_image_round_trip() {
+    let bridge = crate::testing::TestBridge::new();
+    let update = bridge.token_granting(permissions::PRODUCTS_UPDATE).await;
+    let read = bridge.token_granting(permissions::PRODUCTS_READ).await;
+    let ctx = bridge.ctx();
+    {
+        let conn = bridge.db_manager().open_store("store-pin").unwrap();
+        let db = conn.lock().unwrap();
+        db.execute(
+            "INSERT INTO products (id, sku, name, price_minor, currency, product_type, version)
+             VALUES ('prod-term15', 'SKU-15', 'Product 15', 1000, 'IDR', 'retail', 1)",
+            [],
+        )
+        .unwrap();
+    }
+    let scratch = kasirmu_test_support::ScratchDir::new("kasirmu-bridge-images-term15-rt");
+    let source = term15_write_source(scratch.path(), "source.png", &tiny_png_bytes());
+    let root = scratch.path().join("media");
+
+    let hash = set_image_scoped(&ctx, &update, "prod-term15", 1, &source, &root)
+        .await
+        .unwrap();
+    assert_eq!(hash.len(), 16);
+    let images = list_images_scoped(&ctx, &read, "prod-term15")
+        .await
+        .unwrap();
+    assert_eq!(images.len(), 1);
+    assert_eq!(images[0].slot, 1);
+    assert_eq!(images[0].hash, hash);
+
+    // A second slot lists after the first, ordered by slot.
+    let hash2 = set_image_scoped(&ctx, &update, "prod-term15", 2, &source, &root)
+        .await
+        .unwrap();
+    assert_eq!(hash2, hash, "same source dedupes to the same hash");
+    let images = list_images_scoped(&ctx, &read, "prod-term15")
+        .await
+        .unwrap();
+    assert_eq!(images.len(), 2);
+    assert_eq!(images[1].slot, 2);
+
+    // Read-only token cannot clear; the assignment survives the refusal.
+    assert!(matches!(
+        clear_image_scoped(&ctx, &read, "prod-term15", 2).await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+    assert_eq!(
+        list_images_scoped(&ctx, &read, "prod-term15")
+            .await
+            .unwrap()
+            .len(),
+        2
+    );
+
+    clear_image_scoped(&ctx, &update, "prod-term15", 2)
+        .await
+        .unwrap();
+    let images = list_images_scoped(&ctx, &read, "prod-term15")
+        .await
+        .unwrap();
+    assert_eq!(images.len(), 1);
+    assert_eq!(images[0].slot, 1);
+}
+
+#[tokio::test]
+async fn term15_set_image_unknown_product_refuses_without_assignment() {
+    let bridge = crate::testing::TestBridge::new();
+    let update = bridge.token_granting(permissions::PRODUCTS_UPDATE).await;
+    let read = bridge.token_granting(permissions::PRODUCTS_READ).await;
+    let ctx = bridge.ctx();
+    let scratch = kasirmu_test_support::ScratchDir::new("kasirmu-bridge-images-term15-unknown");
+    let source = term15_write_source(scratch.path(), "source.png", &tiny_png_bytes());
+    let root = scratch.path().join("media");
+
+    let err = set_image_scoped(&ctx, &update, "prod-ghost-15", 1, &source, &root)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, BridgeError::Core { .. } | BridgeError::Invalid(_)),
+        "{err:?}"
+    );
+    let images = list_images_scoped(&ctx, &read, "prod-ghost-15")
+        .await
+        .unwrap_or_default();
+    assert!(images.is_empty(), "a refused assignment leaves no rows");
+}
+
+#[test]
+fn term15_sniff_and_transcode_type_and_dimension_refusals() {
+    // RIFF container that is not WebP (a WAV header) is refused.
+    let mut wav = Vec::new();
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&[0u8; 4]);
+    wav.extend_from_slice(b"WAVE");
+    wav.extend_from_slice(&[0u8; 8]);
+    assert!(sniff_format(&wav).is_err());
+    // Exactly at the header floor with unknown magic is refused, and a
+    // JPEG prefix one byte short of the floor is refused as too small.
+    assert!(sniff_format(&[0u8; 12]).is_err());
+    assert!(sniff_format(&[0xFF, 0xD8, 0xFF]).is_err());
+
+    // Height alone over the dimension cap refuses before decode.
+    let img = image::RgbaImage::new(8, MAX_DIMENSION + 1);
+    let mut out = Vec::new();
+    img.write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png)
+        .unwrap();
+    let err = transcode_to_webp(&out).unwrap_err();
+    assert!(
+        matches!(&err, BridgeError::Invalid(m) if m.contains("exceed max")),
+        "{err:?}"
+    );
+
+    // Sniff-valid but undecodable bytes refuse in transcode.
+    let mut fake_png = vec![0x89, 0x50, 0x4E, 0x47];
+    fake_png.extend_from_slice(&[0u8; 64]);
+    assert_eq!(sniff_format(&fake_png), Ok("png"));
+    assert!(matches!(
+        transcode_to_webp(&fake_png).unwrap_err(),
+        BridgeError::Invalid(_)
+    ));
+}
+
+#[test]
+fn term15_transcode_tall_and_webp_inputs() {
+    // Tall input: height is the longest edge and caps at 512.
+    let img = image::RgbaImage::from_pixel(256, 1024, image::Rgba([10, 20, 30, 255]));
+    let mut out = Vec::new();
+    img.write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png)
+        .unwrap();
+    let webp = transcode_to_webp(&out).unwrap();
+    let decoded = image::load_from_memory(&webp).unwrap();
+    assert_eq!(decoded.dimensions(), (128, 512));
+
+    // A WebP input re-transcodes to a valid WebP under the caps.
+    let again = transcode_to_webp(&webp).unwrap();
+    assert!(again.starts_with(b"RIFF") && &again[8..12] == b"WEBP");
+    assert!(again.len() <= SIZE_HARD_REJECT);
 }

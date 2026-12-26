@@ -15,9 +15,9 @@ the specs README it names says the same date.)*
 |---|---|---|
 | [`_active/`](./_active/) | Being worked right now | 12 |
 | [`_backlog/`](./_backlog/) | Recognised, not started | 9 |
-| [`_done/`](./_done/) | Finished; acceptance command passed | 75 |
+| [`_done/`](./_done/) | Finished; acceptance command passed | 76 |
 
-*(Counts re-derived 2026-12-26 with `ls docs/plans/{_active,_backlog,_done}/*.md | wc -l` — active rose 10 → 12 with `plan-january-2027-successor.md` and `plan-security-remediation-0.0.43.md`; the
+*(Counts re-derived 2026-12-26 with `ls docs/plans/{_active,_backlog,_done}/*.md | wc -l` — active rose 10 → 12 with `plan-january-2027-successor.md` and `plan-security-remediation-0.0.43.md`, and done rose 75 → 76 with `done-plan-coverage-completeness.md` (its acceptance command ran and passed 2026-12-26); the
 hand-written numbers this table carried before were stale, which is the drift the table exists to
 prevent. Re-derive rather than restating them.)*
 
@@ -42,7 +42,7 @@ So a plan is **renamed in place**, keeping its token:
 Two consequences worth knowing:
 
 1. **A plan in `_done/` without a `done-` prefix is a bug**, not a variant. It means the rename was
-   skipped or the acceptance never ran. *Checked 2026-12-08 (61 files then; 75 at 2026-12-26): all files in `_done/` carry the
+   skipped or the acceptance never ran. *Checked 2026-12-08 (61 files then; 76 at 2026-12-26): all files in `_done/` carry the
    prefix, so there are zero live violations of this rule.*
 2. **The token is what exempts a plan from `check-dead-refs.py`** — a plan is allowed to name files
    that do not exist yet, because a plan names what it *intends* to create. Renaming a plan to

@@ -1,10 +1,11 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { screen, waitFor, fireEvent } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { renderWithFluentSync } from '@/__tests__/test-utils/render';
 import { ToastProvider } from '@/components/Toast';
 import promotionsFtl from '@/locales/promotions.ftl?raw';
 import sharedFtl from '@/locales/shared.ftl?raw';
+import subscriptionFtl from '@/locales/subscription.ftl?raw';
 import PromotionManagementScreen from '@/features/promotions/PromotionManagementScreen';
 
 // ── Mocks ────────────────────────────────────────────────────────────
@@ -23,6 +24,13 @@ vi.mock('@/api/promotions', () => ({
 
 vi.mock('@/contexts/WorkspaceContext', () => ({
   useWorkspace: () => ({ sessionToken: 'tok-1', activeWorkspace: null, logout: vi.fn() }),
+}));
+
+// The §B administrative gate is read through a hoisted flag: the suite never
+// mocked the context, so the locked branch was unreachable.
+const { adminGate } = vi.hoisted(() => ({ adminGate: { locked: false } }));
+vi.mock('@/contexts/SubscriptionContext', () => ({
+  useAdminGate: () => ({ locked: adminGate.locked, state: 'active' }),
 }));
 
 // ── Helpers ───────────────────────────────────────────────────────────
@@ -50,7 +58,7 @@ function makePromo(overrides: Record<string, unknown> = {}) {
 }
 
 function renderScreen() {
-  return renderWithFluentSync(<ToastProvider><PromotionManagementScreen /></ToastProvider>, promotionsFtl, sharedFtl);
+  return renderWithFluentSync(<ToastProvider><PromotionManagementScreen /></ToastProvider>, promotionsFtl, sharedFtl, subscriptionFtl);
 }
 
 // ── Tests ─────────────────────────────────────────────────────────────
@@ -566,3 +574,164 @@ describe('PromotionManagementScreen — fixed-amount money in the store currency
   });
 });
 
+
+
+// ── Coverage ceiling, measured (2026-12-26) ──────────────────────────
+// PromotionManagementScreen.tsx is at 149/152 statements, 48/48 functions and
+// 117/137 branches over this file. The three statements left cannot be reached
+// from the UI:
+//   :218-219  handleSave's entry guards — the Save button is disabled on the
+//             same two predicates (blank name, invalid value), so React never
+//             delivers the click.
+//   :253      confirmDelete's !deleteTarget guard — the Delete button it is
+//             bound to only renders inside (deleteExit.shouldRender && deleteTarget).
+// ─────────────────────────────────────────────────────────────────────
+// ── The write half, the buy-x-get-y form and the gate ────────────────
+describe('PromotionManagementScreen — edits, deletes, toggles and the gate', () => {
+  beforeEach(() => {
+    adminGate.locked = false;
+    mockListPromotions.mockReset();
+    mockCreatePromotion.mockReset();
+    mockUpdatePromotion.mockReset();
+    mockDeletePromotion.mockReset();
+  });
+  afterEach(() => { adminGate.locked = false; });
+
+  async function openWith(promos: unknown[]) {
+    mockListPromotions.mockResolvedValue(promos);
+    renderScreen();
+    await waitFor(() => expect(screen.getByText('Promotions')).toBeTruthy());
+    await waitFor(() => expect(mockListPromotions).toHaveBeenCalled());
+    return mockListPromotions;
+  }
+
+  it('locks the whole screen behind the §B administrative gate', () => {
+    adminGate.locked = true;
+    renderScreen();
+
+    expect(screen.getByText('Administrative features locked')).toBeInTheDocument();
+    expect(screen.queryByText('Add Promotion')).toBeNull();
+    expect(mockListPromotions).not.toHaveBeenCalled();
+  });
+
+  it('saves an edit through updatePromotion and then re-reads the list', async () => {
+    const list = await openWith([makePromo({ id: 'p-9', name: 'Summer Sale' })]);
+    mockUpdatePromotion.mockResolvedValue(undefined);
+    list.mockResolvedValue([makePromo({ id: 'p-9', name: 'Autumn Sale' })]);
+
+    await userEvent.click(screen.getByRole('button', { name: 'Edit Summer Sale' }));
+    const name = await screen.findByLabelText('Name');
+    await userEvent.clear(name);
+    await userEvent.type(name, 'Autumn Sale');
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }));
+
+    await waitFor(() => expect(mockUpdatePromotion).toHaveBeenCalledTimes(1));
+    const [token, saved] = mockUpdatePromotion.mock.calls[0] as [string, Record<string, unknown>];
+    expect(token).toBe('tok-1');
+    expect(saved['id']).toBe('p-9');
+    expect(saved['name']).toBe('Autumn Sale');
+    await waitFor(() => expect(screen.getByText('Autumn Sale')).toBeInTheDocument());
+    expect(mockCreatePromotion).not.toHaveBeenCalled();
+  });
+
+  it('reports a refused save and keeps the modal open', async () => {
+    await openWith([makePromo({ id: 'p-1', name: 'Summer Sale' })]);
+    mockUpdatePromotion.mockRejectedValue('PROMO_NAME_TAKEN');
+
+    await userEvent.click(screen.getByRole('button', { name: 'Edit Summer Sale' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Save' }));
+
+    expect(await screen.findByText('Failed to save promotion')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Save' })).toBeInTheDocument();
+  });
+
+  it('deletes the promotion it asked about and re-reads the list', async () => {
+    const list = await openWith([makePromo({ id: 'p-1', name: 'Summer Sale' })]);
+    mockDeletePromotion.mockResolvedValue(undefined);
+    list.mockResolvedValue([]);
+
+    await userEvent.click(screen.getByRole('button', { name: 'Delete Summer Sale' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Delete' }));
+
+    await waitFor(() => expect(mockDeletePromotion).toHaveBeenCalledWith('tok-1', 'p-1'));
+    await waitFor(() => expect(screen.getByText('No promotions yet.')).toBeInTheDocument());
+  });
+
+  it('reports a refused delete and keeps the row', async () => {
+    await openWith([makePromo({ id: 'p-1', name: 'Summer Sale' })]);
+    mockDeletePromotion.mockRejectedValue(new Error('locked row'));
+
+    await userEvent.click(screen.getByRole('button', { name: 'Delete Summer Sale' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Delete' }));
+
+    expect(await screen.findByText('Failed to delete promotion')).toBeInTheDocument();
+    expect(screen.getByText('Summer Sale')).toBeInTheDocument();
+  });
+
+  it('reports a refused toggle and leaves the checkbox as it was', async () => {
+    await openWith([makePromo({ id: 'p-1', name: 'Summer Sale', active: true })]);
+    mockUpdatePromotion.mockRejectedValue(new Error('nope'));
+
+    // The aria-label sits on the wrapping <label>, not the input, so the
+    // checkbox is reached by role (it is the only one in the list view).
+    await userEvent.click(screen.getByRole('checkbox'));
+
+    expect(await screen.findByText('Failed to toggle promotion')).toBeInTheDocument();
+    expect((screen.getByRole('checkbox') as HTMLInputElement).checked).toBe(true);
+  });
+
+  it('saves every buy-x-get-y field, refusing fractional quantities', async () => {
+    await openWith([]);
+    mockCreatePromotion.mockResolvedValue(undefined);
+
+    await userEvent.click(screen.getByText('Add Promotion'));
+    const name = await screen.findByLabelText('Name');
+    await userEvent.type(name, 'Buy 2 Get 1');
+    await userEvent.selectOptions(screen.getByLabelText('Type'), 'buy_x_get_y');
+
+    const minQty = screen.getByLabelText('Min Qty');
+    await userEvent.type(minQty, '2');
+    // A fractional quantity is ignored outright, not truncated.
+    fireEvent.change(minQty, { target: { value: '2.5' } });
+    expect(minQty).toHaveValue(2);
+    await userEvent.type(screen.getByLabelText('Trigger SKU'), 'COFFEE');
+    await userEvent.type(screen.getByLabelText('Reward SKU'), 'TEA');
+    await userEvent.type(screen.getByLabelText('Reward Qty'), '1');
+    fireEvent.change(screen.getByLabelText('Reward Qty'), { target: { value: '1.5' } });
+    expect(screen.getByLabelText('Reward Qty')).toHaveValue(1);
+    fireEvent.change(screen.getByLabelText('Starts At'), { target: { value: '2026-03-01T09:30' } });
+    fireEvent.change(screen.getByLabelText('Ends At'), { target: { value: '2026-03-31T18:00' } });
+    await userEvent.type(screen.getByLabelText('Category'), 'cat-7');
+
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }));
+
+    await waitFor(() => expect(mockCreatePromotion).toHaveBeenCalledTimes(1));
+    const [, args] = mockCreatePromotion.mock.calls[0] as [string, Record<string, unknown>];
+    expect(args).toMatchObject({
+      name: 'Buy 2 Get 1',
+      promo_type: 'buy_x_get_y',
+      min_qty: 2,
+      trigger_sku: 'COFFEE',
+      reward_sku: 'TEA',
+      reward_qty: 1,
+      category_id: 'cat-7',
+    });
+    // The datetime-local inputs are stored as ISO instants, not as their local text.
+    expect(args['starts_at']).toBe(new Date('2026-03-01T09:30').toISOString());
+    expect(args['ends_at']).toBe(new Date('2026-03-31T18:00').toISOString());
+  });
+
+  it('shows an unreadable date raw and seeds the editor from its text', async () => {
+    await openWith([makePromo({ id: 'p-1', name: 'Broken Date', starts_at: 'not-a-date', ends_at: null })]);
+
+    // The list prints the stored string rather than an Invalid Date.
+    expect(screen.getByText('not-a-date')).toBeInTheDocument();
+    expect(screen.getAllByText('\u2014').length).toBeGreaterThan(0);
+
+    await userEvent.click(screen.getByRole('button', { name: 'Edit Broken Date' }));
+    const startsAt = await screen.findByLabelText('Starts At') as HTMLInputElement;
+    // toDatetimeLocalValue returns the first 16 characters for an unparsable
+    // stamp, but a datetime-local input refuses the text and normalizes to ''.
+    expect(startsAt.value).toBe('');
+  });
+});

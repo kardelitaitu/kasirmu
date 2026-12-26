@@ -97,9 +97,9 @@ async fn whitespace_only_token_is_rejected() {
 async fn create_token_default_expiry_works() {
     // None expiry should default to 24 hours and produce a valid token.
     let resp = create_token("default-exp", None, Some("default"), None).unwrap();
-    assert!(!resp.token.is_empty());
-    assert!(!resp.expires_at.is_empty());
-    assert!(!resp.token_id.is_empty());
+    assert_ne!(resp.token, "");
+    assert_ne!(resp.expires_at, "");
+    assert_ne!(resp.token_id, "");
     let claims = validate_token(&resp.token).await.unwrap();
     assert_eq!(claims.sub, "default-exp");
 }
@@ -109,7 +109,7 @@ fn token_id_is_uuid_v4_format() {
     let resp = create_token("uuid-test", Some(1), Some("default"), None).unwrap();
     assert_eq!(resp.token_id.len(), 36, "UUID v4 should be 36 chars");
     assert_eq!(
-        resp.token_id.chars().filter(|c| *c == '-').count(),
+        resp.token_id.matches('-').count(),
         4,
         "UUID should have 4 hyphens"
     );
@@ -140,8 +140,8 @@ fn expires_at_is_valid_rfc3339() {
 async fn claims_have_non_empty_fields() {
     let resp = create_token("fields", Some(1), Some("default"), None).unwrap();
     let claims = validate_token(&resp.token).await.unwrap();
-    assert!(!claims.sub.is_empty());
-    assert!(!claims.jti.is_empty());
+    assert_ne!(claims.sub, "");
+    assert_ne!(claims.jti, "");
     assert!(claims.exp > 0);
     assert!(claims.iat > 0);
 }
@@ -179,9 +179,9 @@ fn token_with_zero_hour_expiry_is_well_formed() {
     // 0-hour expiry: token may or may not be valid depending on
     // clock precision, but it should always be structurally correct.
     let resp = create_token("zero", Some(0), Some("default"), None).unwrap();
-    assert!(!resp.token.is_empty());
-    assert!(!resp.token_id.is_empty());
-    assert!(!resp.expires_at.is_empty());
+    assert_ne!(resp.token, "");
+    assert_ne!(resp.token_id, "");
+    assert_ne!(resp.expires_at, "");
 }
 
 // ── Per-state secret resolution (desktop local API) ─────────────────

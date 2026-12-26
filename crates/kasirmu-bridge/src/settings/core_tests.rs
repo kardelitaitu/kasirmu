@@ -2,7 +2,7 @@
 //!
 //! `currency.thousands_separator` is a stored setting with working accessors in core
 //! (`crates/kasirmu-core/src/settings.rs:659`) that the printer has honoured since D6
-//! through `ReceiptConfig.grouping` (`kasirmu-hal/src/drivers/receipt.rs:193`). Nothing
+//! through `ReceiptConfig.grouping` (`kasirmu-hal/src/drivers/receipt.rs:236`). Nothing
 //! exposed it to the front end, so the only formatter a customer-facing screen could call
 //! (`formatMoney`, grouped by locale) could not agree with the paper.
 //!

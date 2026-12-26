@@ -140,9 +140,12 @@ export const openProductImagesScoped = async (
  * call site with isTabletShell(), which is what makes the site read as guarded
  * to verify-scoped-reads.py. This function does NOT branch; it is one door.
  */
-export const openProductImagesOnTablet = async (sku: string): Promise<boolean> => {
+export const openProductImagesOnTablet = async (
+  sessionToken: string,
+  sku: string,
+): Promise<boolean> => {
   try {
-    await tabletCommands.openProductImages(sku);
+    await tabletCommands.openProductImages(sessionToken, sku);
     return true;
   } catch (err) {
     console.warn('open_product_images unavailable, using window.open fallback', err);

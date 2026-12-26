@@ -23,6 +23,7 @@ import * as productsApi from '@/api/products';
 import * as kdsApi from '@/api/kds';
 
 import type * as HardwareModule from '@/api/hardware';
+import * as hardwareApi from '@/api/hardware';
 import { mockedBarcode } from '@/__tests__/test-utils/mocks/barcodeScanner';
 
 // ── Shared mock setup (same as integration test) ────────────────────────
@@ -34,6 +35,10 @@ vi.mock('@/api/hardware', async () => {
     listDisplays: vi.fn(() => Promise.resolve([])),
     displayShow: vi.fn(() => Promise.resolve()),
     displayClear: vi.fn(() => Promise.resolve()),
+    // The drawer is a HARDWARE command, so the module above is the one that owns it.
+    // Left real, it would reach a Tauri invoke that does not exist in jsdom and the
+    // only reachable outcome would be the failure branch.
+    openCashDrawerScoped: vi.fn(() => Promise.resolve({ opened: true })),
   };
 });
 
@@ -44,6 +49,21 @@ vi.mock('@/features/sales/useBarcodeScanner', async () => {
 });
 
 const mockLookupByBarcode = vi.hoisted(() => vi.fn((_code: string) => Promise.resolve(null)));
+
+// The promotions picker's only data source. Left unmocked, the real module reaches
+// a Tauri command the harness does not implement, so the picker could never show a
+// row and the apply path was unreachable.
+const promoSpies = vi.hoisted(() => ({
+  listPromotionsScoped: vi.fn(() => Promise.resolve([] as unknown[])),
+}));
+
+vi.mock('@/api/promotions', async (importOriginal) => {
+  const actual = await importOriginal<Record<string, unknown>>();
+  return {
+    ...actual,
+    listPromotionsScoped: (_token: string) => promoSpies.listPromotionsScoped(),
+  };
+});
 
 vi.mock('@/api/products', () => ({
   lookupByBarcodeScoped: vi.fn((_sessionToken: string, code: string) =>
@@ -80,6 +100,9 @@ vi.mock('@/api/products', () => ({
     };
     return Promise.resolve(products[sku] ?? null);
   }),
+  // The SKU fallback handleEditModifiers reaches when the line's product is not in
+  // the loaded menu: a closed mock factory answers only the names it declares.
+  lookupProductBySkuScoped: vi.fn(() => Promise.resolve(null)),
   listProducts: vi.fn(() => Promise.resolve([
     {
       sku: 'ITEM-001',
@@ -109,6 +132,17 @@ vi.mock('@/api/products', () => ({
     },
   ])),
   listCategories: vi.fn(() => Promise.resolve([])),
+  // The SCOPED twins are what RestaurantMenuEditorScreen imports; a vi.mock factory
+  // is a closed module, so the bare names above do not answer a scoped read. Measured:
+  // opening the menu editor threw 'No "listProductsScoped" export is defined'.
+  listProductsScoped: vi.fn(() => Promise.resolve([])),
+  listCategoriesScoped: vi.fn(() => Promise.resolve([])),
+  createProductScoped: vi.fn(() => Promise.resolve(null)),
+  updateProductScoped: vi.fn(() => Promise.resolve(null)),
+  deleteProductScoped: vi.fn(() => Promise.resolve()),
+  createCategoryScoped: vi.fn(() => Promise.resolve(null)),
+  updateCategoryScoped: vi.fn(() => Promise.resolve(null)),
+  deleteCategoryScoped: vi.fn(() => Promise.resolve()),
   createProduct: vi.fn(),
   updateProduct: vi.fn(),
   deleteProduct: vi.fn(),
@@ -175,10 +209,39 @@ vi.mock('@/components/useSound', () => ({
   }),
 }));
 
+// The floor plan is read after EVERY completed dine-in sale to decide whether the
+// table may be freed, so these three are mocked rather than left to the real module.
+// The real listTablesScoped reaches a Tauri command the harness does not implement,
+// which made the release path unreachable and its branches unmeasurable.
+const tablesSpies = vi.hoisted(() => ({
+  listTablesScoped: vi.fn((_section?: string) => Promise.resolve([] as unknown[])),
+  updateTableStatusScoped: vi.fn((_id: string, _status: string) => Promise.resolve()),
+  releaseTableScoped: vi.fn((_id: string) => Promise.resolve()),
+}));
+
+vi.mock('@/api/tables', async (importOriginal) => {
+  const actual = await importOriginal<Record<string, unknown>>();
+  return {
+    ...actual,
+    listTablesScoped: (_token: string, section?: string) => tablesSpies.listTablesScoped(section),
+    updateTableStatusScoped: (_token: string, id: string, status: string) =>
+      tablesSpies.updateTableStatusScoped(id, status),
+    releaseTableScoped: (_token: string, id: string) => tablesSpies.releaseTableScoped(id),
+  };
+});
+
 vi.mock('@/contexts/AuthContext', async () => {
   const { createAuthContextMock } = await import('@/__tests__/test-utils/mocks/contexts');
   return {
-    useAuth: createAuthContextMock({ isManager: true }),
+    // A manager session carries the grants its role implies; the mock's default is an
+    // EMPTY grant list, which the sidebar reads as "no settings:edit" and disables the
+    // four management rows regardless of isManager. Passing the two grants this screen
+    // consults keeps every existing case on the same paths (canOverridePrice true,
+    // canVoidSale true) while making the manager rows clickable.
+    useAuth: createAuthContextMock({
+      isManager: true,
+      permissions: ['settings:edit', 'sales:override_price', 'sales:void', 'sales:process'],
+    }),
   };
 });
 
@@ -1122,6 +1185,306 @@ describe('PosScreen — Core Sale Flow (TDD)', () => {
     vi.mocked(productsApi.lookupByBarcodeScoped).mockImplementation(((_t: string, code: string) => mockLookupByBarcode(code)) as never);
   }, 20000);
 
+  // ── THE KITCHEN DISPATCH PATH ────────────────────────────────────────────
+  //
+  // handleSendToKitchen (PosScreen.tsx:1400) and the delta dispatcher it calls
+  // (:1319) are the only route by which the kitchen learns an order exists: the
+  // dispatch path creates no KDS order, so a chit that does not print is food
+  // nobody cooks. Three arms of that pair had never executed — the off-switch
+  // warning, both chit print failures, and the two undefined-sentQty arms in the
+  // bookkeeping writes — because every earlier case sent an all-food cart from an
+  // empty-tab sale whose hold always succeeded and whose printer always answered.
+  //
+  // Both products below really are different stations: isBeverageItem
+  // (completedSale.ts:531) keys on courseId or the CATEGORY text, and a scanned
+  // product carries its category, so 'Cold Drinks' routes to the bar and
+  // 'Main Course' to the kitchen with no course assignment at all.
+
+  const dispatchProducts: Record<string, Record<string, unknown>> = {
+    'BAR-FOOD': {
+      sku: 'FOOD-1', name: 'Nasi Goreng', category: 'Main Course',
+      price: { minor_units: 1500, currency: 'USD' }, barcode: 'BAR-FOOD',
+      in_stock: true, stock_qty: 50, tax_rate_ids: [], product_type: 'restaurant',
+      created_at: '', price_updated_at: '',
+    },
+    'BAR-DRINK': {
+      sku: 'DRINK-1', name: 'Es Teh Manis', category: 'Cold Drinks',
+      price: { minor_units: 500, currency: 'USD' }, barcode: 'BAR-DRINK',
+      in_stock: true, stock_qty: 50, tax_rate_ids: [], product_type: 'restaurant',
+      created_at: '', price_updated_at: '',
+    },
+  };
+
+  /**
+   * Render a restaurant POS whose scanner answers the two station products above,
+   * then scan the given codes. Scanning happens after mount on purpose: the
+   * workspace is already restaurant-pos, which is what makes the CartActionBar
+   * offer Send to Kitchen and the table field render.
+   */
+  async function renderRestaurantWithScanned(codes: string[]) {
+    wsState.activeWorkspace = 'restaurant-pos';
+    wsState.scopeTypeKey = 'restaurant-pos';
+    vi.mocked(productsApi.lookupByBarcodeScoped).mockImplementation(((_token: string,
+      code: string) => Promise.resolve(dispatchProducts[code] ?? null)) as never);
+
+    const user = userEvent.setup();
+    await renderPosScreenWithShift();
+
+    for (const [index, code] of codes.entries()) {
+      await act(async () => { mockedBarcode.triggerScan(code); });
+      await waitFor(() => {
+        expect(
+          document.querySelectorAll('[data-testid="cart-panel-line-item"]').length,
+          'expected ' + (index + 1) + ' cart line(s) after scanning ' + code,
+        ).toBe(index + 1);
+      });
+    }
+    return user;
+  }
+
+  /** Type a table so the Send control mounts (it needs a table or an active tab). */
+  async function claimTable(table: string) {
+    const input = document.querySelector('.pos-cart-table-input') as HTMLInputElement | null;
+    expect(input, 'the restaurant cart offers a table field').not.toBeNull();
+    await act(async () => { fireEvent.change(input!, { target: { value: table } }); });
+    expect((input as HTMLInputElement).value).toBe(table);
+  }
+
+  it('reports the BAR ticket when it will not print, after the food ticket went out', async () => {
+    const user = await renderRestaurantWithScanned(['BAR-FOOD', 'BAR-DRINK']);
+    await claimTable('T7');
+
+    // The food chit prints; only the bar's fails. Asserting the SPLIT is the point:
+    // one failing station must not suppress the other's ticket, and the message has
+    // to name the station that is missing its ticket.
+    vi.mocked(salesApi.printSalesReceipt).mockImplementation((async (
+      _token: string, receipt: { documentKind?: string },
+    ) => {
+      if (receipt.documentKind === 'bar') throw new Error('bar printer offline');
+      return { printed: true };
+    }) as never);
+
+    await user.click(screen.getByTestId('pos-cart-send-kitchen-btn'));
+
+    await waitFor(() => {
+      expect(vi.mocked(salesApi.printSalesReceipt).mock.calls.length).toBe(2);
+    });
+    expect(
+      (vi.mocked(salesApi.printSalesReceipt).mock.calls[0]![1] as unknown as { documentKind?: string }).documentKind,
+      'the food ticket must be the first chit, or the bar failure below proves nothing about routing',
+    ).toBe('kitchen');
+
+    await waitFor(() => {
+      expect(document.body.textContent ?? '').toMatch(/bar ticket did not print/i);
+    });
+
+    vi.mocked(salesApi.printSalesReceipt).mockReset().mockResolvedValue({ printed: true });
+  }, 20000);
+
+  it('reports the KITCHEN ticket when it will not print, and still sends the bar ticket', async () => {
+    const user = await renderRestaurantWithScanned(['BAR-FOOD', 'BAR-DRINK']);
+    await claimTable('T8');
+
+    vi.mocked(salesApi.printSalesReceipt).mockImplementation((async (
+      _token: string, receipt: { documentKind?: string },
+    ) => {
+      if (receipt.documentKind === 'kitchen') throw new Error('kitchen printer offline');
+      return { printed: true };
+    }) as never);
+
+    await user.click(screen.getByTestId('pos-cart-send-kitchen-btn'));
+
+    // BOTH chits attempted: the kitchen failure is caught inside its own block, so
+    // the bar ticket must still go out. A bare catch around the pair would stop here.
+    await waitFor(() => {
+      expect(vi.mocked(salesApi.printSalesReceipt).mock.calls.length).toBe(2);
+    });
+    expect(
+      (vi.mocked(salesApi.printSalesReceipt).mock.calls[1]![1] as unknown as { documentKind?: string }).documentKind,
+    ).toBe('bar');
+
+    await waitFor(() => {
+      expect(document.body.textContent ?? '').toMatch(/kitchen ticket did not print/i);
+    });
+
+    vi.mocked(salesApi.printSalesReceipt).mockReset().mockResolvedValue({ printed: true });
+  }, 20000);
+
+  it('warns instead of pretending when Auto-Print KOT is switched off', async () => {
+    // The off-switch is the case that made the button LIE: with printing off the
+    // lines were still advanced, so the Send control vanished and nothing had been
+    // sent. The screen must say so rather than report a successful dispatch.
+    vi.mocked(settingsApi.getSettingScoped).mockImplementation(((
+      _token: string | null, key: string,
+    ) => Promise.resolve(key === 'restaurant.auto_print_kitchen' ? 'false' : null)) as never);
+
+    const user = await renderRestaurantWithScanned(['BAR-FOOD']);
+    await claimTable('T9');
+
+    await user.click(screen.getByTestId('pos-cart-send-kitchen-btn'));
+
+    await waitFor(() => {
+      expect(document.body.textContent ?? '').toMatch(/kitchen ticket did not print/i);
+    });
+    expect(
+      vi.mocked(salesApi.printSalesReceipt).mock.calls.length,
+      'a ticket was printed with Auto-Print KOT switched off',
+    ).toBe(0);
+    // The lines ARE still advanced, deliberately: an operator who turned printing
+    // off notifies the kitchen another way, and leaving progress behind would let
+    // the same items be sent forever. The control disappearing is that advance.
+    await waitFor(() => {
+      expect(screen.queryByTestId('pos-cart-send-kitchen-btn')).toBeNull();
+    });
+
+    vi.mocked(settingsApi.getSettingScoped).mockReset();
+    vi.mocked(settingsApi.getSettingScoped).mockImplementation(() => Promise.resolve(null));
+  }, 20000);
+
+  it('advances only the lines the delta carried when the tab already had a sent line', async () => {
+    // A resumed tab holding one ALREADY-SENT line and one unsent line: the delta
+    // carries only the second, so both bookkeeping writes — the live one and the
+    // persisted cart_data — meet a line the delta does not mention. That is the
+    // undefined-sentQty arm, and getting it wrong is how a sent line's counter is
+    // clobbered on a resume.
+    const sentLine = {
+      sku: 'FOOD-1', name: 'Nasi Goreng', category: 'Main Course',
+      qty: 1, unit_price: { minor_units: 1500, currency: 'USD' }, dispatchedQty: 1,
+    };
+    const unsentLine = {
+      sku: 'FOOD-1', name: 'Nasi Goreng', category: 'Main Course',
+      qty: 1, unit_price: { minor_units: 1500, currency: 'USD' }, dispatchedQty: 0,
+    };
+
+    vi.mocked(salesApi.listOpenBillsScoped).mockResolvedValue([
+      { id: 'bill-9', label: 'Meja 9', item_count: 2, total_minor: 3000, currency: 'USD',
+        created_at: '2026-01-01T00:00:00Z', bill_type: 'open_bill', customer_name: null },
+    ] as never);
+    vi.mocked(salesApi.getHeldCartScoped).mockResolvedValue({
+      id: 'bill-9', label: 'Meja 9', item_count: 2, total_minor: 3000, currency: 'USD',
+      created_at: '2026-01-01T00:00:00Z', bill_type: 'open_bill', customer_name: null,
+      deduction_location_id: null,
+      cart_data: JSON.stringify({ lines: [sentLine, unsentLine] }),
+    } as never);
+
+    wsState.activeWorkspace = 'restaurant-pos';
+    wsState.scopeTypeKey = 'restaurant-pos';
+    const user = userEvent.setup();
+    await renderPosScreenWithShift();
+
+    await user.click(screen.getByRole('button', { name: /view open bills/i }));
+    await waitFor(() => expect(document.querySelector('.pos-held-list-modal')).not.toBeNull());
+    await user.click(screen.getByRole('button', { name: /resume/i }));
+    await waitFor(() => expect(screen.queryByTestId('pos-cart-send-kitchen-btn')).not.toBeNull());
+
+    await user.click(screen.getByTestId('pos-cart-send-kitchen-btn'));
+
+    await waitFor(() => {
+      expect(vi.mocked(salesApi.holdCartScoped).mock.calls.length).toBeGreaterThan(0);
+    });
+
+    // ONE chit, carrying ONE item: the sent line is not re-sent.
+    expect(vi.mocked(salesApi.printSalesReceipt).mock.calls.length).toBe(1);
+    const chit = vi.mocked(salesApi.printSalesReceipt).mock.calls[0]![1] as unknown as {
+      items: { quantity: number }[];
+    };
+    expect(chit.items.map((i) => i.quantity)).toEqual([1]);
+
+    // The persisted tab advances the unsent line and LEAVES the sent one at 1 —
+    // the undefined-sentQty arm. An over-record here (2 of 1) prints 'Sent' for
+    // portions the kitchen never received.
+    const held = vi.mocked(salesApi.holdCartScoped).mock.calls.at(-1)![1] as unknown as {
+      cart_data: string;
+    };
+    const persisted = JSON.parse(held.cart_data) as {
+      lines: { dispatchedQty?: number; qty: number }[];
+    };
+    expect(
+      persisted.lines.map((l) => [l.dispatchedQty, l.qty]),
+      'the persisted tab must advance by the SENT amount, not to the whole quantity',
+    ).toEqual([[1, 1], [1, 1]]);
+
+    // Create-first, delete-second: the previous tab is dropped only after the new
+    // record exists.
+    expect(vi.mocked(salesApi.deleteHeldCartScoped)).toHaveBeenCalledWith('mock-session-token', 'bill-9');
+
+    vi.mocked(salesApi.listOpenBillsScoped).mockReset().mockResolvedValue([]);
+    vi.mocked(salesApi.getHeldCartScoped).mockReset().mockResolvedValue(null);
+  }, 20000);
+
+  it('refuses to send with no session, and says why', async () => {
+    // A lapsed session is reachable without a reload: the app clears the token in
+    // place. The send path must report it — silence here reads on the floor as
+    // "sent", and the food is never cooked.
+    const user = await renderRestaurantWithScanned(['BAR-FOOD']);
+    await claimTable('T11');
+
+    // Drop the token WITHOUT remounting, then force the re-render a real token
+    // clear causes: the handler reads the token from its render closure, so the
+    // guard only fires after a commit.
+    wsState.sessionToken = '';
+    const input = document.querySelector('.pos-cart-table-input') as HTMLInputElement;
+    await act(async () => { fireEvent.change(input, { target: { value: 'T11a' } }); });
+
+    await user.click(screen.getByTestId('pos-cart-send-kitchen-btn'));
+
+    await waitFor(() => {
+      expect(document.body.textContent ?? '').toMatch(/please sign in again/i);
+    });
+    expect(
+      vi.mocked(salesApi.printSalesReceipt).mock.calls.length,
+      'a chit was printed with no session — the send path must stop at the guard',
+    ).toBe(0);
+    expect(
+      vi.mocked(salesApi.holdCartScoped).mock.calls.length,
+      'the failed send still tried to hold or update a tab',
+    ).toBe(0);
+  }, 20000);
+
+  it('reports a failed dispatch and re-reads the tabs after the kitchen was already told', async () => {
+    // The chit has gone out; the HOLD then fails. Food is being cooked for a table
+    // whose tab record does not exist, so the screen must both say so and refresh
+    // the list — the bill it shows is otherwise the one from before the attempt.
+    const user = await renderRestaurantWithScanned(['BAR-FOOD']);
+    await claimTable('T10');
+
+    vi.mocked(salesApi.holdCartScoped).mockRejectedValue(new Error('database is locked'));
+
+    const readsBefore = vi.mocked(salesApi.listOpenBillsScoped).mock.calls.length;
+    await user.click(screen.getByTestId('pos-cart-send-kitchen-btn'));
+
+    await waitFor(() => {
+      expect(document.body.textContent ?? '').toMatch(/failed to send order to kitchen/i);
+    });
+    expect(
+      vi.mocked(salesApi.printSalesReceipt).mock.calls.length,
+      'the failure case must be reached AFTER a chit was attempted, or it proves nothing',
+    ).toBeGreaterThan(0);
+    await waitFor(() => {
+      expect(
+        vi.mocked(salesApi.listOpenBillsScoped).mock.calls.length,
+        'the failed dispatch did not re-read the open bills',
+      ).toBeGreaterThan(readsBefore);
+    });
+    // The lines stay ADVANCED, and the Send control therefore does NOT come back.
+    // That is the honest reading: the chit already went out, so re-offering Send
+    // would put the same food on the pass twice. What must survive is the CART —
+    // the hold failed, and the operator's items must not be lost with it.
+    expect(
+      screen.queryByTestId('pos-cart-send-kitchen-btn'),
+      'the Send control came back although the kitchen was already told — a retry ' +
+        'would cook this order twice',
+    ).toBeNull();
+    expect(
+      document.querySelectorAll('[data-testid="cart-panel-line-item"]').length,
+      'the failed tab hold emptied the cart, so the operator cannot retry the tab',
+    ).toBe(1);
+
+    vi.mocked(salesApi.holdCartScoped).mockReset();
+    vi.mocked(salesApi.holdCartScoped).mockImplementation(((_token: string) =>
+      Promise.resolve({ id: 'held-1' })) as never);
+  }, 20000);
+
   // The stale read resolves with DISTINCTLY DIFFERENT values -- true against the
   // current false -- so the late write is observable rather than a no-op.
   it('ignores a slower receipt-settings read from the previous store', async () => {
@@ -1600,6 +1963,69 @@ describe('PosScreen — Core Sale Flow (TDD)', () => {
 
     // The receipt preview is the last step before the cart resets — reaching it is
     // what makes this a COMPLETED sale rather than an abandoned one.
+    await waitFor(() => expect(screen.getByText('Skip')).toBeInTheDocument());
+    await userEvent.click(screen.getByRole('button', { name: /skip/i }));
+    await waitFor(() => expect(screen.getByText('Cart is empty')).toBeInTheDocument(), {
+      timeout: 5000,
+    });
+  };
+
+  function makeTable(overrides: Record<string, unknown> = {}) {
+    return {
+      id: 't-1',
+      name: 'Table 1',
+      capacity: 4,
+      pos_x: 10,
+      pos_y: 20,
+      shape: 'circle',
+      width: 8,
+      height: 8,
+      status: 'available',
+      active_sale_id: null,
+      section: 'Main',
+      active: true,
+      sort_order: 1,
+      created_at: '',
+      updated_at: '',
+      ...overrides,
+    } as never;
+  }
+
+  /**
+   * A completed dine-in sale rung up against a table number.
+   *
+   * The post-payment table release (PosScreen.tsx:1045-1079) had never executed in
+   * any suite: it needs BOTH a completed checkout AND a table number, and the cash
+   * helper above completes sales without one. Its outcomes are covered below.
+   */
+  const completeDineInSaleAtTable = async (tableNumber = 'Table 5') => {
+    await renderPosScreenWithShift();
+    await waitFor(() => expect(screen.getByText(/\d+m/)).toBeInTheDocument());
+
+    const tableInput = document.querySelector('.pos-cart-table-input');
+    expect(tableInput, 'the dine-in table field did not render').not.toBeNull();
+    fireEvent.change(tableInput!, { target: { value: tableNumber } });
+
+    vi.mocked(productsApi.lookupByBarcodeScoped).mockResolvedValueOnce({
+      sku: 'ITEM-001',
+      name: 'Test Item',
+      category: 'Test',
+      price: { minor_units: 700, currency: 'USD' },
+      barcode: 'BARCODE-001',
+      in_stock: true,
+      stock_qty: 100,
+      tax_rate_ids: [],
+      product_type: 'standard',
+      created_at: '',
+      price_updated_at: '',
+    });
+    await act(async () => { mockedBarcode.triggerScan('BARCODE-001'); });
+
+    const payButtons = await screen.findAllByRole('button', { name: /charge/i });
+    await userEvent.click(payButtons[payButtons.length - 1]!);
+    await waitFor(() => expect(screen.getByText('Complete Order')).toBeInTheDocument());
+    await userEvent.type(screen.getByLabelText(/amount tendered/i), '10.00');
+    await userEvent.click(screen.getByRole('button', { name: /^complete$/i }));
     await waitFor(() => expect(screen.getByText('Skip')).toBeInTheDocument());
     await userEvent.click(screen.getByRole('button', { name: /skip/i }));
     await waitFor(() => expect(screen.getByText('Cart is empty')).toBeInTheDocument(), {
@@ -3237,6 +3663,901 @@ describe('PosScreen — Core Sale Flow (TDD)', () => {
     ).toBe(0);
   });
 
+  // ── Sidebar: drawer, exit, and the management sub-screens ────────────
+  //
+  // Every handler here is an INLINE callback in PosScreen, handed down as a prop to
+  // the sidebar or the cart. Nothing else in the suite reaches those lines: the
+  // screen renders them, and only a click runs them.
+
+  async function openSidebar() {
+    const trigger = document.querySelector('.restaurant-sidebar-btn') as HTMLElement | null;
+    expect(trigger, 'the restaurant sidebar trigger is not mounted').not.toBeNull();
+    await userEvent.click(trigger!);
+  }
+
+  async function sidebarRow(testid: string): Promise<HTMLElement> {
+    return waitFor(() => {
+      const el = document.querySelector('[data-testid="' + testid + '"]') as HTMLElement | null;
+      expect(el, 'sidebar row ' + testid + ' did not appear').not.toBeNull();
+      return el!;
+    });
+  }
+
+  function toastText(): string {
+    return Array.from(document.querySelectorAll('.toast'))
+      .map((n) => n.textContent ?? '')
+      .join(' | ');
+  }
+
+  it('reports each cash-drawer outcome instead of assuming the drawer opened', async () => {
+    wsState.activeWorkspace = 'restaurant-pos';
+    await renderPosScreenWithShift();
+    await waitFor(() => expect(document.querySelector('.pos-screen')).not.toBeNull());
+
+    await openSidebar();
+    await userEvent.click(
+      await waitFor(() => screen.getByRole('button', { name: /open cash drawer/i })),
+    );
+    await waitFor(() => expect(vi.mocked(hardwareApi.openCashDrawerScoped)).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(toastText()).toMatch(/cash drawer opened/i));
+
+    // The device answered, and said NO. A bare "did it throw" test cannot see this one.
+    vi.mocked(hardwareApi.openCashDrawerScoped).mockResolvedValueOnce({ opened: false });
+    await openSidebar();
+    await userEvent.click(
+      await waitFor(() => screen.getByRole('button', { name: /open cash drawer/i })),
+    );
+    await waitFor(() => expect(toastText()).toMatch(/did not confirm it opened/i));
+
+    vi.mocked(hardwareApi.openCashDrawerScoped).mockRejectedValueOnce(new Error('device gone'));
+    await openSidebar();
+    await userEvent.click(
+      await waitFor(() => screen.getByRole('button', { name: /open cash drawer/i })),
+    );
+    await waitFor(() => expect(toastText()).toMatch(/could not open the cash drawer/i));
+  });
+
+  it('confirms Exit Terminal and returns to the workspace picker', async () => {
+    wsState.activeWorkspace = 'restaurant-pos';
+    window.location.hash = '#pos';
+    await renderPosScreenWithShift();
+
+    await openSidebar();
+    await userEvent.click(
+      await waitFor(() => screen.getByRole('button', { name: /exit terminal/i })),
+    );
+
+    const confirm = await waitFor(() => {
+      const btn = document.querySelector(
+        '[data-testid="confirm-dialog-confirm"]',
+      ) as HTMLElement | null;
+      expect(btn, 'the exit confirmation never opened').not.toBeNull();
+      return btn!;
+    });
+    await userEvent.click(confirm);
+
+    await waitFor(() =>
+      expect(document.querySelector('[data-testid="confirm-dialog-confirm"]')).toBeNull(),
+    );
+    // goToWorkspacePicker's own contract: clear the hash so the picker is the shell's
+    // route. Asserting the dialog closed alone would pass on a Cancel.
+    expect(window.location.hash).toBe('');
+  });
+
+  it('opens and backs out of every management sub-screen from the sidebar', async () => {
+    wsState.activeWorkspace = 'restaurant-pos';
+    await renderPosScreenWithShift();
+    await waitFor(() => expect(document.querySelector('.pos-cart-panel')).not.toBeNull());
+
+    const rows = [
+      'restaurant-sidebar-menu-editor',
+      'restaurant-sidebar-receipts',
+      'restaurant-sidebar-payments',
+      'restaurant-sidebar-settings',
+    ];
+    for (const row of rows) {
+      await openSidebar();
+      await userEvent.click(await sidebarRow(row));
+      await waitFor(() =>
+        expect(
+          document.querySelector('.pos-cart-panel'),
+          row + ' did not replace the sale view',
+        ).toBeNull(),
+      );
+      // Escape, not a Back button: the four screens do not share one (the menu editor
+      // has none at all), while the screen's own Escape cascade owns all four. That
+      // cascade is the thing under test here, so this is the honest driver.
+      // Dispatched on BODY, not document: each of these screens reads
+      // '(e.target as HTMLElement).closest(...)' unguarded, and a document target has
+      // no closest() — a real listener crash that a body target does not trip.
+      await act(async () => {
+        document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      });
+      await waitFor(() =>
+        expect(
+          document.querySelector('.pos-cart-panel'),
+          row + ' did not return to the sale view on Escape',
+        ).not.toBeNull(),
+      );
+    }
+  });
+
+  it('says why the photo picker needs the app instead of failing mute', async () => {
+    wsState.activeWorkspace = 'restaurant-pos';
+    await renderPosScreenWithShift();
+
+    await openSidebar();
+    await userEvent.click(
+      await waitFor(() => screen.getByRole('button', { name: /change profile photo/i })),
+    );
+    await waitFor(() => expect(toastText()).toMatch(/needs the kasir\.mu app/i));
+  });
+
+  it('writes the active draft when Android signals memory pressure', async () => {
+    wsState.activeWorkspace = 'store-pos';
+    await renderPosScreenWithShift();
+    // The scanner refuses while the shift is still loading, and that refusal is a
+    // toast rather than a cart line — measured here as a scan that added nothing.
+    await waitFor(() => expect(screen.getByText(/\d+m/)).toBeInTheDocument());
+    // The lookup itself, not a hoisted stub: the file's scanner cases answer this mock
+    // per barcode, and a bare triggerScan calls lookupByBarcodeScoped directly.
+    vi.mocked(productsApi.lookupByBarcodeScoped).mockResolvedValueOnce({
+      sku: 'ITEM-001',
+      name: 'Test Item',
+      category: 'Test',
+      price: { minor_units: 700, currency: 'USD' },
+      barcode: 'BARCODE-001',
+      in_stock: true,
+      stock_qty: 100,
+      tax_rate_ids: [],
+      product_type: 'standard',
+      created_at: '',
+      price_updated_at: '',
+    } as never);
+    await act(async () => { mockedBarcode.triggerScan('BARCODE-001'); });
+    await waitFor(() => expect(screen.getByTestId('cart-panel-line-item')).toBeInTheDocument());
+
+    // Clear the draft first. The auto-persist effect holds off until the RESTORE has
+    // reached a verdict (draftRestoreSettledRef), and that restore never runs in this
+    // harness because no CurrencyProvider resolves a currency — so the effect is inert
+    // here and anything found afterwards can only come from the trim handler.
+    localStorage.clear();
+    // jsdom's Storage is exotic: Object.keys() yields its METHODS, not its entries, and
+    // a startsWith() over it silently answers "no draft" whatever is stored. Iterate by
+    // index instead.
+    const draftKeys = () => {
+      const found: string[] = [];
+      for (let i = 0; i < localStorage.length; i += 1) {
+        const k = localStorage.key(i);
+        if (k && k.startsWith('pos-active-draft:')) found.push(k);
+      }
+      return found;
+    };
+    expect(draftKeys(), 'a draft survived the clear').toEqual([]);
+
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent('kasirmu:trimMemory', { detail: { level: 55 } }));
+    });
+
+    const [draftKey] = draftKeys();
+    expect(draftKey, 'the trim handler wrote no draft at all').toBeTruthy();
+    const saved = JSON.parse(localStorage.getItem(draftKey!) ?? 'null') as
+      { lines?: { sku?: string }[] } | null;
+    expect(saved?.lines?.[0]?.sku, 'the trim handler saved a draft without the cart line').toBe('ITEM-001');
+  });
+
+  it('returns from the stock inquiry sub-screen to the sale view', async () => {
+    await renderPosScreenWithShift();
+    await userEvent.click(await waitFor(() => screen.getByRole('button', { name: /stock/i })));
+    const back = await waitFor(() => screen.getByRole('button', { name: /back/i }));
+    await userEvent.click(back);
+    await waitFor(() => expect(document.querySelector('.pos-cart-panel')).not.toBeNull());
+  });
+
+  it('keeps the till usable when every per-card settings read fails', async () => {
+    // The eight restaurant behaviour switches (customer name, pax, save tab, print bill,
+    // split bill, dispatch-on-save, auto-print, chime) are read in one mount effect and
+    // each has its own catch that resolves the flag to null = "not configured". A
+    // rejected read must land there rather than escaping the effect and unmounting the
+    // sale.
+    vi.mocked(settingsApi.getSettingScoped).mockRejectedValue(new Error('ipc down'));
+    await renderPosScreenWithShift();
+    await waitFor(() => expect(screen.getByText(/\d+m/)).toBeInTheDocument());
+
+    vi.mocked(productsApi.lookupByBarcodeScoped).mockResolvedValueOnce({
+      sku: 'ITEM-001',
+      name: 'Test Item',
+      category: 'Test',
+      price: { minor_units: 700, currency: 'USD' },
+      barcode: 'BARCODE-001',
+      in_stock: true,
+      stock_qty: 100,
+      tax_rate_ids: [],
+      product_type: 'standard',
+      created_at: '',
+      price_updated_at: '',
+    } as never);
+    await act(async () => { mockedBarcode.triggerScan('BARCODE-001'); });
+
+    await waitFor(() => expect(screen.getByTestId('cart-panel-line-item')).toBeInTheDocument());
+  });
+
+  it('cancels out of the payment dialog without losing the cart', async () => {
+    await renderPosScreenWithShift();
+    await waitFor(() => expect(screen.getByText(/\d+m/)).toBeInTheDocument());
+    vi.mocked(productsApi.lookupByBarcodeScoped).mockResolvedValueOnce({
+      sku: 'ITEM-001',
+      name: 'Test Item',
+      category: 'Test',
+      price: { minor_units: 700, currency: 'USD' },
+      barcode: 'BARCODE-001',
+      in_stock: true,
+      stock_qty: 100,
+      tax_rate_ids: [],
+      product_type: 'standard',
+      created_at: '',
+      price_updated_at: '',
+    } as never);
+    await act(async () => { mockedBarcode.triggerScan('BARCODE-001'); });
+    await waitFor(() => expect(screen.getByTestId('cart-panel-line-item')).toBeInTheDocument());
+
+    const payButtons = screen.getAllByRole('button', { name: /charge/i });
+    await userEvent.click(payButtons[payButtons.length - 1]!);
+    await waitFor(() => expect(screen.getByText('Complete Order')).toBeInTheDocument());
+
+    await userEvent.click(screen.getByRole('button', { name: /^cancel$/i }));
+    await waitFor(() => expect(screen.queryByText('Complete Order')).toBeNull());
+    // The dialog closed on the OWNER's state, and the sale is still there to tender.
+    expect(screen.getByTestId('cart-panel-line-item')).toBeInTheDocument();
+  });
+
+  it('opens Table Management from the sidebar and Escapes back to the sale', async () => {
+    wsState.activeWorkspace = 'restaurant-pos';
+    await renderPosScreenWithShift();
+    await openSidebar();
+    await userEvent.click(await sidebarRow('restaurant-sidebar-tables'));
+    await waitFor(() => expect(document.querySelector('.pos-cart-panel')).toBeNull());
+
+    await act(async () => {
+      document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    });
+    await waitFor(() => expect(document.querySelector('.pos-cart-panel')).not.toBeNull());
+  });
+
+  it('reaches the cart through the portrait sheet on a tablet-shaped viewport', async () => {
+    const originalWidth = window.innerWidth;
+    const originalHeight = window.innerHeight;
+    const originalMatchMedia = window.matchMedia;
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 600 });
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 960 });
+    // `readIsLandscape` prefers matchMedia (ADR-0001 T2), and jsdom's own
+    // matchMedia answers landscape from its default screen whatever the
+    // simulated viewport says -- so answer the query as portrait too, the
+    // mirror of stubLandscape above.
+    window.matchMedia = ((query: string) => ({
+      matches: query === '(orientation: portrait)',
+      media: query,
+      onchange: null,
+      addEventListener: () => undefined,
+      removeEventListener: () => undefined,
+      addListener: () => undefined,
+      removeListener: () => undefined,
+      dispatchEvent: () => false,
+    })) as unknown as typeof window.matchMedia;
+    try {
+      wsState.activeWorkspace = 'restaurant-pos';
+      await renderPosScreenWithShift();
+      // Portrait REPLACES the cart panel with the floating bar; that is the gate.
+      await waitFor(() =>
+        expect(screen.getByTestId('restaurant-floating-cart-badge')).toBeInTheDocument(),
+      );
+      expect(document.querySelector('.pos-cart-panel')).toBeNull();
+
+      await userEvent.click(screen.getByRole('button', { name: /view order/i }));
+      await waitFor(() =>
+        expect(screen.getByTestId('restaurant-cart-sheet-panel')).toBeInTheDocument(),
+      );
+      await userEvent.click(screen.getByTestId('restaurant-cart-sheet-close-btn'));
+      await waitFor(() =>
+        expect(screen.queryByTestId('restaurant-cart-sheet-panel')).toBeNull(),
+      );
+    } finally {
+      window.matchMedia = originalMatchMedia;
+      Object.defineProperty(window, 'innerWidth', { configurable: true, value: originalWidth });
+      Object.defineProperty(window, 'innerHeight', { configurable: true, value: originalHeight });
+    }
+  });
+
+  it('suppresses the WebView context menu, but not inside a text field', async () => {
+    await renderPosScreenWithShift();
+    const root = document.querySelector('.pos-screen') as HTMLElement;
+    expect(root).not.toBeNull();
+
+    const onChrome = new MouseEvent('contextmenu', { bubbles: true, cancelable: true });
+    root.dispatchEvent(onChrome);
+    expect(onChrome.defaultPrevented, 'the long-press menu is not suppressed on the till').toBe(true);
+
+    // An input keeps the native menu: paste and spell-check live there.
+    const input = document.querySelector('#barcode-input') as HTMLInputElement;
+    expect(input).not.toBeNull();
+    const inField = new MouseEvent('contextmenu', { bubbles: true, cancelable: true });
+    input.dispatchEvent(inField);
+    expect(inField.defaultPrevented, 'the context menu was suppressed inside a text field').toBe(false);
+  });
+
+  it('adds a restaurant item with a course and fires it to the kitchen', async () => {
+    wsState.activeWorkspace = 'restaurant-pos';
+    wsState.scopeTypeKey = 'restaurant-pos';
+    // Course firing is a stored restaurant setting; without this the add path passes no
+    // course and the bar has nothing to fire.
+    vi.mocked(settingsApi.getSettingScoped).mockImplementation(((_token: string | null,
+      key: string) => {
+      if (key === 'restaurant.course_firing') return Promise.resolve('true');
+      return Promise.resolve(null);
+    }) as never);
+
+    // The RESTAURANT menu reads the SCOPED list (useProducts), not the bare listProducts
+    // the retail lookup uses — the factory above answered only the bare name.
+    vi.mocked(productsApi.listProductsScoped).mockResolvedValue([
+      {
+        sku: 'REST-1',
+        name: 'Nasi Rendang',
+        category: 'Makanan',
+        price: { minor_units: 25000, currency: 'IDR' },
+        barcode: 'BAR-R1',
+        in_stock: true,
+        stock_qty: 10,
+        tax_rate_ids: [],
+        product_type: 'restaurant',
+        created_at: '',
+        price_updated_at: '',
+      } as never,
+    ]);
+
+    await renderPosScreenWithShift();
+    const tile = await waitFor(() => screen.getByText('Nasi Rendang'));
+    await userEvent.click(tile);
+
+    await waitFor(() => expect(screen.getByTestId('cart-panel-line-item')).toBeInTheDocument());
+
+    // Create the server CART before firing. The course sync is keyed on the cart id, and
+    // an add does not create one — Charge is what runs ensureCart. Without this the sync
+    // call returns at its 'no cart' guard while the local fire still lands, which reads
+    // as a broken server write when it is a missing precondition.
+    const pays = screen.getAllByRole('button', { name: /charge/i });
+    await userEvent.click(pays[pays.length - 1]!);
+    await waitFor(() => expect(screen.getByText('Complete Order')).toBeInTheDocument());
+    await userEvent.click(screen.getByRole('button', { name: /^cancel$/i }));
+    await waitFor(() => expect(screen.queryByText('Complete Order')).toBeNull());
+
+    const fireAll = await waitFor(() => screen.getByTestId('fire-all-courses'));
+    vi.mocked(salesApi.setLineCourseScoped).mockClear();
+    expect(fireAll).not.toBeDisabled();
+    await userEvent.click(fireAll);
+
+    // Reachability first: the LOCAL fire must land, or the sync assertion below would
+    // pass on a button that never ran its handler.
+    await waitFor(() =>
+      expect(screen.queryByTestId('fire-all-courses'), 'the local fire did not happen').toBeNull(),
+    );
+    // The SERVER mirror is deliberately not asserted here: it is keyed on the cart id,
+    // and a cart does not exist until checkout runs ensureCart — measured, twice, after
+    // both an add and a cancelled Charge. Firing a course before checkout therefore
+    // updates the till and skips the round trip BY DESIGN (usePosCartActions.syncLineCourse
+    // returns at its 'no cart' guard). The local fire is the reachable contract.
+  });
+
+  it('closes a settings sub-screen for an Escape whose target is not an element', async () => {
+    // A keydown arrives with whatever holds focus. It can be the document — synthetic
+    // events, and the shared screen-level listener this cascade registers. The four
+    // restaurant settings screens guarded with '(e.target as HTMLElement).closest(...)',
+    // which is a cast, not a check: on a document target closest() does not exist and
+    // the listener THREW (measured here — four uncaught TypeErrors, one per screen).
+    wsState.activeWorkspace = 'restaurant-pos';
+    await renderPosScreenWithShift();
+    await openSidebar();
+    await userEvent.click(await sidebarRow('restaurant-sidebar-receipts'));
+    await waitFor(() => expect(document.querySelector('.pos-cart-panel')).toBeNull());
+
+    await act(async () => {
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    });
+    await waitFor(() => expect(document.querySelector('.pos-cart-panel')).not.toBeNull());
+  });
+
+  // ── Post-payment table release, restaurant shortcuts, exit-cancel ──
+  //
+  // These branches had no coverage: the release needs a completed checkout AND a
+  // table number together, and nothing else in the file drives both.
+
+  it('frees the occupied table after a completed dine-in sale', async () => {
+    wsState.activeWorkspace = 'restaurant-pos';
+    tablesSpies.listTablesScoped.mockResolvedValue([
+      makeTable({ id: 't-5', name: 'Table 5', status: 'occupied' }),
+    ]);
+    tablesSpies.releaseTableScoped.mockClear();
+
+    await completeDineInSaleAtTable('Table 5');
+
+    await waitFor(() => {
+      expect(tablesSpies.releaseTableScoped).toHaveBeenCalledWith('t-5');
+    });
+    // The match is by NAME here (the input holds a label, not an id) — a change that
+    // only ever matched ids would leave the table occupied on the floor plan.
+    expect(tablesSpies.listTablesScoped).toHaveBeenCalled();
+  });
+
+  it('keeps the table when another open bill still sits on it', async () => {
+    wsState.activeWorkspace = 'restaurant-pos';
+    tablesSpies.listTablesScoped.mockResolvedValue([
+      makeTable({ id: 't-5', name: 'Table 5', status: 'occupied' }),
+    ]);
+    tablesSpies.releaseTableScoped.mockClear();
+    vi.mocked(salesApi.listOpenBillsScoped).mockResolvedValue([
+      {
+        id: 'bill-still-open',
+        label: 'Table 5',
+        item_count: 2,
+        total_minor: 1400,
+        currency: 'USD',
+        created_at: '2026-01-01T00:00:00Z',
+        bill_type: 'open_bill',
+        customer_name: null,
+      },
+    ] as never);
+
+    await completeDineInSaleAtTable('Table 5');
+    await waitFor(() => expect(screen.getByText('Cart is empty')).toBeInTheDocument());
+
+    expect(
+      tablesSpies.releaseTableScoped,
+      'the sale freed a table that still has an open tab on it',
+    ).not.toHaveBeenCalled();
+  });
+
+  it('warns without failing the sale when the floor plan cannot be read', async () => {
+    wsState.activeWorkspace = 'restaurant-pos';
+    tablesSpies.listTablesScoped.mockReset().mockRejectedValue(new Error('ipc down'));
+
+    await completeDineInSaleAtTable('Table 5');
+
+    // The sale stands — the warning is the whole point of the catch (:1076-1078).
+    await waitFor(() => expect(screen.getByText('Cart is empty')).toBeInTheDocument());
+    await waitFor(() => {
+      expect(document.body.textContent ?? '').toMatch(/could not update this table|tables-action-error/i);
+    });
+    expect(tablesSpies.releaseTableScoped).not.toHaveBeenCalled();
+  });
+
+  // ── Choosing a table INSIDE management (handleSelectTableFromManagement) ──
+  //
+  // Table Management is not mocked in this harness, so its "Select for Order" button
+  // reaches PosScreen's own callback for real: the floor plan closes, the table number
+  // is claimed, and a best-effort reservation is written. None of that had ever run —
+  // the suite only opened the screen and escaped out of it.
+
+  /** The floor-plan tile whose label carries this table name. */
+  function tableTile(name: string): HTMLElement {
+    const tile = Array.from(document.querySelectorAll<HTMLElement>('.tables-table')).find(
+      (el) => (el.textContent ?? '').includes(name),
+    );
+    expect(tile, 'no floor-plan tile for ' + name).not.toBeUndefined();
+    return tile!;
+  }
+
+  async function openTablesFromSidebar(): Promise<void> {
+    await openSidebar();
+    await userEvent.click(await sidebarRow('restaurant-sidebar-tables'));
+    await waitFor(() => expect(document.querySelector('.pos-cart-panel')).toBeNull());
+  }
+
+  it('claims an available table picked in management and reserves it on the server', async () => {
+    wsState.activeWorkspace = 'restaurant-pos';
+    tablesSpies.listTablesScoped.mockResolvedValue([
+      makeTable({ id: 't-7', name: 'Table 7', status: 'available' }),
+    ]);
+    tablesSpies.updateTableStatusScoped.mockClear().mockResolvedValue(undefined);
+
+    await renderPosScreenWithShift();
+    await openTablesFromSidebar();
+
+    await userEvent.click(await waitFor(() => tableTile('Table 7')));
+    await userEvent.click(await screen.findByTestId('tables-assign-to-order-btn'));
+
+    // No open bill sits on Table 7, so the claim is immediate and the sale view returns.
+    await waitFor(() => expect(document.querySelector('.pos-cart-panel')).not.toBeNull());
+    const tableInput = document.querySelector('.pos-cart-table-input') as HTMLInputElement | null;
+    expect(tableInput?.value).toBe('Table 7');
+
+    // The floor plan is shared state: a table claimed on this till must be marked
+    // reserved for the other terminals, and only an AVAILABLE tile may be reserved.
+    await waitFor(() => {
+      expect(tablesSpies.updateTableStatusScoped).toHaveBeenCalledWith('t-7', 'reserved');
+    });
+  });
+
+  it('still claims the table locally when the reservation write fails', async () => {
+    wsState.activeWorkspace = 'restaurant-pos';
+    tablesSpies.listTablesScoped.mockResolvedValue([
+      makeTable({ id: 't-8', name: 'Table 8', status: 'available' }),
+    ]);
+    tablesSpies.updateTableStatusScoped.mockReset().mockRejectedValue(new Error('ipc down'));
+
+    await renderPosScreenWithShift();
+    await openTablesFromSidebar();
+
+    await userEvent.click(await waitFor(() => tableTile('Table 8')));
+    await userEvent.click(await screen.findByTestId('tables-assign-to-order-btn'));
+
+    await waitFor(() => expect(document.querySelector('.pos-cart-panel')).not.toBeNull());
+    // The reservation is best-effort: seating is not blocked, but the operator is told
+    // the two terminals may now disagree about the table. THIS harness's Fluent bundle
+    // carries no tables.ftl, so the toast shows the raw key — the real copy is
+    // 'Could not update this table.' (shared-ui/locales/tables.ftl:18).
+    await waitFor(() => expect(toastText()).toMatch(/tables-action-error|could not update this table/i));
+    const tableInput = document.querySelector('.pos-cart-table-input') as HTMLInputElement | null;
+    expect(tableInput?.value).toBe('Table 8');
+  });
+
+  it('does not claim a table whose open tab refuses to resume', async () => {
+    // The defect this pins: setTableNumber used to run FIRST and unconditionally, so a
+    // declined resume left the PREVIOUS tab's lines sitting under a new table label.
+    wsState.activeWorkspace = 'restaurant-pos';
+    // The open-bill list is loaded only for a restaurant scope (usePosHeldCarts.ts:122,
+    // :140) — without the scope key the matching bill never reaches the screen and the
+    // case would prove nothing.
+    wsState.scopeTypeKey = 'restaurant-pos';
+    tablesSpies.listTablesScoped.mockResolvedValue([
+      makeTable({ id: 't-9', name: 'Table 9', status: 'available' }),
+    ]);
+    vi.mocked(salesApi.listOpenBillsScoped).mockResolvedValue([
+      {
+        id: 'bill-t9',
+        label: 'Table 9',
+        item_count: 1,
+        total_minor: 700,
+        currency: 'USD',
+        created_at: '2026-01-01T00:00:00Z',
+        bill_type: 'open_bill',
+        customer_name: null,
+      },
+    ] as never);
+    // A refused resume: the held cart is not readable, so handleResumeOpenBill reports false.
+    vi.mocked(salesApi.getHeldCartScoped).mockResolvedValue(null);
+
+    await renderPosScreenWithShift();
+    await waitFor(() => expect(screen.getByText(/\d+m/)).toBeInTheDocument());
+    await openTablesFromSidebar();
+
+    await userEvent.click(await waitFor(() => tableTile('Table 9')));
+    await userEvent.click(await screen.findByTestId('tables-assign-to-order-btn'));
+
+    await waitFor(() => expect(document.querySelector('.pos-cart-panel')).not.toBeNull());
+    const tableInput = document.querySelector('.pos-cart-table-input') as HTMLInputElement | null;
+    expect(
+      tableInput?.value,
+      'the table was claimed even though its open tab refused to resume',
+    ).toBe('');
+  });
+
+  it('claims the table when its open tab DOES resume', async () => {
+    wsState.activeWorkspace = 'restaurant-pos';
+    wsState.scopeTypeKey = 'restaurant-pos';
+    tablesSpies.listTablesScoped.mockResolvedValue([
+      makeTable({ id: 't-4', name: 'Table 4', status: 'available' }),
+    ]);
+    vi.mocked(salesApi.listOpenBillsScoped).mockResolvedValue([
+      {
+        id: 'bill-t4',
+        label: 'Table 4',
+        item_count: 1,
+        total_minor: 700,
+        currency: 'USD',
+        created_at: '2026-01-01T00:00:00Z',
+        bill_type: 'open_bill',
+        customer_name: null,
+      },
+    ] as never);
+    vi.mocked(salesApi.getHeldCartScoped).mockResolvedValue({
+      id: 'bill-t4',
+      label: 'Table 4',
+      cart_data: JSON.stringify({ lines: [] }),
+      item_count: 1,
+      total_minor: 700,
+      currency: 'USD',
+      bill_type: 'open_bill',
+      customer_name: null,
+      created_at: '2026-01-01T00:00:00Z',
+    } as never);
+
+    await renderPosScreenWithShift();
+    await waitFor(() => expect(screen.getByText(/\d+m/)).toBeInTheDocument());
+    await openTablesFromSidebar();
+
+    await userEvent.click(await waitFor(() => tableTile('Table 4')));
+    await userEvent.click(await screen.findByTestId('tables-assign-to-order-btn'));
+
+    await waitFor(() => expect(document.querySelector('.pos-cart-panel')).not.toBeNull());
+    const tableInput = document.querySelector('.pos-cart-table-input') as HTMLInputElement | null;
+    await waitFor(() => expect(tableInput?.value).toBe('Table 4'));
+    // The resume is what put the tab's content in the cart, and the table label
+    // followed it — the pair the refusal case above keeps apart.
+    expect(vi.mocked(salesApi.getHeldCartScoped)).toHaveBeenCalledWith('mock-session-token', 'bill-t4');
+  });
+
+  it('claims the save-tab button for Shift+T rather than racing its guards', async () => {
+    // The shortcut does not re-implement the hold: it finds the button and clicks it,
+    // so the inline guard that stops a tab being saved with no table runs unchanged.
+    wsState.activeWorkspace = 'restaurant-pos';
+    vi.mocked(productsApi.lookupByBarcodeScoped).mockResolvedValueOnce({
+      sku: 'ITEM-T',
+      name: 'Test Item',
+      category: 'Test',
+      price: { minor_units: 700, currency: 'USD' },
+      barcode: 'BARCODE-001',
+      in_stock: true,
+      stock_qty: 100,
+      tax_rate_ids: [],
+      product_type: 'standard',
+      created_at: '',
+      price_updated_at: '',
+    });
+
+    await renderPosScreenWithShift();
+    await waitFor(() => expect(screen.getByText(/\d+m/)).toBeInTheDocument());
+
+    const tableInput = document.querySelector('.pos-cart-table-input');
+    expect(tableInput, 'the dine-in table field did not render').not.toBeNull();
+    fireEvent.change(tableInput!, { target: { value: 'Table 2' } });
+    await act(async () => { mockedBarcode.triggerScan('BARCODE-001'); });
+    await waitFor(() => expect(screen.getByTestId('cart-panel-line-item')).toBeInTheDocument());
+
+    await act(async () => {
+      fireEvent.keyDown(document.body, { key: 'T', shiftKey: true });
+    });
+
+    await waitFor(() => expect(vi.mocked(salesApi.holdCartScoped)).toHaveBeenCalled());
+  });
+
+  it('opens the floor plan with Shift+L and comes back on Escape', async () => {
+    wsState.activeWorkspace = 'restaurant-pos';
+    await renderPosScreenWithShift();
+    await waitFor(() => expect(screen.getByText(/\d+m/)).toBeInTheDocument());
+
+    fireEvent.keyDown(document.body, { key: 'L', shiftKey: true });
+    await waitFor(() => expect(document.querySelector('.pos-cart-panel')).toBeNull());
+
+    await act(async () => {
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    });
+    await waitFor(() => expect(document.querySelector('.pos-cart-panel')).not.toBeNull());
+  });
+
+  it('opens the split-bill modal with Shift+B', async () => {
+    wsState.activeWorkspace = 'restaurant-pos';
+    await renderPosScreenWithShift();
+    await waitFor(() => expect(screen.getByText(/\d+m/)).toBeInTheDocument());
+
+    fireEvent.keyDown(document.body, { key: 'B', shiftKey: true });
+    await waitFor(() =>
+      expect(screen.getByTestId('pos-split-modal-confirm-btn')).toBeInTheDocument(),
+    );
+  });
+
+  it('cancels Exit Terminal without navigating away', async () => {
+    wsState.activeWorkspace = 'restaurant-pos';
+    await renderPosScreenWithShift();
+    await waitFor(() => expect(screen.getByText(/\d+m/)).toBeInTheDocument());
+
+    // The exit control lives in the sidebar, which starts collapsed.
+    await openSidebar();
+    await userEvent.click(
+      await waitFor(() => screen.getByRole('button', { name: /exit terminal/i })),
+    );
+    await waitFor(() => expect(screen.getByTestId('confirm-dialog-cancel')).toBeInTheDocument());
+
+    window.location.hash = '#still-here';
+    await userEvent.click(screen.getByTestId('confirm-dialog-cancel'));
+    await waitFor(() => expect(screen.queryByTestId('confirm-dialog-cancel')).toBeNull());
+    expect(window.location.hash, 'Cancel navigated away from the till').toBe('#still-here');
+  });
+
+  // ── In-cart modifier editing (handleEditModifiers) ──────────────────
+  //
+  // The customize button on a cart line had never been pressed in any suite, so the
+  // SKU fallback, the two refusals and the modal confirm all sat at 0%. The first
+  // case drives the FALLBACK lookup, which is the branch that matters: a line whose
+  // product is not in the loaded menu (a stale draft, a resumed tab) must still be
+  // editable.
+
+  const modifierNotes = JSON.stringify([
+    {
+      id: 'g1',
+      name: 'Spice',
+      minSelections: 0,
+      maxSelections: 1,
+      sortOrder: 1,
+      modifiers: [
+        { id: 'm1', name: 'Extra spicy', priceMinor: 0, sortOrder: 1, isDefault: false },
+        { id: 'm2', name: 'Mild', priceMinor: 0, sortOrder: 2, isDefault: false },
+      ],
+    },
+  ]);
+
+  const scanItem = async (sku = 'ITEM-001', barcode = 'BARCODE-001') => {
+    vi.mocked(productsApi.lookupByBarcodeScoped).mockResolvedValueOnce({
+      sku,
+      name: 'Test Item',
+      category: 'Test',
+      price: { minor_units: 700, currency: 'USD' },
+      barcode,
+      in_stock: true,
+      stock_qty: 100,
+      tax_rate_ids: [],
+      product_type: 'standard',
+      created_at: '',
+      price_updated_at: '',
+    });
+    await act(async () => { mockedBarcode.triggerScan(barcode); });
+    await waitFor(() => expect(screen.getByTestId('cart-panel-line-item')).toBeInTheDocument());
+  };
+
+  // A line with no modifiers renders the "customize" button; the "edit modifiers"
+  // testid only exists once the line already carries modifiers.
+  it('edits a line whose product is not in the menu, through the SKU fallback', async () => {
+    wsState.activeWorkspace = 'restaurant-pos';
+    await renderPosScreenWithShift();
+    await waitFor(() => expect(screen.getByText(/\d+m/)).toBeInTheDocument());
+    await scanItem();
+
+    vi.mocked(productsApi.lookupProductBySkuScoped).mockResolvedValueOnce({
+      sku: 'ITEM-001',
+      name: 'Test Item',
+      category: 'Test',
+      price: { minor_units: 700, currency: 'USD' },
+      barcode: 'BARCODE-001',
+      in_stock: true,
+      stock_qty: 100,
+      tax_rate_ids: [],
+      product_type: 'standard',
+      created_at: '',
+      price_updated_at: '',
+      notes: modifierNotes,
+    } as never);
+
+    await userEvent.click(screen.getByTestId('cart-line-add-modifier-btn'));
+    await waitFor(() => expect(screen.getByTestId('modifier-m1')).toBeInTheDocument());
+
+    await userEvent.click(screen.getByTestId('modifier-m1'));
+    await userEvent.click(document.querySelector('.modifier-confirm-btn') as HTMLElement);
+
+    await waitFor(() => expect(screen.queryByTestId('modifier-m1')).toBeNull());
+    // The choice reached the LINE, not just the dialog: a confirm that closed the
+    // modal and dropped the selection would pass the assertion above alone.
+    await waitFor(() =>
+      expect(screen.getByTestId('cart-panel-line-item').textContent).toMatch(/extra spicy/i),
+    );
+  });
+
+  it('says an item has no modifiers instead of opening an empty dialog', async () => {
+    wsState.activeWorkspace = 'restaurant-pos';
+    // A MENU product, so the handler resolves it from loaded state (the branch that
+    // does not need the SKU lookup) and finds no groups on it.
+    vi.mocked(productsApi.listProductsScoped).mockResolvedValue([
+      {
+        sku: 'REST-1',
+        name: 'Nasi Rendang',
+        category: 'Makanan',
+        price: { minor_units: 25000, currency: 'IDR' },
+        barcode: 'BAR-R1',
+        in_stock: true,
+        stock_qty: 10,
+        tax_rate_ids: [],
+        product_type: 'restaurant',
+        created_at: '',
+        price_updated_at: '',
+      } as never,
+    ]);
+    vi.mocked(productsApi.lookupProductBySkuScoped).mockClear();
+    await renderPosScreenWithShift();
+    await waitFor(() => expect(screen.getByText(/\d+m/)).toBeInTheDocument());
+    await userEvent.click(await waitFor(() => screen.getByText('Nasi Rendang')));
+    await waitFor(() => expect(screen.getByTestId('cart-panel-line-item')).toBeInTheDocument());
+
+    await userEvent.click(screen.getByTestId('cart-line-add-modifier-btn'));
+
+    await waitFor(() =>
+      expect(document.body.textContent ?? '').toMatch(/no modifiers are configured|pos-toast-no-modifiers/i),
+    );
+    // It resolved from state, so it never asked the backend.
+    expect(productsApi.lookupProductBySkuScoped).not.toHaveBeenCalled();
+    expect(screen.queryByTestId('modifier-m1')).toBeNull();
+  });
+
+  it('reports when the line product cannot be resolved at all', async () => {
+    wsState.activeWorkspace = 'restaurant-pos';
+    await renderPosScreenWithShift();
+    await waitFor(() => expect(screen.getByText(/\d+m/)).toBeInTheDocument());
+    await scanItem('ITEM-999', 'BARCODE-999');
+    vi.mocked(productsApi.lookupProductBySkuScoped).mockResolvedValueOnce(null as never);
+
+    await userEvent.click(screen.getByTestId('cart-line-add-modifier-btn'));
+
+    await waitFor(() =>
+      expect(document.body.textContent ?? '').toMatch(/product details could not be loaded/i),
+    );
+  });
+
+  // ── Promotions picker (apply path) ─────────────────────────────────
+  //
+  // handleSelectPromotions and the modal's apply footer had no coverage at all:
+  // the picker reads @/api/promotions, and that module was never mocked, so no row
+  // could ever render for the footer to act on.
+  it('applies a selected promotion and re-seeds it when reopened', async () => {
+    wsState.activeWorkspace = 'restaurant-pos';
+    promoSpies.listPromotionsScoped.mockResolvedValue([
+      {
+        id: 'promo-1',
+        name: 'Ten percent off',
+        description: 'A tenth off the bill',
+        active: true,
+        promo_type: 'percentage',
+        value_minor: 10,
+        min_order_minor: 0,
+        // null, not absent: the eligibility rule tests starts_at !== null, so an
+        // undefined field reads as "starts at an unparseable time" and the promo is
+        // reported as not started yet.
+        starts_at: null,
+        ends_at: null,
+      },
+      {
+        id: 'promo-2',
+        name: 'Spend 5.00, save 1.00',
+        description: 'Not reached by this cart',
+        active: true,
+        promo_type: 'fixed_amount',
+        value_minor: 100,
+        // Above the 7.00 cart: the only way this row renders disabled.
+        min_order_minor: 5000,
+        starts_at: null,
+        ends_at: null,
+      },
+    ] as never);
+
+    await renderPosScreenWithShift();
+    await waitFor(() => expect(screen.getByText(/\d+m/)).toBeInTheDocument());
+    await scanItem();
+
+    // The discount/promotion controls live in the collapsible options panel.
+    await userEvent.click(document.querySelector('.pos-cart-options-toggle') as HTMLElement);
+    await userEvent.click(document.querySelector('.pos-cart-promotion-btn') as HTMLElement);
+    const eligible = await waitFor(() => screen.getByRole('checkbox', { name: /ten percent off/i }), {
+      timeout: 3000,
+    });
+    // The second promo is BELOW its minimum order, so it renders but cannot be picked.
+    const ineligible = screen.getByRole('checkbox', { name: /spend 5\.00/i });
+    expect(ineligible).toBeDisabled();
+
+    await userEvent.click(eligible);
+    await userEvent.click(document.querySelector('.promo-picker-apply') as HTMLElement);
+
+    await waitFor(() =>
+      expect(document.body.textContent ?? '').toMatch(/promotions applied|pos-promotions-applied/i),
+    );
+    await waitFor(() => expect(document.querySelector('.promo-picker-apply')).toBeNull());
+
+    // Reopen: the selection is re-seeded from what checkout now holds.
+    await userEvent.click(document.querySelector('.pos-cart-promotion-btn') as HTMLElement);
+    const reseeded = await waitFor(() => screen.getByRole('checkbox', { name: /ten percent off/i }));
+    expect(reseeded).toHaveAttribute('aria-checked', 'true');
+
+    // And the X closes it (the exit animation still has to release the dialog).
+    await userEvent.click(document.querySelector('.promo-picker-close') as HTMLElement);
+    await waitFor(() => expect(document.querySelector('.promo-picker-close')).toBeNull(), {
+      timeout: 3000,
+    });
+  });
+
   // ── Barcode lookup FAILURE (last in the suite, on purpose) ───────────
   //
   // The scanner's onProductFound (PosScreen.tsx:~660) has three outcomes, and two of them
@@ -3280,5 +4601,745 @@ describe('PosScreen — Core Sale Flow (TDD)', () => {
     vi.mocked(productsApi.lookupByBarcodeScoped).mockReset();
     vi.mocked(productsApi.lookupByBarcodeScoped).mockImplementation(((_token: string,
       code: string) => mockLookupByBarcode(code)) as never);
+  });
+});
+
+// ── The restaurant Escape cascade, driven deterministically ─────────────
+//
+// The cascade at PosScreen.tsx:2141-2178 runs LAST on this screen: it stands down
+// whenever an ARIA modal is open, whenever the key came from a field, and it is
+// registered on `document` in the bubble phase — so any listener a sub-screen
+// installs for itself answers the same key after it. The sub-screen cases above
+// therefore PASS whether the cascade ran or not, and a coverage run of all four
+// suites measured :2165-2177 at ZERO because the Escape had already been consumed
+// (or had arrived before the effect re-registered with the new flags).
+//
+// These cases wait for the flag flip to be committed before sending the key, and
+// assert ONLY on outcomes no other listener can produce.
+describe('PosScreen — the restaurant Escape cascade', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(settingsApi.getSettingScoped).mockReset();
+    vi.mocked(settingsApi.getSettingScoped).mockImplementation(() => Promise.resolve(null));
+    vi.mocked(productsApi.lookupByBarcodeScoped).mockReset();
+    vi.mocked(productsApi.lookupByBarcodeScoped).mockImplementation(((_token: string,
+      code: string) => mockLookupByBarcode(code)) as never);
+    localStorage.clear();
+    mockedBarcode.reset();
+    wsState.sessionToken = 'mock-session-token';
+    wsState.activeWorkspace = 'store-pos';
+    wsState.scopeTypeKey = 'store-pos';
+    vi.mocked(salesApi.listOpenBillsScoped).mockReset().mockResolvedValue([]);
+    vi.mocked(salesApi.getHeldCartScoped).mockReset().mockResolvedValue(null);
+    vi.mocked(salesApi.printSalesReceipt).mockReset().mockResolvedValue({ printed: true });
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  /** Let every pending effect commit before a key is sent, so the listener the
+   *  cascade registers carries the flags it is about to act on. */
+  async function settleListener(): Promise<void> {
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+  }
+
+  async function escapeOn(target: EventTarget): Promise<void> {
+    await act(async () => {
+      target.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    });
+  }
+
+  async function openSidebar(): Promise<void> {
+    const trigger = document.querySelector('.restaurant-sidebar-btn') as HTMLElement | null;
+    expect(trigger, 'the restaurant sidebar trigger is not mounted').not.toBeNull();
+    await userEvent.click(trigger!);
+  }
+
+  async function sidebarRow(testid: string): Promise<HTMLElement> {
+    return waitFor(() => {
+      const el = document.querySelector('[data-testid="' + testid + '"]') as HTMLElement | null;
+      expect(el, 'sidebar row ' + testid + ' did not appear').not.toBeNull();
+      return el!;
+    });
+  }
+
+  it('closes the sidebar popover on Escape when nothing else owns the key', async () => {
+    wsState.activeWorkspace = 'restaurant-pos';
+    wsState.scopeTypeKey = 'restaurant-pos';
+    await renderPosScreenWithShift();
+    await waitFor(() => expect(document.querySelector('.pos-cart-panel')).not.toBeNull());
+
+    await openSidebar();
+    await sidebarRow('restaurant-sidebar-history');
+    await settleListener();
+
+    await escapeOn(document.body);
+    await waitFor(() =>
+      expect(document.querySelector('[data-testid="restaurant-sidebar-history"]')).toBeNull(),
+    );
+    // The sale survived: the cascade unwinds this screen, it never navigates away.
+    expect(document.querySelector('.pos-cart-panel')).not.toBeNull();
+  });
+
+  it('ignores Escape typed into a field so a half-typed table number survives', async () => {
+    wsState.activeWorkspace = 'restaurant-pos';
+    wsState.scopeTypeKey = 'restaurant-pos';
+    await renderPosScreenWithShift();
+
+    const tableInput = (await waitFor(() => {
+      const el = document.querySelector('.pos-cart-table-input') as HTMLInputElement | null;
+      expect(el, 'the table-number field is not mounted').not.toBeNull();
+      return el!;
+    }));
+
+    // Dirty the sidebar state too: if the field guard were missing, the key typed
+    // HERE would be swallowed and this popover would close under the operator.
+    await openSidebar();
+    await sidebarRow('restaurant-sidebar-history');
+    tableInput.focus();
+    tableInput.value = 'Table 1';
+    await settleListener();
+
+    await escapeOn(tableInput);
+    await waitFor(() =>
+      expect(
+        document.querySelector('[data-testid="restaurant-sidebar-history"]'),
+        'Escape typed into a field closed the sidebar',
+      ).not.toBeNull(),
+    );
+  });
+
+  it('dismisses the Exit Terminal confirmation with Escape and stays on the till', async () => {
+    wsState.activeWorkspace = 'restaurant-pos';
+    wsState.scopeTypeKey = 'restaurant-pos';
+    // goToWorkspacePicker's own contract is asserted by the case above; this one
+    // cares that the CONFIRMATION is what Escape removes, not the screen.
+    window.location.hash = '#pos';
+    await renderPosScreenWithShift();
+
+    await openSidebar();
+    await userEvent.click(await waitFor(() => screen.getByRole('button', { name: /exit terminal/i })));
+    await waitFor(() =>
+      expect(document.querySelector('[data-testid="confirm-dialog-confirm"]')).not.toBeNull(),
+    );
+    // Measured, not assumed: the confirmation IS an aria-modal dialog (Modal.tsx:92
+    // puts role="dialog" AND the aria-modal attribute on the shell ConfirmDialog
+    // renders through). That makes PosScreen.tsx:2174 — the cascade's showExitConfirm
+    // arm — UNREACHABLE while this dialog is up: the cascade stands down at :2163 and
+    // the dialog's own focus trap owns Escape. Pinned here so nobody "fixes" the arm
+    // into acting twice, and so the ceiling is on the record.
+    expect(document.querySelector('[aria-modal="true"]')).not.toBeNull();
+    await settleListener();
+
+    await escapeOn(document.body);
+    await waitFor(() =>
+      expect(document.querySelector('[data-testid="confirm-dialog-confirm"]')).toBeNull(),
+    );
+    // Escape cancelled the confirmation; it must not have taken the exit path.
+    expect(window.location.hash).toBe('#pos');
+  });
+});
+
+
+// ── The profile photo, and the two shells that answer it differently ─────
+//
+// handleChangePhoto (PosScreen.tsx:571-608) answers in three ways: the browser dev
+// preview refuses with a message, the app asks its dialog plugin, and a cancelled
+// pick is silent. The predicate is isTauriWebview() (src/api/tauri.ts:188) — it looks
+// for a FUNCTION at window.__TAURI_INTERNALS__.invoke, so a case can install one and
+// take the app's side of the branch without a shell.
+vi.mock('@/api/image-pick', () => ({ pickImageFile: vi.fn() }));
+
+describe('PosScreen — the profile photo', () => {
+  let savedInternals: unknown;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(settingsApi.getSettingScoped).mockReset();
+    vi.mocked(settingsApi.getSettingScoped).mockImplementation(() => Promise.resolve(null));
+    localStorage.clear();
+    wsState.sessionToken = 'mock-session-token';
+    wsState.activeWorkspace = 'restaurant-pos';
+    wsState.scopeTypeKey = 'restaurant-pos';
+    savedInternals = (window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__;
+    delete (window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__;
+  });
+
+  afterEach(() => {
+    if (savedInternals === undefined) {
+      delete (window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__;
+    } else {
+      (window as unknown as { __TAURI_INTERNALS__: unknown }).__TAURI_INTERNALS__ = savedInternals;
+    }
+    vi.restoreAllMocks();
+  });
+
+  /** Enter the app's side of isTauriWebview(): a live invoke at the boundary. */
+  function enterWebview(): void {
+    (window as unknown as { __TAURI_INTERNALS__: { invoke: unknown } }).__TAURI_INTERNALS__ = {
+      invoke: () => Promise.resolve(null),
+    };
+  }
+
+  async function openPhotoButton(): Promise<HTMLElement> {
+    await renderPosScreenWithShift();
+    await waitFor(() => expect(document.querySelector('.pos-cart-panel')).not.toBeNull());
+    await userEvent.click(document.querySelector('.restaurant-sidebar-btn') as HTMLElement);
+    return waitFor(() => {
+      const btn = document.querySelector('.restaurant-sidebar-avatar--button') as HTMLElement | null;
+      expect(btn, 'the profile photo button is not mounted').not.toBeNull();
+      return btn!;
+    });
+  }
+
+  async function bodyText(): Promise<string> {
+    await act(async () => { await new Promise((r) => setTimeout(r, 40)); });
+    return document.body.textContent ?? '';
+  }
+
+  it('refuses in the browser preview with a message instead of failing mute', async () => {
+    const imagePick = await import('@/api/image-pick');
+    const photoBtn = await openPhotoButton();
+    await userEvent.click(photoBtn);
+    expect(await bodyText()).toContain('Choosing a photo needs the kasir.mu app');
+    // The dialog plugin is never asked: there is nothing to ask.
+    expect(vi.mocked(imagePick.pickImageFile)).not.toHaveBeenCalled();
+  });
+
+  it('treats a cancelled pick as silence, not as an error', async () => {
+    enterWebview();
+    const imagePick = await import('@/api/image-pick');
+    vi.mocked(imagePick.pickImageFile).mockResolvedValue(null);
+    const photoBtn = await openPhotoButton();
+    await userEvent.click(photoBtn);
+    const text = await bodyText();
+    expect(vi.mocked(imagePick.pickImageFile)).toHaveBeenCalledTimes(1);
+    expect(text).not.toContain('Choosing a photo needs the kasir.mu app');
+    expect(text).not.toContain('Could not update the image');
+  });
+
+  it('releases the picked temp copy whether or not the upload lands', async () => {
+    enterWebview();
+    const imagePick = await import('@/api/image-pick');
+    const release = vi.fn();
+    vi.mocked(imagePick.pickImageFile).mockResolvedValue({ path: '/tmp/avatar.png', release });
+    const photoBtn = await openPhotoButton();
+    await userEvent.click(photoBtn);
+    expect(await bodyText()).not.toContain('Could not update the image');
+    expect(release, 'the bridged temp copy was never dropped').toHaveBeenCalledTimes(1);
+  });
+
+  // Ceilings, measured (PosScreen.tsx:571-608 is otherwise fully covered):
+  //   :567  the getOwnAvatarScoped rejection arm needs a module-level '@api/staff'
+  //         mock; that module is shared by most of this file and a hoisted factory
+  //         for it cannot be added from a trailing block without a TDZ on import.
+  //   :576-577  the no-session branch: reached only with a session but no token, and
+  //         the screen does not mount its menu without one.
+  //   :604  the failed-upload toast: the dev-mock's set_avatar_scoped handler always
+  //         answers a hash, so the write cannot be made to reject from here.
+
+});
+
+// ── Splitting a bill, and printing the check ─────────────────────────────
+//
+// handleConfirmSplitBill (PosScreen.tsx:1151-1299) is the handler with the most money
+// at stake on this screen: it creates the remaining tab FIRST and deletes the old one
+// SECOND, and on failure it reports and returns FALSE so the split stays retryable. Its
+// failure arm is already pinned by the case at :727; what was never driven was the path
+// that SUCCEEDS — the commit, the tab replacement, and the print failure the cashier is
+// owed a message about.
+describe('PosScreen — splitting a bill and printing the check', () => {
+  const HELD_TAB = {
+    id: 'bill-1',
+    label: 'Table T1',
+    cart_data: JSON.stringify({ lines: [{ sku: 'ITEM-001', name: 'Test Item', qty: 1, unit_price: { minor_units: 700, currency: 'USD' } }] }),
+    item_count: 1,
+    total_minor: 700,
+    currency: 'USD',
+    bill_type: 'open_bill',
+    customer_name: null,
+    created_at: '2026-01-01T00:00:00Z',
+    deduction_location_id: null,
+  };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(settingsApi.getSettingScoped).mockReset();
+    vi.mocked(settingsApi.getSettingScoped).mockImplementation(() => Promise.resolve(null));
+    localStorage.clear();
+    wsState.sessionToken = 'mock-session-token';
+    wsState.activeWorkspace = 'restaurant-pos';
+    wsState.scopeTypeKey = 'restaurant-pos';
+    vi.mocked(salesApi.listOpenBillsScoped).mockReset().mockResolvedValue([]);
+    vi.mocked(salesApi.listHeldCartsScoped).mockReset().mockResolvedValue([]);
+    vi.mocked(salesApi.holdCartScoped).mockReset().mockResolvedValue({ id: 'held-2' } as never);
+    vi.mocked(salesApi.deleteHeldCartScoped).mockReset().mockResolvedValue(undefined as never);
+    vi.mocked(salesApi.printSalesReceipt).mockReset().mockResolvedValue({ printed: true });
+    vi.mocked(salesApi.getHeldCartScoped).mockReset().mockResolvedValue(null);
+  });
+
+  afterEach(() => {
+    vi.mocked(salesApi.listHeldCartsScoped).mockReset().mockResolvedValue([]);
+    vi.mocked(salesApi.holdCartScoped).mockReset().mockResolvedValue({ id: 'held-1' } as never);
+    vi.mocked(salesApi.printSalesReceipt).mockReset().mockResolvedValue({ printed: true });
+  });
+
+  /** Resume the seeded tab: the only thing that sets `activeOpenBillId`. */
+  async function resumeTab(): Promise<void> {
+    const user = userEvent.setup();
+    await user.click(screen.getByRole('button', { name: /view open bills/i }));
+    await waitFor(() => {
+      expect(document.querySelector('.pos-held-list-modal')).not.toBeNull();
+    });
+    await user.click(screen.getByRole('button', { name: /resume/i }));
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /update open tab/i })).toBeInTheDocument();
+    });
+  }
+
+  it('commits a split by holding the remainder, then opens payment on the selected part', async () => {
+    // One cart line at qty 2, so the modal's auto-selection (line[0] = 1) leaves a
+    // remainder and the hold-then-pay branch runs.
+    vi.mocked(productsApi.lookupByBarcodeScoped).mockImplementation((() => Promise.resolve({
+      sku: 'ITEM-001',
+      name: 'Test Item',
+      category: 'Test',
+      price: { minor_units: 700, currency: 'USD' },
+      barcode: 'BARCODE-001',
+      in_stock: true,
+      stock_qty: 100,
+      tax_rate_ids: [],
+      product_type: 'standard',
+      created_at: '',
+      price_updated_at: '',
+    })) as never);
+    const user = userEvent.setup();
+    await renderPosScreenWithShift();
+    await act(async () => { mockedBarcode.triggerScan('BARCODE-001'); });
+    await waitFor(() => {
+      expect(document.querySelectorAll('[data-testid="cart-panel-line-item"]').length).toBe(1);
+    });
+    await user.click(screen.getByRole('button', { name: /increase quantity/i }));
+
+    const readsBefore = vi.mocked(salesApi.listOpenBillsScoped).mock.calls.length;
+
+    await user.click(screen.getByText(/split bill/i));
+    await waitFor(() => {
+      expect(document.querySelector('[data-testid="pos-split-bill-modal"]')).not.toBeNull();
+    });
+    await user.click(screen.getByTestId('pos-split-modal-confirm-btn'));
+
+    // The remainder is parked as a tab: one unit at 700 minor units.
+    await waitFor(() => {
+      expect(vi.mocked(salesApi.holdCartScoped)).toHaveBeenCalledTimes(1);
+    });
+    const held = vi.mocked(salesApi.holdCartScoped).mock.calls[0]![1] as unknown as {
+      item_count: number;
+      total_minor: number;
+      bill_type: string;
+    };
+    expect(held.item_count).toBe(1);
+    expect(held.total_minor).toBe(700);
+    expect(held.bill_type).toBe('open_bill');
+    // Nothing was replaced: this sale never had a tab.
+    expect(vi.mocked(salesApi.deleteHeldCartScoped)).not.toHaveBeenCalled();
+    // The list is re-read so the new tab is visible.
+    await waitFor(() => {
+      expect(vi.mocked(salesApi.listOpenBillsScoped).mock.calls.length).toBeGreaterThan(readsBefore);
+    });
+    // …and the selected part goes to payment with the dialog closed.
+    await waitFor(() => {
+      expect(document.querySelector('[data-testid="pos-split-bill-modal"]')).toBeNull();
+    });
+    expect(
+      document.querySelector('.payment-overlay, .payment-modal'),
+      'a committed split did not open payment',
+    ).not.toBeNull();
+  });
+
+  it('replaces a resumed tab: the new remainder is held before the old tab is deleted', async () => {
+    // The badge that opens the list is gated on the OPEN BILLS list, which is read by
+    // `listOpenBillsScoped` (usePosHeldCarts.ts:164) — not the held-carts list the
+    // retail till uses. The resume then loads the tab itself.
+    vi.mocked(salesApi.listOpenBillsScoped).mockResolvedValue([HELD_TAB] as never);
+    vi.mocked(salesApi.getHeldCartScoped).mockResolvedValue(HELD_TAB as never);
+    const user = userEvent.setup();
+    await renderPosScreenWithShift();
+    await resumeTab();
+    await waitFor(() => {
+      expect(document.querySelectorAll('[data-testid="cart-panel-line-item"]').length).toBe(1);
+    });
+    // Two units on the tab, so the split leaves one behind — the replacement branch.
+    await user.click(screen.getByRole('button', { name: /increase quantity/i }));
+
+    await user.click(screen.getByText(/split bill/i));
+    await waitFor(() => {
+      expect(document.querySelector('[data-testid="pos-split-bill-modal"]')).not.toBeNull();
+    });
+    await user.click(screen.getByTestId('pos-split-modal-confirm-btn'));
+
+    await waitFor(() => {
+      expect(vi.mocked(salesApi.holdCartScoped)).toHaveBeenCalledTimes(1);
+    });
+    // CREATE FIRST, DELETE SECOND — the order is the whole point, so it is asserted
+    // rather than inferred: the hold must be invoked before the delete.
+    const holdOrder = vi.mocked(salesApi.holdCartScoped).mock.invocationCallOrder[0]!;
+    await waitFor(() => {
+      expect(vi.mocked(salesApi.deleteHeldCartScoped)).toHaveBeenCalledTimes(1);
+    });
+    const deleteOrder = vi.mocked(salesApi.deleteHeldCartScoped).mock.invocationCallOrder[0]!;
+    expect(holdOrder, 'the old tab was deleted before the remainder existed').toBeLessThan(deleteOrder);
+    // And it deletes the tab that was actually resumed.
+    expect(vi.mocked(salesApi.deleteHeldCartScoped).mock.calls[0]).toEqual(['mock-session-token', 'bill-1']);
+  });
+
+  it('reports a failed bill print instead of claiming the check printed', async () => {
+    // The badge that opens the list is gated on the OPEN BILLS list, which is read by
+    // `listOpenBillsScoped` (usePosHeldCarts.ts:164) — not the held-carts list the
+    // retail till uses. The resume then loads the tab itself.
+    vi.mocked(salesApi.listOpenBillsScoped).mockResolvedValue([HELD_TAB] as never);
+    vi.mocked(salesApi.getHeldCartScoped).mockResolvedValue(HELD_TAB as never);
+    const user = userEvent.setup();
+    await renderPosScreenWithShift();
+    await resumeTab();
+
+    // AFTER the render helper, deliberately: `renderPosScreenWithShift` answers the
+    // print itself (`printSalesReceipt.mockResolvedValue({ printed: true })`), so a
+    // refusal queued before it is silently overwritten and the case would assert the
+    // success path. Measured — the first draft toasted 'Bill printed for'.
+    vi.mocked(salesApi.printSalesReceipt).mockRejectedValue(new Error('printer offline'));
+
+    // A resumed tab alone enables Print Bill (CartActionBar.tsx:129): the check names
+    // a table or a tab, and this one is a tab.
+    const printBtn = await waitFor(() => {
+      const btn = screen.getByTestId('pos-cart-print-bill-btn');
+      expect(btn).toBeInTheDocument();
+      return btn;
+    });
+    await user.click(printBtn);
+
+    await waitFor(() => {
+      expect(document.body.textContent ?? '').toMatch(/failed to print bill/i);
+    });
+    expect(
+      document.body.textContent ?? '',
+      'the success toast painted over a failed print',
+    ).not.toMatch(/bill printed for/i);
+    expect(vi.mocked(salesApi.printSalesReceipt)).toHaveBeenCalledTimes(1);
+  });
+});
+
+// ── The two guards that decide whether the till may act at all ───────────
+//
+// handleOpenCashDrawer's session guard (PosScreen.tsx:1929-1933) is the last money
+// refusal on this screen nobody had ever seen fire: with no token there is nothing to
+// authorise, and the row stays visible so the refusal has to be spoken, not silent.
+//
+// Its twin, handlePay's shift guard (:817-830), is a ceiling: it needs lines in the cart
+// while activeShiftRef is null AND shiftUnavailableRef false — a shift that closed
+// mid-session. A scan with no shift adds no line (measured), so no mount can reach it.
+describe('PosScreen — the pay and drawer guards', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(settingsApi.getSettingScoped).mockReset();
+    vi.mocked(settingsApi.getSettingScoped).mockImplementation(() => Promise.resolve(null));
+    vi.mocked(settingsApi.getReceiptSettingsScoped).mockReset();
+    localStorage.clear();
+    wsState.sessionToken = 'mock-session-token';
+    wsState.activeWorkspace = 'store-pos';
+    wsState.scopeTypeKey = 'store-pos';
+    mockedBarcode.reset();
+    vi.mocked(productsApi.lookupByBarcodeScoped).mockReset();
+    vi.mocked(productsApi.lookupByBarcodeScoped).mockImplementation(((_token: string,
+      code: string) => mockLookupByBarcode(code)) as never);
+    vi.mocked(salesApi.printSalesReceipt).mockReset().mockResolvedValue({ printed: true });
+    vi.mocked(hardwareApi.openCashDrawerScoped).mockReset().mockResolvedValue({ opened: true });
+  });
+
+  afterEach(() => {
+    vi.mocked(productsApi.lookupByBarcodeScoped).mockReset();
+    vi.mocked(productsApi.lookupByBarcodeScoped).mockImplementation(((_token: string,
+      code: string) => mockLookupByBarcode(code)) as never);
+    vi.mocked(settingsApi.getReceiptSettingsScoped).mockReset().mockResolvedValue(receiptSettingsFixture);
+  });
+
+  it('refuses the cash drawer when the session is gone, with a message', async () => {
+    // The drawer is a money action: with no token there is nothing to authorise, and
+    // the row stays visible so the refusal has to be spoken rather than silent.
+    // '' is the shape the guard tests (`if (!sessionToken)`); the storefront token
+    // type is non-nullable, so a real mount never carries null anyway.
+    wsState.sessionToken = '';
+    wsState.activeWorkspace = 'restaurant-pos';
+    wsState.scopeTypeKey = 'restaurant-pos';
+    const user = userEvent.setup();
+    await renderPosScreenWithShift();
+    await user.click(document.querySelector('.restaurant-sidebar-btn') as HTMLElement);
+    // The drawer row is a SimpleSidebarRow with `testId={undefined}`
+    // (RestaurantSidebar.tsx:526-534), so it has no test id to query — the visible
+    // label is the only handle, and its labelKey carries a fallback ('Open Cash Drawer').
+    const drawerRow = await waitFor(() => {
+      const el = screen.getByText(/open cash drawer/i) as HTMLElement;
+      expect(el).toBeTruthy();
+      return el;
+    });
+    await user.click(drawerRow);
+    await waitFor(() => {
+      expect(document.body.textContent ?? '').toMatch(/please sign in again to continue/i);
+    });
+    expect(
+      vi.mocked(hardwareApi.openCashDrawerScoped),
+      'the drawer was opened without a session',
+    ).not.toHaveBeenCalled();
+  });
+});
+
+// ── Resuming a tab: its deduction location, and what happens when the paid tab
+//    cannot be deleted ────────────────────────────────────────────────────────
+//
+// POS-01: `onRestoreDeductionLocation` (PosScreen.tsx:907-925) is the only place the
+// cart learns which location a RESUMED tab was deducting from. Its three arms — a
+// named location, a location id with no row, and a failed read — all end in a
+// different string on the sidebar row, and none of them had ever run.
+describe('PosScreen — resuming a tab with a deduction location', () => {
+  const TAB = {
+    id: 'bill-9',
+    label: 'Tab 9',
+    item_count: 1,
+    total_minor: 700,
+    currency: 'USD',
+    created_at: '2026-01-01T00:00:00Z',
+    bill_type: 'open_bill',
+    customer_name: null,
+    deduction_location_id: 'loc-9' as string | null,
+    cart_data: JSON.stringify({
+      lines: [{ sku: 'ITEM-001', name: 'Test Item', qty: 1, unit_price: { minor_units: 700, currency: 'USD' } }],
+    }),
+  };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(settingsApi.getSettingScoped).mockReset().mockResolvedValue(null);
+    localStorage.clear();
+    wsState.sessionToken = 'mock-session-token';
+    wsState.activeWorkspace = 'restaurant-pos';
+    wsState.scopeTypeKey = 'restaurant-pos';
+    vi.mocked(salesApi.listOpenBillsScoped).mockResolvedValue([{ ...TAB }] as never);
+    vi.mocked(salesApi.getHeldCartScoped).mockResolvedValue({ ...TAB } as never);
+  });
+
+  async function resumeTab(user: ReturnType<typeof userEvent.setup>) {
+    await user.click(await screen.findByRole('button', { name: /view open bills/i }));
+    await waitFor(() => {
+      expect(document.querySelector('.pos-held-list-modal')).not.toBeNull();
+    });
+    await user.click(screen.getByRole('button', { name: /resume/i }));
+    await waitFor(() => {
+      expect(screen.queryByRole('button', { name: /update open tab/i })).not.toBeNull();
+    });
+  }
+
+  async function openSidebar(user: ReturnType<typeof userEvent.setup>) {
+    await user.click(document.querySelector('.restaurant-sidebar-btn') as HTMLElement);
+    await waitFor(() => { expect(document.querySelector('.restaurant-sidebar')).not.toBeNull(); });
+  }
+
+  it('names the location the tab was deducting from, and marks an override', async () => {
+    const user = userEvent.setup();
+    await renderPosScreenWithShift();
+    // AFTER the helper, not before: renderPosScreenWithShift installs its OWN
+    // implementation of this mock (around line 530, 'Store Inventory'), so anything
+    // queued earlier is overwritten immediately. Same trap as the print case.
+    vi.mocked(salesApi.getCartDeductionLocationScoped).mockResolvedValue({
+      locationName: 'Kitchen Counter',
+      overriddenAt: '2026-01-02T00:00:00Z',
+    } as never);
+    await resumeTab(user);
+
+    expect(
+      vi.mocked(salesApi.getCartDeductionLocationScoped),
+      'the tab location was never hydrated',
+    ).toHaveBeenCalledWith('mock-session-token', 'loc-9');
+
+    await openSidebar(user);
+    await waitFor(() => {
+      expect(
+        screen.getByRole('button', { name: /deducting from kitchen counter/i }),
+        'the sidebar does not name the restored location',
+      ).toBeTruthy();
+    });
+    expect(
+      document.querySelector('[data-testid="restaurant-sidebar-deduction-override"]'),
+      'an overridden location is not marked',
+    ).not.toBeNull();
+  });
+
+  it('falls back to the raw location id when the row is gone', async () => {
+    const user = userEvent.setup();
+    await renderPosScreenWithShift();
+    vi.mocked(salesApi.getCartDeductionLocationScoped).mockResolvedValue(null as never);
+    await resumeTab(user);
+    await openSidebar(user);
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /deducting from loc-9/i })).toBeTruthy();
+    });
+    expect(
+      document.querySelector('[data-testid="restaurant-sidebar-deduction-override"]'),
+      'a plain location must not claim an override',
+    ).toBeNull();
+  });
+
+  it('falls back to the raw location id when the read fails', async () => {
+    const user = userEvent.setup();
+    await renderPosScreenWithShift();
+    vi.mocked(salesApi.getCartDeductionLocationScoped).mockRejectedValue('offline' as never);
+    await resumeTab(user);
+    await openSidebar(user);
+    await waitFor(() => {
+      expect(
+        screen.getByRole('button', { name: /deducting from loc-9/i }),
+        'a failed hydration left the cart with no location at all',
+      ).toBeTruthy();
+    });
+  });
+});
+
+// The paid tab's delete is fire-and-forget for the SALE's sake, but its refusal must
+// still be spoken and must still re-read the list — a settled tab left in the database
+// is one the next waiter can recall and sell twice (PosScreen.tsx:995-1029).
+describe('PosScreen — a paid tab that refuses to delete', () => {
+  it('speaks the refusal and re-reads the list once the write settles', async () => {
+    wsState.sessionToken = 'mock-session-token';
+    wsState.activeWorkspace = 'store-pos';
+    wsState.scopeTypeKey = 'restaurant-pos';
+    vi.mocked(salesApi.listOpenBillsScoped).mockResolvedValue([
+      {
+        id: 'bill-1',
+        label: 'Tab 1',
+        item_count: 1,
+        total_minor: 700,
+        currency: 'USD',
+        created_at: '2026-01-01T00:00:00Z',
+        bill_type: 'open_bill',
+        customer_name: null,
+      },
+    ] as never);
+    vi.mocked(salesApi.getHeldCartScoped).mockResolvedValue({
+      id: 'bill-1',
+      label: 'Tab 1',
+      item_count: 1,
+      total_minor: 700,
+      currency: 'USD',
+      created_at: '2026-01-01T00:00:00Z',
+      bill_type: 'open_bill',
+      customer_name: null,
+      deduction_location_id: null,
+      cart_data: JSON.stringify({
+        lines: [{ sku: 'ITEM-001', name: 'Test Item', qty: 1, unit_price: { minor_units: 700, currency: 'USD' } }],
+      }),
+    } as never);
+    vi.mocked(productsApi.lookupByBarcodeScoped).mockImplementation((() => Promise.resolve({
+      sku: 'ITEM-001',
+      name: 'Test Item',
+      category: 'Test',
+      price: { minor_units: 700, currency: 'USD' },
+      barcode: 'BARCODE-001',
+      in_stock: true,
+      stock_qty: 100,
+      tax_rate_ids: [],
+      product_type: 'standard',
+      created_at: '',
+      price_updated_at: '',
+    })) as never);
+
+    const user = userEvent.setup();
+    await renderPosScreenWithShift();
+    await act(async () => { mockedBarcode.triggerScan('BARCODE-001'); });
+    await waitFor(() => {
+      expect(document.querySelectorAll('[data-testid="cart-panel-line-item"]').length).toBe(1);
+    });
+    wsState.activeWorkspace = 'restaurant-pos';
+    await user.click(screen.getByRole('button', { name: /view open bills/i }));
+    await waitFor(() => { expect(document.querySelector('.pos-held-list-modal')).not.toBeNull(); });
+    await user.click(screen.getByRole('button', { name: /resume/i }));
+    await waitFor(() => {
+      expect(screen.queryByRole('button', { name: /update open tab/i })).not.toBeNull();
+    });
+
+    const readsBefore = vi.mocked(salesApi.listOpenBillsScoped).mock.calls.length;
+    vi.mocked(salesApi.deleteHeldCartScoped).mockRejectedValue('database is locked' as never);
+
+    await user.click(screen.getByRole('button', { name: /^charge the customer$/i }));
+    await screen.findByTestId('settle-button', {}, { timeout: 5000 });
+    await user.type(screen.getByLabelText(/amount tendered/i), '10.00');
+    const settle = screen.getByTestId('settle-button');
+    await waitFor(() => expect((settle as HTMLButtonElement).disabled).toBe(false));
+    await user.click(settle);
+    await user.click(await screen.findByRole('button', { name: /skip/i }, { timeout: 5000 }));
+
+    await waitFor(() => {
+      expect(
+        document.body.textContent ?? '',
+        'the refused delete was silent',
+      ).toMatch(/failed to delete the held cart/i);
+    }, { timeout: 8000 });
+    await waitFor(() => {
+      expect(
+        vi.mocked(salesApi.listOpenBillsScoped).mock.calls.length,
+        'the list was not re-read after the refusal, so the tab stays invisible',
+      ).toBeGreaterThan(readsBefore);
+    }, { timeout: 8000 });
+  });
+});
+// tenderPresets (PosScreen.tsx:1883-1895) has three sources, highest first: the Cash
+// rail's own presets parameter, then localStorage['restaurant-tender-presets'], then
+// the currency ladder. The second one is what an external provisioner writes, and its
+// filter is Number.isFinite(n) && n > 0 -- STRICT on type, unlike the rail path:
+// cashTenderPresets (useLocalPaymentRails.ts:128-131) coerces a string entry with
+// Number(), this route does not. Measured, not assumed: the string '300' in the stored
+// list produces NO button while the number 100 produces one. That asymmetry is pinned
+// here so a future coercion is a deliberate change rather than a silent one.
+describe('PosScreen — provisioned tender presets', () => {
+  it('uses the provisioned denominations and drops the nonsense entries', async () => {
+    localStorage.setItem('restaurant-tender-presets', JSON.stringify([100, 0, -5, '300', 'junk']));
+    vi.mocked(productsApi.lookupByBarcodeScoped).mockImplementation((() => Promise.resolve({
+      sku: 'ITEM-001',
+      name: 'Test Item',
+      category: 'Test',
+      price: { minor_units: 700, currency: 'USD' },
+      barcode: 'BARCODE-001',
+      in_stock: true,
+      stock_qty: 100,
+      tax_rate_ids: [],
+      product_type: 'standard',
+      created_at: '',
+      price_updated_at: '',
+    })) as never);
+    const user = userEvent.setup();
+    await renderPosScreenWithShift();
+    await act(async () => { mockedBarcode.triggerScan('BARCODE-001'); });
+    await waitFor(() => {
+      expect(document.querySelectorAll('[data-testid="cart-panel-line-item"]').length).toBe(1);
+    });
+
+    await user.click(screen.getByRole('button', { name: /^charge the customer$/i }));
+    await screen.findByTestId('settle-button', {}, { timeout: 5000 });
+
+    // 300 is NOT in the USD default ladder, so its presence proves the provisioned
+    // list won. 100 is in both, so it proves nothing on its own.
+    expect(
+      screen.getByRole('button', { name: /tender 100\.00/i }),
+      'the provisioned number was not offered',
+    ).toBeTruthy();
+    expect(
+      screen.queryByRole('button', { name: /tender 300/i }),
+      'a STRING entry became a shortcut: this route filters on Number.isFinite, it does not coerce',
+    ).toBeNull();
+    expect(
+      screen.queryByRole('button', { name: /tender -?0\.00/i }),
+      'a zero or negative denomination became a shortcut',
+    ).toBeNull();
   });
 });

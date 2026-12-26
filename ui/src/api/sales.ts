@@ -16,13 +16,24 @@
 // unscoped history/report wrappers were deleted 2026-12-26 with
 // their doors (92240ba7e): neither shell registers them, so reads
 // go through the scoped twins and a missing session token rejects
-// at the call site instead of invoking a session-free door. Print
+// at the call site instead of invoking a session-free door. The
+// receipt-print door is collected on desktop (generated/desktop.ts);
+// the tablet registers the same name hand-written with the identical
+// bridge DTO, so the generated call works on both shells. Other print
 // commands stay hand-invoked.
 
 import { loggedInvoke } from '@/utils/logged-invoke';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import type { CartId, Money } from '@/types/domain';
 import { commands } from './generated/tablet';
+import { commands as desktopCommands } from './generated/desktop';
+import type {
+  LineItemDto_Deserialize,
+  MoneyDto_Deserialize,
+  PaymentDto_Deserialize,
+  PrintSalesReceiptArgs_Deserialize,
+  PrintSalesReceiptResult as GeneratedPrintSalesReceiptResult,
+} from './generated/desktop';
 import type {
   AddLineArgs_Deserialize,
   DailySummaryRow as GeneratedDailySummaryRow,
@@ -544,103 +555,46 @@ export const exportEodReportScoped = (sessionToken: string): Promise<EodReport> 
   commands.exportEodReportScoped(sessionToken);
 
 // ── Receipt Printing ──────────────────────────────────────────────
+//
+// Specta migration: the print DTOs are generated from Rust
+// (generated/desktop.ts; see the header note). `PrintSalesReceiptArgs`
+// keeps the preview-only fields (`isInvoice`, `statutoryNumber`,
+// `customerTaxId`) and the `documentKind` narrowing as a documented
+// UI-side intersection — the Rust DTO carries none of the three, so
+// they never reach paper; the preview screen reads them. Wire truth
+// the hand mirror got wrong: money is the `MoneyDto` deserialize
+// union (`minorUnits` or `minor_units` spelling), line-item
+// `taxAmount` is optional-nullable, and every Option field is
+// optional-nullable rather than plain optional.
 
-/** A line item for receipt printing. */
-export interface LineItemDto {
-  name: string;
-  quantity: number;
-  unitPrice: MoneyDto;
-  totalPrice: MoneyDto;
-  taxAmount?: MoneyDto;
-  note?: string | null;
-}
+/** A line item for receipt printing (generated). */
+export type LineItemDto = LineItemDto_Deserialize;
 
-/** A payment entry for receipt printing. */
-export interface PaymentDto {
-  method: string;
-  amount: MoneyDto;
-  change: MoneyDto | null;
-  reference?: string | null | undefined;
-  cardLastFour?: string | null | undefined;
-}
+/** A payment entry for receipt printing (generated). */
+export type PaymentDto = PaymentDto_Deserialize;
 
-/** Monetary value representation for receipt printing. */
-export interface MoneyDto {
-  minorUnits: number;
-  currency: string;
-}
+/** Monetary value representation for receipt printing (generated). */
+export type MoneyDto = MoneyDto_Deserialize;
 
-/** Arguments for printing a sales receipt. */
-export interface PrintSalesReceiptArgs {
-  date: string;
-  receiptNumber: string;
-  items: LineItemDto[];
-  subtotal: MoneyDto;
-  /**
-   * Total taken off the sale (percent discount, promotions, loyalty) when the sale
-   * carried one. Printed as its own DISCOUNT line: SUBTOTAL must reconcile with
-   * TOTAL on the customer's paper, and before this field existed a discounted sale
-   * printed SUBTOTAL 100 000 / TOTAL 90 000 with nothing in between
-   * (RECEIPT-DISCOUNT-ROW-ABSENT-01).
-   */
-  discount?: MoneyDto | undefined;
-  /**
-   * Tip collected at checkout, when the sale carried one.
-   *
-   * RECEIPT-TIP-SERVICE-ROW-ABSENT-01: `Sale.total` includes the tip
-   * (`compute_sale_tax_for_location` adds `total + tip + service`) while
-   * `Sale.subtotal` does not, so without a row of its own a tipped sale printed a
-   * TOTAL LARGER than SUBTOTAL + TAX with the difference unexplained.
-   */
-  tip?: MoneyDto | undefined;
-  /** Service charge collected at checkout, when the sale carried one. See `tip`. */
-  serviceCharge?: MoneyDto | undefined;
-  tax?: MoneyDto;
-  total: MoneyDto;
-  payments: PaymentDto[];
-  tableNumber?: string;
-  /** Phase 6: 17-digit DJP Faktur Pajak string ({kodeTransaksi}{status}{nsfp}) or null. */
-  fakturPajak?: string | null | undefined;
-  storeName?: string | undefined;
-  taxId?: string | null | undefined;
-  taxIdLabel?: string | null | undefined;
-  taxRegime?: string | null | undefined;
-  documentKind?: 'receipt' | 'invoice' | 'kitchen' | 'kot' | 'bar' | undefined;
+/** Arguments for printing a sales receipt (generated, preview fields kept). */
+export type PrintSalesReceiptArgs = Omit<PrintSalesReceiptArgs_Deserialize, 'documentKind'> & {
+  documentKind?: 'receipt' | 'invoice' | 'kitchen' | 'kot' | 'bar' | null | undefined;
+  /** Preview-only: formal statutory Tax Invoice formatting. Not on the wire DTO. */
   isInvoice?: boolean | undefined;
+  /** Preview-only: statutory document number stamped on the sale. Not on the wire DTO. */
   statutoryNumber?: string | null | undefined;
-  customerName?: string | null | undefined;
-  customerPhone?: string | null | undefined;
-  /** Credit/kasbon due date, when the sale carries terms. */
-  dueDate?: string | null | undefined;
-  /** Outstanding debt after a credit sale (prints the credit-terms block). */
-  outstandingBalance?: MoneyDto | null | undefined;
-  /**
-   * Money still owed after an under-total tender (RECEIPT-UNVERIFIED-PAYMENTS-01).
-   * Printed as an explicit `BALANCE DUE:` line so the paper cannot read as
-   * settled. The Rust twin at `crates/kasirmu-bridge/src/hardware.rs` carries
-   * the same field.
-   */
-  balanceDue?: MoneyDto | undefined;
-  /** ADR-74 D2 interim: localized stamp printed on every reprint copy
-   *  (`REPRINT` / `CETAK ULANG`). Absent on an original checkout receipt. */
-  reprintStamp?: string | undefined;
-  /** ADR-74 D2 interim: localized line printed INSTEAD of tender rows when
-   *  the reprint cannot prove the recorded breakdown (split / pay_later /
-   *  legacy null method) — `payments` is empty in that case, never one
-   *  fabricated full-total row. */
-  tendersUnavailableNote?: string | undefined;
+  /** Preview-only: customer Tax ID for the invoice header. Not on the wire DTO. */
   customerTaxId?: string | null | undefined;
-  printerTarget?: string | null | undefined;
-}
+};
 
-/** Result of a receipt print request. */
-export interface PrintSalesReceiptResult {
-  printed: boolean;
-}
+/** Result of a receipt print request (generated). */
+export type PrintSalesReceiptResult = GeneratedPrintSalesReceiptResult;
 
 /** Print a formatted sales receipt (session-scoped — ADR #7). */
-export const printSalesReceipt = (sessionToken: string, args: PrintSalesReceiptArgs): Promise<PrintSalesReceiptResult> =>
-  loggedInvoke<PrintSalesReceiptResult>('print_sales_receipt_scoped', { sessionToken, args });
+export const printSalesReceipt = (
+  sessionToken: string,
+  args: PrintSalesReceiptArgs,
+): Promise<PrintSalesReceiptResult> => desktopCommands.printSalesReceiptScoped(sessionToken, args as PrintSalesReceiptArgs_Deserialize);
 
 /** Issue a formal statutory Tax Invoice for a sale in the store resolved from a session token. */
 export const issueTaxInvoiceScoped = (sessionToken: string, saleId: string): Promise<string> =>

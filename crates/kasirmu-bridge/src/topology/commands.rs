@@ -58,6 +58,12 @@ pub async fn can_save_topology(
             None,
         )?;
     }
+    // The probe must not answer `true` for a branch id the write
+    // doors refuse: a key-forging branch id is Invalid at
+    // authorize/Apply, so it is Invalid here too -- checked after the
+    // permission gate, the same order `authorize_topology_write`
+    // uses, so a denied caller learns nothing new.
+    topology_setting_key(branch_id.as_deref())?;
     Ok(true)
 }
 
@@ -298,6 +304,12 @@ pub async fn pin_topology_revision(
             None,
         )?;
     }
+    // The revision doors refuse a branch id every other topology
+    // door refuses: Some("") must not alias the unscoped legacy
+    // graph, and a key-forging id is Invalid, not not-found.
+    // Checked after the permission gate, as can_save_topology does,
+    // so a denied caller learns nothing new.
+    topology_setting_key(branch_id.as_deref())?;
     set_topology_revision_pinned(
         &global_db,
         branch_id.as_deref().unwrap_or(""),
@@ -325,6 +337,9 @@ pub async fn list_topology_revisions(
         let global_store = ctx.store(&global_db);
         ctx.require_permission_for_user(&global_store, &session.user_id, permissions::AUDIT_VIEW)?;
     }
+    // Same branch-id refusal as the write doors (see pin above):
+    // Some("") is not the unscoped graph, None is.
+    topology_setting_key(branch_id.as_deref())?;
     // `""` is the unscoped legacy graph, the same convention the write path
     // and the retention sweep use.
     list_topology_revision_summaries(
@@ -349,6 +364,7 @@ pub async fn load_topology_revision(
         let global_store = ctx.store(&global_db);
         ctx.require_permission_for_user(&global_store, &session.user_id, permissions::AUDIT_VIEW)?;
     }
+    topology_setting_key(branch_id.as_deref())?;
     let branch_id = branch_id.as_deref().unwrap_or("");
     match load_topology_revision_row(&global_db, branch_id, revision)? {
         TopologyRevisionLookup::NotFound => Ok(TopologyRevisionGraphResult {
@@ -786,14 +802,33 @@ pub async fn apply_topology_diff(
         archives = workspace_archives.len(),
         "topology Apply: opening store DB for workspace CRUD"
     );
-    apply_workspace_crud(
+    if let Err(crud_error) = apply_workspace_crud(
         ctx,
         &effective_store_id,
         effective_tier,
         &workspace_creations,
         &workspace_updates,
         &workspace_archives,
-    )?;
+    ) {
+        // The CRUD batch is a single transaction whose commit is its last
+        // statement, so an error here means the whole batch rolled back —
+        // nothing this Apply wrote survives to compensate. The recovery
+        // journal must go with the refusal: left behind, the next Apply
+        // would "recover" it by deleting the journalled creations, which
+        // includes any pre-existing workspace a duplicate creation merely
+        // collided with. A journal that cannot be cleared is reported
+        // alongside the refusal, never silently kept.
+        let clear = {
+            let db = ctx.db.lock().await;
+            clear_topology_recovery(&db)
+        };
+        if let Err(clear_error) = clear {
+            return Err(BridgeError::Internal(format!(
+                "topology workspace CRUD failed ({crud_error}); recovery journal could not be cleared ({clear_error})"
+            )));
+        }
+        return Err(crud_error);
+    }
 
     // ── Save topology diagram on global database ─────────────────────
     //
@@ -830,7 +865,11 @@ pub async fn apply_topology_diff(
         signature: None,
         base_revision: Some(base_revision as i64),
     };
-    let save_result = {
+    // A closure, not a bare block: the open/lock faults below must land
+    // in save_result so the compensation path runs. In a bare block
+    // their early returns escaped the whole command with the workspace CRUD
+    // already committed and the recovery journal still pending.
+    let save_result = (|| -> Result<_, BridgeError> {
         let branch_conn = ctx.db_manager.open_store(&session.store_id).map_err(|e| {
             // M5 / ruling R3: cause is logged, not returned (path-free error).
             tracing::error!(store = %session.store_id, error = %e, "topology Apply: opening store db failed for the diagram save");
@@ -878,8 +917,8 @@ pub async fn apply_topology_diff(
             &save_registries,
             Some(&revision_ctx),
         )
-        // The guards and slice drop here with the block.
-    };
+        // The guards and slice drop here with the closure.
+    })();
     if let Err(save_error) = save_result {
         drop(global_db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
         // The durable recovery journal was written before the workspace

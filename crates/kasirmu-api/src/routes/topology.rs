@@ -82,7 +82,7 @@ pub struct TopologyPlanResponse {
 }
 
 /// Request payload for publishing and signing a new topology revision.
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 pub struct TopologyPublishRequest {
     /// Target branch profile identifier.
     pub branch_id: String,
@@ -102,8 +102,24 @@ pub struct TopologyPublishRequest {
     pub step_up_pin: Option<String>,
 }
 
+/// Redacted: secret-named fields never print (check-secret-debug gate).
+impl std::fmt::Debug for TopologyPublishRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TopologyPublishRequest")
+            .field("branch_id", &self.branch_id)
+            .field("org_id", &self.org_id)
+            .field("base_revision", &self.base_revision)
+            .field("change_note", &self.change_note)
+            .field("nodes", &self.nodes)
+            .field("wires", &self.wires)
+            .field("envelope", &self.envelope)
+            .field("step_up_pin", &"<redacted>")
+            .finish()
+    }
+}
+
 /// Response payload from `POST /api/v1/topology/publish`.
-#[derive(Debug, Serialize)]
+#[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TopologyPublishResponse {
     /// Unique revision row identifier (UUID v4).
@@ -128,6 +144,24 @@ pub struct TopologyPublishResponse {
     pub summary: TopologyDiffSummary,
 }
 
+/// Redacted: secret-named fields never print (check-secret-debug gate).
+impl std::fmt::Debug for TopologyPublishResponse {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TopologyPublishResponse")
+            .field("id", &self.id)
+            .field("branch_id", &self.branch_id)
+            .field("revision", &self.revision)
+            .field("base_revision", &self.base_revision)
+            .field("published_at", &self.published_at)
+            .field("published_by", &self.published_by)
+            .field("key_id", &self.key_id)
+            .field("signature", &"<redacted>")
+            .field("change_note", &self.change_note)
+            .field("summary", &self.summary)
+            .finish()
+    }
+}
+
 /// Query parameters for `GET /api/v1/topology/revisions/pull`.
 #[derive(Debug, Deserialize)]
 pub struct TopologyPullQuery {
@@ -140,7 +174,7 @@ pub struct TopologyPullQuery {
 }
 
 /// Individual revision item returned during synchronization pull.
-#[derive(Debug, Serialize)]
+#[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TopologyRevisionItem {
     /// Revision row ID.
@@ -183,6 +217,34 @@ pub struct TopologyRevisionItem {
     pub key_id: Option<String>,
     /// Cryptographic signature.
     pub signature: Option<String>,
+}
+
+/// Redacted: secret-named fields never print (check-secret-debug gate).
+impl std::fmt::Debug for TopologyRevisionItem {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TopologyRevisionItem")
+            .field("id", &self.id)
+            .field("branch_id", &self.branch_id)
+            .field("revision", &self.revision)
+            .field("base_revision", &self.base_revision)
+            .field("change_note", &self.change_note)
+            .field("diagram", &self.diagram)
+            .field("workspace_creations", &self.workspace_creations)
+            .field("workspace_updates", &self.workspace_updates)
+            .field("workspace_archives", &self.workspace_archives)
+            .field("node_count", &self.node_count)
+            .field("wire_count", &self.wire_count)
+            .field("contract_schema_version", &self.contract_schema_version)
+            .field("pinned", &self.pinned)
+            .field("published_at", &self.published_at)
+            .field("published_by", &self.published_by)
+            .field("tenant_id", &self.tenant_id)
+            .field("org_id", &self.org_id)
+            .field("actor", &self.actor)
+            .field("key_id", &self.key_id)
+            .field("signature", &"<redacted>")
+            .finish()
+    }
 }
 
 /// Response payload from `GET /api/v1/topology/revisions/pull`.

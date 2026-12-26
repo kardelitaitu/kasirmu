@@ -43,6 +43,10 @@ default = ["sync-http"]
 sync-http = ["reqwest", "kasirmu-license/sync-http", "kasirmu-export/sync-http"]
 cache-redis = ["dep:redis"]
 lan-mdns = ["dep:mdns-sd"]
+# Fuzz-only seam (kasirpkg::fuzz_import_kasirpkg): fixed-key import with
+# small limits so tools/fuzz can reach the header/zstd/row caps without
+# paying Argon2id per input. NEVER enable in a shipped build.
+fuzz = []
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 reqwest = { workspace = true, optional = true }

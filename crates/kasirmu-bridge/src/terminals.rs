@@ -182,7 +182,7 @@ pub fn to_terminal_dto(store: &Store<'_>, terminal: Terminal) -> Result<Terminal
 }
 
 /// Arguments for registering a new terminal.
-#[derive(Debug, Deserialize, specta::Type)]
+#[derive(Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct RegisterTerminalArgs {
     /// Display name.
@@ -195,6 +195,18 @@ pub struct RegisterTerminalArgs {
     pub metadata: Option<String>,
 }
 
+/// Redacted: secret-named fields never print (check-secret-debug gate).
+impl std::fmt::Debug for RegisterTerminalArgs {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RegisterTerminalArgs")
+            .field("name", &self.name)
+            .field("device_id", &self.device_id)
+            .field("terminal_secret", &"<redacted>")
+            .field("metadata", &self.metadata)
+            .finish()
+    }
+}
+
 /// Result of registering a new terminal.
 #[derive(Debug, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
@@ -204,7 +216,7 @@ pub struct RegisterTerminalResult {
 }
 
 /// Arguments for updating a terminal.
-#[derive(Debug, Deserialize, specta::Type)]
+#[derive(Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdateTerminalArgs {
     /// Unique identifier.
@@ -219,6 +231,20 @@ pub struct UpdateTerminalArgs {
     pub is_active: Option<bool>,
     /// Metadata.
     pub metadata: Option<String>,
+}
+
+/// Redacted: secret-named fields never print (check-secret-debug gate).
+impl std::fmt::Debug for UpdateTerminalArgs {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("UpdateTerminalArgs")
+            .field("id", &self.id)
+            .field("name", &self.name)
+            .field("device_id", &self.device_id)
+            .field("terminal_secret", &"<redacted>")
+            .field("is_active", &self.is_active)
+            .field("metadata", &self.metadata)
+            .finish()
+    }
 }
 
 /// Result of updating a terminal.
@@ -869,6 +895,22 @@ pub async fn set_device_binding_scoped(
     let session = ctx.resolve_session(session_token)?;
     ctx.require_session_permission(&session, kasirmu_core::permissions::TERMINALS_EDIT)
         .await?;
+    // The bound store is caller-supplied and the signed binding steers
+    // boot into it, so it must sit inside the caller's branch scope —
+    // the session-store gate above cannot answer for another store.
+    // Global assignments and legacy users stay unrestricted (the
+    // scoped checker's documented carve-outs).
+    {
+        let global_db = ctx.lock_global().await;
+        let global_store = Store::new(&global_db);
+        ctx.require_user_permission_scoped(
+            &global_store,
+            &session.user_id,
+            kasirmu_core::permissions::TERMINALS_EDIT,
+            Some(&args.bound_store_id),
+            Some(&session.type_key),
+        )?;
+    }
 
     // The UI binds a terminal from the session's STORE db, but the boot
     // resolver reads the binding from the GLOBAL identity DB: it runs before
@@ -951,3 +993,59 @@ pub async fn clear_device_binding_scoped(
 #[cfg(test)]
 #[path = "terminals_tests.rs"]
 mod terminals_tests;
+
+#[cfg(test)]
+mod terminals_identity_tests {
+    use super::*;
+    use crate::testing::TestBridge;
+
+    #[tokio::test]
+    async fn device_binding_refuses_bound_store_outside_assignment_branches() {
+        use kasirmu_core::db::assignments::{AssignmentSpec, ScopeMode, ScopeType};
+
+        let tb = TestBridge::new();
+        let edit = tb
+            .token_granting(kasirmu_core::permissions::TERMINALS_EDIT)
+            .await;
+        let terminal = {
+            let conn = tb.db_manager().open_store("store-pin").unwrap();
+            let db = conn.lock().unwrap();
+            let terminal = Terminal::new("POS-SCOPED", "dev-scoped");
+            Store::new(&db).create_terminal(&terminal).unwrap();
+            terminal
+        };
+        let ctx = tb.ctx();
+        {
+            let global = ctx.lock_global().await;
+            Store::new(&global)
+                .set_assignment(
+                    "user-pin-terminals:edit",
+                    "role-pin-terminals:edit",
+                    &AssignmentSpec {
+                        scope_mode: ScopeMode::Scoped,
+                        branches_all: false,
+                        branches: vec!["store-pin".into()],
+                        workspaces_all: true,
+                        workspaces: vec![],
+                        scope_type: ScopeType::Organization,
+                        scope_id: None,
+                    },
+                )
+                .unwrap();
+        }
+        let result = set_device_binding_scoped(
+            &ctx,
+            &edit,
+            SetDeviceBindingArgs {
+                terminal_id: terminal.id,
+                bound_store_id: "default".into(),
+                bound_instance_id: "ws-1".into(),
+            },
+        )
+        .await;
+        assert!(
+            matches!(result, Err(BridgeError::PermissionDenied(_))),
+            "branch-scoped caller must not bind a device into another store: {result:?}"
+        );
+    }
+}

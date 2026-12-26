@@ -201,14 +201,16 @@ impl<T: HasRunningFlag + Send + Sync + 'static> Drop for RunningFlagGuard<T> {
         }
 
         // Status write contended: finish the clear on a blocking thread so a
-        // panic path cannot silently leave `running` stuck true.
+        // panic path cannot silently leave `running` stuck true. The thread
+        // WAITS for the lock (`blocking_write`): a one-shot `try_write` here
+        // races the current holder and, on losing, drops the clear entirely
+        // -- the same wedged flag this guard exists to prevent.
         let status = Arc::clone(&self.status);
         let _ = std::thread::Builder::new()
             .name("running-flag-clear".into())
             .spawn(move || {
-                if let Ok(mut s) = status.try_write() {
-                    *s.running_mut() = false;
-                }
+                let mut s = status.blocking_write();
+                *s.running_mut() = false;
             });
     }
 }
@@ -230,7 +232,7 @@ pub const PENDING_COUNT_UNKNOWN: i64 = -1;
 /// Enabled-but-incomplete configuration is deliberately NOT an idle
 /// reason on either daemon — the operator asked for sync and it
 /// cannot run, which is an error naming the missing setting.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, specta::Type)]
 #[serde(rename_all = "snake_case")]
 pub enum SyncIdleReason {
     /// HTTP sync is disabled (`sync_enabled` is not set).

@@ -587,3 +587,305 @@ async fn pg_integration_migrate_large_db() {
     drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     drop_throwaway_pg_db(&db_name).await;
 }
+
+// ── CLI argument refusals ────────────────────────────────────────
+//
+// The bin is the cutover tool: a vacuous or panicking invocation
+// must refuse loudly before touching either database. `--batch 0`
+// reached `src_rows.chunks(0)` in copy.rs, which panics; an empty
+// `--tables` entry was silently "skipped (missing on source)" and
+// the run still exited Ok having copied nothing.
+
+fn parse(argv: &[&str]) -> Result<Option<Args>, String> {
+    parse_args_from(argv.iter().map(|s| s.to_string()), |name| match name {
+        "DATABASE_URL" => Some("postgres://localhost/db".to_string()),
+        _ => None,
+    })
+}
+
+#[test]
+fn migrate_args_defaults_and_flags_parse() {
+    let args = parse(&[]).unwrap().expect("defaults parse");
+    assert_eq!(args.sqlite, PathBuf::from("kasir.db"));
+    assert_eq!(args.pg, "postgres://localhost/db");
+    assert_eq!(args.tables.len(), DEFAULT_TABLES.len());
+    assert_eq!(args.batch, 500);
+    assert!(!args.dry_run);
+
+    let args = parse(&[
+        "--sqlite",
+        "src.db",
+        "--pg",
+        "postgres://h/db",
+        "--tables",
+        "products, sales",
+        "--batch",
+        "25",
+        "--dry-run",
+    ])
+    .unwrap()
+    .expect("flags parse");
+    assert_eq!(args.sqlite, PathBuf::from("src.db"));
+    assert_eq!(
+        args.tables,
+        vec!["products".to_string(), "sales".to_string()]
+    );
+    assert_eq!(args.batch, 25);
+    assert!(args.dry_run);
+
+    assert!(parse(&["--help"]).unwrap().is_none());
+    assert!(parse(&["--nope"]).is_err());
+    assert!(parse(&["--batch"]).is_err());
+    assert!(parse(&["--batch", "many"]).is_err());
+}
+
+#[test]
+fn migrate_args_refuse_vacuous_or_panicking_values() {
+    for argv in [
+        vec!["--batch", "0"],
+        vec!["--tables", ""],
+        vec!["--tables", "products,,sales"],
+        vec!["--tables", " , "],
+        vec!["--pg", ""],
+        vec!["--pg", "   "],
+        vec!["--sqlite", ""],
+        vec!["--sqlite", "   "],
+    ] {
+        assert!(
+            parse(&argv).is_err(),
+            "{argv:?} must refuse instead of a vacuous/panicking run"
+        );
+    }
+}
+
+#[test]
+fn migrate_args_empty_env_falls_back_instead_of_blank_values() {
+    // Compose pass-through shape: exported-but-empty means unset.
+    let args = parse_args_from(std::iter::empty(), |name| match name {
+        "OZ_DB_PATH" => Some(String::default()),
+        "DATABASE_URL" => Some("  ".to_string()),
+        _ => None,
+    });
+    assert!(
+        args.is_err(),
+        "empty DATABASE_URL with no --pg must name the missing target"
+    );
+    let args = parse_args_from(
+        ["--pg".to_string(), "postgres://h/db".to_string()].into_iter(),
+        |name| match name {
+            "OZ_DB_PATH" => Some(String::default()),
+            _ => None,
+        },
+    )
+    .unwrap()
+    .expect("empty OZ_DB_PATH falls back to the default file");
+    assert_eq!(args.sqlite, PathBuf::from("kasir.db"));
+}
+
+// ── Blob cells, missing values, and PG decode refusals ───────────
+//
+// The copy surface is text/int/real today, but SQLite is dynamically
+// typed: a BLOB stored in a TEXT column (a corrupted import, a future
+// binary column) must checksum as blob bytes on both sides, never
+// collide with the hex text of the same bytes — otherwise verify
+// would pass a row whose type changed in transit. Likewise a PG
+// column type none of the four probes can decode (boolean, array)
+// must refuse loudly naming the column, not silently checksum as
+// NULL and report OK.
+
+#[test]
+fn migrate_args_missing_flag_values_refuse_by_name() {
+    for (argv, needle) in [
+        (vec!["--sqlite"], "--sqlite needs a path"),
+        (vec!["--pg"], "--pg needs a URL"),
+        (vec!["--tables"], "--tables needs a comma list"),
+    ] {
+        let err = parse(&argv).expect_err("flag without value must refuse");
+        assert!(err.contains(needle), "{argv:?} error names the flag: {err}");
+    }
+}
+
+#[test]
+fn sqlite_blob_cells_checksum_as_hex_not_as_text() {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(
+        "CREATE TABLE blobs (id TEXT PRIMARY KEY, data BLOB);
+         INSERT INTO blobs VALUES ('a', X'00ff10');
+         INSERT INTO blobs VALUES ('b', NULL);
+         INSERT INTO blobs VALUES ('c', X'');
+         INSERT INTO blobs VALUES ('d', '00ff10');",
+    )
+    .unwrap();
+    let rows = read_sqlite_rows(&conn, "blobs").unwrap();
+    assert_eq!(rows.len(), 4);
+    assert_eq!(rows[0].cells[1], Cell::Blob(vec![0x00, 0xff, 0x10]));
+    assert_eq!(rows[1].cells[1], Cell::Null);
+    assert_eq!(rows[2].cells[1], Cell::Blob(Vec::new()));
+    assert_eq!(rows[3].cells[1], Cell::Text("00ff10".to_string()));
+    // The fragment distinguishes blob bytes from their hex spelling
+    // and from NULL/empty, so a type-changing copy cannot verify OK.
+    assert_eq!(rows[0].checksum_fragment(), "t:a;b:00ff10;");
+    assert_eq!(rows[1].checksum_fragment(), "t:b;\\N;");
+    assert_eq!(rows[2].checksum_fragment(), "t:c;b:;");
+    assert_ne!(
+        rows[0].checksum_fragment(),
+        rows[3].checksum_fragment(),
+        "blob 00ff10 and text '00ff10' must not checksum alike"
+    );
+}
+
+#[test]
+fn sqlite_missing_table_read_refuses_and_columns_are_empty() {
+    let conn = Connection::open_in_memory().unwrap();
+    // PRAGMA table_info on a missing table is an empty result, which
+    // is exactly how copy_and_verify detects "missing on source".
+    assert_eq!(
+        sqlite_columns(&conn, "no_such_table").unwrap(),
+        Vec::<String>::new()
+    );
+    let err = match read_sqlite_rows(&conn, "no_such_table") {
+        Ok(_) => panic!("reading a missing table must refuse, not return zero rows"),
+        Err(e) => e,
+    };
+    assert!(
+        err.contains("no_such_table"),
+        "error names the table: {err}"
+    );
+}
+
+#[test]
+fn wildcard_null_accepts_every_parameter_type() {
+    use tokio_postgres::types::{IsNull, ToSql, Type};
+    // The whole point of WildcardNull: a NULL in a TEXT column must
+    // bind where Option::<i64> would be refused client-side.
+    for ty in [
+        Type::TEXT,
+        Type::INT8,
+        Type::FLOAT8,
+        Type::BYTEA,
+        Type::BOOL,
+    ] {
+        assert!(
+            <WildcardNull as ToSql>::accepts(&ty),
+            "wildcard null must accept {ty}"
+        );
+        let mut out = bytes::BytesMut::new();
+        assert!(matches!(
+            WildcardNull.to_sql(&ty, &mut out).unwrap(),
+            IsNull::Yes
+        ));
+        assert!(out.is_empty(), "NULL writes no bytes for {ty}");
+    }
+}
+
+/// PG side of the blob story: bytea round-trips as `Cell::Blob`
+/// (including NULL bytea as `Cell::Null`), an undecodable column
+/// type refuses naming the column, `insert_pg_batch` refuses a
+/// column the source does not have instead of panicking, and a
+/// dry-run after a real copy verifies clean without writing.
+#[cfg_attr(not(feature = "pg-tests"), ignore)]
+#[tokio::test]
+async fn pg_integration_blob_decode_and_batch_refusals() {
+    let (db_url, db_name) = match throwaway_pg_db().await {
+        Some(v) => v,
+        None => {
+            eprintln!("PG blob integration test skipped: cannot create throwaway DB");
+            #[cfg(not(feature = "pg-tests"))]
+            return;
+            #[cfg(feature = "pg-tests")]
+            panic!("PG test enabled but the resource is unreachable - see the skip message above");
+        }
+    };
+    let pool = match connect_postgres(&db_url).await {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("PG blob integration test skipped: {e}");
+            drop_throwaway_pg_db(&db_name).await;
+            #[cfg(not(feature = "pg-tests"))]
+            return;
+            #[cfg(feature = "pg-tests")]
+            panic!("PG test enabled but the resource is unreachable - see the skip message above");
+        }
+    };
+
+    {
+        let client = pool.get().await.unwrap();
+        client
+            .batch_execute(
+                "CREATE TABLE ca1_blob_probe (
+                     id TEXT PRIMARY KEY, data BYTEA, flag BOOLEAN);
+                 INSERT INTO ca1_blob_probe VALUES ('a', '\\x00ff10', true);
+                 INSERT INTO ca1_blob_probe VALUES ('b', NULL, false);",
+            )
+            .await
+            .unwrap();
+    }
+
+    let cols = vec!["id".to_string(), "data".to_string()];
+    let rows = read_pg_rows(&pool, "ca1_blob_probe", &cols).await.unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].cells[1], Cell::Blob(vec![0x00, 0xff, 0x10]));
+    assert_eq!(rows[0].checksum_fragment(), "t:a;b:00ff10;");
+    assert_eq!(rows[1].cells[1], Cell::Null, "NULL bytea decodes as Null");
+
+    // Boolean is outside the four probes: refuse, naming the column,
+    // rather than checksumming it as something it is not.
+    let err = match read_pg_rows(&pool, "ca1_blob_probe", &["flag".to_string()]).await {
+        Ok(_) => panic!("boolean column must refuse to decode"),
+        Err(e) => e,
+    };
+    assert!(
+        err.contains("ca1_blob_probe.flag"),
+        "decode error names table.column: {err}"
+    );
+
+    // insert_pg_batch: empty batch is a no-op; a PG column absent
+    // from the SQLite column list refuses by name (schema drift),
+    // and a blob row inserts and reads back byte-identical.
+    {
+        let mut client = pool.get().await.unwrap();
+        let tx = client.transaction().await.unwrap();
+        insert_pg_batch(&tx, "ca1_blob_probe", &cols, &cols, &[])
+            .await
+            .unwrap();
+        let drifted = vec!["id".to_string(), "renamed_col".to_string()];
+        let one = [Row {
+            cells: vec![Cell::Text("x".into()), Cell::Blob(vec![1, 2])],
+        }];
+        let err = insert_pg_batch(&tx, "ca1_blob_probe", &drifted, &cols, &one)
+            .await
+            .expect_err("drifted column must refuse");
+        assert!(
+            err.contains("renamed_col"),
+            "refusal names the drifted column: {err}"
+        );
+        insert_pg_batch(&tx, "ca1_blob_probe", &cols, &cols, &one)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+    }
+    let rows = read_pg_rows(&pool, "ca1_blob_probe", &cols).await.unwrap();
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows[2].cells[0], Cell::Text("x".to_string()));
+    assert_eq!(rows[2].cells[1], Cell::Blob(vec![1, 2]));
+
+    // Dry-run after a real copy: verifies clean, writes nothing.
+    let (_dir, path) = sqlite_with_data();
+    let conn = Connection::open(&path).unwrap();
+    let tables = vec!["settings".to_string(), "missing_on_source".to_string()];
+    let (copied, processed, failures) = copy_and_verify(&pool, &conn, &tables, 500, false)
+        .await
+        .unwrap();
+    assert_eq!((copied, processed, failures), (1, 2, 0));
+    let (copied, processed, failures) = copy_and_verify(&pool, &conn, &tables, 500, true)
+        .await
+        .unwrap();
+    assert_eq!(
+        (copied, processed, failures),
+        (1, 2, 0),
+        "dry-run re-verifies the already-copied rows and skips the missing table"
+    );
+
+    drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    drop_throwaway_pg_db(&db_name).await;
+}

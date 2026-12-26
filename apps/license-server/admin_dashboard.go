@@ -37,7 +37,7 @@ import (
 // workspace Cargo.toml rather than against a copy of itself, so a bump that
 // misses this file goes red instead of silently misreporting.
 // scripts/release/bump-version.mjs updates this line as part of a bump.
-const adminDashboardVersion = "0.0.43"
+const adminDashboardVersion = "0.0.44"
 
 const (
 	// adminAuthFailureMax / adminAuthFailureWindow bound admin credential
@@ -313,6 +313,7 @@ func handleAdminRenew(app core.App) func(e *core.RequestEvent) error {
 
 		var req renewRequest
 		if e.Request.Body != nil {
+			e.Request.Body = http.MaxBytesReader(e.Response, e.Request.Body, adminMaxBodyBytes)
 			_ = json.NewDecoder(e.Request.Body).Decode(&req)
 		}
 		if req.ExpiresAt != "" && req.Days > 0 {
@@ -436,6 +437,7 @@ func handleAdminTierOverride(app core.App) func(e *core.RequestEvent) error {
 		}
 
 		var req tierOverrideRequest
+		e.Request.Body = http.MaxBytesReader(e.Response, e.Request.Body, adminMaxBodyBytes)
 		if err := json.NewDecoder(e.Request.Body).Decode(&req); err != nil {
 			return e.JSON(http.StatusBadRequest, map[string]any{"error": "invalid JSON body"})
 		}

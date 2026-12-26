@@ -1060,6 +1060,12 @@ RLS_TABLES = [
     "edc_terminals",
     "entity_index_cursors",
     "entity_index_tombstones",
+    # M8 residual (2026-12-26): the image spine now writes this table from the
+    # cloud server (route arm + quota + GC loop), so its tenant_id is a live
+    # isolation key rather than a dormant one. Every statement in
+    # crates/kasirmu-api/src/pg/products.rs already carries tenant_id = $1;
+    # the policy is the backstop for the next statement that forgets it.
+    "image_refs",
     "memo_locations",
     "memo_recipients",
     "memos",
@@ -1121,10 +1127,6 @@ RLS_EXEMPT = {
         "tenant_id stamped schema-side from birth, cover when its PG "
         "write path lands; parent legal_entities is itself exempt "
         "pending the cloud-sync decision"
-    ),
-    "image_refs": (
-        "no PG write path audited; desktop-local image references — "
-        "cover when its cloud sync path lands"
     ),
     "media_assets": (
         "no writer anywhere in the repo — no INSERT/UPDATE exists outside "

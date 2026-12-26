@@ -74,7 +74,7 @@ pub fn is_duplicate_id_rejection(reason: &str) -> bool {
 }
 
 /// Result of a single sync attempt.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 pub struct SyncAttemptResult {
     /// Number of items successfully synced.
     pub synced: usize,
@@ -136,6 +136,176 @@ pub enum SyncHttpError {
     Client(String),
 }
 
+// ── Bounded response bodies ─────────────────────────────────────────
+//
+// `resp.json()` / `resp.text()` buffer to EOF with no ceiling, and the
+// sync clients run with gzip on: a hostile or compromised server (or a
+// proxy in front of one) can answer a 64 KiB push batch with a body —
+// or a small gzip bomb — that decompresses until the terminal OOMs.
+// Every sync response therefore reads through the streaming capped
+// readers below. `chunk()` yields DECOMPRESSED bytes, so the cap binds
+// the size that lands in memory, not the wire size or the (forgeable,
+// compression-blind) Content-Length header; reading stops the moment
+// the cap is crossed instead of buffering the whole body first.
+//
+// Cap rationale, from the client batching contract (daemon batches are
+// ≤64 KiB estimated / ≤100 items; the legacy path sends ≤100 items):
+//
+// * push ack / error / small JSON: 1 MiB. An ack carries ≤100 outcomes
+//   for a ≤64 KiB batch; even conflict outcomes echoing whole items
+//   stay near the batch size. 1 MiB is 16× the batch — generous, not
+//   a new restriction on any legitimate ack, token, plan, memo ack,
+//   QRIS answer, or image-batch verdict.
+// * pull page / snapshot: 64 MiB. A pull page is ≤500 items and the
+//   cloud now budgets a page at 8 MiB estimated, but an older server
+//   has no page budget: 64 MiB admits 500 items averaging 128 KiB of
+//   payload. A snapshot is the whole reference catalog (products +
+//   tax rates + users); at ~300 bytes a product row, 64 MiB is on the
+//   order of 200k products — far past any real catalog, while still
+//   refusing a decompression bomb. Do not lower these without
+//   re-measuring legitimate snapshot sizes: a too-tight cap here
+//   bricks anchor-expiry recovery for large tenants.
+/// Cap for a push acknowledgement body (see module rationale above).
+pub const SYNC_PUSH_ACK_MAX_BYTES: usize = 1024 * 1024;
+/// Cap for an error body: taken (truncated) at this size, never buffered whole.
+pub const SYNC_ERROR_BODY_MAX_BYTES: usize = 1024 * 1024;
+/// Cap for small JSON answers (token, plan, registration, memo/QRIS ack).
+pub const SYNC_SMALL_RESPONSE_MAX_BYTES: usize = 1024 * 1024;
+/// Cap for a pull page body (500 items; see rationale above).
+pub const SYNC_PULL_PAGE_MAX_BYTES: usize = 64 * 1024 * 1024;
+/// Cap for a snapshot body (whole reference catalog; see rationale above).
+pub const SYNC_SNAPSHOT_MAX_BYTES: usize = 64 * 1024 * 1024;
+/// Cap for the active-memo list: complete tenant memo state with bodies,
+/// so larger than a small ack, far smaller than a snapshot.
+pub const SYNC_MEMO_LIST_MAX_BYTES: usize = 16 * 1024 * 1024;
+
+/// Marker appended when an error body is truncated at the cap, so a
+/// reader of the diagnostic knows the server sent more.
+const TRUNCATED_MARKER: &str = "\n[truncated: error body exceeded cap]";
+
+/// Read a response body as bytes, refusing past `max_bytes`.
+///
+/// Streaming: chunks are appended only while the running total stays
+/// within the cap, and the first chunk that crosses it ends the read
+/// (the response is dropped, closing the body) without appending it.
+/// `what` names the endpoint in the refusal. The reserve is bounded
+/// by the cap and by 1 MiB so a 64 MiB cap never pre-allocates 64 MiB
+/// for a small body, and a lying Content-Length cannot inflate it.
+pub async fn read_sync_response_bytes(
+    mut resp: reqwest::Response,
+    max_bytes: usize,
+    what: &str,
+) -> Result<Vec<u8>, SyncHttpError> {
+    let reserve = resp
+        .content_length()
+        .and_then(|len| usize::try_from(len).ok())
+        .unwrap_or(0)
+        .min(max_bytes)
+        .min(1024 * 1024);
+    let mut body = Vec::with_capacity(reserve);
+    loop {
+        match resp.chunk().await {
+            Ok(Some(chunk)) => {
+                if body.len() + chunk.len() > max_bytes {
+                    return Err(SyncHttpError::Parse(format!(
+                        "{what} response exceeds {max_bytes} byte cap"
+                    )));
+                }
+                body.extend_from_slice(&chunk);
+            }
+            Ok(None) => return Ok(body),
+            Err(e) => return Err(SyncHttpError::Network(e.to_string())),
+        }
+    }
+}
+
+/// Read a response body as JSON through [`read_sync_response_bytes`]:
+/// a body past `max_bytes` is refused before any parse is attempted,
+/// so a partial/oversized document can never be half-applied.
+pub async fn read_sync_response_json<T: serde::de::DeserializeOwned>(
+    resp: reqwest::Response,
+    max_bytes: usize,
+    what: &str,
+) -> Result<T, SyncHttpError> {
+    let body = read_sync_response_bytes(resp, max_bytes, what).await?;
+    serde_json::from_slice(&body).map_err(|e| SyncHttpError::Parse(e.to_string()))
+}
+
+/// Take at most `max_bytes` of an error body as text, for classification
+/// and diagnostics. Unlike a success body, an error body is truncated
+/// rather than refused: the structured error code sits at the start of
+/// every producer's body, so the capped prefix still classifies
+/// 401/403/426 correctly while memory stays bounded, and reading stops
+/// at the cap instead of draining a bomb to EOF. A mid-body read
+/// failure returns what arrived — classification on a prefix beats the
+/// empty string the old `text().unwrap_or_default()` produced.
+pub async fn take_sync_error_text(mut resp: reqwest::Response, max_bytes: usize) -> String {
+    let mut body: Vec<u8> = Vec::new();
+    let mut truncated = false;
+    loop {
+        match resp.chunk().await {
+            Ok(Some(chunk)) => {
+                let room = max_bytes.saturating_sub(body.len());
+                if chunk.len() > room {
+                    body.extend_from_slice(&chunk[..room]);
+                    truncated = true;
+                    break;
+                }
+                body.extend_from_slice(&chunk);
+            }
+            Ok(None) => break,
+            Err(_) => break,
+        }
+    }
+    let mut text = String::from_utf8_lossy(&body).into_owned();
+    if truncated {
+        text.push_str(TRUNCATED_MARKER);
+    }
+    text
+}
+
+/// Blocking twin of [`read_sync_response_bytes`] for the legacy
+/// `reqwest::blocking` push path: same cap, same refusal. The
+/// blocking response is a `Read`, so `take(cap + 1)` is the streaming
+/// bound — at most one byte past the cap is ever buffered, and that
+/// byte is the proof of overflow.
+pub fn read_sync_response_bytes_blocking(
+    resp: reqwest::blocking::Response,
+    max_bytes: usize,
+    what: &str,
+) -> Result<Vec<u8>, SyncHttpError> {
+    use std::io::Read;
+    let mut body = Vec::new();
+    resp.take(max_bytes as u64 + 1)
+        .read_to_end(&mut body)
+        .map_err(|e| SyncHttpError::Network(e.to_string()))?;
+    if body.len() > max_bytes {
+        return Err(SyncHttpError::Parse(format!(
+            "{what} response exceeds {max_bytes} byte cap"
+        )));
+    }
+    Ok(body)
+}
+
+/// Blocking twin of [`take_sync_error_text`].
+pub fn take_sync_error_text_blocking(
+    resp: reqwest::blocking::Response,
+    max_bytes: usize,
+) -> String {
+    use std::io::Read;
+    let mut body = Vec::new();
+    // cap+1 so truncation is detected, then the marker replaces the
+    // overflow byte in the diagnostic.
+    let _ = resp.take(max_bytes as u64 + 1).read_to_end(&mut body);
+    let truncated = body.len() > max_bytes;
+    body.truncate(max_bytes);
+    let mut text = String::from_utf8_lossy(&body).into_owned();
+    if truncated {
+        text.push_str(TRUNCATED_MARKER);
+    }
+    text
+}
+
 /// Classify a 401 response body (ADR sync-auth-hardening P4).
 ///
 /// Servers with structured errors say `token_expired` / `invalid_token` /
@@ -153,7 +323,8 @@ fn classify_401(body: &str) -> SyncHttpError {
 
 /// Consume a non-2xx response into its classified transport error.
 ///
-/// Reads the body once (`text()` consumes the response) and delegates to
+/// Reads the body once, capped at [`SYNC_ERROR_BODY_MAX_BYTES`] (a
+/// hostile error body must not buffer unboundedly), and delegates to
 /// [`classify_http_status`]. Five call sites spelled the same four lines by hand.
 pub(crate) async fn ensure_http_success(
     resp: reqwest::Response,
@@ -162,7 +333,7 @@ pub(crate) async fn ensure_http_success(
         return Ok(resp);
     }
     let status = resp.status();
-    let body = resp.text().await.unwrap_or_default();
+    let body = take_sync_error_text(resp, SYNC_ERROR_BODY_MAX_BYTES).await;
     Err(classify_http_status(status.as_u16(), &body))
 }
 
@@ -196,7 +367,7 @@ pub(crate) fn classify_http_status(status: u16, body: &str) -> SyncHttpError {
 /// populated when the entire pull failed at the network or decode
 /// stage — partial successes are surfaced as `Ok` with the per-domain
 /// counts.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 pub struct PullResult {
     /// Number of products upserted from the server snapshot.
     pub products_pulled: usize,
@@ -209,7 +380,7 @@ pub struct PullResult {
 }
 
 /// Result of a health-check ping to the cloud server.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct PingResult {
     /// Whether the server responded successfully.

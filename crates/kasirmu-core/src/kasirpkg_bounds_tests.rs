@@ -138,6 +138,7 @@ fn the_import_bounds_are_the_documented_ones() {
     assert_eq!(MAX_COMPRESSED_PACKAGE_BYTES, 64 * 1024 * 1024);
     assert_eq!(MAX_DECOMPRESSED_BYTES, 256 * 1024 * 1024);
     assert_eq!(MAX_ROWS_PER_COLLECTION, 1_000_000);
+    assert_eq!(MAX_PAYLOAD_NODES, 16_777_216);
 
     let defaults = ImportLimits::default();
     assert_eq!(defaults.compressed_bytes, MAX_COMPRESSED_PACKAGE_BYTES);
@@ -330,4 +331,99 @@ fn a_package_at_the_row_cap_still_imports() {
     let (_header, payload) = import_kasirpkg_with_limits(&archive, "password", limits)
         .expect("exactly at the row cap must import");
     assert_eq!(payload.products.len(), 2);
+}
+
+// ── Bounded deserialisation: refusal DURING parse, not after ───────
+
+/// `{"products":[null,null,…],"categories":[]}` with `rows` nulls —
+/// the minimal-row amplification shape: ~5 decompressed bytes buy a
+/// full `serde_json::Value` each if the parser materialises first
+/// and counts afterwards.
+fn null_products_json(rows: usize) -> Vec<u8> {
+    let mut json = String::from("{\"products\":[");
+    for i in 0..rows {
+        if i > 0 {
+            json.push(',');
+        }
+        json.push_str("null");
+    }
+    json.push_str("],\"categories\":[]}");
+    json.into_bytes()
+}
+
+#[test]
+fn a_hundred_thousand_null_rows_are_refused_during_parse_at_the_cap() {
+    // Small row cap, huge collection: the refusal must land at
+    // cap + 1, proving the parser stopped at the bound instead of
+    // materialising all 100,000 Values and counting afterwards
+    // (which would report actual = 100,000).
+    let archive = archive_around("password", FORMAT_VERSION, &null_products_json(100_000));
+    let limits = ImportLimits {
+        rows_per_collection: 10,
+        ..ImportLimits::default()
+    };
+
+    let err = import_kasirpkg_with_limits(&archive, "password", limits)
+        .expect_err("100,000 null rows past a 10-row cap must not import");
+    let (actual, cap) = expect_limit(err, "products", 10);
+    assert_eq!(
+        actual, 11,
+        "the parser must refuse at cap + 1, not after materialising the collection"
+    );
+    assert_eq!(cap, 10);
+}
+
+#[test]
+fn nested_sale_lines_are_budgeted_during_parse() {
+    // One sale row is inside the row cap; its 100,000 nested lines
+    // are not. The lines budget is the same per-collection cap,
+    // shared across every sale in the package.
+    let mut json = String::from("{\"products\":[],\"categories\":[],\"sales\":[{\"lines\":[");
+    for i in 0..100_000 {
+        if i > 0 {
+            json.push(',');
+        }
+        json.push_str("null");
+    }
+    json.push_str("]}]}");
+    let archive = archive_around("password", FORMAT_VERSION, json.as_bytes());
+    let limits = ImportLimits {
+        rows_per_collection: 10,
+        ..ImportLimits::default()
+    };
+
+    let err = import_kasirpkg_with_limits(&archive, "password", limits)
+        .expect_err("100,000 nested sale lines past a 10-line budget must not import");
+    let (actual, cap) = expect_limit(err, "sale lines", 10);
+    assert_eq!(actual, 11, "the lines refusal must land at cap + 1");
+    assert_eq!(cap, 10);
+}
+
+#[test]
+fn a_single_row_cannot_amplify_past_the_node_budget() {
+    // One product row holding a 100,000-null nested array: inside
+    // every row cap, so only a total JSON node budget stops the
+    // amplification. The budget scales with the decompressed cap
+    // (one node per 16 decompressed bytes), so a 1 MiB decompressed
+    // cap budgets 65,536 nodes and the ~500 KiB payload below —
+    // comfortably inside the byte cap — is refused on nodes.
+    let mut json = String::from("{\"products\":[[");
+    for i in 0..100_000 {
+        if i > 0 {
+            json.push(',');
+        }
+        json.push_str("null");
+    }
+    json.push_str("]],\"categories\":[]}");
+    let archive = archive_around("password", FORMAT_VERSION, json.as_bytes());
+    let limits = ImportLimits {
+        decompressed_bytes: 1024 * 1024,
+        ..ImportLimits::default()
+    };
+
+    let err = import_kasirpkg_with_limits(&archive, "password", limits)
+        .expect_err("100,000 nested nulls past the node budget must not import");
+    let (actual, cap) = expect_limit(err, "nodes", 65_536);
+    assert_eq!(actual, 65_537, "the node refusal must land at cap + 1");
+    assert_eq!(cap, 65_536);
 }

@@ -25,22 +25,22 @@ vi.mock('@/utils/logged-invoke', () => ({
   loggedInvoke: (cmd: string, args?: Record<string, unknown>) => mockInvoke(cmd, args),
 }));
 
-import { getKeyRotationInfo } from '@/api/security';
+import { getKeyRotationInfoScoped } from '@/api/security';
 
 describe('security.ts IPC contract', () => {
   beforeEach(() => mockInvoke.mockReset());
 
-  it('getKeyRotationInfo → get_key_rotation_info (no args)', async () => {
+  it('getKeyRotationInfoScoped → get_key_rotation_info_scoped with sessionToken', async () => {
     const status = { has_key: true, created_at: '2026-01-01T00:00:00Z', age_days: 246 };
     mockInvoke.mockResolvedValue(status);
-    const result = await getKeyRotationInfo();
-    expect(mockInvoke).toHaveBeenCalledWith('get_key_rotation_info', undefined);
+    const result = await getKeyRotationInfoScoped('tok_sec');
+    expect(mockInvoke).toHaveBeenCalledWith('get_key_rotation_info_scoped', { sessionToken: 'tok_sec' });
     expect(result).toEqual(status);
   });
 
-  it('getKeyRotationInfo passes through the "no key yet" shape', async () => {
+  it('getKeyRotationInfoScoped passes through the "no key yet" shape', async () => {
     mockInvoke.mockResolvedValue({ has_key: false, created_at: null, age_days: null });
-    const result = await getKeyRotationInfo();
+    const result = await getKeyRotationInfoScoped('tok_sec');
     expect(result.has_key).toBe(false);
     expect(result.created_at).toBeNull();
     expect(result.age_days).toBeNull();
@@ -50,7 +50,7 @@ describe('security.ts IPC contract', () => {
   // wrapper for the UNGATED rotate_encryption_key command, and the wrapper and
   // the command are both gone. A test asserting that a wrapper exists for it
   // would be a test that resurrects the bypass, so nothing replaces them here;
-  // what is left pins get_key_rotation_info only. Note that the surviving gated
+  // what is left pins get_key_rotation_info_scoped only. Note that the surviving gated
   // command rotate_encryption_key_scoped has no ui/ wrapper at all — key
   // rotation currently has no front door, which is the point, not an oversight.
 });

@@ -657,9 +657,11 @@ jobs:
   # Linux-runner work with a budget this job does not claim. Typechecking the
   # targets is the half that catches the failure mode actually observed --
   # unreachable targets -- and it is cheap. `--all-features` is load-bearing:
-  # cart_deser, kasirpkg_parse and manifest_parse live behind
-  # kasirmu-core-fuzz / kasirmu-plugin-fuzz, so a default-feature check would
-  # typecheck four of the seven and silently skip three.
+  # cart_deser, kasirpkg_parse, manifest_parse, sync_conflict,
+  # kasirpkg_import and lan_parse live behind kasirmu-core-fuzz /
+  # kasirmu-plugin-fuzz / platform-sync-fuzz / kasirmu-lan-fuzz, so a
+  # default-feature check would typecheck four of the ten and silently
+  # skip six (their stub arms compile clean either way).
   #
   # Gate: scripts/gates.json -> "fuzz-typecheck".
   fuzz-typecheck:
@@ -728,8 +730,23 @@ jobs:
           --health-interval 5s
           --health-timeout 3s
           --health-retries 5
+      # Redis for kasirmu-cloud's redis_backend integration tests: they
+      # gate on OZ_TEST_REDIS_URL and panic when it is set but no server
+      # answers, so the service and the variable land together or not
+      # at all. Without both, the tests skip and redis_backend.rs sits
+      # at ~14% line coverage while the suite stays green.
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 5
     env:
       OZ_TEST_PG_URL: postgres://oz_test:oz_test_password@localhost:5432/oz_test_db
+      OZ_TEST_REDIS_URL: redis://localhost:6379
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # The Python floor: AGENTS.md section 5 pins the gate scripts at >= 3.12, and the
@@ -805,11 +822,27 @@ jobs:
       # exclusion is removed: excluding a floored crate would grade nothing.
       # Bridge carries no PG-gated case (0 files under crates/kasirmu-bridge
       # reference OZ_TEST_PG_URL), so including it needs no service change.
+      # The two Tauri shells were excluded here until 2026-12-26. They now
+      # carry their own floors (kasirmu-app / kasirmu-mobile -- see
+      # _ratchet_shells_2026_12_26 in scripts/coverage-floors.json) and are
+      # graded from this same report; the verifier excludes generated shell
+      # shims and *.generated.rs from the shell denominators (they are
+      # drift-graded by verify-shell-shims.py).
       - name: Coverage report
         run: |
           cargo llvm-cov nextest --workspace --all-features \
-            --exclude kasirmu-app --exclude kasirmu-mobile \
             --json --output-path coverage-probe.json
+      # Phase 0 of the coverage-completeness plan: the canonical report must
+      # outlive the runner, so a fresh baseline can be audited from the CI run
+      # instead of only from a local /tmp artifact. Uploaded before the grade
+      # so a red floor still leaves the report to inspect.
+      - name: Upload coverage report
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-probe
+          path: coverage-probe.json
+          retention-days: 14
+          if-no-files-found: error
       - name: Grade against the floors
         run: python3 scripts/verify/verify-coverage-floors.py
 
@@ -850,8 +883,23 @@ jobs:
           --health-interval 5s
           --health-timeout 3s
           --health-retries 5
+      # Redis for kasirmu-cloud's redis_backend integration tests: they
+      # gate on OZ_TEST_REDIS_URL and panic when it is set but no server
+      # answers, so the service and the variable land together or not
+      # at all. Without both, the tests skip and redis_backend.rs sits
+      # at ~14% line coverage while the suite stays green.
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 5
     env:
       OZ_TEST_PG_URL: postgres://oz_test:oz_test_password@localhost:5432/oz_test_db
+      OZ_TEST_REDIS_URL: redis://localhost:6379
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # The Python floor: AGENTS.md section 5 pins the gate scripts at >= 3.12, and the
@@ -1125,6 +1173,18 @@ jobs:
       # Gate: scripts/gates.json -> "ui-coverage-floors".
       - name: UI coverage report
         run: cd ui && npm run test:coverage
+      # Phase 0 of the coverage-completeness plan: keep the fresh UI summary
+      # for audit beside the Rust report (uploaded before the floor grade so
+      # a red floor still leaves the numbers to inspect).
+      - name: Upload UI coverage report
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ui-coverage-report
+          path: |
+            coverage/ui/coverage-summary.json
+            coverage/ui/lcov.info
+          retention-days: 14
+          if-no-files-found: error
       - name: UI coverage floors
         run: python3 scripts/verify/verify-ui-coverage-floors.py
       - name: UI coverage floors self-test
@@ -1868,12 +1928,22 @@ jobs:
         run: python3 scripts/verify/verify-gate-completeness.py
       - name: Gate roster completeness self-test
         run: python3 scripts/verify/verify-gate-completeness.py --self-test
+      - name: Hook gate lists parity
+        run: python3 scripts/verify/verify-hook-gates.py
+      - name: Hook gate lists parity self-test
+        run: python3 scripts/verify/verify-hook-gates.py --self-test
       # The round log is the audit's own durable record; its shape is policed
       # like any other gate. Wired 2026-11-08 (round 154).
       - name: Register hygiene
         run: python3 scripts/checks/check-register-hygiene.py
       - name: Register hygiene self-test
         run: python3 scripts/checks/check-register-hygiene.py --self-test
+      # Wave 5: derived Debug on secret-named fields would print
+      # credentials into any future {:?} log or panic (068d9674f).
+      - name: Secret debug
+        run: python3 scripts/checks/check-secret-debug.py
+      - name: Secret debug self-test
+        run: python3 scripts/checks/check-secret-debug.py --self-test
       # R36-11: release.yml was renamed to .bak with an empty commit message and
       # nothing noticed that tagging had stopped producing installers. A workflow
       # that never runs cannot report its own breakage, so this validates the

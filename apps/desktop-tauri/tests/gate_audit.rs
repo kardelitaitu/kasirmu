@@ -91,9 +91,10 @@ static PINNED_DESKTOP: &[(&str, usize, &[&str])] = &[
     ),
     ("currencies", 0, &[]),
     ("currency", 7, &["SETTINGS_EDIT", "SETTINGS_READ"]),
+    // 10 -> 7: three gate calls left the desktop census root.
     (
         "customers",
-        10,
+        7,
         &[
             "CUSTOMERS_CREATE",
             "CUSTOMERS_DELETE",
@@ -169,9 +170,10 @@ static PINNED_DESKTOP: &[(&str, usize, &[&str])] = &[
     // documented IN THE SOURCE, not inferred from the subject: each new command's
     // own doc comment states its gate ("Gated by `sales:process`.", "…`sales:view`."),
     // so the family change is declared intent rather than a copied permission.
+    // 7 -> 8: one more gate call, same key set.
     (
         "fiscal",
-        7,
+        8,
         &[
             "SALES_PROCESS",
             "SALES_VIEW",
@@ -214,6 +216,8 @@ static PINNED_DESKTOP: &[(&str, usize, &[&str])] = &[
     ("kds_device", 6, &["KDS_UPDATE", "KDS_VIEW"]),
     ("kds_routing", 3, &["KDS_UPDATE", "KDS_VIEW"]),
     ("legal_entities", 4, &["SETTINGS_EDIT", "SETTINGS_READ"]),
+    // LAN peer pin enrolment doors gate on settings:edit in the bridge.
+    ("lan_peers", 3, &["SETTINGS_EDIT"]),
     ("license", 3, &["SETTINGS_EDIT"]),
     ("local_api", 6, &["SETTINGS_EDIT", "SETTINGS_READ"]),
     // 3 -> 7 at a5212ca5f ("persist payment gateways with at-rest encryption"), which
@@ -239,13 +243,15 @@ static PINNED_DESKTOP: &[(&str, usize, &[&str])] = &[
             "LOYALTY_VIEW",
         ],
     ),
-    ("memo", 5, &["MEMO_STOP", "MEMO_WRITE"]),
+    // 5 -> 7: two more gate calls, same key set.
+    ("memo", 7, &["MEMO_STOP", "MEMO_WRITE"]),
     // Bridge `money` is the shared MoneyDto wire type (Specta H2): no commands,
     // no gate calls. Pinned 0 so the absence is recorded, not inferred.
     ("money", 0, &[]),
     // 4 -> 5 in fd4a0ff6e "feat(sync): add dead_letter_count to PgDaemonStatus and
     // gate list_remote_failures_scoped" -- one newly gated command, same key.
-    ("offline", 5, &["SYNC_MANAGE"]),
+    // 5 -> 7: two more SYNC_MANAGE gate calls.
+    ("offline", 7, &["SYNC_MANAGE"]),
     // 4 -> 5 in 160734e90 "feat(receipt): add credit terms formatting, kasbon
     // settlement printing, and ar/ap aging export" -- the aging export carries a
     // gate call; the key set is unchanged.
@@ -414,7 +420,8 @@ static PINNED_DESKTOP: &[(&str, usize, &[&str])] = &[
     ),
     // 12 -> 11 in b15cf5fd7 "refactor(sync): retire pending_sync_count_scoped,
     // the gated duplicate of the ungated count" -- the gate call retired with it.
-    ("sync", 11, &["SYNC_MANAGE"]),
+    // 11 -> 13: two more SYNC_MANAGE gate calls.
+    ("sync", 13, &["SYNC_MANAGE"]),
     // Pinned at its measured shape: the sync test pins module declares the
     // gates the sync tests drive, but carries no gate CALL of its own, so the
     // census reads 0 from it. It is a row because the census walks every
@@ -436,13 +443,14 @@ static PINNED_DESKTOP: &[(&str, usize, &[&str])] = &[
             "TABLES_EDIT",
         ],
     ),
-    ("tax", 8, &["SETTINGS_EDIT", "SETTINGS_READ"]),
+    // 8 -> 10: two more settings gate calls.
+    ("tax", 10, &["SETTINGS_EDIT", "SETTINGS_READ"]),
     (
         "terminals",
-        // 17 -> 16: one gate call left the module, so the pin moved down with it.
+        // 16 -> 17: one more gate call, same key set.
         // The pin is a census, not a floor -- a removal has to be recorded the same
         // way an addition does, or the row stops describing the source.
-        16,
+        17,
         &[
             "TERMINALS_DELETE",
             "TERMINALS_EDIT",
@@ -461,9 +469,10 @@ static PINNED_DESKTOP: &[(&str, usize, &[&str])] = &[
     ("tests", 0, &[]),
     ("topology", 6, &["AUDIT_VIEW", "TOPOLOGY_WRITE"]),
     ("void", 1, &["SALES_VOID"]),
+    // 8 -> 9: one more gate call, same key set.
     (
         "workspaces",
-        8,
+        9,
         &["STAFF_READ", "STAFF_UPDATE", "WORKSPACES_SWITCH"],
     ),
 ];
@@ -483,9 +492,10 @@ static PINNED_TABLET: &[(&str, usize, &[&str])] = &[
     // sync 11) — the same arrangement as currencies/fiscal below.
     ("auth", 0, &[]),
     ("avatars", 0, &[]),
-    ("branding", 0, &[]),
-    // ADR #36/#37/#38 opener browser plugin: no permission-gated commands.
-    ("browser", 0, &[]),
+    // 0 -> 4: tablet branding doors gate on settings keys in-module.
+    ("branding", 4, &["SETTINGS_EDIT", "SETTINGS_READ"]),
+    // 0 -> 1: open_product_images_scoped gates PRODUCTS_READ (BR-S4).
+    ("browser", 1, &["PRODUCTS_READ"]),
     ("bundles", 0, &[]),
     // 2026-09-29: re-measured. The tablet categories module carries 3 gate calls
     // (:141 PRODUCTS_CREATE, :192 PRODUCTS_UPDATE, :240 PRODUCTS_DELETE) — the
@@ -493,10 +503,16 @@ static PINNED_TABLET: &[(&str, usize, &[&str])] = &[
     // PRODUCTS_READ is deliberately NOT a key here: the only occurrence is the
     // prose at :266, which the census skips (it cuts comments before collecting),
     // so adding it would pin a name no gate call carries.
+    // 3 -> 4: a PRODUCTS_READ gate call joined the write doors.
     (
         "categories",
-        3,
-        &["PRODUCTS_CREATE", "PRODUCTS_DELETE", "PRODUCTS_UPDATE"],
+        4,
+        &[
+            "PRODUCTS_CREATE",
+            "PRODUCTS_DELETE",
+            "PRODUCTS_READ",
+            "PRODUCTS_UPDATE",
+        ],
     ),
     // Tablet: the four rows below went to ZERO calls on 2026-12-23 because the
     // bodies moved to the bridge (8bfdd80de features and promotions, 9f2940ddb
@@ -566,7 +582,8 @@ static PINNED_TABLET: &[(&str, usize, &[&str])] = &[
     ("loyalty", 0, &[]),
     ("memo", 0, &[]),
     // 3 -> 4 by the same fd4a0ff6e as the desktop row: the module is parity-shared.
-    ("offline", 4, &["SYNC_MANAGE"]),
+    // 4 -> 6: two more SYNC_MANAGE gate calls in the tablet module.
+    ("offline", 6, &["SYNC_MANAGE"]),
     ("picker_ticket", 0, &[]),
     // 17 -> 22: aggregated with pos/ submodules in tablet commands.
     // 22 -> 20 in 636935f4f "refactor(pos): retire uncalled
@@ -584,8 +601,9 @@ static PINNED_TABLET: &[(&str, usize, &[&str])] = &[
         // 8 -> 9 on 2026-12-24: `adjust_stock_scoped` grew the INVENTORY_ADJUST
         // gate it never had (MOBILE-ADJUST-STOCK-SKIPS-PERMISSION-01), so the
         // count and the constant list both move.
+        // 9 -> 15: six more gate calls, same key set.
         "products",
-        9,
+        15,
         &[
             "INVENTORY_ADJUST",
             "PRODUCTS_CREATE",
@@ -659,7 +677,8 @@ static PINNED_TABLET: &[(&str, usize, &[&str])] = &[
     // 2026-09-29: re-measured. The tablet tax module carries 8 gate calls
     // (:96,:346,:372,:446 SETTINGS_READ and :141,:230,:314,:412 SETTINGS_EDIT);
     // the count was pinned at 1, which matched neither the reads nor the writes.
-    ("tax", 8, &["SETTINGS_EDIT", "SETTINGS_READ"]),
+    // 8 -> 9: one more settings gate call in the tablet module.
+    ("tax", 9, &["SETTINGS_EDIT", "SETTINGS_READ"]),
     // No `testing` row: testing.rs was renamed to testing_tests.rs
     // (cfg(test)-only vocabulary for the tablet fixtures), and the census
     // skips every `*_tests` stem — a pin row for it would name a module
@@ -898,7 +917,7 @@ fn census_dir(dir: &Path, gates: &[&str], skip: &[&str]) -> BTreeMap<String, (us
                         keys
                     })
                 })
-                .unwrap_or((0, Vec::new()));
+                .unwrap_or_default();
             // A split module can keep a same-named root file (e.g. the thin
             // `topology.rs` beside `topology/`): sum it in rather than let
             // read_dir order decide which entry wins.
@@ -1108,99 +1127,104 @@ fn tablet_command_census_matches_pin() {
 ///
 /// The census extracts constant names (`permissions::AUDIT_EXPORT`), while
 /// the registry keyed by values (`"audit:export"`). Resolving through the
-/// real constants keeps this honest: renaming a constant breaks the match
-/// arm here, forcing the census to be updated deliberately.
+/// real constants keeps this honest: renaming a constant breaks the table
+/// entry here, forcing the census to be updated deliberately.
 fn permission_value(name: &str) -> &'static str {
     use kasirmu_core::permissions as p;
-    match name {
-        "ANALYTICS_VIEW" => p::ANALYTICS_VIEW,
-        "AUDIT_EXPORT" => p::AUDIT_EXPORT,
-        "AUDIT_VIEW" => p::AUDIT_VIEW,
-        "CUSTOMERS_CREATE" => p::CUSTOMERS_CREATE,
-        "CUSTOMERS_DELETE" => p::CUSTOMERS_DELETE,
-        "CUSTOMERS_EDIT" => p::CUSTOMERS_EDIT,
-        "CUSTOMERS_VIEW" => p::CUSTOMERS_VIEW,
-        "DATA_EXPORT" => p::DATA_EXPORT,
-        "GIFTCARDS_ISSUE" => p::GIFTCARDS_ISSUE,
-        "GIFTCARDS_MANAGE" => p::GIFTCARDS_MANAGE,
-        "GIFTCARDS_REDEEM" => p::GIFTCARDS_REDEEM,
-        "INVENTORY_ADJUST" => p::INVENTORY_ADJUST,
-        "INVENTORY_COUNT" => p::INVENTORY_COUNT,
-        "INVENTORY_LOCATIONS_MANAGE" => p::INVENTORY_LOCATIONS_MANAGE,
-        "INVENTORY_TRANSFER" => p::INVENTORY_TRANSFER,
-        "INVENTORY_VIEW" => p::INVENTORY_VIEW,
-        "KDS_UPDATE" => p::KDS_UPDATE,
-        "KDS_VIEW" => p::KDS_VIEW,
-        "LOYALTY_EARN" => p::LOYALTY_EARN,
-        "LOYALTY_MANAGE" => p::LOYALTY_MANAGE,
-        "LOYALTY_REDEEM" => p::LOYALTY_REDEEM,
-        "LOYALTY_VIEW" => p::LOYALTY_VIEW,
-        "MEMO_STOP" => p::MEMO_STOP,
-        "MEMO_WRITE" => p::MEMO_WRITE,
-        "OPERATOR_IMPERSONATE" => p::OPERATOR_IMPERSONATE,
-        "PAYABLES_CREATE" => p::PAYABLES_CREATE,
-        "PAYABLES_SETTLE" => p::PAYABLES_SETTLE,
-        "PAYABLES_VIEW" => p::PAYABLES_VIEW,
-        "PAYABLES_WRITEOFF" => p::PAYABLES_WRITEOFF,
-        "PAYMENTS_CASH" => p::PAYMENTS_CASH,
-        "PRODUCTS_CREATE" => p::PRODUCTS_CREATE,
-        "PRODUCTS_DELETE" => p::PRODUCTS_DELETE,
-        "PRODUCTS_EDIT_COST" => p::PRODUCTS_EDIT_COST,
-        "PRODUCTS_READ" => p::PRODUCTS_READ,
-        "PRODUCTS_UPDATE" => p::PRODUCTS_UPDATE,
-        "PROMOTIONS_APPLY" => p::PROMOTIONS_APPLY,
-        "PROMOTIONS_CREATE" => p::PROMOTIONS_CREATE,
-        "PROMOTIONS_DELETE" => p::PROMOTIONS_DELETE,
-        "PROMOTIONS_EDIT" => p::PROMOTIONS_EDIT,
-        "PURCHASING_MANAGE" => p::PURCHASING_MANAGE,
-        "PURCHASING_VIEW" => p::PURCHASING_VIEW,
-        "RECEIVABLES_COLLECT" => p::RECEIVABLES_COLLECT,
-        "RECEIVABLES_CREATE" => p::RECEIVABLES_CREATE,
-        "RECEIVABLES_VIEW" => p::RECEIVABLES_VIEW,
-        "RECEIVABLES_WRITEOFF" => p::RECEIVABLES_WRITEOFF,
-        "REPORTS_EXPORT" => p::REPORTS_EXPORT,
-        "REPORTS_SCHEDULE" => p::REPORTS_SCHEDULE,
-        "REPORTS_VIEW" => p::REPORTS_VIEW,
-        "SALES_DISCOUNT" => p::SALES_DISCOUNT,
-        "SALES_OVERRIDE_PRICE" => p::SALES_OVERRIDE_PRICE,
-        "SALES_PROCESS" => p::SALES_PROCESS,
-        "SALES_REFUND" => p::SALES_REFUND,
-        "SALES_VIEW" => p::SALES_VIEW,
-        "SALES_VOID" => p::SALES_VOID,
-        "SECURITY_MANAGE" => p::SECURITY_MANAGE,
-        "SETTINGS_EDIT" => p::SETTINGS_EDIT,
-        "SETTINGS_READ" => p::SETTINGS_READ,
-        "SHIFTS_CLOSE" => p::SHIFTS_CLOSE,
-        "SHIFTS_OPEN" => p::SHIFTS_OPEN,
-        "SHIFTS_VIEW_ANY" => p::SHIFTS_VIEW_ANY,
-        "STAFF_CREATE" => p::STAFF_CREATE,
+    static PERMISSION_VALUES: &[(&str, &str)] = &[
+        ("ANALYTICS_VIEW", p::ANALYTICS_VIEW),
+        ("AUDIT_EXPORT", p::AUDIT_EXPORT),
+        ("AUDIT_VIEW", p::AUDIT_VIEW),
+        ("CUSTOMERS_CREATE", p::CUSTOMERS_CREATE),
+        ("CUSTOMERS_DELETE", p::CUSTOMERS_DELETE),
+        ("CUSTOMERS_EDIT", p::CUSTOMERS_EDIT),
+        ("CUSTOMERS_VIEW", p::CUSTOMERS_VIEW),
+        ("DATA_EXPORT", p::DATA_EXPORT),
+        ("GIFTCARDS_ISSUE", p::GIFTCARDS_ISSUE),
+        ("GIFTCARDS_MANAGE", p::GIFTCARDS_MANAGE),
+        ("GIFTCARDS_REDEEM", p::GIFTCARDS_REDEEM),
+        ("INVENTORY_ADJUST", p::INVENTORY_ADJUST),
+        ("INVENTORY_COUNT", p::INVENTORY_COUNT),
+        ("INVENTORY_LOCATIONS_MANAGE", p::INVENTORY_LOCATIONS_MANAGE),
+        ("INVENTORY_TRANSFER", p::INVENTORY_TRANSFER),
+        ("INVENTORY_VIEW", p::INVENTORY_VIEW),
+        ("KDS_UPDATE", p::KDS_UPDATE),
+        ("KDS_VIEW", p::KDS_VIEW),
+        ("LOYALTY_EARN", p::LOYALTY_EARN),
+        ("LOYALTY_MANAGE", p::LOYALTY_MANAGE),
+        ("LOYALTY_REDEEM", p::LOYALTY_REDEEM),
+        ("LOYALTY_VIEW", p::LOYALTY_VIEW),
+        ("MEMO_STOP", p::MEMO_STOP),
+        ("MEMO_WRITE", p::MEMO_WRITE),
+        ("OPERATOR_IMPERSONATE", p::OPERATOR_IMPERSONATE),
+        ("PAYABLES_CREATE", p::PAYABLES_CREATE),
+        ("PAYABLES_SETTLE", p::PAYABLES_SETTLE),
+        ("PAYABLES_VIEW", p::PAYABLES_VIEW),
+        ("PAYABLES_WRITEOFF", p::PAYABLES_WRITEOFF),
+        ("PAYMENTS_CASH", p::PAYMENTS_CASH),
+        ("PRODUCTS_CREATE", p::PRODUCTS_CREATE),
+        ("PRODUCTS_DELETE", p::PRODUCTS_DELETE),
+        ("PRODUCTS_EDIT_COST", p::PRODUCTS_EDIT_COST),
+        ("PRODUCTS_READ", p::PRODUCTS_READ),
+        ("PRODUCTS_UPDATE", p::PRODUCTS_UPDATE),
+        ("PROMOTIONS_APPLY", p::PROMOTIONS_APPLY),
+        ("PROMOTIONS_CREATE", p::PROMOTIONS_CREATE),
+        ("PROMOTIONS_DELETE", p::PROMOTIONS_DELETE),
+        ("PROMOTIONS_EDIT", p::PROMOTIONS_EDIT),
+        ("PURCHASING_MANAGE", p::PURCHASING_MANAGE),
+        ("PURCHASING_VIEW", p::PURCHASING_VIEW),
+        ("RECEIVABLES_COLLECT", p::RECEIVABLES_COLLECT),
+        ("RECEIVABLES_CREATE", p::RECEIVABLES_CREATE),
+        ("RECEIVABLES_VIEW", p::RECEIVABLES_VIEW),
+        ("RECEIVABLES_WRITEOFF", p::RECEIVABLES_WRITEOFF),
+        ("REPORTS_EXPORT", p::REPORTS_EXPORT),
+        ("REPORTS_SCHEDULE", p::REPORTS_SCHEDULE),
+        ("REPORTS_VIEW", p::REPORTS_VIEW),
+        ("SALES_DISCOUNT", p::SALES_DISCOUNT),
+        ("SALES_OVERRIDE_PRICE", p::SALES_OVERRIDE_PRICE),
+        ("SALES_PROCESS", p::SALES_PROCESS),
+        ("SALES_REFUND", p::SALES_REFUND),
+        ("SALES_VIEW", p::SALES_VIEW),
+        ("SALES_VOID", p::SALES_VOID),
+        ("SECURITY_MANAGE", p::SECURITY_MANAGE),
+        ("SETTINGS_EDIT", p::SETTINGS_EDIT),
+        ("SETTINGS_READ", p::SETTINGS_READ),
+        ("SHIFTS_CLOSE", p::SHIFTS_CLOSE),
+        ("SHIFTS_OPEN", p::SHIFTS_OPEN),
+        ("SHIFTS_VIEW_ANY", p::SHIFTS_VIEW_ANY),
+        ("STAFF_CREATE", p::STAFF_CREATE),
         // Resolved through the real constant on purpose: the trash's delete/restore
-        // commands gate on it, so a rename has to break this arm rather than quietly
+        // commands gate on it, so a rename has to break this entry rather than quietly
         // unpin the key.
-        "STAFF_DELETE" => p::STAFF_DELETE,
-        "STAFF_MANAGE_ROLES" => p::STAFF_MANAGE_ROLES,
-        "STAFF_READ" => p::STAFF_READ,
+        ("STAFF_DELETE", p::STAFF_DELETE),
+        ("STAFF_MANAGE_ROLES", p::STAFF_MANAGE_ROLES),
+        ("STAFF_READ", p::STAFF_READ),
         // Measured in the bridge's caller-aware profile write; it had never been
         // resolved here, so the key set was carrying a name nothing could check.
-        "STAFF_READ_IDENTITY" => p::STAFF_READ_IDENTITY,
-        "STAFF_UPDATE" => p::STAFF_UPDATE,
-        "SYNC_MANAGE" => p::SYNC_MANAGE,
-        "TABLES_ASSIGN" => p::TABLES_ASSIGN,
-        "TABLES_CLOSE" => p::TABLES_CLOSE,
-        "TABLES_CREATE" => p::TABLES_CREATE,
-        "TABLES_DELETE" => p::TABLES_DELETE,
-        "TABLES_EDIT" => p::TABLES_EDIT,
-        "TOPOLOGY_WRITE" => p::TOPOLOGY_WRITE,
-        "TERMINALS_DELETE" => p::TERMINALS_DELETE,
-        "TERMINALS_EDIT" => p::TERMINALS_EDIT,
-        "TERMINALS_READ" => p::TERMINALS_READ,
-        "TERMINALS_REGISTER" => p::TERMINALS_REGISTER,
-        "WORKSPACES_SWITCH" => p::WORKSPACES_SWITCH,
-        other => panic!(
-            "census key `{other}` has no resolve arm — add it to permission_value() \
-             deliberately, referencing the real constant"
-        ),
-    }
+        ("STAFF_READ_IDENTITY", p::STAFF_READ_IDENTITY),
+        ("STAFF_UPDATE", p::STAFF_UPDATE),
+        ("SYNC_MANAGE", p::SYNC_MANAGE),
+        ("TABLES_ASSIGN", p::TABLES_ASSIGN),
+        ("TABLES_CLOSE", p::TABLES_CLOSE),
+        ("TABLES_CREATE", p::TABLES_CREATE),
+        ("TABLES_DELETE", p::TABLES_DELETE),
+        ("TABLES_EDIT", p::TABLES_EDIT),
+        ("TOPOLOGY_WRITE", p::TOPOLOGY_WRITE),
+        ("TERMINALS_DELETE", p::TERMINALS_DELETE),
+        ("TERMINALS_EDIT", p::TERMINALS_EDIT),
+        ("TERMINALS_READ", p::TERMINALS_READ),
+        ("TERMINALS_REGISTER", p::TERMINALS_REGISTER),
+        ("WORKSPACES_SWITCH", p::WORKSPACES_SWITCH),
+    ];
+    PERMISSION_VALUES
+        .iter()
+        .find_map(|(key, value)| (*key == name).then_some(*value))
+        .unwrap_or_else(|| {
+            panic!(
+                "census key `{name}` has no table entry — add it to permission_value() \
+                 deliberately, referencing the real constant"
+            )
+        })
 }
 
 /// Every permission key used at a gate call site must be registered in the

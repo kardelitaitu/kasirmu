@@ -37,7 +37,7 @@ import {
   listDisplaysScoped,
   displayShowScoped,
   displayClearScoped,
-  readScaleWeight,
+  readScaleWeightScoped,
   discoverHardwareScoped,
 } from '@/api/hardware';
 
@@ -59,7 +59,7 @@ describe('hardware.ts IPC contract', () => {
   // are actually shipped.
   it('openCashDrawerScoped with deviceId → open_cash_drawer_scoped with args.device_id', async () => {
     mockInvoke.mockResolvedValue({ opened: true });
-    await openCashDrawerScoped('tok', { deviceId: 'drawer-1' });
+    await openCashDrawerScoped('tok', { device_id: 'drawer-1' });
     expect(mockInvoke).toHaveBeenCalledWith('open_cash_drawer_scoped', {
       sessionToken: 'tok',
       args: {
@@ -124,7 +124,7 @@ describe('hardware.ts IPC contract', () => {
   // missing-field error on both shells. Pin input-camelCase → invoke-snake_case.
   it('displayShowScoped → display_show_scoped with args.display_id', async () => {
     mockInvoke.mockResolvedValue(undefined);
-    await displayShowScoped('tok', { displayId: 'd1', line1: 'Total', line2: '$10.00' });
+    await displayShowScoped('tok', { display_id: 'd1', line1: 'Total', line2: '$10.00' });
     expect(mockInvoke).toHaveBeenCalledWith('display_show_scoped', {
       sessionToken: 'tok',
       args: {
@@ -143,10 +143,10 @@ describe('hardware.ts IPC contract', () => {
 
   // ── Weight Scale ──────────────────────────────────────────
 
-  it('readScaleWeight → read_scale_weight (no args)', async () => {
+  it('readScaleWeightScoped → read_scale_weight_scoped with sessionToken', async () => {
     mockInvoke.mockResolvedValue({ weight_grams: 500, stable: true });
-    await readScaleWeight();
-    expect(mockInvoke).toHaveBeenCalledWith('read_scale_weight', undefined);
+    await readScaleWeightScoped('tok');
+    expect(mockInvoke).toHaveBeenCalledWith('read_scale_weight_scoped', { sessionToken: 'tok' });
   });
 
   // ── Device Discovery (scoped — ADR #7) ─────────────────────

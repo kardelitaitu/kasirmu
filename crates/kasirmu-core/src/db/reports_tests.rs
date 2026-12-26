@@ -3102,3 +3102,26 @@ fn daily_revenue_counts_cost_from_the_sales_own_tenant_product() {
          row by SKU sums 100 + 900 and overstates cost"
     );
 }
+
+#[test]
+fn money_bounds_category_breakdown_overflow_refused_not_wrapped() {
+    // Two categories each totalling i64::MAX: the per-currency grand total
+    // used for percentages must refuse, not wrap.
+    let conn = fresh();
+    let s = store(&conn);
+    conn.execute_batch(
+        "INSERT INTO categories (id, name, colour) VALUES ('cat-a', 'A', '#fff'), ('cat-b', 'B', '#000');
+         INSERT INTO sales (id, total_minor, currency, line_count, status, created_at, updated_at)
+         VALUES ('sale-cat', 0, 'USD', 2, 'completed', '2026-07-01T00:00:00.000Z', '2026-07-01T00:00:00.000Z');",
+    )
+    .unwrap();
+    for (pos, (id, cat)) in [("sl-a", "cat-a"), ("sl-b", "cat-b")].iter().enumerate() {
+        conn.execute(
+            "INSERT INTO sale_lines (id, sale_id, sku, qty, unit_minor, line_minor, currency, line_position, category_id)
+             VALUES (?1, 'sale-cat', 'X', 1, ?2, ?2, 'USD', ?3, ?4)",
+            rusqlite::params![id, i64::MAX, i64::try_from(pos).unwrap() + 1, cat],
+        )
+        .unwrap();
+    }
+    assert!(s.category_breakdown("2000-01-01", "2099-12-31").is_err());
+}

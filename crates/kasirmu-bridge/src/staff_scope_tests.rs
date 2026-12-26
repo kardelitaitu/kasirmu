@@ -440,7 +440,7 @@ async fn pin_reset_outside_the_callers_reach_is_refused_and_inside_it_succeeds()
         .unwrap()
         .unwrap()
         .pin_hash;
-    assert!(!after.is_empty());
+    assert_ne!(after, "");
     assert_ne!(after, "hash", "the PIN must have been re-hashed");
 }
 
@@ -682,17 +682,19 @@ async fn branch_manager_roster_is_scope_filtered_and_owner_sees_all() {
 }
 
 #[tokio::test]
-async fn legacy_caller_without_assignment_sees_full_roster() {
-    // Spec 0048 ruling 5 kept: no assignment row = unrestricted.
+async fn a_caller_without_an_assignment_row_cannot_read_the_roster() {
+    // H3 residual (2026-12-26): the old ruling kept a row-less caller
+    // unrestricted. Deny-by-default replaced it, and the backfill migration
+    // means every migrated user HAS the org-wide row.
     let conn = seeded_conn();
     conn.execute("DELETE FROM assignments WHERE user_id = 'user-manager'", [])
         .unwrap();
     let bridge = bridge_for(conn, MANAGER_TOKEN, "user-manager", "role-manager");
     let ctx = bridge.ctx();
-    let roster = crate::staff::list_staff_scoped(&ctx, MANAGER_TOKEN)
+    let err = crate::staff::list_staff_scoped(&ctx, MANAGER_TOKEN)
         .await
-        .unwrap();
-    assert_eq!(roster.len(), 4);
+        .expect_err("a row-less caller must not read the roster");
+    assert!(is_scope_refusal(&err), "got {err:?}");
 }
 
 #[tokio::test]

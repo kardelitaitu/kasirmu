@@ -140,12 +140,13 @@ fn family_prefix(key: &str) -> &str {
     }
 }
 
-/// All receipt display options in one shot - the UI loads these on
-pub mod dto;
+// Settings wire DTOs live in platform-core (moved 2026-12-27, PR #160
+// ceiling repair); re-exported as `dto` so shell call sites are unchanged.
 pub use dto::{
     CreditSaleDto, CreditSettingsDto, DeploymentInfo, GatewayStatusEntry, HardwareSettingsDto,
     ReceiptSettingsDto, StoreSettingsDto, UserPrefEntry,
 };
+pub use platform_core::settings_dto as dto;
 
 /// Build the deployment-info payload. Split out so tests exercise the exact
 /// production path without standing up a session.
@@ -985,10 +986,10 @@ pub async fn set_setting_scoped(
             .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
         let effective =
             run_set_setting_for_user(&db, key, value, &terminal_id, Some(&session.user_id))?;
-        // Tablet policy (SettingsEnqueueTarget::StoreQueue): the item is
-        // offered on the store queue its manual sync cycle drains, under
-        // the staged "default" tenant. Warn-and-continue: the local write
-        // already committed.
+        // StoreQueue policy: the item is offered on the store queue a
+        // manual sync cycle drains, under the staged "default" tenant.
+        // No shell passes this today (both daemons drain the global
+        // queue). Warn-and-continue: the local write already committed.
         if ctx.settings_enqueue == SettingsEnqueueTarget::StoreQueue {
             let store = kasirmu_core::db::Store::new(&db);
             if let Err(e) = enqueue_settings_updates(
@@ -1003,10 +1004,10 @@ pub async fn set_setting_scoped(
         effective
     }; // db, store, conn dropped here — safe to .await below
 
-    // Desktop policy (SettingsEnqueueTarget::GlobalQueue): enqueue
-    // `settings.update` sync items on the GLOBAL db — the desktop sync
-    // daemon only watches the global queue, so a store-scoped write must
-    // fan out from here (SYNC-10 enqueue side), tenant = the store id.
+    // GlobalQueue policy (both shells): enqueue `settings.update` sync
+    // items on the GLOBAL db — both shells' sync daemons watch the
+    // global queue, so a store-scoped write must fan out from here
+    // (SYNC-10 enqueue side), tenant = the store id.
     if ctx.settings_enqueue == SettingsEnqueueTarget::GlobalQueue {
         let conn = ctx.db.lock().await;
         let store = kasirmu_core::db::Store::new(&conn);
@@ -1075,7 +1076,7 @@ pub async fn set_settings_scoped(
         let written =
             run_set_settings_batch_for_user(&tx, &entries, &terminal_id, Some(&session.user_id))?;
         tx.commit()?;
-        // Tablet policy: store queue, "default" tenant — see
+        // StoreQueue policy: store queue, "default" tenant — see
         // set_setting_scoped. Enqueue the values AS WRITTEN.
         if ctx.settings_enqueue == SettingsEnqueueTarget::StoreQueue {
             let store = kasirmu_core::db::Store::new(&db);
@@ -1086,7 +1087,7 @@ pub async fn set_settings_scoped(
         written
     };
 
-    // Desktop policy: GLOBAL db queue, tenant = the store id — see
+    // GlobalQueue policy: GLOBAL db queue, tenant = the store id — see
     // set_setting_scoped (SYNC-10 enqueue side).
     if ctx.settings_enqueue == SettingsEnqueueTarget::GlobalQueue {
         let conn = ctx.db.lock().await;

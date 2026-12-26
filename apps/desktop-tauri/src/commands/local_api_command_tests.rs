@@ -302,3 +302,66 @@ async fn set_store_restarts_server_against_new_target() {
     assert_eq!(s.store_id, "default");
     // `_scratch` drops here and removes the whole tree after the store switch completed.
 }
+
+/// Argument-trust residual: the served store is caller-supplied, so a
+/// branch-scoped `settings:edit` holder must not point the local API at
+/// a store outside their assignment branches — including via the empty
+/// reset, whose target is the primary store. The session-store gate in
+/// the command wrapper cannot answer for another store.
+#[tokio::test]
+async fn set_store_target_gate_refuses_store_outside_assignment_branches() {
+    use kasirmu_core::db::assignments::{AssignmentSpec, ScopeMode, ScopeType};
+
+    let state = AppState::for_test_with_conn(kasirmu_core::migrations::fresh_db());
+    {
+        let db = state.db.lock().await;
+        db.execute_batch(
+            "INSERT INTO roles (id, name, description, permissions, created_at, updated_at) VALUES
+                ('role-branch-edit', 'BranchEdit', 'Branch settings editor', '[\"settings:edit\"]', '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');
+             INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at)
+             VALUES ('user-branch-edit', 'branch-edit', 'hash', 'Branch Edit', 'role-branch-edit', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');",
+        )
+        .unwrap();
+        kasirmu_core::db::Store::new(&db)
+            .set_assignment(
+                "user-branch-edit",
+                "role-branch-edit",
+                &AssignmentSpec {
+                    scope_mode: ScopeMode::Scoped,
+                    branches_all: false,
+                    branches: vec!["store-pin".into()],
+                    workspaces_all: true,
+                    workspaces: vec![],
+                    scope_type: ScopeType::Organization,
+                    scope_id: None,
+                },
+            )
+            .unwrap();
+    }
+    let session = kasirmu_core::session::SessionContext::new(
+        "user-branch-edit".into(),
+        "role-branch-edit".into(),
+        "terminal-1".into(),
+        "store-pin".into(),
+        "instance-1".into(),
+        "pos".into(),
+        None,
+        0,
+    );
+
+    // Control: the caller's own branch is a legitimate target.
+    authorize_set_store_target(&state, &session, "store-pin")
+        .await
+        .unwrap();
+    // Another store is outside the assignment branches.
+    assert!(matches!(
+        authorize_set_store_target(&state, &session, "store-b").await,
+        Err(AppError::PermissionDenied(_))
+    ));
+    // Empty resets to the primary store ("default" here), which is also
+    // outside this caller's branches — the reset is not a bypass.
+    assert!(matches!(
+        authorize_set_store_target(&state, &session, "").await,
+        Err(AppError::PermissionDenied(_))
+    ));
+}

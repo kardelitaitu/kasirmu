@@ -1,0 +1,13 @@
+[plugin]
+name = "my-plugin"
+version = "1.0.0"
+description = "d"
+author = "a"
+license = "MIT"
+
+[capabilities]
+scripts = ["main.lua","lib.lua"]
+hooks = ["apply_discount"]
+
+[permissions]
+required_permissions = ["cart:read", "log:write"]

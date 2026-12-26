@@ -1,9 +1,11 @@
 # Plan - Security remediation for the 2026-12-26 audit
 
 **Status:** COMPLETE 2026-12-26 - all 24 items landed, every acceptance command run by the
-lead at the committed tree, and every section-6 residual has since been either closed in-tree
-or handed to the owner. Four owner decisions remain open (section 6); none of them is an
-unfinished fix. The file keeps its plan- prefix on purpose: moving it to _done/ is a
+lead at the committed tree, and every section-6 residual is now closed in-tree: (a) `9f654689a`,
+(b) `bb375adca`, (c) `6b542688c` + `864ceedc4` with salt transport from `1bfb66c10`, (d)
+`9a2ee29aa`, plus the docs truth pass `cf369ec1f`. No owner decision is outstanding; the one
+deliberate deviation is section 6 item 2 (no `token_epoch` column - the settings-held cutoff
+is the kill switch). The file keeps its plan- prefix on purpose: moving it to _done/ is a
 rename in a shared checkout and belongs to the owner, not to the remediation lane.
 **Date:** 2026-12-26
 **Branch:** 0.0.43
@@ -39,7 +41,7 @@ rather than trusting the agent's report.
 | H1 | Master key must fail closed when present but malformed; zeroize; legacy writes retired | High | 0 | landed `3df76834e` | 19 writer call sites use `master_key_from_env_checked`; `MasterKeyBytes` zeroizes on drop (`crypto/src/lib.rs:216-236`). Follow-up below closes the health gap. |
 | H1b | A malformed master key refuses boot and is named on /health | High | 0 | landed `ca409cf6a` | `validate_master_key_posture` maps absent->non-fatal, malformed->fatal naming the variable (no waiver, ADR-83); `/health` gains `master_key_posture` and `posture_ok` is false for malformed. Boot state is passed through an axum Extension, never re-read from env, so health cannot disagree with the gate. |
 | H2 | Gift-card redemption inside settlement, capped by re-derived due, tender row written | High | 1 | landed `2f7857de8` + UI `a4bdc43fd` | Redemption moved inside the caller's transaction; guarded debit `WHERE current_balance_minor >= ?1`; legacy door refuses; the payment modal settles the card as a tender instead of voiding the sale afterwards. |
-| H3 | Staff writes scope-checked; caller must cover target and every granted scope | High | 1 | landed `2c5371836` | `enforce_staff_scope_policy` (`bridge/src/staff.rs:477`) on create and update. Residual: a caller with no assignment row is still allowed (`staff.rs:488-489`, spec 0048 ruling 5). |
+| H3 | Staff writes scope-checked; caller must cover target and every granted scope | High | 1 | landed `2c5371836` | `enforce_staff_scope_policy` (`bridge/src/staff.rs:477`) on create and update; follow-up `9f654689a` makes a caller with no assignment row REFUSED (`staff.rs:543-551`) and backfills an org-wide row for existing users (`20261227_staff_assignment_backfill.sql`). |
 | H4 | Bounded decompression and JSON parse on .kasirpkg import | High | 1 | landed `adbf7199d` | 64 MiB compressed / 256 MiB decompressed / 1M rows per collection; `Read::take(cap+1)`. Residual: the CLI import still reads the whole file (local CLI only). |
 | H5 | Admin key and RLS posture mandatory; OZ_PRODUCTION no longer gates guarantees | High | 2 | landed `6cc81911c` + docs `d17bd9d46` | `validate_posture` runs unconditionally; waivers `OZ_ALLOW_OPEN_MINT` / `OZ_ALLOW_RLS_UNENFORCED` are explicit and loud. Deploy consequence: Northflank must set `OZ_ADMIN_KEY` or the service refuses to boot. |
 | M1 | Entitlement from verified payload; degrade to free and revalidate (ADR-81) | Medium | 3 | landed `ab18acbfb` | Entitlement derives from the stored signed payload, unverifiable rows degrade to Free, unsigned expiry rewrites refused; POS doors wired at `bridge/src/pos/checkout.rs:488` and `:852`. Consequence: `LICENSE_PUBLIC_KEY_PEM` rotation is a release event. |
@@ -47,9 +49,9 @@ rather than trusting the agent's report.
 | M3 | Token revocation and a bounded device-token lifetime | Medium | 3 | landed `d7bfba781` | `MAX_WEB_TOKEN_HOURS = 24`, `MAX_TERMINAL_TOKEN_HOURS = 168`, enforced at mint AND validation (an over-long token is rejected as `token_expired` at its next request). Revocation is a JSON document in the existing settings store (`auth.token_revocations`: global cutoff, per-terminal cutoff, jti denylist) checked in `authenticate`, so it covers the desktop local API and the cloud routers. Three admin-key doors: `POST /api/v1/tokens/revoke`, `/revoke-all`, `/api/v1/terminals/{id}/revoke`, each audited. NO migration. Limits: cutoffs are one-second coarse and fail closed; a multi-process deployment sees a peer's revocation within 5 s; rotating `OZ_API_SECRET` is still required to kill a stolen signing key. |
 | M4 | /metrics authenticated; per-tenant label removed | Medium | 2 | landed `eabf2e6e3` + docs `db3707e18`, OpenAPI `a9997e468`, ops `22669f0a6` | `X-Admin-Key` checked in constant time, 401 with empty body, tenant label replaced by an aggregate gauge. |
 | M5 | Role authoring: grants subset of caller, Owner exempt, audit event | Medium | 3 | landed `93f7abbe3` | Every requested key must be one the caller holds; Owner exempt, Admin not; `role.create`/`role.update` audited with the delta. |
-| M6 | LAN PSK v2: Argon2id with per-store salt, per-device static key, v1 read-only | Medium | 3 | landed `fe9298a9e` | Argon2id v2 PSK with a per-store salt, per-device X25519 identity sealed under the store key, version bound into the prologue, v1 accepted read-only with a deprecation warning. NOT landed: paired-peer identity pinning/allowlist and any transport for the salt to a tablet - both need the pairing-flow redesign. |
+| M6 | LAN PSK v2: Argon2id with per-store salt, per-device static key, v1 read-only | Medium | 3 | landed `fe9298a9e` | Argon2id v2 PSK with a per-store salt, per-device X25519 identity sealed under the store key, version bound into the prologue. Follow-ups: `6b542688c` pins accepted peer keys (`lan_server.noise_v2.pinned_peers`), `864ceedc4` applies the pin list at startup, and `1bfb66c10` dropped v1 serving while announcing the salt before message 1 so a tablet holding only the passphrase derives v2 with no pairing step (see [docs/operations/lan-noise-pinning.md](../operations/lan-noise-pinning.md)). |
 | M7 | Advisory scanning blocking after a two-week report window; dated ignores | Medium | 4 | landed `d58d1d0ac` in altered form | Legs went blocking immediately rather than after a report window, with pre-existing findings dated in an expiring allowlist (2027-01-25) instead of ignore files; gitleaks joined `static-gates`, Trivy/govulncheck/npm-audit/cargo-deny the path-gated `dependency-audit` job. Ruleset promotion still pending its criteria. |
-| M8 | Postgres image refs and GC path; per-tenant quota; one-shot orphan sweep | Medium | 3 | landed `3f1408e82` | Image routes dispatch on `state.pg` with a PG spine, quota `OZ_IMAGE_QUOTA_BYTES` default 256 MiB enforced before I/O (413), PG GC loop started from main. Residuals: batch over-quota still reports "rejected"; `image_refs` remains in `RLS_EXEMPT` pending an `init.pg.sql` regen; the PG GC loop is only spine-level tested. |
+| M8 | Postgres image refs and GC path; per-tenant quota; one-shot orphan sweep | Medium | 3 | landed `3f1408e82` | Image routes dispatch on `state.pg` with a PG spine, quota `OZ_IMAGE_QUOTA_BYTES` default 256 MiB enforced before I/O (413), PG GC loop started from main. Residuals: batch over-quota still reports "rejected"; the PG GC loop is only spine-level tested. Follow-up `9a2ee29aa` put `image_refs` under tenant RLS (`init.pg.sql` regenerated) and guards the cross-tenant GC via `image_refs_globally_visible`; `bfd5604fe` then kept the runtime `EXPECTED_RLS_TABLES` set and the cutover grants in step, which two cloud tests were pinning and had gone red. |
 | M9 | Receivable currency derived from sale or store default | Medium | 3 | landed `53d3ef15d` | `receivable_currency(sale_id)` takes the sale's currency then the store default; a caller-supplied value is only cross-checked. |
 | M10 | Narrow the public Caddy admin surface; backups not publicly routable | Medium | 4 | landed `ab3fddd26` | 12 PocketBase admin paths answer 404 before the `/api/*` catch-all; `check-unified-routes.mjs` grew a self-test and a red-proof against HEAD; `caddy validate` and the healthcheck suite pass. Residual: `apps/unified/README.md:25-31` still documents the old surface. |
 | M3c | Licence API-key seal under the install key; migrate legacy on write | Medium | 3 | landed `da612b0f2` + `351d15b1e` | API key sealed under a dedicated at-rest family, decrypted through a candidate chain with the machine id last, re-sealed on read; key rotation refuses rather than leaving a row unsealed. |
@@ -98,20 +100,43 @@ Run by the lead at the committed tree on 2026-12-26 evening.
 
 Each row is a decision the owner still has to make, not an oversight.
 
-1. **H3 row-less caller** - a staff caller with no assignment row is treated as unrestricted
-   (`bridge/src/staff.rs:488-489`). Needs a backfill migration plus a deny default; the
-   migration is owner-approval work.
-2. **M3 optional migration** - the settings-held revocation record needs no schema, but a
-   cheap per-device epoch would be
-   `ALTER TABLE sync_terminals ADD COLUMN token_epoch BIGINT NOT NULL DEFAULT 0;`
-   (plus the generated `20260813_init.pg.sql`). Today's limits: 1 s cutoff granularity and
-   a 5 s propagation window across processes.
-3. **M6 identity pinning** - v2 derives a strong PSK and each device has its own static key,
-   but nothing persists an accepted-peer allowlist, so a passphrase holder can still complete
-   a handshake with their own device key. Needs the pairing-flow redesign, plus a salt
-   transport for tablets (they remain v1-only this release).
-4. **M8 PG image path** - the `image_refs` table is still in `RLS_EXEMPT` until
-   `init.pg.sql` is regenerated; the PG GC loop has no end-to-end test.
+1. **H3 row-less caller** - **RESOLVED 2026-12-26 (`9f654689a`).** A caller with no
+   assignment row is now REFUSED (`bridge/src/staff.rs:543-551`), and
+   `20261227_staff_assignment_backfill.sql` gives every existing user the org-wide row the
+   absent row used to imply — so no user's effective reach narrows, and an absent row can
+   only mean a user this database does not know. Tests:
+   `scoped_update_staff_denies_rowless_caller` (bridge) and
+   `staff_assignment_backfill_covers_rowless_users_once` (core, runs the file body twice).
+2. **M3 optional epoch migration** - **RESOLVED 2026-12-26 (`bb375adca`) WITHOUT the
+   column.** The `iat`-vs-cutoff comparison in the settings-held record already is the
+   per-device kill switch (`POST /api/v1/terminals/<id>/revoke`), so `token_epoch` would be a
+   second mechanism for the same bit. What was missing is now fixed: a terminal cutoff used
+   to be kept forever, and it now retires after `TERMINAL_CUTOFF_HORIZON_SECS` (the 168 h
+   terminal token cap), when every token it covers is expired by `exp` alone. Limits
+   unchanged and documented: 1 s cutoff granularity, 5 s cross-process propagation.
+3. **M6 identity pinning** - **RESOLVED 2026-12-26 (`6b542688c`, `864ceedc4`, `1bfb66c10`).**
+   Two halves, both landed. IDENTITY: a store can pin accepted peer keys —
+   `lan_server.noise_v2.pinned_peers` (JSON array of 32-byte hex X25519 keys, public
+   material, outside the sealed blob) is enforced at accept time in
+   `kasirmu-lan/src/peer.rs` via `PskV2Config::peer_key_allowed`, and loaded at startup by
+   `apps/desktop-tauri/src/setup_lan.rs`; an empty list keeps the documented enrolment mode
+   with a once-per-process warning plus an INFO line naming each learned key. SALT
+   TRANSPORT: the responder announces the public per-store salt before handshake message 1
+   (`noise.rs`, `write_frame(stream, &cfg.material.salt)`), and
+   `noise_handshake_initiator_v2_passphrase` lets a tablet holding only the passphrase derive
+   and cache the v2 PSK with no pairing step — so the tablet auto-provisions v2. `1bfb66c10`
+   dropped v1 serving entirely and required a PSK on loopback. Operator procedure:
+   [docs/operations/lan-noise-pinning.md](../operations/lan-noise-pinning.md).
+4. **M8 PG image path** - **RESOLVED 2026-12-26 (`9a2ee29aa`).** `image_refs` moved from
+   `RLS_EXEMPT` into `RLS_TABLES` and `init.pg.sql` was regenerated, so the table now has
+   the `tenant_isolation` policy; the GC's two cross-tenant reads are guarded by
+   `image_refs_globally_visible`, which refuses to sweep when the role cannot see the whole
+   table (a partial read would delete a file another tenant still references). Covered by
+   `image_refs_globally_visible_tracks_bypass_and_force` (PG test). One follow-up was needed
+   to finish it: `bfd5604fe` adds `image_refs` to the runtime `EXPECTED_RLS_TABLES`
+   (`apps/cloud-server/src/db.rs`), to the cutover's DML and FORCE arrays and to the
+   completion script's verification list, and derives the metrics assertion from the pinned
+   list instead of the literal 31. Cloud bins: 632 passed.
 5. **M10b UI** - **RESOLVED 2026-12-26 (`609aef223`).** `ImportPreviewResult` now carries
    `header_authenticated: boolean` (`ui/src/api/data.ts:78`, wire key pinned by
    `ui/src/__tests__/api-data-contract.test.ts`), and the preview step renders an amber

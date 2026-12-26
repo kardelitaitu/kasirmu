@@ -445,3 +445,59 @@ describe('receiving location', () => {
     expect(args?.location_id).toBe('loc-b');
   });
 });
+
+// ── Reads that fail, and the payload the form only sometimes completes ────
+describe('PurchaseOrderForm reads and payload completeness', () => {
+  // The form's FIRST two refusals -- po number required (:174) and supplier required
+  // (:175) -- are unreachable from the rendered form: the Create PO button carries
+  // disabled={!poNumber.trim() || !supplierId}, the same two predicates from the same
+  // state, and React does not deliver a click to a disabled button. Measured, not
+  // assumed: the coverage report still lists :174-:175 after every case in this file.
+  // They stay as defence in depth for a host that renders its own footer.
+  //
+  // The SKU refusal (:176-:179) IS reachable -- a line row exists with a blank SKU -- and
+  // is covered by the existing 'validates SKU is required on each line' case.
+  it('falls back to an empty location list when the location read fails', async () => {
+    mockListSuppliers.mockResolvedValue([
+      { id: 'sup-1', code: 'SUP001', name: 'Acme Corp', status: 'active' },
+    ]);
+    mockListLocations.mockRejectedValue(new Error('locations unavailable'));
+
+    renderForm(<PurchaseOrderForm editingId={null} onClose={vi.fn()} onSaved={vi.fn()} />);
+
+    await vi.waitFor(() => {
+      expect(screen.getByText('Acme Corp (SUP001)')).toBeInTheDocument();
+    });
+    // A stale/failed location read costs a default choice, not a write: the form must
+    // still render, offer the placeholder only, and never surface an error banner.
+    const locationSelect = screen.getByTestId('po-form-location') as HTMLSelectElement;
+    await vi.waitFor(() => expect(locationSelect.options.length).toBe(1));
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('carries the expected date and notes on the create when both are filled', async () => {
+    mockCreatePO.mockResolvedValueOnce({ id: 'po-dated' });
+
+    renderForm(<PurchaseOrderForm editingId={null} onClose={vi.fn()} onSaved={vi.fn()} />);
+    await vi.waitFor(() => expect(screen.getByText('Acme Corp (SUP001)')).toBeInTheDocument());
+
+    fillField('PO-001', 'PO-DATED');
+    await selectOption(/supplier/i, 'sup-1');
+    fillField('SKU', 'SKU-DATED');
+    fireEvent.change(screen.getByPlaceholderText('Product Name'), { target: { value: 'Dated Item' } });
+    fireEvent.change(screen.getByLabelText('Expected Date'), { target: { value: '2026-09-30' } });
+    fireEvent.change(screen.getByPlaceholderText('Optional notes'), { target: { value: '  rush  ' } });
+
+    await act(async () => {
+      clickButton(/create po/i);
+    });
+
+    await vi.waitFor(() => expect(mockCreatePO).toHaveBeenCalledTimes(1));
+    const args = mockCreatePO.mock.calls[0]![1] as Record<string, unknown>;
+    expect(args['expected_date']).toBe('2026-09-30');
+    // Notes are sent verbatim: whitespace is the operator's, not the form's, to trim.
+    expect(args['notes']).toBe('  rush  ');
+    // No location was chosen, so the key must be absent (the bridge picks the default).
+    expect(args).not.toHaveProperty('location_id');
+  });
+});

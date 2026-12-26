@@ -127,7 +127,7 @@ fn register_is_the_daemon_kind_not_a_one_shot() {
 fn has_dead_daemon_is_false_until_something_actually_dies() {
     let r = DaemonRegistry::default();
     assert!(!r.has_dead_daemon(), "an empty registry has no dead daemon");
-    assert!(r.dead().is_empty());
+    assert_eq!(r.dead(), [] as [std::string::String; 0]);
     assert!(r.snapshot().is_empty());
     r.register("a".into());
     assert!(!r.has_dead_daemon(), "a running daemon is not dead");
@@ -151,7 +151,7 @@ fn a_one_shot_that_exited_unexpectedly_is_not_dead() {
     r.register_named("boot", DaemonKind::OneShot);
     r.record("boot", DaemonState::ExitedUnexpectedly);
     assert_eq!(r.state("boot"), DaemonState::ExitedUnexpectedly);
-    assert!(r.dead().is_empty());
+    assert_eq!(r.dead(), [] as [std::string::String; 0]);
     assert!(!r.has_dead_daemon());
 }
 
@@ -178,7 +178,7 @@ fn re_registering_with_a_different_kind_replaces_kind_and_state() {
     assert_eq!(r.state("task"), DaemonState::Running);
     assert!(!r.has_dead_daemon(), "the restart cleared the death");
     r.record("task", DaemonState::Completed);
-    assert!(r.dead().is_empty());
+    assert_eq!(r.dead(), [] as [std::string::String; 0]);
 }
 
 #[test]
@@ -227,7 +227,7 @@ fn a_poisoned_registry_reads_unknown_and_empty() {
     poison_entries(&r);
 
     assert_eq!(r.state("a"), DaemonState::Unknown);
-    assert!(r.dead().is_empty());
+    assert_eq!(r.dead(), [] as [std::string::String; 0]);
     assert!(r.snapshot().is_empty());
     assert!(!r.has_dead_daemon());
 }

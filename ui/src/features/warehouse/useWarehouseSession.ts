@@ -42,6 +42,16 @@ export interface WarehouseSessionState {
   setPoId: (id: string | null) => void;
   addLine: (sku: string, productName: string, bin?: string | null, qty?: number, sourceLineId?: string, sourceType?: 'transfer' | 'po') => void;
   setQty: (lineId: string, qty: number) => void;
+  /**
+   * Send mode: count one more scan as a pick of the line with this SKU.
+   *
+   * A scanner cannot name the line id it just created — `addLine` mints the id
+   * inside a state updater — so the SEND scan path needs an updater keyed by SKU
+   * that reads the freshest array. Reading `lines` from the render closure after
+   * `addLine` finds nothing on the FIRST scan, which is why a scanned pick used
+   * to leave the counter at 0.
+   */
+  pickBySku: (sku: string) => void;
   /** Send mode: mark a line's pick-verify quantity. */
   pickLine: (lineId: string, pickedQty: number) => void;
   /** Receive mode (PO): set how many units of a line arrived damaged. */
@@ -117,6 +127,14 @@ export function useWarehouseSession(): WarehouseSessionState {
     );
   }, []);
 
+  const pickBySku = useCallback((sku: string) => {
+    setLines((prev) =>
+      prev.map((l) =>
+        l.sku === sku ? { ...l, pickedQty: Math.min(l.qty, l.pickedQty + 1) } : l,
+      ),
+    );
+  }, []);
+
   const pickLine = useCallback((lineId: string, pickedQty: number) => {
     setLines((prev) =>
       prev.map((l) =>
@@ -169,6 +187,7 @@ export function useWarehouseSession(): WarehouseSessionState {
     addLine,
     setQty,
     pickLine,
+    pickBySku,
     setDamagedQty,
     removeLine,
     clear,

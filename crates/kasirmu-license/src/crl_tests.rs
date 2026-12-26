@@ -101,7 +101,11 @@ fn crl_signature_verifies_and_refuses_every_forgery_shape() {
     let json = serde_json::to_string(&payload()).unwrap();
     let sig = sign(&key, &json);
     let verified = verify_crl_signature_with_pem(&json, &sig, &pem).unwrap();
-    assert_eq!(verified, payload());
+    // Hash-only serialisation: the legacy cleartext entry verifies and
+    // revokes (derived digest) but its key never round-trips.
+    let mut expected = payload();
+    expected.entries[0].key = String::new();
+    assert_eq!(verified, expected);
 
     // Tampered payload under a genuine signature.
     let tampered = json.replace("tenant-bad", "tenant-good");
@@ -173,4 +177,111 @@ async fn fetch_crl_success_error_and_transport() {
     let dead = format!("http://{}", listener.local_addr().unwrap());
     drop(listener); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     assert!(fetch_license_crl(Some(&dead)).await.is_err());
+}
+
+#[test]
+fn crl_hash_only_payload_parses_and_old_cleartext_still_revokes() {
+    // New server shape: no cleartext key field at all. The client must
+    // parse it (key defaults) and match by digest.
+    let hash = hex::encode(<Sha256 as sha2::Digest>::digest(b"KEY-HASH-ONLY"));
+    let json = format!(
+        r#"{{"issuer":"kasir.mu","issued_at":"2026-01-01T00:00:00Z","entries":[{{"key_hash":"{hash}","revoked_at":"2026-01-01T00:00:00Z"}}],"revoked_tenants":[],"revoked_devices":[]}}"#
+    );
+    let parsed: CrlPayload = serde_json::from_str(&json).expect("hash-only CRL parses");
+    assert!(is_revoked_in_crl_payload(
+        &parsed,
+        Some("KEY-HASH-ONLY"),
+        None,
+        None
+    ));
+    assert!(!is_revoked_in_crl_payload(
+        &parsed,
+        Some("KEY-GOOD"),
+        None,
+        None
+    ));
+    // Re-serialising (the local cache write) must not re-emit cleartext.
+    let cached = serde_json::to_string(&parsed).unwrap();
+    assert!(
+        !cached.contains("\"key\":"),
+        "cached CRL re-emits key field: {cached}"
+    );
+    assert!(!cached.contains("KEY-HASH-ONLY"));
+
+    // Old server shape: cleartext present, hash absent. Still parses and
+    // still revokes (derived digest), but never round-trips cleartext.
+    let old = r#"{"issuer":"kasir.mu","issued_at":"2026-01-01T00:00:00Z","entries":[{"key":"KEY-OLD","key_hash":"","revoked_at":"2026-01-01T00:00:00Z"}],"revoked_tenants":[],"revoked_devices":[]}"#;
+    let parsed_old: CrlPayload = serde_json::from_str(old).expect("old CRL parses");
+    assert!(is_revoked_in_crl_payload(
+        &parsed_old,
+        Some("KEY-OLD"),
+        None,
+        None
+    ));
+    let cached_old = serde_json::to_string(&parsed_old).unwrap();
+    assert!(
+        !cached_old.contains("KEY-OLD"),
+        "old cleartext must not round-trip: {cached_old}"
+    );
+}
+
+/// The CRL signature must never print through `Debug` (logs and panic
+/// messages format with `{:?}`/`{:#?}`), while the payload — public,
+/// signed-but-not-secret revocation data — stays visible for diagnosis.
+/// This is the one secret-bearing `Debug` impl the lib.rs redaction pin
+/// does not reach, because it lives in this module.
+#[test]
+fn crl_response_debug_redacts_signature_but_shows_payload() {
+    let response = CrlResponse {
+        payload: "{\"issuer\":\"kasir.mu\"}".into(),
+        signature: "SENTINEL-crl-signature".into(),
+    };
+    for rendered in [format!("{response:?}"), format!("{response:#?}")] {
+        assert!(
+            !rendered.contains("SENTINEL-crl-signature"),
+            "Debug output leaked the CRL signature: {rendered}"
+        );
+        assert!(
+            rendered.contains("<redacted>"),
+            "Debug output shows no redaction marker: {rendered}"
+        );
+        assert!(
+            rendered.contains("kasir.mu"),
+            "Debug output lost the non-secret payload: {rendered}"
+        );
+    }
+}
+
+/// The explicit-PEM licence door (ADR-81) is what core's subscription
+/// verification calls with a caller-held key, yet in this crate it was
+/// only ever driven through the embedded key. Pin the non-embedded arm:
+/// a genuine signature verifies, and every forgery shape refuses —
+/// including a whitespace-only payload change, because the signature
+/// covers the payload exactly as passed (no canonicalisation).
+#[test]
+fn license_signature_with_explicit_pem_verifies_and_refuses_forgeries() {
+    let (key, pem) = keypair();
+    let payload = r#"{"tenant_id":"t1","tier":"pro"}"#;
+    let sig = sign(&key, payload);
+    assert!(verify_license_signature_with_pem(payload, &sig, &pem).is_ok());
+
+    // Tampered tier under a genuine signature.
+    let tampered = payload.replace("pro", "premium");
+    assert!(matches!(
+        verify_license_signature_with_pem(&tampered, &sig, &pem),
+        Err(LicenseError::InvalidSubscriptionSignature(_))
+    ));
+    // Same JSON, different bytes: no canonicalisation before verifying.
+    let respaced = r#"{ "tenant_id": "t1", "tier": "pro" }"#;
+    assert!(verify_license_signature_with_pem(respaced, &sig, &pem).is_err());
+    // A signature from a foreign key does not verify under this PEM, and
+    // this signature does not verify under a foreign PEM.
+    let (foreign_key, foreign_pem) = keypair();
+    let foreign_sig = sign(&foreign_key, payload);
+    assert!(verify_license_signature_with_pem(payload, &foreign_sig, &pem).is_err());
+    assert!(verify_license_signature_with_pem(payload, &sig, &foreign_pem).is_err());
+    // Garbage PEM refuses rather than falling back to the embedded key.
+    assert!(verify_license_signature_with_pem(payload, &sig, "not a pem").is_err());
+    // The debug BOOTSTRAP_FREE sentinel is not honoured on this door.
+    assert!(verify_license_signature_with_pem(payload, "BOOTSTRAP_FREE", &pem).is_err());
 }

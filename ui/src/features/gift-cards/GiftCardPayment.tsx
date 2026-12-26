@@ -35,6 +35,7 @@ export interface GiftCardPaymentProps {
 }
 
 /** Gift card payment flow — look up gift card number, check balance, and apply gift card amount toward the current sale. */
+// skipcq: JS-0067 -- ES module scope, not the global scope
 export default function GiftCardPayment({
   sessionToken,
   totalMinor,
@@ -78,8 +79,9 @@ export default function GiftCardPayment({
       // min(totalMinor, balance_minor) in MINOR UNITS -- a denomination, not a value. Without
       // this check a 10 KWD card (10000 fils) tendered against an Rp 5.000 sale is debited
       // 5000 fils and settles the sale, overpaying by roughly 1000x and recording a tender the
-      // store never received. redeem_gift_card (crates/kasirmu-core/src/db/gift_cards.rs:452)
-      // takes no currency argument at all, so nothing downstream can catch it either.
+      // store never received. redeem_gift_card (crates/kasirmu-core/src/db/gift_cards.rs:465)
+      // refuses a mismatch too (refuse_currency_mismatch, :549), so this is the early and
+      // VISIBLE half of a two-place guard: the cashier is told before any money moves.
       // Refusing at LOOKUP, not at apply, so the cashier sees why before any money moves.
       if (result.currency !== currency) {
         setError(

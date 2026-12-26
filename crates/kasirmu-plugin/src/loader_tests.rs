@@ -11,7 +11,7 @@ fn load_empty_directory() {
 fn load_single_plugin() {
     let dir = kasirmu_test_support::tempdir();
     let plugin_dir = dir.path().join("my-plugin");
-    std::fs::create_dir(&plugin_dir).unwrap();
+    std::fs::create_dir_all(&plugin_dir).unwrap();
 
     let manifest = r#"
 [plugin]
@@ -33,7 +33,7 @@ scripts = ["test.lua"]
 #[test]
 fn skip_directories_without_manifest() {
     let dir = kasirmu_test_support::tempdir();
-    std::fs::create_dir(dir.path().join("no-manifest")).unwrap();
+    std::fs::create_dir_all(dir.path().join("no-manifest")).unwrap();
     let registry = load_plugins(dir.path()).unwrap();
     assert!(registry.is_empty());
 }
@@ -61,7 +61,7 @@ fn registry_len_reflects_plugins() {
     let dir = kasirmu_test_support::tempdir();
     for i in 1..=3 {
         let plugin_dir = dir.path().join(format!("plugin-{i}"));
-        std::fs::create_dir(&plugin_dir).unwrap();
+        std::fs::create_dir_all(&plugin_dir).unwrap();
         std::fs::write(
                 plugin_dir.join("plugin.toml"),
                 format!("[plugin]\nname = \"plugin-{i}\"\nversion = \"1.0.0\"\n\n[capabilities]\nscripts = []\n"),
@@ -79,7 +79,7 @@ fn registry_len_reflects_plugins() {
 fn loaded_plugin_debug() {
     let dir = kasirmu_test_support::tempdir();
     let plugin_dir = dir.path().join("debug-plugin");
-    std::fs::create_dir(&plugin_dir).unwrap();
+    std::fs::create_dir_all(&plugin_dir).unwrap();
     std::fs::write(
         plugin_dir.join("plugin.toml"),
         "[plugin]\nname = \"debug-plugin\"\nversion = \"1.0.0\"\n",
@@ -94,7 +94,7 @@ fn loaded_plugin_debug() {
 fn plugin_with_missing_scripts_dir() {
     let dir = kasirmu_test_support::tempdir();
     let plugin_dir = dir.path().join("no-scripts");
-    std::fs::create_dir(&plugin_dir).unwrap();
+    std::fs::create_dir_all(&plugin_dir).unwrap();
     std::fs::write(
             plugin_dir.join("plugin.toml"),
             "[plugin]\nname = \"no-scripts\"\nversion = \"1.0.0\"\n\n[capabilities]\nscripts = [\"missing.lua\"]\n",
@@ -223,14 +223,20 @@ fn plugin_with_legit_scripts_still_loads() {
     assert_eq!(registry.len(), 1);
     let plugin = &registry.plugins[0];
     assert_eq!(plugin.scripts.len(), 2);
-    // Scripts are canonicalised and confined to the plugin dir.
+    // Scripts are canonicalised and confined to the plugin dir, and
+    // their bytes are captured at load time.
     for script in &plugin.scripts {
         let canonical_dir = std::fs::canonicalize(dir.path().join("good")).unwrap();
         assert!(
-            script.starts_with(&canonical_dir),
-            "script {script:?} must stay inside the plugin dir"
+            script.path.starts_with(&canonical_dir),
+            "script {:?} must stay inside the plugin dir",
+            script.path
         );
     }
+    assert_eq!(plugin.scripts[0].relative_path, "a.lua");
+    assert_eq!(plugin.scripts[0].contents, b"-- a");
+    assert_eq!(plugin.scripts[1].relative_path, "sub/b.lua");
+    assert_eq!(plugin.scripts[1].contents, b"-- b");
 }
 
 #[test]
@@ -259,7 +265,7 @@ fn plugin_with_missing_script_is_still_tolerated() {
 fn fingerprint_covers_declared_permissions() {
     let dir = kasirmu_test_support::tempdir();
     let plugin_dir = dir.path().join("perm-plugin");
-    std::fs::create_dir(&plugin_dir).unwrap();
+    std::fs::create_dir_all(&plugin_dir).unwrap();
     // Byte-identical script in both runs: the ONLY difference is the manifest's
     // permission set.
     std::fs::write(plugin_dir.join("main.lua"), "-- unchanged bytes").unwrap();
@@ -295,7 +301,7 @@ fn fingerprint_covers_declared_permissions() {
 fn fingerprint_is_stable_across_permission_order() {
     let dir = kasirmu_test_support::tempdir();
     let plugin_dir = dir.path().join("order-plugin");
-    std::fs::create_dir(&plugin_dir).unwrap();
+    std::fs::create_dir_all(&plugin_dir).unwrap();
     std::fs::write(plugin_dir.join("main.lua"), "-- unchanged bytes").unwrap();
     let manifest = |perms: &str| {
         format!(
@@ -330,7 +336,7 @@ fn fingerprint_is_stable_across_permission_order() {
 fn oversized_script_is_rejected() {
     let dir = kasirmu_test_support::tempdir();
     let plugin_dir = dir.path().join("giant-plugin");
-    std::fs::create_dir(&plugin_dir).unwrap();
+    std::fs::create_dir_all(&plugin_dir).unwrap();
 
     let manifest = r#"
 [plugin]
@@ -353,13 +359,16 @@ scripts = ["huge.lua"]
 }
 
 #[test]
-fn hash_plugin_set_marks_unreadable_script() {
-    // A script that disappears after resolution contributes a stable
-    // unreadable marker: hash differs from the readable set and is stable
-    // across calls, so the change is detectable.
+fn fingerprint_and_buffer_ignore_post_load_disk_swap() {
+    // Loader TOCTOU: scripts are read exactly once, at resolve time.
+    // The fingerprint and the buffer every later stage consumes
+    // (signature digest, execution) must describe those bytes even
+    // after the file on disk is swapped or deleted — a re-read at
+    // hash/verify/execute time would let unsigned swapped code run
+    // under a signature verified over the original.
     let dir = kasirmu_test_support::tempdir();
     let plugin_dir = dir.path().join("hashy");
-    std::fs::create_dir(&plugin_dir).unwrap();
+    std::fs::create_dir_all(&plugin_dir).unwrap();
     std::fs::write(
         plugin_dir.join("plugin.toml"),
         "[plugin]\nname = \"hashy\"\nversion = \"1.0.0\"\n\n[capabilities]\nscripts = [\"a.lua\"]\n",
@@ -367,12 +376,27 @@ fn hash_plugin_set_marks_unreadable_script() {
     .unwrap();
     std::fs::write(plugin_dir.join("a.lua"), "-- v1").unwrap();
     let registry = load_plugins(dir.path()).unwrap();
-    let readable = hash_plugin_set(&registry);
+    let loaded = hash_plugin_set(&registry);
+    assert_eq!(registry.plugins[0].scripts[0].contents, b"-- v1");
+
+    // Swap, then delete: neither may move the fingerprint or buffer.
+    std::fs::write(plugin_dir.join("a.lua"), "-- swapped").unwrap();
+    assert_eq!(
+        hash_plugin_set(&registry),
+        loaded,
+        "fingerprint must hash the loaded buffer, not re-read the path"
+    );
+    assert_eq!(registry.plugins[0].scripts[0].contents, b"-- v1");
 
     std::fs::remove_file(plugin_dir.join("a.lua")).unwrap();
-    let unreadable = hash_plugin_set(&registry);
-    assert_ne!(readable, unreadable);
-    assert_eq!(unreadable, hash_plugin_set(&registry), "marker is stable");
+    assert_eq!(hash_plugin_set(&registry), loaded);
+    assert_eq!(registry.plugins[0].scripts[0].contents, b"-- v1");
+
+    // A fresh load of different bytes is a different fingerprint:
+    // change detection across restarts still works.
+    std::fs::write(plugin_dir.join("a.lua"), "-- v2").unwrap();
+    let reloaded = load_plugins(dir.path()).unwrap();
+    assert_ne!(hash_plugin_set(&reloaded), loaded);
 }
 
 #[test]
@@ -382,7 +406,7 @@ fn unsafe_script_path_skips_only_that_plugin() {
     let dir = kasirmu_test_support::tempdir();
     for (name, script) in [("good-one", "a.lua"), ("bad-one", "../escape.lua")] {
         let plugin_dir = dir.path().join(name);
-        std::fs::create_dir(&plugin_dir).unwrap();
+        std::fs::create_dir_all(&plugin_dir).unwrap();
         std::fs::write(
             plugin_dir.join("plugin.toml"),
             format!(

@@ -59,6 +59,10 @@ pub use queue_worker::{active_tenants_pg, start_report_sender_loop_pg};
 #[cfg(test)]
 pub(crate) use analytics::{daily_revenue_pg, export_analytics_bundle_pg};
 #[cfg(test)]
+pub(crate) use popularity::{
+    category_forecast_pg, category_popularity_pg, category_popularity_trend_pg,
+};
+#[cfg(test)]
 pub(crate) use queue_worker::{
     AdvisoryLockGuard, claim_period_pg, period_for_schedule, release_period_pg,
     try_send_scheduled_for_tenant_pg, try_send_scheduled_tenant_inner_pg,

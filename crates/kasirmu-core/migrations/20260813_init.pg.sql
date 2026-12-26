@@ -3894,7 +3894,6 @@ ON CONFLICT DO NOTHING;
 -- generator):
 --   document_number_sequences — regional slice 5; desktop-local write paths only (Store CRUD + the checkout claim) — tenant_id stamped schema-side from birth, cover when its PG write path lands; parent legal_entities is itself exempt pending the cloud-sync decision, and covering a child while the parent is uncovered would be incoherent
 --   fiscal_schemes — regional slice 5; desktop-local write paths only (Store CRUD) — tenant_id stamped schema-side from birth, cover when its PG write path lands; parent legal_entities is itself exempt pending the cloud-sync decision
---   image_refs — no PG write path audited; desktop-local image references — cover when its cloud sync path lands
 --   legal_entities — §G slice pending the cloud-sync decision; local CRUD paths exist but no PG write path is audited yet
 --   local_payment_methods — regional slice 6; desktop-local write paths only (Store CRUD via the scoped commands) — tenant_id stamped schema-side from birth, cover when its PG write path lands; parent legal_entities is itself exempt pending the cloud-sync decision
 --   media_assets — no writer anywhere in the repo — no INSERT/UPDATE exists outside the CREATE TABLE in 20260824_media_edc.sql; the zero-caller PLANNED stub module that named this table was retired 2026-12-25 and the image GC loop only DELETEs. RLS is an isolation guarantee only where the write path stamps tenant_id, so there is nothing for a policy to gate yet — move back to RLS_TABLES when the media pipeline writes it
@@ -3920,12 +3919,12 @@ DO $$
 DECLARE
     t text;
 BEGIN
-    FOREACH t IN ARRAY ARRAY['bundle_items', 'edc_terminals', 'entity_index_cursors', 'entity_index_tombstones', 'locations', 'memo_locations',
-                            'memo_recipients', 'memos', 'midtrans_transactions', 'offline_queue', 'product_activity', 'product_bundles',
-                            'product_taxes', 'product_variants', 'products', 'receipt_number_counters', 'refunds', 'sale_idempotency',
-                            'sale_lines', 'sales', 'sent_reports', 'snapshot_versions', 'stripe_customers', 'sync_conflicts',
-                            'sync_entity_vectors', 'sync_terminals', 'tax_rates', 'tenant_plans', 'tenant_subscription', 'users',
-                            'webhook_endpoints']
+    FOREACH t IN ARRAY ARRAY['bundle_items', 'edc_terminals', 'entity_index_cursors', 'entity_index_tombstones', 'image_refs', 'locations',
+                            'memo_locations', 'memo_recipients', 'memos', 'midtrans_transactions', 'offline_queue', 'product_activity',
+                            'product_bundles', 'product_taxes', 'product_variants', 'products', 'receipt_number_counters', 'refunds',
+                            'sale_idempotency', 'sale_lines', 'sales', 'sent_reports', 'snapshot_versions', 'stripe_customers',
+                            'sync_conflicts', 'sync_entity_vectors', 'sync_terminals', 'tax_rates', 'tenant_plans', 'tenant_subscription',
+                            'users', 'webhook_endpoints']
     LOOP
         EXECUTE format('ALTER TABLE %I ENABLE ROW LEVEL SECURITY', t);
         IF NOT EXISTS (
@@ -3960,7 +3959,7 @@ DO $$
 DECLARE
     t text;
 BEGIN
-    FOREACH t IN ARRAY ARRAY['document_number_sequences', 'fiscal_schemes', 'image_refs', 'legal_entities', 'local_payment_methods', 'media_assets', 'media_thumbnails', 'memo_revisions', 'over_quota_markers', 'payable_payments', 'payables', 'payment_gateways', 'payment_settlements', 'provisioning', 'receipt_formats', 'receivable_payments', 'receivables', 'terminals', 'topology_revisions', 'user_location_access']
+    FOREACH t IN ARRAY ARRAY['document_number_sequences', 'fiscal_schemes', 'legal_entities', 'local_payment_methods', 'media_assets', 'media_thumbnails', 'memo_revisions', 'over_quota_markers', 'payable_payments', 'payables', 'payment_gateways', 'payment_settlements', 'provisioning', 'receipt_formats', 'receivable_payments', 'receivables', 'terminals', 'topology_revisions', 'user_location_access']
     LOOP
         EXECUTE format('DROP POLICY IF EXISTS tenant_isolation ON %I', t);
         EXECUTE format('ALTER TABLE %I DISABLE ROW LEVEL SECURITY', t);

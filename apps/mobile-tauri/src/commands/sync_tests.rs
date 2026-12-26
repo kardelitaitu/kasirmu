@@ -15,8 +15,8 @@ fn sync_settings_serialize() {
     // `SyncSettingsDto`); snake_case here reads as `undefined` on the tablet
     // and the page then re-sends a null URL, which wipes the stored one.
     assert_eq!(json["serverUrl"], "https://sync.example.com");
-    assert_eq!(json["hasApiKey"], true);
-    assert_eq!(json["enabled"], true);
+    assert_eq!(json["hasApiKey"].as_bool(), Some(true));
+    assert_eq!(json["enabled"].as_bool(), Some(true));
     assert!(
         json.get("server_url").is_none(),
         "snake_case key must not reach the UI"
@@ -157,10 +157,15 @@ fn sync_settings_dto_wire_keys_match_bridge_twin() {
             "{side} must serialise serverUrl with the URL in it, not a key holding null"
         );
         assert_eq!(
-            obj["hasApiKey"], true,
+            obj["hasApiKey"].as_bool(),
+            Some(true),
             "{side} must serialise hasApiKey from a real key"
         );
-        assert_eq!(obj["enabled"], true, "{side} must serialise enabled");
+        assert_eq!(
+            obj["enabled"].as_bool(),
+            Some(true),
+            "{side} must serialise enabled"
+        );
         assert_eq!(
             obj["resolvedOrigin"], "https://license.kasir.mu",
             "{side} must serialise the resolved origin, not a key holding null"

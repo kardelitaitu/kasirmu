@@ -28,7 +28,7 @@ fn queue_empty_pending() {
     let store = setup_store(&store_conn);
     let queue = SyncQueue::new();
     let pending = queue.list_pending(&store).unwrap();
-    assert!(pending.is_empty());
+    assert_eq!(pending, []);
 }
 
 #[test]
@@ -55,7 +55,7 @@ fn queue_mark_synced() {
     queue.mark_synced(&store, &item.id).unwrap();
 
     let pending = queue.list_pending(&store).unwrap();
-    assert!(pending.is_empty());
+    assert_eq!(pending, []);
 }
 
 #[test]
@@ -98,7 +98,7 @@ fn queue_delete_removes_item() {
     let item = queue.enqueue(&store, "test", "{}").unwrap();
     queue.delete(&store, &item.id).unwrap();
     let all = queue.list_all(&store).unwrap();
-    assert!(all.is_empty());
+    assert_eq!(all, []);
 }
 
 #[test]
@@ -726,7 +726,7 @@ fn apply_remote_atomic_clears_stale_failure_after_success() {
 
     assert!(queue.apply_remote_atomic(&store, &remote).unwrap());
     assert_eq!(inventory_qty(&store, "COFFEE"), 49);
-    assert!(store.list_remote_failures().unwrap().is_empty());
+    assert_eq!(store.list_remote_failures().unwrap(), []);
 }
 
 #[test]
@@ -4248,7 +4248,7 @@ fn a_remote_customer_erasure_scrubs_locally_and_tolerates_an_absent_one() {
         )
         .unwrap();
     assert_eq!(points, 0, "receiver forfeits the points balance");
-    assert!(store.list_customers().unwrap().is_empty());
+    assert_eq!(store.list_customers().unwrap(), []);
     let echoed: i64 = store
         .conn()
         .query_row(
@@ -6286,7 +6286,7 @@ fn enqueue_refuses_garbage_action_and_payload_and_queues_nothing() {
         0,
         "a refused enqueue must queue nothing"
     );
-    assert!(queue.list_all(&store).unwrap().is_empty());
+    assert_eq!(queue.list_all(&store).unwrap(), []);
 }
 
 /// Dedup keyed on payload BYTES misses the same effect re-serialised:

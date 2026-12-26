@@ -325,7 +325,7 @@ fn rebuild_cloud_export_blob_replaces_only_the_credential_member() {
     assert_eq!(parsed["destination"]["Snowflake"]["warehouse"], "WH");
     assert_eq!(parsed["destination"]["Snowflake"]["username"], "svc");
     assert_eq!(parsed["report_types"][0], "sales");
-    assert_eq!(parsed["include_all_reports"], false);
+    assert_eq!(parsed["include_all_reports"].as_bool(), Some(false));
 }
 
 /// A blob whose destination carries no sealed credential is not in scope: it
@@ -868,4 +868,245 @@ fn rekey_help_names_the_kasir_binary_not_oz() {
         !BYTES_NOT_CONTENT.contains("oz rekey"),
         "the help must not point at a binary that is not built"
     );
+}
+
+// ── The command entry: report and refusal arms ───────────────────────────────
+//
+// `run_rekey` itself opens the host OS keychain, so these drive the same body
+// through `run_rekey_with_keyring` with an in-memory store. Every case here
+// stops before `set_install_key`: the one test in this binary that installs
+// an install key stays the sweep case above (see the module docstring).
+
+use kasirmu_security::install_key::INSTALL_KEY_ENTRY;
+use kasirmu_security::{InMemoryKeyring, SecurityError};
+
+/// A keyring that claims durability, wrapping the in-memory store, so the
+/// `--confirm` arms past the non-durable refusal can be reached. The cases
+/// using it fail inside begin/resume, before any key is installed.
+struct DurableKeyring(InMemoryKeyring);
+
+impl Keyring for DurableKeyring {
+    fn get_secret(&self, name: &str) -> Result<Option<String>, SecurityError> {
+        self.0.get_secret(name)
+    }
+
+    fn set_secret(&self, name: &str, value: &str) -> Result<(), SecurityError> {
+        self.0.set_secret(name, value)
+    }
+
+    fn delete_secret(&self, name: &str) -> Result<bool, SecurityError> {
+        self.0.delete_secret(name)
+    }
+
+    fn is_durable(&self) -> bool {
+        true
+    }
+}
+
+/// A keyring whose reads fail, as a locked or broken OS store would.
+struct UnreadableKeyring;
+
+impl Keyring for UnreadableKeyring {
+    fn get_secret(&self, _name: &str) -> Result<Option<String>, SecurityError> {
+        Err(SecurityError::KeyUnavailable(
+            "the store is locked".to_string(),
+        ))
+    }
+
+    fn set_secret(&self, _name: &str, _value: &str) -> Result<(), SecurityError> {
+        Err(SecurityError::KeyUnavailable(
+            "the store is locked".to_string(),
+        ))
+    }
+
+    fn delete_secret(&self, _name: &str) -> Result<bool, SecurityError> {
+        Err(SecurityError::KeyUnavailable(
+            "the store is locked".to_string(),
+        ))
+    }
+}
+
+fn seeded_store() -> Connection {
+    let conn = fresh_db();
+    set_setting(&conn, keys::SYNC_API_KEY, "sealed-row-value");
+    conn
+}
+
+/// A bare run only reports: with a rotation already in flight it must neither
+/// resume nor retire it, and it writes no row. Retiring the parked key on a
+/// report run would strand every row still sealed under it.
+#[test]
+fn a_bare_rekey_run_reports_and_touches_neither_key_nor_row() {
+    let conn = seeded_store();
+    let keyring = InMemoryKeyring::new();
+    keyring
+        .set_secret(INSTALL_KEY_ENTRY, "current-entry")
+        .expect("seed the current entry");
+    keyring
+        .set_secret(INSTALL_KEY_PREV_ENTRY, "parked-entry")
+        .expect("seed the parked entry");
+
+    run_rekey_with_keyring(&conn, &RekeyArgs { confirm: false }, &keyring)
+        .expect("a bare run reports");
+
+    assert_eq!(read_setting(&conn, keys::SYNC_API_KEY), "sealed-row-value");
+    assert_eq!(
+        keyring.get_secret(INSTALL_KEY_ENTRY).expect("read back"),
+        Some("current-entry".to_string())
+    );
+    assert_eq!(
+        keyring
+            .get_secret(INSTALL_KEY_PREV_ENTRY)
+            .expect("read back"),
+        Some("parked-entry".to_string()),
+        "a report run must not retire the parked key"
+    );
+}
+
+/// The non-durable refusal is checked before ANY keychain write: rotating
+/// into a store that does not survive a restart would re-encrypt every
+/// credential under a key gone at the next boot. Both the fresh and the
+/// resume shapes refuse, and neither mints, parks, or retires a key.
+#[test]
+fn confirm_on_a_non_durable_keychain_refuses_before_any_write() {
+    for parked in [None, Some("parked-entry")] {
+        let conn = seeded_store();
+        let keyring = InMemoryKeyring::new();
+        assert!(!keyring.is_durable(), "the fixture is the non-durable arm");
+        keyring
+            .set_secret(INSTALL_KEY_ENTRY, "current-entry")
+            .expect("seed the current entry");
+        if let Some(parked) = parked {
+            keyring
+                .set_secret(INSTALL_KEY_PREV_ENTRY, parked)
+                .expect("seed the parked entry");
+        }
+
+        let err = run_rekey_with_keyring(&conn, &RekeyArgs { confirm: true }, &keyring)
+            .expect_err("a non-durable keychain refuses the rotation");
+        assert!(
+            err.to_string().contains("REFUSED"),
+            "the refusal says so, got: {err}"
+        );
+        assert_eq!(read_setting(&conn, keys::SYNC_API_KEY), "sealed-row-value");
+        assert_eq!(
+            keyring.get_secret(INSTALL_KEY_ENTRY).expect("read back"),
+            Some("current-entry".to_string()),
+            "no fresh key was promoted (parked = {parked:?})"
+        );
+        assert_eq!(
+            keyring
+                .get_secret(INSTALL_KEY_PREV_ENTRY)
+                .expect("read back"),
+            parked.map(str::to_string),
+            "nothing was parked or retired (parked = {parked:?})"
+        );
+    }
+}
+
+/// A parked entry that cannot be read must stop the command, not read as
+/// "no rotation in flight": proceeding on that guess could start a second
+/// rotation over the first one's parked key.
+#[test]
+fn an_unreadable_parked_entry_stops_the_command() {
+    let conn = seeded_store();
+
+    let err = run_rekey_with_keyring(&conn, &RekeyArgs { confirm: true }, &UnreadableKeyring)
+        .expect_err("an unreadable keychain refuses");
+    assert!(
+        format!("{err:#}").contains("parked-key"),
+        "the error names the parked-key read, got: {err:#}"
+    );
+    assert_eq!(read_setting(&conn, keys::SYNC_API_KEY), "sealed-row-value");
+}
+
+/// Past the durability gate, a malformed entry refuses in begin/resume and
+/// is never overwritten: regenerating over a key that may still decrypt live
+/// rows is the brick the ordering exists to prevent. The row is untouched
+/// and both entries keep their stored bytes.
+#[test]
+fn confirm_with_a_malformed_entry_refuses_without_overwriting_it() {
+    // Resume shape: a parked entry that is not a stored key.
+    let conn = seeded_store();
+    let keyring = DurableKeyring(InMemoryKeyring::new());
+    keyring
+        .set_secret(INSTALL_KEY_ENTRY, &"ab".repeat(32))
+        .expect("seed a well-formed current entry");
+    keyring
+        .set_secret(INSTALL_KEY_PREV_ENTRY, "not-a-stored-key")
+        .expect("seed a malformed parked entry");
+
+    let err = run_rekey_with_keyring(&conn, &RekeyArgs { confirm: true }, &keyring)
+        .expect_err("a malformed parked entry refuses the resume");
+    assert!(
+        format!("{err:#}").contains("resuming the interrupted rotation"),
+        "the error names the resume step, got: {err:#}"
+    );
+    assert_eq!(
+        keyring
+            .get_secret(INSTALL_KEY_PREV_ENTRY)
+            .expect("read back"),
+        Some("not-a-stored-key".to_string()),
+        "the malformed parked entry was not overwritten or retired"
+    );
+    assert_eq!(read_setting(&conn, keys::SYNC_API_KEY), "sealed-row-value");
+
+    // Begin shape: a current entry that is not a stored key, nothing parked.
+    let conn = seeded_store();
+    let keyring = DurableKeyring(InMemoryKeyring::new());
+    keyring
+        .set_secret(INSTALL_KEY_ENTRY, "not-a-stored-key")
+        .expect("seed a malformed current entry");
+
+    let err = run_rekey_with_keyring(&conn, &RekeyArgs { confirm: true }, &keyring)
+        .expect_err("a malformed current entry refuses the rotation");
+    assert!(
+        format!("{err:#}").contains("beginning the rotation"),
+        "the error names the begin step, got: {err:#}"
+    );
+    assert_eq!(
+        keyring.get_secret(INSTALL_KEY_ENTRY).expect("read back"),
+        Some("not-a-stored-key".to_string()),
+        "the malformed current entry was not overwritten"
+    );
+    assert_eq!(
+        keyring
+            .get_secret(INSTALL_KEY_PREV_ENTRY)
+            .expect("read back"),
+        None,
+        "nothing was parked"
+    );
+    assert_eq!(read_setting(&conn, keys::SYNC_API_KEY), "sealed-row-value");
+}
+
+/// The blob rebuilders refuse a shape they cannot name rather than guessing
+/// where the sealed field lives: a guessed insert would leave the real
+/// credential sealed under the outgoing key while reporting a clean sweep.
+#[test]
+fn blob_rebuilders_refuse_shapes_they_cannot_name() {
+    for blob in ["not json at all", "[1,2,3]", "\"a bare string\""] {
+        assert!(
+            rebuild_smtp_blob(blob, "new").is_err(),
+            "smtp blob = {blob}"
+        );
+        assert!(
+            rebuild_cloud_export_blob(blob, "new").is_err(),
+            "cloud export blob = {blob}"
+        );
+    }
+    for blob in [
+        // No destination object.
+        r#"{"enabled":true}"#,
+        r#"{"destination":"BigQuery"}"#,
+        // No single known destination: unknown variant, and two variants.
+        r#"{"destination":{"Redshift":{"password":"p"}}}"#,
+        r#"{"destination":{"BigQuery":{"service_account_key_b64":"a"},"Snowflake":{"password":"b"}}}"#,
+        // The named destination is not an object to insert into.
+        r#"{"destination":{"BigQuery":"proj-1"}}"#,
+    ] {
+        assert!(
+            rebuild_cloud_export_blob(blob, "new").is_err(),
+            "cloud export blob = {blob}"
+        );
+    }
 }

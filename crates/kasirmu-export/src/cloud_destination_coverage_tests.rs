@@ -638,7 +638,7 @@ fn base64_decode_round_trip_and_refusal() {
 fn block_on<F: std::future::Future>(future: F) -> F::Output {
     use std::task::{Context, Poll, Waker};
     let mut cx = Context::from_waker(Waker::noop());
-    let mut future = Box::pin(future);
+    let mut future = std::pin::pin!(future);
     for _ in 0..1000 {
         if let Poll::Ready(out) = future.as_mut().poll(&mut cx) {
             return out;

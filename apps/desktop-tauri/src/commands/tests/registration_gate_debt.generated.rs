@@ -34,10 +34,7 @@ pub const DEBT_LEDGER: &[(&str, &str)] = &[
         "resolves_session_names_no_permission",
     ),
     ("branding::get_brand_settings", "no_session_resolution"),
-    ("branding::pick_logo_file", "no_session_resolution"),
     ("data::export_data_without_session", "no_session_resolution"),
-    ("email::get_report_schedule", "no_session_resolution"),
-    ("edc::edc_terminal_status", "no_session_resolution"),
     (
         "edc::edc_terminal_status_scoped",
         "resolves_session_names_no_permission",
@@ -124,11 +121,6 @@ pub const DEBT_LEDGER: &[(&str, &str)] = &[
         "resolves_session_names_no_permission",
     ),
     (
-        "sync::get_sync_settings_scoped",
-        "resolves_session_names_no_permission",
-    ),
-    ("security::get_key_rotation_info", "no_session_resolution"),
-    (
         "shifts::get_active_shift_scoped",
         "resolves_session_names_no_permission",
     ),
@@ -203,9 +195,6 @@ pub const DEBT_LEDGER: &[(&str, &str)] = &[
         "license::get_hardware_fingerprint_scoped",
         "resolves_session_names_no_permission",
     ),
-    ("license::renew_license", "no_session_resolution"),
-    ("license::pause_subscription", "no_session_resolution"),
-    ("license::resume_subscription", "no_session_resolution"),
     ("license::get_license_status", "no_session_resolution"),
     (
         "license::get_license_status_scoped",
@@ -238,14 +227,6 @@ pub const DEBT_LEDGER: &[(&str, &str)] = &[
         "resolves_session_names_no_permission",
     ),
     (
-        "offline::enqueue_offline_scoped",
-        "resolves_session_names_no_permission",
-    ),
-    (
-        "offline::list_pending_offline_scoped",
-        "resolves_session_names_no_permission",
-    ),
-    (
         "offline::offline_queue_status_summary_scoped",
         "resolves_session_names_no_permission",
     ),
@@ -257,7 +238,6 @@ pub const DEBT_LEDGER: &[(&str, &str)] = &[
         "pos::get_cart_deduction_location_scoped",
         "resolves_session_names_no_permission",
     ),
-    ("settings::get_setting", "no_session_resolution"),
     ("settings::gateway_status", "no_session_resolution"),
     (
         "memo::list_active_memos_scoped",
@@ -296,10 +276,6 @@ pub const DEBT_LEDGER: &[(&str, &str)] = &[
         "resolves_session_names_no_permission",
     ),
     (
-        "sync::get_pg_sync_settings_scoped",
-        "resolves_session_names_no_permission",
-    ),
-    (
         "sync::pg_sync_status_scoped",
         "resolves_session_names_no_permission",
     ),
@@ -322,7 +298,7 @@ pub const DEBT_LEDGER: &[(&str, &str)] = &[
 /// Re-read 22-09-26: regenerated to 468 with the floor's raise for the staff/role trash's
 /// five gated commands. 74 debt rows before and after, which is the measurement saying they
 /// arrived already gated.)
-pub const REGISTERED_TOTAL: usize = 509;
+pub const REGISTERED_TOTAL: usize = 501;
 
 /// Debt entries today: the ceiling the ledger may only shrink under.
 ///
@@ -368,7 +344,10 @@ pub const REGISTERED_TOTAL: usize = 509;
 /// 66 -> 106 measured, exactly at this ceiling. No command was
 /// registered and no permission was removed; this records existing
 /// doors, it does not approve new ones.
-pub const DEBT_CEILING: usize = 106;
+/// 106 -> 93 on 2026-12-26 (Wave 5 census): eight unscoped twins deleted
+/// and four doors gated on SYNC_MANAGE; see CENSUS_CLASSIFICATION in
+/// registration_gate_tests.rs for the classification of the remaining 93.
+pub const DEBT_CEILING: usize = 93;
 
 /// Names that never resolve a session at all.
 /// 42: `topology::load_topology` now resolves session (moved to class 2, mirroring
@@ -411,7 +390,9 @@ pub const DEBT_CEILING: usize = 106;
 /// Correcting it means teaching the sweep to follow a shim into the bridge module it actually
 /// calls, which is a classifier change rather than an edit to this number. Until then the
 /// honest statement is: class 2 holds 17 real debt rows plus this one already-gated shim.
-pub const NO_SESSION_RESOLUTION: usize = 53;
+/// 53 -> 40 on 2026-12-26 (Wave 5 census): the eight deleted unscoped
+/// twins were all in this class; measured 40, pin now exact.
+pub const NO_SESSION_RESOLUTION: usize = 40;
 
 /// Authenticate-then-assume: a session is resolved and no permission asked.
 ///
@@ -430,7 +411,9 @@ pub const NO_SESSION_RESOLUTION: usize = 53;
 /// 18 -> 57 with the per-function bridge sweep (2026-12-26): measured
 /// class-2 rows are 17 + 48 surfaced - 8 gated twins = 57; class 1 is
 /// unchanged at 49 measured under its 53 pin. See DEBT_CEILING above.
-pub const RESOLVES_SESSION_NAMES_NO_PERMISSION: usize = 57;
+/// 57 -> 53 on 2026-12-26 (Wave 5 census): four session doors gated on
+/// SYNC_MANAGE (offline enqueue/list-pending, sync settings reads).
+pub const RESOLVES_SESSION_NAMES_NO_PERMISSION: usize = 53;
 
 /// Registered names whose wrapper body the generator could not find (must be 0).
 pub const UNSOURCED: usize = 0;

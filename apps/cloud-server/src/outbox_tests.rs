@@ -50,7 +50,7 @@ fn enqueue_inserts_pending_entry() {
     assert_eq!(entry.attempts, 0);
     assert_eq!(entry.max_attempts, 5);
     assert!(entry.last_error.is_none());
-    assert!(!entry.next_attempt_at.is_empty());
+    assert_ne!(entry.next_attempt_at, "");
 }
 
 #[test]
@@ -795,4 +795,456 @@ fn backoff_deadline_saturates_for_huge_attempts() {
             "attempt {attempt} must still delay, got {deadline}"
         );
     }
+}
+
+// ── Postgres drainer ────────────────────────────────────────────────
+//
+// The SQLite arms above prove the contract, but a PG deployment never
+// executes them: `enqueue_pg` + `drain_pg` are the production path
+// (`start_drainer_pg` in main.rs) and had no executed coverage at all.
+// A PG-only divergence — claim not marked `delivering` before the
+// locks drop, lease reclaim SQL drifting from the SQLite twin,
+// dead-lettering at the wrong attempt — would ship silently, and the
+// failure mode is duplicate or lost email/webhook delivery.
+//
+// The outbox table has no tenant column and `drain_pg` claims every
+// due row in the database, so these tests cannot share a database
+// with the other PG suites (they would claim each other's rows).
+// Each test therefore runs in a throwaway database (the established
+// pattern), dropped afterwards. Skip pattern matches the crate:
+// ignored without `pg-tests`, loud failure with it when Postgres is
+// unreachable.
+
+/// Create a throwaway database, apply the schema, and return
+/// `(pool, db_name, admin_pool)`; the admin pool stays on the base DB
+/// so the caller can drop the throwaway. `None` = skip.
+const OZ_TEST_PG_URL_ENV: &str = "OZ_TEST_PG_URL";
+
+async fn pg_throwaway_pool(
+    prefix: &str,
+) -> Option<(deadpool_postgres::Pool, String, deadpool_postgres::Pool)> {
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
+        .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
+    // Admin connection is raw (apply_schema = false): it only sweeps
+    // stale throwaways and creates this one, so it must not re-apply
+    // PG_INIT to the shared base DB.
+    let admin_pool = match crate::db::DbPool::connect_postgres(&url, false, 4, false).await {
+        Ok(crate::db::DbPool::Postgres(p)) => p,
+        Ok(_) => {
+            eprintln!("PG outbox test skipped: OZ_TEST_PG_URL is not a Postgres URL");
+            #[cfg(feature = "pg-tests")]
+            panic!("PG test enabled but OZ_TEST_PG_URL is not a Postgres URL");
+            #[cfg(not(feature = "pg-tests"))]
+            return None;
+        }
+        Err(e) => {
+            eprintln!("PG outbox test skipped: {e}");
+            #[cfg(feature = "pg-tests")]
+            panic!("PG test enabled but the resource is unreachable - see the skip message above");
+            #[cfg(not(feature = "pg-tests"))]
+            return None;
+        }
+    };
+    let admin = admin_pool.get().await.expect("admin client");
+    let db_name = format!(
+        "{prefix}_{}_{}",
+        std::process::id(),
+        &uuid::Uuid::new_v4().simple().to_string()[..8]
+    );
+    // Sweep stale throwaways a crashed run left behind: same prefix,
+    // no live session, never this test's own database.
+    let stale: Vec<String> = admin
+        .query(
+            "SELECT datname FROM pg_database \
+             WHERE datname LIKE $1 \
+               AND NOT EXISTS (SELECT 1 FROM pg_stat_activity a \
+                               WHERE a.datname = pg_database.datname)",
+            &[&format!("{prefix}\\_%")],
+        )
+        .await
+        .expect("stale database query")
+        .iter()
+        .map(|r| r.get::<_, String>(0))
+        .filter(|name| name != &db_name)
+        .collect();
+    for d in &stale {
+        admin
+            .batch_execute(&format!("DROP DATABASE IF EXISTS {d} WITH (FORCE);"))
+            .await
+            .expect("drop stale test database");
+    }
+    if let Err(e) = admin
+        .execute(&format!("CREATE DATABASE {db_name}"), &[])
+        .await
+    {
+        eprintln!("PG outbox test skipped: cannot CREATE DATABASE ({e})");
+        #[cfg(feature = "pg-tests")]
+        panic!("PG test enabled but CREATE DATABASE failed - see the skip message above");
+        #[cfg(not(feature = "pg-tests"))]
+        return None;
+    }
+    drop(admin); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    let (base, query) = match url.split_once('?') {
+        Some((b, q)) => (b, Some(q)),
+        None => (url.as_str(), None),
+    };
+    let (head, _old_db) = base
+        .rsplit_once('/')
+        .expect("URL must have a database path");
+    let db_url = match query {
+        Some(q) => format!("{head}/{db_name}?{q}"),
+        None => format!("{head}/{db_name}"),
+    };
+    let pool = match crate::db::DbPool::connect_postgres(&db_url, false, 8, true).await {
+        Ok(crate::db::DbPool::Postgres(p)) => p,
+        Ok(_) => unreachable!("connect_postgres with a postgres:// URL returns Postgres"),
+        Err(e) => {
+            eprintln!("PG outbox test skipped: {e}");
+            #[cfg(feature = "pg-tests")]
+            panic!("PG test enabled but the throwaway is unreachable - see the skip message above");
+            #[cfg(not(feature = "pg-tests"))]
+            return None;
+        }
+    };
+    Some((pool, db_name, admin_pool))
+}
+
+async fn pg_drop_throwaway(
+    pool: deadpool_postgres::Pool,
+    db_name: &str,
+    admin_pool: deadpool_postgres::Pool,
+) {
+    drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    let admin = admin_pool.get().await.expect("admin client");
+    admin
+        .batch_execute(&format!("DROP DATABASE IF EXISTS {db_name} WITH (FORCE);"))
+        .await
+        .expect("drop throwaway outbox database");
+}
+
+/// Enqueue one row through the production `enqueue_pg` arm.
+async fn pg_enqueue(
+    pool: &deadpool_postgres::Pool,
+    topic: &str,
+    payload: &str,
+    max_attempts: i64,
+    priority: i64,
+) -> String {
+    let mut client = pool.get().await.unwrap();
+    let tx = client.transaction().await.unwrap();
+    let id = enqueue_pg(&tx, topic, payload, max_attempts, priority)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    id
+}
+
+async fn pg_get_entry(pool: &deadpool_postgres::Pool, id: &str) -> OutboxEntry {
+    let client = pool.get().await.unwrap();
+    let row = client
+        .query_one(
+            "SELECT id, topic, payload, status, max_attempts, attempts, \
+             next_attempt_at, created_at, last_error FROM outbox WHERE id = $1",
+            &[&id],
+        )
+        .await
+        .expect("entry must exist");
+    OutboxEntry {
+        id: row.get(0),
+        topic: row.get(1),
+        payload: row.get(2),
+        status: row.get(3),
+        max_attempts: row.get(4),
+        attempts: row.get(5),
+        next_attempt_at: row.get(6),
+        created_at: row.get(7),
+        last_error: row.get(8),
+    }
+}
+
+/// Due rows are delivered in priority order and marked `delivered`;
+/// a not-yet-due row and a terminal row are left exactly as found.
+#[cfg_attr(not(feature = "pg-tests"), ignore)]
+#[tokio::test]
+async fn pg_drain_delivers_due_rows_in_priority_order_only() {
+    let Some((pool, db_name, admin_pool)) = pg_throwaway_pool("oz_outbox_due").await else {
+        return;
+    };
+    let low = pg_enqueue(&pool, "low", "{}", 5, 0).await;
+    let high = pg_enqueue(&pool, "high", r#"{"x":1}"#, 5, 10).await;
+    // Not due yet, and already terminal: neither may be claimed.
+    let future = pg_enqueue(&pool, "future", "{}", 5, 99).await;
+    let done = pg_enqueue(&pool, "done", "{}", 5, 99).await;
+    {
+        let client = pool.get().await.unwrap();
+        let later = (chrono::Utc::now() + chrono::Duration::hours(1))
+            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        client
+            .execute(
+                "UPDATE outbox SET next_attempt_at = $1 WHERE id = $2",
+                &[&later, &future],
+            )
+            .await
+            .unwrap();
+        client
+            .execute(
+                "UPDATE outbox SET status = 'delivered', attempts = 1 WHERE id = $1",
+                &[&done],
+            )
+            .await
+            .unwrap();
+    }
+
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let cap = seen.clone();
+    let deliver = move |_pool: deadpool_postgres::Pool, topic: &str, payload: &str| {
+        let (topic, payload) = (topic.to_string(), payload.to_string());
+        let cap = cap.clone();
+        Box::pin(async move {
+            cap.lock().unwrap().push((topic, payload));
+            Ok(())
+        }) as DeliverFuture
+    };
+    let processed = drain_pg(&pool, &deliver).await.unwrap();
+    assert_eq!(processed, 2, "only the two due rows are claimed");
+    assert_eq!(
+        *seen.lock().unwrap(),
+        vec![
+            ("high".to_string(), r#"{"x":1}"#.to_string()),
+            ("low".to_string(), "{}".to_string()),
+        ],
+        "higher priority drains first, payload intact"
+    );
+    for id in [&low, &high] {
+        let entry = pg_get_entry(&pool, id).await;
+        assert_eq!(entry.status, "delivered");
+        assert_eq!(entry.attempts, 1);
+        assert!(entry.last_error.is_none());
+    }
+    assert_eq!(pg_get_entry(&pool, &future).await.status, "pending");
+    assert_eq!(pg_get_entry(&pool, &future).await.attempts, 0);
+    assert_eq!(pg_get_entry(&pool, &done).await.status, "delivered");
+    assert_eq!(pg_get_entry(&pool, &done).await.attempts, 1);
+
+    pg_drop_throwaway(pool, &db_name, admin_pool).await;
+}
+
+/// A failed delivery stays `pending` with the error recorded and a
+/// future backoff deadline (an immediate re-drain claims nothing);
+/// spending the last attempt dead-letters instead of retrying.
+#[cfg_attr(not(feature = "pg-tests"), ignore)]
+#[tokio::test]
+async fn pg_drain_failure_backs_off_then_dead_letters() {
+    let Some((pool, db_name, admin_pool)) = pg_throwaway_pool("oz_outbox_retry").await else {
+        return;
+    };
+    // Unique topic so the dead-letter counter assertion cannot be
+    // satisfied by another test in this process.
+    let topic = format!("pg-retry-{}", uuid::Uuid::new_v4().simple());
+    let id = pg_enqueue(&pool, &topic, "{}", 2, 0).await;
+    let before = crate::metrics::OUTBOX_DEAD_LETTERED_TOTAL
+        .with_label_values(&[&topic])
+        .get();
+
+    let deliver = |_pool: deadpool_postgres::Pool, _t: &str, _p: &str| {
+        Box::pin(async { Err("smtp down".to_string()) }) as DeliverFuture
+    };
+    assert_eq!(drain_pg(&pool, &deliver).await.unwrap(), 1);
+    let entry = pg_get_entry(&pool, &id).await;
+    assert_eq!(entry.status, "pending", "must stay pending for retry");
+    assert_eq!(entry.attempts, 1);
+    assert!(
+        entry
+            .last_error
+            .as_deref()
+            .is_some_and(|e| e.contains("smtp down")),
+        "last_error must record the failure: {:?}",
+        entry.last_error
+    );
+    let next = chrono::DateTime::parse_from_rfc3339(&entry.next_attempt_at).unwrap();
+    assert!(
+        next > chrono::Utc::now(),
+        "backoff deadline must be in the future, got {next}"
+    );
+    assert_eq!(
+        drain_pg(&pool, &deliver).await.unwrap(),
+        0,
+        "a row inside its backoff window must not be re-claimed"
+    );
+
+    // Force due; the second failure spends the budget.
+    {
+        let client = pool.get().await.unwrap();
+        client
+            .execute(
+                "UPDATE outbox SET next_attempt_at = $1 WHERE id = $2",
+                &[&now_rfc3339(), &id],
+            )
+            .await
+            .unwrap();
+    }
+    assert_eq!(drain_pg(&pool, &deliver).await.unwrap(), 1);
+    let entry = pg_get_entry(&pool, &id).await;
+    assert_eq!(entry.status, "dead_letter");
+    assert_eq!(entry.attempts, 2);
+    assert_eq!(
+        crate::metrics::OUTBOX_DEAD_LETTERED_TOTAL
+            .with_label_values(&[&topic])
+            .get(),
+        before + 1.0,
+        "the death must be counted exactly once"
+    );
+    // Terminal: never delivered again.
+    assert_eq!(drain_pg(&pool, &deliver).await.unwrap(), 0);
+
+    pg_drop_throwaway(pool, &db_name, admin_pool).await;
+}
+
+/// OUTBOX-01 on Postgres: an expired `delivering` lease is reclaimed
+/// and retried in the same cycle (interrupted attempt counted), an
+/// expired lease with the budget spent dead-letters without a
+/// delivery, and a live lease is left alone.
+#[cfg_attr(not(feature = "pg-tests"), ignore)]
+#[tokio::test]
+async fn pg_drain_reclaims_expired_leases_only() {
+    let Some((pool, db_name, admin_pool)) = pg_throwaway_pool("oz_outbox_lease").await else {
+        return;
+    };
+    let stranded = pg_enqueue(&pool, "webhook", r#"{"k":"stranded"}"#, 5, 0).await;
+    let spent = pg_enqueue(&pool, "webhook", r#"{"k":"spent"}"#, 5, 0).await;
+    let live = pg_enqueue(&pool, "webhook", r#"{"k":"live"}"#, 5, 0).await;
+    {
+        let client = pool.get().await.unwrap();
+        let expired = (chrono::Utc::now() - chrono::Duration::seconds(60))
+            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        let live_lease = (chrono::Utc::now() + chrono::Duration::seconds(300))
+            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        for (id, attempts, lease) in [
+            (&stranded, 0_i64, &expired),
+            (&spent, 4_i64, &expired),
+            (&live, 0_i64, &live_lease),
+        ] {
+            client
+                .execute(
+                    "UPDATE outbox SET status = 'delivering', attempts = $1, \
+                     next_attempt_at = $2, last_error = NULL WHERE id = $3",
+                    &[&attempts, lease, id],
+                )
+                .await
+                .unwrap();
+        }
+    }
+
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let cap = seen.clone();
+    let deliver = move |_pool: deadpool_postgres::Pool, _t: &str, payload: &str| {
+        let payload = payload.to_string();
+        let cap = cap.clone();
+        Box::pin(async move {
+            cap.lock().unwrap().push(payload);
+            Ok(())
+        }) as DeliverFuture
+    };
+    let processed = drain_pg(&pool, &deliver).await.unwrap();
+    assert_eq!(processed, 1, "only the stranded row is re-delivered");
+    assert_eq!(
+        *seen.lock().unwrap(),
+        vec![r#"{"k":"stranded"}"#.to_string()]
+    );
+
+    let entry = pg_get_entry(&pool, &stranded).await;
+    assert_eq!(entry.status, "delivered");
+    assert_eq!(
+        entry.attempts, 2,
+        "the interrupted attempt is counted, and so is the retry"
+    );
+    let entry = pg_get_entry(&pool, &spent).await;
+    assert_eq!(entry.status, "dead_letter");
+    assert_eq!(entry.attempts, 5);
+    assert!(
+        entry
+            .last_error
+            .as_deref()
+            .is_some_and(|e| e.contains("lease expired")),
+        "the dead-letter must say why: {:?}",
+        entry.last_error
+    );
+    let entry = pg_get_entry(&pool, &live).await;
+    assert_eq!(entry.status, "delivering", "a live lease is in flight");
+    assert_eq!(entry.attempts, 0);
+
+    pg_drop_throwaway(pool, &db_name, admin_pool).await;
+}
+
+/// Two PG drains racing the same due row deliver it exactly once:
+/// `FOR UPDATE SKIP LOCKED` plus the `delivering` claim mark means
+/// the loser claims nothing, even while the winner is still sending.
+#[cfg_attr(not(feature = "pg-tests"), ignore)]
+#[tokio::test]
+async fn pg_concurrent_drains_deliver_a_row_once() {
+    let Some((pool, db_name, admin_pool)) = pg_throwaway_pool("oz_outbox_race").await else {
+        return;
+    };
+    let id = pg_enqueue(&pool, "webhook", "{}", 5, 0).await;
+
+    let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let mk = |calls: std::sync::Arc<std::sync::atomic::AtomicUsize>| {
+        move |_pool: deadpool_postgres::Pool, _t: &str, _p: &str| {
+            let calls = calls.clone();
+            Box::pin(async move {
+                calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                Ok(())
+            }) as DeliverFuture
+        }
+    };
+    let d1 = mk(calls.clone());
+    let d2 = mk(calls.clone());
+    let (r1, r2) = tokio::join!(drain_pg(&pool, &d1), drain_pg(&pool, &d2));
+    assert_eq!(
+        r1.unwrap() + r2.unwrap(),
+        1,
+        "exactly one drain claims the row"
+    );
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert_eq!(pg_get_entry(&pool, &id).await.status, "delivered");
+
+    pg_drop_throwaway(pool, &db_name, admin_pool).await;
+}
+
+// ── Phase-4 coverage: drainer spawn entry points ─────────────────────────
+
+/// Deliverer for the SQLite drainer spawn test: never called (the loop
+/// sleeps first), so it only has to satisfy the signature.
+fn noop_sqlite_deliver(_conn: SharedSqliteConn, _topic: &str, _payload: &str) -> DeliverFuture {
+    Box::pin(async { Ok(()) })
+}
+
+/// The SQLite drainer entry point must spawn its task and reach the logged
+/// start — the wiring main.rs relies on. The loop sleeps for
+/// [`DRAIN_INTERVAL`] before its first cycle, so a short wait covers the
+/// spawn and the start log without waiting on the interval.
+#[tokio::test]
+async fn start_drainer_sqlite_spawns_a_task() {
+    let conn = shared_conn();
+    start_drainer_sqlite(conn, &noop_sqlite_deliver);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+}
+
+/// Deliverer for the PG drainer spawn test: never called.
+fn noop_pg_deliver(_pool: deadpool_postgres::Pool, _topic: &str, _payload: &str) -> DeliverFuture {
+    Box::pin(async { Ok(()) })
+}
+
+/// The PG drainer entry point must spawn its task and reach the logged
+/// start — the wiring main.rs relies on.
+#[cfg_attr(not(feature = "pg-tests"), ignore)]
+#[tokio::test]
+async fn pg_integration_start_drainer_pg_spawns_a_task() {
+    let Some((pool, db_name, admin_pool)) = pg_throwaway_pool("oz_outbox_start").await else {
+        return;
+    };
+    start_drainer_pg(pool.clone(), &noop_pg_deliver);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    pg_drop_throwaway(pool, &db_name, admin_pool).await;
 }

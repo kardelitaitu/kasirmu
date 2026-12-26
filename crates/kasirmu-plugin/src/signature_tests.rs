@@ -461,7 +461,7 @@ fn unreadable_signature_file_refuses() {
     // A directory where the .sig file belongs is present-but-unreadable:
     // refused with the path named, never treated as unsigned.
     let dir = kasirmu_test_support::tempdir();
-    std::fs::create_dir(dir.path().join(SIGNATURE_FILE_NAME)).unwrap();
+    std::fs::create_dir_all(dir.path().join(SIGNATURE_FILE_NAME)).unwrap();
     let err = verify_plugin(
         dir.path(),
         "p",
@@ -474,4 +474,24 @@ fn unreadable_signature_file_refuses() {
     .unwrap_err()
     .to_string();
     assert!(err.contains("cannot read"), "got: {err}");
+}
+
+/// Parser bound: plugin.toml.sig is read with a 256 KiB cap before any
+/// base64 work; a real RSA-2048 signature is a few hundred bytes.
+#[test]
+fn oversize_signature_file_is_refused() {
+    let dir = kasirmu_test_support::tempdir();
+    std::fs::write(dir.path().join(SIGNATURE_FILE_NAME), "A".repeat(300 * 1024)).unwrap();
+    let err = verify_plugin(
+        dir.path(),
+        "p",
+        "1.0.0",
+        &[],
+        &[],
+        None,
+        SigningPolicy::Required,
+    )
+    .expect_err("oversize signature must refuse")
+    .to_string();
+    assert!(err.contains("exceeds the maximum"), "got: {err}");
 }

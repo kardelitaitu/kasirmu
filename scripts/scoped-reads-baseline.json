@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "description": "Explicit transitional debt for unguarded ambient IPC calls on shells where the call site is provably unreachable at runtime due to mount-chain isolation, hoisted guards, or early returns. An entry expires after 3 months and must be refreshed with an audit reason.",
+  "description": "Explicit transitional debt for unguarded ambient IPC calls on shells where the call site is provably unreachable at runtime due to mount-chain isolation, hoisted guards, or early returns. An entry expires after 3 months and must be refreshed with an audit reason. Merge (0.0.43 into 0.0.44): 13 tablet entries were stale after the 0.0.43 call-site guards landed (verify-scoped-reads --shell tablet named each call site as not found), so the merged baseline keeps only the entry both trees still reproduce.",
   "entries": [
     {
       "shell": "tablet",

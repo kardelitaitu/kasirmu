@@ -110,7 +110,7 @@ pub struct AndroidUpdateManifest {
 /// The field NAMES also moved to meet the UI (notes -> release_notes,
 /// size_bytes -> file_size_bytes, target_platform -> abi_matched) rather than
 /// making the renderer learn a second vocabulary for the same three facts.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdateCheckResult {
     /// Whether a strictly newer version is available.
@@ -154,7 +154,7 @@ pub struct UpdateCheckResult {
 /// camelCase on the wire: the renderer listener (UpdateSettingsCard.tsx) reads
 /// speedBytesPerSec and divides it, so a snake_case payload rendered the
 /// literal string "NaN MB/s".
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct DownloadProgressPayload {
     /// Number of bytes received so far.
@@ -172,7 +172,7 @@ pub struct DownloadProgressPayload {
 /// Result of preparing an update (after pre-update backup).
 ///
 /// camelCase on the wire, matching ui/src/api/updater.ts.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct PrepareUpdateResult {
     /// Whether preparation and backup succeeded.
@@ -435,6 +435,7 @@ pub fn decide_update(
 
 /// Query release manifest and check for available Android updates.
 #[command]
+#[specta::specta]
 pub async fn check_app_update(
     session_token: String,
     custom_manifest_url: Option<String>,
@@ -727,6 +728,7 @@ async fn sha256_file(path: &Path) -> Result<String, AppError> {
 
 /// Download APK streaming with resume and SHA-256 verification.
 #[command]
+#[specta::specta]
 pub async fn start_apk_download(
     session_token: String,
     url: String,
@@ -1280,6 +1282,7 @@ fn save_pre_update_markers(
 
 /// Create safety SQLite backup snapshot before installing update.
 #[command]
+#[specta::specta]
 pub async fn prepare_and_launch_update(
     session_token: String,
     apk_path: String,

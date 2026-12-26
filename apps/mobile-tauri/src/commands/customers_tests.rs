@@ -401,68 +401,6 @@ fn customer_dto_serialize() {
 }
 
 #[test]
-fn create_customer_args_deserialize_minimal() {
-    let json = r##"{"user_id":"u1","name":"Alice"}"##;
-    let args: CreateCustomerArgs = serde_json::from_str(json).unwrap();
-    assert_eq!(args.name, "Alice");
-    assert_eq!(args.email, None);
-    assert_eq!(args.notes, None);
-}
-
-#[test]
-fn create_customer_args_debug() {
-    let args = CreateCustomerArgs {
-        user_id: "u1".into(),
-        name: "Test".into(),
-        email: None,
-        phone: None,
-        notes: None,
-    };
-    let d = format!("{args:?}");
-    assert!(d.contains("Test"));
-}
-
-#[test]
-fn update_customer_args_deserialize() {
-    let json = r##"{"user_id":"u2","id":"c1","name":"Alice Updated"}"##;
-    let args: UpdateCustomerArgs = serde_json::from_str(json).unwrap();
-    assert_eq!(args.name, "Alice Updated");
-    assert_eq!(args.email, None);
-}
-
-#[test]
-fn update_customer_args_debug() {
-    let args = UpdateCustomerArgs {
-        user_id: "u2".into(),
-        id: "c1".into(),
-        name: "U".into(),
-        email: None,
-        phone: None,
-        notes: None,
-    };
-    let d = format!("{args:?}");
-    assert!(d.contains('U'));
-}
-
-#[test]
-fn delete_customer_args_deserialize() {
-    let json = r##"{"user_id":"u3","id":"c99"}"##;
-    let args: DeleteCustomerArgs = serde_json::from_str(json).unwrap();
-    assert_eq!(args.id, "c99");
-    assert_eq!(args.user_id, "u3");
-}
-
-#[test]
-fn delete_customer_args_debug() {
-    let args = DeleteCustomerArgs {
-        user_id: "u".into(),
-        id: "c".into(),
-    };
-    let d = format!("{args:?}");
-    assert!(d.contains('c'));
-}
-
-#[test]
 fn scoped_create_args_deserialize_without_user_id() {
     let json = r#"{"name":"Alice","email":"alice@example.com"}"#;
     let args: CreateCustomerScopedArgs = serde_json::from_str(json).unwrap();

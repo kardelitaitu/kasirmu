@@ -35,11 +35,11 @@ warns once on stderr rather than silencing the process.
 ### Which initialiser to call
 
 `try_init_with_file_or_stdout` is the one a desktop or tablet shell wants, and it is what both
-Tauri shells call — `try_init_with_file_or_stdout` at `apps/desktop-tauri/src/app_setup.rs:42`, and
-`try_init_with_file_or_stdout` at `apps/mobile-tauri/src/app_setup.rs:51`.
+Tauri shells call — `try_init_with_file_or_stdout` at `apps/desktop-tauri/src/app_setup.rs:46`, and
+`try_init_with_file_or_stdout` at `apps/mobile-tauri/src/app_setup.rs:55`.
 It takes the platform log directory as an `Option` and
 degrades to stdout when that directory is unusable, instead of refusing to start a till because
-a log path is read-only. `apps/cloud-server/src/main.rs:220` uses `try_init_json` /
+a log path is read-only. `apps/cloud-server/src/main.rs:244` uses `try_init_json` /
 `try_init` for the same reason on the server side — it fails the boot explicitly rather than
 panicking halfway through it.
 
@@ -100,11 +100,11 @@ the one production uses.
 wrappers (`init_with_file` and `init_json_with_file` have both forms). Every production caller
 uses the `try_*` side and none uses the four the table named:
 
-- `try_init_with_file_or_stdout` at `apps/desktop-tauri/src/app_setup.rs:42`, and
-  `try_init_with_file_or_stdout` at `apps/mobile-tauri/src/app_setup.rs:51`. The shells pass the
+- `try_init_with_file_or_stdout` at `apps/desktop-tauri/src/app_setup.rs:46`, and
+  `try_init_with_file_or_stdout` at `apps/mobile-tauri/src/app_setup.rs:55`. The shells pass the
   platform log directory as an `Option` and fall back to stdout when it is unusable, which is the
   whole reason a till does not refuse to start over a read-only log path.
-- `try_init_json` / `try_init` at `apps/cloud-server/src/main.rs:220` — the server fails its boot
+- `try_init_json` / `try_init` at `apps/cloud-server/src/main.rs:244` — the server fails its boot
   explicitly rather than panicking halfway through it.
 
 The table now covers both families and carries an *On failure* column, and a *Which initialiser to

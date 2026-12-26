@@ -134,6 +134,7 @@ export default function DashboardScreen() {
   return <DashboardScreenContent />;
 }
 
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function DashboardScreenContent() {
   const { l10n } = useLocalization();
   const { goToWorkspacePicker } = useWorkspaceNav();
@@ -274,14 +275,19 @@ function DashboardScreenContent() {
     fetcher(from, to, sessionToken)
       .then((rows) => {
         if (cancelled) return;
+        // Clear the loading flag in the SAME handler that publishes the rows.
+        // Clearing it from a .finally races the cleanup: storing the series
+        // changes this effect's own dependency list, so React can commit (and
+        // run the cleanup, flipping cancelled) between .then and .finally — the
+        // guard then skips the clear and the card spins forever with the rows
+        // already in hand. Reproduced by dashboardChartOptionFlows.test.tsx.
         setSeries({ granularity, from, to, rows });
+        setSeriesLoading(false);
       })
       .catch((e) => {
         if (cancelled) return;
         setSeriesError(l10nErrorMessage(e, l10n, 'dashboard-error-load'));
-      })
-      .finally(() => {
-        if (!cancelled) setSeriesLoading(false);
+        setSeriesLoading(false);
       });
     return () => { cancelled = true; };
   }, [granularity, from, to, sessionToken, series, l10n]);

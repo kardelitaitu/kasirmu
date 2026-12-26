@@ -58,9 +58,10 @@ pub use helpers::{exportable_settings_rows, gate_import_product_batch, gate_impo
 // The three path/size helpers are private to the data MODULE (not IPC surface),
 // so the command bodies below import them rather than re-exporting.
 use helpers::{
-    EXPORT_ARMS, created_at_in_window, default_backup_path, export_date_window, human_size,
-    protected_db_paths, resolve_export_types, validate_contained_path, validate_new_output_path,
-    validate_overwrite_output_path, write_new_file,
+    EXPORT_ARMS, created_at_in_window, default_backup_path, distinct_admitted_settings_keys,
+    export_date_window, human_size, protected_db_paths, resolve_export_types,
+    validate_contained_path, validate_new_output_path, validate_overwrite_output_path,
+    write_new_file,
 };
 
 // ── Commands ──────────────────────────────────────────────────────
@@ -99,7 +100,7 @@ async fn create_backup_direct(
     // Preflight disk space before creating backup snapshot (Phase 3 data layer)
     let output_path = Path::new(&output);
     if let Ok(space) = platform_instance_guard::get_disk_space(output_path) {
-        let db_size = std::fs::metadata(db_path).map(|m| m.len()).unwrap_or(0);
+        let db_size = std::fs::metadata(db_path).map_or(0, |m| m.len());
         let required_bytes = db_size.saturating_add(50 * 1024 * 1024);
         if space.available_bytes < required_bytes {
             return Err(BridgeError::Invalid(format!(
@@ -120,7 +121,7 @@ async fn create_backup_direct(
         let store = Store::new(&conn);
         store.backup(&output)?;
     }
-    let size_bytes = std::fs::metadata(&output).map(|m| m.len()).unwrap_or(0);
+    let size_bytes = std::fs::metadata(&output).map_or(0, |m| m.len());
     Ok(BackupResult {
         path: output,
         size_bytes,
@@ -301,8 +302,7 @@ pub async fn export_data_without_session(
 async fn revoked_state_proof(ctx: &BridgeCtx<'_>) -> Result<Option<&'static str>, BridgeError> {
     let conn = ctx.lock_global().await;
     let device_revoked = Settings::get(&conn, platform_core::settings::keys::DEVICE_REVOKED)?
-        .map(|v| v.eq_ignore_ascii_case("true"))
-        .unwrap_or(false);
+        .is_some_and(|v| v.eq_ignore_ascii_case("true"));
     if device_revoked {
         return Ok(Some("device"));
     }
@@ -530,20 +530,48 @@ async fn export_data_direct(
     })
 }
 
-/// Read a `.kasirpkg` file, refusing it on its metadata size BEFORE the
-/// bytes are pulled into memory (H4).
+/// Read a `.kasirpkg` file through a bounded reader, refusing it
+/// BEFORE its body is materialised (H4).
 ///
-/// `check_package_size` is the parser's own bound, applied here to the
-/// file length: the parser can only refuse a buffer it has already been
-/// given, so this stat is what keeps a crafted multi-gigabyte package
-/// from being read at all. Both import doors (preview and import) go
-/// through this one helper so they cannot drift apart.
+/// `check_package_size` is the parser's own bound: the parser can
+/// only refuse a buffer it has already been given, so the bound has
+/// to be enforced here, at the read. The input must be a regular
+/// file (a directory, FIFO or device is refused by name), its
+/// metadata size is checked first, and the read itself is
+/// `take(cap + 1)` on the opened handle — re-statted after opening —
+/// so a file swapped or grown between the stat and the read still
+/// cannot pull more than one byte past the cap into memory. Both
+/// import doors (preview and import) go through this one helper so
+/// they cannot drift apart.
 fn read_package_file(path: &str) -> Result<Vec<u8>, BridgeError> {
-    let size = std::fs::metadata(path)
-        .map_err(|e| BridgeError::Internal(format!("reading file metadata: {e}")))?
-        .len();
-    kasirmu_core::kasirpkg::check_package_size(size)?;
-    std::fs::read(path).map_err(|e| BridgeError::Internal(format!("reading file: {e}")))
+    use std::io::Read;
+
+    let metadata = std::fs::metadata(path)
+        .map_err(|e| BridgeError::Internal(format!("reading file metadata: {e}")))?;
+    if !metadata.is_file() {
+        return Err(BridgeError::Internal(format!(
+            "reading file: {path} is not a regular file"
+        )));
+    }
+    kasirmu_core::kasirpkg::check_package_size(metadata.len())?;
+
+    let file = std::fs::File::open(path)
+        .map_err(|e| BridgeError::Internal(format!("reading file: {e}")))?;
+    let metadata = file
+        .metadata()
+        .map_err(|e| BridgeError::Internal(format!("reading file metadata: {e}")))?;
+    if !metadata.is_file() {
+        return Err(BridgeError::Internal(format!(
+            "reading file: {path} is not a regular file"
+        )));
+    }
+    let cap = kasirmu_core::kasirpkg::MAX_COMPRESSED_PACKAGE_BYTES;
+    let mut data = Vec::with_capacity(metadata.len().min(cap) as usize);
+    file.take(cap + 1)
+        .read_to_end(&mut data)
+        .map_err(|e| BridgeError::Internal(format!("reading file: {e}")))?;
+    kasirmu_core::kasirpkg::check_package_size(data.len() as u64)?;
+    Ok(data)
 }
 
 /// M10b: report a package whose plaintext header is NOT authenticated.
@@ -1344,7 +1372,21 @@ pub async fn import_data(
     // `Ok(true)` counts as imported.
     let mut settings_imported = 0;
     let mut settings_refused = 0;
-    if let Some(ref settings) = payload.settings {
+    if let Some(ref settings) = payload.settings
+        && distinct_admitted_settings_keys(settings) > kasirmu_core::settings::MAX_SETTINGS_KEYS
+    {
+        // Quadratic-preflight mirror of the CLI lane: past the
+        // distinct-key cap the whole arm is skipped aggregated (one refusal)
+        // instead of feeding set_with_policy rows its per-row capacity
+        // scan would refuse anyway.
+        settings_refused += settings.len();
+        tracing::warn!(
+            rows = settings.len(),
+            cap = kasirmu_core::settings::MAX_SETTINGS_KEYS,
+            policy = IngestPolicy::PortablePackage.label(),
+            "settings arm skipped aggregated: package carries more distinct portable settings keys than the table cap"
+        );
+    } else if let Some(ref settings) = payload.settings {
         for val in settings {
             if let Some(key) = val.get("key").and_then(|v| v.as_str())
                 && let Some(value) = val.get("value").and_then(|v| v.as_str())
@@ -1508,7 +1550,7 @@ pub async fn create_backup_to(
         let store = Store::new(&conn);
         store.backup(target_path)?;
     }
-    let size_bytes = std::fs::metadata(target_path).map(|m| m.len()).unwrap_or(0);
+    let size_bytes = std::fs::metadata(target_path).map_or(0, |m| m.len());
     // L4, tablet twin: the same full-database snapshot, so the same record of
     // WHO took it. See `create_backup_scoped` for why the path is not logged.
     tracing::info!(

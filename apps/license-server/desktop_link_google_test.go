@@ -65,10 +65,15 @@ func linkFlow(t *testing.T, mux http.Handler, apiKey, state string) string {
 		t.Fatalf("callback(%s): %d %s", state, rec.Code, rec.Body.String())
 	}
 	location := rec.Header().Get("Location")
-	if !strings.HasPrefix(location, "http://127.0.0.1:49152?link_code=") {
-		t.Fatalf("Location = %q, want the loopback listener carrying a code", location)
+	// The loopback listener only accepts a callback carrying this flow's
+	// state: without the echo, any local process that finds the ephemeral
+	// port could inject a foreign code or error and kill the flow.
+	parsed, err := url.Parse(location)
+	if err != nil || parsed.Scheme+"://"+parsed.Host != "http://127.0.0.1:49152" ||
+		parsed.Query().Get("link_code") == "" || parsed.Query().Get("state") != state {
+		t.Fatalf("Location = %q, want the loopback listener carrying a code and the flow state %q", location, state)
 	}
-	return location[strings.Index(location, "link_code=")+len("link_code="):]
+	return parsed.Query().Get("link_code")
 }
 
 // The wizard shows this reason, so the branch that produces it must be exercised: a refusal
@@ -94,7 +99,7 @@ func TestDesktopLinkCallbackHandsTheReasonBackForARefusedIdentity(t *testing.T) 
 		t.Fatalf("callback: %d %s", rec.Code, rec.Body.String())
 	}
 	location := rec.Header().Get("Location")
-	if location != "http://127.0.0.1:49152?link_error=refused_unverified" {
+	if location != "http://127.0.0.1:49152?link_error=refused_unverified&state=0123456789abcdef" {
 		t.Fatalf("Location = %q, want the loopback listener carrying the refusal", location)
 	}
 	// And a refusal must not leave an identity behind.
@@ -123,7 +128,7 @@ func TestDesktopLinkCallbackRefusesATokenForAnotherClient(t *testing.T) {
 	if rec.Code != http.StatusFound {
 		t.Fatalf("callback: %d %s", rec.Code, rec.Body.String())
 	}
-	if location := rec.Header().Get("Location"); location != "http://127.0.0.1:49152?link_error=invalid_token" {
+	if location := rec.Header().Get("Location"); location != "http://127.0.0.1:49152?link_error=invalid_token&state=0123456789abcdef" {
 		t.Fatalf("Location = %q, want the loopback listener carrying invalid_token", location)
 	}
 	if rows := identityRows(t, app, providerGoogle, "1234567890"); len(rows) != 0 {
@@ -278,10 +283,12 @@ func TestDesktopLinkPreActivationAllowsUnactivatedDevice(t *testing.T) {
 		t.Fatalf("pre-activation callback failed: %d %s", cb.Code, cb.Body.String())
 	}
 	location := cb.Header().Get("Location")
-	if !strings.HasPrefix(location, "http://127.0.0.1:49152?link_code=") {
-		t.Fatalf("Location = %q, want loopback code", location)
+	parsed, err := url.Parse(location)
+	if err != nil || parsed.Query().Get("link_code") == "" ||
+		parsed.Query().Get("state") != "0123456789abcdef" {
+		t.Fatalf("Location = %q, want loopback code carrying the flow state", location)
 	}
-	code := location[strings.Index(location, "link_code=")+len("link_code="):]
+	code := parsed.Query().Get("link_code")
 
 	// Consume code with pre_activation: true and machine_id
 	consumed := doJSON(mux, http.MethodPost, "/api/v1/desktop/link/consume", "",

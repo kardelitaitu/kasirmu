@@ -115,6 +115,60 @@ pub(crate) fn bounded_http_client() -> reqwest::Client {
         })
 }
 
+/// Maximum bytes of one pushable image — the cloud upload cap
+/// (`MAX_IMAGE_BYTES` in kasirmu-api). A larger cache file can never
+/// be accepted, so it is refused here instead of uploaded to a
+/// certain rejection every cycle.
+const MAX_PUSH_IMAGE_BYTES: usize = 32 * 1024;
+
+/// First 16 hex chars of the SHA-256 of `data` (the content hash).
+fn sha256_hex16(data: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(data)[..8]
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// Read one queued image from the cache, applying the same gate the
+/// cloud upload door applies.
+///
+/// The queue row is not trusted: a legacy or hand-edited row can carry
+/// a traversal-shaped hash (interpolated into the cache path), and
+/// the cache file can be a pre-dimension-gate oversize WebP or bytes
+/// that do not hash to their name. All three are refused here —
+/// hash16 grammar before any path is built, bounded read, declared
+/// canvas within the ceiling, content hash verified — so the sync
+/// writer can never upload what the cloud would reject (or read
+/// outside the image cache). `None` marks the row failed toward
+/// dead-letter, like a missing file.
+async fn read_pushable_image(cache_dir: &std::path::Path, hash: &str) -> Option<Vec<u8>> {
+    use tokio::io::AsyncReadExt;
+    if !kasirmu_core::db::Hash16::is_valid(hash) {
+        tracing::warn!("image push: queue hash outside hash16 grammar, refusing");
+        return None;
+    }
+    let path = cache_dir.join("images").join(format!("{hash}.webp"));
+    let file = tokio::fs::File::open(&path).await.ok()?;
+    let mut bytes = Vec::new();
+    file.take((MAX_PUSH_IMAGE_BYTES + 1) as u64)
+        .read_to_end(&mut bytes)
+        .await
+        .ok()?;
+    if bytes.len() > MAX_PUSH_IMAGE_BYTES
+        || !foundation::webp::is_bounded_webp(&bytes)
+        || sha256_hex16(&bytes) != hash
+    {
+        tracing::warn!(
+            hash,
+            bytes = bytes.len(),
+            "image push: cache file fails size/dimension/hash gate, refusing upload"
+        );
+        return None;
+    }
+    Some(bytes)
+}
+
 // ── Types ──────────────────────────────────────────────────────────────
 
 /// The image push scheduler.
@@ -245,9 +299,8 @@ impl ImagePushScheduler {
         let mut missing_files: Vec<String> = Vec::new();
 
         for (hash, _size_bytes, _attempts) in ordered {
-            let path = self.cache_dir.join("images").join(format!("{hash}.webp"));
-            match tokio::fs::read(&path).await {
-                Ok(bytes) => {
+            match read_pushable_image(&self.cache_dir, hash).await {
+                Some(bytes) => {
                     let frame_len = 4 + bytes.len(); // u32 length prefix + payload
                     if frame_len > batch_max_bytes() {
                         // Can never fit any batch: mark failed toward
@@ -271,8 +324,8 @@ impl ImagePushScheduler {
                     total_bytes += frame_len;
                     batch_hashes.push(hash.clone());
                 }
-                Err(e) => {
-                    tracing::warn!(hash, error = %e, "image push: missing file, skipping");
+                None => {
+                    tracing::warn!(hash, "image push: missing or refused file, skipping");
                     missing_files.push(hash.clone());
                 }
             }
@@ -307,7 +360,16 @@ impl ImagePushScheduler {
 
         let outcomes = match resp {
             Ok(r) if r.status().is_success() => {
-                match r.json::<serde_json::Value>().await {
+                // Small-response cap: at most 1024 per-hash outcomes
+                // cannot legitimately approach 1 MiB; an oversized
+                // verdict is unknowable, so it retries like a garbled one.
+                match kasirmu_core::sync_client::read_sync_response_json::<serde_json::Value>(
+                    r,
+                    kasirmu_core::sync_client::SYNC_SMALL_RESPONSE_MAX_BYTES,
+                    "image batch",
+                )
+                .await
+                {
                     Ok(json) => {
                         // Parse per-hash results from the batch response.
                         // Response shape: { results: [{ hash: "..."|null, status: "stored"|"duplicate"|"rejected" }] }
@@ -322,7 +384,11 @@ impl ImagePushScheduler {
             }
             Ok(r) => {
                 let status = r.status();
-                let body = r.text().await.unwrap_or_default();
+                let body = kasirmu_core::sync_client::take_sync_error_text(
+                    r,
+                    kasirmu_core::sync_client::SYNC_ERROR_BODY_MAX_BYTES,
+                )
+                .await;
                 tracing::warn!(status = %status, body = %body, "image push: batch rejected");
                 self.mark_all_failed(batch_hashes).await;
                 return None;
@@ -436,7 +502,13 @@ impl ImagePushScheduler {
                 return None;
             }
         };
-        match resp.json::<serde_json::Value>().await {
+        match kasirmu_core::sync_client::read_sync_response_json::<serde_json::Value>(
+            resp,
+            kasirmu_core::sync_client::SYNC_SMALL_RESPONSE_MAX_BYTES,
+            "image missing-set",
+        )
+        .await
+        {
             Ok(json) => {
                 let set: std::collections::HashSet<String> = json["missing_hashes"]
                     .as_array()

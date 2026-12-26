@@ -256,21 +256,6 @@ pub async fn settle_credit_scoped(
 
 // ── Hardware settings (printer + scanner + scale + localPrefs) ───
 
-/// Get hardware settings for the current terminal. The canonical
-/// `hardware_profiles` row is authoritative; the JSON profile and the
-/// legacy settings keys are one-time seeds (bridge body).
-#[command]
-#[specta::specta]
-pub async fn get_hardware_settings(
-    state: State<'_, AppState>,
-) -> Result<HardwareSettingsDto, AppError> {
-    let base_dir = app_data_dir(&state);
-    let ctx = state.bridge_ctx();
-    kasirmu_bridge::settings::get_hardware_settings(&ctx, &base_dir)
-        .await
-        .map_err(Into::into)
-}
-
 /// Get hardware settings resolved from a session token. ADR #7.
 #[command]
 #[specta::specta]
@@ -348,20 +333,6 @@ pub async fn set_user_preferences_scoped(
 }
 
 // ── Generic key-value settings ───────────────────────────────────
-
-/// Read a single setting value by key. Returns `None` when the key
-/// does not exist; secret keys are refused by the shared deny list.
-#[command]
-#[specta::specta]
-pub async fn get_setting(
-    key: String,
-    state: State<'_, AppState>,
-) -> Result<Option<String>, AppError> {
-    let ctx = state.bridge_ctx();
-    kasirmu_bridge::settings::get_setting(&ctx, &key)
-        .await
-        .map_err(Into::into)
-}
 
 /// Scoped variant of `get_setting` (ADR #7).
 #[command]

@@ -36,6 +36,8 @@ use rusqlite::{Connection, params};
 pub const MAX_SETTINGS_KEY_BYTES: usize = 128;
 pub const MAX_SETTINGS_VALUE_BYTES: usize = 64 * 1024;
 pub const MAX_SETTINGS_LOGO_BYTES: usize = 2 * 1024 * 1024;
+/// Largest number of distinct keys an untrusted ingest may grow the
+/// settings table to (see the group note above).
 pub const MAX_SETTINGS_KEYS: usize = 8192;
 pub const MAX_SETTINGS_NAMESPACE_KEYS: usize = 2048;
 pub const MAX_SETTINGS_TOTAL_BYTES: usize = 16 * 1024 * 1024;

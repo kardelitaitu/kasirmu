@@ -998,3 +998,571 @@ async fn fanout_from_outcomes_swallows_store_failure() {
     let items = vec![queue_item("i2", "settings.changed")];
     fanout_from_outcomes(&conn, &None, "default", &items, &outcomes).await;
 }
+
+// ── Postgres registry / fan-out / admin API ─────────────────────────
+//
+// The SQLite arms above prove the contract, but a PG deployment never
+// executes them: `create/list/delete_endpoint_pg`, the PG branch of
+// `fanout` (active-endpoint read + `enqueue_pg`), the PG branch of
+// every admin handler, and `deliver_outbox_entry_pg` had no executed
+// coverage at all. A PG-only divergence — tenant GUC not set, tenant
+// filter dropped, secret leaking into a listing, inactive or
+// other-tenant endpoints receiving events — would ship silently.
+// Follows the crate's established skip pattern: ignored without the
+// `pg-tests` feature, loud failure with it when the resource is
+// unreachable. Every test uses a fresh tenant id so parallel runs
+// against a shared database cannot see each other's rows.
+
+const OZ_TEST_PG_URL_ENV: &str = "OZ_TEST_PG_URL";
+
+async fn pg_pool() -> Option<deadpool_postgres::Pool> {
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
+        .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
+    match crate::db::DbPool::connect_postgres(&url, false, 4, true).await {
+        Ok(crate::db::DbPool::Postgres(p)) => Some(p),
+        Ok(crate::db::DbPool::Sqlite(_)) => {
+            eprintln!("PG integration test skipped: OZ_TEST_PG_URL is not a Postgres URL");
+            #[cfg(feature = "pg-tests")]
+            panic!("PG test enabled but OZ_TEST_PG_URL is not a Postgres URL");
+            #[cfg(not(feature = "pg-tests"))]
+            None
+        }
+        Err(e) => {
+            eprintln!("PG integration test skipped: {e}");
+            #[cfg(feature = "pg-tests")]
+            panic!("PG test enabled but the resource is unreachable - see the skip message above");
+            #[cfg(not(feature = "pg-tests"))]
+            None
+        }
+    }
+}
+
+fn pg_tenant(suffix: &str) -> String {
+    format!("tenant-ob-{suffix}-{}", uuid::Uuid::new_v4().simple())
+}
+
+#[cfg_attr(not(feature = "pg-tests"), ignore)]
+#[tokio::test]
+async fn pg_registry_create_list_delete_is_tenant_scoped() {
+    let Some(pool) = pg_pool().await else { return };
+    let tenant_a = pg_tenant("reg-a");
+    let tenant_b = pg_tenant("reg-b");
+
+    let (ep_a, secret_a) = create_endpoint_pg(&pool, &tenant_a, "https://e.com/a", &["*".into()])
+        .await
+        .unwrap();
+    assert_eq!(secret_a.len(), 32);
+    assert!(ep_a.active);
+    assert_eq!(ep_a.tenant_id, tenant_a);
+    let (ep_b, _secret_b) = create_endpoint_pg(
+        &pool,
+        &tenant_b,
+        "https://e.com/b",
+        &["complete_sale".into()],
+    )
+    .await
+    .unwrap();
+
+    // Listings are tenant-scoped and never expose the signing secret.
+    let list_a = list_endpoints_pg(&pool, &tenant_a).await.unwrap();
+    assert_eq!(list_a.len(), 1);
+    assert_eq!(list_a[0].id, ep_a.id);
+    assert_eq!(list_a[0].events, vec!["*".to_string()]);
+    assert!(
+        !serde_json::to_string(&list_a[0])
+            .unwrap()
+            .contains(&secret_a),
+        "PG listing must not carry the secret"
+    );
+    let list_b = list_endpoints_pg(&pool, &tenant_b).await.unwrap();
+    assert_eq!(list_b.len(), 1);
+    assert_eq!(list_b[0].id, ep_b.id);
+
+    // Invalid registrations are refused before any row exists.
+    let tenant_bad = pg_tenant("reg-bad");
+    assert!(
+        create_endpoint_pg(&pool, &tenant_bad, "ftp://bad", &["*".into()])
+            .await
+            .is_err()
+    );
+    assert!(
+        create_endpoint_pg(&pool, &tenant_bad, "https://ok", &["bogus".into()])
+            .await
+            .is_err()
+    );
+    assert!(
+        list_endpoints_pg(&pool, &tenant_bad)
+            .await
+            .unwrap()
+            .is_empty(),
+        "a refused registration must leave no row behind"
+    );
+
+    // A delete under the wrong tenant must not remove the endpoint:
+    // tenant isolation is the whole point of the (tenant, id) pair.
+    assert!(
+        !delete_endpoint_pg(&pool, &tenant_b, &ep_a.id)
+            .await
+            .unwrap(),
+        "cross-tenant delete must report not-found"
+    );
+    assert_eq!(list_endpoints_pg(&pool, &tenant_a).await.unwrap().len(), 1);
+
+    assert!(
+        delete_endpoint_pg(&pool, &tenant_a, &ep_a.id)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !delete_endpoint_pg(&pool, &tenant_a, &ep_a.id)
+            .await
+            .unwrap(),
+        "second delete reports not-found"
+    );
+    assert!(
+        list_endpoints_pg(&pool, &tenant_a)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    // Tenant B is untouched by tenant A's delete.
+    assert_eq!(list_endpoints_pg(&pool, &tenant_b).await.unwrap().len(), 1);
+}
+
+#[cfg_attr(not(feature = "pg-tests"), ignore)]
+#[tokio::test]
+async fn pg_fanout_enqueues_per_matching_active_endpoint_only() {
+    let Some(pool) = pg_pool().await else { return };
+    let tenant = pg_tenant("fanout");
+    let other = pg_tenant("fanout-other");
+
+    let (_all, secret_all) = create_endpoint_pg(&pool, &tenant, "https://e.com/all", &["*".into()])
+        .await
+        .unwrap();
+    create_endpoint_pg(
+        &pool,
+        &tenant,
+        "https://e.com/sale",
+        &["complete_sale".into()],
+    )
+    .await
+    .unwrap();
+    // An inactive endpoint and another tenant's wildcard endpoint
+    // must receive nothing.
+    let (inactive, _secret) =
+        create_endpoint_pg(&pool, &tenant, "https://e.com/off", &["*".into()])
+            .await
+            .unwrap();
+    {
+        let mut client = pool.get().await.unwrap();
+        let tx = client.transaction().await.unwrap();
+        tx.execute("SELECT set_config('oz.tenant_id', $1, true)", &[&tenant])
+            .await
+            .unwrap();
+        tx.execute(
+            "UPDATE webhook_endpoints SET active = 0 WHERE id = $1",
+            &[&inactive.id],
+        )
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+    }
+    create_endpoint_pg(&pool, &other, "https://e.com/nope", &["*".into()])
+        .await
+        .unwrap();
+
+    let conn = Arc::new(Mutex::new(fresh_db()));
+    let items = [
+        AcceptedItem {
+            item_id: "i1",
+            action: "complete_sale",
+            payload: r#"{"id":"s1","status":"completed"}"#,
+            created_at: "2026-09-03T00:00:00Z",
+        },
+        AcceptedItem {
+            item_id: "i2",
+            action: "void_sale",
+            payload: r#"{"id":"s2"}"#,
+            created_at: "2026-09-03T00:00:01Z",
+        },
+        AcceptedItem {
+            item_id: "i3",
+            action: "not_an_event",
+            payload: "{}",
+            created_at: "2026-09-03T00:00:02Z",
+        },
+    ];
+    let n = fanout(&conn, &Some(pool.clone()), &tenant, &items)
+        .await
+        .unwrap();
+    // complete_sale → 2 active endpoints; void_sale → 1 (wildcard);
+    // not_an_event → 0. Inactive and other-tenant endpoints get none.
+    assert_eq!(n, 3);
+
+    let client = pool.get().await.unwrap();
+    let rows = client
+        .query(
+            "SELECT payload FROM outbox WHERE topic = 'webhook' AND payload LIKE $1",
+            &[&format!("%{tenant}%")],
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        rows.len(),
+        3,
+        "exactly the three matched deliveries enqueue"
+    );
+    let mut urls: Vec<String> = Vec::new();
+    for r in &rows {
+        let payload: String = r.get(0);
+        let v: serde_json::Value = serde_json::from_str(&payload).unwrap();
+        assert_eq!(v["tenant_id"], tenant.as_str());
+        assert!(v["secret"].is_string() && v["event_id"].is_string());
+        assert!(v["data"].is_object());
+        urls.push(v["url"].as_str().unwrap().to_string());
+    }
+    urls.sort();
+    assert_eq!(
+        urls,
+        vec![
+            "https://e.com/all".to_string(),
+            "https://e.com/all".to_string(),
+            "https://e.com/sale".to_string(),
+        ],
+        "inactive and other-tenant endpoints must not be enqueued"
+    );
+    // The wildcard delivery carries that endpoint's own secret, so
+    // the receiver can verify the signature made with it.
+    assert!(
+        rows.iter().any(|r| {
+            let payload: String = r.get(0);
+            payload.contains(&secret_all)
+        }),
+        "fan-out payload must carry the endpoint secret for signing"
+    );
+
+    // No items is a quiet no-op on the PG branch too.
+    assert_eq!(
+        fanout(&conn, &Some(pool.clone()), &tenant, &[])
+            .await
+            .unwrap(),
+        0
+    );
+}
+
+#[cfg_attr(not(feature = "pg-tests"), ignore)]
+#[tokio::test]
+async fn pg_admin_api_create_list_delete() {
+    let Some(pool) = pg_pool().await else { return };
+    let tenant = pg_tenant("admin");
+    let app = outbound_router(OutboundState {
+        db: shared_conn_for_test(),
+        pg: Some(pool),
+        admin_key: Some("letmein".into()),
+    });
+
+    // The admin gate applies on the PG branch exactly as on SQLite.
+    let resp = app
+        .clone()
+        .oneshot(
+            axum::http::Request::builder()
+                .method("GET")
+                .uri(format!("/api/webhooks?tenant_id={tenant}"))
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+
+    let resp = app
+        .clone()
+        .oneshot(
+            axum::http::Request::builder()
+                .method("POST")
+                .uri("/api/webhooks")
+                .header("content-type", "application/json")
+                .header("X-Admin-Key", "letmein")
+                .body(axum::body::Body::from(format!(
+                    r#"{{"tenant_id":"{tenant}","url":"https://e.com/h","events":["complete_sale"]}}"#
+                )))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::CREATED);
+    let bytes = axum::body::to_bytes(resp.into_body(), 1 << 20)
+        .await
+        .unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    let secret = v["secret"].as_str().unwrap().to_string();
+    assert_eq!(secret.len(), 32);
+    assert_eq!(v["endpoint"]["tenant_id"], tenant.as_str());
+    let id = v["endpoint"]["id"].as_str().unwrap().to_string();
+
+    // A bad registration is a 400 on the PG branch, not a 500.
+    let resp = app
+        .clone()
+        .oneshot(
+            axum::http::Request::builder()
+                .method("POST")
+                .uri("/api/webhooks")
+                .header("content-type", "application/json")
+                .header("X-Admin-Key", "letmein")
+                .body(axum::body::Body::from(format!(
+                    r#"{{"tenant_id":"{tenant}","url":"ftp://nope","events":["*"]}}"#
+                )))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+
+    let resp = app
+        .clone()
+        .oneshot(
+            axum::http::Request::builder()
+                .method("GET")
+                .uri(format!("/api/webhooks?tenant_id={tenant}"))
+                .header("X-Admin-Key", "letmein")
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let bytes = axum::body::to_bytes(resp.into_body(), 1 << 20)
+        .await
+        .unwrap();
+    let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(body["endpoints"].as_array().unwrap().len(), 1);
+    assert!(
+        !body.to_string().contains(&secret),
+        "the secret is shown exactly once, at creation"
+    );
+
+    let resp = app
+        .clone()
+        .oneshot(
+            axum::http::Request::builder()
+                .method("DELETE")
+                .uri(format!("/api/webhooks/{id}?tenant_id={tenant}"))
+                .header("X-Admin-Key", "letmein")
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::NO_CONTENT);
+
+    let resp = app
+        .oneshot(
+            axum::http::Request::builder()
+                .method("GET")
+                .uri(format!("/api/webhooks?tenant_id={tenant}"))
+                .header("X-Admin-Key", "letmein")
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let bytes = axum::body::to_bytes(resp.into_body(), 1 << 20)
+        .await
+        .unwrap();
+    let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(
+        body["endpoints"].as_array().unwrap().as_slice(),
+        [] as [std::string::String; 0]
+    );
+}
+
+#[cfg_attr(not(feature = "pg-tests"), ignore)]
+#[tokio::test]
+async fn pg_dispatcher_refuses_unknown_topic_and_malformed_webhook() {
+    let Some(pool) = pg_pool().await else { return };
+    // email_report never enters the PG outbox; an unknown topic is a
+    // loud refusal, never a silent drop.
+    let err = deliver_outbox_entry_pg(pool.clone(), "email_report", "{}")
+        .await
+        .unwrap_err();
+    assert!(err.contains("unknown outbox topic"), "{err}");
+    let err = deliver_outbox_entry_pg(pool, TOPIC, "not json")
+        .await
+        .unwrap_err();
+    assert!(err.contains("parse"), "{err}");
+}
+
+// ── Transition-prefix destinations, secret redaction, refusal codes ──
+
+#[test]
+fn transition_prefixes_are_judged_by_the_ipv4_they_embed() {
+    // 6to4 (2002::/16) and NAT64 (64:ff9b::/96) embed the IPv4 target;
+    // a private/metadata target must be refused, a public one accepted.
+    for s in [
+        "2002:7f00:0001::1",  // 6to4 -> 127.0.0.1
+        "2002:a9fe:a9fe::1",  // 6to4 -> 169.254.169.254
+        "64:ff9b::a9fe:a9fe", // NAT64 -> 169.254.169.254
+        "64:ff9b::a00:5",     // NAT64 -> 10.0.0.5
+        // Local-use NAT64 (64:ff9b:1::/48, RFC 8215) is refused whole:
+        // its embedding is translator-defined, so even a public-looking
+        // tail cannot be vetted.
+        "64:ff9b:1::a9fe:a9fe",
+        "64:ff9b:1::7f00:1",
+        "64:ff9b:1::808:808",
+        // Deprecated IPv4-compatible ::/96 embeds the target verbatim.
+        "::7f00:1",
+        "::a9fe:a9fe",
+        // Teredo (2001:0000::/32) embeds an XOR-obfuscated IPv4; it is
+        // never a legitimate webhook server address.
+        "2001::7f00:1",
+        "2001:0:4136:e378:8000:63bf:3fff:fdd2",
+    ] {
+        assert!(
+            !is_public_unicast(ip(s)),
+            "{s} embeds a non-public target and must be refused"
+        );
+    }
+    for s in ["2002:808:808::1", "64:ff9b::808:808"] {
+        assert!(
+            is_public_unicast(ip(s)),
+            "{s} embeds a public target and must not be refused"
+        );
+    }
+}
+
+#[tokio::test]
+async fn transition_prefix_literal_destinations_are_refused_before_dns() {
+    for host in [
+        "[2002:7f00:1::1]",
+        "[64:ff9b::a9fe:a9fe]",
+        "[64:ff9b:1::a9fe:a9fe]",
+        "[::7f00:1]",
+        "[2001::7f00:1]",
+    ] {
+        let url = format!("http://{host}/hook");
+        assert_eq!(
+            validate_destination(&url, resolver_that_must_not_run())
+                .await
+                .unwrap_err(),
+            BlockedDestination::NonPublicAddress,
+            "{url}"
+        );
+    }
+}
+
+#[test]
+fn endpoint_row_debug_never_prints_the_secret() {
+    let mut r = row(&["complete_sale"], true);
+    r.secret = "whsec-do-not-print-me".into();
+    let printed = format!("{r:?}");
+    assert!(!printed.contains("whsec-do-not-print-me"), "{printed}");
+    assert!(printed.contains("<redacted>"), "{printed}");
+    assert!(printed.contains("complete_sale"), "{printed}");
+}
+
+#[test]
+fn blocked_destination_codes_are_stable_and_address_free() {
+    let cases = [
+        (BlockedDestination::UnparseableUrl, "unparseable_url"),
+        (BlockedDestination::Scheme, "scheme_not_http"),
+        (BlockedDestination::UserInfo, "userinfo_present"),
+        (BlockedDestination::MissingHost, "missing_host"),
+        (BlockedDestination::Unresolvable, "unresolvable_host"),
+        (BlockedDestination::NonPublicAddress, "non_public_address"),
+    ];
+    for (reason, code) in cases {
+        assert_eq!(reason.code(), code);
+        assert_eq!(
+            reason.to_string(),
+            format!("webhook destination blocked: {code}")
+        );
+    }
+}
+
+#[tokio::test]
+async fn empty_dns_answer_is_unresolvable_not_a_send() {
+    // A resolver that succeeds with zero addresses (distinct from a
+    // resolver error) must still refuse: there is nothing vetted to pin.
+    let empty_ok =
+        |_host: &str, _port: u16| -> ResolveFuture { Box::pin(async move { Ok(Vec::new()) }) };
+    assert_eq!(
+        validate_destination("https://nowhere.example/hook", empty_ok)
+            .await
+            .unwrap_err(),
+        BlockedDestination::Unresolvable
+    );
+}
+
+#[tokio::test]
+async fn system_resolver_resolves_a_literal_without_dns() {
+    let addrs = resolve_system("127.0.0.1", 8443).await.unwrap();
+    assert_eq!(addrs, vec![ip("127.0.0.1")]);
+}
+
+#[tokio::test]
+async fn admin_create_and_delete_refuse_without_the_key_and_change_nothing() {
+    let db = shared_conn_for_test();
+    let (ep, _secret) = {
+        let conn = db.lock().await;
+        create_endpoint_sqlite(&conn, "default", "https://e.com/h", &["*".into()]).unwrap()
+    };
+    let app = outbound_router(OutboundState {
+        db: db.clone(),
+        pg: None,
+        admin_key: Some("letmein".into()),
+    });
+
+    // Unauthenticated create: refused, and no second endpoint appears.
+    let resp = app
+        .clone()
+        .oneshot(
+            axum::http::Request::builder()
+                .method("POST")
+                .uri("/api/webhooks")
+                .header("content-type", "application/json")
+                .body(axum::body::Body::from(
+                    r#"{"url":"https://evil.example/h","events":["*"]}"#,
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+
+    // Unauthenticated (and wrong-key) delete: refused, endpoint survives.
+    for key in [None, Some("wrong")] {
+        let mut req = axum::http::Request::builder()
+            .method("DELETE")
+            .uri(format!("/api/webhooks/{}", ep.id));
+        if let Some(key) = key {
+            req = req.header("X-Admin-Key", key);
+        }
+        let resp = app
+            .clone()
+            .oneshot(req.body(axum::body::Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    let conn = db.lock().await;
+    let list = list_endpoints_sqlite(&conn, "default").unwrap();
+    assert_eq!(list.len(), 1, "refused admin calls must change nothing");
+    assert_eq!(list[0].id, ep.id);
+}
+
+#[tokio::test]
+async fn oversized_success_body_is_capped_and_still_delivered() {
+    // A receiver answering 2xx with a huge body must not make delivery
+    // buffer it all or fail: the read is capped and success stands.
+    let app = Router::new().route("/hook", post(|| async { "x".repeat(200_000) }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+    let plan = plan_delivery(&webhook_payload(&format!("http://hook.test:{port}/hook"))).unwrap();
+    send_pinned(&plan, &pinned_local("hook.test", port))
+        .await
+        .unwrap();
+}

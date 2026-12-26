@@ -108,7 +108,7 @@ fn product_variant_dto_serialize() {
     };
     let json = serde_json::to_value(&dto).unwrap();
     assert_eq!(json["sku"], "COFFEE-L");
-    assert_eq!(json["is_active"], false);
+    assert_eq!(json["is_active"].as_bool(), Some(false));
 }
 
 #[test]

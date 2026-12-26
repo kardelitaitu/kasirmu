@@ -357,7 +357,7 @@ fn test_presets_franchise_settings_roundtrip() {
 fn test_presets_custom_settings_roundtrip() {
     let reg = FeatureRegistry::custom();
     let rows = reg.to_settings_rows();
-    assert!(rows.is_empty());
+    assert_eq!(rows, [] as [(std::string::String, std::string::String); 0]);
     let back = FeatureRegistry::from_settings_rows(&rows);
     assert_eq!(
         back, reg,

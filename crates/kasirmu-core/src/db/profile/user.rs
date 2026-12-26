@@ -215,6 +215,10 @@ impl Store<'_> {
     /// Returns [`CoreError::NotFound`] when no user has that id, and
     /// [`CoreError::Db`] on store failures.
     pub fn set_user_avatar(&self, user_id: &str, hash: Option<&str>) -> Result<(), CoreError> {
+        // `None` clears; a supplied hash must be inside the hash16
+        // grammar before it is stored for path/URL interpolation.
+        let hash = hash.map(crate::db::image_refs::Hash16::parse).transpose()?;
+        let hash = hash.as_deref();
         let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
         let changed = self.conn.execute(
             "UPDATE users SET avatar = ?1, updated_at = ?2 WHERE id = ?3",

@@ -101,6 +101,42 @@ fn validate_sale_money(sale: &Sale) -> Result<(), CoreError> {
 /// shortfall-resolution door insert the sale row directly and never pass
 /// through `validate_sale_money`, so each calls this at its entry.
 pub fn validate_sale_charges(sale: &Sale) -> Result<(), CoreError> {
+    // MONEY-BOUNDS: sane upper ceiling on every amount a crafted sale can
+    // carry in (IPC/sync/import). Sign checks alone accepted i64::MAX,
+    // which then poisoned every aggregate that summed the row (SQL SUM
+    // overflow, wrapped Rust folds). This function is the one choke point
+    // every settlement door and `validate_sale_money` share, so the
+    // ceiling is enforced here once rather than per door. Refusal, never
+    // saturation: a clamped total is a wrong ledger row that looks right.
+    let ceiling = foundation::money::MAX_MINOR_UNITS;
+    let over = |field: &'static str, minor: i64| -> Result<(), CoreError> {
+        if foundation::money::minor_within_ceiling(minor) {
+            Ok(())
+        } else {
+            Err(CoreError::Validation {
+                field,
+                message: format!(
+                    "{field} amount {minor} exceeds the maximum of {ceiling} minor units"
+                ),
+            })
+        }
+    };
+    over("total", sale.total.minor_units)?;
+    over("subtotal", sale.subtotal.minor_units)?;
+    over("tax_total", sale.tax_total.minor_units)?;
+    over("tip_minor", sale.tip_minor)?;
+    over("service_charge_minor", sale.service_charge_minor)?;
+    if let Some(tendered) = sale.tendered_minor {
+        over("tendered_minor", tendered)?;
+    }
+    if let Some(base_total) = sale.base_total_minor {
+        over("base_total_minor", base_total)?;
+    }
+    for line in &sale.lines {
+        over("unit_price", line.unit_price.minor_units)?;
+        over("line_total", line.line_total.minor_units)?;
+        over("tax_amount", line.tax_amount.minor_units)?;
+    }
     if sale.tip_minor < 0 {
         return Err(CoreError::Validation {
             field: "tip_minor",

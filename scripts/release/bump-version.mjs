@@ -41,6 +41,15 @@
  *   ui/src/features/staff/components/StaffManagementFooter.tsx
  *   ui/src/__tests__/StaffManagementScreen.test.tsx  (asserts the live stamp now)
  *
+ * DROPPED 2026-12-26 — these four patterns matched nothing after the version
+ * surfaces moved to live values:
+ *   AGENTS.md `(expect: ${cur})` — §7.5 now expects `.githooks`, not a version.
+ *   AGENTS.md `version lock: ${cur}` — the line left §7.5 in the economy rewrite.
+ *   website/src/i18n/{en,id}.json `"versionValue": "${cur}"` and the literal
+ *   `subtitle` — the download page renders the live `{version}` placeholder and
+ *   `versionValue` is gone (website/src/__tests__/download-trial-callout.test.ts
+ *   asserts both are undefined).
+ *
  * @module
  */
 
@@ -167,8 +176,6 @@ function buildOps({ cur, next, root }) {
   add('AGENTS.md', `**Version is locked at \`${cur}\`.`, `**Version is locked at \`${next}\`.`);
   add('AGENTS.md', `| Version | Locked at \`${cur}\`.`, `| Version | Locked at \`${next}\`.`);
   add('AGENTS.md', `on branch \`${cur}\`.`, `on branch \`${next}\`.`);
-  add('AGENTS.md', `(expect: ${cur})`, `(expect: ${next})`);
-  add('AGENTS.md', `version lock: ${cur}`, `version lock: ${next}`);
 
   // ── Rust / Tauri / UI manifests ──────────────────────────────────────────
   add('Cargo.toml', `version = "${cur}"`, `version = "${next}"`);
@@ -241,18 +248,10 @@ function buildOps({ cur, next, root }) {
     `"version": "${websiteVersion}",`,
     `"version": "${next}",`,
   );
-  add('website/src/i18n/en.json', `"versionValue": "${cur}"`, `"versionValue": "${next}"`);
-  add(
-    'website/src/i18n/en.json',
-    `"subtitle": "Version ${cur} ${EM_DASH} free forever, no signup required."`,
-    `"subtitle": "Version ${next} ${EM_DASH} free forever, no signup required."`,
-  );
-  add('website/src/i18n/id.json', `"versionValue": "${cur}"`, `"versionValue": "${next}"`);
-  add(
-    'website/src/i18n/id.json',
-    `"subtitle": "Versi ${cur} ${EM_DASH} gratis selamanya, tanpa pendaftaran."`,
-    `"subtitle": "Versi ${next} ${EM_DASH} gratis selamanya, tanpa pendaftaran."`,
-  );
+
+  // The download page's `{version}` placeholder and `versionValue` key are
+  // rendered from the package at build time (asserted absent by
+  // website/src/__tests__/download-trial-callout.test.ts) — no i18n literal to bump.
 
   // ── README ───────────────────────────────────────────────────────────────
   add(

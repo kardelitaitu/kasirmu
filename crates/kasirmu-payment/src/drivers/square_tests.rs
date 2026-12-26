@@ -234,7 +234,7 @@ fn a_missing_key_still_produces_a_unique_one_per_call() {
     let first = SquarePaymentProcessor::idempotency_key_for(&charge_request(None));
     let second = SquarePaymentProcessor::idempotency_key_for(&charge_request(None));
     assert_ne!(first, second, "keyless calls must not share a key");
-    assert!(!first.is_empty());
+    assert_ne!(first, "");
 }
 
 #[test]
@@ -560,6 +560,6 @@ async fn square_receipt_without_created_at_still_timestamps() {
     );
     let receipt = proc.receipt("pay_1").await.expect("settled receipt");
     assert_eq!(receipt.amount.minor_units, 5000);
-    assert!(!receipt.timestamp.is_empty());
+    assert_ne!(receipt.timestamp, "");
     assert!(receipt.timestamp.contains('T'), "{}", receipt.timestamp);
 }

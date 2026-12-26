@@ -325,8 +325,8 @@ fn seed_scheme(store: &Store<'_>, id: &str, entity: &str, code: &str, active: i6
 fn list_sequences_is_empty_before_configuration() {
     let store_db = migrations::fresh_db();
     let store = store(&store_db);
-    assert!(store.list_document_number_sequences().unwrap().is_empty());
-    assert!(store.list_fiscal_schemes().unwrap().is_empty());
+    assert_eq!(store.list_document_number_sequences().unwrap(), []);
+    assert_eq!(store.list_fiscal_schemes().unwrap(), []);
 }
 
 #[test]
@@ -429,7 +429,10 @@ fn an_unknown_document_kind_is_rejected_instead_of_opening_a_series() {
     }
     // The whole point: a typo must not leave a row behind whose counter starts
     // at zero, because that row would then silently issue numbers too.
-    assert!(stored_kinds(&store, "ent-typo").is_empty());
+    assert_eq!(
+        stored_kinds(&store, "ent-typo"),
+        [] as [std::string::String; 0]
+    );
     // A bad kind on the READ side is refused rather than reported as
     // "unconfigured", so None keeps exactly one meaning for the UI.
     assert!(

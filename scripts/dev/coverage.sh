@@ -82,16 +82,16 @@ if [[ "$target" == "all" || "$target" == "rust" ]]; then
         ERRORS+=("rust: llvm-cov missing")
     else
         mkdir -p coverage/rust
-        # Trim coverage scope to the library + test code in the same way the
-        # CI `rust` job does. `cargo-llvm-cov` 0.8.x rejects combining
+        # Scope matches the coverage-floors gate: every workspace member,
+        # including the two Tauri shells (floored 2026-12-26; generated shell
+        # shims and *.generated.rs are excluded from the shell denominators by
+        # verify-coverage-floors.py). `cargo-llvm-cov` 0.8.x rejects combining
         # `--html`/`--text`/`--json` flags, so we add `--text` separately
         # (uses stdout, no extra output file). The HTML report is the
         # implicit default when `--output-dir` is set.
         cargo llvm-cov \
             --workspace \
             --all-features \
-            --exclude kasirmu-app \
-            --exclude kasirmu-mobile \
             --text \
             --output-dir "$ROOT/coverage/rust"
         step "rust done → coverage/rust/index.html (text summary above)"

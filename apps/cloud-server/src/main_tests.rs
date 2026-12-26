@@ -63,6 +63,17 @@ fn worker_threads_trims_whitespace() {
     assert_eq!(parse_worker_threads(Ok(" 8 ".into())), 8);
 }
 
+#[test]
+fn worker_threads_absurd_value_is_capped_not_obeyed() {
+    // A typo with extra zeros must not make the boot try to spawn a
+    // million Tokio workers (thread-stack exhaustion before any log
+    // line explains it). The intent -- "many" -- is honoured up to a
+    // ceiling past any real deployment of this server, then clamped.
+    assert_eq!(parse_worker_threads(Ok("256".into())), 256);
+    assert_eq!(parse_worker_threads(Ok("257".into())), 256);
+    assert_eq!(parse_worker_threads(Ok("1000000".into())), 256);
+}
+
 /// Helper: create a default config for tests.
 fn test_config() -> config::CloudServerConfig {
     config::CloudServerConfig {
@@ -1555,7 +1566,7 @@ async fn request_id_middleware_generates_id_when_missing() {
         .expect("response must include x-request-id header")
         .to_str()
         .unwrap();
-    assert!(!req_id.is_empty());
+    assert_ne!(req_id, "");
 }
 
 #[tokio::test]
@@ -1577,6 +1588,138 @@ async fn request_id_middleware_preserves_incoming_id() {
         .to_str()
         .unwrap();
     assert_eq!(req_id, custom_id);
+}
+
+#[tokio::test]
+async fn request_id_middleware_replaces_an_empty_incoming_id() {
+    // An empty correlation id is no id: propagating it would stamp every
+    // log line and downstream call for this request with a blank key
+    // that collides with every other blank-keyed request.
+    let app = test_app();
+    let req = Request::builder()
+        .uri("/health")
+        .header("x-request-id", "")
+        .body(Body::empty())
+        .unwrap();
+
+    let resp = app.oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let req_id = resp
+        .headers()
+        .get("x-request-id")
+        .expect("response must include x-request-id header")
+        .to_str()
+        .unwrap();
+    assert!(
+        !req_id.trim().is_empty(),
+        "empty incoming id must be replaced"
+    );
+}
+
+#[tokio::test]
+async fn request_id_middleware_replaces_an_oversize_incoming_id() {
+    // The id is echoed into the response and stamped on log lines; an
+    // unbounded client-supplied value is a log-amplification knob.
+    // Anything past a generous correlation-id length is replaced with a
+    // generated id rather than propagated.
+    let app = test_app();
+    let oversize = "a".repeat(129);
+    let req = Request::builder()
+        .uri("/health")
+        .header("x-request-id", oversize.as_str())
+        .body(Body::empty())
+        .unwrap();
+
+    let resp = app.oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let req_id = resp
+        .headers()
+        .get("x-request-id")
+        .expect("response must include x-request-id header")
+        .to_str()
+        .unwrap();
+    assert_ne!(req_id, oversize);
+    assert!(!req_id.is_empty() && req_id.len() <= 128);
+}
+
+#[tokio::test]
+async fn serve_refuses_a_port_that_is_already_bound() {
+    // RUST-07: a bind failure is a recoverable operational error that
+    // propagates naming the port -- never a panic, and never a silent
+    // exit that looks like a clean shutdown to the supervisor.
+    // Hold the wildcard address serve() binds: holding only 127.0.0.1
+    // would let the 0.0.0.0 bind succeed under SO_REUSEADDR and the
+    // server would simply run.
+    let held = std::net::TcpListener::bind((std::net::Ipv4Addr::UNSPECIFIED, 0)).unwrap(); // skipcq: RS-S1002 -- test holds the wildcard bind serve() uses, on an ephemeral port
+    let port = held.local_addr().unwrap().port();
+    let mut config = test_config();
+    config.port = port;
+
+    let err = serve(Router::new(), config)
+        .await
+        .expect_err("binding a held port must refuse");
+    assert!(
+        err.to_string()
+            .contains(&format!("failed to bind port {port}")),
+        "bind refusal must name the port, got: {err}"
+    );
+}
+
+/// Once the shutdown signal fires and the door has drained in-flight
+/// connections, serve must return promptly. The door already waits out its
+/// drain deadline for live connections; an extra fixed sleep after it only
+/// delays process exit on every deploy -- under a supervisor grace period
+/// (30s by default in Kubernetes) that turns a clean shutdown into a
+/// SIGKILL.
+#[tokio::test]
+async fn serve_returns_promptly_once_shutdown_drains() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    // Reserve-then-release a free port for serve() to bind.
+    let port = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let mut config = test_config();
+    config.port = port;
+
+    let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
+    let server = tokio::spawn(serve_with_shutdown(Router::new(), config, async move {
+        let _ = shutdown_rx.await;
+    }));
+
+    // Prove the server is actually accepting before signalling shutdown.
+    let mut stream = None;
+    for _ in 0..100 {
+        match tokio::net::TcpStream::connect(("127.0.0.1", port)).await {
+            Ok(s) => {
+                stream = Some(s);
+                break;
+            }
+            Err(_) => tokio::time::sleep(std::time::Duration::from_millis(20)).await,
+        }
+    }
+    let mut stream = stream.expect("server never started accepting");
+    stream
+        .write_all(b"GET / HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\n\r\n")
+        .await
+        .unwrap();
+    let mut response = Vec::new();
+    stream.read_to_end(&mut response).await.unwrap();
+    assert!(
+        response.starts_with(b"HTTP/1.1 404"),
+        "empty router must answer 404, got: {}",
+        String::from_utf8_lossy(&response)
+    );
+
+    shutdown_tx.send(()).unwrap();
+    let outcome = tokio::time::timeout(std::time::Duration::from_secs(5), server)
+        .await
+        .expect("serve did not return within 5s of shutdown draining");
+    outcome
+        .unwrap()
+        .expect("serve must exit cleanly after graceful shutdown");
 }
 
 // ── RLS boot gate policy (report_rls_posture's decision, pure) ──────
@@ -1727,4 +1870,287 @@ fn only_enforced_postures_are_accepted() {
     for posture in NON_ENFORCED {
         assert!(rls_verdict_is_fatal(posture, false), "{posture:?}");
     }
+}
+
+// ── Wave5 network doors ────────────────────────────────────────────
+
+#[tokio::test]
+async fn outbound_registry_rejects_before_body_extraction() {
+    // The create handler's Json extractor used to run before its
+    // in-handler admin check: a malformed body answered 400, proving
+    // the credential was consulted only after buffering + parsing.
+    let app = test_app_with(metrics_config());
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/webhooks")
+                .header("Content-Type", "application/json")
+                .body(Body::from("{not json"))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn webhook_oversize_body_is_refused_with_413() {
+    // Webhook receivers buffer the body before signature verification
+    // (unavoidable — the signature covers the bytes), so the explicit
+    // whole-router cap is what bounds that buffering.
+    let app = test_app();
+    let big = "x".repeat(kasirmu_api::door::MAX_REQUEST_BODY_BYTES + 1);
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/webhooks/stripe")
+                .header("Content-Type", "application/json")
+                .body(Body::from(big))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::PAYLOAD_TOO_LARGE);
+}
+
+// ── Boot gates executed, not just decided (connect_redis /
+//    report_rls_posture / PG /health) ────────────────────────────────
+//
+// The pure policy tables above pin WHAT the boot gate decides; nothing
+// executed the gate itself, so a wiring slip (waiver read backwards,
+// error swallowed into Ok) would boot a server whose tenant isolation
+// was never verified while every policy test stayed green. These run
+// the real functions against an unreachable pool, a live Postgres, and
+// the real /health handler on both PG shapes.
+
+/// A pool whose every checkout fails fast: nothing listens on port 1.
+fn unreachable_pg_pool() -> deadpool_postgres::Pool {
+    use std::str::FromStr;
+    let config =
+        tokio_postgres::Config::from_str("postgres://postgres:postgres@127.0.0.1:1/postgres")
+            .expect("valid unreachable URL");
+    let manager = deadpool_postgres::Manager::new(config, tokio_postgres::NoTls);
+    deadpool_postgres::Pool::builder(manager)
+        .max_size(1)
+        .runtime(deadpool_postgres::Runtime::Tokio1)
+        .wait_timeout(Some(std::time::Duration::from_secs(2)))
+        .create_timeout(Some(std::time::Duration::from_secs(2)))
+        .build()
+        .expect("unreachable pool build")
+}
+
+/// Live PG pool from `OZ_TEST_PG_URL`, schema applied, following the
+/// crate's pg-tests convention: unreachable is a skip locally and a
+/// loud failure when the feature says a server was promised.
+async fn live_pg_pool() -> Option<deadpool_postgres::Pool> {
+    const OZ_TEST_PG_URL_ENV: &str = "OZ_TEST_PG_URL";
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
+        .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
+    match crate::db::DbPool::connect_postgres(&url, false, 4, true).await {
+        Ok(crate::db::DbPool::Postgres(pool)) => Some(pool),
+        Ok(_) => unreachable!("connect_postgres with a postgres:// URL returns Postgres"),
+        Err(e) => {
+            eprintln!("PG boot-gate test skipped: {e}");
+            #[cfg(feature = "pg-tests")]
+            panic!("PG test enabled but the resource is unreachable - see the skip message above");
+            #[cfg(not(feature = "pg-tests"))]
+            None
+        }
+    }
+}
+
+/// No Redis configured, a malformed URL, and a refused connection all
+/// mean the same boot shape: in-process fallback, never a boot failure
+/// and never a half-connected backend.
+#[tokio::test]
+async fn connect_redis_falls_back_without_a_reachable_server() {
+    assert!(connect_redis(None).await.is_none(), "unset means fallback");
+    assert!(
+        connect_redis(Some("not a url")).await.is_none(),
+        "malformed URL means fallback, not a boot error"
+    );
+    assert!(
+        connect_redis(Some("redis://127.0.0.1:1")).await.is_none(),
+        "refused connection means fallback"
+    );
+}
+
+/// The reachable arm: when `OZ_TEST_REDIS_URL` promises a server, the
+/// boot helper must hand back a backend that actually answers PING —
+/// a `Some` wrapping a dead connection would silently disable the
+/// shared rate limiter the operator configured.
+#[tokio::test]
+async fn connect_redis_returns_a_live_backend_when_reachable() {
+    const OZ_TEST_REDIS_URL_ENV: &str = "OZ_TEST_REDIS_URL";
+    let Ok(url) = std::env::var(OZ_TEST_REDIS_URL_ENV) else {
+        return;
+    };
+    let backend = connect_redis(Some(&url))
+        .await
+        .expect("OZ_TEST_REDIS_URL is set but connect_redis fell back");
+    assert!(backend.ping().await, "returned backend must answer PING");
+}
+
+/// Missing evidence is fatal: a pool that cannot produce a connection
+/// proves nothing about tenant isolation, so the boot refuses — and
+/// only the explicit waiver lets it start anyway.
+#[tokio::test]
+async fn report_rls_posture_refuses_an_unreachable_pool_unless_waived() {
+    let pool = unreachable_pg_pool();
+    let err = report_rls_posture(&pool, false)
+        .await
+        .expect_err("unreachable pool must refuse the boot without the waiver");
+    assert!(
+        err.contains("no connection from the pool"),
+        "refusal must name the missing evidence, got: {err}"
+    );
+    report_rls_posture(&pool, true)
+        .await
+        .expect("the explicit waiver is the one way past missing evidence");
+}
+
+/// The live verdict: whatever posture the catalog actually shows, the
+/// gate's answer must match it — enforced starts clean, anything else
+/// refuses without the waiver and starts only with it. (The test
+/// database connects as a superuser, so the expected live shape is a
+/// refusal; deriving the expectation from the facts keeps the pin
+/// honest on a restricted-role database too.)
+#[cfg_attr(not(feature = "pg-tests"), ignore)]
+#[tokio::test]
+async fn pg_integration_report_rls_posture_matches_the_live_catalog() {
+    let Some(pool) = live_pg_pool().await else {
+        return;
+    };
+    let facts = {
+        let client = pool.get().await.expect("live pool checkout");
+        crate::db::rls_facts(&client).await.expect("catalog read")
+    };
+    let posture = crate::db::RlsPosture::from_facts(&facts);
+    if posture.is_enforced() {
+        report_rls_posture(&pool, false)
+            .await
+            .expect("enforced posture must boot without a waiver");
+    } else {
+        let err = report_rls_posture(&pool, false)
+            .await
+            .expect_err("non-enforced posture must refuse the boot");
+        assert!(
+            err.contains("tenant isolation is not positively verified")
+                && err.contains(posture.as_str()),
+            "refusal must name the measured posture {}, got: {err}",
+            posture.as_str()
+        );
+        report_rls_posture(&pool, true)
+            .await
+            .expect("the waiver starts a non-enforced deployment, loudly");
+    }
+}
+
+/// `/health` on the PG shape reports the measured posture and its
+/// counts — not "unknown", not nulls — so an operator can tell a
+/// bypassed deployment from an enforced one without a second query.
+#[cfg_attr(not(feature = "pg-tests"), ignore)]
+#[tokio::test]
+async fn pg_integration_health_reports_the_measured_rls_posture() {
+    let Some(pool) = live_pg_pool().await else {
+        return;
+    };
+    let state = CloudServerState {
+        db: Arc::new(Mutex::new(fresh_db())),
+        pg: Some(pool.clone()),
+        started_at: Instant::now(),
+        health_depth_cache: HealthDepthCache::default(),
+        stripe_webhook_secret: None,
+        square_webhook_signature_key: None,
+        square_webhook_url: None,
+        midtrans_server_key: None,
+        midtrans_sandbox: false,
+        midtrans_qris_acquirer: None,
+        stripe_pro_price_ids: Vec::new(),
+    };
+    let app = build_router(
+        state,
+        crate::rate_limit::RateLimiterState::new(),
+        &test_config(),
+        Some(pool),
+    );
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .uri("/health")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body = resp.into_body().collect().await.unwrap().to_bytes();
+    let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(json["db"], "postgres");
+    assert_eq!(json["db_connected"], serde_json::json!(true));
+    assert_eq!(json["status"], "ok");
+    let posture = json["rls_posture"].as_str().expect("posture is a string");
+    assert_ne!(
+        posture, "unknown",
+        "a reachable catalog must yield a measured posture"
+    );
+    assert!(
+        json["rls_protected_tables"].as_u64().is_some(),
+        "counts behind the posture must be reported, got {}",
+        json["rls_protected_tables"]
+    );
+    assert!(json["sync_queue_depth"].as_i64().is_some_and(|d| d >= 0));
+}
+
+/// `/health` with Postgres configured but unreachable is degraded and
+/// says so in every field: not connected, posture unknown, counts
+/// null, and queue depth -1 (unreadable) — never 0, which is the
+/// answer an idle healthy queue gives and would hide a stalled sync
+/// behind a green-looking number. The SQLite arm already honours the
+/// -1 contract; the PG arm must not diverge.
+#[tokio::test]
+async fn health_with_unreachable_postgres_reports_unknown_not_idle() {
+    let pool = unreachable_pg_pool();
+    let state = CloudServerState {
+        db: Arc::new(Mutex::new(fresh_db())),
+        pg: Some(pool.clone()),
+        started_at: Instant::now(),
+        health_depth_cache: HealthDepthCache::default(),
+        stripe_webhook_secret: None,
+        square_webhook_signature_key: None,
+        square_webhook_url: None,
+        midtrans_server_key: None,
+        midtrans_sandbox: false,
+        midtrans_qris_acquirer: None,
+        stripe_pro_price_ids: Vec::new(),
+    };
+    let app = build_router(
+        state,
+        crate::rate_limit::RateLimiterState::new(),
+        &test_config(),
+        Some(pool),
+    );
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .uri("/health")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body = resp.into_body().collect().await.unwrap().to_bytes();
+    let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(json["db"], "postgres");
+    assert_eq!(json["db_connected"], serde_json::json!(false));
+    assert_eq!(json["status"], "degraded");
+    assert_eq!(json["rls_posture"], "unknown");
+    assert!(json["rls_protected_tables"].is_null());
+    assert_eq!(
+        json["sync_queue_depth"], -1,
+        "an unreadable queue depth is -1, never the idle-healthy 0"
+    );
 }

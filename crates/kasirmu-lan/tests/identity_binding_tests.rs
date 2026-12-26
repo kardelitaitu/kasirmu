@@ -38,6 +38,8 @@ async fn spawn_forwarder() -> (
     })
     .to_string();
     let forwarder = LanEventForwarder::new(addr.clone(), Some(PSK.to_string()))
+        .with_psk_v2(kasirmu_lan::PskV2Config::generate(PSK).unwrap().0)
+        .with_require_psk(true)
         .with_discovery(discovery)
         .with_uplink_handler(Arc::new(move |raw| {
             let _ = uplink_tx.try_send(raw);
@@ -58,6 +60,7 @@ async fn connect_client(
     let (client, mut rx) = start_lan_client(LanClientConfig {
         server_addr: addr.to_string(),
         psk: Some(PSK.to_string()),
+        noise_static_secret_hex: None,
         device_id: device_id.map(str::to_string),
         station_ids: vec![],
         want_queue: false,

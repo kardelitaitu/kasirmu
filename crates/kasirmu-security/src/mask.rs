@@ -49,7 +49,7 @@ next: none | perf: N/A
 /// > digits are visible.
 pub fn mask_pan(pan: &str) -> String {
     // Strip non-digit characters.
-    let digits: String = pan.chars().filter(|c| c.is_ascii_digit()).collect();
+    let digits: String = pan.matches(|c: char| c.is_ascii_digit()).collect();
 
     if digits.len() <= 6 {
         // Too short for meaningful masking — mask all.
@@ -93,7 +93,7 @@ pub fn mask_pan(pan: &str) -> String {
 /// assert!(!is_valid_pan("4111111111111112"));
 /// ```
 pub fn is_valid_pan(pan: &str) -> bool {
-    let digits: String = pan.chars().filter(|c| c.is_ascii_digit()).collect();
+    let digits: String = pan.matches(|c: char| c.is_ascii_digit()).collect();
 
     if digits.len() < 13 || digits.len() > 19 {
         return false;
@@ -238,8 +238,7 @@ fn redact_bearer_tokens(clean: &mut String) {
         let start = idx + "bearer ".len();
         let end = clean[start..]
             .find(|c: char| c.is_whitespace() || c == '"' || c == '\'')
-            .map(|offset| start + offset)
-            .unwrap_or(clean.len());
+            .map_or(clean.len(), |offset| start + offset);
         clean.replace_range(start..end, "[REDACTED]");
         cursor = start + "[REDACTED]".len();
     }

@@ -226,7 +226,7 @@ fn price(minor: i64) -> Money {
 fn list_products_empty_db() {
     let conn = fresh();
     let products = store(&conn).list_products().unwrap();
-    assert!(products.is_empty());
+    assert_eq!(products, []);
 }
 
 #[test]
@@ -295,7 +295,7 @@ fn create_product_minimal() {
     assert_eq!(p.sku.as_str(), "NEW-001");
     assert_eq!(p.name, "Widget");
     assert_eq!(p.price.minor_units, 199);
-    assert!(!p.id.is_empty());
+    assert_ne!(p.id, "");
     assert!(p.category_id.is_none());
     assert!(p.barcode.is_none());
 }
@@ -646,7 +646,7 @@ fn update_product_to_retail_creates_the_authoritative_zero_stock_row() {
         )
         .unwrap();
     assert_eq!(summary, 0);
-    assert!(s.stock_variance_report(1, 50).unwrap().is_empty());
+    assert_eq!(s.stock_variance_report(1, 50).unwrap(), []);
 }
 
 #[test]
@@ -869,7 +869,7 @@ fn delete_product_not_found() {
 fn list_categories_empty_db() {
     let conn = fresh();
     let cats = store(&conn).list_categories().unwrap();
-    assert!(cats.is_empty());
+    assert_eq!(cats, []);
 }
 
 #[test]
@@ -919,7 +919,7 @@ fn create_category_empty_id() {
             matches!(err, CoreError::Validation { field, .. } if field == "id"),
             "empty category id must be a validation error, got {err:?}"
         );
-        assert!(store(&conn).list_categories().unwrap().is_empty());
+        assert_eq!(store(&conn).list_categories().unwrap(), []);
     }
 }
 
@@ -1419,7 +1419,7 @@ fn list_product_variants_empty() {
     let conn = fresh();
     seed_product_variant_parent(&conn);
     let variants = store(&conn).list_product_variants("PARENT-001").unwrap();
-    assert!(variants.is_empty());
+    assert_eq!(variants, []);
 }
 
 #[test]
@@ -3732,7 +3732,7 @@ fn create_category_rejects_a_non_hex_colour() {
             matches!(err, CoreError::Validation { field, .. } if field == "colour"),
             "colour {bad:?} must be a validation error on colour, got {err:?}"
         );
-        assert!(store(&conn).list_categories().unwrap().is_empty());
+        assert_eq!(store(&conn).list_categories().unwrap(), []);
     }
     // Both accepted forms survive unaffected.
     for good in ["#fff", "#10b981"] {
@@ -4050,4 +4050,35 @@ fn adjust_stock_batch_terminal_less_honours_location_negative_opt_in() {
         )
         .unwrap();
     assert_eq!(qty, -3);
+}
+
+#[test]
+fn money_ceiling_product_price_above_ceiling_refused_boundary_accepted() {
+    let conn = fresh();
+    let s = store(&conn);
+    let err = s
+        .create_product(
+            "SKU-HUGE",
+            "Huge",
+            price(1_000_000_000_001),
+            None,
+            None,
+            0,
+            None,
+        )
+        .unwrap_err();
+    assert!(
+        matches!(err, CoreError::Validation { field, .. } if field == "price"),
+        "over-ceiling price must be a field-named Validation, got {err:?}"
+    );
+    s.create_product(
+        "SKU-MAXOK",
+        "MaxOk",
+        price(1_000_000_000_000),
+        None,
+        None,
+        0,
+        None,
+    )
+    .unwrap();
 }

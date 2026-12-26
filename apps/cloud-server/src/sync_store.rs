@@ -100,14 +100,21 @@ pub(crate) const DETECTION_CHUNK: usize = 500;
 /// aborted (`25`), a serialization failure or deadlock rolled us back (`40`),
 /// the store ran out of a resource such as disk or connections (`53`), an
 /// operator or statement timeout intervened (`57`), the filesystem failed
-/// (`58`), or PostgreSQL hit an internal error (`XX`). A row that was never
-/// examined cannot have been refused.
+/// (`58`), or PostgreSQL hit an internal error (`XX`). Class `42` (syntax
+/// error or access rule violation) belongs here too: `42501`
+/// insufficient_privilege (a missing grant, or an RLS policy refusing the
+/// server-side tenant stamp), `42P01` undefined_table and `42703`
+/// undefined_column (a migration not yet applied) are properties of the
+/// schema and permissions the server runs with — the row was never examined,
+/// and terminally rejecting it would strand every queued sale until an
+/// operator fixes the server, with no retry left to deliver them. A row that
+/// was never examined cannot have been refused.
 ///
 /// Deliberately ABSENT: class `23` (integrity constraint violation) and `P0`
 /// (`RAISE EXCEPTION` from a trigger), which are the two shapes that are a
 /// verdict on the row itself. See [`pg_error_is_store_failure`] for why the
 /// difference decides whether a queued sale can ever be pushed again.
-const PG_STORE_FAILURE_CLASSES: [&str; 7] = ["08", "25", "40", "53", "57", "58", "XX"];
+const PG_STORE_FAILURE_CLASSES: [&str; 8] = ["08", "25", "40", "42", "53", "57", "58", "XX"];
 
 /// Whether a Postgres error is a failure OF THE STORE rather than a verdict on
 /// the row being inserted.

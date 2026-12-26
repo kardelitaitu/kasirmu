@@ -1744,7 +1744,7 @@ fn register_kds_device_and_retrieve() {
         station_ids: vec!["station-grill".into(), "station-bar".into()],
     };
     let device = s.register_kds_device(input).unwrap();
-    assert!(!device.id.is_empty());
+    assert_ne!(device.id, "");
     assert_eq!(device.name, "Expo Screen");
     assert_eq!(device.restaurant_pos_id, "resto-1");
     assert_eq!(device.station_ids, vec!["station-grill", "station-bar"]);
@@ -2047,7 +2047,7 @@ fn get_devices_filtered_by_restaurant_pos() {
     let resto2_devices = s.list_kds_devices_for_restaurant("resto-2").unwrap();
     assert_eq!(resto2_devices.len(), 1);
     let empty = s.list_kds_devices_for_restaurant("resto-99").unwrap();
-    assert!(empty.is_empty());
+    assert_eq!(empty, []);
 }
 
 #[test]

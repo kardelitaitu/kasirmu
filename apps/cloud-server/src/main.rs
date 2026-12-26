@@ -21,7 +21,7 @@
 //! | `OZ_ENFORCE_PLANS` | — | When `1`/`true`/`on`, sync requests from tenants on the `free` plan (or with no plan row) are rejected with `403 plan_required` (ADR sync-plan-gating). When unset, plan gating is off — dev mode keeps working as before. |
 //! | `OZ_REDIRECT_ONLY` | — | Run in redirect-only mode (ADR #11). Requires `OZ_SYNC_REDIRECT_URL`. Skips DB, prune, metrics, API — only serves the migration redirect. |
 //! | `OZ_SYNC_REDIRECT_URL` | — | New server URL for migration redirect. When set, all `/api/sync/*` requests return `{"error":"server_migrated","new_url":"<url>"}` with HTTP 421. |
-//! | `OZ_WORKER_THREADS` | `2` | Tokio runtime worker threads (0 = logical CPU count). Tune higher for multi-tenant deployments under sustained sync load. |
+//! | `OZ_WORKER_THREADS` | `2` | Tokio runtime worker threads (0 = logical CPU count, capped at 256). Tune higher for multi-tenant deployments under sustained sync load. |
 //! | `RUST_LOG` | `info` | Log level filter (e.g. `debug`, `kasirmu_cloud=debug`) |
 
 // serde_json's `json!` recurses once per key/value pair, and the OpenAPI
@@ -145,18 +145,35 @@ const OZ_WORKER_THREADS_ENV: &str = "OZ_WORKER_THREADS";
 ///
 /// Defaults to 2 (the historical value, conservative for a cheap single
 /// instance). `0` maps to the machine's logical CPU count
-/// (`available_parallelism`). Unparseable values fall back to 2 with a
-/// warning so a bad env var can never crash startup.
+/// (`available_parallelism`). Values past [`MAX_WORKER_THREADS`] are
+/// clamped with a warning: a typo with extra zeros must not make boot
+/// try to spawn that many workers. Unparseable values fall back to 2
+/// with a warning so a bad env var can never crash startup.
 fn worker_threads_from_env() -> usize {
     parse_worker_threads(std::env::var(OZ_WORKER_THREADS_ENV))
 }
+
+/// Ceiling for `OZ_WORKER_THREADS`, past any real deployment of this
+/// server; the intent behind a larger value ("many") is honoured up to
+/// here and no further.
+const MAX_WORKER_THREADS: usize = 256;
 
 /// Pure parsing half of [`worker_threads_from_env`], split out so tests can
 /// exercise the env semantics without mutating process env vars.
 fn parse_worker_threads(raw: Result<String, std::env::VarError>) -> usize {
     match raw {
         Ok(v) => match v.trim().parse::<usize>() {
-            Ok(0) => std::thread::available_parallelism().map_or(2, |n| n.get()),
+            Ok(0) => {
+                std::thread::available_parallelism().map_or(2, |n| n.get().min(MAX_WORKER_THREADS))
+            }
+            Ok(n) if n > MAX_WORKER_THREADS => {
+                tracing::warn!(
+                    value = n,
+                    cap = MAX_WORKER_THREADS,
+                    "OZ_WORKER_THREADS exceeds the ceiling — clamping"
+                );
+                MAX_WORKER_THREADS
+            }
             Ok(n) => n,
             Err(_) => {
                 tracing::warn!(
@@ -599,11 +616,21 @@ fn rls_evidence_is_fatal(evidence_available: bool, allow_rls_unenforced: bool) -
 ///
 /// Listens for SIGTERM (Docker/K8s) or Ctrl+C. On receiving the signal:
 /// 1. Stops accepting new connections
-/// 2. Drains in-flight connections with a 30-second timeout
-/// 3. Logs the shutdown and exits cleanly
+/// 2. Drains in-flight connections up to the door's drain deadline
+/// 3. Logs the shutdown and exits cleanly, without an extra fixed delay
 async fn serve(
     app: Router,
     config: config::CloudServerConfig,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    serve_with_shutdown(app, config, shutdown::shutdown_signal()).await
+}
+
+/// [`serve`] with the shutdown future injected, so tests can drive a real
+/// bind/serve/shutdown cycle without sending the test process a signal.
+async fn serve_with_shutdown(
+    app: Router,
+    config: config::CloudServerConfig,
+    shutdown: impl std::future::Future<Output = ()> + Send + 'static,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let port = config.port;
 
@@ -614,28 +641,31 @@ async fn serve(
         .map_err(|e| format!("failed to bind port {port}: {e}"))?;
     info!(port, "kasir.mu cloud server listening");
 
-    // `into_make_service_with_connect_info` installs `ConnectInfo<SocketAddr>` on
-    // every request, which the mint rate limiter reads to key on an unforgeable
-    // peer address instead of a client-supplied header (CLOUD-RATELIMIT-XFF-KEYED-01).
-    axum::serve(
+    // Door limits (kasirmu_api::door): connection ceiling with shedding
+    // and a header-read timeout. `axum::serve` installs neither — hyper's
+    // header timeout only runs with a timer it never sets — so a partial
+    // header block could be held open indefinitely, one task per attempt,
+    // on a port the production compose profile publishes directly. The
+    // door loop also installs `ConnectInfo<SocketAddr>` on every request,
+    // which the mint rate limiter reads to key on an unforgeable peer
+    // address instead of a client-supplied header
+    // (CLOUD-RATELIMIT-XFF-KEYED-01). 512 connections is past the
+    // 200-400 terminal ceiling the sync limiter is sized for, with the
+    // per-group request limits inside doing the finer accounting.
+    kasirmu_api::door::serve_with_limits(
         listener,
-        app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        app,
+        kasirmu_api::door::DoorLimits::new(512),
+        shutdown,
     )
-    .with_graceful_shutdown(shutdown::shutdown_signal())
     .await
     .map_err(|e| format!("server exited with error: {e}"))?;
 
-    // Drain in-flight connections with a grace period.
-    // After the shutdown signal, axum stops accepting new connections
-    // and waits for existing requests to complete. This additional
-    // sleep gives any last-second requests time to finish before the
-    // process exits and background tasks are dropped.
-    const DRAIN_TIMEOUT_SECS: u64 = 30;
-    info!(
-        drain_timeout_secs = DRAIN_TIMEOUT_SECS,
-        "server stopped accepting connections, draining in-flight requests"
-    );
-    tokio::time::sleep(std::time::Duration::from_secs(DRAIN_TIMEOUT_SECS)).await;
+    // The door has already drained in-flight connections up to its drain
+    // deadline before returning, so there is nothing left to wait for:
+    // return now instead of sleeping a fixed extra period that only
+    // delays process exit (and can outlive a supervisor's grace period,
+    // turning this clean shutdown into a SIGKILL).
     info!("graceful shutdown complete");
     Ok(())
 }
@@ -831,8 +861,7 @@ async fn health_handler(
                         &[],
                     )
                     .await
-                    .map(|r| r.get::<_, Option<String>>(0))
-                    .unwrap_or(None);
+                    .map_or(None, |r| r.get::<_, Option<String>>(0));
                 // Tenant-isolation posture, read on the SAME client the
                 // ping just used — one checkout, no extra pool slot. A
                 // catalog read that fails is reported as "unknown" rather
@@ -868,7 +897,10 @@ async fn health_handler(
         // cache — the healthcheck probes every 5s, so consecutive
         // probes reuse the same depth instead of re-scanning the
         // queue. The live DB ping above is what the healthcheck
-        // actually needs; depth is informational.
+        // actually needs; depth is informational. An unreadable count
+        // is -1, never 0: 0 is the idle-healthy answer, and borrowing
+        // it hides a stalled sync behind a green-looking number (the
+        // SQLite arm below honours the same contract).
         let depth = match state.health_depth_cache.cached().await {
             Some(d) => d,
             None => {
@@ -881,12 +913,11 @@ async fn health_handler(
                                 &[],
                             )
                             .await
-                            .map(|r| r.get::<_, i64>(0))
-                            .unwrap_or(0),
-                        _ => 0,
+                            .map_or(-1, |r| r.get::<_, i64>(0)),
+                        _ => -1,
                     }
                 } else {
-                    0
+                    -1
                 };
                 state.health_depth_cache.store(fresh).await;
                 fresh
@@ -907,9 +938,7 @@ async fn health_handler(
         // and "0 pending items" is the answer an idle but healthy queue gives.
         // A failed COUNT therefore used to render as a healthy empty queue on
         // the very signal an operator watches for a stalled sync. The PG arm
-        // above carries the same 0-on-failure, but there it is guarded by
-        // `if connected` and by the 2s pool timeout, so the two rarely diverge;
-        // the SQLite arm has no such guard. -1 is the same "unknown" the
+        // above reports -1 the same way. -1 is the same "unknown" the
         // `rls_posture` field already uses, and the field is documented as a
         // report rather than a guarantee.
         let depth = match state.health_depth_cache.cached().await {
@@ -994,11 +1023,20 @@ async fn health_handler(
 /// `pg` is the optional Postgres pool for the sync data layer (Phase 1.2).
 /// When set, push/pull/status/snapshot/plan read and write Postgres; when
 /// `None`, the sync function keeps using the shared SQLite connection.
+/// Longest incoming `x-request-id` honoured verbatim; longer values are
+/// replaced with a generated id. Generous past a UUID (36) or any sane
+/// correlation id a client mints.
+const MAX_REQUEST_ID_LEN: usize = 128;
+
 /// Request correlation ID middleware.
 ///
-/// Reads incoming `x-request-id` header or generates a new UUID v7 if missing.
-/// Attaches the ID to request headers and injects it into response headers
-/// for end-to-end request traceability across POS client and server logs.
+/// Reads incoming `x-request-id` header or generates a new UUID v7 if it
+/// is missing, blank, or oversize (past [`MAX_REQUEST_ID_LEN`]: the id is
+/// echoed into the response and stamped on log lines, so an unbounded
+/// client-supplied value would be a log-amplification knob, and a blank
+/// one would collide with every other blank-keyed request). Attaches the
+/// ID to request headers and injects it into response headers for
+/// end-to-end request traceability across POS client and server logs.
 pub async fn request_id_middleware(
     mut request: axum::extract::Request,
     next: axum::middleware::Next,
@@ -1007,6 +1045,7 @@ pub async fn request_id_middleware(
         .headers()
         .get("x-request-id")
         .and_then(|v| v.to_str().ok())
+        .filter(|s| !s.trim().is_empty() && s.len() <= MAX_REQUEST_ID_LEN)
         .map(|s| s.to_string())
         .unwrap_or_else(|| uuid::Uuid::now_v7().to_string());
 
@@ -1125,7 +1164,10 @@ pub fn build_router_with_plan_cache(
 
     // P-2: Per-route-group concurrency limits prevent sync bursts
     // from starving the product/sales/health API routes.
-    // API: 10 concurrent, sync: 40 concurrent.
+    // API: 10 concurrent, sync: 40 concurrent. The queueing limits are
+    // bounded by the whole-request deadline layered below — a queued
+    // request that outlives it is cut with 408 instead of waiting
+    // forever — and by the accept loop's connection ceiling.
     let api_router = api_router
         .layer(ConcurrencyLimitLayer::new(10))
         .layer(axum::middleware::from_fn(
@@ -1134,7 +1176,35 @@ pub fn build_router_with_plan_cache(
         .layer(axum::Extension(token_rate_limiter));
     let sync_router = sync_router.layer(ConcurrencyLimitLayer::new(40));
 
+    // Wave5 network doors: the remaining groups had NO concurrency bound
+    // at all — an unauthenticated flood on the webhook receivers (body
+    // buffered before signature verification, by necessity) or the docs
+    // routes could park unbounded tasks. Shed past a per-group ceiling
+    // instead of queueing. The outbound registry additionally gets the
+    // admin gate as middleware, so its credential is checked before the
+    // create handler's Json extractor buffers a body (the in-handler
+    // check stays as defence in depth).
+    let webhook_router = webhook_router.layer(axum::middleware::from_fn_with_state(
+        kasirmu_api::door::concurrency_semaphore(16),
+        kasirmu_api::door::concurrency_shed_middleware,
+    ));
+    let payment_router = payment_router.layer(axum::middleware::from_fn_with_state(
+        kasirmu_api::door::concurrency_semaphore(16),
+        kasirmu_api::door::concurrency_shed_middleware,
+    ));
+    let outbound_router = outbound_router
+        .layer(axum::middleware::from_fn_with_state(
+            kasirmu_api::door::concurrency_semaphore(8),
+            kasirmu_api::door::concurrency_shed_middleware,
+        ))
+        .layer(axum::middleware::from_fn_with_state(
+            config.admin_key.clone(),
+            kasirmu_api::door::require_admin_middleware,
+        ));
+
     // OpenAPI documentation routes — Swagger UI + Scalar + raw OpenAPI JSON.
+    // Public and unauthenticated by design, so they get the same shed
+    // ceiling as the other unauthenticated groups.
     let docs_router = Router::new()
         .route(
             "/api/openapi.json",
@@ -1144,13 +1214,27 @@ pub fn build_router_with_plan_cache(
         .route(
             "/api/docs/scalar",
             axum::routing::get(openapi::scalar_ui_handler),
-        );
+        )
+        .layer(axum::middleware::from_fn_with_state(
+            kasirmu_api::door::concurrency_semaphore(16),
+            kasirmu_api::door::concurrency_shed_middleware,
+        ));
 
-    Router::new()
+    // Ops routes: health is unauthenticated and does a DB ping per
+    // request, metrics renders the registry. Both bounded; the ceiling
+    // is far past any probe cadence.
+    let ops_router = Router::new()
         .route("/health", axum::routing::get(health_handler))
         .route("/api/health", axum::routing::get(health_handler))
         .route("/metrics", axum::routing::get(metrics_handler))
         .with_state(health_state)
+        .layer(axum::middleware::from_fn_with_state(
+            kasirmu_api::door::concurrency_semaphore(16),
+            kasirmu_api::door::concurrency_shed_middleware,
+        ));
+
+    Router::new()
+        .merge(ops_router)
         .merge(docs_router)
         .merge(api_router)
         .merge(sync_router)
@@ -1167,6 +1251,19 @@ pub fn build_router_with_plan_cache(
         .layer(axum::middleware::from_fn_with_state(
             config.sync_redirect_url.clone(),
             redirect::redirect_middleware,
+        ))
+        // Wave5 network doors, whole-router: pin the body cap the
+        // extractors already effectively served (sync push batches are
+        // client-capped at 64 KiB; 2 MiB is headroom) and cut any
+        // request — body drip, queued concurrency wait, hung handler —
+        // at the shared deadline. Inside CORS/security-headers/
+        // request-id so refusals carry the same headers as any response.
+        .layer(axum::extract::DefaultBodyLimit::max(
+            kasirmu_api::door::MAX_REQUEST_BODY_BYTES,
+        ))
+        .layer(axum::middleware::from_fn_with_state(
+            kasirmu_api::door::REQUEST_TIMEOUT,
+            kasirmu_api::door::request_timeout_middleware,
         ))
         // NOTE: gzip compression is handled by Caddy (Caddyfile:104).
         // The Rust CompressionLayer was removed to save ~0.01 core CPU.

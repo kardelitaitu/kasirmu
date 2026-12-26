@@ -3,8 +3,8 @@
 -- WHY THIS EXISTS
 -- ===============
 -- `scripts/db/rls-cutover.sql` is the primary cutover (roles + grants + FORCE). It
--- FORCEs 24 tables. The generated PG schema carries a `tenant_isolation` policy
--- on 31 (RLS_TABLES in scripts/db/generate-pg-migration.py, the documented source
+-- FORCEs 25 tables. The generated PG schema carries a `tenant_isolation` policy
+-- on 32 (RLS_TABLES in scripts/db/generate-pg-migration.py, the documented source
 -- of truth). Live production answers:
 --
 --     GET https://license.kasir.mu/health -> "rls_posture":"bypassed_by_owner_role"
@@ -12,7 +12,7 @@
 -- `bypassed_by_owner_role` means ZERO tables are FORCEd today, so tenant
 -- isolation is inert: the app connects as the table owner, and an owner bypasses
 -- its own policies unless FORCE is set. Running the 20261002 script as written
--- would move the posture to `partially_enforced` (24 of 31), NOT `enforced` —
+-- would move the posture to `partially_enforced` (25 of 32), NOT `enforced` —
 -- and `report_rls_posture` treats anything but `enforced` as an ERROR, so the
 -- alarm would still be red after a production schema change.
 --
@@ -77,8 +77,8 @@ BEGIN
 END $$;
 
 -- ── Verification ───────────────────────────────────────────────────────────
--- Expect 31 of 31 as (rowsecurity, forcerowsecurity) = (t, t).
--- The list is RLS_TABLES verbatim — the same 31 the generated schema creates
+-- Expect 32 of 32 as (rowsecurity, forcerowsecurity) = (t, t).
+-- The list is RLS_TABLES verbatim — the same 32 the generated schema creates
 -- policies for. (The 20261002 script's own verification query listed 21 and
 -- omitted midtrans_transactions; this one is the full set.)
 --
@@ -87,6 +87,7 @@ END $$;
 --    WHERE schemaname = 'public'
 --      AND tablename = ANY(ARRAY[
 --        'bundle_items','edc_terminals','entity_index_cursors','entity_index_tombstones',
+--        'image_refs',
 --        'locations','memo_locations','memo_recipients','memos','midtrans_transactions',
 --        'offline_queue','product_activity','product_bundles','product_taxes',
 --        'product_variants','products','receipt_number_counters','refunds',
@@ -97,4 +98,4 @@ END $$;
 --
 -- After this file: /health must report "rls_posture":"enforced".
 -- If it reports "partially_enforced", compare the query above against the
--- expected 31 rows to find which table did not take FORCE.
+-- expected 32 rows to find which table did not take FORCE.

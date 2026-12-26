@@ -5,8 +5,9 @@
 //! bytes is simultaneously the filename (`{hash16}.webp`), the ETag, the
 //! DB value, and the cache key. No invalidation logic exists anywhere.
 //!
-//! - `PUT /api/v1/images` — single upload (≤32 KB), magic-bytes + sha-256
-//!   re-verification, atomic temp+rename on the same volume.
+//! - `PUT /api/v1/images` — single upload (≤32 KB, ≤512×512 declared
+//!   canvas), magic-bytes + dimension-header + sha-256 re-verification,
+//!   atomic temp+rename on the same volume.
 //! - `GET /api/v1/images/{hash16}` — tenant JWT + `image_refs` existence
 //!   check, immutable `Cache-Control`, strict hash grammar, 404 unknown.
 //! - `POST /api/v1/images:batch` — up to 16 images / 512 KB in one request,
@@ -62,6 +63,11 @@ use crate::auth::ApiTokenClaims;
 
 /// Maximum size of a single uploaded image (spec 0046b §3.4: 32 KB).
 pub const MAX_IMAGE_BYTES: usize = 32 * 1024;
+/// Maximum declared width/height of an uploaded image, in pixels.
+/// The ceiling and the header parser that enforces it live in
+/// `kasirmu_core::webp`, shared with the tablet download cache so the
+/// cloud door and the tablet door can never drift apart.
+pub use kasirmu_core::webp::MAX_IMAGE_DIMENSION;
 /// Batch limits (spec 0046b §3.6): 16 images / 512 KB per request.
 pub const BATCH_MAX_IMAGES: usize = 16;
 /// Batch byte cap (spec 0046b §3.6).
@@ -70,9 +76,12 @@ pub const BATCH_MAX_BYTES: usize = 512 * 1024;
 pub const PACK_MAX_FILES: usize = 64;
 /// Pack byte cap (spec 0046b §3.7).
 pub const PACK_MAX_BYTES: usize = 2 * 1024 * 1024;
-/// WebP RIFF magic prefix.
-const WEBP_MAGIC: &[u8] = b"RIFF";
-
+/// Missing-set candidate cap: one request may ask about at most this
+/// many hashes. Matches the image-push scheduler's largest batch knob
+/// (`OZ_IMG_PUSH_BATCH` max), so a legitimate client never trips it,
+/// while an unbounded `?hashes=` list cannot turn one request into an
+/// unbounded set-difference query and response.
+pub const MISSING_MAX_HASHES: usize = 1024;
 // ── Per-tenant storage quota ───────────────────────────────────────────
 
 /// Environment variable that overrides [`DEFAULT_IMAGE_QUOTA_BYTES`].
@@ -153,16 +162,29 @@ pub fn sha256_hex16(data: &[u8]) -> String {
 }
 
 /// Validate a 16-char lowercase hex content hash (strict grammar — also
-/// kills directory traversal in the path segment).
+/// kills directory traversal in the path segment). Delegates to the
+/// shared core grammar so the cloud door and the core setters can never
+/// drift apart.
 pub fn is_valid_hash16(s: &str) -> bool {
-    s.len() == 16
-        && s.bytes()
-            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+    kasirmu_core::db::Hash16::is_valid(s)
 }
 
-/// Check the WebP RIFF magic bytes (`RIFF....WEBP`).
-fn is_webp_magic(data: &[u8]) -> bool {
-    data.len() >= 12 && data.starts_with(WEBP_MAGIC) && &data[8..12] == b"WEBP"
+/// Whether `data` is a WebP whose declared canvas fits the
+/// product-image ceiling. Delegates to the shared core parser
+/// (`kasirmu_core::webp`), which the tablet download cache also
+/// applies before caching — fail-closed on malformed, truncated, or
+/// animated headers, never waved through on magic alone.
+use kasirmu_core::webp::is_bounded_webp;
+#[cfg(test)]
+use kasirmu_core::webp::is_webp_magic;
+
+/// End offset of a length-prefixed frame starting at `offset`, or
+/// `None` when the frame would run past `body_len` — including the
+/// overflow case: a `u32::MAX` length prefix makes `offset + frame_len`
+/// wrap on 32-bit targets (and panic in debug builds), so the addition
+/// is checked, never plain.
+fn frame_end(offset: usize, frame_len: usize, body_len: usize) -> Option<usize> {
+    offset.checked_add(frame_len).filter(|&end| end <= body_len)
 }
 
 // ── File helpers ───────────────────────────────────────────────────────
@@ -170,6 +192,104 @@ fn is_webp_magic(data: &[u8]) -> bool {
 /// Path of the stored file for `hash16`.
 fn image_path(image_dir: &FsPath, hash16: &str) -> PathBuf {
     image_dir.join(format!("{hash16}.webp"))
+}
+
+/// Read a stored image for serving, refusing anything the upload doors
+/// would refuse today.
+///
+/// The volume may hold legacy files planted before the dimension gate
+/// (or by a hand-copy): serving them redistributes a decompression
+/// bomb to every tablet decoder that asks. The read is bounded at
+/// [`MAX_IMAGE_BYTES`] + 1 (a larger file is refused without being
+/// allocated whole), the declared canvas must fit
+/// [`MAX_IMAGE_DIMENSION`], and the bytes must hash to the name they
+/// are served under — a mismatched file is not the image the spine
+/// row describes. `None` is the uniform not-found answer; the caller
+/// logs the refusal.
+async fn read_servable_image(image_dir: &FsPath, hash16: &str) -> Option<Vec<u8>> {
+    use tokio::io::AsyncReadExt;
+    let path = image_path(image_dir, hash16);
+    let file = tokio::fs::File::open(&path).await.ok()?;
+    let mut bytes = Vec::new();
+    file.take((MAX_IMAGE_BYTES + 1) as u64)
+        .read_to_end(&mut bytes)
+        .await
+        .ok()?;
+    if bytes.len() > MAX_IMAGE_BYTES || !is_bounded_webp(&bytes) || sha256_hex16(&bytes) != hash16 {
+        tracing::warn!(
+            hash = %hash16,
+            bytes = bytes.len(),
+            "image serve refused: legacy file fails size/dimension/hash gate"
+        );
+        return None;
+    }
+    Some(bytes)
+}
+
+/// Outcome of one [`audit_image_volume`] sweep.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct ImageVolumeAudit {
+    /// `{hash16}.webp` files examined.
+    pub scanned: usize,
+    /// Files passing the size/dimension/hash gate.
+    pub ok: usize,
+    /// Hashes refused by the gate, in directory order.
+    pub refused: Vec<String>,
+    /// Refused files renamed to `{hash}.webp.quarantine` (0 in report mode).
+    pub quarantined: usize,
+}
+
+/// Sweep the image volume for legacy files the serve gate now refuses.
+///
+/// Report mode (`quarantine = false`) only counts and names them — the
+/// cloud GC cycle runs it hourly so a poisoned legacy file is visible
+/// in logs before an operator acts. Quarantine mode renames each
+/// refused file to `{hash}.webp.quarantine` (never deletes: the bytes
+/// may be the only copy, and the spine row still names the hash, so a
+/// re-push of a corrected image restores service). Non-image files
+/// and already-quarantined files are ignored. Reads are bounded at
+/// [`MAX_IMAGE_BYTES`] + 1 per file.
+pub fn audit_image_volume(image_dir: &FsPath, quarantine: bool) -> ImageVolumeAudit {
+    let mut audit = ImageVolumeAudit::default();
+    let Ok(entries) = std::fs::read_dir(image_dir) else {
+        return audit;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        let Some(hash) = name.strip_suffix(".webp") else {
+            continue;
+        };
+        if !is_valid_hash16(hash) {
+            continue;
+        }
+        audit.scanned += 1;
+        let servable = std::fs::File::open(entry.path())
+            .and_then(|file| {
+                use std::io::Read;
+                let mut bytes = Vec::new();
+                file.take((MAX_IMAGE_BYTES + 1) as u64)
+                    .read_to_end(&mut bytes)?;
+                Ok(bytes)
+            })
+            .is_ok_and(|bytes| {
+                bytes.len() <= MAX_IMAGE_BYTES
+                    && is_bounded_webp(&bytes)
+                    && sha256_hex16(&bytes) == hash
+            });
+        if servable {
+            audit.ok += 1;
+            continue;
+        }
+        audit.refused.push(hash.to_owned());
+        if quarantine {
+            let target = image_dir.join(format!("{hash}.webp.quarantine"));
+            if std::fs::rename(entry.path(), &target).is_ok() {
+                audit.quarantined += 1;
+            }
+        }
+    }
+    audit
 }
 
 /// Atomically write `bytes` to `image_dir/{hash16}.webp` via temp+rename
@@ -329,7 +449,7 @@ async fn process_image_with_quota(
     if bytes.is_empty() || bytes.len() > MAX_IMAGE_BYTES {
         return ImageOutcome::Rejected;
     }
-    if !is_webp_magic(bytes) {
+    if !is_bounded_webp(bytes) {
         return ImageOutcome::Rejected;
     }
     let hash16 = sha256_hex16(bytes);
@@ -489,10 +609,10 @@ async fn put_image_with_quota(
     // Mirror `process_image`'s deterministic rejection (empty / oversize /
     // non-WebP) so a malformed payload still gets a 400, not a 409, and so
     // the client-hash handshake below only ever applies to a storable body.
-    if body.is_empty() || body.len() > MAX_IMAGE_BYTES || !is_webp_magic(&body) {
+    if body.is_empty() || body.len() > MAX_IMAGE_BYTES || !is_bounded_webp(&body) {
         return (
             StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({"error": "image rejected: must be a WebP ≤ 32 KB"})),
+            Json(serde_json::json!({"error": "image rejected: must be a WebP ≤ 32 KB and ≤ 512×512 px"})),
         )
             .into_response();
     }
@@ -519,7 +639,7 @@ async fn put_image_with_quota(
         ImageOutcome::QuotaExceeded { used, quota } => quota_exceeded_response(used, quota),
         ImageOutcome::Rejected => (
             StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({"error": "image rejected: must be a WebP ≤ 32 KB"})),
+            Json(serde_json::json!({"error": "image rejected: must be a WebP ≤ 32 KB and ≤ 512×512 px"})),
         )
             .into_response(),
         ImageOutcome::StorageError(err) => (
@@ -552,21 +672,26 @@ pub async fn put_image_batch(
     let quota = image_quota_bytes();
     let mut results: Vec<BatchImageResult> = Vec::new();
     let mut offset = 0usize;
-    while offset + 4 <= body.len() && results.len() < BATCH_MAX_IMAGES {
-        // INVARIANT: the loop guard above proves `offset + 4 <= body.len()`, so
+    while results.len() < BATCH_MAX_IMAGES {
+        // A trailing partial length prefix ends the batch (the frames
+        // already read keep their outcomes); `frame_end` proves the
+        // 4-byte slice below is in bounds without an overflowing add.
+        let Some(len_end) = frame_end(offset, 4, body.len()) else {
+            break;
+        };
+        // INVARIANT: `frame_end` proved `offset + 4 <= body.len()`, so
         // the slice is exactly 4 bytes and `TryInto<[u8; 4]>` cannot fail.
-        let len_bytes: [u8; 4] = body[offset..offset + 4].try_into().unwrap();
+        let len_bytes: [u8; 4] = body[offset..len_end].try_into().unwrap();
         let frame_len = u32::from_be_bytes(len_bytes) as usize;
-        offset += 4;
-        if offset + frame_len > body.len() {
+        let Some(end) = frame_end(len_end, frame_len, body.len()) else {
             results.push(BatchImageResult {
                 hash: None,
                 status: "rejected",
             });
             break;
-        }
-        let frame = &body[offset..offset + frame_len];
-        offset += frame_len;
+        };
+        let frame = &body[len_end..end];
+        offset = end;
         match process_image_with_quota(&state, &claims, frame, quota).await {
             ImageOutcome::Stored(h) => results.push(BatchImageResult {
                 hash: Some(h),
@@ -639,10 +764,10 @@ pub async fn get_image(
                 .into_response();
         }
     }
-    let path = image_path(&state.image_dir, &hash16);
-    // O-H13: async read, so serving a cached image does not park a worker thread.
-    match tokio::fs::read(&path).await {
-        Ok(bytes) => {
+    // Bounded + dimension/hash-verified read: a legacy oversize file
+    // on the volume is refused here, never redistributed.
+    match read_servable_image(&state.image_dir, &hash16).await {
+        Some(bytes) => {
             let mut response = bytes.into_response();
             let headers = response.headers_mut();
             // `from_static` instead of `"…".parse().unwrap()`: these are literal
@@ -663,7 +788,7 @@ pub async fn get_image(
             // WebP is already the compression (spec 0046b §3.7).
             response
         }
-        Err(_) => (
+        None => (
             StatusCode::NOT_FOUND,
             Json(serde_json::json!({"error": "not found"})),
         )
@@ -739,17 +864,30 @@ pub async fn get_image_pack(
         if !is_referenced {
             continue;
         }
-        let path = image_path(&state.image_dir, h);
-        // O-H13: async read, as above.
-        match tokio::fs::read(&path).await {
-            Ok(bytes) => {
-                if out.len() + 4 + bytes.len() > PACK_MAX_BYTES {
+        // Same serve gate as the single fetch: legacy oversize or
+        // hash-mismatched files are skipped, never packed.
+        match read_servable_image(&state.image_dir, h).await {
+            Some(bytes) => {
+                // Checked arithmetic for the same reason as the batch
+                // frame parser: the on-disk file size is not trusted to
+                // keep `out.len() + 4 + bytes.len()` from overflowing,
+                // and a length that does not fit the u32 frame prefix
+                // must never be truncated into a corrupt frame.
+                let Ok(frame_len) = u32::try_from(bytes.len()) else {
+                    break;
+                };
+                let fits = out
+                    .len()
+                    .checked_add(4)
+                    .and_then(|n| n.checked_add(bytes.len()))
+                    .is_some_and(|total| total <= PACK_MAX_BYTES);
+                if !fits {
                     break;
                 }
-                out.extend_from_slice(&(bytes.len() as u32).to_be_bytes());
+                out.extend_from_slice(&frame_len.to_be_bytes());
                 out.extend_from_slice(&bytes);
             }
-            Err(_) => continue, // missing file → skip
+            None => continue, // missing/refused file → skip
         }
     }
     let mut response = out.into_response();
@@ -789,6 +927,15 @@ pub async fn get_image_missing(
         return (
             StatusCode::BAD_REQUEST,
             Json(serde_json::json!({"error": "no valid hashes"})),
+        )
+            .into_response();
+    }
+    if candidates.len() > MISSING_MAX_HASHES {
+        return (
+            StatusCode::PAYLOAD_TOO_LARGE,
+            Json(serde_json::json!({
+                "error": format!("missing exceeds {MISSING_MAX_HASHES} hashes")
+            })),
         )
             .into_response();
     }

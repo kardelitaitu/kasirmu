@@ -216,7 +216,7 @@ cargo tauri dev
 | 2.1 | Enter staff PIN on numpad | Each digit highlights on press | ☐ |
 | 2.2 | Submit PIN (press enter or OK) | Loading spinner appears briefly | ☐ |
 | 2.3 | Successful login | Workspace picker screen appears with store cards | ☐ |
-| 2.4 | Try wrong PIN | An attempts counter (`staff-login-attempts-remaining` = "(N attempt(s) remaining)", `shared-ui/locales/staff.ftl:151`). After 3 failed attempts in 60 s the account is **locked out for a timed backoff that self-expires** (`staff-login-lockout` = "Locked out. Try again in {seconds}s", `staff.ftl:152`; cap 1 h, `crates/kasirmu-bridge/src/auth.rs:441-447`). There is no "Invalid PIN. 3 attempts remaining." string. | ☐ |
+| 2.4 | Try wrong PIN | An attempts counter (`staff-login-attempts-remaining` = "(N attempt(s) remaining)", `shared-ui/locales/staff.ftl:151`). After 3 failed attempts in 60 s the account is **locked out for a timed backoff that self-expires** (`staff-login-lockout` = "Locked out. Try again in {seconds}s", `staff.ftl:152`; cap 1 h, `crates/kasirmu-bridge/src/auth.rs:470-476`). There is no "Invalid PIN. 3 attempts remaining." string. | ☐ |
 | 2.5 | Try empty PIN | The PIN **auto-submits on the 4th digit** (`StaffLoginScreen.tsx:472`); digits 1–3 issue no request and there is no submit button and no "Please enter a PIN." string. | ☐ |
 
 **Pass criteria:** Login accepts valid PIN, rejects invalid PIN with user-friendly message, and navigates to workspace picker.

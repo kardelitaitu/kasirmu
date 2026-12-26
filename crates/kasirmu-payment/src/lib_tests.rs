@@ -30,7 +30,7 @@ fn invalid_response_display() {
 #[test]
 fn error_is_debug() {
     let err = PaymentError::Declined("test".into());
-    assert!(!format!("{err:?}").is_empty());
+    assert_ne!(format!("{err:?}"), "");
 }
 
 #[test]

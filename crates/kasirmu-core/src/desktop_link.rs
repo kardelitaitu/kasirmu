@@ -6,6 +6,7 @@
 //! that can be tested without a window lives here.
 //!
 //! Key items: [`generate_pkce`](crate::desktop_link::generate_pkce),
+//! [`generate_link_state`](crate::desktop_link::generate_link_state),
 //! [`pkce_challenge`](crate::desktop_link::pkce_challenge),
 //! [`start_desktop_link`](crate::desktop_link::start_desktop_link),
 //! [`consume_desktop_link`](crate::desktop_link::consume_desktop_link) and
@@ -37,7 +38,7 @@ pub const PAIRING_POLL_PATH: &str = "/api/v1/pairing/poll";
 const LINK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
 
 /// Response from starting a device-code pairing session (ADR #56 §2.5).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 pub struct PairingSessionStart {
     /// 8-character Crockford Base32 human-friendly code (e.g. ABCD-1234).
     pub code: String,
@@ -47,6 +48,18 @@ pub struct PairingSessionStart {
     pub expires_at: String,
     /// Direct QR URL that operators can scan on their phone.
     pub qr_url: String,
+}
+
+/// Redacted: secret-named fields never print (check-secret-debug gate).
+impl std::fmt::Debug for PairingSessionStart {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PairingSessionStart")
+            .field("code", &self.code)
+            .field("poll_token", &"<redacted>")
+            .field("expires_at", &self.expires_at)
+            .field("qr_url", &self.qr_url)
+            .finish()
+    }
 }
 
 /// Response from polling an active device-code pairing session.
@@ -102,12 +115,30 @@ pub fn generate_pkce() -> Pkce {
     }
 }
 
+/// Generates the state value for one link attempt.
+///
+/// Two UUIDv4s rendered as hex — 64 characters, 244 bits, the longest the
+/// server's opaque-token rule accepts. The state does double duty: Google
+/// echoes it to the licence server (binding the callback to the pending
+/// flow), and the server echoes it again on the loopback redirect, where
+/// the listener accepts only a callback carrying it. That second echo is
+/// what stops any local process that finds the ephemeral port from
+/// injecting a foreign code or error into the wait, so the value must be
+/// unguessable, not merely unique.
+pub fn generate_link_state() -> String {
+    format!(
+        "{}{}",
+        uuid::Uuid::new_v4().simple(),
+        uuid::Uuid::new_v4().simple()
+    )
+}
+
 /// The sync credential a completed link earned (ADR #54 §2.5 step 6).
 ///
 /// `issued` is always present, so a caller can tell a device that was linked but holds no
 /// credential — the sync service was unconfigured, unreachable, or refused the key — from one
 /// that got everything. A missing field parses as `None`, so an older server is still readable.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct TerminalCredential {
     /// Whether the sync service issued a credential.
@@ -118,6 +149,16 @@ pub struct TerminalCredential {
     pub device_secret: Option<String>,
     /// Why nothing was issued, when `issued` is false.
     pub reason: Option<String>,
+}
+impl std::fmt::Debug for TerminalCredential {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TerminalCredential")
+            .field("issued", &self.issued)
+            .field("terminal_id", &self.terminal_id)
+            .field("device_secret", &"<redacted>")
+            .field("reason", &self.reason)
+            .finish()
+    }
 }
 
 /// The account a device was linked to, as the licence server reports it.
@@ -407,7 +448,7 @@ async fn post_json(
 // beside the device-link calls rather than in the shell.
 //
 // **Why Rust and not `fetch` from the WebView.** `/web/*` enforces an Origin
-// allowlist (`webOriginAllowed`, apps/license-server/web_otp.go:466). A Tauri
+// allowlist (`webOriginAllowed`, apps/license-server/web_otp.go:634). A Tauri
 // WebView sends `Origin: tauri://localhost` (desktop) or
 // `https://tauri.localhost` (Android), and neither is on it, so a browser call
 // would be refused with 403 — the same status a CORS failure wears. From here
@@ -422,10 +463,17 @@ pub const WEB_OTP_VERIFY_PATH: &str = "/api/v1/web/verify-otp";
 pub const WEB_LOGIN_PASSWORD_PATH: &str = "/api/v1/web/login";
 
 /// The session a completed email sign-in earned.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 pub struct WebSession {
     /// Bearer token for the `/web/*` surface.
     pub token: String,
+}
+impl std::fmt::Debug for WebSession {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WebSession")
+            .field("token", &"<redacted>")
+            .finish()
+    }
 }
 
 /// Asks the licence server to email a 6-digit sign-in code.

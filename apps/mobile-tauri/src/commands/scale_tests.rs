@@ -69,7 +69,7 @@ fn the_tablet_scale_bodies_delegate_and_carry_no_registry_walk() {
         "the scoped read must come from the bridge"
     );
     assert!(
-        code.contains("kasirmu_bridge::scale::read_scale_weight("),
-        "the unscoped read must come from the bridge"
+        !code.contains("pub async fn read_scale_weight("),
+        "the unscoped read was deleted in the Wave5 census; only the scoped door remains"
     );
 }

@@ -1,6 +1,5 @@
 // ── Offline Queue & Cloud Sync ────────────────────────────────────
 
-import { loggedInvoke } from '@/utils/logged-invoke';
 import { commands } from './generated/tablet';
 import type {
   EnqueueOfflineArgs_Deserialize,
@@ -9,7 +8,21 @@ import type {
   RemoteSyncFailureDto as GeneratedRemoteSyncFailureDto,
   SyncResult_Serialize,
 } from './generated/tablet';
-import type { SyncWireAuth } from '@/hooks/connectionHealth';
+import { commands as desktopCommands } from './generated/desktop';
+import type {
+  PgDaemonStatus_Serialize,
+  PgSyncSettingsDto_Serialize,
+  PingResult_Serialize,
+  PullResult_Serialize,
+  SyncAttemptResult_Serialize,
+  SyncIdleReason as GeneratedSyncIdleReason,
+  SyncPullArgs as GeneratedSyncPullArgs,
+  SyncSettingsDto_Serialize,
+  TenantPlanResult_Serialize,
+  TokenResult_Serialize,
+  UpdatePgSyncSettingsArgs_Deserialize,
+  UpdateSyncSettingsArgs_Deserialize,
+} from './generated/desktop';
 
 // ── Offline Queue ────────────────────────────────────────────────
 //
@@ -76,130 +89,105 @@ export const requeueRemoteFailureScoped = (sessionToken: string, itemId: string)
   commands.requeueRemoteFailureScoped(sessionToken, { itemId }).then(() => undefined);
 
 // ── Cloud Sync Settings ──────────────────────────────────────────
+//
+// Specta migration: the sixteen sync doors are collected on the
+// desktop shell (generated/desktop.ts). Ten names are also registered
+// hand-written on the tablet with identical bridge/core DTOs, so the
+// generated calls (identical invoke names and named payloads) work
+// on both shells until the tablet files join the registry; the PG
+// trio, PG settings pair and settings-changed sink are desktop-only
+// and reject on tablet exactly as the hand-invoked calls did.
+// Generated calls route through loggedInvoke; wrapper signatures are
+// preserved, with the plan narrowing kept as a UI-side intersection.
+//
+// Wire truth the hand mirrors got wrong: `SyncAttemptResult` is
+// snake_case (`plan_required`, always present), not optional
+// `planRequired`; `PullResult` counts are snake_case
+// (`products_pulled`/`tax_rates_pulled`/`users_pulled`), not
+// camelCase; `PgSyncSettingsDto` carries `requireTls` and
+// `UpdatePgSyncSettingsArgs` carries optional `requireTls`;
+// `PgDaemonStatus` carries `idleReason`
+// (`sync_disabled` | `pg_sync_disabled` | null).
 
-/** Cloud sync configuration. */
-export interface SyncSettingsDto {
-  serverUrl: string | null;
-  hasApiKey: boolean;
-  enabled: boolean;
-  /**
-   * The origin the app actually resolved to (ADR #55): the environment
-   * override, an attested pin, or the canonical compiled origin. Diagnostics,
-   * not a setting — and never the value the UI saves back.
-   */
-  resolvedOrigin: string;
-  /** Which tier supplied `resolvedOrigin` (env-override | pinned | main | fallback | debug-local). */
-  resolvedOriginSource: string;
-}
+/** Cloud sync configuration (generated). */
+export type SyncSettingsDto = SyncSettingsDto_Serialize;
 
-/** Arguments for updating cloud sync settings. */
-export interface UpdateSyncSettingsArgs {
-  serverUrl?: string | null;
-  apiKey?: string | null;
-  enabled: boolean;
-}
+/** Arguments for updating cloud sync settings (generated). */
+export type UpdateSyncSettingsArgs = UpdateSyncSettingsArgs_Deserialize;
 
-/** Result of a sync run, including per-batch success/failure counts. */
-export interface SyncAttemptResult {
-  synced: number;
-  failed: number;
-  error: string | null;
-  /** The server rejected the attempt because this tenant is on the free
-   *  plan (ADR sync-plan-gating) — show an upgrade prompt. */
-  planRequired?: boolean;
-}
+/** Result of a sync run, including per-batch success/failure counts (generated). */
+export type SyncAttemptResult = SyncAttemptResult_Serialize;
 
-/** Result of pulling data from the cloud server. */
-export interface PullResult {
-  productsPulled: number;
-  taxRatesPulled: number;
-  usersPulled: number;
-  error: string | null;
-}
+/** Result of pulling data from the cloud server (generated, snake_case wire). */
+export type PullResult = PullResult_Serialize;
 
 /** Get cloud sync settings resolved from a session token. ADR #7. */
 export const getSyncSettingsScoped = (sessionToken: string): Promise<SyncSettingsDto> =>
-  loggedInvoke<SyncSettingsDto>('get_sync_settings_scoped', { sessionToken });
+  desktopCommands.getSyncSettingsScoped(sessionToken);
 
 /** Update the cloud sync settings (scoped — ADR #7). */
-export const updateSyncSettingsScoped = (sessionToken: string, args: UpdateSyncSettingsArgs): Promise<void> =>
-  loggedInvoke<void>('update_sync_settings_scoped', { sessionToken, args });
+export const updateSyncSettingsScoped = async (
+  sessionToken: string,
+  args: UpdateSyncSettingsArgs,
+): Promise<void> => {
+  await desktopCommands.updateSyncSettingsScoped(args, sessionToken);
+};
 
 /** Run a sync cycle (scoped — ADR #7). */
 export const syncRunScoped = (sessionToken: string): Promise<SyncAttemptResult> =>
-  loggedInvoke<SyncAttemptResult>('sync_run_scoped', { sessionToken });
+  desktopCommands.syncRunScoped(sessionToken);
 
 // ── PostgreSQL sync settings & daemon ──────────────────────────────
 
-/** PostgreSQL sync configuration (the PG transport's connection settings). */
-export interface PgSyncSettingsDto {
-  enabled: boolean;
-  host: string | null;
-  port: string | null;
-  dbname: string | null;
-  user: string | null;
-  hasPassword: boolean;
-}
+/** PostgreSQL sync configuration (generated). */
+export type PgSyncSettingsDto = PgSyncSettingsDto_Serialize;
 
-/** Arguments for updating PostgreSQL sync settings. `password` is only
- *  written when provided — omit it to keep the stored secret untouched
- *  (the UI sends `undefined` for the unmasked field). */
-export interface UpdatePgSyncSettingsArgs {
-  enabled: boolean;
-  host?: string | null;
-  port?: string | null;
-  dbname?: string | null;
-  user?: string | null;
-  password?: string | null;
-}
+/** Arguments for updating PostgreSQL sync settings (generated). `password`
+ *  is only written when provided — omit it to keep the stored secret
+ *  untouched. */
+export type UpdatePgSyncSettingsArgs = UpdatePgSyncSettingsArgs_Deserialize;
 
-/** Snapshot of the PG sync daemon's state (camelCase mirror of the Rust
- *  `PgDaemonStatus` serializer). */
-export interface PgDaemonStatusDto {
-  running: boolean;
-  lastSyncAt: string | null;
-  lastPushed: number;
-  lastPulled: number;
-  lastError: string | null;
-  /** Pending offline items, or -1 when the count could not be read. -1 is
-   *  unknown, not an empty queue: a consumer that reads it as 0 concludes the
-   *  backlog is drained and stops retrying. */
-  pendingCount: number;
-  /** Dead-lettered remote items in sync_remote_failures, or -1 when the count
-   *  could not be read. -1 is unknown, not zero: a manager badge that reads -1
-   *  as 0 would silently hide quarantined items from the operator. */
-  deadLetterCount: number;
-}
+/** Why a sync daemon cycle idled by configuration (generated). */
+export type SyncIdleReason = GeneratedSyncIdleReason;
 
-/** Get the PostgreSQL sync settings (scoped — ADR #7). */
+/** Snapshot of the PG sync daemon's state (generated). `pendingCount` /
+ *  `deadLetterCount` are -1 when the count could not be read: -1 is
+ *  unknown, not an empty queue. */
+export type PgDaemonStatusDto = PgDaemonStatus_Serialize;
+
+/** Get the PostgreSQL sync settings (scoped — ADR #7). Desktop-only. */
 export const getPgSyncSettingsScoped = (sessionToken: string): Promise<PgSyncSettingsDto> =>
-  loggedInvoke<PgSyncSettingsDto>('get_pg_sync_settings_scoped', { sessionToken });
+  desktopCommands.getPgSyncSettingsScoped(sessionToken);
 
-/** Update the PostgreSQL sync settings (scoped — ADR #7). */
-export const updatePgSyncSettingsScoped = (sessionToken: string, args: UpdatePgSyncSettingsArgs): Promise<void> =>
-  loggedInvoke<void>('update_pg_sync_settings_scoped', { sessionToken, args });
+/** Update the PostgreSQL sync settings (scoped — ADR #7). Desktop-only. */
+export const updatePgSyncSettingsScoped = async (
+  sessionToken: string,
+  args: UpdatePgSyncSettingsArgs,
+): Promise<void> => {
+  await desktopCommands.updatePgSyncSettingsScoped(args, sessionToken);
+};
 
-/** Get the PG sync daemon's current status (scoped — ADR #7). */
+/** Get the PG sync daemon's current status (scoped — ADR #7). Desktop-only. */
 export const pgSyncStatusScoped = (sessionToken: string): Promise<PgDaemonStatusDto> =>
-  loggedInvoke<PgDaemonStatusDto>('pg_sync_status_scoped', { sessionToken });
+  desktopCommands.pgSyncStatusScoped(sessionToken);
 
-/** Start the background PG sync daemon (scoped — ADR #7; no-op when already running). */
-export const pgSyncStartScoped = (sessionToken: string): Promise<void> =>
-  loggedInvoke<void>('pg_sync_start_scoped', { sessionToken });
+/** Start the background PG sync daemon (scoped — ADR #7). Desktop-only. */
+export const pgSyncStartScoped = async (sessionToken: string): Promise<void> => {
+  await desktopCommands.pgSyncStartScoped(sessionToken);
+};
 
-/** Stop the background PG sync daemon (scoped — ADR #7; no-op when not running). */
-export const pgSyncStopScoped = (sessionToken: string): Promise<void> =>
-  loggedInvoke<void>('pg_sync_stop_scoped', { sessionToken });
+/** Stop the background PG sync daemon (scoped — ADR #7). Desktop-only. */
+export const pgSyncStopScoped = async (sessionToken: string): Promise<void> => {
+  await desktopCommands.pgSyncStopScoped(sessionToken);
+};
 
 /**
- * Arguments for a destructive snapshot pull.
+ * Arguments for a destructive snapshot pull (generated).
  *
  * SYNC-03: `confirmDestructive` must be `true` for the backend command
  * to proceed — it rejects any call without explicit user consent.
  */
-export interface SyncPullArgs {
-  confirmDestructive: boolean;
-}
+export type SyncPullArgs = GeneratedSyncPullArgs;
 
 /**
  * Pull data (products, tax rates, users) from the cloud server.
@@ -209,58 +197,41 @@ export interface SyncPullArgs {
  * confirmation dialog. (scoped — ADR #7)
  */
 export const syncPullScoped = (sessionToken: string, args: SyncPullArgs): Promise<PullResult> =>
-  loggedInvoke<PullResult>('sync_pull_scoped', { sessionToken, args });
+  desktopCommands.syncPullScoped(args, sessionToken);
 
 // ── Tenant plan (ADR sync-plan-gating) ─────────────────────────
 
-/** Result of reading the caller's own sync plan from the server. */
-export interface SyncPlanResult {
-  ok: boolean;
-  /** Effective plan: `free` | `pro` — present when the read succeeded. */
+/** Result of reading the caller's own sync plan from the server
+ *  (generated, plan narrowed). */
+export type SyncPlanResult = Omit<TenantPlanResult_Serialize, 'plan'> & {
   plan: 'free' | 'pro' | null;
-  status: string;
-}
+};
 
 /** Get sync plan (scoped — ADR #7). */
 export const getSyncPlanScoped = (sessionToken: string): Promise<SyncPlanResult> =>
-  loggedInvoke<SyncPlanResult>('get_sync_plan_scoped', { sessionToken });
+  desktopCommands.getSyncPlanScoped(sessionToken) as Promise<SyncPlanResult>;
 
 // ── Connection Test ──────────────────────────────────────────────
 
 /**
- * Result of pinging the cloud server's health endpoint.
- *
- * `auth` is the credential verdict the shell adds on top of reachability,
- * and it is optional on purpose: `/health` is PUBLIC, so `ok` alone means
- * only "a socket answered" and cannot say whether sync will actually run. A
- * shell that predates the field omits it entirely, and the hook treats that
- * as "not checked" rather than as success.
+ * Result of pinging the cloud server's health endpoint (generated).
+ * `auth` is optional on the wire (skip-serializing when no credential
+ * check was made): absence means "not checked", never success.
  */
-export interface PingResult {
-  ok: boolean;
-  status: string;
-  latencyMs: number | null;
-  auth?: SyncWireAuth;
-}
+export type PingResult = PingResult_Serialize;
 
 /** Test connectivity to the configured cloud server (H-6: URL always resolved from saved settings). */
-export const testSyncConnection = (): Promise<PingResult> =>
-  loggedInvoke<PingResult>('test_sync_connection');
+export const testSyncConnection = (): Promise<PingResult> => desktopCommands.testSyncConnection();
 
 /** Test connectivity (scoped — ADR #7). */
 export const testSyncConnectionScoped = (sessionToken: string): Promise<PingResult> =>
-  loggedInvoke<PingResult>('test_sync_connection_scoped', { sessionToken });
+  desktopCommands.testSyncConnectionScoped(sessionToken);
 
 // ── Token Request ────────────────────────────────────────────────
 
-/** Result of requesting a new JWT API token from the cloud server. */
-export interface TokenResult {
-  ok: boolean;
-  token: string | null;
-  status: string;
-  expiresAt: string | null;
-}
+/** Result of requesting a new JWT API token from the cloud server (generated). */
+export type TokenResult = TokenResult_Serialize;
 
 /** Request a new JWT token (scoped — ADR #7). */
 export const requestSyncTokenScoped = (sessionToken: string): Promise<TokenResult> =>
-  loggedInvoke<TokenResult>('request_sync_token_scoped', { sessionToken });
+  desktopCommands.requestSyncTokenScoped(sessionToken);

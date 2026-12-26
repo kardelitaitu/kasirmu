@@ -1051,3 +1051,383 @@ async fn slice11_global_report_doors_empty_and_validation() {
         );
     }
 }
+
+// ── Slice 24c: report fault doors ────────────────────────────────────
+//
+// The slice-23 measurement left 31 lines of reports.rs uncovered: the
+// `opening store db` arm of resolve_report_scope, the `store db lock`
+// arm of every one of the 25 scoped doors, and the query-error closing
+// lines of the five doors whose `Ok(...?)` spans multiple lines (menu
+// engineering, sale-line margins, category trend, and both low-stock
+// variants). The sweeps below drive every scoped door through each
+// fault — poisoned lock, unsafe store id, broken store tables — plus
+// the global doors through a broken global DB and every date-bounded
+// door through a malformed bound, so a door that swallowed a fault as
+// an empty report (or misreported it as a denial) fails here.
+
+/// Every scoped report door with valid arguments, normalised to
+/// `Result<(), BridgeError>` so one assertion shape covers all 25.
+/// The custom builder rides the export token; the rest ride view.
+async fn s24c_all_scoped_doors(
+    app: &TestBridge,
+    view: &str,
+    export: &str,
+    start: &str,
+    end: &str,
+) -> Vec<(&'static str, Result<(), BridgeError>)> {
+    let ctx = app.ctx();
+    vec![
+        (
+            "menu_engineering",
+            get_menu_engineering_scoped(&ctx, view, start, end)
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "sale_line_margins",
+            get_sale_line_margins_scoped(&ctx, view, "sale-1")
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "daily_revenue",
+            get_daily_revenue_scoped(&ctx, view, start, end)
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "weekly_revenue",
+            get_weekly_revenue_scoped(&ctx, view, start, end)
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "monthly_revenue",
+            get_monthly_revenue_scoped(&ctx, view, start, end)
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "top_products",
+            get_top_products_scoped(&ctx, view, start, end, 10, "revenue")
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "category_popularity",
+            get_category_popularity_scoped(&ctx, view, 3)
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "category_trend",
+            get_category_popularity_trend_scoped(&ctx, view, start, end, "daily", 3)
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "category_forecast",
+            get_category_forecast_scoped(&ctx, view, start, end, "daily", 3)
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "hourly_heatmap",
+            get_hourly_heatmap_scoped(&ctx, view, start, end)
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "low_stock",
+            get_low_stock_alerts_scoped(&ctx, view, 5).await.map(|_| ()),
+        ),
+        (
+            "category_breakdown",
+            get_category_breakdown_scoped(&ctx, view, start, end)
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "payment_breakdown",
+            get_payment_method_breakdown_scoped(&ctx, view, start, end)
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "piutang_collections",
+            get_piutang_collections_scoped(&ctx, view, start, end)
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "voided_summary",
+            get_voided_sales_summary_scoped(&ctx, view, start, end)
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "voided_items",
+            get_voided_items_scoped(&ctx, view, start, end, 10)
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "basket_size",
+            get_basket_size_scoped(&ctx, view, start, end)
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "basket_trend",
+            get_basket_size_trend_scoped(&ctx, view, start, end)
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "customer_split",
+            get_customer_split_scoped(&ctx, view, start, end)
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "discounts_summary",
+            get_discounts_summary_scoped(&ctx, view, start, end)
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "inventory_turnover",
+            get_inventory_turnover_scoped(&ctx, view, start, end, "")
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "inventory_trend",
+            get_inventory_trend_scoped(&ctx, view, start, end)
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "table_turnover",
+            get_table_turnover_scoped(&ctx, view, start, end)
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "hourly_occupancy",
+            get_hourly_occupancy_scoped(&ctx, view, start, end)
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "custom_report",
+            build_custom_report_scoped(&ctx, export, slice11_custom_request())
+                .await
+                .map(|_| ()),
+        ),
+    ]
+}
+
+/// The eight deprecated global-DB doors, same normalisation.
+async fn s24c_all_global_doors(
+    app: &TestBridge,
+    start: &str,
+    end: &str,
+) -> Vec<(&'static str, Result<(), BridgeError>)> {
+    let ctx = app.ctx();
+    vec![
+        (
+            "menu_engineering",
+            get_menu_engineering(&ctx, start, end).await.map(|_| ()),
+        ),
+        (
+            "daily_revenue",
+            get_daily_revenue(&ctx, start, end).await.map(|_| ()),
+        ),
+        (
+            "weekly_revenue",
+            get_weekly_revenue(&ctx, start, end).await.map(|_| ()),
+        ),
+        (
+            "monthly_revenue",
+            get_monthly_revenue(&ctx, start, end).await.map(|_| ()),
+        ),
+        (
+            "top_products",
+            get_top_products(&ctx, start, end, 10, "revenue")
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "hourly_heatmap",
+            get_hourly_heatmap(&ctx, start, end).await.map(|_| ()),
+        ),
+        ("low_stock", get_low_stock_alerts(&ctx, 5).await.map(|_| ())),
+        (
+            "category_breakdown",
+            get_category_breakdown(&ctx, start, end).await.map(|_| ()),
+        ),
+    ]
+}
+
+/// Drop every table any report query reads, so each door's query faults
+/// instead of answering. `locations` stays: the timezone resolver reads
+/// it and deliberately falls back to UTC, which must not mask the fault
+/// under test.
+fn s24c_break_report_tables(conn: &rusqlite::Connection) {
+    conn.execute_batch(
+        "PRAGMA foreign_keys = OFF;
+         DROP TABLE IF EXISTS sales;
+         DROP TABLE IF EXISTS sale_lines;
+         DROP TABLE IF EXISTS products;
+         DROP TABLE IF EXISTS categories;
+         DROP TABLE IF EXISTS stock_summary;
+         DROP TABLE IF EXISTS stock_thresholds;
+         DROP TABLE IF EXISTS kds_orders;
+         DROP TABLE IF EXISTS receivable_payments;
+         DROP TABLE IF EXISTS product_activity;",
+    )
+    .unwrap();
+}
+
+#[tokio::test]
+async fn s24c_poisoned_store_lock_is_internal_for_every_scoped_door() {
+    // A poisoned store connection is a fault (Internal naming the
+    // lock), never a permission/session refusal and never an empty
+    // report a dashboard would read as a quiet day, on every door.
+    let app = TestBridge::new();
+    let view = app.token_granting(permissions::REPORTS_VIEW).await;
+    let export = app.token_granting(permissions::REPORTS_EXPORT).await;
+    // Control: the same setup answers before the poison.
+    assert!(
+        get_daily_revenue_scoped(&app.ctx(), &view, "2026-01-01", "2026-01-31")
+            .await
+            .is_ok()
+    );
+    let store_conn = app.db_manager().open_store("store-pin").unwrap();
+    let poisoner = std::thread::spawn(move || {
+        let _guard = store_conn.lock().unwrap();
+        panic!("poison the store lock for the test");
+    });
+    assert!(poisoner.join().is_err());
+
+    let doors = s24c_all_scoped_doors(&app, &view, &export, "2026-01-01", "2026-01-31").await;
+    assert_eq!(doors.len(), 25, "every scoped report door is swept");
+    for (door, result) in doors {
+        assert!(
+            matches!(&result, Err(BridgeError::Internal(msg))
+                if msg.contains("store db lock")),
+            "{door} with a poisoned store lock must refuse Internal: {result:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn s24c_unsafe_store_id_is_internal_for_every_scoped_door() {
+    // A session store id that would escape the data directory refuses
+    // as Internal at the scope resolver — never a file created outside
+    // it, never misreported as a denial — on every door, including the
+    // export-gated custom builder (the owner role grants both).
+    let conn = crate::testing::temp_conn();
+    seed_owner(&conn);
+    let app = scoped_state(conn, "tok", "user-owner", "role-owner", "../s24c-escape");
+    let doors = s24c_all_scoped_doors(&app, "tok", "tok", "2026-01-01", "2026-01-31").await;
+    assert_eq!(doors.len(), 25, "every scoped report door is swept");
+    for (door, result) in doors {
+        assert!(
+            matches!(&result, Err(BridgeError::Internal(msg))
+                if msg.contains("opening store db")),
+            "{door} with an unsafe store id must refuse Internal: {result:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn s24c_broken_store_tables_refuse_not_empty_for_every_scoped_door() {
+    // With the report tables gone, every scoped door faults as a Core
+    // (Db) error. An Ok(empty) here would present a broken store DB as
+    // a period with no trade.
+    let app = TestBridge::new();
+    let view = app.token_granting(permissions::REPORTS_VIEW).await;
+    let export = app.token_granting(permissions::REPORTS_EXPORT).await;
+    {
+        let store_conn = app.db_manager().open_store("store-pin").unwrap();
+        let db = store_conn.lock().unwrap();
+        s24c_break_report_tables(&db);
+    }
+    let doors = s24c_all_scoped_doors(&app, &view, &export, "2026-01-01", "2026-01-31").await;
+    assert_eq!(doors.len(), 25, "every scoped report door is swept");
+    for (door, result) in doors {
+        assert!(
+            matches!(&result, Err(BridgeError::Core { .. })),
+            "{door} over broken store tables must fault as Core: {result:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn s24c_broken_global_tables_refuse_not_empty_for_every_global_door() {
+    // The deprecated global-DB variants share the contract: a broken
+    // global DB faults, it does not report an empty period.
+    let conn = crate::testing::temp_conn();
+    s24c_break_report_tables(&conn);
+    let app = TestBridge::new().with_conn(conn);
+    let doors = s24c_all_global_doors(&app, "2026-01-01", "2026-01-31").await;
+    assert_eq!(doors.len(), 8, "every global report door is swept");
+    for (door, result) in doors {
+        assert!(
+            matches!(&result, Err(BridgeError::Core { .. })),
+            "global {door} over broken tables must fault as Core: {result:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn s24c_malformed_date_bound_refuses_every_date_door_and_only_those() {
+    // Slice 11 pinned the malformed-bound refusal on three doors; the
+    // contract is suite-wide. Every date-bounded scoped door refuses a
+    // malformed start AND a malformed end (never an empty period), and
+    // the four doors that take no date bound still answer, so the
+    // refusal is the bound check and not a broken setup.
+    let app = TestBridge::new();
+    let view = app.token_granting(permissions::REPORTS_VIEW).await;
+    let export = app.token_granting(permissions::REPORTS_EXPORT).await;
+    let dateless = [
+        "sale_line_margins",
+        "category_popularity",
+        "low_stock",
+        "custom_report",
+    ];
+    for (start, end) in [("2026-13-01", "2026-01-31"), ("2026-01-01", "2026-01-32")] {
+        for (door, result) in s24c_all_scoped_doors(&app, &view, &export, start, end).await {
+            if dateless.contains(&door) {
+                assert!(
+                    result.is_ok(),
+                    "{door} takes no date bound and must answer: {result:?}"
+                );
+            } else {
+                assert!(
+                    matches!(
+                        &result,
+                        Err(BridgeError::Core { .. } | BridgeError::Invalid(_))
+                    ),
+                    "{door} with bound {start}..{end} must refuse on the bound: {result:?}"
+                );
+            }
+        }
+    }
+    // The global variants refuse the same bound; low-stock is dateless.
+    for (door, result) in s24c_all_global_doors(&app, "2026-13-01", "2026-01-31").await {
+        if door == "low_stock" {
+            assert!(result.is_ok(), "global low_stock is dateless: {result:?}");
+        } else {
+            assert!(
+                matches!(
+                    &result,
+                    Err(BridgeError::Core { .. } | BridgeError::Invalid(_))
+                ),
+                "global {door} with a malformed bound must refuse: {result:?}"
+            );
+        }
+    }
+}

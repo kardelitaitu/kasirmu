@@ -95,7 +95,10 @@ async fn tauri_save_topology_persists_and_load_returns_it() {
     let data = loaded.unwrap();
     assert_eq!(data["nodes"].as_array().unwrap().len(), 1);
     assert_eq!(data["nodes"][0]["id"], "n1");
-    assert!(data["wires"].as_array().unwrap().is_empty());
+    assert_eq!(
+        data["wires"].as_array().unwrap().as_slice(),
+        [] as [std::string::String; 0]
+    );
 }
 
 #[tokio::test]
@@ -761,7 +764,7 @@ fn save_accepts_empty_node_id_when_unique() {
     save_topology_data(&conn, vec![n], vec![]).unwrap();
     let loaded = load_topology_data(&conn).unwrap().unwrap();
     assert_eq!(loaded.nodes.len(), 1);
-    assert!(loaded.nodes[0].id.is_empty());
+    assert_eq!(loaded.nodes[0].id, "");
 }
 
 // ── Save is idempotent: identical data saves twice without drift ───
@@ -840,9 +843,9 @@ fn large_valid_graph_with_wires_passes_validation() {
     assert_eq!(loaded.nodes.len(), 200);
     assert_eq!(loaded.wires.len(), 199);
     // Chain integrity: wire i connects n-i → n-(i+1).
-    for i in 0..199 {
-        assert_eq!(loaded.wires[i].from_node_id, format!("n-{i}"));
-        assert_eq!(loaded.wires[i].to_node_id, format!("n-{}", i + 1));
+    for (i, wire) in loaded.wires.iter().enumerate() {
+        assert_eq!(wire.from_node_id, format!("n-{i}"));
+        assert_eq!(wire.to_node_id, format!("n-{}", i + 1));
     }
 }
 

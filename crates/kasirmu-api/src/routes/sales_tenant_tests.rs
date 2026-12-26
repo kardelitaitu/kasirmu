@@ -14,7 +14,7 @@
 //! token could read and transition ANY tenant's sale. Both arms shared one
 //! shape: the POSTGRES twin of each rarely had the right shape already (every
 //! `crate::pg::*` call on this surface passes `tenant_id`); only the sqlite arm
-//! — the arm `AppState::test` selects, and the arm `apps/cloud-server/src/main.rs:354`
+//! — the arm `AppState::test` selects, and the arm `apps/cloud-server/src/main.rs:337`
 //! SELECTS for a cloud server running on the SQLite backend — dropped it.
 //!
 //! WHICH CONFIG THIS IS, AND WHICH IT IS NOT. This file is the "can tenant B
@@ -230,7 +230,7 @@ async fn a_sale_booked_by_a_scoped_token_is_stored_under_that_tenant() {
     let ctx = ctx();
     let (status, id) = sale(&ctx.app, TENANT_A, "write-1", "COFFEE", 350).await;
     assert_eq!(status, StatusCode::CREATED);
-    assert!(!id.is_empty());
+    assert_ne!(id, "");
 
     let db = ctx.db.lock().await;
     let header: String = db

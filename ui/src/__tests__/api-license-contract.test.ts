@@ -30,9 +30,9 @@ import {
   getMachineId,
   getHardwareFingerprint,
   activateLicense,
-  renewLicense,
-  pauseSubscription,
-  resumeSubscription,
+  renewLicenseScoped,
+  pauseSubscriptionScoped,
+  resumeSubscriptionScoped,
   testAuthConnection,
 } from '@/api/license';
 
@@ -119,22 +119,22 @@ describe('license.ts IPC contract', () => {
     });
   });
 
-  it('renewLicense → renew_license with newKey', async () => {
+  it('renewLicenseScoped → renew_license_scoped with sessionToken + newKey', async () => {
     mockInvoke.mockResolvedValue(true);
-    await renewLicense('NEW-KEY-456');
-    expect(mockInvoke).toHaveBeenCalledWith('renew_license', { newKey: 'NEW-KEY-456' });
+    await renewLicenseScoped('tok_lic', 'NEW-KEY-456');
+    expect(mockInvoke).toHaveBeenCalledWith('renew_license_scoped', { sessionToken: 'tok_lic', newKey: 'NEW-KEY-456' });
   });
 
-  it('pauseSubscription → pause_subscription with pauseMonths', async () => {
+  it('pauseSubscriptionScoped → pause_subscription_scoped with sessionToken + pauseMonths', async () => {
     mockInvoke.mockResolvedValue({ status: 'paused', tierKey: 'pro', pausedAt: null, pausedUntil: null });
-    await pauseSubscription(2);
-    expect(mockInvoke).toHaveBeenCalledWith('pause_subscription', { pauseMonths: 2 });
+    await pauseSubscriptionScoped('tok_lic', 2);
+    expect(mockInvoke).toHaveBeenCalledWith('pause_subscription_scoped', { sessionToken: 'tok_lic', pauseMonths: 2 });
   });
 
-  it('resumeSubscription → resume_subscription (no args)', async () => {
+  it('resumeSubscriptionScoped → resume_subscription_scoped with sessionToken', async () => {
     mockInvoke.mockResolvedValue({ status: 'active', tierKey: 'pro', pausedAt: null, pausedUntil: null });
-    await resumeSubscription();
-    expect(mockInvoke).toHaveBeenCalledWith('resume_subscription', undefined);
+    await resumeSubscriptionScoped('tok_lic');
+    expect(mockInvoke).toHaveBeenCalledWith('resume_subscription_scoped', { sessionToken: 'tok_lic' });
   });
 
   it('testAuthConnection → test_auth_connection (no args)', async () => {

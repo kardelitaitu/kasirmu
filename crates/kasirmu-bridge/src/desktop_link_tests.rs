@@ -4,6 +4,9 @@ use super::*;
 use std::io::{Read, Write};
 use std::net::TcpStream;
 
+/// The state every test flow expects the server to echo back.
+const EXPECTED_STATE: &str = "expected-state-value";
+
 /// Sends one request to the listener and returns the raw response.
 fn send(port: u16, target: &str) -> String {
     let mut stream = TcpStream::connect(("127.0.0.1", port)).expect("connect");
@@ -19,15 +22,15 @@ fn send(port: u16, target: &str) -> String {
 fn parse_callback_target_reads_the_code_and_the_reason() {
     let cases: Vec<(&str, Option<LinkCallback>)> = vec![
         (
-            "GET /?link_code=abc123 HTTP/1.1",
+            "GET /?link_code=abc123&state=expected-state-value HTTP/1.1",
             Some(LinkCallback::Code("abc123".into())),
         ),
         (
-            "GET /?link_error=access_denied HTTP/1.1",
+            "GET /?link_error=access_denied&state=expected-state-value HTTP/1.1",
             Some(LinkCallback::Error("access_denied".into())),
         ),
         (
-            "GET /cb?link_code=zzz&extra=1 HTTP/1.1",
+            "GET /cb?link_code=zzz&extra=1&state=expected-state-value HTTP/1.1",
             Some(LinkCallback::Code("zzz".into())),
         ),
         ("GET / HTTP/1.1", None),
@@ -37,7 +40,11 @@ fn parse_callback_target_reads_the_code_and_the_reason() {
         ("", None),
     ];
     for (line, want) in cases {
-        assert_eq!(parse_callback_target(line), want, "for {line:?}");
+        assert_eq!(
+            parse_callback_target(line, EXPECTED_STATE),
+            want,
+            "for {line:?}"
+        );
     }
 }
 
@@ -46,15 +53,24 @@ fn parse_prefers_the_code_and_decodes_components() {
     // A code wins: if the server handed one over, the flow succeeded even if a reason
     // tag rode along.
     assert_eq!(
-        parse_callback_target("GET /?link_error=busy&link_code=abc HTTP/1.1"),
+        parse_callback_target(
+            "GET /?link_error=busy&link_code=abc&state=expected-state-value HTTP/1.1",
+            EXPECTED_STATE,
+        ),
         Some(LinkCallback::Code("abc".into()))
     );
     assert_eq!(
-        parse_callback_target("GET /?link_error=invalid+token HTTP/1.1"),
+        parse_callback_target(
+            "GET /?link_error=invalid+token&state=expected-state-value HTTP/1.1",
+            EXPECTED_STATE,
+        ),
         Some(LinkCallback::Error("invalid token".into()))
     );
     assert_eq!(
-        parse_callback_target("GET /?link_code=a%2Bb HTTP/1.1"),
+        parse_callback_target(
+            "GET /?link_code=a%2Bb&state=expected-state-value HTTP/1.1",
+            EXPECTED_STATE,
+        ),
         Some(LinkCallback::Code("a+b".into()))
     );
 }
@@ -70,7 +86,7 @@ fn decode_component_handles_escapes_and_never_panics() {
 
 #[test]
 fn bind_hands_out_a_loopback_uri_with_a_port() {
-    let listener = LoopbackListener::bind().expect("bind");
+    let listener = LoopbackListener::bind(EXPECTED_STATE).expect("bind");
     let uri = listener.redirect_uri();
     assert!(
         uri.starts_with("http://127.0.0.1:"),
@@ -81,9 +97,10 @@ fn bind_hands_out_a_loopback_uri_with_a_port() {
 
 #[test]
 fn wait_for_callback_returns_the_code_and_answers_the_browser() {
-    let listener = LoopbackListener::bind().expect("bind");
+    let listener = LoopbackListener::bind(EXPECTED_STATE).expect("bind");
     let port = listener.port();
-    let client = std::thread::spawn(move || send(port, "/?link_code=abc123"));
+    let client =
+        std::thread::spawn(move || send(port, "/?link_code=abc123&state=expected-state-value"));
 
     let outcome = listener
         .wait_for_callback(Duration::from_secs(5))
@@ -106,9 +123,10 @@ fn the_default_page_offers_no_navigation() {
     // The desktop shell registers no URL scheme, so a link or a meta refresh aimed at one is a
     // browser error page, not a handoff — this is the "Safari cannot open the page because the
     // address is invalid" bug, pinned from the served side.
-    let listener = LoopbackListener::bind().expect("bind");
+    let listener = LoopbackListener::bind(EXPECTED_STATE).expect("bind");
     let port = listener.port();
-    let client = std::thread::spawn(move || send(port, "/?link_code=abc123"));
+    let client =
+        std::thread::spawn(move || send(port, "/?link_code=abc123&state=expected-state-value"));
 
     listener
         .wait_for_callback(Duration::from_secs(5))
@@ -123,11 +141,14 @@ fn the_default_page_offers_no_navigation() {
 
 #[test]
 fn a_deep_link_handoff_puts_the_return_button_on_the_page() {
-    let listener =
-        LoopbackListener::bind_with_handoff(BrowserHandoff::DeepLink("kasirmu://return"))
-            .expect("bind");
+    let listener = LoopbackListener::bind_with_handoff(
+        BrowserHandoff::DeepLink("kasirmu://return"),
+        EXPECTED_STATE,
+    )
+    .expect("bind");
     let port = listener.port();
-    let client = std::thread::spawn(move || send(port, "/?link_code=abc123"));
+    let client =
+        std::thread::spawn(move || send(port, "/?link_code=abc123&state=expected-state-value"));
 
     listener
         .wait_for_callback(Duration::from_secs(5))
@@ -145,9 +166,14 @@ fn a_refused_flow_is_described_on_the_page() {
     // "You can close this window and return to the app" is a claim about the outcome. On a
     // refused link the app says the sign-in did not go through, so the tab must not say the
     // opposite — the admin address is the case the merchant actually hit.
-    let listener = LoopbackListener::bind().expect("bind");
+    let listener = LoopbackListener::bind(EXPECTED_STATE).expect("bind");
     let port = listener.port();
-    let client = std::thread::spawn(move || send(port, "/?link_error=refused_reserved"));
+    let client = std::thread::spawn(move || {
+        send(
+            port,
+            "/?link_error=refused_reserved&state=expected-state-value",
+        )
+    });
 
     let outcome = listener
         .wait_for_callback(Duration::from_secs(5))
@@ -163,9 +189,14 @@ fn a_refused_flow_is_described_on_the_page() {
 
 #[test]
 fn an_unknown_reason_gets_a_generic_sentence_and_never_the_token() {
-    let listener = LoopbackListener::bind().expect("bind");
+    let listener = LoopbackListener::bind(EXPECTED_STATE).expect("bind");
     let port = listener.port();
-    let client = std::thread::spawn(move || send(port, "/?link_error=totally_made_up_reason"));
+    let client = std::thread::spawn(move || {
+        send(
+            port,
+            "/?link_error=totally_made_up_reason&state=expected-state-value",
+        )
+    });
 
     listener
         .wait_for_callback(Duration::from_secs(5))
@@ -181,12 +212,12 @@ fn an_unknown_reason_gets_a_generic_sentence_and_never_the_token() {
 fn a_favicon_request_does_not_end_the_wait() {
     // Browsers ask for /favicon.ico right after the redirect. Consuming the one-shot
     // accept on that request would strand the user at a blank page.
-    let listener = LoopbackListener::bind().expect("bind");
+    let listener = LoopbackListener::bind(EXPECTED_STATE).expect("bind");
     let port = listener.port();
     let client = std::thread::spawn(move || {
         let icon = send(port, "/favicon.ico");
         std::thread::sleep(Duration::from_millis(80));
-        let real = send(port, "/?link_code=late");
+        let real = send(port, "/?link_code=late&state=expected-state-value");
         (icon, real)
     });
 
@@ -202,7 +233,7 @@ fn a_favicon_request_does_not_end_the_wait() {
 
 #[test]
 fn wait_for_callback_gives_up_at_the_deadline() {
-    let listener = LoopbackListener::bind().expect("bind");
+    let listener = LoopbackListener::bind(EXPECTED_STATE).expect("bind");
     let started = Instant::now();
     let outcome = listener.wait_for_callback(Duration::from_millis(120));
     assert!(
@@ -219,10 +250,14 @@ fn wait_for_callback_gives_up_at_the_deadline() {
 fn the_relay_page_never_reflects_the_query() {
     // Anything can navigate the user's browser to the loopback port; reflecting the query
     // would be script injection into a page they are looking at.
-    let listener = LoopbackListener::bind().expect("bind");
+    let listener = LoopbackListener::bind(EXPECTED_STATE).expect("bind");
     let port = listener.port();
-    let client =
-        std::thread::spawn(move || send(port, "/?link_error=%3Cscript%3Ealert(1)%3C/script%3E"));
+    let client = std::thread::spawn(move || {
+        send(
+            port,
+            "/?link_error=%3Cscript%3Ealert(1)%3C/script%3E&state=expected-state-value",
+        )
+    });
 
     let outcome = listener
         .wait_for_callback(Duration::from_secs(5))
@@ -330,7 +365,18 @@ fn fake_browser(url: &str, target: &str) {
         .collect::<String>()
         .parse()
         .expect("port");
-    let target = target.to_string();
+    // The real server echoes the flow state on the loopback redirect; the
+    // stub put it in the consent URL, so carry it onto the callback.
+    let target = match url.split("state=").nth(1) {
+        Some(rest) => {
+            let state: String = rest
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+                .collect();
+            format!("{target}&state={state}")
+        }
+        None => target.to_string(),
+    };
     std::thread::spawn(move || send(port, &target));
 }
 
@@ -346,10 +392,11 @@ async fn link_device_walks_bind_start_redirect_consume() {
             if i == 0 {
                 // Echo the caller's own redirect_uri, exactly as the real server does.
                 let redirect = field(request, "redirect_uri");
+                let state = field(request, "state");
                 (
                     ok_status(),
                     format!(
-                        "{{\"authorizeUrl\":\"https://accounts.google.com/auth?redirect_uri={redirect}\"}}"
+                        "{{\"authorizeUrl\":\"https://accounts.google.com/auth?redirect_uri={redirect}&state={state}\"}}"
                     ),
                 )
             } else {
@@ -412,10 +459,11 @@ async fn link_device_reports_a_refused_flow_as_invalid() {
         1,
         Box::new(|_, request| {
             let redirect = field(request, "redirect_uri");
+            let state = field(request, "state");
             (
                 ok_status(),
                 format!(
-                    "{{\"authorizeUrl\":\"https://accounts.google.com/auth?redirect_uri={redirect}\"}}"
+                    "{{\"authorizeUrl\":\"https://accounts.google.com/auth?redirect_uri={redirect}&state={state}\"}}"
                 ),
             )
         }),
@@ -536,18 +584,49 @@ fn slice14_failure_sentences_cover_every_reason_token() {
 
 #[test]
 fn slice14_parse_callback_target_edges() {
-    assert_eq!(parse_callback_target(""), None);
-    assert_eq!(parse_callback_target("GET /favicon.ico HTTP/1.1"), None);
-    assert_eq!(parse_callback_target("GET /?link_code= HTTP/1.1"), None);
-    assert_eq!(parse_callback_target("GET /?link_error= HTTP/1.1"), None);
+    assert_eq!(parse_callback_target("", EXPECTED_STATE), None);
     assert_eq!(
-        parse_callback_target("GET /?other=1&link_error=busy HTTP/1.1"),
+        parse_callback_target("GET /favicon.ico HTTP/1.1", EXPECTED_STATE),
+        None
+    );
+    assert_eq!(
+        parse_callback_target("GET /?link_code= HTTP/1.1", EXPECTED_STATE),
+        None
+    );
+    assert_eq!(
+        parse_callback_target("GET /?link_error= HTTP/1.1", EXPECTED_STATE),
+        None
+    );
+    assert_eq!(
+        parse_callback_target(
+            "GET /?other=1&link_error=busy&state=expected-state-value HTTP/1.1",
+            EXPECTED_STATE,
+        ),
         Some(LinkCallback::Error("busy".into()))
     );
     assert_eq!(
-        parse_callback_target("GET /?link_error=busy&link_code=abc HTTP/1.1"),
+        parse_callback_target(
+            "GET /?link_error=busy&link_code=abc&state=expected-state-value HTTP/1.1",
+            EXPECTED_STATE,
+        ),
         Some(LinkCallback::Code("abc".into()))
     );
+    // A code or reason without this flow's state is an injection, not a
+    // callback: foreign, missing and duplicated states all refuse.
+    for line in [
+        "GET /?link_code=abc&state=foreign-state-value HTTP/1.1",
+        "GET /?link_error=busy&state=foreign-state-value HTTP/1.1",
+        "GET /?link_code=abc HTTP/1.1",
+        "GET /?link_error=busy HTTP/1.1",
+        "GET /?link_code=abc&state=expected-state-value&state=expected-state-value HTTP/1.1",
+        "GET /?link_code=abc&state=expected-state-value&state=foreign-state-value HTTP/1.1",
+    ] {
+        assert_eq!(
+            parse_callback_target(line, EXPECTED_STATE),
+            None,
+            "for {line:?}"
+        );
+    }
     assert_eq!(decode_component("%zz%2"), "%zz%2");
     assert_eq!(decode_component("a+b%20c"), "a b c");
 }
@@ -575,4 +654,538 @@ async fn slice14_link_device_start_failure_never_opens_browser() {
     .await;
     assert!(result.is_err());
     assert!(!opened.load(Ordering::SeqCst));
+}
+
+#[test]
+fn a_slow_partial_request_does_not_starve_the_real_callback() {
+    // Slowloris on the loopback door: one local connection that sends half a
+    // request line and then goes silent must not hold the one-shot wait
+    // hostage past its deadline, and must not delay the browser's real
+    // redirect arriving behind it.
+    let listener = LoopbackListener::bind(EXPECTED_STATE).expect("bind");
+    let port = listener.port();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let waiter = std::thread::spawn(move || {
+        let _ = tx.send(listener.wait_for_callback(Duration::from_secs(10)));
+    });
+    let mut slow = TcpStream::connect(("127.0.0.1", port)).expect("slow connect");
+    slow.write_all(b"GET /?link_code=partial")
+        .expect("slow write");
+    std::thread::sleep(Duration::from_millis(150));
+    let browser =
+        std::thread::spawn(move || send(port, "/?link_code=real&state=expected-state-value"));
+    let outcome = rx.recv_timeout(Duration::from_secs(3));
+    // Cleanup either way so a failing (serial) implementation unblocks.
+    drop(slow);
+    let outcome = match outcome {
+        Ok(outcome) => outcome,
+        Err(e) => {
+            let _ = rx.recv_timeout(Duration::from_secs(3));
+            let _ = waiter.join();
+            let _ = browser.join();
+            panic!("real callback starved behind a slow partial request: {e}");
+        }
+    };
+    assert_eq!(
+        outcome.expect("callback"),
+        LinkCallback::Code("real".into())
+    );
+    let _ = waiter.join();
+    let response = browser.join().expect("browser thread");
+    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+}
+
+#[test]
+fn an_over_long_request_line_is_refused_without_a_newline() {
+    // The request line must be capped: a peer streaming bytes with no
+    // newline must be cut off (response or close) once past the cap, not
+    // buffered without bound while the wait's deadline is ignored.
+    let listener = LoopbackListener::bind(EXPECTED_STATE).expect("bind");
+    let port = listener.port();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let waiter = std::thread::spawn(move || {
+        let _ = tx.send(listener.wait_for_callback(Duration::from_secs(10)));
+    });
+    let mut flood = TcpStream::connect(("127.0.0.1", port)).expect("flood connect");
+    flood
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .expect("read timeout");
+    let chunk = vec![b'x'; 64 * 1024];
+    let _ = flood.write_all(&chunk);
+    let mut buf = [0u8; 512];
+    let refused = match flood.read(&mut buf) {
+        Ok(0) => true,
+        Ok(n) => String::from_utf8_lossy(&buf[..n]).starts_with("HTTP/1.1 4"),
+        Err(_) => false,
+    };
+    drop(flood);
+    if !refused {
+        // Unblock a serial implementation, then report the failure.
+        let _ = send(port, "/?link_code=cleanup&state=expected-state-value");
+        let _ = rx.recv_timeout(Duration::from_secs(3));
+        let _ = waiter.join();
+        panic!("over-long request line was buffered instead of refused");
+    }
+    // The wait survives the refused connection and still takes the callback.
+    let browser = std::thread::spawn(move || {
+        send(port, "/?link_code=after-flood&state=expected-state-value")
+    });
+    let outcome = rx
+        .recv_timeout(Duration::from_secs(3))
+        .expect("wait must survive a refused connection")
+        .expect("callback");
+    assert_eq!(outcome, LinkCallback::Code("after-flood".into()));
+    let _ = waiter.join();
+    let _ = browser.join();
+}
+
+#[test]
+fn a_foreign_state_callback_does_not_end_the_wait() {
+    // Any local process can find the ephemeral port and inject a callback.
+    // Only the licence server knows this flow's state, so a code/error
+    // carrying a foreign (or missing) state must be refused and the wait
+    // must continue until the genuine redirect arrives.
+    let listener = LoopbackListener::bind(EXPECTED_STATE).expect("bind");
+    let port = listener.port();
+    let client = std::thread::spawn(move || {
+        let foreign_error = send(port, "/?link_error=access_denied&state=foreign-state-value");
+        let foreign_code = send(port, "/?link_code=stolen&state=foreign-state-value");
+        let missing = send(port, "/?link_code=stolen");
+        std::thread::sleep(Duration::from_millis(80));
+        let real = send(port, "/?link_code=real-code&state=expected-state-value");
+        (foreign_error, foreign_code, missing, real)
+    });
+
+    let outcome = listener
+        .wait_for_callback(Duration::from_secs(5))
+        .expect("callback");
+    let (foreign_error, foreign_code, missing, real) = client.join().expect("client thread");
+
+    assert_eq!(outcome, LinkCallback::Code("real-code".into()));
+    assert!(foreign_error.starts_with("HTTP/1.1 404"), "{foreign_error}");
+    assert!(foreign_code.starts_with("HTTP/1.1 404"), "{foreign_code}");
+    assert!(missing.starts_with("HTTP/1.1 404"), "{missing}");
+    assert!(real.starts_with("HTTP/1.1 200"), "{real}");
+}
+
+// ── Slice 22d: desktop-link doors ───────────────────────────────────
+
+/// The start leg of a stub licence server: echo redirect + state, as the
+/// real server does, so `fake_browser` can complete the callback.
+fn s22d_start_response(request: &str) -> (String, String) {
+    let redirect = field(request, "redirect_uri");
+    let state = field(request, "state");
+    (
+        ok_status(),
+        format!(
+            "{{\"authorizeUrl\":\"https://accounts.google.com/auth?redirect_uri={redirect}&state={state}\"}}"
+        ),
+    )
+}
+
+fn s22d_account_body() -> String {
+    r#"{"tenantId":"t-1","provider":"google","email":"owner@example.com"}"#.to_string()
+}
+
+#[test]
+fn slice22d_bind_refuses_empty_state_and_uri_port_agree() {
+    // The state is the only thing separating the licence server's
+    // redirect from any local process that finds the port. An empty
+    // expected state is no state at all — `state=` would match it — so
+    // the constructor must refuse it rather than bind an open door.
+    assert!(
+        matches!(LoopbackListener::bind(""), Err(BridgeError::Invalid(_))),
+        "an empty expected state must refuse to bind"
+    );
+    assert!(matches!(
+        LoopbackListener::bind_with_handoff(BrowserHandoff::CloseWindow, ""),
+        Err(BridgeError::Invalid(_))
+    ));
+    let listener = LoopbackListener::bind(EXPECTED_STATE).expect("bind");
+    assert_eq!(
+        listener.redirect_uri(),
+        format!("http://127.0.0.1:{}", listener.port()),
+        "the redirect URI must name the port actually bound"
+    );
+}
+
+#[tokio::test]
+async fn slice22d_consume_validation_is_not_retried() {
+    // A 400 from consume is the server saying the code is spent/expired:
+    // retrying cannot revive it, so exactly one consume request is made
+    // and the refusal surfaces as a validation, not a transport error.
+    let (stub, server) = stub_server(
+        2,
+        Box::new(|i, request| {
+            if i == 0 {
+                s22d_start_response(request)
+            } else {
+                (
+                    "HTTP/1.1 400 Bad Request".to_string(),
+                    "code spent".to_string(),
+                )
+            }
+        }),
+    );
+    let outcome = link_device(
+        &stub,
+        "key-abc",
+        "mach-1",
+        Duration::from_secs(5),
+        BrowserHandoff::CloseWindow,
+        |url: String| {
+            fake_browser(&url, "/?link_code=code-1");
+            async { Ok(()) }
+        },
+    )
+    .await;
+    let seen = server.join().expect("stub thread");
+    assert_eq!(seen.len(), 2, "start + exactly one consume, no retry");
+    match outcome {
+        Err(BridgeError::Core { sub_kind, message }) => {
+            assert!(matches!(sub_kind, kasirmu_core::CoreErrorKind::Validation));
+            assert!(message.contains("code spent"), "{message}");
+        }
+        other => panic!("a spent code must be a validation refusal, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn slice22d_consume_transient_failure_retries_then_succeeds() {
+    // A 500 is transport-shaped (on mobile, egress may still be frozen
+    // when the browser hands back): the flow retries and the second
+    // consume lands the account.
+    let (stub, server) = stub_server(
+        3,
+        Box::new(|i, request| match i {
+            0 => s22d_start_response(request),
+            1 => (
+                "HTTP/1.1 500 Internal Server Error".to_string(),
+                "boom".to_string(),
+            ),
+            _ => (ok_status(), s22d_account_body()),
+        }),
+    );
+    let account = link_device(
+        &stub,
+        "key-abc",
+        "mach-1",
+        Duration::from_secs(5),
+        BrowserHandoff::CloseWindow,
+        |url: String| {
+            fake_browser(&url, "/?link_code=code-1");
+            async { Ok(()) }
+        },
+    )
+    .await
+    .expect("a transient consume failure must be retried to success");
+    let seen = server.join().expect("stub thread");
+    assert_eq!(account.tenant_id, "t-1");
+    assert_eq!(seen.len(), 3, "start + failed consume + retried consume");
+    assert!(
+        seen[1].contains(r#""link_code":"code-1""#) && seen[2].contains(r#""link_code":"code-1""#),
+        "the same code is presented on the retry"
+    );
+}
+
+#[tokio::test]
+async fn slice22d_consume_exhausts_retries_and_reports_last_failure() {
+    // Persistent 500s: four consume attempts in total, then the last
+    // failure surfaces — the flow neither loops forever nor swallows it.
+    let (stub, server) = stub_server(
+        5,
+        Box::new(|i, request| {
+            if i == 0 {
+                s22d_start_response(request)
+            } else {
+                (
+                    "HTTP/1.1 500 Internal Server Error".to_string(),
+                    "boom".to_string(),
+                )
+            }
+        }),
+    );
+    let outcome = link_device(
+        &stub,
+        "key-abc",
+        "mach-1",
+        Duration::from_secs(5),
+        BrowserHandoff::CloseWindow,
+        |url: String| {
+            fake_browser(&url, "/?link_code=code-1");
+            async { Ok(()) }
+        },
+    )
+    .await;
+    let seen = server.join().expect("stub thread");
+    assert_eq!(seen.len(), 5, "start + four consume attempts");
+    match outcome {
+        Err(BridgeError::Core { sub_kind, message }) => {
+            assert!(matches!(sub_kind, kasirmu_core::CoreErrorKind::Internal));
+            assert!(message.contains("500"), "{message}");
+        }
+        other => panic!("exhausted retries must report the failure, got {other:?}"),
+    }
+}
+
+#[test]
+fn slice22d_capacity_cap_closes_excess_and_wait_survives() {
+    // Sixteen slow connections fill the serving cap; the next connection
+    // is closed unserved instead of growing threads without bound, and
+    // once the slow peers go away the genuine callback still lands.
+    let listener = LoopbackListener::bind(EXPECTED_STATE).expect("bind");
+    let port = listener.port();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let waiter = std::thread::spawn(move || {
+        let _ = tx.send(listener.wait_for_callback(Duration::from_secs(10)));
+    });
+    let mut slow: Vec<TcpStream> = (0..MAX_CONCURRENT_CALLBACK_CONNECTIONS)
+        .map(|_| {
+            let mut stream = TcpStream::connect(("127.0.0.1", port)).expect("slow connect");
+            stream
+                .write_all(b"GET /?link_code=partial")
+                .expect("slow write");
+            stream
+        })
+        .collect();
+    // Let the accept loop take every slow connection before probing.
+    std::thread::sleep(Duration::from_millis(600));
+    let mut excess = TcpStream::connect(("127.0.0.1", port)).expect("excess connect");
+    excess
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .expect("read timeout");
+    let _ = excess.write_all(
+        format!(
+            "GET /?link_code=excess&state={EXPECTED_STATE} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n"
+        )
+        .as_bytes(),
+    );
+    let mut buf = String::new();
+    let _ = excess.read_to_string(&mut buf);
+    assert!(
+        !buf.contains("200"),
+        "the excess connection must be closed unserved, got: {buf:?}"
+    );
+    drop(excess);
+    // Release the slow peers; their serve threads exit and free the cap.
+    slow.clear();
+    std::thread::sleep(Duration::from_millis(300));
+    let browser =
+        std::thread::spawn(move || send(port, "/?link_code=real&state=expected-state-value"));
+    let outcome = rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the wait must survive the flood")
+        .expect("callback");
+    assert_eq!(outcome, LinkCallback::Code("real".into()));
+    let _ = waiter.join();
+    let response = browser.join().expect("browser thread");
+    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+}
+
+#[test]
+fn slice22d_failure_sentences_are_distinct_and_bilingual() {
+    // Each reason token gets its own sentence pair; swapping two would
+    // tell the merchant the wrong remedy. Pin a key phrase per token in
+    // both languages, plus the shared pairs and the generic fallback.
+    let cases = [
+        (
+            "refused_reserved",
+            "administrator account",
+            "administrator server",
+        ),
+        (
+            "refused_unverified",
+            "has not confirmed",
+            "belum mengonfirmasi",
+        ),
+        (
+            "refused_mismatch",
+            "does not belong",
+            "bukan milik organisasi",
+        ),
+        ("conflict", "already linked", "sudah tertaut"),
+        ("access_denied", "was cancelled", "dibatalkan"),
+        (
+            "invalid_token",
+            "could not be verified",
+            "tidak dapat diverifikasi",
+        ),
+        ("busy", "already in progress", "sedang berjalan"),
+        (
+            "server_error",
+            "could not finish",
+            "tidak dapat menyelesaikan",
+        ),
+    ];
+    for (token, en, id) in cases {
+        let page = failure_page(token);
+        assert!(
+            page.contains(en),
+            "{token}: English sentence missing: {page}"
+        );
+        assert!(
+            page.contains(id),
+            "{token}: Indonesian sentence missing: {page}"
+        );
+        assert!(!page.contains(token), "{token} must never reflect");
+    }
+    assert_eq!(
+        failure_sentences("invalid_token"),
+        failure_sentences("exchange_failed"),
+        "the two verification tokens share one sentence"
+    );
+    assert_eq!(
+        failure_sentences("server_error"),
+        failure_sentences("timeout"),
+        "the two server tokens share one sentence"
+    );
+    let generic = failure_page("totally_made_up");
+    assert!(generic.contains("Close this window and try again in the app."));
+    assert!(generic.contains("Tutup jendela ini dan coba lagi di aplikasi."));
+}
+
+#[test]
+fn slice22d_parse_and_decode_edges() {
+    // A pair without '=' is not a parameter; an empty code does not
+    // shadow a later real one; the state may arrive percent-encoded.
+    assert_eq!(
+        parse_callback_target(
+            "GET /?link_code&state=expected-state-value HTTP/1.1",
+            EXPECTED_STATE
+        ),
+        None
+    );
+    assert_eq!(
+        parse_callback_target(
+            "GET /?link_code=&link_code=real&state=expected-state-value HTTP/1.1",
+            EXPECTED_STATE
+        ),
+        Some(LinkCallback::Code("real".into()))
+    );
+    assert_eq!(
+        parse_callback_target(
+            "GET /?link_code=abc&state=%65xpected-state-value HTTP/1.1",
+            EXPECTED_STATE
+        ),
+        Some(LinkCallback::Code("abc".into())),
+        "the state is decoded before comparison"
+    );
+    // An empty state value is a state — and it is not this flow's.
+    assert_eq!(
+        parse_callback_target("GET /?link_code=abc&state= HTTP/1.1", EXPECTED_STATE),
+        None
+    );
+    // '=' inside a value belongs to the value.
+    assert_eq!(
+        parse_callback_target(
+            "GET /?link_code=a=b=c&state=expected-state-value HTTP/1.1",
+            EXPECTED_STATE
+        ),
+        Some(LinkCallback::Code("a=b=c".into()))
+    );
+    // Lowercase hex escapes decode; invalid UTF-8 lossy-replaces instead
+    // of panicking; a trailing '%' passes through.
+    assert_eq!(decode_component("%2b%2f"), "+/");
+    assert_eq!(decode_component("%ff"), "\u{fffd}");
+    assert_eq!(decode_component("100%"), "100%");
+    assert_eq!(decode_component(""), "");
+
+    assert!(constant_time_eq(b"", b""));
+    assert!(constant_time_eq(b"state", b"state"));
+    assert!(!constant_time_eq(b"state", b"statf"));
+    assert!(!constant_time_eq(b"state", b"stat"));
+    assert!(!constant_time_eq(b"stat", b"state"));
+    assert!(!constant_time_eq(b"", b"x"));
+}
+
+#[test]
+fn slice22d_serve_and_write_response_doors() {
+    // serve() directly: an empty request and a garbage line are answered
+    // 404 and yield no outcome; a genuine callback yields its code with
+    // the success page.
+    fn serve_once(request: Option<&str>) -> (Option<LinkCallback>, String) {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let mut client = TcpStream::connect(("127.0.0.1", port)).expect("connect");
+        if let Some(request) = request {
+            client.write_all(request.as_bytes()).expect("write");
+        }
+        client
+            .shutdown(std::net::Shutdown::Write)
+            .expect("shutdown write");
+        let (server, _) = listener.accept().expect("accept");
+        let outcome = serve(
+            server,
+            BrowserHandoff::CloseWindow,
+            Duration::from_secs(5),
+            EXPECTED_STATE,
+        );
+        let mut response = String::new();
+        let _ = client.read_to_string(&mut response);
+        (outcome, response)
+    }
+    let (outcome, response) = serve_once(None);
+    assert_eq!(outcome, None);
+    assert!(response.starts_with("HTTP/1.1 404"), "{response}");
+    let (outcome, response) = serve_once(Some("garbage\r\n\r\n"));
+    assert_eq!(outcome, None);
+    assert!(response.starts_with("HTTP/1.1 404"), "{response}");
+    let (outcome, response) = serve_once(Some(
+        "GET /?link_code=abc&state=expected-state-value HTTP/1.1\r\nHost: x\r\n\r\n",
+    ));
+    assert_eq!(outcome, Some(LinkCallback::Code("abc".into())));
+    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+    assert!(
+        response.contains(&format!(
+            "Content-Length: {}",
+            response.split("\r\n\r\n").nth(1).unwrap().len()
+        )),
+        "the declared length must match the body: {response}"
+    );
+
+    // write_response to a stream whose write side is shut down faults as
+    // Internal instead of pretending the browser was answered.
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let port = listener.local_addr().expect("addr").port();
+    let _client = TcpStream::connect(("127.0.0.1", port)).expect("connect");
+    let (mut server, _) = listener.accept().expect("accept");
+    server
+        .shutdown(std::net::Shutdown::Write)
+        .expect("shutdown write");
+    match write_response(&mut server, "200 OK", "body") {
+        Err(BridgeError::Internal(msg)) => assert!(msg.contains("loopback response"), "{msg}"),
+        other => panic!("a dead stream must fault, got {other:?}"),
+    }
+}
+
+#[test]
+fn slice22d_zero_timeout_and_failure_handoff_page() {
+    // A zero timeout is already expired: the wait refuses immediately
+    // rather than accepting a callback outside its window.
+    let listener = LoopbackListener::bind(EXPECTED_STATE).expect("bind");
+    let started = Instant::now();
+    let outcome = listener.wait_for_callback(Duration::ZERO);
+    assert!(
+        matches!(outcome, Err(BridgeError::Internal(ref m)) if m.contains("timed out")),
+        "{outcome:?}"
+    );
+    assert!(started.elapsed() < Duration::from_secs(2));
+
+    // Even with a deep-link handoff, a failed flow's page offers no
+    // return button: the app is about to say the sign-in did not happen.
+    let listener = LoopbackListener::bind_with_handoff(
+        BrowserHandoff::DeepLink("kasirmu://return"),
+        EXPECTED_STATE,
+    )
+    .expect("bind");
+    let port = listener.port();
+    let client =
+        std::thread::spawn(move || send(port, "/?link_error=busy&state=expected-state-value"));
+    let outcome = listener
+        .wait_for_callback(Duration::from_secs(5))
+        .expect("callback");
+    let response = client.join().expect("client thread");
+    assert_eq!(outcome, LinkCallback::Error("busy".into()));
+    assert!(!response.contains("kasirmu://"), "{response}");
+    assert!(response.contains("already in progress"), "{response}");
 }

@@ -138,7 +138,7 @@ fn decision_pin_get_setting_refuses_stripe_api_key_at_the_read_door() {
 
 /// DECISION PIN — neither desktop shim holds a read of its own.
 ///
-/// The unscoped and the scoped command must reach the SAME refused function. A
+/// The scoped command must reach the refused function. A
 /// scoped twin that re-read the table directly would put the credential back on
 /// the wire behind a `settings:read` check, which is a permission, not a
 /// credential rule. This fails if either shim grows its own `Settings::get` or
@@ -146,10 +146,8 @@ fn decision_pin_get_setting_refuses_stripe_api_key_at_the_read_door() {
 #[test]
 fn decision_pin_desktop_shims_reach_the_one_refused_door() {
     let src = include_str!("settings.rs");
-    for signature in [
-        "pub async fn get_setting(",
-        "pub async fn get_setting_scoped(",
-    ] {
+    {
+        let signature = "pub async fn get_setting_scoped(";
         let body = fn_body(src, signature);
         assert!(
             body.contains("kasirmu_bridge::settings::get_setting"),

@@ -76,7 +76,6 @@ impl MockFailure {
 /// `sent_messages()` to inspect recorded sends. Webhook verification
 /// mirrors the real client: configure `with_app_secret`, or
 /// verification is a `Config` error — never an unconditional pass.
-#[derive(Debug)]
 pub struct MockNotificationClient {
     /// Recorded sent messages.
     messages: Mutex<Vec<MockNotification>>,
@@ -86,6 +85,18 @@ pub struct MockNotificationClient {
     fail_message: Mutex<String>,
     /// App secret for webhook verification (optional, like the real client).
     app_secret: Option<String>,
+}
+
+/// Redacted: secret-named fields never print (check-secret-debug gate).
+impl std::fmt::Debug for MockNotificationClient {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MockNotificationClient")
+            .field("messages", &self.messages)
+            .field("failure", &self.failure)
+            .field("fail_message", &self.fail_message)
+            .field("app_secret", &"<redacted>")
+            .finish()
+    }
 }
 
 impl MockNotificationClient {

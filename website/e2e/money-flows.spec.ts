@@ -540,7 +540,7 @@ test.describe('signup OTP flow', () => {
     await create.click();
 
     // Step two: the code was sent to the normalized email.
-    await expect(page.getByText(/verification code to owner@example\.com/)).toBeVisible();
+    await expect(page.getByText(/Check your inbox at owner@example\.com/)).toBeVisible();
     expect(registerBodies).toHaveLength(1);
     expect(registerBodies[0]).toMatchObject({
       email: 'owner@example.com',

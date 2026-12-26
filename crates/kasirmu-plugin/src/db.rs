@@ -321,7 +321,18 @@ fn sql_regex(pattern: &'static str) -> Regex {
 /// Returns `Ok(())` if validation passes, or `Err(PluginError::PermissionDenined)`
 /// with a descriptive message.
 pub fn validate_sql(sql: &str, prefix: &str) -> Result<(), PluginError> {
-    let sql_upper = sql.to_uppercase();
+    // Normalise BEFORE keyword checks: SQLite accepts any whitespace run
+    // or a comment between the words of a multi-word keyword, so
+    // double-space, comment and newline forms must
+    // all read as the blocked forms. A trigger ON a core table would
+    // otherwise exfiltrate NEW.* rows into a prefixed table without ever
+    // naming the core table after FROM/JOIN/INTO.
+    let stripped = strip_sql_comments(sql);
+    let sql_upper = stripped
+        .to_uppercase()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
 
     // 1. Check for blocked keywords
     for kw in BLOCKED_KEYWORDS {
@@ -344,6 +355,33 @@ pub fn validate_sql(sql: &str, prefix: &str) -> Result<(), PluginError> {
         return Err(PluginError::PermissionDenied(
             "ALTER TABLE is not allowed for plugins".into(),
         ));
+    }
+
+    // 3b. DDL allowlist: CREATE/DROP only for TABLE (prefix-checked by
+    // extraction below). DROP INDEX/VIEW/TRIGGER name no table, so the
+    // prefix loop could never see them: a plugin could drop core
+    // indexes, views and triggers outright. Token scan over the
+    // normalised text, so whitespace/comment games cannot split a verb
+    // from its object.
+    let tokens: Vec<&str> = sql_upper
+        .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+        .filter(|t| !t.is_empty())
+        .collect();
+    for (i, tok) in tokens.iter().enumerate() {
+        if *tok == "CREATE" || *tok == "DROP" {
+            let mut j = i + 1;
+            if tokens
+                .get(j)
+                .is_some_and(|t| *t == "TEMP" || *t == "TEMPORARY")
+            {
+                j += 1;
+            }
+            if tokens.get(j) != Some(&"TABLE") {
+                return Err(PluginError::PermissionDenied(format!(
+                    "{tok} is only allowed for plugin tables"
+                )));
+            }
+        }
     }
 
     // 4. Fail-closed: reject quoted identifiers (PLG-11).

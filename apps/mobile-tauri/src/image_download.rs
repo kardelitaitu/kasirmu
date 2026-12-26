@@ -10,6 +10,16 @@
 //! cycle with 2
 //! in-flight GETs.  An LRU tracker evicts the least-recently-used files when
 //! the cache exceeds the configured budget (default 256 MB).
+//!
+//! The cache is content-addressed, so nothing is trusted by name alone:
+//! a referenced hash must match the 16-lowercase-hex grammar before it
+//! reaches a URL or a filesystem path, a downloaded body is streamed
+//! under a 48 KiB cap (the ingest hard-reject) and must be a WebP
+//! declaring at most 512 px per side (the shared core dimension gate
+//! the cloud upload doors apply) and hash to the referenced name
+//! before it is cached, and a cached file that no longer verifies is
+//! treated as missing and re-downloaded instead of being served
+//! forever.
 
 use std::collections::VecDeque;
 use std::time::UNIX_EPOCH;
@@ -111,6 +121,126 @@ fn parse_bounded_knob(raw: Option<&str>, default: u64, min: u64, max: u64) -> u6
     }
 }
 
+// ── Content verification ───────────────────────────────────────────────
+
+/// Largest image the cache will hold: the ingest pipeline's hard
+/// reject (48 KiB). A body larger than this was never a transcoded
+/// product image, whatever the server claims.
+const MAX_IMAGE_BYTES: usize = 48 * 1024;
+
+/// Strict hash16 grammar (16 lowercase hex chars) — the same rule the
+/// server applies. A referenced hash comes from synced/imported rows,
+/// so it is checked before it reaches a URL path or a filesystem path,
+/// where `../` would escape the images directory.
+fn is_valid_hash16(s: &str) -> bool {
+    kasirmu_core::db::Hash16::is_valid(s)
+}
+
+/// First 16 hex chars of the SHA-256 digest — the content address.
+fn sha256_hex16(bytes: &[u8]) -> String {
+    use sha2::Digest;
+    hex::encode(&sha2::Sha256::digest(bytes)[..8])
+}
+
+/// Whether `bytes` may be cached under `hash`: within the size cap,
+/// a WebP whose declared canvas fits the 512 px ceiling, and hashing
+/// to exactly that name.
+///
+/// The dimension gate mirrors the cloud upload doors through the
+/// shared core parser (`kasirmu_core::webp::is_bounded_webp`),
+/// fail-closed on malformed or animated headers. The tablet cannot
+/// trust that every body it is offered passed the cloud door —
+/// legacy stored bodies and a compromised or misconfigured server
+/// are both in scope — and the tablet decoder is where a declared
+/// 16383x16383 canvas would be allocated, so the bound is re-checked
+/// here, before cache/write, even when the hash matches.
+fn verified_image_bytes(hash: &str, bytes: &[u8]) -> bool {
+    !bytes.is_empty()
+        && bytes.len() <= MAX_IMAGE_BYTES
+        && kasirmu_core::webp::is_bounded_webp(bytes)
+        && sha256_hex16(bytes) == hash
+}
+
+/// Whether the cached file at `path` still verifies for `hash`. The
+/// read is bounded (`take(cap + 1)`) and the file must be a regular
+/// file within the cap, so a poisoned oversize/FIFO/device entry is
+/// refused without buffering it.
+async fn cached_image_verifies(path: &std::path::Path, hash: &str) -> bool {
+    use tokio::io::AsyncReadExt;
+    // Metadata before open: opening a FIFO blocks until a writer
+    // appears, so a non-regular entry must be refused without opening.
+    match tokio::fs::metadata(path).await {
+        Ok(meta) if meta.is_file() && meta.len() >= 1 && meta.len() <= MAX_IMAGE_BYTES as u64 => {}
+        _ => return false,
+    }
+    let Ok(mut file) = tokio::fs::File::open(path).await else {
+        return false;
+    };
+    match file.metadata().await {
+        Ok(meta) if meta.is_file() && meta.len() >= 1 && meta.len() <= MAX_IMAGE_BYTES as u64 => {}
+        _ => return false,
+    }
+    let mut bytes = Vec::new();
+    if (&mut file)
+        .take(MAX_IMAGE_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .await
+        .is_err()
+    {
+        return false;
+    }
+    verified_image_bytes(hash, &bytes)
+}
+
+/// Stream a response body under the size cap and verify it for `hash`.
+/// At most `MAX_IMAGE_BYTES` is ever buffered: the chunk that would
+/// cross the cap aborts the download instead of being accumulated, so
+/// a hostile or broken server cannot make the tablet buffer an
+/// unbounded body. `None` means retry next cycle.
+async fn read_bounded_verified_body(mut resp: reqwest::Response, hash: &str) -> Option<Vec<u8>> {
+    let mut body: Vec<u8> = Vec::new();
+    loop {
+        match resp.chunk().await {
+            Ok(Some(chunk)) => {
+                let Some(total) = body.len().checked_add(chunk.len()) else {
+                    tracing::warn!(
+                        hash,
+                        "image download: body length overflow, retrying next cycle"
+                    );
+                    return None;
+                };
+                if total > MAX_IMAGE_BYTES {
+                    tracing::warn!(
+                        hash,
+                        cap = MAX_IMAGE_BYTES,
+                        "image download: body exceeds cap, retrying next cycle"
+                    );
+                    return None;
+                }
+                body.extend_from_slice(&chunk);
+            }
+            Ok(None) => break,
+            Err(e) => {
+                tracing::warn!(hash, error = %e, "image download: body read failed, retrying next cycle");
+                return None;
+            }
+        }
+    }
+    if body.is_empty() {
+        tracing::warn!(hash, "image download: empty body, retrying next cycle");
+        return None;
+    }
+    if !verified_image_bytes(hash, &body) {
+        tracing::warn!(
+            hash,
+            bytes = body.len(),
+            "image download: body is not a bounded WebP hashing to the referenced name, retrying next cycle"
+        );
+        return None;
+    }
+    Some(body)
+}
+
 // ── LRU tracker ────────────────────────────────────────────────────────
 
 /// Tracks the cached image files and their last-access order for LRU
@@ -153,7 +283,10 @@ impl LruTracker {
                 true
             }
         });
-        self.total_bytes = self.total_bytes.saturating_sub(prior_size) + size_bytes;
+        self.total_bytes = self
+            .total_bytes
+            .saturating_sub(prior_size)
+            .saturating_add(size_bytes);
         self.entries.push_back((hash.to_owned(), size_bytes));
     }
 
@@ -208,95 +341,96 @@ impl LruTracker {
     }
 }
 
-/// Hashes already present on disk as non-empty `.webp` files.
-///
-/// O-M33: scan the images directory once with read_dir into a HashSet and
-/// diff in memory, rather than issuing N sequential try_exists stat
-/// syscalls. A zero-byte file is not a cached image: an earlier failed
-/// download could leave one behind (the body read used to be
-/// `unwrap_or_default`), and counting it as present would make the cache
-/// never self-heal.
-async fn present_hashes(images_dir: &std::path::Path) -> std::collections::HashSet<String> {
-    let mut present: std::collections::HashSet<String> = std::collections::HashSet::new();
-    if let Ok(mut dir) = tokio::fs::read_dir(images_dir).await {
-        while let Ok(Some(entry)) = dir.next_entry().await {
-            if let Ok(ft) = entry.file_type().await
-                && ft.is_file()
-                && let Some(name) = entry.file_name().to_str()
-                && let Some(hash) = name.strip_suffix(".webp")
-                && entry.metadata().await.is_ok_and(|m| m.len() > 0)
-            {
-                present.insert(hash.to_owned());
-            }
-        }
-    }
-    present
-}
-
-/// Referenced hashes missing from disk, primary-first: stable sort by slot
-/// (slot 1 before 2..5), keeping the assignment order within the same slot.
-fn missing_sorted(
-    referenced: &[(String, i32)],
-    present: &std::collections::HashSet<String>,
-) -> Vec<(String, i32)> {
-    let mut missing: Vec<(String, i32)> = referenced
-        .iter()
-        .filter(|(hash, _slot)| !present.contains(hash.as_str()))
-        .cloned()
-        .collect();
-    missing.sort_by_key(|(_, slot)| *slot);
-    missing
-}
-
-/// Fetch one image by hash. A failed or empty body read is NOT a
-/// successful image: `unwrap_or_default` turned a mid-body disconnect into
-/// an empty byte slice, which was then written as a 0-byte `.webp` — and
-/// because the missing set is "referenced minus files present on disk",
-/// that file was never fetched again. Retry next cycle instead.
-async fn fetch_image(
-    client: reqwest::Client,
-    base_url: String,
-    token: String,
-    hash: String,
-) -> (String, Option<Vec<u8>>) {
-    let url = format!("{base_url}/api/v1/images/{hash}");
-    let resp = client.get(&url).bearer_auth(&token).send().await;
-    match resp {
-        Ok(r) if r.status().is_success() => match r.bytes().await {
-            Ok(bytes) if !bytes.is_empty() => (hash, Some(bytes.to_vec())),
-            Ok(_) => {
-                tracing::warn!(hash = %hash, "image download: empty body, retrying next cycle");
-                (hash, None)
-            }
-            Err(e) => {
-                tracing::warn!(hash = %hash, error = %e, "image download: body read failed, retrying next cycle");
-                (hash, None)
-            }
-        },
-        _ => (hash, None), // 404/5xx/network → retry next cycle
-    }
-}
-
 // ── Download manager ───────────────────────────────────────────────────
 
 /// The tablet download manager.
 pub struct ImageDownloadManager {
     /// Base URL + auth resolved per cycle (config may change at runtime).
-    client: reqwest::Client,
+    /// `None` when the timed client could not be built: the manager then
+    /// downloads nothing rather than falling back to an untimed default
+    /// client (see [`build_image_client`]).
+    client: Option<reqwest::Client>,
     /// LRU budget.
     lru: LruTracker,
     /// Whether the LRU has been seeded from disk yet.
     seeded: bool,
 }
 
+/// How long an image GET may spend establishing its TCP connection.
+/// An unreachable host otherwise stalls inside `send()` — neither the
+/// read timeout (which starts once a response exists) nor a body cap
+/// bounds that wait. Mirrors the 10 s connect budget the sync and
+/// payment clients already use.
+const IMAGE_CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Per-read ceiling once a response exists: a server that drips or
+/// stalls mid-body fails the download instead of holding an in-flight
+/// slot for the whole cycle. Images are at most 48 KiB, so 15 s of
+/// silence is never a healthy transfer.
+const IMAGE_READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// Whole-request ceiling (connect through body). Unlike the APK
+/// updater, whose payload is ~105 MB, an image here is capped at
+/// 48 KiB, so a total budget cannot abort a healthy download — it
+/// only bounds a silent or trickling server.
+const IMAGE_TOTAL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Build the HTTP client used for image downloads.
+///
+/// Split out from the manager only so a test can hand it millisecond
+/// budgets and prove the ceiling really fires against a silent
+/// server; production always passes the constants above (the same
+/// split as the updater's `build_download_client`).
+///
+/// Fail-closed: a builder failure (TLS/resolver init) yields `None` and
+/// the manager downloads nothing. The previous `unwrap_or_default()`
+/// fallback silently substituted `reqwest::Client::default()` — a client
+/// with NO connect/read/total timeouts — so the one path where the
+/// timed client could not be built was exactly the path that could
+/// stall a download slot forever against a silent server.
+fn build_image_client(
+    connect_timeout: std::time::Duration,
+    read_timeout: std::time::Duration,
+    total_timeout: std::time::Duration,
+) -> Option<reqwest::Client> {
+    finish_client_build(
+        reqwest::Client::builder()
+            .pool_max_idle_per_host(4)
+            .connect_timeout(connect_timeout)
+            .read_timeout(read_timeout)
+            .timeout(total_timeout)
+            .build(),
+    )
+}
+
+/// Map a client-builder result to the manager's client: success keeps
+/// the timed client, failure is `None` (download nothing), never an
+/// untimed default. Split out so the failure arm is testable without
+/// needing to make reqwest's builder actually fail.
+fn finish_client_build<E: std::fmt::Display>(
+    result: Result<reqwest::Client, E>,
+) -> Option<reqwest::Client> {
+    match result {
+        Ok(client) => Some(client),
+        Err(e) => {
+            tracing::error!(
+                error = %e,
+                "image download: timed HTTP client failed to build; downloads disabled (no untimed fallback)"
+            );
+            None
+        }
+    }
+}
+
 impl ImageDownloadManager {
     /// Create a new manager with the default 256 MB budget.
     pub fn new() -> Self {
         Self {
-            client: reqwest::Client::builder()
-                .pool_max_idle_per_host(4)
-                .build()
-                .unwrap_or_default(),
+            client: build_image_client(
+                IMAGE_CONNECT_TIMEOUT,
+                IMAGE_READ_TIMEOUT,
+                IMAGE_TOTAL_TIMEOUT,
+            ),
             lru: LruTracker::with_default_budget(),
             seeded: false,
         }
@@ -316,6 +450,10 @@ impl ImageDownloadManager {
         db: &tokio::sync::Mutex<rusqlite::Connection>,
         cache_dir: &std::path::Path,
     ) {
+        let Some(_client) = self.client.clone() else {
+            tracing::warn!("image download: no timed HTTP client; skipping cycle (fail-closed)");
+            return;
+        };
         // Phase 1: brief lock.
         let (config, referenced): (Option<SyncConfig>, Vec<(String, i32)>) = {
             let guard = db.lock().await;
@@ -342,10 +480,77 @@ impl ImageDownloadManager {
             self.seeded = true;
         }
 
-        // Phase 2: compute missing set (referenced minus present on disk),
-        // then download primaries first.
-        let present = present_hashes(&cache_dir.join("images")).await;
-        let missing = missing_sorted(&referenced, &present);
+        // Phase 2: compute missing set (referenced minus present on disk).
+        // O-M33: Scan the images directory once with read_dir into a HashSet and diff
+        // in memory, rather than issuing N sequential try_exists stat syscalls.
+        // Only referenced, grammar-valid hashes are candidates, and a
+        // candidate file counts as present only if its bytes still
+        // verify (size cap, bounded WebP header, content hash): a zero-byte,
+        // truncated, oversize or otherwise poisoned file is deleted and
+        // re-downloaded instead of being counted present forever.
+        let referenced_valid: std::collections::HashSet<&str> = referenced
+            .iter()
+            .map(|(hash, _)| hash.as_str())
+            .filter(|hash| is_valid_hash16(hash))
+            .collect();
+        let images_dir = cache_dir.join("images");
+        let mut present: std::collections::HashSet<String> = std::collections::HashSet::new();
+        if let Ok(mut dir) = tokio::fs::read_dir(&images_dir).await {
+            while let Ok(Some(entry)) = dir.next_entry().await {
+                let Ok(ft) = entry.file_type().await else {
+                    continue;
+                };
+                if !ft.is_file() {
+                    continue;
+                }
+                let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+                    continue;
+                };
+                let Some(hash) = name.strip_suffix(".webp") else {
+                    continue;
+                };
+                if !referenced_valid.contains(hash) {
+                    continue;
+                }
+                if cached_image_verifies(&entry.path(), hash).await {
+                    present.insert(hash.to_owned());
+                } else {
+                    tracing::warn!(
+                        hash,
+                        "image download: cached file does not verify, re-downloading"
+                    );
+                    let _ = tokio::fs::remove_file(entry.path()).await;
+                    self.lru.remove(hash);
+                }
+            }
+        }
+
+        let mut missing: Vec<(String, i32)> = Vec::new();
+        let mut queued: std::collections::HashSet<&str> = std::collections::HashSet::new();
+        for (hash, slot) in &referenced {
+            // Grammar first: an invalid hash never reaches a URL or a
+            // filesystem path. De-duplicated so the same hash in
+            // several slots is fetched once, not raced against itself.
+            if !is_valid_hash16(hash) {
+                tracing::warn!(
+                    hash,
+                    "image download: skipping hash outside the hash16 grammar"
+                );
+                continue;
+            }
+            if !present.contains(hash.as_str()) && queued.insert(hash.as_str()) {
+                missing.push((hash.clone(), *slot));
+            }
+        }
+
+        // Primary-first: stable sort by slot (slot 1 before 2..5), keeping
+        // the assignment order within the same slot.
+        missing.sort_by_key(|(_, slot)| *slot);
+
+        // Download up to CYCLE_CAP, MAX_IN_FLIGHT at a time. Each task
+        // fetches one hash and returns its bytes; the caller writes the file
+        // atomically and updates the LRU (self-healing on failure — the
+        // missing set is recomputed every cycle).
         let base_url = config.server_url.trim_end_matches('/').to_owned();
         self.download_missing(&missing, &base_url, &token, cache_dir)
             .await;
@@ -364,6 +569,10 @@ impl ImageDownloadManager {
         token: &str,
         cache_dir: &std::path::Path,
     ) {
+        // Fail-closed: no timed client, no downloads (see build_image_client).
+        let Some(client) = self.client.clone() else {
+            return;
+        };
         let mut tasks = tokio::task::JoinSet::new();
         let mut downloaded = 0usize;
         let mut iter = missing.iter().take(cycle_cap()).peekable();
@@ -371,12 +580,30 @@ impl ImageDownloadManager {
             while tasks.len() < max_in_flight() {
                 match iter.next() {
                     Some((hash, _slot)) => {
-                        tasks.spawn(fetch_image(
-                            self.client.clone(),
-                            base_url.to_owned(),
-                            token.to_owned(),
-                            hash.clone(),
-                        ));
+                        let url = format!("{base_url}/api/v1/images/{hash}");
+                        let client = client.clone();
+                        let bearer = token.to_owned();
+                        let h = hash.clone();
+                        tasks.spawn(async move {
+                            let resp = client.get(&url).bearer_auth(&bearer).send().await;
+                            match resp {
+                                Ok(r) if r.status().is_success() => {
+                                    // Streamed under the 48 KiB cap and
+                                    // verified (bounded WebP + content hash)
+                                    // before it can be cached. A failed,
+                                    // empty, oversize or mismatched body
+                                    // is NOT a successful image: caching
+                                    // it under the referenced name would
+                                    // serve wrong bytes forever, because
+                                    // the missing set is "referenced minus
+                                    // files present on disk". Retry next
+                                    // cycle instead.
+                                    let body = read_bounded_verified_body(r, &h).await;
+                                    (h, body)
+                                }
+                                _ => (h, None), // 404/5xx/network → retry next cycle
+                            }
+                        });
                     }
                     None => break,
                 }
@@ -384,8 +611,37 @@ impl ImageDownloadManager {
             if let Some(res) = tasks.join_next().await {
                 match res {
                     Ok((hash, Some(bytes))) => {
-                        if self.persist_download(cache_dir, &hash, &bytes).await {
-                            downloaded += 1;
+                        // Defence in depth at the cache boundary: the
+                        // download task already verified these bytes,
+                        // and nothing unverified is written under a
+                        // content-addressed name even if that changes.
+                        if !is_valid_hash16(&hash) || !verified_image_bytes(&hash, &bytes) {
+                            tracing::warn!(
+                                hash,
+                                "image download: refusing to cache unverified bytes"
+                            );
+                            continue;
+                        }
+                        let path = cache_dir.join("images").join(format!("{hash}.webp"));
+                        if let Some(parent) = path.parent() {
+                            let _ = tokio::fs::create_dir_all(parent).await;
+                        }
+                        // Atomic write (temp + rename).
+                        let tmp = cache_dir.join("images").join(format!(".{hash}.dl-tmp"));
+                        match tokio::fs::write(&tmp, &bytes).await {
+                            Ok(()) => match tokio::fs::rename(&tmp, &path).await {
+                                Ok(()) => {
+                                    self.lru.touch(&hash, bytes.len() as u64);
+                                    downloaded += 1;
+                                }
+                                Err(e) => {
+                                    let _ = tokio::fs::remove_file(&tmp).await;
+                                    tracing::warn!(hash, error = %e, "image download: rename failed");
+                                }
+                            },
+                            Err(e) => {
+                                tracing::warn!(hash, error = %e, "image download: write failed");
+                            }
                         }
                     }
                     Ok((hash, None)) => {
@@ -400,38 +656,6 @@ impl ImageDownloadManager {
         let _ = downloaded;
     }
 
-    /// Write one downloaded image atomically (temp + rename) and touch the
-    /// LRU. Returns whether the image landed on disk.
-    async fn persist_download(
-        &mut self,
-        cache_dir: &std::path::Path,
-        hash: &str,
-        bytes: &[u8],
-    ) -> bool {
-        let path = cache_dir.join("images").join(format!("{hash}.webp"));
-        if let Some(parent) = path.parent() {
-            let _ = tokio::fs::create_dir_all(parent).await;
-        }
-        let tmp = cache_dir.join("images").join(format!(".{hash}.dl-tmp"));
-        match tokio::fs::write(&tmp, bytes).await {
-            Ok(()) => match tokio::fs::rename(&tmp, &path).await {
-                Ok(()) => {
-                    self.lru.touch(hash, bytes.len() as u64);
-                    true
-                }
-                Err(e) => {
-                    let _ = tokio::fs::remove_file(&tmp).await;
-                    tracing::warn!(hash, error = %e, "image download: rename failed");
-                    false
-                }
-            },
-            Err(e) => {
-                tracing::warn!(hash, error = %e, "image download: write failed");
-                false
-            }
-        }
-    }
-
     /// Seed the LRU from the on-disk cache (mtime-order = age estimate).
     fn seed_lru(&mut self, cache_dir: &std::path::Path) {
         let img_dir = cache_dir.join("images");
@@ -441,13 +665,19 @@ impl ImageDownloadManager {
         let mut files: Vec<(u128, String, u64)> = Vec::new();
         for entry in entries.flatten() {
             let path = entry.path();
+            // Only content-addressed cache files enter the LRU: a
+            // stray file (temp download, foreign name) must not be
+            // tracked — or later evicted — as if it were an image.
+            if path.extension().and_then(|e| e.to_str()) != Some("webp") {
+                continue;
+            }
             let name = match path.file_stem().and_then(|s| s.to_str()) {
-                Some(n) => n.to_owned(),
-                None => continue,
+                Some(n) if is_valid_hash16(n) => n.to_owned(),
+                _ => continue,
             };
             let meta = match std::fs::metadata(&path) {
-                Ok(m) => m,
-                Err(_) => continue,
+                Ok(m) if m.is_file() => m,
+                _ => continue,
             };
             // Skip rather than fabricate an mtime. `.unwrap_or(0)` stamped an
             // unreadable mtime as 1970 -- the OLDEST possible -- so the sort just

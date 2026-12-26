@@ -39,6 +39,49 @@ use kasirmu_core::{Money, format_minor};
 
 use super::escpos::{self, cell_width};
 
+// ── Input bounds (RECEIPT-BOUNDS) ────────────────────────
+//
+// Receipt fields cross trust boundaries: product names and notes arrive
+// via sync/import, store text via settings, and the whole document via
+// IPC. Nothing bounded them before the builder ran, so a crafted receipt
+// (100k items, a megabyte note) allocated and printed ~10 MB before the
+// printer layer's `MAX_PRINT_PAYLOAD_BYTES` refusal ever saw it — and a
+// long unbroken word in the wrapped note recursed `wrap_text` into a
+// stack-overflow abort. The caps below are checked at every formatter
+// entry, before any building. They are deliberately far above any real
+// sale (2_000 items is already metres of paper) so a legitimate receipt
+// prints byte-identically; only crafted input meets them.
+//
+// Oversize input is refused whole with a short refusal slip rather than
+// truncated: a truncated item list would print a TOTAL the visible
+// lines do not reach, and these formatters return `Vec<u8>` — there is
+// no error channel to refuse through, and an empty buffer would let the
+// caller report a print that never happened. The slip is the honest
+// paper record, the same reasoning that refuses an over-long barcode
+// whole in `escpos::barcode` instead of printing a wrong code.
+
+/// Most line items one receipt may carry.
+pub const MAX_RECEIPT_ITEMS: usize = 2_000;
+/// Most payment rows one receipt may carry.
+pub const MAX_RECEIPT_PAYMENTS: usize = 256;
+/// Most bytes in any single text field (name, note, footer, template…).
+pub const MAX_RECEIPT_FIELD_BYTES: usize = 4_096;
+/// Most bytes across all text fields of one document combined. This is
+/// the cap that binds many individually-legal fields (e.g. hundreds of
+/// 4 KiB notes) whose printed output would still be unbounded.
+pub const MAX_RECEIPT_INPUT_BYTES: usize = 256 * 1024;
+/// Most printed lines one document may estimate to before building.
+pub const MAX_RECEIPT_OUTPUT_LINES: usize = 10_000;
+/// Most output bytes one document may estimate to before building —
+/// well under the printer layer's 4 MiB `MAX_PRINT_PAYLOAD_BYTES`, which
+/// remains the backstop for raw payloads this module never built.
+pub const MAX_RECEIPT_OUTPUT_BYTES: usize = 1024 * 1024;
+
+/// Largest QR payload `escpos::qr_code` can store (its u16 store length
+/// caps data at 65_532 bytes). Substitution is estimated against this
+/// before the substituted string is built.
+const MAX_QR_PAYLOAD_BYTES: usize = 65_532;
+
 // ── Paper width ──────────────────────────────────────────
 
 /// Thermal paper width presets.
@@ -560,40 +603,51 @@ fn truncate(s: &str, max: usize) -> String {
 /// longer than the page is hard-split by characters (UTF-8 safe, like
 /// [`truncate`]).
 fn wrap_text(s: &str, width: usize) -> Vec<String> {
+    // Iterative, and linear: the previous version recursed once per
+    // hard-split chunk and copied the whole remainder into a fresh
+    // `String` at every level, so a long unbroken word (a crafted note
+    // arriving via sync/import) was a stack-overflow abort plus
+    // quadratic copying (RECEIPT-BOUNDS). Here the remainder stays a
+    // borrowed slice and its cell count is tracked, never rescanned.
     let width = width.max(1);
     let mut lines: Vec<String> = Vec::new();
     let mut current = String::default();
+    let mut current_width = 0usize;
     for word in s.split_whitespace() {
-        loop {
-            let candidate_len = if current.is_empty() {
-                cell_width(word)
-            } else {
-                cell_width(&current) + 1 + cell_width(word)
-            };
-            if candidate_len <= width {
-                if !current.is_empty() {
-                    current.push(' ');
-                }
-                current.push_str(word);
-                break;
-            }
+        let word_width = cell_width(word);
+        if !current.is_empty() && current_width + 1 + word_width > width {
+            lines.push(std::mem::take(&mut current));
+            current_width = 0;
+        }
+        if word_width <= width {
             if !current.is_empty() {
-                lines.push(std::mem::take(&mut current));
-                continue;
+                current.push(' ');
+                current_width += 1;
             }
-            // One word wider than the page: emit a full-width chunk and
-            // re-enter with the remainder.
-            let chunk: String = word.chars().take(width).collect();
-            let rest: String = word.chars().skip(width).collect();
-            lines.push(chunk);
-            if rest.is_empty() {
-                break;
-            }
-            // Leak-free remainder handling: rebuild as owned via lines push
-            // on the next iteration is impossible with a borrowed slice, so
-            // recurse on the remainder.
-            lines.extend(wrap_text(&rest, width));
-            break;
+            current.push_str(word);
+            current_width += word_width;
+            continue;
+        }
+        // One word wider than the page (current is empty here: a word
+        // this wide never fits beside anything). Emit full-width chunks
+        // until the remainder fits; the remainder stands on its own
+        // line, exactly as the recursive version left it.
+        let mut rest = word;
+        let mut rest_width = word_width;
+        while rest_width > width {
+            // Byte index just past the `width`-th character: scanning
+            // `width` chars per chunk keeps the whole split linear and
+            // UTF-8 boundary-safe.
+            let split = rest
+                .char_indices()
+                .nth(width)
+                .map_or(rest.len(), |(index, _)| index);
+            lines.push(rest[..split].to_owned());
+            rest = &rest[split..];
+            rest_width -= width;
+        }
+        if !rest.is_empty() {
+            lines.push(rest.to_owned());
         }
     }
     if !current.is_empty() {
@@ -738,6 +792,130 @@ impl TableCols {
     }
 }
 
+// ── Pre-builder bounds check ─────────────────────────────
+
+/// Accumulates text-field sizes against the per-field and total caps.
+struct InputBounds {
+    total_bytes: usize,
+    within: bool,
+}
+
+impl InputBounds {
+    fn new() -> Self {
+        Self {
+            total_bytes: 0,
+            within: true,
+        }
+    }
+
+    fn add(&mut self, field: &str) {
+        if field.len() > MAX_RECEIPT_FIELD_BYTES {
+            self.within = false;
+        }
+        self.total_bytes = self.total_bytes.saturating_add(field.len());
+    }
+
+    fn add_opt(&mut self, field: Option<&String>) {
+        if let Some(field) = field {
+            self.add(field);
+        }
+    }
+
+    fn add_store(&mut self, store: &StoreInfo) {
+        self.add(&store.name);
+        self.add(&store.address);
+        self.add_opt(store.tax_id.as_ref());
+        self.add_opt(store.tax_id_label.as_ref());
+    }
+
+    /// Total input bytes, or `None` when any cap was exceeded.
+    fn finish(self) -> Option<usize> {
+        (self.within && self.total_bytes <= MAX_RECEIPT_INPUT_BYTES).then_some(self.total_bytes)
+    }
+}
+
+/// Whether a sales receipt is within every pre-builder cap: item and
+/// payment counts, per-field and total input bytes, and conservative
+/// estimates of printed lines and output bytes. The estimates charge
+/// every input byte twice (a few fields print twice — customer name on
+/// the credit block, receipt number in the date line and barcode), a
+/// fixed allowance per item/payment row for labels, money columns and
+/// ESC/POS commands, and the largest QR command the builder can emit.
+fn sales_receipt_within_bounds(r: &SalesReceipt, config: &ReceiptConfig) -> bool {
+    if r.items.len() > MAX_RECEIPT_ITEMS || r.payments.len() > MAX_RECEIPT_PAYMENTS {
+        return false;
+    }
+    let mut bounds = InputBounds::new();
+    bounds.add_store(&r.store);
+    bounds.add(&r.date);
+    bounds.add(&r.receipt_number);
+    bounds.add_opt(r.table_number.as_ref());
+    bounds.add_opt(r.customer_name.as_ref());
+    bounds.add_opt(r.faktur_pajak.as_ref());
+    bounds.add_opt(r.document_kind.as_ref());
+    bounds.add_opt(r.reprint_stamp.as_ref());
+    bounds.add_opt(r.tenders_unavailable_note.as_ref());
+    if let Some(terms) = &r.credit_terms {
+        bounds.add(&terms.customer_name);
+        bounds.add_opt(terms.customer_phone.as_ref());
+        bounds.add_opt(terms.due_date.as_ref());
+    }
+    bounds.add_opt(config.footer.as_ref());
+    bounds.add_opt(config.payment_link_template.as_ref());
+    for item in &r.items {
+        bounds.add(&item.name);
+        bounds.add_opt(item.note.as_ref());
+    }
+    for payment in &r.payments {
+        bounds.add(&payment.method);
+        bounds.add_opt(payment.reference.as_ref());
+        bounds.add_opt(payment.card_last_four.as_ref());
+    }
+    let Some(total_input) = bounds.finish() else {
+        return false;
+    };
+
+    let address_lines = r.store.address.matches('/').count() + 1;
+    // Wrapped at >= 32 cells; charging a line per 8 input bytes is a
+    // generous over-estimate for any word shape.
+    let note_lines = r
+        .tenders_unavailable_note
+        .as_ref()
+        .map_or(0, |note| note.len() / 8 + 1);
+    let estimated_lines = 64usize
+        .saturating_add(address_lines)
+        .saturating_add(r.items.len().saturating_mul(4))
+        .saturating_add(r.payments.len().saturating_mul(4))
+        .saturating_add(note_lines);
+    if estimated_lines > MAX_RECEIPT_OUTPUT_LINES {
+        return false;
+    }
+
+    let estimated_bytes = 8_192usize
+        .saturating_add(total_input.saturating_mul(2))
+        .saturating_add(r.items.len().saturating_mul(160))
+        .saturating_add(r.payments.len().saturating_mul(160))
+        .saturating_add(address_lines.saturating_mul(16))
+        .saturating_add(note_lines.saturating_mul(16))
+        .saturating_add(MAX_QR_PAYLOAD_BYTES + 16);
+    estimated_bytes <= MAX_RECEIPT_OUTPUT_BYTES
+}
+
+/// The bounded slip printed instead of an oversize document. It names
+/// no totals and no items: the operator gets paper that says the print
+/// was refused, never a partial receipt that looks complete.
+fn refusal_slip(width: usize) -> Vec<u8> {
+    let mut b = ReceiptBuilder::new(width);
+    b.init();
+    b.blank();
+    b.bold_center("DOCUMENT TOO LARGE TO PRINT");
+    b.center("Print refused: input exceeds");
+    b.center("safe size limits.");
+    b.feed(3);
+    b.cut();
+    b.build()
+}
+
 // ── Public formatter ─────────────────────────────────────
 
 /// Build an ESC/POS byte buffer for a sales receipt.
@@ -749,8 +927,15 @@ impl TableCols {
 /// `ReceiptPrinter::print_raw` — it includes the initialisation
 /// sequence, all text and formatting commands, a 3-line paper feed,
 /// and a full paper cut.
+///
+/// Input beyond the `MAX_RECEIPT_*` caps is refused before building:
+/// the buffer is then a short refusal slip naming no items or totals,
+/// never a truncated receipt (RECEIPT-BOUNDS).
 pub fn format_sales_receipt(r: &SalesReceipt, config: &ReceiptConfig) -> Vec<u8> {
     let w = config.paper_width.chars();
+    if !sales_receipt_within_bounds(r, config) {
+        return refusal_slip(w);
+    }
     let mut b = ReceiptBuilder::new(w);
     // KITCHEN-CHIT-PRINTS-ZERO-PRICES-01: a production ticket is a work order for a
     // station, not a bill, so it takes the quantity/name path below and stops before
@@ -1071,15 +1256,32 @@ pub fn format_sales_receipt(r: &SalesReceipt, config: &ReceiptConfig) -> Vec<u8>
 
     // ── QR code (payment link) ────────────────────
     if let Some(ref template) = config.payment_link_template {
-        let qr_data = template
-            .replace("{receipt}", &r.receipt_number)
-            .replace("{amount}", &r.total.minor_units.to_string());
-        // A blank template (or one whose placeholders resolved to nothing)
-        // has no link to encode; padding around a real link is not part of
-        // the link a customer scans.
-        let qr_data = qr_data.trim();
-        if !qr_data.is_empty() {
-            b.qr_code(qr_data.as_bytes(), 5);
+        // Substitution multiplies: a template full of placeholders
+        // against a long receipt number would build a huge string only
+        // for `escpos::qr_code` to clamp it to a payload no scanner can
+        // read. Estimate first (placeholder text included, so this is
+        // an upper bound) and skip the QR whole when over the cap — a
+        // missing QR is honest, a clamped one is not (RECEIPT-BOUNDS).
+        let estimated = template
+            .len()
+            .saturating_add(
+                template
+                    .matches("{receipt}")
+                    .count()
+                    .saturating_mul(r.receipt_number.len()),
+            )
+            .saturating_add(template.matches("{amount}").count().saturating_mul(20));
+        if estimated <= MAX_QR_PAYLOAD_BYTES {
+            let qr_data = template
+                .replace("{receipt}", &r.receipt_number)
+                .replace("{amount}", &r.total.minor_units.to_string());
+            // A blank template (or one whose placeholders resolved to
+            // nothing) has no link to encode; padding around a real link
+            // is not part of the link a customer scans.
+            let qr_data = qr_data.trim();
+            if !qr_data.is_empty() {
+                b.qr_code(qr_data.as_bytes(), 5);
+            }
         }
     }
 
@@ -1137,6 +1339,15 @@ pub fn format_edc_settlement_slip(
     config: &ReceiptConfig,
 ) -> Vec<u8> {
     let w = config.paper_width.chars();
+    let mut bounds = InputBounds::new();
+    bounds.add_store(store);
+    bounds.add(terminal_id);
+    bounds.add(date_str);
+    bounds.add_opt(settlement.batch_number.as_ref());
+    bounds.add(&settlement.message);
+    if bounds.finish().is_none() {
+        return refusal_slip(w);
+    }
     let mut b = ReceiptBuilder::new(w);
     b.init();
     b.bold_center(&store.name);
@@ -1210,6 +1421,19 @@ pub fn format_kasbon_settlement_slip(
     config: &ReceiptConfig,
 ) -> Vec<u8> {
     let w = config.paper_width.chars();
+    let mut bounds = InputBounds::new();
+    bounds.add_store(&slip.store);
+    bounds.add(&slip.date);
+    bounds.add(&slip.settlement_number);
+    bounds.add(&slip.customer_name);
+    bounds.add_opt(slip.customer_phone.as_ref());
+    bounds.add_opt(slip.receivable_reference.as_ref());
+    bounds.add(&slip.payment_method);
+    bounds.add_opt(slip.cashier_name.as_ref());
+    bounds.add_opt(slip.note.as_ref());
+    if bounds.finish().is_none() {
+        return refusal_slip(w);
+    }
     let mut b = ReceiptBuilder::new(w);
     b.init();
     b.blank();

@@ -99,16 +99,19 @@ pub enum BarcodeType {
 /// `data` must be valid for the chosen symbology (numeric-only for
 /// UPC/EAN/ITF, alphanumeric for Code39, full ASCII for Code128).
 ///
-/// If `data` exceeds 255 bytes, it is clamped to 255 to prevent length byte
-/// truncation and protocol desync on hardware (O-L16).
+/// If `data` exceeds 255 bytes it is refused whole — no command at
+/// all. The GS k length byte cannot carry more (O-L16), and clamping
+/// printed a valid-looking barcode for a truncated code the caller
+/// never asked for; a missing barcode is honest, a wrong one is not.
 ///
-/// Empty `data` emits no command at all (HAL-2): there is nothing to encode,
-/// and a GS k with n=0 only asks the printer to render nothing.
+/// Empty `data` likewise emits no command at all (HAL-2): there is
+/// nothing to encode, and a GS k with n=0 only asks the printer to
+/// render nothing.
 pub fn barcode(barcode_type: BarcodeType, data: &[u8]) -> Vec<u8> {
-    if data.is_empty() {
+    if data.is_empty() || data.len() > 255 {
         return Vec::new();
     }
-    let slice = if data.len() > 255 { &data[..255] } else { data };
+    let slice = data;
     let n = slice.len() as u8;
     let mut buf = Vec::with_capacity(4 + slice.len());
     // Set barcode height to ~162 dots (~80px at 203dpi)
@@ -135,9 +138,11 @@ pub fn barcode(barcode_type: BarcodeType, data: &[u8]) -> Vec<u8> {
 /// longer than 65_532 bytes is clamped to that cap: the store length is a
 /// u16 (`data + 3`), so past the cap pL/pH wrapped and the printer read the
 /// remaining payload bytes as fresh ESC/POS commands — a long payment link
-/// could inject a cut or a drawer kick. Clamping mirrors the barcode
-/// 255-byte rule (O-L16): the stream stays in sync even when the payload
-/// itself is more than a QR symbol can hold.
+/// could inject a cut or a drawer kick. Clamping keeps the stream in
+/// sync (O-L16) even when the payload is more than a QR symbol can
+/// hold; the barcode 255-byte rule refuses instead, because a
+/// truncated barcode is a different code, while a clamped QR payload
+/// simply fails to scan.
 pub fn qr_code(data: &[u8], module_size: u8) -> Vec<u8> {
     if data.is_empty() {
         return Vec::new();

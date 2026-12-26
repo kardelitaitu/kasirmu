@@ -135,7 +135,7 @@ fn a_valid_email_and_phone_are_stored_verbatim() {
 fn list_customers_empty_db() {
     let conn = fresh();
     let customers = store(&conn).list_customers().unwrap();
-    assert!(customers.is_empty());
+    assert_eq!(customers, []);
 }
 
 #[test]
@@ -200,7 +200,7 @@ fn create_customer_minimal() {
     assert!(c.email.is_none());
     assert!(c.phone.is_none());
     assert_eq!(c.notes, "");
-    assert!(!c.id.is_empty());
+    assert_ne!(c.id, "");
 }
 
 #[test]
@@ -688,7 +688,7 @@ fn search_customers_literal_wildcards_are_escaped() {
     // broaden to match every row).
     let (items, total) = store(&conn).search_customers("_", 100, 0).unwrap();
     assert_eq!(total, 0, "a bare _ must not broaden to every row");
-    assert!(items.is_empty());
+    assert_eq!(items, []);
 
     let (items, _) = store(&conn).search_customers("100%", 100, 0).unwrap();
     assert_eq!(items.len(), 1);
@@ -710,7 +710,7 @@ fn search_customers_no_match_returns_empty() {
     let (items, total) = store(&conn)
         .search_customers("zzz-no-such", 100, 0)
         .unwrap();
-    assert!(items.is_empty());
+    assert_eq!(items, []);
     assert_eq!(total, 0);
 }
 

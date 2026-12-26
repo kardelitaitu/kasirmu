@@ -32,6 +32,7 @@ export interface SalesApiOverrides {
   getCartDeductionLocationScoped?: ReturnType<typeof vi.fn>;
   setLineCourseScoped?: ReturnType<typeof vi.fn>;
   getSaleScoped?: ReturnType<typeof vi.fn>;
+  lookupSaleByReceiptBarcodeScoped?: ReturnType<typeof vi.fn>;
   finalizeSaleScoped?: ReturnType<typeof vi.fn>;
   voidPendingSaleScoped?: ReturnType<typeof vi.fn>;
   voidSaleScoped?: ReturnType<typeof vi.fn>;
@@ -94,6 +95,15 @@ export function createSalesApiMock(overrides: SalesApiOverrides = {}) {
         Promise.resolve(),
     ),
     getSaleScoped: vi.fn((_token: string, _id: string) => Promise.resolve(null)),
+    // Quick Return (F11 on RetailPosScreen:248), the receipt-barcode door into the
+    // refund modal. It was recorded as a KNOWN_GAPS entry until 2026-12-26, which
+    // meant the check was "no app path calls this" while RetailPosScreen called it
+    // on every F11 submit: any suite that opened Quick Return reached the
+    // proxy-less undefined instead of a sale or a null. Resolving null is the
+    // honest unarranged answer -- no receipt matches.
+    lookupSaleByReceiptBarcodeScoped: vi.fn((_token: string, _barcode: string) =>
+      Promise.resolve(null),
+    ),
     finalizeSaleScoped: vi.fn((_token: string, _saleId: string) => Promise.resolve()),
     voidPendingSaleScoped: vi.fn((_token: string, _saleId: string) => Promise.resolve()),
     voidSaleScoped: vi.fn((_token: string, _saleId: string, _reason: string) => Promise.resolve()),
@@ -132,6 +142,13 @@ export function createSalesApiMock(overrides: SalesApiOverrides = {}) {
     previewPromotedTotalScoped: vi.fn((_token: string, _args: unknown) =>
       Promise.resolve({ baseTotalMinor: 0, totalMinor: 0, discounts: [] }),
     ),
+    // The cart line's price override (RetailPosScreen.tsx:1509, and the same
+    // command through usePosCartActions on the restaurant side). It writes money
+    // and the screen reads the result back into the cart, so the honest
+    // unarranged answer is a resolve: a rejection here would be a failure the
+    // factory invented.
+    overrideLinePriceScoped: vi.fn((_token: string, _cartId: string, _lineId: string, _minor: number) => Promise.resolve()),
+    overrideCartDeductionLocation: vi.fn((_token: string, _cartId: string, _locationId: string | null) => Promise.resolve()),
     ...overrides,
   };
 }
@@ -176,10 +193,6 @@ export function createSettingsApiMock(overrides: SettingsApiOverrides = {}) {
     setCreditSettings: vi.fn(),
     listCreditSales: vi.fn(() => Promise.resolve([])),
     settleCredit: vi.fn(),
-    getHardwareSettings: vi.fn(() => Promise.resolve(
-      { printerConnection: 'auto', printerDevicePath: '', printerPaperSize: '80',
-        scannerDeviceId: '', scannerInputMode: 'auto' },
-    )),
     // The preset→features lookup the first-run flow makes before submitting.
     // Defaults to the empty set, which is the pre-fix behaviour; a test that
     // cares about the derived set overrides it.
@@ -334,7 +347,11 @@ export function createHardwareApiMock() {
     onBarcodeScanned: vi.fn(),
     onBarcodeError: vi.fn(),
     // Null is the real answer when no scale is registered.
-    readScaleWeight: vi.fn(() => Promise.resolve(null)),
+    // Reached by RetailPosScreen's ScaleIndicator poll (src/features/retail/
+    // ScaleIndicator.tsx), which refuses to render a weigh button for a
+    // non-stable or zero reading — so a suite that wants the weigh-and-add path
+    // needs this name to exist before it can override it.
+    readScaleWeightScoped: vi.fn((_token: string) => Promise.resolve<null | { weight_grams: number; stable: boolean }>(null)),
   };
 }
 

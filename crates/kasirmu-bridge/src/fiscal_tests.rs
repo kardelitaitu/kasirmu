@@ -224,11 +224,11 @@ async fn fiscal_scoped_upsert_read_list_and_gates() {
         .await
         .expect("list per entity");
     assert_eq!(per_entity.len(), all.len());
-    assert!(
+    assert_eq!(
         list_document_number_sequences_for_entity_scoped(&ctx, &read, "ghost-entity")
             .await
-            .expect("list ghost entity")
-            .is_empty()
+            .expect("list ghost entity"),
+        []
     );
 
     // Schemes list is a read door; content depends on seeding, shape does not.
@@ -267,4 +267,55 @@ async fn fiscal_tax_invoice_and_statutory_number_gates_and_unknown_sale() {
         Ok(None) => {}
         other => panic!("ghost sale statutory number must read None, got {other:?}"),
     }
+}
+
+#[tokio::test]
+async fn fiscal_upsert_refuses_entity_outside_assignment_scope() {
+    use kasirmu_core::db::assignments::{AssignmentSpec, ScopeMode, ScopeType};
+    use kasirmu_core::permissions;
+
+    let tb = crate::testing::TestBridge::new();
+    let edit = tb.token_granting(permissions::SETTINGS_EDIT).await;
+    {
+        let conn = tb.db_manager().open_store("store-pin").unwrap();
+        let guard = conn.lock().unwrap();
+        guard
+            .execute(
+                "INSERT OR IGNORE INTO legal_entities (id, tenant_id, name) VALUES (?1, 'default', 'Scoped Entity')",
+                [SEEDED_ENTITY],
+            )
+            .expect("seed legal entity in store db");
+    }
+    let ctx = tb.ctx();
+    {
+        // Location-scoped to the session store, which does not belong to
+        // SEEDED_ENTITY in the global identity DB: the entity resource is
+        // outside this caller's assignment.
+        let global = ctx.lock_global().await;
+        Store::new(&global)
+            .set_assignment(
+                "user-pin-settings:edit",
+                "role-pin-settings:edit",
+                &AssignmentSpec {
+                    scope_mode: ScopeMode::Scoped,
+                    branches_all: false,
+                    branches: vec!["store-pin".into()],
+                    workspaces_all: true,
+                    workspaces: vec![],
+                    scope_type: ScopeType::Location,
+                    scope_id: Some("store-pin".into()),
+                },
+            )
+            .unwrap();
+    }
+    let result = upsert_document_number_sequence_scoped(
+        &ctx,
+        &edit,
+        &upsert_args(SEEDED_ENTITY, "invoice", 4, "never"),
+    )
+    .await;
+    assert!(
+        matches!(result, Err(BridgeError::PermissionDenied(_))),
+        "settings:edit in one location must not reconfigure another entity's series: {result:?}"
+    );
 }

@@ -1628,3 +1628,701 @@ async fn pg_integration_delivery_ledger_scoping_and_all_delivered_close() {
         .await
         .expect("drop throwaway email-ledger DB should succeed");
 }
+
+// ── Scheduled-report send cycle end to end (queue_worker Scope 4) ──
+//
+// The claimed-period, all-delivered, and advisory-lock arms above prove
+// the cycle skips safely; nothing drove a due tenant through an actual
+// SMTP delivery on Postgres. The generate → claim → send → ledger →
+// stamp path (and its failure twin, claim release) was unexecuted, so a
+// PG-only divergence — a claim never released after a definitive SMTP
+// failure stranding the period forever, or a delivery never recorded
+// in the ledger re-sending next poll — would ship silently.
+
+/// Connect to the test Postgres, or skip (loudly under `pg-tests`).
+async fn email_send_test_pool() -> Option<deadpool_postgres::Pool> {
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
+        .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
+    match crate::db::DbPool::connect_postgres(&url, false, 20, true).await {
+        Ok(crate::db::DbPool::Postgres(pool)) => Some(pool),
+        Ok(_) => unreachable!("connect_postgres with a postgres:// URL returns Postgres"),
+        Err(e) => {
+            eprintln!("PG email-send integration test skipped: {e}");
+            #[cfg(not(feature = "pg-tests"))]
+            return None;
+            #[cfg(feature = "pg-tests")]
+            panic!("PG test enabled but the resource is unreachable - see the skip message above");
+        }
+    }
+}
+
+/// One captured SMTP transaction: envelope recipients + DATA body.
+#[derive(Clone, Default)]
+struct SmtpCapture {
+    recipients: Vec<String>,
+    bodies: Vec<String>,
+}
+
+/// Minimal plaintext SMTP stub on an ephemeral port: accepts every
+/// envelope, records recipients and message bodies, never authenticates.
+/// Returns the port and the shared capture.
+async fn smtp_stub() -> (u16, std::sync::Arc<std::sync::Mutex<SmtpCapture>>) {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let capture = std::sync::Arc::new(std::sync::Mutex::new(SmtpCapture::default()));
+    let shared = std::sync::Arc::clone(&capture);
+    tokio::spawn(async move {
+        loop {
+            let Ok((stream, _)) = listener.accept().await else {
+                return;
+            };
+            let capture = std::sync::Arc::clone(&shared);
+            tokio::spawn(async move {
+                let (read, mut write) = stream.into_split();
+                let mut lines = BufReader::new(read).lines();
+                let _ = write.write_all(b"220 stub ESMTP\r\n").await;
+                let mut in_data = false;
+                let mut body = String::default();
+                while let Ok(Some(line)) = lines.next_line().await {
+                    if in_data {
+                        if line == "." {
+                            in_data = false;
+                            capture.lock().unwrap().bodies.push(body.clone());
+                            body.clear();
+                            let _ = write.write_all(b"250 queued\r\n").await;
+                        } else {
+                            body.push_str(&line);
+                            body.push('\n');
+                        }
+                        continue;
+                    }
+                    let upper = line.to_ascii_uppercase();
+                    let reply: &[u8] = if upper.starts_with("EHLO") || upper.starts_with("HELO") {
+                        b"250 stub\r\n"
+                    } else if upper.starts_with("MAIL FROM") {
+                        b"250 sender ok\r\n"
+                    } else if upper.starts_with("RCPT TO") {
+                        capture.lock().unwrap().recipients.push(line.clone());
+                        b"250 recipient ok\r\n"
+                    } else if upper == "DATA" {
+                        in_data = true;
+                        b"354 end with . on its own line\r\n"
+                    } else if upper.starts_with("QUIT") {
+                        let _ = write.write_all(b"221 bye\r\n").await;
+                        return;
+                    } else {
+                        b"250 ok\r\n"
+                    };
+                    if write.write_all(reply).await.is_err() {
+                        return;
+                    }
+                }
+            });
+        }
+    });
+    (port, capture)
+}
+
+/// Seed a due daily schedule + plaintext SMTP config for `tenant`,
+/// pointing at `smtp_port`. Returns the period the cycle will claim.
+async fn seed_due_tenant(
+    pool: &deadpool_postgres::Pool,
+    tenant: &str,
+    smtp_port: u16,
+    recipients: Vec<String>,
+) -> String {
+    let schedule = ReportScheduleConfig {
+        enabled: true,
+        cadence: "daily".into(),
+        report_types: vec!["daily_revenue".into()],
+        recipients,
+        // Current minute: inside the scheduler's 2-minute window.
+        send_at_time: Utc::now().format("%H:%M").to_string(),
+        timezone: "UTC".into(),
+        lookback_days: 7,
+    };
+    let period = period_for_schedule(&schedule, resolve_now_in_timezone(&schedule.timezone));
+    for (key, value) in [
+        (
+            scoped_key(SMTP_CONFIG_SETTINGS_KEY, tenant),
+            serde_json::to_string(&SmtpConfig {
+                host: "127.0.0.1".into(),
+                port: smtp_port,
+                username: None,
+                password: None,
+                from: "reports@example.test".into(),
+                use_tls: false,
+            })
+            .unwrap(),
+        ),
+        (
+            scoped_key(REPORT_SCHEDULE_SETTINGS_KEY, tenant),
+            serde_json::to_string(&schedule).unwrap(),
+        ),
+    ] {
+        set_setting_pg(pool, &key, &value).await.unwrap();
+    }
+    period
+}
+
+async fn sent_reports_count(pool: &deadpool_postgres::Pool, tenant: &str) -> i64 {
+    pool.get()
+        .await
+        .unwrap()
+        .query_one(
+            "SELECT count(*) FROM sent_reports WHERE tenant_id = $1",
+            &[&tenant],
+        )
+        .await
+        .unwrap()
+        .get(0)
+}
+
+async fn cleanup_send_tenant(pool: &deadpool_postgres::Pool, tenant: &str) {
+    let client = pool.get().await.unwrap();
+    for key in [
+        scoped_key(SMTP_CONFIG_SETTINGS_KEY, tenant),
+        scoped_key(REPORT_SCHEDULE_SETTINGS_KEY, tenant),
+        scoped_key(LAST_SENT_KEY, tenant),
+    ] {
+        client
+            .execute("DELETE FROM settings WHERE key = $1", &[&key])
+            .await
+            .unwrap();
+    }
+    client
+        .execute("DELETE FROM sent_reports WHERE tenant_id = $1", &[&tenant])
+        .await
+        .unwrap();
+}
+
+/// A due tenant is delivered exactly once per recipient: duplicates in
+/// the configured list collapse, each delivery lands in the ledger, the
+/// period claim stands, the sent-timestamp is stamped, and a second
+/// poll in the same window sends nothing more.
+#[cfg_attr(not(feature = "pg-tests"), ignore)]
+#[tokio::test]
+async fn pg_integration_due_tenant_delivered_once_and_stamped() {
+    let Some(pool) = email_send_test_pool().await else {
+        return;
+    };
+    let tenant = format!("pg-email-send-{}", uuid::Uuid::now_v7());
+    let (port, capture) = smtp_stub().await;
+    let period = seed_due_tenant(
+        &pool,
+        &tenant,
+        port,
+        vec![
+            "first@example.test".into(),
+            "second@example.test".into(),
+            "FIRST@example.test".into(),
+        ],
+    )
+    .await;
+
+    try_send_scheduled_tenant_inner_pg(&pool, &tenant)
+        .await
+        .expect("due tenant with a reachable SMTP stub must deliver");
+
+    {
+        let captured = capture.lock().unwrap();
+        assert_eq!(
+            captured.bodies.len(),
+            2,
+            "duplicate recipient must collapse to one delivery each"
+        );
+        assert_eq!(captured.recipients.len(), 2);
+        assert!(
+            captured
+                .recipients
+                .iter()
+                .any(|r| r.contains("first@example.test")),
+            "first recipient must be enveloped: {:?}",
+            captured.recipients
+        );
+        assert!(
+            captured
+                .recipients
+                .iter()
+                .any(|r| r.contains("second@example.test")),
+            "second recipient must be enveloped: {:?}",
+            captured.recipients
+        );
+    }
+    for recipient in ["first@example.test", "second@example.test"] {
+        assert!(
+            recipient_delivered_pg(&pool, &tenant, &period, recipient)
+                .await
+                .unwrap(),
+            "delivery to {recipient} must be recorded in the ledger"
+        );
+    }
+    assert_eq!(
+        sent_reports_count(&pool, &tenant).await,
+        1,
+        "the period claim stands after a successful send"
+    );
+    assert!(
+        get_setting_pg(&pool, &scoped_key(LAST_SENT_KEY, &tenant))
+            .await
+            .unwrap()
+            .is_some(),
+        "the sent-timestamp is stamped after delivery"
+    );
+
+    // Second poll in the same window: nothing more is sent.
+    try_send_scheduled_tenant_inner_pg(&pool, &tenant)
+        .await
+        .expect("second poll must be a clean no-op");
+    assert_eq!(
+        capture.lock().unwrap().bodies.len(),
+        2,
+        "a delivered period must never re-send"
+    );
+
+    cleanup_send_tenant(&pool, &tenant).await;
+}
+
+/// A definitive SMTP failure releases the period claim and records
+/// nothing, so the next poll retries the whole remainder — and then
+/// delivers exactly once when SMTP is reachable again.
+#[cfg_attr(not(feature = "pg-tests"), ignore)]
+#[tokio::test]
+async fn pg_integration_smtp_failure_releases_claim_then_retry_delivers() {
+    let Some(pool) = email_send_test_pool().await else {
+        return;
+    };
+    let tenant = format!("pg-email-retry-{}", uuid::Uuid::now_v7());
+    // A port nothing listens on: bind, note the port, drop.
+    let closed_port = {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+        port
+    };
+    let period = seed_due_tenant(
+        &pool,
+        &tenant,
+        closed_port,
+        vec!["owner@example.test".into()],
+    )
+    .await;
+
+    let err = try_send_scheduled_tenant_inner_pg(&pool, &tenant)
+        .await
+        .expect_err("unreachable SMTP must surface as an error, not a silent skip");
+    assert!(
+        err.contains("recipient #1"),
+        "error names the recipient position, never the address: {err}"
+    );
+    assert_eq!(
+        sent_reports_count(&pool, &tenant).await,
+        0,
+        "a definitive failure must release the claim so the period retries"
+    );
+    assert!(
+        !recipient_delivered_pg(&pool, &tenant, &period, "owner@example.test")
+            .await
+            .unwrap(),
+        "a failed send must not be recorded as delivered"
+    );
+    assert!(
+        get_setting_pg(&pool, &scoped_key(LAST_SENT_KEY, &tenant))
+            .await
+            .unwrap()
+            .is_none(),
+        "no sent-timestamp may be stamped for a failed period"
+    );
+
+    // SMTP reachable again: the retry delivers exactly once.
+    let (port, capture) = smtp_stub().await;
+    seed_due_tenant(&pool, &tenant, port, vec!["owner@example.test".into()]).await;
+    try_send_scheduled_tenant_inner_pg(&pool, &tenant)
+        .await
+        .expect("retry after a released claim must deliver");
+    assert_eq!(capture.lock().unwrap().bodies.len(), 1);
+    assert_eq!(sent_reports_count(&pool, &tenant).await, 1);
+    assert!(
+        recipient_delivered_pg(&pool, &tenant, &period, "owner@example.test")
+            .await
+            .unwrap()
+    );
+
+    cleanup_send_tenant(&pool, &tenant).await;
+}
+
+/// Tenants with nothing to send are clean no-ops: no SMTP config, and a
+/// disabled schedule, both return Ok and claim nothing.
+#[cfg_attr(not(feature = "pg-tests"), ignore)]
+#[tokio::test]
+async fn pg_integration_unconfigured_and_disabled_tenants_are_noops() {
+    let Some(pool) = email_send_test_pool().await else {
+        return;
+    };
+    let bare = format!("pg-email-bare-{}", uuid::Uuid::now_v7());
+    try_send_scheduled_tenant_inner_pg(&pool, &bare)
+        .await
+        .expect("a tenant with no SMTP config is a no-op, not an error");
+    assert_eq!(sent_reports_count(&pool, &bare).await, 0);
+
+    let disabled = format!("pg-email-disabled-{}", uuid::Uuid::now_v7());
+    let (port, capture) = smtp_stub().await;
+    seed_due_tenant(&pool, &disabled, port, vec!["owner@example.test".into()]).await;
+    // Flip the seeded schedule to disabled.
+    let mut schedule: ReportScheduleConfig = serde_json::from_str(
+        &get_setting_pg(&pool, &scoped_key(REPORT_SCHEDULE_SETTINGS_KEY, &disabled))
+            .await
+            .unwrap()
+            .unwrap(),
+    )
+    .unwrap();
+    schedule.enabled = false;
+    set_setting_pg(
+        &pool,
+        &scoped_key(REPORT_SCHEDULE_SETTINGS_KEY, &disabled),
+        &serde_json::to_string(&schedule).unwrap(),
+    )
+    .await
+    .unwrap();
+
+    try_send_scheduled_tenant_inner_pg(&pool, &disabled)
+        .await
+        .expect("a disabled schedule is a no-op, not an error");
+    assert_eq!(
+        capture.lock().unwrap().bodies.len(),
+        0,
+        "a disabled schedule must never reach SMTP"
+    );
+    assert_eq!(sent_reports_count(&pool, &disabled).await, 0);
+
+    cleanup_send_tenant(&pool, &disabled).await;
+}
+
+/// Popularity standings + trend/forecast on Postgres: ordering, ratios,
+/// percentiles, tenant isolation, and historical sale lines whose SKU no
+/// longer exists on the product (renamed after the sale). The SQLite twin
+/// resolves those lines through the `sale_lines.product_id` snapshot; the
+/// Postgres twin must not drop the units from trend/forecast.
+#[cfg_attr(not(feature = "pg-tests"), ignore)]
+#[tokio::test]
+#[serial(pg_rls_cutover)]
+async fn pg_popularity_standings_and_forecast_keep_renamed_sku_history() {
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
+        .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
+    let Some((db_url, db_name, admin_pool)) = throwaway_pg_db(&url, "oz_popularity").await else {
+        return;
+    };
+    let pool = match crate::db::DbPool::connect_postgres(&db_url, false, 20, true).await {
+        Ok(crate::db::DbPool::Postgres(pool)) => pool,
+        Ok(_) => unreachable!("postgres:// URL returns Postgres"),
+        Err(e) => {
+            eprintln!("PG popularity test skipped: {e}");
+            #[cfg(not(feature = "pg-tests"))]
+            return;
+            #[cfg(feature = "pg-tests")]
+            panic!("PG test enabled but the resource is unreachable - see the skip message above");
+        }
+    };
+
+    let ns = format!("pg-pop-{}", uuid::Uuid::now_v7());
+    let other = format!("{ns}-other");
+    let cat_high = format!("{ns}-z-high");
+    let cat_a = format!("{ns}-a-tie");
+    let cat_b = format!("{ns}-b-tie");
+
+    let mut client = pool.get().await.unwrap();
+    let tx = client.transaction().await.unwrap();
+    for (id, name) in [
+        (&cat_high, format!("{ns} High")),
+        (&cat_a, format!("{ns} A Tie")),
+        (&cat_b, format!("{ns} B Tie")),
+    ] {
+        tx.execute(
+            "INSERT INTO categories (id, name) VALUES ($1, $2)",
+            &[id, &name],
+        )
+        .await
+        .unwrap();
+    }
+    // (sku suffix, category, score, tenant) — high mean 60, both ties mean
+    // 30, uncategorized 0; catalog mean for the tenant is 270/7. The
+    // other-tenant product sits in the high category with a huge score and
+    // must not move any of this tenant's numbers.
+    let products: [(&str, Option<&str>, f64, &str); 8] = [
+        ("h1", Some(&cat_high), 90.0, &ns),
+        ("h2", Some(&cat_high), 60.0, &ns),
+        ("h3", Some(&cat_high), 30.0, &ns),
+        ("a1", Some(&cat_a), 50.0, &ns),
+        ("a2", Some(&cat_a), 10.0, &ns),
+        ("b1", Some(&cat_b), 30.0, &ns),
+        ("u1", None, 0.0, &ns),
+        ("o1", Some(&cat_high), 10000.0, &other),
+    ];
+    for (suffix, category, score, tenant) in products {
+        tx.execute(
+            "INSERT INTO products (id, sku, name, price_minor, currency, category_id, \
+             popularity_score, tenant_id) VALUES ($1, $2, $3, 1000, 'USD', $4, $5, $6)",
+            &[
+                &format!("{ns}-{suffix}"),
+                &format!("{ns}-{suffix}-sku"),
+                &format!("{ns} {suffix}"),
+                &category,
+                &score,
+                &tenant,
+            ],
+        )
+        .await
+        .unwrap();
+    }
+
+    // Eight daily completed sales for h1, qty 2,4,...,16, plus the arms
+    // that must not leak in: a voided sale, another tenant's sale, a
+    // lower-ranked category's sale, and a renamed-SKU line whose
+    // product_id snapshot still names h1 (qty 8 on the last day).
+    for day in 1..=8i64 {
+        let sale_id = format!("{ns}-sale-{day}");
+        let created = format!("2026-01-{day:02}T09:00:00.000Z");
+        tx.execute(
+            "INSERT INTO sales (id, total_minor, currency, line_count, status, created_at, tenant_id) \
+             VALUES ($1, 1000, 'USD', 1, 'completed', $2, $3)",
+            &[&sale_id, &created, &ns],
+        )
+        .await
+        .unwrap();
+        tx.execute(
+            "INSERT INTO sale_lines (id, sale_id, sku, qty, unit_minor, line_minor, currency, \
+             line_position, tenant_id, product_id) \
+             VALUES ($1, $2, $3, $4, 1000, 1000, 'USD', 1, $5, $6)",
+            &[
+                &format!("{ns}-line-{day}"),
+                &sale_id,
+                &format!("{ns}-h1-sku"),
+                &(day * 2),
+                &ns,
+                &format!("{ns}-h1"),
+            ],
+        )
+        .await
+        .unwrap();
+    }
+    for (suffix, status, tenant, sku_suffix, product_suffix, qty) in [
+        // Renamed SKU: no product carries this SKU any more; only the
+        // product_id snapshot ties the line to h1.
+        ("renamed", "completed", &ns, "old-sku", "h1", 8i64),
+        ("voided", "voided", &ns, "h1-sku", "h1", 500),
+        ("foreign", "completed", &other, "h1-sku", "h1", 500),
+        ("tiecat", "completed", &ns, "a1-sku", "a1", 100),
+    ] {
+        let sale_id = format!("{ns}-sale-{suffix}");
+        tx.execute(
+            "INSERT INTO sales (id, total_minor, currency, line_count, status, created_at, tenant_id) \
+             VALUES ($1, 1000, 'USD', 1, $2, '2026-01-08T10:00:00.000Z', $3)",
+            &[&sale_id, &status, tenant],
+        )
+        .await
+        .unwrap();
+        tx.execute(
+            "INSERT INTO sale_lines (id, sale_id, sku, qty, unit_minor, line_minor, currency, \
+             line_position, tenant_id, product_id) \
+             VALUES ($1, $2, $3, $4, 1000, 1000, 'USD', 1, $5, $6)",
+            &[
+                &format!("{ns}-line-{suffix}"),
+                &sale_id,
+                &format!("{ns}-{sku_suffix}"),
+                &qty,
+                tenant,
+                &format!("{ns}-{product_suffix}"),
+            ],
+        )
+        .await
+        .unwrap();
+    }
+    for (suffix, sku_suffix, event, tenant) in [
+        ("s1", "h1-sku", "search", &ns),
+        ("s2", "h1-sku", "search", &ns),
+        ("s3", "h1-sku", "search", &ns),
+        ("e1", "h1-sku", "edit", &ns),
+        ("e2", "h1-sku", "edit", &ns),
+        ("tie", "a1-sku", "search", &ns),
+    ] {
+        tx.execute(
+            "INSERT INTO product_activity (id, sku, event_type, created_at, tenant_id) \
+             VALUES ($1, $2, $3, '2026-01-05T09:00:00.000Z', $4)",
+            &[
+                &format!("{ns}-act-{suffix}"),
+                &format!("{ns}-{sku_suffix}"),
+                &event,
+                tenant,
+            ],
+        )
+        .await
+        .unwrap();
+    }
+    tx.commit().await.unwrap();
+    drop(client); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+
+    // Cached smoothing means for the trend blend (scoped settings row).
+    set_setting_scoped_pg(
+        &pool,
+        "popularity.category_means",
+        &format!(
+            "{{\"{cat_high}\": {{\"sales\": 5, \"search\": 2, \"edits\": 1}}, \
+             \"\": {{\"sales\": 4, \"search\": 1, \"edits\": 1}}}}"
+        ),
+        &ns,
+    )
+    .await
+    .unwrap();
+
+    let close = |a: f64, b: f64| (a - b).abs() < 1e-9;
+
+    // ── Standings ────────────────────────────────────────────────────
+    let rows = category_popularity_pg(&pool, 2, &ns).await.unwrap();
+    let order: Vec<&str> = rows.iter().map(|r| r.category_id.as_str()).collect();
+    assert_eq!(
+        order,
+        vec![cat_high.as_str(), cat_a.as_str(), cat_b.as_str(), ""],
+        "mean desc, category_id asc on the 30.0 tie, uncategorized last"
+    );
+    let high = &rows[0];
+    assert_eq!(
+        high.category_name.as_deref(),
+        Some(format!("{ns} High").as_str())
+    );
+    assert_eq!(
+        high.product_count, 3,
+        "other tenant's product must not count"
+    );
+    assert!(close(high.mean_score, 60.0), "mean {}", high.mean_score);
+    assert!(
+        close(high.catalog_ratio, 60.0 / (270.0 / 7.0)),
+        "ratio {} against catalog mean 270/7",
+        high.catalog_ratio
+    );
+    assert_eq!(high.top_products.len(), 2, "top_per_category caps the list");
+    assert_eq!(high.top_products[0].sku, format!("{ns}-h1-sku"));
+    assert_eq!(high.top_products[0].rank, 1);
+    assert!(close(high.top_products[0].percentile, 1.0));
+    assert_eq!(high.top_products[1].sku, format!("{ns}-h2-sku"));
+    assert_eq!(high.top_products[1].rank, 2);
+    assert!(
+        close(high.top_products[1].percentile, 0.5),
+        "middle of three sits at the 50th percentile"
+    );
+    let tie_a = &rows[1];
+    assert!(close(tie_a.mean_score, 30.0));
+    assert_eq!(tie_a.top_products.len(), 2);
+    assert!(
+        close(tie_a.top_products[1].percentile, 0.0),
+        "last of two sits at percentile 0"
+    );
+    assert_eq!(rows[2].top_products.len(), 1);
+    assert!(close(rows[2].top_products[0].percentile, 1.0));
+    assert_eq!(rows[3].category_name, None, "uncategorized has no name");
+    assert!(close(rows[3].catalog_ratio, 0.0));
+
+    // A negative cap reads as zero top products, not a panic or a wrap.
+    let capped = category_popularity_pg(&pool, -1, &ns).await.unwrap();
+    assert_eq!(capped.len(), 4);
+    assert!(capped.iter().all(|r| r.top_products.is_empty()));
+
+    // Unknown tenant: empty standings and forecast, not an error.
+    let nobody = format!("{ns}-nobody");
+    assert!(
+        category_popularity_pg(&pool, 3, &nobody)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        category_forecast_pg(&pool, "2026-01-01", "2026-01-31", "daily", 10, &nobody)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    // ── Trend (top category only) ────────────────────────────────────
+    let points = category_popularity_trend_pg(&pool, "2026-01-01", "2026-01-31", "daily", 1, &ns)
+        .await
+        .unwrap();
+    assert_eq!(
+        points.len(),
+        8,
+        "one point per day for the top category only"
+    );
+    assert!(points.iter().all(|p| p.category_id == cat_high));
+    let day5 = points
+        .iter()
+        .find(|p| p.period_start == "2026-01-05")
+        .unwrap();
+    assert_eq!(day5.units_sold, 10);
+    assert_eq!(day5.searches, 3);
+    assert_eq!(day5.edits, 2, "edit events are not searches");
+    assert!(day5.score.is_finite() && day5.score > 0.0);
+    let day8 = points
+        .iter()
+        .find(|p| p.period_start == "2026-01-08")
+        .unwrap();
+    assert_eq!(
+        day8.units_sold, 24,
+        "16 by current SKU + 8 by renamed-SKU product_id snapshot; \
+         voided and other-tenant sales excluded"
+    );
+    assert_eq!(day8.distinct_transactions, 2);
+
+    // ── Forecast ─────────────────────────────────────────────────────
+    let daily = category_forecast_pg(&pool, "2026-01-01", "2026-01-31", "daily", 1, &ns)
+        .await
+        .unwrap();
+    assert_eq!(daily.len(), 1);
+    assert_eq!(daily[0].category_id, cat_high);
+    assert!(
+        close(daily[0].recent_avg_units, 10.0),
+        "mean of 2,4,6,8,10,12,14,24 is 10, got {}",
+        daily[0].recent_avg_units
+    );
+    assert!(daily[0].forecast_units > 0);
+    assert!(daily[0].trend_per_period > 0.0);
+
+    // Weekly buckets are Sunday-start: Dec 28 holds Jan 1-3 (12 units),
+    // Jan 4 holds Jan 4-8 (68 units).
+    let weekly = category_forecast_pg(&pool, "2026-01-01", "2026-01-31", "weekly", 1, &ns)
+        .await
+        .unwrap();
+    assert_eq!(weekly.len(), 1);
+    assert!(
+        close(weekly[0].recent_avg_units, 40.0),
+        "weekly mean of 12 and 68 is 40, got {}",
+        weekly[0].recent_avg_units
+    );
+
+    // Monthly, every category: the tie category's single 100-unit sale
+    // out-forecasts the high category's 80 January units.
+    let monthly = category_forecast_pg(&pool, "2026-01-01", "2026-01-31", "monthly", 10, &ns)
+        .await
+        .unwrap();
+    assert_eq!(monthly.len(), 2, "only categories with activity forecast");
+    assert_eq!(monthly[0].category_id, cat_a);
+    assert_eq!(monthly[0].forecast_units, 100);
+    assert_eq!(monthly[1].category_id, cat_high);
+    assert_eq!(monthly[1].forecast_units, 80);
+
+    // A malformed range bound refuses by name instead of forecasting
+    // against a silently widened window.
+    let err = category_forecast_pg(&pool, "2026-13-01", "2026-01-31", "daily", 1, &ns)
+        .await
+        .expect_err("month 13 must refuse");
+    assert!(
+        err.contains("invalid date"),
+        "error names the defect: {err}"
+    );
+
+    drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    let admin = admin_pool.get().await.unwrap();
+    admin
+        .batch_execute(&format!("DROP DATABASE IF EXISTS {db_name} WITH (FORCE);"))
+        .await
+        .unwrap();
+}

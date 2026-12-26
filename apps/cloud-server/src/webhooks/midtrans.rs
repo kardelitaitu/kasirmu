@@ -31,7 +31,7 @@ use super::enqueue_finalize_sale;
 /// re-canonicalize away the trailing zeros and break the signature, so the
 /// type is deliberately strict (a numeric body fails with 400, and no
 /// settlement can ride a malformed notification into `finalize_sale`).
-#[derive(serde::Deserialize, Debug)]
+#[derive(serde::Deserialize)]
 struct MidtransNotification {
     /// Our ledger primary key (derived by the driver from the caller's
     /// idempotency key or a UUIDv7 tail).
@@ -67,6 +67,23 @@ struct MidtransNotification {
     #[allow(dead_code)]
     #[serde(default)]
     signature_type: Option<String>,
+}
+
+/// Redacted: secret-named fields never print (check-secret-debug gate).
+impl std::fmt::Debug for MidtransNotification {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MidtransNotification")
+            .field("order_id", &self.order_id)
+            .field("transaction_id", &self.transaction_id)
+            .field("transaction_status", &self.transaction_status)
+            .field("status_code", &self.status_code)
+            .field("fraud_status", &self.fraud_status)
+            .field("gross_amount", &self.gross_amount)
+            .field("currency", &self.currency)
+            .field("signature_key", &"<redacted>")
+            .field("signature_type", &self.signature_type)
+            .finish()
+    }
 }
 
 /// Verify a Midtrans notification signature:

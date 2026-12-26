@@ -29,7 +29,7 @@ fn io_display_and_source() {
 #[test]
 fn debug_output() {
     let err = ReportingError::InvalidWindow("test".into());
-    assert!(!format!("{err:?}").is_empty());
+    assert_ne!(format!("{err:?}"), "");
 }
 
 #[test]

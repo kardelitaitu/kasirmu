@@ -479,7 +479,7 @@ async fn get_active_market_profile_returns_profile_for_default_location() {
 
     assert_eq!(profile.location_id, "default");
     // The seeded default location has a legal entity.
-    assert!(!profile.legal_entity_id.is_empty());
+    assert_ne!(profile.legal_entity_id, "");
     // The default location seeds USD/UTC/en-US (sentinels).
     assert_eq!(profile.currency, "USD");
     assert_eq!(profile.timezone, "UTC");

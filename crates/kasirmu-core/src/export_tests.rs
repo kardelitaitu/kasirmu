@@ -40,8 +40,8 @@ fn analytics_bundle_empty_db() {
         .unwrap();
     assert_eq!(bundle.metadata.tenant_id, "test-tenant");
     assert_eq!(bundle.metadata.store_name, "Test Store");
-    assert!(!bundle.metadata.exported_at.is_empty());
-    assert!(!bundle.metadata.version.is_empty());
+    assert_ne!(bundle.metadata.exported_at, "");
+    assert_ne!(bundle.metadata.version, "");
     assert!(bundle.daily_revenue.is_empty());
     assert!(bundle.weekly_revenue.is_empty());
     assert!(bundle.monthly_revenue.is_empty());
@@ -443,8 +443,8 @@ fn custom_report_empty_columns_returns_empty() {
         offset: None,
     };
     let resp = s.build_custom_report(req).unwrap();
-    assert!(resp.columns.is_empty());
-    assert!(resp.rows.is_empty());
+    assert_eq!(resp.columns, [] as [std::string::String; 0]);
+    assert_eq!(resp.rows, [] as [std::vec::Vec<std::string::String>; 0]);
 }
 
 // ── CSV export ─────────────────────────────────────────────────
@@ -816,8 +816,8 @@ fn custom_report_with_no_columns_is_still_an_empty_response() {
         offset: None,
     };
     let resp = s.build_custom_report(req).unwrap();
-    assert!(resp.columns.is_empty());
-    assert!(resp.rows.is_empty());
+    assert_eq!(resp.columns, [] as [std::string::String; 0]);
+    assert_eq!(resp.rows, [] as [std::vec::Vec<std::string::String>; 0]);
     assert!(!resp.truncated);
 }
 

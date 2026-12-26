@@ -3508,3 +3508,29 @@ async fn harness_anchor_persist_failure_surfaces_as_cycle_error() {
         s.last_error
     );
 }
+
+/// `start_with_sink` is the entry point the desktop client calls
+/// (SYNC-10 settings sink, PG parity); only plain `start` was
+/// pinned. It must honour the same explicit report: `true` for the
+/// spawn, `false` for a second start on the live daemon, and
+/// `stop` must confirm the loop exited.
+#[tokio::test]
+async fn daemon_start_with_sink_reports_spawn_and_already_running() {
+    let db = setup_db();
+    let daemon = PgSyncDaemon::new();
+    assert!(
+        daemon
+            .start_with_sink(db.clone(), Arc::new(|_: &SettingsUpdated| {}))
+            .await,
+        "first start_with_sink must report that it spawned"
+    );
+    assert!(daemon.is_running().await);
+    assert!(
+        !daemon
+            .start_with_sink(db, Arc::new(|_: &SettingsUpdated| {}))
+            .await,
+        "a start_with_sink on a live daemon must report that it did NOT spawn"
+    );
+    assert!(daemon.stop().await, "stop must confirm the run loop exited");
+    assert!(!daemon.is_running().await);
+}

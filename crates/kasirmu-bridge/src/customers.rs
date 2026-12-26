@@ -1,21 +1,24 @@
 //! Customer command bodies (Wave B / B1) — the tauri-free half of
 //! `apps/desktop-tauri/src/commands/customers.rs`.
 //!
-//! Key types: [`CustomerDto`](crate::customers::CustomerDto) plus the create/update/delete argument sets, the
+//! Key types: [`CustomerDto`](crate::customers::CustomerDto) plus the create/update argument sets, the
 //! bounded search page (CUST-06) and the read-only history aggregate (CUST-05).
-//! Key functions: the five global-identity-DB operations (`list_global`,
-//! `get_global`, `create_global`, `update_global`, `delete_global`) and the
-//! seven session-scoped ones (`list_scoped`, `get_scoped`, `create_scoped`,
-//! `update_scoped`, `delete_scoped`, `search_scoped`, `history_scoped`),
-//! each consuming a [`BridgeCtx`](crate::ctx::BridgeCtx).
+//! Key functions: the seven session-scoped operations (`list_scoped`,
+//! `get_scoped`, `create_scoped`, `update_scoped`, `delete_scoped`,
+//! `search_scoped`, `history_scoped`), each consuming a
+//! [`BridgeCtx`](crate::ctx::BridgeCtx) and deriving the actor from the
+//! session. The five former global-identity-DB operations, which
+//! authorized a caller-supplied `user_id` (the reads had no gate at
+//! all), were deleted in the Wave5 IPC residuals: no shell registered
+//! them and no CLI/API crate depends on this bridge, so they were a
+//! latent door rather than a surface.
 //!
-//! Gate order and error paths are verbatim ports of the command bodies: field
-//! validation still runs before the session is resolved, the legacy commands
-//! still authorize the caller-supplied `user_id` against the global DB with
-//! the non-scope-aware `Store::require_permission`, and `get_scoped` alone
-//! keeps the scope-aware session gate it always had. A shim builds the
-//! context, calls one function here, and maps [`BridgeError`](crate::error::BridgeError) back to
-//! `AppError` so the wire shape never moves.
+//! Gate order is a verbatim port of the command bodies: field
+//! validation still runs before the session is resolved, and
+//! `get_scoped` alone keeps the scope-aware session gate it always had.
+//! A shim builds the context, calls one function here, and maps
+//! [`BridgeError`](crate::error::BridgeError) back to `AppError` so the
+//! wire shape never moves.
 
 use foundation::validate_not_empty;
 use kasirmu_core::db::Store;
@@ -66,7 +69,7 @@ pub async fn actor_is_owner(ctx: &BridgeCtx<'_>, user_id: &str) -> Result<bool, 
     store.is_active_owner(user_id).map_err(map_gate_error)
 }
 
-/// The owner-only erasure refusal, shared by both delete doors.
+/// The owner-only erasure refusal for the delete door.
 fn erasure_owner_refusal() -> BridgeError {
     BridgeError::PermissionDenied(
         "erasing a customer with transaction history is owner-only".into(),
@@ -94,146 +97,6 @@ pub fn validate_customer_fields(
     Ok(())
 }
 
-// ── Global-identity-DB operations (deprecated multi-store paths) ─────
-
-/// List every customer in the global database.
-///
-/// **Deprecated for multi-store (ADR #7):** [`list_scoped`] resolves the
-/// store from the session. No permission gate — unchanged from the shell.
-///
-/// # Errors
-///
-/// Returns [`BridgeError::Core`] when the customer query fails.
-pub async fn list_global(ctx: &BridgeCtx<'_>) -> Result<Vec<CustomerDto>, BridgeError> {
-    let db = ctx.lock_global().await;
-    let store = Store::new(&db);
-    let customers = store.list_customers()?;
-    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
-    Ok(customers.into_iter().map(CustomerDto::from).collect())
-}
-
-/// Get a single customer from the global database.
-///
-/// **Deprecated for multi-store (ADR #7):** [`get_scoped`] resolves the
-/// store from the session.
-///
-/// # Errors
-///
-/// Returns [`BridgeError::Core`] when the lookup fails.
-pub async fn get_global(ctx: &BridgeCtx<'_>, id: &str) -> Result<Option<CustomerDto>, BridgeError> {
-    let db = ctx.lock_global().await;
-    let store = Store::new(&db);
-    let customer = store.get_customer(id)?;
-    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
-    Ok(customer.map(CustomerDto::from))
-}
-
-/// Create a customer in the global database, authorizing the
-/// caller-supplied `user_id`.
-///
-/// **Deprecated for multi-store UI paths (ADR #7):** [`create_scoped`] takes
-/// the user from the session instead of the arguments. Validation runs first,
-/// then the `customers:create` gate, then the write — all on one global
-/// guard, as the command body did.
-///
-/// # Errors
-///
-/// Returns [`BridgeError::Invalid`] for a rejected name/email/phone,
-/// [`BridgeError::PermissionDenied`] when that user lacks
-/// `customers:create`, and [`BridgeError::Core`] on a failed write.
-pub async fn create_global(
-    ctx: &BridgeCtx<'_>,
-    args: &CreateCustomerArgs,
-) -> Result<CustomerDto, BridgeError> {
-    validate_customer_fields(&args.name, args.email.as_deref(), args.phone.as_deref())?;
-
-    let db = ctx.lock_global().await;
-    let store = Store::new(&db);
-
-    store
-        .require_permission(&args.user_id, permissions::CUSTOMERS_CREATE)
-        .map_err(map_gate_error)?;
-
-    let customer = store.create_customer(
-        args.name.trim(),
-        args.email.as_deref(),
-        args.phone.as_deref(),
-        args.notes.as_deref(),
-    )?;
-    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
-    Ok(CustomerDto::from(customer))
-}
-
-/// Update a customer in the global database, authorizing the
-/// caller-supplied `user_id`.
-///
-/// **Deprecated for multi-store UI paths (ADR #7):** [`update_scoped`] takes
-/// the user from the session instead of the arguments.
-///
-/// # Errors
-///
-/// Returns [`BridgeError::Invalid`] for a rejected name/email/phone,
-/// [`BridgeError::PermissionDenied`] when that user lacks
-/// `customers:edit`, and [`BridgeError::Core`] (validation / not-found) on a
-/// failed write.
-pub async fn update_global(
-    ctx: &BridgeCtx<'_>,
-    args: &UpdateCustomerArgs,
-) -> Result<CustomerDto, BridgeError> {
-    validate_customer_fields(&args.name, args.email.as_deref(), args.phone.as_deref())?;
-
-    let db = ctx.lock_global().await;
-    let store = Store::new(&db);
-
-    store
-        .require_permission(&args.user_id, permissions::CUSTOMERS_EDIT)
-        .map_err(map_gate_error)?;
-
-    let customer = store.update_customer(
-        &args.id,
-        args.name.trim(),
-        args.email.as_deref(),
-        args.phone.as_deref(),
-        args.notes.as_deref(),
-    )?;
-    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
-    Ok(CustomerDto::from(customer))
-}
-
-/// Delete a customer from the global database, authorizing the
-/// caller-supplied `user_id`.
-///
-/// **Deprecated for multi-store UI paths (ADR #7):** [`delete_scoped`] takes
-/// the user from the session instead of the arguments.
-///
-/// # Errors
-///
-/// Returns [`BridgeError::PermissionDenied`] when that user lacks
-/// `customers:delete` and [`BridgeError::Core`] (not-found) on a failed
-/// delete.
-pub async fn delete_global(
-    ctx: &BridgeCtx<'_>,
-    args: &DeleteCustomerArgs,
-) -> Result<(), BridgeError> {
-    let db = ctx.lock_global().await;
-    let store = Store::new(&db);
-
-    store
-        .require_permission(&args.user_id, permissions::CUSTOMERS_DELETE)
-        .map_err(map_gate_error)?;
-    if store.customer_erasure_required(&args.id)?
-        && !store
-            .is_active_owner(&args.user_id)
-            .map_err(map_gate_error)?
-    {
-        return Err(erasure_owner_refusal());
-    }
-
-    let outcome = store.delete_customer(&args.id)?;
-    record_customer_deletion_audit(&store, &args.user_id, &args.id, outcome);
-    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
-    Ok(())
-}
 /// Record a customer delete/erasure on the audit trail.
 ///
 /// The actor lands in `user_id`, the customer in `target_id`
@@ -308,7 +171,7 @@ pub async fn list_scoped(
     Ok(customers.into_iter().map(CustomerDto::from).collect())
 }
 
-/// Scoped variant of [`get_global`] (ADR #7).
+/// Get a single customer for the store resolved from a session token (ADR #7).
 ///
 /// This is the only customer read that keeps the SCOPE-AWARE session gate
 /// (`require_permission_for_session` in the shell): the resolved store and

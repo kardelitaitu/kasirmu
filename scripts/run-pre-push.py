@@ -588,6 +588,7 @@ def main():
         # (a pure regex classifier, no network, no file writes) and it fails with
         # the two round numbers named, so the remedy is in the output.
         ("register hygiene", [py, "scripts/checks/check-register-hygiene.py"]),
+        ("secret debug", [py, "scripts/checks/check-secret-debug.py"]),
         # 2026-12-26: path:line citations drifted 14 deep when a repair round
         # extracted configure helpers and shifted app_setup.rs, and nothing
         # local caught it -- check-cite-lines ran only in CI Static Gates
@@ -655,7 +656,7 @@ def main():
     web_dir = REPO_ROOT / "website"
     hygiene = ("Tier 1: Website", "website asset hygiene", [py, "scripts/verify/verify-website-assets.py"], REPO_ROOT)
     web_installed = [
-        ("Tier 1: Website", "website astro check", [npx, "astro", "check"], web_dir),
+        ("Tier 1: Website", "website astro check", [npm, "run", "check"], web_dir),
         ("Tier 1: Website", "website vitest", [npx, "vitest", "run"], web_dir),
     ]
     if run_web:

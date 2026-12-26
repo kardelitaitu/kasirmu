@@ -63,7 +63,22 @@ fn validate_promotion(promo: &Promotion) -> Result<(), CoreError> {
                 });
             }
         }
-        crate::PromotionType::FixedAmount => {}
+        crate::PromotionType::FixedAmount => {
+            // MONEY-BOUNDS: a fixed discount is a money amount, capped
+            // like every other ingest amount (see
+            // foundation::money::MAX_MINOR_UNITS). Percentage/BuyXGetY
+            // values are percents, already bounded to 1..=100 above.
+            if !foundation::money::minor_within_ceiling(promo.value_minor) {
+                return Err(CoreError::Validation {
+                    field: "value_minor",
+                    message: format!(
+                        "fixed discount {} exceeds the maximum of {} minor units",
+                        promo.value_minor,
+                        foundation::money::MAX_MINOR_UNITS
+                    ),
+                });
+            }
+        }
     }
     if promo_type == crate::PromotionType::BuyXGetY {
         if promo
@@ -273,6 +288,19 @@ impl Store<'_> {
             return Err(CoreError::Validation {
                 field: "discount_minor",
                 message: "discount_minor must not be negative".into(),
+            });
+        }
+        // MONEY-BOUNDS: ceiling twin of the sign guard above — this
+        // direct-record door bypasses the sale-total bound the apply
+        // path computes under (see foundation::money::MAX_MINOR_UNITS).
+        if !foundation::money::minor_within_ceiling(app.discount_minor) {
+            return Err(CoreError::Validation {
+                field: "discount_minor",
+                message: format!(
+                    "discount_minor {} exceeds the maximum of {} minor units",
+                    app.discount_minor,
+                    foundation::money::MAX_MINOR_UNITS
+                ),
             });
         }
         self.conn.execute(

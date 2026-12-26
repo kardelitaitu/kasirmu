@@ -119,7 +119,7 @@ async fn edc_terminals_crud_and_dynamic_registration() {
     let list = list_edc_terminals_scoped(&ctx, &token_cashier)
         .await
         .unwrap();
-    assert!(list.is_empty());
+    assert_eq!(list, []);
 
     // 2. Create terminal 1 (wired serial)
     let created1 = create_edc_terminal_scoped(

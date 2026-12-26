@@ -665,8 +665,8 @@ async fn create_tax_rate_returns_fields() {
     let json = body_json(resp).await;
     assert_eq!(json["name"], "GST 5%");
     assert_eq!(json["rate_bps"], 500);
-    assert_eq!(json["is_default"], false);
-    assert_eq!(json["is_inclusive"], true);
+    assert_eq!(json["is_default"].as_bool(), Some(false));
+    assert_eq!(json["is_inclusive"].as_bool(), Some(true));
     assert!(json["id"].is_string());
     assert!(json["created_at"].is_string());
 }
@@ -722,7 +722,7 @@ async fn create_user_returns_fields() {
     assert_eq!(json["username"], "staff-user");
     assert_eq!(json["display_name"], "Staff User");
     assert_eq!(json["role_id"], "role-owner");
-    assert_eq!(json["is_active"], true);
+    assert_eq!(json["is_active"].as_bool(), Some(true));
     assert!(json["id"].is_string());
     assert!(json["created_at"].is_string());
 }
@@ -1167,7 +1167,10 @@ fn parse_cors_origins_star_means_allow_all() {
 
 #[test]
 fn parse_cors_origins_blank_denies_all() {
-    assert!(parse_cors_origins(Some(" ".into())).is_empty());
+    assert_eq!(
+        parse_cors_origins(Some(" ".into())),
+        [] as [std::string::String; 0]
+    );
 }
 
 #[test]
@@ -1877,7 +1880,8 @@ fn build_serve_state_opens_migrates_and_creates_image_dir() {
     .expect("production state with both secrets must build");
     assert!(image_dir.is_dir(), "image dir must be created on startup");
     assert!(db_path.is_file(), "database file must be created");
-    // serve() binds 0.0.0.0: legacy tokens are read-only (ADR-75).
+    // The standalone door may bind past loopback: legacy tokens are
+    // read-only here (ADR-75).
     assert!(state.multi_tenant);
     assert!(state.allow_terminal_credentials);
     assert_eq!(state.admin_key.as_deref(), Some("operator-key"));
@@ -2001,7 +2005,10 @@ async fn bind_and_serve_answers_health_over_a_real_socket() {
     let probe = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = probe.local_addr().unwrap().port();
     drop(probe); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
-    let server = tokio::spawn(bind_and_serve(port, AppState::test(fresh_conn())));
+    let server = tokio::spawn(bind_and_serve(
+        std::net::SocketAddr::from(([127, 0, 0, 1], port)),
+        AppState::test(fresh_conn()),
+    ));
     let mut last_err = String::default();
     let mut response = String::default();
     for _ in 0..50 {
@@ -2039,11 +2046,14 @@ async fn bind_and_serve_answers_health_over_a_real_socket() {
 async fn bind_and_serve_refuses_an_occupied_port() {
     let holder = tokio::net::TcpListener::bind("0.0.0.0:0").await.unwrap();
     let port = holder.local_addr().unwrap().port();
-    let err = bind_and_serve(port, AppState::test(fresh_conn()))
-        .await
-        .expect_err("occupied port must refuse, not panic");
+    let err = bind_and_serve(
+        std::net::SocketAddr::from(([0, 0, 0, 0], port)),
+        AppState::test(fresh_conn()),
+    )
+    .await
+    .expect_err("occupied port must refuse, not panic");
     assert!(
-        err.to_string().contains("failed to bind API port"),
+        err.to_string().contains("failed to bind API address"),
         "unexpected error: {err}"
     );
     drop(holder); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
@@ -2233,7 +2243,7 @@ async fn pg_router_master_data_roundtrip() {
     assert_eq!(resp.status(), StatusCode::OK);
     let json = body_json(resp).await;
     assert_eq!(json["products"].as_array().unwrap().len(), 1);
-    assert_eq!(json["has_more"], true);
+    assert_eq!(json["has_more"].as_bool(), Some(true));
     let next_after = json["next_after"].as_str().unwrap().to_owned();
     let resp = app
         .clone()
@@ -2249,7 +2259,7 @@ async fn pg_router_master_data_roundtrip() {
         .unwrap();
     let json = body_json(resp).await;
     assert_eq!(json["products"].as_array().unwrap().len(), 1);
-    assert_eq!(json["has_more"], false);
+    assert_eq!(json["has_more"].as_bool(), Some(false));
     assert!(json["next_after"].is_null());
 
     let resp = app
@@ -2973,4 +2983,85 @@ async fn pg_router_sales_tokens_images_settings_roundtrip() {
     drop(state); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     drop(query_pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     crate::pg::tests::drop_throwaway_db(&admin_pool, &db_name).await;
+}
+
+// ── Wave5 network doors: auth before body extraction ─────────────────
+//
+// The admin-only routes used to sit on the public router with the admin
+// check INSIDE the handler, so axum ran the `Json<T>` extractor first: an
+// unauthenticated caller could force up to the body cap of buffering and
+// JSON parsing per request, and a malformed body answered 400/422 instead
+// of 401 — proof the credential was never consulted first.
+
+#[tokio::test]
+async fn admin_routes_reject_before_body_extraction() {
+    let app = test_app_with_admin_key();
+    for (method, uri) in [
+        ("POST", "/api/v1/terminals"),
+        ("POST", "/api/v1/tokens/revoke"),
+        ("PUT", "/api/v1/tenants/acme/plan"),
+        ("PUT", "/api/v1/settings"),
+    ] {
+        let req = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header("Content-Type", "application/json")
+            .body(Body::from("{not json"))
+            .unwrap();
+        let resp = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(
+            resp.status(),
+            StatusCode::UNAUTHORIZED,
+            "{method} {uri} without the admin key must answer 401 before \
+             the body is extracted, got {}",
+            resp.status()
+        );
+        assert_eq!(body_json(resp).await["error"], "invalid_admin_key");
+    }
+}
+
+#[tokio::test]
+async fn oversize_body_is_refused_with_413() {
+    // Pin the explicit body cap: a body past MAX_REQUEST_BODY_BYTES must
+    // be refused by the extractor limit, not buffered whole.
+    let app = test_app();
+    let big = "x".repeat(crate::door::MAX_REQUEST_BODY_BYTES + 1);
+    let req = Request::builder()
+        .method("POST")
+        .uri("/api/v1/tokens")
+        .header("Content-Type", "application/json")
+        .body(Body::from(big))
+        .unwrap();
+    let resp = app.oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::PAYLOAD_TOO_LARGE);
+}
+
+#[test]
+fn resolve_bind_addr_defaults_to_loopback() {
+    assert_eq!(
+        resolve_bind_addr(None, 3099).unwrap(),
+        std::net::SocketAddr::from(([127, 0, 0, 1], 3099))
+    );
+    assert_eq!(
+        resolve_bind_addr(Some("  ".into()), 3099).unwrap(),
+        std::net::SocketAddr::from(([127, 0, 0, 1], 3099))
+    );
+    assert_eq!(
+        resolve_bind_addr(Some("0.0.0.0".into()), 3099).unwrap(),
+        std::net::SocketAddr::from(([0, 0, 0, 0], 3099))
+    );
+    assert!(resolve_bind_addr(Some("example.com".into()), 3099).is_err());
+}
+
+#[test]
+fn non_loopback_bind_requires_both_secrets() {
+    let lan: std::net::SocketAddr = "0.0.0.0:3099".parse().unwrap();
+    let loopback: std::net::SocketAddr = "127.0.0.1:3099".parse().unwrap();
+    // Loopback keeps the zero-config dev shape.
+    validate_bind_secrets(loopback, None, None).unwrap();
+    // Past loopback, neither secret may fall back — production flag or not.
+    assert!(validate_bind_secrets(lan, None, Some("admin")).is_err());
+    assert!(validate_bind_secrets(lan, Some("secret"), None).is_err());
+    assert!(validate_bind_secrets(lan, Some("  "), Some("admin")).is_err());
+    validate_bind_secrets(lan, Some("secret"), Some("admin")).unwrap();
 }

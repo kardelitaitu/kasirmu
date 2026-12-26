@@ -52,18 +52,29 @@ function rustStruct(src: string, name: string): string {
   throw new Error('unbalanced braces in ' + name);
 }
 
-/** The body of a TS shape: hand interface in sales.ts, or the generated
- *  variant in generated/tablet.ts. Arg shapes read `_Deserialize` (what
- *  callers construct); response shapes read `_Serialize` (what the wire
- *  always carries). Picking the wrong variant inverts the answer for
- *  `#[serde(default)]` fields, so the variant is part of each row. */
-function tsInterface(name: string, variant: 'Serialize' | 'Deserialize' = 'Deserialize'): string {
+/**
+ * The direction a TS shape travels in, which decides WHICH generated shape it is.
+ *
+ * Since the Specta POS slice generation writes two shapes per struct and they differ
+ * on Option fields: `_Serialize` (what the bridge emits — Option becomes `T | null`,
+ * still required) and `_Deserialize` (what the bridge accepts — Option becomes
+ * optional AND nullable, because an absent key is allowed too).
+ *
+ * A guard that always reads `_Deserialize` therefore reports a false failure on every
+ * non-Option field of a returned DTO, and one that always reads `_Serialize` would
+ * accept a required field the sender may omit. So the row states the direction.
+ */
+type Direction = 'serialize' | 'deserialize';
+
+/** The body of a TS shape: hand interface in sales.ts, or the generated shape for the row's direction. */
+function tsInterface(name: string, direction: Direction): string {
   const hand = TS.match(new RegExp('export interface ' + name + ' \\{[\\s\\S]*?\\n\\}'));
   if (hand) return hand[0];
+  const suffix = direction === 'serialize' ? '_Serialize' : '_Deserialize';
   const gen = GENERATED.match(
-    new RegExp('export type ' + name + '_' + variant + ' = \\{[\\s\\S]*?\\n\\};'),
+    new RegExp('export type ' + name + suffix + ' = \\{[\\s\\S]*?\\n\\};'),
   );
-  expect(gen, 'no TS shape ' + name + '_' + variant + ' — repoint this guard').not.toBeNull();
+  expect(gen, 'no TS shape ' + name + suffix + ' — repoint this guard').not.toBeNull();
   return gen![0];
 }
 
@@ -75,17 +86,19 @@ function tsInterface(name: string, variant: 'Serialize' | 'Deserialize' = 'Deser
  */
 const CONTRACTS: Array<{
   ts: string;
-  variant?: 'Serialize' | 'Deserialize';
   rust: string;
   src: string;
+  /** `SaleDetail` is returned to the UI, so it is the `_Serialize` shape; the arg
+   *  shapes are SENT by the UI, so they are `_Deserialize`. */
+  direction: Direction;
   fields: Array<[rustField: string, tsField: string]>;
 }> = [
   {
     ts: 'SaleDetail',
     // sales.ts: `export type SaleDetail = SaleDetail_Serialize`.
-    variant: 'Serialize',
     rust: 'SaleDetail',
     src: HISTORY,
+    direction: 'serialize',
     // Bare i64 with #[serde(default)]: always present, so required in TS.
     fields: [
       ['tip_minor', 'tipMinor'],
@@ -97,6 +110,7 @@ const CONTRACTS: Array<{
     ts: 'CompleteSaleScopedArgs',
     rust: 'CompleteSaleScopedArgs',
     src: CHECKOUT,
+    direction: 'deserialize',
     // Option<i64>: genuinely nullable, so optional AND | null in TS.
     fields: [
       ['tip_minor', 'tipMinor'],
@@ -107,6 +121,7 @@ const CONTRACTS: Array<{
     ts: 'CompleteSaleWithResolvedShortfallsArgs',
     rust: 'CompleteSaleWithResolvedShortfallsArgs',
     src: CHECKOUT,
+    direction: 'deserialize',
     fields: [
       ['tip_minor', 'tipMinor'],
       ['service_charge_minor', 'serviceChargeMinor'],
@@ -120,7 +135,7 @@ describe('each TS field matches the Rust struct it maps to', () => {
     // per-field cases below pass against nothing.
     for (const row of CONTRACTS) {
       const rust = rustStruct(row.src, row.rust);
-      const ts = tsInterface(row.ts, row.variant);
+      const ts = tsInterface(row.ts, row.direction);
       for (const [rf, tf] of row.fields) {
         expect(rust, row.rust + ' lost ' + rf).toMatch(new RegExp('pub ' + rf + ':'));
         expect(ts, row.ts + ' lost ' + tf).toMatch(new RegExp(tf + '\\??:'));
@@ -130,13 +145,13 @@ describe('each TS field matches the Rust struct it maps to', () => {
 
   it.each(
     CONTRACTS.flatMap((row) =>
-      row.fields.map((f) => [row.ts, f[1], row.rust, f[0], row.src, row.variant] as const),
+      row.fields.map((f) => ({ ts: row.ts, rust: row.rust, src: row.src, direction: row.direction, rustField: f[0], tsField: f[1] })),
     ),
   )(
-    '%s.%s matches %s.%s',
-    (tsName, tsField, rustName, rustField, src, variant) => {
+    '$ts.$tsField matches $rust.$rustField',
+    ({ ts: tsName, rust: rustName, src, direction, rustField, tsField }) => {
       const rust = rustStruct(src, rustName);
-      const ts = tsInterface(tsName, variant);
+      const ts = tsInterface(tsName, direction);
       const rustDecl = rust.match(new RegExp('pub ' + rustField + ': ([^,\\n]+)'))![1]!;
       const tsDecl = ts.match(new RegExp('\\b' + tsField + '(\\??): ([^;,\\n]+)'))!;
       const rustOptional = /Option</.test(rustDecl);

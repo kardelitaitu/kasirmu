@@ -54,13 +54,11 @@ pub async fn get_brand_settings(state: State<'_, AppState>) -> Result<BrandSetti
         .map_err(Into::into)
 }
 
-/// **Deprecated — use `pick_logo_file_scoped` (ADR #7).**
-///
 /// Open a native file picker filtered to image files and return the
-/// chosen path, or `None` if the user cancelled.
-#[tauri::command]
-#[specta::specta]
-pub async fn pick_logo_file(app_handle: tauri::AppHandle) -> Result<Option<String>, AppError> {
+/// chosen path, or `None` if the user cancelled. Helper for
+/// `pick_logo_file_scoped` only: the unscoped command was deleted in the
+/// Wave 5 census (it opened a native dialog with no session at all).
+async fn pick_logo_file(app_handle: tauri::AppHandle) -> Result<Option<String>, AppError> {
     use tokio::sync::oneshot;
 
     let (tx, rx) = oneshot::channel();
@@ -135,7 +133,7 @@ pub async fn set_brand_logo_path_scoped(
         .map_err(Into::into)
 }
 
-/// Session-scoped variant of [`pick_logo_file`].
+/// Pick a logo file (SETTINGS_EDIT).
 #[tauri::command]
 #[specta::specta]
 pub async fn pick_logo_file_scoped(

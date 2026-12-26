@@ -114,6 +114,8 @@ describe('sales.ts IPC contract', () => {
   it('listSalesScoped invokes "list_sales_scoped" with sessionToken', async () => {
     mockInvoke.mockResolvedValue({ sales: [], salesHistoryCapped: false });
     await listSalesScoped('tok');
+    // C1.2 paging: the bound is marshalled explicitly, null meaning "no bound", so
+    // the backend sees one shape whether or not the caller paginates.
     // Generated command always carries the Option args (null = absent):
     // the wrapper null-coalesces omitted limit/offset, matching the
     // generated `limit: number | null, offset: number | null` signature.
@@ -121,6 +123,16 @@ describe('sales.ts IPC contract', () => {
       sessionToken: 'tok',
       limit: null,
       offset: null,
+    });
+  });
+
+  it('listSalesScoped forwards the paging window when the caller gives one', async () => {
+    mockInvoke.mockResolvedValue([]);
+    await listSalesScoped('tok', 50, 100);
+    expect(mockInvoke).toHaveBeenCalledWith('list_sales_scoped', {
+      sessionToken: 'tok',
+      limit: 50,
+      offset: 100,
     });
   });
 
@@ -391,7 +403,7 @@ describe('topology.ts IPC contract', () => {
 // ── settings.ts ───────────────────────────────────────────────────
 
 import {
-  getHardwareSettings,
+  getHardwareSettingsScoped,
   setHardwareSettingsScoped,
   getEnabledFeatures,
   getPresetFeatures,
@@ -402,7 +414,7 @@ import {
 describe('settings.ts IPC contract', () => {
   beforeEach(() => mockInvoke.mockReset());
 
-  it('getHardwareSettings invokes "get_hardware_settings" with no args', async () => {
+  it('getHardwareSettingsScoped invokes "get_hardware_settings_scoped" with the session token', async () => {
     mockInvoke.mockResolvedValue({
       printerConnection: 'auto',
       printerDevicePath: '',
@@ -420,8 +432,10 @@ describe('settings.ts IPC contract', () => {
       darkMode: false,
       scaleAutoZero: true,
     });
-    await getHardwareSettings();
-    expect(mockInvoke).toHaveBeenCalledWith('get_hardware_settings', undefined);
+    await getHardwareSettingsScoped('tok-1');
+    expect(mockInvoke).toHaveBeenCalledWith('get_hardware_settings_scoped', {
+      sessionToken: 'tok-1',
+    });
   });
 
   it('setHardwareSettingsScoped invokes "set_hardware_settings_scoped" with sessionToken + args', async () => {
@@ -500,7 +514,7 @@ describe('settings.ts IPC contract', () => {
 
   it('propagates backend errors', async () => {
     mockInvoke.mockRejectedValueOnce(new Error('permission denied'));
-    await expect(getHardwareSettings()).rejects.toThrow('permission denied');
+    await expect(getHardwareSettingsScoped('tok-1')).rejects.toThrow('permission denied');
   });
 });
 

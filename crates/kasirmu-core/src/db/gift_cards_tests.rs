@@ -2077,7 +2077,16 @@ fn top_up_refuses_a_redeemed_card() {
 #[test]
 fn top_up_refuses_when_the_balance_would_overflow() {
     let conn = fresh();
-    issue_card(&conn, "GC-TOPMAX-1", i64::MAX, None);
+    // MONEY-BOUNDS: the issue door now refuses amounts above the ceiling,
+    // so the poisoned balance is seeded directly — the shape a crafted
+    // sync/import row would take.
+    issue_card(&conn, "GC-TOPMAX-1", 100, None);
+    conn.execute(
+        "UPDATE gift_cards SET initial_balance_minor = ?1, current_balance_minor = ?1
+         WHERE card_number = 'GC-TOPMAX-1'",
+        params![i64::MAX],
+    )
+    .unwrap();
     let err = store(&conn)
         .top_up_gift_card("GC-TOPMAX-1", 1, None)
         .unwrap_err();
@@ -2578,4 +2587,50 @@ fn unfreeze_card_vanishing_before_readback_is_not_found() {
         ),
         "expected NotFound gift_card, got {err:?}"
     );
+}
+
+#[test]
+fn money_ceiling_gift_card_issue_above_ceiling_refused_boundary_accepted() {
+    let conn = fresh();
+    seed_user(&conn, "staff-1");
+    let s = store(&conn);
+    let err = s
+        .issue_gift_card(IssueGiftCardInput {
+            card_number: "GC-HUGE".into(),
+            initial_amount_minor: 1_000_000_000_001,
+            currency: "IDR".into(),
+            issued_to: None,
+            created_by: "staff-1".into(),
+            expiry_date: None,
+        })
+        .unwrap_err();
+    assert!(
+        matches!(err, CoreError::Validation { field, .. } if field == "initial_amount_minor"),
+        "over-ceiling issue must be a field-named Validation, got {err:?}"
+    );
+    let issued = s
+        .issue_gift_card(IssueGiftCardInput {
+            card_number: "GC-MAXOK".into(),
+            initial_amount_minor: 1_000_000_000_000,
+            currency: "IDR".into(),
+            issued_to: None,
+            created_by: "staff-1".into(),
+            expiry_date: None,
+        })
+        .unwrap();
+    assert_eq!(issued.card.current_balance_minor, 1_000_000_000_000);
+}
+
+#[test]
+fn money_ceiling_gift_card_top_up_above_ceiling_refused() {
+    let conn = fresh();
+    seed_card(&conn, "GC-TOPHUGE");
+    let err = store(&conn)
+        .top_up_gift_card("GC-TOPHUGE", 1_000_000_000_001, None)
+        .unwrap_err();
+    assert!(
+        matches!(err, CoreError::Validation { field, .. } if field == "amount_minor"),
+        "over-ceiling top-up must be a field-named Validation, got {err:?}"
+    );
+    assert_eq!(balance_of(&conn, "GC-TOPHUGE"), 50000);
 }

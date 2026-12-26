@@ -86,7 +86,14 @@ impl Store<'_> {
         let entry = AuditEntry::new(
             event.user_id.clone(),
             event.action,
-            Some("user".to_string()),
+            Some(
+                if event.action.starts_with("lan.peer.") {
+                    "lan_peer"
+                } else {
+                    "user"
+                }
+                .to_string(),
+            ),
             Some(event.target_ref().to_string()),
             Some(event.details_json()),
             event.outcome,

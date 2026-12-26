@@ -414,8 +414,7 @@ pub(crate) async fn run_license_ride_along_with(db: &DbConnection, source: &dyn 
         if let Ok(crl_resp) = source.crl().await {
             let is_unchanged = cached_crl_json
                 .as_deref()
-                .map(|cached| cached.trim() == crl_resp.payload.trim())
-                .unwrap_or(false);
+                .is_some_and(|cached| cached.trim() == crl_resp.payload.trim());
 
             if is_unchanged {
                 let db_clone = db.clone();

@@ -60,13 +60,12 @@ use crate::error::AppError;
 use crate::state::AppState;
 
 // The wire DTOs and the create/update argument sets now live in `kasirmu-bridge`.
-// All ten definitions are byte-identical (verified block-by-block) and the
+// All seven definitions are byte-identical (verified block-by-block) and the
 // orphan rule forbids a shell-side `impl From<Customer> for CustomerDto`, so
 // they are re-exported rather than duplicated.
 pub use kasirmu_bridge::customers::{
-    CreateCustomerArgs, CreateCustomerScopedArgs, CustomerDto, CustomerHistoryDto,
-    CustomerLoyaltySummaryDto, CustomerSaleSummaryDto, CustomerSearchPage, DeleteCustomerArgs,
-    UpdateCustomerArgs, UpdateCustomerScopedArgs,
+    CreateCustomerScopedArgs, CustomerDto, CustomerHistoryDto, CustomerLoyaltySummaryDto,
+    CustomerSaleSummaryDto, CustomerSearchPage, UpdateCustomerScopedArgs,
 };
 
 // ── List customers ──────────────────────────────────────────────────

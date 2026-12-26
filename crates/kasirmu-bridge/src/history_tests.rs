@@ -299,8 +299,11 @@ fn eod_report_serialize() {
     assert_eq!(json["currency"], "USD");
     assert_eq!(json["receivable_collections_count"], 1);
     assert_eq!(json["receivable_collections_total"], 50000);
-    assert!(!json["payment_breakdown"].as_array().unwrap().is_empty());
-    assert_eq!(json["mixed_currency"], false);
+    assert_ne!(
+        json["payment_breakdown"].as_array().unwrap().as_slice(),
+        [] as [std::string::String; 0]
+    );
+    assert_eq!(json["mixed_currency"].as_bool(), Some(false));
     assert_eq!(json["totals_by_currency"][0]["currency"], "USD");
 }
 
@@ -849,4 +852,20 @@ async fn slice9_history_refusals() {
         .await
         .unwrap();
     assert_eq!(pengganti.nsfp, "2600000000123");
+}
+
+#[test]
+fn money_bounds_eod_report_overflow_refused_not_wrapped() {
+    // Two payment methods each totalling i64::MAX in one currency: folding
+    // them into the currency slice must refuse, not wrap total_revenue.
+    let conn = crate::testing::temp_conn();
+    for method in ["cash", "card"] {
+        conn.execute(
+            "INSERT INTO sales (id, total_minor, currency, line_count, status, payment_method, created_at, updated_at)
+             VALUES (?1, ?2, 'USD', 1, 'completed', ?3, strftime('%Y-%m-%dT%H:%M:%fZ','now'), strftime('%Y-%m-%dT%H:%M:%fZ','now'))",
+            rusqlite::params![uuid::Uuid::now_v7().to_string(), i64::MAX, method],
+        )
+        .expect("seed sale");
+    }
+    assert!(build_eod_report(&conn).is_err());
 }

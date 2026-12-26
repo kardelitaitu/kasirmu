@@ -176,6 +176,45 @@ fn require_no_owner_mint(conn: &Connection, users: &Option<Vec<serde_json::Value
     Ok(())
 }
 
+/// Read a `.kasirpkg` file through a bounded reader.
+///
+/// The package cap is enforced BEFORE the body is materialised: the
+/// input must be a regular file (a directory, FIFO or device is
+/// refused by name instead of being read), its metadata size is
+/// checked against [`kasirmu_core::kasirpkg::MAX_COMPRESSED_PACKAGE_BYTES`],
+/// and the read itself is `take(cap + 1)` so a file that grows between
+/// the stat and the read still cannot pull more than one byte past
+/// the cap into memory. The parser's own size check then only ever
+/// sees a buffer this reader already bounded.
+fn read_package_file(input: &str) -> Result<Vec<u8>> {
+    use std::io::Read;
+
+    let metadata = std::fs::metadata(input).with_context(|| format!("reading {input}"))?;
+    if !metadata.is_file() {
+        anyhow::bail!("reading {input}: not a regular file");
+    }
+    kasirmu_core::kasirpkg::check_package_size(metadata.len())
+        .with_context(|| format!("reading {input}"))?;
+
+    let file = std::fs::File::open(input).with_context(|| format!("reading {input}"))?;
+    // Re-stat the opened handle: the path may have been swapped since
+    // the first stat, and the handle is what will actually be read.
+    let metadata = file
+        .metadata()
+        .with_context(|| format!("reading {input}"))?;
+    if !metadata.is_file() {
+        anyhow::bail!("reading {input}: not a regular file");
+    }
+    let cap = kasirmu_core::kasirpkg::MAX_COMPRESSED_PACKAGE_BYTES;
+    let mut data = Vec::with_capacity(metadata.len().min(cap) as usize);
+    file.take(cap + 1)
+        .read_to_end(&mut data)
+        .with_context(|| format!("reading {input}"))?;
+    kasirmu_core::kasirpkg::check_package_size(data.len() as u64)
+        .with_context(|| format!("reading {input}"))?;
+    Ok(data)
+}
+
 /// Import data from an encrypted .kasirpkg file (test/default door:
 /// owner-mint refused).
 #[cfg(test)]
@@ -204,7 +243,7 @@ pub(crate) fn run_import_kasirpkg_with_owner_flag(
     use kasirmu_core::kasirpkg::import_kasirpkg;
 
     crate::output::status_line(format_args!("reading {input}..."));
-    let data = std::fs::read(input).with_context(|| format!("reading {input}"))?;
+    let data = read_package_file(input)?;
 
     crate::output::status_line(format_args!("  decrypting..."));
     let (header, payload) = import_kasirpkg(&data, password).context("decrypting import file")?;
@@ -711,38 +750,58 @@ pub(crate) fn run_import_kasirpkg_with_owner_flag(
     // build (or hand-edited, or built by an attacker who knows the shared
     // password) still carries credentials, device ids and manager-owned keys,
     // and restoring one must not silently swap this install's signing secret,
-    // license key or machine fingerprint. Every row is therefore admitted or
-    // refused by [`IngestPolicy::PortablePackage`] inside
-    // [`importable_settings_row`] BEFORE any write is attempted — a refused
-    // row writes NOTHING and the batch continues; only an admitted row
-    // reaches `Settings::set`. No raw `Settings::set` on this path is ever
-    // reached by a key the policy would refuse.
+    // license key or machine fingerprint. Every row therefore goes through
+    // the funnelled `Settings::set_with_policy` under
+    // [`IngestPolicy::PortablePackage`] — never the raw `Settings::set`,
+    // which would bypass the policy AND the key/value bounds and table
+    // capacity that ride with it. `Ok(false)` is a refusal (nothing
+    // written, the accessor warned with key + policy, the batch
+    // continues); `Err` is a real write failure.
+    //
+    // Preflight: `set_with_policy` re-scans the table for capacity on
+    // every row, so an arm carrying more distinct admitted keys than
+    // the table may hold is skipped AGGREGATED (one refusal, no
+    // per-row work) rather than turning quadratic.
     let mut settings_skipped = 0usize;
     let mut settings_failed = 0usize;
+    let mut settings_over_cap = false;
     if let Some(ref settings) = payload.settings {
-        for val in settings {
-            match importable_settings_row(val) {
-                Some((key, value)) => {
-                    // CLI-A: a FAILED write must not be counted as imported. The
-                    // previous `let _ = Settings::set(...)` discarded the error
-                    // and still incremented `total`, so the summary reported a
-                    // record the database never received. Every other data type
-                    // in this function propagates with `?`; a settings row is
-                    // admitted by policy and then may still fail, which is
-                    // neither a refusal nor a success.
-                    match Settings::set(&tx, key, value) {
-                        Ok(()) => total.set(total.get() + 1),
-                        Err(e) => {
-                            settings_failed += 1;
-                            tracing::warn!(
-                                key = %key,
-                                error = %e,
-                                "settings row admitted by policy but failed to write"
-                            );
+        if distinct_admitted_settings_keys(settings) > kasirmu_core::settings::MAX_SETTINGS_KEYS {
+            settings_over_cap = true;
+            settings_skipped += settings.len();
+            tracing::warn!(
+                rows = settings.len(),
+                cap = kasirmu_core::settings::MAX_SETTINGS_KEYS,
+                policy = IngestPolicy::PortablePackage.label(),
+                "settings arm skipped aggregated: package carries more distinct portable settings keys than the table cap"
+            );
+        } else {
+            for val in settings {
+                match settings_row(val) {
+                    Some((key, value)) => {
+                        // CLI-A: a FAILED write must not be counted as
+                        // imported, and a REFUSED row is not a failure
+                        // either — the three outcomes stay distinct.
+                        match Settings::set_with_policy(
+                            &tx,
+                            key,
+                            value,
+                            IngestPolicy::PortablePackage,
+                        ) {
+                            Ok(true) => total.set(total.get() + 1),
+                            Ok(false) => settings_skipped += 1,
+                            Err(e) => {
+                                settings_failed += 1;
+                                tracing::warn!(
+                                    key = %key,
+                                    error = %e,
+                                    "settings row admitted by policy but failed to write"
+                                );
+                            }
                         }
                     }
+                    None => settings_skipped += 1,
                 }
-                None => settings_skipped += 1,
             }
         }
     }
@@ -798,7 +857,12 @@ pub(crate) fn run_import_kasirpkg_with_owner_flag(
              the database) — the import is committed but those rows are missing; see the warnings above."
         );
     }
-    if settings_skipped > 0 {
+    if settings_over_cap {
+        eprintln!(
+            "  settings arm skipped aggregated: the package carries more than {} distinct portable settings keys (the settings table cap), so no settings row was restored.",
+            kasirmu_core::settings::MAX_SETTINGS_KEYS
+        );
+    } else if settings_skipped > 0 {
         eprintln!(
             "  {settings_skipped} settings row(s) skipped: secrets, device-bound ids \n             (machine_id, sync_terminal_id, local_api.secret, license.*, \n             gateway keys) and lifecycle-manager keys (local_api.*, lan_server.*) \n             never travel in a portable package (MED-2 / ingest policy)."
         );

@@ -22,6 +22,13 @@ describe('escapeCsvField (RFC 4180)', () => {
     ['-2+3', "'-2+3"],
     ['@SUM(A1:A9)', "'@SUM(A1:A9)"],
     ['\t=cmd', "'\t=cmd"],
+    // Leading padding: spreadsheets trim spaces/tabs before deciding a
+    // cell is a formula, so padding must not smuggle one past the guard.
+    [' =1+1', "' =1+1"],
+    ['  +SUM(A1:A9)', "'  +SUM(A1:A9)"],
+    ['\t-2+3', "'\t-2+3"],
+    [' \t@SUM(A1:A9)', "' \t@SUM(A1:A9)"],
+    ['\t =cmd', "'\t =cmd"],
   ])('neutralises a leading formula character: %j', (input, expected) => {
     expect(escapeCsvField(input)).toBe(expected);
   });
@@ -30,6 +37,8 @@ describe('escapeCsvField (RFC 4180)', () => {
     expect(escapeCsvField('hello')).toBe('hello');
     expect(escapeCsvField('simple text')).toBe('simple text');
     expect(escapeCsvField('123')).toBe('123');
+    expect(escapeCsvField(' hello')).toBe(' hello');
+    expect(escapeCsvField('  ')).toBe('  ');
   });
 
   it('quotes fields containing commas', () => {

@@ -248,10 +248,16 @@ fn bound_peer_claiming_another_id_in_any_field_is_rejected() {
     }
     // One foreign claim among own-id claims rejects the whole line.
     let line = r#"{"terminal_id":"term-1","bumped_by":"term-2"}"#;
-    assert!(dispatched(Some(&bound), line).is_empty());
+    assert_eq!(
+        dispatched(Some(&bound), line),
+        [] as [std::string::String; 0]
+    );
     // Case differs = different terminal; ids are not normalised.
     let line = r#"{"terminal_id":"TERM-1"}"#;
-    assert!(dispatched(Some(&bound), line).is_empty());
+    assert_eq!(
+        dispatched(Some(&bound), line),
+        [] as [std::string::String; 0]
+    );
 }
 
 #[test]
@@ -260,10 +266,16 @@ fn bound_peer_cannot_smuggle_foreign_batch_items() {
     let own = r#"{"origin_terminal_id":"term-1","batch":[{"origin_terminal_id":"term-1"}]}"#;
     assert_eq!(dispatched(Some(&bound), own), vec![own.to_string()]);
     let smuggled = r#"{"origin_terminal_id":"term-1","batch":[{"origin_terminal_id":"term-2"}]}"#;
-    assert!(dispatched(Some(&bound), smuggled).is_empty());
+    assert_eq!(
+        dispatched(Some(&bound), smuggled),
+        [] as [std::string::String; 0]
+    );
     // No top-level claim does not hide a foreign item claim.
     let bare_batch = r#"{"batch":[{"origin_terminal_id":"term-2"}]}"#;
-    assert!(dispatched(Some(&bound), bare_batch).is_empty());
+    assert_eq!(
+        dispatched(Some(&bound), bare_batch),
+        [] as [std::string::String; 0]
+    );
 }
 
 // ── dispatch_uplink: unbound identity (fail closed) ─────────────────
@@ -284,7 +296,10 @@ fn unbound_peer_may_make_no_identity_claim() {
             );
         }
         let batch = r#"{"batch":[{"origin_terminal_id":"term-1"}]}"#;
-        assert!(dispatched(subscription, batch).is_empty());
+        assert_eq!(
+            dispatched(subscription, batch),
+            [] as [std::string::String; 0]
+        );
         // Identity-less, null-claim and empty-claim lines still flow:
         // within the trusted shop they assert no one's identity.
         for line in [
@@ -312,7 +327,10 @@ fn whitespace_bound_id_is_a_real_binding() {
     let empty = r#"{"terminal_id":""}"#;
     assert_eq!(dispatched(Some(&bound), empty), vec![empty.to_string()]);
     let other = r#"{"terminal_id":"term-1"}"#;
-    assert!(dispatched(Some(&bound), other).is_empty());
+    assert_eq!(
+        dispatched(Some(&bound), other),
+        [] as [std::string::String; 0]
+    );
 }
 
 #[test]
@@ -328,7 +346,7 @@ fn malformed_uplink_never_reaches_handler() {
             dispatched(Some(&bound), line).is_empty(),
             "malformed {line:?} must be dropped"
         );
-        assert!(dispatched(None, line).is_empty());
+        assert_eq!(dispatched(None, line), [] as [std::string::String; 0]);
     }
 }
 
@@ -385,7 +403,7 @@ fn legacy_discover_defaults_everything() {
     assert_eq!(msg.op, "discover");
     assert!(!msg.want_queue);
     assert!(!msg.want_tables);
-    assert!(msg.station_ids.is_empty());
+    assert_eq!(msg.station_ids, [] as [std::string::String; 0]);
     assert_eq!(msg.device_id, None);
 }
 
@@ -410,7 +428,7 @@ fn full_discover_parses_every_field_any_key_order() {
     // mean is decided when the subscription is built (below).
     let msg = discover(r#"{"op":"discover","station_ids":[],"device_id":""}"#)
         .expect("empty fields parse");
-    assert!(msg.station_ids.is_empty());
+    assert_eq!(msg.station_ids, [] as [std::string::String; 0]);
     assert_eq!(msg.device_id.as_deref(), Some(""));
 }
 
@@ -521,4 +539,50 @@ fn non_empty_discover_device_id_binds_and_keys_replay() {
     let scoped = subscription_from_discover(vec!["grill".to_string()], None)
         .expect("station scope alone subscribes");
     assert_eq!(scoped.device_id, None);
+}
+
+#[test]
+fn uplink_rate_limiter_allows_burst_then_refills() {
+    let t0 = std::time::Instant::now();
+    let mut limiter = UplinkRateLimiter::new(t0);
+    for i in 0..120 {
+        assert!(limiter.allow_at(t0), "burst line {i} must pass");
+    }
+    assert!(!limiter.allow_at(t0), "line past the burst must drop");
+    // 1s later exactly the sustained refill is available, no more.
+    let t1 = t0 + std::time::Duration::from_secs(1);
+    for i in 0..20 {
+        assert!(limiter.allow_at(t1), "refilled line {i} must pass");
+    }
+    assert!(!limiter.allow_at(t1), "refill must not exceed the rate");
+    // Idle time cannot bank more than one burst.
+    let t2 = t1 + std::time::Duration::from_secs(3600);
+    let mut allowed = 0;
+    while limiter.allow_at(t2) {
+        allowed += 1;
+    }
+    assert_eq!(allowed, 120, "tokens must cap at the burst size");
+}
+
+#[test]
+fn oversized_discover_identity_fields_are_not_bound() {
+    // device_id is cloned into replay-queue keys (one clone per buffered
+    // event in the eviction index) and logged; station_ids are retained
+    // for the connection's life. A 64 KiB discover line must not turn
+    // into a 64 KiB identity multiplied across the replay buffer.
+    let huge_id = "d".repeat(4096);
+    let sub = subscription_from_discover(vec![], Some(huge_id));
+    assert!(
+        sub.is_none() || sub.unwrap().device_id.is_none(),
+        "an oversized device_id must not bind an identity"
+    );
+    let many_stations: Vec<String> = (0..500).map(|i| format!("station-{i}")).collect();
+    let sub =
+        subscription_from_discover(many_stations, Some("tablet-1".into())).expect("subscription");
+    assert!(
+        sub.station_ids.len() <= 64,
+        "station_ids retained {} entries",
+        sub.station_ids.len()
+    );
+    assert_eq!(sub.device_id.as_deref(), Some("tablet-1"));
 }

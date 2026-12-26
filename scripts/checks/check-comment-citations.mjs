@@ -528,7 +528,10 @@ function selfTest() {
 // vendored tauri-plugin-opener / tauri-utils sources and the matching check.sh
 // opener comment now carry comment-citation: allow pragmas, and its self-test
 // fixture labels no longer spell a path:line, so eight rows left the set.
-const UNRESOLVED_BASELINE = 113;
+// Lowered 113 -> 112 on 2026-12-27: the census at HEAD measured 112
+// unresolvable, so the ratchet follows it down rather than leaving slack
+// for a new ungraded citation to hide in.
+const UNRESOLVED_BASELINE = 112;
 
 /**
  * The ratchet verdict for one census. `code` is what the gate should exit with

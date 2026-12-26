@@ -1,5 +1,5 @@
 import React from 'react';
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import CustomReportScreen from '@/features/reports/CustomReportScreen';
 import {
@@ -25,6 +25,20 @@ vi.mock('@/api/reports', () => ({
 const mockGetPrimaryLocationScoped = vi.fn();
 vi.mock('@/api/locations', () => ({
   getPrimaryLocationScoped: (...args: unknown[]) => mockGetPrimaryLocationScoped(...args),
+}));
+
+// The §B administrative gate and the CSV writer, both mutable so a case can
+// pin the locked path and inspect the exported payload.
+const { adminGate, csvApi } = vi.hoisted(() => ({
+  adminGate: { locked: false },
+  csvApi: { buildCsv: vi.fn(), downloadCsv: vi.fn() },
+}));
+vi.mock('@/contexts/SubscriptionContext', () => ({
+  useAdminGate: () => ({ locked: adminGate.locked, state: 'active' }),
+}));
+vi.mock('@/features/reports/csv', () => ({
+  buildCsv: (...args: unknown[]) => csvApi.buildCsv(...args),
+  downloadCsv: (...args: unknown[]) => csvApi.downloadCsv(...args),
 }));
 
 // Mock Fluent
@@ -434,6 +448,186 @@ describe('CustomReportScreen — the page cursor belongs to one query', () => {
     await waitFor(() => {
       const offsets = requestedOffsets(buildCustomReport);
       expect(offsets[offsets.length - 1]).toBe(0);
+    });
+  });
+});
+
+// ── Coverage ceiling, measured (2026-12-26) ──────────────────────
+// CustomReportScreen.tsx is at 143/145 statements, 37/37 functions and 67/75
+// branches over this file. The two statements left cannot be reached from the
+// UI:
+//   :142  the "remaining keys not yet in the order" loop — columnOrder is
+//         seeded from the same dataset definition and rebuilt whenever the
+//         dataset changes, so it always already contains every key.
+//   :264  exportCsv's early return — the Export button only renders inside
+//         the hasResults branch, which requires result.rows.length > 0.
+// ─────────────────────────────────────────────────────────────────
+// ── Builder seams: the gate, the drag reorder, the export and the pager ──
+// The suites above read the configuration surface; these drive the three
+// write paths it feeds (column order, CSV payload, page cursor) and the §B
+// lock that sits in front of all of them.
+describe('CustomReportScreen — builder seams (gate, drag order, export, pager)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    adminGate.locked = false;
+    csvApi.buildCsv.mockReturnValue('CSV-BODY');
+    mockGetPrimaryLocationScoped.mockResolvedValue({ id: 'store-a', name: 'Store A', timezone: null });
+  });
+  afterEach(() => {
+    adminGate.locked = false;
+  });
+
+  async function runAndWait() {
+    const { buildCustomReport } = await import('@/api/reports');
+    fireEvent.click(screen.getByText('Run Report'));
+    await waitFor(() => {
+      expect(screen.getByText('Results')).toBeTruthy();
+    });
+    return vi.mocked(buildCustomReport);
+  }
+
+  function lastRequest(api: { mock: { calls: unknown[][] } }): Record<string, unknown> {
+    const [req] = api.mock.calls[api.mock.calls.length - 1] as [Record<string, unknown>];
+    return req;
+  }
+
+  it('locks the whole builder behind the §B administrative gate', () => {
+    adminGate.locked = true;
+    render(<CustomReportScreen />);
+
+    expect(screen.getByText('Administrative features locked')).toBeTruthy();
+    // The builder never mounts: no dataset picker, no column list, no Run.
+    expect(screen.queryByRole('listbox')).toBeNull();
+    expect(screen.queryByText('Run Report')).toBeNull();
+  });
+
+  it('moves a column to a later position and sends the new order to the report', async () => {
+    render(<CustomReportScreen />);
+    const items = getColumnItems();
+    expect(items.map((el) => el.textContent)).toEqual([
+      expect.stringContaining('Sale ID'),
+      expect.stringContaining('Total'),
+      expect.stringContaining('Created'),
+      expect.stringContaining('Status'),
+      expect.stringContaining('Customer'),
+    ]);
+
+    // Drag the first column onto the third slot.
+    fireEvent.dragStart(items[0]!);
+    fireEvent.dragOver(items[2]!, { dataTransfer: { dropEffect: 'none' } });
+    expect(items[2]!.classList.contains('drag-over')).toBe(true);
+    fireEvent.drop(items[2]!);
+    fireEvent.dragEnd(items[2]!);
+
+    // The highlight is gone and the list itself is reordered.
+    expect(document.querySelector('.custom-report-col-item.drag-over')).toBeNull();
+    const reordered = getColumnItems();
+    expect(reordered.map((el) => el.textContent)).toEqual([
+      expect.stringContaining('Total'),
+      expect.stringContaining('Created'),
+      expect.stringContaining('Sale ID'),
+      expect.stringContaining('Status'),
+      expect.stringContaining('Customer'),
+    ]);
+
+    // and the request carries that order, not the definition's.
+    const api = await runAndWait();
+    expect(lastRequest(api)['columns']).toEqual(['total_minor', 'created_at', 'id', 'status', 'customer_id']);
+  });
+
+  it('ignores a drop with no drag in progress', async () => {
+    render(<CustomReportScreen />);
+    const items = getColumnItems();
+    fireEvent.drop(items[2]!);
+
+    expect(getColumnItems().map((el) => el.textContent)[0]).toContain('Sale ID');
+    const api = await runAndWait();
+    expect(lastRequest(api)['columns']).toEqual(['id', 'total_minor', 'created_at', 'status', 'customer_id']);
+  });
+
+  it('ignores a drop on the row it was dragged from', async () => {
+    render(<CustomReportScreen />);
+    const items = getColumnItems();
+    fireEvent.dragStart(items[1]!);
+    fireEvent.dragOver(items[1]!, { dataTransfer: { dropEffect: 'none' } });
+    fireEvent.drop(items[1]!);
+
+    const api = await runAndWait();
+    expect(lastRequest(api)['columns']).toEqual(['id', 'total_minor', 'created_at', 'status', 'customer_id']);
+  });
+
+  it('clears the drag-over highlight when the drag ends without a drop', () => {
+    render(<CustomReportScreen />);
+    const items = getColumnItems();
+    fireEvent.dragStart(items[0]!);
+    fireEvent.dragOver(items[3]!, { dataTransfer: { dropEffect: 'none' } });
+    expect(items[3]!.classList.contains('drag-over')).toBe(true);
+
+    fireEvent.dragEnd(items[3]!);
+    expect(document.querySelector('.custom-report-col-item.drag-over')).toBeNull();
+  });
+
+  it('exports the rendered rows with a dataset-and-range filename', async () => {
+    // clearAllMocks() keeps implementations, so the previous describe's
+    // truncated fixture would otherwise be the response this case exports.
+    const { buildCustomReport } = await import('@/api/reports');
+    vi.mocked(buildCustomReport).mockResolvedValue({
+      columns: ['id', 'total_minor', 'status'],
+      rows: [['1', '500', 'completed'], ['2', '300', 'completed']],
+      truncated: false,
+    });
+    render(<CustomReportScreen />);
+    await runAndWait();
+
+    fireEvent.click(screen.getByText('Export CSV'));
+
+    expect(csvApi.buildCsv).toHaveBeenCalledWith(
+      ['id', 'total_minor', 'status'],
+      [['1', '500', 'completed'], ['2', '300', 'completed']],
+    );
+    expect(csvApi.downloadCsv).toHaveBeenCalledTimes(1);
+    const [csvBody, filename] = csvApi.downloadCsv.mock.calls[0] as [string, string];
+    expect(csvBody).toBe('CSV-BODY');
+    expect(filename).toMatch(/^custom-report-sales-\d{4}-\d{2}-\d{2}-\d{4}-\d{2}-\d{2}\.csv$/);
+  });
+
+  it('runs the report against an edited end date', async () => {
+    render(<CustomReportScreen />);
+    fireEvent.change(screen.getByLabelText('End date'), { target: { value: '2026-02-11' } });
+
+    const api = await runAndWait();
+    expect(lastRequest(api)['end_date']).toBe('2026-02-11');
+  });
+
+  it('returns to the previous page from the pager', async () => {
+    const { buildCustomReport } = await import('@/api/reports');
+    vi.mocked(buildCustomReport).mockResolvedValue({
+      columns: ['id', 'total_minor'],
+      rows: [['1', '500']],
+      truncated: true,
+    });
+    render(<CustomReportScreen />);
+    fireEvent.click(screen.getByText('Run Report'));
+    await waitFor(() => {
+      expect(screen.getByText('Next')).toBeTruthy();
+    });
+
+    const previous = screen.getByText('Previous').closest('button') as HTMLButtonElement;
+    expect(previous.disabled).toBe(true);
+
+    fireEvent.click(screen.getByText('Next'));
+    await waitFor(() => {
+      const offsets = vi.mocked(buildCustomReport).mock.calls.map(([req]) => (req as { offset?: number }).offset);
+      expect(offsets).toEqual([0, 1000]);
+    });
+
+    await waitFor(() => {
+      expect((screen.getByText('Previous').closest('button') as HTMLButtonElement).disabled).toBe(false);
+    });
+    fireEvent.click(screen.getByText('Previous'));
+    await waitFor(() => {
+      const offsets = vi.mocked(buildCustomReport).mock.calls.map(([req]) => (req as { offset?: number }).offset);
+      expect(offsets).toEqual([0, 1000, 0]);
     });
   });
 });

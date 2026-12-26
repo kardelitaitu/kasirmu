@@ -138,7 +138,7 @@ the `Cli`-field `:33`→`:39` (+6 only — that field sits above the two doc lin
 **Re-pointed 2026-12-22.** `init-db` now seeds roles through the shared
 `Store::seed_default_roles` (`db.rs:168`) — six presets from `ROLE_PRESETS`, not
 a hand-written three-row table — and the whole init runs in one transaction
-(`db.rs:81`); `run_init_db` (`crates/kasirmu-cli/src/commands/db.rs:247`) seeds the ISO-4217
+(`db.rs:81`); `run_init_db` (`crates/kasirmu-cli/src/commands/db.rs:261`) seeds the ISO-4217
 currency table in the same transaction. The preset slugs are not four hand-written arms any more:
 `run_init_db` asks `preset_registry` for one of SIX (`simple-retail`, `restaurant`, `full-store`,
 `cafe`, `franchise`, `custom`) and refuses an unknown one before writing
@@ -154,7 +154,7 @@ initialised store (`be3dec251`, +19 lines above them).)
 - `require_rekey_database` refuses a database path it would have to create
   at `crates/kasirmu-cli/src/commands/rekey.rs:798`.
 - The keychain line prints `NOT DURABLE` right after `LONG_HELP`
-  at `crates/kasirmu-cli/src/commands/rekey.rs:840-849`.
+  at `crates/kasirmu-cli/src/commands/rekey.rs:854-863`.
 - `credential-deltas` says `LEDGER ONLY` at `crates/kasirmu-cli/src/commands/credential_deltas.rs:107`
 and `NOTHING DELETED` at `crates/kasirmu-cli/src/commands/credential_deltas.rs:598`.
 

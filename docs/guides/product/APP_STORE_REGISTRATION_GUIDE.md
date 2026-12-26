@@ -89,7 +89,7 @@ cargo tauri android build --apk --target aarch64
 
 ## 🚀 3. CI/CD Automated Store Build Workflows
 
-The repository has five live workflows (`android.yml`, `dev-ci.yml`, `docker-digest-drift.yml`, `release.yml`, `website.yml`). Only `android.yml` produces a mobile artifact — see the Android section below — and **no workflow produces an iOS artifact**:
+The repository has eight live workflows (`android.yml`, `cli-package-dev.yml`, `dev-ci.yml`, `docker-digest-drift.yml`, `fuzz-nightly.yml`, `release.yml`, `website-visual-baselines.yml`, `website.yml`). Only `android.yml` produces a mobile artifact — see the Android section below — and **no workflow produces an iOS artifact**:
 
 - **Desktop Release Automated Build — LIVE**: `.github/workflows/release.yml` runs on a `v*` tag
   push and compiles the Tauri desktop installers (Linux, Windows MSI, macOS), signs the updater
@@ -116,7 +116,7 @@ The repository has five live workflows (`android.yml`, `dev-ci.yml`, `docker-dig
   nothing."* **That is the opposite of the truth** and it is the dangerous direction to be wrong in.
   `dev-ci.yml:3-8` declares `pull_request: branches: [main]`, `push: branches: [main]` **and**
   `workflow_dispatch`. A push to `main` therefore runs the full gate suite, and it also **deploys the
-  backend**: `northflank-deploy` (`dev-ci.yml:2770`) is gated at `:2860` on
+  backend**: `northflank-deploy` (`dev-ci.yml:2849`) is gated at `:2939` on
   `(github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref ==
   'refs/heads/main'`. It still builds no installers — that part was right — so a push to `main` runs
   CI *and* ships the server, while producing no APK or desktop artifact.

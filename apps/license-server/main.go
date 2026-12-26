@@ -128,6 +128,16 @@ func main() {
 
 	// ── Register custom license API routes ───────────────────────
 	app.OnServe().BindFunc(func(se *core.ServeEvent) error {
+		// Tighten PocketBase's file-transfer HTTP defaults (header/idle
+		// windows, header cap) for this small-JSON API; see
+		// server_hardening.go. Must run before se.Next() starts serving.
+		hardenLicenseHTTPServer(se.Server)
+		// Router-level /api/v1 body cap: backstop for handlers that decode
+		// without their own MaxBytesReader (server_hardening.go).
+		se.Router.BindFunc(func(e *core.RequestEvent) error {
+			applyLicenseBodyCap(e)
+			return e.Next()
+		})
 		// Rate-limit keying fix (H2 confirmed defect): every limiter keys on
 		// e.RealIP(), and RealIP() only trusts X-Forwarded-For once
 		// Settings.TrustedProxy.Headers is seeded. Without it the Caddy

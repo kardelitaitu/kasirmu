@@ -205,6 +205,50 @@ pub struct ReviseMemoArgs {
     pub body: String,
 }
 
+/// Resource-gate memo targeting (argument-trust residual): every named
+/// location must sit inside the caller's assignment coverage, and the
+/// empty set — the organization-wide audience — requires organization
+/// coverage, so a location-scoped author cannot broadcast org-wide by
+/// omitting `location_ids`. Normalization mirrors the store's
+/// (trim, drop blanks, dedupe) so whitespace cannot smuggle an
+/// org-wide memo past the gate as a "location" memo. Legacy users
+/// without an assignment row stay unrestricted (the resource gate's
+/// documented carve-out).
+async fn authorize_memo_targeting(
+    ctx: &BridgeCtx<'_>,
+    session: &SessionContext,
+    location_ids: &[String],
+) -> Result<(), BridgeError> {
+    use kasirmu_core::db::assignments::ScopeType;
+    let mut normalized: Vec<&str> = Vec::new();
+    for id in location_ids {
+        let id = id.trim();
+        if !id.is_empty() && !normalized.contains(&id) {
+            normalized.push(id);
+        }
+    }
+    if normalized.is_empty() {
+        return ctx
+            .require_permission_for_session_resource(
+                session,
+                permissions::MEMO_WRITE,
+                ScopeType::Organization,
+                "",
+            )
+            .await;
+    }
+    for location_id in normalized {
+        ctx.require_permission_for_session_resource(
+            session,
+            permissions::MEMO_WRITE,
+            ScopeType::Location,
+            location_id,
+        )
+        .await?;
+    }
+    Ok(())
+}
+
 /// Create a memo draft as the authenticated author. Requires `memo:write`.
 pub async fn create_memo_scoped(
     ctx: &BridgeCtx<'_>,
@@ -214,6 +258,7 @@ pub async fn create_memo_scoped(
     let session = ctx.resolve_session(session_token)?;
     ctx.require_session_permission(&session, permissions::MEMO_WRITE)
         .await?;
+    authorize_memo_targeting(ctx, &session, &args.location_ids).await?;
     let duration = match args.duration.as_deref() {
         Some(s) => s
             .parse()
@@ -287,6 +332,24 @@ pub async fn publish_memo_scoped(
     let session = ctx.resolve_session(session_token)?;
     ctx.require_session_permission(&session, permissions::MEMO_WRITE)
         .await?;
+    // Authorship + stored-targeting gate: `memo:write` alone must not
+    // let a peer publish another author's draft, and a draft targeting
+    // locations outside the author's current coverage (created before
+    // an assignment narrowing, or seeded past the create gate) must
+    // not fan out. A missing memo skips both checks so the store still
+    // produces its exact not-found refusal below.
+    let existing = {
+        let conn = ctx.lock_global().await;
+        Store::new(&conn).get_memo(DEFAULT_TENANT_ID, memo_id)?
+    };
+    if let Some(memo) = existing {
+        if memo.author_user_id != session.user_id {
+            return Err(BridgeError::PermissionDenied(
+                "only the memo author may publish this memo".into(),
+            ));
+        }
+        authorize_memo_targeting(ctx, &session, &memo.location_ids).await?;
+    }
     let store_terminals = store_registered_terminals(ctx, &session)?;
     let conn = ctx.lock_global().await;
     let store = Store::new(&conn);

@@ -39,6 +39,11 @@ use serde::Deserialize;
 /// rather than shared, because the bridge's copy is private.
 const RESTORE_REQUEST_SUFFIX: &str = ".restore-request.json";
 
+/// Largest restore-request JSON the boot path will read (64 KiB). The
+/// writer emits a few hundred bytes; anything past this is padding an
+/// attacker planted beside the database, refused before parsing.
+const MAX_RESTORE_REQUEST_BYTES: u64 = 64 * 1024;
+
 /// Filename infix and suffix of the single-consumer boot lock.
 const RESTORE_BOOT_LOCK_SUFFIX: &str = ".restore-boot.lock";
 
@@ -181,12 +186,26 @@ pub fn consume_pending_restore(db_path: &Path) -> Outcome {
 /// `..` segment would escape the database directory, so both are refused before the path
 /// reaches the validator.
 fn read_request(request_path: &Path) -> Result<(PathBuf, RestoreRequest), String> {
-    let bytes = std::fs::read(request_path).map_err(|e| {
-        format!(
-            "reading the restore request '{}': {e}",
+    use std::io::Read as _;
+    let mut bytes = Vec::new();
+    std::fs::File::open(request_path)
+        .and_then(|file| {
+            file.take(MAX_RESTORE_REQUEST_BYTES + 1)
+                .read_to_end(&mut bytes)
+        })
+        .map_err(|e| {
+            format!(
+                "reading the restore request '{}': {e}",
+                request_path.display()
+            )
+        })?;
+    if bytes.len() as u64 > MAX_RESTORE_REQUEST_BYTES {
+        return Err(format!(
+            "the restore request '{}' exceeds the maximum restore-request size \
+             ({MAX_RESTORE_REQUEST_BYTES} bytes); refusing to parse it",
             request_path.display()
-        )
-    })?;
+        ));
+    }
     let request: RestoreRequest = serde_json::from_slice(&bytes).map_err(|e| {
         format!(
             "parsing the restore request '{}': {e}",

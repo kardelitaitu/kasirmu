@@ -1,0 +1,195 @@
+use super::*;
+use axum::routing::{get, post};
+use std::time::Duration as StdDuration;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
+
+fn slow_app(timeout: StdDuration) -> Router {
+    Router::new()
+        .route(
+            "/slow",
+            get(|| async {
+                tokio::time::sleep(StdDuration::from_secs(60)).await;
+                "done"
+            }),
+        )
+        .layer(axum::middleware::from_fn_with_state(
+            timeout,
+            request_timeout_middleware,
+        ))
+}
+
+#[tokio::test]
+async fn request_timeout_cuts_a_hanging_handler() {
+    let resp = slow_app(StdDuration::from_millis(50))
+        .oneshot(Request::builder().uri("/slow").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::REQUEST_TIMEOUT);
+}
+
+#[tokio::test]
+async fn concurrency_shed_refuses_past_the_ceiling_instead_of_queueing() {
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    let app = Router::new()
+        .route(
+            "/hold",
+            get({
+                let entered = Arc::clone(&entered);
+                let release = Arc::clone(&release);
+                move || {
+                    let entered = Arc::clone(&entered);
+                    let release = Arc::clone(&release);
+                    async move {
+                        entered.notify_one();
+                        release.notified().await;
+                        "done"
+                    }
+                }
+            }),
+        )
+        .layer(axum::middleware::from_fn_with_state(
+            concurrency_semaphore(1),
+            concurrency_shed_middleware,
+        ));
+
+    let first = tokio::spawn(
+        app.clone()
+            .oneshot(Request::builder().uri("/hold").body(Body::empty()).unwrap()),
+    );
+    entered.notified().await;
+
+    // The single permit is held: the next request is shed, not queued.
+    let shed = tokio::time::timeout(
+        StdDuration::from_secs(2),
+        app.clone()
+            .oneshot(Request::builder().uri("/hold").body(Body::empty()).unwrap()),
+    )
+    .await
+    .expect("shed response must not wait for the held permit")
+    .unwrap();
+    assert_eq!(shed.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(shed.headers().get("retry-after").unwrap(), "1");
+
+    release.notify_one();
+    let first = first.await.unwrap().unwrap();
+    assert_eq!(first.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn admin_middleware_runs_before_body_extraction() {
+    let app = Router::new()
+        .route(
+            "/admin",
+            post(|_body: axum::Json<serde_json::Value>| async { "ok" }),
+        )
+        .layer(axum::middleware::from_fn_with_state(
+            Some("operator-key".to_string()),
+            require_admin_middleware,
+        ));
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/admin")
+                .header("Content-Type", "application/json")
+                .body(Body::from("{not json"))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+}
+
+async fn spawn_door(limits: DoorLimits) -> (SocketAddr, tokio::sync::oneshot::Sender<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let app = Router::new().route("/health", get(|| async { "ok" }));
+    let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+    tokio::spawn(serve_with_limits(listener, app, limits, async move {
+        let _ = rx.await;
+    }));
+    (addr, tx)
+}
+
+#[tokio::test]
+async fn serve_with_limits_answers_and_shuts_down() {
+    let (addr, shutdown) = spawn_door(DoorLimits::new(8)).await;
+    let mut stream = TcpStream::connect(addr).await.unwrap();
+    stream
+        .write_all(b"GET /health HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\n\r\n")
+        .await
+        .unwrap();
+    let mut buf = String::new();
+    stream.read_to_string(&mut buf).await.unwrap();
+    assert!(buf.contains("200"), "unexpected response: {buf}");
+    assert!(buf.ends_with("ok"), "unexpected response: {buf}");
+    let _ = shutdown.send(());
+}
+
+#[tokio::test]
+async fn header_drip_is_cut_by_the_header_read_timeout() {
+    let mut limits = DoorLimits::new(8);
+    limits.header_read_timeout = StdDuration::from_millis(200);
+    let (addr, shutdown) = spawn_door(limits).await;
+    let mut stream = TcpStream::connect(addr).await.unwrap();
+    // A partial header block, then silence: the door must close the
+    // connection on its own deadline instead of holding it open.
+    stream
+        .write_all(b"GET /health HTTP/1.1\r\nhost: local")
+        .await
+        .unwrap();
+    let mut buf = [0u8; 64];
+    let read = tokio::time::timeout(StdDuration::from_secs(3), stream.read(&mut buf))
+        .await
+        .expect("server must close a dripping header block");
+    match read {
+        Ok(0) => {}
+        Ok(n) => panic!("expected connection close, read {n} bytes"),
+        Err(_) => {} // reset is also a close
+    }
+    let _ = shutdown.send(());
+}
+
+#[tokio::test]
+async fn connection_ceiling_sheds_instead_of_queueing() {
+    let mut limits = DoorLimits::new(1);
+    limits.header_read_timeout = StdDuration::from_secs(30);
+    let (addr, shutdown) = spawn_door(limits).await;
+
+    // Hold the single connection slot with a partial request.
+    let mut held = TcpStream::connect(addr).await.unwrap();
+    held.write_all(b"GET /health HTTP/1.1\r\nhost: local")
+        .await
+        .unwrap();
+    tokio::time::sleep(StdDuration::from_millis(100)).await;
+
+    // The next connection is shed (closed without a response), not
+    // parked in the backlog until the holder finishes.
+    let mut shed = TcpStream::connect(addr).await.unwrap();
+    shed.write_all(b"GET /health HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\n\r\n")
+        .await
+        .unwrap();
+    let mut buf = String::new();
+    let read = tokio::time::timeout(StdDuration::from_secs(3), shed.read_to_string(&mut buf))
+        .await
+        .expect("shed connection must close promptly");
+    assert!(
+        read.is_err() || buf.is_empty(),
+        "shed connection must not be served, got: {buf}"
+    );
+
+    // Once the holder goes away the door serves again.
+    drop(held);
+    tokio::time::sleep(StdDuration::from_millis(100)).await;
+    let mut stream = TcpStream::connect(addr).await.unwrap();
+    stream
+        .write_all(b"GET /health HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\n\r\n")
+        .await
+        .unwrap();
+    let mut buf = String::new();
+    stream.read_to_string(&mut buf).await.unwrap();
+    assert!(buf.contains("200"), "unexpected response: {buf}");
+    let _ = shutdown.send(());
+}

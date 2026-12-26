@@ -306,6 +306,18 @@ impl Store<'_> {
                 message: "price must be ≥ 0".into(),
             });
         }
+        // MONEY-BOUNDS: ceiling as well as sign — a crafted catalog price
+        // at i64::MAX poisons every later qty multiplication and report.
+        if !price.within_ceiling() {
+            return Err(CoreError::Validation {
+                field: "price",
+                message: format!(
+                    "price {} exceeds the maximum of {} minor units",
+                    price.minor_units,
+                    foundation::money::MAX_MINOR_UNITS
+                ),
+            });
+        }
         if initial_stock < 0 {
             return Err(CoreError::Validation {
                 field: "initial_stock",

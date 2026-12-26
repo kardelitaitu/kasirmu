@@ -36,7 +36,7 @@ fn absent_grants_file_is_empty_not_an_error() {
     let dir = kasirmu_test_support::tempdir();
     let grants = load(dir.path()).unwrap();
     assert!(grants.is_empty());
-    assert!(grants.granted_for("anything").is_empty());
+    assert_eq!(grants.granted_for("anything"), []);
 }
 
 #[test]
@@ -54,7 +54,7 @@ fn parses_a_well_formed_grants_file() {
         grants.granted_for("p"),
         &[Permission::CartRead, Permission::LogWrite]
     );
-    assert!(grants.granted_for("other").is_empty());
+    assert_eq!(grants.granted_for("other"), []);
 }
 
 #[test]
@@ -124,19 +124,19 @@ fn wrong_schema_version_is_rejected() {
 
 #[test]
 fn ungranted_is_order_independent() {
-    assert!(
+    assert_eq!(
         ungranted(
             &[Permission::CartWrite, Permission::CartRead],
             &[Permission::CartRead, Permission::CartWrite],
-        )
-        .is_empty()
+        ),
+        []
     );
-    assert!(
+    assert_eq!(
         ungranted(
             &[Permission::CartRead, Permission::CartWrite],
             &[Permission::CartWrite, Permission::CartRead],
-        )
-        .is_empty()
+        ),
+        []
     );
 }
 
@@ -271,7 +271,20 @@ fn grants_file_that_is_a_directory_refuses() {
     // Present but unreadable must not read as "no grants": the error names
     // the file so the operator can fix it.
     let dir = kasirmu_test_support::tempdir();
-    std::fs::create_dir(dir.path().join(GRANTS_FILE_NAME)).unwrap();
+    std::fs::create_dir_all(dir.path().join(GRANTS_FILE_NAME)).unwrap();
     let err = load(dir.path()).unwrap_err().to_string();
     assert!(err.contains("cannot read plugin grants file"), "got: {err}");
+}
+
+/// Parser bound: plugin-grants.json is read with a 256 KiB cap.
+#[test]
+fn oversize_grants_file_is_refused() {
+    let dir = kasirmu_test_support::tempdir();
+    let mut body = String::from("{ \"schema_version\": 1, \"grants\": {} }");
+    body.push_str(&" ".repeat(300 * 1024));
+    std::fs::write(dir.path().join(GRANTS_FILE_NAME), body).unwrap();
+    let err = load(dir.path())
+        .expect_err("oversize grants must refuse")
+        .to_string();
+    assert!(err.contains("exceeds the maximum"), "got: {err}");
 }

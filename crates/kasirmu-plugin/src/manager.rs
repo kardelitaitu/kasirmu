@@ -134,28 +134,12 @@ fn signing_key_from_env(value: Option<String>) -> Option<String> {
 /// tests — which build their own relative names — but it made every signature
 /// machine-specific, so a plugin signed on one install could never verify on
 /// another. Canonicalising both sides makes the strip succeed and the name
-/// relative on every platform. Caught by `tests/signature_roundtrip.rs`.
-fn read_plugin_scripts(plugin: &LoadedPlugin) -> Vec<(String, Vec<u8>)> {
-    let canonical_dir = std::fs::canonicalize(&plugin.directory).ok();
+/// verify on another.
+fn signing_scripts(plugin: &LoadedPlugin) -> Vec<(String, Vec<u8>)> {
     plugin
         .scripts
         .iter()
-        .map(|path| {
-            let relative = canonical_dir
-                .as_deref()
-                .and_then(|dir| path.strip_prefix(dir).ok())
-                // Fall back to the raw directory, then to the file name alone.
-                // The file name is still relative and still identifies the file
-                // within a plugin, which beats an absolute path that would make
-                // the signature machine-specific.
-                .or_else(|| path.strip_prefix(&plugin.directory).ok())
-                .map(|p| p.to_path_buf())
-                .or_else(|| path.file_name().map(std::path::PathBuf::from))
-                .unwrap_or_else(|| path.clone());
-            let relative = relative.to_string_lossy().replace('\\', "/");
-            let bytes = std::fs::read(path).unwrap_or_default();
-            (relative, bytes)
-        })
+        .map(|script| (script.relative_path.clone(), script.contents.clone()))
         .collect()
 }
 
@@ -282,6 +266,7 @@ impl PluginManager {
     fn verify_plugin_signatures(
         registry: &PluginRegistry,
         policy: SigningPolicy,
+        signing_key: Option<String>,
     ) -> Result<(), PluginError> {
         // ── Verify plugin signatures (C2 / D7) ──────────────────────
         // The grant gate below answers "did the operator approve this plugin's
@@ -297,7 +282,6 @@ impl PluginManager {
         // that never configured verification must not silently run
         // unauthenticated code. Unsigned loads only under explicit dev
         // mode — see `crate::signature`.
-        let signing_key = signing_key_from_env(std::env::var(SIGNATURE_PUBLIC_KEY_ENV).ok());
         match policy {
             SigningPolicy::AllowUnsignedDevMode => {
                 tracing::warn!(
@@ -324,7 +308,7 @@ impl PluginManager {
                 .iter()
                 .map(ToString::to_string)
                 .collect();
-            let scripts = read_plugin_scripts(plugin);
+            let scripts = signing_scripts(plugin);
             match crate::signature::verify_plugin(
                 &plugin.directory,
                 id,
@@ -686,14 +670,24 @@ impl PluginManager {
         env.set("oz", oz)
             .map_err(|e| PluginError::Lua(e.to_string()))?;
 
-        // Load every declared script into THIS plugin's environment.
+        // Load every declared script into THIS plugin's environment,
+        // from the buffer the loader read once and the signature
+        // verified over — never by re-reading the path, which an
+        // attacker could have swapped after verification (loader
+        // TOCTOU). `script.path` is diagnostics only here.
         for script in &plugin.scripts {
+            let code = std::str::from_utf8(&script.contents).map_err(|e| {
+                PluginError::Lua(format!(
+                    "{}: script is not valid UTF-8: {e}",
+                    script.path.display()
+                ))
+            })?;
             runtime
-                .load_file_in_env(script, &env)
-                .map_err(|e| PluginError::Lua(format!("{}: {e}", script.display())))?;
+                .load_str_in_env(code, &env)
+                .map_err(|e| PluginError::Lua(format!("{}: {e}", script.path.display())))?;
             tracing::info!(
                 plugin = %plugin_id,
-                script = %script.display(),
+                script = %script.path.display(),
                 "plugin script loaded"
             );
         }
@@ -765,6 +759,25 @@ impl PluginManager {
         plugins_dir: &Path,
         policy: SigningPolicy,
     ) -> Result<Self, PluginError> {
+        let signing_key = signing_key_from_env(std::env::var(SIGNATURE_PUBLIC_KEY_ENV).ok());
+        Self::new_with_signing_policy_inner(plugins_dir, policy, signing_key, &|| {})
+    }
+
+    /// [`Self::new_with_signing_policy`] with the signing key and a
+    /// post-verification hook injected.
+    ///
+    /// The hook runs after every plugin's signature has verified and
+    /// before any script executes. It exists so a test can simulate an
+    /// attacker swapping a script on disk in exactly that window (the
+    /// loader TOCTOU): whatever the hook writes to the plugin directory
+    /// must not change what executes, because execution must consume the
+    /// same in-memory buffer the signature was verified over.
+    fn new_with_signing_policy_inner(
+        plugins_dir: &Path,
+        policy: SigningPolicy,
+        signing_key: Option<String>,
+        after_signature_verification: &dyn Fn(),
+    ) -> Result<Self, PluginError> {
         let mut registry = load_plugins(plugins_dir)?;
 
         Self::sort_and_reject_duplicates(&mut registry)?;
@@ -793,7 +806,11 @@ impl PluginManager {
             "plugin set fingerprint recorded — a changed set is refused until restart"
         );
 
-        Self::verify_plugin_signatures(&registry, policy)?;
+        Self::verify_plugin_signatures(&registry, policy, signing_key)?;
+
+        // Test seam (see `new_with_signing_policy_inner`): signatures are
+        // verified at this point; nothing has executed yet.
+        after_signature_verification();
 
         Self::enforce_plugin_permissions(&registry)?;
 

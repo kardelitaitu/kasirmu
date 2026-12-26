@@ -8,13 +8,412 @@
 >
 > Fully-remediated sectors (✅ in the registry) are **not** repeated here —
 > their findings are closed by the commits recorded in the deleted reports.
-> Only sectors with open or partially-remediated findings survive here. Heading census (checker-derived, check-register-hygiene.py): 14 open + 22 partial H2, 4 open + 20 partial H3; 0 H2 / 8 H3 grandfathered unmarked. Headings are not findings — containers hold several, so this counts headings, not open defects. New headings carry a caps status token (OPEN/PARTIAL/FIXED/CLOSED/OBSERVATION/…). <!-- register-census: h2-open=14 h2-partial=22 h2-closed=549 h2-other=36 h2-unmarked=0 h3-open=4 h3-partial=20 h3-closed=81 h3-other=11 h3-unmarked=8 -->
+> Only sectors with open or partially-remediated findings survive here. Heading census (checker-derived, check-register-hygiene.py): 15 open + 25 partial H2, 4 open + 20 partial H3; 0 H2 / 8 H3 grandfathered unmarked. Headings are not findings — containers hold several, so this counts headings, not open defects. New headings carry a caps status token (OPEN/PARTIAL/FIXED/CLOSED/OBSERVATION/…). <!-- register-census: h2-open=15 h2-partial=25 h2-closed=565 h2-other=36 h2-unmarked=0 h3-open=4 h3-partial=20 h3-closed=81 h3-other=11 h3-unmarked=8 -->
 
 ---
 
 - **Moved to [audit-closed-findings.md](./audit-closed-findings.md):** CRM-01–CRM-11 (`01-crm-module.md` — PARTIALLY REMEDIATED) — all closed 2026-08-31 (`7967cc2d`, `23b78594`, `841448ca`); the residual it names was found and fixed the same day.
 
 ---
+
+## `LAN-PIN-ENROLMENT-01` — PARTIAL (2026-12-26, Waves 6-7; UI + events landed, operator pinning only)
+
+- **PARTIAL 2026-12-26** (`28f99c9f2`, `2802f6735`, `c778175c7`):
+  first-seen unpinned LAN peers are now reported for enrolment
+  instead of only refused. The pending-list contract
+  (`lan_server.noise_v2.pending_peers`, 7-day window from first
+  sighting, 256 caps, approve/reject moves) and a first-seen
+  callback seam report each unseen unpinned key once, before the
+  pin refusal, so a new terminal can be approved without reopening
+  enrolment; a pinned mismatch is still refused before any frame.
+  Bridge doors (`list_pending_lan_peers_scoped`,
+  `approve_lan_peer_scoped`, `reject_lan_peer_scoped`) are
+  session + `settings:edit` gated, prune expired entries on
+  read/write, and refuse approval after the 7-day window. Desktop
+  setup persists pending peers (dedup, cap, skip pinned, malformed
+  list left untouched) and registers the three doors.
+- **Wave 7 update** (`ead49d931`, `4a41af017`): the desktop
+  settings UI now wires list/approve/reject (LAN peers section,
+  EN/ID copy, scoped-orphans entries retired), and enrolment
+  decisions emit catalogued `lan.peer` security events instead of
+  only a structured log line.
+- **Residue, why not CLOSED:** operator pinning only — approved
+  pins take effect on next start, and the live terminals still
+  have to be pinned by the operator. Close when an operator has
+  pinned the live terminals.
+
+## `LAN-PASSPHRASE-STRENGTH-01` — PARTIAL (2026-12-26, Wave 6; set door gated, stored weak keys remain)
+
+- **PARTIAL 2026-12-26** (`f2da4f1b5`, `b34db33a3`): the LAN
+  passphrase is offline-guessable from a captured noise-psk-v2
+  handshake plus the non-secret salt, and Argon2id cannot rescue a
+  dictionary passphrase — yet `Settings::set_lan_server_psk`
+  accepted any value. A canonical validator in foundation (12+
+  chars, common-password list with decorated variants,
+  all-same-char, sequential runs, keyboard walks, 50-bit
+  charset-class entropy estimate with repeat penalties; typed
+  errors never echo the passphrase) now gates the set door: a weak
+  value is refused, nothing is written, and a refused rotation
+  keeps the working key. Empty/whitespace still clears the key
+  (unauthenticated LAN stays confined to loopback by the bind
+  guard).
+- **Residue, why not CLOSED:** reads/startup are deliberately not
+  gated, so a weak passphrase already on disk keeps working rather
+  than bricking a store LAN on upgrade. Those installs stay
+  offline-guessable until the operator rotates to a strong
+  passphrase. Wave 7 check: the generic settings funnel in the
+  bridge is still being edited by another lane, so if the UI sets
+  the passphrase through that funnel rather than the typed setter,
+  the same validator call still has to land there once that file
+  is clean. Close when the funnel is gated (or proven unused for
+  this key) and stored weak keys are rotated or an
+  operator-facing prompt forces the rotation.
+
+## `IMAGE-HASH-DIMENSION-BOUNDS-01` — CLOSED (2026-12-26, Wave 6)
+
+- **CLOSED 2026-12-26** (`709821b8b`, `a55bc6338`, `6ca614d93`,
+  tablet mirror `e9a59270c`):
+  three image doors bounded. (1) Hash grammar: a shared `Hash16`
+  newtype (16 lowercase hex) is parsed in every core setter that
+  stores an image hash (`ref_image`, `enqueue_image_push`,
+  `set_product_image`, `set_user_avatar`, profile writes, plus the
+  Postgres `ref_image` mirror), so traversal-shaped values are
+  refused at write time instead of reaching the `{hash}.webp`
+  paths and image URLs they are interpolated into; read-side
+  lookups stay lenient so legacy/synced rows answer absent.
+  (2) Dimension bomb: the cloud image doors checked only
+  RIFF/WEBP magic and the 32 KB byte cap, so a tiny WebP could
+  declare a 16383x16383 canvas and be stored and redistributed to
+  tablets; VP8/VP8L/VP8X dimension headers are now hand-parsed
+  (animated and malformed headers refused, VP8X inner chunk must
+  match the canvas) and anything over 512 px per side is rejected
+  at both the single and batch upload doors. (3) Mobile fail
+  closed: the image client fell back to an untimed default client
+  when the timed builder failed, the one path that could stall a
+  download slot forever; a cycle with no timed client now
+  downloads nothing.
+- **Tablet mirror landed** (`e9a59270c`): the dimension-header
+  parser and the 512 px ceiling moved from the api crate into
+  `kasirmu-core::webp`, next to the `Hash16` grammar, so the
+  cloud doors and the tablet share one definition; the tablet
+  download cache now requires `is_bounded_webp` before
+  cache/write, fail-closed on malformed or animated headers, so
+  a hash-matching oversize-dimension body from a legacy or
+  misconfigured source is refused on-device instead of reaching
+  the decoder. Flag, separate from this closure:
+  `verify-core-size` is red at this HEAD (42567 measured vs
+  40419 ceiling, +2148) and was already red before the mirror
+  (+1962 at its parent); no baseline change is claimed here.
+- **Wave 7 hardening** (`0edaaf942`, `793946637`): the cloud
+  serve path now re-checks hash/dimension/size before serving,
+  with a legacy-volume audit for oversize objects already stored,
+  and the sync image-push writer is gated on the same
+  hash/dimension/size rules, so writers that bypass the core
+  setters no longer store ungated images.
+
+## `GATE-SELFTEST-COMPLETENESS-01` — CLOSED (2026-12-26, Wave 7)
+
+- **CLOSED 2026-12-26** (`bd3c65d95`, `932b2007b`): two gate
+  repairs that had been carried as pre-existing reds.
+  `check-register-hygiene.py --self-test` failed on a stale
+  unmarked-H2 baseline expectation; the self-test now tracks the
+  baseline reaching zero. Gate-completeness reds (unclaimed
+  opener steps, gates over budget without budget notes) are
+  claimed/paid, and the hooks vocabulary is graded, so the
+  completeness checker reports clean instead of training readers
+  to ignore it.
+
+## `RECEIPT-BOUNDS-01` — CLOSED (2026-12-26, Wave 6)
+
+- **CLOSED 2026-12-26** (`cffe65614`): `wrap_text` recursed once
+  per hard-split chunk and copied the remainder each level, so a
+  long unbroken note from sync/import was a stack-overflow abort
+  plus quadratic copying; it is now iterative over borrowed
+  slices with identical wrapping semantics. All three formatters
+  (sales receipt, EDC slip, kasbon slip) check `MAX_RECEIPT_*`
+  caps before building: 2000 items, 256 payments, 4 KiB per
+  field, 256 KiB total input, 10000 estimated lines, 1 MiB
+  estimated output (under the printer layer 4 MiB payload cap).
+  Oversize input prints a short refusal slip naming no items or
+  totals instead of a truncated receipt whose TOTAL the visible
+  lines would not reach; QR placeholder substitution is estimated
+  before building and skipped whole over the 65532-byte QR cap.
+
+## `MONEY-AMOUNT-CEILING-01` — CLOSED (2026-12-26, Waves 6-7; door census re-graded complete)
+
+- **PARTIAL 2026-12-26** (`dd97f6d18`): sign checks alone
+  accepted `i64::MAX` amounts at sale/product ingest, poisoning
+  every aggregate that summed the row, and several report folds
+  used bare `+=`/`.sum()` that wrap on poisoned rows.
+  `MAX_MINOR_UNITS` (1e12 minor units for one amount) is now an
+  ingest policy in foundation money, enforced at the shared sale
+  choke point, payment-split legs, and product/variant/bundle
+  price doors; the credit/deferred split sums, AR/AP aging,
+  shift report, category breakdown and EOD folds are checked
+  with refusal instead of saturation. Money itself stays signed
+  and lossless at i64 extremes; lifetime aggregates are checked,
+  not capped.
+- **Follow-up landed 2026-12-26** (`9b241553a`): manual
+  receivable and payable create, gift-card issue and top-up,
+  cash payout, purchase-order unit cost and subtotal, and
+  fixed-amount promotion value plus the direct
+  promotion-application record now refuse amounts above
+  `MAX_MINOR_UNITS` (boundary accepted). Snapshot sync-apply
+  carries the ceiling twin of its negative-price guard in both
+  appliers (core `sync_pull` skips the row, platform-sync
+  refuses the snapshot), so a pulled catalog cannot smuggle in
+  a price the local doors refuse.
+- **CLOSED 2026-12-26** (e1a2bd102, e840def5d): final
+  doors capped directly rather than transitively —
+  receivable/payable payment amounts, shift opening/closing
+  counts, and refund header/line amounts refuse above
+  `MAX_MINOR_UNITS` (boundary accepted), because a legacy or
+  synced parent above the ceiling would otherwise admit an
+  over-ceiling child. Refund line-total, AR/AP paid-total and
+  shift expected-cash folds are checked; menu-engineering
+  merge and refund-netting folds refuse i64 overflow instead
+  of wrapping. Door census re-graded complete: sale choke
+  point, payment-split legs, product/variant/bundle prices,
+  receivable/payable create and payments, gift-card
+  issue/top-up, cash payout, purchase-order cost/subtotal,
+  promotion fixed value and application record, shift counts,
+  refund create, and both snapshot sync-apply appliers all
+  carry the ceiling; aggregate folds over those rows are
+  checked with refusal. `reverse_customer_spend_on_refund`
+  remains a clamped reversal helper, not an ingest door.
+
+## `PLUGIN-SCRIPT-TOCTOU-01` — CLOSED (2026-12-26, Wave 6, High)
+
+- **CLOSED 2026-12-26** (`56b4dd06b`): plugin scripts were read
+  three times — fingerprint, signature digest, and Lua execution
+  each re-read the path — so swapping a script between
+  verification and execution ran unsigned code under a valid
+  signature (proven red before the fix: a post-verification swap
+  hook made `validate_order` return the swapped script's error).
+  The loader now reads each declared script exactly once into a
+  buffer (containment checked before opening, size cap applied
+  during the read, Unix device/inode pinned across
+  canonicalise-to-open); fingerprint, signature digest and
+  execution all consume that one buffer and the path is
+  diagnostics only. Manifest, signature and grants were already
+  single-read parsed values.
+
+## `IPC-PARITY-UNSCOPED-SALES-01` — CLOSED (2026-12-26, Wave 6)
+
+- **CLOSED 2026-12-26** (`603707e30`): the UI's unscoped sales
+  fallback arms (`list_sales`, `get_sale` and the unscoped
+  export/report fallbacks) are retired; callers use the scoped,
+  session-bound doors only, and the parity allowlist rows those
+  fallbacks needed are deleted with them, so the IPC parity gate
+  is green without exempting them. Sibling of `IPC-CENSUS-01`
+  above: that entry classified the registered doors, this one
+  removes the client-side unscoped twins that bypassed them.
+
+## `FUZZ-NIGHTLY-CI-01` — PARTIAL (2026-12-26, Wave 6; first-run proof pending)
+
+- **PARTIAL 2026-12-26** (`80110d575`): the merge gate
+  typechecked all ten fuzz targets but never ran them
+  (libFuzzer + AddressSanitizer linking is Linux-only and a cold
+  instrumented build takes 15-25 minutes). A separate nightly
+  workflow (03:17 UTC schedule + manual dispatch, one matrix leg
+  per target, 300 s of fuzzing per target by default) now runs
+  them coverage-guided, with the original seven corpora seeded
+  under `tools/fuzz/corpus/`, the grown corpus carried between
+  runs by cache, and crash inputs uploaded as artifacts even
+  though the leg fails. It is deliberately not a required check
+  and renames nothing in the merge gate, whose job names the
+  branch ruleset keys on.
+- **Residue, why not CLOSED:** cargo-fuzz cannot link on the
+  maintainer's Mac, so the first scheduled/manual run is the
+  proof the targets execute; locally only the typecheck leg is
+  verified. Close after a green nightly run, with any crash
+  inputs promoted into the committed corpus alongside their
+  fixes.
+
+## `PLUGIN-SQL-DDL-BYPASS-01` — CLOSED (2026-12-26, High)
+
+- **CLOSED 2026-12-26** (`867ad4b8a`): the plugin SQL validator checked
+  multi-word blocked keywords against raw uppercased SQL with
+  single-space matching, so `CREATE/**/TRIGGER`, double-space and
+  newline variants bypassed it — a trigger on a core table could
+  exfiltrate new rows into a prefixed plugin table without naming the
+  core table where the prefix extraction looks, and `DROP
+  INDEX/VIEW/TRIGGER` were not blocked at all. Comments are now
+  stripped and whitespace collapsed before keyword checks, and DDL is
+  allowlisted to prefixed `TABLE` only. kasirmu-plugin 273/273 green.
+
+## `PLUGIN-SQL-AUTHORIZER-01` — OPEN (2026-12-26, deferred by ruling)
+
+- **OPEN, deferred by owner ruling 2026-12-26:** plugin SQL validation
+  remains token/regex-based by design; `867ad4b8a` closed the DDL
+  class, but a token validator is a denylist-shaped defence.
+  Structural endgame is a SQLite authorizer
+  (`sqlite3_set_authorizer`) deciding per table/column/action.
+  **Trigger: before plugins become third-party-distributed** (today
+  they are first-party, so the residual is a plugin author attacking
+  their own install). Revisit at that trigger, not before.
+
+## `KNOWN-DEFAULT-OWNER-PIN-01` — CLOSED (2026-12-26, High)
+
+- **CLOSED 2026-12-26** (`041728ad2`): `kasir init-db` seeded the
+  admin/Owner account with the documented PIN `1234`; any install
+  whose operator skipped the change-it note had a known Owner login.
+  Seeding now generates a one-time random 6-digit PIN (OsRng,
+  rejection-sampled), printed once and stored only as an Argon2id
+  hash.
+
+## `GIFT-CARD-RNG-01` — CLOSED (2026-12-26)
+
+- **CLOSED 2026-12-26** (`041728ad2`): gift-card numbers — bearer
+  instruments — were generated with `Math.random`, whose state is
+  recoverable from observed outputs. Now `crypto.getRandomValues`
+  with rejection sampling (no modulo bias). Already-issued cards keep
+  their numbers; reissue only matters if an attacker observed the
+  issuance sequence.
+
+## `MIDTRANS-ORDER-ID-ENTROPY-01` — CLOSED (2026-12-26)
+
+- **CLOSED 2026-12-26** (`041728ad2`): Midtrans order IDs carried 3
+  random bytes plus the unix second, with the `crypto/rand` error
+  ignored (zero-suffix fallback) — guessable keys for webhook
+  provisioning. Now 8 random bytes (64-bit) and rand failure is
+  fatal, like the other licence generators.
+
+## `SECRET-DEBUG-DERIVE-01` — CLOSED (2026-12-26, gate wired)
+
+- **CLOSED 2026-12-26** (`068d9674f`, gate `83fe92a7a`): 19 credential
+  structs carried derived `Debug`, so any future `{:?}` log or panic
+  would print PINs, API keys and passwords; all now hand-written
+  redacted. The regression gate
+  (`scripts/checks/check-secret-debug.py`, required in
+  `static-gates`) forbids derived Debug on secret-named fields, and
+  its first scan found 22 more the manual sweep missed — including
+  `session_token`, `owner_pin`, `terminal_secret` and the cloud
+  config secrets. 17 were fixed in the wiring commit; the remaining
+  five (`CrlResponse`, `RenewLicenseResponse`,
+  `LicenseStatusResponse`, mobile `Register/UpdateTerminalArgs`)
+  were redacted in the working tree the same hour while their files
+  were mid-edit in sibling lanes (CRL hash-only, Noise v1 removal);
+  those lanes have since landed and the gate is green at HEAD
+  (re-verified archive-graded 2026-12-26 at `511cad187`).
+  Session-token entropy
+  also rose in `068d9674f` (UUIDv7, ~62 random bits, to two v4 UUIDs,
+  244 bits).
+
+- **LAN twin closed 2026-12-26** (`7d1791db0`): gate caught
+  `LanClientConfig.noise_static_secret_hex` (and `psk`) still
+  derived-Debug after the LAN lane landed; redacted Debug impl,
+  gate green.
+
+## `PIN-LOCKOUT-BACKOFF-01` — CLOSED (2026-12-26, High)
+
+- **CLOSED 2026-12-26** (`8f63b8541`): PIN lockout backoff was
+  illusory — attempts were pruned after the 60 s window, so the
+  strike count reset every minute and the claimed exponential
+  backoff never materialised: 120 verified guesses/hour sustained
+  against a 4-digit PIN (expected crack ~42 hours unattended), with a
+  separate `verify_pin` bucket adding more. Failures are now
+  remembered 24 h, gaps grow `60·2^(strikes−1)` capped at 3600 s,
+  blocked retries are not recorded (polling cannot extend the lock),
+  and success or PIN rotation clears. Steady state 2 guesses/hour;
+  expected 4-digit crack ~104 days. Named tradeoff: an attacker can
+  keep a victim locked in 1 h cycles; owner PIN reset clears it.
+
+## `WEB-LOGIN-TIMING-ORACLE-01` — CLOSED (2026-12-26)
+
+- **CLOSED 2026-12-26** (`05a8fd6b9`): web login arms for
+  unknown email, non-active account and missing password hash
+  returned without a bcrypt compare, ~250 ms faster than the
+  wrong-password arm — an account-enumeration oracle. All arms now
+  burn a dummy bcrypt compare, mirroring the staff-login dummy
+  Argon2. (The `/web/register` 409 enumeration twin closed the same
+  day with the uniform register response, `e09d1f1f4`.)
+
+## `NETWORK-DOORS-01` — CLOSED (2026-12-26, High)
+
+- **PARTIAL 2026-12-26** (`340c00e47`, `04997cc5c`, `e307cec8a`,
+  `0d7ddec09`, `b6968c0c9`, `babef1550`, `8872e5294`, `acb340381`,
+  `cb6493e5a`): every listening socket audited and bounded. Worst
+  doors closed: kasirmu-api `serve()` was 0.0.0.0 plain HTTP with
+  the secret gated on a production flag (now loopback default,
+  past-loopback requires secret + admin key); licence PocketBase
+  bound 0.0.0.0 in the unified container, bypassing the Caddy admin
+  deny (now loopback); Redis compose published 6379 all-interfaces
+  unauthenticated (now loopback); the website dev server had a
+  proven path traversal serving source (now loopback + containment);
+  a KDS prototype served a directory listing on 0.0.0.0 with a tunnel
+  (now loopback). Auth-before-body-parse on local-api/cloud admin
+  doors, LAN uplink rate limit (was none), CRL signed cache (was
+  unauthenticated RSA per hit), pairing-limiter sweep (map grew
+  forever), desktop-link slow-connection starvation.
+- **Owner rulings closed 2026-12-26:** standalone/prod compose
+  publishes licence/cloud on loopback only (`11d638ffa`); LAN
+  loopback requires PSK and Noise v1 serving dropped, v2 only
+  (`1bfb66c10`, ADR-85 `717612873`); desktop-link `state`
+  echo/verify (`87d4e926e`); CRL publishes key hashes only, never
+  cleartext (`674a56cef`); uniform register response, no account
+  enumeration (`e09d1f1f4`, website `1828935cd`).
+- **CLOSED 2026-12-26 (Wave 6, Caddy edge):** both shipped Caddyfiles
+  (unified image + gateway example) now bound the edge to the apps
+  behind it (`182da4d57`, docs `655f0c36b`): global `servers` timeouts
+  (read_header 10s, read_body 30s, write 2m, idle 1m),
+  `max_header_size 65536`, `request_body` caps aligned to the apps
+  (2097152 cloud routes, 262144 licence routes), and trusted-proxy
+  client-IP parsing (`trusted_proxies static private_ranges` +
+  `trusted_proxies_strict`) with every `reverse_proxy` overwriting
+  `X-Forwarded-For`/`X-Real-IP` with the single parsed `{client_ip}` —
+  so the cloud token-mint limiter's first-hop key and the licence
+  limiters' hop-count key both resolve to the real client, never a
+  client-prepended value. Validated with a real Caddy v2.10.2 binary
+  (adapt + validate both files; runtime probe: spoofed prepend
+  stripped, 413 over each body cap, 431 over the header cap, admin
+  deny intact) and pinned by an edge-limits guard in
+  `check-unified-routes.mjs` grading both files. Edge rate limiting
+  needs the `mholt/caddy-ratelimit` xcaddy plugin (stock Caddy has no
+  `rate_limit` handler; the unified image ships the stock binary), so
+  conservative zones (mint 30/min/IP, licence admin 60/min/IP, general
+  1200/min/IP) ship commented with the build requirement stated, and
+  the app-level limiters (mint 30/min/IP, licence admin auth failures
+  10/15min/IP) remain the enforced layer; the mint limiter also
+  rejects non-IP forwarded values instead of minting a bucket per
+  garbage string (`b83bfcba6`). Distributed LAN slowloris fairness
+  landed in the LAN lane (`3ef43cf96`): the 64 global / 16
+  per-address peer caps still let four hosts fill every slot with
+  silent pre-auth handshakes, so a separate handshake budget now
+  allows at most 16 concurrent pre-auth handshakes globally and 4
+  per source address while established peers keep the 64/16 caps;
+  the handshake permit is dropped the moment authentication
+  completes, reserving three quarters of the table for
+  authenticated peers.
+
+## `IPC-CENSUS-01` — CLOSED (2026-12-26, High)
+
+- **CLOSED 2026-12-26:** every desktop/tablet Tauri command
+  classified (session+permission / session / justified
+  unauthenticated) with a registration gate failing unclassified
+  additions (`76fb6e717`, `04f6124ec`, `5b744d91e`, `2bf140ef2`).
+  Closing residuals: tablet `get_hardware_settings` sole
+  unjustified door retired scoped-only, desktop dead twin deleted
+  (`f5e8fc31d`); `create_session` derives `type_key` from the
+  instance row and validates terminal binding (`8783a4eb1`);
+  bridge `customers::*_global` latent caller-`user_id` trust
+  deleted as unreachable (`383710819`); workspace-instance
+  membership target staff-reach-checked (`cb989362d`, full
+  workspaces suite 66/66). No unjustified unauthenticated door
+  remains in the census.
+
+## `PARSER-BOUNDS-01` — CLOSED (2026-12-26)
+
+- **CLOSED 2026-12-26:** kasirpkg JSON deserialisation bounded
+  (`ffa5cb599`), legacy sync response bodies capped per endpoint
+  (`f910a95fb`), fuzz targets with seed corpora for sync_conflict,
+  kasirpkg_import and lan_parse (`a53bc33cb`). Quick-win residuals:
+  bridge settings-import distinct-key preflight O(n) mirror
+  (`0955b893b`), UI CSV escapers neutralise leading-padded formula
+  cells (`13eab1ea9`), tablet image download connect/read/total
+  timeouts (`db839945d`), QRIS total payload cap 4096B before
+  parse (`94c3837ba`), barcode oversize refused whole, never
+  split/clamped (`4b3486db6`).
 
 ## `RESTORE-CANDIDATE-SCHEMA-AUDIT-01` — CLOSED (2026-12-26)
 

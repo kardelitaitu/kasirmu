@@ -587,7 +587,7 @@ fn narrow_width_uses_32_chars() {
     let text = String::from_utf8_lossy(&data);
     for line in text.lines() {
         let clean = strip_esc(line);
-        let dash_count = clean.chars().filter(|&c| c == '─').count();
+        let dash_count = clean.matches('─').count();
         if dash_count > 0 {
             assert!(dash_count <= 32, "separator too long: {dash_count}");
         }
@@ -1603,5 +1603,230 @@ fn hal2_blank_slip_optionals_print_like_absent_ones() {
         format_kasbon_settlement_slip(&blank_kasbon, &default_config()),
         format_kasbon_settlement_slip(&absent_kasbon, &default_config()),
         "blank kasbon optionals must print exactly like None"
+    );
+}
+
+// ── RECEIPT-BOUNDS: wrap recursion + pre-builder caps ────
+//
+// A crafted product name / note arriving via sync or import must not be
+// able to overflow the stack in `wrap_text` or make the builder allocate
+// and print an unbounded receipt. Oversize input is refused whole with a
+// short refusal slip: truncating the item list would print a TOTAL the
+// visible lines do not reach, and this API returns `Vec<u8>`, so there is
+// no error channel to refuse through.
+
+#[test]
+fn wrap_text_long_unbroken_word_does_not_recurse() {
+    // 320_000 unbroken cells at width 32 is 10_000 hard-split chunks. The
+    // recursive implementation needed one stack frame (plus a fresh copy
+    // of the remainder) per chunk; on a deliberately small stack that
+    // aborts the process. The iterative one must produce the exact same
+    // chunks from heap state alone.
+    let word = "a".repeat(320_000);
+    let expected = word.clone();
+    let lines = std::thread::Builder::new()
+        .stack_size(64 * 1024)
+        .spawn(move || wrap_text(&word, 32))
+        .expect("spawn wrap thread")
+        .join()
+        .expect("wrap thread must not panic");
+    assert_eq!(lines.len(), 10_000);
+    assert!(lines.iter().all(|line| line.chars().count() == 32));
+    assert_eq!(lines.concat(), expected);
+}
+
+#[test]
+fn wrap_text_preserves_existing_wrapping() {
+    assert_eq!(wrap_text("hello world foo", 5), ["hello", "world", "foo"]);
+    // A hard-split remainder stands on its own line; it does not merge
+    // with the following word (the pre-existing recursive semantics).
+    let long = format!("{} tail", "a".repeat(35));
+    assert_eq!(
+        wrap_text(&long, 32),
+        ["a".repeat(32), "aaa".to_string(), "tail".to_string()]
+    );
+    // Multi-byte characters split on char boundaries, counted as cells.
+    let accented = "é".repeat(70);
+    let lines = wrap_text(&accented, 32);
+    assert_eq!(
+        lines.iter().map(|l| l.chars().count()).collect::<Vec<_>>(),
+        [32, 32, 6]
+    );
+    assert_eq!(lines.concat(), accented);
+    assert_eq!(wrap_text("", 32), [] as [std::string::String; 0]);
+    assert_eq!(wrap_text("   ", 32), [] as [std::string::String; 0]);
+}
+
+fn assert_refused(data: &[u8], what: &str) {
+    let text = String::from_utf8_lossy(data);
+    assert!(
+        text.contains("TOO LARGE"),
+        "{what} must be refused with a refusal slip, got {} bytes",
+        data.len()
+    );
+    assert!(
+        data.len() < 1024,
+        "{what} refusal must stay bounded, got {} bytes",
+        data.len()
+    );
+    assert!(
+        !text.contains("TOTAL:"),
+        "{what} refusal must not print a total the lines do not reach"
+    );
+}
+
+#[test]
+fn receipt_with_100k_items_is_refused_before_building() {
+    let mut r = sample_receipt();
+    let item = r.items[0].clone();
+    r.items = vec![item; 100_000];
+    let data = format_sales_receipt(&r, &default_config());
+    assert_refused(&data, "100k-item receipt");
+    assert!(!String::from_utf8_lossy(&data).contains("Milk"));
+}
+
+#[test]
+fn receipt_with_megabyte_note_is_refused() {
+    let mut r = sample_receipt();
+    r.items[0].note = Some("x".repeat(1_000_000));
+    assert_refused(
+        &format_sales_receipt(&r, &default_config()),
+        "megabyte item note",
+    );
+
+    // The tenders-unavailable note is the wrap_text path: a megabyte
+    // unbroken word there must refuse, not recurse.
+    let mut r = sample_receipt();
+    r.tenders_unavailable_note = Some("y".repeat(1_000_000));
+    assert_refused(
+        &format_sales_receipt(&r, &default_config()),
+        "megabyte tenders note",
+    );
+}
+
+#[test]
+fn receipt_total_input_cap_refuses_many_large_fields() {
+    // Each note is under the per-field cap and the item count is modest,
+    // but together they exceed the total input budget.
+    let mut r = sample_receipt();
+    let mut item = r.items[0].clone();
+    item.note = Some("n".repeat(4_000));
+    r.items = vec![item; 200];
+    assert_refused(
+        &format_sales_receipt(&r, &default_config()),
+        "200 items with 4k notes",
+    );
+}
+
+#[test]
+fn receipt_with_many_payments_is_refused() {
+    let mut r = sample_receipt();
+    let payment = r.payments[0].clone();
+    r.payments = vec![payment; 10_000];
+    assert_refused(
+        &format_sales_receipt(&r, &default_config()),
+        "10k-payment receipt",
+    );
+}
+
+#[test]
+fn receipt_qr_template_expansion_is_refused() {
+    // Placeholder substitution multiplies: a template full of {receipt}
+    // against a long receipt number must refuse before the substituted
+    // string is built, not after the QR clamp.
+    let mut r = sample_receipt();
+    r.receipt_number = "R".repeat(1_000);
+    let cfg = ReceiptConfig {
+        payment_link_template: Some("{receipt}".repeat(10_000)),
+        ..default_config()
+    };
+    assert_refused(&format_sales_receipt(&r, &cfg), "QR template expansion");
+}
+
+#[test]
+fn large_but_legitimate_receipt_still_prints_in_full() {
+    let mut r = sample_receipt();
+    let base = r.items[0].clone();
+    r.items = (0..500)
+        .map(|i| LineItem {
+            name: format!("Item{i}"),
+            note: Some("less ice, extra shot".into()),
+            ..base.clone()
+        })
+        .collect();
+    let data = format_sales_receipt(&r, &default_config());
+    let text = String::from_utf8_lossy(&data);
+    assert!(!text.contains("TOO LARGE"), "500-item receipt must print");
+    assert!(
+        text.contains("Item499"),
+        "last item must print: {text:.200}"
+    );
+    assert!(text.contains("TOTAL:"));
+}
+
+#[test]
+fn oversize_edc_and_kasbon_slips_are_refused() {
+    let store = sample_receipt().store;
+    let settlement = crate::EdcSettlementResult {
+        success: true,
+        batch_number: None,
+        transaction_count: 1,
+        total_amount: None,
+        message: "m".repeat(1_000_000),
+    };
+    assert_refused(
+        &format_edc_settlement_slip(
+            &settlement,
+            &store,
+            "EDC-T1",
+            "2026-10-07",
+            &default_config(),
+        ),
+        "megabyte EDC message",
+    );
+
+    let slip = KasbonSettlementReceipt {
+        store,
+        date: "2026-10-21".into(),
+        settlement_number: "PAY-REC-001".into(),
+        customer_name: "Ahmad Wijaya".into(),
+        customer_phone: None,
+        receivable_reference: None,
+        payment_method: "cash".into(),
+        previous_balance: idr_money(150_000),
+        amount_paid: idr_money(100_000),
+        remaining_balance: idr_money(50_000),
+        cashier_name: None,
+        note: Some("k".repeat(1_000_000)),
+    };
+    assert_refused(
+        &format_kasbon_settlement_slip(&slip, &default_config()),
+        "megabyte kasbon note",
+    );
+}
+
+#[test]
+fn receipt_qr_substitution_over_cap_skips_qr_but_prints_receipt() {
+    // Template and receipt number are each within the per-field cap, but
+    // substitution would build a ~400k string only for the QR clamp to
+    // cut it to 65_532. The QR is skipped whole (a clamped QR cannot
+    // scan); the receipt itself still prints.
+    let mut r = sample_receipt();
+    r.receipt_number = "R".repeat(1_000);
+    let cfg = ReceiptConfig {
+        payment_link_template: Some("{receipt}".repeat(400)),
+        ..default_config()
+    };
+    let data = format_sales_receipt(&r, &cfg);
+    let text = String::from_utf8_lossy(&data);
+    assert!(text.contains("TOTAL:"), "receipt must still print");
+    assert!(
+        data.len() < 8192,
+        "output must stay bounded, got {} bytes",
+        data.len()
+    );
+    assert!(
+        !data.windows(3).any(|w| w == [0x1D, 0x28, 0x6B]),
+        "no QR command may be emitted for an over-cap substitution"
     );
 }

@@ -58,10 +58,7 @@ fn the_session_command_does_not_verify_a_ticket_against_a_defaulted_clock() {
     // `cargo fmt` reflows the four-call chain onto separate lines, so the literal
     // never matched and the gate could not see the shape it was written to catch.
     // A source contract must survive the formatter, so whitespace is stripped first.
-    let compact: String = command_source
-        .chars()
-        .filter(|c| !c.is_whitespace())
-        .collect();
+    let compact: String = command_source.split_whitespace().collect();
 
     assert!(
         !compact.contains("duration_since(UNIX_EPOCH).unwrap_or_default()")

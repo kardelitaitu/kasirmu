@@ -8,9 +8,9 @@ async fn ping_returns_pong() {
 #[tokio::test]
 async fn version_has_populated_fields() {
     let v = version().await.unwrap();
-    assert!(!v.name.is_empty());
-    assert!(!v.version.is_empty());
-    assert!(!v.target.is_empty());
+    assert_ne!(v.name, "");
+    assert_ne!(v.version, "");
+    assert_ne!(v.target, "");
 }
 
 // ── VersionInfo struct tests ─────────────────────────────────────
@@ -156,7 +156,7 @@ async fn resolve_device_id_caches_in_app_state() {
     assert!(state.terminal_id.lock().await.is_none());
 
     let resolved = resolve_device_id(&state).await.unwrap();
-    assert!(!resolved.is_empty());
+    assert_ne!(resolved, "");
 
     let cached = state.terminal_id.lock().await.clone();
     assert_eq!(cached.as_deref(), Some(resolved.as_str()));
@@ -223,8 +223,8 @@ async fn version_scoped_reports_the_version_for_a_live_session() {
         .await
         .unwrap();
     assert_eq!(v.version, env!("CARGO_PKG_VERSION"));
-    assert!(!v.name.is_empty());
-    assert!(!v.target.is_empty());
+    assert_ne!(v.name, "");
+    assert_ne!(v.target, "");
 }
 
 #[tokio::test]

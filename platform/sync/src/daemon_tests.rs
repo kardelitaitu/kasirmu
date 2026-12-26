@@ -2019,8 +2019,7 @@ async fn daemon_migration_redirect_refuses_an_unshaped_target() {
             Settings::get_sync_server_url(&conn).unwrap(),
             Settings::get(&conn, "sync_enabled")
                 .unwrap()
-                .map(|v| v != "false")
-                .unwrap_or(false),
+                .is_some_and(|v| v != "false"),
         )
     })
     .await
@@ -2264,6 +2263,71 @@ async fn presence_of_a_sender_is_not_ownership() {
     assert!(
         status.read().await.running,
         "the slot holds a sender, but not this run's -- the flag must stand"
+    );
+}
+
+/// Drop under status-lock contention: the panic path cannot await, so the
+/// clear is finished off-thread. That thread must WAIT for the lock, not
+/// try once and give up -- a single failed try leaves `running` true and
+/// wedges the daemon exactly as the pre-guard code did, just rarer.
+#[tokio::test]
+async fn a_contended_status_lock_still_clears_the_flag_on_drop() {
+    let (status, _slot, guard) = armed_guard(true);
+    // Hold the status write lock across the drop, long enough that any
+    // one-shot try_write on a spawned thread has already failed.
+    let held = status.write().await;
+    drop(guard);
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    drop(held);
+
+    for _ in 0..200 {
+        if !status.read().await.running {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!(
+        "running is still true after a contended drop -- the off-thread \
+         clear gave up instead of waiting for the status lock"
+    );
+}
+
+/// Drop under shutdown-slot contention: the slot lock is held by someone
+/// else at drop time, so ownership cannot be read. The guard treats that
+/// as owned (the only slot writer is a newer run's start, whose own start
+/// sets the flag again) and still clears, rather than leaving the flag
+/// set on a guess.
+#[tokio::test]
+async fn a_contended_shutdown_slot_still_clears_the_flag_on_drop() {
+    let (status, slot, guard) = armed_guard(true);
+    let _held = slot.lock().await;
+    drop(guard);
+    assert!(
+        !status.read().await.running,
+        "a contended shutdown slot must not strand the running flag"
+    );
+}
+
+/// `stop()` reports a timeout honestly: a run loop still finishing its
+/// cycle after the grace period yields `false`, never a pretended clean
+/// stop, and the shutdown signal was still delivered. Paused time makes
+/// the 30s grace elapse without a real wait; the worker outlives it.
+#[tokio::test(start_paused = true)]
+async fn stop_reports_a_timeout_when_the_loop_outlives_the_grace() {
+    let daemon = SyncDaemon::default();
+    let (tx, rx) = watch::channel(false);
+    *daemon.shutdown_tx.lock().await = Some(tx);
+    *daemon.worker.lock().await = Some(tokio::spawn(async {
+        tokio::time::sleep(Duration::from_secs(3600)).await;
+    }));
+
+    assert!(
+        !daemon.stop().await,
+        "stop() must report false when the loop outlives the grace period"
+    );
+    assert!(
+        *rx.borrow(),
+        "the shutdown signal must be delivered even when stop() times out"
     );
 }
 
@@ -4314,4 +4378,138 @@ async fn apply_push_results_reports_the_first_apply_failure() {
         !error.contains("rejected-first"),
         "a later apply failure must not overwrite the first: {error}"
     );
+}
+
+/// `start_with_sink` is the entry point the desktop client calls
+/// (SYNC-10 settings sink); only plain `start` was pinned. It must
+/// honour the same explicit report: `true` for the spawn, `false`
+/// for a second start on the live daemon, and `stop` must confirm
+/// the loop exited — a wiring slip here leaves the settings sink
+/// dead or the daemon unstartable while `start` tests stay green.
+#[tokio::test]
+async fn daemon_start_with_sink_reports_spawn_and_already_running() {
+    let db = setup_db();
+    let daemon = SyncDaemon::new();
+    assert!(
+        daemon
+            .start_with_sink(db.clone(), Arc::new(|_: &SettingsUpdated| {}))
+            .await,
+        "first start_with_sink must report that it spawned"
+    );
+    assert!(daemon.is_running().await);
+    assert!(
+        !daemon
+            .start_with_sink(db, Arc::new(|_: &SettingsUpdated| {}))
+            .await,
+        "a start_with_sink on a live daemon must report that it did NOT spawn"
+    );
+    assert!(daemon.stop().await, "stop must confirm the run loop exited");
+    assert!(!daemon.is_running().await);
+}
+
+/// The fire-and-forget prune loop itself (the desktop shell's only
+/// retention driver): `prune_once` is pinned above, but nothing
+/// proved the spawned task actually wakes on its 60-120s cadence,
+/// archives through the loop, or — the arm that matters — survives
+/// a failed cycle instead of dying silently and letting the ledger
+/// grow forever. Paused time drives the cadence; a dropped
+/// `stock_movements` table forces the `Failed` arm, and the loop
+/// must still archive a later row once the ledger is restored.
+#[tokio::test(start_paused = true)]
+async fn prune_task_archives_on_cadence_and_survives_a_failed_cycle() {
+    async fn archived_count(db: &DbConnection, item_id: &str) -> i64 {
+        let conn = db.lock().await;
+        conn.query_row(
+            "SELECT COUNT(*) FROM stock_movements_archive WHERE item_id = ?1",
+            [item_id],
+            |r| r.get(0),
+        )
+        .unwrap()
+    }
+    async fn wait_archived(db: &DbConnection, item_id: &str, expected: i64) {
+        for _ in 0..200 {
+            if archived_count(db, item_id).await == expected {
+                return;
+            }
+            // Bounded virtual advance only: a paused-clock sleep
+            // would auto-jump to the prune deadline and hide a
+            // cadence regression. The real sleep lets the
+            // spawn_blocking cycle finish on its own thread.
+            tokio::time::advance(Duration::from_secs(1)).await;
+            tokio::task::yield_now().await;
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        panic!(
+            "prune loop never archived {expected} rows for {item_id}; got {}",
+            archived_count(db, item_id).await
+        );
+    }
+
+    let db = setup_db();
+    {
+        let conn = db.lock().await;
+        conn.execute_batch(
+            "INSERT INTO stock_movements (id, item_id, delta, reason, store_id, created_at) VALUES
+                ('sm-loop-old-1', 'prod-loop-1', 30, 'restock', '', '2020-01-01T00:00:00.000Z'),
+                ('sm-loop-old-2', 'prod-loop-1', -5, 'sale',    '', '2020-02-01T00:00:00.000Z');",
+        )
+        .unwrap();
+    }
+
+    SyncDaemon::start_prune_task(db.clone());
+    // Let the spawned task register its first sleep at t=0 before
+    // the clock moves, so the cadence assertions measure from spawn.
+    for _ in 0..50 {
+        tokio::task::yield_now().await;
+    }
+
+    // Before the shortest possible first interval (60s) nothing may
+    // archive: the cadence is a sleep, not an immediate sweep.
+    tokio::time::advance(Duration::from_secs(59)).await;
+    for _ in 0..20 {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(
+        archived_count(&db, "prod-loop-1").await,
+        0,
+        "prune loop archived before its first interval elapsed"
+    );
+
+    // Past the longest first interval (120s) the old rows archive
+    // through the loop, not just through a direct prune_once call.
+    tokio::time::advance(Duration::from_secs(62)).await;
+    wait_archived(&db, "prod-loop-1", 2).await;
+
+    // Break the ledger so the next cycle takes the Failed arm.
+    let schema: String = {
+        let conn = db.lock().await;
+        let schema = conn
+            .query_row(
+                "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'stock_movements'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        conn.execute_batch("DROP TABLE stock_movements;").unwrap();
+        schema
+    };
+    tokio::time::advance(Duration::from_secs(121)).await;
+    for _ in 0..50 {
+        tokio::task::yield_now().await;
+        std::thread::sleep(Duration::from_millis(2));
+    }
+
+    // Restore the ledger with a fresh old row: only a loop that
+    // survived the failed cycle archives it.
+    {
+        let conn = db.lock().await;
+        conn.execute_batch(&format!(
+            "{schema};
+             INSERT INTO stock_movements (id, item_id, delta, reason, store_id, created_at) VALUES
+                ('sm-loop-old-3', 'prod-loop-2', 9, 'restock', '', '2020-03-01T00:00:00.000Z');"
+        ))
+        .unwrap();
+    }
+    tokio::time::advance(Duration::from_secs(121)).await;
+    wait_archived(&db, "prod-loop-2", 1).await;
 }

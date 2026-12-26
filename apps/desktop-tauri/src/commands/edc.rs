@@ -18,20 +18,7 @@ pub use kasirmu_bridge::edc::{
     EdcTerminalDto, UpdateEdcTerminalArgs,
 };
 
-/// Query the EDC terminal's current status.
-#[tauri::command]
-#[specta::specta]
-pub async fn edc_terminal_status(
-    state: State<'_, AppState>,
-    terminal_id: Option<String>,
-) -> Result<EdcStatusDto, AppError> {
-    let ctx = state.bridge_ctx();
-    kasirmu_bridge::edc::edc_terminal_status(&ctx, terminal_id.as_deref())
-        .await
-        .map_err(Into::into)
-}
-
-/// Session-scoped variant of [`edc_terminal_status`].
+/// Query the EDC terminal status (session).
 #[tauri::command]
 #[specta::specta]
 pub async fn edc_terminal_status_scoped(

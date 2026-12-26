@@ -14,16 +14,52 @@ use tokio::sync::{broadcast, mpsc, watch};
 use crate::KdsDiscoverResponse;
 use crate::crdt_sync::{CRDT_EVENT_TAG_PREFIX, CrdtSyncEvent};
 use crate::kds_sync::{KDS_EVENT_TAG_PREFIX, KdsSyncEvent};
-use crate::noise::{noise_handshake_initiator, read_bounded_line, read_frame, write_frame};
+use crate::noise::{
+    PskV2Config, noise_handshake_initiator_v2_passphrase, read_bounded_line, read_frame,
+    write_frame,
+};
 use crate::table_sync::{TABLE_EVENT_TAG_PREFIX, TableSyncEvent};
 
+/// Bound on dialling the forwarder. Without it a firewalled or
+/// black-holed address pinned the client in `connect` for the OS TCP
+/// timeout (minutes) and shutdown could not interrupt it.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+/// Bound on the discovery request/response exchange. A fake or wedged
+/// server that accepts and goes silent must not pin the client forever;
+/// the connection is dropped and the reconnect loop redials.
+const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(5);
+/// Bound on one uplink write; a server that stops reading must not pin
+/// the client loop (and its shutdown signal) on a full socket buffer.
+const UPLINK_WRITE_TIMEOUT: Duration = Duration::from_secs(8);
+
+/// Run `fut` under `limit`, mapping expiry to a `TimedOut` io error.
+async fn timed<T>(
+    limit: Duration,
+    what: &str,
+    fut: impl std::future::Future<Output = std::io::Result<T>>,
+) -> std::io::Result<T> {
+    match tokio::time::timeout(limit, fut).await {
+        Ok(result) => result,
+        Err(_) => Err(std::io::Error::new(
+            std::io::ErrorKind::TimedOut,
+            format!("LAN client {what} timed out"),
+        )),
+    }
+}
+
 /// Configuration for a LAN peer client connection.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct LanClientConfig {
     /// Server address to dial (e.g. `"192.168.1.50:9180"` or `"127.0.0.1:9180"`).
     pub server_addr: String,
-    /// Pre-shared key for Noise_XXpsk3 transport. `None` connects using cleartext.
+    /// Passphrase for the noise-psk-v2 transport. `None` connects
+    /// cleartext (only usable against a forwarder that does not
+    /// require a PSK; the desktop shell always requires one).
     pub psk: Option<String>,
+    /// This device's Noise static secret (hex), persisted sealed by
+    /// the shell so its identity is stable enough to pin. `None`
+    /// generates an ephemeral identity per client start.
+    pub noise_static_secret_hex: Option<String>,
     /// Unique identifier of this tablet/terminal for device-keyed replay on reconnect.
     pub device_id: Option<String>,
     /// Kitchen stations this terminal is interested in (empty = receive all).
@@ -32,6 +68,23 @@ pub struct LanClientConfig {
     pub want_queue: bool,
     /// Whether to request table states snapshot in the discovery request.
     pub want_tables: bool,
+}
+
+impl std::fmt::Debug for LanClientConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LanClientConfig")
+            .field("server_addr", &self.server_addr)
+            .field("psk", &self.psk.as_ref().map(|_| "[redacted]"))
+            .field(
+                "noise_static_secret_hex",
+                &self.noise_static_secret_hex.as_ref().map(|_| "[redacted]"),
+            )
+            .field("device_id", &self.device_id)
+            .field("station_ids", &self.station_ids)
+            .field("want_queue", &self.want_queue)
+            .field("want_tables", &self.want_tables)
+            .finish()
+    }
 }
 
 /// An incoming event received from the LAN server.
@@ -122,10 +175,30 @@ async fn run_client_loop(
     let mut backoff = Duration::from_millis(200);
     const MAX_BACKOFF: Duration = Duration::from_secs(5);
 
+    // Derived v2 material cached across reconnects (keyed by the
+    // announced salt inside the handshake), plus this device's static
+    // secret: Argon2id runs once, not per reconnect.
+    let mut v2_cache: Option<Arc<PskV2Config>> = None;
+    let static_secret_hex = match &config.noise_static_secret_hex {
+        Some(hex) => hex.clone(),
+        None => match PskV2Config::fresh_static_secret_hex() {
+            Ok(hex) => hex,
+            Err(e) => {
+                tracing::error!(error = %e, "LAN client could not generate a noise static key; not dialing");
+                return;
+            }
+        },
+    };
     while !*shutdown_rx.borrow() {
         tracing::debug!(server = %config.server_addr, "dialing LAN forwarder");
 
-        match TcpStream::connect(&config.server_addr).await {
+        match timed(
+            CONNECT_TIMEOUT,
+            "connect",
+            TcpStream::connect(&config.server_addr),
+        )
+        .await
+        {
             Ok(stream) => {
                 tracing::info!(server = %config.server_addr, "connected to LAN forwarder");
 
@@ -140,6 +213,10 @@ async fn run_client_loop(
                     &mut shutdown_rx,
                     &mut uplink_rx,
                     &mut established,
+                    NoiseIdentity {
+                        static_secret_hex: &static_secret_hex,
+                        v2_cache: &mut v2_cache,
+                    },
                 )
                 .await;
                 if established {
@@ -176,6 +253,14 @@ async fn run_client_loop(
     }
 }
 
+/// Noise identity carried across reconnects: this device's static
+/// secret plus the derived v2 material cached by announced salt, so
+/// Argon2id runs once rather than per reconnect.
+struct NoiseIdentity<'a> {
+    static_secret_hex: &'a str,
+    v2_cache: &'a mut Option<Arc<PskV2Config>>,
+}
+
 async fn handle_connection(
     config: &LanClientConfig,
     stream: TcpStream,
@@ -183,7 +268,12 @@ async fn handle_connection(
     shutdown_rx: &mut watch::Receiver<bool>,
     uplink_rx: &mut mpsc::Receiver<String>,
     established: &mut bool,
+    identity: NoiseIdentity<'_>,
 ) -> std::io::Result<()> {
+    let NoiseIdentity {
+        static_secret_hex,
+        v2_cache,
+    } = identity;
     let mut reader = BufReader::new(stream);
 
     let discover_msg = serde_json::json!({
@@ -197,18 +287,31 @@ async fn handle_connection(
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
 
     if let Some(psk) = &config.psk {
-        // ── Noise transport ──
-        let mut transport = noise_handshake_initiator(&mut reader, psk).await?;
+        // ── Noise transport (v2 only; v1 serving was removed) ──
+        let (mut transport, _remote, cfg) = noise_handshake_initiator_v2_passphrase(
+            &mut reader,
+            psk,
+            static_secret_hex,
+            v2_cache.clone(),
+        )
+        .await?;
+        *v2_cache = Some(cfg);
 
         // Send discovery request frame
         let mut out = vec![0u8; discover_str.len() + 32];
         let n = transport
             .write_message(discover_str.as_bytes(), &mut out)
             .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
-        write_frame(reader.get_mut(), &out[..n]).await?;
+        timed(
+            DISCOVERY_TIMEOUT,
+            "discovery write",
+            write_frame(reader.get_mut(), &out[..n]),
+        )
+        .await?;
 
         // Read discovery response frame
-        let resp_frame = read_frame(&mut reader).await?;
+        let resp_frame =
+            timed(DISCOVERY_TIMEOUT, "discovery read", read_frame(&mut reader)).await?;
         let mut pt = vec![0u8; resp_frame.len()];
         let n = transport
             .read_message(&resp_frame, &mut pt)
@@ -234,7 +337,12 @@ async fn handle_connection(
                     let n = transport
                         .write_message(outgoing.as_bytes(), &mut out)
                         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
-                    write_frame(reader.get_mut(), &out[..n]).await?;
+                    timed(
+                        UPLINK_WRITE_TIMEOUT,
+                        "uplink write",
+                        write_frame(reader.get_mut(), &out[..n]),
+                    )
+                    .await?;
                 }
 
                 frame_res = read_frame(&mut reader) => {
@@ -257,11 +365,22 @@ async fn handle_connection(
     } else {
         // ── Cleartext JSON transport ──
         let discover_line = format!("{discover_str}\n");
-        reader.get_mut().write_all(discover_line.as_bytes()).await?;
+        timed(
+            DISCOVERY_TIMEOUT,
+            "discovery write",
+            reader.get_mut().write_all(discover_line.as_bytes()),
+        )
+        .await?;
 
         // Read discovery response line (bounded: a peer that never sends
         // a newline must not grow this buffer without limit).
-        let resp_line = read_bounded_line(&mut reader).await?.ok_or_else(|| {
+        let resp_line = timed(
+            DISCOVERY_TIMEOUT,
+            "discovery read",
+            read_bounded_line(&mut reader),
+        )
+        .await?
+        .ok_or_else(|| {
             std::io::Error::new(
                 std::io::ErrorKind::UnexpectedEof,
                 "server closed connection",
@@ -287,7 +406,12 @@ async fn handle_connection(
 
                 Some(outgoing) = uplink_rx.recv() => {
                     let line = format!("{}\n", outgoing.trim());
-                    reader.get_mut().write_all(line.as_bytes()).await?;
+                    timed(
+                        UPLINK_WRITE_TIMEOUT,
+                        "uplink write",
+                        reader.get_mut().write_all(line.as_bytes()),
+                    )
+                    .await?;
                 }
 
                 line_res = async {

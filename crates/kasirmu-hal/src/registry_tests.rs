@@ -132,9 +132,9 @@ async fn drawer_ids_returns_registered_keys() {
 #[tokio::test]
 async fn empty_registry_ids_are_empty() {
     let reg = DriverRegistry::default();
-    assert!(reg.scanner_ids().await.is_empty());
-    assert!(reg.printer_ids().await.is_empty());
-    assert!(reg.drawer_ids().await.is_empty());
+    assert_eq!(reg.scanner_ids().await, [] as [std::string::String; 0]);
+    assert_eq!(reg.printer_ids().await, [] as [std::string::String; 0]);
+    assert_eq!(reg.drawer_ids().await, [] as [std::string::String; 0]);
 }
 
 #[tokio::test]
@@ -182,7 +182,7 @@ async fn missing_terminal_returns_none() {
 #[tokio::test]
 async fn terminal_ids_snapshot() {
     let reg = DriverRegistry::default();
-    assert!(reg.terminal_ids().await.is_empty());
+    assert_eq!(reg.terminal_ids().await, [] as [std::string::String; 0]);
     reg.register_terminal(
         "front",
         Arc::new(crate::drivers::mock::MockEdcTerminal::new()),
@@ -402,9 +402,9 @@ async fn discover_scanners_registers_only_scanners() {
         reg.printer_ids().await.is_empty(),
         "scanner autodetect must not bind printers"
     );
-    assert!(reg.drawer_ids().await.is_empty());
-    assert!(reg.display_ids().await.is_empty());
-    assert!(reg.terminal_ids().await.is_empty());
+    assert_eq!(reg.drawer_ids().await, [] as [std::string::String; 0]);
+    assert_eq!(reg.display_ids().await, [] as [std::string::String; 0]);
+    assert_eq!(reg.terminal_ids().await, [] as [std::string::String; 0]);
 }
 
 #[tokio::test]

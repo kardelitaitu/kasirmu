@@ -3,7 +3,7 @@ import { loginAs, selectWorkspace, WORKSPACES } from './helpers';
 
 // WHY THIS FILE EXISTS
 // Move and Merge a table's tab are gated on `activeBill`
-// (TableManagementScreen.tsx:2294) — they exist only for a table that HAS an open
+// (TableManagementScreen.tsx:787) — they exist only for a table that HAS an open
 // bill. Round 192 found the seeded plan carries no bills, so these actions were
 // unreachable and round 164 could only verify their candidate filters by reading,
 // never by driving them. Round 193's spec-level bill seed makes them reachable.

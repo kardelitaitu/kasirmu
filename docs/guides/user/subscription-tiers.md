@@ -151,7 +151,7 @@ that merely implies something about it, so the check runs **before** the inferre
    `1eb5b753` added the Go wire field and `abda8574` the Rust parse; Phase D2 (`5627867b4`)
    then added the authoring half, so the chain is complete: an admin POSTs
    `/api/v1/admin/subscriptions/{id}/feature-grants`
-   (`apps/license-server/main.go:452`), the grants persist to `subscriptions.feature_grants`
+   (`apps/license-server/main.go:462`), the grants persist to `subscriptions.feature_grants`
    and the subscription is re-signed on the spot (`resignSubscriptionWithGrants`). Every
    natural re-sign grafts them back in through `featureGrantsForTenant`, which is consulted
    at all eleven build sites (`renew.go`, `resume.go`, `activate.go`, both payment webhooks,
@@ -337,11 +337,11 @@ runtime types are `retail-pos`, `resto-pos`, `kds`, and `warehouse`; the old
 | Multi-location dashboard | ✗ | ✗ | ✓ | ✓ | ✓ |
 | CSV / data export | ✓ | ✓ | ✓ | ✓ | ✓ |
 
-> **Cloud sync is advisory until `OZ_ENFORCE_PLANS` is set** (`apps/cloud-server/src/config.rs:449`).
-> The gate is an ordinary `env_bool_via` (`config.rs:613-617`) that **defaults off**, so with the flag
+> **Cloud sync is advisory until `OZ_ENFORCE_PLANS` is set** (`apps/cloud-server/src/config.rs:501`).
+> The gate is an ordinary `env_bool_via` (`config.rs:665-669`) that **defaults off**, so with the flag
 > unset the sync plan gate is OPEN and a free/no-plan tenant is **warned, not refused** rather
 > than rejected: startup logs that `OZ_ENFORCE_PLANS` is not enabled while `OZ_PRODUCTION=1`
-> (`warn_plan_gating_disabled`, `config.rs:741-747`). This table is therefore authoritative about the default tier boundaries,
+> (`warn_plan_gating_disabled`, `config.rs:793-799`). This table is therefore authoritative about the default tier boundaries,
 > not yet about what a running server enforces.
 
 ### Business Logic
@@ -545,7 +545,7 @@ Create dedicated landing pages per vertical — higher-converting than a generic
 | `website/src/content/pricing/{en,id}.ts` | Live pricing pages | **DONE (2026-08-17)** — free/plus/pro/premium/enterprise, new USD & IDR prices, annual default + "2 months free", ⭐ Pro badge, full §3 matrix |
 | `apps/license-server` `PADDLE_ENABLED` + `PADDLE_PRICE_TIERS` (env) | Paddle switch + billing map | **DISABLED** — `PADDLE_ENABLED=false` declared disabled mode for the ID-only beta (unset = enabled); no `pri_…` ids needed until enablement. **NOT DONE** — six sandbox *products* catalogued (Plus/Pro/Premium × monthly/yearly); the `pro_…` ids are product ids, not `pri_…` price ids, and must not be pasted into this map. Copy real price ids from Catalog → Products → Prices at Paddle enablement; until then checkout fails safe |
 | `apps/license-server` `MIDTRANS_PRICE_TIERS` (env) | Midtrans billing map | Fixed IDR amounts mapped to tier + period + optional bundle; cross-checked against webhook `gross_amount` and `custom_field1`–`custom_field4` (ADR #39 Dev 2–4) |
-| `apps/cloud-server/src/config.rs` → `OZ_ENFORCE_PLANS` (env) | Cloud sync plan-gate switch | Reads `OZ_ENFORCE_PLANS` as an ordinary `env_bool_via` (`apps/cloud-server/src/config.rs:449`) that **defaults off** (`config.rs:613-617`), gating the Cloud sync row above: unset → the sync plan gate is OPEN and a free/no-plan tenant is warned (`warn_plan_gating_disabled`), not refused, so enforcement is opt-in |
+| `apps/cloud-server/src/config.rs` → `OZ_ENFORCE_PLANS` (env) | Cloud sync plan-gate switch | Reads `OZ_ENFORCE_PLANS` as an ordinary `env_bool_via` (`apps/cloud-server/src/config.rs:501`) that **defaults off** (`config.rs:665-669`), gating the Cloud sync row above: unset → the sync plan gate is OPEN and a free/no-plan tenant is warned (`warn_plan_gating_disabled`), not refused, so enforcement is opt-in |
 
 ---
 

@@ -29,13 +29,24 @@ cargo-fuzz = true
 #
 #   (default)           - foundation + kasirmu-lua only; covers sku_parse,
 #                         money_parse (no C-lib initialization conflicts).
-#   kasirmu-core-fuzz   - adds kasirmu-core + bundled SQLite; needed for cart_deser.
+#   kasirmu-core-fuzz   - adds kasirmu-core + bundled SQLite; needed for cart_deser
+#                         and kasirpkg_import (also enables kasirmu-core's
+#                         fuzz-only kasirpkg seam + the envelope-building
+#                         crypto/zstd deps that target wraps inputs with).
 #   kasirmu-plugin-fuzz - adds kasirmu-plugin (implies kasirmu-core-fuzz); needed for
 #                         kasirpkg_parse + manifest_parse.
+#   platform-sync-fuzz  - adds platform-sync (implies kasirmu-core-fuzz);
+#                         needed for sync_conflict. Heavy (reqwest,
+#                         tokio-postgres, rustls) hence its own gate.
+#   kasirmu-lan-fuzz    - adds kasirmu-lan (implies kasirmu-core-fuzz);
+#                         needed for lan_parse. Heavy (tokio, snow)
+#                         hence its own gate.
 #   lua-fuzz            - enables lua_sandbox (kasirmu-lua already in base deps).
 [features]
-kasirmu-core-fuzz   = ["dep:kasirmu-core"]
+kasirmu-core-fuzz   = ["dep:kasirmu-core", "kasirmu-core/fuzz", "dep:aead", "dep:aes-gcm", "dep:zstd"]
 kasirmu-plugin-fuzz = ["kasirmu-core-fuzz", "dep:kasirmu-plugin", "dep:toml"]
+platform-sync-fuzz  = ["kasirmu-core-fuzz", "dep:platform-sync"]
+kasirmu-lan-fuzz    = ["kasirmu-core-fuzz", "dep:kasirmu-lan"]
 lua-fuzz            = []
 
 [dependencies]
@@ -55,7 +66,15 @@ foundation = { path = "../../foundation" }
 kasirmu-lua = { path = "../../crates/kasirmu-lua" }
 kasirmu-core = { path = "../../crates/kasirmu-core", optional = true }
 kasirmu-plugin = { path = "../../crates/kasirmu-plugin", optional = true }
-# kasirmu-lua migrated from rlua to mlua; the lua_sandbox target inspects
+platform-sync = { path = "../../platform/sync", optional = true }
+kasirmu-lan = { path = "../../crates/kasirmu-lan", optional = true }
+# Envelope construction for kasirpkg_import: same versions the root
+# workspace pins for kasirmu-core, so the harness encrypts/compresses
+# exactly the way production export does.
+aead = { version = "0.5", optional = true }
+aes-gcm = { version = "0.10", optional = true }
+zstd = { version = "0.13", features = ["zstdmt"], optional = true }
+# kasirmu-lua migrated from rlua to mlua 0.9; the lua_sandbox target inspects
 # the sandbox via mlua types, so mlua must be a direct dep with the same
 # features kasirmu-lua enables (lua54, vendored, send).
 mlua = { version = "0.12", features = ["lua54", "vendored", "send"] }
@@ -109,6 +128,27 @@ bench = false
 [[bin]]
 name = "percentage_parse"
 path = "fuzz_targets/percentage_parse.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "sync_conflict"
+path = "fuzz_targets/sync_conflict.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "kasirpkg_import"
+path = "fuzz_targets/kasirpkg_import.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "lan_parse"
+path = "fuzz_targets/lan_parse.rs"
 test = false
 doc = false
 bench = false

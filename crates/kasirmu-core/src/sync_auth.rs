@@ -19,7 +19,7 @@ use crate::error::CoreError;
 #[path = "sync_auth_tests.rs"]
 mod tests;
 /// Result of requesting a new API token from the cloud server.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Clone, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct TokenResult {
     /// Whether the token was successfully obtained.
@@ -31,13 +31,23 @@ pub struct TokenResult {
     /// Token expiry in ISO-8601 format, if the server returned one.
     pub expires_at: Option<String>,
 }
+impl std::fmt::Debug for TokenResult {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TokenResult")
+            .field("ok", &self.ok)
+            .field("token", &"<redacted>")
+            .field("status", &self.status)
+            .field("expires_at", &self.expires_at)
+            .finish()
+    }
+}
 
 /// Result of reading the caller's own sync plan (ADR sync-plan-gating).
 ///
 /// The plan string is `free` | `pro`, or `None` when the read failed or the
 /// server is unreachable — the UI falls back to showing nothing rather than
 /// guessing.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct TenantPlanResult {
     /// Whether the server responded successfully.
@@ -83,7 +93,13 @@ pub async fn fetch_tenant_plan(url: &str, api_key: &str) -> TenantPlanResult {
                 struct PlanPayload {
                     plan: String,
                 }
-                match resp.json::<PlanPayload>().await {
+                match read_sync_response_json::<PlanPayload>(
+                    resp,
+                    SYNC_SMALL_RESPONSE_MAX_BYTES,
+                    "plan",
+                )
+                .await
+                {
                     Ok(payload) => TenantPlanResult {
                         ok: true,
                         plan: Some(payload.plan),
@@ -133,7 +149,7 @@ pub fn admin_key_from_env() -> Option<String> {
 }
 
 /// Result of registering a sync terminal (ADR sync-auth-hardening P3).
-#[derive(Debug, Clone, Serialize)]
+#[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TerminalRegistrationResult {
     /// Whether registration succeeded.
@@ -144,6 +160,16 @@ pub struct TerminalRegistrationResult {
     pub device_secret: Option<String>,
     /// Human-readable status or error message.
     pub status: String,
+}
+impl std::fmt::Debug for TerminalRegistrationResult {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TerminalRegistrationResult")
+            .field("ok", &self.ok)
+            .field("terminal_id", &self.terminal_id)
+            .field("device_secret", &"<redacted>")
+            .field("status", &self.status)
+            .finish()
+    }
 }
 
 /// Register this terminal with the sync server (ADR sync-auth-hardening P3).
@@ -193,7 +219,13 @@ pub async fn register_terminal(
                 terminal_id: String,
                 device_secret: String,
             }
-            match resp.json::<RegisterPayload>().await {
+            match read_sync_response_json::<RegisterPayload>(
+                resp,
+                SYNC_SMALL_RESPONSE_MAX_BYTES,
+                "registration",
+            )
+            .await
+            {
                 Ok(payload) => TerminalRegistrationResult {
                     ok: true,
                     terminal_id: Some(payload.terminal_id),
@@ -210,7 +242,7 @@ pub async fn register_terminal(
         }
         Ok(resp) => {
             let status = resp.status();
-            let body = resp.text().await.unwrap_or_default();
+            let body = take_sync_error_text(resp, SYNC_ERROR_BODY_MAX_BYTES).await;
             TerminalRegistrationResult {
                 ok: false,
                 terminal_id: None,
@@ -291,7 +323,13 @@ pub async fn request_token_client_credentials(
             struct TokenResponse {
                 token: TokenPayload,
             }
-            match resp.json::<TokenResponse>().await {
+            match read_sync_response_json::<TokenResponse>(
+                resp,
+                SYNC_SMALL_RESPONSE_MAX_BYTES,
+                "token",
+            )
+            .await
+            {
                 Ok(tr) => TokenResult {
                     ok: true,
                     status: "Token obtained".into(),
@@ -308,7 +346,7 @@ pub async fn request_token_client_credentials(
         }
         Ok(resp) => {
             let status = resp.status();
-            let body = resp.text().await.unwrap_or_default();
+            let body = take_sync_error_text(resp, SYNC_ERROR_BODY_MAX_BYTES).await;
             TokenResult {
                 ok: false,
                 token: None,
@@ -397,7 +435,13 @@ pub async fn request_token(url: &str, admin_key: Option<&str>) -> TokenResult {
                 struct TokenResponse {
                     token: TokenPayload,
                 }
-                match resp.json::<TokenResponse>().await {
+                match read_sync_response_json::<TokenResponse>(
+                    resp,
+                    SYNC_SMALL_RESPONSE_MAX_BYTES,
+                    "token",
+                )
+                .await
+                {
                     Ok(tr) => {
                         let expires = tr.token.expires_at.clone();
                         TokenResult {
@@ -419,7 +463,7 @@ pub async fn request_token(url: &str, admin_key: Option<&str>) -> TokenResult {
                 }
             } else {
                 let status = resp.status();
-                let body = resp.text().await.unwrap_or_default();
+                let body = take_sync_error_text(resp, SYNC_ERROR_BODY_MAX_BYTES).await;
                 TokenResult {
                     ok: false,
                     token: None,
@@ -489,7 +533,7 @@ pub fn persist_refreshed_api_key(conn: &Connection, key: &str) -> Result<(), Cor
 ///
 /// This carries the *second*, credential-bearing question so the two can be
 /// rendered as the different things they are.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub enum SyncAuthHealth {
     /// No credential is stored — the device was never linked.

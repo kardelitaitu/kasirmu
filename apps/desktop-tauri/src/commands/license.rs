@@ -95,21 +95,6 @@ pub async fn get_hardware_fingerprint(state: State<'_, AppState>) -> Result<Stri
         .map_err(Into::into)
 }
 
-/// Renews an existing license subscription with a new license key.
-///
-/// Calls the server's `/api/v1/license/renew` endpoint with the
-/// stored tenant_id, api_key, and the new key. On success, updates
-/// both the Settings table and the tenant_subscription table with
-/// the fresh signed_payload from the server.
-#[tauri::command]
-#[specta::specta]
-pub async fn renew_license(state: State<'_, AppState>, new_key: String) -> Result<bool, AppError> {
-    let ctx = state.bridge_ctx();
-    kasirmu_bridge::license::renew_license(&ctx, new_key)
-        .await
-        .map_err(Into::into)
-}
-
 /// Checks the license status against the PocketBase license server.
 ///
 /// Unlike [`get_license_status`] which reads locally-stored data, this
@@ -157,34 +142,6 @@ pub async fn get_license_status(state: State<'_, AppState>) -> Result<LicenseSta
         .map_err(Into::into)
 }
 
-/// Pause the current subscription for 1–3 months.
-///
-/// Reads the stored API key, calls the license server's pause endpoint,
-/// and returns the new paused status.
-#[tauri::command]
-#[specta::specta]
-pub async fn pause_subscription(
-    state: State<'_, AppState>,
-    pause_months: u8,
-) -> Result<PauseResumeDto, AppError> {
-    let ctx = state.bridge_ctx();
-    kasirmu_bridge::license::pause_subscription(&ctx, pause_months)
-        .await
-        .map_err(Into::into)
-}
-
-/// Resume a paused subscription.
-///
-/// Reads the stored API key and calls the license server's resume endpoint.
-#[tauri::command]
-#[specta::specta]
-pub async fn resume_subscription(state: State<'_, AppState>) -> Result<PauseResumeDto, AppError> {
-    let ctx = state.bridge_ctx();
-    kasirmu_bridge::license::resume_subscription(&ctx)
-        .await
-        .map_err(Into::into)
-}
-
 /// Session-scoped variant of [`get_machine_id`].
 #[tauri::command]
 #[specta::specta]
@@ -211,7 +168,7 @@ pub async fn get_hardware_fingerprint_scoped(
         .map_err(Into::into)
 }
 
-/// Session-scoped variant of [`renew_license`].
+/// Renew the license (SETTINGS_EDIT).
 #[tauri::command]
 #[specta::specta]
 pub async fn renew_license_scoped(
@@ -264,7 +221,7 @@ pub async fn get_license_status_scoped(
         .map_err(Into::into)
 }
 
-/// Session-scoped variant of [`pause_subscription`].
+/// Pause the subscription (SETTINGS_EDIT).
 #[tauri::command]
 #[specta::specta]
 pub async fn pause_subscription_scoped(
@@ -278,7 +235,7 @@ pub async fn pause_subscription_scoped(
         .map_err(Into::into)
 }
 
-/// Session-scoped variant of [`resume_subscription`].
+/// Resume the subscription (SETTINGS_EDIT).
 #[tauri::command]
 #[specta::specta]
 pub async fn resume_subscription_scoped(

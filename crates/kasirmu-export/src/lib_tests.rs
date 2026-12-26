@@ -18,7 +18,7 @@ fn schedule_config_defaults() {
     assert!(!cfg.enabled);
     assert_eq!(cfg.cadence, "daily");
     assert_eq!(cfg.report_types.len(), 2);
-    assert!(cfg.recipients.is_empty());
+    assert_eq!(cfg.recipients, [] as [std::string::String; 0]);
     assert_eq!(cfg.send_at_time, "08:00");
     assert_eq!(cfg.timezone, "UTC");
     assert_eq!(cfg.lookback_days, 1);
@@ -187,6 +187,13 @@ fn csv_cell_neutralises_formula_leading_cells() {
     assert_eq!(csv_cell("\tfoo"), "'\tfoo");
     assert_eq!(csv_cell("plain"), "plain");
     assert_eq!(csv_cell(""), "");
+    // Leading whitespace/control padding is trimmed by spreadsheets before
+    // the formula check, so it must not smuggle a trigger past the prefix.
+    assert_eq!(csv_cell(" =2+5"), "' =2+5");
+    assert_eq!(csv_cell("\t=2+5"), "'\t=2+5");
+    assert_eq!(csv_cell("|calc"), "'|calc");
+    assert_eq!(csv_cell("%calc"), "'%calc");
+    assert_eq!(csv_cell(" plain"), " plain");
 }
 
 #[test]
@@ -538,7 +545,7 @@ fn bundle_csv_refuses_when_dir_path_is_a_file() {
 #[test]
 fn bundle_csv_refuses_when_metadata_path_is_a_directory() {
     let scratch = kasirmu_test_support::ScratchDir::new("export-lib-metadir");
-    std::fs::create_dir(scratch.path().join("metadata.json")).unwrap();
+    std::fs::create_dir_all(scratch.path().join("metadata.json")).unwrap();
     let err = write_analytics_bundle_csv(&full_bundle(), scratch.path().to_str().unwrap())
         .expect_err("an unwritable metadata.json must refuse, not skip");
     assert!(
@@ -550,7 +557,7 @@ fn bundle_csv_refuses_when_metadata_path_is_a_directory() {
 #[test]
 fn bundle_csv_refuses_when_section_path_is_a_directory() {
     let scratch = kasirmu_test_support::ScratchDir::new("export-lib-secdir");
-    std::fs::create_dir(scratch.path().join("daily_revenue.csv")).unwrap();
+    std::fs::create_dir_all(scratch.path().join("daily_revenue.csv")).unwrap();
     let err = write_analytics_bundle_csv(&full_bundle(), scratch.path().to_str().unwrap())
         .expect_err("an unwritable section file must refuse, not skip the section");
     assert!(
@@ -899,7 +906,7 @@ fn custom_report_non_date_dataset_ignores_date_bounds() {
     assert!(store.date_checks.borrow().is_empty());
     let queries = store.queries.borrow();
     assert!(!queries[0].0.contains("WHERE"), "{}", queries[0].0);
-    assert!(queries[0].1.is_empty());
+    assert_eq!(queries[0].1, [] as [std::string::String; 0]);
 }
 
 #[test]
@@ -946,7 +953,7 @@ fn custom_report_limit_clamp_offset_and_truncation() {
     let mut req = report_req("inventory", &["sku"]);
     req.limit = Some(0);
     let resp = build_custom_report(&store, req).unwrap();
-    assert!(resp.rows.is_empty());
+    assert_eq!(resp.rows, [] as [std::vec::Vec<std::string::String>; 0]);
     assert!(resp.truncated);
     assert!(store.queries.borrow()[0].0.ends_with("LIMIT 1 OFFSET 0"));
 }
@@ -1044,7 +1051,7 @@ fn schedule_save_writes_the_well_known_key_and_overwrites() {
         .unwrap()
         .unwrap();
     let parsed: serde_json::Value = serde_json::from_str(&raw).unwrap();
-    assert_eq!(parsed["enabled"], false);
+    assert_eq!(parsed["enabled"].as_bool(), Some(false));
     assert_eq!(parsed["cadence"], "daily");
     assert_eq!(parsed["timezone"], "UTC");
 

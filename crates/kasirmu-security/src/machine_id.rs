@@ -34,10 +34,7 @@ fn parse_wmic_uuid(stdout: &str) -> Option<String> {
         .filter(|s| !s.is_empty())
         .collect();
     let uuid = lines.get(1)?;
-    if uuid.is_empty()
-        || *uuid == "00000000-0000-0000-0000-000000000000"
-        || *uuid == "FFFFFFFF-FFFF-FFFF-FFFF-FFFFFFFFFFFF"
-    {
+    if uuid.is_empty() || is_placeholder_id(uuid) {
         return None;
     }
     Some((*uuid).to_string())
@@ -50,7 +47,7 @@ fn parse_reg_machine_guid(stdout: &str) -> Option<String> {
     for line in stdout.lines() {
         if line.contains("MachineGuid") {
             let parts: Vec<&str> = line.split_whitespace().collect();
-            if parts.len() >= 3 {
+            if parts.len() >= 3 && !is_placeholder_id(parts[2]) {
                 return Some(parts[2].to_string());
             }
         }
@@ -62,13 +59,23 @@ fn parse_reg_machine_guid(stdout: &str) -> Option<String> {
 /// possibly newline-terminated. Empty and placeholder contents refuse.
 fn parse_machine_id_file(content: &str) -> Option<String> {
     let id = content.trim();
-    if id.is_empty()
-        || id == "00000000-0000-0000-0000-000000000000"
-        || id == "ffffffffffffffffffffffffffffffff"
-    {
+    if id.is_empty() || is_placeholder_id(id) {
         return None;
     }
     Some(id.to_string())
+}
+
+/// A placeholder hardware id: all zeros or all `f`s, hyphenated or bare,
+/// in either case. Firmware and uninitialised installs report these
+/// verbatim, so accepting one would derive the same machine id and
+/// hardware fingerprint for every such device. A real id is 32 hex
+/// digits once hyphens are stripped; anything shorter is not judged a
+/// placeholder here.
+fn is_placeholder_id(id: &str) -> bool {
+    let stripped: String = id.chars().filter(|c| *c != '-').collect();
+    stripped.len() == 32
+        && (stripped.chars().all(|c| c == '0')
+            || stripped.chars().all(|c| c.eq_ignore_ascii_case(&'f')))
 }
 
 /// Query the physical motherboard UUID or Windows MachineGuid as a stable hardware identifier.

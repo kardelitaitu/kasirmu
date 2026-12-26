@@ -587,7 +587,7 @@ async fn offline_buffer_caps_are_per_peer_not_global() {
     assert_eq!(buffer.queue_count().await, 2);
 }
 
-// ── noise-psk-v1 transport (DC-1 full fix) ──────────────────────────
+// ── noise-psk-v2 transport (v1 removed 2026-12-26) ─────────────────
 
 /// Spawn `handle_peer` in PSK (external-bind) mode and connect a client.
 async fn spawn_psk_peer(
@@ -602,14 +602,19 @@ async fn spawn_psk_peer(
     let addr = listener.local_addr().unwrap();
     let buffer = OfflineReplayBuffer::new();
     let expected = Some(Arc::new(psk.to_string()));
+    let (v2_cfg, _) = PskV2Config::generate(psk).unwrap();
     let server_handle = tokio::spawn(async move {
         let (stream, _) = listener.accept().await.unwrap();
-        handle_peer(
+        handle_peer_with_auth(
             stream,
             "noise-test-peer".into(),
             rx,
             buffer,
             expected,
+            Some(Arc::new(v2_cfg)),
+            true,
+            None,
+            None,
             None,
             None,
             None,
@@ -627,30 +632,12 @@ async fn spawn_psk_peer(
 /// `-> s es psk3`, then switch to transport mode. This is the
 /// reference sequence the module doc points at.
 async fn noise_initiator(client: &mut TcpStream, psk: &str) -> snow::TransportState {
-    // Transport selector: `handle_peer` reads this first byte to pick
-    // noise-psk-v1, the only PSK transport since G2.
-    tokio::io::AsyncWriteExt::write_all(client, &[NOISE_MAGIC_BYTE])
-        .await
-        .unwrap();
-    let params: snow::params::NoiseParams = NOISE_PATTERN.parse().unwrap();
-    let static_secret = noise_static_secret(psk);
-    let psk_bytes = noise_psk_bytes(psk);
-    let mut hs = snow::Builder::new(params)
-        .local_private_key(&static_secret)
-        .unwrap()
-        .psk(3, &psk_bytes)
-        .unwrap()
-        .build_initiator()
-        .unwrap();
-    let mut buf = vec![0u8; NOISE_MAX_FRAME];
-    let n = hs.write_message(&[], &mut buf).unwrap();
-    write_frame(client, &buf[..n]).await.unwrap();
-    let msg2 = read_frame(client).await.unwrap();
-    let mut pt = vec![0u8; msg2.len()];
-    hs.read_message(&msg2, &mut pt).unwrap();
-    let n = hs.write_message(&[], &mut buf).unwrap();
-    write_frame(client, &buf[..n]).await.unwrap();
-    hs.into_transport_mode().unwrap()
+    let secret = PskV2Config::fresh_static_secret_hex().unwrap();
+    let (transport, _remote, _cfg) =
+        noise_handshake_initiator_v2_passphrase(client, psk, &secret, None)
+            .await
+            .unwrap();
+    transport
 }
 
 /// Send one JSON text as an encrypted transport frame.
@@ -712,7 +699,7 @@ async fn unknown_transport_selector_byte_is_dropped() {
     tokio::io::AsyncReadExt::read_to_end(&mut client, &mut buf)
         .await
         .unwrap();
-    assert!(buf.is_empty());
+    assert_eq!(buf, [] as [u8; 0]);
     server_handle.await.unwrap();
 }
 
@@ -750,6 +737,69 @@ async fn cleartext_hello_with_wrong_psk_is_dropped() {
     server_handle.await.unwrap();
 }
 
+#[tokio::test]
+async fn v1_selector_peer_is_refused_and_receives_nothing() {
+    // Owner ruling 2026-12-26: v1 serving dropped (SHA-256 PSK
+    // derivation is offline-brute-forceable). A genuine old peer
+    // presenting 0x01 gets dropped, not a session.
+    let (server_handle, mut client, tx) = spawn_psk_peer("s3cret").await;
+    tokio::io::AsyncWriteExt::write_all(&mut client, &[NOISE_MAGIC_BYTE])
+        .await
+        .unwrap();
+    tx.send("{\"event\":\"must-not-arrive\"}".into()).unwrap();
+    drop(tx);
+    let mut buf = Vec::new();
+    tokio::io::AsyncReadExt::read_to_end(&mut client, &mut buf)
+        .await
+        .unwrap();
+    assert!(buf.is_empty(), "v1 peer must receive nothing");
+    server_handle.await.unwrap();
+}
+
+#[tokio::test]
+async fn plain_peer_refused_when_psk_required_even_without_material() {
+    // Loopback ruling: require_psk with no provisioned material fails
+    // closed — a plain discover line gets no session, no events.
+    let (tx, rx) = broadcast::channel(16);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let buffer = OfflineReplayBuffer::new();
+    let server_handle = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        handle_peer_with_auth(
+            stream,
+            "plain-loopback-peer".into(),
+            rx,
+            buffer,
+            None,
+            None,
+            true,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .await;
+    });
+    let mut client = TcpStream::connect(addr).await.unwrap();
+    tokio::io::AsyncWriteExt::write_all(
+        &mut client,
+        b"{\"op\":\"discover\",\"device_id\":\"local-proc\"}\n",
+    )
+    .await
+    .unwrap();
+    tx.send("{\"event\":\"must-not-arrive\"}".into()).unwrap();
+    drop(tx);
+    let mut buf = Vec::new();
+    // EOF or reset are both refusal shapes; bytes are not.
+    let _ = tokio::io::AsyncReadExt::read_to_end(&mut client, &mut buf).await;
+    assert!(buf.is_empty(), "plain peer must receive nothing");
+    server_handle.await.unwrap();
+}
+
 // ── kds-sync: multi-terminal station filtering & snapshots ─────────────
 
 /// Spawn `handle_peer` with the full option set (PSK, discovery
@@ -767,17 +817,23 @@ async fn spawn_peer_with(
     let buffer = OfflineReplayBuffer::new();
     seed_addr(&buffer, "kds-sync-peer", initial_events).await;
     let expected = psk.map(|p| Arc::new(p.to_string()));
+    let v2_cfg = psk.map(|p| Arc::new(PskV2Config::generate(p).unwrap().0));
+    let require_psk = psk.is_some();
     let payload = discovery.map(|p| Arc::new(p.to_string()));
     let server_handle = tokio::spawn(async move {
         let (stream, _) = listener.accept().await.unwrap();
-        handle_peer(
+        handle_peer_with_auth(
             stream,
             "kds-sync-peer".into(),
             rx,
             buffer,
             expected,
+            v2_cfg,
+            require_psk,
             payload,
             kds_queue,
+            None,
+            None,
             None,
             None,
             None,
@@ -1025,19 +1081,18 @@ async fn discover_frame_pipelined_with_noise_handshake_is_answered() {
 
     // Initiator handshake, but msg3 + discover frame go out in a
     // single write (noise_initiator writes msg3 on its own).
-    tokio::io::AsyncWriteExt::write_all(&mut client, &[NOISE_MAGIC_BYTE])
+    tokio::io::AsyncWriteExt::write_all(&mut client, &[NOISE_V2_MAGIC_BYTE])
         .await
         .unwrap();
-    let params: snow::params::NoiseParams = NOISE_PATTERN.parse().unwrap();
-    let static_secret = noise_static_secret("s3cret");
-    let psk_bytes = noise_psk_bytes("s3cret");
-    let mut hs = snow::Builder::new(params)
-        .local_private_key(&static_secret)
-        .unwrap()
-        .psk(3, &psk_bytes)
-        .unwrap()
-        .build_initiator()
-        .unwrap();
+    // Responder announces the public salt before message 1.
+    let salt = read_frame(&mut client).await.unwrap();
+    let cfg = PskV2Config::from_stored(
+        "s3cret",
+        &hex::encode(&salt),
+        &PskV2Config::fresh_static_secret_hex().unwrap(),
+    )
+    .unwrap();
+    let mut hs = v2_initiator_state(&cfg).unwrap();
     let mut buf = vec![0u8; NOISE_MAX_FRAME];
     let n = hs.write_message(&[], &mut buf).unwrap();
     write_frame(&mut client, &buf[..n]).await.unwrap();
@@ -1249,6 +1304,8 @@ async fn rp_spawn() -> (LanEventForwarder, std::net::SocketAddr) {
         drop(probe);
         let addr: std::net::SocketAddr = format!("127.0.0.1:{port}").parse().unwrap();
         let fwd = LanEventForwarder::new(addr.to_string(), Some(RP_PSK.to_string()))
+            .with_psk_v2(PskV2Config::generate(RP_PSK).unwrap().0)
+            .with_require_psk(true)
             .with_discovery(DISCOVERY_BASE.to_string());
         let hub = fwd.clone();
         tokio::spawn(fwd.run());
@@ -1711,19 +1768,387 @@ async fn an_over_long_plain_line_is_refused_rather_than_buffered() {
 /// table without limit.
 #[tokio::test]
 async fn the_accept_loop_hands_out_no_more_slots_than_the_cap() {
+    let ip: std::net::IpAddr = "127.0.0.1".parse().unwrap();
+    let other: std::net::IpAddr = "127.0.0.2".parse().unwrap();
     let slots = crate::PeerSlots::new(2);
-    let first = slots.try_hold().expect("first peer fits");
-    let second = slots.try_hold().expect("second peer fits");
+    let first = slots.try_hold(ip).expect("first peer fits");
+    let second = slots.try_hold(other).expect("second peer fits");
     assert!(
-        slots.try_hold().is_none(),
+        slots.try_hold(ip).is_none(),
         "a third peer must be refused while two are held"
     );
 
     // A peer that goes away frees exactly its own slot.
     drop(first);
     assert!(
-        slots.try_hold().is_some(),
+        slots.try_hold(ip).is_some(),
         "a released slot must be reusable"
     );
     drop(second);
+
+    // One address cannot take more than its per-address share even when
+    // the global table has room.
+    let slots = crate::PeerSlots::new(crate::MAX_CONCURRENT_PEERS);
+    let mut held = Vec::new();
+    for _ in 0..crate::MAX_PEERS_PER_ADDRESS {
+        let mut slot = slots.try_hold(ip).expect("within per-address cap");
+        // Established peers: the handshake permit is returned, so the
+        // per-address handshake cap does not stop at four.
+        slot.finish_handshake();
+        held.push(slot);
+    }
+    assert!(
+        slots.try_hold(ip).is_none(),
+        "past the per-address cap the same host must be refused"
+    );
+    assert!(
+        slots.try_hold(other).is_some(),
+        "another address must still be admitted"
+    );
+}
+
+#[tokio::test]
+async fn a_flooding_peer_cannot_drive_the_uplink_handler_unbounded() {
+    // One authenticated (or loopback) peer flooding uplink lines: every
+    // dispatched line costs the handler a re-broadcast to all peers plus
+    // synchronous DB work in the peer task, so dispatch must be rate
+    // limited per peer. Excess lines are dropped, the connection stays up.
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::io::AsyncWriteExt;
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (_tx, rx) = broadcast::channel::<String>(16);
+    let count = Arc::new(AtomicUsize::new(0));
+    let sink = Arc::clone(&count);
+    let handler: UplinkHandler = Arc::new(move |_line: String| {
+        sink.fetch_add(1, Ordering::SeqCst);
+    });
+    let server = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        handle_peer(
+            stream,
+            "flood-peer".into(),
+            rx,
+            OfflineReplayBuffer::new(),
+            None,
+            None,
+            None,
+            None,
+            None,
+            Some(handler),
+        )
+        .await;
+    });
+    let mut client = TcpStream::connect(addr).await.unwrap();
+    let line = "{\"type\":\"kds.order_ready\",\"kds_order_id\":\"x\"}\n";
+    let flood = line.repeat(400);
+    client.write_all(flood.as_bytes()).await.unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+    let dispatched = count.load(Ordering::SeqCst);
+    assert!(
+        dispatched <= 160,
+        "400 flooded uplinks dispatched {dispatched} to the handler; per-peer rate limit missing"
+    );
+    assert!(dispatched > 0, "legitimate burst must still dispatch");
+    drop(client);
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(2), server).await;
+}
+
+#[tokio::test]
+async fn one_host_cannot_fill_every_peer_slot() {
+    // The 64-slot cap alone lets one LAN host slowloris every slot
+    // (selector + handshake + discovery timeouts hold each for seconds)
+    // and deny every legitimate terminal a new connection. A per-address
+    // cap keeps one host from taking the whole table.
+    use tokio::io::AsyncReadExt;
+    let port = {
+        let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        probe.local_addr().unwrap().port()
+    };
+    let forwarder = LanEventForwarder::new(format!("127.0.0.1:{port}"), None);
+    tokio::spawn(forwarder.run());
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    let mut conns = Vec::new();
+    for _ in 0..20 {
+        conns.push(TcpStream::connect(("127.0.0.1", port)).await.unwrap());
+    }
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    let mut closed = 0;
+    for conn in &mut conns {
+        let mut byte = [0u8; 1];
+        match tokio::time::timeout(std::time::Duration::from_millis(200), conn.read(&mut byte))
+            .await
+        {
+            Ok(Ok(0)) | Ok(Err(_)) => closed += 1,
+            _ => {}
+        }
+    }
+    assert!(
+        closed >= 4,
+        "20 connections from one host: only {closed} refused, per-address cap missing"
+    );
+}
+
+#[tokio::test]
+async fn silent_handshakes_from_one_host_are_capped_below_the_established_cap() {
+    // Distributed slowloris: the 16-per-address established cap still let
+    // four hosts fill all 64 slots with silent pre-auth handshakes. A
+    // separate, smaller handshake budget must refuse silent handshakes
+    // past 4 from one address while established peers keep their 16.
+    use tokio::io::AsyncReadExt;
+    let port = {
+        let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        probe.local_addr().unwrap().port()
+    };
+    // A PSK puts every peer in phase 0 awaiting its selector byte; a
+    // silent connection therefore holds a pre-auth handshake slot.
+    let forwarder =
+        LanEventForwarder::new(format!("127.0.0.1:{port}"), Some("test-psk".to_string()));
+    tokio::spawn(forwarder.run());
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    let mut conns = Vec::new();
+    for _ in 0..20 {
+        conns.push(TcpStream::connect(("127.0.0.1", port)).await.unwrap());
+    }
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    let mut closed = 0;
+    for conn in &mut conns {
+        let mut byte = [0u8; 1];
+        match tokio::time::timeout(std::time::Duration::from_millis(200), conn.read(&mut byte))
+            .await
+        {
+            Ok(Ok(0)) | Ok(Err(_)) => closed += 1,
+            _ => {}
+        }
+    }
+    assert!(
+        closed >= 16,
+        "20 silent handshakes from one host: only {closed} refused, \
+         per-address handshake cap missing"
+    );
+}
+
+/// The pre-auth handshake budget is global, per-address, and separate
+/// from the established table: a distributed slowloris can spend the
+/// handshake budget but cannot touch the slots reserved for
+/// authenticated peers, and finishing a handshake returns its permit.
+#[tokio::test]
+async fn the_handshake_budget_is_global_per_address_and_reserves_established_slots() {
+    let slots = crate::PeerSlots::new(crate::MAX_CONCURRENT_PEERS);
+    let addr = |n: u8| -> std::net::IpAddr { format!("10.0.0.{n}").parse().unwrap() };
+
+    // Per-address: one host gets four concurrent handshakes, not sixteen.
+    let mut held = Vec::new();
+    for _ in 0..crate::MAX_HANDSHAKES_PER_ADDRESS {
+        held.push(slots.try_hold(addr(1)).expect("within handshake cap"));
+    }
+    assert!(
+        slots.try_hold(addr(1)).is_none(),
+        "a fifth concurrent handshake from one address must be refused"
+    );
+
+    // Global: three more hosts spend the rest of the 16-handshake
+    // budget; a fifth host is refused pre-auth even though 48 of the
+    // 64 peer slots are still free for established peers.
+    for n in 2..=4 {
+        for _ in 0..crate::MAX_HANDSHAKES_PER_ADDRESS {
+            held.push(slots.try_hold(addr(n)).expect("within handshake budget"));
+        }
+    }
+    assert_eq!(held.len(), crate::MAX_CONCURRENT_HANDSHAKES);
+    assert!(
+        slots.try_hold(addr(5)).is_none(),
+        "handshake budget spent: a new pre-auth socket must be refused"
+    );
+
+    // Finishing one handshake (peer authenticated) returns exactly one
+    // permit: the fifth host can now start, and the budget is spent
+    // again immediately after.
+    held[0].finish_handshake();
+    let mut admitted = slots
+        .try_hold(addr(5))
+        .expect("a returned handshake permit must be reusable");
+    assert!(
+        slots.try_hold(addr(6)).is_none(),
+        "the returned permit was spent by the admitted handshake"
+    );
+
+    // Established peers are not bounded by the handshake budget: with
+    // every handshake finished, the table fills to the full 64 across
+    // addresses at 16 established each.
+    admitted.finish_handshake();
+    held.push(admitted);
+    for slot in &mut held {
+        slot.finish_handshake();
+    }
+    // 17 established so far; fresh addresses fill the rest of the
+    // table at 16 established each, handshake budget notwithstanding.
+    for (n, take) in [(11u8, 16usize), (12, 16), (13, 15)] {
+        for _ in 0..take {
+            let mut slot = slots.try_hold(addr(n)).expect("established slot fits");
+            slot.finish_handshake();
+            held.push(slot);
+        }
+    }
+    assert_eq!(held.len(), crate::MAX_CONCURRENT_PEERS);
+    assert!(
+        slots.try_hold(addr(14)).is_none(),
+        "a full established table must refuse further peers"
+    );
+}
+
+// ── Pin enrolment: first-seen callback + pinned mismatch refusal ────
+
+/// Spawn one v2 peer connection with an enrolment observer attached.
+async fn spawn_enrolment_peer(
+    cfg: PskV2Config,
+    observer: Arc<LanPeerEnrolmentObserver>,
+) -> (
+    tokio::task::JoinHandle<()>,
+    TcpStream,
+    broadcast::Sender<String>,
+) {
+    let (tx, rx) = broadcast::channel(16);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let buffer = OfflineReplayBuffer::new();
+    let server_handle = tokio::spawn(async move {
+        let (stream, peer_addr) = listener.accept().await.unwrap();
+        handle_peer_with_auth(
+            stream,
+            peer_addr.to_string(),
+            rx,
+            buffer,
+            Some(Arc::new("enrolment-psk".to_string())),
+            Some(Arc::new(cfg)),
+            true,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            Some(observer),
+        )
+        .await;
+    });
+    let client = TcpStream::connect(addr).await.unwrap();
+    (server_handle, client, tx)
+}
+
+type RecordedEnrolments = Arc<std::sync::Mutex<Vec<(String, String)>>>;
+
+fn recording_observer() -> (Arc<LanPeerEnrolmentObserver>, RecordedEnrolments) {
+    let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let sink = Arc::clone(&calls);
+    let observer = Arc::new(LanPeerEnrolmentObserver::new(Arc::new(
+        move |key: String, addr: String| {
+            sink.lock().unwrap().push((key, addr));
+        },
+    )));
+    (observer, calls)
+}
+
+#[tokio::test]
+async fn unpinned_peer_is_refused_before_frames_but_reported_for_enrolment() {
+    // Enrolment closed around a DIFFERENT device key: the stranger
+    // completes the handshake (it holds the passphrase), is reported
+    // once as pending, and is refused before any event frame.
+    let (host, _) = PskV2Config::generate("enrolment-psk").unwrap();
+    let closed = host.with_pinned_peers([[7u8; 32]]);
+    let (observer, calls) = recording_observer();
+    let secret = PskV2Config::fresh_static_secret_hex().unwrap();
+
+    let (server_handle, mut client, tx) = spawn_enrolment_peer(closed, Arc::clone(&observer)).await;
+    let _transport =
+        noise_handshake_initiator_v2_passphrase(&mut client, "enrolment-psk", &secret, None)
+            .await
+            .unwrap();
+    tx.send("{\"event\":\"must-not-arrive\"}".into()).unwrap();
+    drop(tx);
+    let mut buf = Vec::new();
+    let _ = tokio::io::AsyncReadExt::read_to_end(&mut client, &mut buf).await;
+    assert!(buf.is_empty(), "an unpinned peer must receive no frame");
+    server_handle.await.unwrap();
+
+    let calls = calls.lock().unwrap();
+    assert_eq!(calls.len(), 1, "the refused key is reported exactly once");
+    assert_eq!(calls[0].0.len(), 64, "reported as 32-byte hex");
+    assert!(
+        calls[0].1.starts_with("127.0.0.1:"),
+        "with its peer address"
+    );
+}
+
+#[tokio::test]
+async fn first_seen_callback_fires_once_per_device_and_never_for_pinned() {
+    let secret = PskV2Config::fresh_static_secret_hex().unwrap();
+    let (observer, calls) = recording_observer();
+
+    // Open enrolment: the device is accepted and reported.
+    let (host, _) = PskV2Config::generate("enrolment-psk").unwrap();
+    let salt_hex = host.salt_hex();
+    let (server_handle, mut client, tx) = spawn_enrolment_peer(host, Arc::clone(&observer)).await;
+    let _transport =
+        noise_handshake_initiator_v2_passphrase(&mut client, "enrolment-psk", &secret, None)
+            .await
+            .unwrap();
+    drop(tx);
+    drop(client);
+    server_handle.await.unwrap();
+    let learned_key = {
+        let calls = calls.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        calls[0].0.clone()
+    };
+
+    // Same device reconnects (same static secret): no second report.
+    let host = PskV2Config::from_stored(
+        "enrolment-psk",
+        &salt_hex,
+        &PskV2Config::fresh_static_secret_hex().unwrap(),
+    )
+    .unwrap();
+    let (server_handle, mut client, tx) = spawn_enrolment_peer(host, Arc::clone(&observer)).await;
+    let _transport =
+        noise_handshake_initiator_v2_passphrase(&mut client, "enrolment-psk", &secret, None)
+            .await
+            .unwrap();
+    drop(tx);
+    drop(client);
+    server_handle.await.unwrap();
+    assert_eq!(calls.lock().unwrap().len(), 1, "once per unseen key");
+
+    // Once pinned, the device is accepted with no enrolment report.
+    let learned: [u8; 32] = hex::decode(&learned_key).unwrap().try_into().unwrap();
+    let host = PskV2Config::from_stored(
+        "enrolment-psk",
+        &salt_hex,
+        &PskV2Config::fresh_static_secret_hex().unwrap(),
+    )
+    .unwrap()
+    .with_pinned_peers([learned]);
+    let (server_handle, mut client, tx) = spawn_enrolment_peer(host, Arc::clone(&observer)).await;
+    let mut transport =
+        noise_handshake_initiator_v2_passphrase(&mut client, "enrolment-psk", &secret, None)
+            .await
+            .unwrap()
+            .0;
+    tx.send("{\"event\":\"pinned-ok\"}".into()).unwrap();
+    let ct = read_frame(&mut client).await.unwrap();
+    let mut pt = vec![0u8; ct.len()];
+    let n = transport.read_message(&ct, &mut pt).unwrap();
+    assert_eq!(
+        std::str::from_utf8(&pt[..n]).unwrap(),
+        "{\"event\":\"pinned-ok\"}",
+        "the pinned device receives events"
+    );
+    drop(tx);
+    drop(client);
+    server_handle.await.unwrap();
+    assert_eq!(
+        calls.lock().unwrap().len(),
+        1,
+        "pinned keys are not reported"
+    );
 }

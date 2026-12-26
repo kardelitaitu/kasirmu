@@ -188,6 +188,19 @@ impl Store<'_> {
                 message: "receivable amount must be positive".into(),
             });
         }
+        // MONEY-BOUNDS: ceiling twin of the sign guard above — a manual
+        // receivable above the ceiling poisons AR aging the same way an
+        // over-ceiling sale does (see foundation::money::MAX_MINOR_UNITS).
+        if !input.amount.within_ceiling() {
+            return Err(CoreError::Validation {
+                field: "amount",
+                message: format!(
+                    "receivable amount {} exceeds the maximum of {} minor units",
+                    input.amount.minor_units,
+                    foundation::money::MAX_MINOR_UNITS
+                ),
+            });
+        }
         // ONE DEBT PER SALE. A sale raises its receivable inside the settlement
         // transaction (sales_checkout.rs), and the POS still calls
         // `create_receivable_scoped` afterwards for compatibility. Without this
@@ -435,6 +448,20 @@ impl Store<'_> {
             return Err(CoreError::Validation {
                 field: "amount",
                 message: "payment must be positive".into(),
+            });
+        }
+        // MONEY-BOUNDS (Wave 7): cap the payment itself, not only via the
+        // receivable amount — a legacy/synced receivable above the ceiling
+        // (create refuses those now) must not admit a single payment above
+        // it, which would poison paid totals and shift receivable-cash.
+        if !amount.within_ceiling() {
+            return Err(CoreError::Validation {
+                field: "amount",
+                message: format!(
+                    "payment amount {} exceeds the maximum of {} minor units",
+                    amount.minor_units,
+                    foundation::money::MAX_MINOR_UNITS
+                ),
             });
         }
         if amount.currency != receivable.amount.currency {
@@ -752,11 +779,20 @@ impl Store<'_> {
                         days_over_90_minor: 0,
                         total_outstanding_minor: 0,
                     });
-            bucket.current_minor += c.current_minor;
-            bucket.days_31_60_minor += c.days_31_60_minor;
-            bucket.days_61_90_minor += c.days_61_90_minor;
-            bucket.days_over_90_minor += c.days_over_90_minor;
-            bucket.total_outstanding_minor += c.total_minor;
+            // MONEY-BOUNDS: checked folds — poisoned rows (crafted
+            // sync/import) can each fit i64 while their bucket sum does
+            // not; refuse instead of wrapping outstanding debt negative.
+            let add = |acc: i64, v: i64| -> Result<i64, CoreError> {
+                acc.checked_add(v).ok_or_else(|| CoreError::Validation {
+                    field: "amount_minor",
+                    message: "receivable aging total overflow".into(),
+                })
+            };
+            bucket.current_minor = add(bucket.current_minor, c.current_minor)?;
+            bucket.days_31_60_minor = add(bucket.days_31_60_minor, c.days_31_60_minor)?;
+            bucket.days_61_90_minor = add(bucket.days_61_90_minor, c.days_61_90_minor)?;
+            bucket.days_over_90_minor = add(bucket.days_over_90_minor, c.days_over_90_minor)?;
+            bucket.total_outstanding_minor = add(bucket.total_outstanding_minor, c.total_minor)?;
             customers.push(c);
         }
 

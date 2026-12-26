@@ -683,3 +683,112 @@ fn opportunistic_rewrap_migrates_legacy_row_only_when_install_key_active() {
         true
     ));
 }
+
+// ── LAN passphrase strength at the typed set door ───────────────────
+//
+// The passphrase is offline-guessable from a captured noise-psk-v2
+// handshake plus the non-secret salt, so the setter refuses weak
+// values with a validation error and writes nothing. Clearing stays
+// allowed (empty/whitespace means unauthenticated LAN, exactly what
+// `lan_psk_state` already calls Unset), and a weak value already on
+// disk keeps reading back: strength gates set/change, never startup.
+
+#[test]
+fn pc2_typed_set_lan_server_psk_refuses_weak_passphrases() {
+    for weak in [
+        "hunter2",
+        "password1234",
+        "kasir1234567",
+        "aaaaaaaaaaaa",
+        "xabcdY9!mQ2$v",
+        "Xk9#qwerQ2$vL",
+        "ababababababab",
+    ] {
+        let conn = fresh();
+        let err = Settings::set_lan_server_psk(&conn, weak)
+            .expect_err(&format!("{weak:?} must be refused at the set door"));
+        assert!(
+            matches!(
+                err,
+                PlatformError::Validation {
+                    field: "lan_server.psk",
+                    ..
+                }
+            ),
+            "{weak:?}: refusal must be a validation error naming the field, got {err:?}"
+        );
+        assert_eq!(
+            raw(&conn, keys::LAN_SERVER_PSK),
+            None,
+            "{weak:?}: a refused passphrase must not be stored"
+        );
+    }
+}
+
+#[test]
+fn pc2_typed_set_lan_server_psk_refusal_keeps_existing_value() {
+    let conn = fresh();
+    Settings::set_lan_server_psk(&conn, "kucing oranye tidur di atas meja kayu").unwrap();
+    assert!(Settings::set_lan_server_psk(&conn, "password1234").is_err());
+    assert_eq!(
+        Settings::get_lan_server_psk(&conn).unwrap().as_deref(),
+        Some("kucing oranye tidur di atas meja kayu"),
+        "a refused rotation must leave the working passphrase in place"
+    );
+}
+
+#[test]
+fn pc2_typed_set_lan_server_psk_accepts_strong_passphrase() {
+    let conn = fresh();
+    Settings::set_lan_server_psk(&conn, "kucing oranye tidur di atas meja kayu").unwrap();
+    assert_eq!(
+        Settings::get_lan_server_psk(&conn).unwrap().as_deref(),
+        Some("kucing oranye tidur di atas meja kayu")
+    );
+    let stored = raw(&conn, keys::LAN_SERVER_PSK).expect("row written");
+    assert!(
+        !stored.contains("kucing"),
+        "stored form must stay encrypted at rest"
+    );
+}
+
+#[test]
+fn pc2_typed_set_lan_server_psk_empty_clears() {
+    let conn = fresh();
+    Settings::set_lan_server_psk(&conn, "kucing oranye tidur di atas meja kayu").unwrap();
+    // Empty is the clear door: unauthenticated LAN is a legitimate
+    // operator choice (loopback bind), so it must not be refused as
+    // a too-short passphrase.
+    Settings::set_lan_server_psk(&conn, "").unwrap();
+    assert_eq!(Settings::get_lan_server_psk(&conn).unwrap(), None);
+    assert_eq!(
+        Settings::lan_psk_state(&conn),
+        super::LanPskState::Unset,
+        "cleared key must classify Unset for both LAN readers"
+    );
+    // Whitespace-only clears too: `lan_psk_state` already treats a
+    // blank stored value as Unset, so the setter agrees instead of
+    // storing a blank credential.
+    Settings::set_lan_server_psk(&conn, "kucing oranye tidur di atas meja kayu").unwrap();
+    Settings::set_lan_server_psk(&conn, "   ").unwrap();
+    assert_eq!(Settings::get_lan_server_psk(&conn).unwrap(), None);
+    // Clearing an already-unset key is a no-op, not an error.
+    Settings::set_lan_server_psk(&conn, "").unwrap();
+}
+
+#[test]
+fn pc2_typed_stored_weak_lan_passphrase_still_reads_back() {
+    // A weak passphrase written before the strength gate (or by hand)
+    // must not brick startup: reads and the state classifier return
+    // it exactly as stored; only set/change doors refuse.
+    let conn = fresh();
+    seed(&conn, keys::LAN_SERVER_PSK, "hunter2");
+    assert_eq!(
+        Settings::get_lan_server_psk(&conn).unwrap().as_deref(),
+        Some("hunter2")
+    );
+    assert_eq!(
+        Settings::lan_psk_state(&conn),
+        super::LanPskState::Set("hunter2".to_string())
+    );
+}

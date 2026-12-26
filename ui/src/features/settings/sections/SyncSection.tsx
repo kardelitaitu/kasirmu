@@ -171,9 +171,9 @@ export default function SyncSection({
       setPullResult(result);
       if (result.error) {
         addToast({ message: result.error, type: 'error' });
-      } else if (result.productsPulled > 0 || result.taxRatesPulled > 0 || result.usersPulled > 0) {
+      } else if (result.products_pulled > 0 || result.tax_rates_pulled > 0 || result.users_pulled > 0) {
         addToast({
-          message: l10n.getString('settings-sync-pull-toast-success', { products: result.productsPulled, tax_rates: result.taxRatesPulled, users: result.usersPulled }),
+          message: l10n.getString('settings-sync-pull-toast-success', { products: result.products_pulled, tax_rates: result.tax_rates_pulled, users: result.users_pulled }),
           type: 'success',
         });
       } else {
@@ -184,7 +184,7 @@ export default function SyncSection({
       }
     } catch {
       const errMsg = l10n.getString('settings-sync-error');
-      setPullResult({ productsPulled: 0, taxRatesPulled: 0, usersPulled: 0, error: errMsg });
+      setPullResult({ products_pulled: 0, tax_rates_pulled: 0, users_pulled: 0, error: errMsg });
       addToast({ message: errMsg, type: 'error' });
     } finally {
       pullingRef.current = false;
@@ -477,7 +477,7 @@ export default function SyncSection({
                     const result = await syncRun();
                     setSyncResult(result);
                     refreshQueueSummary();
-                    if (result.planRequired) {
+                    if (result.plan_required) {
                       // ADR sync-plan-gating: surface the localized upgrade
                       // prompt, never the raw backend error string.
                       addToast({
@@ -499,7 +499,7 @@ export default function SyncSection({
                     }
                   } catch {
                     const errMsg = l10n.getString('settings-sync-error');
-                    setSyncResult({ synced: 0, failed: 0, error: errMsg });
+                    setSyncResult({ synced: 0, failed: 0, error: errMsg, plan_required: false });
                     addToast({ message: errMsg, type: 'error' });
                   } finally {
                     setSyncing(false);
@@ -531,7 +531,7 @@ export default function SyncSection({
                     <span>Last sync: {syncResult.synced} synced, {syncResult.failed} failed</span>
                   </Localized>
                 </p>
-                {syncResult.planRequired && (
+                {syncResult.plan_required && (
                   <div className="settings-sync-plan-required" role="status">
                     <p className="settings-hint settings-hint--error">
                       <Localized id="settings-sync-plan-required">
@@ -545,7 +545,7 @@ export default function SyncSection({
                     </p>
                   </div>
                 )}
-                {syncResult.error && !syncResult.planRequired && (
+                {syncResult.error && !syncResult.plan_required && (
                   <p className="settings-hint settings-hint--error">{syncResult.error}</p>
                 )}
               </div>
@@ -556,9 +556,9 @@ export default function SyncSection({
                 <p className="settings-hint">
                   <Localized
                     id="settings-sync-pull-result"
-                    vars={{ products: pullResult.productsPulled, tax_rates: pullResult.taxRatesPulled, users: pullResult.usersPulled }}
+                    vars={{ products: pullResult.products_pulled, tax_rates: pullResult.tax_rates_pulled, users: pullResult.users_pulled }}
                   >
-                    <span>Last pull: {pullResult.productsPulled} products, {pullResult.taxRatesPulled} tax rates, {pullResult.usersPulled} users</span>
+                    <span>Last pull: {pullResult.products_pulled} products, {pullResult.tax_rates_pulled} tax rates, {pullResult.users_pulled} users</span>
                   </Localized>
                 </p>
                 {pullResult.error && (

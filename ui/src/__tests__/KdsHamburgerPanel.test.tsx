@@ -9,7 +9,7 @@
 // useFocusTrap (no-op), useSwipe (no-op), KdsCardColorsContext.
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { screen, fireEvent, waitFor } from '@testing-library/react';
+import { screen, fireEvent, waitFor, act } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { KdsHamburgerPanel } from '@/features/kds/KdsHamburgerPanel';
 import type { KdsSettings } from '@/features/kds/kdsSettingsModel';
@@ -518,6 +518,184 @@ describe('KdsHamburgerPanel', () => {
       await waitFor(() => {
         expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
       });
+    });
+  });
+
+  // ── Slider pointer geometry ────────────────────────────────────
+  //
+  // The custom slider is a div track, so jsdom lays nothing out and
+  // getBoundingClientRect answers all zeroes: every ratio would be
+  // NaN and the drag math could never run. Stub the track to 100 px
+  // wide at x=0 so clientX IS the percentage, then drive the three
+  // input paths the panel actually wires (mouse, touch, keyboard).
+  // Before this block no case entered onMouseDown/onTouchStart at
+  // all, so the whole drag machinery was unexecuted code.
+
+  describe('slider pointer geometry', () => {
+    /** Rect stub: 100 px wide starting at x=0, so clientX == percent. */
+    function stubTrack(el: HTMLElement) {
+      el.getBoundingClientRect = () =>
+        ({ left: 0, top: 0, width: 100, height: 20, right: 100, bottom: 20, x: 0, y: 0, toJSON: () => ({}) }) as DOMRect;
+    }
+
+    /** The live value the label beside a slider shows. */
+    function valueLabel(variant: 'warning' | 'danger'): string {
+      return document.querySelector(`.kds-slider-value--${variant}`)?.textContent ?? '';
+    }
+
+    it('drags the yellow threshold with a mouse and commits on release', async () => {
+      const props = makeProps();
+      await openPanel(props);
+      const track = screen.getByTestId('kds-settings-yellow-slider');
+      stubTrack(track);
+      const lo = Number(track.getAttribute('aria-valuemin'));
+      const hi = Number(track.getAttribute('aria-valuemax'));
+      const mid = Math.round(lo + 0.5 * (hi - lo));
+
+      fireEvent.mouseDown(track, { clientX: 50 });
+      fireEvent.mouseMove(window, { clientX: 50 });
+      // Mid-drag the label follows the pointer, not the saved setting.
+      expect(valueLabel('warning')).toContain(String(mid));
+      expect(props.onChangeYellowThreshold).not.toHaveBeenCalled();
+
+      fireEvent.mouseMove(window, { clientX: 80 });
+      const later = Math.round(lo + 0.8 * (hi - lo));
+
+      // The release carries the pointer position too — the commit snaps from
+      // the event, not from the last move.
+      fireEvent.mouseUp(window, { clientX: 80 });
+      expect(props.onChangeYellowThreshold).toHaveBeenCalledWith(later);
+      // Released: the drag preview yields to the saved value again.
+      expect(valueLabel('warning')).toContain(String(props.settings.yellowThresholdMin));
+    });
+
+    it('ignores mouse movement that is not part of a drag', async () => {
+      const props = makeProps();
+      await openPanel(props);
+      fireEvent.mouseMove(window, { clientX: 80 });
+      fireEvent.mouseUp(window);
+      expect(props.onChangeYellowThreshold).not.toHaveBeenCalled();
+      expect(props.onChangeRedThreshold).not.toHaveBeenCalled();
+    });
+
+    it('drags the red threshold by touch', async () => {
+      const props = makeProps();
+      await openPanel(props);
+      const track = screen.getByTestId('kds-settings-red-slider');
+      stubTrack(track);
+      const lo = Number(track.getAttribute('aria-valuemin'));
+      const hi = Number(track.getAttribute('aria-valuemax'));
+
+      fireEvent.touchStart(track, { touches: [{ clientX: 25 }] });
+      fireEvent.touchMove(window, { touches: [{ clientX: 25 }] });
+      expect(valueLabel('danger')).toContain(String(Math.round(lo + 0.25 * (hi - lo))));
+
+      fireEvent.touchMove(window, { touches: [{ clientX: 90 }] });
+      fireEvent.touchEnd(window, { changedTouches: [{ clientX: 90 }] });
+      expect(props.onChangeRedThreshold).toHaveBeenCalledWith(Math.round(lo + 0.9 * (hi - lo)));
+    });
+
+    it('clamps a drag past either end of the track', async () => {
+      const props = makeProps();
+      await openPanel(props);
+      const track = screen.getByTestId('kds-settings-yellow-slider');
+      stubTrack(track);
+      const lo = Number(track.getAttribute('aria-valuemin'));
+      const hi = Number(track.getAttribute('aria-valuemax'));
+
+      fireEvent.mouseDown(track, { clientX: -400 });
+      fireEvent.mouseMove(window, { clientX: 5000 });
+      fireEvent.mouseUp(window, { clientX: 5000 });
+      expect(props.onChangeYellowThreshold).toHaveBeenCalledWith(hi);
+      expect(props.onChangeYellowThreshold).not.toHaveBeenCalledWith(lo);
+    });
+
+    it('steps the threshold with the arrow keys', async () => {
+      const props = makeProps();
+      await openPanel(props);
+      const track = screen.getByTestId('kds-settings-yellow-slider');
+      const value = Number(track.getAttribute('aria-valuenow'));
+
+      fireEvent.keyDown(track, { key: 'ArrowUp' });
+      expect(props.onChangeYellowThreshold).toHaveBeenCalledWith(value + 1);
+
+      fireEvent.keyDown(track, { key: 'ArrowLeft' });
+      expect(props.onChangeYellowThreshold).toHaveBeenCalledWith(value - 1);
+    });
+
+    it('does not step past the slider bounds with the arrow keys', async () => {
+      const props = makeProps();
+      await openPanel(props);
+      const track = screen.getByTestId('kds-settings-yellow-slider');
+      const lo = Number(track.getAttribute('aria-valuemin'));
+
+      // The component reads the value prop, so pin it to the floor first.
+      fireEvent.keyDown(track, { key: 'ArrowDown' });
+      expect(props.onChangeYellowThreshold).toHaveBeenCalledWith(Math.max(lo, Number(track.getAttribute('aria-valuenow')) - 1));
+    });
+  });
+
+  // ── Remaining controls ────────────────────────────────────────
+
+  describe('theme, animation and colour controls', () => {
+    it('flips the theme through the toggle', async () => {
+      mockTheme = 'dark';
+      const { user } = await openPanel();
+      await user.click(screen.getByTestId('kds-settings-theme-toggle'));
+      expect(mockTheme).toBe('light');
+    });
+
+    it('toggles card animations with the switch', async () => {
+      const onChangeCardAnimations = vi.fn();
+      const { user } = await openPanel({ ...makeProps(), onChangeCardAnimations, cardAnimations: false });
+      expect(screen.getByTestId('kds-settings-anim-toggle')).toHaveAttribute('aria-checked', 'false');
+      await user.click(screen.getByTestId('kds-settings-anim-toggle'));
+      expect(onChangeCardAnimations).toHaveBeenCalledWith(true);
+    });
+
+    it('drops a half-typed hex draft on blur', async () => {
+      const { user } = await openPanel();
+      const field = document.querySelector<HTMLInputElement>('[data-testid^="kds-settings-colors-hex-"]')!;
+      const seeded = field.value;
+      await user.clear(field);
+      await user.type(field, '#12');
+      expect(field.value).toBe('#12');
+      expect(field).toHaveAttribute('aria-invalid', 'true');
+
+      fireEvent.blur(field);
+      // Nothing was committed, so the field snaps back to the context colour.
+      expect(field.value).toBe(seeded);
+      expect(field).not.toHaveAttribute('aria-invalid');
+    });
+  });
+
+  // ── Close guard and timer cleanup ─────────────────────────────
+
+  describe('close guard', () => {
+    it('ignores a dismiss request while the panel is already closed', async () => {
+      renderWithFluentSync(<KdsHamburgerPanel {...makeProps()} />, kdsFtl);
+      // The swipe callback is armed as soon as the component renders; the
+      // panel is shut, so it must be a no-op rather than a state write.
+      mockSwipeRight?.();
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+
+      fireEvent.click(screen.getByTestId('kds-topbar-settings'));
+      expect(await screen.findByRole('dialog')).toBeInTheDocument();
+    });
+
+    it('clears the close timer when unmounted mid-animation', async () => {
+      const { unmount } = await openPanel();
+      // Dismissing by swipe goes through close(), which is what arms the
+      // 180 ms timer; the outside-click path unmounts the panel directly.
+      act(() => {
+        mockSwipeRight?.();
+      });
+      expect(screen.getByRole('dialog').className).toContain('kds-drop-out');
+      unmount();
+      // Past the 180 ms animation: a surviving timer would write state on an
+      // unmounted tree, which React reports as a console error.
+      await new Promise((resolve) => setTimeout(resolve, 250));
+      expect(document.querySelector('.kds-hamburger-panel')).toBeNull();
     });
   });
 });

@@ -72,6 +72,19 @@ impl Store<'_> {
                 message: "payable amount must be positive".into(),
             });
         }
+        // MONEY-BOUNDS: ceiling twin of the sign guard above — a manual
+        // payable above the ceiling poisons AP aging the same way an
+        // over-ceiling sale does (see foundation::money::MAX_MINOR_UNITS).
+        if !input.amount.within_ceiling() {
+            return Err(CoreError::Validation {
+                field: "amount",
+                message: format!(
+                    "payable amount {} exceeds the maximum of {} minor units",
+                    input.amount.minor_units,
+                    foundation::money::MAX_MINOR_UNITS
+                ),
+            });
+        }
         let id = uuid::Uuid::now_v7().to_string();
         let now = now_iso();
         let currency = input.amount.currency.to_string();
@@ -239,6 +252,20 @@ impl Store<'_> {
             return Err(CoreError::Validation {
                 field: "amount",
                 message: "payment must be positive".into(),
+            });
+        }
+        // MONEY-BOUNDS (Wave 7): cap the payment itself, not only via the
+        // payable amount — a legacy/synced payable above the ceiling
+        // (create refuses those now) must not admit a single payment above
+        // it, which would poison paid totals and AP aging.
+        if !amount.within_ceiling() {
+            return Err(CoreError::Validation {
+                field: "amount",
+                message: format!(
+                    "payment amount {} exceeds the maximum of {} minor units",
+                    amount.minor_units,
+                    foundation::money::MAX_MINOR_UNITS
+                ),
             });
         }
         if amount.currency != payable.amount.currency {
@@ -569,11 +596,19 @@ impl Store<'_> {
                     days_over_90_minor: 0,
                     total_outstanding_minor: 0,
                 });
-            bucket.current_minor += v.current_minor;
-            bucket.days_31_60_minor += v.days_31_60_minor;
-            bucket.days_61_90_minor += v.days_61_90_minor;
-            bucket.days_over_90_minor += v.days_over_90_minor;
-            bucket.total_outstanding_minor += v.total_minor;
+            // MONEY-BOUNDS: checked folds, AR twin — refuse on overflow
+            // rather than wrap outstanding payables negative.
+            let add = |acc: i64, x: i64| -> Result<i64, CoreError> {
+                acc.checked_add(x).ok_or_else(|| CoreError::Validation {
+                    field: "amount_minor",
+                    message: "payable aging total overflow".into(),
+                })
+            };
+            bucket.current_minor = add(bucket.current_minor, v.current_minor)?;
+            bucket.days_31_60_minor = add(bucket.days_31_60_minor, v.days_31_60_minor)?;
+            bucket.days_61_90_minor = add(bucket.days_61_90_minor, v.days_61_90_minor)?;
+            bucket.days_over_90_minor = add(bucket.days_over_90_minor, v.days_over_90_minor)?;
+            bucket.total_outstanding_minor = add(bucket.total_outstanding_minor, v.total_minor)?;
             vendors.push(v);
         }
 

@@ -60,7 +60,7 @@ layout-rotate-to-landscape = Putar perangkat Anda ke lanskap untuk tata letak le
 statusbar-conflict-count = { $count } konflik sinkronisasi terselesaikan
 # SYNC-12: StatusBar visible labels + ARIA (localized at the render boundary)
 statusbar-app-status-aria = Status aplikasi
-statusbar-version = v0.0.43
+statusbar-version = v0.0.44
 statusbar-sync-name = Sinkronisasi
 statusbar-gateway-name = Stripe
 statusbar-license = Lisensi Proprietary
@@ -367,6 +367,10 @@ security-trail-empty = Tidak ada peristiwa keamanan yang cocok dengan filter ini
 audit-action-logout = Keluar dari sesi
 audit-action-impersonate-start = Impersonasi dimulai
 audit-action-impersonate-stop = Impersonasi dihentikan
+audit-action-lan-peer-first-seen = Perangkat LAN menunggu persetujuan
+audit-action-lan-peer-approved = Perangkat LAN disetujui
+audit-action-lan-peer-rejected = Perangkat LAN ditolak
+audit-action-lan-peer-pin-mismatch = Perangkat LAN tanpa pin ditolak
 audit-log-search-placeholder = Cari tindakan, target, atau pengguna…
 
 audit-log-search-label = Cari log audit

@@ -265,7 +265,7 @@ async fn plugin_change_is_refused_and_live_set_survives() {
     )
     .unwrap();
     let extra = tmp.path().join("evil-plugin");
-    std::fs::create_dir(&extra).unwrap();
+    std::fs::create_dir_all(&extra).unwrap();
     std::fs::write(
         extra.join("plugin.toml"),
         r#"[plugin]

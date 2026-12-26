@@ -20,6 +20,7 @@
 
 import { Localized } from '@fluent/react';
 import { EdcTerminalsCard } from '../components/EdcTerminalsCard';
+import LanPeersSection from '../sections/LanPeersSection';
 import './screens-placeholder.css';
 
 /** Settings → Devices & Connectivity: heading + the real EDC terminals card. */
@@ -32,6 +33,7 @@ export function DevicesConnectivityScreen() {
         </Localized>
       </h1>
       <EdcTerminalsCard />
+      <LanPeersSection />
     </section>
   );
 }
