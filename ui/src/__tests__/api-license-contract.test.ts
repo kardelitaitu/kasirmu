@@ -34,6 +34,14 @@ import {
   pauseSubscriptionScoped,
   resumeSubscriptionScoped,
   testAuthConnection,
+  linkDeviceGoogle,
+  requestDeviceLinkCode,
+  consumeDeviceLinkCode,
+  requestEmailLoginCode,
+  verifyEmailLoginCode,
+  loginWithEmailPassword,
+  startDevicePairing,
+  pollDevicePairing,
 } from '@/api/license';
 
 describe('license.ts IPC contract', () => {
@@ -146,5 +154,82 @@ describe('license.ts IPC contract', () => {
   it('propagates backend errors', async () => {
     mockInvoke.mockRejectedValueOnce(new Error('invalid license key'));
     await expect(activateLicense('BAD', 'e@m.com', 'm1', '+1234567890')).rejects.toThrow('invalid license key');
+  });
+
+  // ── Device linking and email sign-in (ADR #54 §2.5 / §2.6) ────
+  //
+  // These doors have no screen of their own: the setup wizard calls them, so a
+  // wrong command name here shows up as "the tablet never links" rather than as
+  // a failing screen test.
+
+  it('linkDeviceGoogle → link_device_google (no args) and returns the linked account', async () => {
+    const account = { accountId: 'acc-1', email: 'owner@example.com', linkedAt: '2026-12-27T00:00:00Z' };
+    mockInvoke.mockResolvedValue(account);
+    await expect(linkDeviceGoogle()).resolves.toEqual(account);
+    expect(mockInvoke).toHaveBeenCalledWith('link_device_google', undefined);
+  });
+
+  it('requestDeviceLinkCode → link_device_email_request with email and resolves to void', async () => {
+    // The Rust command answers null; the wrapper is typed Promise<void>.
+    mockInvoke.mockResolvedValue(null);
+    await expect(requestDeviceLinkCode('owner@example.com')).resolves.toBeUndefined();
+    expect(mockInvoke).toHaveBeenCalledWith('link_device_email_request', {
+      email: 'owner@example.com',
+    });
+  });
+
+  it('consumeDeviceLinkCode → link_device_email_consume with the emailed code', async () => {
+    const verified = { accountId: 'acc-1', email: 'owner@example.com', verifiedAt: null };
+    mockInvoke.mockResolvedValue(verified);
+    await expect(consumeDeviceLinkCode('482913')).resolves.toEqual(verified);
+    expect(mockInvoke).toHaveBeenCalledWith('link_device_email_consume', { code: '482913' });
+  });
+
+  it('requestEmailLoginCode → request_email_login_code with email and resolves to void', async () => {
+    mockInvoke.mockResolvedValue(null);
+    await expect(requestEmailLoginCode('owner@example.com')).resolves.toBeUndefined();
+    expect(mockInvoke).toHaveBeenCalledWith('request_email_login_code', {
+      email: 'owner@example.com',
+    });
+  });
+
+  it('verifyEmailLoginCode → verify_email_login_code with email + code', async () => {
+    const session = { token: 'sess-1', email: 'owner@example.com', expiresAt: null };
+    mockInvoke.mockResolvedValue(session);
+    await expect(verifyEmailLoginCode('owner@example.com', '123456')).resolves.toEqual(session);
+    expect(mockInvoke).toHaveBeenCalledWith('verify_email_login_code', {
+      email: 'owner@example.com',
+      code: '123456',
+    });
+  });
+
+  it('loginWithEmailPassword → login_with_email_password with both credentials', async () => {
+    const session = { token: 'sess-2', email: 'owner@example.com', expiresAt: null };
+    mockInvoke.mockResolvedValue(session);
+    await expect(loginWithEmailPassword('owner@example.com', 'hunter2')).resolves.toEqual(session);
+    expect(mockInvoke).toHaveBeenCalledWith('login_with_email_password', {
+      email: 'owner@example.com',
+      password: 'hunter2',
+    });
+  });
+
+  it('startDevicePairing sends null when no device name is given, the name otherwise', async () => {
+    // deviceName is required-nullable on the wire, so an omitted name must still
+    // travel as an explicit null rather than as a missing field.
+    mockInvoke.mockResolvedValue({ pollToken: 'poll-1', deviceCode: 'ABCD-1234', expiresAt: null });
+    await startDevicePairing();
+    expect(mockInvoke).toHaveBeenLastCalledWith('start_device_pairing', { deviceName: null });
+
+    await startDevicePairing('Expo tablet');
+    expect(mockInvoke).toHaveBeenLastCalledWith('start_device_pairing', {
+      deviceName: 'Expo tablet',
+    });
+  });
+
+  it('pollDevicePairing → poll_device_pairing and passes a claimed session through', async () => {
+    mockInvoke.mockResolvedValue({ status: 'claimed', tenantId: 't1', email: 'owner@example.com' });
+    const poll = await pollDevicePairing('poll-1');
+    expect(mockInvoke).toHaveBeenCalledWith('poll_device_pairing', { pollToken: 'poll-1' });
+    expect(poll.status).toBe('claimed');
   });
 });
