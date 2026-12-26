@@ -3972,3 +3972,47 @@ of those dialog props.
 
 **Verification:** 44/44 suite green; guard group 407/407 green; UI typecheck at exactly the
 standing 26 production errors with none from the file; ESLint exit 0.
+
+---
+
+## Round 66 — ExpoScreen: store scoping and the push arm
+
+**Date:** 2026-12-27. Own-suite basis (`src/__tests__/ExpoScreen.test.tsx`, 22 cases before).
+
+| metric | before | after |
+|---|---|---|
+| statements | 159/185 = 85.95% | 164/185 = 88.65% |
+| functions | 51/57 = 89.47% | 54/57 = 94.74% |
+| branches | 74/101 = 73.27% | 79/101 = 78.22% |
+
+**Two cases, both about a board that must not trust what it is handed:**
+
+1. STORE SCOPING — the suite's `useWorkspaceScope` mock was the literal `null`, so
+   `ExpoScreen.tsx:185`'s `workspaceScope?.storeId` was always undefined and the filter at
+   `:188`-`:189` had never run. The mock now reads a hoisted `wsBox`, and the case places the
+   board in store-1 with three orders: one belonging to store-1 (shown), one with NO store_id
+   (shown — tenant-wide tickets belong on every board), one belonging to store-2 (dropped). The
+   filter is what stops a stale token from painting another store's dinner service on this pass.
+2. THE PUSH ARM — `listen('kds:orders-changed')` had never been FIRED in any suite: the
+   suite's fake subscription recorded the event name and a counter but discarded the handler.
+   The seam now keeps the handler, and the case proves all three read triggers: the push
+   re-reads immediately, becoming visible re-reads (the poll was skipped while hidden), and a
+   HIDDEN board issues no IPC at all (the `document.hidden` getter is shadowed for that leg
+   only).
+
+**Harness trap that cost one combined run:** the station choice is PERSISTED per user
+(`kdsStationPrefs.ts:21`, `oz-kds-expo-station-<user>`), and an earlier case in the same file
+selects a station. My new describe therefore started filtered to a zone its fixtures do not
+use and the first `findByTestId` failed — but only when the file ran after a suite that shares
+the same user id. `beforeEach` now removes that key. This is the round-47 lesson in a new
+costume: per-file state is not the only state; localStorage outlives the case.
+
+**Remaining dark mass, deliberately left:** `:179` (no-token load) and `:184` (stale-token
+drop) need the token to lapse or change MID-FLIGHT through the workspace context; `:294`/`:298`/
+`:302`-`:303` are the ticket-level advance ladder (serve → speak, refusal banner) which the
+`ready → served` case already covers for the served rung only; `:311`-`:327` is the whole
+ITEM-level ladder behind `KdsTicketCard`'s per-item control, and `:335` the recall double-tap
+guard — the next slice for this file.
+
+**Verification:** 24/24 own suite, 83/83 together with the KdsScreen suite, ESLint exit 0, UI
+typecheck at the standing 26 production errors with none from the file.
