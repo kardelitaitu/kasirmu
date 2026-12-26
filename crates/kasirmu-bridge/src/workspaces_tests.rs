@@ -3149,3 +3149,899 @@ async fn user_workspace_instances_refuse_target_outside_staff_reach() {
         vec!["ws-reach".to_string()]
     );
 }
+
+// ── Slice 21c: workspace doors — broken identity, clock, locks ─────
+
+#[tokio::test]
+async fn s21c_picker_broken_identity_tables_refuse() {
+    // A ticket whose account names a role this install does not have:
+    // Internal by name, never a listing under an invented role.
+    let tb = picker_state(|conn| {
+        conn.execute_batch(
+            "PRAGMA foreign_keys = OFF; \
+             INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at) \
+             VALUES ('user-norole', 'norole', 'h', 'No Role', 'role-ghost', 1, \
+                     '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');",
+        )
+        .unwrap();
+    });
+    let denied = list_workspaces(
+        &tb.ctx(),
+        s18b_ticket(&tb, "user-norole", s18b_now() + 300),
+        "store-a".into(),
+    )
+    .await;
+    assert!(
+        matches!(&denied, Err(BridgeError::Internal(m)) if m.contains("role-ghost")),
+        "{denied:?}"
+    );
+
+    // The identity table itself unreadable: both picker doors error
+    // instead of treating the account as absent or present.
+    let tb = picker_state(|conn| {
+        conn.execute_batch("PRAGMA foreign_keys = OFF; DROP TABLE users;")
+            .unwrap();
+    });
+    let listed = list_workspaces(
+        &tb.ctx(),
+        s18b_ticket(&tb, "user-owner", s18b_now() + 300),
+        "store-a".into(),
+    )
+    .await;
+    assert!(listed.is_err(), "{listed:?}");
+    let screens = list_workspace_screens(
+        &tb.ctx(),
+        s18b_ticket(&tb, "user-owner", s18b_now() + 300),
+        "store-pos".into(),
+        "store-a".into(),
+    )
+    .await;
+    assert!(screens.is_err(), "{screens:?}");
+
+    // The assignment read broken: the picker listing refuses rather
+    // than listing unfiltered.
+    let tb = picker_state(|conn| {
+        conn.execute_batch("PRAGMA foreign_keys = OFF; DROP TABLE assignments;")
+            .unwrap();
+    });
+    let listed = list_workspaces(
+        &tb.ctx(),
+        s18b_ticket(&tb, "user-owner", s18b_now() + 300),
+        "store-a".into(),
+    )
+    .await;
+    assert!(listed.is_err(), "{listed:?}");
+
+    // The store-access table broken two ways: gone entirely, and a
+    // narrow schema whose first query answers but whose second cannot.
+    for fault in [
+        "DROP TABLE user_location_access;",
+        "DROP TABLE user_location_access; \
+         CREATE TABLE user_location_access (user_id TEXT); \
+         INSERT INTO user_location_access (user_id) VALUES ('user-owner');",
+    ] {
+        let tb = picker_state(|conn| {
+            conn.execute_batch(fault).unwrap();
+        });
+        seed_screens(&tb, "store-a");
+        let screens = list_workspace_screens(
+            &tb.ctx(),
+            s18b_ticket(&tb, "user-owner", s18b_now() + 300),
+            "store-pos".into(),
+            "store-a".into(),
+        )
+        .await;
+        assert!(screens.is_err(), "{fault}: {screens:?}");
+    }
+}
+
+#[tokio::test]
+async fn s21c_traversal_store_id_refuses_at_every_workspace_door() {
+    // A store id that cannot name a file inside the data directory
+    // must refuse at open_store on every door that takes one from the
+    // caller or the session — never escape the store directory.
+    let tb = picker_state(|conn| {
+        Store::new(conn)
+            .set_assignment(
+                "user-owner",
+                "role-owner",
+                &AssignmentSpec {
+                    scope_mode: ScopeMode::Global,
+                    branches_all: true,
+                    branches: vec![],
+                    workspaces_all: true,
+                    workspaces: vec![],
+                    scope_type: ScopeType::Organization,
+                    scope_id: None,
+                },
+            )
+            .unwrap();
+    });
+    let ctx = tb.ctx();
+    let ticket = s18b_ticket(&tb, "user-owner", s18b_now() + 300);
+    let listed = list_workspaces(&ctx, ticket.clone(), "../evil".into()).await;
+    assert!(
+        matches!(&listed, Err(BridgeError::Internal(m)) if m.contains("opening store db")),
+        "{listed:?}"
+    );
+    let screens = list_workspace_screens(&ctx, ticket, "store-pos".into(), "../evil".into()).await;
+    assert!(
+        matches!(&screens, Err(BridgeError::Internal(m)) if m.contains("opening store db")),
+        "{screens:?}"
+    );
+
+    mint_session(&tb, "evil-token", "user-owner", "role-owner", "../evil");
+    for (door, result) in [
+        (
+            "list_scoped",
+            list_workspaces_scoped(&ctx, "evil-token").await.map(|_| ()),
+        ),
+        (
+            "list_for_store",
+            list_workspaces_for_store_scoped(&ctx, "evil-token", "../evil".into())
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "get_instance",
+            get_workspace_instance_scoped(&ctx, "evil-token", "ws-a-1".into())
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "screens_scoped",
+            list_workspace_screens_scoped(&ctx, "evil-token", "store-pos".into())
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "list_all",
+            list_all_workspaces_scoped(&ctx, "evil-token")
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "create",
+            create_workspace_instance_scoped(
+                &ctx,
+                "evil-token",
+                ws15_req("ws-evil", "store-pos", "../evil"),
+            )
+            .await
+            .map(|_| ()),
+        ),
+        (
+            "update",
+            update_workspace_instance_scoped(
+                &ctx,
+                "evil-token",
+                "ws-a-1".into(),
+                "Renamed".into(),
+                None,
+                None,
+            )
+            .await,
+        ),
+        (
+            "archive",
+            archive_workspace_instance_scoped(&ctx, "evil-token", "ws-a-1".into()).await,
+        ),
+        (
+            "recover",
+            recover_workspace_instances_scoped(&ctx, "evil-token", None)
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "suspend",
+            suspend_surplus_workspace_instances_scoped(&ctx, "evil-token", None)
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "set_membership",
+            set_user_workspace_instances_scoped(
+                &ctx,
+                "evil-token",
+                "user-owner".into(),
+                vec!["ws-a-1".into()],
+                None,
+            )
+            .await,
+        ),
+        (
+            "get_membership",
+            get_user_workspace_instances_scoped(&ctx, "evil-token", "user-owner".into())
+                .await
+                .map(|_| ()),
+        ),
+    ] {
+        assert!(
+            matches!(&result, Err(BridgeError::Internal(_))),
+            "{door} must refuse a traversal store id as Internal: {result:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn s21c_clock_rollback_refuses_every_subscription_door() {
+    // A ledger timestamp far in the future means the wall clock was
+    // rolled back: every door that trusts the subscription refuses
+    // instead of honouring a tier under a tampered clock.
+    let tb = picker_state(|conn| {
+        conn.execute(
+            "INSERT INTO audit_log (id, user_id, action, created_at) \
+             VALUES ('audit-s21c', 'user-owner', 'login', '2999-01-01T00:00:00.000Z')",
+            [],
+        )
+        .unwrap();
+    });
+    mint_session(&tb, "owner-token", "user-owner", "role-owner", "store-a");
+    let ctx = tb.ctx();
+    for (door, result) in [
+        (
+            "list_scoped",
+            list_workspaces_scoped(&ctx, "owner-token")
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "list_for_store",
+            list_workspaces_for_store_scoped(&ctx, "owner-token", "store-a".into())
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "create",
+            create_workspace_instance_scoped(
+                &ctx,
+                "owner-token",
+                ws15_req("ws-clock", "store-pos", "store-a"),
+            )
+            .await
+            .map(|_| ()),
+        ),
+        (
+            "recover",
+            recover_workspace_instances_scoped(&ctx, "owner-token", None)
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "suspend",
+            suspend_surplus_workspace_instances_scoped(&ctx, "owner-token", None)
+                .await
+                .map(|_| ()),
+        ),
+    ] {
+        assert!(result.is_err(), "{door} must refuse under clock rollback");
+        assert!(
+            !matches!(result, Err(BridgeError::PermissionDenied(_))),
+            "{door}: {result:?}"
+        );
+    }
+    assert_eq!(
+        ws15_store_instance_count(&tb, "store-a"),
+        1,
+        "the refused create must write nothing"
+    );
+}
+
+#[tokio::test]
+async fn s21c_broken_subscription_and_assignment_tables_refuse() {
+    // Subscription table gone: a load ERROR is not "no row" — the
+    // listings must not bootstrap Free over a broken read, and the
+    // write doors must not proceed.
+    let tb = picker_state(|conn| {
+        conn.execute_batch("DROP TABLE tenant_subscription")
+            .unwrap();
+    });
+    mint_session(&tb, "owner-token", "user-owner", "role-owner", "store-a");
+    let ctx = tb.ctx();
+    for (door, result) in [
+        (
+            "list_scoped",
+            list_workspaces_scoped(&ctx, "owner-token")
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "list_for_store",
+            list_workspaces_for_store_scoped(&ctx, "owner-token", "store-a".into())
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "create",
+            create_workspace_instance_scoped(
+                &ctx,
+                "owner-token",
+                ws15_req("ws-broken-sub", "store-pos", "store-a"),
+            )
+            .await
+            .map(|_| ()),
+        ),
+        (
+            "recover",
+            recover_workspace_instances_scoped(&ctx, "owner-token", None)
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "suspend",
+            suspend_surplus_workspace_instances_scoped(&ctx, "owner-token", None)
+                .await
+                .map(|_| ()),
+        ),
+    ] {
+        assert!(
+            result.is_err(),
+            "{door} must refuse a broken subscription read"
+        );
+    }
+
+    // Assignment table gone: scoped listings refuse rather than
+    // listing unfiltered, and membership doors refuse rather than
+    // skipping the staff-reach check.
+    let tb = picker_state(|conn| {
+        conn.execute_batch("PRAGMA foreign_keys = OFF; DROP TABLE assignments;")
+            .unwrap();
+    });
+    mint_session(&tb, "owner-token", "user-owner", "role-owner", "store-a");
+    let ctx = tb.ctx();
+    assert!(list_workspaces_scoped(&ctx, "owner-token").await.is_err());
+    assert!(
+        list_workspaces_for_store_scoped(&ctx, "owner-token", "store-a".into())
+            .await
+            .is_err()
+    );
+    assert!(
+        get_user_workspace_instances_scoped(&ctx, "owner-token", "user-owner".into())
+            .await
+            .is_err()
+    );
+    assert!(
+        set_user_workspace_instances_scoped(
+            &ctx,
+            "owner-token",
+            "user-owner".into(),
+            vec!["ws-a-1".into()],
+            None,
+        )
+        .await
+        .is_err()
+    );
+}
+
+#[tokio::test]
+async fn s21c_broken_store_tables_refuse_scoped_doors() {
+    // The store DB's instance table gone: every door that reads it
+    // errors instead of answering empty / zero / success.
+    let tb = picker_state(|_| {});
+    mint_session(&tb, "owner-token", "user-owner", "role-owner", "store-a");
+    {
+        let conn = tb.db_manager().open_store("store-a").unwrap();
+        let db = conn.lock().unwrap();
+        db.execute_batch("PRAGMA foreign_keys = OFF; DROP TABLE workspace_instances;")
+            .unwrap();
+    }
+    let ctx = tb.ctx();
+    for (door, result) in [
+        (
+            "list_scoped",
+            list_workspaces_scoped(&ctx, "owner-token")
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "list_for_store",
+            list_workspaces_for_store_scoped(&ctx, "owner-token", "store-a".into())
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "get_instance",
+            get_workspace_instance_scoped(&ctx, "owner-token", "ws-a-1".into())
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "update",
+            update_workspace_instance_scoped(
+                &ctx,
+                "owner-token",
+                "ws-a-1".into(),
+                "Renamed".into(),
+                None,
+                None,
+            )
+            .await,
+        ),
+        (
+            "archive",
+            archive_workspace_instance_scoped(&ctx, "owner-token", "ws-a-1".into()).await,
+        ),
+        (
+            "recover",
+            recover_workspace_instances_scoped(&ctx, "owner-token", None)
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "suspend",
+            suspend_surplus_workspace_instances_scoped(&ctx, "owner-token", None)
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "picker_list",
+            list_workspaces(
+                &ctx,
+                s18b_ticket(&tb, "user-owner", s18b_now() + 300),
+                "store-a".into(),
+            )
+            .await
+            .map(|_| ()),
+        ),
+    ] {
+        assert!(result.is_err(), "{door} must refuse a broken store table");
+    }
+
+    // Screens and type catalogue tables gone.
+    let tb = picker_state(|_| {});
+    mint_session(&tb, "owner-token", "user-owner", "role-owner", "store-a");
+    {
+        let conn = tb.db_manager().open_store("store-a").unwrap();
+        let db = conn.lock().unwrap();
+        db.execute_batch(
+            "DROP TABLE workspace_type_screens; \
+             PRAGMA foreign_keys = OFF; DROP TABLE workspaces;",
+        )
+        .unwrap();
+    }
+    let ctx = tb.ctx();
+    assert!(
+        list_workspace_screens_scoped(&ctx, "owner-token", "store-pos".into())
+            .await
+            .is_err()
+    );
+    assert!(
+        list_workspace_screens(
+            &ctx,
+            s18b_ticket(&tb, "user-owner", s18b_now() + 300),
+            "store-pos".into(),
+            "store-a".into(),
+        )
+        .await
+        .is_err()
+    );
+    assert!(
+        list_all_workspaces_scoped(&ctx, "owner-token")
+            .await
+            .is_err()
+    );
+
+    // The GLOBAL instance table gone: the named-store listing's
+    // repair source read errors before any store row is returned.
+    let tb = picker_state(|conn| {
+        conn.execute_batch("PRAGMA foreign_keys = OFF; DROP TABLE workspace_instances;")
+            .unwrap();
+    });
+    mint_session(&tb, "owner-token", "user-owner", "role-owner", "store-a");
+    assert!(
+        list_workspaces_for_store_scoped(&tb.ctx(), "owner-token", "store-a".into())
+            .await
+            .is_err()
+    );
+
+    // Membership table gone in the store DB.
+    let tb = TestBridge::new();
+    slice5_seed_store_pin_location(&tb);
+    let read = tb.token_granting(permissions::STAFF_READ).await;
+    slice5_seed_org_assignments(&tb, &[("user-pin-staff:read", "role-pin-staff:read")]).await;
+    {
+        let conn = tb.db_manager().open_store("store-pin").unwrap();
+        let db = conn.lock().unwrap();
+        db.execute_batch("DROP TABLE user_workspace_instances")
+            .unwrap();
+    }
+    assert!(
+        get_user_workspace_instances_scoped(&tb.ctx(), &read, "user-pin-staff:read".into())
+            .await
+            .is_err()
+    );
+}
+
+fn s21c_poison_store_lock(tb: &TestBridge, store_id: &str) {
+    let conn = tb.db_manager().open_store(store_id).unwrap();
+    let clone = std::sync::Arc::clone(&conn);
+    let _ = std::thread::spawn(move || {
+        let _guard = clone.lock().unwrap();
+        panic!("poison the store lock");
+    })
+    .join();
+    assert!(conn.lock().is_err(), "the store lock must be poisoned");
+}
+
+#[tokio::test]
+async fn s21c_poisoned_store_lock_refuses_every_workspace_door() {
+    // A poisoned store mutex is an Internal refusal on every door,
+    // never a panic and never a fabricated empty answer.
+    let tb = picker_state(|conn| {
+        Store::new(conn)
+            .set_assignment(
+                "user-owner",
+                "role-owner",
+                &AssignmentSpec {
+                    scope_mode: ScopeMode::Global,
+                    branches_all: true,
+                    branches: vec![],
+                    workspaces_all: true,
+                    workspaces: vec![],
+                    scope_type: ScopeType::Organization,
+                    scope_id: None,
+                },
+            )
+            .unwrap();
+    });
+    mint_session(&tb, "owner-token", "user-owner", "role-owner", "store-a");
+    s21c_poison_store_lock(&tb, "store-a");
+    let ctx = tb.ctx();
+    let ticket = s18b_ticket(&tb, "user-owner", s18b_now() + 300);
+    for (door, result) in [
+        (
+            "picker_list",
+            list_workspaces(&ctx, ticket.clone(), "store-a".into())
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "picker_screens",
+            list_workspace_screens(&ctx, ticket, "store-pos".into(), "store-a".into())
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "list_scoped",
+            list_workspaces_scoped(&ctx, "owner-token")
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "list_for_store",
+            list_workspaces_for_store_scoped(&ctx, "owner-token", "store-a".into())
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "get_instance",
+            get_workspace_instance_scoped(&ctx, "owner-token", "ws-a-1".into())
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "screens_scoped",
+            list_workspace_screens_scoped(&ctx, "owner-token", "store-pos".into())
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "list_all",
+            list_all_workspaces_scoped(&ctx, "owner-token")
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "create",
+            create_workspace_instance_scoped(
+                &ctx,
+                "owner-token",
+                ws15_req("ws-poison", "store-pos", "store-a"),
+            )
+            .await
+            .map(|_| ()),
+        ),
+        (
+            "update",
+            update_workspace_instance_scoped(
+                &ctx,
+                "owner-token",
+                "ws-a-1".into(),
+                "Renamed".into(),
+                None,
+                None,
+            )
+            .await,
+        ),
+        (
+            "archive",
+            archive_workspace_instance_scoped(&ctx, "owner-token", "ws-a-1".into()).await,
+        ),
+        (
+            "recover",
+            recover_workspace_instances_scoped(&ctx, "owner-token", None)
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "suspend",
+            suspend_surplus_workspace_instances_scoped(&ctx, "owner-token", None)
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "set_membership",
+            set_user_workspace_instances_scoped(
+                &ctx,
+                "owner-token",
+                "user-owner".into(),
+                vec!["ws-a-1".into()],
+                None,
+            )
+            .await,
+        ),
+        (
+            "get_membership",
+            get_user_workspace_instances_scoped(&ctx, "owner-token", "user-owner".into())
+                .await
+                .map(|_| ()),
+        ),
+    ] {
+        assert!(
+            matches!(&result, Err(BridgeError::Internal(_))),
+            "{door} must refuse a poisoned store lock as Internal: {result:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn s21c_boot_bound_instance_read_failure_refuses_not_falls_back() {
+    // A validly bound terminal whose bound store cannot be read is a
+    // refusal: falling back to primary would silently unpin it. Only
+    // a genuinely absent instance takes the documented fallback.
+    let tb = ws15_bound_bridge("ws-a-1", "ws15-valid");
+    ws15_install_keyring(Some("ws15-secret"));
+    {
+        let conn = tb.db_manager().open_store("store-a").unwrap();
+        let db = conn.lock().unwrap();
+        db.execute_batch("PRAGMA foreign_keys = OFF; DROP TABLE workspace_instances;")
+            .unwrap();
+    }
+    let denied = resolve_boot_store(&tb.ctx(), Some("tablet-ws15".into())).await;
+    assert!(denied.is_err(), "{denied:?}");
+
+    // Same for a poisoned bound-store lock.
+    let tb = ws15_bound_bridge("ws-a-1", "ws15-valid");
+    ws15_install_keyring(Some("ws15-secret"));
+    s21c_poison_store_lock(&tb, "store-a");
+    let denied = resolve_boot_store(&tb.ctx(), Some("tablet-ws15".into())).await;
+    assert!(
+        matches!(&denied, Err(BridgeError::Internal(_))),
+        "{denied:?}"
+    );
+}
+
+#[test]
+fn s21c_remediation_target_broken_locations_table_refuses() {
+    let conn = crate::testing::temp_conn();
+    conn.execute_batch("PRAGMA foreign_keys = OFF; DROP TABLE locations;")
+        .unwrap();
+    // An explicit target cannot be validated against a broken table:
+    // refuse rather than opening (and minting) that store database.
+    assert!(remediation_target(&conn, "store-a", Some("store-b".into())).is_err());
+    // Omitting the target still keeps the session store without a read.
+    assert_eq!(
+        remediation_target(&conn, "store-a", None).unwrap(),
+        "store-a"
+    );
+}
+
+#[tokio::test]
+async fn s21c_create_refuses_when_the_created_row_vanishes() {
+    // The create door re-reads the row it wrote and returns that DTO;
+    // if the row is gone at re-read it must refuse, not fabricate one.
+    let tb = TestBridge::new();
+    slice5_seed_store_pin_location(&tb);
+    let update = tb.token_granting(permissions::STAFF_UPDATE).await;
+    {
+        let conn = tb.db_manager().open_store("store-pin").unwrap();
+        let db = conn.lock().unwrap();
+        db.execute_batch(
+            "CREATE TRIGGER s21c_vanish AFTER INSERT ON workspace_instances \
+             BEGIN DELETE FROM workspace_instances WHERE id = NEW.id; END;",
+        )
+        .unwrap();
+    }
+    let denied = create_workspace_instance_scoped(
+        &tb.ctx(),
+        &update,
+        ws15_req("ws-vanish", "store-pos", "store-pin"),
+    )
+    .await;
+    assert!(denied.is_err(), "{denied:?}");
+    assert_eq!(ws15_store_instance_count(&tb, "store-pin"), 0);
+}
+
+type S21cCaptureLog = std::sync::Arc<std::sync::Mutex<Vec<Vec<(String, String)>>>>;
+
+#[derive(Debug, Clone, Default)]
+struct S21cCapture(S21cCaptureLog);
+
+impl tracing::Subscriber for S21cCapture {
+    fn enabled(&self, _m: &tracing::Metadata) -> bool {
+        true
+    }
+    fn event(&self, ev: &tracing::Event) {
+        struct V(Vec<(String, String)>);
+        impl tracing::field::Visit for V {
+            fn record_str(&mut self, f: &tracing::field::Field, val: &str) {
+                self.0.push((f.name().to_string(), val.to_string()));
+            }
+            fn record_debug(&mut self, f: &tracing::field::Field, val: &dyn std::fmt::Debug) {
+                self.0.push((f.name().to_string(), format!("{val:?}")));
+            }
+        }
+        let mut v = V(Vec::new());
+        ev.record(&mut v);
+        self.0.lock().unwrap().push(v.0);
+    }
+    fn new_span(&self, _s: &tracing::span::Attributes) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+    fn record(&self, _i: &tracing::span::Id, _v: &tracing::span::Record) {}
+    fn record_follows_from(&self, _i: &tracing::span::Id, _f: &tracing::span::Id) {}
+    fn enter(&self, _i: &tracing::span::Id) {}
+    fn exit(&self, _i: &tracing::span::Id) {}
+}
+
+#[tokio::test]
+async fn s21c_recover_and_suspend_events_carry_the_tier() {
+    // The remediation completion events name the effective tier the
+    // counts were computed under, so an operator can tell a Free-tier
+    // suspension from a paid-tier one in the log.
+    let tb = TestBridge::new();
+    slice5_seed_store_pin_location(&tb);
+    let switch = tb.token_granting(permissions::WORKSPACES_SWITCH).await;
+    let capture = S21cCapture::default();
+    let (recovered, suspended) = {
+        let _guard = tracing::subscriber::set_default(capture.clone());
+        let recovered = recover_workspace_instances_scoped(&tb.ctx(), &switch, None)
+            .await
+            .unwrap();
+        let suspended = suspend_surplus_workspace_instances_scoped(&tb.ctx(), &switch, None)
+            .await
+            .unwrap();
+        (recovered, suspended)
+    };
+    assert_eq!((recovered, suspended), (0, 0));
+    let events = capture.0.lock().unwrap();
+    let tiers: Vec<&str> = events
+        .iter()
+        .flat_map(|ev| ev.iter())
+        .filter(|(k, _)| k == "tier")
+        .map(|(_, v)| v.as_str())
+        .collect();
+    assert_eq!(
+        tiers.len(),
+        2,
+        "both remediation events must carry a tier field: {events:?}"
+    );
+    assert!(tiers.iter().all(|t| !t.is_empty()), "{tiers:?}");
+}
+
+#[tokio::test]
+async fn s21c_bad_session_and_tampered_subscription_refuse_workspace_doors() {
+    // Every scoped door resolves the session first: a bad token is
+    // InvalidSession everywhere, never an empty answer.
+    let tb = picker_state(|_| {});
+    let ctx = tb.ctx();
+    for (door, result) in [
+        (
+            "get_instance",
+            get_workspace_instance_scoped(&ctx, "bad-token", "ws-a-1".into())
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "create",
+            create_workspace_instance_scoped(
+                &ctx,
+                "bad-token",
+                ws15_req("ws-bad", "store-pos", "store-a"),
+            )
+            .await
+            .map(|_| ()),
+        ),
+        (
+            "update",
+            update_workspace_instance_scoped(
+                &ctx,
+                "bad-token",
+                "ws-a-1".into(),
+                "Renamed".into(),
+                None,
+                None,
+            )
+            .await,
+        ),
+        (
+            "archive",
+            archive_workspace_instance_scoped(&ctx, "bad-token", "ws-a-1".into()).await,
+        ),
+        (
+            "set_membership",
+            set_user_workspace_instances_scoped(
+                &ctx,
+                "bad-token",
+                "user-owner".into(),
+                vec!["ws-a-1".into()],
+                None,
+            )
+            .await,
+        ),
+    ] {
+        assert!(
+            matches!(result, Err(BridgeError::InvalidSession)),
+            "{door}: {result:?}"
+        );
+    }
+
+    // A tampered subscription signature refuses the named-store
+    // listing too, not only its scoped sibling.
+    let tb = picker_state(|conn| {
+        conn.execute(
+            "UPDATE tenant_subscription SET signature = 'TAMPERED' WHERE tenant_id = 'default'",
+            [],
+        )
+        .unwrap();
+    });
+    mint_session(&tb, "owner-token", "user-owner", "role-owner", "store-a");
+    assert!(
+        list_workspaces_for_store_scoped(&tb.ctx(), "owner-token", "store-a".into())
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn s21c_boot_broken_identity_tables_refuse() {
+    // The primary-location read itself failing (not merely absent)
+    // refuses boot resolution on both the empty-device and the
+    // unknown-device paths.
+    let tb = picker_state(|conn| {
+        conn.execute_batch("PRAGMA foreign_keys = OFF; DROP TABLE locations;")
+            .unwrap();
+    });
+    for device in [Some(String::new()), Some("tablet-unknown".into())] {
+        let denied = resolve_boot_store(&tb.ctx(), device.clone()).await;
+        assert!(denied.is_err(), "{device:?}: {denied:?}");
+    }
+
+    // The terminal table unreadable: an errored binding lookup is
+    // not "unbound".
+    let tb = picker_state(|conn| {
+        conn.execute_batch("PRAGMA foreign_keys = OFF; DROP TABLE terminals;")
+            .unwrap();
+    });
+    let denied = resolve_boot_store(&tb.ctx(), Some("tablet-unknown".into())).await;
+    assert!(denied.is_err(), "{denied:?}");
+
+    // A validly signed binding naming a store id that cannot be
+    // opened refuses instead of falling back to primary.
+    let tb = picker_state(|conn| {
+        conn.execute_batch("PRAGMA foreign_keys = OFF").unwrap();
+        let store = Store::new(conn);
+        let terminal = kasirmu_core::Terminal::new("Tablet-S21C", "tablet-s21c");
+        store.create_terminal(&terminal).unwrap();
+        let sig = s18b_sign("s21c-secret", &terminal.id, "../evil", "ws-a-1");
+        store
+            .update_terminal_binding(&terminal.id, "../evil", "ws-a-1", &sig)
+            .unwrap();
+    });
+    s18b_keyring(Some("s21c-secret"));
+    let denied = resolve_boot_store(&tb.ctx(), Some("tablet-s21c".into())).await;
+    assert!(
+        matches!(&denied, Err(BridgeError::Internal(_))),
+        "{denied:?}"
+    );
+}

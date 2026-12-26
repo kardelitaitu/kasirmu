@@ -6769,3 +6769,1241 @@ async fn s20b_backup_doors_refuse_missing_parent_without_creating_it() {
     );
     assert!(!missing.exists());
 }
+
+// ── Slice 21c: data doors — disk preflight, broken tables, rollback ──
+
+#[tokio::test]
+async fn s21c_backup_refuses_when_the_disk_cannot_hold_it() {
+    use crate::testing::TestBridge;
+    // A sparse live file larger than the volume's free space: the
+    // preflight must refuse by name before any snapshot is attempted,
+    // and must not leave a partial backup beside it.
+    let (db, _scratch) = temp_store_path("s21c-disk");
+    let space = platform_instance_guard::get_disk_space(&db)
+        .expect("the scratch volume must be measurable");
+    let file = std::fs::File::create(&db).unwrap();
+    file.set_len(space.available_bytes + 64 * 1024 * 1024)
+        .unwrap();
+    drop(file);
+
+    let bridge = TestBridge::new();
+    let token = bridge.token_granting(permissions::DATA_EXPORT).await;
+    let err = create_backup_scoped(&bridge.ctx(), &token, &db)
+        .await
+        .expect_err("a backup the disk cannot hold must refuse");
+    assert!(
+        matches!(&err, BridgeError::Invalid(m) if m.contains("insufficient disk space")),
+        "{err:?}"
+    );
+    let mut backup_path = db.clone();
+    backup_path.set_extension("backup.db");
+    assert!(
+        !backup_path.exists(),
+        "the refused backup must write no snapshot"
+    );
+}
+
+#[tokio::test]
+async fn s21c_export_empty_password_bad_window_and_broken_revoked_proof_refuse() {
+    use crate::testing::TestBridge;
+    let dir = kasirmu_test_support::ScratchDir::new("kasirmu-bridge-s21c-export-refuse");
+
+    // An empty (or blank) password is no encryption at all: the door
+    // must refuse and write nothing, not emit a readable package.
+    let bridge = TestBridge::new();
+    seed_revoked_device(&bridge).await;
+    for (tag, password) in [("empty", ""), ("blank", "   ")] {
+        let out = dir.path().join(format!("{tag}.kasirpkg"));
+        let err = export_data_without_session(
+            &bridge.ctx(),
+            ExportDataArgs {
+                output_path: out.to_string_lossy().into_owned(),
+                password: password.into(),
+                types: vec!["settings".into()],
+                date_from: None,
+                date_to: None,
+            },
+        )
+        .await
+        .expect_err("an empty export password must refuse");
+        assert!(
+            matches!(err, BridgeError::Core { .. } | BridgeError::Invalid(_)),
+            "{tag}: {err:?}"
+        );
+        assert!(!out.exists(), "{tag}: no package may be written");
+    }
+
+    // A window bound the door cannot read refuses at the door (the
+    // helper alone refusing would let a caller ignore it).
+    let out = dir.path().join("bad-window.kasirpkg");
+    let err = export_data_without_session(
+        &bridge.ctx(),
+        ExportDataArgs {
+            output_path: out.to_string_lossy().into_owned(),
+            password: "pw".into(),
+            types: vec!["sales".into()],
+            date_from: Some("2026-13-01".into()),
+            date_to: None,
+        },
+    )
+    .await
+    .expect_err("an unreadable window bound must refuse the export");
+    assert!(
+        matches!(&err, BridgeError::Invalid(m) if m.contains("date_from")),
+        "{err:?}"
+    );
+    assert!(!out.exists());
+
+    // The revoked proof itself unreadable (settings table gone) is an
+    // error, never read as "revoked" or as "healthy".
+    let bridge = TestBridge::new();
+    {
+        let ctx = bridge.ctx();
+        let conn = ctx.db.lock().await;
+        conn.execute_batch("DROP TABLE settings").unwrap();
+    }
+    let out = dir.path().join("broken-proof.kasirpkg");
+    let err = export_data_without_session(
+        &bridge.ctx(),
+        ExportDataArgs {
+            output_path: out.to_string_lossy().into_owned(),
+            password: "pw".into(),
+            types: vec!["products".into()],
+            date_from: None,
+            date_to: None,
+        },
+    )
+    .await
+    .expect_err("an unreadable revoked proof must refuse");
+    assert!(!matches!(err, BridgeError::Invalid(_)), "{err:?}");
+    assert!(!out.exists());
+}
+
+#[tokio::test]
+async fn s21c_export_arms_refuse_on_broken_tables_without_writing() {
+    use crate::testing::TestBridge;
+    // Each arm reads its own table; a broken table must fail the whole
+    // export rather than emit a package silently missing that arm.
+    for (arm, table) in [
+        ("products", "products"),
+        ("categories", "categories"),
+        ("sales", "sales"),
+        ("customers", "customers"),
+        ("users", "users"),
+    ] {
+        let bridge = TestBridge::new();
+        seed_revoked_device(&bridge).await;
+        {
+            let ctx = bridge.ctx();
+            let conn = ctx.db.lock().await;
+            conn.execute_batch(&format!("DROP TABLE {table}")).unwrap();
+        }
+        let dir = kasirmu_test_support::ScratchDir::new(&format!("kasirmu-bridge-s21c-arm-{arm}"));
+        let out = dir.path().join("package.kasirpkg");
+        let err = export_data_without_session(
+            &bridge.ctx(),
+            ExportDataArgs {
+                output_path: out.to_string_lossy().into_owned(),
+                password: "pw".into(),
+                types: vec![arm.into()],
+                date_from: None,
+                date_to: None,
+            },
+        )
+        .await
+        .expect_err("a broken arm table must refuse the export");
+        assert!(
+            matches!(err, BridgeError::Core { .. } | BridgeError::Internal(_)),
+            "{arm}: {err:?}"
+        );
+        assert!(!out.exists(), "{arm}: no partial package may be written");
+    }
+
+    // The settings arm and the store-name read, through the session
+    // door (the session-free twin reads settings for its proof first).
+    for types in [vec!["settings".to_string()], vec!["products".to_string()]] {
+        let bridge = TestBridge::new();
+        let token = bridge.token_granting(permissions::SETTINGS_EDIT).await;
+        {
+            let ctx = bridge.ctx();
+            let conn = ctx.db.lock().await;
+            conn.execute_batch("DROP TABLE settings").unwrap();
+        }
+        let dir = kasirmu_test_support::ScratchDir::new("kasirmu-bridge-s21c-arm-settings");
+        let out = dir.path().join("package.kasirpkg");
+        let err = export_data(
+            &bridge.ctx(),
+            &token,
+            ExportDataArgs {
+                output_path: out.to_string_lossy().into_owned(),
+                password: "pw".into(),
+                types: types.clone(),
+                date_from: None,
+                date_to: None,
+            },
+        )
+        .await
+        .expect_err("a broken settings table must refuse the export");
+        assert!(
+            matches!(err, BridgeError::Core { .. } | BridgeError::Internal(_)),
+            "{types:?}: {err:?}"
+        );
+        assert!(!out.exists());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn s21c_read_package_file_refuses_an_unreadable_file() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = kasirmu_test_support::ScratchDir::new("kasirmu-bridge-s21c-unreadable");
+    let path = dir.path().join("package.kasirpkg");
+    std::fs::write(&path, b"not readable").unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let err = read_package_file(path.to_str().unwrap())
+        .expect_err("an unreadable package file must refuse");
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    assert!(
+        matches!(&err, BridgeError::Internal(m) if m.contains("reading file")),
+        "{err:?}"
+    );
+}
+
+/// Drive one import that must fail mid-transaction (fault injected by
+/// `fault_sql`, usually an aborting trigger) and return the bridge so
+/// the caller can assert the rollback left no partial rows.
+async fn s21c_import_must_roll_back(
+    tag: &str,
+    owner_session: bool,
+    setup_sql: Option<&str>,
+    fault_sql: &str,
+    payload: &kasirmu_core::kasirpkg::KasirpkgPayload,
+) -> crate::testing::TestBridge {
+    use crate::testing::TestBridge;
+    let bridge = TestBridge::new();
+    let token = if owner_session {
+        seed_import_session(&bridge, "user-s21c-owner", "owner21c", "role-owner").await
+    } else {
+        bridge.token_granting(permissions::SETTINGS_EDIT).await
+    };
+    {
+        let ctx = bridge.ctx();
+        let conn = ctx.db.lock().await;
+        if let Some(sql) = setup_sql {
+            conn.execute_batch(sql).unwrap();
+        }
+        conn.execute_batch(fault_sql).unwrap();
+    }
+    let (_dir, path) = import_fixture_package(tag, payload);
+    let err = super::import_data(
+        &bridge.ctx(),
+        &token,
+        ImportDataArgs {
+            file_path: path.to_string_lossy().into_owned(),
+            password: "pw".into(),
+        },
+    )
+    .await
+    .expect_err("the injected write failure must refuse the import");
+    assert!(
+        matches!(err, BridgeError::Core { .. } | BridgeError::Internal(_)),
+        "{tag}: {err:?}"
+    );
+    bridge
+}
+
+fn s21c_sentinel_category() -> serde_json::Value {
+    serde_json::to_value(kasirmu_core::Category::new(
+        "cat-s21c-sentinel",
+        "Sentinel",
+        "#111111",
+        "",
+    ))
+    .unwrap()
+}
+
+async fn s21c_assert_sentinel_absent(bridge: &crate::testing::TestBridge) {
+    let ctx = bridge.ctx();
+    let conn = ctx.db.lock().await;
+    let landed: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM categories WHERE id = 'cat-s21c-sentinel'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        landed, 0,
+        "a failed import must roll back rows written before the failure"
+    );
+}
+
+#[tokio::test]
+async fn s21c_import_catalog_write_failures_roll_back() {
+    // Categories INSERT and UPDATE arms.
+    let payload = kasirmu_core::kasirpkg::KasirpkgPayload {
+        categories: vec![s21c_sentinel_category()],
+        products: Vec::new(),
+        sales: None,
+        customers: None,
+        users: None,
+        settings: None,
+    };
+    let bridge = s21c_import_must_roll_back(
+        "kasirmu-bridge-s21c-cat-insert",
+        false,
+        None,
+        "CREATE TRIGGER s21c_fail BEFORE INSERT ON categories \
+         BEGIN SELECT RAISE(ABORT, 's21c injected'); END;",
+        &payload,
+    )
+    .await;
+    s21c_assert_sentinel_absent(&bridge).await;
+
+    let bridge = s21c_import_must_roll_back(
+        "kasirmu-bridge-s21c-cat-update",
+        false,
+        Some(
+            "INSERT INTO categories (id, name, colour, icon) \
+             VALUES ('cat-s21c-sentinel', 'Old Name', '#222222', '');",
+        ),
+        "CREATE TRIGGER s21c_fail BEFORE UPDATE ON categories \
+         BEGIN SELECT RAISE(ABORT, 's21c injected'); END;",
+        &payload,
+    )
+    .await;
+    {
+        let ctx = bridge.ctx();
+        let conn = ctx.db.lock().await;
+        let name: String = conn
+            .query_row(
+                "SELECT name FROM categories WHERE id = 'cat-s21c-sentinel'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(name, "Old Name", "the failed update must not land");
+    }
+
+    // Products INSERT and UPDATE arms, with a sentinel category that
+    // lands first and must roll back with the product failure.
+    let payload = kasirmu_core::kasirpkg::KasirpkgPayload {
+        categories: vec![s21c_sentinel_category()],
+        products: vec![product_value("PRD-S21C")],
+        sales: None,
+        customers: None,
+        users: None,
+        settings: None,
+    };
+    let bridge = s21c_import_must_roll_back(
+        "kasirmu-bridge-s21c-product-insert",
+        false,
+        None,
+        "CREATE TRIGGER s21c_fail BEFORE INSERT ON products \
+         BEGIN SELECT RAISE(ABORT, 's21c injected'); END;",
+        &payload,
+    )
+    .await;
+    s21c_assert_sentinel_absent(&bridge).await;
+
+    let bridge = s21c_import_must_roll_back(
+        "kasirmu-bridge-s21c-product-update",
+        false,
+        Some(
+            "INSERT INTO products (id, sku, name, price_minor, currency) \
+             VALUES ('id-PRD-S21C', 'PRD-S21C', 'Old Product', 100, 'USD');",
+        ),
+        "CREATE TRIGGER s21c_fail BEFORE UPDATE ON products \
+         BEGIN SELECT RAISE(ABORT, 's21c injected'); END;",
+        &payload,
+    )
+    .await;
+    s21c_assert_sentinel_absent(&bridge).await;
+    let ctx = bridge.ctx();
+    let conn = ctx.db.lock().await;
+    let name: String = conn
+        .query_row(
+            "SELECT name FROM products WHERE sku = 'PRD-S21C'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(name, "Old Product", "the failed update must not land");
+}
+
+#[tokio::test]
+async fn s21c_import_people_write_failures_roll_back() {
+    // Customers INSERT and UPDATE arms.
+    let mut customer = kasirmu_core::Customer::new("New Customer");
+    customer.id = "cust-s21c".to_owned();
+    let payload = kasirmu_core::kasirpkg::KasirpkgPayload {
+        categories: vec![s21c_sentinel_category()],
+        products: Vec::new(),
+        sales: None,
+        customers: Some(vec![serde_json::to_value(&customer).unwrap()]),
+        users: None,
+        settings: None,
+    };
+    let bridge = s21c_import_must_roll_back(
+        "kasirmu-bridge-s21c-customer-insert",
+        false,
+        None,
+        "CREATE TRIGGER s21c_fail BEFORE INSERT ON customers \
+         BEGIN SELECT RAISE(ABORT, 's21c injected'); END;",
+        &payload,
+    )
+    .await;
+    s21c_assert_sentinel_absent(&bridge).await;
+
+    let bridge = s21c_import_must_roll_back(
+        "kasirmu-bridge-s21c-customer-update",
+        false,
+        Some("INSERT INTO customers (id, name) VALUES ('cust-s21c', 'Old Customer');"),
+        "CREATE TRIGGER s21c_fail BEFORE UPDATE ON customers \
+         BEGIN SELECT RAISE(ABORT, 's21c injected'); END;",
+        &payload,
+    )
+    .await;
+    s21c_assert_sentinel_absent(&bridge).await;
+    {
+        let ctx = bridge.ctx();
+        let conn = ctx.db.lock().await;
+        let name: String = conn
+            .query_row(
+                "SELECT name FROM customers WHERE id = 'cust-s21c'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(name, "Old Customer", "the failed update must not land");
+    }
+
+    // Users INSERT arm and the assignment write that follows it: a
+    // failure in either must roll the account (and sentinel) back.
+    let payload = kasirmu_core::kasirpkg::KasirpkgPayload {
+        categories: vec![s21c_sentinel_category()],
+        products: Vec::new(),
+        sales: None,
+        customers: None,
+        users: Some(vec![
+            serde_json::to_value(package_user("user-s21c-new", "new21c", "role-staff")).unwrap(),
+        ]),
+        settings: None,
+    };
+    for (tag, trigger) in [
+        (
+            "kasirmu-bridge-s21c-user-insert",
+            "CREATE TRIGGER s21c_fail BEFORE INSERT ON users \
+             BEGIN SELECT RAISE(ABORT, 's21c injected'); END;",
+        ),
+        (
+            "kasirmu-bridge-s21c-assignment-insert",
+            "CREATE TRIGGER s21c_fail BEFORE INSERT ON assignments \
+             BEGIN SELECT RAISE(ABORT, 's21c injected'); END;",
+        ),
+    ] {
+        let bridge = s21c_import_must_roll_back(tag, true, None, trigger, &payload).await;
+        s21c_assert_sentinel_absent(&bridge).await;
+        let ctx = bridge.ctx();
+        let conn = ctx.db.lock().await;
+        let landed: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM users WHERE id = 'user-s21c-new'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(landed, 0, "{tag}: the account must roll back");
+    }
+
+    // Users UPDATE arm: re-importing the importer unchanged still
+    // writes the row, and that write failing refuses the import.
+    let payload = kasirmu_core::kasirpkg::KasirpkgPayload {
+        categories: vec![s21c_sentinel_category()],
+        products: Vec::new(),
+        sales: None,
+        customers: None,
+        users: Some(vec![
+            serde_json::to_value(package_user("user-s21c-owner", "owner21c", "role-owner"))
+                .unwrap(),
+        ]),
+        settings: None,
+    };
+    let bridge = s21c_import_must_roll_back(
+        "kasirmu-bridge-s21c-user-update",
+        true,
+        None,
+        "CREATE TRIGGER s21c_fail BEFORE UPDATE ON users \
+         BEGIN SELECT RAISE(ABORT, 's21c injected'); END;",
+        &payload,
+    )
+    .await;
+    s21c_assert_sentinel_absent(&bridge).await;
+}
+
+#[tokio::test]
+async fn s21c_import_settings_and_sale_write_failures_roll_back() {
+    // A settings write that fails in SQL is an import failure (not a
+    // policy refusal): the whole transaction rolls back.
+    let payload = kasirmu_core::kasirpkg::KasirpkgPayload {
+        categories: vec![s21c_sentinel_category()],
+        products: Vec::new(),
+        sales: None,
+        customers: None,
+        users: None,
+        settings: Some(vec![
+            serde_json::json!({ "key": "ui.locale", "value": "id" }),
+        ]),
+    };
+    let bridge = s21c_import_must_roll_back(
+        "kasirmu-bridge-s21c-settings-insert",
+        false,
+        None,
+        "CREATE TRIGGER s21c_fail BEFORE INSERT ON settings \
+         BEGIN SELECT RAISE(ABORT, 's21c injected'); END;",
+        &payload,
+    )
+    .await;
+    s21c_assert_sentinel_absent(&bridge).await;
+
+    // A sale whose lines collide on their primary key fails inside
+    // create_sale_in_tx; the sentinel category must roll back too.
+    let usd: kasirmu_core::Currency = "USD".parse().unwrap();
+    let money = |minor: i64| kasirmu_core::Money {
+        minor_units: minor,
+        currency: usd,
+    };
+    let line = |position: i64| kasirmu_core::SaleLine {
+        id: "line-s21c-dup".to_owned(),
+        sale_id: "sale-s21c".to_owned(),
+        sku: "COFFEE".to_owned(),
+        qty: 1,
+        unit_price: money(1_000),
+        line_total: money(1_000),
+        line_position: position,
+        tax_amount: money(0),
+        tax_rate_id: None,
+        tax_breakdown_json: None,
+        serial_number: None,
+        course: None,
+        modifiers_json: None,
+    };
+    let sale = kasirmu_core::Sale {
+        id: "sale-s21c".to_owned(),
+        status: kasirmu_core::SaleStatus::Completed,
+        total: money(2_000),
+        line_count: 2,
+        currency: usd,
+        payment_method: Some("cash".into()),
+        tendered_minor: Some(2_000),
+        discount_percent: 0,
+        discount_label: None,
+        user_id: None,
+        created_at: "2026-01-01T00:00:00.000Z".to_owned(),
+        updated_at: "2026-01-01T00:00:00.000Z".to_owned(),
+        lines: vec![line(1), line(2)],
+        subtotal: money(2_000),
+        tax_total: money(0),
+        customer_id: None,
+        base_currency: None,
+        base_total_minor: None,
+        tender_rate_millionths: None,
+        tip_minor: 0,
+        service_charge_minor: 0,
+        version: 1,
+    };
+    let payload = kasirmu_core::kasirpkg::KasirpkgPayload {
+        categories: vec![s21c_sentinel_category()],
+        products: Vec::new(),
+        sales: Some(vec![serde_json::to_value(&sale).unwrap()]),
+        customers: None,
+        users: None,
+        settings: None,
+    };
+    let bridge = s21c_import_must_roll_back(
+        "kasirmu-bridge-s21c-sale-lines",
+        false,
+        None,
+        "SELECT 1;",
+        &payload,
+    )
+    .await;
+    s21c_assert_sentinel_absent(&bridge).await;
+    let ctx = bridge.ctx();
+    let conn = ctx.db.lock().await;
+    let landed: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM sales WHERE id = 'sale-s21c'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(landed, 0, "the failed sale must not land its header");
+}
+
+#[tokio::test]
+async fn s21c_import_broken_tables_and_open_transaction_refuse() {
+    use crate::testing::TestBridge;
+    let empty = kasirmu_core::kasirpkg::KasirpkgPayload {
+        categories: Vec::new(),
+        products: Vec::new(),
+        sales: None,
+        customers: None,
+        users: None,
+        settings: None,
+    };
+    // Tables the transaction loads before writing: dropping any of
+    // them refuses the import by name instead of importing blind.
+    for (tag, fault, needle) in [
+        (
+            "kasirmu-bridge-s21c-drop-categories",
+            "DROP TABLE categories;",
+            "loading categories",
+        ),
+        (
+            "kasirmu-bridge-s21c-drop-tax",
+            "DROP TABLE tax_rates;",
+            "loading tax rates",
+        ),
+        (
+            "kasirmu-bridge-s21c-drop-customers",
+            "DROP TABLE customers;",
+            "loading customers",
+        ),
+        (
+            "kasirmu-bridge-s21c-blob-category",
+            "INSERT INTO categories (id, name, colour, icon) \
+             VALUES (x'00ff', 'Blob', '', '');",
+            "",
+        ),
+        (
+            "kasirmu-bridge-s21c-blob-tax",
+            "INSERT INTO tax_rates (id, name, rate_bps) VALUES (x'00ff', 'Blob', 1);",
+            "",
+        ),
+        (
+            "kasirmu-bridge-s21c-blob-customer",
+            "INSERT INTO customers (id, name) VALUES (x'00ff', 'Blob');",
+            "",
+        ),
+    ] {
+        let bridge = TestBridge::new();
+        let token = bridge.token_granting(permissions::SETTINGS_EDIT).await;
+        {
+            let ctx = bridge.ctx();
+            let conn = ctx.db.lock().await;
+            conn.execute_batch(fault).unwrap();
+        }
+        let (_dir, path) = import_fixture_package(tag, &empty);
+        let err = super::import_data(
+            &bridge.ctx(),
+            &token,
+            ImportDataArgs {
+                file_path: path.to_string_lossy().into_owned(),
+                password: "pw".into(),
+            },
+        )
+        .await
+        .expect_err("a broken import table must refuse");
+        if needle.is_empty() {
+            assert!(
+                matches!(err, BridgeError::Core { .. } | BridgeError::Internal(_)),
+                "{tag}: {err:?}"
+            );
+        } else {
+            assert!(
+                matches!(&err, BridgeError::Internal(m) if m.contains(needle)),
+                "{tag}: {err:?}"
+            );
+        }
+    }
+
+    // The sales load only runs when the package carries the arm.
+    let bridge = TestBridge::new();
+    let token = bridge.token_granting(permissions::SETTINGS_EDIT).await;
+    {
+        let ctx = bridge.ctx();
+        let conn = ctx.db.lock().await;
+        conn.execute_batch("DROP TABLE sales").unwrap();
+    }
+    let payload = kasirmu_core::kasirpkg::KasirpkgPayload {
+        sales: Some(Vec::new()),
+        ..kasirmu_core::kasirpkg::KasirpkgPayload {
+            categories: Vec::new(),
+            products: Vec::new(),
+            sales: None,
+            customers: None,
+            users: None,
+            settings: None,
+        }
+    };
+    let (_dir, path) = import_fixture_package("kasirmu-bridge-s21c-drop-sales", &payload);
+    let err = super::import_data(
+        &bridge.ctx(),
+        &token,
+        ImportDataArgs {
+            file_path: path.to_string_lossy().into_owned(),
+            password: "pw".into(),
+        },
+    )
+    .await
+    .expect_err("a broken sales table must refuse");
+    assert!(
+        matches!(&err, BridgeError::Internal(m) if m.contains("loading sales")),
+        "{err:?}"
+    );
+
+    // A connection already inside a transaction cannot start the
+    // import transaction: refuse by name, write nothing.
+    let bridge = TestBridge::new();
+    let token = bridge.token_granting(permissions::SETTINGS_EDIT).await;
+    {
+        let ctx = bridge.ctx();
+        let conn = ctx.db.lock().await;
+        conn.execute_batch("BEGIN").unwrap();
+    }
+    let (_dir, path) = import_fixture_package("kasirmu-bridge-s21c-open-tx", &empty);
+    let err = super::import_data(
+        &bridge.ctx(),
+        &token,
+        ImportDataArgs {
+            file_path: path.to_string_lossy().into_owned(),
+            password: "pw".into(),
+        },
+    )
+    .await
+    .expect_err("an open transaction must refuse the import");
+    assert!(
+        matches!(&err, BridgeError::Internal(m) if m.contains("starting transaction")),
+        "{err:?}"
+    );
+    let ctx = bridge.ctx();
+    let conn = ctx.db.lock().await;
+    conn.execute_batch("ROLLBACK").unwrap();
+}
+
+#[tokio::test]
+async fn s21c_import_product_barcode_round_trips_on_insert_and_update() {
+    use crate::testing::TestBridge;
+    let bridge = TestBridge::new();
+    let token = bridge.token_granting(permissions::SETTINGS_EDIT).await;
+    let ctx = bridge.ctx();
+    for (tag, barcode) in [
+        ("kasirmu-bridge-s21c-barcode-insert", "5901234123457"),
+        ("kasirmu-bridge-s21c-barcode-update", "012345678905"),
+    ] {
+        let mut product = kasirmu_core::Product::new(
+            "PRD-S21C-BC",
+            "Barcoded",
+            kasirmu_core::Money {
+                minor_units: 100,
+                currency: kasirmu_core::Currency(*b"USD"),
+            },
+        );
+        product.id = "id-PRD-S21C-BC".to_owned();
+        product.barcode = Some(foundation::Barcode::new(barcode).unwrap());
+        let payload = kasirmu_core::kasirpkg::KasirpkgPayload {
+            categories: Vec::new(),
+            products: vec![serde_json::to_value(&product).unwrap()],
+            sales: None,
+            customers: None,
+            users: None,
+            settings: None,
+        };
+        let (_dir, path) = import_fixture_package(tag, &payload);
+        super::import_data(
+            &ctx,
+            &token,
+            ImportDataArgs {
+                file_path: path.to_string_lossy().into_owned(),
+                password: "pw".into(),
+            },
+        )
+        .await
+        .unwrap();
+        let conn = ctx.db.lock().await;
+        let stored: Option<String> = conn
+            .query_row(
+                "SELECT barcode FROM products WHERE sku = 'PRD-S21C-BC'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            stored.as_deref(),
+            Some(barcode),
+            "{tag}: the package barcode must land verbatim"
+        );
+    }
+}
+
+#[test]
+fn s21c_import_role_authority_broken_tables_fail_closed() {
+    // The authority snapshot reads users, assignments and roles; a
+    // broken read is an error, never an empty grant set that a later
+    // arm might read as "no restriction".
+    for fault in [
+        "PRAGMA foreign_keys = OFF; DROP TABLE users;",
+        "PRAGMA foreign_keys = OFF; DROP TABLE assignments;",
+        "PRAGMA foreign_keys = OFF; DROP TABLE roles;",
+    ] {
+        let conn = fresh_conn();
+        let store = Store::new(&conn);
+        store.seed_default_roles().unwrap();
+        conn.execute(
+            "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at) \
+             VALUES ('user-s21c', 's21c', 'h', 'S21C', 'role-manager', 1, \
+                     '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')",
+            [],
+        )
+        .unwrap();
+        conn.execute_batch(fault).unwrap();
+        assert!(
+            import_role_authority(&store, "user-s21c").is_err(),
+            "{fault} must fail the authority snapshot"
+        );
+    }
+
+    // The per-row role check likewise: broken users / assignments /
+    // roles reads refuse instead of waving the row through.
+    let manager = ImportRoleAuthority {
+        is_owner: false,
+        can_manage_roles: false,
+        grants: vec![permissions::SETTINGS_EDIT.to_owned()],
+    };
+    for (fault, user_id) in [
+        ("PRAGMA foreign_keys = OFF; DROP TABLE users;", "user-new"),
+        (
+            "PRAGMA foreign_keys = OFF; DROP TABLE assignments;",
+            "user-s21c",
+        ),
+        ("PRAGMA foreign_keys = OFF; DROP TABLE roles;", "user-new"),
+    ] {
+        let conn = fresh_conn();
+        let store = Store::new(&conn);
+        store.seed_default_roles().unwrap();
+        conn.execute(
+            "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at) \
+             VALUES ('user-s21c', 's21c', 'h', 'S21C', 'role-staff', 1, \
+                     '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')",
+            [],
+        )
+        .unwrap();
+        conn.execute_batch(fault).unwrap();
+        assert!(
+            check_import_role_change(&store, &manager, user_id, "role-manager").is_err(),
+            "{fault} must fail the role check"
+        );
+    }
+}
+
+#[tokio::test]
+async fn s21c_import_settings_refusal_and_cap_warnings_carry_counts() {
+    use crate::testing::TestBridge;
+    // A policy-refused row is counted in the summary warning; the
+    // warning carries counts and the policy label, never a key/value.
+    let bridge = TestBridge::new();
+    let token = bridge.token_granting(permissions::SETTINGS_EDIT).await;
+    let payload = kasirmu_core::kasirpkg::KasirpkgPayload {
+        categories: Vec::new(),
+        products: Vec::new(),
+        sales: None,
+        customers: None,
+        users: None,
+        settings: Some(vec![
+            serde_json::json!({ "key": "ui.locale", "value": "id" }),
+            serde_json::json!({ "key": "machine_id", "value": "planted" }),
+        ]),
+    };
+    let (_dir, path) = import_fixture_package("kasirmu-bridge-s21c-settings-warn", &payload);
+    let capture = Capture::default();
+    let result = {
+        let _guard = capture.install();
+        super::import_data(
+            &bridge.ctx(),
+            &token,
+            ImportDataArgs {
+                file_path: path.to_string_lossy().into_owned(),
+                password: "pw".into(),
+            },
+        )
+        .await
+        .unwrap()
+    };
+    assert_eq!(result.settings_imported, 1);
+    let events = capture.drain();
+    let refused = events
+        .iter()
+        .find(|ev| ev.get("refused").is_some())
+        .expect("the refusal summary warning must fire");
+    assert_eq!(refused.get("refused"), Some("1"), "{}", refused.flat());
+    assert!(refused.get("policy").is_some(), "{}", refused.flat());
+    assert!(
+        !refused.flat().contains("planted") && !refused.flat().contains("machine_id"),
+        "the warning must not carry the refused key or value: {}",
+        refused.flat()
+    );
+
+    // The over-cap aggregated skip warns with the row count and cap.
+    let bridge = TestBridge::new();
+    let token = bridge.token_granting(permissions::SETTINGS_EDIT).await;
+    let rows: Vec<serde_json::Value> = (0..=kasirmu_core::settings::MAX_SETTINGS_KEYS)
+        .map(|i| serde_json::json!({ "key": format!("bulk.key{i:05}"), "value": "v" }))
+        .collect();
+    let row_count = rows.len().to_string();
+    let payload = kasirmu_core::kasirpkg::KasirpkgPayload {
+        categories: Vec::new(),
+        products: Vec::new(),
+        sales: None,
+        customers: None,
+        users: None,
+        settings: Some(rows),
+    };
+    let (_dir, path) = import_fixture_package("kasirmu-bridge-s21c-settings-cap-warn", &payload);
+    let capture = Capture::default();
+    let result = {
+        let _guard = capture.install();
+        super::import_data(
+            &bridge.ctx(),
+            &token,
+            ImportDataArgs {
+                file_path: path.to_string_lossy().into_owned(),
+                password: "pw".into(),
+            },
+        )
+        .await
+        .unwrap()
+    };
+    assert_eq!(result.settings_imported, 0);
+    let events = capture.drain();
+    let skipped = events
+        .iter()
+        .find(|ev| ev.get("rows").is_some())
+        .expect("the cap-skip warning must fire");
+    assert_eq!(
+        skipped.get("rows"),
+        Some(row_count.as_str()),
+        "{}",
+        skipped.flat()
+    );
+    assert_eq!(
+        skipped.get("cap"),
+        Some(
+            kasirmu_core::settings::MAX_SETTINGS_KEYS
+                .to_string()
+                .as_str()
+        ),
+        "{}",
+        skipped.flat()
+    );
+    assert!(skipped.get("policy").is_some(), "{}", skipped.flat());
+}
+
+#[test]
+fn s21c_preflight_gates_refuse_broken_and_malformed_packages() {
+    // The preview/import shared preflight: each gate's failure is the
+    // preflight's failure, in gate order, before anything is written.
+    let empty = kasirmu_core::kasirpkg::KasirpkgPayload {
+        categories: Vec::new(),
+        products: Vec::new(),
+        sales: None,
+        customers: None,
+        users: None,
+        settings: None,
+    };
+
+    // Product batch gate over a broken products table.
+    let conn = fresh_conn();
+    conn.execute_batch("DROP TABLE products").unwrap();
+    assert!(preflight_import_package(&Store::new(&conn), "user-x", &empty).is_err());
+
+    // User batch gate over a broken users table.
+    let conn = fresh_conn();
+    conn.execute_batch("PRAGMA foreign_keys = OFF; DROP TABLE users;")
+        .unwrap();
+    assert!(preflight_import_package(&Store::new(&conn), "user-x", &empty).is_err());
+
+    // A malformed product row is named by the preflight decode.
+    let conn = fresh_conn();
+    let payload = kasirmu_core::kasirpkg::KasirpkgPayload {
+        products: vec![serde_json::json!({ "sku": "malformed" })],
+        ..kasirmu_core::kasirpkg::KasirpkgPayload {
+            categories: Vec::new(),
+            products: Vec::new(),
+            sales: None,
+            customers: None,
+            users: None,
+            settings: None,
+        }
+    };
+    let err = preflight_import_package(&Store::new(&conn), "user-x", &payload).unwrap_err();
+    assert!(
+        matches!(&err, BridgeError::Invalid(m) if m.contains("products row 1")),
+        "{err:?}"
+    );
+
+    // The role-authority snapshot over a broken assignments table.
+    let conn = fresh_conn();
+    let store = Store::new(&conn);
+    store.seed_default_roles().unwrap();
+    conn.execute(
+        "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at) \
+         VALUES ('user-x', 'x', 'h', 'X', 'role-manager', 1, \
+                 '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')",
+        [],
+    )
+    .unwrap();
+    conn.execute_batch("PRAGMA foreign_keys = OFF; DROP TABLE assignments;")
+        .unwrap();
+    let payload = kasirmu_core::kasirpkg::KasirpkgPayload {
+        users: Some(vec![user_value("user-s21c-pre", "pre21c")]),
+        ..kasirmu_core::kasirpkg::KasirpkgPayload {
+            categories: Vec::new(),
+            products: Vec::new(),
+            sales: None,
+            customers: None,
+            users: None,
+            settings: None,
+        }
+    };
+    assert!(preflight_import_package(&store, "user-x", &payload).is_err());
+
+    // A role change whose target role read itself fails (roles table
+    // gone) refuses, for an importer who may manage roles.
+    let conn = fresh_conn();
+    let store = Store::new(&conn);
+    store.seed_default_roles().unwrap();
+    conn.execute(
+        "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at) \
+         VALUES ('user-s21c', 's21c', 'h', 'S21C', 'role-staff', 1, \
+                 '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')",
+        [],
+    )
+    .unwrap();
+    conn.execute_batch("PRAGMA foreign_keys = OFF; DROP TABLE roles;")
+        .unwrap();
+    let admin = ImportRoleAuthority {
+        is_owner: false,
+        can_manage_roles: true,
+        grants: vec!["*".to_owned()],
+    };
+    assert!(check_import_role_change(&store, &admin, "user-s21c", "role-manager").is_err());
+}
+
+#[tokio::test]
+async fn s21c_import_commit_failure_and_feature_read_failure_refuse() {
+    use crate::testing::TestBridge;
+    // A deferred foreign key that only bites at COMMIT: the import
+    // must report the commit failure, not success.
+    let bridge = TestBridge::new();
+    let token = bridge.token_granting(permissions::SETTINGS_EDIT).await;
+    {
+        let ctx = bridge.ctx();
+        let conn = ctx.db.lock().await;
+        conn.execute_batch(
+            "CREATE TABLE s21c_deferred (id TEXT REFERENCES categories(id) \
+                 DEFERRABLE INITIALLY DEFERRED); \
+             CREATE TRIGGER s21c_defer AFTER INSERT ON categories \
+             BEGIN INSERT INTO s21c_deferred VALUES ('ghost-category'); END;",
+        )
+        .unwrap();
+    }
+    let payload = kasirmu_core::kasirpkg::KasirpkgPayload {
+        categories: vec![s21c_sentinel_category()],
+        products: Vec::new(),
+        sales: None,
+        customers: None,
+        users: None,
+        settings: None,
+    };
+    let (_dir, path) = import_fixture_package("kasirmu-bridge-s21c-commit", &payload);
+    let err = super::import_data(
+        &bridge.ctx(),
+        &token,
+        ImportDataArgs {
+            file_path: path.to_string_lossy().into_owned(),
+            password: "pw".into(),
+        },
+    )
+    .await
+    .expect_err("a commit failure must refuse the import");
+    assert!(
+        matches!(&err, BridgeError::Internal(m) if m.contains("committing import")),
+        "{err:?}"
+    );
+    {
+        let ctx = bridge.ctx();
+        let conn = ctx.db.lock().await;
+        let _ = conn.execute_batch("ROLLBACK");
+        let landed: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM categories WHERE id = 'cat-s21c-sentinel'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(landed, 0, "the uncommitted import must not land");
+    }
+
+    // A feature-registry read failure refuses the export: the store
+    // name read answers (no row), the full settings read does not.
+    let bridge = TestBridge::new();
+    let token = bridge.token_granting(permissions::SETTINGS_EDIT).await;
+    {
+        let ctx = bridge.ctx();
+        let conn = ctx.db.lock().await;
+        conn.execute_batch(
+            "DROP TABLE settings; \
+             CREATE VIEW settings AS SELECT x'00ff' AS key, 'x' AS value;",
+        )
+        .unwrap();
+    }
+    let dir = kasirmu_test_support::ScratchDir::new("kasirmu-bridge-s21c-features");
+    let out = dir.path().join("package.kasirpkg");
+    let err = export_data(
+        &bridge.ctx(),
+        &token,
+        ExportDataArgs {
+            output_path: out.to_string_lossy().into_owned(),
+            password: "pw".into(),
+            types: vec!["products".into()],
+            date_from: None,
+            date_to: None,
+        },
+    )
+    .await
+    .expect_err("a broken feature read must refuse the export");
+    assert!(
+        matches!(err, BridgeError::Core { .. } | BridgeError::Internal(_)),
+        "{err:?}"
+    );
+    assert!(!out.exists(), "no package with silently-off features");
+}
+
+#[tokio::test]
+async fn s21c_export_window_keeps_only_in_window_default_tenant_sales() {
+    use crate::testing::TestBridge;
+    let bridge = TestBridge::new();
+    let token = bridge.token_granting(permissions::SETTINGS_EDIT).await;
+    let ctx = bridge.ctx();
+    let usd: kasirmu_core::Currency = "USD".parse().unwrap();
+    let money = |minor: i64| kasirmu_core::Money {
+        minor_units: minor,
+        currency: usd,
+    };
+    let sale = |id: &str, created_at: &str| kasirmu_core::Sale {
+        id: id.to_owned(),
+        status: kasirmu_core::SaleStatus::Completed,
+        total: money(1_000),
+        line_count: 1,
+        currency: usd,
+        payment_method: Some("cash".into()),
+        tendered_minor: Some(1_000),
+        discount_percent: 0,
+        discount_label: None,
+        user_id: None,
+        created_at: created_at.to_owned(),
+        updated_at: created_at.to_owned(),
+        lines: vec![kasirmu_core::SaleLine {
+            id: format!("line-{id}"),
+            sale_id: id.to_owned(),
+            sku: "COFFEE".to_owned(),
+            qty: 1,
+            unit_price: money(1_000),
+            line_total: money(1_000),
+            line_position: 1,
+            tax_amount: money(0),
+            tax_rate_id: None,
+            tax_breakdown_json: None,
+            serial_number: None,
+            course: None,
+            modifiers_json: None,
+        }],
+        subtotal: money(1_000),
+        tax_total: money(0),
+        customer_id: None,
+        base_currency: None,
+        base_total_minor: None,
+        tender_rate_millionths: None,
+        tip_minor: 0,
+        service_charge_minor: 0,
+        version: 1,
+    };
+    let payload = kasirmu_core::kasirpkg::KasirpkgPayload {
+        categories: Vec::new(),
+        products: Vec::new(),
+        sales: Some(vec![
+            serde_json::to_value(sale("sale-in", "2026-01-15T00:00:00.000Z")).unwrap(),
+            serde_json::to_value(sale("sale-out", "2026-03-15T00:00:00.000Z")).unwrap(),
+            serde_json::to_value(sale("sale-other", "2026-01-20T00:00:00.000Z")).unwrap(),
+        ]),
+        customers: None,
+        users: None,
+        settings: None,
+    };
+    let (_dir, path) = import_fixture_package("kasirmu-bridge-s21c-window-sales", &payload);
+    super::import_data(
+        &ctx,
+        &token,
+        ImportDataArgs {
+            file_path: path.to_string_lossy().into_owned(),
+            password: "pw".into(),
+        },
+    )
+    .await
+    .unwrap();
+    {
+        let conn = ctx.db.lock().await;
+        conn.execute(
+            "UPDATE sales SET tenant_id = 'other-tenant' WHERE id = 'sale-other'",
+            [],
+        )
+        .unwrap();
+    }
+
+    let dir = kasirmu_test_support::ScratchDir::new("kasirmu-bridge-s21c-window-out");
+    let out = dir.path().join("window.kasirpkg");
+    export_data(
+        &ctx,
+        &token,
+        ExportDataArgs {
+            output_path: out.to_string_lossy().into_owned(),
+            password: "pw".into(),
+            types: vec!["sales".into()],
+            date_from: Some("2026-01-01".into()),
+            date_to: Some("2026-01-31".into()),
+        },
+    )
+    .await
+    .unwrap();
+    let bytes = std::fs::read(&out).unwrap();
+    let (_header, payload) = kasirmu_core::kasirpkg::import_kasirpkg(&bytes, "pw").unwrap();
+    let sales = payload.sales.expect("the sales arm travels");
+    let ids: Vec<&str> = sales
+        .iter()
+        .map(|s| s["id"].as_str().unwrap_or_default())
+        .collect();
+    assert_eq!(
+        ids,
+        vec!["sale-in"],
+        "only the in-window default-tenant sale may export"
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn s21c_backup_to_refuses_a_volume_with_no_free_space() {
+    use crate::testing::TestBridge;
+    // devfs reports zero available bytes: the operator-chosen
+    // destination preflight must refuse before writing anywhere.
+    let bridge = TestBridge::new();
+    let token = bridge.token_granting(permissions::DATA_EXPORT).await;
+    let err = create_backup_to(&bridge.ctx(), &token, "/dev/s21c-backup.db")
+        .await
+        .expect_err("a full volume must refuse the backup");
+    assert!(
+        matches!(&err, BridgeError::Invalid(m) if m.contains("insufficient disk space")),
+        "{err:?}"
+    );
+    assert!(!std::path::Path::new("/dev/s21c-backup.db").exists());
+}
