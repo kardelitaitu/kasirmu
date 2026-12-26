@@ -1064,7 +1064,11 @@ async fn pg_integration_webhooks_read_write_postgres() {
         midtrans_server_key: None,
         midtrans_sandbox: false,
         midtrans_qris_acquirer: None,
-        stripe_pro_price_ids: Vec::new(),
+        // The price allowlist is FAIL-CLOSED: an empty list matches nothing, so the
+        // subscription event below resolved "unchanged" instead of "pro" and this test
+        // had been red since the allowlist gate landed. Its own fixture price is the
+        // only id it needs; leaving the list empty was never the fixture's intent.
+        stripe_pro_price_ids: vec!["price_pro_test".to_owned()],
     };
     let tenant = format!("pg-webhook-{}", uuid::Uuid::now_v7());
     let sale_id = format!("sale-{}", uuid::Uuid::now_v7());
@@ -1441,7 +1445,9 @@ async fn pg_integration_webhooks_restricted_role_after_cutover() {
         midtrans_server_key: None,
         midtrans_sandbox: false,
         midtrans_qris_acquirer: None,
-        stripe_pro_price_ids: Vec::new(),
+        // Same allowlist defect as the read/write test above: fail-closed matching
+        // turned its expected "pro" into "unchanged".
+        stripe_pro_price_ids: vec!["price_pro_test".to_owned()],
     };
     let app = webhooks_router(state.clone());
     let secret = "whsec_rls_test";
