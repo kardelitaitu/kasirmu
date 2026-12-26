@@ -59,7 +59,17 @@ use crate::error::BridgeError;
 /// module boundary leaves exactly the duplicates ADR-49 creates. Reach for this
 /// helper rather than a fresh `SystemTime::now()` in any new caller.
 pub(crate) fn now_unix_secs() -> Option<i64> {
-    match SystemTime::now().duration_since(UNIX_EPOCH) {
+    unix_secs_from(SystemTime::now().duration_since(UNIX_EPOCH))
+}
+
+/// The fail-closed reading of a clock result, split from
+/// [`now_unix_secs`] so both refusal arms are reachable from a test:
+/// a pre-epoch clock (`Err`) and a duration too large for `i64`
+/// seconds both answer `None`, never 0 and never a wrapped value.
+fn unix_secs_from(
+    since_epoch: Result<std::time::Duration, std::time::SystemTimeError>,
+) -> Option<i64> {
+    match since_epoch {
         Ok(d) => i64::try_from(d.as_secs()).ok(),
         Err(e) => {
             tracing::error!(
@@ -69,6 +79,20 @@ pub(crate) fn now_unix_secs() -> Option<i64> {
             None
         }
     }
+}
+
+/// The current Unix second, or the caller's refusal when the clock is
+/// unreadable. Each credential door names its own refusal text; the
+/// shared part is that `None` is an `Internal` denial, never a
+/// defaulted timestamp the door proceeds with.
+fn now_or_refuse(refusal: &str) -> Result<i64, BridgeError> {
+    now_or_refuse_from(now_unix_secs(), refusal)
+}
+
+/// [`now_or_refuse`] over an injected reading, so the refusal arm is
+/// testable without setting the machine clock before the epoch.
+fn now_or_refuse_from(now: Option<i64>, refusal: &str) -> Result<i64, BridgeError> {
+    now.ok_or_else(|| BridgeError::Internal(refusal.to_owned()))
 }
 use crate::picker;
 
@@ -323,7 +347,38 @@ pub fn insert_session_at(
         uuid::Uuid::new_v4().simple(),
         uuid::Uuid::new_v4().simple()
     );
+    insert_session_with_token(
+        ctx,
+        token,
+        user_id,
+        role_id,
+        terminal_id,
+        store_id,
+        instance_id,
+        type_key,
+        now_ts,
+        expires_at,
+    )
+}
 
+/// [`insert_session_at`] with the token supplied, so the collision arm
+/// is reachable: a minted token collides with a live one only with
+/// astronomical improbability, but the overwrite it performs (the new
+/// context replaces the old under the same token) is behaviour a test
+/// can pin once the token is an input.
+#[allow(clippy::too_many_arguments)] // the flat list IS the session row, plus the token
+fn insert_session_with_token(
+    ctx: &BridgeCtx<'_>,
+    token: String,
+    user_id: &str,
+    role_id: &str,
+    terminal_id: &str,
+    store_id: &str,
+    instance_id: &str,
+    type_key: &str,
+    now_ts: i64,
+    expires_at: Option<i64>,
+) -> Result<String, BridgeError> {
     {
         let mut session_store = ctx
             .sessions
@@ -603,11 +658,8 @@ async fn staff_login_with(
     // `create_session` hands out the opaque session token afterwards.
     // Fail closed: a pre-epoch clock would mint a ticket whose expiry is
     // meaningless, and `now_ts` also rides the session's `created_at`.
-    let Some(now_ts) = now_unix_secs() else {
-        return Err(BridgeError::Internal(
-            "system clock is before the UNIX epoch; refusing to mint a session".into(),
-        ));
-    };
+    let now_ts =
+        now_or_refuse("system clock is before the UNIX epoch; refusing to mint a session")?;
     let picker_ticket = picker::sign_picker_ticket(
         &ctx.picker_ticket_secret,
         &user.id,
@@ -773,11 +825,8 @@ pub async fn create_session(
     // `verify_picker_ticket` compares the ticket's expiry against this value, so
     // a 0 here satisfies the check for every ticket ever minted — an expired
     // ticket would verify and a session would be minted from it.
-    let Some(now_ts) = now_unix_secs() else {
-        return Err(BridgeError::Internal(
-            "system clock is before the UNIX epoch; refusing to verify a picker ticket".into(),
-        ));
-    };
+    let now_ts =
+        now_or_refuse("system clock is before the UNIX epoch; refusing to verify a picker ticket")?;
     let verified_user_id =
         picker::verify_picker_ticket(&ctx.picker_ticket_secret, &args.picker_ticket, now_ts)
             .ok_or_else(|| {
@@ -1178,73 +1227,16 @@ pub async fn create_session(
     // an online status check is triggered. Per §2.4, transport failures fail open into
     // grace, so an outage does not brick the till; but a successful check refreshes
     // the lease or returns an authoritative revocation/downgrade verdict.
-    if sub.tier != kasirmu_core::subscription::SubscriptionTier::Free
-        && let Some(ref expires_at_str) = sub.expires_at
-        && let Ok(expiry_dt) = chrono::DateTime::parse_from_rfc3339(expires_at_str)
-    {
-        let expiry = expiry_dt.with_timezone(&chrono::Utc);
-        // A failed ledger read means the ANTI-ROLLBACK time source is unavailable,
-        // which is not the same as "now" — so this does NOT substitute the wall
-        // clock. Doing so was the exact bypass MSL-32 closed one layer down:
-        // `compute_max_ledger_timestamp` propagates its read errors precisely so a
-        // failure is not answered with `Utc::now()` (see its doc at
-        // `crates/kasirmu-core/src/subscription.rs:340-347`, "the guard would then compare the OS clock
-        // against itself and pass"), and every core caller fails CLOSED on that
-        // error — `is_within_grace_period_for_connection` -> `false`,
-        // `effective_tier_for_connection` -> `Free` (`crates/kasirmu-core/src/subscription.rs:424`, `:715`).
-        // The `.unwrap_or_else(|_| Utc::now())` here undid that at the outermost
-        // caller, where a tenant with a rolled-back OS clock would never enter the
-        // window and the re-auth verdict would never reach the device.
-        //
-        // Skipping the window is the conservative direction and removes no lock:
-        // §2.3 only makes the status REFRESH happen. The two checks that actually
-        // refuse a session are outside it — §2.4a.2's device-revocation read of the
-        // cached verdict, and §2.5's tenant revocation — and both still run.
-        let now_ledger = {
-            let db = ctx.lock_global().await;
-            match TenantSubscription::compute_max_ledger_timestamp(&db) {
-                Ok(ts) => match chrono::DateTime::parse_from_rfc3339(&ts) {
-                    Ok(dt) => Some(dt.with_timezone(&chrono::Utc)),
-                    Err(e) => {
-                        tracing::warn!(
-                            tenant_id = %sub.tenant_id,
-                            error = %e,
-                            "ledger timestamp is unparseable; skipping the pre-expiry re-auth window"
-                        );
-                        None
-                    }
-                },
-                Err(e) => {
-                    tracing::warn!(
-                        tenant_id = %sub.tenant_id,
-                        error = %e,
-                        "ledger clock unreadable; skipping the pre-expiry re-auth window"
-                    );
-                    None
-                }
-            }
-        };
-        let in_window = now_ledger.is_some_and(|now_ledger| {
-            let window_start = expiry - chrono::Duration::days(3);
-            now_ledger >= window_start && now_ledger <= expiry
-        });
-        if in_window {
-            tracing::info!(
-                tenant_id = %sub.tenant_id,
-                "tenant is within 3-day pre-expiry window — executing re-auth status check (ADR #58 §2.3)"
-            );
-            // Best-effort check: if online, updates cache/CRL and sweeps sessions on revocation.
-            // If network fails, fails open into grace per §2.4.
-            if crate::license::check_license_status(ctx).await.is_ok() {
-                let db = ctx.lock_global().await;
-                if let Ok(Some(fresh_sub)) = TenantSubscription::load(&db, &sub.tenant_id)
-                    && fresh_sub.verify_signature().is_ok()
-                {
-                    sub = fresh_sub;
-                }
-            }
-        }
-    }
+    // The status check is passed as an unpolled future: it runs only
+    // if the window is actually entered, so a Free tenant, a perpetual
+    // licence and an outside-window paid tenant never touch the
+    // network path at all.
+    refresh_subscription_in_pre_expiry_window(
+        ctx,
+        &mut sub,
+        crate::license::check_license_status(ctx),
+    )
+    .await;
 
     // ADR #58 §2.5: a REVOKED tenant gets no new session, therefore no app.
     //
@@ -1328,6 +1320,99 @@ pub async fn create_session(
             org_label,
         },
     })
+}
+
+/// ADR #58 §2.3: refresh `sub` from the licence server when a paid
+/// tenant is inside its 3-day pre-expiry window.
+///
+/// Split out of [`create_session`] with the status check injected as
+/// a future, because the arms that matter most are unreachable
+/// through the door: `validate_clock_rollback` runs first there and
+/// refuses on the same unreadable ledger this window must skip, and
+/// a successful online check needs a licence server. The future is
+/// polled ONLY inside the window — constructing it at the call site
+/// runs nothing — so the no-check cases (Free, perpetual, outside
+/// the window, unreadable ledger) are observable as "the check
+/// never ran", not merely "the session minted anyway".
+///
+/// A successful check reloads the row and adopts it only when its
+/// signature verifies: the refresh may carry a revocation or
+/// downgrade verdict, and the checks that refuse on it sit in the
+/// caller, after this returns.
+async fn refresh_subscription_in_pre_expiry_window<T, F>(
+    ctx: &BridgeCtx<'_>,
+    sub: &mut TenantSubscription,
+    check: F,
+) where
+    F: std::future::Future<Output = Result<T, BridgeError>>,
+{
+    if sub.tier != kasirmu_core::subscription::SubscriptionTier::Free
+        && let Some(ref expires_at_str) = sub.expires_at
+        && let Ok(expiry_dt) = chrono::DateTime::parse_from_rfc3339(expires_at_str)
+    {
+        let expiry = expiry_dt.with_timezone(&chrono::Utc);
+        // A failed ledger read means the ANTI-ROLLBACK time source is unavailable,
+        // which is not the same as "now" — so this does NOT substitute the wall
+        // clock. Doing so was the exact bypass MSL-32 closed one layer down:
+        // `compute_max_ledger_timestamp` propagates its read errors precisely so a
+        // failure is not answered with `Utc::now()` (see its doc at
+        // `crates/kasirmu-core/src/subscription.rs:340-347`, "the guard would then compare the OS clock
+        // against itself and pass"), and every core caller fails CLOSED on that
+        // error — `is_within_grace_period_for_connection` -> `false`,
+        // `effective_tier_for_connection` -> `Free` (`crates/kasirmu-core/src/subscription.rs:424`, `:715`).
+        // The `.unwrap_or_else(|_| Utc::now())` here undid that at the outermost
+        // caller, where a tenant with a rolled-back OS clock would never enter the
+        // window and the re-auth verdict would never reach the device.
+        //
+        // Skipping the window is the conservative direction and removes no lock:
+        // §2.3 only makes the status REFRESH happen. The two checks that actually
+        // refuse a session are outside it — §2.4a.2's device-revocation read of the
+        // cached verdict, and §2.5's tenant revocation — and both still run.
+        let now_ledger = {
+            let db = ctx.lock_global().await;
+            match TenantSubscription::compute_max_ledger_timestamp(&db) {
+                Ok(ts) => match chrono::DateTime::parse_from_rfc3339(&ts) {
+                    Ok(dt) => Some(dt.with_timezone(&chrono::Utc)),
+                    Err(e) => {
+                        tracing::warn!(
+                            tenant_id = %sub.tenant_id,
+                            error = %e,
+                            "ledger timestamp is unparseable; skipping the pre-expiry re-auth window"
+                        );
+                        None
+                    }
+                },
+                Err(e) => {
+                    tracing::warn!(
+                        tenant_id = %sub.tenant_id,
+                        error = %e,
+                        "ledger clock unreadable; skipping the pre-expiry re-auth window"
+                    );
+                    None
+                }
+            }
+        };
+        let in_window = now_ledger.is_some_and(|now_ledger| {
+            let window_start = expiry - chrono::Duration::days(3);
+            now_ledger >= window_start && now_ledger <= expiry
+        });
+        if in_window {
+            tracing::info!(
+                tenant_id = %sub.tenant_id,
+                "tenant is within 3-day pre-expiry window — executing re-auth status check (ADR #58 §2.3)"
+            );
+            // Best-effort check: if online, updates cache/CRL and sweeps sessions on revocation.
+            // If network fails, fails open into grace per §2.4.
+            if check.await.is_ok() {
+                let db = ctx.lock_global().await;
+                if let Ok(Some(fresh_sub)) = TenantSubscription::load(&db, &sub.tenant_id)
+                    && fresh_sub.verify_signature().is_ok()
+                {
+                    *sub = fresh_sub;
+                }
+            }
+        }
+    }
 }
 
 /// Verify the current session user's PIN.
@@ -1457,11 +1542,7 @@ pub fn refresh_picker_ticket(
         }
     }
 
-    let Some(now_ts) = now_unix_secs() else {
-        return Err(BridgeError::Internal(
-            "cannot read the system clock; refusing to mint a picker ticket".into(),
-        ));
-    };
+    let now_ts = now_or_refuse("cannot read the system clock; refusing to mint a picker ticket")?;
 
     let picker_ticket = picker::sign_picker_ticket(
         &ctx.picker_ticket_secret,

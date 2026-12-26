@@ -51,8 +51,17 @@ fn keyring_error(e: kasirmu_security::SecurityError) -> BridgeError {
 
 /// Build the platform default keyring with the shell's error text.
 fn default_keyring() -> Result<Box<dyn Keyring>, BridgeError> {
-    kasirmu_security::default_keyring()
-        .map_err(|e| BridgeError::Internal(format!("keyring unavailable: {e}")))
+    default_keyring_from(kasirmu_security::default_keyring())
+}
+
+/// The error mapping behind [`default_keyring`], split out so the
+/// unavailable-keyring arm is testable without a platform store: the
+/// shell's exact `keyring unavailable: ...` Internal text is the wire
+/// shape a caller sees when no keychain exists at all.
+fn default_keyring_from(
+    built: Result<Box<dyn Keyring>, kasirmu_security::SecurityError>,
+) -> Result<Box<dyn Keyring>, BridgeError> {
+    built.map_err(|e| BridgeError::Internal(format!("keyring unavailable: {e}")))
 }
 
 /// Run a keyring operation outside the Tokio runtime context.
@@ -145,7 +154,18 @@ fn rotate_key(keyring: &dyn Keyring) -> Result<kasirmu_security::RotationInfo, B
 /// Returns the status without exposing the key material itself. Takes no
 /// context: the shell command was session-free by design and stays that way.
 pub async fn get_key_rotation_info() -> Result<KeyRotationStatus, BridgeError> {
-    with_keyring(default_keyring, key_rotation_status).await
+    get_key_rotation_info_with(default_keyring).await
+}
+
+/// [`get_key_rotation_info`] with the keyring builder injected, so the
+/// door itself (not only its pure step) runs in tests: the real builder
+/// reaches the platform keychain, which blocks in an unsigned macOS
+/// test binary.
+async fn get_key_rotation_info_with<C>(create: C) -> Result<KeyRotationStatus, BridgeError>
+where
+    C: FnOnce() -> Result<Box<dyn Keyring>, BridgeError> + Send + 'static,
+{
+    with_keyring(create, key_rotation_status).await
 }
 
 /// Rotate (re-generate) the encryption key.
@@ -155,7 +175,18 @@ pub async fn get_key_rotation_info() -> Result<KeyRotationStatus, BridgeError> {
 /// [`kasirmu_security::RotationInfo`] with the new key's metadata. Takes no
 /// context, exactly as the shell command.
 pub async fn rotate_encryption_key() -> Result<kasirmu_security::RotationInfo, BridgeError> {
-    with_keyring(default_keyring, rotate_key).await
+    rotate_encryption_key_with(default_keyring).await
+}
+
+/// [`rotate_encryption_key`] with the keyring builder injected: a test
+/// must never rotate the operator's real key to prove the door works.
+async fn rotate_encryption_key_with<C>(
+    create: C,
+) -> Result<kasirmu_security::RotationInfo, BridgeError>
+where
+    C: FnOnce() -> Result<Box<dyn Keyring>, BridgeError> + Send + 'static,
+{
+    with_keyring(create, rotate_key).await
 }
 
 /// Session-scoped variant of [`get_key_rotation_info`].
@@ -171,11 +202,27 @@ pub async fn get_key_rotation_info_scoped(
     ctx: &BridgeCtx<'_>,
     session_token: &str,
 ) -> Result<KeyRotationStatus, BridgeError> {
+    get_key_rotation_info_scoped_with(ctx, session_token, get_key_rotation_info()).await
+}
+
+/// The scoped status door with the keyring door injected as a future:
+/// the gate order (session, then `security:manage`, then the keyring)
+/// is the contract, and a passing gate must be provable without
+/// touching the platform keychain. The future is only polled after
+/// both gates pass, so a refusal never runs the door.
+async fn get_key_rotation_info_scoped_with<F>(
+    ctx: &BridgeCtx<'_>,
+    session_token: &str,
+    door: F,
+) -> Result<KeyRotationStatus, BridgeError>
+where
+    F: std::future::Future<Output = Result<KeyRotationStatus, BridgeError>>,
+{
     let session = ctx.resolve_session(session_token)?;
     // F-017: key age/state is crypto-compliance data — explicit permission.
     ctx.require_session_permission(&session, permissions::SECURITY_MANAGE)
         .await?;
-    get_key_rotation_info().await
+    door.await
 }
 
 /// Session-scoped variant of [`rotate_encryption_key`].
@@ -191,12 +238,26 @@ pub async fn rotate_encryption_key_scoped(
     ctx: &BridgeCtx<'_>,
     session_token: &str,
 ) -> Result<kasirmu_security::RotationInfo, BridgeError> {
+    rotate_encryption_key_scoped_with(ctx, session_token, rotate_encryption_key()).await
+}
+
+/// The scoped rotate door with the keyring door injected as a future,
+/// for the same reason as [`get_key_rotation_info_scoped_with`]: the
+/// wildcard-passing leg must not rotate a real key from a test.
+async fn rotate_encryption_key_scoped_with<F>(
+    ctx: &BridgeCtx<'_>,
+    session_token: &str,
+    door: F,
+) -> Result<kasirmu_security::RotationInfo, BridgeError>
+where
+    F: std::future::Future<Output = Result<kasirmu_security::RotationInfo, BridgeError>>,
+{
     let session = ctx.resolve_session(session_token)?;
     // F-017: rotating the at-rest key invalidates every archived key —
     // crypto administration — sensitive key, explicit permission.
     ctx.require_session_permission(&session, permissions::SECURITY_MANAGE)
         .await?;
-    rotate_encryption_key().await
+    door.await
 }
 
 /// Install the per-install at-rest key for this process (C1 slice S2b-2b).
@@ -241,8 +302,6 @@ pub async fn rotate_encryption_key_scoped(
 /// late is therefore worse than not installing it at all. The desktop shell calls
 /// this in its `setup` closure ahead of `AppState::new`.
 pub fn install_at_rest_key() -> InstallKeyOutcome {
-    use kasirmu_security::install_key::InstallKeySource as SecSource;
-
     // The worker's result type. `InstallKeyOutcome` is not `Send`-constrained by
     // anything but is a plain enum, so it crosses the join boundary fine.
     let worker = std::thread::spawn(
@@ -252,26 +311,70 @@ pub fn install_at_rest_key() -> InstallKeyOutcome {
         },
     );
 
-    // A panicked worker must not take the boot path down with it: the whole
-    // point of this function is that no keychain outcome is fatal.
-    let resolved = match worker.join() {
+    install_at_rest_key_from(
+        join_install_worker(worker),
+        kasirmu_crypto::set_install_key,
+        kasirmu_crypto::set_previous_install_key,
+        kasirmu_crypto::require_confidential_at_rest_writes,
+    )
+}
+
+/// What the install worker resolves: the current key, the parked
+/// outgoing key if a rotation is in flight, or the reason neither
+/// could be read.
+type InstallKeyResolutionPair = Result<(InstallKeyResolution, Option<[u8; 32]>), String>;
+
+/// Join the install worker, mapping a panic to the unavailable reason.
+///
+/// A panicked worker must not take the boot path down with it: the whole
+/// point of [`install_at_rest_key`] is that no keychain outcome is fatal.
+/// Split out so the panic arm is reachable from a test — the real worker
+/// only panics inside a platform keychain call.
+fn join_install_worker(
+    worker: std::thread::JoinHandle<InstallKeyResolutionPair>,
+) -> InstallKeyResolutionPair {
+    match worker.join() {
         Ok(result) => result,
         Err(_) => Err("the keychain worker thread panicked".to_string()),
-    };
+    }
+}
+
+/// Turn a resolved key pair into the boot outcome, installing through
+/// the injected process-global setters.
+///
+/// Split out from [`install_at_rest_key`] because the setters write
+/// process-global `OnceLock` slots: driving the real ones from a unit
+/// test would change the at-rest derivation for every sibling case in
+/// the binary, and could not be undone. The ordering and the
+/// fail-loud arms are the contract here, and both are observable
+/// through the injected setters:
+///
+/// - the parked (previous) key installs FIRST, so both slots are
+///   populated before any decrypt runs; it is a READ candidate only —
+///   `portable_key` never consults it — so a write still always uses
+///   the current key;
+/// - an unavailable or refused resolution arms
+///   `require_confidential_at_rest_writes`, so new credential writes
+///   refuse the public-constant derivation instead of silently
+///   downgrading.
+fn install_at_rest_key_from(
+    resolved: InstallKeyResolutionPair,
+    install_current: impl FnOnce([u8; 32]) -> bool,
+    install_previous: impl FnOnce([u8; 32]) -> bool,
+    require_confidential: impl FnOnce(),
+) -> InstallKeyOutcome {
+    use kasirmu_security::install_key::InstallKeySource as SecSource;
 
     let (current, previous) = match resolved {
         Ok(pair) => pair,
         Err(reason) => {
-            kasirmu_crypto::require_confidential_at_rest_writes();
+            require_confidential();
             return InstallKeyOutcome::Unavailable(reason);
         }
     };
 
-    // Install the parked key FIRST, so both slots are populated before any decrypt
-    // runs. It is a READ candidate only — `portable_key` never consults it — so a
-    // write still always uses the current key.
     if let Some(secret) = previous {
-        let installed_now = kasirmu_crypto::set_previous_install_key(secret);
+        let installed_now = install_previous(secret);
         tracing::warn!(
             installed_now,
             "at-rest key rotation in flight: the outgoing key is parked and installed as a read \
@@ -283,7 +386,7 @@ pub fn install_at_rest_key() -> InstallKeyOutcome {
         InstallKeyResolution::Ready { secret, source } => {
             // `set_install_key` returning false means another boot path already
             // installed this key — the documented non-failure (see its doc).
-            let installed_now = kasirmu_crypto::set_install_key(secret);
+            let installed_now = install_current(secret);
             InstallKeyOutcome::Ready {
                 installed_now,
                 source: match source {
@@ -300,7 +403,7 @@ pub fn install_at_rest_key() -> InstallKeyOutcome {
         InstallKeyResolution::RefusedNonDurableKeyring => {
             // Fail loud, not silent: new credential writes refuse the
             // public-constant derivation until a durable keyring works.
-            kasirmu_crypto::require_confidential_at_rest_writes();
+            require_confidential();
             InstallKeyOutcome::RefusedNonDurableKeyring
         }
     }
@@ -316,9 +419,7 @@ pub fn install_at_rest_key() -> InstallKeyOutcome {
 ///
 /// A malformed entry in either slot is an error, not a `None`: the parked key may
 /// be the only thing that reads rows the sweep has not reached.
-fn resolve_at_rest_keys(
-    keyring: &dyn Keyring,
-) -> Result<(InstallKeyResolution, Option<[u8; 32]>), String> {
+fn resolve_at_rest_keys(keyring: &dyn Keyring) -> InstallKeyResolutionPair {
     let current =
         kasirmu_security::install_key::resolve_install_key(keyring).map_err(|e| e.to_string())?;
     let previous = kasirmu_security::install_key::resolve_previous_install_key(keyring)

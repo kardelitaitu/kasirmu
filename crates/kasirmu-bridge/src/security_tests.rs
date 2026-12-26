@@ -786,3 +786,307 @@ fn resolve_at_rest_keys_absent_on_a_non_durable_store_refuses_with_nothing_parke
         "the error must name the entry, got: {err}"
     );
 }
+
+// ── Slice 21a: the doors behind the platform keyring ────────────────
+//
+// The refusal legs above pin gate order, but the passing legs and the
+// boot install outcome could not run in a test at all: a passing gate
+// reached the platform keychain (which blocks in an unsigned macOS
+// test binary), rotating a real key from a test is never acceptable,
+// and `install_at_rest_key` writes process-global OnceLock slots.
+// The seams injected for this slice (`*_with`, `default_keyring_from`,
+// `join_install_worker`, `install_at_rest_key_from`) keep every one
+// of those effects fake while the door logic itself runs for real.
+
+#[test]
+fn s21a_default_keyring_from_maps_unavailable_with_the_shell_text() {
+    // No keychain at all is the caller's Internal, with the exact
+    // prefix the shell produced — not a bare SecurityError rendering.
+    match default_keyring_from(Err(kasirmu_security::SecurityError::KeyUnavailable(
+        "no secret service".into(),
+    ))) {
+        Err(BridgeError::Internal(message)) => {
+            assert_eq!(
+                message,
+                "keyring unavailable: key unavailable: no secret service"
+            );
+        }
+        Err(other) => panic!("expected the unavailable Internal, got {other:?}"),
+        Ok(_) => panic!("an unavailable keyring must not build"),
+    }
+
+    // A built keyring passes through untouched.
+    let built = default_keyring_from(Ok(
+        Box::new(kasirmu_security::InMemoryKeyring::new()) as Box<dyn Keyring>
+    ))
+    .expect("a built keyring passes through");
+    assert!(!built.is_durable());
+}
+
+#[tokio::test]
+async fn s21a_key_rotation_doors_run_on_an_injected_keyring() {
+    // Status door: a fresh in-memory store reports no key, through
+    // the thread-isolated pipeline the real door uses.
+    let status = get_key_rotation_info_with(|| {
+        Ok(Box::new(kasirmu_security::InMemoryKeyring::new()) as Box<dyn Keyring>)
+    })
+    .await
+    .expect("status door runs on the fake");
+    assert!(!status.has_key);
+    assert!(status.created_at.is_none());
+    assert!(status.age_days.is_none());
+
+    // Rotate door: the fake is rotated, and the returned metadata is
+    // the encryption key's — the real key is never touched.
+    let info = rotate_encryption_key_with(|| {
+        Ok(Box::new(kasirmu_security::InMemoryKeyring::new()) as Box<dyn Keyring>)
+    })
+    .await
+    .expect("rotate door runs on the fake");
+    assert_eq!(info.key_name, ENCRYPTION_KEY_NAME);
+    assert_eq!(info.key_bytes, 32);
+    assert!(!info.created_at.is_empty());
+
+    // A builder failure is the door's error verbatim on BOTH doors:
+    // neither invents a status nor a rotation when no store exists.
+    for message in [
+        match get_key_rotation_info_with(|| {
+            Err(BridgeError::Internal("keyring unavailable: gone".into()))
+        })
+        .await
+        {
+            Err(BridgeError::Internal(message)) => message,
+            other => panic!("expected the builder failure verbatim, got {other:?}"),
+        },
+        match rotate_encryption_key_with(|| {
+            Err(BridgeError::Internal("keyring unavailable: gone".into()))
+        })
+        .await
+        {
+            Err(BridgeError::Internal(message)) => message,
+            other => panic!("expected the builder failure verbatim, got {other:?}"),
+        },
+    ] {
+        assert_eq!(message, "keyring unavailable: gone");
+    }
+}
+
+#[tokio::test]
+async fn s21a_scoped_doors_pass_the_wildcard_and_never_run_the_door_on_refusal() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    // The owner wildcard is the one preset carrying security:manage:
+    // both doors run and their results pass through verbatim.
+    let tb = security_bridge("user-owner", "role-owner", true);
+    let ctx = tb.ctx();
+    let ran = Arc::new(AtomicBool::new(false));
+    let ran_in_door = Arc::clone(&ran);
+    let status = get_key_rotation_info_scoped_with(&ctx, "tok", async move {
+        ran_in_door.store(true, Ordering::SeqCst);
+        Ok(KeyRotationStatus {
+            has_key: true,
+            created_at: Some("2026-07-31T00:00:00+00:00".into()),
+            age_days: Some(3),
+        })
+    })
+    .await
+    .expect("the wildcard passes the status gate");
+    assert!(ran.load(Ordering::SeqCst), "a passing gate runs the door");
+    assert!(status.has_key);
+    assert_eq!(status.age_days, Some(3));
+
+    let ran = Arc::new(AtomicBool::new(false));
+    let ran_in_door = Arc::clone(&ran);
+    let info = rotate_encryption_key_scoped_with(&ctx, "tok", async move {
+        ran_in_door.store(true, Ordering::SeqCst);
+        Ok(kasirmu_security::RotationInfo {
+            key_name: ENCRYPTION_KEY_NAME.to_owned(),
+            created_at: "2026-07-31T00:00:00+00:00".into(),
+            key_bytes: 32,
+        })
+    })
+    .await
+    .expect("the wildcard passes the rotate gate");
+    assert!(ran.load(Ordering::SeqCst), "a passing gate runs the door");
+    assert_eq!(info.key_name, ENCRYPTION_KEY_NAME);
+
+    // Refusals must not even POLL the door future: an admin session
+    // and a bogus token both die at the gates, with the door unrun.
+    // (Polling is the only way the real door could reach the
+    // keychain, so this is the gate-order guarantee itself.)
+    let tb = security_bridge("user-actor", "role-admin", true);
+    let ctx = tb.ctx();
+    for token in ["tok", "bogus-token"] {
+        let ran = Arc::new(AtomicBool::new(false));
+        let ran_in_door = Arc::clone(&ran);
+        let result = get_key_rotation_info_scoped_with(&ctx, token, async move {
+            ran_in_door.store(true, Ordering::SeqCst);
+            Ok(KeyRotationStatus {
+                has_key: false,
+                created_at: None,
+                age_days: None,
+            })
+        })
+        .await;
+        assert!(result.is_err(), "token {token:?} must refuse");
+        assert!(
+            !ran.load(Ordering::SeqCst),
+            "a refused status door must never run (token {token:?})"
+        );
+
+        let ran = Arc::new(AtomicBool::new(false));
+        let ran_in_door = Arc::clone(&ran);
+        let result = rotate_encryption_key_scoped_with(&ctx, token, async move {
+            ran_in_door.store(true, Ordering::SeqCst);
+            Ok(kasirmu_security::RotationInfo {
+                key_name: ENCRYPTION_KEY_NAME.to_owned(),
+                created_at: "2026-07-31T00:00:00+00:00".into(),
+                key_bytes: 32,
+            })
+        })
+        .await;
+        assert!(result.is_err(), "token {token:?} must refuse");
+        assert!(
+            !ran.load(Ordering::SeqCst),
+            "a refused rotate door must never run (token {token:?})"
+        );
+    }
+}
+
+/// Drive `install_at_rest_key_from` with recording setters and return
+/// the outcome plus the exact call sequence, secrets included as
+/// their first byte so a swapped current/previous is visible.
+fn s21a_install_from(
+    resolved: Result<(InstallKeyResolution, Option<[u8; 32]>), String>,
+    current_installs_now: bool,
+) -> (InstallKeyOutcome, Vec<String>) {
+    let log = std::cell::RefCell::new(Vec::new());
+    let outcome = install_at_rest_key_from(
+        resolved,
+        |secret| {
+            log.borrow_mut().push(format!("current:{:02x}", secret[0]));
+            current_installs_now
+        },
+        |secret| {
+            log.borrow_mut().push(format!("previous:{:02x}", secret[0]));
+            true
+        },
+        || log.borrow_mut().push("require-confidential".to_owned()),
+    );
+    (outcome, log.into_inner())
+}
+
+#[test]
+fn s21a_install_outcome_unavailable_and_refused_fail_loud() {
+    // An unreadable keychain is Unavailable with its reason, arms
+    // the confidential-writes requirement, and installs nothing:
+    // new writes must refuse the public-constant derivation rather
+    // than silently downgrade (the fail-loud half of H3).
+    let (outcome, log) = s21a_install_from(Err("keychain locked".into()), true);
+    assert_eq!(
+        outcome,
+        InstallKeyOutcome::Unavailable("keychain locked".into())
+    );
+    assert_eq!(log, vec!["require-confidential".to_owned()]);
+
+    // The non-durable refusal is the same fail-loud shape, with its
+    // own outcome so an operator can tell the two apart.
+    let (outcome, log) = s21a_install_from(
+        Ok((InstallKeyResolution::RefusedNonDurableKeyring, None)),
+        true,
+    );
+    assert_eq!(outcome, InstallKeyOutcome::RefusedNonDurableKeyring);
+    assert_eq!(log, vec!["require-confidential".to_owned()]);
+}
+
+#[test]
+fn s21a_install_outcome_ready_installs_parked_key_first() {
+    use kasirmu_security::install_key::InstallKeySource as SecSource;
+
+    // Rotation in flight: the parked outgoing key installs BEFORE
+    // the current one, so both slots are populated before any
+    // decrypt runs; the source mapping and installed_now pass
+    // through exactly.
+    let (outcome, log) = s21a_install_from(
+        Ok((
+            InstallKeyResolution::Ready {
+                secret: [0x0Au8; 32],
+                source: SecSource::Loaded,
+            },
+            Some([0x0Bu8; 32]),
+        )),
+        true,
+    );
+    assert_eq!(
+        outcome,
+        InstallKeyOutcome::Ready {
+            installed_now: true,
+            source: InstallKeySource::Loaded,
+        }
+    );
+    assert_eq!(
+        log,
+        vec!["previous:0b".to_owned(), "current:0a".to_owned()],
+        "the parked key must land before the current key"
+    );
+
+    // Generated, nothing parked, and another boot path already
+    // installed it: installed_now=false is reported, not an error,
+    // and the confidential requirement is NOT armed on a ready key.
+    let (outcome, log) = s21a_install_from(
+        Ok((
+            InstallKeyResolution::Ready {
+                secret: [0x0Cu8; 32],
+                source: SecSource::Generated,
+            },
+            None,
+        )),
+        false,
+    );
+    assert_eq!(
+        outcome,
+        InstallKeyOutcome::Ready {
+            installed_now: false,
+            source: InstallKeySource::Generated,
+        }
+    );
+    assert_eq!(log, vec!["current:0c".to_owned()]);
+}
+
+#[test]
+fn s21a_join_install_worker_maps_a_panic_to_unavailable() {
+    // A panicked keychain worker is a reason string for the
+    // Unavailable outcome, never a boot failure. (The panic line on
+    // stderr is this fake's.)
+    let worker = std::thread::spawn(
+        || -> Result<(InstallKeyResolution, Option<[u8; 32]>), String> {
+            panic!("scripted keychain panic")
+        },
+    );
+    assert_eq!(
+        join_install_worker(worker).err().as_deref(),
+        Some("the keychain worker thread panicked")
+    );
+
+    // Ok and Err results cross the join unchanged.
+    let worker = std::thread::spawn(|| {
+        Ok((
+            InstallKeyResolution::RefusedNonDurableKeyring,
+            None::<[u8; 32]>,
+        ))
+    });
+    assert!(matches!(
+        join_install_worker(worker),
+        Ok((InstallKeyResolution::RefusedNonDurableKeyring, None))
+    ));
+    let worker = std::thread::spawn(
+        || -> Result<(InstallKeyResolution, Option<[u8; 32]>), String> {
+            Err("keychain gone".into())
+        },
+    );
+    assert_eq!(
+        join_install_worker(worker).err().as_deref(),
+        Some("keychain gone")
+    );
+}

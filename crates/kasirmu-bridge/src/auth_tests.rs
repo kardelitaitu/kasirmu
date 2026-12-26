@@ -927,9 +927,12 @@ async fn create_session_allows_a_canceled_tenant() {
 #[tokio::test]
 async fn create_session_outside_pre_expiry_window_operates_locally() {
     // ADR #58 §2.3: Outside the 3-day window, a paid tenant operates locally on its
-    // stored signature without requiring an online check.
+    // stored signature without requiring an online check. The tier is
+    // PAID on purpose: on the seeded Free row this case never evaluated
+    // the window at all (slice 21a).
     let conn = crate::testing::temp_conn();
     seed_owner(&conn);
+    set_tier(&conn, "premium");
     // 30 days in the future (well outside the 3-day window)
     let future_expiry = (chrono::Utc::now() + chrono::Duration::days(30)).to_rfc3339();
     conn.execute(
@@ -954,18 +957,32 @@ async fn create_session_outside_pre_expiry_window_operates_locally() {
     )
     .await;
 
+    if !seeded_row_reaches_a_paid_tier() {
+        assert_refused_by_the_seeded_row(&app, res, "premium").await;
+        return;
+    }
     assert!(
         res.is_ok(),
         "session creation succeeds locally outside the 3-day window"
+    );
+    // The check never ran: check_license_status persists a hardware
+    // fingerprint before it can fail, and none was written.
+    let db = app.ctx().lock_global().await;
+    assert_eq!(
+        Settings::get(&db, platform_core::settings::keys::HARDWARE_FINGERPRINT).unwrap(),
+        None,
+        "outside the window no online check may run"
     );
 }
 
 #[tokio::test]
 async fn create_session_inside_pre_expiry_window_fails_open_on_transport_failure() {
     // ADR #58 §2.3 / §2.4: Inside the 3-day window, a check is triggered, but transport failure
-    // fails open so offline merchants can still open sessions.
+    // fails open so offline merchants can still open sessions. Paid
+    // tier on purpose, as above: Free never enters the window.
     let conn = crate::testing::temp_conn();
     seed_owner(&conn);
+    set_tier(&conn, "premium");
     // 1 day in the future (inside the 3-day window)
     let near_expiry = (chrono::Utc::now() + chrono::Duration::days(1)).to_rfc3339();
     conn.execute(
@@ -990,9 +1007,24 @@ async fn create_session_inside_pre_expiry_window_fails_open_on_transport_failure
     )
     .await;
 
+    if !seeded_row_reaches_a_paid_tier() {
+        assert_refused_by_the_seeded_row(&app, res, "premium").await;
+        return;
+    }
     assert!(
         res.is_ok(),
         "session creation fails open within the 3-day window when server is unreachable"
+    );
+    // The check DID run (and failed open — no licence is activated in
+    // the harness): it persists the hardware fingerprint before the
+    // transport leg, which is the observable that separates "window
+    // entered" from "window skipped and minted anyway".
+    let db = app.ctx().lock_global().await;
+    let fingerprint =
+        Settings::get(&db, platform_core::settings::keys::HARDWARE_FINGERPRINT).unwrap();
+    assert!(
+        fingerprint.is_some_and(|fp| !fp.is_empty()),
+        "inside the window the status check must have run"
     );
 }
 
@@ -4415,4 +4447,487 @@ async fn s20a_refresh_picker_ticket_ghost_user_is_invalid_session() {
         Some("user-owner"),
         "the control refresh stays bound to the session user"
     );
+}
+
+// ── Slice 21a: auth doors behind unreachable arms ───────────────────
+//
+// The uncovered remainder of auth.rs was concentrated in arms a door
+// test cannot reach: a pre-epoch clock, a session-token collision, a
+// verifier library failure, the pre-expiry window's unreadable-ledger
+// and successful-refresh legs (validate_clock_rollback refuses first
+// at the door; a successful check needs a licence server), and the
+// non-fatal seed failures inside create_session. Each seam below
+// injects exactly that one unreachable input; everything else runs
+// the real door.
+
+#[test]
+fn s21a_clock_refusal_arms_never_default() {
+    // A readable clock passes through in whole seconds.
+    assert_eq!(
+        unix_secs_from(Ok(std::time::Duration::from_secs(42))),
+        Some(42)
+    );
+    // A pre-epoch clock refuses: None, never 0 — 0 is the value that
+    // would make every expired picker ticket verify.
+    let before_epoch = UNIX_EPOCH
+        .checked_sub(std::time::Duration::from_secs(1))
+        .expect("one second before the epoch is representable");
+    assert_eq!(
+        unix_secs_from(before_epoch.duration_since(UNIX_EPOCH)),
+        None
+    );
+    // A duration beyond i64 seconds refuses instead of wrapping into
+    // a negative (already-expired, or worse, far-future) timestamp.
+    assert_eq!(
+        unix_secs_from(Ok(std::time::Duration::from_secs(u64::MAX))),
+        None
+    );
+
+    // The door-facing refusal: the caller's exact text as Internal,
+    // and a readable reading passes through untouched.
+    assert_eq!(now_or_refuse_from(Some(7), "refused").unwrap(), 7);
+    match now_or_refuse_from(None, "refused") {
+        Err(BridgeError::Internal(message)) => assert_eq!(message, "refused"),
+        other => panic!("expected the clock refusal as Internal, got {other:?}"),
+    }
+    assert!(
+        now_unix_secs().is_some_and(|now| now > 1_700_000_000),
+        "the real clock reads as a current Unix second"
+    );
+}
+
+#[test]
+fn s21a_insert_session_token_collision_overwrites_the_old_context() {
+    // A minted token collides only with astronomical improbability,
+    // but the arm's behaviour is pinned: the new context replaces
+    // the old under the same token, the map does not grow, and the
+    // returned token is the colliding one.
+    let app = test_app(crate::testing::temp_conn());
+    let first = insert_session_with_token(
+        &app.ctx(),
+        "tok-collide".into(),
+        "user-owner",
+        "role-owner",
+        "terminal-1",
+        "default",
+        "instance-1",
+        "store-pos",
+        1_000,
+        None,
+    )
+    .unwrap();
+    let second = insert_session_with_token(
+        &app.ctx(),
+        "tok-collide".into(),
+        "user-other",
+        "role-staff",
+        "terminal-2",
+        "default",
+        "instance-2",
+        "restaurant-pos",
+        2_000,
+        Some(9_999),
+    )
+    .unwrap();
+    assert_eq!(first, "tok-collide");
+    assert_eq!(second, "tok-collide");
+    let sessions = app.sessions();
+    let map = sessions.read().unwrap();
+    assert_eq!(map.len(), 1, "a collision overwrites, never duplicates");
+    let context = map.get("tok-collide").expect("the token resolves");
+    assert_eq!(context.user_id, "user-other");
+    assert_eq!(context.role_id, "role-staff");
+    assert_eq!(context.terminal_id, "terminal-2");
+    assert_eq!(context.created_at, 2_000);
+    assert_eq!(context.expires_at, Some(9_999));
+}
+
+/// A verifier whose library call always fails — the arm the real
+/// argon2 verifier retains for a library fault (a malformed stored
+/// hash fails closed as `Ok(false)` one layer down, so this Err is
+/// otherwise unreachable from a door test).
+struct FailingVerifier;
+
+impl PinVerifier for FailingVerifier {
+    fn verify(&self, _pin: &str, _phc_hash: &str) -> Result<bool, BridgeError> {
+        Err(BridgeError::Internal("verifier boom".into()))
+    }
+}
+
+#[tokio::test]
+async fn s21a_staff_login_verifier_failure_is_internal_on_every_arm() {
+    // Unknown, deactivated and known accounts all propagate the
+    // verifier failure as the same Internal — a library fault must
+    // not become a cheaper, distinguishable channel on the arms
+    // that pay the dummy verification, and no audit row is written
+    // for a login that never reached a verdict.
+    for (username, deactivate) in [("ghost", false), ("owner", true), ("owner", false)] {
+        let app = login_app(Some("premium"));
+        if deactivate {
+            let db = app.ctx().lock_global().await;
+            Store::new(&db)
+                .update_user("user-owner", "owner", "Owner", "role-owner", false)
+                .unwrap();
+        }
+        let err = staff_login_with(
+            &app.ctx(),
+            &slice12b_login_args(username, "1234"),
+            &FailingVerifier,
+        )
+        .await
+        .expect_err("a verifier failure must refuse the login");
+        match err {
+            BridgeError::Internal(message) => assert_eq!(message, "verifier boom"),
+            other => panic!("{username} deactivate={deactivate}: got {other:?}"),
+        }
+        assert!(
+            audit_rows(&app).await.is_empty(),
+            "{username} deactivate={deactivate}: no verdict, no audit row"
+        );
+    }
+}
+
+/// An RFC3339 expiry `days` from now (negative: in the past).
+fn s21a_expiry(days: i64) -> String {
+    (chrono::Utc::now() + chrono::Duration::days(days)).to_rfc3339()
+}
+
+/// A paid-tenant app plus its loaded subscription row, for driving
+/// the pre-expiry seam directly.
+async fn s21a_paid_app(expires_at: Option<String>) -> (TestBridge, TenantSubscription) {
+    let conn = crate::testing::temp_conn();
+    seed_owner(&conn);
+    set_tier(&conn, "premium");
+    conn.execute(
+        "UPDATE tenant_subscription SET expires_at = ?1 WHERE tenant_id = 'default'",
+        [expires_at],
+    )
+    .unwrap();
+    let app = test_app(conn);
+    let sub = {
+        let db = app.ctx().lock_global().await;
+        TenantSubscription::load(&db, "default")
+            .unwrap()
+            .expect("the seeded subscription row exists")
+    };
+    (app, sub)
+}
+
+/// A boxed status-check future for the pre-expiry seam.
+type S21aCheckFuture =
+    std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), BridgeError>> + Send>>;
+
+/// A status-check future that records whether it was ever polled.
+fn s21a_check(
+    result: Result<(), BridgeError>,
+) -> (
+    std::sync::Arc<std::sync::atomic::AtomicBool>,
+    S21aCheckFuture,
+) {
+    let ran = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let ran_in_check = std::sync::Arc::clone(&ran);
+    let future = Box::pin(async move {
+        ran_in_check.store(true, Ordering::SeqCst);
+        result
+    });
+    (ran, future)
+}
+
+#[tokio::test]
+async fn s21a_pre_expiry_no_check_cases_never_poll_the_check() {
+    // Free, perpetual, unparseable-expiry, outside-window and
+    // already-expired paid rows owe no online check: the future is
+    // dropped unpolled and the stored row stands.
+    let (app, base) = s21a_paid_app(Some(s21a_expiry(1))).await;
+    let mut cases: Vec<TenantSubscription> = Vec::new();
+    let mut free = base.clone();
+    free.tier = kasirmu_core::subscription::SubscriptionTier::Free;
+    cases.push(free);
+    let mut perpetual = base.clone();
+    perpetual.expires_at = None;
+    cases.push(perpetual);
+    let mut unparseable = base.clone();
+    unparseable.expires_at = Some("not-a-date".into());
+    cases.push(unparseable);
+    let mut outside = base.clone();
+    outside.expires_at = Some(s21a_expiry(30));
+    cases.push(outside);
+    let mut expired = base.clone();
+    expired.expires_at = Some(s21a_expiry(-1));
+    cases.push(expired);
+
+    for mut sub in cases {
+        let before = sub.status.clone();
+        let (ran, check) = s21a_check(Ok(()));
+        refresh_subscription_in_pre_expiry_window(&app.ctx(), &mut sub, check).await;
+        assert!(
+            !ran.load(Ordering::SeqCst),
+            "tier {:?} expiry {:?} owes no check",
+            sub.tier,
+            sub.expires_at
+        );
+        assert_eq!(sub.status, before, "the stored row stands");
+    }
+}
+
+#[tokio::test]
+async fn s21a_pre_expiry_unreadable_ledger_skips_the_window() {
+    // The MSL-32 arm: an unreadable ledger is NOT answered with the
+    // wall clock. Both shapes — an unparseable ledger timestamp and
+    // a failed ledger read — skip the window, so the check never
+    // runs even though wall-clock now is inside it. (Substituting
+    // Utc::now() here would poll the check and turn this red.)
+    // Through the door this is unreachable: validate_clock_rollback
+    // refuses on the same ledger first.
+    for poison in ["garbage-ledger", "dropped-sales"] {
+        let (app, mut sub) = s21a_paid_app(Some(s21a_expiry(1))).await;
+        {
+            let db = app.ctx().lock_global().await;
+            if poison == "garbage-ledger" {
+                db.execute(
+                    "INSERT INTO audit_log (id, user_id, action, target_type, target_id, details, outcome, created_at)
+                     VALUES ('aud-poison', 'user-owner', 'login', 'user', 'user-owner', '{}', 'success', 'zzzz-not-a-timestamp')",
+                    [],
+                )
+                .unwrap();
+            } else {
+                db.execute_batch("PRAGMA foreign_keys = OFF; DROP TABLE sales;")
+                    .unwrap();
+            }
+        }
+        let before = sub.status.clone();
+        let (ran, check) = s21a_check(Ok(()));
+        refresh_subscription_in_pre_expiry_window(&app.ctx(), &mut sub, check).await;
+        assert!(
+            !ran.load(Ordering::SeqCst),
+            "{poison}: an unreadable ledger must skip the window, not read the wall clock"
+        );
+        assert_eq!(sub.status, before);
+    }
+}
+
+#[tokio::test]
+async fn s21a_pre_expiry_check_failure_keeps_the_stored_row() {
+    // Inside the window the check runs; its failure fails open into
+    // grace (§2.4) — the stored row is kept exactly as loaded.
+    let (app, mut sub) = s21a_paid_app(Some(s21a_expiry(1))).await;
+    let before = sub.status.clone();
+    let (ran, check) = s21a_check(Err(BridgeError::Internal("transport down".into())));
+    refresh_subscription_in_pre_expiry_window(&app.ctx(), &mut sub, check).await;
+    assert!(
+        ran.load(Ordering::SeqCst),
+        "inside the window the check runs"
+    );
+    assert_eq!(sub.status, before, "a failed check keeps the stored row");
+}
+
+#[tokio::test]
+async fn s21a_pre_expiry_successful_check_adopts_a_verified_fresh_row() {
+    // The refresh verdict lands through the reload: a row the check
+    // rewrote as revoked is adopted, so the caller's revocation
+    // refusal (outside the window) can act on it in the same mint.
+    let (app, mut sub) = s21a_paid_app(Some(s21a_expiry(1))).await;
+    let before = sub.status.clone();
+    {
+        let db = app.ctx().lock_global().await;
+        set_subscription_status(&db, "revoked");
+    }
+    let (ran, check) = s21a_check(Ok(()));
+    refresh_subscription_in_pre_expiry_window(&app.ctx(), &mut sub, check).await;
+    assert!(ran.load(Ordering::SeqCst));
+    if seeded_row_reaches_a_paid_tier() {
+        assert_eq!(
+            sub.status, "revoked",
+            "a verified fresh row replaces the stored one"
+        );
+        assert_eq!(
+            sub.lifecycle_state(),
+            kasirmu_core::subscription::SubscriptionLifecycleState::Revoked
+        );
+    } else {
+        // Release: the sentinel-signed paid row cannot verify, so
+        // the reload is refused and the stored row stands — the
+        // same fail-closed fork the door fixtures pin.
+        assert_eq!(sub.status, before);
+    }
+}
+
+#[tokio::test]
+async fn s21a_pre_expiry_successful_check_rejects_unverifiable_or_missing_fresh_row() {
+    // A successful transport leg does not make the reloaded row
+    // trustworthy: a tampered signature, or a row that vanished
+    // under the check, leaves the stored subscription in place.
+    for poison in ["tampered-signature", "deleted-row"] {
+        let (app, mut sub) = s21a_paid_app(Some(s21a_expiry(1))).await;
+        let before = sub.status.clone();
+        {
+            let db = app.ctx().lock_global().await;
+            if poison == "tampered-signature" {
+                db.execute(
+                    "UPDATE tenant_subscription SET signature = 'tampered', status = 'revoked'
+                     WHERE tenant_id = 'default'",
+                    [],
+                )
+                .unwrap();
+            } else {
+                db.execute("DELETE FROM tenant_subscription", []).unwrap();
+            }
+        }
+        let (ran, check) = s21a_check(Ok(()));
+        refresh_subscription_in_pre_expiry_window(&app.ctx(), &mut sub, check).await;
+        assert!(ran.load(Ordering::SeqCst), "{poison}: the check ran");
+        assert_eq!(
+            sub.status, before,
+            "{poison}: an unverifiable fresh row must not replace the stored one"
+        );
+    }
+}
+
+/// Break one store-DB table by renaming it away, the way a damaged
+/// store file presents to the seeders: every query against it fails.
+fn s21a_break_store_table(app: &TestBridge, table: &str) {
+    let ctx = app.ctx();
+    let store_conn = ctx
+        .db_manager
+        .open_store("default")
+        .expect("store db opens");
+    let guard = store_conn.lock().expect("store db lock");
+    guard
+        .execute_batch(&format!(
+            "PRAGMA foreign_keys = OFF; ALTER TABLE {table} RENAME TO {table}_s21a_broken;"
+        ))
+        .unwrap_or_else(|e| panic!("breaking store table {table}: {e}"));
+}
+
+#[tokio::test]
+async fn s21a_create_session_seed_failures_are_non_fatal() {
+    // Each starter seed (catalog, tax, currency, location) is a
+    // convenience copy: its failure is logged and the session still
+    // mints. Breaking the store table each seed reads first drives
+    // its Err arm through the real door; making any seed fatal
+    // turns the corresponding case red.
+    // Catalog: the store products count fails.
+    let conn = crate::testing::temp_conn();
+    seed_owner(&conn);
+    let app = test_app(conn);
+    s21a_break_store_table(&app, "products");
+    create_session(&app.ctx(), &slice12b_create_args())
+        .await
+        .expect("a failed catalog seed must not cost the session");
+    assert_eq!(app.sessions().read().unwrap().len(), 1);
+
+    // Tax: a local provisioning row makes the seed run, and the
+    // store tax_rates count fails.
+    let conn = crate::testing::temp_conn();
+    seed_owner(&conn);
+    Store::new(&conn)
+        .provision_terminal(&kasirmu_core::db::provisioning::ProvisioningRecord {
+            terminal_id: "terminal-1".into(),
+            tenant_id: None,
+            location_id: None,
+            owner_user_id: None,
+            device_id: None,
+            mode: kasirmu_core::db::provisioning::ProvisioningMode::Local,
+            home_region: "global".into(),
+            provisioned_at: "2026-12-10T00:00:00.000Z".into(),
+        })
+        .unwrap();
+    let app = test_app(conn);
+    s21a_break_store_table(&app, "tax_rates");
+    create_session(&app.ctx(), &slice12b_create_args())
+        .await
+        .expect("a failed tax seed must not cost the session");
+    assert_eq!(app.sessions().read().unwrap().len(), 1);
+
+    // Currency: the wizard currency exists globally, and the store
+    // settings read fails.
+    let conn = crate::testing::temp_conn();
+    seed_owner(&conn);
+    kasirmu_core::Settings::set_default_currency(&conn, "SGD").unwrap();
+    let app = test_app(conn);
+    s21a_break_store_table(&app, "settings");
+    create_session(&app.ctx(), &slice12b_create_args())
+        .await
+        .expect("a failed currency seed must not cost the session");
+    assert_eq!(app.sessions().read().unwrap().len(), 1);
+
+    // Location: a linked provisioning row bound to the wizard
+    // location makes the seed run (tax stays snapshot-owned), and
+    // the store locations count fails.
+    let conn = crate::testing::temp_conn();
+    seed_owner(&conn);
+    conn.execute(
+        "INSERT INTO locations (id, name, currency, timezone, is_primary, tenant_id)
+         VALUES ('wizard-loc', 'Toko Utama', 'IDR', 'Asia/Jakarta', 0, 'default')",
+        [],
+    )
+    .unwrap();
+    Store::new(&conn)
+        .provision_terminal(&kasirmu_core::db::provisioning::ProvisioningRecord {
+            terminal_id: "terminal-1".into(),
+            tenant_id: Some("tenant-1".into()),
+            location_id: Some("wizard-loc".into()),
+            owner_user_id: None,
+            mode: kasirmu_core::db::provisioning::ProvisioningMode::Linked,
+            device_id: Some("dev-1".into()),
+            home_region: "global".into(),
+            provisioned_at: "2026-12-10T00:00:00.000Z".into(),
+        })
+        .unwrap();
+    let app = test_app(conn);
+    s21a_break_store_table(&app, "locations");
+    create_session(&app.ctx(), &slice12b_create_args())
+        .await
+        .expect("a failed location seed must not cost the session");
+    assert_eq!(app.sessions().read().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn s21a_create_session_replication_failure_and_poisoned_store_lock_refuse() {
+    // Unlike the seeds, session-user replication IS the authorization
+    // invariant: a store DB that cannot take the user row refuses
+    // the mint as Internal, and no session is created.
+    let conn = crate::testing::temp_conn();
+    seed_owner(&conn);
+    let app = test_app(conn);
+    s21a_break_store_table(&app, "users");
+    let err = create_session(&app.ctx(), &slice12b_create_args())
+        .await
+        .expect_err("a store that cannot replicate the user must refuse");
+    match err {
+        BridgeError::Internal(message) => assert!(
+            message.contains("replicating session user"),
+            "got: {message}"
+        ),
+        other => panic!("expected the replication Internal, got {other:?}"),
+    }
+    assert_eq!(app.sessions().read().unwrap().len(), 0);
+
+    // A poisoned store-DB lock is likewise an Internal refusal with
+    // its exact text, never a panic across the IPC boundary. (The
+    // panic line on stderr is the poisoner's.)
+    let conn = crate::testing::temp_conn();
+    seed_owner(&conn);
+    let app = test_app(conn);
+    let store_conn = app
+        .ctx()
+        .db_manager
+        .open_store("default")
+        .expect("store db opens");
+    let poisoner_conn = std::sync::Arc::clone(&store_conn);
+    let poisoner = std::thread::spawn(move || {
+        let _guard = poisoner_conn.lock().expect("store db lock");
+        panic!("scripted store lock poison");
+    });
+    assert!(poisoner.join().is_err(), "the poisoner must panic");
+    let err = create_session(&app.ctx(), &slice12b_create_args())
+        .await
+        .expect_err("a poisoned store lock must refuse");
+    match err {
+        BridgeError::Internal(message) => {
+            assert!(message.contains("store db lock poisoned"), "got: {message}")
+        }
+        other => panic!("expected the poisoned-lock Internal, got {other:?}"),
+    }
+    assert_eq!(app.sessions().read().unwrap().len(), 0);
 }
