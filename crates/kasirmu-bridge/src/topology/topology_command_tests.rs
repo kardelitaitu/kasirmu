@@ -2652,3 +2652,282 @@ async fn s22b_apply_into_the_session_store_itself_commits() {
         .unwrap();
     assert_eq!(audit_count, 1, "the audit record lands in the same store");
 }
+
+// ── Slice 23b: warehouse-capacity door, corrupt template, ─────────
+// ── save-phase lock fault compensation ────────────────────────────
+
+#[tokio::test]
+async fn s23b_apply_warehouse_capacity_refused_at_the_door_until_dismissed() {
+    // validate_warehouse_capacity had unit pins only; the Apply door
+    // must actually call it (after the quota gate, before the journal)
+    // and must pass the caller's resolved issue keys through, or a
+    // direct IPC caller routes around the capacity invariant and a
+    // merchant who dismissed the prompt can never deploy. Premium is
+    // the tier where both gates are live: quota is unlimited there,
+    // capacity routing is enforced.
+    let bridge = crate::testing::TestBridge::new();
+    let writer = slice8_writer(&bridge).await;
+    let ctx = bridge.ctx();
+    {
+        let conn = ctx.db.lock().await;
+        conn.execute(
+            "UPDATE tenant_subscription
+             SET tier_key = 'premium', status = 'active',
+                 expires_at = '2099-01-01T00:00:00Z'
+             WHERE tenant_id = 'default'",
+            [],
+        )
+        .unwrap();
+    }
+    let nodes = vec![
+        slice8_branch_node("default"),
+        serde_json::json!({
+            "id": "wh-1", "type": "warehouse", "name": "Warehouse",
+            "x": 1.0, "y": 0.0,
+            "metadata": { "stock": 5, "capacity": 10 },
+        }),
+    ];
+    let wires = vec![serde_json::json!({
+        "id": "wire-wh-scope",
+        "from_node_id": "branch-1",
+        "to_node_id": "wh-1",
+        "direction": "one-way",
+        "from_port_id": "location-out",
+        "to_port_id": "location-in",
+        "relationship_type": "location",
+    })];
+    let apply = |request_id: &'static str, resolved: Option<Vec<String>>| {
+        let nodes = nodes.clone();
+        let wires = wires.clone();
+        let writer = writer.clone();
+        let ctx = bridge.ctx();
+        async move {
+            apply_topology_diff(
+                &ctx,
+                writer,
+                vec![],
+                vec![],
+                vec![],
+                nodes,
+                wires,
+                None,
+                0,
+                request_id.into(),
+                resolved,
+                None,
+            )
+            .await
+        }
+    };
+
+    // Room in the warehouse but no operational stock route and no
+    // dismissal: refused at the capacity gate, nothing journalled.
+    let err = apply("s23b-capacity", None).await.unwrap_err();
+    assert!(slice19c_recovery_journal(&ctx).await.is_none());
+    assert!(
+        load_topology(&ctx, writer.clone(), None)
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    let issue_key = "node:wh-1:topology-validation-warehouse-missing-stock-routing".to_owned();
+    if crate::testing::seeded_row_reaches_a_paid_tier() {
+        assert!(
+            matches!(err, BridgeError::TopologyValidation { ref code, .. }
+                if code == "warehouse-missing-stock-routing"),
+            "got {err:?}"
+        );
+        // The same diagram with the prompt explicitly dismissed
+        // deploys: the resolved keys reach the capacity gate.
+        let applied = apply("s23b-capacity-dismissed", Some(vec![issue_key]))
+            .await
+            .unwrap();
+        assert_eq!(applied.revision, 1);
+        let loaded = load_topology(&ctx, writer, None)
+            .await
+            .unwrap()
+            .expect("the dismissed diagram committed");
+        assert_eq!(loaded["revision"], 1);
+    } else {
+        // Release: the sentinel-stamped Premium row cannot verify, so
+        // entitlement refuses before either warehouse gate — and a
+        // dismissal key must not talk it past that refusal.
+        assert!(
+            !matches!(err, BridgeError::TopologyValidation { ref code, .. }
+                if code == "warehouse-missing-stock-routing"),
+            "an unverifiable row must not reach the capacity gate: {err:?}"
+        );
+        assert!(
+            apply("s23b-capacity-dismissed", Some(vec![issue_key]))
+                .await
+                .is_err()
+        );
+        assert!(slice19c_recovery_journal(&ctx).await.is_none());
+        assert!(load_topology(&ctx, writer, None).await.unwrap().is_none());
+    }
+}
+
+#[tokio::test]
+async fn s23b_corrupt_template_loads_as_absent_but_stays_listed_and_deletable() {
+    // A template value that no longer parses is reported absent so one
+    // bad row cannot brick the panel — but its name still lists (the
+    // list is built from keys) and the delete door can still remove
+    // it, or the merchant is stuck with a ghost they can neither open
+    // nor clear. A non-object payload is a legitimate template and
+    // round-trips verbatim before the corruption.
+    let bridge = crate::testing::TestBridge::new();
+    let writer = slice8_writer(&bridge).await;
+    let ctx = bridge.ctx();
+    let branch = Some("branch-a".to_owned());
+
+    save_topology_template(
+        &ctx,
+        writer.clone(),
+        "Array Draft".into(),
+        serde_json::json!([{"id": "n1"}]),
+        branch.clone(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        load_topology_template(&ctx, writer.clone(), "Array Draft".into(), branch.clone())
+            .await
+            .unwrap(),
+        Some(serde_json::json!([{"id": "n1"}])),
+        "templates are opaque values, not validated diagrams"
+    );
+
+    {
+        let conn = ctx.db.lock().await;
+        kasirmu_core::Settings::set(
+            &conn,
+            &format!("{TOPOLOGY_SETTING_KEY}/branch-a/template/Array Draft"),
+            "{not json",
+        )
+        .unwrap();
+    }
+    assert!(
+        load_topology_template(&ctx, writer.clone(), "Array Draft".into(), branch.clone())
+            .await
+            .unwrap()
+            .is_none(),
+        "a corrupt template reads as absent, not as an error"
+    );
+    assert_eq!(
+        list_topology_templates(&ctx, writer.clone(), branch.clone())
+            .await
+            .unwrap(),
+        vec!["Array Draft".to_owned()],
+        "the corrupt row still lists by name"
+    );
+    assert!(
+        delete_topology_template(&ctx, writer.clone(), "Array Draft".into(), branch.clone())
+            .await
+            .unwrap(),
+        "the corrupt row is still deletable"
+    );
+    assert!(
+        list_topology_templates(&ctx, writer, branch)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn s23b_apply_save_phase_lock_fault_compensates_the_committed_crud() {
+    // The diagram save re-opens and re-locks the session store AFTER
+    // the workspace CRUD transaction has committed. A lock fault
+    // there is a save failure like any other: the committed creations
+    // must be compensated, the previous diagram kept and the journal
+    // cleared — not left for the next Apply's recovery while the
+    // merchant is told this deploy failed.
+    //
+    // The fault is injected between the phases: a poisoner thread
+    // waits until the recovery journal exists (written immediately
+    // before the CRUD batch), then poisons the session store lock
+    // while a bulk creation batch keeps the CRUD phase busy. The
+    // gate has already passed by then, so the first lock the fault
+    // can bite is the save phase's.
+    let bridge = crate::testing::TestBridge::new();
+    let writer = slice8_writer(&bridge).await;
+    let ctx = bridge.ctx();
+
+    let global = std::sync::Arc::clone(ctx.db);
+    let session_store = bridge.db_manager().open_store("store-pin").unwrap();
+    let poisoner = std::thread::spawn(move || {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+        loop {
+            if let Ok(conn) = global.try_lock()
+                && kasirmu_core::Settings::get(&conn, TOPOLOGY_APPLY_RECOVERY_KEY)
+                    .ok()
+                    .flatten()
+                    .is_some()
+            {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the recovery journal never appeared"
+            );
+            std::thread::sleep(std::time::Duration::from_micros(200));
+        }
+        let _guard = session_store.lock().unwrap();
+        panic!("poison the session store lock between CRUD and save");
+    });
+
+    let creations: Vec<CreateInstanceRequest> = (0..8000)
+        .map(|i| CreateInstanceRequest {
+            id: format!("s23b-bulk-{i}"),
+            type_key: "admin".into(),
+            store_id: "default".into(),
+            name: format!("Bulk {i}"),
+            purpose_key: None,
+            description: None,
+            colour: None,
+        })
+        .collect();
+    let err = slice8_apply(
+        &ctx,
+        &writer,
+        creations,
+        vec![],
+        vec![],
+        vec![slice8_branch_node("default")],
+        None,
+        0,
+        "s23b-save-lock",
+        None,
+    )
+    .await
+    .unwrap_err();
+    assert!(poisoner.join().is_err(), "the poisoner must have fired");
+    assert!(
+        matches!(err, BridgeError::Internal(ref m) if m.contains("store db lock")),
+        "the save-phase lock fault is the reported error, got {err:?}"
+    );
+
+    let store = bridge.db_manager().open_store("default").unwrap();
+    let remaining: i64 = {
+        let db = store.lock().unwrap();
+        db.query_row(
+            "SELECT COUNT(*) FROM workspace_instances WHERE id LIKE 's23b-bulk-%'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap()
+    };
+    assert_eq!(
+        remaining, 0,
+        "the committed CRUD batch is compensated away, not left behind"
+    );
+    assert!(
+        slice19c_recovery_journal(&ctx).await.is_none(),
+        "compensation clears the journal; recovery is not left pending"
+    );
+    assert!(
+        load_topology(&ctx, writer, None).await.unwrap().is_none(),
+        "no diagram committed for the failed save"
+    );
+}

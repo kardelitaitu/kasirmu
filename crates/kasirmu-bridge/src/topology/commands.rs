@@ -855,7 +855,11 @@ pub async fn apply_topology_diff(
         signature: None,
         base_revision: Some(base_revision as i64),
     };
-    let save_result = {
+    // A closure, not a bare block: the open/lock faults below must land
+    // in save_result so the compensation path runs. In a bare block
+    // their early returns escaped the whole command with the workspace CRUD
+    // already committed and the recovery journal still pending.
+    let save_result = (|| -> Result<_, BridgeError> {
         let branch_conn = ctx.db_manager.open_store(&session.store_id).map_err(|e| {
             // M5 / ruling R3: cause is logged, not returned (path-free error).
             tracing::error!(store = %session.store_id, error = %e, "topology Apply: opening store db failed for the diagram save");
@@ -903,8 +907,8 @@ pub async fn apply_topology_diff(
             &save_registries,
             Some(&revision_ctx),
         )
-        // The guards and slice drop here with the block.
-    };
+        // The guards and slice drop here with the closure.
+    })();
     if let Err(save_error) = save_result {
         drop(global_db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
         // The durable recovery journal was written before the workspace
