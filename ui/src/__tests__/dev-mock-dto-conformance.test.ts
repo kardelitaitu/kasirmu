@@ -46,7 +46,7 @@ import type { UpdateCheckResult, PrepareUpdateResult } from '@/api/updater';
 const LICENSE: LicenseStatusDto = { isActive: false, status: 'missing', tier: null, payload: null, message: null };
 const SERVER_LICENSE: ServerLicenseStatus = {
   tenantId: '', status: '', tier: '', active: false, deviceRevoked: false,
-  expiresAt: null, graceUntil: null, maxLocations: 0,
+  hardwareVerified: false, expiresAt: null, graceUntil: null, maxLocations: 0,
 };
 const USERS: HasUsersResult = { has_users: false };
 const PROVISION: ProvisionDeviceResult = {

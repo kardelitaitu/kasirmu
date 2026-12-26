@@ -230,9 +230,9 @@ async function waitForLoaded(result: HookResult) {
 beforeEach(() => {
   setShellKind('desktop');
   mocks.resolveBootStore.mockResolvedValue({
-    is_bound: false,
-    store_id: 'store-1',
-    instance_id: null,
+    isBound: false,
+    storeId: 'store-1',
+    instanceId: null,
   });
   mocks.listWorkspaces.mockResolvedValue([makeWorkspace(), STORE_POS]);
   mocks.listWorkspaceScreens.mockResolvedValue([
@@ -675,9 +675,9 @@ describe('WorkspaceContext', () => {
 
     it('resolves store and loads workspaces for that store', async () => {
       mocks.resolveBootStore.mockResolvedValue({
-        is_bound: false,
-        store_id: 'branch-5',
-        instance_id: null,
+        isBound: false,
+        storeId: 'branch-5',
+        instanceId: null,
       });
       mocks.listWorkspaces.mockResolvedValue([{ ...makeWorkspace(), store_id: 'branch-5', store_name: 'Branch 5' }]);
 

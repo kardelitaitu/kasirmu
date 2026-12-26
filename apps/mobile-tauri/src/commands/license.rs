@@ -31,6 +31,7 @@ pub use kasirmu_bridge::license::{LicenseStatusDto, ServerLicenseStatusDto};
 /// The licence screen's mount path: it reads locally-stored data, so it needs
 /// no network and answers even on a device that has never been activated.
 #[tauri::command]
+#[specta::specta]
 pub async fn get_license_status(state: State<'_, AppState>) -> Result<LicenseStatusDto, AppError> {
     let ctx = state.bridge_ctx();
     kasirmu_bridge::license::get_license_status(&ctx)
@@ -48,6 +49,7 @@ pub async fn get_license_status(state: State<'_, AppState>) -> Result<LicenseSta
 /// The stored API key is decrypted and sent as a Bearer token for
 /// authentication. Returns the server's response directly.
 #[tauri::command]
+#[specta::specta]
 pub async fn check_license_status(
     state: State<'_, AppState>,
 ) -> Result<ServerLicenseStatusDto, AppError> {

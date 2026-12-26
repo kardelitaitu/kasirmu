@@ -10,6 +10,7 @@
 // gift-cards + tax + history + branding + refunds
 // tables + inventory-counts + kds + offline + desktop-link
          // health + data + memo + kds-device + local-api + payables + email + security
+         // terminals + license + workspaces
 // (plan-specta-ipc-pilot) +
 // KDS events. Calls route through loggedInvoke (ERR-06 + timeout), never raw invoke.
 
@@ -1935,6 +1936,242 @@ export const commands = {
 	 *  shares `export_data`'s body, so it cannot import, mutate, or reach the network.
 	 */
 	exportDataWithoutSession: (args: ExportDataArgs_Deserialize) => __TAURI_INVOKE<ExportDataResult>("export_data_without_session", { args }),
+	/**  List terminals from the store resolved from a session token. ADR #7. */
+	listTerminalsScoped: (sessionToken: string) => __TAURI_INVOKE<TerminalDto_Serialize[]>("list_terminals_scoped", { sessionToken }),
+	/**  Get a terminal from the store resolved from a session token. ADR #7. */
+	getTerminalScoped: (sessionToken: string, id: string) => __TAURI_INVOKE<TerminalDto_Serialize | null>("get_terminal_scoped", { sessionToken, id }),
+	/**  Ping a terminal in the store resolved from a session token. ADR #7. */
+	pingTerminalScoped: (sessionToken: string, id: string) => __TAURI_INVOKE<null>("ping_terminal_scoped", { sessionToken, id }),
+	/**  List terminal overrides from the store resolved from a session token. ADR #7. */
+	listTerminalOverridesScoped: (sessionToken: string, terminalId: string) => __TAURI_INVOKE<TerminalFeatureOverride[]>("list_terminal_overrides_scoped", { sessionToken, terminalId }),
+	/**
+	 *  List terminal profiles from the store resolved from a session token. ADR #7.
+	 * 
+	 *  Back-office administration surface: exposed on desktop for headless terminal profile
+	 *  provisioning and multi-register setup; has no end-user POS UI view by design.
+	 */
+	listTerminalProfilesScoped: (sessionToken: string) => __TAURI_INVOKE<TerminalProfileDto_Serialize[]>("list_terminal_profiles_scoped", { sessionToken }),
+	/**
+	 *  Get a terminal profile from the store resolved from a session token. ADR #7.
+	 * 
+	 *  Back-office administration surface: exposed on desktop for headless terminal profile
+	 *  provisioning and multi-register setup; has no end-user POS UI view by design.
+	 */
+	getTerminalProfileScoped: (sessionToken: string, terminalId: string) => __TAURI_INVOKE<TerminalProfileDto_Serialize | null>("get_terminal_profile_scoped", { sessionToken, terminalId }),
+	/**  Get device binding from the store resolved from a session token. ADR #7. */
+	getDeviceBindingScoped: (sessionToken: string, terminalId: string) => __TAURI_INVOKE<DeviceBindingDto_Serialize>("get_device_binding_scoped", { sessionToken, terminalId }),
+	/**  Register a terminal in the store resolved from a session token. ADR #7. */
+	registerTerminalScoped: (sessionToken: string, args: RegisterTerminalArgs_Deserialize) => __TAURI_INVOKE<RegisterTerminalResult>("register_terminal_scoped", { sessionToken, args }),
+	/**  Update a terminal in the store resolved from a session token. ADR #7. */
+	updateTerminalScoped: (sessionToken: string, args: UpdateTerminalArgs_Deserialize) => __TAURI_INVOKE<UpdateTerminalResult>("update_terminal_scoped", { sessionToken, args }),
+	/**  Delete a terminal in the store resolved from a session token. ADR #7. */
+	deleteTerminalScoped: (sessionToken: string, id: string) => __TAURI_INVOKE<null>("delete_terminal_scoped", { sessionToken, id }),
+	/**  Set a terminal override in the store resolved from a session token. ADR #7. */
+	setTerminalOverrideScoped: (sessionToken: string, terminalId: string, feature: string, enabled: boolean) => __TAURI_INVOKE<null>("set_terminal_override_scoped", { sessionToken, terminalId, feature, enabled }),
+	/**  Delete a terminal override in the store resolved from a session token. ADR #7. */
+	deleteTerminalOverrideScoped: (sessionToken: string, terminalId: string, feature: string) => __TAURI_INVOKE<null>("delete_terminal_override_scoped", { sessionToken, terminalId, feature }),
+	/**
+	 *  Set a terminal profile in the store resolved from a session token. ADR #7.
+	 * 
+	 *  Back-office administration surface: exposed on desktop for headless terminal profile
+	 *  provisioning and multi-register setup; has no end-user POS UI view by design.
+	 */
+	setTerminalProfileScoped: (sessionToken: string, args: SetTerminalProfileArgs_Deserialize) => __TAURI_INVOKE<null>("set_terminal_profile_scoped", { sessionToken, args }),
+	/**
+	 *  Delete a terminal profile in the store resolved from a session token. ADR #7.
+	 * 
+	 *  Back-office administration surface: exposed on desktop for headless terminal profile
+	 *  provisioning and multi-register setup; has no end-user POS UI view by design.
+	 */
+	deleteTerminalProfileScoped: (sessionToken: string, terminalId: string) => __TAURI_INVOKE<null>("delete_terminal_profile_scoped", { sessionToken, terminalId }),
+	/**  Set a device binding in the store resolved from a session token. ADR #7. */
+	setDeviceBindingScoped: (sessionToken: string, args: SetDeviceBindingArgs) => __TAURI_INVOKE<null>("set_device_binding_scoped", { sessionToken, args }),
+	/**  Clear a device binding in the store resolved from a session token. ADR #7. */
+	clearDeviceBindingScoped: (sessionToken: string, terminalId: string) => __TAURI_INVOKE<null>("clear_device_binding_scoped", { sessionToken, terminalId }),
+	/**
+	 *  Activates a license key for the given email, phone, and machine ID.
+	 * 
+	 *  `trial_vertical` is the optional segmented-trial vertical (C2.1): the
+	 *  server only reads it for trial keys and mints a 14-day Plus / 14-day
+	 *  Pro / 30-day Pro license per subscription-tiers.md §4. Paid keys ignore
+	 *  it entirely, so omitting it is always safe.
+	 * 
+	 *  `bundle_id` is the optional vertical-bundle id (C3.2): "restaurant_starter"
+	 *  unlocks the kds workspace type at the Plus tier. The server honors it for
+	 *  trial keys only, so omitting it is always safe.
+	 * 
+	 *  `hardware_fingerprint` is the device-level fingerprint (SPEC-2026-TRIAL-
+	 *  LOCK) — the "hw_" + SHA-256 of the hardware anchor, stable across
+	 *  reinstalls. The server's one-trial-per-device lock keys on it; it falls
+	 *  back to machine_id when omitted and never gates paid keys, so sending it
+	 *  is always safe.
+	 */
+	activateLicense: (key: string, email: string, machineId: string, phone: string, trialVertical: string | null, bundleId: string | null, hardwareFingerprint: string | null) => __TAURI_INVOKE<boolean>("activate_license", { key, email, machineId, phone, trialVertical, bundleId, hardwareFingerprint }),
+	/**  Retrieves the unique hardware identifier for this installation. */
+	getMachineId: () => __TAURI_INVOKE<string>("get_machine_id"),
+	/**
+	 *  Retrieves the device-level hardware fingerprint (SPEC-2026-TRIAL-LOCK).
+	 * 
+	 *  The fingerprint is `hw_` + the full SHA-256 hex of the hardware anchor
+	 *  (`get_system_uuid`), stable across app reinstalls — unlike `machine_id`
+	 *  (the same digest truncated to 15 chars), the fingerprint is recomputed
+	 *  from the anchor rather than read from a persisted per-installation
+	 *  setting, so a wiped Settings table still yields the same value on the
+	 *  same physical device. The license server's one-trial-per-device lock
+	 *  keys on it: a reinstall under a fresh email cannot reset the trial clock.
+	 *  The value is cached in Settings so the underlying process spawns
+	 *  (wmic/reg) happen once per installation.
+	 */
+	getHardwareFingerprint: () => __TAURI_INVOKE<string>("get_hardware_fingerprint"),
+	/**
+	 *  Renews an existing license subscription with a new license key.
+	 * 
+	 *  Calls the server's `/api/v1/license/renew` endpoint with the
+	 *  stored tenant_id, api_key, and the new key. On success, updates
+	 *  both the Settings table and the tenant_subscription table with
+	 *  the fresh signed_payload from the server.
+	 */
+	renewLicense: (newKey: string) => __TAURI_INVOKE<boolean>("renew_license", { newKey }),
+	/**
+	 *  Checks the license status against the PocketBase license server.
+	 * 
+	 *  Unlike [`get_license_status`] which reads locally-stored data, this
+	 *  command calls the server's `/api/v1/license/status` endpoint to get
+	 *  the authoritative current status (e.g. whether the license has been
+	 *  revoked or downgraded since last activation).
+	 * 
+	 *  The stored API key is decrypted and sent as a Bearer token for
+	 *  authentication. Returns the server's response directly.
+	 */
+	checkLicenseStatus: () => __TAURI_INVOKE<ServerLicenseStatusDto_Serialize>("check_license_status"),
+	/**
+	 *  Ping the license server's `/api/health` endpoint to verify reachability.
+	 * 
+	 *  Unlike [`check_license_status`], this probe needs NO stored license key —
+	 *  so the login/lock-screen connection pill can report the auth server before
+	 *  any license is activated. The endpoint is unauthenticated.
+	 * 
+	 *  It answers two questions, not one. `ok` is reachability; `state` is health,
+	 *  read from the payload the server sends even with a 503. Collapsing the two
+	 *  is what used to make "up, database down" render identically to "no server".
+	 */
+	testAuthConnection: () => __TAURI_INVOKE<AuthPingResult_Serialize>("test_auth_connection"),
+	/**  Analyzes the local license state and returns a comprehensive status response. */
+	getLicenseStatus: () => __TAURI_INVOKE<LicenseStatusDto_Serialize>("get_license_status"),
+	/**
+	 *  Pause the current subscription for 1–3 months.
+	 * 
+	 *  Reads the stored API key, calls the license server's pause endpoint,
+	 *  and returns the new paused status.
+	 */
+	pauseSubscription: (pauseMonths: number) => __TAURI_INVOKE<PauseResumeDto_Serialize>("pause_subscription", { pauseMonths }),
+	/**
+	 *  Resume a paused subscription.
+	 * 
+	 *  Reads the stored API key and calls the license server's resume endpoint.
+	 */
+	resumeSubscription: () => __TAURI_INVOKE<PauseResumeDto_Serialize>("resume_subscription"),
+	/**  Session-scoped variant of [`get_machine_id`]. */
+	getMachineIdScoped: (sessionToken: string) => __TAURI_INVOKE<string>("get_machine_id_scoped", { sessionToken }),
+	/**  Session-scoped variant of [`get_hardware_fingerprint`]. */
+	getHardwareFingerprintScoped: (sessionToken: string) => __TAURI_INVOKE<string>("get_hardware_fingerprint_scoped", { sessionToken }),
+	/**  Session-scoped variant of [`renew_license`]. */
+	renewLicenseScoped: (sessionToken: string, newKey: string) => __TAURI_INVOKE<boolean>("renew_license_scoped", { sessionToken, newKey }),
+	/**  Session-scoped variant of [`check_license_status`]. */
+	checkLicenseStatusScoped: (sessionToken: string) => __TAURI_INVOKE<ServerLicenseStatusDto_Serialize>("check_license_status_scoped", { sessionToken }),
+	/**  Session-scoped variant of [`test_auth_connection`]. */
+	testAuthConnectionScoped: (sessionToken: string) => __TAURI_INVOKE<AuthPingResult_Serialize>("test_auth_connection_scoped", { sessionToken }),
+	/**  Session-scoped variant of [`get_license_status`]. */
+	getLicenseStatusScoped: (sessionToken: string) => __TAURI_INVOKE<LicenseStatusDto_Serialize>("get_license_status_scoped", { sessionToken }),
+	/**  Session-scoped variant of [`pause_subscription`]. */
+	pauseSubscriptionScoped: (sessionToken: string, pauseMonths: number) => __TAURI_INVOKE<PauseResumeDto_Serialize>("pause_subscription_scoped", { sessionToken, pauseMonths }),
+	/**  Session-scoped variant of [`resume_subscription`]. */
+	resumeSubscriptionScoped: (sessionToken: string) => __TAURI_INVOKE<PauseResumeDto_Serialize>("resume_subscription_scoped", { sessionToken }),
+	/**
+	 *  List workspace instances for the pre-session workspace picker.
+	 * 
+	 *  The caller presents the picker ticket minted by `staff_login`; the REAL
+	 *  user is resolved from the global identity database and the REAL role is
+	 *  used for the listing. The requested store is opened through
+	 *  `StoreDatabaseManager` so this read cannot accidentally query the
+	 *  global identity database or another store's connection.
+	 */
+	listWorkspaces: (ticket: string, storeId: string) => __TAURI_INVOKE<WorkspaceDto_Serialize[]>("list_workspaces", { ticket, storeId }),
+	/**
+	 *  List screens (nav items) for a workspace type during boot/workspace
+	 *  selection. The store ID is explicit so the read is routed to the correct
+	 *  store database.
+	 */
+	listWorkspaceScreens: (ticket: string, typeKey: string, storeId: string) => __TAURI_INVOKE<WorkspaceScreenDto[]>("list_workspace_screens", { ticket, typeKey, storeId }),
+	/**
+	 *  List workspace instances accessible to the session user within their store. ADR #7.
+	 * 
+	 *  ADR #5: Filters results by subscription tier entitlement.
+	 */
+	listWorkspacesScoped: (sessionToken: string) => __TAURI_INVOKE<WorkspaceDto_Serialize[]>("list_workspaces_scoped", { sessionToken }),
+	/**  Get a single workspace instance. `is_default` reflects the session user. ADR #7. */
+	getWorkspaceInstanceScoped: (sessionToken: string, instanceId: string) => __TAURI_INVOKE<WorkspaceDto_Serialize>("get_workspace_instance_scoped", { sessionToken, instanceId }),
+	/**
+	 *  Create a new workspace instance (admin). Permission from session. ADR #7.
+	 * 
+	 *  ADR #5: Enforces subscription tier quota before creating.
+	 */
+	createWorkspaceInstanceScoped: (sessionToken: string, req: CreateInstanceRequest_Deserialize) => __TAURI_INVOKE<WorkspaceDto_Serialize>("create_workspace_instance_scoped", { sessionToken, req }),
+	/**
+	 *  Update the editable fields of a workspace instance (admin). ADR #7.
+	 * 
+	 *  Renames the instance and updates its description / accent colour.
+	 *  The `type_key` and `store_id` are immutable and cannot be changed.
+	 *  Requires `STAFF_UPDATE` permission from the session user.
+	 */
+	updateWorkspaceInstanceScoped: (sessionToken: string, instanceId: string, name: string, description: string | null, colour: string | null) => __TAURI_INVOKE<null>("update_workspace_instance_scoped", { sessionToken, instanceId, name, description, colour }),
+	/**
+	 *  Archive (soft-delete) a workspace instance (admin). ADR #7.
+	 * 
+	 *  Sets the instance status to `archived`, preserving referential
+	 *  integrity with historical sales. Requires `STAFF_UPDATE` permission.
+	 */
+	archiveWorkspaceInstanceScoped: (sessionToken: string, instanceId: string) => __TAURI_INVOKE<null>("archive_workspace_instance_scoped", { sessionToken, instanceId }),
+	/**
+	 *  Recover `QuotaSuspended` workspace instances after a tier upgrade. ADR #5 Phase 3b.
+	 * 
+	 *  Iterates the target store's database, restores suspended instances up to
+	 *  the tier's per-store register limit, and returns the count of restored instances.
+	 */
+	recoverWorkspaceInstancesScoped: (sessionToken: string, storeId: string | null) => __TAURI_INVOKE<number>("recover_workspace_instances_scoped", { sessionToken, storeId }),
+	/**
+	 *  Suspend surplus workspace instances after a tier downgrade. ADR #5 Phase 3c.
+	 * 
+	 *  If the store has more active instances than the tier allows, the
+	 *  least-recently-used instances are transitioned to `QuotaSuspended`.
+	 *  Returns the count of suspended instances.
+	 */
+	suspendSurplusWorkspaceInstancesScoped: (sessionToken: string, storeId: string | null) => __TAURI_INVOKE<number>("suspend_surplus_workspace_instances_scoped", { sessionToken, storeId }),
+	/**  List screens for a workspace type from the store-scoped database. ADR #7. */
+	listWorkspaceScreensScoped: (sessionToken: string, typeKey: string) => __TAURI_INVOKE<WorkspaceScreenDto[]>("list_workspace_screens_scoped", { sessionToken, typeKey }),
+	/**  Replace all instance assignments for a user. Caller permission from session. ADR #7. */
+	setUserWorkspaceInstancesScoped: (sessionToken: string, userId: string, instanceIds: string[], defaultInstanceId: string | null) => __TAURI_INVOKE<null>("set_user_workspace_instances_scoped", { sessionToken, userId, instanceIds, defaultInstanceId }),
+	/**  Get instance IDs assigned to a user. Permission check from session. ADR #7. */
+	getUserWorkspaceInstancesScoped: (sessionToken: string, userId: string) => __TAURI_INVOKE<string[]>("get_user_workspace_instances_scoped", { sessionToken, userId }),
+	/**
+	 *  List workspace instances in an explicitly named store for the session user.
+	 * 
+	 *  Authenticated replacement for the terminal-management screen's use of the
+	 *  pre-session picker command (which hardcoded `role-owner`). The session
+	 *  token binds the caller; the requested store is opened through
+	 *  `StoreDatabaseManager` and `list_workspaces` still enforces the caller's
+	 *  store access, so a session can only enumerate stores it may see.
+	 */
+	listWorkspacesForStoreScoped: (sessionToken: string, storeId: string) => __TAURI_INVOKE<WorkspaceDto_Serialize[]>("list_workspaces_for_store_scoped", { sessionToken, storeId }),
+	/**  List all workspace types resolved from a session token. ADR #7. */
+	listAllWorkspacesScoped: (sessionToken: string) => __TAURI_INVOKE<WorkspaceTypeDto[]>("list_all_workspaces_scoped", { sessionToken }),
+	/**
+	 *  Resolve the active store and instance from device binding.
+	 * 
+	 *  This is called once at boot time (before authentication). It does not use
+	 *  a session token because no user is logged in yet.
+	 */
+	resolveBootStore: (deviceId: string | null) => __TAURI_INVOKE<BootResolution_Serialize>("resolve_boot_store", { deviceId }),
 };
 
 /** Events */
@@ -2465,6 +2702,60 @@ export type AuditReviewStatusDto_Serialize = {
 	unreviewed_count: number,
 };
 
+/**
+ *  Data transfer object for the auth-server reachability probe.
+ * 
+ *  Mirrors the shape the sync probe returns so the UI can render both
+ *  connection pills uniformly.
+ */
+export type AuthPingResult = AuthPingResult_Serialize | AuthPingResult_Deserialize;
+
+/**
+ *  Data transfer object for the auth-server reachability probe.
+ * 
+ *  Mirrors the shape the sync probe returns so the UI can render both
+ *  connection pills uniformly.
+ */
+export type AuthPingResult_Deserialize = {
+	/**  Whether the auth server responded with a 2xx. */
+	ok: boolean,
+	/**  Status text (e.g. "Connected", "Connection refused", ...). */
+	status: string,
+	/**  Round-trip latency in milliseconds, if the ping succeeded. */
+	latencyMs?: number | null,
+	/**
+	 *  Health state read from the server's own payload — see
+	 *  [`kasirmu_core::service_health::HealthState`]. This is not the same question
+	 *  as `ok`: a degraded server is answering, and saying what is broken.
+	 */
+	state: HealthState,
+	/**  The named cause when `state` is not `operational`. */
+	cause?: string | null,
+};
+
+/**
+ *  Data transfer object for the auth-server reachability probe.
+ * 
+ *  Mirrors the shape the sync probe returns so the UI can render both
+ *  connection pills uniformly.
+ */
+export type AuthPingResult_Serialize = {
+	/**  Whether the auth server responded with a 2xx. */
+	ok: boolean,
+	/**  Status text (e.g. "Connected", "Connection refused", ...). */
+	status: string,
+	/**  Round-trip latency in milliseconds, if the ping succeeded. */
+	latencyMs: number | null,
+	/**
+	 *  Health state read from the server's own payload — see
+	 *  [`kasirmu_core::service_health::HealthState`]. This is not the same question
+	 *  as `ok`: a degraded server is answering, and saying what is broken.
+	 */
+	state: HealthState,
+	/**  The named cause when `state` is not `operational`. */
+	cause: string | null,
+};
+
 /**  Why a feature is unavailable, ordered highest precedence first. */
 export type AvailabilityReason = 
 /**
@@ -2544,6 +2835,29 @@ export type BasketTrendRow = {
 	sale_count: number,
 	/**  Mean `line_count` across that day's completed sales. */
 	avg_line_count: number | null,
+};
+
+/**  DTO returned by `resolve_boot_store`. */
+export type BootResolution = BootResolution_Serialize | BootResolution_Deserialize;
+
+/**  DTO returned by `resolve_boot_store`. */
+export type BootResolution_Deserialize = {
+	/**  Whether this is bound. */
+	isBound: boolean,
+	/**  ID of the associated store. */
+	storeId: string,
+	/**  ID of the associated instance. */
+	instanceId?: string | null,
+};
+
+/**  DTO returned by `resolve_boot_store`. */
+export type BootResolution_Serialize = {
+	/**  Whether this is bound. */
+	isBound: boolean,
+	/**  ID of the associated store. */
+	storeId: string,
+	/**  ID of the associated instance. */
+	instanceId: string | null,
 };
 
 /**  Bootstrapownerargs. */
@@ -4998,6 +5312,33 @@ export type DeploymentInfo = {
 	appVersion: string,
 };
 
+/**  DTO for device binding info. */
+export type DeviceBindingDto = DeviceBindingDto_Serialize | DeviceBindingDto_Deserialize;
+
+/**  DTO for device binding info. */
+export type DeviceBindingDto_Deserialize = {
+	/**  Bounded. */
+	bounded: boolean,
+	/**  ID of the associated bound store. */
+	boundStoreId?: string | null,
+	/**  ID of the associated bound instance. */
+	boundInstanceId?: string | null,
+	/**  Signature Valid. */
+	signatureValid: boolean,
+};
+
+/**  DTO for device binding info. */
+export type DeviceBindingDto_Serialize = {
+	/**  Bounded. */
+	bounded: boolean,
+	/**  ID of the associated bound store. */
+	boundStoreId: string | null,
+	/**  ID of the associated bound instance. */
+	boundInstanceId: string | null,
+	/**  Signature Valid. */
+	signatureValid: boolean,
+};
+
 /**  Wire payload for diagnostic export result. */
 export type DiagnosticExportResult = {
 	/**  Absolute destination path of the generated `.zip` archive. */
@@ -5981,6 +6322,23 @@ export type HasUsersResult = {
 	/**  Whether at least one user account exists in the database. */
 	has_users: boolean,
 };
+
+/**
+ *  The state a service is in.
+ * 
+ *  Serializes snake_case, matching [`HealthState::as_str`], so the wire key
+ *  and the persisted key cannot drift apart. Deserializing is required by the
+ *  desktop's `AuthPingResult`, which derives both halves.
+ */
+export type HealthState = 
+/**  Answering, and every subsystem it reports is fine. */
+"operational" | 
+/**  Answering, and told us something is broken. Reachable, not healthy. */
+"degraded" | 
+/**  Did not answer, or answered in a way that carries no usable signal. */
+"unavailable" | 
+/**  Not probed, or probed too long ago to call it either way. */
+"unknown";
 
 /**  Full held cart data including the JSON cart_data blob. */
 export type HeldCartFull = HeldCartFull_Serialize | HeldCartFull_Deserialize;
@@ -7164,6 +7522,58 @@ export type LegalEntityDto = {
 	updatedAt: string,
 };
 
+/**  Data transfer object representing the current state of the local license. */
+export type LicenseStatusDto = LicenseStatusDto_Serialize | LicenseStatusDto_Deserialize;
+
+/**  Data transfer object representing the current state of the local license. */
+export type LicenseStatusDto_Deserialize = {
+	/**  Whether the license is currently active and usable. */
+	isActive: boolean,
+	/**  Categorized verification status of the license. */
+	status: LicenseVerificationStatus,
+	/**
+	 *  The subscription tier (free, standard, pro, enterprise).
+	 *  Available immediately from local data — no network call required.
+	 */
+	tier?: string | null,
+	/**  Raw JSON payload of the signed license, if available. */
+	payload?: string | null,
+	/**  Human-readable message explaining the status or providing error details. */
+	message?: string | null,
+};
+
+/**  Data transfer object representing the current state of the local license. */
+export type LicenseStatusDto_Serialize = {
+	/**  Whether the license is currently active and usable. */
+	isActive: boolean,
+	/**  Categorized verification status of the license. */
+	status: LicenseVerificationStatus,
+	/**
+	 *  The subscription tier (free, standard, pro, enterprise).
+	 *  Available immediately from local data — no network call required.
+	 */
+	tier: string | null,
+	/**  Raw JSON payload of the signed license, if available. */
+	payload: string | null,
+	/**  Human-readable message explaining the status or providing error details. */
+	message: string | null,
+};
+
+/**  Represents the front-end state of a license. */
+export type LicenseVerificationStatus = 
+/**  License is active and within the expiry window. */
+"valid" | 
+/**  License is past expiry and past the grace period limit. */
+"expired" | 
+/**  License is past expiry but remains active within the 14-day grace window. */
+"gracePeriod" | 
+/**  Signature verification failed, indicating possible tampering or corruption. */
+"invalidSignature" | 
+/**  System clock tampering detected via ledger timestamps. */
+"clockTampered" | 
+/**  No license has been activated for this installation. */
+"missing";
+
 /**  The account a device was linked to, as the licence server reports it. */
 export type LinkedAccount = LinkedAccount_Serialize | LinkedAccount_Deserialize;
 
@@ -8235,6 +8645,33 @@ export type PairingSessionStart = {
 	expires_at: string,
 	/**  Direct QR URL that operators can scan on their phone. */
 	qr_url: string,
+};
+
+/**  DTO for pause/resume subscription response. */
+export type PauseResumeDto = PauseResumeDto_Serialize | PauseResumeDto_Deserialize;
+
+/**  DTO for pause/resume subscription response. */
+export type PauseResumeDto_Deserialize = {
+	/**  New subscription status ("paused" or "active"). */
+	status: string,
+	/**  Tier key that was paused/resumed. */
+	tierKey: string,
+	/**  When the subscription was paused (only on pause response). */
+	pausedAt?: string | null,
+	/**  When the pause expires (only on pause response). */
+	pausedUntil?: string | null,
+};
+
+/**  DTO for pause/resume subscription response. */
+export type PauseResumeDto_Serialize = {
+	/**  New subscription status ("paused" or "active"). */
+	status: string,
+	/**  Tier key that was paused/resumed. */
+	tierKey: string,
+	/**  When the subscription was paused (only on pause response). */
+	pausedAt: string | null,
+	/**  When the pause expires (only on pause response). */
+	pausedUntil: string | null,
 };
 
 /**  An aging bucket breakdown for accounts payable (vendor bills). */
@@ -10484,6 +10921,39 @@ export type RegisterKdsDeviceInput = {
 	station_ids: string[],
 };
 
+/**  Arguments for registering a new terminal. */
+export type RegisterTerminalArgs = RegisterTerminalArgs_Serialize | RegisterTerminalArgs_Deserialize;
+
+/**  Arguments for registering a new terminal. */
+export type RegisterTerminalArgs_Deserialize = {
+	/**  Display name. */
+	name: string,
+	/**  ID of the associated device. */
+	deviceId: string,
+	/**  Terminal Secret. */
+	terminalSecret?: string | null,
+	/**  Metadata. */
+	metadata?: string | null,
+};
+
+/**  Arguments for registering a new terminal. */
+export type RegisterTerminalArgs_Serialize = {
+	/**  Display name. */
+	name: string,
+	/**  ID of the associated device. */
+	deviceId: string,
+	/**  Terminal Secret. */
+	terminalSecret: string | null,
+	/**  Metadata. */
+	metadata: string | null,
+};
+
+/**  Result of registering a new terminal. */
+export type RegisterTerminalResult = {
+	/**  Unique identifier. */
+	id: string,
+};
+
 /**
  *  Retained remote-application failure DTO for the front-end.
  * 
@@ -11600,6 +12070,83 @@ export type SerialTrackRow = {
 	track_serial: boolean,
 };
 
+/**
+ *  Data transfer object for server-authoritative license status.
+ *  Mirrors `kasirmu_core::LicenseStatusResponse` but lives in this crate
+ *  so Tauri can serialize it over IPC.
+ */
+export type ServerLicenseStatusDto = ServerLicenseStatusDto_Serialize | ServerLicenseStatusDto_Deserialize;
+
+/**
+ *  Data transfer object for server-authoritative license status.
+ *  Mirrors `kasirmu_core::LicenseStatusResponse` but lives in this crate
+ *  so Tauri can serialize it over IPC.
+ */
+export type ServerLicenseStatusDto_Deserialize = {
+	/**  The tenant ID. */
+	tenantId: string,
+	/**  The subscription status. */
+	status: string,
+	/**  The tier key (free, pro, premium, enterprise). */
+	tier: string,
+	/**  Whether the subscription is active. */
+	active: boolean,
+	/**
+	 *  Whether **this device** has been revoked by a tenant admin
+	 *  (ADR #58 §2.4a.2). Server-authored; the session gate refuses when the
+	 *  cached verdict is set.
+	 */
+	deviceRevoked: boolean,
+	/**  Whether the hardware fingerprint matched the registered machine record (ADR #58 §2.4). */
+	hardwareVerified?: boolean | null,
+	/**  When the subscription expires (RFC 3339). */
+	expiresAt?: string | null,
+	/**  When the grace period ends (RFC 3339). */
+	graceUntil?: string | null,
+	/**
+	 *  Tier location quota. The license-server wire is now `max_locations`
+	 *  (1g done); this IPC DTO carried the historical `max_stores` name
+	 *  until the settings UI consumed it — renamed in the same lockstep
+	 *  commit as its UI consumer (the §B staged-migration completion).
+	 */
+	maxLocations: number,
+};
+
+/**
+ *  Data transfer object for server-authoritative license status.
+ *  Mirrors `kasirmu_core::LicenseStatusResponse` but lives in this crate
+ *  so Tauri can serialize it over IPC.
+ */
+export type ServerLicenseStatusDto_Serialize = {
+	/**  The tenant ID. */
+	tenantId: string,
+	/**  The subscription status. */
+	status: string,
+	/**  The tier key (free, pro, premium, enterprise). */
+	tier: string,
+	/**  Whether the subscription is active. */
+	active: boolean,
+	/**
+	 *  Whether **this device** has been revoked by a tenant admin
+	 *  (ADR #58 §2.4a.2). Server-authored; the session gate refuses when the
+	 *  cached verdict is set.
+	 */
+	deviceRevoked: boolean,
+	/**  Whether the hardware fingerprint matched the registered machine record (ADR #58 §2.4). */
+	hardwareVerified?: boolean,
+	/**  When the subscription expires (RFC 3339). */
+	expiresAt: string | null,
+	/**  When the grace period ends (RFC 3339). */
+	graceUntil: string | null,
+	/**
+	 *  Tier location quota. The license-server wire is now `max_locations`
+	 *  (1g done); this IPC DTO carried the historical `max_stores` name
+	 *  until the settings UI consumed it — renamed in the same lockstep
+	 *  commit as its UI consumer (the §B staged-migration completion).
+	 */
+	maxLocations: number,
+};
+
 /**  Lightweight session context DTO for the frontend. */
 export type SessionContextDto = SessionContextDto_Serialize | SessionContextDto_Deserialize;
 
@@ -11705,6 +12252,16 @@ export type SetCategoryTaxRatesArgs = {
 export type SetDefaultCurrencyArgs = {
 	/**  Code. */
 	code: string,
+};
+
+/**  Arguments for setting a device binding. */
+export type SetDeviceBindingArgs = {
+	/**  ID of the associated terminal. */
+	terminalId: string,
+	/**  ID of the associated bound store. */
+	boundStoreId: string,
+	/**  ID of the associated bound instance. */
+	boundInstanceId: string,
 };
 
 /**  Arguments for `set_feature`. */
@@ -11872,6 +12429,29 @@ export type SetRegionalConfig_Serialize = {
 	 *  entity; blank leaves the entity's anchor untouched.
 	 */
 	country_code: string,
+};
+
+/**  Arguments for `set_terminal_profile`. */
+export type SetTerminalProfileArgs = SetTerminalProfileArgs_Serialize | SetTerminalProfileArgs_Deserialize;
+
+/**  Arguments for `set_terminal_profile`. */
+export type SetTerminalProfileArgs_Deserialize = {
+	/**  ID of the associated terminal. */
+	terminalId: string,
+	/**  Profile Type. */
+	profileType: string,
+	/**  Locked Screen. */
+	lockedScreen?: string | null,
+};
+
+/**  Arguments for `set_terminal_profile`. */
+export type SetTerminalProfileArgs_Serialize = {
+	/**  ID of the associated terminal. */
+	terminalId: string,
+	/**  Profile Type. */
+	profileType: string,
+	/**  Locked Screen. */
+	lockedScreen: string | null,
 };
 
 /**  Shiftdto. */
@@ -13342,6 +13922,102 @@ export type TerminalCredential_Serialize = {
 	reason: string | null,
 };
 
+/**  Terminal DTO for the front-end. */
+export type TerminalDto = TerminalDto_Serialize | TerminalDto_Deserialize;
+
+/**  Terminal DTO for the front-end. */
+export type TerminalDto_Deserialize = {
+	/**  Unique identifier. */
+	id: string,
+	/**  Base62 dynamic terminal code (e.g. "01", "02"). */
+	code?: string | null,
+	/**  Display name. */
+	name: string,
+	/**  ID of the associated device. */
+	deviceId: string,
+	/**  Whether this is active. */
+	isActive: boolean,
+	/**  Last Seen At. */
+	lastSeenAt?: string | null,
+	/**  Metadata. */
+	metadata?: string | null,
+	/**  ISO-8601 creation timestamp. */
+	createdAt: string,
+	/**  ISO-8601 last-update timestamp. */
+	updatedAt: string,
+};
+
+/**  Terminal DTO for the front-end. */
+export type TerminalDto_Serialize = {
+	/**  Unique identifier. */
+	id: string,
+	/**  Base62 dynamic terminal code (e.g. "01", "02"). */
+	code?: string,
+	/**  Display name. */
+	name: string,
+	/**  ID of the associated device. */
+	deviceId: string,
+	/**  Whether this is active. */
+	isActive: boolean,
+	/**  Last Seen At. */
+	lastSeenAt: string | null,
+	/**  Metadata. */
+	metadata: string | null,
+	/**  ISO-8601 creation timestamp. */
+	createdAt: string,
+	/**  ISO-8601 last-update timestamp. */
+	updatedAt: string,
+};
+
+/**
+ *  A per-terminal feature override.
+ * 
+ *  When set, this overrides the global feature flag for a specific terminal.
+ */
+export type TerminalFeatureOverride = {
+	/**  The terminal this override applies to. */
+	terminal_id: string,
+	/**
+	 *  The feature key, in the kebab-case form the `crate::features::feature_key`
+	 *  function returns (e.g. `"card-payment"`), not the full `"feature.<suffix>"`
+	 *  settings key.
+	 */
+	feature: string,
+	/**  Whether the feature is enabled for this terminal. */
+	enabled: boolean,
+	/**  ISO-8601 creation timestamp. */
+	created_at: string,
+	/**  ISO-8601 last-update timestamp. */
+	updated_at: string,
+};
+
+/**  Terminal profile DTO for the front-end. */
+export type TerminalProfileDto = TerminalProfileDto_Serialize | TerminalProfileDto_Deserialize;
+
+/**  Terminal profile DTO for the front-end. */
+export type TerminalProfileDto_Deserialize = {
+	/**  ID of the associated terminal. */
+	terminalId: string,
+	/**  Profile Type. */
+	profileType: string,
+	/**  Locked Screen. */
+	lockedScreen?: string | null,
+	/**  ISO-8601 last-update timestamp. */
+	updatedAt: string,
+};
+
+/**  Terminal profile DTO for the front-end. */
+export type TerminalProfileDto_Serialize = {
+	/**  ID of the associated terminal. */
+	terminalId: string,
+	/**  Profile Type. */
+	profileType: string,
+	/**  Locked Screen. */
+	lockedScreen: string | null,
+	/**  ISO-8601 last-update timestamp. */
+	updatedAt: string,
+};
+
 /**  Status of a card-payment terminal, as reported by the device itself. */
 export type TerminalStatus = 
 /**  Terminal is idle and ready to accept a transaction. */
@@ -14268,6 +14944,47 @@ export type UpdateTaxRateArgs_Serialize = {
 	effectiveTo: string | null,
 };
 
+/**  Arguments for updating a terminal. */
+export type UpdateTerminalArgs = UpdateTerminalArgs_Serialize | UpdateTerminalArgs_Deserialize;
+
+/**  Arguments for updating a terminal. */
+export type UpdateTerminalArgs_Deserialize = {
+	/**  Unique identifier. */
+	id: string,
+	/**  Display name. */
+	name?: string | null,
+	/**  ID of the associated device. */
+	deviceId?: string | null,
+	/**  Terminal Secret. */
+	terminalSecret?: string | null,
+	/**  Whether this is active. */
+	isActive?: boolean | null,
+	/**  Metadata. */
+	metadata?: string | null,
+};
+
+/**  Arguments for updating a terminal. */
+export type UpdateTerminalArgs_Serialize = {
+	/**  Unique identifier. */
+	id: string,
+	/**  Display name. */
+	name: string | null,
+	/**  ID of the associated device. */
+	deviceId: string | null,
+	/**  Terminal Secret. */
+	terminalSecret: string | null,
+	/**  Whether this is active. */
+	isActive: boolean | null,
+	/**  Metadata. */
+	metadata: string | null,
+};
+
+/**  Result of updating a terminal. */
+export type UpdateTerminalResult = {
+	/**  Unique identifier. */
+	id: string,
+};
+
 /**  Arguments for upserting one statutory number series. */
 export type UpsertDocumentNumberSequenceArgs = {
 	/**  The owning legal entity. */
@@ -14500,6 +15217,73 @@ export type WeightReading = {
 	stable: boolean,
 };
 
+/**
+ *  Comprehensive workspace DTO sent to the frontend.
+ * 
+ *  Contains the full resolution chain: store → instance → type.
+ */
+export type WorkspaceDto = WorkspaceDto_Serialize | WorkspaceDto_Deserialize;
+
+/**
+ *  Comprehensive workspace DTO sent to the frontend.
+ * 
+ *  Contains the full resolution chain: store → instance → type.
+ */
+export type WorkspaceDto_Deserialize = {
+	/**  Instance ID. */
+	instance_id: string,
+	/**  Workspace type key (determines UI component). */
+	type_key: string,
+	/**  Store ID for data scoping. */
+	store_id: string,
+	/**  Store display name (from locations). */
+	store_name: string,
+	/**  Controlled business purpose, independent from type, label, and access policy. */
+	purpose_key: string,
+	/**  Instance display name. */
+	name: string,
+	/**  Description (from the type). */
+	description: string,
+	/**  Icon identifier (from the type). */
+	icon: string,
+	/**  Layout hint — 'fullscreen' or 'sidebar'. */
+	layout_mode: string,
+	/**  Accent colour (instance override or type default). */
+	colour?: string | null,
+	/**  Whether this is the user's default instance. */
+	is_default: boolean,
+};
+
+/**
+ *  Comprehensive workspace DTO sent to the frontend.
+ * 
+ *  Contains the full resolution chain: store → instance → type.
+ */
+export type WorkspaceDto_Serialize = {
+	/**  Instance ID. */
+	instance_id: string,
+	/**  Workspace type key (determines UI component). */
+	type_key: string,
+	/**  Store ID for data scoping. */
+	store_id: string,
+	/**  Store display name (from locations). */
+	store_name: string,
+	/**  Controlled business purpose, independent from type, label, and access policy. */
+	purpose_key: string,
+	/**  Instance display name. */
+	name: string,
+	/**  Description (from the type). */
+	description: string,
+	/**  Icon identifier (from the type). */
+	icon: string,
+	/**  Layout hint — 'fullscreen' or 'sidebar'. */
+	layout_mode: string,
+	/**  Accent colour (instance override or type default). */
+	colour: string | null,
+	/**  Whether this is the user's default instance. */
+	is_default: boolean,
+};
+
 /**  A binding between a workspace instance and an inventory location. */
 export type WorkspaceInventoryLocation = {
 	/**  Unique binding ID (UUID v7). */
@@ -14532,6 +15316,32 @@ export type WorkspaceLocationBinding = {
 	is_primary: boolean,
 	/**  Whether this location allows negative stock. */
 	allow_negative_stock: boolean,
+};
+
+/**  Screen within a workspace as seen by the front-end. */
+export type WorkspaceScreenDto = {
+	/**  Screen Key. */
+	screen_key: string,
+	/**  Display sort order. */
+	sort_order: number,
+};
+
+/**
+ *  Legacy workspace DTO (pre-ADR #4).
+ * 
+ *  Kept for the session-scoped workspace-type listing command. New code
+ *  should use `WorkspaceDto` from `kasirmu_core::db::workspaces` when it needs
+ *  instance-aware data.
+ */
+export type WorkspaceTypeDto = {
+	/**  Key. */
+	key: string,
+	/**  Display name. */
+	name: string,
+	/**  Human-readable description. */
+	description: string,
+	/**  Icon. */
+	icon: string,
 };
 
 /* Tauri Specta runtime */

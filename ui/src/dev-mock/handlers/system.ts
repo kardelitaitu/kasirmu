@@ -948,6 +948,8 @@ export const systemHandlers: Record<string, MockHandler> = {
   'resume_subscription': () => ({
     status: 'active',
     tierKey: getMockTier(),
+    pausedAt: null,
+    pausedUntil: null,
   }),
   // Every quota and feature field is DERIVED from the one tier table, so the
   // payload can never describe a tier other than the selected one. This block

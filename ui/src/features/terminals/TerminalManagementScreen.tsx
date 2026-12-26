@@ -466,7 +466,7 @@ export default function TerminalManagementScreen() {
     // back for the whole round-trip.
     const previous = overrides;
     // Only the update-existing case can be predicted honestly — a first-time
-    // override needs `terminalId`/`createdAt`/`updatedAt` that only the
+    // override needs `terminal_id`/`created_at`/`updated_at` that only the
     // backend can supply, and inventing them here would put a row in this list
     // that is not what the server stored. The refetch below writes the real
     // list either way; this only stops the switch snapping back mid-flight.

@@ -46,7 +46,7 @@ describe('license.ts IPC contract', () => {
   });
 
   it('checkLicenseStatus → check_license_status (no args)', async () => {
-    mockInvoke.mockResolvedValue({ tenantId: 't1', status: 'active', tier: 'pro', active: true, expiresAt: null, graceUntil: null, maxLocations: 5 });
+    mockInvoke.mockResolvedValue({ tenantId: 't1', status: 'active', tier: 'pro', active: true, deviceRevoked: false, expiresAt: null, graceUntil: null, maxLocations: 5 });
     await checkLicenseStatus();
     expect(mockInvoke).toHaveBeenCalledWith('check_license_status', undefined);
   });
@@ -71,6 +71,9 @@ describe('license.ts IPC contract', () => {
       email: 'test@example.com',
       machineId: 'machine-1',
       phone: '+6281234567890',
+      trialVertical: null,
+      bundleId: null,
+      hardwareFingerprint: null,
     });
   });
 
@@ -83,6 +86,8 @@ describe('license.ts IPC contract', () => {
       machineId: 'm1',
       phone: '+1234567890',
       trialVertical: 'restaurant',
+      bundleId: null,
+      hardwareFingerprint: null,
     });
   });
 
@@ -94,7 +99,9 @@ describe('license.ts IPC contract', () => {
       email: 'test@example.com',
       machineId: 'm1',
       phone: '+1234567890',
+      trialVertical: null,
       bundleId: 'restaurant_starter',
+      hardwareFingerprint: null,
     });
   });
 
@@ -106,6 +113,8 @@ describe('license.ts IPC contract', () => {
       email: 'test@example.com',
       machineId: 'm1',
       phone: '+1234567890',
+      trialVertical: null,
+      bundleId: null,
       hardwareFingerprint: 'hw_fp',
     });
   });
@@ -117,19 +126,19 @@ describe('license.ts IPC contract', () => {
   });
 
   it('pauseSubscription → pause_subscription with pauseMonths', async () => {
-    mockInvoke.mockResolvedValue({ status: 'paused', tierKey: 'pro' });
+    mockInvoke.mockResolvedValue({ status: 'paused', tierKey: 'pro', pausedAt: null, pausedUntil: null });
     await pauseSubscription(2);
     expect(mockInvoke).toHaveBeenCalledWith('pause_subscription', { pauseMonths: 2 });
   });
 
   it('resumeSubscription → resume_subscription (no args)', async () => {
-    mockInvoke.mockResolvedValue({ status: 'active', tierKey: 'pro' });
+    mockInvoke.mockResolvedValue({ status: 'active', tierKey: 'pro', pausedAt: null, pausedUntil: null });
     await resumeSubscription();
     expect(mockInvoke).toHaveBeenCalledWith('resume_subscription', undefined);
   });
 
   it('testAuthConnection → test_auth_connection (no args)', async () => {
-    mockInvoke.mockResolvedValue({ ok: true, status: 'healthy', latencyMs: 42 });
+    mockInvoke.mockResolvedValue({ ok: true, status: 'healthy', latencyMs: 42, state: 'operational', cause: null });
     await testAuthConnection();
     expect(mockInvoke).toHaveBeenCalledWith('test_auth_connection', undefined);
   });

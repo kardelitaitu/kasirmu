@@ -44,7 +44,7 @@ use crate::error::BridgeError;
 pub(super) const MACHINE_ID_LEN: usize = 15;
 
 /// Represents the front-end state of a license.
-#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub enum LicenseVerificationStatus {
     /// License is active and within the expiry window.
@@ -62,7 +62,7 @@ pub enum LicenseVerificationStatus {
 }
 
 /// Data transfer object representing the current state of the local license.
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct LicenseStatusDto {
     /// Whether the license is currently active and usable.
@@ -447,7 +447,7 @@ pub use machine::{generate_hardware_fingerprint, generate_machine_id};
 /// Data transfer object for server-authoritative license status.
 /// Mirrors `kasirmu_core::LicenseStatusResponse` but lives in this crate
 /// so Tauri can serialize it over IPC.
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ServerLicenseStatusDto {
     /// The tenant ID.
@@ -660,7 +660,7 @@ pub async fn refresh_license_crl(ctx: &BridgeCtx<'_>) -> Result<bool, BridgeErro
 ///
 /// Mirrors the shape the sync probe returns so the UI can render both
 /// connection pills uniformly.
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct AuthPingResult {
     /// Whether the auth server responded with a 2xx.
@@ -925,7 +925,7 @@ pub async fn resume_subscription(ctx: &BridgeCtx<'_>) -> Result<PauseResumeDto, 
 }
 
 /// DTO for pause/resume subscription response.
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct PauseResumeDto {
     /// New subscription status ("paused" or "active").

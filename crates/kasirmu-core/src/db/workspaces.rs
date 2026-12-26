@@ -95,7 +95,7 @@ pub struct WorkspaceInstanceRow {
 /// Comprehensive workspace DTO sent to the frontend.
 ///
 /// Contains the full resolution chain: store → instance → type.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, specta::Type)]
 pub struct WorkspaceDto {
     /// Instance ID.
     pub instance_id: String,

@@ -31,13 +31,13 @@ describe('workspaces.ts API contract', () => {
   });
 
   it('resolveBootStore calls correct command', async () => {
-    mockInvoke.mockResolvedValue({ id: 'ws1', name: 'Default' });
+    mockInvoke.mockResolvedValue({ isBound: true, storeId: 'store-1', instanceId: 'ws1' });
     await resolveBootStore('device-1');
     expect(mockInvoke).toHaveBeenCalledWith('resolve_boot_store', { deviceId: 'device-1' });
   });
 
   it('resolveBootStore with no args defaults to null', async () => {
-    mockInvoke.mockResolvedValue({ id: 'ws1' });
+    mockInvoke.mockResolvedValue({ isBound: false, storeId: 'store-1', instanceId: null });
     await resolveBootStore();
     expect(mockInvoke).toHaveBeenCalledWith('resolve_boot_store', { deviceId: null });
   });

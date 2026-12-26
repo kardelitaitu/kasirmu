@@ -37,10 +37,13 @@ export const workspaceHandlers: Record<string, MockHandler> = {
   // BOOT / SETUP
   // ═══════════════════════════════════════════════════════════════
 
+  // BootResolution is camelCase on the wire (generated
+  // BootResolution_Serialize); the snake_case shape this used to
+  // answer never arrives from either shell.
   'resolve_boot_store': () => ({
-    is_bound: true,
-    store_id: 'store-1',
-    instance_id: 'ws-1',
+    isBound: true,
+    storeId: 'store-1',
+    instanceId: 'ws-1',
   }),
 
   // ═════════════════════════════════════════════════════════

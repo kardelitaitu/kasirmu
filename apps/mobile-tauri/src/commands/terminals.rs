@@ -67,7 +67,7 @@ fn sign_binding(
 // ── DTOs ──────────────────────────────────────────────────────────────
 
 /// Terminal DTO for the front-end.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct TerminalDto {
     /// Unique identifier.
@@ -108,7 +108,7 @@ impl From<Terminal> for TerminalDto {
 }
 
 /// Arguments for registering a new terminal.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct RegisterTerminalArgs {
     /// Display name.
@@ -122,7 +122,7 @@ pub struct RegisterTerminalArgs {
 }
 
 /// Result of registering a new terminal.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct RegisterTerminalResult {
     /// Unique identifier.
@@ -130,7 +130,7 @@ pub struct RegisterTerminalResult {
 }
 
 /// Arguments for updating a terminal.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdateTerminalArgs {
     /// Unique identifier.
@@ -148,7 +148,7 @@ pub struct UpdateTerminalArgs {
 }
 
 /// Result of updating a terminal.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdateTerminalResult {
     /// Unique identifier.
@@ -165,7 +165,7 @@ pub struct UpdateTerminalResult {
 // keyring secret) fails verification and falls back to the primary store.
 
 /// Arguments for setting a terminal's device binding.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct SetDeviceBindingArgs {
     /// ID of the terminal to bind.
@@ -192,6 +192,7 @@ pub struct SetDeviceBindingArgs {
 /// `TERMINALS_READ`, F-017) and the desktop command is a five-line delegate to it,
 /// so this is the same delegate rather than a second implementation.
 #[command]
+#[specta::specta]
 pub async fn get_device_binding_scoped(
     session_token: String,
     terminal_id: String,
@@ -210,6 +211,7 @@ pub async fn get_device_binding_scoped(
 /// a device from the tablet failed with `command not found` after the operator had
 /// already confirmed the destructive action.
 #[command]
+#[specta::specta]
 pub async fn clear_device_binding_scoped(
     session_token: String,
     terminal_id: String,
@@ -225,6 +227,7 @@ pub async fn clear_device_binding_scoped(
 /// identity DB where the tablet's `resolve_boot_store` reads it.
 #[allow(clippy::needless_borrow, dropping_references)]
 #[command]
+#[specta::specta]
 pub async fn set_device_binding_scoped(
     session_token: String,
     args: SetDeviceBindingArgs,
@@ -367,6 +370,7 @@ fn run_list_terminals(conn: &rusqlite::Connection) -> Result<Vec<TerminalDto>, A
 /// registration ledger the whole time.
 #[allow(clippy::needless_borrow, dropping_references)]
 #[command]
+#[specta::specta]
 pub async fn list_terminals_scoped(
     session_token: String,
     state: State<'_, AppState>,
@@ -389,6 +393,7 @@ pub async fn list_terminals_scoped(
 /// which error a caller with both a bad id and no permission sees.
 #[allow(clippy::needless_borrow, dropping_references)]
 #[command]
+#[specta::specta]
 pub async fn get_terminal_scoped(
     session_token: String,
     id: String,
@@ -419,6 +424,7 @@ pub async fn get_terminal_scoped(
 /// Register a new terminal resolved from a session token. ADR #7.
 #[allow(clippy::needless_borrow, dropping_references)]
 #[command]
+#[specta::specta]
 pub async fn register_terminal_scoped(
     session_token: String,
     args: RegisterTerminalArgs,
@@ -472,6 +478,7 @@ pub async fn register_terminal_scoped(
 /// Update an existing terminal resolved from a session token. ADR #7.
 #[allow(clippy::needless_borrow, dropping_references)]
 #[command]
+#[specta::specta]
 pub async fn update_terminal_scoped(
     session_token: String,
     args: UpdateTerminalArgs,
@@ -527,6 +534,7 @@ pub async fn update_terminal_scoped(
 /// Update a terminal's last_seen_at timestamp (heartbeat) resolved from a session token. ADR #7.
 #[allow(clippy::needless_borrow, dropping_references)]
 #[command]
+#[specta::specta]
 pub async fn ping_terminal_scoped(
     session_token: String,
     id: String,
@@ -554,6 +562,7 @@ pub async fn ping_terminal_scoped(
 /// Delete a terminal by id resolved from a session token. ADR #7.
 #[allow(clippy::needless_borrow, dropping_references)]
 #[command]
+#[specta::specta]
 pub async fn delete_terminal_scoped(
     session_token: String,
     id: String,
@@ -585,6 +594,7 @@ pub async fn delete_terminal_scoped(
 /// List all feature overrides for a terminal resolved from a session token. ADR #7.
 #[allow(clippy::needless_borrow, dropping_references)]
 #[command]
+#[specta::specta]
 pub async fn list_terminal_overrides_scoped(
     session_token: String,
     terminal_id: String,
@@ -611,6 +621,7 @@ pub async fn list_terminal_overrides_scoped(
 /// Set (upsert) a feature override for a terminal resolved from a session token. ADR #7.
 #[allow(clippy::needless_borrow, dropping_references)]
 #[command]
+#[specta::specta]
 pub async fn set_terminal_override_scoped(
     session_token: String,
     terminal_id: String,
@@ -649,6 +660,7 @@ pub async fn set_terminal_override_scoped(
 /// Delete a single feature override for a terminal resolved from a session token. ADR #7.
 #[allow(clippy::needless_borrow, dropping_references)]
 #[command]
+#[specta::specta]
 pub async fn delete_terminal_override_scoped(
     session_token: String,
     terminal_id: String,

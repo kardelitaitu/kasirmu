@@ -41,7 +41,7 @@ vi.mock('@/api/workspaces', () => ({
   listWorkspaces: vi.fn(() => Promise.resolve([])),
   listWorkspaceScreens: vi.fn(() => Promise.resolve([])),
   resolveBootStore: vi.fn(() =>
-    Promise.resolve({ is_bound: false, store_id: 'default', instance_id: null }),
+    Promise.resolve({ isBound: false, storeId: 'default', instanceId: null }),
   ),
 }));
 

@@ -56,10 +56,11 @@ export const licenseHandlers: Record<string, MockHandler> = {
   // used to answer a hardcoded 'pro' while the caps block answered 'premium',
   // so Settings and every gate behind it contradicted each other.
   'get_license_status': () => inactiveLicenceRequested()
-    ? { isActive: false, status: 'inactive', tier: null, payload: null, message: 'No licence is activated on this device.' }
+    ? { isActive: false, status: 'missing', tier: null, payload: null, message: 'No licence is activated on this device.' }
     : { isActive: true, status: 'valid', tier: getMockTier(), payload: null, message: null },
   // Field-for-field with `ServerLicenseStatus` (api/license.ts): tenantId, status,
-  // tier, active, deviceRevoked, expiresAt, graceUntil, maxLocations. `deviceRevoked`
+  // tier, active, deviceRevoked, hardwareVerified, expiresAt, graceUntil,
+  // maxLocations. `deviceRevoked`
   // was absent, so this DTO did not actually match its declared type — nothing reads
   // it yet, but a missing field on a registry typed `(args) => unknown` is exactly
   // the drift that produced the `qr_url` defect (round 26).
@@ -67,7 +68,7 @@ export const licenseHandlers: Record<string, MockHandler> = {
   // real command echoes SubscriptionTier::name()), unlike get_license_status
   // which reports the lowercase key. maxLocations follows the selected tier so
   // the row cannot claim Pro while the caps block reports Free.
-  'check_license_status': () => ({ tenantId: 'tenant-1', status: 'active', tier: MOCK_TIER_NAMES[getMockTier()], active: true, deviceRevoked: false, expiresAt: null, graceUntil: null, maxLocations: getMockTierCaps().maxLocations }),
+  'check_license_status': () => ({ tenantId: 'tenant-1', status: 'active', tier: MOCK_TIER_NAMES[getMockTier()], active: true, deviceRevoked: false, hardwareVerified: true, expiresAt: null, graceUntil: null, maxLocations: getMockTierCaps().maxLocations }),
   'get_device_id': () => 'mock-device-id-001',
   'activate_license': () => true,
   'renew_license': () => true,

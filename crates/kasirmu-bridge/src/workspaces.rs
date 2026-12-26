@@ -38,7 +38,7 @@ const DEVICE_BINDING_KEYRING_NAME: &str = "oz-pos/device-binding-hmac-key";
 /// Kept for the session-scoped workspace-type listing command. New code
 /// should use `WorkspaceDto` from `kasirmu_core::db::workspaces` when it needs
 /// instance-aware data.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 #[allow(dead_code)]
 pub struct WorkspaceTypeDto {
     /// Key.
@@ -52,7 +52,7 @@ pub struct WorkspaceTypeDto {
 }
 
 /// Screen within a workspace as seen by the front-end.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 pub struct WorkspaceScreenDto {
     /// Screen Key.
     pub screen_key: String,
@@ -81,7 +81,7 @@ pub struct CreateInstanceRequest {
 }
 
 /// DTO returned by `resolve_boot_store`.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct BootResolution {
     /// Whether this is bound.

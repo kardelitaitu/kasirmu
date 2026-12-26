@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 /// A per-terminal feature override.
 ///
 /// When set, this overrides the global feature flag for a specific terminal.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 pub struct TerminalFeatureOverride {
     /// The terminal this override applies to.
     pub terminal_id: String,

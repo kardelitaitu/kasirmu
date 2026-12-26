@@ -379,7 +379,7 @@ describe('TerminalManagementScreen', () => {
   async function openOverrides(enabled: boolean, overrides: Record<string, unknown>[] = []) {
     mockListTerminals.mockResolvedValue([makeTerminal()]);
     mockListTerminalOverrides.mockResolvedValue([
-      { terminalId: 't-1', feature: 'cloud-sync', enabled, createdAt: '', updatedAt: '' },
+      { terminal_id: 't-1', feature: 'cloud-sync', enabled, created_at: '', updated_at: '' },
       ...overrides,
     ]);
     renderScreen();

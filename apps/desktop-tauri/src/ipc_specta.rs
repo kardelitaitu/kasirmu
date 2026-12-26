@@ -9,7 +9,8 @@
 //! products-images / receipt-format / kds-routing / subscription / setup /
 //! product-variants / gift-cards / tax / history / branding / refunds /
 //! tables / inventory-counts / kds / offline / desktop-link /
-//! health / data / memo / kds-device / local-api / payables / email / security).
+//! health / data / memo / kds-device / local-api / payables / email / security /
+//! terminals / license / workspaces).
 //! Every other command keeps
 //! dispatching through `generate_handler!` in `app_builder`.
 //!
@@ -461,6 +462,54 @@ pub(crate) const PILOT_COMMANDS: &[&str] = &[
     "get_key_rotation_info_scoped",
     "rotate_encryption_key_scoped",
     "export_data_without_session",
+    "list_terminals_scoped",
+    "get_terminal_scoped",
+    "ping_terminal_scoped",
+    "list_terminal_overrides_scoped",
+    "list_terminal_profiles_scoped",
+    "get_terminal_profile_scoped",
+    "get_device_binding_scoped",
+    "register_terminal_scoped",
+    "update_terminal_scoped",
+    "delete_terminal_scoped",
+    "set_terminal_override_scoped",
+    "delete_terminal_override_scoped",
+    "set_terminal_profile_scoped",
+    "delete_terminal_profile_scoped",
+    "set_device_binding_scoped",
+    "clear_device_binding_scoped",
+    "activate_license",
+    "get_machine_id",
+    "get_hardware_fingerprint",
+    "renew_license",
+    "check_license_status",
+    "test_auth_connection",
+    "get_license_status",
+    "pause_subscription",
+    "resume_subscription",
+    "get_machine_id_scoped",
+    "get_hardware_fingerprint_scoped",
+    "renew_license_scoped",
+    "check_license_status_scoped",
+    "test_auth_connection_scoped",
+    "get_license_status_scoped",
+    "pause_subscription_scoped",
+    "resume_subscription_scoped",
+    "list_workspaces",
+    "list_workspace_screens",
+    "list_workspaces_scoped",
+    "get_workspace_instance_scoped",
+    "create_workspace_instance_scoped",
+    "update_workspace_instance_scoped",
+    "archive_workspace_instance_scoped",
+    "recover_workspace_instances_scoped",
+    "suspend_surplus_workspace_instances_scoped",
+    "list_workspace_screens_scoped",
+    "set_user_workspace_instances_scoped",
+    "get_user_workspace_instances_scoped",
+    "list_workspaces_for_store_scoped",
+    "list_all_workspaces_scoped",
+    "resolve_boot_store",
 ];
 
 /// `kds:orders-changed` — bare KDS refetch signal (payload JSON `null`).
@@ -926,6 +975,54 @@ pub(crate) fn builder() -> tauri_specta::Builder<tauri::Wry> {
             commands::security::get_key_rotation_info_scoped,
             commands::security::rotate_encryption_key_scoped,
             commands::data::export_data_without_session,
+            commands::terminals::list_terminals_scoped,
+            commands::terminals::get_terminal_scoped,
+            commands::terminals::ping_terminal_scoped,
+            commands::terminals::list_terminal_overrides_scoped,
+            commands::terminals::list_terminal_profiles_scoped,
+            commands::terminals::get_terminal_profile_scoped,
+            commands::terminals::get_device_binding_scoped,
+            commands::terminals::register_terminal_scoped,
+            commands::terminals::update_terminal_scoped,
+            commands::terminals::delete_terminal_scoped,
+            commands::terminals::set_terminal_override_scoped,
+            commands::terminals::delete_terminal_override_scoped,
+            commands::terminals::set_terminal_profile_scoped,
+            commands::terminals::delete_terminal_profile_scoped,
+            commands::terminals::set_device_binding_scoped,
+            commands::terminals::clear_device_binding_scoped,
+            commands::license::activate_license,
+            commands::license::get_machine_id,
+            commands::license::get_hardware_fingerprint,
+            commands::license::renew_license,
+            commands::license::check_license_status,
+            commands::license::test_auth_connection,
+            commands::license::get_license_status,
+            commands::license::pause_subscription,
+            commands::license::resume_subscription,
+            commands::license::get_machine_id_scoped,
+            commands::license::get_hardware_fingerprint_scoped,
+            commands::license::renew_license_scoped,
+            commands::license::check_license_status_scoped,
+            commands::license::test_auth_connection_scoped,
+            commands::license::get_license_status_scoped,
+            commands::license::pause_subscription_scoped,
+            commands::license::resume_subscription_scoped,
+            commands::workspaces::list_workspaces,
+            commands::workspaces::list_workspace_screens,
+            commands::workspaces::list_workspaces_scoped,
+            commands::workspaces::get_workspace_instance_scoped,
+            commands::workspaces::create_workspace_instance_scoped,
+            commands::workspaces::update_workspace_instance_scoped,
+            commands::workspaces::archive_workspace_instance_scoped,
+            commands::workspaces::recover_workspace_instances_scoped,
+            commands::workspaces::suspend_surplus_workspace_instances_scoped,
+            commands::workspaces::list_workspace_screens_scoped,
+            commands::workspaces::set_user_workspace_instances_scoped,
+            commands::workspaces::get_user_workspace_instances_scoped,
+            commands::workspaces::list_workspaces_for_store_scoped,
+            commands::workspaces::list_all_workspaces_scoped,
+            commands::workspaces::resolve_boot_store,
         ])
         // apply_topology_diff is deliberately NOT collected: it takes
         // twelve parameters (eleven wire args + State) and specta
@@ -934,7 +1031,6 @@ pub(crate) fn builder() -> tauri_specta::Builder<tauri::Wry> {
         // generate_handler! with its flat wire payload unchanged; only
         // its DTO types are exported here so ui/src/api/topology.ts
         // still consumes generated shapes for the hand wrapper.
-        .typ::<kasirmu_bridge::workspaces::CreateInstanceRequest>()
         .typ::<kasirmu_bridge::topology::model::UpdateInstanceRequest>()
         .typ::<kasirmu_bridge::topology::commands::TopologyApplyResult>()
         // ProcessRefundArgs is reachable from no registered command
@@ -972,7 +1068,7 @@ fn route_through_logged_invoke(generated: &str) -> Result<String, String> {
          // void + browser + scale + avatars + regional + bundles + features\n\
          // products-images + receipt-format + kds-routing + subscription + setup + product-variants\n\
          // gift-cards + tax + history + branding + refunds\n\
-         // tables + inventory-counts + kds + offline + desktop-link\n         // health + data + memo + kds-device + local-api + payables + email + security\n\
+         // tables + inventory-counts + kds + offline + desktop-link\n         // health + data + memo + kds-device + local-api + payables + email + security\n         // terminals + license + workspaces\n\
          // (plan-specta-ipc-pilot) +\n\
          // KDS events. Calls route through loggedInvoke (ERR-06 + timeout), never raw invoke.\n",
     );

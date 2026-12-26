@@ -9,7 +9,8 @@
 //! products-images / receipt-format / kds-routing / subscription / setup /
 //! product-variants / gift-cards / tax / history / branding / refunds /
 //! tables / inventory-counts / kds / offline / desktop-link /
-//! health / data / memo / kds-device / local-api / payables / email / security).
+//! health / data / memo / kds-device / local-api / payables / email / security /
+//! terminals / license / workspaces).
 //! Every other command keeps
 //! dispatching through `generate_handler!` in `app_builder`.
 //!
@@ -417,6 +418,24 @@ pub(crate) const PILOT_COMMANDS: &[&str] = &[
     "register_kds_device_scoped",
     "list_kds_devices_scoped",
     "notify_memory_pressure",
+    "get_device_binding_scoped",
+    "clear_device_binding_scoped",
+    "set_device_binding_scoped",
+    "list_terminals_scoped",
+    "get_terminal_scoped",
+    "register_terminal_scoped",
+    "update_terminal_scoped",
+    "ping_terminal_scoped",
+    "delete_terminal_scoped",
+    "list_terminal_overrides_scoped",
+    "set_terminal_override_scoped",
+    "delete_terminal_override_scoped",
+    "get_license_status",
+    "check_license_status",
+    "list_workspaces",
+    "list_workspace_screens",
+    "list_all_workspaces_scoped",
+    "resolve_boot_store",
 ];
 
 /// `kds:orders-changed` — bare KDS refetch signal (payload JSON `null`).
@@ -838,6 +857,24 @@ pub(crate) fn builder() -> tauri_specta::Builder<tauri::Wry> {
             commands::kds_device::register_kds_device_scoped,
             commands::kds_device::list_kds_devices_scoped,
             commands::health::notify_memory_pressure,
+            commands::terminals::get_device_binding_scoped,
+            commands::terminals::clear_device_binding_scoped,
+            commands::terminals::set_device_binding_scoped,
+            commands::terminals::list_terminals_scoped,
+            commands::terminals::get_terminal_scoped,
+            commands::terminals::register_terminal_scoped,
+            commands::terminals::update_terminal_scoped,
+            commands::terminals::ping_terminal_scoped,
+            commands::terminals::delete_terminal_scoped,
+            commands::terminals::list_terminal_overrides_scoped,
+            commands::terminals::set_terminal_override_scoped,
+            commands::terminals::delete_terminal_override_scoped,
+            commands::license::get_license_status,
+            commands::license::check_license_status,
+            commands::workspaces::list_workspaces,
+            commands::workspaces::list_workspace_screens,
+            commands::workspaces::list_all_workspaces_scoped,
+            commands::workspaces::resolve_boot_store,
         ])
         // ProcessRefundArgs is reachable from no registered command
         // (only the scoped twin is); typ-export it so ui/src/api/sales.ts
@@ -874,7 +911,7 @@ fn route_through_logged_invoke(generated: &str) -> Result<String, String> {
          // void + browser + scale + avatars + regional + bundles + features\n\
          // products-images + receipt-format + kds-routing + subscription + setup + product-variants\n\
          // gift-cards + tax + history + branding + refunds\n\
-         // tables + inventory-counts + kds + offline + desktop-link\n         // health + data + memo + kds-device + local-api + payables + email + security\n\
+         // tables + inventory-counts + kds + offline + desktop-link\n         // health + data + memo + kds-device + local-api + payables + email + security\n         // terminals + license + workspaces\n\
          // (plan-specta-ipc-pilot) +\n\
          // KDS events. Calls route through loggedInvoke (ERR-06 + timeout), never raw invoke.\n",
     );

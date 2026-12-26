@@ -29,6 +29,7 @@ pub use kasirmu_bridge::terminals::{
 
 /// List terminals from the store resolved from a session token. ADR #7.
 #[tauri::command]
+#[specta::specta]
 pub async fn list_terminals_scoped(
     session_token: String,
     state: State<'_, AppState>,
@@ -41,6 +42,7 @@ pub async fn list_terminals_scoped(
 
 /// Get a terminal from the store resolved from a session token. ADR #7.
 #[tauri::command]
+#[specta::specta]
 pub async fn get_terminal_scoped(
     session_token: String,
     id: String,
@@ -54,6 +56,7 @@ pub async fn get_terminal_scoped(
 
 /// Ping a terminal in the store resolved from a session token. ADR #7.
 #[tauri::command]
+#[specta::specta]
 pub async fn ping_terminal_scoped(
     session_token: String,
     id: String,
@@ -67,6 +70,7 @@ pub async fn ping_terminal_scoped(
 
 /// List terminal overrides from the store resolved from a session token. ADR #7.
 #[tauri::command]
+#[specta::specta]
 pub async fn list_terminal_overrides_scoped(
     session_token: String,
     terminal_id: String,
@@ -83,6 +87,7 @@ pub async fn list_terminal_overrides_scoped(
 /// Back-office administration surface: exposed on desktop for headless terminal profile
 /// provisioning and multi-register setup; has no end-user POS UI view by design.
 #[tauri::command]
+#[specta::specta]
 pub async fn list_terminal_profiles_scoped(
     session_token: String,
     state: State<'_, AppState>,
@@ -98,6 +103,7 @@ pub async fn list_terminal_profiles_scoped(
 /// Back-office administration surface: exposed on desktop for headless terminal profile
 /// provisioning and multi-register setup; has no end-user POS UI view by design.
 #[tauri::command]
+#[specta::specta]
 pub async fn get_terminal_profile_scoped(
     session_token: String,
     terminal_id: String,
@@ -111,6 +117,7 @@ pub async fn get_terminal_profile_scoped(
 
 /// Get device binding from the store resolved from a session token. ADR #7.
 #[tauri::command]
+#[specta::specta]
 pub async fn get_device_binding_scoped(
     session_token: String,
     terminal_id: String,
@@ -124,6 +131,7 @@ pub async fn get_device_binding_scoped(
 
 /// Register a terminal in the store resolved from a session token. ADR #7.
 #[tauri::command]
+#[specta::specta]
 pub async fn register_terminal_scoped(
     session_token: String,
     args: RegisterTerminalArgs,
@@ -137,6 +145,7 @@ pub async fn register_terminal_scoped(
 
 /// Update a terminal in the store resolved from a session token. ADR #7.
 #[tauri::command]
+#[specta::specta]
 pub async fn update_terminal_scoped(
     session_token: String,
     args: UpdateTerminalArgs,
@@ -150,6 +159,7 @@ pub async fn update_terminal_scoped(
 
 /// Delete a terminal in the store resolved from a session token. ADR #7.
 #[tauri::command]
+#[specta::specta]
 pub async fn delete_terminal_scoped(
     session_token: String,
     id: String,
@@ -163,6 +173,7 @@ pub async fn delete_terminal_scoped(
 
 /// Set a terminal override in the store resolved from a session token. ADR #7.
 #[tauri::command]
+#[specta::specta]
 pub async fn set_terminal_override_scoped(
     session_token: String,
     terminal_id: String,
@@ -184,6 +195,7 @@ pub async fn set_terminal_override_scoped(
 
 /// Delete a terminal override in the store resolved from a session token. ADR #7.
 #[tauri::command]
+#[specta::specta]
 pub async fn delete_terminal_override_scoped(
     session_token: String,
     terminal_id: String,
@@ -206,6 +218,7 @@ pub async fn delete_terminal_override_scoped(
 /// Back-office administration surface: exposed on desktop for headless terminal profile
 /// provisioning and multi-register setup; has no end-user POS UI view by design.
 #[tauri::command]
+#[specta::specta]
 pub async fn set_terminal_profile_scoped(
     session_token: String,
     args: SetTerminalProfileArgs,
@@ -222,6 +235,7 @@ pub async fn set_terminal_profile_scoped(
 /// Back-office administration surface: exposed on desktop for headless terminal profile
 /// provisioning and multi-register setup; has no end-user POS UI view by design.
 #[tauri::command]
+#[specta::specta]
 pub async fn delete_terminal_profile_scoped(
     session_token: String,
     terminal_id: String,
@@ -235,6 +249,7 @@ pub async fn delete_terminal_profile_scoped(
 
 /// Set a device binding in the store resolved from a session token. ADR #7.
 #[tauri::command]
+#[specta::specta]
 pub async fn set_device_binding_scoped(
     session_token: String,
     args: SetDeviceBindingArgs,
@@ -248,6 +263,7 @@ pub async fn set_device_binding_scoped(
 
 /// Clear a device binding in the store resolved from a session token. ADR #7.
 #[tauri::command]
+#[specta::specta]
 pub async fn clear_device_binding_scoped(
     session_token: String,
     terminal_id: String,
