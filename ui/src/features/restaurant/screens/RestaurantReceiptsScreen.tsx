@@ -1209,7 +1209,7 @@ export default function RestaurantReceiptsScreen({
       }
 
       // 3b. Persist the digit-grouping choice where the PRINTED receipt reads it.
-      //     `currency.thousands_separator` is the printer's own key (receipt.rs:193
+      //     `currency.thousands_separator` is the printer's own key (receipt.rs:236
       //     via ReceiptConfig.grouping); the localStorage key written below lives
       //     only in the browser and cannot reach a thermal printer.
       if (sessionToken) {
