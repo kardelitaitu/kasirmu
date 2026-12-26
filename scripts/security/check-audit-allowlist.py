@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import datetime
 import json
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -36,7 +37,7 @@ ALLOWLIST = HERE / "audit-allowlist.json"
 GOVULNCHECK_VERSION = "v1.11.0"
 
 
-def load_allowlist(path: Path = ALLOWLIST) -> list:
+def load_allowlist(path: Path = ALLOWLIST) -> list[dict]:
     data = json.loads(path.read_text(encoding="utf-8"))
     entries = data.get("entries")
     if not isinstance(entries, list):
@@ -49,7 +50,8 @@ def load_allowlist(path: Path = ALLOWLIST) -> list:
     return entries
 
 
-def verdict(tool: str, found: set, entries: list, today=None) -> tuple:
+def verdict(tool: str, found: set[str], entries: list[dict],
+            today: datetime.date | None = None) -> tuple[list[str], list[str]]:
     """Return (failures, warnings) for one tool's finding ids."""
     today = today or datetime.date.today()
     mine = {e["id"]: e for e in entries if e["tool"] == tool}
@@ -77,12 +79,17 @@ def verdict(tool: str, found: set, entries: list, today=None) -> tuple:
     return failures, warnings
 
 
-def npm_findings(dirs) -> set:
+def npm_findings(dirs: list[str]) -> set[str]:
+    npm = shutil.which("npm")
+    if npm is None:
+        raise SystemExit("npm audit: npm not found on PATH")
     found = set()
     for d in dirs:
+        # check=False: npm audit exits nonzero when advisories exist; the
+        # JSON payload, not the exit code, is the verdict graded below.
         proc = subprocess.run(
-            ["npm", "audit", "--package-lock-only", "--json"],
-            cwd=d, capture_output=True, text=True)
+            [npm, "audit", "--package-lock-only", "--json"],
+            cwd=d, capture_output=True, text=True, check=False)
         try:
             data = json.loads(proc.stdout)
         except json.JSONDecodeError:
@@ -98,10 +105,16 @@ def npm_findings(dirs) -> set:
     return found
 
 
-def govulncheck_findings(module_dir: str, binary: str) -> set:
+def govulncheck_findings(module_dir: str, binary: str) -> set[str]:
+    resolved = shutil.which(binary)
+    if resolved is None:
+        raise SystemExit(
+            f"govulncheck: binary not found or not executable: {binary}")
+    # check=False: govulncheck exits nonzero when it finds vulnerabilities;
+    # the JSON findings stream, not the exit code, is graded below.
     proc = subprocess.run(
-        [binary, "-format", "json", "./..."],
-        cwd=module_dir, capture_output=True, text=True)
+        [resolved, "-format", "json", "./..."],
+        cwd=module_dir, capture_output=True, text=True, check=False)
     if not proc.stdout.strip():
         raise SystemExit(
             f"govulncheck produced no output (exit {proc.returncode}): "
@@ -167,7 +180,26 @@ def self_test() -> int:
     return 0
 
 
-def main(argv) -> int:
+def _parse_govulncheck_args(rest: list[str]) -> tuple[str, str] | None:
+    """(module_dir, binary), or None after printing the usage error."""
+    module_dir, binary = "apps/license-server", "govulncheck"
+    it = iter(rest)
+    for arg in it:
+        if arg not in ("--module-dir", "--bin"):
+            print(f"govulncheck: unknown arg {arg}", file=sys.stderr)
+            return None
+        value = next(it, None)
+        if value is None:
+            print(f"govulncheck: {arg} requires a value", file=sys.stderr)
+            return None
+        if arg == "--module-dir":
+            module_dir = value
+        else:
+            binary = value
+    return module_dir, binary
+
+
+def main(argv: list[str]) -> int:
     if argv and argv[0] == "--self-test":
         return self_test()
     if not argv:
@@ -181,16 +213,10 @@ def main(argv) -> int:
             return 2
         found = npm_findings(rest)
     elif tool == "govulncheck":
-        module_dir, binary = "apps/license-server", "govulncheck"
-        it = iter(rest)
-        for arg in it:
-            if arg == "--module-dir":
-                module_dir = next(it)
-            elif arg == "--bin":
-                binary = next(it)
-            else:
-                print(f"govulncheck: unknown arg {arg}", file=sys.stderr)
-                return 2
+        parsed = _parse_govulncheck_args(rest)
+        if parsed is None:
+            return 2
+        module_dir, binary = parsed
         found = govulncheck_findings(module_dir, binary)
     else:
         print(f"unknown tool {tool!r}", file=sys.stderr)

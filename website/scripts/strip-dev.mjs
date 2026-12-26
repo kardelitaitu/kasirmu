@@ -6,6 +6,7 @@ import { rmSync, existsSync, mkdtempSync, mkdirSync, writeFileSync } from 'node:
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { invokedAsMain } from '../../scripts/lib/entry-point.mjs';
 
 export function stripDev(dist) {
   const dev = path.join(dist, 'dev');
@@ -13,7 +14,7 @@ export function stripDev(dist) {
   rmSync(dev, { recursive: true, force: true });
   return had;
 }
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
+if (invokedAsMain(process.argv[1], import.meta.url)) {
   if (process.argv.includes('--self-test')) {
     const d = mkdtempSync(path.join(tmpdir(), 'strip-dev-'));
     mkdirSync(path.join(d, 'dev')); writeFileSync(path.join(d, 'dev/x.html'), 'x');

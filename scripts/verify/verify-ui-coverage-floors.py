@@ -92,16 +92,17 @@ class _FixtureDir:
     verify-component-docs.py already made.
     """
 
-    def __init__(self, dir=None):
+    def __init__(self, dir: str | None = None) -> None:
         self._parent = dir
-        self._path = None
+        self._path: str | None = None
 
-    def __enter__(self):
+    def __enter__(self) -> str:
         self._path = tempfile.mkdtemp(dir=self._parent)
         return self._path
 
-    def __exit__(self, *exc_info):
-        shutil.rmtree(self._path, ignore_errors=True)
+    def __exit__(self, *exc_info: object) -> bool:
+        if self._path is not None:
+            shutil.rmtree(self._path, ignore_errors=True)
         return False
 
 

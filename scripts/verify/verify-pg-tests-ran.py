@@ -48,6 +48,7 @@ from __future__ import annotations
 import argparse
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -419,6 +420,9 @@ def parse_log(text: str) -> dict:
 
 
 def run_cargo(crates: list[str], serialize: bool = False) -> tuple[int, str]:
+    cargo = shutil.which("cargo")
+    if cargo is None:
+        return 127, "cargo not found on PATH; nothing was run"
     chunks: list[str] = []
     rc = 0
     for krate in crates:
@@ -427,7 +431,7 @@ def run_cargo(crates: list[str], serialize: bool = False) -> tuple[int, str]:
         # it, a test module sitting behind a feature gate never compiles, so this
         # runner would report fewer cases than the environment it is being compared
         # to -- the same under-read, arriving from the opposite direction.
-        cmd = ["cargo", "test", "-p", krate, "--all-features", "--", "--nocapture"]
+        cmd = [cargo, "test", "-p", krate, "--all-features", "--", "--nocapture"]
         if serialize:
             # See the harness note in main(): one base-DB-writing test in
             # apps/cloud-server skips under the default parallel harness on every
@@ -436,7 +440,10 @@ def run_cargo(crates: list[str], serialize: bool = False) -> tuple[int, str]:
             # inferred from context.
             cmd.append("--test-threads=1")
         print(f"$ {' '.join(cmd)}", file=sys.stderr)
-        proc = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True)
+        # check=False: a failing test run is data for the grader, and
+        # the return code is folded into rc below.
+        proc = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True,
+                              check=False)
         chunks.append(proc.stdout or "")
         chunks.append(proc.stderr or "")
         if proc.returncode != 0:

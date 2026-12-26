@@ -88,16 +88,17 @@ class _FixtureDir:
     verify-component-docs.py already made.
     """
 
-    def __init__(self, dir=None):
+    def __init__(self, dir: str | None = None) -> None:
         self._parent = dir
-        self._path = None
+        self._path: str | None = None
 
-    def __enter__(self):
+    def __enter__(self) -> str:
         self._path = tempfile.mkdtemp(dir=self._parent)
         return self._path
 
-    def __exit__(self, *exc_info):
-        shutil.rmtree(self._path, ignore_errors=True)
+    def __exit__(self, *exc_info: object) -> bool:
+        if self._path is not None:
+            shutil.rmtree(self._path, ignore_errors=True)
         return False
 
 
@@ -216,7 +217,7 @@ def grade(report: dict, floors: dict[str, float]) -> tuple[int, list[str]]:
         if prefix is None:
             messages.append(
                 f"FAIL  {crate}: a floor is recorded but CRATE_PREFIXES has no "
-                f"path for it, so it was never measured"
+                "path for it, so it was never measured"
             )
             failed = True
             continue
@@ -225,7 +226,7 @@ def grade(report: dict, floors: dict[str, float]) -> tuple[int, list[str]]:
         if measured is None:
             messages.append(
                 f"FAIL  {crate}: no files under {prefix!r} in the report -- "
-                f"either the crate moved or the report is from a partial run"
+                "either the crate moved or the report is from a partial run"
             )
             failed = True
             continue
@@ -788,13 +789,13 @@ def main(argv=None, root=None) -> int:
     except (OSError, json.JSONDecodeError) as e:
         print(
             f"FAIL  cannot read the coverage report {ns.json}: {e}\n"
-            f"Generate one with:\n"
-            f"  cargo llvm-cov --workspace --all-features \\\n"
-            f"    --exclude kasirmu-app --exclude kasirmu-mobile \\\n"
+            "Generate one with:\n"
+            "  cargo llvm-cov --workspace --all-features \\\n"
+            "    --exclude kasirmu-app --exclude kasirmu-mobile \\\n"
             f"    --json --output-path {ns.json}\n"
-            f"  Only the two Tauri shells are excluded; kasirmu-bridge is\n"
-            f"  included and floored since 2026-12-25 (see\n"
-            f"  _measured_bridge_2026_12_25 in scripts/coverage-floors.json).",
+            "  Only the two Tauri shells are excluded; kasirmu-bridge is\n"
+            "  included and floored since 2026-12-25 (see\n"
+            "  _measured_bridge_2026_12_25 in scripts/coverage-floors.json).",
             file=sys.stderr,
         )
         return 1
@@ -802,7 +803,7 @@ def main(argv=None, root=None) -> int:
     if not report.get("data") or not report["data"][0].get("files"):
         print(
             f"FAIL  {ns.json} contains no measured files -- an empty report "
-            f"reads as 0% everywhere, which is a broken run, not a coverage result",
+            "reads as 0% everywhere, which is a broken run, not a coverage result",
             file=sys.stderr,
         )
         return 1

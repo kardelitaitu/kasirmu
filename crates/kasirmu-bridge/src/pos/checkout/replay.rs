@@ -55,9 +55,9 @@ pub(super) fn replay_receipt(sale: &kasirmu_core::Sale) -> CompleteSaleResult {
 
 /// Validate a client-supplied checkout attempt id.
 ///
-/// Mirrors the tablet's `normalized_attempt_id` — trim, and absent/empty/
-/// whitespace-only all collapse to `None` (UNGUARDED) — with one hard
-/// rejection the tablet normalizer does not have: an attempt id containing
+/// Both shells reach this through the bridge checkout doors — trim, and
+/// absent/empty/whitespace-only all collapse to `None` (UNGUARDED) — with
+/// one hard rejection: an attempt id containing
 /// `:' is refused. The id is OPAQUE and never parsed, but the KEY namespace
 /// around it is colon-separated, so a crafted id like `a:rekey:b` would
 /// stamp a base key identical to another attempt's re-key LOOKUP key and

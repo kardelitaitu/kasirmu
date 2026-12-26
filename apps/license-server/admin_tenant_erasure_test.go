@@ -201,7 +201,7 @@ func seedErasureInMemoryState(t *testing.T, email, tenantID string) string {
 		t.Fatalf("mint exchange code: %v", err)
 	}
 	if !globalPairingStore.put(&pairingSession{
-		Code: "ERAS-0001", PollToken: "poll-erase-1", MachineID: "mach-1",
+		Code: "ERAS-0001", PollToken: "test-poll-erase-token", MachineID: "mach-1", // skipcq: SCT-1000, SCT-A000 -- obviously fake test fixture, not a real credential
 		CreatedAt: time.Now(), ExpiresAt: time.Now().Add(10 * time.Minute),
 		Status: "claimed", TenantID: tenantID, Email: email,
 	}) {
@@ -408,7 +408,7 @@ func assertErasureInMemoryGone(t *testing.T, email, token, exchangeCode string) 
 	if _, ok := globalPairingStore.getByCode("ERAS-0001"); ok {
 		t.Error("pairing session must be dropped")
 	}
-	if _, ok := globalPairingStore.getByToken("poll-erase-1"); ok {
+	if _, ok := globalPairingStore.getByToken("test-poll-erase-token"); ok {
 		t.Error("pairing poll token must be dropped")
 	}
 	loginLockoutTrackerInst.mu.Lock()

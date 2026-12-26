@@ -133,8 +133,12 @@ for (const file of ['apps/desktop-tauri/tauri.conf.json', 'apps/mobile-tauri/tau
   }
 }
 
-// 2. The Worker allowlist must admit both names, and its API fallback must be
-//    the canonical origin.
+// 2. The Worker CSP must admit NEITHER name, and its API fallback must be the
+//    canonical origin. Browser pages reach the licence API only through the
+//    Worker BFF proxy (no session token reaches page JS), so a connect-src
+//    entry for either licence origin would reopen the direct browser-to-licence
+//    path the BFF cutover deliberately closed (77219a7a2, 9e55f41b2; the worker
+//    test pins the exact connect-src without them).
 const worker = read('website/worker.ts');
 // NOTE: the exclusion class must NOT contain an apostrophe -- a CSP directive
 // begins with 'self', so excluding it captured only the space after the name and
@@ -142,10 +146,11 @@ const worker = read('website/worker.ts');
 const workerCsp = worker.match(/connect-src([^;"\n]*)/);
 check(Boolean(workerCsp), 'website/worker.ts: no connect-src directive found');
 if (workerCsp) {
-  check(admits(workerCsp[1], host(MAIN)), 'website/worker.ts: connect-src does not admit ' + MAIN);
+  check(!admits(workerCsp[1], host(MAIN)),
+    'website/worker.ts: connect-src admits ' + MAIN + ' -- browser pages must use the BFF proxy, not the licence origin directly');
   check(
-    admits(workerCsp[1], host(FALLBACK)),
-    'website/worker.ts: connect-src does not admit ' + FALLBACK,
+    !admits(workerCsp[1], host(FALLBACK)),
+    'website/worker.ts: connect-src admits ' + FALLBACK + ' -- browser pages must use the BFF proxy, not the licence origin directly',
   );
 }
 check(
@@ -216,5 +221,5 @@ if (findings.length > 0) {
 
 console.log(
   'ok: server origin consistent (' + host(MAIN) + ' + ' + host(FALLBACK) + ') across ' + SOURCE +
-    ', both Tauri CSPs, the Worker CSP and fallback, the settings draft and both Rust fallbacks',
+    ', both Tauri CSPs, the Worker CSP (licence origins excluded, BFF only) and fallback, the settings draft and both Rust fallbacks',
 );

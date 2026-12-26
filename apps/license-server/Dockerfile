@@ -47,6 +47,7 @@ FROM alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34
 # apk upgrade first: the pinned alpine:3.22 base ships busybox/libcrypto3
 # builds with HIGH CVEs whose fixes are in the 3.22 repo but not yet in a
 # rebuilt base image (Wave 4 Trivy re-audit, 2026-12-26).
+# skipcq: DOK-DL3018 -- deliberate unpinned apk upgrade, see CVE rationale above; base image digest-pinned (DOCKER-02)
 RUN apk upgrade --no-cache && apk add --no-cache ca-certificates tzdata su-exec
 
 RUN addgroup -S pb && adduser -S -G pb -h /pb pb

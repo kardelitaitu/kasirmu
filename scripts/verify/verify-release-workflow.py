@@ -55,6 +55,7 @@ from __future__ import annotations
 import io
 import os
 import re
+import shutil
 import sys
 import tempfile
 from contextlib import redirect_stderr, redirect_stdout
@@ -178,16 +179,26 @@ def validate(text: str, root=None) -> list[str]:
         other = io.open(p, encoding="utf-8", errors="replace").read()
         known.update(re.findall(r"([A-Za-z0-9_.\-/]+)@([0-9a-f]{40})", other))
 
-    # Actions bumped by Dependabot PRs (e.g. chore(deps) group updates) may
-    # introduce new version SHAs for actions unique to release.yml (such as
-    # signpath, upload/download-artifact, attest-build-provenance).
+    # Actions bumped by Dependabot PRs may introduce new version SHAs for
+    # actions unique to release.yml (such as signpath, upload/download-artifact,
+    # attest-build-provenance). The author is the authoritative signal: the
+    # group bump that carried signpath v3.3 + download-artifact v8.0.2 has a
+    # build(deps): subject, so a chore(deps) subject grep alone missed it and
+    # both pins read as fabricated. Subject greps stay for squash merges that
+    # lose the dependabot author.
     try:
         import subprocess
+        git = shutil.which("git")
+        if git is None:
+            raise OSError("git not found on PATH")
         log_out = subprocess.run(
-            ["git", "log", "--grep=dependabot", "--grep=chore(deps)", "-n", "5", "-p", "--", ".github/workflows"],
+            [git, "log", "--author=dependabot", "--grep=dependabot",
+             "--grep=chore(deps)", "--grep=build(deps)", "-n", "20", "-p",
+             "--", ".github/workflows"],
             capture_output=True,
             text=True,
             cwd=str(base),
+            check=False,
         ).stdout
         known.update(re.findall(r"([A-Za-z0-9_.\-/]+)@([0-9a-f]{40})", log_out))
     except Exception:
@@ -1190,9 +1201,13 @@ def self_test(*, _ladder_owner=None) -> int:
     # mutation below is still caught.
     import subprocess
     try:
+        git = shutil.which("git")
+        if git is None:
+            raise OSError("git not found on PATH")
         in_repo = subprocess.run(
-            ["git", "rev-parse", "--is-inside-work-tree"],
+            [git, "rev-parse", "--is-inside-work-tree"],
             cwd=str(ROOT), capture_output=True, text=True, timeout=60,
+            check=False,
         ).returncode == 0
     except OSError:
         in_repo = False

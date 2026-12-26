@@ -142,10 +142,59 @@ def _in_shell_comment(text: str, pos: int) -> bool:
     return bool(SHELL_COMMENT_RE.search(text[line_start:pos]))
 
 
+#: A shell `cd <dir>` at a command position (start of line, or after && / ; / ( ).
+#: The website steps `cd website` and then name `scripts/check-links.mjs`, which
+#: resolves under website/ -- grading it against the repo root reported a live
+#: checker as missing. A cd target carrying a variable or quote is unknowable
+#: statically; it resets to the runner root (check.sh's opening
+#: `cd "$SCRIPT_DIR/.."` is exactly that: the root).
+CD_RE = re.compile(r"(?:^|&&|;|\(|run:)\s*cd\s+([^\s;&|]+)")
+#: A workflow step boundary: each step starts a fresh shell at the repo root,
+#: so a cd in one step must not leak into the next step's references.
+STEP_RE = re.compile(r"^\s*-\s+(?:name|uses):")
+
+
+def _resolve(cwd: str, ref: str) -> str:
+    if cwd in ("", "."):
+        return ref
+    parts = []
+    for part in (cwd + "/" + ref).split("/"):
+        if part in ("", "."):
+            continue
+        if part == "..":
+            if parts:
+                parts.pop()
+        else:
+            parts.append(part)
+    return "/".join(parts)
+
+
 def references(text: str) -> list[str]:
-    """Every scripts/... path a runner names IN A COMMAND, in order, repeats kept."""
-    return [m.group(1) for m in COMMAND_RE.finditer(text)
-            if not _in_shell_comment(text, m.start())]
+    """Every scripts/... path a runner names IN A COMMAND, in order, repeats kept.
+
+    Paths resolve against the shell cwd the runner has cd-ed into at that
+    point (reset at each workflow step boundary), so `cd website && node
+    scripts/check-links.mjs` names website/scripts/check-links.mjs."""
+    out = []
+    cwd = "."
+    for line in text.splitlines():
+        if STEP_RE.match(line):
+            cwd = "."
+        # A cd inside a comment is documentation, same rule as commands.
+        code = line.split("#", 1)[0] if line.lstrip().startswith("#") else line
+        events = [(m.start(), "cd", m.group(1)) for m in CD_RE.finditer(code)]
+        events += [(m.start(), "cmd", m.group(1)) for m in COMMAND_RE.finditer(code)
+                   if not _in_shell_comment(line, m.start())]
+        for _, kind, value in sorted(events):
+            if kind == "cd":
+                target = value.strip("\"'")
+                if "$" in target or "`" in target or target.startswith("/"):
+                    cwd = "."
+                else:
+                    cwd = _resolve(cwd, target) or "."
+            else:
+                out.append(_resolve(cwd, value))
+    return out
 
 
 def dangling(files: list[Path], base=None) -> tuple[list[tuple[str, str]], int]:
@@ -204,6 +253,29 @@ def self_test() -> int:
     # ...and the real step on the next line must still be parsed, or the gate goes deaf.
     if references("      node scripts/check-links.mjs --self-test") != ["scripts/check-links.mjs"]:
         bad.append("a real step must still be parsed as a reference")
+
+    # cd resolution: the website steps cd into website/ and name scripts/...
+    # relative to it. Same-line and earlier-line forms both resolve there...
+    if references("run: cd website && node scripts/check-links.mjs --self-test") != ["website/scripts/check-links.mjs"]:
+        bad.append("a same-line cd must resolve the reference under the cd target")
+    block = ("      - name: Website checker self-tests\n"
+             "        run: |\n"
+             "          cd website && npm run check:i18n:self-test\n"
+             "          node scripts/verify-deploy.mjs --self-test\n")
+    if references(block) != ["website/scripts/verify-deploy.mjs"]:
+        bad.append("a cd earlier in the run block must resolve later references under it")
+    # ...but the cd must not leak into the next step (fresh shell at root),
+    # and cd .. must restore the root.
+    leak = block + ("      - name: Next\n"
+                    "        run: python3 scripts/verify/verify-x.py\n")
+    if references(leak) != ["website/scripts/verify-deploy.mjs", "scripts/verify/verify-x.py"]:
+        bad.append("a cd must not leak across a workflow step boundary")
+    if references("cd website\nnode scripts/a.mjs\ncd ..\nnode scripts/b.mjs\n") != ["website/scripts/a.mjs", "scripts/b.mjs"]:
+        bad.append("cd .. must restore root resolution")
+    # A variable cd target is unknowable; it resets to the runner root rather
+    # than resolving every later reference under a literal $VAR path.
+    if references('cd "$SCRIPT_DIR/.."\npython3 scripts/a.py\n') != ["scripts/a.py"]:
+        bad.append("a variable cd target must reset to the runner root")
 
     # Two local assertion helpers, matching this file's inline bad.append style.
     def ok(name, cond):
@@ -305,7 +377,7 @@ def self_test() -> int:
     if bad:
         print("SELF-TEST WRONG: " + "; ".join(bad), file=sys.stderr)
         return 2
-    print("SELF-TEST OK (9 cases + %d shell cases, one scratch tree removed)" % shell)
+    print("SELF-TEST OK (14 cases + %d shell cases, one scratch tree removed)" % shell)
     return shell_ladder()
 
 

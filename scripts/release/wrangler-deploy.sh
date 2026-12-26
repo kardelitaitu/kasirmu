@@ -50,7 +50,7 @@ dotenv_get() { # dotenv_get <KEY> — print the value, or nothing
           -e 's/^"\(.*\)"$/\1/' -e "s/^'\(.*\)'$/\1/"
 }
 
-: "${CLOUDFLARE_API_TOKEN:=$(dotenv_get CLOUDFLARE_API_TOKEN)}"
+: "${CLOUDFLARE_API_TOKEN:=$(dotenv_get CLOUDFLARE_API_TOKEN)}" # skipcq: SCT-1000, SCT-A000 -- false positive: runtime env/.env lookup, no literal secret in source
 : "${CLOUDFLARE_ACCOUNT_ID:=$(dotenv_get CLOUDFLARE_ACCOUNT_ID)}"
 
 # ── Parse optional CLI flags ─────────────────────────────────────────
@@ -96,8 +96,9 @@ echo ""
 if [[ "${SKIP_BUILD:-0}" != "1" ]]; then
   echo "🔨  Building Astro site…"
   cd "$WEBSITE_DIR"
-  PUBLIC_LICENSE_API_URL="${PUBLIC_LICENSE_API_URL:-}" \
+  # skipcq: SCT-1000, SCT-A000 -- false positive: env expansion with empty default, no literal token in source
   PUBLIC_PADDLE_CLIENT_TOKEN="${PUBLIC_PADDLE_CLIENT_TOKEN:-}" \
+  PUBLIC_LICENSE_API_URL="${PUBLIC_LICENSE_API_URL:-}" \
   PUBLIC_PADDLE_ENVIRONMENT="${PUBLIC_PADDLE_ENVIRONMENT:-sandbox}" \
   npm run build
   echo ""

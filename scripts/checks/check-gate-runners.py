@@ -380,6 +380,34 @@ def unclaimed_ci_invocations(runs, declared_steps, roster_text, sh_text):
     return out
 
 
+def _ci_gate_findings(g, gid, job_steps):
+    """Unresolved ci.steps labels for one gate."""
+    ci = g.get("ci") or {}
+    steps = ci.get("steps") or []
+    if not steps:
+        return []
+    allowed = job_steps.get("%s#%s" % (ci.get("workflow"), ci.get("job")))
+    if allowed is None:
+        allowed = job_steps.get(ci.get("job"))
+    if allowed is None:
+        return [(gid, "ci-job", ci.get("job"))]
+    return [(gid, "ci", step) for step in steps if step not in allowed]
+
+
+def _check_sh_gate_findings(g, gid, sh_steps, body):
+    """Unresolved check.sh runner labels for one gate."""
+    out = []
+    for step in (g.get("runners", {}).get("check.sh") or []):
+        if resolves(step, sh_steps):
+            continue
+        if body and step in body:
+            # Present in check.sh, just not declared through step().
+            print("  note: %s -> check.sh runs %r inline, not via step()" % (gid, step))
+            continue
+        out.append((gid, "check.sh", step))
+    return out
+
+
 def gate_findings(gates, job_steps: dict[str, list[str]], sh_steps: list[str],
                   inline_markers=None):
     """Every declared runner label that does not resolve.
@@ -393,30 +421,13 @@ def gate_findings(gates, job_steps: dict[str, list[str]], sh_steps: list[str],
     out = []
     body = inline_markers or ""
     for g in gates:
-        gid = g.get("id", "?")
         if "_runner_note" in g:
             continue
-        ci = g.get("ci") or {}
-        steps = ci.get("steps") or []
-        if steps:
-            allowed = job_steps.get("%s#%s" % (ci.get("workflow"), ci.get("job")))
-            if allowed is None:
-                allowed = job_steps.get(ci.get("job"))
-            if allowed is None:
-                out.append((gid, "ci-job", ci.get("job")))
-            else:
-                for step in steps:
-                    if step not in allowed:
-                        out.append((gid, "ci", step))
-        for step in (g.get("runners", {}).get("check.sh") or []):
-            if resolves(step, sh_steps):
-                continue
-            if body and step in body:
-                # Present in check.sh, just not declared through step().
-                print("  note: %s -> check.sh runs %r inline, not via step()" % (gid, step))
-                continue
-            out.append((gid, "check.sh", step))
+        gid = g.get("id", "?")
+        out.extend(_ci_gate_findings(g, gid, job_steps))
+        out.extend(_check_sh_gate_findings(g, gid, sh_steps, body))
     return out
+
 
 
 def _self_test() -> int:
@@ -720,20 +731,8 @@ def _shell_ladder_body() -> int:
     return 0
 
 
-def main(argv: list[str] | None = None, root: Path | None = None) -> int:
-    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--root", default=None, help="repository root")
-    ap.add_argument("--self-test", action="store_true", help="prove the matcher, touch no files")
-    ap.add_argument("--quiet", action="store_true", help="only report findings")
-    args = ap.parse_args(argv)
-
-    if args.self_test:
-        return self_test()
-
-    base = ROOT if root is None else Path(root).resolve()
-    if args.root is not None:
-        base = Path(args.root).resolve()
-    root = base
+def _load_inputs(root):
+    """(roster_text, gates, ci_text, sh_text), or None on a starved corpus."""
     roster = root / "scripts/gates.json"
     workflow = root / ".github/workflows/dev-ci.yml"
     check_sh = root / "scripts/check.sh"
@@ -741,13 +740,18 @@ def main(argv: list[str] | None = None, root: Path | None = None) -> int:
         if not p.is_file():
             print("REFUSED: %s does not exist; refusing to report a starved corpus" % p,
                   file=sys.stderr)
-            return 2
+            return None
 
     roster_text = roster.read_text(encoding="utf-8")
     gates = json.loads(roster_text)["gates"]
     ci_text = workflow.read_text(encoding="utf-8", errors="replace")
     sh_text = check_sh.read_text(encoding="utf-8", errors="replace")
 
+    return roster_text, gates, ci_text, sh_text
+
+
+def _collect_job_steps(root, gates, ci_text):
+    """{job: [step names]} across dev-ci and every named workflow, or None."""
     job_steps = workflow_job_steps(ci_text)
     for gid, wf in named_workflows(gates):
         wf_path = root / ".github/workflows" / wf
@@ -755,20 +759,16 @@ def main(argv: list[str] | None = None, root: Path | None = None) -> int:
             print("REFUSED: gate '%s' names workflow '%s' which does not exist;"
                   " refusing to resolve its steps against another file."
                   % (gid, wf), file=sys.stderr)
-            return 2
+            return None
         if wf != "dev-ci.yml":
             for job, steps in workflow_job_steps(
                     wf_path.read_text(encoding="utf-8", errors="replace")).items():
                 job_steps["%s#%s" % (wf, job)] = steps
-    sh_steps = SH_STEP_RE.findall(sh_text)
+    return job_steps
 
-    findings = gate_findings(gates, job_steps, sh_steps, inline_markers=sh_text)
 
-    declared_sh = [s for g in gates
-                   for s in (g.get("runners", {}).get("check.sh") or [])]
-    prefixes = prefix_resolutions(declared_sh, sh_steps)
-
-    if not args.quiet:
+def _print_checked(quiet, gates, job_steps, sh_steps, prefixes):
+    if not quiet:
         print("checked %d gate(s) against %d CI step(s) in %d job(s) and"
               " %d check.sh step(s)"
               % (len(gates), sum(len(v) for v in job_steps.values()),
@@ -780,6 +780,10 @@ def main(argv: list[str] | None = None, root: Path | None = None) -> int:
         for lab, act, kind in prefixes:
             print("    %r -> %r (%s)" % (lab, act, kind))
 
+
+
+def _duplicate_finding(gates) -> list[str]:
+    """Print the duplicate-declaration census; return finding lines."""
     dup_finding: list[str] = []
     for axis in ("check.sh", "ci"):
         dups = duplicate_declarations(gates, axis)
@@ -791,13 +795,21 @@ def main(argv: list[str] | None = None, root: Path | None = None) -> int:
         if is_finding:
             dup_finding = lines
 
+    return dup_finding
+
+
+def _print_collisions(quiet, job_steps):
     collisions = cross_job_step_names(job_steps)
-    if collisions and not args.quiet:
+    if collisions and not quiet:
         print("  note: %d CI step name(s) appear under more than one job (shared"
               " setup; the ambiguity job-scoped resolution removes):" % len(collisions))
         for name, js in collisions:
             print("    %r <- %s" % (name, ", ".join(js)))
 
+
+
+def _unclaimed_invocations(root, gates, roster_text, sh_text):
+    """(unclaimed, wf_files) across every workflow, or None on refusal."""
     declared_ci = {s for g in gates
                    for s in ((g.get("ci") or {}).get("steps") or [])}
     wf_dir = root / ".github/workflows"
@@ -814,13 +826,17 @@ def main(argv: list[str] | None = None, root: Path | None = None) -> int:
                   % wf_path.name, file=sys.stderr)
             print("A partial walk would under-report unrecorded invocations -- "
                   "extend the parser rather than trust it here.", file=sys.stderr)
-            return 2
+            return None
         unclaimed.extend(
             (wf_path.name,) + hit
             for hit in unclaimed_ci_invocations(
                 workflow_steps_with_runs(wf_text), declared_ci, roster_text,
                 sh_text))
 
+    return unclaimed, wf_files
+
+
+def _print_findings(findings, unclaimed, st_missing, dup_finding):
     if findings:
         print("%d declared runner(s) do not resolve:" % len(findings))
         for gid, runner, step in findings:
@@ -850,6 +866,48 @@ def main(argv: list[str] | None = None, root: Path | None = None) -> int:
         print("r147). The batch overlaps that made this a census were audited")
         print("batch-first and pruned (register r159), so zero is the steady state:")
         print("resolve which row owns the label, then prune the other claim.")
+
+
+def main(argv: list[str] | None = None, root: Path | None = None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--root", default=None, help="repository root")
+    ap.add_argument("--self-test", action="store_true", help="prove the matcher, touch no files")
+    ap.add_argument("--quiet", action="store_true", help="only report findings")
+    args = ap.parse_args(argv)
+
+    if args.self_test:
+        return self_test()
+
+    base = ROOT if root is None else Path(root).resolve()
+    if args.root is not None:
+        base = Path(args.root).resolve()
+    root = base
+    loaded = _load_inputs(root)
+    if loaded is None:
+        return 2
+    roster_text, gates, ci_text, sh_text = loaded
+    job_steps = _collect_job_steps(root, gates, ci_text)
+    if job_steps is None:
+        return 2
+    sh_steps = SH_STEP_RE.findall(sh_text)
+
+    findings = gate_findings(gates, job_steps, sh_steps, inline_markers=sh_text)
+
+    declared_sh = [s for g in gates
+                   for s in (g.get("runners", {}).get("check.sh") or [])]
+    prefixes = prefix_resolutions(declared_sh, sh_steps)
+
+    _print_checked(args.quiet, gates, job_steps, sh_steps, prefixes)
+    dup_finding = _duplicate_finding(gates)
+    _print_collisions(args.quiet, job_steps)
+    st_missing = self_test_findings(
+        gates, lambda t: (root / t).is_file())
+    unclaimed_result = _unclaimed_invocations(root, gates, roster_text, sh_text)
+    if unclaimed_result is None:
+        return 2
+    unclaimed, wf_files = unclaimed_result
+
+    _print_findings(findings, unclaimed, st_missing, dup_finding)
     rc = gate_exit(bool(findings), bool(unclaimed), bool(st_missing),
                    bool(dup_finding))
     if rc:

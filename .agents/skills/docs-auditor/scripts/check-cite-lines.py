@@ -578,192 +578,216 @@ def advisory(root, docs):
                     rows, counts)
     return rows, counts
 
-def main() -> int:
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--file", help="grade one doc instead of the live set")
-    ap.add_argument("--verbose", action="store_true")
-    ap.add_argument("--self-test", action="store_true")
-    ap.add_argument("--list-advisory", action="store_true",
-                    help="list advisory shorthand-pin rows (never affects exit)")
-    ap.add_argument(
-        "--list-no-anchor",
-        action="store_true",
-        help="list the citations no symbol anchors (read-only; they are NOT a pass)",
-    )
-    args = ap.parse_args()
 
-    root = repo_root()
+def _self_test_anchor(root):
+    """(ok_line, ok_sym) anchored on a real `pub mod` line, or None."""
+    # Synthetic strings only: a self-test must never touch the tree it
+    # polices. Each case feeds grade-like logic a known-bad input.
+    tmp = root / "crates/kasirmu-core/src/lib.rs"
+    if not tmp.is_file():
+        print("SELF-TEST SKIPPED: fixture %s missing" % tmp)
+        return None
+    tlines = tmp.read_text(encoding="utf-8", errors="replace").split("\n")
+    # Find a line that really does name a known symbol, so the OK case is
+    # anchored on fact rather than on an assumed line number.
+    ok_line, ok_sym = None, None
+    for idx, l in enumerate(tlines, 1):
+        m = re.search(r"^pub mod ([a-z_][a-z0-9_]+);", l)
+        if m:
+            ok_line, ok_sym = idx, m.group(1)
+            break
+    if ok_line is None:
+        print("SELF-TEST SKIPPED: no `pub mod NAME;` line to anchor on")
+        return None
+    return ok_line, ok_sym
 
-    if args.self_test:
-        # Synthetic strings only: a self-test must never touch the tree it
-        # polices. Each case feeds grade-like logic a known-bad input.
-        tmp = root / "crates/kasirmu-core/src/lib.rs"
-        if not tmp.is_file():
-            print("SELF-TEST SKIPPED: fixture %s missing" % tmp)
-            return 2
-        tlines = tmp.read_text(encoding="utf-8", errors="replace").split("\n")
-        nline = len(tlines)
-        # Find a line that really does name a known symbol, so the OK case is
-        # anchored on fact rather than on an assumed line number.
-        ok_line, ok_sym = None, None
-        for idx, l in enumerate(tlines, 1):
-            m = re.search(r"^pub mod ([a-z_][a-z0-9_]+);", l)
-            if m:
-                ok_line, ok_sym = idx, m.group(1)
-                break
-        if ok_line is None:
-            print("SELF-TEST SKIPPED: no `pub mod NAME;` line to anchor on")
-            return 2
-        okc = "crates/kasirmu-core/src/lib.rs:%d" % ok_line
-        cases = [
-            ("`crates/kasirmu-core/src/lib.rs:%d` `%s`" % (ok_line, ok_sym), "OK"),
-            ("`crates/kasirmu-core/src/lib.rs:%d` `%s`" % (ok_line + 50, ok_sym), "DRIFTED"),
-            ("`crates/kasirmu-core/src/lib.rs:1` `zz_no_such_symbol_here`", "SYMBOL-GONE"),
-            ("`crates/kasirmu-core/src/lib.rs:1`", "NO-ANCHOR"),
-            # Bounds need no anchor: past-EOF is certainly wrong.
-            ("`crates/kasirmu-core/src/lib.rs:%d`" % (ok_line + 500), "OUT-OF-RANGE"),
-            ("`crates/kasirmu-core/src/lib.rs:1-%d`" % (ok_line + 500), "OUT-OF-RANGE"),
-            # A keyword-only anchor must NOT be graded: `pub mod` is not a symbol.
-            ("`crates/kasirmu-core/src/lib.rs:%d` `pub mod`" % ok_line, "NO-ANCHOR"),
-            # A BARE identifier must NOT anchor. This is the false-OK this tool
-            # shipped for one run: prose `attestation` appears early in the file,
-            # so a citation naming it on a long line graded "OK" against a line
-            # that has nothing to do with it. Backticks only.
-            ("`crates/kasirmu-core/src/lib.rs:%d` attestation" % (ok_line + 50), "NO-ANCHOR"),
-            # ADJACENT-LINE anchor, the prose shape: the coordinate ends one line
-            # and the symbol starts the next. Must grade OK, not NO-ANCHOR.
-            ("Replaying a refund (`%s`):\n`%s` is the module that owns it." % (okc, ok_sym), "OK"),
-            # ...but a neighbour must never OVERRIDE an own-line symbol: this
-            # line carries `ok_sym` for a wrong line, and a neighbour naming a
-            # symbol that happens to sit at that line must not rescue it.
-            ("`crates/kasirmu-core/src/lib.rs:%d` `%s`\n`%s`"
-             % (ok_line + 50, ok_sym, ok_sym), "DRIFTED"),
-            # A symbol in the NEXT SENTENCE of the same line is a different claim.
-            # Borrowing it reported a correct citation as DRIFTED on 2026-12-09
-            # comment-citation: allow: deliberate worked example of the DRIFTED class
-            # ("at `rekey.rs:590`. `credential-deltas` says ..." -> :690, where the
-            # name it grabbed from the second sentence happens to live).
-            ("`crates/kasirmu-core/src/lib.rs:1`. `%s` is another claim." % ok_sym,
-             "NO-ANCHOR"),
-            # A symbol on the NEXT BULLET is a different claim too. This is the other
-            # 2026-12-09 false drift: `cli.rs:33` took `Export` from the bullet below
-            # and "drifted" to :74, where `Export` really is.
-            ("The coordinate ends here\n  at `crates/kasirmu-core/src/lib.rs:%d`.\n"
-             "- `%s` is the next bullet." % (ok_line + 50, ok_sym), "NO-ANCHOR"),
-            # ...but a neighbour that CONTINUES the sentence still anchors, and a
-            # same-sentence symbol before a wrapped citation still grades.
-            ("The module that owns it is\n`%s`, cited at `crates/kasirmu-core/src/lib.rs:%d`."
-             % (ok_sym, ok_line), "OK"),
-        ]
-        bad = 0
-        for line, want in cases:
-            doc = root / "SELFTEST.md"
-            doc.write_text(line + "\n", encoding="utf-8")  # `\n` in a case is a real line break
-            try:
-                got = grade(root, doc)[0][4]
-            finally:
-                doc.unlink()
-            mark = "ok " if got == want else "BAD"
-            if got != want:
-                bad += 1
-            print("  %s want=%-12s got=%-12s  %s" % (mark, want, got, line[:60]))
-        # Advisory tuning units (2026-12-25): interval, restricted prefix,
-        # clause scope. Synthetic tlines, tree-independent.
-        syn = [""] * 60
-        syn[49] = "fn env_bool_via() {}"
-        syn[29] = "inventory_transaction_id warning env_boolean"
-        unit = [
-            (_grade_anchors_named(syn, [("env_bool", 0)], 20, 55, prefix=True)[0], "OK"),
-            (_grade_anchors_named(syn, [("env_bool", 0)], 20, 40, prefix=True)[0], "DRIFTED"),
-            (_grade_anchors_named(syn, [("inventory", 0)], 30, 30, prefix=True)[0], "SYMBOL-GONE"),
-            (_grade_anchors_named(syn, [("warn", 0)], 30, 30, prefix=True)[0], "SYMBOL-GONE"),
-            ("other_sym" in _clause_scope("`x.rs:10`, then `other_sym`", "`x.rs:10`"), False),
-            ("sym_here" in _clause_scope("`sym_here`: `x.rs:10`", "`x.rs:10`"), True),
-            ("sym_here" in _clause_scope("`sym_here`, cited at `x.rs:10`", "`x.rs:10`"), True),
-            ("other_sym" in _clause_scope("`other_sym`: no hits. Both flows (`x.rs:10` x)", "`x.rs:10`"), False),
-        ]
-        # Ancestor-unique units (2026-12-25): synthetic paths, no tree.
-        class _P:
-            def __init__(self, rel): self.rel = rel
-            def relative_to(self, root): return pathlib.PurePath(self.rel)
-        def _c(*rs): return [_P(r) for r in rs]
-        _au = _ancestor_unique
-        unit += [
-            (_au(root, "crates/foo/README.md",
-                 _c("crates/foo/src/lib.rs", "crates/bar/src/lib.rs")).rel,
-             "crates/foo/src/lib.rs"),
-            (_au(root, "crates/foo/README.md",
-                 _c("crates/foo/src/lib.rs", "crates/foo/tests/lib.rs")), None),
-            (_au(root, "docs/operations/x.md",
-                 _c("apps/a/src/state.rs", "apps/b/src/state.rs")), None),
-            (_au(root, "README.md", _c("crates/foo/src/lib.rs")), None),
-            (_au(root, "crates/foobar/README.md",
-                 _c("crates/foo/src/lib.rs", "crates/foobar/src/lib.rs")).rel,
-             "crates/foobar/src/lib.rs"),
-        ]
-        for got_u, want_u in unit:
-            if got_u != want_u:
-                bad += 1
-                print("  BAD advisory-unit want=%r got=%r" % (want_u, got_u))
-        # Advisory arm: ambiguous basename must never be accused; a unique
-        # shorthand drift is reported but cannot change the exit code.
+
+def _self_test_cases(root, ok_line, ok_sym):
+    """Grade the synthetic citation cases. Returns (bad, n_cases)."""
+    okc = "crates/kasirmu-core/src/lib.rs:%d" % ok_line
+    cases = [
+        ("`crates/kasirmu-core/src/lib.rs:%d` `%s`" % (ok_line, ok_sym), "OK"),
+        ("`crates/kasirmu-core/src/lib.rs:%d` `%s`" % (ok_line + 50, ok_sym), "DRIFTED"),
+        ("`crates/kasirmu-core/src/lib.rs:1` `zz_no_such_symbol_here`", "SYMBOL-GONE"),
+        ("`crates/kasirmu-core/src/lib.rs:1`", "NO-ANCHOR"),
+        # Bounds need no anchor: past-EOF is certainly wrong.
+        ("`crates/kasirmu-core/src/lib.rs:%d`" % (ok_line + 500), "OUT-OF-RANGE"),
+        ("`crates/kasirmu-core/src/lib.rs:1-%d`" % (ok_line + 500), "OUT-OF-RANGE"),
+        # A keyword-only anchor must NOT be graded: `pub mod` is not a symbol.
+        ("`crates/kasirmu-core/src/lib.rs:%d` `pub mod`" % ok_line, "NO-ANCHOR"),
+        # A BARE identifier must NOT anchor. This is the false-OK this tool
+        # shipped for one run: prose `attestation` appears early in the file,
+        # so a citation naming it on a long line graded "OK" against a line
+        # that has nothing to do with it. Backticks only.
+        ("`crates/kasirmu-core/src/lib.rs:%d` attestation" % (ok_line + 50), "NO-ANCHOR"),
+        # ADJACENT-LINE anchor, the prose shape: the coordinate ends one line
+        # and the symbol starts the next. Must grade OK, not NO-ANCHOR.
+        ("Replaying a refund (`%s`):\n`%s` is the module that owns it." % (okc, ok_sym), "OK"),
+        # ...but a neighbour must never OVERRIDE an own-line symbol: this
+        # line carries `ok_sym` for a wrong line, and a neighbour naming a
+        # symbol that happens to sit at that line must not rescue it.
+        ("`crates/kasirmu-core/src/lib.rs:%d` `%s`\n`%s`"
+         % (ok_line + 50, ok_sym, ok_sym), "DRIFTED"),
+        # A symbol in the NEXT SENTENCE of the same line is a different claim.
+        # Borrowing it reported a correct citation as DRIFTED on 2026-12-09
+        # comment-citation: allow: deliberate worked example of the DRIFTED class
+        # ("at `rekey.rs:590`. `credential-deltas` says ..." -> :690, where the
+        # name it grabbed from the second sentence happens to live).
+        ("`crates/kasirmu-core/src/lib.rs:1`. `%s` is another claim." % ok_sym,
+         "NO-ANCHOR"),
+        # A symbol on the NEXT BULLET is a different claim too. This is the other
+        # 2026-12-09 false drift: `cli.rs:33` took `Export` from the bullet below
+        # and "drifted" to :74, where `Export` really is.
+        ("The coordinate ends here\n  at `crates/kasirmu-core/src/lib.rs:%d`.\n"
+         "- `%s` is the next bullet." % (ok_line + 50, ok_sym), "NO-ANCHOR"),
+        # ...but a neighbour that CONTINUES the sentence still anchors, and a
+        # same-sentence symbol before a wrapped citation still grades.
+        ("The module that owns it is\n`%s`, cited at `crates/kasirmu-core/src/lib.rs:%d`."
+         % (ok_sym, ok_line), "OK"),
+    ]
+    bad = 0
+    for line, want in cases:
         doc = root / "SELFTEST.md"
-        doc.write_text("`dev-ci.yml:999999` `northflank`\n\n\n"
-                       "`lib.rs:1` `desktop_link`\n"
-                       "`dev-ci.yml:1` `northflank`\n"
-                       # Segment scoping: the second pin's segment must not
-                       # borrow the first pin's anchor, and vice versa.
-                       "`check.sh:1` `zz_no_such_symbol_here` then "
-                       "`dev-ci.yml:2665` `northflank-deploy`\n"
-                       # History wording in the block head suppresses.
-                       "Dated pointer correction, stamp stands verbatim:\n"
-                       "`dev-ci.yml:1` `northflank`\n", encoding="utf-8")
+        doc.write_text(line + "\n", encoding="utf-8")  # `\n` in a case is a real line break
         try:
-            adv_rows, adv_counts = advisory(root, [doc])
+            got = grade(root, doc)[0][4]
         finally:
             doc.unlink()
-        # Ancestor integration: ambiguous pin in a per-crate doc resolves
-        # via ancestry; past-EOF ancestor row is ADV-OOR? not ADV-OOR;
-        # external no-candidate pin never ancestor-resolves.
-        adoc = root / "crates" / "kasirmu-core" / "SELFTEST-ADV.md"
-        adoc.write_text("`lib.rs:999999` `zz_anchor`\n\n\n"
-                        "`tauri-cli-2.11.4/src/mobile/mod.rs:343` `zz_anchor`\n",
-                        encoding="utf-8")
-        try:
-            a_rows, a_counts = advisory(root, [adoc])
-        finally:
-            adoc.unlink()
-        adv_ok = (a_counts["ancestor"] == 1
-                  and a_counts["no-candidate"] == 1
-                  and any(r[4] == "ADV-OOR?" for r in a_rows)
-                  and not any(r[4] == "ADV-OOR" for r in a_rows)
-                  and adv_counts["oor"] >= 1
-                  and adv_counts["ambiguous"] >= 1
-                  and adv_counts["historical"] >= 1
-                  and all("lib.rs" not in r[2] for r in adv_rows)
-                  and all("2665" not in r[2] for r in adv_rows))
-        print("  %s advisory ambiguous-not-accused counts=%s"
-              % ("ok " if adv_ok else "BAD", adv_counts))
-        if not adv_ok:
+        mark = "ok " if got == want else "BAD"
+        if got != want:
             bad += 1
-        print("SELF-TEST %s (%d cases, no tracked file touched)"
-              % ("OK" if bad == 0 else "FAILED", len(cases) + 1))
-        return 0 if bad == 0 else 1
+        print("  %s want=%-12s got=%-12s  %s" % (mark, want, got, line[:60]))
+    return bad, len(cases)
 
-    docs = [root / args.file] if args.file else live_docs(root)
+
+def _self_test_units(root):
+    """Advisory tuning + ancestor-unique units. Returns bad count."""
+    bad = 0
+    # Advisory tuning units (2026-12-25): interval, restricted prefix,
+    # clause scope. Synthetic tlines, tree-independent.
+    syn = [""] * 60
+    syn[49] = "fn env_bool_via() {}"
+    syn[29] = "inventory_transaction_id warning env_boolean"
+    unit = [
+        (_grade_anchors_named(syn, [("env_bool", 0)], 20, 55, prefix=True)[0], "OK"),
+        (_grade_anchors_named(syn, [("env_bool", 0)], 20, 40, prefix=True)[0], "DRIFTED"),
+        (_grade_anchors_named(syn, [("inventory", 0)], 30, 30, prefix=True)[0], "SYMBOL-GONE"),
+        (_grade_anchors_named(syn, [("warn", 0)], 30, 30, prefix=True)[0], "SYMBOL-GONE"),
+        ("other_sym" in _clause_scope("`x.rs:10`, then `other_sym`", "`x.rs:10`"), False),
+        ("sym_here" in _clause_scope("`sym_here`: `x.rs:10`", "`x.rs:10`"), True),
+        ("sym_here" in _clause_scope("`sym_here`, cited at `x.rs:10`", "`x.rs:10`"), True),
+        ("other_sym" in _clause_scope("`other_sym`: no hits. Both flows (`x.rs:10` x)", "`x.rs:10`"), False),
+    ]
+    # Ancestor-unique units (2026-12-25): synthetic paths, no tree.
+    class _P:
+        def __init__(self, rel): self.rel = rel
+        def relative_to(self, root): return pathlib.PurePath(self.rel)
+    def _c(*rs): return [_P(r) for r in rs]
+    _au = _ancestor_unique
+    unit += [
+        (_au(root, "crates/foo/README.md",
+             _c("crates/foo/src/lib.rs", "crates/bar/src/lib.rs")).rel,
+         "crates/foo/src/lib.rs"),
+        (_au(root, "crates/foo/README.md",
+             _c("crates/foo/src/lib.rs", "crates/foo/tests/lib.rs")), None),
+        (_au(root, "docs/operations/x.md",
+             _c("apps/a/src/state.rs", "apps/b/src/state.rs")), None),
+        (_au(root, "README.md", _c("crates/foo/src/lib.rs")), None),
+        (_au(root, "crates/foobar/README.md",
+             _c("crates/foo/src/lib.rs", "crates/foobar/src/lib.rs")).rel,
+         "crates/foobar/src/lib.rs"),
+    ]
+    for got_u, want_u in unit:
+        if got_u != want_u:
+            bad += 1
+            print("  BAD advisory-unit want=%r got=%r" % (want_u, got_u))
+    return bad
+
+
+def _advisory_counts_ok(adv_rows, adv_counts, a_rows, a_counts) -> bool:
+    """The advisory self-test's verdict over both fixture runs."""
+    return (a_counts["ancestor"] == 1
+            and a_counts["no-candidate"] == 1
+            and any(r[4] == "ADV-OOR?" for r in a_rows)
+            and not any(r[4] == "ADV-OOR" for r in a_rows)
+            and adv_counts["oor"] >= 1
+            and adv_counts["ambiguous"] >= 1
+            and adv_counts["historical"] >= 1
+            and all("lib.rs" not in r[2] for r in adv_rows)
+            and all("2665" not in r[2] for r in adv_rows))
+
+
+def _self_test_advisory(root):
+    """Advisory-arm integration cases. Returns bad count."""
+    bad = 0
+    # Advisory arm: ambiguous basename must never be accused; a unique
+    # shorthand drift is reported but cannot change the exit code.
+    doc = root / "SELFTEST.md"
+    doc.write_text("`dev-ci.yml:999999` `northflank`\n\n\n"
+                   "`lib.rs:1` `desktop_link`\n"
+                   "`dev-ci.yml:1` `northflank`\n"
+                   # Segment scoping: the second pin's segment must not
+                   # borrow the first pin's anchor, and vice versa.
+                   "`check.sh:1` `zz_no_such_symbol_here` then "
+                   "`dev-ci.yml:2665` `northflank-deploy`\n"
+                   # History wording in the block head suppresses.
+                   "Dated pointer correction, stamp stands verbatim:\n"
+                   "`dev-ci.yml:1` `northflank`\n", encoding="utf-8")
+    try:
+        adv_rows, adv_counts = advisory(root, [doc])
+    finally:
+        doc.unlink()
+    # Ancestor integration: ambiguous pin in a per-crate doc resolves
+    # via ancestry; past-EOF ancestor row is ADV-OOR? not ADV-OOR;
+    # external no-candidate pin never ancestor-resolves.
+    adoc = root / "crates" / "kasirmu-core" / "SELFTEST-ADV.md"
+    adoc.write_text("`lib.rs:999999` `zz_anchor`\n\n\n"
+                    "`tauri-cli-2.11.4/src/mobile/mod.rs:343` `zz_anchor`\n",
+                    encoding="utf-8")
+    try:
+        a_rows, a_counts = advisory(root, [adoc])
+    finally:
+        adoc.unlink()
+    adv_ok = _advisory_counts_ok(adv_rows, adv_counts, a_rows, a_counts)
+    print("  %s advisory ambiguous-not-accused counts=%s"
+          % ("ok " if adv_ok else "BAD", adv_counts))
+    if not adv_ok:
+        bad += 1
+    return bad
+
+
+def _self_test(root) -> int:
+    anchor = _self_test_anchor(root)
+    if anchor is None:
+        return 2
+    ok_line, ok_sym = anchor
+    bad, n_cases = _self_test_cases(root, ok_line, ok_sym)
+    bad += _self_test_units(root)
+    bad += _self_test_advisory(root)
+    print("SELF-TEST %s (%d cases, no tracked file touched)"
+          % ("OK" if bad == 0 else "FAILED", n_cases + 1))
+    return 0 if bad == 0 else 1
+
+
+def _grade_docs(root, docs, verbose, list_no_anchor):
+    """(counts, findings) grading every live doc."""
     counts = {"OK": 0, "DRIFTED": 0, "SYMBOL-GONE": 0, "NO-ANCHOR": 0, "SUPPRESSED": 0,
               "OUT-OF-RANGE": 0}
     findings = []
     for doc in docs:
         if not doc.is_file():
             continue
-        for row in grade(root, doc, args.verbose):
+        for row in grade(root, doc, verbose):
             counts[row[4]] = counts.get(row[4], 0) + 1
             if row[4] in ("DRIFTED", "SYMBOL-GONE", "OUT-OF-RANGE"):
                 findings.append(row)
-            if args.list_no_anchor and row[4] == "NO-ANCHOR":
+            if list_no_anchor and row[4] == "NO-ANCHOR":
                 findings.append(row)
 
+    return counts, findings
+
+
+def _print_summary(docs, counts, adv_rows, adv_counts, list_advisory, verbose):
     graded = counts["OK"] + counts["DRIFTED"] + counts["SYMBOL-GONE"] + counts["OUT-OF-RANGE"]
     print("check-cite-lines: %d live doc(s), %d citation(s)"
           % (len(docs), sum(counts.values())))
@@ -784,7 +808,6 @@ def main() -> int:
           % counts["NO-ANCHOR"])
     print("  suppressed  : %d  (explicit `dead-ref: ok:` -- a decision, not a gap)"
           % counts["SUPPRESSED"])
-    adv_rows, adv_counts = advisory(root, docs)
     print("  advisory    : parsed %(parsed)d unique %(unique)d ancestor "
           "%(ancestor)d ambiguous "
           "%(ambiguous)d no-candidate %(no-candidate)d historical "
@@ -792,12 +815,14 @@ def main() -> int:
           "ADV-DRIFTED? strong %(strong)d weak %(weak)d ADV-OOR %(oor)d "
           "ADV-SYMBOL-GONE? %(gone)d (symbol arm not graded; ADV-OOR is exit-affecting)"
           % adv_counts)
-    if args.list_advisory or args.verbose:
+    if list_advisory or verbose:
         for rel, dl, pin, trel, verdict, anchor, hit in adv_rows:
             print("  %s:%d  %s  -> %s  %s anchor=%s nearest :%s"
                   % (rel, dl, pin, trel, verdict, anchor, hit))
 
-    adv_oor = [r for r in adv_rows if r[4] == "ADV-OOR"]
+
+
+def _report_results(findings, adv_oor, counts, list_no_anchor) -> int:
     if adv_oor:
         print("")
         for rel, dl, pin, trel, verdict, anchor, hit in adv_oor:
@@ -817,7 +842,7 @@ def main() -> int:
             else:
                 print("  %s:%d  %s  symbol absent from %s" % (rel, dl, full, target))
         print("")
-        if args.list_no_anchor:
+        if list_no_anchor:
             # A listing is a query, not a verdict: NO-ANCHOR rows are not failures.
             print("LISTED %d citation(s); NO-ANCHOR is a gap, not a pass."
                   % len(findings))
@@ -831,6 +856,34 @@ def main() -> int:
           % counts["NO-ANCHOR"])
     print("    checked by this tool. Read this as a floor, not a certificate.")
     return 0
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--file", help="grade one doc instead of the live set")
+    ap.add_argument("--verbose", action="store_true")
+    ap.add_argument("--self-test", action="store_true")
+    ap.add_argument("--list-advisory", action="store_true",
+                    help="list advisory shorthand-pin rows (never affects exit)")
+    ap.add_argument(
+        "--list-no-anchor",
+        action="store_true",
+        help="list the citations no symbol anchors (read-only; they are NOT a pass)",
+    )
+    args = ap.parse_args()
+
+    root = repo_root()
+
+    if args.self_test:
+        return _self_test(root)
+
+    docs = [root / args.file] if args.file else live_docs(root)
+    counts, findings = _grade_docs(root, docs, args.verbose, args.list_no_anchor)
+    adv_rows, adv_counts = advisory(root, docs)
+    _print_summary(docs, counts, adv_rows, adv_counts,
+                   args.list_advisory, args.verbose)
+    adv_oor = [r for r in adv_rows if r[4] == "ADV-OOR"]
+    return _report_results(findings, adv_oor, counts, args.list_no_anchor)
 
 
 if __name__ == "__main__":
