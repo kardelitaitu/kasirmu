@@ -85,6 +85,7 @@ import argparse
 import json
 import os
 import re
+import shutil
 import sys
 import tempfile
 from pathlib import Path
@@ -919,8 +920,6 @@ def self_test() -> int:
     that should be caught, plus the negative control that proves the detector is not
     simply always-on.
     """
-    import tempfile
-
     failed: list[str] = []
 
     def check(label: str, got, want) -> bool:
@@ -1337,7 +1336,6 @@ def _shell_ladder_body() -> int:
     """r166/r298: main()'s shell -- argv= and root= graded against throwaway fixture repos."""
     import contextlib
     import io as _io
-    import shutil
 
     def _shell_drift(gates_text, docs_text, extra=(), omit_docs=False):
         def run():

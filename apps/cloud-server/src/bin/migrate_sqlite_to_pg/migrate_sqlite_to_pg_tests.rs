@@ -65,8 +65,8 @@ async fn throwaway_pg_db() -> Option<(String, String)> {
         .execute(&format!("CREATE DATABASE {db_name}"), &[])
         .await
         .ok()?;
-    drop(admin);
-    drop(admin_pool);
+    drop(admin); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    drop(admin_pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     // Swap the path segment, preserving any query string (e.g. `?sslmode=`).
     let (base, query) = match url.split_once('?') {
@@ -346,7 +346,7 @@ async fn pg_integration_migrate_and_verify() {
     // because deleting them would widen this change past the connection itself,
     // and because they cost nothing.
     drop(client); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
-    drop(pool);
+    drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     drop_throwaway_pg_db(&db_name).await;
 }
 
@@ -584,6 +584,6 @@ async fn pg_integration_migrate_large_db() {
     // DELETEs are retained for a minimal diff, and the isolation now comes from
     // dropping the database the whole test wrote into.
     drop(client); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
-    drop(pool);
+    drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     drop_throwaway_pg_db(&db_name).await;
 }

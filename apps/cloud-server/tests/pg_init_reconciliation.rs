@@ -93,7 +93,7 @@ async fn empty_throwaway_db() -> Option<(tokio_postgres::Client, String)> {
         #[cfg(feature = "pg-tests")]
         panic!("PG test enabled but the resource is unreachable - see the skip message above");
     }
-    drop(admin);
+    drop(admin); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     let mut db_config = config;
     db_config.dbname(&db_name);

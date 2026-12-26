@@ -1560,10 +1560,10 @@ async fn pg_integration_webhooks_restricted_role_after_cutover() {
     // ── Cleanup: drop every handle, then the throwaway database, and
     //    restore the shared cluster's role state ──
     drop(state);
-    drop(app_pool);
-    drop(owner);
+    drop(app_pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    drop(owner); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     drop(schema_pool);
-    drop(pool);
+    drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     admin
         .batch_execute(&format!("DROP DATABASE IF EXISTS {db_name} WITH (FORCE);"))
         .await

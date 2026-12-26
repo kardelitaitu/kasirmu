@@ -1316,7 +1316,7 @@ async fn pg_backend_upload_fetch_quota_and_gc() {
     );
 
     drop(client); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
-    drop(pool);
+    drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     crate::pg::tests::drop_throwaway_db(&admin_pool, &db_name).await;
     cleanup(&dir);
 }

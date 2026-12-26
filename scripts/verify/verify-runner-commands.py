@@ -35,6 +35,8 @@ Exit 0 every reference resolves, 1 at least one does not, 2 no references found.
 from __future__ import annotations
 
 import argparse
+import contextlib
+import io
 import re
 import shutil
 import sys
@@ -157,7 +159,7 @@ STEP_RE = re.compile(r"^\s*-\s+(?:name|uses):")
 def _resolve(cwd: str, ref: str) -> str:
     if cwd in ("", "."):
         return ref
-    parts = []
+    parts: list[str] = []
     for part in (cwd + "/" + ref).split("/"):
         if part in ("", "."):
             continue
@@ -215,13 +217,7 @@ def dangling(files: list[Path], base=None) -> tuple[list[tuple[str, str]], int]:
     return bad, seen
 
 
-def self_test() -> int:
-    """Synthetic runner text, plus two live_runner_files() cases over a scratch tree
-    (created under tempfile.mkdtemp, removed in a finally; RUNNERS is repointed for
-    them and restored). Nothing in the checkout is read or written."""
-    global RUNNERS
-    bad: list[str] = []
-
+def _reference_cases(bad: list[str]) -> None:
     # The POSIX spelling used by check.sh and the workflows.
     want = ["scripts/a.py"]
     got = references("      run: python3 scripts/a.py")
@@ -277,6 +273,9 @@ def self_test() -> int:
     if references('cd "$SCRIPT_DIR/.."\npython3 scripts/a.py\n') != ["scripts/a.py"]:
         bad.append("a variable cd target must reset to the runner root")
 
+
+def _live_runner_cases(bad: list[str]) -> None:
+    global RUNNERS
     # Two local assertion helpers, matching this file's inline bad.append style.
     def ok(name, cond):
         if not cond:
@@ -321,18 +320,17 @@ def self_test() -> int:
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
 
+
+def _shell_cases() -> tuple[int, int]:
     # r191: main()'s shell -- argv and root graded against a tempdir fixture,
     # the r166..r190 pattern. No git repository needed: the runner set is
     # globbed and the resolution is an exists() check. The refusal and the
     # dangling case both kill a root-dropping main: the real tree has runners
     # with 504 resolving references, so the refusal case grades them (rc 0)
     # and the dangling case never sees the fixture's missing file (rc 0).
-    import contextlib as _ctx
-    import io as _io
     shell = 0
     def _fixture(files):
-        import tempfile as _tempfile
-        with _tempfile.TemporaryDirectory(dir=fixture_root(),
+        with tempfile.TemporaryDirectory(dir=fixture_root(),
                                            ignore_cleanup_errors=True) as td:
             base = Path(td)
             for rel, content in files.items():
@@ -340,8 +338,8 @@ def self_test() -> int:
                 dst.parent.mkdir(parents=True, exist_ok=True)
                 dst.write_text(content, encoding="utf-8")
             (base / "scripts").mkdir(exist_ok=True)
-            out, err = _io.StringIO(), _io.StringIO()
-            with _ctx.redirect_stdout(out), _ctx.redirect_stderr(err):
+            out, err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
                 rc = main(argv=[], root=base)
             return rc, out.getvalue() + err.getvalue()
     shell += 1
@@ -350,19 +348,19 @@ def self_test() -> int:
     if rc != 0 or "1 script reference(s) across 1 runner file(s)" not in text:
         print("  x a resolving reference must read OK with the census (rc=%r text=%r)"
               % (rc, text[-90:]), file=sys.stderr)
-        return 1
+        return shell, 1
     shell += 1
     rc, text = _fixture({".github/workflows/a.yml": "run: python3 scripts/gone.py\n"})
     if rc != 1 or "a.yml names scripts/gone.py" not in text:
         print("  x a dangling reference must fail naming runner and path (rc=%r text=%r)"
               % (rc, text[-90:]), file=sys.stderr)
-        return 1
+        return shell, 1
     shell += 1
     rc, text = _fixture({".github/workflows/a.yml": "run: echo hi\n"})
     if rc != 2 or "found NO script references" not in text:
         print("  x a runner corpus without commands must refuse rc 2 (rc=%r text=%r)"
               % (rc, text[-90:]), file=sys.stderr)
-        return 1
+        return shell, 1
     shell += 1
     # a command quoted in a comment is documentation; the real step still counts
     rc, text = _fixture({
@@ -373,7 +371,20 @@ def self_test() -> int:
     if rc != 0 or "1 script reference(s) across 2 runner file(s)" not in text:
         print("  x a comment-only runner adds no reference (rc=%r text=%r)"
               % (rc, text[-90:]), file=sys.stderr)
-        return 1
+        return shell, 1
+    return shell, 0
+
+
+def self_test() -> int:
+    """Synthetic runner text, plus two live_runner_files() cases over a scratch tree
+    (created under tempfile.mkdtemp, removed in a finally; RUNNERS is repointed for
+    them and restored). Nothing in the checkout is read or written."""
+    bad: list[str] = []
+    _reference_cases(bad)
+    _live_runner_cases(bad)
+    shell, shell_rc = _shell_cases()
+    if shell_rc:
+        return shell_rc
     if bad:
         print("SELF-TEST WRONG: " + "; ".join(bad), file=sys.stderr)
         return 2
@@ -424,10 +435,6 @@ def _shell_ladder_body() -> int:
     clean it did not earn. A root-blind main reaches the real tree (508
     references) and prints OK instead.
     """
-    import contextlib
-    import io
-    import tempfile
-
     def run(root_dir, *argv):
         buf = io.StringIO()
         try:

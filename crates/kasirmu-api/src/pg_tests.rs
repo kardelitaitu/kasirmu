@@ -273,7 +273,7 @@ pub(crate) async fn throwaway_test_pool(
         #[cfg(feature = "pg-tests")]
         panic!("PG test enabled but the resource is unreachable - see the skip message above");
     }
-    drop(admin);
+    drop(admin); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     ddl.release().await;
 
     let (base, query) = match url.split_once('?') {
@@ -360,7 +360,7 @@ async fn db_detail_names_the_sqlstate_and_statement() {
         "the server's message must be kept, got: {rendered}"
     );
     drop(client); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
-    drop(pool);
+    drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     drop_throwaway_db(&admin_pool, &db_name).await;
 }
 
@@ -682,7 +682,7 @@ async fn pg_integration_rest_roundtrip() {
     // DROP DATABASE is cluster DDL too: take the same lock so a
     // concurrent worker's CREATE DATABASE cannot interleave with it.
     let ddl = pg_ddl_guard(&url).await;
-    drop(pool);
+    drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     admin_pool
         .get()
         .await
@@ -950,7 +950,7 @@ async fn pg_integration_rest_rls_non_owner() {
         .expect("cleanup should succeed");
 
     // Cleanup: drop the throwaway database -- inside the SAME guard taken above.
-    drop(pool);
+    drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     admin_pool
         .get()
         .await
@@ -1136,8 +1136,8 @@ async fn pg_integration_concurrent_adjust_stock() {
     // Cleanup: drop the throwaway database (and any lingering handles).
     // Cluster DDL: same lock as the create path above.
     let ddl = pg_ddl_guard(&url).await;
-    drop(pool);
-    drop(admin);
+    drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    drop(admin); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     admin_pool
         .get()
         .await
@@ -1348,7 +1348,7 @@ async fn pg_integration_concurrent_sale_status_transition() {
     // DROP DATABASE is cluster DDL too: take the same lock so a
     // concurrent worker's CREATE DATABASE cannot interleave with it.
     let ddl = pg_ddl_guard(&url).await;
-    drop(pool);
+    drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     admin_pool
         .get()
         .await
@@ -1532,7 +1532,7 @@ async fn pg_integration_tenant_sku_isolation() {
     // DROP DATABASE is cluster DDL too: take the same lock so a
     // concurrent worker's CREATE DATABASE cannot interleave with it.
     let ddl = pg_ddl_guard(&url).await;
-    drop(pool);
+    drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     admin_pool
         .get()
         .await
@@ -1622,7 +1622,7 @@ async fn pg_integration_terminal_auth_survives_rls_cutover() {
         None => format!("{head}/{db_name}"),
     };
     ddl.release().await;
-    drop(admin);
+    drop(admin); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     // Schema pool on the throwaway DB.
     let Some(pool) = test_pool(&db_url).await else {
@@ -1686,7 +1686,7 @@ async fn pg_integration_terminal_auth_survives_rls_cutover() {
         .await
         .unwrap();
     seed_tx.commit().await.unwrap();
-    drop(owner);
+    drop(owner); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     // The app pool: connects AS the restricted role (same pattern as the
     // webhook cutover test), to the throwaway database.
@@ -1727,7 +1727,7 @@ async fn pg_integration_terminal_auth_survives_rls_cutover() {
     // Cleanup: drop handles, then throwaway DB, then roles — under the
     // cluster DDL lock (released when `_ddl` drops at the end of the test).
     let _ddl = pg_ddl_guard(&url).await;
-    drop(app_pool);
+    drop(app_pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     let admin = admin_pool.get().await.unwrap();
     admin
         .batch_execute(&format!("DROP DATABASE IF EXISTS {db_name} WITH (FORCE);"))
@@ -1852,7 +1852,7 @@ async fn pg_exchange_rates_roundtrip() {
         get_latest_exchange_rate_pg(&pool, "USD", "IDR").await,
         Err(PgError::NotFound)
     ));
-    drop(pool);
+    drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     drop_throwaway_db(&admin_pool, &db_name).await;
 }
 
@@ -2028,7 +2028,7 @@ async fn pg_isolates_locations_by_tenant() {
     // DROP DATABASE is cluster DDL too: take the same lock so a
     // concurrent worker's CREATE DATABASE cannot interleave with it.
     let ddl = pg_ddl_guard(&url).await;
-    drop(pool);
+    drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     admin_pool
         .get()
         .await
@@ -2230,7 +2230,7 @@ async fn pg_integration_memo_sync_and_active_read() {
     // DROP DATABASE is cluster DDL too: take the same lock so a
     // concurrent worker's CREATE DATABASE cannot interleave with it.
     let ddl = pg_ddl_guard(&url).await;
-    drop(pool);
+    drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     admin_pool
         .get()
         .await
@@ -2473,7 +2473,7 @@ async fn pg_create_sale_batches_product_lookup() {
     // DROP DATABASE is cluster DDL too: take the same lock so a
     // concurrent worker's CREATE DATABASE cannot interleave with it.
     let ddl = pg_ddl_guard(&url).await;
-    drop(pool);
+    drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     admin_pool
         .get()
         .await
@@ -2752,7 +2752,7 @@ async fn pg_list_products_folds_several_stock_rows_into_one_product() {
 
     // Drop the throwaway database: the pooled connections must go first, or
     // the DROP contends with this test's own live sessions.
-    drop(pool);
+    drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     admin_pool
         .get()
         .await
@@ -2856,7 +2856,7 @@ async fn pg_list_products_returns_a_product_with_no_stock_summary_row() {
 
     // Drop the throwaway database: the pooled connections must go first, or
     // the DROP contends with this test's own live sessions.
-    drop(pool);
+    drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     admin_pool
         .get()
         .await
@@ -2966,7 +2966,7 @@ async fn pg_list_products_pages_are_disjoint_and_exhaustive() {
 
     // Drop the throwaway database: the pooled connections must go first, or
     // the DROP contends with this test's own live sessions.
-    drop(pool);
+    drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     admin_pool
         .get()
         .await
@@ -3071,7 +3071,7 @@ async fn pg_list_products_page_restarts_the_walk_when_the_cursor_row_is_gone() {
         "the restarted page holds the whole remaining catalogue"
     );
 
-    drop(pool);
+    drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     admin_pool
         .get()
         .await
@@ -3124,7 +3124,7 @@ async fn pg_create_product_rejects_an_unknown_category() {
         "an unknown category is caller error (422), not a storage fault (500); got {err:?}"
     );
 
-    drop(pool);
+    drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     admin_pool
         .get()
         .await
@@ -3351,7 +3351,7 @@ async fn drain_acceptance_1_materialized_sale_appears_in_daily_revenue() {
     assert_eq!(read_back.total.minor_units, 25_000);
     assert_eq!(read_back.lines.len(), 1);
 
-    drop(pool);
+    drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     drain_harness_drop(&admin_pool, &db_name).await;
 }
 
@@ -3377,7 +3377,7 @@ async fn drain_acceptance_2_retried_push_does_not_double_sale() {
     );
     assert_eq!(drain_daily_revenue(&pool, &tenant).await, 25_000);
 
-    drop(pool);
+    drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     drain_harness_drop(&admin_pool, &db_name).await;
 }
 
@@ -3434,7 +3434,7 @@ async fn drain_acceptance_3_malformed_item_rejects_only_itself() {
         "the malformed item must leave no row behind"
     );
 
-    drop(pool);
+    drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     drain_harness_drop(&admin_pool, &db_name).await;
 }
 
@@ -3477,7 +3477,7 @@ async fn drain_acceptance_5_refund_before_sale_is_retryable_then_lands() {
     assert_eq!(lines, 1);
     drop(client); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
-    drop(pool);
+    drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     drain_harness_drop(&admin_pool, &db_name).await;
 }
 
@@ -3515,6 +3515,6 @@ async fn drain_acceptance_6_foreign_tenant_cannot_land_or_read_sale() {
     assert_eq!(drain_daily_revenue(&pool, &owner).await, 25_000);
     assert_eq!(drain_daily_revenue(&pool, &foreign).await, 0);
 
-    drop(pool);
+    drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     drain_harness_drop(&admin_pool, &db_name).await;
 }

@@ -242,7 +242,7 @@ async fn pg_list_missing_hashes_is_tenant_scoped_and_refcount_aware() {
         Vec::<String>::new(),
         "no candidates, nothing missing"
     );
-    drop(pool);
+    drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     crate::pg::tests::drop_throwaway_db(&admin_pool, &db_name).await;
 }
 
@@ -306,7 +306,7 @@ async fn pg_product_images_attach_in_slot_order() {
         .expect("bare product listed");
     assert_eq!(listed_bare.images.len(), 1);
     assert_eq!(listed_bare.images[0].hash, "hash-other");
-    drop(pool);
+    drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     crate::pg::tests::drop_throwaway_db(&admin_pool, &db_name).await;
 }
 
@@ -448,7 +448,7 @@ async fn pg_create_product_conflict_fk_and_tenant_scope() {
             .get(0);
         assert_eq!(inv_rows, 0, "zero initial stock writes no inventory row");
     }
-    drop(pool);
+    drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     crate::pg::tests::drop_throwaway_db(&admin_pool, &db_name).await;
 }
 
@@ -540,7 +540,7 @@ async fn pg_adjust_stock_refusals_leave_the_ledger_untouched() {
         .await
         .expect("adjust from nothing");
     assert_eq!((adj.previous_qty, adj.new_qty), (0, 3));
-    drop(pool);
+    drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     crate::pg::tests::drop_throwaway_db(&admin_pool, &db_name).await;
 }
 
@@ -641,6 +641,6 @@ async fn pg_get_and_list_are_tenant_scoped_and_map_every_field() {
     let listed = list_products(&pool, "tenant-a").await.expect("list");
     let names: Vec<&str> = listed.iter().map(|p| p.product.name.as_str()).collect();
     assert_eq!(names, vec!["Apple Tart", "Zebra Cake"]);
-    drop(pool);
+    drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     crate::pg::tests::drop_throwaway_db(&admin_pool, &db_name).await;
 }

@@ -55,6 +55,7 @@ choice.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import io
 import json
 import shutil
@@ -92,8 +93,8 @@ class _FixtureDir:
     verify-component-docs.py already made.
     """
 
-    def __init__(self, dir: str | None = None) -> None:
-        self._parent = dir
+    def __init__(self, parent_dir: str | None = None) -> None:
+        self._parent = parent_dir
         self._path: str | None = None
 
     def __enter__(self) -> str:
@@ -181,9 +182,7 @@ def self_test() -> int:
     # load_floors() -- the only function that touches disk, and it had no case: every
     # grade() case above builds its floors inline, so the sabotage sweep found it SURVIVED
     # on 2026-11-06. A body of `return {}` would have passed every metric vacuously.
-    import tempfile
-
-    with _FixtureDir(dir=fixture_root()) as tmp:
+    with _FixtureDir(parent_dir=fixture_root()) as tmp:
         good = Path(tmp) / "floors.json"
         good.write_text(json.dumps({"ui_floors": {"lines": 85.7, "branches": 76}}), encoding="utf-8")
         if load_floors(good) != {"lines": 85.7, "branches": 76.0}:
@@ -211,19 +210,16 @@ def self_test() -> int:
     # carrying BOTH inputs, the r166..r183 pattern. The missing-summary case
     # is the redirect kill: a main that ignored root would grade the REAL
     # summary (which exists) and return 0 where the fixture demands 2.
-    import contextlib as _ctx
-    import io as _io
-    import tempfile as _tempfile
     shell = 0
     def _shell(files, argv=None):
-        with _FixtureDir(dir=fixture_root()) as td:
+        with _FixtureDir(parent_dir=fixture_root()) as td:
             base = Path(td)
             for rel, content in files.items():
                 dst = base / rel
                 dst.parent.mkdir(parents=True, exist_ok=True)
                 dst.write_text(content, encoding="utf-8")
-            out, err = _io.StringIO(), _io.StringIO()
-            with _ctx.redirect_stdout(out), _ctx.redirect_stderr(err):
+            out, err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
                 rc = main(argv=[] if argv is None else argv, root=base)
             return rc, out.getvalue() + err.getvalue()
     FL = json.dumps({"ui_floors": {"lines": 50, "statements": 50,
@@ -292,9 +288,6 @@ def _shell_ladder_body() -> int:
     Rungs also pin what an EXPLICIT --summary/--floors does under a root, the
     override the docstring promises but no case reached before this round.
     """
-    import contextlib
-    import tempfile
-
     def run(root_dir, *argv):
         buf = io.StringIO()
         try:
@@ -312,7 +305,8 @@ def _shell_ladder_body() -> int:
             p.parent.mkdir(parents=True, exist_ok=True)
             # io.open, not Path.write_text: its `newline` kwarg is 3.10+, and the
             # unversioned python3 here is 3.9.6 (same floor as _FixtureDir above).
-            io.open(p, "w", encoding="utf-8", newline="\n").write(text)
+            with io.open(p, "w", encoding="utf-8", newline="\n") as fh:
+                fh.write(text)
         return base
 
     FLOORS = json.dumps({"ui_floors": {"lines": 50, "statements": 50,
@@ -322,7 +316,7 @@ def _shell_ladder_body() -> int:
                                    for m in METRICS}})
 
     shell = 0
-    with _FixtureDir(dir=fixture_root()) as tmp:
+    with _FixtureDir(parent_dir=fixture_root()) as tmp:
         # rung 1 -- the killing rung: no summary under the fixture root must
         # REFUSE, which a root-ignoring main cannot do (the real one exists).
         root = build(tmp, {"scripts/coverage-floors.json": FLOORS})

@@ -367,7 +367,7 @@ async fn pg_create_tax_rate_scoped_tiers_defaults_and_refusals() {
         .unwrap()
         .get(0);
     assert_eq!(before, after, "refused scoped creates write no row");
-    drop(pool);
+    drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     crate::pg::tests::drop_throwaway_db(&admin_pool, &db_name).await;
 }
 
@@ -565,6 +565,6 @@ async fn pg_update_tax_rate_scoped_rewrites_moves_tiers_and_refuses() {
         .unwrap()
         .get(0);
     assert_eq!(name, "Moved VAT", "refused updates leave the row unchanged");
-    drop(pool);
+    drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     crate::pg::tests::drop_throwaway_db(&admin_pool, &db_name).await;
 }

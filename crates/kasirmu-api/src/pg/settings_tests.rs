@@ -91,7 +91,7 @@ async fn pg_setting_round_trip_overwrite_and_scoped_isolation() {
         None,
         "a scoped write must not populate the bare key"
     );
-    drop(pool);
+    drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     crate::pg::tests::drop_throwaway_db(&admin_pool, &db_name).await;
 }
 
@@ -132,7 +132,7 @@ async fn pg_setting_tx_rolls_back_and_commits_with_the_caller() {
         get_setting_pg(&pool, "tx-key").await.unwrap().as_deref(),
         Some("committed")
     );
-    drop(pool);
+    drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     crate::pg::tests::drop_throwaway_db(&admin_pool, &db_name).await;
 }
 
@@ -157,6 +157,6 @@ async fn pg_setting_storage_failure_is_an_error_not_an_absence() {
         .await
         .expect_err("set must fail");
     assert!(set_err.contains("DB error"), "got: {set_err}");
-    drop(pool);
+    drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     crate::pg::tests::drop_throwaway_db(&admin_pool, &db_name).await;
 }

@@ -528,7 +528,7 @@ async fn pg_integration_email_loop_reads_postgres() {
     // The throwaway database is dropped wholesale; row-level deletes are
     // unnecessary (the DB is process-unique). DROP DATABASE cannot run
     // inside a transaction — separate statements.
-    drop(pool);
+    drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     let admin = admin_pool.get().await.expect("admin client for cleanup");
     admin
         .batch_execute(&format!("DROP DATABASE IF EXISTS {db_name} WITH (FORCE);"))
@@ -865,7 +865,7 @@ async fn pg_integration_advisory_lock_release_detaches_on_unlock_failure() {
         .execute("SELECT pg_terminate_backend($1)", &[&pid])
         .await
         .unwrap();
-    drop(killer);
+    drop(killer); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     let size_before = pool.status().size;
     guard.release().await;
@@ -1032,7 +1032,7 @@ async fn pg_integration_email_analytics_visible_as_restricted_role() {
         .await
         .unwrap();
     seed_tx.commit().await.unwrap();
-    drop(admin);
+    drop(admin); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     // The app pool: connects AS the restricted role (same pattern as the
     // webhook cutover test), to the THROWAWAY database.
@@ -1079,7 +1079,7 @@ async fn pg_integration_email_analytics_visible_as_restricted_role() {
     // Cleanup: drop every handle, then the throwaway database (kills the
     // role's objects), then remove the probe role from the shared cluster.
     // DROP DATABASE cannot run inside a transaction — separate statements.
-    drop(pool);
+    drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     let admin = admin_pool.get().await.unwrap();
     admin
         .batch_execute(&format!("DROP DATABASE IF EXISTS {db_name} WITH (FORCE);"))
@@ -1185,7 +1185,7 @@ async fn pg_integration_active_tenants_survives_rls_cutover() {
         .await
         .unwrap();
     seed_tx.commit().await.unwrap();
-    drop(admin);
+    drop(admin); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     // The app pool connects AS the restricted role, to the THROWAWAY DB.
     let scheme_end = db_url.find("://").expect("URL has a scheme") + 3;
@@ -1218,7 +1218,7 @@ async fn pg_integration_active_tenants_survives_rls_cutover() {
     // Cleanup: drop every handle, then the throwaway database (kills the
     // roles' objects), then remove the probe + discovery roles.
     // DROP DATABASE cannot run inside a transaction — separate statements.
-    drop(pool);
+    drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     let admin = admin_pool.get().await.unwrap();
     admin
         .batch_execute(&format!("DROP DATABASE IF EXISTS {db_name} WITH (FORCE);"))
@@ -1367,7 +1367,7 @@ async fn pg_daily_revenue_nets_refunds_per_date_and_currency() {
     // where the test runs rather than what it asserts. Sibling idiom at
     // `:1174`-`:1178`: DROP DATABASE cannot run inside a transaction.
     drop(client); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
-    drop(pool);
+    drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     let admin = admin_pool.get().await.unwrap();
     admin
         .batch_execute(&format!("DROP DATABASE IF EXISTS {db_name} WITH (FORCE);"))
@@ -1621,7 +1621,7 @@ async fn pg_integration_delivery_ledger_scoping_and_all_delivered_close() {
     );
 
     // Cleanup: drop the throwaway database wholesale.
-    drop(pool);
+    drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     let admin = admin_pool.get().await.expect("admin client for cleanup");
     admin
         .batch_execute(&format!("DROP DATABASE IF EXISTS {db_name} WITH (FORCE);"))

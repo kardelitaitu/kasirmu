@@ -116,8 +116,8 @@ async fn throwaway_pool() -> Option<(deadpool_postgres::Pool, String)> {
         eprintln!("throwaway_pool: CREATE DATABASE {db_name} failed: {e}");
         return None;
     }
-    drop(admin);
-    drop(admin_pool);
+    drop(admin); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    drop(admin_pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     // Connect to the new DB and apply schema.
     //
@@ -893,7 +893,7 @@ async fn pg_integration_push_pull_plan_snapshot_roundtrip() {
             .unwrap();
     }
     // Cleanup: drop the throwaway database.
-    drop(pool);
+    drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
     let config = tokio_postgres::Config::from_str(&url).unwrap();
@@ -966,7 +966,7 @@ async fn pg_integration_push_batch_duplicate_in_middle_survives() {
     );
 
     // Cleanup: drop the throwaway database.
-    drop(pool);
+    drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
     let config = tokio_postgres::Config::from_str(&url).unwrap();
@@ -1023,7 +1023,7 @@ async fn pg_integration_push_batch_commit_visible_to_new_connection() {
     );
 
     // Cleanup: drop the throwaway database.
-    drop(pool);
+    drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
     let config = tokio_postgres::Config::from_str(&url).unwrap();
@@ -1138,7 +1138,7 @@ async fn pg_integration_push_batch_data_error_does_not_abort_batch() {
     );
 
     // Cleanup: drop the throwaway database.
-    drop(pool);
+    drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
     let config = tokio_postgres::Config::from_str(&url).unwrap();
@@ -1854,7 +1854,7 @@ async fn pg_integration_conflict_detection_end_to_end() {
             .is_empty()
     );
 
-    drop(pool);
+    drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
     let config = tokio_postgres::Config::from_str(&url).unwrap();
@@ -1919,7 +1919,7 @@ async fn pg_integration_causally_ordered_pushes_never_flag() {
             .is_empty()
     );
 
-    drop(pool);
+    drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
     let config = tokio_postgres::Config::from_str(&url).unwrap();
@@ -2048,9 +2048,9 @@ async fn pg_integration_conflict_tables_enforce_tenant_isolation() {
         .batch_execute(&format!("DROP OWNED BY {role}; DROP ROLE {role};"))
         .await
         .unwrap();
-    drop(admin);
+    drop(admin); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
-    drop(pool);
+    drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
     let config = tokio_postgres::Config::from_str(&url).unwrap();
@@ -3232,7 +3232,7 @@ async fn pg_integration_batched_detection_flags_and_advances_vectors() {
     );
 
     drop(store);
-    drop(pool);
+    drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
     let config = tokio_postgres::Config::from_str(&url).unwrap();
@@ -3466,7 +3466,7 @@ async fn pg_integration_anchor_and_high_water_decode_failures_are_errors() {
 
     // Cleanup: drop the throwaway database (same pattern as the sibling PG tests).
     drop(store);
-    drop(pool);
+    drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
     let config = tokio_postgres::Config::from_str(&url).unwrap();
@@ -3562,7 +3562,7 @@ async fn pg_integration_snapshot_fails_when_an_optional_product_column_cannot_be
         .expect_err("an undecodable optional product column must fail the PG snapshot");
     assert!(!err.is_empty(), "expected a decode error, got empty string");
 
-    drop(pool);
+    drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
     let config = tokio_postgres::Config::from_str(&url).unwrap();
@@ -3670,7 +3670,7 @@ async fn pg_push_stamps_above_a_mark_that_moved_under_the_lock() {
 
     // Cleanup: drop the throwaway database.
     drop(store);
-    drop(pool);
+    drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
     let config = tokio_postgres::Config::from_str(&url).unwrap();
@@ -4195,7 +4195,7 @@ async fn pg_integration_location_materialize_quota_axis() {
     assert_eq!(primary, 0, "cloud copies are never primary");
     drop(client); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
-    drop(pool);
+    drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
     let config = tokio_postgres::Config::from_str(&url).unwrap();

@@ -478,7 +478,7 @@ async fn pg_integration_prune_survives_rls_cutover() {
         .await
         .unwrap();
     seed_tx.commit().await.unwrap();
-    drop(owner);
+    drop(owner); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     // The app pool: connects AS the restricted role, to the throwaway DB.
     let scheme_end = db_url.find("://").expect("URL has a scheme") + 3;
@@ -524,8 +524,8 @@ async fn pg_integration_prune_survives_rls_cutover() {
     );
 
     // Cleanup: drop handles, then throwaway DB, then roles.
-    drop(app_pool);
-    drop(owner);
+    drop(app_pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    drop(owner); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     let admin = admin_pool.get().await.unwrap();
     admin
         .batch_execute(&format!("DROP DATABASE IF EXISTS {db_name} WITH (FORCE);"))
@@ -694,7 +694,7 @@ async fn pg_integration_prune_fails_closed_when_set_local_role_is_refused() {
         )
         .await
         .expect("seed an old sent_reports claim");
-    drop(owner);
+    drop(owner); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     // The app pool: connects AS the restricted role, to the throwaway DB.
     let scheme_end = db_url.find("://").expect("URL has a scheme") + 3;
@@ -738,8 +738,8 @@ async fn pg_integration_prune_fails_closed_when_set_local_role_is_refused() {
     );
 
     // Cleanup: drop handles, then throwaway DB, then role.
-    drop(app_pool);
-    drop(owner);
+    drop(app_pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    drop(owner); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     let admin = admin_pool.get().await.unwrap();
     admin
         .batch_execute(&format!("DROP DATABASE IF EXISTS {db_name} WITH (FORCE);"))

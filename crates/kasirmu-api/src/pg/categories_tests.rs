@@ -67,6 +67,6 @@ async fn pg_list_categories_orders_by_name_and_maps_fields() {
     let defaults = &listed[1];
     assert_eq!(defaults.colour, "#6366f1", "schema default colour");
     assert_eq!(defaults.icon, "", "schema default icon");
-    drop(pool);
+    drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     crate::pg::tests::drop_throwaway_db(&admin_pool, &db_name).await;
 }

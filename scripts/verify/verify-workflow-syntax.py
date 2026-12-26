@@ -26,7 +26,11 @@ Exit 0 all parse, 1 at least one does not, 2 could not run the check.
 from __future__ import annotations
 
 import argparse
+import contextlib
+import io
+import re
 import sys
+import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -100,7 +104,6 @@ def _secret_refs(obj) -> set:
     PUBLIC_* values are baked into shipped bundles by design; they are not
     credentials and gating them would only teach people to ignore this gate.
     """
-    import re
     names = set()
     for text in _strings(obj):
         names.update(re.findall(r"secrets\.([A-Za-z0-9_]+)", text))
@@ -147,6 +150,30 @@ def trigger_gate_problems(doc) -> list:
     return problems
 
 
+def _is_v_tag_workflow(doc) -> bool:
+    """True when doc triggers on a v* tag push."""
+    on = doc.get(True, doc.get("on")) if isinstance(doc, dict) else None
+    if not isinstance(on, dict):
+        return False
+    push = on.get("push")
+    tags = push.get("tags") if isinstance(push, dict) else None
+    return bool(tags) and any(isinstance(t, str) and t.startswith("v")
+                              for t in tags)
+
+
+def _has_ancestry_step(doc) -> bool:
+    """True when some job step proves merge-base ancestry against origin/main."""
+    for job in (doc.get("jobs") or {}).values():
+        if not isinstance(job, dict):
+            continue
+        for step in job.get("steps") or []:
+            run = step.get("run") if isinstance(step, dict) else None
+            if (isinstance(run, str) and "merge-base --is-ancestor" in run
+                    and "origin/main" in run):
+                return True
+    return False
+
+
 def ancestry_problems(doc) -> list:
     """A v* tag workflow must prove the tagged commit is on main.
 
@@ -158,26 +185,11 @@ def ancestry_problems(doc) -> list:
     origin/main, early enough that no signing step has run yet (ordering
     is reviewed in the workflow; this gate pins existence).
     """
-    on = doc.get(True, doc.get("on")) if isinstance(doc, dict) else None
-    if not isinstance(on, dict):
+    if not _is_v_tag_workflow(doc) or _has_ancestry_step(doc):
         return []
-    push = on.get("push")
-    tags = push.get("tags") if isinstance(push, dict) else None
-    if not tags or not any(isinstance(t, str) and t.startswith("v")
-                           for t in tags):
-        return []
-    for job in (doc.get("jobs") or {}).values():
-        if not isinstance(job, dict):
-            continue
-        for step in job.get("steps") or []:
-            run = step.get("run") if isinstance(step, dict) else None
-            if (isinstance(run, str) and "merge-base --is-ancestor" in run
-                    and "origin/main" in run):
-                return []
     return ["v* tag workflow has no merge-base --is-ancestor check "
             "against origin/main: a tag on any commit would spend the "
             "signing secrets on unmerged code"]
-
 
 def _job_steps(job):
     return [st for st in (job.get("steps") or []) if isinstance(st, dict)]
@@ -271,7 +283,6 @@ def credential_problems(doc) -> list:
 def _github_env_problems(job_id, name, run) -> list:
     """Secret-shaped vars a step writes to GITHUB_ENV (ambient for every
     later step in the job)."""
-    import re
     problems = []
     if "GITHUB_ENV" not in run or (">>" not in run and "Out-File" not in run):
         return problems
@@ -473,9 +484,6 @@ def self_test() -> int:
 
     # r170: main()'s shell -- argv and root graded against a tempdir fixture,
     # the r166/r169 pattern: capture stdout AND stderr, patch nothing global.
-    import contextlib
-    import io as _io
-    import tempfile
     def _shell(text):
         with tempfile.TemporaryDirectory(dir=fixture_root(),
                                          ignore_cleanup_errors=True) as td:
@@ -483,7 +491,7 @@ def self_test() -> int:
             (root / ".github" / "workflows").mkdir(parents=True)
             (root / ".github" / "workflows" / "dev-ci.yml").write_text(
                 text, encoding="utf-8")
-            out, err = _io.StringIO(), _io.StringIO()
+            out, err = io.StringIO(), io.StringIO()
             with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
                 rc = main(argv=[], root=root)
             return rc, out.getvalue() + err.getvalue()
@@ -503,7 +511,7 @@ def self_test() -> int:
         bad.append("an empty workflow file must exit 1 (rc=%d text=%r)" % (rc, text[:80]))
     with tempfile.TemporaryDirectory(dir=fixture_root(),
                                      ignore_cleanup_errors=True) as td:
-        out, err = _io.StringIO(), _io.StringIO()
+        out, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             rc = main(argv=[], root=td)
         if rc != 2 or "refusing" not in (out.getvalue() + err.getvalue()):
@@ -553,10 +561,6 @@ def _shell_ladder_body() -> int:
     a .yaml at the top level IS live, which is the disagreement between the
     six historical copies that scripts/_live_workflows.py exists to end.
     """
-    import contextlib
-    import io
-    import tempfile
-
     def run(root_dir, *argv):
         buf = io.StringIO()
         try:

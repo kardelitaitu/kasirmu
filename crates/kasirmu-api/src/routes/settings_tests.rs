@@ -1283,7 +1283,7 @@ async fn pg_a_failing_second_op_rolls_back_the_first() {
     );
     drop(teardown);
     drop(state);
-    drop(pool);
+    drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     crate::pg::tests::drop_throwaway_db(&admin_pool, &db_name).await;
 }
 
@@ -1347,7 +1347,7 @@ async fn pg_a_saving_call_writes_all_three_keys() {
         .ok();
     drop(cleanup);
     drop(state);
-    drop(pool);
+    drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     crate::pg::tests::drop_throwaway_db(&admin_pool, &db_name).await;
 }
 

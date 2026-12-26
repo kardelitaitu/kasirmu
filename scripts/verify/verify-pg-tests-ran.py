@@ -1135,7 +1135,6 @@ def self_test() -> int:
     # FileNotFoundError, which exits 1 by accident rather than by decision). Grade the
     # real entry point here -- in a temp dir this never writes to -- so the refusal
     # cannot be deleted without reddening this case.
-    import tempfile
     with tempfile.TemporaryDirectory() as _td:
         absent = Path(_td) / "no-such-report.xml"
         _buf = io.StringIO()
@@ -1189,7 +1188,6 @@ def _shell_ladder_body() -> int:
     """r297: main()'s shell -- argv and root graded against throwaway fixture trees."""
     import contextlib as _c
     import io as _io
-    import shutil as _shutil
 
     def _shell(files, argv=None):
         d = Path(tempfile.mkdtemp(dir=fixture_root()))
@@ -1207,7 +1205,7 @@ def _shell_ladder_body() -> int:
             out = buf_out.getvalue() + buf_err.getvalue()
             return rc, out
         finally:
-            _shutil.rmtree(d, ignore_errors=True)
+            shutil.rmtree(d, ignore_errors=True)
 
     rungs = []
 
