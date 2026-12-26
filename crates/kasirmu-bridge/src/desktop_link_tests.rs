@@ -1592,3 +1592,226 @@ async fn slice26b_link_device_opener_error_kind_is_preserved() {
         other => panic!("the opener error kind must survive, got {other:?}"),
     }
 }
+
+// ── Slice 27a: desktop-link doors ───────────────────────────────────
+
+#[test]
+fn slice27a_parse_request_line_without_a_target() {
+    // A request line that stops after the method carries no target
+    // and therefore no callback: it is answered and ignored like a
+    // favicon fetch, never a panic on the missing token.
+    for line in [
+        "GET",
+        "GET ",
+        "GET\r\n",
+        "GET  HTTP/1.1",
+        "GET /? HTTP/1.1",
+        "GET /?&&& HTTP/1.1",
+    ] {
+        assert_eq!(
+            parse_callback_target(line, EXPECTED_STATE),
+            None,
+            "for {line:?}"
+        );
+    }
+    // Keys are case-sensitive: a capitalised lookalike is an unknown
+    // parameter, not the code or the state in disguise.
+    for line in [
+        "GET /?Link_code=abc&state=expected-state-value HTTP/1.1",
+        "GET /?link_code=abc&STATE=expected-state-value HTTP/1.1",
+        "GET /?link_code=abc&State=expected-state-value HTTP/1.1",
+    ] {
+        assert_eq!(
+            parse_callback_target(line, EXPECTED_STATE),
+            None,
+            "for {line:?}"
+        );
+    }
+    // A duplicated state refuses even when one copy is empty and the
+    // other is this flow's: which one the server meant is ambiguous.
+    assert_eq!(
+        parse_callback_target(
+            "GET /?link_code=abc&state=&state=expected-state-value HTTP/1.1",
+            EXPECTED_STATE
+        ),
+        None
+    );
+    // An empty key is just an unknown parameter and does not shadow
+    // the real pair beside it.
+    assert_eq!(
+        parse_callback_target(
+            "GET /?=x&link_code=abc&state=expected-state-value HTTP/1.1",
+            EXPECTED_STATE
+        ),
+        Some(LinkCallback::Code("abc".into()))
+    );
+}
+
+#[test]
+fn slice27a_decode_component_escape_boundaries() {
+    // An escape ending exactly at the end of the component decodes;
+    // a truncated one at the end passes through byte for byte.
+    assert_eq!(decode_component("%41%42"), "AB");
+    assert_eq!(decode_component("ab%20"), "ab ");
+    assert_eq!(decode_component("ab%2"), "ab%2");
+    assert_eq!(decode_component("ab%"), "ab%");
+    // `+` is a space and `%2B` is a literal plus, side by side.
+    assert_eq!(decode_component("+%2B+"), " + ");
+    // A multi-byte UTF-8 escape sequence reassembles whole.
+    assert_eq!(decode_component("%e2%82%ac"), "\u{20ac}");
+}
+
+#[test]
+fn slice27a_serve_with_no_time_remaining() {
+    // The remaining budget can already be spent when a connection is
+    // served. A request that has fully arrived is still read and
+    // answered — the io timeout floors at a millisecond rather than
+    // refusing a callback the browser already delivered.
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let port = listener.local_addr().expect("addr").port();
+    let mut client = TcpStream::connect(("127.0.0.1", port)).expect("connect");
+    client
+        .write_all(b"GET /?link_code=abc&state=expected-state-value HTTP/1.1\r\nHost: x\r\n\r\n")
+        .expect("write");
+    client
+        .shutdown(std::net::Shutdown::Write)
+        .expect("shutdown write");
+    let (server, _) = listener.accept().expect("accept");
+    let outcome = serve(
+        server,
+        BrowserHandoff::CloseWindow,
+        Duration::ZERO,
+        EXPECTED_STATE,
+    );
+    assert_eq!(outcome, Some(LinkCallback::Code("abc".into())));
+    let mut response = String::new();
+    let _ = client.read_to_string(&mut response);
+    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+
+    // A silent peer with no budget left is dropped promptly, not
+    // parked on a blocking read past the wait's deadline.
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let port = listener.local_addr().expect("addr").port();
+    let mut client = TcpStream::connect(("127.0.0.1", port)).expect("connect");
+    client
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .expect("read timeout");
+    let (server, _) = listener.accept().expect("accept");
+    let started = Instant::now();
+    let outcome = serve(
+        server,
+        BrowserHandoff::CloseWindow,
+        Duration::ZERO,
+        EXPECTED_STATE,
+    );
+    assert_eq!(outcome, None);
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "a silent peer must not park the serve thread"
+    );
+    let mut response = String::new();
+    let _ = client.read_to_string(&mut response);
+    assert!(response.starts_with("HTTP/1.1 404"), "{response}");
+}
+
+/// Drives one refused flow carrying `reason` and returns the error
+/// message the wizard would show.
+async fn s27a_reason_message(reason: &str) -> String {
+    let (stub, server) = stub_server(1, Box::new(|_, request| s22d_start_response(request)));
+    let target = format!("/?link_error={reason}");
+    let outcome = link_device(
+        &stub,
+        "key-abc",
+        "mach-1",
+        Duration::from_secs(5),
+        BrowserHandoff::CloseWindow,
+        |url: String| {
+            fake_browser(&url, &target);
+            async { Ok(()) }
+        },
+    )
+    .await;
+    server.join().expect("stub thread");
+    match outcome {
+        Err(BridgeError::Invalid(message)) => message,
+        other => panic!("a refused flow must be Invalid, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn slice27a_link_device_reason_token_boundaries() {
+    // A token-shaped reason is shown to the wizard; anything else is
+    // reported as unknown so the query is never reflected. The
+    // boundary is exact: 64 token characters show, 65 do not.
+    let at_cap = "a".repeat(64);
+    let message = s27a_reason_message(&at_cap).await;
+    assert!(
+        message.contains(&at_cap),
+        "a 64-character token is shown: {message}"
+    );
+    let past_cap = "a".repeat(65);
+    let message = s27a_reason_message(&past_cap).await;
+    assert!(
+        message.contains("(unknown)") && !message.contains(&past_cap),
+        "a 65-character token is not reflected: {message}"
+    );
+    // Digits, hyphens and underscores are token characters.
+    let message = s27a_reason_message("busy-2_retry").await;
+    assert!(
+        message.contains("busy-2_retry"),
+        "a hyphen/underscore token is shown: {message}"
+    );
+    // A dot is not: a dotted value is not server vocabulary and
+    // must not reach the wizard or the log verbatim.
+    let message = s27a_reason_message("busy.retry").await;
+    assert!(
+        message.contains("(unknown)") && !message.contains("busy.retry"),
+        "a dotted reason is not reflected: {message}"
+    );
+}
+
+#[tokio::test]
+async fn slice27a_consume_validation_after_a_transient_stops_retrying() {
+    // The retry loop re-checks the error kind on every attempt: a
+    // transient 500 earns one retry, and the 400 that follows is
+    // terminal — the spent code is not presented a third time.
+    let (stub, server) = stub_server(
+        3,
+        Box::new(|i, request| match i {
+            0 => s22d_start_response(request),
+            1 => (
+                "HTTP/1.1 500 Internal Server Error".to_string(),
+                "boom".to_string(),
+            ),
+            _ => (
+                "HTTP/1.1 400 Bad Request".to_string(),
+                "code spent".to_string(),
+            ),
+        }),
+    );
+    let outcome = link_device(
+        &stub,
+        "key-abc",
+        "mach-1",
+        Duration::from_secs(5),
+        BrowserHandoff::CloseWindow,
+        |url: String| {
+            fake_browser(&url, "/?link_code=code-1");
+            async { Ok(()) }
+        },
+    )
+    .await;
+    let seen = server.join().expect("stub thread");
+    assert_eq!(
+        seen.len(),
+        3,
+        "start + transient consume + terminal consume"
+    );
+    match outcome {
+        Err(BridgeError::Core { sub_kind, message }) => {
+            assert!(matches!(sub_kind, kasirmu_core::CoreErrorKind::Validation));
+            assert!(message.contains("code spent"), "{message}");
+        }
+        other => panic!("the terminal validation must surface, got {other:?}"),
+    }
+}

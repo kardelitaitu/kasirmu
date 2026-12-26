@@ -474,6 +474,17 @@ pub fn transcode_to_webp(input_bytes: &[u8]) -> Result<Vec<u8>, BridgeError> {
     };
     let img = img.resize_exact(new_w, new_h, image::imageops::FilterType::Triangle);
 
+    // The WebP encoder accepts only 8-bit RGB/RGBA. A grayscale,
+    // gray+alpha or 16-bit source decodes to a variant it refuses
+    // as "Unimplemented", which used to reject perfectly valid
+    // product photos at ingest; convert those to RGBA8. RGB/RGBA
+    // sources pass through untouched so their stored bytes (and
+    // therefore their content hash) do not move.
+    let img = match img {
+        image::DynamicImage::ImageRgb8(_) | image::DynamicImage::ImageRgba8(_) => img,
+        other => image::DynamicImage::ImageRgba8(other.to_rgba8()),
+    };
+
     // Adaptive quality encoding via libwebp
     let qualities = [QUALITY_PRIMARY, QUALITY_FALLBACK, QUALITY_FLOOR];
     for &quality in &qualities {
