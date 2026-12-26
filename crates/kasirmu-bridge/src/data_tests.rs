@@ -5189,3 +5189,827 @@ async fn import_data_skips_settings_arm_past_the_distinct_key_cap() {
         .expect("count bulk settings rows");
     assert_eq!(bulk, 0, "the arm is skipped whole, never partially landed");
 }
+
+// ── slice 19b: data doors/branches slice 12/18 left undistinguished ──
+// The import grant-coverage algebra and role-authority snapshot arms,
+// a same-id-twice package (the in-transaction re-check), malformed rows
+// in the arms preflight does not decode, duplicate rows inside one
+// package, the pure path/size helpers, restore generation/verdict/write
+// arms, and the backup/export/read refusal residues.
+
+#[test]
+fn import_grant_covers_wildcard_algebra() {
+    let grants = |list: &[&str]| list.iter().map(|g| (*g).to_owned()).collect::<Vec<_>>();
+    // The global wildcard covers everything, including wildcards.
+    assert!(import_grant_covers(&grants(&["*"]), "*"));
+    assert!(import_grant_covers(&grants(&["*"]), "sales:*"));
+    assert!(import_grant_covers(&grants(&["*"]), "sales:view"));
+    // Nothing else covers the global wildcard.
+    assert!(!import_grant_covers(
+        &grants(&["sales:*", "staff:manage_roles"]),
+        "*"
+    ));
+    assert!(!import_grant_covers(&grants(&[]), "*"));
+    // A domain wildcard is covered only by itself: holding some actions
+    // in the family is not holding the family.
+    assert!(import_grant_covers(&grants(&["sales:*"]), "sales:*"));
+    assert!(!import_grant_covers(
+        &grants(&["sales:view", "sales:create", "sales:refund"]),
+        "sales:*"
+    ));
+    assert!(!import_grant_covers(&grants(&["inventory:*"]), "sales:*"));
+    // An exact grant is covered by itself or its domain wildcard, and
+    // by nothing neighbouring.
+    assert!(import_grant_covers(&grants(&["sales:view"]), "sales:view"));
+    assert!(import_grant_covers(&grants(&["sales:*"]), "sales:view"));
+    assert!(!import_grant_covers(
+        &grants(&["sales:create"]),
+        "sales:view"
+    ));
+    assert!(!import_grant_covers(&grants(&[]), "sales:view"));
+}
+
+#[test]
+fn import_role_authority_snapshot_arms() {
+    // Missing importer: fail closed with no grants, not an error — the
+    // session gate already resolved the account, so a miss is a row
+    // deleted under the import.
+    let conn = fresh_conn();
+    let store = Store::new(&conn);
+    store.seed_default_roles().unwrap();
+    let authority = import_role_authority(&store, "user-gone").unwrap();
+    assert!(!authority.is_owner);
+    assert!(!authority.can_manage_roles);
+    assert!(authority.grants.is_empty());
+
+    // The assignment, not the displayed role_id, supplies the grants:
+    // displayed Staff, assigned Manager — the snapshot must carry the
+    // Manager grant set the authorization gate would read.
+    conn.execute(
+        "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at) \
+         VALUES ('user-divergent', 'divergent', 'h', 'Divergent', 'role-staff', 1, \
+                 '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO assignments (user_id, role_id) VALUES ('user-divergent', 'role-manager')",
+        [],
+    )
+    .unwrap();
+    let authority = import_role_authority(&store, "user-divergent").unwrap();
+    assert!(
+        authority
+            .grants
+            .iter()
+            .any(|g| g == permissions::SETTINGS_EDIT),
+        "assignment grants must win over the displayed role: {:?}",
+        authority.grants
+    );
+    assert!(!authority.is_owner);
+}
+
+#[test]
+fn check_import_role_change_direct_arms() {
+    let conn = fresh_conn();
+    let store = Store::new(&conn);
+    store.seed_default_roles().unwrap();
+    // A custom owner-equivalent role: not named Owner, but carrying the
+    // global wildcard — the new-account arm must judge the grant, not
+    // the name.
+    conn.execute(
+        "INSERT INTO roles (id, name, permissions) VALUES ('role-super', 'Super', '[\"*\"]')",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO roles (id, name, permissions) VALUES ('role-sales-all', 'SalesAll', '[\"sales:*\"]')",
+        [],
+    )
+    .unwrap();
+    let manager = ImportRoleAuthority {
+        is_owner: false,
+        can_manage_roles: false,
+        grants: vec![permissions::SETTINGS_EDIT.to_owned()],
+    };
+    let owner = ImportRoleAuthority {
+        is_owner: true,
+        can_manage_roles: true,
+        grants: vec!["*".to_owned()],
+    };
+
+    // New non-owner account: allowed for anyone who reached the import.
+    check_import_role_change(&store, &manager, "user-new", "role-staff").unwrap();
+    // New owner-equivalent account: refused for a non-owner importer,
+    // allowed for an Owner importer.
+    let err = check_import_role_change(&store, &manager, "user-new", "role-super").unwrap_err();
+    assert!(
+        matches!(&err, BridgeError::PermissionDenied(m) if m.contains("owner-equivalent")),
+        "{err:?}"
+    );
+    check_import_role_change(&store, &owner, "user-new", "role-super").unwrap();
+    // New account whose role row is absent entirely: not owner-equivalent
+    // (the fallback resolution upstream owns that case), so no refusal.
+    check_import_role_change(&store, &manager, "user-new", "role-absent").unwrap();
+
+    // Existing account, displayed role matches the package but the
+    // ASSIGNMENT diverges: that is a role change, not a routine
+    // re-import, and a manager may not make it.
+    conn.execute(
+        "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at) \
+         VALUES ('user-existing', 'existing', 'h', 'Existing', 'role-staff', 1, \
+                 '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO assignments (user_id, role_id) VALUES ('user-existing', 'role-manager')",
+        [],
+    )
+    .unwrap();
+    let err =
+        check_import_role_change(&store, &manager, "user-existing", "role-staff").unwrap_err();
+    assert!(
+        matches!(&err, BridgeError::PermissionDenied(m) if m.contains(permissions::STAFF_MANAGE_ROLES)),
+        "{err:?}"
+    );
+
+    // With manage_roles but a target role this install does not have:
+    // refuse by name rather than writing a dangling role.
+    let admin = ImportRoleAuthority {
+        is_owner: false,
+        can_manage_roles: true,
+        grants: vec!["sales:view".to_owned()],
+    };
+    let err = check_import_role_change(&store, &admin, "user-existing", "role-absent").unwrap_err();
+    assert!(
+        matches!(&err, BridgeError::PermissionDenied(m) if m.contains("does not have")),
+        "{err:?}"
+    );
+
+    // With manage_roles but grants that do not cover the target's
+    // domain wildcard: the refusal names the uncovered permission.
+    let err =
+        check_import_role_change(&store, &admin, "user-existing", "role-sales-all").unwrap_err();
+    assert!(
+        matches!(&err, BridgeError::PermissionDenied(m) if m.contains("sales:*")),
+        "{err:?}"
+    );
+
+    // The same change is allowed once the importer holds the wildcard.
+    let sales_lead = ImportRoleAuthority {
+        is_owner: false,
+        can_manage_roles: true,
+        grants: vec!["sales:*".to_owned()],
+    };
+    check_import_role_change(&store, &sales_lead, "user-existing", "role-sales-all").unwrap();
+}
+
+#[tokio::test]
+async fn import_data_same_user_id_twice_second_row_is_a_role_change() {
+    use crate::testing::TestBridge;
+    // Preflight sees both rows as a NEW account and passes them; the
+    // in-transaction re-check is the only thing standing between this
+    // package and a manager minting a Manager account in two steps.
+    // The whole import must refuse and roll the first row back.
+    let bridge = TestBridge::new();
+    let token = seed_import_session(&bridge, "user-manager", "manager", "role-manager").await;
+    let (_dir, path) = users_package(
+        "kasirmu-bridge-import-same-id-twice-19b",
+        vec![
+            package_user("user-planted", "planted", "role-staff"),
+            package_user("user-planted", "planted", "role-manager"),
+        ],
+    );
+    let ctx = bridge.ctx();
+    let err = super::import_data(
+        &ctx,
+        &token,
+        ImportDataArgs {
+            file_path: path.to_string_lossy().into_owned(),
+            password: "pw".into(),
+        },
+    )
+    .await
+    .expect_err("the second row changes the role the first row just created");
+    assert!(
+        matches!(err, BridgeError::PermissionDenied(_)),
+        "got: {err:?}"
+    );
+    let conn = ctx.db.lock().await;
+    let planted: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM users WHERE id = 'user-planted'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        planted, 0,
+        "the refused import must roll the first row back"
+    );
+}
+
+#[tokio::test]
+async fn import_malformed_rows_name_their_arm_and_roll_back() {
+    use crate::testing::TestBridge;
+    // Customers already pin this; categories and sales decode only
+    // inside the transaction, and users decode in preflight — each arm
+    // must name itself and its row, and nothing may land.
+    let good_category = serde_json::to_value(kasirmu_core::Category::new(
+        "cat-good-19b",
+        "Drinks",
+        "#ff0000",
+        "",
+    ))
+    .unwrap();
+
+    // Categories: good row 1, malformed row 2.
+    let bridge = TestBridge::new();
+    let token = bridge.token_granting(permissions::SETTINGS_EDIT).await;
+    let payload = kasirmu_core::kasirpkg::KasirpkgPayload {
+        categories: vec![
+            good_category.clone(),
+            serde_json::json!({ "id": "bad-cat" }),
+        ],
+        products: Vec::new(),
+        sales: None,
+        customers: None,
+        users: None,
+        settings: None,
+    };
+    let (_dir, path) = import_fixture_package("kasirmu-bridge-import-bad-cat-19b", &payload);
+    let ctx = bridge.ctx();
+    let err = super::import_data(
+        &ctx,
+        &token,
+        ImportDataArgs {
+            file_path: path.to_string_lossy().into_owned(),
+            password: "pw".into(),
+        },
+    )
+    .await
+    .expect_err("a malformed category row must abort the import");
+    let rendered = err.to_string();
+    assert!(
+        rendered.contains("categories") && rendered.contains("row 2"),
+        "the error must name the arm and row: {rendered}"
+    );
+    {
+        let conn = ctx.db.lock().await;
+        let landed: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM categories WHERE id = 'cat-good-19b'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(landed, 0, "the good row before the bad one rolls back too");
+    }
+
+    // Sales: malformed row 1, refused inside the transaction.
+    let bridge = TestBridge::new();
+    let token = bridge.token_granting(permissions::SETTINGS_EDIT).await;
+    let payload = kasirmu_core::kasirpkg::KasirpkgPayload {
+        categories: Vec::new(),
+        products: Vec::new(),
+        sales: Some(vec![serde_json::json!({ "id": "bad-sale" })]),
+        customers: None,
+        users: None,
+        settings: None,
+    };
+    let (_dir, path) = import_fixture_package("kasirmu-bridge-import-bad-sale-19b", &payload);
+    let err = super::import_data(
+        &bridge.ctx(),
+        &token,
+        ImportDataArgs {
+            file_path: path.to_string_lossy().into_owned(),
+            password: "pw".into(),
+        },
+    )
+    .await
+    .expect_err("a malformed sale row must abort the import");
+    let rendered = err.to_string();
+    assert!(
+        rendered.contains("sales") && rendered.contains("row 1"),
+        "the error must name the arm and row: {rendered}"
+    );
+
+    // Users: malformed row refuses at PREVIEW, before any import runs.
+    let bridge = TestBridge::new();
+    let token = bridge.token_granting(permissions::SETTINGS_EDIT).await;
+    let payload = kasirmu_core::kasirpkg::KasirpkgPayload {
+        categories: Vec::new(),
+        products: Vec::new(),
+        sales: None,
+        customers: None,
+        users: Some(vec![serde_json::json!({ "id": "bad-user" })]),
+        settings: None,
+    };
+    let (_dir, path) = import_fixture_package("kasirmu-bridge-preview-bad-user-19b", &payload);
+    let err = import_preview(
+        &bridge.ctx(),
+        &token,
+        ImportPreviewArgs {
+            file_path: path.to_string_lossy().into_owned(),
+            password: "pw".into(),
+        },
+    )
+    .await
+    .expect_err("preview must refuse a package the import would refuse");
+    let rendered = err.to_string();
+    assert!(
+        rendered.contains("users") && rendered.contains("row 1"),
+        "the preview error must name the arm and row: {rendered}"
+    );
+}
+
+#[tokio::test]
+async fn import_duplicate_rows_in_one_package_update_or_skip() {
+    use crate::testing::TestBridge;
+    // The same SKU / customer id / sale id twice in ONE package: the
+    // second product and customer rows take the UPDATE arm, the second
+    // sale is skipped — never a duplicate-key abort of the whole import.
+    let bridge = TestBridge::new();
+    let token = bridge.token_granting(permissions::SETTINGS_EDIT).await;
+
+    let mut product = kasirmu_core::Product::new(
+        "PRD-DUP-19B",
+        "First Name",
+        kasirmu_core::Money {
+            minor_units: 1_000,
+            currency: kasirmu_core::Currency(*b"USD"),
+        },
+    );
+    product.id = "id-PRD-DUP-19B".to_owned();
+    product.price_updated_at = "2026-01-02T03:04:05.000Z".to_owned();
+    let mut product_again = product.clone();
+    product_again.name = "Second Name".to_owned();
+    // Same price, newer stamp in the package: the UPDATE arm's CASE
+    // keeps the stored stamp when the price did not move.
+    product_again.price_updated_at = "2026-06-02T03:04:05.000Z".to_owned();
+
+    let mut customer = kasirmu_core::Customer::new("First Customer");
+    customer.id = "cust-dup-19b".to_owned();
+    customer.loyalty_points = 500;
+    customer.total_spent_minor = 12_345;
+    customer.currency = "  ".to_owned();
+    let mut customer_again = customer.clone();
+    customer_again.name = "Second Customer".to_owned();
+    customer_again.loyalty_points = 1;
+
+    let usd: kasirmu_core::Currency = "USD".parse().unwrap();
+    let money = |minor: i64| kasirmu_core::Money {
+        minor_units: minor,
+        currency: usd,
+    };
+    let sale = kasirmu_core::Sale {
+        id: "sale-dup-19b".to_owned(),
+        status: kasirmu_core::SaleStatus::Completed,
+        total: money(100),
+        line_count: 0,
+        currency: usd,
+        payment_method: Some("cash".into()),
+        tendered_minor: Some(100),
+        discount_percent: 0,
+        discount_label: None,
+        user_id: None,
+        created_at: "2026-01-01T00:00:00.000Z".to_owned(),
+        updated_at: "2026-01-01T00:00:00.000Z".to_owned(),
+        lines: Vec::new(),
+        subtotal: money(100),
+        tax_total: money(0),
+        customer_id: Some("cust-dup-19b".to_owned()),
+        base_currency: None,
+        base_total_minor: None,
+        tender_rate_millionths: None,
+        tip_minor: 0,
+        service_charge_minor: 0,
+        version: 1,
+    };
+
+    let payload = kasirmu_core::kasirpkg::KasirpkgPayload {
+        categories: Vec::new(),
+        products: vec![
+            serde_json::to_value(&product).unwrap(),
+            serde_json::to_value(&product_again).unwrap(),
+        ],
+        sales: Some(vec![
+            serde_json::to_value(&sale).unwrap(),
+            serde_json::to_value(&sale).unwrap(),
+        ]),
+        customers: Some(vec![
+            serde_json::to_value(&customer).unwrap(),
+            serde_json::to_value(&customer_again).unwrap(),
+        ]),
+        users: None,
+        settings: None,
+    };
+    let (_dir, path) = import_fixture_package("kasirmu-bridge-import-duplicates-19b", &payload);
+    let ctx = bridge.ctx();
+    // The sale references the customer the same package carries, but
+    // the sales arm runs BEFORE the customers arm, so the reference is
+    // nulled rather than aborting — the import still lands whole.
+    let result = super::import_data(
+        &ctx,
+        &token,
+        ImportDataArgs {
+            file_path: path.to_string_lossy().into_owned(),
+            password: "pw".into(),
+        },
+    )
+    .await
+    .expect("duplicate rows in one package must not abort the import");
+    assert_eq!(result.products_imported, 2);
+    assert_eq!(result.customers_imported, 2);
+    assert_eq!(result.sales_imported, 1);
+    assert_eq!(result.sales_skipped, 1, "the second sale row is a skip");
+
+    let conn = ctx.db.lock().await;
+    let (name, price_updated_at, product_rows): (String, String, i64) = conn
+        .query_row(
+            "SELECT name, price_updated_at, \
+                    (SELECT COUNT(*) FROM products WHERE sku = 'PRD-DUP-19B') \
+             FROM products WHERE sku = 'PRD-DUP-19B'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(product_rows, 1, "one SKU, one row");
+    assert_eq!(name, "Second Name", "the last row in the package wins");
+    assert_eq!(
+        price_updated_at, "2026-01-02T03:04:05.000Z",
+        "an unchanged price keeps the stored price stamp"
+    );
+    let (cust_name, points, currency, customer_rows): (String, i64, String, i64) = conn
+        .query_row(
+            "SELECT name, loyalty_points, currency, \
+                    (SELECT COUNT(*) FROM customers WHERE id = 'cust-dup-19b') \
+             FROM customers WHERE id = 'cust-dup-19b'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .unwrap();
+    assert_eq!(customer_rows, 1);
+    assert_eq!(cust_name, "Second Customer");
+    assert_eq!(points, 500, "the update arm leaves the balance alone");
+    assert_eq!(
+        currency, "USD",
+        "a blank package currency lands as the USD default on insert"
+    );
+    let sale_customer: Option<String> = conn
+        .query_row(
+            "SELECT customer_id FROM sales WHERE id = 'sale-dup-19b'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        sale_customer, None,
+        "the sale arm runs before customers land, so the reference nulls"
+    );
+}
+
+#[test]
+fn data_path_and_size_helpers_boundaries() {
+    use super::helpers::{
+        default_backup_path, distinct_admitted_settings_keys, human_size, protected_db_paths,
+        validate_contained_path, validate_new_output_path, validate_overwrite_output_path,
+        write_new_file,
+    };
+
+    // human_size: unit boundaries and the GB ceiling.
+    assert_eq!(human_size(0), "0.0 B");
+    assert_eq!(human_size(1023), "1023.0 B");
+    assert_eq!(human_size(1024), "1.0 KB");
+    assert_eq!(human_size(1536), "1.5 KB");
+    assert_eq!(human_size(1024 * 1024), "1.0 MB");
+    assert_eq!(human_size(1024 * 1024 * 1024), "1.0 GB");
+    assert_eq!(human_size(5 * 1024 * 1024 * 1024), "5.0 GB");
+
+    // default_backup_path swaps the extension, with or without one.
+    assert_eq!(
+        default_backup_path(Path::new("/data/store.db")),
+        "/data/store.backup.db"
+    );
+    assert_eq!(
+        default_backup_path(Path::new("/data/store")),
+        "/data/store.backup.db"
+    );
+    assert_eq!(
+        default_backup_path(Path::new("store.db")),
+        "store.backup.db"
+    );
+
+    // Containment judges components, not substrings: a file NAMED with
+    // dots is fine, a parent segment is not, wherever it sits.
+    validate_contained_path("/data/..hidden/package.kasirpkg").unwrap();
+    validate_contained_path("package.kasirpkg").unwrap();
+    assert!(validate_contained_path("../package.kasirpkg").is_err());
+    assert!(validate_contained_path("/data/../package.kasirpkg").is_err());
+    assert!(validate_contained_path("/data/sub/../../package.kasirpkg").is_err());
+
+    let dir = kasirmu_test_support::ScratchDir::new("kasirmu-bridge-helpers-19b");
+    let db = dir.path().join("store.db");
+    // Protected set: the database, its three sidecars, three generations.
+    let protected = protected_db_paths(&db);
+    let names: Vec<String> = protected
+        .iter()
+        .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "store.db",
+            "store.db-wal",
+            "store.db-shm",
+            "store.db-journal",
+            "store.backup.db",
+            "store.backup.1.db",
+            "store.backup.2.db",
+        ]
+    );
+
+    // A protected path is refused by name even when it does not exist.
+    let wal = dir.path().join("store.db-wal");
+    let err = validate_new_output_path(&wal.to_string_lossy(), &protected).unwrap_err();
+    assert!(
+        matches!(&err, BridgeError::Invalid(m) if m.contains("protected")),
+        "{err:?}"
+    );
+    // A fresh unprotected path passes; once written, it refuses.
+    let fresh = dir.path().join("fresh.kasirpkg");
+    validate_new_output_path(&fresh.to_string_lossy(), &protected).unwrap();
+    write_new_file(&fresh.to_string_lossy(), b"package-bytes").unwrap();
+    assert_eq!(std::fs::read(&fresh).unwrap(), b"package-bytes");
+    let err = validate_new_output_path(&fresh.to_string_lossy(), &protected).unwrap_err();
+    assert!(
+        matches!(&err, BridgeError::Invalid(m) if m.contains("already exists")),
+        "{err:?}"
+    );
+    // write_new_file itself is create-new: the race-free half refuses
+    // to truncate what appeared after validation.
+    let err = write_new_file(&fresh.to_string_lossy(), b"overwrite").unwrap_err();
+    assert!(matches!(err, BridgeError::Invalid(_)), "{err:?}");
+    assert_eq!(std::fs::read(&fresh).unwrap(), b"package-bytes");
+    // A missing parent is an error, never a silent create elsewhere.
+    let orphan = dir.path().join("no-such-dir").join("x.kasirpkg");
+    assert!(write_new_file(&orphan.to_string_lossy(), b"x").is_err());
+    assert!(!orphan.exists());
+
+    // Overwrite arm: existing regular file may be replaced, a symlink
+    // (even dangling) and traversal may not.
+    validate_overwrite_output_path(&fresh.to_string_lossy()).unwrap();
+    validate_overwrite_output_path(&dir.path().join("absent.db").to_string_lossy()).unwrap();
+    assert!(validate_overwrite_output_path("../escape.db").is_err());
+    #[cfg(unix)]
+    {
+        let dangling = dir.path().join("dangling.db");
+        std::os::unix::fs::symlink(dir.path().join("nowhere.db"), &dangling).unwrap();
+        let err = validate_overwrite_output_path(&dangling.to_string_lossy()).unwrap_err();
+        assert!(
+            matches!(&err, BridgeError::Invalid(m) if m.contains("symlink")),
+            "{err:?}"
+        );
+        // The new-file arm refuses the dangling link as existing, too.
+        assert!(validate_new_output_path(&dangling.to_string_lossy(), &[]).is_err());
+    }
+
+    // Distinct admitted keys: duplicates count once, refused keys and
+    // malformed rows never count, and counting stops one past the cap.
+    let rows = vec![
+        serde_json::json!({ "key": "ui.locale", "value": "id" }),
+        serde_json::json!({ "key": "ui.locale", "value": "en" }),
+        serde_json::json!({ "key": "store.name", "value": "Kopi" }),
+        serde_json::json!({ "key": "machine_id", "value": "planted" }),
+        serde_json::json!({ "key": "local_api.secret", "value": "planted" }),
+        serde_json::json!({ "key": "ui.theme" }),
+        serde_json::json!({ "key": "ui.theme", "value": 42 }),
+        serde_json::json!("not-an-object"),
+    ];
+    assert_eq!(distinct_admitted_settings_keys(&rows), 2);
+    let over_cap: Vec<serde_json::Value> = (0..=kasirmu_core::settings::MAX_SETTINGS_KEYS + 50)
+        .map(|i| serde_json::json!({ "key": format!("bulk.key{i:05}"), "value": "v" }))
+        .collect();
+    assert_eq!(
+        distinct_admitted_settings_keys(&over_cap),
+        kasirmu_core::settings::MAX_SETTINGS_KEYS + 1,
+        "counting stops one past the cap; the exact excess is never needed"
+    );
+}
+
+#[tokio::test]
+async fn restore_generations_verdicts_and_write_refusals() {
+    // All three generations present: newest first, each judged, and
+    // the generation-2 naming (`store.backup.2.db`) is the one the
+    // list actually reads.
+    let scratch = RestoreScratch::new("generations-19b");
+    let live = scratch.live();
+    scratch.write_db(&live, "Live Store");
+    scratch.write_db(&scratch.generation0(), "Kopi Senja");
+    let generation = |n: usize| {
+        let mut path = scratch.generation0();
+        path.set_extension(format!("{n}.db"));
+        path
+    };
+    scratch.write_db(&generation(1), "Kopi Senja");
+    std::fs::write(generation(2), b"not a database").unwrap();
+
+    let listed = list_restore_candidates(&live).await.unwrap();
+    let generations: Vec<usize> = listed.candidates.iter().map(|c| c.generation).collect();
+    assert_eq!(generations, [2, 1, 0], "newest generation first");
+    assert_eq!(listed.candidates[0].verdict, "Corrupt");
+    assert!(!listed.candidates[0].restorable);
+    assert_eq!(listed.candidates[1].verdict, "Acceptable");
+    assert!(listed.candidates[1].restorable);
+    assert!(
+        listed.candidates[1].path.ends_with("store.backup.1.db"),
+        "generation 1 path: {}",
+        listed.candidates[1].path
+    );
+    assert!(listed.candidates[1].modified.is_some());
+    assert!(listed.candidates[1].size_bytes > 0);
+
+    // A request path that is a DIRECTORY: prepare and queue both refuse
+    // with Internal and leave the directory untouched, instead of
+    // reporting a queued restore that was never written.
+    let blocked = RestoreScratch::new("blocked-19b");
+    let blocked_live = blocked.live();
+    blocked.write_db(&blocked_live, "Live Store");
+    blocked.write_db(&blocked.generation0(), "Kopi Senja");
+    std::fs::create_dir(restore_request_file(&blocked_live)).unwrap();
+    let (bridge, token) = settings_editor().await;
+    let err = restore_prepare(
+        &bridge.ctx(),
+        &token,
+        &blocked_live,
+        RestorePrepareArgs {
+            candidate_path: blocked.generation0().display().to_string(),
+            confirm_store_name: "Kopi Senja".into(),
+        },
+    )
+    .await
+    .expect_err("an unwritable request path must refuse");
+    assert!(
+        matches!(&err, BridgeError::Internal(m) if m.contains("writing the restore request")),
+        "{err:?}"
+    );
+    let err = super::queue_pre_update_restore_candidate(&blocked_live)
+        .await
+        .expect_err("queue must refuse the same unwritable request path");
+    assert!(
+        matches!(&err, BridgeError::Internal(m) if m.contains("writing the restore request")),
+        "{err:?}"
+    );
+    assert!(restore_request_file(&blocked_live).is_dir());
+
+    // Queue with a candidate carrying NO store name: the request still
+    // queues (there is no operator choice to confirm) with an empty
+    // confirmed name, rather than inventing one.
+    let unnamed = RestoreScratch::new("unnamed-19b");
+    let unnamed_live = unnamed.live();
+    unnamed.write_db(&unnamed_live, "Live Store");
+    {
+        let mut conn = rusqlite::Connection::open(unnamed.generation0()).unwrap();
+        kasirmu_core::migrations::run(&mut conn).unwrap();
+    }
+    let result = super::queue_pre_update_restore_candidate(&unnamed_live)
+        .await
+        .expect("a valid unnamed backup must queue");
+    let raw = std::fs::read_to_string(&result.request_path).unwrap();
+    let parsed: serde_json::Value = serde_json::from_str(&raw).unwrap();
+    assert_eq!(parsed["confirmed_store_name"], "");
+    assert_eq!(parsed["verdict"], "Acceptable");
+}
+
+#[tokio::test]
+async fn backup_status_and_export_read_refusal_residues() {
+    use crate::testing::TestBridge;
+    // Backup status with no backup yet: both fields absent, not a
+    // zero size dressed as a backup.
+    let (db, scratch) = temp_store_path("slice19b-status");
+    let bridge = TestBridge::new();
+    let token = bridge.token_granting(permissions::DATA_EXPORT).await;
+    let status = get_backup_status_scoped(&bridge.ctx(), &token, &db)
+        .await
+        .unwrap();
+    assert!(status.last_backup.is_none());
+    assert!(status.last_backup_size.is_none());
+
+    // With a backup present the size is the human rendering of its
+    // real length.
+    let mut backup_path = db.clone();
+    backup_path.set_extension("backup.db");
+    std::fs::write(&backup_path, vec![7u8; 1536]).unwrap();
+    let status = get_backup_status_scoped(&bridge.ctx(), &token, &db)
+        .await
+        .unwrap();
+    assert!(status.last_backup.is_some());
+    assert_eq!(status.last_backup_size.as_deref(), Some("1.5 KB"));
+    drop(scratch);
+
+    // Reading a package that does not exist names the metadata failure.
+    let err = read_package_file("/definitely/not/here/package.kasirpkg").unwrap_err();
+    assert!(
+        matches!(&err, BridgeError::Internal(m) if m.contains("reading file metadata")),
+        "{err:?}"
+    );
+
+    // Export whose parent path is an existing FILE: the directory
+    // creation refuses and no package appears anywhere.
+    let bridge = TestBridge::new();
+    seed_revoked_device(&bridge).await;
+    let dir = kasirmu_test_support::ScratchDir::new("kasirmu-bridge-export-parent-file-19b");
+    let blocker = dir.path().join("blocker");
+    std::fs::write(&blocker, b"a file, not a directory").unwrap();
+    let out = blocker.join("package.kasirpkg");
+    let err = export_data_without_session(
+        &bridge.ctx(),
+        ExportDataArgs {
+            output_path: out.to_string_lossy().into_owned(),
+            password: "pw".into(),
+            types: vec!["settings".into()],
+            date_from: None,
+            date_to: None,
+        },
+    )
+    .await
+    .expect_err("a parent that is a file must refuse the export");
+    assert!(
+        matches!(&err, BridgeError::Internal(m) if m.contains("creating directory")),
+        "{err:?}"
+    );
+    assert_eq!(std::fs::read(&blocker).unwrap(), b"a file, not a directory");
+
+    // Backup-to a target that is a directory: refused, directory intact.
+    let bridge = TestBridge::new();
+    let token = bridge.token_granting(permissions::DATA_EXPORT).await;
+    let dir = kasirmu_test_support::ScratchDir::new("kasirmu-bridge-backup-to-dir-19b");
+    let target_dir = dir.path().join("chosen.db");
+    std::fs::create_dir(&target_dir).unwrap();
+    let err = create_backup_to(&bridge.ctx(), &token, &target_dir.to_string_lossy())
+        .await
+        .expect_err("a directory is not a backup destination");
+    assert!(
+        !err.to_string().is_empty(),
+        "the refusal must name a cause: {err:?}"
+    );
+    assert!(target_dir.is_dir(), "the directory must survive untouched");
+}
+
+#[tokio::test]
+async fn revoked_proof_device_value_must_be_true() {
+    use crate::testing::TestBridge;
+    // Only the persisted verdict value admits the session-free twin:
+    // "TRUE" is the same verdict spelled loudly, "yes" is not a verdict
+    // this install ever wrote and must not open the door.
+    let dir = kasirmu_test_support::ScratchDir::new("kasirmu-bridge-revoked-value-19b");
+
+    let bridge = TestBridge::new();
+    {
+        let ctx = bridge.ctx();
+        let conn = ctx.lock_global().await;
+        kasirmu_core::Settings::set(&conn, platform_core::settings::keys::DEVICE_REVOKED, "TRUE")
+            .unwrap();
+    }
+    let out = dir.path().join("true.kasirpkg");
+    export_data_without_session(
+        &bridge.ctx(),
+        ExportDataArgs {
+            output_path: out.to_string_lossy().into_owned(),
+            password: "pw".into(),
+            types: vec!["settings".into()],
+            date_from: None,
+            date_to: None,
+        },
+    )
+    .await
+    .expect("a TRUE device verdict is still the revoked verdict");
+    assert!(out.is_file());
+
+    let bridge = TestBridge::new();
+    {
+        let ctx = bridge.ctx();
+        let conn = ctx.lock_global().await;
+        kasirmu_core::Settings::set(&conn, platform_core::settings::keys::DEVICE_REVOKED, "yes")
+            .unwrap();
+    }
+    let out = dir.path().join("yes.kasirpkg");
+    let err = export_data_without_session(
+        &bridge.ctx(),
+        ExportDataArgs {
+            output_path: out.to_string_lossy().into_owned(),
+            password: "pw".into(),
+            types: vec!["settings".into()],
+            date_from: None,
+            date_to: None,
+        },
+    )
+    .await
+    .expect_err("a non-verdict value must not admit the session-free export");
+    assert!(
+        matches!(&err, BridgeError::Invalid(m) if m.contains("revoked")),
+        "{err:?}"
+    );
+    assert!(!out.exists());
+}
