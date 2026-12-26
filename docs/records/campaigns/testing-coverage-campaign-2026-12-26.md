@@ -2142,3 +2142,47 @@ rather than a guess:
   receipt surface renders — yet the statement map reports both ranges at count 0 while the
   `try` that contains them reports 24. That is a mapping artifact in a 3,300-line file, not
   missing coverage; it is recorded here so a later round does not spend another hour on it.
+
+## Round 38 — the shortfall retry's receipt (2026-12-27)
+
+Target: `ui/src/features/sales/PaymentModal.tsx:2378-2456` — the `StockShortfallDialog`
+confirm callback (the receipt builder of the retry path) and its cancel handler.
+
+Measured on the sixteen-suite set used since round 37 (the fourteen `PaymentModal*` files plus
+`PosScreen` and `PosScreenCoreFlow`, `--coverage.include=src/features/sales/PaymentModal.tsx`):
+
+| | Round 37 | After round 38 |
+|---|---|---|
+| statements | 610 / 691 (88.28%) | **620 / 691 (89.72%)** |
+| functions | 120 / 141 | **126 / 141 (89.36%)** |
+| branches | 359 / 371 (per-suite) | **663 / 782 (84.78%)** |
+| lines | — | 572 / 620 (92.25%) |
+
+Three cases, all in `ui/src/__tests__/PaymentModalSaleFlow.test.tsx`:
+
+* **The retry prints the sale it committed, not the cart.** A `complete_sale_scoped` rejection
+  carrying the REAL tagged `AppError` opens the dialog; `Confirm & Continue` sends
+  `complete_sale_with_resolved_shortfalls_scoped` with a synthesised `resolved-<ts>` cart id and
+  one resolution, and the receipt then renders the frozen hierarchy code `INV/2026/001`, the PAID
+  unit price (600 over qty 2 prints `3,00`, never the `3,50` catalogue price) and the per-line
+  tax column.
+* **Cancel is a sale cancellation, not a dismissal.** `Cancel Sale` clears the shortfall, tells the
+  cashier the sale was cancelled due to insufficient stock, and leaves the payment step.
+* **The serials are re-derived for the retry.** `serialNumberArgsFromState` reads the CURRENT
+  `serialNumbers` prop: a blank entry is dropped, an entry whose line is gone falls back to the raw
+  id instead of an empty SKU, and the retry payload carries both.
+
+Two measured facts worth keeping:
+
+* **The receipt's print locale is not en-US**, although the paper date reads English: amounts
+  render with a comma decimal separator (`$ 3,00`, `Tax: $ 0,60`). The first assertion written
+  against `/3\.00/` failed on exactly that; the case now pins the measured strings.
+* **`paymentSplitsFromState()` is `undefined` on the plain card path**, so the retry always takes
+  the single-method fallback there. The `.map` arm (`:2427-2431`) needs either split mode or an
+  applied gift-card tender AND a shortfall in the same sale — recorded as the next target rather
+  than faked.
+
+Ceilings unchanged from round 37: the loyalty-redeem catch at `:1260-1283` (unreachable by design)
+and the `:1093`/`:1094-1119` mapping artifact. The same artifact family now also shows on
+`:2383-2384`, two statements whose neighbours (`:2385`, the `:2386-2444` literal, and the receipt
+assertions that prove the committed sale was read) all run.
