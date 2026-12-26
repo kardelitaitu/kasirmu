@@ -6442,3 +6442,12 @@ AppearanceSettings.tsx:226-227 is handleConfirmReset embedded arm. It cannot run
 ### Verification
 
 13/13 in the new file, 85/85 with its two siblings, UI typecheck at the standing 26 production errors (the COUNT is the gate), ESLint exit 0 on the new file. Nothing pushed.
+
+### The gate attempt, and the defect it surfaced
+
+The first full workspace coverage run (15,115 tests, CI command reproduced verbatim) stopped after 5,890 of them with ONE failure:
+
+    TRY 3 FAIL kasirmu-cloud::bin/kasirmu-cloud db::tests::pg_integration_connect_and_create_tables
+    PG integration test skipped: Migration error: operator does not exist: boolean = integer (SQLSTATE 42883)
+
+nextest cancels on first failure, so 9,225 tests never ran and no coverage-probe.json was written - the gate stayed gradeable-in-principle only. The cause is not this branch: the shared dev database predates the flag-type change and still holds `tax_rates.is_default boolean`, while the generated schema declares BIGINT and compares it to 1 in three partial indexes. Applying the schema to a FRESH database in the same container succeeds, and the same test then passes; the full run was relaunched against that fresh database (`oz_cov_probe`). Recorded as finding PG-MIGRATION-CANNOT-CONVERGE-A-FLAG-TYPE-01 in docs/records/findings/audit-open-findings.md, because an existing deployment provisioned before the flip would fail to boot the same way and CI cannot see it (the coverage-floors job always starts a fresh Postgres service).

@@ -16451,7 +16451,7 @@
    "path": "docs/records/campaigns/testing-coverage-campaign-2026-12-26.md",
    "class": "records",
    "title": "Testing lane — the coverage campaign of 2026-12-25/26",
-   "lines": 6445,
+   "lines": 6454,
    "headings": [
     "Testing lane — the coverage campaign of 2026-12-25/26",
     "2026-12-26 — Testing lane: grader defects, four red pins, UI ratchet, seven floors, and a red HEAD repaired",
@@ -16714,7 +16714,7 @@
    "path": "docs/records/findings/audit-open-findings.md",
    "class": "records",
    "title": "Audit Open Findings — Consolidated",
-   "lines": 18290,
+   "lines": 18304,
    "headings": [
     "Audit Open Findings — Consolidated",
     "LAN-PIN-ENROLMENT-01 — PARTIAL (2026-12-26, Waves 6-7; UI + events landed, operator pinning only)",
@@ -17357,7 +17357,8 @@
     "RETAIL-MODAL-STAMPS-DEVICE-ZONE-01 — the retail till dated its shift and its kasbon list by the machine's clock (FIXED 2026-12-25 round 123, UI lane)",
     "STOCK-TRANSFERS-DATE-COLUMNS-ON-THE-DEVICE-CLOCK-01 — the new audit panel dated a transfer's send and receipt by the tablet's clock (FIXED 2026-12-25 round 241, session)",
     "INVENTORY-STAMPS-DEVICE-ZONE-01 — six inventory stamps read the till's clock instead of the store's day (FIXED 2026-12-25 round 124, UI lane)",
-    "RETAIL-CLOSE-SHIFT-NO-EXPECTATION-01 — the retail till asked for counted cash without showing what it would be compared against (FIXED 2026-12-25 round 125, UI lane)"
+    "RETAIL-CLOSE-SHIFT-NO-EXPECTATION-01 — the retail till asked for counted cash without showing what it would be compared against (FIXED 2026-12-25 round 125, UI lane)",
+    "PG-MIGRATION-CANNOT-CONVERGE-A-FLAG-TYPE-01 - an existing PostgreSQL database keeps its BOOLEAN flag and the next boot stops on a partial index (OPEN, found round 114, testing lane)"
    ],
    "keywords": "amplop cabang cadangan call cancel cargo case dinamis diskon follow harga karyawan kategori kuota langganan lanjutkan license lisensi lokasi loyalitas opname outlet pajak pelanggan pembayaran pencabutan pengguna penjualan printing produk resume retur sinkronisasi src stok struk tauri toko tsx v1 v2 v4 v7 verify",
    "audited": "2026-09-29"
