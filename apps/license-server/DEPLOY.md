@@ -1011,7 +1011,12 @@ trial registrations/claims/email logs, enterprise approval codes, checkout
 intents, region audit rows, build-integrity reports/alerts, the persisted
 login-lockout row, and the tenant record; in-memory sessions, OTP codes,
 exchange codes, pairing sessions, and limiter entries are dropped after the
-transaction commits. Two classes are **retained but anonymized** under the
+transaction commits. Trial-abuse hashes are **retained as salted hashes
+only** (`trial_fraud_hashes`: HMAC-SHA-256 of the email, each claimed device
+fingerprint, and each pair, keyed by a per-install salt; no readable PII),
+so erasure cannot reset the one-trial-per-device lock — a re-claim with the
+same email or device is refused. A tenant who never claimed a trial retains
+no hashes. Two further classes are **retained but anonymized** under the
 retention policy (`docs/security/data-residency-and-retention.md` §4; website
 privacy policy §7): license keys (financial audit trail — `activated_by`
 cleared, identifying notes scrubbed) and revenue events/adjustments
@@ -1045,19 +1050,21 @@ the same erasure request:
 4. **Verify**: re-run the count query at the end of the script; every table
    must report `0`. Then confirm the tenant no longer appears in the admin
    dashboard.
-5. **`audit_log` is retained, not purged.** It carries no `tenant_id`, is
-   append-only by trigger, and its rows form an HMAC hash chain: deleting one
-   tenant's rows mid-chain would break chain verification for every remaining
-   tenant. The tier retention sweep (retention policy §3) deletes audit rows
-   past their window and re-anchors the chain; that sweep is the audit
-   erasure path. If an erasure request demands immediate audit deletion, that
-   is an owner policy decision (chain re-anchoring procedure), not an
-   operator improvisation.
+5. **`audit_log` is retained, not purged** (owner ruling 2026-12-26:
+   retained under legal/security obligation for a 2-year policy period,
+   disclosed to the requester). It carries no `tenant_id`, is append-only by
+   trigger, and its rows form an HMAC hash chain: deleting one tenant's rows
+   mid-chain would break chain verification for every remaining tenant. The
+   tier retention sweep (retention policy §3) deletes audit rows past their
+   window and re-anchors the chain; that sweep is the audit erasure path.
+   Immediate audit deletion is not offered; do not improvise a chain
+   re-anchoring procedure at the operator level.
 6. **Residual copies** (state these to the requester; do not claim stronger
    deletion than exists): database backups/PITR retain the data until their
    windows elapse (retention policy §4 gap 3); server/PocketBase logs age out
    on the log-retention window (privacy policy §7, typically 90 days);
-   payment providers (Midtrans, and Paddle when enabled) retain their own
+   exports the tenant already downloaded are outside our control and are
+   not recalled; payment providers (Midtrans, and Paddle when enabled) retain their own
    transaction records under their legal obligations — raise a deletion
    request with the provider if the erasure request covers it; support-form
    messages were forwarded to the operator chat channel and are not stored

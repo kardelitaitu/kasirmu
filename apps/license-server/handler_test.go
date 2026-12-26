@@ -318,6 +318,9 @@ func registerTestRoutes(t *testing.T, app *tests.TestApp) {
 		if err := ensureTrialClaims(app); err != nil {
 			return err
 		}
+		if err := ensureTrialFraudHashes(app); err != nil {
+			return err
+		}
 		// C4.2: enterprise self-serve trial approval codes
 		if err := ensureEnterpriseApprovals(app); err != nil {
 			return err

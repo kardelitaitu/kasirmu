@@ -268,6 +268,11 @@ func main() {
 		if err := ensureTrialClaims(app); err != nil {
 			return err
 		}
+		// Erasure trial-abuse retention: salted fraud-prevention hashes
+		// retained when a tenant is erased (trial_fraud.go).
+		if err := ensureTrialFraudHashes(app); err != nil {
+			return err
+		}
 		// C3.3: pause subscription fields
 		if err := ensurePauseFields(app); err != nil {
 			return err

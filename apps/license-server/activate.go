@@ -194,6 +194,21 @@ func enforceTrialLock(app core.App, hardwareFingerprint, machineID, tenantID str
 		// still protected.
 		return nil
 	}
+	// Erasure retention: retained fraud hashes refuse a re-claim even
+	// though the erased tenant's registration rows are gone. The tenant
+	// email is resolved here so callers need no new plumbing; a lookup
+	// failure degrades to the device-only check.
+	tenantEmail := ""
+	if tenant, terr := app.FindRecordById("tenants", tenantID); terr == nil {
+		tenantEmail = tenant.GetString("email")
+	}
+	if trialFraudBlocked(app, tenantEmail, fp) {
+		return &trialLockDenied{
+			code:        "TRIAL_ALREADY_CLAIMED",
+			message:     "A trial has already been claimed for this device. Purchase a license to continue.",
+			fingerprint: fp,
+		}
+	}
 	existing, err := app.FindFirstRecordByData("trial_registrations", "hardware_fingerprint", fp)
 	if err != nil {
 		// No claim yet — this activation is the device's first trial.

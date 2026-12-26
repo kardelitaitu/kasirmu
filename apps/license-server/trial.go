@@ -136,6 +136,17 @@ func handleTrial(app core.App) func(e *core.RequestEvent) error {
 			})
 		}
 
+		// ── Erasure retention gate: an erased tenant's retained
+		//    fraud-prevention hashes refuse a fresh trial for the same
+		//    email or device (trial_fraud.go). ──
+		if trialFraudBlocked(app, req.Email, fp) {
+			return e.JSON(http.StatusForbidden, map[string]any{
+				"code":                 "TRIAL_ALREADY_CLAIMED",
+				"message":              "A trial has already been claimed for this device. Purchase a license to continue.",
+				"hardware_fingerprint": fp,
+			})
+		}
+
 		// ── The gate: one trial per physical device, permanently. ──
 		if existing, err := app.FindFirstRecordByData("trial_registrations", "hardware_fingerprint", fp); err == nil {
 			return e.JSON(http.StatusForbidden, map[string]any{

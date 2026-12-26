@@ -645,6 +645,7 @@ type tenantErasureCounts struct {
 	buildIntegrityReports, buildIntegrityAlerts     int
 	revenueEventsAnonymized                         int
 	revenueAdjustmentsAnonymized                    int
+	trialFraudHashesRetained                        int
 }
 
 // erasureCollectionExists reports whether a collection is provisioned. A
@@ -760,6 +761,8 @@ func purgeTenantMemoryState(tenantID, email string) int {
 // tenant record itself. In-memory sessions/OTP/exchange/pairing/lockout/
 // limiter state is dropped after the transaction commits.
 //
+// Retained as salted hashes only: trial_fraud_hashes rows (email/device/
+// pair HMACs, no readable PII) so erasure cannot reset the trial lock.
 // Retained but anonymized, per the retention policy
 // (docs/security/data-residency-and-retention.md §4; website privacy §7
 // legal-obligation retention): license_keys keep their rows as the
@@ -855,6 +858,38 @@ func handleAdminDeleteTenant(app core.App) func(e *core.RequestEvent) error {
 					return fmt.Errorf("deleting subscription %s: %w", sub.Id, err)
 				}
 				counts.subscriptions++
+			}
+
+			// Trial-abuse retention (owner ruling 2026-12-26): capture
+			// the claimed device fingerprints and retain salted
+			// email/device/pair hashes BEFORE the trial rows below are
+			// deleted, so erasure cannot reset the trial lock. No
+			// readable PII is retained (trial_fraud.go).
+			var trialDevices []string
+			if exists, err := erasureCollectionExists(txApp, "trial_registrations"); err != nil {
+				return err
+			} else if exists {
+				regs, err := txApp.FindRecordsByFilter("trial_registrations", "tenant_id = {:tid}", "", 0, 0, byTenant)
+				if err != nil {
+					return fmt.Errorf("reading trial_registrations: %w", err)
+				}
+				for _, reg := range regs {
+					trialDevices = append(trialDevices, reg.GetString("hardware_fingerprint"))
+				}
+			}
+			if exists, err := erasureCollectionExists(txApp, "trial_claims"); err != nil {
+				return err
+			} else if exists {
+				claims, err := txApp.FindRecordsByFilter("trial_claims", "tenant_id = {:tid} || email = {:email}", "", 0, 0, byTenantOrEmail)
+				if err != nil {
+					return fmt.Errorf("reading trial_claims: %w", err)
+				}
+				for _, claim := range claims {
+					trialDevices = append(trialDevices, claim.GetString("device_id"))
+				}
+			}
+			if counts.trialFraudHashesRetained, err = retainTrialFraudHashes(txApp, email, trialDevices); err != nil {
+				return err
 			}
 
 			// Every remaining tenant/email-referencing collection.
@@ -985,13 +1020,13 @@ func handleAdminDeleteTenant(app core.App) func(e *core.RequestEvent) error {
 		sessionsDropped := purgeTenantMemoryState(tenant.Id, email)
 		// Counts only: the email and the operator's free-text reason are
 		// personal data and stay out of the log.
-		log.Printf("/admin/tenants/%s (delete): tenant erased by admin — machines=%d subs=%d keys_unlinked=%d identities=%d identity_events=%d trial_registrations=%d trial_claims=%d trial_email_logs=%d enterprise_approvals=%d checkout_intents=%d region_events=%d build_integrity_reports=%d build_integrity_alerts=%d revenue_events_anonymized=%d revenue_adjustments_anonymized=%d sessions=%d",
+		log.Printf("/admin/tenants/%s (delete): tenant erased by admin — machines=%d subs=%d keys_unlinked=%d identities=%d identity_events=%d trial_registrations=%d trial_claims=%d trial_email_logs=%d enterprise_approvals=%d checkout_intents=%d region_events=%d build_integrity_reports=%d build_integrity_alerts=%d revenue_events_anonymized=%d revenue_adjustments_anonymized=%d trial_fraud_hashes_retained=%d sessions=%d",
 			tenant.Id, counts.machines, counts.subscriptions, counts.keysUnlinked,
 			counts.identities, counts.identityEvents, counts.trialRegistrations,
 			counts.trialClaims, counts.trialEmailLogs, counts.enterpriseApprovals,
 			counts.checkoutIntents, counts.regionEvents, counts.buildIntegrityReports,
 			counts.buildIntegrityAlerts, counts.revenueEventsAnonymized,
-			counts.revenueAdjustmentsAnonymized, sessionsDropped)
+			counts.revenueAdjustmentsAnonymized, counts.trialFraudHashesRetained, sessionsDropped)
 		return e.JSON(http.StatusOK, map[string]any{
 			"deleted":                        true,
 			"machines":                       counts.machines,
@@ -1010,6 +1045,7 @@ func handleAdminDeleteTenant(app core.App) func(e *core.RequestEvent) error {
 			"build_integrity_alerts":         counts.buildIntegrityAlerts,
 			"revenue_events_anonymized":      counts.revenueEventsAnonymized,
 			"revenue_adjustments_anonymized": counts.revenueAdjustmentsAnonymized,
+			"trial_fraud_hashes_retained":    counts.trialFraudHashesRetained,
 		})
 	}
 }
