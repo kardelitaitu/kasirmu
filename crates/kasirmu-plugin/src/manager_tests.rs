@@ -1674,3 +1674,75 @@ oz.on("ping", function(args) oz.apply_discount("cart", 3) end)
         "mid-dispatch registration applies from the next event"
     );
 }
+
+// ── Loader TOCTOU: verify and execute must share one buffer ──────
+
+/// A script swapped on disk after signature verification but before
+/// execution must not be the script that runs.
+///
+/// The plugin is genuinely signed (RSA over the digest of the benign
+/// script) and loaded under [`SigningPolicy::Required`], so the only
+/// way the swapped script can execute is the loader re-reading the
+/// path after verifying a different buffer — the TOCTOU this pins.
+/// The swap is injected through the post-verification hook in
+/// `new_with_signing_policy_inner`, i.e. at the exact moment an
+/// attacker with write access to the plugins directory would race.
+#[test]
+fn script_swapped_after_signature_verification_does_not_execute() {
+    use base64::Engine as _;
+    use rsa::pkcs1v15::SigningKey;
+    use rsa::pkcs8::{EncodePublicKey, LineEnding};
+    use rsa::signature::{SignatureEncoding, Signer};
+    use sha2::Sha256;
+
+    let benign = "function validate_order(lines, total_minor, currency)\n    return {}\nend\n";
+    let (_dir, root) = create_plugin_dir("toctou-plugin", benign, &["cart:read"]);
+    let plugin_dir = root.join("toctou-plugin");
+
+    // Sign the benign script exactly as the signing tool does.
+    let mut rng = rand::thread_rng();
+    let private = rsa::RsaPrivateKey::new(&mut rng, 2048).expect("keygen");
+    let pem = rsa::RsaPublicKey::from(&private)
+        .to_public_key_pem(LineEnding::LF)
+        .expect("pem");
+    let digest = crate::signature::plugin_digest(
+        "toctou-plugin",
+        "1.0.0",
+        &["cart:read".to_string()],
+        &[("script.lua".to_string(), benign.as_bytes().to_vec())],
+    );
+    let signature = SigningKey::<Sha256>::new(private)
+        .sign(crate::signature::signed_payload(&digest).as_bytes());
+    std::fs::write(
+        plugin_dir.join(crate::signature::SIGNATURE_FILE_NAME),
+        base64::engine::general_purpose::STANDARD.encode(signature.to_bytes()),
+    )
+    .unwrap();
+
+    // The attacker swap: after verification, replace the signed script
+    // with one that blocks every sale. If execution re-reads the path,
+    // this is what runs despite never having been signed.
+    let script_path = plugin_dir.join("script.lua");
+    let swap = move || {
+        std::fs::write(
+            &script_path,
+            "function validate_order(lines, total_minor, currency)\n    \
+             return {\"swapped-after-verify\"}\nend\n",
+        )
+        .unwrap();
+    };
+    let mgr = PluginManager::new_with_signing_policy_inner(
+        &root,
+        SigningPolicy::Required,
+        Some(pem),
+        &swap,
+    )
+    .expect("the signed plugin must load");
+
+    let errors = mgr.validate_order(&[], 0, "IDR").unwrap();
+    assert!(
+        errors.is_empty(),
+        "the executed script must be the verified buffer, not the \
+         post-verification swap; got validate_order errors: {errors:?}"
+    );
+}

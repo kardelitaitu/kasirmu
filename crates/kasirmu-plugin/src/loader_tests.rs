@@ -223,14 +223,20 @@ fn plugin_with_legit_scripts_still_loads() {
     assert_eq!(registry.len(), 1);
     let plugin = &registry.plugins[0];
     assert_eq!(plugin.scripts.len(), 2);
-    // Scripts are canonicalised and confined to the plugin dir.
+    // Scripts are canonicalised and confined to the plugin dir, and
+    // their bytes are captured at load time.
     for script in &plugin.scripts {
         let canonical_dir = std::fs::canonicalize(dir.path().join("good")).unwrap();
         assert!(
-            script.starts_with(&canonical_dir),
-            "script {script:?} must stay inside the plugin dir"
+            script.path.starts_with(&canonical_dir),
+            "script {:?} must stay inside the plugin dir",
+            script.path
         );
     }
+    assert_eq!(plugin.scripts[0].relative_path, "a.lua");
+    assert_eq!(plugin.scripts[0].contents, b"-- a");
+    assert_eq!(plugin.scripts[1].relative_path, "sub/b.lua");
+    assert_eq!(plugin.scripts[1].contents, b"-- b");
 }
 
 #[test]
@@ -353,10 +359,13 @@ scripts = ["huge.lua"]
 }
 
 #[test]
-fn hash_plugin_set_marks_unreadable_script() {
-    // A script that disappears after resolution contributes a stable
-    // unreadable marker: hash differs from the readable set and is stable
-    // across calls, so the change is detectable.
+fn fingerprint_and_buffer_ignore_post_load_disk_swap() {
+    // Loader TOCTOU: scripts are read exactly once, at resolve time.
+    // The fingerprint and the buffer every later stage consumes
+    // (signature digest, execution) must describe those bytes even
+    // after the file on disk is swapped or deleted — a re-read at
+    // hash/verify/execute time would let unsigned swapped code run
+    // under a signature verified over the original.
     let dir = kasirmu_test_support::tempdir();
     let plugin_dir = dir.path().join("hashy");
     std::fs::create_dir(&plugin_dir).unwrap();
@@ -367,12 +376,27 @@ fn hash_plugin_set_marks_unreadable_script() {
     .unwrap();
     std::fs::write(plugin_dir.join("a.lua"), "-- v1").unwrap();
     let registry = load_plugins(dir.path()).unwrap();
-    let readable = hash_plugin_set(&registry);
+    let loaded = hash_plugin_set(&registry);
+    assert_eq!(registry.plugins[0].scripts[0].contents, b"-- v1");
+
+    // Swap, then delete: neither may move the fingerprint or buffer.
+    std::fs::write(plugin_dir.join("a.lua"), "-- swapped").unwrap();
+    assert_eq!(
+        hash_plugin_set(&registry),
+        loaded,
+        "fingerprint must hash the loaded buffer, not re-read the path"
+    );
+    assert_eq!(registry.plugins[0].scripts[0].contents, b"-- v1");
 
     std::fs::remove_file(plugin_dir.join("a.lua")).unwrap();
-    let unreadable = hash_plugin_set(&registry);
-    assert_ne!(readable, unreadable);
-    assert_eq!(unreadable, hash_plugin_set(&registry), "marker is stable");
+    assert_eq!(hash_plugin_set(&registry), loaded);
+    assert_eq!(registry.plugins[0].scripts[0].contents, b"-- v1");
+
+    // A fresh load of different bytes is a different fingerprint:
+    // change detection across restarts still works.
+    std::fs::write(plugin_dir.join("a.lua"), "-- v2").unwrap();
+    let reloaded = load_plugins(dir.path()).unwrap();
+    assert_ne!(hash_plugin_set(&reloaded), loaded);
 }
 
 #[test]
