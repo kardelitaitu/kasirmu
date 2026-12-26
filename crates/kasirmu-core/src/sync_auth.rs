@@ -93,7 +93,13 @@ pub async fn fetch_tenant_plan(url: &str, api_key: &str) -> TenantPlanResult {
                 struct PlanPayload {
                     plan: String,
                 }
-                match resp.json::<PlanPayload>().await {
+                match read_sync_response_json::<PlanPayload>(
+                    resp,
+                    SYNC_SMALL_RESPONSE_MAX_BYTES,
+                    "plan",
+                )
+                .await
+                {
                     Ok(payload) => TenantPlanResult {
                         ok: true,
                         plan: Some(payload.plan),
@@ -213,7 +219,13 @@ pub async fn register_terminal(
                 terminal_id: String,
                 device_secret: String,
             }
-            match resp.json::<RegisterPayload>().await {
+            match read_sync_response_json::<RegisterPayload>(
+                resp,
+                SYNC_SMALL_RESPONSE_MAX_BYTES,
+                "registration",
+            )
+            .await
+            {
                 Ok(payload) => TerminalRegistrationResult {
                     ok: true,
                     terminal_id: Some(payload.terminal_id),
@@ -230,7 +242,7 @@ pub async fn register_terminal(
         }
         Ok(resp) => {
             let status = resp.status();
-            let body = resp.text().await.unwrap_or_default();
+            let body = take_sync_error_text(resp, SYNC_ERROR_BODY_MAX_BYTES).await;
             TerminalRegistrationResult {
                 ok: false,
                 terminal_id: None,
@@ -311,7 +323,13 @@ pub async fn request_token_client_credentials(
             struct TokenResponse {
                 token: TokenPayload,
             }
-            match resp.json::<TokenResponse>().await {
+            match read_sync_response_json::<TokenResponse>(
+                resp,
+                SYNC_SMALL_RESPONSE_MAX_BYTES,
+                "token",
+            )
+            .await
+            {
                 Ok(tr) => TokenResult {
                     ok: true,
                     status: "Token obtained".into(),
@@ -328,7 +346,7 @@ pub async fn request_token_client_credentials(
         }
         Ok(resp) => {
             let status = resp.status();
-            let body = resp.text().await.unwrap_or_default();
+            let body = take_sync_error_text(resp, SYNC_ERROR_BODY_MAX_BYTES).await;
             TokenResult {
                 ok: false,
                 token: None,
@@ -417,7 +435,13 @@ pub async fn request_token(url: &str, admin_key: Option<&str>) -> TokenResult {
                 struct TokenResponse {
                     token: TokenPayload,
                 }
-                match resp.json::<TokenResponse>().await {
+                match read_sync_response_json::<TokenResponse>(
+                    resp,
+                    SYNC_SMALL_RESPONSE_MAX_BYTES,
+                    "token",
+                )
+                .await
+                {
                     Ok(tr) => {
                         let expires = tr.token.expires_at.clone();
                         TokenResult {
@@ -439,7 +463,7 @@ pub async fn request_token(url: &str, admin_key: Option<&str>) -> TokenResult {
                 }
             } else {
                 let status = resp.status();
-                let body = resp.text().await.unwrap_or_default();
+                let body = take_sync_error_text(resp, SYNC_ERROR_BODY_MAX_BYTES).await;
                 TokenResult {
                     ok: false,
                     token: None,

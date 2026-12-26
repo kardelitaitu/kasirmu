@@ -324,3 +324,37 @@ async fn probe_sync_connection_with_empty_key() {
     let result = probe_sync_connection("https://sync.kasir.mu", Some("")).await;
     assert!(result.auth.is_none());
 }
+
+// ── Bounded response bodies (parser hardening) ──────────────────────
+
+/// A token response past the small-response cap (1 MiB) must fail the
+/// mint, not buffer unboundedly: a JWT is a few hundred bytes.
+#[cfg(feature = "sync-http")]
+#[tokio::test]
+async fn oversized_token_response_is_refused() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    let token = "t".repeat(1024 * 1024 + 100);
+    let body = format!(r#"{{"token":{{"token":"{token}"}}}}"#);
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut buffer = [0_u8; 8192];
+        let _ = stream.read(&mut buffer).unwrap();
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            body.len(),
+            body
+        );
+        let _ = stream.write_all(response.as_bytes());
+    });
+    let result = request_token(&format!("http://127.0.0.1:{port}"), None).await;
+    server.join().unwrap();
+    assert!(
+        !result.ok,
+        "oversized token body must not mint: {}",
+        result.status
+    );
+    assert!(result.token.is_none());
+}

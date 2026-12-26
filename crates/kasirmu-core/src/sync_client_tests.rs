@@ -1300,3 +1300,115 @@ fn sync_pending_keeps_items_pending_on_a_transport_error() {
         "a dropped connection is not a verdict on the item"
     );
 }
+
+// ── Bounded response bodies (parser hardening) ──────────────────────
+//
+// A sync server (or a proxy/compromised peer in front of one) must not be
+// able to make the client buffer an unbounded body: `resp.json()` /
+// `resp.text()` read to EOF, and with gzip on, a small wire body can
+// decompress without limit. The caps are per endpoint (push ack / error
+// 1 MiB); these tests pin the refusal at the public surface.
+
+/// Serve one canned HTTP response on loopback; returns the base URL.
+#[cfg(feature = "sync-http")]
+fn serve_once_capped(
+    status_line: &'static str,
+    headers: &'static str,
+    body: Vec<u8>,
+) -> (String, std::thread::JoinHandle<()>) {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let handle = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut buffer = [0_u8; 8192];
+        let _ = stream.read(&mut buffer).unwrap();
+        let head = format!(
+            "HTTP/1.1 {status_line}\r\nContent-Type: application/json\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        );
+        let _ = stream.write_all(head.as_bytes());
+        let _ = stream.write_all(&body);
+    });
+    (format!("http://127.0.0.1:{port}"), handle)
+}
+
+#[cfg(feature = "sync-http")]
+fn capped_test_config(base: String) -> SyncConfig {
+    SyncConfig {
+        server_url: base,
+        api_key: None,
+    }
+}
+
+#[cfg(feature = "sync-http")]
+#[tokio::test]
+async fn push_ack_over_the_cap_is_refused_not_buffered() {
+    // A syntactically valid ack whose single rejection reason pushes the
+    // body past the 1 MiB push-ack cap (100 outcomes for a 64 KiB batch
+    // cannot legitimately approach this).
+    let reason = "x".repeat(1024 * 1024 + 100);
+    let body =
+        format!(r#"{{"results":[{{"outcome":"rejected","reason":"{reason}"}}]}}"#).into_bytes();
+    let (base, server) = serve_once_capped("200 OK", "", body);
+    let item = OfflineQueueItem::new("complete_sale", "{}");
+    let err = send_items_to_server(&capped_test_config(base), &[item])
+        .await
+        .expect_err("an ack past the cap must be refused");
+    server.join().unwrap();
+    assert!(
+        matches!(err, SyncHttpError::Parse(_)),
+        "oversized ack is a parse-class refusal, got: {err}"
+    );
+}
+
+#[cfg(feature = "sync-http")]
+#[tokio::test]
+async fn gzip_bomb_push_ack_is_refused_on_decompressed_size() {
+    // ~1 KiB on the wire, >1 MiB decompressed: the cap must bind the
+    // DECOMPRESSED stream (reqwest chunks are post-gzip), not the
+    // Content-Length header.
+    fn hex_decode(s: &str) -> Vec<u8> {
+        (0..s.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
+            .collect()
+    }
+    let body = hex_decode(GZIP_ACK_HEX);
+    assert!(body.len() < 4096, "fixture stays a bomb: small on the wire");
+    let (base, server) = serve_once_capped("200 OK", "Content-Encoding: gzip\r\n", body);
+    let item = OfflineQueueItem::new("complete_sale", "{}");
+    let err = send_items_to_server(&capped_test_config(base), &[item])
+        .await
+        .expect_err("a gzip bomb ack must be refused");
+    server.join().unwrap();
+    assert!(matches!(err, SyncHttpError::Parse(_)), "got: {err}");
+}
+
+/// Gzip of `{"results":[{"outcome":"rejected","reason":"x"*1048676}]}`.
+#[cfg(feature = "sync-http")]
+const GZIP_ACK_HEX: &str = "1f8b0800000000000203edc8b10980301440c15d7eed04ae2216a269440d980882b8bb5943b8ab1eef8933956bab25fae1897cd539ef29fa76d734d7b444d7722af968ef0600000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000f88178c7f70377a5e97a94001000";
+
+#[cfg(feature = "sync-http")]
+#[tokio::test]
+async fn oversized_error_body_is_taken_capped_not_buffered_whole() {
+    let body = vec![b'x'; 2 * 1024 * 1024];
+    let (base, server) = serve_once_capped("500 Internal Server Error", "", body);
+    let item = OfflineQueueItem::new("complete_sale", "{}");
+    let err = send_items_to_server(&capped_test_config(base), &[item])
+        .await
+        .expect_err("500 must surface as an error");
+    server.join().unwrap();
+    match err {
+        SyncHttpError::Server { status, body } => {
+            assert_eq!(status, 500);
+            assert!(
+                body.len() <= 1024 * 1024 + 64,
+                "error body must be capped at 1 MiB (+marker), got {} bytes",
+                body.len()
+            );
+        }
+        other => panic!("expected Server error, got: {other}"),
+    }
+}

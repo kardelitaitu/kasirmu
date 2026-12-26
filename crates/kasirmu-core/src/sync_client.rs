@@ -30,8 +30,11 @@ use crate::offline::OfflineQueueItem;
 
 pub mod types;
 pub use types::{
-    DUPLICATE_ID_REJECTION_PREFIX, PingResult, PullResult, PushOutcome, SyncAttemptResult,
-    SyncHttpError, is_duplicate_id_rejection,
+    DUPLICATE_ID_REJECTION_PREFIX, PingResult, PullResult, PushOutcome, SYNC_ERROR_BODY_MAX_BYTES,
+    SYNC_MEMO_LIST_MAX_BYTES, SYNC_PULL_PAGE_MAX_BYTES, SYNC_PUSH_ACK_MAX_BYTES,
+    SYNC_SMALL_RESPONSE_MAX_BYTES, SYNC_SNAPSHOT_MAX_BYTES, SyncAttemptResult, SyncHttpError,
+    is_duplicate_id_rejection, read_sync_response_bytes, read_sync_response_bytes_blocking,
+    read_sync_response_json, take_sync_error_text, take_sync_error_text_blocking,
 };
 // Internal to the wire types; the push path here and the sibling `sync_pull`
 // module call them, but nothing outside the crate does.
@@ -398,12 +401,12 @@ fn send_items_to_server_blocking(
 
     if !resp.status().is_success() {
         let status = resp.status();
-        let body = resp.text().unwrap_or_default();
+        let body = take_sync_error_text_blocking(resp, SYNC_ERROR_BODY_MAX_BYTES);
         return Err(classify_http_status(status.as_u16(), &body));
     }
 
-    let push_resp: PushResponse = resp
-        .json()
+    let ack = read_sync_response_bytes_blocking(resp, SYNC_PUSH_ACK_MAX_BYTES, "push ack")?;
+    let push_resp: PushResponse = serde_json::from_slice(&ack)
         .map_err(|e| SyncHttpError::Parse(format!("sync response parse failed: {e}")))?;
 
     tracing::info!(
@@ -462,10 +465,8 @@ pub async fn send_items_to_server(
 
     let resp = ensure_http_success(resp).await?;
 
-    let push_resp: PushResponse = resp
-        .json()
-        .await
-        .map_err(|e| SyncHttpError::Parse(e.to_string()))?;
+    let push_resp: PushResponse =
+        read_sync_response_json(resp, SYNC_PUSH_ACK_MAX_BYTES, "push ack").await?;
 
     tracing::info!(
         item_count = items.len(),
@@ -618,9 +619,7 @@ pub async fn ack_memo_on_server(
 
     let resp = ensure_http_success(resp).await?;
 
-    resp.json::<MemoAckCloud>()
-        .await
-        .map_err(|e| SyncHttpError::Parse(e.to_string()))
+    read_sync_response_json(resp, SYNC_SMALL_RESPONSE_MAX_BYTES, "memo ack").await
 }
 
 /// Stub used when `sync-http` feature is disabled — always fails so the
@@ -672,9 +671,7 @@ pub async fn push_memos_to_server(
 
     let resp = ensure_http_success(resp).await?;
 
-    resp.json::<MemoSyncAck>()
-        .await
-        .map_err(|e| SyncHttpError::Parse(e.to_string()))
+    read_sync_response_json(resp, SYNC_SMALL_RESPONSE_MAX_BYTES, "memo sync ack").await
 }
 
 /// One active memo served by the cloud (`GET /api/v1/memos/active`).
@@ -757,9 +754,7 @@ pub async fn fetch_active_memos_from_server(
 
     let resp = ensure_http_success(resp).await?;
 
-    resp.json::<ActiveMemosCloudResponse>()
-        .await
-        .map_err(|e| SyncHttpError::Parse(e.to_string()))
+    read_sync_response_json(resp, SYNC_MEMO_LIST_MAX_BYTES, "active memos").await
 }
 
 /// Stub used when `sync-http` feature is disabled — always fails so the
@@ -855,9 +850,7 @@ pub async fn qris_charge_on_server(
 
     let resp = ensure_http_success(resp).await?;
 
-    resp.json::<QrisChargeResult>()
-        .await
-        .map_err(|e| SyncHttpError::Parse(e.to_string()))
+    read_sync_response_json(resp, SYNC_SMALL_RESPONSE_MAX_BYTES, "qris charge").await
 }
 
 /// Stub when `sync-http` is off — QRIS Auto is definitionally a cloud
@@ -901,9 +894,7 @@ pub async fn qris_status_from_server(
 
     let resp = ensure_http_success(resp).await?;
 
-    resp.json::<QrisStatusResult>()
-        .await
-        .map_err(|e| SyncHttpError::Parse(e.to_string()))
+    read_sync_response_json(resp, SYNC_SMALL_RESPONSE_MAX_BYTES, "qris status").await
 }
 
 /// Stub used when `sync-http` feature is disabled.

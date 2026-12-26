@@ -252,10 +252,11 @@ pub async fn fetch_snapshot_from_server(config: &SyncConfig) -> Result<Snapshot,
 
     let resp = ensure_http_success(resp).await?;
 
-    let snapshot: Snapshot = resp
-        .json()
-        .await
-        .map_err(|e| SyncHttpError::Parse(e.to_string()))?;
+    // 64 MiB snapshot cap: whole reference catalog, generous by design
+    // (see SYNC_SNAPSHOT_MAX_BYTES) but a gzip bomb is refused on its
+    // decompressed size instead of buffering to EOF.
+    let snapshot: Snapshot =
+        read_sync_response_json(resp, SYNC_SNAPSHOT_MAX_BYTES, "snapshot").await?;
 
     Ok(snapshot)
 }
