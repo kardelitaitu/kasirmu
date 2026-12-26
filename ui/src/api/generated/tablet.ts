@@ -4,6 +4,7 @@
 // Specta: currency + categories + audit + customers + products + analytics + inventory + reports +
 // edc + qris + local-payment + settings + pos
 // edc + qris + local-payment + settings + receivables + shifts + legal-entities + loyalty
+// fiscal + promotions + locations + stock-transfers + purchasing + auth + staff
 // (plan-specta-ipc-pilot) +
 // KDS events. Calls route through loggedInvoke (ERR-06 + timeout), never raw invoke.
 
@@ -798,6 +799,253 @@ export const commands = {
 	getPointsValueScoped: (sessionToken: string, points: number) => __TAURI_INVOKE<number>("get_points_value_scoped", { sessionToken, points }),
 	/**  Retrieves or creates a loyalty account in the active store. */
 	getOrCreateLoyaltyAccountScoped: (sessionToken: string, customerId: string) => __TAURI_INVOKE<LoyaltyAccount_Serialize>("get_or_create_loyalty_account_scoped", { sessionToken, customerId }),
+	/**
+	 *  Read the statutory number series for one legal entity and document kind,
+	 *  in the store resolved from a session token. ADR #7. Tablet mirror of the
+	 *  desktop command.
+	 * 
+	 *  `settings:read` on the backend; entity-scope resource, so no
+	 *  location-resource gate. `None` = the entity/kind pair is not configured,
+	 *  which is the honest "no statutory numbering" answer, not an error.
+	 * 
+	 *  ADR #49: the body is the bridge's.
+	 */
+	getDocumentNumberSequenceScoped: (sessionToken: string, legalEntityId: string, documentKind: string) => __TAURI_INVOKE<DocumentNumberSequence | null>("get_document_number_sequence_scoped", { sessionToken, legalEntityId, documentKind }),
+	/**
+	 *  Create or update the statutory number series for one legal entity and
+	 *  document kind, in the store resolved from a session token. ADR #7.
+	 *  Tablet mirror of the desktop command.
+	 * 
+	 *  `settings:edit` on the backend. The upsert is keyed on
+	 *  (legal_entity_id, document_kind) — the table's UNIQUE pair — so this one
+	 *  command covers both create and reconfiguration; the counter is NEVER
+	 *  reset by a reconfiguration (a statutory series must not gap).
+	 * 
+	 *  ADR #49: the body is the bridge's. The RFC-3339 millisecond stamp that stood
+	 *  here now comes from the bridge's `run_upsert`, which computes the same
+	 *  `chrono::Utc::now()` value with the same `SecondsFormat::Millis` — the bridge
+	 *  owns the clock, and its module note says so.
+	 */
+	upsertDocumentNumberSequenceScoped: (sessionToken: string, args: UpsertDocumentNumberSequenceArgs) => __TAURI_INVOKE<null>("upsert_document_number_sequence_scoped", { sessionToken, args }),
+	/**
+	 *  List every statutory number series configured for the tenant, ordered by
+	 *  (legal entity, document kind), in the store resolved from a session
+	 *  token. ADR #7. Tablet mirror of the desktop command. W5-C.
+	 * 
+	 *  `settings:read` on the backend; entity-scope resource, so no
+	 *  location-resource gate. `current_value` is the LIVE counter — it never
+	 *  resets on reconfiguration.
+	 * 
+	 *  ADR #49: the body is the bridge's.
+	 */
+	listDocumentNumberSequencesScoped: (sessionToken: string) => __TAURI_INVOKE<DocumentNumberSequence[]>("list_document_number_sequences_scoped", { sessionToken }),
+	/**
+	 *  The configured series for ONE legal entity (the overview's per-entity
+	 *  drill-down), in the store resolved from a session token. ADR #7.
+	 *  Tablet mirror of the desktop command.
+	 * 
+	 *  `settings:read` on the backend; ordered by document kind.
+	 * 
+	 *  ADR #49: the body is the bridge's.
+	 */
+	listDocumentNumberSequencesForEntityScoped: (sessionToken: string, legalEntityId: string) => __TAURI_INVOKE<DocumentNumberSequence[]>("list_document_number_sequences_for_entity_scoped", { sessionToken, legalEntityId }),
+	/**
+	 *  List the tenant's fiscal schemes — the entity-level statutory
+	 *  configuration anchor the number series hang off — ordered by
+	 *  (legal entity, scheme code). ADR #7. Tablet mirror of the desktop
+	 *  command. W5-C.
+	 * 
+	 *  `settings:read` on the backend. INACTIVE schemes are included: the
+	 *  overview shows the full configuration surface; consumers filter by
+	 *  `is_active` per their own contract.
+	 * 
+	 *  ADR #49: the body is the bridge's.
+	 */
+	listFiscalSchemesScoped: (sessionToken: string) => __TAURI_INVOKE<FiscalScheme[]>("list_fiscal_schemes_scoped", { sessionToken }),
+	/**
+	 *  Issue a formal statutory Tax Invoice for a sale in the store resolved from a session token.
+	 * 
+	 *  Gated by `sales:process`.
+	 */
+	issueTaxInvoiceScoped: (sessionToken: string, saleId: string) => __TAURI_INVOKE<string>("issue_tax_invoice_scoped", { sessionToken, saleId }),
+	/**
+	 *  Read the statutory document number stamped on a sale in the store resolved from a session token.
+	 * 
+	 *  Gated by `sales:view`.
+	 */
+	getSaleStatutoryNumberScoped: (sessionToken: string, saleId: string) => __TAURI_INVOKE<string | null>("get_sale_statutory_number_scoped", { sessionToken, saleId }),
+	/**  List promotions for the store resolved from a session token. ADR #7. */
+	listPromotionsScoped: (sessionToken: string) => __TAURI_INVOKE<Promotion_Serialize[]>("list_promotions_scoped", { sessionToken }),
+	/**  Get a promotion from the store resolved from a session token. ADR #7. */
+	getPromotionScoped: (sessionToken: string, id: string) => __TAURI_INVOKE<Promotion_Serialize | null>("get_promotion_scoped", { sessionToken, id }),
+	/**  Create a promotion in the store resolved from a session token. ADR #7. */
+	createPromotionScoped: (sessionToken: string, args: CreatePromotionArgs_Deserialize) => __TAURI_INVOKE<Promotion_Serialize>("create_promotion_scoped", { sessionToken, args }),
+	/**  Update a promotion in the store resolved from a session token. ADR #7. */
+	updatePromotionScoped: (sessionToken: string, promotion: Promotion_Deserialize) => __TAURI_INVOKE<Promotion_Serialize>("update_promotion_scoped", { sessionToken, promotion }),
+	/**  Delete a promotion in the store resolved from a session token. ADR #7. */
+	deletePromotionScoped: (sessionToken: string, id: string) => __TAURI_INVOKE<null>("delete_promotion_scoped", { sessionToken, id }),
+	/**  Apply a promotion in the store resolved from a session token. ADR #7. */
+	applyPromotionScoped: (sessionToken: string, saleId: string, promotionId: string) => __TAURI_INVOKE<PromotionApplication>("apply_promotion_scoped", { sessionToken, saleId, promotionId }),
+	/**  Get sale promotions from the store resolved from a session token. ADR #7. */
+	getSalePromotionsScoped: (sessionToken: string, saleId: string) => __TAURI_INVOKE<PromotionApplication[]>("get_sale_promotions_scoped", { sessionToken, saleId }),
+	/**  List all location profiles for the session's tenant (ADR #7). */
+	listLocationsScoped: (sessionToken: string) => __TAURI_INVOKE<LocationProfileDto_Serialize[]>("list_locations_scoped", { sessionToken }),
+	/**  Get a location profile by ID for the session's tenant (ADR #7). */
+	getLocationProfileScoped: (id: string, sessionToken: string) => __TAURI_INVOKE<LocationProfileDto_Serialize | null>("get_location_profile_scoped", { id, sessionToken }),
+	/**  Get the primary location for the session's tenant (ADR #7). */
+	getPrimaryLocationScoped: (sessionToken: string) => __TAURI_INVOKE<LocationProfileDto_Serialize | null>("get_primary_location_scoped", { sessionToken }),
+	/**  Create a location profile for the session's tenant (ADR #7). */
+	createLocationProfileScoped: (args: CreateLocationArgs_Deserialize, sessionToken: string) => __TAURI_INVOKE<LocationProfileDto_Serialize>("create_location_profile_scoped", { args, sessionToken }),
+	/**  Update a location profile for the session's tenant (ADR #7). */
+	updateLocationProfileScoped: (args: UpdateLocationArgs, sessionToken: string) => __TAURI_INVOKE<LocationProfileDto_Serialize>("update_location_profile_scoped", { args, sessionToken }),
+	/**  Set a location as primary for the session's tenant (ADR #7). */
+	setPrimaryLocationScoped: (id: string, sessionToken: string) => __TAURI_INVOKE<LocationProfileDto_Serialize>("set_primary_location_scoped", { id, sessionToken }),
+	/**  Delete a location profile for the session's tenant (ADR #7). */
+	deleteLocationProfileScoped: (id: string, sessionToken: string) => __TAURI_INVOKE<null>("delete_location_profile_scoped", { id, sessionToken }),
+	/**  Read one location's KDS ticket prefix for the session's tenant. */
+	getLocationTicketPrefixScoped: (id: string, sessionToken: string) => __TAURI_INVOKE<string | null>("get_location_ticket_prefix_scoped", { id, sessionToken }),
+	/**  Set (or clear) one location's KDS ticket prefix. */
+	setLocationTicketPrefixScoped: (id: string, prefix: string, sessionToken: string) => __TAURI_INVOKE<string | null>("set_location_ticket_prefix_scoped", { id, prefix, sessionToken }),
+	/**
+	 *  Create a stock transfer in the store resolved from the session token.
+	 * 
+	 *  ADR #49: the body is the bridge's; the signature is this shell's, which is why
+	 *  the `Option<String>` locations arrive as `.as_deref()` and the `Vec` lines as a
+	 *  slice.
+	 */
+	createStockTransferScoped: (sessionToken: string, sourceLocation: string | null, destinationLocation: string | null, sourceTerminalId: string | null, destinationTerminalId: string | null, notes: string, lines: StockTransferLine[]) => __TAURI_INVOKE<StockTransfer_Serialize>("create_stock_transfer_scoped", { sessionToken, sourceLocation, destinationLocation, sourceTerminalId, destinationTerminalId, notes, lines }),
+	/**
+	 *  Get a stock transfer from the session-scoped store.
+	 * 
+	 *  ADR #49: the body is the bridge's.
+	 */
+	getStockTransferScoped: (sessionToken: string, id: string) => __TAURI_INVOKE<TransferWithLines_Serialize | null>("get_stock_transfer_scoped", { sessionToken, id }),
+	/**
+	 *  List stock transfers from the session-scoped store.
+	 * 
+	 *  ADR #49: the body is the bridge's.
+	 */
+	listStockTransfersScoped: (sessionToken: string) => __TAURI_INVOKE<StockTransfer_Serialize[]>("list_stock_transfers_scoped", { sessionToken }),
+	/**
+	 *  List in-transit transfers with their line items in one batch request.
+	 * 
+	 *  ADR #49: the body is the bridge's. The single-round-trip shape the transit
+	 *  audit screen depends on — two SQL queries rather than one per transfer — is
+	 *  the bridge's `list_transfers_with_lines_by_status` call, unchanged.
+	 */
+	listInTransitTransfersScoped: (sessionToken: string) => __TAURI_INVOKE<TransferWithLines_Serialize[]>("list_in_transit_transfers_scoped", { sessionToken }),
+	/**
+	 *  Get transfer lines from the session-scoped store.
+	 * 
+	 *  ADR #49: the body is the bridge's.
+	 */
+	getStockTransferLinesScoped: (sessionToken: string, transferId: string) => __TAURI_INVOKE<StockTransferLine[]>("get_stock_transfer_lines_scoped", { sessionToken, transferId }),
+	/**
+	 *  Add a transfer line in the session-scoped store.
+	 * 
+	 *  ADR #49: the body is the bridge's.
+	 */
+	addStockTransferLineScoped: (sessionToken: string, transferId: string, sku: string, productName: string, qty: number) => __TAURI_INVOKE<StockTransferLine>("add_stock_transfer_line_scoped", { sessionToken, transferId, sku, productName, qty }),
+	/**
+	 *  Remove a transfer line in the session-scoped store.
+	 * 
+	 *  ADR #49: the body is the bridge's.
+	 */
+	removeStockTransferLineScoped: (sessionToken: string, lineId: string) => __TAURI_INVOKE<null>("remove_stock_transfer_line_scoped", { sessionToken, lineId }),
+	/**
+	 *  Send a transfer in the session-scoped store.
+	 * 
+	 *  ADR #49: the body is the bridge's.
+	 */
+	sendStockTransferScoped: (sessionToken: string, id: string) => __TAURI_INVOKE<StockTransfer_Serialize>("send_stock_transfer_scoped", { sessionToken, id }),
+	/**
+	 *  Receive a transfer, attributing the actor to the authenticated session.
+	 * 
+	 *  ADR #49: the body is the bridge's. The `Vec<ReceivedLineInput>` → `ReceivedLine`
+	 *  mapping that stood here — `into_iter` on this side, `iter` with a `clone` on the
+	 *  bridge's — is the same mapping, so the actor attribution is unchanged.
+	 */
+	receiveStockTransferScoped: (sessionToken: string, id: string, receivedLines: ReceivedLineInput[]) => __TAURI_INVOKE<StockTransfer_Serialize>("receive_stock_transfer_scoped", { sessionToken, id, receivedLines }),
+	/**
+	 *  Cancel a transfer in the session-scoped store.
+	 * 
+	 *  ADR #49: the body is the bridge's.
+	 */
+	cancelStockTransferScoped: (sessionToken: string, id: string) => __TAURI_INVOKE<StockTransfer_Serialize>("cancel_stock_transfer_scoped", { sessionToken, id }),
+	/**  List suppliers resolved from a session token. ADR #7. */
+	listSuppliersScoped: (sessionToken: string) => __TAURI_INVOKE<SupplierDto[]>("list_suppliers_scoped", { sessionToken }),
+	/**  Get one supplier resolved from a session token. ADR #7. */
+	getSupplierScoped: (sessionToken: string, id: string) => __TAURI_INVOKE<SupplierDto | null>("get_supplier_scoped", { sessionToken, id }),
+	/**  Create a supplier resolved from a session token. ADR #7. */
+	createSupplierScoped: (sessionToken: string, args: CreateSupplierArgs_Deserialize) => __TAURI_INVOKE<SupplierDto>("create_supplier_scoped", { sessionToken, args }),
+	/**  Update a supplier resolved from a session token. ADR #7. */
+	updateSupplierScoped: (sessionToken: string, args: UpdateSupplierArgs_Deserialize) => __TAURI_INVOKE<SupplierDto>("update_supplier_scoped", { sessionToken, args }),
+	/**  List purchase orders resolved from a session token. ADR #7. */
+	listPurchaseOrdersScoped: (sessionToken: string) => __TAURI_INVOKE<PurchaseOrderDto_Serialize[]>("list_purchase_orders_scoped", { sessionToken }),
+	/**  Get one purchase order resolved from a session token. ADR #7. */
+	getPurchaseOrderScoped: (sessionToken: string, id: string) => __TAURI_INVOKE<PurchaseOrderDto_Serialize | null>("get_purchase_order_scoped", { sessionToken, id }),
+	/**  Create a purchase order resolved from a session token. ADR #7. */
+	createPurchaseOrderScoped: (sessionToken: string, args: CreatePurchaseOrderArgs_Deserialize) => __TAURI_INVOKE<PurchaseOrderDto_Serialize>("create_purchase_order_scoped", { sessionToken, args }),
+	/**  Update a purchase order's status resolved from a session token. ADR #7. */
+	updatePoStatusScoped: (sessionToken: string, args: UpdatePoStatusArgs) => __TAURI_INVOKE<PurchaseOrderDto_Serialize>("update_po_status_scoped", { sessionToken, args }),
+	/**  Receive a purchase order resolved from a session token. ADR #7. */
+	receivePurchaseOrderScoped: (sessionToken: string, id: string) => __TAURI_INVOKE<PurchaseOrderDto_Serialize>("receive_purchase_order_scoped", { sessionToken, id }),
+	/**  Receive a purchase order with per-line received/damaged quantities resolved from a session token. ADR #7. */
+	receivePurchaseOrderWithLinesScoped: (sessionToken: string, id: string, lines: ReceivePoLineDto[]) => __TAURI_INVOKE<PurchaseOrderDto_Serialize>("receive_purchase_order_with_lines_scoped", { sessionToken, id, lines }),
+	/**  Check a username before the PIN step (STAFF-06). */
+	staffCheckUsername: (args: CheckUsernameArgs) => __TAURI_INVOKE<CheckUsernameResult>("staff_check_username", { args }),
+	/**  Authenticate a staff member by username and PIN. */
+	staffLogin: (args: StaffLoginArgs_Deserialize) => __TAURI_INVOKE<StaffLoginResult_Serialize>("staff_login", { args }),
+	/**  Create a new session and return an opaque session token. */
+	createSession: (args: CreateSessionArgs_Deserialize) => __TAURI_INVOKE<CreateSessionResult_Serialize>("create_session", { args }),
+	/**  Enumerate the Organizations (legal entities) this device knows about. */
+	listOrganizations: () => __TAURI_INVOKE<OrganizationSummary[]>("list_organizations"),
+	/**  Switch the active Organization (legal entity) for an authenticated session. */
+	switchOrganization: (sessionToken: string, orgId: string, pin: string) => __TAURI_INVOKE<CreateSessionResult_Serialize>("switch_organization", { sessionToken, orgId, pin }),
+	/**  Begin an operator impersonation session for support. */
+	impersonateUserScoped: (sessionToken: string, targetUserId: string) => __TAURI_INVOKE<CreateSessionResult_Serialize>("impersonate_user_scoped", { sessionToken, targetUserId }),
+	/**  Check whether any staff accounts exist in the database. */
+	hasUsers: () => __TAURI_INVOKE<HasUsersResult>("has_users"),
+	/**  Destroy an active session, invalidating the token. */
+	destroySession: (sessionToken: string) => __TAURI_INVOKE<null>("destroy_session", { sessionToken }),
+	/**  Refresh the current session's TTL so long-lived screens (analytics, */
+	sessionKeepalive: (sessionToken: string) => __TAURI_INVOKE<SessionKeepaliveResult_Serialize>("session_keepalive", { sessionToken }),
+	/**  Verify the current session user's PIN. */
+	verifyPin: (sessionToken: string, pin: string) => __TAURI_INVOKE<boolean>("verify_pin", { sessionToken, pin }),
+	/**  Mint a fresh picker ticket for a caller who already holds a valid session token. */
+	refreshPickerTicket: (sessionToken: string) => __TAURI_INVOKE<RefreshPickerTicketResult>("refresh_picker_ticket", { sessionToken }),
+	/**  List staff members. Caller identity is resolved from the session token. */
+	listStaffScoped: (sessionToken: string) => __TAURI_INVOKE<StaffMemberDto_Serialize[]>("list_staff_scoped", { sessionToken }),
+	/**  Load a staff member full profile as the session user sees it (ADR #35 */
+	getStaffProfileScoped: (sessionToken: string, userId: string) => __TAURI_INVOKE<ProfileViewDto_Serialize>("get_staff_profile_scoped", { sessionToken, userId }),
+	/**  List roles. Caller identity is resolved from the session token. */
+	listRolesScoped: (sessionToken: string) => __TAURI_INVOKE<RoleDto_Serialize[]>("list_roles_scoped", { sessionToken }),
+	/**  List the registered permission keys. */
+	listPermissionKeysScoped: (sessionToken: string) => __TAURI_INVOKE<PermissionKeyDto[]>("list_permission_keys_scoped", { sessionToken }),
+	/**  Create a custom role: a named key-set row in the same vocabulary */
+	createRoleScoped: (sessionToken: string, args: CreateRoleArgs_Deserialize) => __TAURI_INVOKE<RoleDto_Serialize>("create_role_scoped", { sessionToken, args }),
+	/**  Re-name, re-describe, or re-grant an authored role. */
+	updateRoleScoped: (sessionToken: string, args: UpdateRoleArgs_Deserialize) => __TAURI_INVOKE<RoleDto_Serialize>("update_role_scoped", { sessionToken, args }),
+	/**  Delete an authored role. */
+	deleteRoleScoped: (id: string, sessionToken: string) => __TAURI_INVOKE<null>("delete_role_scoped", { id, sessionToken }),
+	/**  List the accounts that hold one role, org-wide. */
+	listRoleHoldersScoped: (id: string, sessionToken: string) => __TAURI_INVOKE<RoleHoldersDto_Serialize>("list_role_holders_scoped", { id, sessionToken }),
+	/**  Move a staff member to the trash (the soft delete, 90-day retention window). */
+	deleteStaffScoped: (id: string, sessionToken: string) => __TAURI_INVOKE<null>("delete_staff_scoped", { id, sessionToken }),
+	/**  Take a staff member back out of the trash. */
+	restoreStaffScoped: (id: string, sessionToken: string) => __TAURI_INVOKE<StaffMemberDto_Serialize>("restore_staff_scoped", { id, sessionToken }),
+	/**  The staff trash, newest first. Runs the 90-day purge sweep before listing. */
+	listStaffTrashScoped: (sessionToken: string) => __TAURI_INVOKE<StaffMemberDto_Serialize[]>("list_staff_trash_scoped", { sessionToken }),
+	/**  Take a custom role back out of the trash. */
+	restoreRoleScoped: (id: string, sessionToken: string) => __TAURI_INVOKE<RoleDto_Serialize>("restore_role_scoped", { id, sessionToken }),
+	/**  The role trash, newest first. Runs the 90-day purge sweep before listing. */
+	listRoleTrashScoped: (sessionToken: string) => __TAURI_INVOKE<RoleDto_Serialize[]>("list_role_trash_scoped", { sessionToken }),
+	/**  Create a staff member. Caller identity is resolved from the session token. */
+	createStaffScoped: (sessionToken: string, args: CreateStaffScopedArgs_Deserialize) => __TAURI_INVOKE<StaffMemberDto_Serialize>("create_staff_scoped", { sessionToken, args }),
+	/**  Update a staff member. Caller identity is resolved from the session token. */
+	updateStaffScoped: (sessionToken: string, args: UpdateStaffScopedArgs_Deserialize) => __TAURI_INVOKE<StaffMemberDto_Serialize>("update_staff_scoped", { sessionToken, args }),
+	/**  Create the first owner user in a fresh installation. */
+	bootstrapOwner: (args: BootstrapOwnerArgs) => __TAURI_INVOKE<BootstrapOwnerResult_Serialize>("bootstrap_owner", { args }),
 };
 
 /** Events */
@@ -1009,6 +1257,132 @@ availableMb: number } |
 /**  Human-readable error message. */
 message: string };
 
+/**
+ *  The assignment scope carried by the staff create/edit IPC args (ADR #35
+ *  D5 / spec 0048 + ADR #47): `scope_mode` plus the per-dimension
+ *  explicit-all flag and list, and the optional resource axis. Empty lists
+ *  never mean "all" — the `*_all` flags are the explicit marker, so `list`
+ *  with no ids is a deny. A missing `scope_type` (or an empty string) is
+ *  the org-wide default, keeping pre-ADR-47 callers unchanged.
+ */
+export type AssignmentArgs = AssignmentArgs_Serialize | AssignmentArgs_Deserialize;
+
+/**
+ *  The assignment scope carried by the staff create/edit IPC args (ADR #35
+ *  D5 / spec 0048 + ADR #47): `scope_mode` plus the per-dimension
+ *  explicit-all flag and list, and the optional resource axis. Empty lists
+ *  never mean "all" — the `*_all` flags are the explicit marker, so `list`
+ *  with no ids is a deny. A missing `scope_type` (or an empty string) is
+ *  the org-wide default, keeping pre-ADR-47 callers unchanged.
+ */
+export type AssignmentArgs_Deserialize = {
+	/**  `"global"` or `"scoped"`. */
+	scope_mode?: string,
+	/**  Branch dimension is explicit `all`. */
+	branches_all?: boolean,
+	/**  Branch ids in scope when `branches_all` is false. */
+	branch_ids?: string[],
+	/**  Workspace dimension is explicit `all`. */
+	workspaces_all?: boolean,
+	/**  Workspace keys in scope when `workspaces_all` is false. */
+	workspace_keys?: string[],
+	/**
+	 *  ADR #47 resource axis: `"organization"` (default),
+	 *  `"legal_entity"`, or `"location"`.
+	 */
+	scope_type?: string | null,
+	/**  The resource id; required when `scope_type` is not organization. */
+	scope_id?: string | null,
+};
+
+/**
+ *  The assignment scope carried by the staff create/edit IPC args (ADR #35
+ *  D5 / spec 0048 + ADR #47): `scope_mode` plus the per-dimension
+ *  explicit-all flag and list, and the optional resource axis. Empty lists
+ *  never mean "all" — the `*_all` flags are the explicit marker, so `list`
+ *  with no ids is a deny. A missing `scope_type` (or an empty string) is
+ *  the org-wide default, keeping pre-ADR-47 callers unchanged.
+ */
+export type AssignmentArgs_Serialize = {
+	/**  `"global"` or `"scoped"`. */
+	scope_mode: string,
+	/**  Branch dimension is explicit `all`. */
+	branches_all: boolean,
+	/**  Branch ids in scope when `branches_all` is false. */
+	branch_ids: string[],
+	/**  Workspace dimension is explicit `all`. */
+	workspaces_all: boolean,
+	/**  Workspace keys in scope when `workspaces_all` is false. */
+	workspace_keys: string[],
+	/**
+	 *  ADR #47 resource axis: `"organization"` (default),
+	 *  `"legal_entity"`, or `"location"`.
+	 */
+	scope_type: string | null,
+	/**  The resource id; required when `scope_type` is not organization. */
+	scope_id: string | null,
+};
+
+/**
+ *  A user single effective assignment as seen by the front-end (ADR #35
+ *  D5 / spec 0048 + ADR #47): scope mode, the per-dimension explicit-all
+ *  flags and lists, and the resource axis. Legacy users without an
+ *  assignment row resolve as global all/all organization.
+ */
+export type AssignmentDto = AssignmentDto_Serialize | AssignmentDto_Deserialize;
+
+/**
+ *  A user single effective assignment as seen by the front-end (ADR #35
+ *  D5 / spec 0048 + ADR #47): scope mode, the per-dimension explicit-all
+ *  flags and lists, and the resource axis. Legacy users without an
+ *  assignment row resolve as global all/all organization.
+ */
+export type AssignmentDto_Deserialize = {
+	/**  `"global"` or `"scoped"`. */
+	scope_mode: string,
+	/**  Branch dimension is explicit `all`. */
+	branches_all: boolean,
+	/**  Branch ids in scope when `branches_all` is false. */
+	branch_ids: string[],
+	/**  Workspace dimension is explicit `all`. */
+	workspaces_all: boolean,
+	/**  Workspace keys in scope when `workspaces_all` is false. */
+	workspace_keys: string[],
+	/**
+	 *  ADR #47 resource axis: `"organization"`, `"legal_entity"`, or
+	 *  `"location"`.
+	 */
+	scope_type: string,
+	/**  The resource id when the axis is not organization. */
+	scope_id?: string | null,
+};
+
+/**
+ *  A user single effective assignment as seen by the front-end (ADR #35
+ *  D5 / spec 0048 + ADR #47): scope mode, the per-dimension explicit-all
+ *  flags and lists, and the resource axis. Legacy users without an
+ *  assignment row resolve as global all/all organization.
+ */
+export type AssignmentDto_Serialize = {
+	/**  `"global"` or `"scoped"`. */
+	scope_mode: string,
+	/**  Branch dimension is explicit `all`. */
+	branches_all: boolean,
+	/**  Branch ids in scope when `branches_all` is false. */
+	branch_ids: string[],
+	/**  Workspace dimension is explicit `all`. */
+	workspaces_all: boolean,
+	/**  Workspace keys in scope when `workspaces_all` is false. */
+	workspace_keys: string[],
+	/**
+	 *  ADR #47 resource axis: `"organization"`, `"legal_entity"`, or
+	 *  `"location"`.
+	 */
+	scope_type: string,
+	/**  The resource id when the axis is not organization. */
+	scope_id: string | null,
+};
+
 /**  A single audit log entry sent to the front-end. */
 export type AuditEntryDto = AuditEntryDto_Serialize | AuditEntryDto_Deserialize;
 
@@ -1155,6 +1529,58 @@ export type BasketTrendRow = {
 	sale_count: number,
 	/**  Mean `line_count` across that day's completed sales. */
 	avg_line_count: number | null,
+};
+
+/**  Bootstrapownerargs. */
+export type BootstrapOwnerArgs = {
+	/**  Username for the first owner account. */
+	username: string,
+	/**  Plain-text PIN (minimum 4 characters). */
+	pin: string,
+	/**  Display name for the first owner. */
+	display_name: string,
+};
+
+/**
+ *  Result of a successful owner bootstrap — returns a login session
+ *  so the front-end can auto-login immediately.
+ */
+export type BootstrapOwnerResult = BootstrapOwnerResult_Serialize | BootstrapOwnerResult_Deserialize;
+
+/**
+ *  Result of a successful owner bootstrap — returns a login session
+ *  so the front-end can auto-login immediately.
+ */
+export type BootstrapOwnerResult_Deserialize = {
+	/**  LoginSession dto. */
+	session: LoginSession_Deserialize,
+	/**
+	 *  Short-lived picker ticket (audit-open-findings residual).
+	 * 
+	 *  The pre-session `list_workspaces` / `list_workspace_screens`
+	 *  commands verify this ticket and resolve the caller REAL role
+	 *  from the database — caller-supplied `role_id` / `user_id` are
+	 *  never trusted for the workspace picker.
+	 */
+	picker_ticket: string,
+};
+
+/**
+ *  Result of a successful owner bootstrap — returns a login session
+ *  so the front-end can auto-login immediately.
+ */
+export type BootstrapOwnerResult_Serialize = {
+	/**  LoginSession dto. */
+	session: LoginSession_Serialize,
+	/**
+	 *  Short-lived picker ticket (audit-open-findings residual).
+	 * 
+	 *  The pre-session `list_workspaces` / `list_workspace_screens`
+	 *  commands verify this ticket and resolve the caller REAL role
+	 *  from the database — caller-supplied `role_id` / `user_id` are
+	 *  never trusted for the workspace picker.
+	 */
+	picker_ticket: string,
 };
 
 /**  A single cart line reconstructed by the frontend for the second command. */
@@ -1457,6 +1883,22 @@ export type CategoryTrendPoint_Serialize = {
 	searches: number,
 	/**  Edit events in the period. */
 	edits: number,
+};
+
+/**  Arguments for the staff_check_username command. */
+export type CheckUsernameArgs = {
+	/**  Staff username to look up. */
+	username: string,
+};
+
+/**  Result of a username existence check. */
+export type CheckUsernameResult = {
+	/**
+	 *  Always true. The pre-check never reveals whether the account
+	 *  exists or is active (STAFF-06); the real state is written to the
+	 *  server log only, and the login endpoint reports a uniform failure.
+	 */
+	proceed: boolean,
 };
 
 /**  Args for `close_shift_scoped` — without `user_id`. */
@@ -2016,6 +2458,41 @@ export type CreateLegalEntityArgs = {
 	status: string,
 };
 
+/**  Arguments for creating a location profile. */
+export type CreateLocationArgs = CreateLocationArgs_Serialize | CreateLocationArgs_Deserialize;
+
+/**  Arguments for creating a location profile. */
+export type CreateLocationArgs_Deserialize = {
+	/**  Unique identifier. */
+	id: string,
+	/**  Display name. */
+	name: string,
+	/**  Street address. */
+	address?: string | null,
+	/**  ID of the associated tax. */
+	tax_id?: string | null,
+	/**  ISO-4217 currency code. */
+	currency?: string | null,
+	/**  Timezone. */
+	timezone?: string | null,
+};
+
+/**  Arguments for creating a location profile. */
+export type CreateLocationArgs_Serialize = {
+	/**  Unique identifier. */
+	id: string,
+	/**  Display name. */
+	name: string,
+	/**  Street address. */
+	address: string | null,
+	/**  ID of the associated tax. */
+	tax_id: string | null,
+	/**  ISO-4217 currency code. */
+	currency: string | null,
+	/**  Timezone. */
+	timezone: string | null,
+};
+
 /**  Result of creating a product. */
 export type CreateProductResult = {
 	/**  Stock-keeping unit identifier. */
@@ -2142,6 +2619,110 @@ export type CreateProductScopedArgs_Serialize = {
 	defaultSupplierId: string | null,
 };
 
+/**  Createpromotionargs. */
+export type CreatePromotionArgs = CreatePromotionArgs_Serialize | CreatePromotionArgs_Deserialize;
+
+/**  Createpromotionargs. */
+export type CreatePromotionArgs_Deserialize = {
+	/**  Display name. */
+	name: string,
+	/**  Human-readable description. */
+	description?: string,
+	/**  Promo Type. */
+	promo_type: string,
+	/**  Value Minor. */
+	value_minor: number,
+	/**  Min Qty. */
+	min_qty?: number | null,
+	/**  Trigger Sku. */
+	trigger_sku?: string | null,
+	/**  Reward Sku. */
+	reward_sku?: string | null,
+	/**  Reward Qty. */
+	reward_qty?: number | null,
+	/**  Starts At. */
+	starts_at?: string | null,
+	/**  Ends At. */
+	ends_at?: string | null,
+	/**  Min Order Minor. */
+	min_order_minor?: number,
+	/**  ID of the associated category. */
+	category_id?: string | null,
+	/**  Whether this record is active. */
+	active?: boolean,
+};
+
+/**  Createpromotionargs. */
+export type CreatePromotionArgs_Serialize = {
+	/**  Display name. */
+	name: string,
+	/**  Human-readable description. */
+	description: string,
+	/**  Promo Type. */
+	promo_type: string,
+	/**  Value Minor. */
+	value_minor: number,
+	/**  Min Qty. */
+	min_qty: number | null,
+	/**  Trigger Sku. */
+	trigger_sku: string | null,
+	/**  Reward Sku. */
+	reward_sku: string | null,
+	/**  Reward Qty. */
+	reward_qty: number | null,
+	/**  Starts At. */
+	starts_at: string | null,
+	/**  Ends At. */
+	ends_at: string | null,
+	/**  Min Order Minor. */
+	min_order_minor: number,
+	/**  ID of the associated category. */
+	category_id: string | null,
+	/**  Whether this record is active. */
+	active: boolean,
+};
+
+/**  Createpurchaseorderargs. */
+export type CreatePurchaseOrderArgs = CreatePurchaseOrderArgs_Serialize | CreatePurchaseOrderArgs_Deserialize;
+
+/**  Createpurchaseorderargs. */
+export type CreatePurchaseOrderArgs_Deserialize = {
+	/**  Po Number. */
+	po_number: string,
+	/**  ID of the associated supplier. */
+	supplier_id: string,
+	/**  Expected Date. */
+	expected_date?: string | null,
+	/**  Notes. */
+	notes?: string | null,
+	/**
+	 *  Location the receipt lands at; omit for the canonical default (PO-RECEIVE-
+	 *  IGNORES-LOCATION-01). Must exist in `inventory_locations`.
+	 */
+	location_id?: string | null,
+	/**  Lines. */
+	lines: PoLineInput[],
+};
+
+/**  Createpurchaseorderargs. */
+export type CreatePurchaseOrderArgs_Serialize = {
+	/**  Po Number. */
+	po_number: string,
+	/**  ID of the associated supplier. */
+	supplier_id: string,
+	/**  Expected Date. */
+	expected_date: string | null,
+	/**  Notes. */
+	notes: string | null,
+	/**
+	 *  Location the receipt lands at; omit for the canonical default (PO-RECEIVE-
+	 *  IGNORES-LOCATION-01). Must exist in `inventory_locations`.
+	 */
+	location_id: string | null,
+	/**  Lines. */
+	lines: PoLineInput[],
+};
+
 /**  Arguments for creating a receivable. */
 export type CreateReceivableArgs = CreateReceivableArgs_Serialize | CreateReceivableArgs_Deserialize;
 
@@ -2179,6 +2760,228 @@ export type CreateReceivableArgs_Serialize = {
 	dueDate: string | null,
 	/**  Free-text note. */
 	note: string | null,
+};
+
+/**  Create-role args. Deliberately carries no id; see [`create_role_scoped`](crate::staff::create_role_scoped). */
+export type CreateRoleArgs = CreateRoleArgs_Serialize | CreateRoleArgs_Deserialize;
+
+/**  Create-role args. Deliberately carries no id; see [`create_role_scoped`](crate::staff::create_role_scoped). */
+export type CreateRoleArgs_Deserialize = {
+	/**  Display name, unique across roles. */
+	name: string,
+	/**  What the role covers. */
+	description?: string,
+	/**  Registry permission keys to grant. */
+	permissions?: string[],
+};
+
+/**  Create-role args. Deliberately carries no id; see [`create_role_scoped`](crate::staff::create_role_scoped). */
+export type CreateRoleArgs_Serialize = {
+	/**  Display name, unique across roles. */
+	name: string,
+	/**  What the role covers. */
+	description: string,
+	/**  Registry permission keys to grant. */
+	permissions: string[],
+};
+
+/**  Arguments for `create_session`. */
+export type CreateSessionArgs = CreateSessionArgs_Serialize | CreateSessionArgs_Deserialize;
+
+/**  Arguments for `create_session`. */
+export type CreateSessionArgs_Deserialize = {
+	/**  The authenticated user ID (must match the picker ticket). */
+	user_id: string,
+	/**  The user's active role ID. */
+	role_id: string,
+	/**  The resolved store ID. */
+	store_id: string,
+	/**  The resolved workspace instance ID. */
+	instance_id: string,
+	/**  The workspace type key (derived from the instance). */
+	type_key: string,
+	/**  The terminal/device ID. */
+	terminal_id: string,
+	/**
+	 *  HMAC-signed picker ticket from `staff_login`/`bootstrap_owner`.
+	 *  Used to authenticate the caller's identity before minting a session.
+	 */
+	picker_ticket: string,
+	/**
+	 *  Optional Organization (legal entity) id the session should be scoped to.
+	 * 
+	 *  SaaS-3 L194: this is a routing hint only — never an authentication or
+	 *  authorization input. The session authority derives from the user
+	 *  assignments row. create_session validates that the org is in the
+	 *  device-local enumerated set (legal_entities for tenant "default") and
+	 *  that the user assignment covers it (assignment_covers_resource with
+	 *  ScopeType::LegalEntity) before setting the display-only org_label.
+	 *  An org not on the device, or one the user cannot access, is refused
+	 *  (fail-closed), mirroring the impersonation guard.
+	 */
+	org_id?: string | null,
+};
+
+/**  Arguments for `create_session`. */
+export type CreateSessionArgs_Serialize = {
+	/**  The authenticated user ID (must match the picker ticket). */
+	user_id: string,
+	/**  The user's active role ID. */
+	role_id: string,
+	/**  The resolved store ID. */
+	store_id: string,
+	/**  The resolved workspace instance ID. */
+	instance_id: string,
+	/**  The workspace type key (derived from the instance). */
+	type_key: string,
+	/**  The terminal/device ID. */
+	terminal_id: string,
+	/**
+	 *  HMAC-signed picker ticket from `staff_login`/`bootstrap_owner`.
+	 *  Used to authenticate the caller's identity before minting a session.
+	 */
+	picker_ticket: string,
+	/**
+	 *  Optional Organization (legal entity) id the session should be scoped to.
+	 * 
+	 *  SaaS-3 L194: this is a routing hint only — never an authentication or
+	 *  authorization input. The session authority derives from the user
+	 *  assignments row. create_session validates that the org is in the
+	 *  device-local enumerated set (legal_entities for tenant "default") and
+	 *  that the user assignment covers it (assignment_covers_resource with
+	 *  ScopeType::LegalEntity) before setting the display-only org_label.
+	 *  An org not on the device, or one the user cannot access, is refused
+	 *  (fail-closed), mirroring the impersonation guard.
+	 */
+	org_id: string | null,
+};
+
+/**  Result of `create_session` — returns the opaque session token. */
+export type CreateSessionResult = CreateSessionResult_Serialize | CreateSessionResult_Deserialize;
+
+/**  Result of `create_session` — returns the opaque session token. */
+export type CreateSessionResult_Deserialize = {
+	/**  Opaque session token to be passed with every subsequent command. */
+	session_token: string,
+	/**  The resolved session context (for frontend display). */
+	context: SessionContextDto_Deserialize,
+};
+
+/**  Result of `create_session` — returns the opaque session token. */
+export type CreateSessionResult_Serialize = {
+	/**  Opaque session token to be passed with every subsequent command. */
+	session_token: string,
+	/**  The resolved session context (for frontend display). */
+	context: SessionContextDto_Serialize,
+};
+
+/**
+ *  Arguments for creating a staff member from a session token.
+ * 
+ *  Deliberately carries NO caller identity field — the caller is resolved
+ *  from the session token by the command.
+ */
+export type CreateStaffScopedArgs = CreateStaffScopedArgs_Serialize | CreateStaffScopedArgs_Deserialize;
+
+/**
+ *  Arguments for creating a staff member from a session token.
+ * 
+ *  Deliberately carries NO caller identity field — the caller is resolved
+ *  from the session token by the command.
+ */
+export type CreateStaffScopedArgs_Deserialize = {
+	/**  Username. */
+	username: string,
+	/**  Pin. */
+	pin: string,
+	/**  Display Name. */
+	display_name: string,
+	/**  ID of the associated role. */
+	role_id: string,
+	/**
+	 *  ADR #35 D6 profile fields — creation requires the 9 mandatory fields
+	 *  (validated by `create_user_with_profile`).
+	 */
+	profile: ProfileArgs_Deserialize,
+	/**
+	 *  Optional assignment scope (spec 0048). When `Some`, the user is
+	 *  created with this scope instead of the default global all/all.
+	 */
+	assignment?: AssignmentArgs_Deserialize | null,
+};
+
+/**
+ *  Arguments for creating a staff member from a session token.
+ * 
+ *  Deliberately carries NO caller identity field — the caller is resolved
+ *  from the session token by the command.
+ */
+export type CreateStaffScopedArgs_Serialize = {
+	/**  Username. */
+	username: string,
+	/**  Pin. */
+	pin: string,
+	/**  Display Name. */
+	display_name: string,
+	/**  ID of the associated role. */
+	role_id: string,
+	/**
+	 *  ADR #35 D6 profile fields — creation requires the 9 mandatory fields
+	 *  (validated by `create_user_with_profile`).
+	 */
+	profile: ProfileArgs_Serialize,
+	/**
+	 *  Optional assignment scope (spec 0048). When `Some`, the user is
+	 *  created with this scope instead of the default global all/all.
+	 */
+	assignment: AssignmentArgs_Serialize | null,
+};
+
+/**  Createsupplierargs. */
+export type CreateSupplierArgs = CreateSupplierArgs_Serialize | CreateSupplierArgs_Deserialize;
+
+/**  Createsupplierargs. */
+export type CreateSupplierArgs_Deserialize = {
+	/**  Code. */
+	code: string,
+	/**  Display name. */
+	name: string,
+	/**  Contact Person. */
+	contact_person?: string | null,
+	/**  Phone number. */
+	phone?: string | null,
+	/**  Email address. */
+	email?: string | null,
+	/**  Street address. */
+	address?: string | null,
+	/**  ID of the associated tax. */
+	tax_id?: string | null,
+	/**  Payment Terms. */
+	payment_terms?: string | null,
+	/**  Notes. */
+	notes?: string | null,
+};
+
+/**  Createsupplierargs. */
+export type CreateSupplierArgs_Serialize = {
+	/**  Code. */
+	code: string,
+	/**  Display name. */
+	name: string,
+	/**  Contact Person. */
+	contact_person: string | null,
+	/**  Phone number. */
+	phone: string | null,
+	/**  Email address. */
+	email: string | null,
+	/**  Street address. */
+	address: string | null,
+	/**  ID of the associated tax. */
+	tax_id: string | null,
+	/**  Payment Terms. */
+	payment_terms: string | null,
+	/**  Notes. */
+	notes: string | null,
 };
 
 /**
@@ -2720,6 +3523,37 @@ export type DiscountsSummaryRow = {
 	codes: DiscountCodeRow[],
 };
 
+/**  A statutory document-number series: prefix + counter + reset policy. */
+export type DocumentNumberSequence = {
+	/**  Primary key. */
+	id: string,
+	/**  The owning legal entity. */
+	legalEntityId: string,
+	/**
+	 *  The document kind this series numbers — always one of [`DocumentKind`],
+	 *  parsed on write and CHECK-constrained in the schema, but stored and sent
+	 *  as the keyword so the wire shape stays a plain string.
+	 */
+	documentKind: string,
+	/**  Statutory prefix, emitted verbatim before the number. */
+	prefix: string,
+	/**  The last issued ordinal (0 = nothing issued yet). */
+	currentValue: number,
+	/**  When the counter restarts at 1: `never`, `daily`, `monthly`, `yearly`. */
+	resetPeriod: string,
+	/**
+	 *  The period bucket the current `current_value` belongs to (empty for
+	 *  `never`).
+	 */
+	periodKey: string,
+	/**  Zero-pad width for the issued ordinal (0 = no padding). */
+	padding: number,
+	/**  Creation timestamp (RFC 3339). */
+	createdAt: string,
+	/**  Last update timestamp (RFC 3339). */
+	updatedAt: string,
+};
+
 /**  Result of a card-present sale/refund/void/inquiry. */
 export type EdcResultDto = EdcResultDto_Serialize | EdcResultDto_Deserialize;
 
@@ -2950,6 +3784,26 @@ export type ExportSecurityEventsArgs_Serialize = {
 	dateTo: string | null,
 };
 
+/**  A legal entity's fiscal-configuration scheme (one of several per entity). */
+export type FiscalScheme = {
+	/**  Primary key. */
+	id: string,
+	/**  The owning legal entity. */
+	legalEntityId: string,
+	/**  Stable scheme identifier within the entity (e.g. `id-faktur-pajak`). */
+	schemeCode: string,
+	/**  Human-readable name. */
+	name: string,
+	/**  JSON bag of scheme parameters (consumer slices define the keys). */
+	parameters: string,
+	/**  Whether the scheme is active. */
+	isActive: boolean,
+	/**  Creation timestamp (RFC 3339). */
+	createdAt: string,
+	/**  Last update timestamp (RFC 3339). */
+	updatedAt: string,
+};
+
 /**  Status entry for one payment gateway. */
 export type GatewayStatusEntry = {
 	/**  Display name of the gateway. */
@@ -3067,6 +3921,12 @@ export type HardwareSettingsDto_Serialize = {
 	schemaVersion: number,
 	/**  Scale auto-zero after each transaction. */
 	scaleAutoZero: boolean,
+};
+
+/**  Result of the has_users check. */
+export type HasUsersResult = {
+	/**  Whether at least one user account exists in the database. */
+	has_users: boolean,
 };
 
 /**  Full held cart data including the JSON cart_data blob. */
@@ -3816,6 +4676,102 @@ export type LocationAllocation = {
 /**  Strongly-typed identifier for an inventory location. */
 export type LocationId = string;
 
+/**  JSON-safe representation of a location profile for the front-end. */
+export type LocationProfileDto = LocationProfileDto_Serialize | LocationProfileDto_Deserialize;
+
+/**  JSON-safe representation of a location profile for the front-end. */
+export type LocationProfileDto_Deserialize = {
+	/**  Unique identifier. */
+	id: string,
+	/**  Base62 dynamic branch/location code (e.g. "01", "02"). */
+	code?: string | null,
+	/**  Display name. */
+	name: string,
+	/**  Street address. */
+	address: string,
+	/**  ID of the associated tax. */
+	tax_id: string,
+	/**  ISO-4217 currency code. */
+	currency: string,
+	/**  Timezone. */
+	timezone: string,
+	/**  Whether this is primary. */
+	is_primary: boolean,
+	/**  ISO-8601 creation timestamp. */
+	created_at: string,
+	/**  ISO-8601 last-update timestamp. */
+	updated_at: string,
+};
+
+/**  JSON-safe representation of a location profile for the front-end. */
+export type LocationProfileDto_Serialize = {
+	/**  Unique identifier. */
+	id: string,
+	/**  Base62 dynamic branch/location code (e.g. "01", "02"). */
+	code?: string,
+	/**  Display name. */
+	name: string,
+	/**  Street address. */
+	address: string,
+	/**  ID of the associated tax. */
+	tax_id: string,
+	/**  ISO-4217 currency code. */
+	currency: string,
+	/**  Timezone. */
+	timezone: string,
+	/**  Whether this is primary. */
+	is_primary: boolean,
+	/**  ISO-8601 creation timestamp. */
+	created_at: string,
+	/**  ISO-8601 last-update timestamp. */
+	updated_at: string,
+};
+
+/**  Result of a successful staff login. */
+export type LoginSession = LoginSession_Serialize | LoginSession_Deserialize;
+
+/**  Result of a successful staff login. */
+export type LoginSession_Deserialize = {
+	/**  The logged-in user's id. */
+	user_id: string,
+	/**  Display name shown on the UI. */
+	display_name: string,
+	/**  Role name (e.g. "owner", "manager", "staff"). */
+	role_name: string,
+	/**  Role id. */
+	role_id: string,
+	/**
+	 *  Permission keys granted by the user's role, verbatim from the role's
+	 *  permissions JSON (may include the `"*"` wildcard — see
+	 *  `crate::rbac::Role::permission_keys`). Carried on the session so
+	 *  UI gates can mirror the backend registry instead of role-name
+	 *  strings. `#[serde(default)]` keeps older persisted sessions and
+	 *  older clients parsing.
+	 */
+	permissions?: string[],
+};
+
+/**  Result of a successful staff login. */
+export type LoginSession_Serialize = {
+	/**  The logged-in user's id. */
+	user_id: string,
+	/**  Display name shown on the UI. */
+	display_name: string,
+	/**  Role name (e.g. "owner", "manager", "staff"). */
+	role_name: string,
+	/**  Role id. */
+	role_id: string,
+	/**
+	 *  Permission keys granted by the user's role, verbatim from the role's
+	 *  permissions JSON (may include the `"*"` wildcard — see
+	 *  `crate::rbac::Role::permission_keys`). Carried on the session so
+	 *  UI gates can mirror the backend registry instead of role-name
+	 *  strings. `#[serde(default)]` keeps older persisted sessions and
+	 *  older clients parsing.
+	 */
+	permissions: string[],
+};
+
 /**  Low-stock alert. */
 export type LowStockAlert = {
 	/**  Product unique identifier. */
@@ -4154,6 +5110,14 @@ export type OpenShiftScopedArgs_Serialize = {
 	openingBalanceMinor: number,
 };
 
+/**  Summary of an Organization (legal entity) available on this device. */
+export type OrganizationSummary = {
+	/**  Legal entity id (the legal_entities.id a session can be scoped to). */
+	id: string,
+	/**  Display name for the org selector. */
+	name: string,
+};
+
 /**  Args for `override_line_price_scoped` — without `user_id`. */
 export type OverrideLinePriceScopedArgs = {
 	/**  ID of the associated cart. */
@@ -4257,6 +5221,24 @@ export type PaymentSplitArg_Serialize = {
 	idempotencyKey: string | null,
 };
 
+/**
+ *  One registered permission key: the vocabulary the authoring picker
+ *  offers, read from the same registry enforcement consults.
+ */
+export type PermissionKeyDto = {
+	/**  The key, e.g. 'sales:void'. */
+	key: string,
+	/**  Its family, e.g. 'sales'. */
+	family: string,
+	/**
+	 *  Whether the key is sensitive — never grantable under a family
+	 *  wildcard, and blocked for an incomplete profile (ADR #35 D3/D6).
+	 */
+	sensitive: boolean,
+	/**  What granting it means, for the picker caption. */
+	description: string,
+};
+
 /**  One tender's takings from receivable repayments in a date range. */
 export type PiutangCollectionRow = {
 	/**  ISO-4217 currency code (REP-06: one row per tender AND currency). */
@@ -4267,6 +5249,18 @@ export type PiutangCollectionRow = {
 	total_minor: number,
 	/**  Number of repayments recorded this way. */
 	payment_count: number,
+};
+
+/**  Polineinput. */
+export type PoLineInput = {
+	/**  Stock-keeping unit identifier. */
+	sku: string,
+	/**  Product Name. */
+	product_name: string,
+	/**  Quantity. */
+	qty: number,
+	/**  Unit Cost Minor. */
+	unit_cost_minor: number,
 };
 
 /**  One cart line for the lines-based promotion preview. */
@@ -4490,6 +5484,324 @@ export type ProductImageDto = {
 	position: number,
 };
 
+/**
+ *  The 17 profile fields carried by the staff create/edit IPC args (ADR #35
+ *  D6 / spec 0049). All optional on the wire — creation-time mandatory-ness
+ *  is enforced by `create_user_with_profile` with field-specific errors, and
+ *  the form blocks submission before the command is ever called.
+ */
+export type ProfileArgs = ProfileArgs_Serialize | ProfileArgs_Deserialize;
+
+/**
+ *  The 17 profile fields carried by the staff create/edit IPC args (ADR #35
+ *  D6 / spec 0049). All optional on the wire — creation-time mandatory-ness
+ *  is enforced by `create_user_with_profile` with field-specific errors, and
+ *  the form blocks submission before the command is ever called.
+ */
+export type ProfileArgs_Deserialize = {
+	/**  ISO date (`YYYY-MM-DD`), never in the future. */
+	date_of_birth?: string | null,
+	/**  Phone in E.164 form. */
+	phone?: string | null,
+	/**  `"ssn"` or `"nik"`. */
+	national_id_type?: string | null,
+	/**  National id (ssn 9 / nik 16 digits) — encrypted at rest. */
+	national_id?: string | null,
+	/**  Lowercase email, unique when present. */
+	email?: string | null,
+	/**  Monthly take-home pay in i64 minor units — encrypted at rest. */
+	monthly_take_home_minor?: number | null,
+	/**  Emergency contact name (required at creation). */
+	emergency_contact_name?: string | null,
+	/**  Emergency contact phone (required at creation). */
+	emergency_contact_phone?: string | null,
+	/**  Job title (free text). */
+	job_title?: string | null,
+	/**  Free-text notes. */
+	notes?: string | null,
+	/**  Street address. */
+	address?: string | null,
+	/**  UI language preference. */
+	language?: string | null,
+	/**  Avatar reference. */
+	avatar?: string | null,
+	/**  Tax identification number. */
+	tax_id?: string | null,
+	/**  Expiry of the national id document (`YYYY-MM-DD`). */
+	national_id_expires_at?: string | null,
+	/**  Relationship of the emergency contact (e.g. "spouse"). */
+	emergency_contact_relationship?: string | null,
+	/**  Hire date (`YYYY-MM-DD`). */
+	hire_date?: string | null,
+};
+
+/**
+ *  The 17 profile fields carried by the staff create/edit IPC args (ADR #35
+ *  D6 / spec 0049). All optional on the wire — creation-time mandatory-ness
+ *  is enforced by `create_user_with_profile` with field-specific errors, and
+ *  the form blocks submission before the command is ever called.
+ */
+export type ProfileArgs_Serialize = {
+	/**  ISO date (`YYYY-MM-DD`), never in the future. */
+	date_of_birth: string | null,
+	/**  Phone in E.164 form. */
+	phone: string | null,
+	/**  `"ssn"` or `"nik"`. */
+	national_id_type: string | null,
+	/**  National id (ssn 9 / nik 16 digits) — encrypted at rest. */
+	national_id: string | null,
+	/**  Lowercase email, unique when present. */
+	email: string | null,
+	/**  Monthly take-home pay in i64 minor units — encrypted at rest. */
+	monthly_take_home_minor: number | null,
+	/**  Emergency contact name (required at creation). */
+	emergency_contact_name: string | null,
+	/**  Emergency contact phone (required at creation). */
+	emergency_contact_phone: string | null,
+	/**  Job title (free text). */
+	job_title: string | null,
+	/**  Free-text notes. */
+	notes: string | null,
+	/**  Street address. */
+	address: string | null,
+	/**  UI language preference. */
+	language: string | null,
+	/**  Avatar reference. */
+	avatar: string | null,
+	/**  Tax identification number. */
+	tax_id: string | null,
+	/**  Expiry of the national id document (`YYYY-MM-DD`). */
+	national_id_expires_at: string | null,
+	/**  Relationship of the emergency contact (e.g. "spouse"). */
+	emergency_contact_relationship: string | null,
+	/**  Hire date (`YYYY-MM-DD`). */
+	hire_date: string | null,
+};
+
+/**
+ *  A staff profile as seen by the caller (ADR #35 D6): full sensitive
+ *  values only when the explicit grants are held, national id always
+ *  last-4 masked, reads audited by kasirmu-core.
+ */
+export type ProfileViewDto = ProfileViewDto_Serialize | ProfileViewDto_Deserialize;
+
+/**
+ *  A staff profile as seen by the caller (ADR #35 D6): full sensitive
+ *  values only when the explicit grants are held, national id always
+ *  last-4 masked, reads audited by kasirmu-core.
+ */
+export type ProfileViewDto_Deserialize = {
+	/**  Target user id. */
+	user_id: string,
+	/**  Login username. */
+	username: string,
+	/**  Display name. */
+	display_name: string,
+	/**  ISO date of birth. */
+	date_of_birth?: string | null,
+	/**  Phone in E.164 form. */
+	phone?: string | null,
+	/**  `"ssn"` or `"nik"`. */
+	national_id_type?: string | null,
+	/**  Full national id — present only with `staff:read_identity`. */
+	national_id?: string | null,
+	/**  Last-4 masked national id — always present. */
+	national_id_masked: string,
+	/**  Lowercase email. */
+	email?: string | null,
+	/**  Monthly take-home pay — present only with `staff:read_payroll`. */
+	monthly_take_home_minor?: number | null,
+	/**  Emergency contact name. */
+	emergency_contact_name?: string | null,
+	/**  Emergency contact phone. */
+	emergency_contact_phone?: string | null,
+	/**  Job title. */
+	job_title: string,
+	/**  Free-text notes. */
+	notes: string,
+	/**  Street address. */
+	address?: string | null,
+	/**  UI language preference. */
+	language?: string | null,
+	/**  Avatar reference. */
+	avatar?: string | null,
+	/**  Tax id — present only with `staff:read_identity`. */
+	tax_id?: string | null,
+	/**  National id document expiry. */
+	national_id_expires_at?: string | null,
+	/**  Emergency contact relationship. */
+	emergency_contact_relationship?: string | null,
+	/**  Hire date. */
+	hire_date?: string | null,
+	/**  Whether all 8 required profile fields are present. */
+	is_complete: boolean,
+	/**
+	 *  True when `national_id` and `tax_id` are absent because the caller does
+	 *  NOT hold `staff:read_identity` — withheld, rather than unset.
+	 * 
+	 *  The edit form needs this to tell "no document on file" from "a document
+	 *  you may not see": it must not demand the field (which forces the editor
+	 *  to invent a value for something they cannot read) and must not offer an
+	 *  empty box that would blank the stored one. Consumers that only display
+	 *  the profile can ignore it.
+	 */
+	identity_withheld: boolean,
+};
+
+/**
+ *  A staff profile as seen by the caller (ADR #35 D6): full sensitive
+ *  values only when the explicit grants are held, national id always
+ *  last-4 masked, reads audited by kasirmu-core.
+ */
+export type ProfileViewDto_Serialize = {
+	/**  Target user id. */
+	user_id: string,
+	/**  Login username. */
+	username: string,
+	/**  Display name. */
+	display_name: string,
+	/**  ISO date of birth. */
+	date_of_birth: string | null,
+	/**  Phone in E.164 form. */
+	phone: string | null,
+	/**  `"ssn"` or `"nik"`. */
+	national_id_type: string | null,
+	/**  Full national id — present only with `staff:read_identity`. */
+	national_id: string | null,
+	/**  Last-4 masked national id — always present. */
+	national_id_masked: string,
+	/**  Lowercase email. */
+	email: string | null,
+	/**  Monthly take-home pay — present only with `staff:read_payroll`. */
+	monthly_take_home_minor: number | null,
+	/**  Emergency contact name. */
+	emergency_contact_name: string | null,
+	/**  Emergency contact phone. */
+	emergency_contact_phone: string | null,
+	/**  Job title. */
+	job_title: string,
+	/**  Free-text notes. */
+	notes: string,
+	/**  Street address. */
+	address: string | null,
+	/**  UI language preference. */
+	language: string | null,
+	/**  Avatar reference. */
+	avatar: string | null,
+	/**  Tax id — present only with `staff:read_identity`. */
+	tax_id: string | null,
+	/**  National id document expiry. */
+	national_id_expires_at: string | null,
+	/**  Emergency contact relationship. */
+	emergency_contact_relationship: string | null,
+	/**  Hire date. */
+	hire_date: string | null,
+	/**  Whether all 8 required profile fields are present. */
+	is_complete: boolean,
+	/**
+	 *  True when `national_id` and `tax_id` are absent because the caller does
+	 *  NOT hold `staff:read_identity` — withheld, rather than unset.
+	 * 
+	 *  The edit form needs this to tell "no document on file" from "a document
+	 *  you may not see": it must not demand the field (which forces the editor
+	 *  to invent a value for something they cannot read) and must not offer an
+	 *  empty box that would blank the stored one. Consumers that only display
+	 *  the profile can ignore it.
+	 */
+	identity_withheld: boolean,
+};
+
+/**  A promotion rule. */
+export type Promotion = Promotion_Serialize | Promotion_Deserialize;
+
+/**  Record of a promotion being applied to a sale. */
+export type PromotionApplication = {
+	/**  Unique identifier (UUID v7). */
+	id: string,
+	/**  FK to `promotions.id`. */
+	promotion_id: string,
+	/**  FK to `sales.id`. */
+	sale_id: string,
+	/**  Discount amount applied, in minor units. */
+	discount_minor: number,
+	/**  Human-readable description of the discount applied. */
+	description: string,
+	/**  ISO-8601 creation timestamp. */
+	created_at: string,
+};
+
+/**  A promotion rule. */
+export type Promotion_Deserialize = {
+	/**  Unique identifier (UUID v7). */
+	id: string,
+	/**  Human-readable name for display on receipts and the POS UI. */
+	name: string,
+	/**  Optional detailed description of the promotion terms. */
+	description: string,
+	/**  Database string for the promotion type. */
+	promo_type: string,
+	/**  Numeric value whose meaning depends on `promo_type`. */
+	value_minor: number,
+	/**  Minimum quantity the customer must buy (buy-X-get-Y only). */
+	min_qty?: number | null,
+	/**  Product SKU that must be in the cart (buy-X-get-Y only). */
+	trigger_sku?: string | null,
+	/**  Product SKU that receives the discount (buy-X-get-Y, empty = trigger). */
+	reward_sku?: string | null,
+	/**  How many reward items the customer receives (buy-X-get-Y). */
+	reward_qty?: number | null,
+	/**  ISO-8601 start timestamp for time-limited promotions. */
+	starts_at?: string | null,
+	/**  ISO-8601 end timestamp for time-limited promotions. */
+	ends_at?: string | null,
+	/**  Minimum order subtotal in minor units for the promotion to apply. */
+	min_order_minor: number,
+	/**  Optional category ID that this promotion applies to. */
+	category_id?: string | null,
+	/**  Whether this promotion is currently active. */
+	active: boolean,
+	/**  ISO-8601 creation timestamp. */
+	created_at: string,
+	/**  ISO-8601 last-update timestamp. */
+	updated_at: string,
+};
+
+/**  A promotion rule. */
+export type Promotion_Serialize = {
+	/**  Unique identifier (UUID v7). */
+	id: string,
+	/**  Human-readable name for display on receipts and the POS UI. */
+	name: string,
+	/**  Optional detailed description of the promotion terms. */
+	description: string,
+	/**  Database string for the promotion type. */
+	promo_type: string,
+	/**  Numeric value whose meaning depends on `promo_type`. */
+	value_minor: number,
+	/**  Minimum quantity the customer must buy (buy-X-get-Y only). */
+	min_qty: number | null,
+	/**  Product SKU that must be in the cart (buy-X-get-Y only). */
+	trigger_sku: string | null,
+	/**  Product SKU that receives the discount (buy-X-get-Y, empty = trigger). */
+	reward_sku: string | null,
+	/**  How many reward items the customer receives (buy-X-get-Y). */
+	reward_qty: number | null,
+	/**  ISO-8601 start timestamp for time-limited promotions. */
+	starts_at: string | null,
+	/**  ISO-8601 end timestamp for time-limited promotions. */
+	ends_at: string | null,
+	/**  Minimum order subtotal in minor units for the promotion to apply. */
+	min_order_minor: number,
+	/**  Optional category ID that this promotion applies to. */
+	category_id: string | null,
+	/**  Whether this promotion is currently active. */
+	active: boolean,
+	/**  ISO-8601 creation timestamp. */
+	created_at: string,
+	/**  ISO-8601 last-update timestamp. */
+	updated_at: string,
+};
+
 /**  Publishcoursefiredargs. */
 export type PublishCourseFiredArgs = PublishCourseFiredArgs_Serialize | PublishCourseFiredArgs_Deserialize;
 
@@ -4531,6 +5843,103 @@ export type PublishCourseFiredItem = {
 	qty: number,
 	/**  Human-readable item name. */
 	name: string,
+};
+
+/**  Purchaseorderdto. */
+export type PurchaseOrderDto = PurchaseOrderDto_Serialize | PurchaseOrderDto_Deserialize;
+
+/**  Purchaseorderdto. */
+export type PurchaseOrderDto_Deserialize = {
+	/**  Unique identifier. */
+	id: string,
+	/**  Po Number. */
+	po_number: string,
+	/**  ID of the associated supplier. */
+	supplier_id: string,
+	/**  Current status. */
+	status: string,
+	/**  Order Date. */
+	order_date: string,
+	/**  Expected Date. */
+	expected_date: string,
+	/**  Received Date. */
+	received_date?: string | null,
+	/**  Total amount in minor currency units. */
+	subtotal_minor: number,
+	/**  Tax Minor. */
+	tax_minor: number,
+	/**  Total amount in minor currency units. */
+	total_minor: number,
+	/**  Notes. */
+	notes: string,
+	/**  Created By. */
+	created_by?: string | null,
+	/**  ISO-8601 creation timestamp. */
+	created_at: string,
+	/**  ISO-8601 last-update timestamp. */
+	updated_at: string,
+	/**  Lines. */
+	lines: PurchaseOrderLineDto[],
+	/**  Supplier Name. */
+	supplier_name?: string | null,
+};
+
+/**  Purchaseorderdto. */
+export type PurchaseOrderDto_Serialize = {
+	/**  Unique identifier. */
+	id: string,
+	/**  Po Number. */
+	po_number: string,
+	/**  ID of the associated supplier. */
+	supplier_id: string,
+	/**  Current status. */
+	status: string,
+	/**  Order Date. */
+	order_date: string,
+	/**  Expected Date. */
+	expected_date: string,
+	/**  Received Date. */
+	received_date: string | null,
+	/**  Total amount in minor currency units. */
+	subtotal_minor: number,
+	/**  Tax Minor. */
+	tax_minor: number,
+	/**  Total amount in minor currency units. */
+	total_minor: number,
+	/**  Notes. */
+	notes: string,
+	/**  Created By. */
+	created_by: string | null,
+	/**  ISO-8601 creation timestamp. */
+	created_at: string,
+	/**  ISO-8601 last-update timestamp. */
+	updated_at: string,
+	/**  Lines. */
+	lines: PurchaseOrderLineDto[],
+	/**  Supplier Name. */
+	supplier_name: string | null,
+};
+
+/**  Purchaseorderlinedto. */
+export type PurchaseOrderLineDto = {
+	/**  Unique identifier. */
+	id: string,
+	/**  ID of the associated po. */
+	po_id: string,
+	/**  Stock-keeping unit identifier. */
+	sku: string,
+	/**  Product Name. */
+	product_name: string,
+	/**  Quantity. */
+	qty: number,
+	/**  Unit Cost Minor. */
+	unit_cost_minor: number,
+	/**  Total amount in minor currency units. */
+	line_total_minor: number,
+	/**  Units received in good condition (written by both receive paths). */
+	received_qty: number,
+	/**  Units that arrived damaged (recorded, never added to stock). */
+	damaged_qty: number,
 };
 
 /**  Arguments for [`qris_auto_charge_scoped`]. */
@@ -4892,6 +6301,24 @@ export type ReceivableDto_Serialize = {
 	writtenOffAt: string | null,
 };
 
+/**  Input for receiving one PO line with damage accounting (IPC DTO). */
+export type ReceivePoLineDto = {
+	/**  PO line identifier. */
+	line_id: string,
+	/**  Quantity physically received for this line. */
+	received_qty: number,
+	/**  Quantity received but damaged for this line. */
+	damaged_qty: number,
+};
+
+/**  A received quantity for a single transfer line. */
+export type ReceivedLineInput = {
+	/**  ID of the associated line. */
+	line_id: string,
+	/**  Received Qty. */
+	received_qty: number,
+};
+
 /**  Input for defining an ingredient row when setting a recipe. */
 export type RecipeIngredientInputDto = {
 	/**  ID of the ingredient product. */
@@ -4968,6 +6395,12 @@ export type RedeemResult_Serialize = {
 	discount_minor: number,
 };
 
+/**  Result of `refresh_picker_ticket` — a fresh HMAC-signed ticket. */
+export type RefreshPickerTicketResult = {
+	/**  Fresh picker ticket valid for another 5 minutes. */
+	picker_ticket: string,
+};
+
 /**
  *  A cashier's resolution for a single shortfall — which location(s) to
  *  draw from to fulfill the deficit.
@@ -4999,6 +6432,261 @@ export type ReviewCheckpointDto = {
 	reviewed_through_created_at: string,
 	/**  Tie-breaker: `audit_log.id` of the newest covered entry. */
 	reviewed_through_id: string,
+};
+
+/**  Roledto. */
+export type RoleDto = RoleDto_Serialize | RoleDto_Deserialize;
+
+/**  Roledto. */
+export type RoleDto_Deserialize = {
+	/**  Unique identifier. */
+	id: string,
+	/**  Display name. */
+	name: string,
+	/**  Human-readable description. */
+	description: string,
+	/**
+	 *  Granted permission keys, verbatim from the role permissions JSON
+	 *  (may include `"*"`). Shown in the staff screen so an admin can see
+	 *  exactly what each role can do.
+	 */
+	permissions: string[],
+	/**
+	 *  Set only when the row is in the trash: the RFC-3339 instant the role was
+	 *  soft-deleted, or `None` for a live role. The trash tab renders the
+	 *  days remaining before the purge sweep deletes the row for good.
+	 */
+	deleted_at?: string | null,
+	/**
+	 *  Whether the preset seeder owns this row. `true` means the authoring
+	 *  surface must not offer Edit or Delete: `seed_default_roles` upserts
+	 *  preset ids and overwrites their grants, and it is reachable from the
+	 *  UI (`seed_default_roles_scoped`), so an accepted edit would be
+	 *  silently destroyed later. `role-custom` is a preset — a role *called*
+	 *  custom is not an authored row.
+	 */
+	is_builtin: boolean,
+	/**
+	 *  Rows still pointing at this role across `users`, `assignments`,
+	 *  `role_workspace_types` and `role_workspaces`. Non-zero means Delete is
+	 *  refused, so the UI can say so before the click rather than after.
+	 * 
+	 *  This is FOREIGN-KEY truth and the only field that may gate deletion.
+	 *  It is NOT a count of accounts and must never be labelled as one —
+	 *  `holder_count` is that number, and it is not derivable from this one.
+	 */
+	reference_count: number,
+	/**
+	 *  Accounts that resolve to this role: the only value that may be
+	 *  worded as "used by N accounts". From `Store::role_holder_count`, i.e.
+	 *  the same predicate authorization uses. NOT a sum of referrer rows:
+	 *  `create_user` writes a `users` row AND an `assignments` row for one
+	 *  person, so the sum counts every ordinary account twice.
+	 */
+	holder_count: number,
+	/**
+	 *  Non-account references — `role_workspace_types` and `role_workspaces`
+	 *  rows, i.e. workspace configuration pointing at this role. A grant
+	 *  blocks a delete just as a holder does, yet no account holds anything
+	 *  through it, so it is reported apart rather than added to a count of
+	 *  people.
+	 */
+	grant_count: number,
+};
+
+/**  Roledto. */
+export type RoleDto_Serialize = {
+	/**  Unique identifier. */
+	id: string,
+	/**  Display name. */
+	name: string,
+	/**  Human-readable description. */
+	description: string,
+	/**
+	 *  Granted permission keys, verbatim from the role permissions JSON
+	 *  (may include `"*"`). Shown in the staff screen so an admin can see
+	 *  exactly what each role can do.
+	 */
+	permissions: string[],
+	/**
+	 *  Set only when the row is in the trash: the RFC-3339 instant the role was
+	 *  soft-deleted, or `None` for a live role. The trash tab renders the
+	 *  days remaining before the purge sweep deletes the row for good.
+	 */
+	deleted_at: string | null,
+	/**
+	 *  Whether the preset seeder owns this row. `true` means the authoring
+	 *  surface must not offer Edit or Delete: `seed_default_roles` upserts
+	 *  preset ids and overwrites their grants, and it is reachable from the
+	 *  UI (`seed_default_roles_scoped`), so an accepted edit would be
+	 *  silently destroyed later. `role-custom` is a preset — a role *called*
+	 *  custom is not an authored row.
+	 */
+	is_builtin: boolean,
+	/**
+	 *  Rows still pointing at this role across `users`, `assignments`,
+	 *  `role_workspace_types` and `role_workspaces`. Non-zero means Delete is
+	 *  refused, so the UI can say so before the click rather than after.
+	 * 
+	 *  This is FOREIGN-KEY truth and the only field that may gate deletion.
+	 *  It is NOT a count of accounts and must never be labelled as one —
+	 *  `holder_count` is that number, and it is not derivable from this one.
+	 */
+	reference_count: number,
+	/**
+	 *  Accounts that resolve to this role: the only value that may be
+	 *  worded as "used by N accounts". From `Store::role_holder_count`, i.e.
+	 *  the same predicate authorization uses. NOT a sum of referrer rows:
+	 *  `create_user` writes a `users` row AND an `assignments` row for one
+	 *  person, so the sum counts every ordinary account twice.
+	 */
+	holder_count: number,
+	/**
+	 *  Non-account references — `role_workspace_types` and `role_workspaces`
+	 *  rows, i.e. workspace configuration pointing at this role. A grant
+	 *  blocks a delete just as a holder does, yet no account holds anything
+	 *  through it, so it is reported apart rather than added to a count of
+	 *  people.
+	 */
+	grant_count: number,
+};
+
+/**
+ *  One account that holds a role, as the authoring surface shows it.
+ * 
+ *  Mirrors `kasirmu_core::db::roles::RoleHolder`. The scope fields are `None`
+ *  together when the account has no `assignments` row at all — a different
+ *  fact from "scoped to nothing", which the surface has to render apart.
+ */
+export type RoleHolderDto = RoleHolderDto_Serialize | RoleHolderDto_Deserialize;
+
+/**
+ *  One account that holds a role, as the authoring surface shows it.
+ * 
+ *  Mirrors `kasirmu_core::db::roles::RoleHolder`. The scope fields are `None`
+ *  together when the account has no `assignments` row at all — a different
+ *  fact from "scoped to nothing", which the surface has to render apart.
+ */
+export type RoleHolderDto_Deserialize = {
+	/**  Account id. */
+	user_id: string,
+	/**  Login name. */
+	username: string,
+	/**  Display name shown in the list. */
+	display_name: string,
+	/**
+	 *  Whether the account is active. Carried alongside the role because an
+	 *  inactive account still holds it and still blocks deleting the role.
+	 */
+	is_active: boolean,
+	/**
+	 *  `false` when the account has no `assignments` row and resolves through
+	 *  `users.role_id`; every scope field below is then `None`.
+	 */
+	has_assignment: boolean,
+	/**  `global` or `scoped` (the 0048 branch/workspace dimension). */
+	scope_mode?: string | null,
+	/**  The ADR #47 resource axis: `organization`, `legal_entity`, `location`. */
+	scope_type?: string | null,
+	/**
+	 *  The bound resource id; `None` exactly when `scope_type` is
+	 *  `organization`.
+	 */
+	scope_id?: string | null,
+	/**
+	 *  `all` or `list` — read this BEFORE the count. A scoped assignment
+	 *  with `all` covers every branch and therefore has zero list rows, so a
+	 *  bare count of 0 means unrestricted, not nothing.
+	 */
+	branch_scope?: string | null,
+	/**  `all` or `list`, for `workspace_count` — same caveat. */
+	workspace_scope?: string | null,
+	/**  Branch ids in scope; `None` when there is no assignment row. */
+	branch_count?: number | null,
+	/**  Workspace keys in scope; `None` when there is no assignment row. */
+	workspace_count?: number | null,
+};
+
+/**
+ *  One account that holds a role, as the authoring surface shows it.
+ * 
+ *  Mirrors `kasirmu_core::db::roles::RoleHolder`. The scope fields are `None`
+ *  together when the account has no `assignments` row at all — a different
+ *  fact from "scoped to nothing", which the surface has to render apart.
+ */
+export type RoleHolderDto_Serialize = {
+	/**  Account id. */
+	user_id: string,
+	/**  Login name. */
+	username: string,
+	/**  Display name shown in the list. */
+	display_name: string,
+	/**
+	 *  Whether the account is active. Carried alongside the role because an
+	 *  inactive account still holds it and still blocks deleting the role.
+	 */
+	is_active: boolean,
+	/**
+	 *  `false` when the account has no `assignments` row and resolves through
+	 *  `users.role_id`; every scope field below is then `None`.
+	 */
+	has_assignment: boolean,
+	/**  `global` or `scoped` (the 0048 branch/workspace dimension). */
+	scope_mode: string | null,
+	/**  The ADR #47 resource axis: `organization`, `legal_entity`, `location`. */
+	scope_type: string | null,
+	/**
+	 *  The bound resource id; `None` exactly when `scope_type` is
+	 *  `organization`.
+	 */
+	scope_id: string | null,
+	/**
+	 *  `all` or `list` — read this BEFORE the count. A scoped assignment
+	 *  with `all` covers every branch and therefore has zero list rows, so a
+	 *  bare count of 0 means unrestricted, not nothing.
+	 */
+	branch_scope: string | null,
+	/**  `all` or `list`, for `workspace_count` — same caveat. */
+	workspace_scope: string | null,
+	/**  Branch ids in scope; `None` when there is no assignment row. */
+	branch_count: number | null,
+	/**  Workspace keys in scope; `None` when there is no assignment row. */
+	workspace_count: number | null,
+};
+
+/**  A capped page of holders plus the uncapped total. */
+export type RoleHoldersDto = RoleHoldersDto_Serialize | RoleHoldersDto_Deserialize;
+
+/**  A capped page of holders plus the uncapped total. */
+export type RoleHoldersDto_Deserialize = {
+	/**  At most `cap` rows, in stable display order. */
+	holders: RoleHolderDto_Deserialize[],
+	/**
+	 *  Every holder, including those past `cap`. `holders.len()` may be
+	 *  smaller; the difference is what the surface renders as "and N more".
+	 */
+	total: number,
+	/**
+	 *  The cap actually applied, so the front end never hardcodes 50 and then
+	 *  under-reports silently when the ceiling moves.
+	 */
+	cap: number,
+};
+
+/**  A capped page of holders plus the uncapped total. */
+export type RoleHoldersDto_Serialize = {
+	/**  At most `cap` rows, in stable display order. */
+	holders: RoleHolderDto_Serialize[],
+	/**
+	 *  Every holder, including those past `cap`. `holders.len()` may be
+	 *  smaller; the difference is what the surface renders as "and N more".
+	 */
+	total: number,
+	/**
+	 *  The cap actually applied, so the front end never hardcodes 50 and then
+	 *  under-reports silently when the ceiling moves.
+	 */
+	cap: number,
 };
 
 /**
@@ -5069,6 +6757,76 @@ export type SerialTrackRow = {
 	sku: string,
 	/**  Whether the product is configured for serial tracking. */
 	track_serial: boolean,
+};
+
+/**  Lightweight session context DTO for the frontend. */
+export type SessionContextDto = SessionContextDto_Serialize | SessionContextDto_Deserialize;
+
+/**  Lightweight session context DTO for the frontend. */
+export type SessionContextDto_Deserialize = {
+	/**  ID of the associated user. */
+	userId: string,
+	/**  ID of the associated role. */
+	roleId: string,
+	/**  ID of the associated store. */
+	storeId: string,
+	/**  ID of the associated instance. */
+	instanceId: string,
+	/**  Type Key. */
+	typeKey: string,
+	/**  ID of the associated terminal. */
+	terminalId: string,
+	/**
+	 *  Display-only label for the Organization (legal entity) this session is
+	 *  scoped to. NEVER an authentication or authorization input — purely for
+	 *  UI presentation (SaaS-3 L194). The session authority derives from the
+	 *  user assignments row, not from this field.
+	 */
+	orgLabel?: string | null,
+};
+
+/**  Lightweight session context DTO for the frontend. */
+export type SessionContextDto_Serialize = {
+	/**  ID of the associated user. */
+	userId: string,
+	/**  ID of the associated role. */
+	roleId: string,
+	/**  ID of the associated store. */
+	storeId: string,
+	/**  ID of the associated instance. */
+	instanceId: string,
+	/**  Type Key. */
+	typeKey: string,
+	/**  ID of the associated terminal. */
+	terminalId: string,
+	/**
+	 *  Display-only label for the Organization (legal entity) this session is
+	 *  scoped to. NEVER an authentication or authorization input — purely for
+	 *  UI presentation (SaaS-3 L194). The session authority derives from the
+	 *  user assignments row, not from this field.
+	 */
+	orgLabel?: string,
+};
+
+/**  Result of session_keepalive — the refreshed expiry timestamp. */
+export type SessionKeepaliveResult = SessionKeepaliveResult_Serialize | SessionKeepaliveResult_Deserialize;
+
+/**  Result of session_keepalive — the refreshed expiry timestamp. */
+export type SessionKeepaliveResult_Deserialize = {
+	/**
+	 *  Refreshed unix expiry (seconds). None when sessions have no
+	 *  TTL (development mode) — the frontend can stop pinging then.
+	 */
+	expires_at?: number | null,
+};
+
+/**  Result of session_keepalive — the refreshed expiry timestamp. */
+export type SessionKeepaliveResult_Serialize = {
+	/**
+	 *  Refreshed unix expiry (seconds). None when sessions have no
+	 *  TTL (development mode) — the frontend can stop pinging then.
+	 */
+	expires_at: number | null,
 };
 
 /**  Args for `set_cart_discount_scoped` — without `user_id`. */
@@ -5437,6 +7195,179 @@ export type StaffAnalyticsDto = {
 	sale_totals_by_currency: SaleCurrencyTotalDto[],
 };
 
+/**  Arguments for the `staff_login` command. */
+export type StaffLoginArgs = StaffLoginArgs_Serialize | StaffLoginArgs_Deserialize;
+
+/**  Arguments for the `staff_login` command. */
+export type StaffLoginArgs_Deserialize = {
+	/**  Staff username (case-sensitive). */
+	username: string,
+	/**  Plain-text PIN entered by the staff member. */
+	pin: string,
+	/**
+	 *  Optional device/terminal identifier for per-device abuse controls
+	 *  (STAFF-07). When absent the backend derives one from the host name
+	 *  (`COMPUTERNAME`/`HOSTNAME`) so distributed brute-force from a single
+	 *  terminal is still bounded.
+	 */
+	device_id?: string | null,
+};
+
+/**  Arguments for the `staff_login` command. */
+export type StaffLoginArgs_Serialize = {
+	/**  Staff username (case-sensitive). */
+	username: string,
+	/**  Plain-text PIN entered by the staff member. */
+	pin: string,
+	/**
+	 *  Optional device/terminal identifier for per-device abuse controls
+	 *  (STAFF-07). When absent the backend derives one from the host name
+	 *  (`COMPUTERNAME`/`HOSTNAME`) so distributed brute-force from a single
+	 *  terminal is still bounded.
+	 */
+	device_id: string | null,
+};
+
+/**  Result of a successful staff login. */
+export type StaffLoginResult = StaffLoginResult_Serialize | StaffLoginResult_Deserialize;
+
+/**  Result of a successful staff login. */
+export type StaffLoginResult_Deserialize = {
+	/**  Session info including user id, display name, and role. */
+	session: LoginSession_Deserialize,
+	/**
+	 *  Short-lived picker ticket (audit-open-findings residual).
+	 * 
+	 *  The pre-session `list_workspaces` / `list_workspace_screens`
+	 *  commands verify this ticket and resolve the caller's REAL role
+	 *  from the database — caller-supplied `role_id` / `user_id` are
+	 *  never trusted for the workspace picker.
+	 */
+	picker_ticket: string,
+};
+
+/**  Result of a successful staff login. */
+export type StaffLoginResult_Serialize = {
+	/**  Session info including user id, display name, and role. */
+	session: LoginSession_Serialize,
+	/**
+	 *  Short-lived picker ticket (audit-open-findings residual).
+	 * 
+	 *  The pre-session `list_workspaces` / `list_workspace_screens`
+	 *  commands verify this ticket and resolve the caller's REAL role
+	 *  from the database — caller-supplied `role_id` / `user_id` are
+	 *  never trusted for the workspace picker.
+	 */
+	picker_ticket: string,
+};
+
+/**  Staff member as seen by the front-end (no pin_hash exposed). */
+export type StaffMemberDto = StaffMemberDto_Serialize | StaffMemberDto_Deserialize;
+
+/**  Staff member as seen by the front-end (no pin_hash exposed). */
+export type StaffMemberDto_Deserialize = {
+	/**  Unique identifier. */
+	id: string,
+	/**  Base62 staff/cashier code (e.g. "01", "02"). */
+	staff_code?: string | null,
+	/**  Username. */
+	username: string,
+	/**  Display Name. */
+	display_name: string,
+	/**
+	 *  Avatar reference — the content-addressed image hash, or null for none.
+	 *  `list_staff_scoped` already loads every member's profile, and `avatar`
+	 *  is not a sensitive column, so this needs no `staff:read_*` grant.
+	 */
+	avatar?: string | null,
+	/**
+	 *  Phone in E.164 form, or null when the member has none on file. Not a
+	 *  withheld field: `get_staff_profile_scoped` already returns it to any
+	 *  `staff:read` caller, so listing it widens no access.
+	 */
+	phone?: string | null,
+	/**
+	 *  When the member entered the trash, or null on the live roster.
+	 * 
+	 *  Set only by the trash read: the live paths build this DTO through
+	 *  `to_staff_dto`, which leaves it null, so "has a deleted_at" is exactly
+	 *  "this row came from the trash" without a second flag to keep in step.
+	 */
+	deleted_at?: string | null,
+	/**  ID of the associated role. */
+	role_id: string,
+	/**  Role Name. */
+	role_name: string,
+	/**  Whether this is active. */
+	is_active: boolean,
+	/**
+	 *  National id rendered last-4 masked (ADR #35 D6: the full value never
+	 *  renders without `staff:read_identity`; the list only shows the mask).
+	 */
+	national_id_masked: string,
+	/**
+	 *  Whether all 8 required profile fields are present — incomplete users
+	 *  are flagged and management-role assignment is gated on this.
+	 */
+	is_profile_complete: boolean,
+	/**  The user single effective assignment (ADR #35 D5 / spec 0048). */
+	assignment: AssignmentDto_Deserialize,
+	/**  When the staff account was created, or None when unknown/unset. */
+	created_at?: string | null,
+};
+
+/**  Staff member as seen by the front-end (no pin_hash exposed). */
+export type StaffMemberDto_Serialize = {
+	/**  Unique identifier. */
+	id: string,
+	/**  Base62 staff/cashier code (e.g. "01", "02"). */
+	staff_code?: string,
+	/**  Username. */
+	username: string,
+	/**  Display Name. */
+	display_name: string,
+	/**
+	 *  Avatar reference — the content-addressed image hash, or null for none.
+	 *  `list_staff_scoped` already loads every member's profile, and `avatar`
+	 *  is not a sensitive column, so this needs no `staff:read_*` grant.
+	 */
+	avatar: string | null,
+	/**
+	 *  Phone in E.164 form, or null when the member has none on file. Not a
+	 *  withheld field: `get_staff_profile_scoped` already returns it to any
+	 *  `staff:read` caller, so listing it widens no access.
+	 */
+	phone: string | null,
+	/**
+	 *  When the member entered the trash, or null on the live roster.
+	 * 
+	 *  Set only by the trash read: the live paths build this DTO through
+	 *  `to_staff_dto`, which leaves it null, so "has a deleted_at" is exactly
+	 *  "this row came from the trash" without a second flag to keep in step.
+	 */
+	deleted_at: string | null,
+	/**  ID of the associated role. */
+	role_id: string,
+	/**  Role Name. */
+	role_name: string,
+	/**  Whether this is active. */
+	is_active: boolean,
+	/**
+	 *  National id rendered last-4 masked (ADR #35 D6: the full value never
+	 *  renders without `staff:read_identity`; the list only shows the mask).
+	 */
+	national_id_masked: string,
+	/**
+	 *  Whether all 8 required profile fields are present — incomplete users
+	 *  are flagged and management-role assignment is gated on this.
+	 */
+	is_profile_complete: boolean,
+	/**  The user single effective assignment (ADR #35 D5 / spec 0048). */
+	assignment: AssignmentDto_Serialize,
+	/**  When the staff account was created, or None when unknown/unset. */
+	created_at?: string,
+};
+
 /**  Startsaleargs. */
 export type StartSaleArgs = StartSaleArgs_Serialize | StartSaleArgs_Deserialize;
 
@@ -5573,6 +7504,107 @@ export type StockThreshold_Serialize = {
 	updated_at: string,
 };
 
+/**  A single stock transfer between locations/terminals. */
+export type StockTransfer = StockTransfer_Serialize | StockTransfer_Deserialize;
+
+/**  A line item in a stock transfer. */
+export type StockTransferLine = {
+	/**  UUID primary key. */
+	id: string,
+	/**  FK to stock_transfers.id. */
+	transfer_id: string,
+	/**  Product SKU being transferred. */
+	sku: string,
+	/**  Product display name (denormalised). */
+	product_name: string,
+	/**  Quantity being transferred. */
+	qty: number,
+	/**  Quantity actually received (0 until received). */
+	received_qty: number,
+};
+
+/**  A single stock transfer between locations/terminals. */
+export type StockTransfer_Deserialize = {
+	/**  UUID primary key. */
+	id: string,
+	/**  Human-readable transfer number (e.g., "TRF-20260701-001"). */
+	transfer_number: string,
+	/**  Status: draft, pending, in_transit, received, cancelled. */
+	status: string,
+	/**
+	 *  FK to `inventory_locations.id` (source location). Carries a UUID
+	 *  string, NOT a free-text name — post-migration 081 the underlying
+	 *  column is `source_location_id` with the canonical default UUID
+	 *  (`crate::inventory::CANONICAL_DEFAULT_LOCATION_UUID`) supplied by
+	 *  `Store::create_transfer` when the caller passes `None`.
+	 */
+	source_location?: string | null,
+	/**
+	 *  FK to `inventory_locations.id` (destination location). Carries a
+	 *  UUID string — see [`Self::source_location`] for the contract.
+	 */
+	destination_location?: string | null,
+	/**  FK to terminals.id — source terminal device. */
+	source_terminal_id?: string | null,
+	/**  FK to terminals.id — destination terminal device. */
+	destination_terminal_id?: string | null,
+	/**  Free-form notes. */
+	notes: string,
+	/**  FK to users.id — who created the transfer. */
+	created_by: string,
+	/**  FK to users.id — who received the transfer (None until received). */
+	received_by?: string | null,
+	/**  ISO-8601 creation timestamp. */
+	created_at: string,
+	/**  ISO-8601 timestamp when the transfer was sent (None until sent). */
+	sent_at?: string | null,
+	/**  ISO-8601 timestamp when the transfer was received (None until received). */
+	received_at?: string | null,
+	/**  ISO-8601 last-update timestamp. */
+	updated_at: string,
+};
+
+/**  A single stock transfer between locations/terminals. */
+export type StockTransfer_Serialize = {
+	/**  UUID primary key. */
+	id: string,
+	/**  Human-readable transfer number (e.g., "TRF-20260701-001"). */
+	transfer_number: string,
+	/**  Status: draft, pending, in_transit, received, cancelled. */
+	status: string,
+	/**
+	 *  FK to `inventory_locations.id` (source location). Carries a UUID
+	 *  string, NOT a free-text name — post-migration 081 the underlying
+	 *  column is `source_location_id` with the canonical default UUID
+	 *  (`crate::inventory::CANONICAL_DEFAULT_LOCATION_UUID`) supplied by
+	 *  `Store::create_transfer` when the caller passes `None`.
+	 */
+	source_location: string | null,
+	/**
+	 *  FK to `inventory_locations.id` (destination location). Carries a
+	 *  UUID string — see [`Self::source_location`] for the contract.
+	 */
+	destination_location: string | null,
+	/**  FK to terminals.id — source terminal device. */
+	source_terminal_id: string | null,
+	/**  FK to terminals.id — destination terminal device. */
+	destination_terminal_id: string | null,
+	/**  Free-form notes. */
+	notes: string,
+	/**  FK to users.id — who created the transfer. */
+	created_by: string,
+	/**  FK to users.id — who received the transfer (None until received). */
+	received_by: string | null,
+	/**  ISO-8601 creation timestamp. */
+	created_at: string,
+	/**  ISO-8601 timestamp when the transfer was sent (None until sent). */
+	sent_at: string | null,
+	/**  ISO-8601 timestamp when the transfer was received (None until received). */
+	received_at: string | null,
+	/**  ISO-8601 last-update timestamp. */
+	updated_at: string,
+};
+
 /**
  *  A slim stock warning for a sale line that had insufficient stock at the
  *  primary location. The sale still proceeds — stock is deducted up to the
@@ -5652,6 +7684,36 @@ export type StoreSettingsDto_Serialize = {
 	thousandsSeparator: string | null,
 };
 
+/**  Supplierdto. */
+export type SupplierDto = {
+	/**  Unique identifier. */
+	id: string,
+	/**  Code. */
+	code: string,
+	/**  Display name. */
+	name: string,
+	/**  Contact Person. */
+	contact_person: string,
+	/**  Phone number. */
+	phone: string,
+	/**  Email address. */
+	email: string,
+	/**  Street address. */
+	address: string,
+	/**  ID of the associated tax. */
+	tax_id: string,
+	/**  Payment Terms. */
+	payment_terms: string,
+	/**  Notes. */
+	notes: string,
+	/**  Current status. */
+	status: string,
+	/**  ISO-8601 creation timestamp. */
+	created_at: string,
+	/**  ISO-8601 last-update timestamp. */
+	updated_at: string,
+};
+
 /**  Completed table-bound orders per day (restaurant table-turnover source). */
 export type TableTurnoverRow = {
 	/**  ISO date `YYYY-MM-DD`. */
@@ -5699,6 +7761,25 @@ export type TopProductRow = {
 	gross_profit_minor: number,
 	/**  Gross margin as a percentage of revenue; 0.0 when revenue is 0. */
 	gross_margin_percent: number | null,
+};
+
+/**  Transferwithlines. */
+export type TransferWithLines = TransferWithLines_Serialize | TransferWithLines_Deserialize;
+
+/**  Transferwithlines. */
+export type TransferWithLines_Deserialize = {
+	/**  Transfer. */
+	transfer: StockTransfer_Deserialize,
+	/**  Lines. */
+	lines: StockTransferLine[],
+};
+
+/**  Transferwithlines. */
+export type TransferWithLines_Serialize = {
+	/**  Transfer. */
+	transfer: StockTransfer_Serialize,
+	/**  Lines. */
+	lines: StockTransferLine[],
 };
 
 /**  Arguments for updating an existing category. */
@@ -5806,6 +7887,30 @@ export type UpdateLegalEntityArgs = {
 	/**  Tax registration identifier. */
 	taxId: string,
 	/**  Lifecycle status. */
+	status: string,
+};
+
+/**  Arguments for updating a location profile. */
+export type UpdateLocationArgs = {
+	/**  Unique identifier. */
+	id: string,
+	/**  Display name. */
+	name: string,
+	/**  Street address. */
+	address: string,
+	/**  ID of the associated tax. */
+	tax_id: string,
+	/**  ISO-4217 currency code. */
+	currency: string,
+	/**  Timezone. */
+	timezone: string,
+};
+
+/**  Updatepostatusargs. */
+export type UpdatePoStatusArgs = {
+	/**  Unique identifier. */
+	id: string,
+	/**  Current status. */
 	status: string,
 };
 
@@ -5925,6 +8030,202 @@ export type UpdateProductScopedArgs_Serialize = {
 	isActive: boolean | null,
 	/**  Updated default supplier — `null` clears, string sets, absent keeps. */
 	defaultSupplierId: string | null,
+};
+
+/**
+ *  Update-role args. The grant set replaces wholesale — a role edit is not
+ *  partial, because a grant silently carried over from the previous set
+ *  would be a privilege nobody asked for.
+ */
+export type UpdateRoleArgs = UpdateRoleArgs_Serialize | UpdateRoleArgs_Deserialize;
+
+/**
+ *  Update-role args. The grant set replaces wholesale — a role edit is not
+ *  partial, because a grant silently carried over from the previous set
+ *  would be a privilege nobody asked for.
+ */
+export type UpdateRoleArgs_Deserialize = {
+	/**  The authored role to rewrite. Preset ids are refused core-side. */
+	id: string,
+	/**  Display name, unique across roles. */
+	name: string,
+	/**  What the role covers. */
+	description?: string,
+	/**  The complete replacement grant set. */
+	permissions?: string[],
+};
+
+/**
+ *  Update-role args. The grant set replaces wholesale — a role edit is not
+ *  partial, because a grant silently carried over from the previous set
+ *  would be a privilege nobody asked for.
+ */
+export type UpdateRoleArgs_Serialize = {
+	/**  The authored role to rewrite. Preset ids are refused core-side. */
+	id: string,
+	/**  Display name, unique across roles. */
+	name: string,
+	/**  What the role covers. */
+	description: string,
+	/**  The complete replacement grant set. */
+	permissions: string[],
+};
+
+/**
+ *  Arguments for updating a staff member from a session token.
+ * 
+ *  Deliberately carries NO caller identity field — the caller is resolved
+ *  from the session token by the command.
+ */
+export type UpdateStaffScopedArgs = UpdateStaffScopedArgs_Serialize | UpdateStaffScopedArgs_Deserialize;
+
+/**
+ *  Arguments for updating a staff member from a session token.
+ * 
+ *  Deliberately carries NO caller identity field — the caller is resolved
+ *  from the session token by the command.
+ */
+export type UpdateStaffScopedArgs_Deserialize = {
+	/**  Unique identifier. */
+	id: string,
+	/**  Username. */
+	username: string,
+	/**  Display Name. */
+	display_name: string,
+	/**  ID of the associated role. */
+	role_id: string,
+	/**  Whether this is active. */
+	is_active: boolean,
+	/**
+	 *  Optional new PIN (STAFF-03). When `Some(non-empty)` the PIN is
+	 *  validated, hashed server-side, and persisted via `update_user_pin`.
+	 *  `None`/empty leaves the current PIN unchanged.
+	 */
+	pin?: string | null,
+	/**
+	 *  ADR #35 D6 profile fields (validated + encrypted at rest). When
+	 *  `Some`, they are written atomically with the user update.
+	 */
+	profile?: ProfileArgs_Deserialize | null,
+	/**
+	 *  Optional assignment scope (ADR #35 D5 / spec 0048). When `Some`, it
+	 *  is written atomically with the user + profile update inside the same
+	 *  transaction (replaces the legacy store-scoped workspace write for
+	 *  callers using the new model).
+	 */
+	assignment?: AssignmentArgs_Deserialize | null,
+};
+
+/**
+ *  Arguments for updating a staff member from a session token.
+ * 
+ *  Deliberately carries NO caller identity field — the caller is resolved
+ *  from the session token by the command.
+ */
+export type UpdateStaffScopedArgs_Serialize = {
+	/**  Unique identifier. */
+	id: string,
+	/**  Username. */
+	username: string,
+	/**  Display Name. */
+	display_name: string,
+	/**  ID of the associated role. */
+	role_id: string,
+	/**  Whether this is active. */
+	is_active: boolean,
+	/**
+	 *  Optional new PIN (STAFF-03). When `Some(non-empty)` the PIN is
+	 *  validated, hashed server-side, and persisted via `update_user_pin`.
+	 *  `None`/empty leaves the current PIN unchanged.
+	 */
+	pin: string | null,
+	/**
+	 *  ADR #35 D6 profile fields (validated + encrypted at rest). When
+	 *  `Some`, they are written atomically with the user update.
+	 */
+	profile: ProfileArgs_Serialize | null,
+	/**
+	 *  Optional assignment scope (ADR #35 D5 / spec 0048). When `Some`, it
+	 *  is written atomically with the user + profile update inside the same
+	 *  transaction (replaces the legacy store-scoped workspace write for
+	 *  callers using the new model).
+	 */
+	assignment: AssignmentArgs_Serialize | null,
+};
+
+/**  Updatesupplierargs. */
+export type UpdateSupplierArgs = UpdateSupplierArgs_Serialize | UpdateSupplierArgs_Deserialize;
+
+/**  Updatesupplierargs. */
+export type UpdateSupplierArgs_Deserialize = {
+	/**  Unique identifier. */
+	id: string,
+	/**  Code. */
+	code: string,
+	/**  Display name. */
+	name: string,
+	/**  Contact Person. */
+	contact_person?: string | null,
+	/**  Phone number. */
+	phone?: string | null,
+	/**  Email address. */
+	email?: string | null,
+	/**  Street address. */
+	address?: string | null,
+	/**  ID of the associated tax. */
+	tax_id?: string | null,
+	/**  Payment Terms. */
+	payment_terms?: string | null,
+	/**  Notes. */
+	notes?: string | null,
+	/**  Current status. */
+	status?: string | null,
+};
+
+/**  Updatesupplierargs. */
+export type UpdateSupplierArgs_Serialize = {
+	/**  Unique identifier. */
+	id: string,
+	/**  Code. */
+	code: string,
+	/**  Display name. */
+	name: string,
+	/**  Contact Person. */
+	contact_person: string | null,
+	/**  Phone number. */
+	phone: string | null,
+	/**  Email address. */
+	email: string | null,
+	/**  Street address. */
+	address: string | null,
+	/**  ID of the associated tax. */
+	tax_id: string | null,
+	/**  Payment Terms. */
+	payment_terms: string | null,
+	/**  Notes. */
+	notes: string | null,
+	/**  Current status. */
+	status: string | null,
+};
+
+/**  Arguments for upserting one statutory number series. */
+export type UpsertDocumentNumberSequenceArgs = {
+	/**  The owning legal entity. */
+	legalEntityId: string,
+	/**  The document kind this series numbers (e.g. `receipt`, `invoice`). */
+	documentKind: string,
+	/**  Statutory prefix, emitted verbatim before the number. */
+	prefix: string,
+	/**
+	 *  Reset policy: `never` | `daily` | `monthly` | `yearly` (the core
+	 *  parser validates the keyword).
+	 */
+	resetPeriod: string,
+	/**
+	 *  Zero-pad width for the issued ordinal (0 = no padding, negative
+	 *  refused by the core).
+	 */
+	padding: number,
 };
 
 /**  One key-value pair within a user's preferences. */

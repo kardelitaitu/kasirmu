@@ -16,6 +16,7 @@ pub use kasirmu_bridge::purchasing::{
 
 /// List suppliers resolved from a session token. ADR #7.
 #[tauri::command]
+#[specta::specta]
 pub async fn list_suppliers_scoped(
     session_token: String,
     state: State<'_, AppState>,
@@ -28,6 +29,7 @@ pub async fn list_suppliers_scoped(
 
 /// Get one supplier resolved from a session token. ADR #7.
 #[tauri::command]
+#[specta::specta]
 pub async fn get_supplier_scoped(
     session_token: String,
     id: String,
@@ -41,6 +43,7 @@ pub async fn get_supplier_scoped(
 
 /// Create a supplier resolved from a session token. ADR #7.
 #[tauri::command]
+#[specta::specta]
 pub async fn create_supplier_scoped(
     session_token: String,
     args: CreateSupplierArgs,
@@ -54,6 +57,7 @@ pub async fn create_supplier_scoped(
 
 /// Update a supplier resolved from a session token. ADR #7.
 #[tauri::command]
+#[specta::specta]
 pub async fn update_supplier_scoped(
     session_token: String,
     args: UpdateSupplierArgs,
@@ -67,6 +71,7 @@ pub async fn update_supplier_scoped(
 
 /// List purchase orders resolved from a session token. ADR #7.
 #[tauri::command]
+#[specta::specta]
 pub async fn list_purchase_orders_scoped(
     session_token: String,
     state: State<'_, AppState>,
@@ -79,6 +84,7 @@ pub async fn list_purchase_orders_scoped(
 
 /// Get one purchase order resolved from a session token. ADR #7.
 #[tauri::command]
+#[specta::specta]
 pub async fn get_purchase_order_scoped(
     session_token: String,
     id: String,
@@ -92,6 +98,7 @@ pub async fn get_purchase_order_scoped(
 
 /// Create a purchase order resolved from a session token. ADR #7.
 #[tauri::command]
+#[specta::specta]
 pub async fn create_purchase_order_scoped(
     session_token: String,
     args: CreatePurchaseOrderArgs,
@@ -105,6 +112,7 @@ pub async fn create_purchase_order_scoped(
 
 /// Update a purchase order's status resolved from a session token. ADR #7.
 #[tauri::command]
+#[specta::specta]
 pub async fn update_po_status_scoped(
     session_token: String,
     args: UpdatePoStatusArgs,
@@ -118,6 +126,7 @@ pub async fn update_po_status_scoped(
 
 /// Receive a purchase order resolved from a session token. ADR #7.
 #[tauri::command]
+#[specta::specta]
 pub async fn receive_purchase_order_scoped(
     session_token: String,
     id: String,
@@ -131,6 +140,7 @@ pub async fn receive_purchase_order_scoped(
 
 /// Receive a purchase order with per-line received/damaged quantities resolved from a session token. ADR #7.
 #[tauri::command]
+#[specta::specta]
 pub async fn receive_purchase_order_with_lines_scoped(
     session_token: String,
     id: String,

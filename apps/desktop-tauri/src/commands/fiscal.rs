@@ -25,6 +25,7 @@ pub use kasirmu_bridge::fiscal::UpsertDocumentNumberSequenceArgs;
 /// location-resource gate. `None` = the entity/kind pair is not configured,
 /// which is the honest "no statutory numbering" answer, not an error.
 #[tauri::command]
+#[specta::specta]
 pub async fn get_document_number_sequence_scoped(
     session_token: String,
     legal_entity_id: String,
@@ -50,6 +51,7 @@ pub async fn get_document_number_sequence_scoped(
 /// command covers both create and reconfiguration; the counter is NEVER
 /// reset by a reconfiguration (a statutory series must not gap).
 #[tauri::command]
+#[specta::specta]
 pub async fn upsert_document_number_sequence_scoped(
     session_token: String,
     args: UpsertDocumentNumberSequenceArgs,
@@ -70,6 +72,7 @@ pub async fn upsert_document_number_sequence_scoped(
 /// resets on reconfiguration, so what this reports is what the next
 /// statutory number continues from.
 #[tauri::command]
+#[specta::specta]
 pub async fn list_document_number_sequences_scoped(
     session_token: String,
     state: State<'_, AppState>,
@@ -85,6 +88,7 @@ pub async fn list_document_number_sequences_scoped(
 ///
 /// `settings:read` on the backend; ordered by document kind.
 #[tauri::command]
+#[specta::specta]
 pub async fn list_document_number_sequences_for_entity_scoped(
     session_token: String,
     legal_entity_id: String,
@@ -108,6 +112,7 @@ pub async fn list_document_number_sequences_for_entity_scoped(
 /// overview shows the full configuration surface; consumers filter by
 /// `is_active` per their own contract.
 #[tauri::command]
+#[specta::specta]
 pub async fn list_fiscal_schemes_scoped(
     session_token: String,
     state: State<'_, AppState>,
@@ -122,6 +127,7 @@ pub async fn list_fiscal_schemes_scoped(
 ///
 /// Gated by `sales:process`.
 #[tauri::command]
+#[specta::specta]
 pub async fn issue_tax_invoice_scoped(
     session_token: String,
     sale_id: String,
@@ -137,6 +143,7 @@ pub async fn issue_tax_invoice_scoped(
 ///
 /// Gated by `sales:view`.
 #[tauri::command]
+#[specta::specta]
 pub async fn get_sale_statutory_number_scoped(
     session_token: String,
     sale_id: String,

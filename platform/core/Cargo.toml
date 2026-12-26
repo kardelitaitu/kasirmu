@@ -31,6 +31,11 @@ sha2 = { workspace = true }
 hex = { workspace = true }
 # 2026-09-28 (ADR-61 / C26): the staff models moved in and `User::new`/`UserId::new` mint UUID v7 ids.
 uuid = { workspace = true }
+# 2026-12-26 (specta shim batch): LoginSession is the session field of the
+# staff_login / bootstrap_owner wire results, so it derives specta::Type for
+# the generated IPC bindings. Like serde, specta is a pure data-shape derive:
+# no IO, no toolkit, so the platform tier stays toolkit-free.
+specta = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }

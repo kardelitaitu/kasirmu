@@ -24,6 +24,7 @@ fn grants_json(keys: &[String]) -> Result<String, AppError> {
 
 /// List staff members. Caller identity is resolved from the session token.
 #[tauri::command]
+#[specta::specta]
 pub async fn list_staff_scoped(
     session_token: String,
     state: State<'_, AppState>,
@@ -36,6 +37,7 @@ pub async fn list_staff_scoped(
 
 /// Load a staff member full profile as the session user sees it (ADR #35
 #[tauri::command]
+#[specta::specta]
 pub async fn get_staff_profile_scoped(
     session_token: String,
     user_id: String,
@@ -49,6 +51,7 @@ pub async fn get_staff_profile_scoped(
 
 /// List roles. Caller identity is resolved from the session token.
 #[tauri::command]
+#[specta::specta]
 pub async fn list_roles_scoped(
     session_token: String,
     state: State<'_, AppState>,
@@ -61,6 +64,7 @@ pub async fn list_roles_scoped(
 
 /// List the registered permission keys.
 #[tauri::command]
+#[specta::specta]
 pub async fn list_permission_keys_scoped(
     session_token: String,
     state: State<'_, AppState>,
@@ -73,6 +77,7 @@ pub async fn list_permission_keys_scoped(
 
 /// Create a custom role: a named key-set row in the same vocabulary
 #[tauri::command]
+#[specta::specta]
 pub async fn create_role_scoped(
     session_token: String,
     args: CreateRoleArgs,
@@ -87,6 +92,7 @@ pub async fn create_role_scoped(
 
 /// Re-name, re-describe, or re-grant an authored role.
 #[tauri::command]
+#[specta::specta]
 pub async fn update_role_scoped(
     session_token: String,
     args: UpdateRoleArgs,
@@ -101,6 +107,7 @@ pub async fn update_role_scoped(
 
 /// Delete an authored role.
 #[tauri::command]
+#[specta::specta]
 pub async fn delete_role_scoped(
     id: String,
     session_token: String,
@@ -114,6 +121,7 @@ pub async fn delete_role_scoped(
 
 /// List the accounts that hold one role, org-wide.
 #[tauri::command]
+#[specta::specta]
 pub async fn list_role_holders_scoped(
     id: String,
     session_token: String,
@@ -127,6 +135,7 @@ pub async fn list_role_holders_scoped(
 
 /// Move a staff member to the trash (the soft delete, 90-day retention window).
 #[tauri::command]
+#[specta::specta]
 pub async fn delete_staff_scoped(
     id: String,
     session_token: String,
@@ -140,6 +149,7 @@ pub async fn delete_staff_scoped(
 
 /// Take a staff member back out of the trash.
 #[tauri::command]
+#[specta::specta]
 pub async fn restore_staff_scoped(
     id: String,
     session_token: String,
@@ -153,6 +163,7 @@ pub async fn restore_staff_scoped(
 
 /// The staff trash, newest first. Runs the 90-day purge sweep before listing.
 #[tauri::command]
+#[specta::specta]
 pub async fn list_staff_trash_scoped(
     session_token: String,
     state: State<'_, AppState>,
@@ -165,6 +176,7 @@ pub async fn list_staff_trash_scoped(
 
 /// Take a custom role back out of the trash.
 #[tauri::command]
+#[specta::specta]
 pub async fn restore_role_scoped(
     id: String,
     session_token: String,
@@ -178,6 +190,7 @@ pub async fn restore_role_scoped(
 
 /// The role trash, newest first. Runs the 90-day purge sweep before listing.
 #[tauri::command]
+#[specta::specta]
 pub async fn list_role_trash_scoped(
     session_token: String,
     state: State<'_, AppState>,
@@ -190,6 +203,7 @@ pub async fn list_role_trash_scoped(
 
 /// Create a staff member. Caller identity is resolved from the session token.
 #[tauri::command]
+#[specta::specta]
 pub async fn create_staff_scoped(
     session_token: String,
     args: CreateStaffScopedArgs,
@@ -203,6 +217,7 @@ pub async fn create_staff_scoped(
 
 /// Update a staff member. Caller identity is resolved from the session token.
 #[tauri::command]
+#[specta::specta]
 pub async fn update_staff_scoped(
     session_token: String,
     args: UpdateStaffScopedArgs,
@@ -216,6 +231,7 @@ pub async fn update_staff_scoped(
 
 /// Create the first owner user in a fresh installation.
 #[tauri::command]
+#[specta::specta]
 pub async fn bootstrap_owner(
     args: BootstrapOwnerArgs,
     state: State<'_, AppState>,

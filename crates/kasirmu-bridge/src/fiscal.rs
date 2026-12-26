@@ -31,7 +31,7 @@ use crate::ctx::BridgeCtx;
 use crate::error::BridgeError;
 
 /// Arguments for upserting one statutory number series.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct UpsertDocumentNumberSequenceArgs {
     /// The owning legal entity.

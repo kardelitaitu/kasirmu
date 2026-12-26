@@ -27,7 +27,7 @@ use crate::ctx::{BridgeCtx, map_gate_error};
 use crate::error::BridgeError;
 
 /// A received quantity for a single transfer line.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, specta::Type)]
 pub struct ReceivedLineInput {
     /// ID of the associated line.
     pub line_id: String,
@@ -35,7 +35,7 @@ pub struct ReceivedLineInput {
     pub received_qty: i64,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 /// Transferwithlines.
 pub struct TransferWithLines {
     /// Transfer.

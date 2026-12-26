@@ -8,7 +8,7 @@
 use serde::{Deserialize, Serialize};
 
 /// A single stock transfer between locations/terminals.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 pub struct StockTransfer {
     /// UUID primary key.
     pub id: String,
@@ -46,7 +46,7 @@ pub struct StockTransfer {
 }
 
 /// A line item in a stock transfer.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 pub struct StockTransferLine {
     /// UUID primary key.
     pub id: String,

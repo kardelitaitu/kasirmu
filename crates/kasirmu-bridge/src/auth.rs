@@ -73,7 +73,7 @@ pub(crate) fn now_unix_secs() -> Option<i64> {
 use crate::picker;
 
 /// Arguments for the `staff_login` command.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, specta::Type)]
 pub struct StaffLoginArgs {
     /// Staff username (case-sensitive).
     pub username: String,
@@ -88,7 +88,7 @@ pub struct StaffLoginArgs {
 }
 
 /// Result of a successful staff login.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 pub struct StaffLoginResult {
     /// Session info including user id, display name, and role.
     pub session: LoginSession,
@@ -102,7 +102,7 @@ pub struct StaffLoginResult {
 }
 
 /// Arguments for `create_session`.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, specta::Type)]
 pub struct CreateSessionArgs {
     /// The authenticated user ID (must match the picker ticket).
     pub user_id: String,
@@ -134,7 +134,7 @@ pub struct CreateSessionArgs {
 }
 
 /// Result of `create_session` — returns the opaque session token.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 pub struct CreateSessionResult {
     /// Opaque session token to be passed with every subsequent command.
     pub session_token: String,
@@ -143,7 +143,7 @@ pub struct CreateSessionResult {
 }
 
 /// Lightweight session context DTO for the frontend.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionContextDto {
     /// ID of the associated user.
@@ -167,7 +167,7 @@ pub struct SessionContextDto {
 }
 
 /// Result of `refresh_picker_ticket` — a fresh HMAC-signed ticket.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 pub struct RefreshPickerTicketResult {
     /// Fresh picker ticket valid for another 5 minutes.
     pub picker_ticket: String,

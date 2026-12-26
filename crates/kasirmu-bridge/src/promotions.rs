@@ -19,7 +19,7 @@ use kasirmu_core::{Promotion, PromotionApplication, Store};
 use crate::ctx::BridgeCtx;
 use crate::error::BridgeError;
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, specta::Type)]
 /// Createpromotionargs.
 pub struct CreatePromotionArgs {
     /// Display name.

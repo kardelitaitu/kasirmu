@@ -785,11 +785,11 @@ export const printSalesReceipt = (sessionToken: string, args: PrintSalesReceiptA
 
 /** Issue a formal statutory Tax Invoice for a sale in the store resolved from a session token. */
 export const issueTaxInvoiceScoped = (sessionToken: string, saleId: string): Promise<string> =>
-  loggedInvoke<string>('issue_tax_invoice_scoped', { sessionToken, saleId });
+  commands.issueTaxInvoiceScoped(sessionToken, saleId);
 
 /** Read the statutory document number stamped on a sale in the store resolved from a session token. */
 export const getSaleStatutoryNumberScoped = (sessionToken: string, saleId: string): Promise<string | null> =>
-  loggedInvoke<string | null>('get_sale_statutory_number_scoped', { sessionToken, saleId });
+  commands.getSaleStatutoryNumberScoped(sessionToken, saleId);
 
 /** Subscribe to receipt-printed events from the backend. Returns an unsubscribe function. */
 export const onReceiptPrinted = (handler: (lines: number) => void): Promise<UnlistenFn> =>

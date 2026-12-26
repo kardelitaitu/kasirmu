@@ -288,8 +288,35 @@ def render_fallback_info(shell: str, fb: dict[str, list[str]]) -> str:
 # anything besides the wrapper's own file and its contract test uses it.
 API_WRAPPER_RE = re.compile(
     r"export (?:const|async function|function) ([A-Za-z]\w*)"
-    r"[\s\S]{0,320}?loggedInvoke(?:<[^>]*>)?\(\s*[\"']([a-z0-9_]+)[\"']"
+    # Tempered so a match cannot bleed across the next export into a
+    # neighbouring wrapper's call (a loggedInvoke wrapper followed by a
+    # specta wrapper otherwise steals its command).
+    r"(?:(?!\bexport\b)[\s\S]){0,320}?loggedInvoke(?:<[^>]*>)?\(\s*[\"']([a-z0-9_]+)[\"']"
 )
+
+# The specta form of the same wrapper: the command literal lives in the
+# generated bindings, so the api file reads
+# `export const listStaffScoped = (t) => commands.listStaffScoped(t)`.
+# Without this arm every specta-migrated wrapper vanished from the
+# wrapper map, and the shell-blind leg's "this file proves it runs in
+# this shell" proof silently lost its evidence when the fiscal/auth/
+# staff batch migrated (2026-12-26): three shell_blind allowlist
+# entries went stale not because the calls became reachable-safe but
+# because the proving wrappers became invisible. The accessor is the
+# command name camelCased by the generator, so snake_case it back
+# (same conversion as UI_GENERATED_CALL_RE above).
+API_SPECTA_WRAPPER_RE = re.compile(
+    r"export (?:const|async function|function) ([A-Za-z]\w*)"
+    r"(?:(?!\bexport\b)[\s\S]){0,320}?\b(?:commands|desktopCommands|tabletCommands)"
+    r"\.([a-z][A-Za-z0-9]*)\s*\("
+)
+
+
+def api_wrappers(text: str) -> list:
+    """(wrapper, command) pairs an api file defines, both spellings."""
+    pairs = list(API_WRAPPER_RE.findall(text))
+    pairs += [(w, _camel_to_snake(c)) for w, c in API_SPECTA_WRAPPER_RE.findall(text)]
+    return pairs
 
 # A file that imports the `ui/src/api` tree at all, by any specifier that can reach it.
 #
@@ -383,7 +410,7 @@ def _reach_index(files: list[tuple[str, str]]) -> dict:
         # reference to them, not a definition.
         in_api_tree = path.startswith("ui/src/api")
         if in_api_tree or "/api/" in f"/{path}":
-            for w, c in API_WRAPPER_RE.findall(text):
+            for w, c in api_wrappers(text):
                 by_command.setdefault(c, set()).add(w)
                 # First definer wins, matching the `setdefault` the map replaced.
                 if in_api_tree and w not in definer_of:
@@ -2435,7 +2462,7 @@ def shell_blind_findings(
     wrapper_to_cmd = {}
     for path, text in files:
         if path.startswith("ui/src/api"):
-            for wrapper, cmd in API_WRAPPER_RE.findall(text):
+            for wrapper, cmd in api_wrappers(text):
                 wrapper_to_cmd.setdefault(wrapper, cmd)
 
     # MASKED CACHE. `_mask_imports(_strip_comments(text))` was recomputed for
@@ -4742,6 +4769,22 @@ def self_test() -> int:
     )
     case("case 24  an IMPORT of the wrapper is not a call to it (masking is load-bearing)",
          _blind_import_only == {})
+    # The proving wrapper in specta form: exportData delegates to the
+    # generated bindings, so no loggedInvoke literal names export_data
+    # in the api file. The leg must still see the proof (2026-12-26:
+    # without the specta arm, three real shell_blind entries went
+    # stale when their proving wrappers migrated).
+    _blind_specta_api_src = (
+        "import { commands } from './generated/tablet';\n"
+        "export const getBackupStatus = () => loggedInvoke('get_backup_status');\n"
+        "export const exportData = () => commands.exportData();\n"
+    )
+    _blind_specta_found = shell_blind_findings(
+        [(_blind_hook, _blind_shared), (_blind_api, _blind_specta_api_src)],
+        _blind_registered, _blind_gaps,
+    )
+    case("case 24  a specta-form proving wrapper still proves the shell",
+         "get_backup_status" in _blind_specta_found)
     _blind_real_tab = extract_handlers(REPO_ROOT / SHELLS["tablet"])
     _blind_real_gaps = {c for c in extract_ui_commands() if c not in _blind_real_tab}
     # The real-tree half of case 24, and the reason it does NOT pin a count. The count was 9

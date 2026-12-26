@@ -16,7 +16,7 @@ use kasirmu_core::db::profile::UserProfile;
 /// D5 / spec 0048 + ADR #47): scope mode, the per-dimension explicit-all
 /// flags and lists, and the resource axis. Legacy users without an
 /// assignment row resolve as global all/all organization.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 pub struct AssignmentDto {
     /// `"global"` or `"scoped"`.
     pub scope_mode: String,
@@ -41,7 +41,7 @@ pub struct AssignmentDto {
 /// never mean "all" — the `*_all` flags are the explicit marker, so `list`
 /// with no ids is a deny. A missing `scope_type` (or an empty string) is
 /// the org-wide default, keeping pre-ADR-47 callers unchanged.
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize, specta::Type)]
 #[serde(default)]
 pub struct AssignmentArgs {
     /// `"global"` or `"scoped"`.
@@ -62,7 +62,7 @@ pub struct AssignmentArgs {
 }
 
 /// Staff member as seen by the front-end (no pin_hash exposed).
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 pub struct StaffMemberDto {
     /// Unique identifier.
     pub id: String,
@@ -110,7 +110,7 @@ pub struct StaffMemberDto {
 /// D6 / spec 0049). All optional on the wire — creation-time mandatory-ness
 /// is enforced by `create_user_with_profile` with field-specific errors, and
 /// the form blocks submission before the command is ever called.
-#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize, specta::Type)]
 #[serde(default)]
 pub struct ProfileArgs {
     /// ISO date (`YYYY-MM-DD`), never in the future.
@@ -177,7 +177,7 @@ impl ProfileArgs {
 /// A staff profile as seen by the caller (ADR #35 D6): full sensitive
 /// values only when the explicit grants are held, national id always
 /// last-4 masked, reads audited by kasirmu-core.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 pub struct ProfileViewDto {
     /// Target user id.
     pub user_id: String,
@@ -265,7 +265,7 @@ impl From<kasirmu_core::db::profile::ProfileView> for ProfileViewDto {
 }
 
 /// Roledto.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 pub struct RoleDto {
     /// Unique identifier.
     pub id: String,
@@ -346,7 +346,7 @@ pub struct UpdateStaffArgs {
 ///
 /// Deliberately carries NO caller identity field — the caller is resolved
 /// from the session token by the command.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, specta::Type)]
 pub struct CreateStaffScopedArgs {
     /// Username.
     pub username: String,
@@ -369,7 +369,7 @@ pub struct CreateStaffScopedArgs {
 ///
 /// Deliberately carries NO caller identity field — the caller is resolved
 /// from the session token by the command.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, specta::Type)]
 pub struct UpdateStaffScopedArgs {
     /// Unique identifier.
     pub id: String,
@@ -398,7 +398,7 @@ pub struct UpdateStaffScopedArgs {
 }
 
 /// Create-role args. Deliberately carries no id; see [`create_role_scoped`](crate::staff::create_role_scoped).
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, specta::Type)]
 pub struct CreateRoleArgs {
     /// Display name, unique across roles.
     pub name: String,
@@ -413,7 +413,7 @@ pub struct CreateRoleArgs {
 /// Update-role args. The grant set replaces wholesale — a role edit is not
 /// partial, because a grant silently carried over from the previous set
 /// would be a privilege nobody asked for.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, specta::Type)]
 pub struct UpdateRoleArgs {
     /// The authored role to rewrite. Preset ids are refused core-side.
     pub id: String,
@@ -429,7 +429,7 @@ pub struct UpdateRoleArgs {
 
 /// One registered permission key: the vocabulary the authoring picker
 /// offers, read from the same registry enforcement consults.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 pub struct PermissionKeyDto {
     /// The key, e.g. 'sales:void'.
     pub key: String,
@@ -447,7 +447,7 @@ pub struct PermissionKeyDto {
 /// Mirrors `kasirmu_core::db::roles::RoleHolder`. The scope fields are `None`
 /// together when the account has no `assignments` row at all — a different
 /// fact from "scoped to nothing", which the surface has to render apart.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 pub struct RoleHolderDto {
     /// Account id.
     pub user_id: String,
@@ -500,7 +500,7 @@ impl From<kasirmu_core::db::roles::RoleHolder> for RoleHolderDto {
 }
 
 /// A capped page of holders plus the uncapped total.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 pub struct RoleHoldersDto {
     /// At most `cap` rows, in stable display order.
     pub holders: Vec<RoleHolderDto>,
@@ -513,7 +513,7 @@ pub struct RoleHoldersDto {
 }
 
 /// Bootstrapownerargs.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, specta::Type)]
 pub struct BootstrapOwnerArgs {
     /// Username for the first owner account.
     pub username: String,
@@ -525,7 +525,7 @@ pub struct BootstrapOwnerArgs {
 
 /// Result of a successful owner bootstrap — returns a login session
 /// so the front-end can auto-login immediately.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 pub struct BootstrapOwnerResult {
     /// LoginSession dto.
     pub session: kasirmu_core::auth::LoginSession,

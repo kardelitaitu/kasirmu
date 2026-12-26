@@ -226,11 +226,15 @@ function TopologyScreenContent({ initialBranchId, openCreateOnMount }: TopologyS
   // hits a transient error". That motivation is unchanged (and `tablet` registers
   // zero topology commands, so a probe would answer nothing on that shell at
   // all). The backend stays authoritative — each command re-checks.
-  const canSaveTopology = useMemo(() => {
+  // Named apart from the api wrapper canSaveTopology (the backend
+  // capability probe, deliberately not called here): the parity
+  // gate reads a same-named local as a call to that desktop-only
+  // door.
+  const canSaveTopologyLocally = useMemo(() => {
     if (!session) return false;
     return hasGrantedPermission(session.permissions, 'topology:write');
   }, [session]);
-  // ADR #46 §8: the same client-side rule as canSaveTopology, but for the
+  // ADR #46 §8: the same client-side rule as canSaveTopologyLocally, but for the
   // READ gate. The commands themselves check `audit:view` server-side; this
   // only decides whether to offer the button, so a user without the
   // permission is not shown a control that would fail on click.
@@ -710,7 +714,7 @@ function TopologyScreenContent({ initialBranchId, openCreateOnMount }: TopologyS
    *  card. Returns true on success so the card can close its inline form;
    *  false keeps the draft open for a retry. */
   const handleRenameBranch = useCallback(async (id: string, name: string): Promise<boolean> => {
-    if (!canSaveTopology) {
+    if (!canSaveTopologyLocally) {
       addToast({ message: l10n.getString('topology-rename-permission-error'), type: 'error' });
       return false;
     }
@@ -743,12 +747,12 @@ function TopologyScreenContent({ initialBranchId, openCreateOnMount }: TopologyS
       });
       return false;
     }
-  }, [stores, canSaveTopology, sessionToken, addToast, l10n]);
+  }, [stores, canSaveTopologyLocally, sessionToken, addToast, l10n]);
 
   /** Persist a workspace instance rename (the live row, not just the canvas
    *  label) from the editor's card. Same contract as handleRenameBranch. */
   const handleRenameWorkspace = useCallback(async (instanceId: string, name: string): Promise<boolean> => {
-    if (!canSaveTopology) {
+    if (!canSaveTopologyLocally) {
       addToast({ message: l10n.getString('topology-rename-permission-error'), type: 'error' });
       return false;
     }
@@ -773,7 +777,7 @@ function TopologyScreenContent({ initialBranchId, openCreateOnMount }: TopologyS
       });
       return false;
     }
-  }, [workspaceInstances, sessionToken, canSaveTopology, addToast, l10n]);
+  }, [workspaceInstances, sessionToken, canSaveTopologyLocally, addToast, l10n]);
 
   /**
    * Persist topology edits atomically (Critical #4 + #5):
@@ -879,7 +883,7 @@ function TopologyScreenContent({ initialBranchId, openCreateOnMount }: TopologyS
         allowLegacyApply={false}
         onSave={handleTopologySave}
         restoreSeed={restoreDraft}
-        canSave={canSaveTopology && !storesUnavailable && !instancesUnavailable && !topologyUnavailable}
+        canSave={canSaveTopologyLocally && !storesUnavailable && !instancesUnavailable && !topologyUnavailable}
         webAuthoringManaged={isWebManaged}
         onDirtyChange={handleEditorDirtyChange}
         onLoadError={handleTopologyLoadError}
@@ -1036,7 +1040,7 @@ function TopologyScreenContent({ initialBranchId, openCreateOnMount }: TopologyS
               historyCurrent && graph ? buildTopologyOverlay(historyCurrent, graph) : null,
             );
           }}
-          onRestore={canSaveTopology ? handleRestoreDraft : undefined}
+          onRestore={canSaveTopologyLocally ? handleRestoreDraft : undefined}
           restoringRevision={restoringRevision}
         />
       )}

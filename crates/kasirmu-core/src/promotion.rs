@@ -41,7 +41,7 @@ impl PromotionType {
 }
 
 /// A promotion rule.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 pub struct Promotion {
     /// Unique identifier (UUID v7).
     pub id: String,
@@ -78,7 +78,7 @@ pub struct Promotion {
 }
 
 /// Record of a promotion being applied to a sale.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 pub struct PromotionApplication {
     /// Unique identifier (UUID v7).
     pub id: String,

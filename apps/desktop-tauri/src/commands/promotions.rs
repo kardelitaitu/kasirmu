@@ -13,6 +13,7 @@ pub use kasirmu_bridge::promotions::CreatePromotionArgs;
 
 /// List promotions for the store resolved from a session token. ADR #7.
 #[tauri::command]
+#[specta::specta]
 pub async fn list_promotions_scoped(
     session_token: String,
     state: State<'_, AppState>,
@@ -25,6 +26,7 @@ pub async fn list_promotions_scoped(
 
 /// Get a promotion from the store resolved from a session token. ADR #7.
 #[tauri::command]
+#[specta::specta]
 pub async fn get_promotion_scoped(
     session_token: String,
     id: String,
@@ -38,6 +40,7 @@ pub async fn get_promotion_scoped(
 
 /// Create a promotion in the store resolved from a session token. ADR #7.
 #[tauri::command]
+#[specta::specta]
 pub async fn create_promotion_scoped(
     session_token: String,
     args: CreatePromotionArgs,
@@ -51,6 +54,7 @@ pub async fn create_promotion_scoped(
 
 /// Update a promotion in the store resolved from a session token. ADR #7.
 #[tauri::command]
+#[specta::specta]
 pub async fn update_promotion_scoped(
     session_token: String,
     promotion: Promotion,
@@ -64,6 +68,7 @@ pub async fn update_promotion_scoped(
 
 /// Delete a promotion in the store resolved from a session token. ADR #7.
 #[tauri::command]
+#[specta::specta]
 pub async fn delete_promotion_scoped(
     session_token: String,
     id: String,
@@ -77,6 +82,7 @@ pub async fn delete_promotion_scoped(
 
 /// Apply a promotion in the store resolved from a session token. ADR #7.
 #[tauri::command]
+#[specta::specta]
 pub async fn apply_promotion_scoped(
     session_token: String,
     sale_id: String,
@@ -96,6 +102,7 @@ pub async fn apply_promotion_scoped(
 
 /// Get sale promotions from the store resolved from a session token. ADR #7.
 #[tauri::command]
+#[specta::specta]
 pub async fn get_sale_promotions_scoped(
     session_token: String,
     sale_id: String,

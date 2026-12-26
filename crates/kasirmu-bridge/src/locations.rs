@@ -44,7 +44,7 @@ use crate::error::BridgeError;
 // ── DTOs ───────────────────────────────────────────────────────────
 
 /// JSON-safe representation of a location profile for the front-end.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 pub struct LocationProfileDto {
     /// Unique identifier.
     pub id: String,
@@ -101,7 +101,7 @@ pub fn to_location_dto(
 }
 
 /// Arguments for creating a location profile.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, specta::Type)]
 pub struct CreateLocationArgs {
     /// Unique identifier.
     pub id: String,
@@ -118,7 +118,7 @@ pub struct CreateLocationArgs {
 }
 
 /// Arguments for updating a location profile.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, specta::Type)]
 pub struct UpdateLocationArgs {
     /// Unique identifier.
     pub id: String,

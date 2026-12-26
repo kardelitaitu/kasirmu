@@ -11,6 +11,7 @@ pub use kasirmu_bridge::locations::{CreateLocationArgs, LocationProfileDto, Upda
 
 /// List all location profiles for the session's tenant (ADR #7).
 #[tauri::command]
+#[specta::specta]
 pub async fn list_locations_scoped(
     session_token: String,
     state: State<'_, AppState>,
@@ -23,6 +24,7 @@ pub async fn list_locations_scoped(
 
 /// Get a location profile by ID for the session's tenant (ADR #7).
 #[tauri::command]
+#[specta::specta]
 pub async fn get_location_profile_scoped(
     id: String,
     session_token: String,
@@ -36,6 +38,7 @@ pub async fn get_location_profile_scoped(
 
 /// Get the primary location for the session's tenant (ADR #7).
 #[tauri::command]
+#[specta::specta]
 pub async fn get_primary_location_scoped(
     session_token: String,
     state: State<'_, AppState>,
@@ -48,6 +51,7 @@ pub async fn get_primary_location_scoped(
 
 /// Create a location profile for the session's tenant (ADR #7).
 #[tauri::command]
+#[specta::specta]
 pub async fn create_location_profile_scoped(
     args: CreateLocationArgs,
     session_token: String,
@@ -61,6 +65,7 @@ pub async fn create_location_profile_scoped(
 
 /// Update a location profile for the session's tenant (ADR #7).
 #[tauri::command]
+#[specta::specta]
 pub async fn update_location_profile_scoped(
     args: UpdateLocationArgs,
     session_token: String,
@@ -74,6 +79,7 @@ pub async fn update_location_profile_scoped(
 
 /// Set a location as primary for the session's tenant (ADR #7).
 #[tauri::command]
+#[specta::specta]
 pub async fn set_primary_location_scoped(
     id: String,
     session_token: String,
@@ -87,6 +93,7 @@ pub async fn set_primary_location_scoped(
 
 /// Delete a location profile for the session's tenant (ADR #7).
 #[tauri::command]
+#[specta::specta]
 pub async fn delete_location_profile_scoped(
     id: String,
     session_token: String,
@@ -100,6 +107,7 @@ pub async fn delete_location_profile_scoped(
 
 /// Read one location's KDS ticket prefix for the session's tenant.
 #[tauri::command]
+#[specta::specta]
 pub async fn get_location_ticket_prefix_scoped(
     id: String,
     session_token: String,
@@ -113,6 +121,7 @@ pub async fn get_location_ticket_prefix_scoped(
 
 /// Set (or clear) one location's KDS ticket prefix.
 #[tauri::command]
+#[specta::specta]
 pub async fn set_location_ticket_prefix_scoped(
     id: String,
     prefix: String,

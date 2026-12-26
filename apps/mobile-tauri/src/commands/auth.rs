@@ -17,6 +17,7 @@ pub use kasirmu_bridge::auth::{
 
 /// Check a username before the PIN step (STAFF-06).
 #[tauri::command]
+#[specta::specta]
 pub async fn staff_check_username(
     args: CheckUsernameArgs,
     state: State<'_, AppState>,
@@ -29,6 +30,7 @@ pub async fn staff_check_username(
 
 /// Authenticate a staff member by username and PIN.
 #[tauri::command]
+#[specta::specta]
 pub async fn staff_login(
     args: StaffLoginArgs,
     state: State<'_, AppState>,
@@ -41,6 +43,7 @@ pub async fn staff_login(
 
 /// Create a new session and return an opaque session token.
 #[tauri::command]
+#[specta::specta]
 pub async fn create_session(
     args: CreateSessionArgs,
     state: State<'_, AppState>,
@@ -53,6 +56,7 @@ pub async fn create_session(
 
 /// Enumerate the Organizations (legal entities) this device knows about.
 #[tauri::command]
+#[specta::specta]
 pub async fn list_organizations(
     state: State<'_, AppState>,
 ) -> Result<Vec<OrganizationSummary>, AppError> {
@@ -64,6 +68,7 @@ pub async fn list_organizations(
 
 /// Switch the active Organization (legal entity) for an authenticated session.
 #[tauri::command]
+#[specta::specta]
 pub async fn switch_organization(
     session_token: String,
     org_id: String,
@@ -78,6 +83,7 @@ pub async fn switch_organization(
 
 /// Begin an operator impersonation session for support.
 #[tauri::command]
+#[specta::specta]
 pub async fn impersonate_user_scoped(
     session_token: String,
     target_user_id: String,
@@ -91,6 +97,7 @@ pub async fn impersonate_user_scoped(
 
 /// Check whether any staff accounts exist in the database.
 #[tauri::command]
+#[specta::specta]
 pub async fn has_users(state: State<'_, AppState>) -> Result<HasUsersResult, AppError> {
     let ctx = state.bridge_ctx();
     kasirmu_bridge::auth::has_users(&ctx)
@@ -100,6 +107,7 @@ pub async fn has_users(state: State<'_, AppState>) -> Result<HasUsersResult, App
 
 /// Destroy an active session, invalidating the token.
 #[tauri::command]
+#[specta::specta]
 pub async fn destroy_session(
     state: State<'_, AppState>,
     session_token: String,
@@ -112,6 +120,7 @@ pub async fn destroy_session(
 
 /// Refresh the current session's TTL so long-lived screens (analytics,
 #[tauri::command]
+#[specta::specta]
 pub async fn session_keepalive(
     state: State<'_, AppState>,
     session_token: String,
@@ -122,6 +131,7 @@ pub async fn session_keepalive(
 
 /// Verify the current session user's PIN.
 #[tauri::command]
+#[specta::specta]
 pub async fn verify_pin(
     state: State<'_, AppState>,
     session_token: String,
@@ -135,6 +145,7 @@ pub async fn verify_pin(
 
 /// Mint a fresh picker ticket for a caller who already holds a valid session token.
 #[tauri::command]
+#[specta::specta]
 pub async fn refresh_picker_ticket(
     session_token: String,
     state: State<'_, AppState>,

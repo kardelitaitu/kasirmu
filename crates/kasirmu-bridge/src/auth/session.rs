@@ -39,14 +39,14 @@ use super::{
 pub const IMPERSONATION_SESSION_TTL_SECONDS: i64 = 1800;
 
 /// Arguments for the staff_check_username command.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, specta::Type)]
 pub struct CheckUsernameArgs {
     /// Staff username to look up.
     pub username: String,
 }
 
 /// Result of a username existence check.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 pub struct CheckUsernameResult {
     /// Always true. The pre-check never reveals whether the account
     /// exists or is active (STAFF-06); the real state is written to the
@@ -55,7 +55,7 @@ pub struct CheckUsernameResult {
 }
 
 /// Summary of an Organization (legal entity) available on this device.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct OrganizationSummary {
     /// Legal entity id (the legal_entities.id a session can be scoped to).
@@ -65,14 +65,14 @@ pub struct OrganizationSummary {
 }
 
 /// Result of the has_users check.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 pub struct HasUsersResult {
     /// Whether at least one user account exists in the database.
     pub has_users: bool,
 }
 
 /// Result of session_keepalive — the refreshed expiry timestamp.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 pub struct SessionKeepaliveResult {
     /// Refreshed unix expiry (seconds). None when sessions have no
     /// TTL (development mode) — the frontend can stop pinging then.

@@ -30,7 +30,7 @@ use rusqlite::params;
 use serde::Serialize;
 
 /// A legal entity's fiscal-configuration scheme (one of several per entity).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct FiscalScheme {
     /// Primary key.
@@ -52,7 +52,7 @@ pub struct FiscalScheme {
 }
 
 /// A statutory document-number series: prefix + counter + reset policy.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct DocumentNumberSequence {
     /// Primary key.
