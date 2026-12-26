@@ -395,7 +395,13 @@ const ORIENTATION_MATCHERS: ReadonlyArray<[string, () => boolean]> = [
   ['(orientation: portrait)', () => window.innerHeight >= window.innerWidth],
 ];
 
-if (typeof window !== 'undefined' && !window.matchMedia) {
+// jsdom now ships its own matchMedia, which answers orientation from
+// its default 1024x768 viewport and ignores a test staging portrait
+// via innerWidth/innerHeight — so the stub must wrap it, not only
+// fill its absence. Non-orientation queries delegate to the native
+// implementation when there is one.
+if (typeof window !== 'undefined') {
+  const nativeMatchMedia = window.matchMedia?.bind(window);
   // jsdom ships no MediaQueryList either, so the stub has to be one: callers
   // may feature-detect it, and EventTarget supplies the listener plumbing while
   // keeping `dispatchEvent` returning a boolean.
@@ -423,8 +429,16 @@ if (typeof window !== 'undefined' && !window.matchMedia) {
   }
 
   window.MediaQueryList = MockMediaQueryList as unknown as typeof MediaQueryList;
-  window.matchMedia = (query: string) =>
-    new MockMediaQueryList(query) as unknown as MediaQueryList;
+  window.matchMedia = (query: string) => {
+    const normalized = query.trim().toLowerCase();
+    if (
+      nativeMatchMedia &&
+      !ORIENTATION_MATCHERS.some(([q]) => q === normalized)
+    ) {
+      return nativeMatchMedia(query);
+    }
+    return new MockMediaQueryList(query) as unknown as MediaQueryList;
+  };
 }
 
 // ResizeObserver is not implemented/simulated in jsdom; stub it so virtualised grids render.
