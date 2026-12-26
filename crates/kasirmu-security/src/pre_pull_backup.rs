@@ -160,7 +160,8 @@ pub fn prune_pre_pull_backups(
 /// Two families are swept, because a till's data directory holds both:
 ///
 /// 1. this store's own family, `store-<id>.sync-pull-*.backup.db`, capped
-///    at [`PRE_PULL_BACKUPS_KEPT`] copies and scoped by the store's file
+///    at `PRE_PULL_BACKUPS_KEPT` copies (a private const: the retention
+///    budget is policy, not API) and scoped by the store's file
 ///    stem — so a pull for one store can never rotate away another store's
 ///    retained recovery point, which is why the name carries the identity;
 /// 2. the LEGACY family, `<main-db-stem>.sync-pull-*.backup.db`, which
