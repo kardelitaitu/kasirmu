@@ -5377,3 +5377,43 @@ The lesson is the one round 51 recorded in a different form: a green case proves
 
 UI typecheck at the standing 26 production errors (one round-trip: the suite first keyed its cases on a made-up 'overview' workspace view, which is not a member of `WorkspaceView = 'retail' | 'restaurant'` and moved the count to 27); ESLint exit 0. Commits: 3f69e53f2, e21fb4459 (the suite and its view-key fix), e932e0350 (the five spy repairs). Nothing pushed.
 
+## Round 89 — AppLayout: the sidebar overlay, the accordion and the Escape race
+
+| Metric | Before | After |
+| --- | --- | --- |
+| statements | 50/66 = 75.76% | 66/66 = 100% |
+| functions | 15/23 = 65.22% | 23/23 = 100% |
+| branches | 48/72 = 66.67% | 70/72 = 97.22% |
+| cases | 0 own | 19 |
+
+Basis: the four suites that mount the shell (AppShell, AppShellFeatureGateRoute, a11y/ShellLayout, groupBySection), before, and the same four plus the new suite after.
+
+### Why this file was the right next target
+
+Every desktop screen renders inside AppLayout, but the AppShell suites are about ROUTES: they assert which screen appears for a route and never touch the chrome. Measured, that left the whole interactive shell dark: the sidebar collapse button, the scrim, the section accordion, the stock-alert bell's navigation and the Escape handler.
+
+The Escape handler is the interesting one. It sits on `document` in the CAPTURE phase specifically so it reaches the overlay before AppShell's bubble-phase workspace handler, and the long comment above it records the bug that ordering fixes (Escape used to exit the workspace and unmount the overlay instead of closing it). None of that ordering was pinned by a test, so a future move to the bubble phase would have reverted the bug silently. The new case asserts both halves: the overlay closes AND the event comes back `defaultPrevented`, which is what stops the workspace handler from also acting.
+
+### What the nineteen cases pin
+
+Collapse state: a persisted collapse is honoured at mount; the sidebar button writes the new value; the scrim click dismisses; a collapsed sidebar installs no Escape listener at all, so the key travels on to the workspace handler untouched.
+
+Escape ownership: an open overlay closes and consumes the key; an `aria-modal` dialog above it keeps the key; the emergency chord (Cmd/Ctrl+Shift+Escape) is deliberately not claimed; a key another listener already handled stays handled.
+
+`isSidebarOverlayPresented`: no scrim, an unpainted scrim, and a painted scrim each answer correctly — this is the helper the CSS cascade and the JS agree through.
+
+Accordion: opening one section closes the other, the choice persists, a saved section restores at mount, the legacy multi-section key is migrated away, and a storage that throws on read does not take the sidebar down with it.
+
+Chrome: the top bar is hidden on admin routes only, the stock-alert bell routes to products and disappears without a session, the document title follows the brand with the `kasir.mu` fallback, the sidebar shows the logo image when the brand has one, and the active nav item carries `aria-current="page"`.
+
+### Harness lessons
+
+1. A bare `vi.mock('@/contexts/BrandContext', ...)` factory fails EVERY case in the file: the shared render helper's provider stack imports `BrandProvider` from that module. The mock has to be partial — `importOriginal()` spread, then `useBrand` replaced.
+2. Both the aside collapse button and the topbar toggle carry the same accessible name, so `getByLabelText('Collapse sidebar')` matches two elements. Addressed by class (`.sidebar-collapse-btn`, `.sidebar-toggle`) with a comment saying the ambiguity is production's, not the test's.
+3. A `document.dispatchEvent` whose handler sets React state must be wrapped in `act()`. Dispatched raw, the state update stays queued and the assertion reads the pre-dispatch DOM — the case failed with the sidebar still expanded even though the handler had run.
+4. The section header's text equals the nav item's label ('Settings'), so a role query is ambiguous; the nav row is addressed through `.app-nav-item`.
+5. `typeof import('...')` inside a mock factory is banned by `consistent-type-imports` (a warning, but the suite should not add one); an explicit type literal for the one export the provider stack needs is the fix.
+
+### Verification
+
+19/19 cases green; union with the three pre-existing suites green. UI typecheck at the standing 26 production errors, none from the new file; ESLint exit 0. Commit 8a7562f48. Nothing pushed.
