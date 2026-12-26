@@ -1412,3 +1412,158 @@ fn s27b_install_with_builder_failure_and_worker_panic_are_unavailable() {
     );
     assert_eq!(log, vec!["require-confidential".to_owned()]);
 }
+
+// ── Slice 28e: key-name pinning + worker cancellation ──────────────
+//
+// The remaining uncovered lines in security.rs are the platform
+// wrappers themselves (`default_keyring`, the two session-free doors,
+// `install_at_rest_key`): each is a one-line delegation to a seam the
+// slices above drive with fakes, and running the real one from a
+// test would reach the operator's keychain (which blocks in an
+// unsigned macOS test binary) or write process-global OnceLock
+// slots. What a test CAN still pin is that the seam logic addresses
+// the right key and survives its caller going away.
+
+/// A keyring that records every (operation, name) it is asked for,
+/// so a door reading or rotating the wrong entry is visible — the
+/// scripted fakes above ignore the name entirely.
+struct RecordingKeyring {
+    calls: std::sync::Mutex<Vec<String>>,
+}
+
+impl RecordingKeyring {
+    fn new() -> Self {
+        Self {
+            calls: std::sync::Mutex::new(Vec::new()),
+        }
+    }
+
+    fn record(&self, op: &str, name: &str) {
+        self.calls.lock().unwrap().push(format!("{op}:{name}"));
+    }
+}
+
+impl Keyring for RecordingKeyring {
+    fn get_secret(&self, name: &str) -> Result<Option<String>, kasirmu_security::SecurityError> {
+        self.record("secret", name);
+        Ok(Some("fake-key".into()))
+    }
+
+    fn set_secret(&self, name: &str, _value: &str) -> Result<(), kasirmu_security::SecurityError> {
+        self.record("set", name);
+        Ok(())
+    }
+
+    fn delete_secret(&self, name: &str) -> Result<bool, kasirmu_security::SecurityError> {
+        self.record("delete", name);
+        Ok(false)
+    }
+
+    fn key_created_at(
+        &self,
+        name: &str,
+    ) -> Result<Option<String>, kasirmu_security::SecurityError> {
+        self.record("created", name);
+        Ok(None)
+    }
+
+    fn rotate_key(
+        &self,
+        name: &str,
+    ) -> Result<kasirmu_security::RotationInfo, kasirmu_security::SecurityError> {
+        self.record("rotate", name);
+        Ok(kasirmu_security::RotationInfo {
+            key_name: name.to_owned(),
+            created_at: "2026-07-31T00:00:00+00:00".into(),
+            key_bytes: 32,
+        })
+    }
+}
+
+#[test]
+fn s28e_status_and_rotate_address_the_encryption_key_by_name() {
+    // Status reads the timestamp then the secret, both under the
+    // encryption key's own name — never a `-prev` archive or another
+    // entry whose presence would fabricate a has_key/age pair.
+    let keyring = RecordingKeyring::new();
+    let status = key_rotation_status(&keyring).unwrap();
+    assert!(status.has_key);
+    assert!(status.created_at.is_none());
+    assert_eq!(
+        keyring.calls.lock().unwrap().clone(),
+        vec![
+            format!("created:{ENCRYPTION_KEY_NAME}"),
+            format!("secret:{ENCRYPTION_KEY_NAME}"),
+        ],
+        "status must read the encryption key entry, timestamp first"
+    );
+
+    // Rotation turns that same entry, and only it.
+    let info = rotate_key(&keyring).unwrap();
+    assert_eq!(info.key_name, ENCRYPTION_KEY_NAME);
+    assert_eq!(
+        keyring.calls.lock().unwrap().last().map(String::as_str),
+        Some(format!("rotate:{ENCRYPTION_KEY_NAME}").as_str()),
+        "rotation must address the encryption key entry"
+    );
+}
+
+#[tokio::test]
+async fn s28e_with_keyring_cancellation_lets_the_worker_finish_quietly() {
+    // The command may be cancelled while the keyring operation is
+    // still running: dropping the awaiting side must neither wedge
+    // the worker nor poison the pipeline for the next call.
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let started = Arc::new(AtomicBool::new(false));
+    let finished = Arc::new(AtomicBool::new(false));
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    let started_in_op = Arc::clone(&started);
+    let finished_in_op = Arc::clone(&finished);
+    let task = tokio::spawn(with_keyring(
+        || Ok(Box::new(kasirmu_security::InMemoryKeyring::new()) as Box<dyn Keyring>),
+        move |_keyring| {
+            started_in_op.store(true, Ordering::SeqCst);
+            // Park until the test has cancelled the awaiting side.
+            let _ = release_rx.recv();
+            finished_in_op.store(true, Ordering::SeqCst);
+            Ok::<(), BridgeError>(())
+        },
+    ));
+
+    for _ in 0..200 {
+        if started.load(Ordering::SeqCst) {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert!(started.load(Ordering::SeqCst), "the worker must start");
+
+    task.abort();
+    assert!(
+        task.await.is_err(),
+        "the cancelled command reports cancellation, not a result"
+    );
+    release_tx.send(()).unwrap();
+
+    for _ in 0..200 {
+        if finished.load(Ordering::SeqCst) {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert!(
+        finished.load(Ordering::SeqCst),
+        "the orphaned worker still runs its operation to completion"
+    );
+
+    // The pipeline itself is unwedged: a fresh call answers normally.
+    let status = with_keyring(
+        || Ok(Box::new(kasirmu_security::InMemoryKeyring::new()) as Box<dyn Keyring>),
+        key_rotation_status,
+    )
+    .await
+    .expect("a later keyring call still runs after a cancellation");
+    assert!(!status.has_key);
+}
