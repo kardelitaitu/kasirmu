@@ -3051,3 +3051,23 @@ releases the write. Measured: :420 col 4 hits 3, col 27 returns 1.
   nothing at all happens until the fade's timer fires.
 - getByText('Add Customer') matches both the header button and the modal title; the
   suite's getByText + findByPlaceholderText(/jane smith/i) idiom is the reliable opener.
+
+### Measurement caveat confirmed this round (V8 provider)
+
+The round-47 ranking put VoidOrdersScreen.tsx at 80.82% (118/146 statements, 28 dark),
+and the per-file run reproduced it exactly. But the list is misleading: statement
+L153 col 6 — the setSales(asArray(items)) line — reports 0 hits while the await above it
+reports 23 and the finally below it reports 22, in a suite whose "renders orders in the
+list" case PASSES and asserts the rendered rows. A statement cannot be skipped between a
+covered await and a covered finally on the success path.
+
+Root cause is the provider, not the screen: ui/vite.config.ts:246 sets provider 'v8', and
+ast-v8-to-istanbul maps V8's byte ranges back onto statements. Inside a try/finally the
+range can be attributed to the enclosing block, leaving an inner statement at zero.
+
+Consequence for this campaign: a V8 zero is a LEAD, not a finding. Before writing a case
+for a dark statement, corroborate it with (a) a smallest-covering-statement check and
+(b) a behavioural check — does an existing passing case already prove the line ran? If it
+does, the number is an artefact and the honest move is to leave it, not to manufacture a
+case that "fixes" a line that was never dark. Round 46 met the mirror image of this (an
+outer wrapper at 0 while its body was covered); this is the inner form.
