@@ -235,6 +235,9 @@ interface DragViewport {
   canvasHeight: number;
 }
 
+const gatedAutoPanAxis = (delta: number, moveDelta: number): number =>
+  delta !== 0 && Math.sign(delta) !== Math.sign(moveDelta) ? 0 : delta;
+
 /** Direction gate for edge auto-pan: only pan toward the edge the pointer is
  *  pushing against. A drag drifting AWAY from the edge (or holding still)
  *  must not scroll — proximity alone would pan while dragging toward the
@@ -251,9 +254,6 @@ const gatedAutoPanDelta = (
     dy: gatedAutoPanAxis(autoPan.dy, clientY - lastPosition.y),
   };
 };
-
-const gatedAutoPanAxis = (delta: number, moveDelta: number): number =>
-  delta !== 0 && Math.sign(delta) !== Math.sign(moveDelta) ? 0 : delta;
 
 const dragRectOrigin = (rect: DOMRect | undefined): { rectLeft: number; rectTop: number } => ({
   rectLeft: rect?.left ?? 0,

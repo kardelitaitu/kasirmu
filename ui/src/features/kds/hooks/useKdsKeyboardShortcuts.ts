@@ -79,34 +79,6 @@ const selectOrderByNumberKey = (event: KeyboardEvent, context: KdsShortcutContex
   return true;
 };
 
-const dispatchShortcutKey = (event: KeyboardEvent, context: KdsShortcutContext): void => {
-  const moveForward = () => {
-    event.preventDefault();
-    moveSelectionForward(context);
-  };
-  const moveBackward = () => {
-    event.preventDefault();
-    moveSelectionBackward(context);
-  };
-  const actions: Record<string, () => void> = {
-    ArrowDown: moveForward,
-    ArrowRight: moveForward,
-    PageDown: moveForward,
-    ArrowUp: moveBackward,
-    ArrowLeft: moveBackward,
-    PageUp: moveBackward,
-    Escape: () => context.setSelectedOrderId(null),
-  };
-  const action = actions[event.key];
-  if (action) {
-    action();
-    return;
-  }
-  if (isAdvanceKey(event.key) && context.selectedOrderId) {
-    advanceSelectedOrder(event, context);
-  }
-};
-
 const moveSelectionForward = (context: KdsShortcutContext): void => {
   context.setSelectedOrderId((prev) => {
     const currentIndex = prev ? context.filteredOrders.findIndex((order) => order.id === prev) : -1;
@@ -148,6 +120,34 @@ const advanceSelectedOrder = (event: KeyboardEvent, context: KdsShortcutContext)
   const selected = context.filteredOrders.find((order) => order.id === context.selectedOrderId);
   if (selected) {
     context.advanceStatus(selected);
+  }
+};
+
+const dispatchShortcutKey = (event: KeyboardEvent, context: KdsShortcutContext): void => {
+  const moveForward = () => {
+    event.preventDefault();
+    moveSelectionForward(context);
+  };
+  const moveBackward = () => {
+    event.preventDefault();
+    moveSelectionBackward(context);
+  };
+  const actions: Record<string, () => void> = {
+    ArrowDown: moveForward,
+    ArrowRight: moveForward,
+    PageDown: moveForward,
+    ArrowUp: moveBackward,
+    ArrowLeft: moveBackward,
+    PageUp: moveBackward,
+    Escape: () => context.setSelectedOrderId(null),
+  };
+  const action = actions[event.key];
+  if (action) {
+    action();
+    return;
+  }
+  if (isAdvanceKey(event.key) && context.selectedOrderId) {
+    advanceSelectedOrder(event, context);
   }
 };
 

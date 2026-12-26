@@ -424,6 +424,24 @@ const TopologyDeleteBranchControl = (props: TopologyBranchToolbarProps) => {
   );
 };
 
+const TopologyToolbarActions = (props: TopologyBranchToolbarProps) => {
+  const { l10n } = useLocalization();
+  return (
+    <>
+      {props.stores.length >= 2 && props.selectedBranchId ? (
+        <Button variant="secondary" onClick={props.onOpenCompare} disabled={props.compareOpen}>
+          {l10n.getString('topology-compare-open')}
+        </Button>
+      ) : null}
+      {props.canViewTopologyHistory && props.selectedBranchId ? (
+        <Button variant="secondary" disabled={props.historyOpen} onClick={props.onOpenHistory}>
+          {l10n.getString('topology-history-open')}
+        </Button>
+      ) : null}
+    </>
+  );
+};
+
 const TopologyBranchToolbar = (props: TopologyBranchToolbarProps) => {
   const { l10n } = useLocalization();
   const locale = topologyLocale(useContext(LocaleContext));
@@ -452,24 +470,6 @@ const TopologyBranchToolbar = (props: TopologyBranchToolbarProps) => {
   );
 };
 
-const TopologyToolbarActions = (props: TopologyBranchToolbarProps) => {
-  const { l10n } = useLocalization();
-  return (
-    <>
-      {props.stores.length >= 2 && props.selectedBranchId ? (
-        <Button variant="secondary" onClick={props.onOpenCompare} disabled={props.compareOpen}>
-          {l10n.getString('topology-compare-open')}
-        </Button>
-      ) : null}
-      {props.canViewTopologyHistory && props.selectedBranchId ? (
-        <Button variant="secondary" disabled={props.historyOpen} onClick={props.onOpenHistory}>
-          {l10n.getString('topology-history-open')}
-        </Button>
-      ) : null}
-    </>
-  );
-};
-
 interface TopologyComparePanelProps {
   open: boolean;
   focus: boolean;
@@ -483,33 +483,20 @@ interface TopologyComparePanelProps {
   onSelectOtherBranch: (branchId: string) => void;
 }
 
-const isIdenticalComparison = (compareResult: BranchTopologyComparison): boolean =>
-  compareResult.onlyInCurrent.length === 0 &&
-  compareResult.onlyInOther.length === 0 &&
-  compareResult.differing.length === 0;
-
-const TopologyCompareSummary = (props: TopologyComparePanelProps) => {
-  const { l10n } = useLocalization();
-  const { compareResult } = props;
-  if (props.compareLoading) {
-    return <p>{l10n.getString('topology-compare-loading')}</p>;
-  }
-  if (!compareResult) return null;
-  if (isIdenticalComparison(compareResult)) {
-    return <p>{l10n.getString('topology-compare-none')}</p>;
-  }
-  return <TopologyCompareSummaryRows {...props} compareResult={compareResult} />;
-};
+const compareOtherBranchName = (
+  stores: LocationProfile[],
+  compareOtherBranchId: string | null,
+): string =>
+  stores.find((store) => store.id === compareOtherBranchId)?.name ??
+  compareOtherBranchId ??
+  '';
 
 const TopologyCompareSummaryRows = (
   props: TopologyComparePanelProps & { compareResult: BranchTopologyComparison },
 ) => {
   const { l10n } = useLocalization();
   const { compareResult } = props;
-  const otherBranchName =
-    props.stores.find((store) => store.id === props.compareOtherBranchId)?.name ??
-    props.compareOtherBranchId ??
-    '';
+  const otherBranchName = compareOtherBranchName(props.stores, props.compareOtherBranchId);
   return (
     <div className="topology-compare-summary">
       <p>
@@ -534,6 +521,24 @@ const TopologyCompareSummaryRows = (
       ) : null}
     </div>
   );
+};
+
+const isIdenticalComparison = (compareResult: BranchTopologyComparison): boolean =>
+  compareResult.onlyInCurrent.length === 0 &&
+  compareResult.onlyInOther.length === 0 &&
+  compareResult.differing.length === 0;
+
+const TopologyCompareSummary = (props: TopologyComparePanelProps) => {
+  const { l10n } = useLocalization();
+  const { compareResult } = props;
+  if (props.compareLoading) {
+    return <p>{l10n.getString('topology-compare-loading')}</p>;
+  }
+  if (!compareResult) return null;
+  if (isIdenticalComparison(compareResult)) {
+    return <p>{l10n.getString('topology-compare-none')}</p>;
+  }
+  return <TopologyCompareSummaryRows {...props} compareResult={compareResult} />;
 };
 
 /** Branch-to-branch comparison panel (round 154). Summarises how the

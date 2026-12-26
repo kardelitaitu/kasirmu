@@ -213,6 +213,7 @@ const RetailHeaderClock = ({ dateStr, timeStr, shiftDuration }: RetailHeaderCloc
   ) : null;
 
 /** Retail POS header — full variant with store info/shift/cashier/clock, or minimal variant with title + back button for sub-views. */
+// skipcq: JS-0067 -- ES module scope, not the global scope
 export default function RetailHeader({
   variant = 'full',
   storeSettings,

@@ -302,15 +302,6 @@ const KioskSuccessInstructions = ({ orderSuccess }: { orderSuccess: OrderSuccess
   </p>
 );
 
-const KioskSuccessView = ({ orderSuccess, countdown, onDone }: KioskSuccessViewProps) => {
-  const { l10n } = useLocalization();
-  return (
-    <div className="kiosk-success" role="region" aria-label={requiredLocalized(l10n, 'kiosk-order-success-title')}>
-      <KioskSuccessCard orderSuccess={orderSuccess} countdown={countdown} onDone={onDone} />
-    </div>
-  );
-};
-
 const KioskSuccessCard = ({ orderSuccess, countdown, onDone }: KioskSuccessViewProps) => {
   const { l10n } = useLocalization();
   const orderNumber = orderSuccess.receiptNumber || orderSuccess.saleId;
@@ -341,6 +332,15 @@ const KioskSuccessCard = ({ orderSuccess, countdown, onDone }: KioskSuccessViewP
           <Localized id="kiosk-done">Done</Localized>
         </button>
       </div>
+  );
+};
+
+const KioskSuccessView = ({ orderSuccess, countdown, onDone }: KioskSuccessViewProps) => {
+  const { l10n } = useLocalization();
+  return (
+    <div className="kiosk-success" role="region" aria-label={requiredLocalized(l10n, 'kiosk-order-success-title')}>
+      <KioskSuccessCard orderSuccess={orderSuccess} countdown={countdown} onDone={onDone} />
+    </div>
   );
 };
 
@@ -792,6 +792,7 @@ const KioskMainView = (props: KioskMainViewProps) => {
 };
 
 /** Self-service kiosk screen — customer-facing product browsing, item modifier customization, cart management, and real checkout / KDS dispatch with idle timeout reset. */
+// skipcq: JS-0067 -- ES module scope, not the global scope
 export default function KioskScreen() {
   const { l10n } = useLocalization();
   const { addToast } = useToast();
@@ -1019,6 +1020,8 @@ export default function KioskScreen() {
     resetIdle();
   };
 
+  const totalMinor = cart.reduce((s, c) => s + c.product.price.minor_units * c.qty, 0);
+
   const processOrder = async (method: 'counter' | 'qris') => {
     if (!claimKioskOrder(orderingRef, attemptRef, cart.length)) return;
     // Capture the session this order belongs to. Every step below re-checks it,
@@ -1059,8 +1062,6 @@ export default function KioskScreen() {
     }
   };
 
-  const totalMinor = cart.reduce((s, c) => s + c.product.price.minor_units * c.qty, 0);
-
   if (idle) {
     return <KioskAttractView onWake={resetIdle} />;
   }
@@ -1077,7 +1078,7 @@ export default function KioskScreen() {
         totalMinor={totalMinor}
         processingOrder={processingOrder}
         showQrisModal={showQrisModal}
-        onPayCounter={() => void processOrder('counter')}
+        onPayCounter={async () => { await processOrder('counter'); }}
         onPayQris={() => {
           // A QRIS prompt moves real money and its reference is what the
           // bank-notification matcher compares against
@@ -1096,9 +1097,9 @@ export default function KioskScreen() {
         }}
         onBack={() => setCheckout(false)}
         onCloseQris={() => setShowQrisModal(false)}
-        onQrisConfirmed={() => {
+        onQrisConfirmed={async () => {
           setShowQrisModal(false);
-          void processOrder('qris');
+          await processOrder('qris');
         }}
       />
     );

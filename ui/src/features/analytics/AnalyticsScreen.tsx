@@ -544,6 +544,7 @@ const AnalyticsMainStatus = ({ cacheMetrics, ...statusProps }: AnalyticsMainStat
 
 // ── Component ─────────────────────────────────────────────────────────
 
+// skipcq: JS-0067 -- ES module scope, not the global scope
 export default function AnalyticsScreen() {
   const { l10n } = useLocalization();
   const { currency } = useCurrency();
