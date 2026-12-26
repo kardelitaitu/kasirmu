@@ -121,7 +121,7 @@ pub mod cash_payout;
 /// Product category tree.
 pub mod category;
 /// Startup configuration validator — checks env vars before the app boots.
-pub mod config_validator;
+pub use foundation::config_validator;
 /// Cryptographic helpers — encrypt sensitive data at rest.
 pub mod crypto;
 /// Customer profiles and contact data.
@@ -152,7 +152,7 @@ pub mod inventory_transaction;
 /// kasir.mu package metadata reader (`.kasirpkg` bundles).
 pub mod kasirpkg;
 /// Kitchen Display System order pipeline.
-pub mod kds;
+pub use foundation::kds;
 /// Organization/Tenant legal business identity.
 pub mod legal_entity;
 /// Licence cache/store lane (SQLite half; pure+HTTP in kasirmu-license).
@@ -293,13 +293,13 @@ pub mod migrations;
 /// Money and currency primitives (re-exported from `foundation`).
 pub mod money;
 /// Offline queue — queued mutations for sync when connectivity returns.
-pub mod offline;
+pub use foundation::offline;
 /// Accounts Payable (Hutang) domain model — status machine and row shapes.
 pub mod payable;
 /// Payment processing and split-tender allocation.
 pub mod payment;
 /// Product popularity scoring (ADR #37) — pure decayed/smoothed blend.
-pub mod popularity;
+pub use foundation::popularity;
 /// Product catalog — SKU, price, type, metadata.
 pub mod product;
 /// Product bundles — sell multiple SKUs as one item.
@@ -313,7 +313,7 @@ pub mod promotion_engine;
 /// Purchase orders — order stock from suppliers.
 pub mod purchase_order;
 /// Sliding-window rate limiter for login PIN attempts.
-pub mod rate_limiter;
+pub use foundation::rate_limiter;
 /// Accounts Receivable (Piutang / Jual Tempo / Kasbon) domain model — status machine and row shapes.
 pub mod receivable;
 /// Product recipes — bill-of-materials for make-from-scratch items.
