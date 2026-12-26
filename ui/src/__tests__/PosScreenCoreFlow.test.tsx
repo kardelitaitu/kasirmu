@@ -5293,3 +5293,53 @@ describe('PosScreen — a paid tab that refuses to delete', () => {
     }, { timeout: 8000 });
   });
 });
+// tenderPresets (PosScreen.tsx:1883-1895) has three sources, highest first: the Cash
+// rail's own presets parameter, then localStorage['restaurant-tender-presets'], then
+// the currency ladder. The second one is what an external provisioner writes, and its
+// filter is Number.isFinite(n) && n > 0 -- STRICT on type, unlike the rail path:
+// cashTenderPresets (useLocalPaymentRails.ts:128-131) coerces a string entry with
+// Number(), this route does not. Measured, not assumed: the string '300' in the stored
+// list produces NO button while the number 100 produces one. That asymmetry is pinned
+// here so a future coercion is a deliberate change rather than a silent one.
+describe('PosScreen — provisioned tender presets', () => {
+  it('uses the provisioned denominations and drops the nonsense entries', async () => {
+    localStorage.setItem('restaurant-tender-presets', JSON.stringify([100, 0, -5, '300', 'junk']));
+    vi.mocked(productsApi.lookupByBarcodeScoped).mockImplementation((() => Promise.resolve({
+      sku: 'ITEM-001',
+      name: 'Test Item',
+      category: 'Test',
+      price: { minor_units: 700, currency: 'USD' },
+      barcode: 'BARCODE-001',
+      in_stock: true,
+      stock_qty: 100,
+      tax_rate_ids: [],
+      product_type: 'standard',
+      created_at: '',
+      price_updated_at: '',
+    })) as never);
+    const user = userEvent.setup();
+    await renderPosScreenWithShift();
+    await act(async () => { mockedBarcode.triggerScan('BARCODE-001'); });
+    await waitFor(() => {
+      expect(document.querySelectorAll('[data-testid="cart-panel-line-item"]').length).toBe(1);
+    });
+
+    await user.click(screen.getByRole('button', { name: /^charge the customer$/i }));
+    await screen.findByTestId('settle-button', {}, { timeout: 5000 });
+
+    // 300 is NOT in the USD default ladder, so its presence proves the provisioned
+    // list won. 100 is in both, so it proves nothing on its own.
+    expect(
+      screen.getByRole('button', { name: /tender 100\.00/i }),
+      'the provisioned number was not offered',
+    ).toBeTruthy();
+    expect(
+      screen.queryByRole('button', { name: /tender 300/i }),
+      'a STRING entry became a shortcut: this route filters on Number.isFinite, it does not coerce',
+    ).toBeNull();
+    expect(
+      screen.queryByRole('button', { name: /tender -?0\.00/i }),
+      'a zero or negative denomination became a shortcut',
+    ).toBeNull();
+  });
+});
