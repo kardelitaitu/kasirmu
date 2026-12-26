@@ -193,7 +193,7 @@ with the rest of the admin surface in `apps/license-server/main.go`.
 > **Step 5 has no admin equivalent, and that is deliberate.** The stored key is a bcrypt hash
 > (`verifyAPIKey`, `apps/license-server/api_key.go:51`) and the plaintext exists only in the
 > activation response at mint time, so nobody — including an admin — can re-emit a tenant's key.
-> Rotation runs through the tenant's recovery code (`rotateAPIKey`, `apps/license-server/activate.go:337`),
+> Rotation runs through the tenant's recovery code (`rotateAPIKey`, `apps/license-server/activate.go:361`),
 > is throttled to one rotation per tenant per 24 hours (`apiRotationLimiter`), and emails the owner
 > afterwards. A responder cannot shortcut this step; they can start it and confirm the notice.
 

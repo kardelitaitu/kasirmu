@@ -73,8 +73,8 @@ something it should have failed.**
      kinds.
      FINDING 2 — `check-unified-routes.mjs` was "three census guards, each printing 'the parser
      drifted'". The count is right and the shared string is not: the guards at
-     `process.exit` at `scripts/checks/check-unified-routes.mjs:341` and `:345` say "the parser drifted", while the third
-     at `:358` reports an empty `handle` block list in the Caddyfile with its own wording. Row
+     `process.exit` at `scripts/checks/check-unified-routes.mjs:656` and `:660` say "the parser drifted", while the third
+     at `:673` reports an empty `handle` block list in the Caddyfile with its own wording. Row
      now names which guard says what.
      FINDING 3 — the scoped-floor row gave one floor per script ("< 50 / < 150"). Coverage
      passes TWO floors per shell, a twin floor of 1 and a registered-command floor of 50

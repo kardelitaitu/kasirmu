@@ -2780,7 +2780,7 @@
    "path": "docs/guides/developer/api-reference.md",
    "class": "claims",
    "title": "API Reference — kasir.mu",
-   "lines": 1078,
+   "lines": 1084,
    "headings": [
     "API Reference — kasir.mu",
     "commands::analytics (7)",
@@ -2852,7 +2852,7 @@
     "Retired by a rename, with no unscoped twin (3 names)",
     "Defined but in no handler (3 names)"
    ],
-   "keywords": "active adr apps bindings both cancel card cart cashier check count create delete desktop device dinamis entity every export generate gift items jeda karyawan kategori key kuota langganan lanjutkan legal licence line lines lisensi listed local lokasi loyalitas marker module name number open opname order pajak pause payment pelanggan pembayaran pengguna penjualan print produk profile quota rate read receipt record registered resolved resume retur return row sale sales scoped sections session set sinkronisasi specta src status stock stok store struk summary surface table tablet tauri tenant token toko transfer update user variant workspace write",
+   "keywords": "active adr apps bindings both cancel card cart cashier check count create current delete desktop device dinamis entity every export generate gift jeda karyawan kategori key kuota langganan lanjutkan legal licence line lines lisensi listed local lokasi loyalitas marker module name number open opname order pajak pause payment pelanggan pembayaran pengguna penjualan print produk profile quota rate read receipt record registered resolved resume retur return row sale sales scoped sections session set sinkronisasi specta src status stock stok store struk summary surface table tablet tauri tenant token toko transfer update user variant workspace write",
    "audited": "2026-10-11"
   },
   {
@@ -2886,7 +2886,7 @@
     "- Rate limiter locks after 3 failed attempts",
     "- Session creates and workspace selection works"
    ],
-   "keywords": "active api appshell calls capabilities caps cashier check debug exists field file free gate gudang handlers hasusers instead karyawan kuota langganan loyalitas max maxlocations null overridden pengguna pos quota read returns row staff startup supports supportsqris toko true tsx users warehouse",
+   "keywords": "active api appshell calls capabilities caps cashier check debug exists field file free gate gudang handlers hasusers instead karyawan kuota langganan line loyalitas max maxlocations null pengguna pos quota read returns row specta staff startup supports supportsqris toko true tsx users warehouse",
    "audited": "2026-10-11"
   },
   {
@@ -3822,7 +3822,7 @@
    "path": "docs/operations/agent-gates.md",
    "class": "claims",
    "title": "Agent Ops Handbook",
-   "lines": 3582,
+   "lines": 3583,
    "headings": [
     "Agent Ops Handbook",
     "Which section to read when a gate surprises you",
@@ -4176,7 +4176,7 @@
    "path": "docs/operations/runbook.md",
    "class": "claims",
    "title": "Operations Runbook — kasir.mu (unified Northflank deployment)",
-   "lines": 2008,
+   "lines": 2000,
    "headings": [
     "Operations Runbook — kasir.mu (unified Northflank deployment)",
     "1. Monitoring Surfaces",
@@ -4241,9 +4241,9 @@
     "11.7 When a restore is refused",
     "11.8 The CLI restore (the only route on the TABLET, and the direct one on desktop)",
     "11.9 Aftermath",
-    "12.1 Re-verification, 2026-12-09 — scope, and one enumeration repaired"
+    "12. Re-verification, 2026-12-09 — scope, and one enumeration repaired"
    ],
-   "keywords": "above account action against already amplop answers api applies back bak because below branch bridge build cabang cadangan call candidate carries cashier client cloud code column commands compose copy core count crates database day default dev dispatch docker drops edit either email empty envelope exactly false form full function gate github grep holds host increase init itself job json kasirmu keep licence license limiter line lisensi local longer matches means measured mobile must name names needs none note nothing open origin outlet paddle password path pembayaran permission platform probe production push rather read records recovery registered release reports restart role scripts section server session set settings shell since sinkronisasi smtp split sql src stale state status stays still store table tauri tests three toko total trigger true unset until v0 v1 v2 value verified verify volume web window without workflow yml",
+   "keywords": "above account action against already amplop answers api applies back bak because below branch bridge build cabang cadangan call candidate carries cashier client cloud code column commands compose copy core count crates database day default dev dispatch docker drops edit either email empty envelope exactly false form full function gate github grep holds host increase init itself job json kasirmu keep licence license limiter line lisensi local longer matches means measured mobile must name names needs none note nothing open origin outlet paddle password path pembayaran permission platform probe production push rather read records recovery registered release reports restart role scripts section server session set settings shell since sinkronisasi smtp split sql src stale state status stays still store table tables tauri tests three toko total trigger true unset until v0 v1 v2 value verify volume web window without workflow yml",
    "audited": "2026-12-17"
   },
   {
@@ -4495,7 +4495,7 @@
    "path": "docs/plans/_active/todo-audit-and-analytics-deferred-index.md",
    "class": "in-flight",
    "title": "Deferred items index — analytics and UI surfaces pending a human look",
-   "lines": 1919,
+   "lines": 1936,
    "headings": [
     "Deferred items index — analytics and UI surfaces pending a human look",
     "Completed (no longer open)",
@@ -4650,7 +4650,8 @@
     "47. Specta scope after H1/H2 (2026-12-25) — correction forward; §46 stands as the 14:27 record",
     "48. Specta registry after analytics/inventory/reports (2026-12-25) — correction forward; §47 stands as the earlier record",
     "49. Specta criterion-7 acceptance (2026-12-25) — correction forward; §48 stands as the 93/92 record",
-    "50. Coverage floors decision brief (2026-12-26, doc-audit)"
+    "50. Coverage floors decision brief (2026-12-26, doc-audit)",
+    "51. Specta registry + coverage floors after 2026-12-26 landings — correction forward; §49/§50 stand as dated records"
    ],
    "keywords": "bindings both bridge cabang cadangan call core crates dmg every files grep jeda karyawan kasirmu kategori lane lanjutkan licence lisensi loyalitas never opname outlet pajak pause pelanggan produk question rather refund resume retur rule stok toko tsx v2 v7 verify",
    "audited": "2026-10-11",

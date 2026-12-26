@@ -18,8 +18,14 @@ and 70 references, so they are live code documented at the wrong layer, not dead
 > exactly the callable surface — every name here can be invoked on the shells its
 > marker names, and no registered command is missing.**
 >
-> **Live 2026-12-26** — Specta migrated domains: 115 desktop / 113 tablet currency+exchange-rates+categories+audit+customers+products+analytics+inventory+reports+edc+qris+local-payment (+ finalize_sale/void_pending_sale)
-> commands dispatch through `apps/<shell>-tauri/src/ipc_specta.rs` ahead of the
+> **Live 2026-12-26** — Specta migration has expanded far past the pilot domains
+> (currency+exchange-rates+categories+audit+customers+products+analytics+inventory+reports+edc+qris+local-payment
+> was the 2026-12-25 pilot scope, 115 desktop / 113 tablet; the registry header in
+> `apps/desktop-tauri/src/ipc_specta.rs` lists the current domains). Do not quote a
+> registry count from this page — it moves with every migration landing; re-derive with
+> `sed -n '/PILOT_COMMANDS/,/^];/p' apps/desktop-tauri/src/ipc_specta.rs | grep -cE '^    "'`
+> (and the `apps/mobile-tauri/` twin for tablet). Migrated commands dispatch through
+> `apps/<shell>-tauri/src/ipc_specta.rs` ahead of the
 > legacy `generate_handler!` list (`8adefc812`). Pilot names remain in the legacy
 > lists, so the registry-derivation method above is unchanged, but
 > `generate_handler!` is no longer the sole dispatch path. Re-run

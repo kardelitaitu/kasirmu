@@ -3032,17 +3032,18 @@ and `list_pending_offline_scoped` appear in `ui/src/api/offline.ts` nowhere; `pe
 does, and `OfflineQueueScreen` imports its wrapper. A name in `ui/src/api/` is not a call, and a call
 is not on screen.
 
-**The measurement that settles it.** `pendingOfflineCountScoped` (`ui/src/api/offline.ts:78`)
+**The measurement that settles it.** `pendingOfflineCountScoped` (`ui/src/api/offline.ts:50`)
 invokes `pending_offline_count_scoped`, and `OfflineQueueScreen` imports it --
 `import { pendingOfflineCountScoped }` at `ui/src/features/offline/OfflineQueueScreen.tsx:7`.
 The other four are named by no shipped file at all: `enqueue_offline_scoped`, `list_pending_offline_scoped`
 (`commands/offline.rs:28,41`), `list_scale_devices_scoped` (`commands/scale.rs:31`), and
-`get_over_quota_report` (`commands/subscription.rs:90`), whose wrapper is `getOverQuotaReport`
-(`api/subscription.ts:287`) mounted at `features/settings/OverQuotaCard.tsx:94` -- but `OverQuotaCard`
-imports it and nothing mounts `OverQuotaCard` except `LicenseSettings.tsx:639`, which no `ui/src`
-production file imports. So the CLIFF: the command is named, the wrapper exists, the component imports
-it, and the chain stops two links short of a screen. `get_over_quota_report_scoped` (the `_scoped`
-twin, `subscription.rs:111`) is the one the gate does see, and that is the one `OverQuotaCard` uses.
+`get_over_quota_report` (`commands/subscription.rs:93`), which now has no UI wrapper at all:
+`getOverQuotaReport` (`api/subscription.ts:183`) wraps the `_scoped` twin, and the component that
+imports it, `OverQuotaCard` (`features/settings/OverQuotaCard.tsx:64`), is mounted only by
+`LicenseSettings.tsx:639`, which no `ui/src` production file imports. So the CLIFF is steeper than
+when this was written: the unscoped command is named in the registry, and the chain stops before
+the wrapper, let alone a screen. `get_over_quota_report_scoped` (the `_scoped` twin,
+`subscription.rs:115`) is the one the gate does see, and that is the one `OverQuotaCard` uses.
 
 The general rule, this file's usual one in a new place: **a per-shell report read alone is arithmetic,
 not a measurement.** Two numbers that describe overlapping populations do not add, and the summarised

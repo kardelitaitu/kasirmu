@@ -1916,3 +1916,20 @@ until the same batch gives them numbers. Do not ratchet inventory
 or foundation on per-crate diagnostics. Ruling and measurement are
 the coverage lane's; this brief only records the decision shape.
 Gates manifest re-count 2026-12-26: 182 rows (section 39 said 179).
+
+## 51. Specta registry + coverage floors after 2026-12-26 landings — correction forward; §49/§50 stand as dated records
+
+- Specta migrations landed through 2026-12-26 (pos, receivables, fiscal,
+  auth/staff, gift-cards, tables/kds/offline, health/data/memo, and more);
+  the §49 registry (115 desktop / 113 tablet) is superseded. The count
+  moves hourly — re-derive from `PILOT_COMMANDS` in
+  `apps/<shell>-tauri/src/ipc_specta.rs` rather than quoting one here.
+  `docs/guides/developer/api-reference.md`'s live line was corrected the
+  same way in this sweep. Pilot-plan archive-as-earned still awaits
+  maintainer ratification of the expanded scope or a successor plan.
+- Coverage: §50's brief (13 floored / 21 unfloored, bridge floor 63.5) is
+  overtaken — `scripts/coverage-floors.json` now carries 36 floor entries
+  including kasirmu-bridge at 83.1, kasirmu-cloud at 76.3 and
+  kasirmu-security at 90.0, with kasirmu-test-support exempt by tier
+  ruling and apps/cloud-server critical-tier pending canonical
+  measurement. Read §50 as the decision brief it was, not current state.

@@ -42,8 +42,8 @@ succeeds, `"degraded"` otherwise:
 polling `/health` (see §5). The field that tells you which backend the server is on
 (`sqlite` during the cutover window, `postgres` after) is **`db`** — *not* `db_kind`,
 which this page named until 2026-10-11 and which no response carries. The struct
-field is `db` (`apps/cloud-server/src/main.rs:621`, the `uptime_seconds` sibling); the two are easy to conflate
-because the *local variable* that feeds it is called `db_kind` (`:693`), and the
+field is `db` (`apps/cloud-server/src/main.rs:647`, the `uptime_seconds` sibling); the two are easy to conflate
+because the *local variable* that feeds it is called `db_kind` (`:807`), and the
 variable name is not the wire name. `rls_posture` and `db_connected` ride in the
 same response and are the fields to read for isolation and reachability.
 
@@ -502,7 +502,7 @@ longer exists — migrating that data requires a PocketBase backup → restore
 | `OZ_ALLOW_RLS_UNENFORCED` | unset | `1`/`true`/`on` waives the mandatory RLS posture (`OZ_ALLOW_INERT_RLS` is the legacy alias). Cutover window / local development only; logged at ERROR, reported on `/health` |
 | `OZ_ENFORCE_PLANS` | `1` | reject free-plan sync (403 plan_required) |
 | `OZ_CORS_ORIGINS` | optional | extra origins beyond the default allowlist |
-| `OZ_DB_POOL_SIZE` | `8` | Postgres pool size (ignored for SQLite). The code default is **8** — `env_usize_via(&lookup, "OZ_DB_POOL_SIZE", 8)` at `apps/cloud-server/src/config.rs:380`. This row said `20` until 2026-10-11; 20 was documented in six places against a code default of 8. |
+| `OZ_DB_POOL_SIZE` | `8` | Postgres pool size (ignored for SQLite). The code default is **8** — `env_usize_via(&lookup, "OZ_DB_POOL_SIZE", 8)` at `apps/cloud-server/src/config.rs:478`. This row said `20` until 2026-10-11; 20 was documented in six places against a code default of 8. |
 | `DATABASE_URL` | `postgres://user:pass@host:5432/db?sslmode=require` | optional — switch from SQLite to the managed PostgreSQL addon (free on Northflank). Requires `sslmode=require` (fail-fast at boot). See `docs/records/audits/2026-08/2026-08-15-unify-auth-and-sync.md` §Phase 3.5 for the full cutover. The image defaults to `/data/kasir.db` (SQLite); this variable overrides the connection string. |
 | `OZ_LOG_FORMAT` | `json` or unset | log output format (plain unless `json`) |
 | `OZ_APPLY_SCHEMA` | `0` post-cutover | default applies full DDL at startup; set `0` once the schema exists and the app runs as the restricted `oz_app` role (§6.3) |
@@ -1972,36 +1972,28 @@ the swap directly, which is why the app must be closed.
 > in the tracked tree; they are coordinates of an uncommitted split and were removed on
 > 2026-12-10 for that reason.
 
-### 12.1 Re-verification, 2026-12-09 — scope, and one enumeration repaired
+## 12. Re-verification, 2026-12-09 — scope, and one enumeration repaired
 
-A full re-derivation of 1,868 lines in one pass is not what this was. The sections that decide
-whether an operator acts correctly during an incident were re-derived from source; the rest was
-read, not re-measured. What that means concretely:
+Scope: incident-deciding sections were re-derived from source; the rest was read, not re-measured.
 
-- **Repaired, §10.2.** The four one-shot migrations were described by a sentence that miscounted
-  two of them. "`20260906` renames six tables" — the migration renames **two** tables
-  (`ALTER TABLE store_profiles RENAME TO locations` and `user_store_access` →
-  `user_location_access`) and **four** columns; six *renames*, not six tables.
-- **Repaired, §10.2.** "`20260911`/`20260913` drop and recreate `memos`/`memo_recipients`" paired
-  each file with one table and got the second pair backwards. `20260911` rebuilds **both**
-  `memos` and `memo_recipients`; `20260913` rebuilds `memos` again, and the definition it writes
-  carries no `location_id` — which is the "successor drops it" the table row asserts.
-- **Verified true, §1–§2.** All thirteen metric names exist in the server's source;
-  `rate_limit.rs:17-20` matches the four documented buckets; `/health`, `/api/health` and
-  `/api/v1/health` are all routed, and it is `/api/v1/health` the compose healthcheck curls.
-- **Verified true, §7.** `RETENTION_DAYS` is 90 (`apps/cloud-server/src/prune.rs:20`); the compose
-  service is `pos-cloud-server` with **no** `container_name`; the log cap is `max-size: "10m"` ×
-  `max-file: "5"` per service, i.e. the 50 MB the §7 heading claims.
-- **Spot-checked, §8.** The env table's compose claim holds — `OZ_ADMIN_KEY` and `OZ_API_SECRET`
-  are `${VAR:?…}` in the compose file, so it does fail at parse time; `OZ_DB_POOL_SIZE` really
-  defaults to 8; `OZ_HEALTH_*_MAX_FAILS` are read by the healthcheck script, not the Go service,
-  exactly as the "do not set" note says.
-- **Verified true, §11.4.** `CandidateVerdict` still has those four variants, and the wire names
-  are still spelled out rather than derived from `Debug`.
-- **NOT re-measured:** §3–§6, the live Northflank environment behind §8.5–§8.8, the Cloudflare
-  token state behind §9, and §10.1/§10.3/§10.4 and §11.1–§11.3/§11.5–§11.9, which were read for
-  internal consistency only. A green citation check is a floor: this file grades 63/63 with 28
-  explicit `dead-ref: ok:` suppressions, and none of that catches a wrong NUMBER, which is how
-  both §10.2 defects survived four prior stamps.
+- **Repaired, §10.2.** "`20260906` renames six tables" miscounted: two tables
+  (`store_profiles` → `locations`, `user_store_access` → `user_location_access`) and four
+  columns; six *renames*, not six tables. "`20260911`/`20260913` drop and recreate
+  `memos`/`memo_recipients`" paired each file with one table and got the second pair
+  backwards: `20260911` rebuilds **both** tables; `20260913` rebuilds `memos` again,
+  without `location_id` — the "successor drops it" the table row asserts.
+- **Verified true, §1–§2, §7, §11.4.** All thirteen metric names exist in source;
+  `rate_limit.rs:17-20` matches the four buckets; `/health`, `/api/health` and
+  `/api/v1/health` are routed (compose curls the last).
+  `RETENTION_DAYS` is 90 (`apps/cloud-server/src/prune.rs:20`); compose service
+  `pos-cloud-server` has **no** `container_name`; log cap `max-size: "10m"` × `max-file: "5"` is §7's 50 MB.
+  `CandidateVerdict` still has those four variants, wire names spelled out.
+- **Spot-checked, §8.** `OZ_ADMIN_KEY`/`OZ_API_SECRET` are `${VAR:?…}` in compose (parse-time failure);
+  `OZ_DB_POOL_SIZE` defaults to 8; `OZ_HEALTH_*_MAX_FAILS` are read by the healthcheck script,
+  not the Go service — the "do not set" note is right.
+- **NOT re-measured:** §3–§6, the live Northflank environment (§8.5–§8.8), the Cloudflare
+  token state (§9), §10.1/§10.3/§10.4, §11.1–§11.3/§11.5–§11.9 — read for internal
+  consistency only. A green citation check is a floor: it catches no wrong NUMBER, which
+  is how both §10.2 defects survived four prior stamps.
 
 > last audited 17-12-26 by docs-auditor
