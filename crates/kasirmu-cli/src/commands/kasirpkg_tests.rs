@@ -2665,3 +2665,113 @@ fn kasirpkg_import_with_flag_creates_owner_inactive() {
     assert_eq!(active, 0);
     assert_eq!(pin, "");
 }
+
+// ── bounded package read + settings ingest bounds ──────────────────
+
+#[test]
+fn kasirpkg_import_refuses_sparse_oversize_at_the_reader() {
+    // A sparse file one byte past the compressed cap: the refusal must
+    // come from the bounded reader (context "reading ..."), not after
+    // the whole file has been pulled into memory for the parser.
+    let (path, _dir) = temp_path("sparse-oversize");
+    let file = std::fs::File::create(&path).unwrap();
+    file.set_len(kasirmu_core::kasirpkg::MAX_COMPRESSED_PACKAGE_BYTES + 1)
+        .unwrap();
+    drop(file);
+
+    let conn = kasirmu_core::migrations::fresh_db();
+    let err = run_import_kasirpkg(&conn, path.to_str().unwrap(), PWD, true)
+        .expect_err("a package past the compressed cap must not import");
+    let rendered = format!("{err:#}");
+    assert!(
+        rendered.contains("compressed package size"),
+        "the refusal must name the compressed-size bound, got: {rendered}"
+    );
+    assert!(
+        rendered.contains("reading"),
+        "the refusal must happen at the bounded reader, got: {rendered}"
+    );
+}
+
+#[test]
+fn kasirpkg_import_refuses_a_directory_as_not_a_regular_file() {
+    let (_path, dir) = temp_path("directory-input");
+    let conn = kasirmu_core::migrations::fresh_db();
+    let err = run_import_kasirpkg(&conn, dir.path().to_str().unwrap(), PWD, true)
+        .expect_err("a directory is not a package file");
+    let rendered = format!("{err:#}");
+    assert!(
+        rendered.contains("not a regular file"),
+        "the refusal must say the input is not a regular file, got: {rendered}"
+    );
+}
+
+#[test]
+fn kasirpkg_import_settings_go_through_the_policy_bounds() {
+    // An admitted key with an over-cap value: the raw `Settings::set`
+    // door wrote it; `set_with_policy(PortablePackage)` must refuse it
+    // (skipped, batch continues) while the ordinary row still lands.
+    let oversized = "x".repeat(70 * 1024);
+    let (path, _dir) = legacy_package(&[
+        (keys::STORE_NAME, "Packaged Store"),
+        ("future.note", oversized.as_str()),
+    ]);
+    let conn = kasirmu_core::migrations::fresh_db();
+
+    let summary = run_import_kasirpkg(&conn, path.to_str().unwrap(), PWD, false).unwrap();
+
+    assert_eq!(
+        setting_bytes(&conn, keys::STORE_NAME),
+        Some(b"Packaged Store".to_vec()),
+        "the ordinary row must still land"
+    );
+    assert_eq!(
+        setting_bytes(&conn, "future.note"),
+        None,
+        "an over-cap settings value must be refused by the policy bounds"
+    );
+    assert_eq!(summary.records_written, 1, "only the ordinary row counts");
+}
+
+#[test]
+fn kasirpkg_import_skips_settings_arm_past_the_distinct_key_cap() {
+    // More distinct admitted keys than the settings table may hold:
+    // the whole settings arm is skipped aggregated (one refusal), so
+    // the per-row capacity scan in `set_with_policy` never turns a
+    // crafted package into quadratic work.
+    let rows: Vec<serde_json::Value> = (0..8193)
+        .map(|i| serde_json::json!({ "key": format!("bulk.key{i:05}"), "value": "v" }))
+        .collect();
+    let payload = KasirpkgPayload {
+        products: vec![],
+        categories: vec![],
+        sales: None,
+        customers: None,
+        users: None,
+        settings: Some(rows),
+    };
+    let (path, _dir) = temp_path("settings-over-cap");
+    let bytes = export_kasirpkg(
+        PWD,
+        "Bulk Store",
+        "0.0.0",
+        vec!["settings".into()],
+        HashMap::new(),
+        &payload,
+    )
+    .unwrap();
+    std::fs::write(&path, &bytes).unwrap();
+
+    let conn = kasirmu_core::migrations::fresh_db();
+    let summary = run_import_kasirpkg(&conn, path.to_str().unwrap(), PWD, false).unwrap();
+
+    let bulk: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM settings WHERE key LIKE 'bulk.%'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(bulk, 0, "no bulk settings row may land past the cap");
+    assert_eq!(summary.records_written, 0);
+}

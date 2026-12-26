@@ -7,10 +7,10 @@
 //! decodes a product's currency bytes recoverably (RUST-07).
 //!
 //! Settings rows are the one data type that is NOT whole-table portable:
-//! [`is_portable_settings_key`] gates BOTH arms — the `load_all` egress in
-//! `run_export_kasirpkg` and the write in `run_import_kasirpkg` — through the ONE
-//! sealed [`IngestPolicy::PortablePackage`], the same policy the desktop
-//! bridge and the sync lane now ask. A `.kasirpkg` is carried to another install,
+//! both arms answer to the ONE sealed [`IngestPolicy::PortablePackage`],
+//! the same policy the desktop bridge and the sync lane ask — egress
+//! through [`is_portable_settings_key`] on the `load_all` rows, ingress
+//! through the funnelled `Settings::set_with_policy` write. A `.kasirpkg` is carried to another install,
 //! so per-install secrets (C-2), machine-bound identities and
 //! lifecycle-manager keys must never travel in either direction.
 
@@ -37,14 +37,13 @@ use kasirmu_core::settings::{IngestPolicy, IngestPolicyKind};
 /// `lan_server.*` — that last group is what the bare predicate this lane used
 /// to call did NOT cover.
 ///
-/// WHY THE POLICY AND NOT `Settings::set_with_policy`: `kasirmu-cli` has no
-/// `platform-core` dependency edge and `kasirmu_core::Settings` does not yet
-/// delegate `load_exportable` / `set_with_policy` / `set_batch_with_policy`,
-/// so the funnelled accessors are unreachable from this crate. This boundary
-/// is the one-line swap point: when the delegation lands, the egress arm
-/// becomes `Settings::load_exportable(conn)` and the ingress arm becomes
-/// `Settings::set_batch_with_policy(&tx, &rows, IngestPolicy::PortablePackage)`
-/// — same decision, same warn-and-continue, no restructure.
+/// The ingress arm writes through the funnelled
+/// `Settings::set_with_policy(.., IngestPolicy::PortablePackage)` (the
+/// `kasirmu_core` delegation exists), so policy, key/value bounds and
+/// table capacity are all enforced by the one accessor. This predicate
+/// remains for the egress filter and for the ingress distinct-key
+/// preflight, which must count admitted keys WITHOUT writing or
+/// warning per row.
 ///
 /// Deliberately NOT applied inside [`Settings::load_all`]: that accessor is
 /// also internal (`Settings::load_features` and `prune_stale_features` read
@@ -52,18 +51,6 @@ use kasirmu_core::settings::{IngestPolicy, IngestPolicyKind};
 /// belongs at this lane's call site.
 fn is_portable_settings_key(key: &str) -> bool {
     IngestPolicy::PortablePackage.admits(key)
-}
-
-/// Warn for one key the portable-package policy refused at ingress. Names the
-/// key and the policy, NEVER the value — the same shape the funnelled
-/// accessors use, so a hand-edited package cannot push a credential into the
-/// log either.
-fn warn_refused_settings_key(key: &str) {
-    tracing::warn!(
-        key = %key,
-        policy = IngestPolicy::PortablePackage.label(),
-        "settings key refused by portable-package policy (skipped, import continues)"
-    );
 }
 
 /// Egress arm: map `load_all` rows to export JSON, dropping every row the
@@ -75,20 +62,40 @@ fn portable_settings_rows(rows: Vec<(String, String)>) -> Vec<serde_json::Value>
         .collect()
 }
 
-/// Ingress arm, the mirror of [`portable_settings_rows`]: the row's key and
-/// value, or `None` when the row is unreadable or must not be restored.
-///
-/// A `None` here is a REFUSAL by [`IngestPolicy::PortablePackage`], not an
-/// error: the caller warns and continues, exactly as `set_with_policy` does.
-fn importable_settings_row(row: &serde_json::Value) -> Option<(&str, &str)> {
+/// Ingress arm, the mirror of [`portable_settings_rows`]: the row's key
+/// and value, or `None` when the row is unreadable. Admission is NOT
+/// decided here — `Settings::set_with_policy` owns that verdict (and
+/// the warn) at write time, so the bounds and capacity checks that
+/// ride along with the policy cannot be bypassed by a lane-local gate.
+fn settings_row(row: &serde_json::Value) -> Option<(&str, &str)> {
     let key = row.get("key").and_then(|v| v.as_str())?;
     let value = row.get("value").and_then(|v| v.as_str())?;
-    if is_portable_settings_key(key) {
-        Some((key, value))
-    } else {
-        warn_refused_settings_key(key);
-        None
+    Some((key, value))
+}
+
+/// Distinct admitted settings keys in a package arm, counted only up
+/// to one past the table cap.
+///
+/// `set_with_policy` re-scans the settings table for its capacity
+/// check on EVERY row, so feeding it a crafted arm with a million
+/// distinct keys is quadratic work for rows the cap would refuse
+/// anyway. The caller preflights with this count: past
+/// [`kasirmu_core::settings::MAX_SETTINGS_KEYS`] distinct admitted
+/// keys the whole arm is skipped aggregated (one refusal) instead.
+/// Counting stops at cap + 1 — the exact excess is never needed.
+fn distinct_admitted_settings_keys(settings: &[serde_json::Value]) -> usize {
+    let cap = kasirmu_core::settings::MAX_SETTINGS_KEYS;
+    let mut seen = std::collections::HashSet::new();
+    for row in settings {
+        if let Some((key, _value)) = settings_row(row)
+            && is_portable_settings_key(key)
+            && seen.insert(key)
+            && seen.len() > cap
+        {
+            return seen.len();
+        }
     }
+    seen.len()
 }
 
 /// Serialize one export arm into the JSON array [`kasirmu_core::kasirpkg::KasirpkgPayload`] carries —

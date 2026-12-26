@@ -18,7 +18,7 @@ pub mod keys;
 // outside this crate or no lane can convert to the funnel. Re-exporting the
 // three items is enough: `raw` itself stays private, so the delta-ledger and
 // transaction internals do not become public surface.
-pub use raw::{IngestPolicy, IngestPolicyKind, is_manager_owned_key};
+pub use raw::{IngestPolicy, IngestPolicyKind, MAX_SETTINGS_KEYS, is_manager_owned_key};
 /// The three states a stored LAN pre-shared key can be in. Re-exported because
 /// both shells must classify the key the same way; the enum is what makes the
 /// "corrupt" and "absent" answers impossible to conflate.
