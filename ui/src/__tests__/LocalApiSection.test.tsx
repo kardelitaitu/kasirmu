@@ -27,12 +27,18 @@ vi.mock('@/api/localApi', () => localApiMocks);
 const storesApi = vi.hoisted(() => ({
   listLocationsScoped: vi.fn(),
 }));
+
+const wsBox = vi.hoisted(() => ({ token: 'test-token' as string | null }));
+
+const shellBox = vi.hoisted(() => ({ tablet: false }));
+
+vi.mock('@/utils/shellKind', () => ({ isTabletShell: () => shellBox.tablet }));
 vi.mock('@/api/locations', () => storesApi);
 
 const addToast = vi.hoisted(() => vi.fn());
 vi.mock('@/components/Toast', () => ({ useToast: () => ({ addToast }) }));
 vi.mock('@/contexts/WorkspaceContext', () => ({
-  useWorkspace: () => ({ sessionToken: 'test-token' }),
+  useWorkspace: () => ({ sessionToken: wsBox.token }),
 }));
 
 vi.mock('@/components/Button', () => ({
@@ -155,6 +161,8 @@ const STORE_B = {
 };
 
 beforeEach(() => {
+  wsBox.token = 'test-token';
+  shellBox.tablet = false;
   localApiMocks.getLocalApiStatusScoped.mockResolvedValue(STOPPED);
   localApiMocks.setLocalApiEnabledScoped.mockResolvedValue(RUNNING);
   localApiMocks.setLocalApiPortScoped.mockResolvedValue({ ...RUNNING, port: 4010 });
@@ -384,5 +392,134 @@ describe('LocalApiSection', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('tells a tablet why there is nothing to configure and never reads status', async () => {
+    shellBox.tablet = true;
+    try {
+      render(<Wrapper><LocalApiSection /></Wrapper>);
+      expect(await screen.findByTestId('settings-local-api-desktop-only')).toBeInTheDocument();
+      expect(screen.queryByRole('switch')).toBeNull();
+      expect(localApiMocks.getLocalApiStatusScoped).not.toHaveBeenCalled();
+    } finally {
+      shellBox.tablet = false;
+    }
+  });
+
+  it('issues no status read while there is no session', async () => {
+    wsBox.token = null;
+    render(<Wrapper><LocalApiSection /></Wrapper>);
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(localApiMocks.getLocalApiStatusScoped).not.toHaveBeenCalled();
+  });
+
+  it('warns when the setting is on but no server came up', async () => {
+    localApiMocks.setLocalApiEnabledScoped.mockResolvedValue({ ...RUNNING, running: false, baseUrl: null });
+    render(<Wrapper><LocalApiSection /></Wrapper>);
+    await waitFor(() => expect(localApiMocks.getLocalApiStatusScoped).toHaveBeenCalled());
+    fireEvent.click(screen.getByRole('switch', { name: /toggle/i }));
+    await waitFor(() =>
+      expect(addToast).toHaveBeenCalledWith(
+        expect.objectContaining({ message: 'Could not start the local API server.', type: 'error' }),
+      ),
+    );
+  });
+
+  it('reports a refused port change and re-reads the status', async () => {
+    localApiMocks.getLocalApiStatusScoped.mockResolvedValue(RUNNING);
+    localApiMocks.setLocalApiPortScoped.mockRejectedValueOnce(new Error('EADDRINUSE'));
+    render(<Wrapper><LocalApiSection /></Wrapper>);
+    await waitFor(() => expect(screen.getByTestId('local-api-status-row')).toBeInTheDocument());
+    fireEvent.change(screen.getByLabelText('Port'), { target: { value: '4010' } });
+    fireEvent.click(screen.getByText('Apply'));
+    await waitFor(() =>
+      expect(addToast).toHaveBeenCalledWith(
+        expect.objectContaining({ message: 'Could not change the port.', type: 'error' }),
+      ),
+    );
+    await waitFor(() => expect(localApiMocks.getLocalApiStatusScoped.mock.calls.length).toBeGreaterThan(1));
+  });
+
+  it('copies the base URL and the token, and reports a refused clipboard', async () => {
+    localApiMocks.getLocalApiStatusScoped.mockResolvedValue(RUNNING);
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+    render(<Wrapper><LocalApiSection /></Wrapper>);
+    await waitFor(() => expect(screen.getByTestId('local-api-status-row')).toBeInTheDocument());
+    fireEvent.click(screen.getByText('Copy URL'));
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith('http://127.0.0.1:3099/api/v1'));
+    await waitFor(() =>
+      expect(addToast).toHaveBeenCalledWith(
+        expect.objectContaining({ message: 'Base URL copied.', type: 'success' }),
+      ),
+    );
+
+    fireEvent.click(screen.getByText('Generate Token'));
+    await waitFor(() => expect(screen.getByTestId('local-api-token-row')).toBeInTheDocument());
+    fireEvent.click(screen.getByText('Copy'));
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith('jwt.abc.def'));
+    await waitFor(() =>
+      expect(addToast).toHaveBeenCalledWith(
+        expect.objectContaining({ message: 'Token copied.', type: 'success' }),
+      ),
+    );
+
+    writeText.mockRejectedValueOnce(new Error('denied'));
+    addToast.mockClear();
+    fireEvent.click(screen.getByText('Copy'));
+    await waitFor(() =>
+      expect(addToast).toHaveBeenCalledWith(
+        expect.objectContaining({ message: 'Copy failed.', type: 'error' }),
+      ),
+    );
+  });
+
+  it('selects the whole token when its field takes focus', async () => {
+    localApiMocks.getLocalApiStatusScoped.mockResolvedValue(RUNNING);
+    render(<Wrapper><LocalApiSection /></Wrapper>);
+    await waitFor(() => expect(screen.getByTestId('local-api-status-row')).toBeInTheDocument());
+    fireEvent.click(screen.getByText('Generate Token'));
+    const input = await screen.findByDisplayValue('jwt.abc.def');
+    fireEvent.focus(input);
+    expect((input as HTMLInputElement).selectionStart).toBe(0);
+    expect((input as HTMLInputElement).selectionEnd).toBe('jwt.abc.def'.length);
+  });
+
+  it('every handler refuses to touch the bridge once the session has lapsed', async () => {
+    localApiMocks.getLocalApiStatusScoped.mockResolvedValue(RUNNING);
+    storesApi.listLocationsScoped.mockResolvedValue([STORE_DEFAULT, STORE_B]);
+    render(<Wrapper><LocalApiSection /></Wrapper>);
+    await waitFor(() => expect(screen.getByTestId('local-api-store-row')).toBeInTheDocument());
+    wsBox.token = null;
+    // One edit re-renders so every callback closes over the null token.
+    fireEvent.change(screen.getByLabelText('Port'), { target: { value: '4010' } });
+    addToast.mockClear();
+    fireEvent.click(screen.getByRole('switch', { name: /toggle/i }));
+    fireEvent.click(screen.getByText('Apply'));
+    fireEvent.change(screen.getByLabelText('Served store'), { target: { value: 'store-b' } });
+    fireEvent.click(screen.getByText('Generate Token'));
+    fireEvent.click(screen.getByRole('button', { name: 'Rotate secret' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm rotate' }));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(localApiMocks.setLocalApiEnabledScoped).not.toHaveBeenCalled();
+    expect(localApiMocks.setLocalApiPortScoped).not.toHaveBeenCalled();
+    expect(localApiMocks.setLocalApiStoreScoped).not.toHaveBeenCalled();
+    expect(localApiMocks.mintLocalApiTokenScoped).not.toHaveBeenCalled();
+    expect(localApiMocks.rotateLocalApiSecretScoped).not.toHaveBeenCalled();
+    expect(addToast).not.toHaveBeenCalled();
+  });
+
+  it('keeps the last snapshot when the status command answers nothing', async () => {
+    localApiMocks.getLocalApiStatusScoped.mockResolvedValue(undefined);
+    render(<Wrapper><LocalApiSection /></Wrapper>);
+    await waitFor(() => expect(localApiMocks.getLocalApiStatusScoped).toHaveBeenCalled());
+    const toggle = screen.getByRole('switch', { name: /toggle/i }) as HTMLInputElement;
+    expect(toggle.checked).toBe(false);
+    expect(screen.queryByTestId('local-api-status-row')).toBeNull();
+    expect(screen.getByTestId('local-api-stopped-hint')).toBeInTheDocument();
   });
 });
