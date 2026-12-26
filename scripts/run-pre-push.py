@@ -539,6 +539,21 @@ def main():
         # (a pure regex classifier, no network, no file writes) and it fails with
         # the two round numbers named, so the remedy is in the output.
         ("register hygiene", [py, "scripts/checks/check-register-hygiene.py"]),
+        # 2026-12-26: path:line citations drifted 14 deep when a repair round
+        # extracted configure helpers and shifted app_setup.rs, and nothing
+        # local caught it -- check-cite-lines ran only in CI Static Gates
+        # (and check.sh, which a push does not invoke), so the first signal
+        # was a red required check on the PR. Same CI-only gap for the cheap
+        # pure-python legs of the CI Docs Drift job below; each is sub-second
+        # to ~2s, no network, no writes. Left in CI only: check-dead-refs
+        # (~10s, would dominate Tier 0), the node records/docs index checks
+        # (not python; node resolution differs per lane), the bash CI router
+        # test, and the checker self-tests (integrity proofs, CI cadence).
+        ("path:line citations", [py, ".agents/skills/docs-auditor/scripts/check-cite-lines.py"]),
+        ("ci docs drift", [py, "scripts/verify/verify-ci-docs-drift.py"]),
+        ("runner labels", [py, "scripts/tests/test-runner-labels.py"]),
+        ("agents mirrors", [py, "scripts/verify/verify-agents-mirrors.py"]),
+        ("ci gate matrix", [py, "scripts/dev/generate-ci-gate-matrix.py", "--check"]),
     ]
 
     for label, cmd in static_gates:
