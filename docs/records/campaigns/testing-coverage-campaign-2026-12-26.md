@@ -3733,3 +3733,61 @@ A waitFor around a node captured by querySelector can resolve on a node that Rea
 moments later (the section body re-renders when the settings fan-out settles), so an
 assertion about what an effect DID to that node must select by the effect's mark
 (h2[tabindex="-1"]) rather than by the node's identity.
+
+## Round 62 — SettingsContext: the loader's null-answer arms and three dead guards
+
+Date: 2026-12-27. Commit 44b41ed9e (suite only; no production change).
+
+### Measurement (own-suite basis, both sides identical)
+
+  metric      before (HEAD snapshot)   after
+  statements  234/266 = 87.97%        252/266 = 94.74%
+  functions   48/53                   51/53
+  branches    128/172 = 74.42%        142/172 = 82.56%
+  cases       33                      44
+
+### What was dark and why it matters
+
+The provider's scoped loader has one `if (!v) return;` per scope. Those arms exist
+because a scoped read CAN answer null -- a tablet with no store row yet, a re-read during a
+token swap -- and the contract they encode is 'keep what is on screen'. Nothing exercised
+them, so an edit that replaced the guard with `if (v) apply()` would have been invisible.
+
+Cases added: five scopes answered null in ONE scoped refetch (receipt, store, sync,
+preferences, currency) with every prior value asserted to survive; the brand scope alone
+answering null (a colour-less answer must not repaint the storefront in the default blue);
+the no-token arms of both loaders (defaults published, spinner stopped, no read issued); a
+held receipt read whose answer arrives stale and is dropped; the debounce after unmount;
+refetch() clearing a pending debounced load; both listener registrations rejecting (the
+provider must keep working without the event bridge); the device-id read rejecting (a
+webview with no Tauri bridge must still load settings); and useSettings throwing outside a
+provider.
+
+### Trap that cost the round's first two attempts
+
+'currency.' is the SINGLE-form prefix SCOPE_PREFIXES matches (SettingsContext.tsx:150). The
+plural spelling 'currencies.USD' matches no prefix, so keysToScopes returns the full
+seven-scope set, loadScoped delegates to loadAll (size >= 6), and the case passes while
+covering a different set of statements. Symptom in the report: the `if (!v)` statements hit
+while their `return;` siblings reported zero. A key that is off by a plural escalates the
+whole path silently -- the mapping table is worth reading before writing the key list.
+
+### Ceilings (three dead guards, one attribution caveat)
+
+* SettingsContext.tsx:566-571 -- the version scope of loadScoped. Any key that maps to
+  'version' is by construction an UNKNOWN key, and keysToScopes answers with all seven
+  scopes in that case, so `scopes.size >= 6` routes to loadAll first. There is no key list
+  that selects the version scope alone; the arm is unreachable from the event bridge and
+  stays as the shape a future scoped-version event would need.
+* SettingsContext.tsx:596 -- the debounce callback's `if (!mountedRef.current) return;`. The
+  unmount cleanup CLEARS debounceRef before the timer can fire (line 639), so the guard is a
+  second lock for a race the clearTimeout already closes. The new case proves the behaviour
+  (nothing loads after unmount) without reaching the line.
+* SettingsContext.tsx:625 -- the initial-load timer restart. The effect's cleanup nulls
+  initialLoadTimerRef (lines 632-635), so when the effect re-runs on a token change the ref
+  is already null and the `if (ref) clearTimeout` arm cannot run. Measured with a token
+  swapped inside the window: the reload happens, the arm does not.
+* The five bare `return;` statements at :502, :520, :529, :538, :557 report zero hits while
+  their `if (!v)` statements ARE covered and the retention assertions pass. The identical
+  receipt arm (:494) does register. Recorded as the V8 attribution caveat already noted in
+  round 51 rather than explained away: a zero is a lead, not a finding.
