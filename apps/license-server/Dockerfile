@@ -11,10 +11,11 @@
 # minimal runtime image. CGO is required by PocketBase's SQLite driver.
 
 # ── Stage 1: Build ────────────────────────────────────────────────────
-# Uses golang:1.25-alpine to satisfy fatih/color@v1.19.0 (requires go >= 1.25)
-# DOCKER-02: base images pinned to immutable digests (re-pinned 2026-09-17, digest-only; was refreshed 2026-08-17 to
-# Go 1.25.13 — clears the stdlib CVE set fixed in 1.25.13).
-FROM golang:1.25-alpine@sha256:1ae0735f00daffa3aaf1363a5184c0d2dc55c78e3db4ec70241cdac97bf84b59 AS builder
+# Uses golang:1.27-alpine: go.mod requires go >= 1.26 (x/net v0.64.0), and
+# 1.27.5 clears the stdlib CVE set fixed in 1.27.5.
+# DOCKER-02: base images pinned to immutable digests (refreshed 2026-12-26
+# from golang:1.25-alpine for the Wave 4 allowlist burn-down).
+FROM golang:1.27-alpine@sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa AS builder
 
 RUN apk add --no-cache gcc musl-dev
 
@@ -43,7 +44,10 @@ FROM alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34
 # used by the entrypoint to drop from root (which only fixes volume
 # ownership for pre-existing root-owned volumes) to the `pb` user before
 # PocketBase serves HTTP — the same pattern ops/docker/Dockerfile.server uses with gosu.
-RUN apk add --no-cache ca-certificates tzdata su-exec
+# apk upgrade first: the pinned alpine:3.22 base ships busybox/libcrypto3
+# builds with HIGH CVEs whose fixes are in the 3.22 repo but not yet in a
+# rebuilt base image (Wave 4 Trivy re-audit, 2026-12-26).
+RUN apk upgrade --no-cache && apk add --no-cache ca-certificates tzdata su-exec
 
 RUN addgroup -S pb && adduser -S -G pb -h /pb pb
 
