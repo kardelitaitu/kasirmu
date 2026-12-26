@@ -526,15 +526,16 @@
     "caveat": "Per-area floors are graded by scripts/verify/verify-ui-coverage-floors.py (ui_area_floors) against the same coverage-summary.json CI already produces. Small areas make one uncovered line worth more (features/shifts is 211 lines in 2 files; features/stock-transfers 249 lines in 2 files), so a floor red only on a small-denominator move is re-measured before any re-baseline, which stays a recorded act. A new directory under ui/src joins the aggregate only until a prefix is added to ui_area_floors; declared areas may not overlap (loader refusal), and every declared area must match at least one report file."
   },
   "_measured_ui": {
-    "date": "2026-10-28",
-    "command": "cd ui && npm run test:coverage  (vitest v8 -> coverage/ui/coverage-summary.json)",
+    "date": "2026-12-26",
+    "command": "git archive HEAD (511cad187) -> /tmp/kasirmu-head-20261226 + git init, then cd ui && npx vitest run --coverage  (vitest v8 -> coverage/ui/coverage-summary.json)",
     "measured_pct": {
-      "lines": 87.71,
-      "statements": 85.1,
-      "functions": 82.7,
-      "branches": 78.02
+      "lines": 89.3,
+      "statements": 86.66,
+      "functions": 84.83,
+      "branches": 79.4
     },
-    "files_measured": 698,
+    "files_measured": 715,
+    "independent_confirmation": "Second, independent pair on 2026-12-26 at HEAD 511cad187, run by the testing lane over an immutable 'git archive HEAD' snapshot (/tmp/kasirmu-head-20261226, re-inited as its own repo so ui/src/build-id.node.ts computes a sha; node_modules symlinked). Both runs green: 910 files, 14010 passed / 3 skipped / 1 todo, exit 0, with identical denominators to the pair recorded in _ratchet_ui_areas_2026_12_26 (lines 32604/36509, statements 36153/41714, functions 9381/11058) and the same 2-unit branch jitter (23354 vs 23352 of 29409). The ratchet itself is recorded there; this line records only that the numbers reproduce on a different tree state and that HEAD was green when they were taken.",
     "stability": "Two consecutive runs on 2026-10-28 produced identical percentages in all four metrics (delta 0.00), so a two-point floor cannot fire on run-to-run noise.",
     "supersedes": "docs/records/benchmarks/coverage-report-2026-07-20.md set Lines >= 50%, Branches >= 40%, Functions >= 50%. Nothing enforced them and the code has since reached 85.65 / 75.77 / 79.29, so those numbers could never fire. They are replaced by this ratchet, not merely raised.",
     "excludes": "dev-mock/** (a fake backend, excluded the same way check-hardcoded-copy.py, check-testid.mjs, census-orphan-modules.py and classify-finding-reachability.py already exclude it). Before the exclusion on the same day the aggregate was 85.65 / 83.19 / 79.29 / 75.77 over 728 files; dev-mock was 1,126 of 36,034 counted lines at 52.84% covered."
