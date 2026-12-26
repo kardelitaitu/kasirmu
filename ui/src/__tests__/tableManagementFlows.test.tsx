@@ -579,4 +579,323 @@ describe('TableManagementScreen — resize, consent and modal dismissal', () => 
     await waitFor(() => expect(input.value).toBe('Patio'));
     expect(await screen.findByText('Could not update this table.')).toBeDefined();
   });
+
+  // ── Detail panel: print the tab, seat a reservation, release a table ────
+
+  it('prints the held tab as a bill and reports success', async () => {
+    const table = makeTable({ id: 't-1', name: 'Table 1', status: 'occupied' });
+    mockListOpenBills.mockResolvedValue([makeBill()]);
+    mockGetHeldCart.mockResolvedValue({
+      id: 'bill-1',
+      label: 'Table 1',
+      cart_data: JSON.stringify({
+        lines: [
+          { sku: 'SKU-1', name: 'Mie Goreng', qty: 1, unit_price: { minor_units: 25000, currency: 'IDR' } },
+        ],
+      }),
+      item_count: 1,
+      total_minor: 25000,
+      currency: 'IDR',
+      created_at: '2026-10-12T00:00:00Z',
+      bill_type: 'open_bill',
+      customer_name: null,
+      deduction_location_id: null,
+    });
+    await openDetail(table);
+
+    await userEvent.click(await screen.findByTestId('tables-print-bill-btn'));
+
+    await waitFor(() => {
+      expect(mockGetHeldCart).toHaveBeenCalledWith('bill-1');
+      expect(mockPrintSalesReceipt).toHaveBeenCalledTimes(1);
+      // The mock wrapper drops the session token, so the receipt is the first arg.
+      const receipt = mockPrintSalesReceipt.mock.calls[0]![0];
+      expect(receipt).toEqual(
+        expect.objectContaining({
+          tableNumber: 'Table 1',
+          receiptNumber: expect.stringMatching(/^CHECK-1-/),
+        }),
+      );
+    });
+    await waitFor(() => expect(document.body.textContent).toContain('Bill printed for'));
+  });
+
+  it('still prints when the stored tab is not valid JSON, falling back to the stored total', async () => {
+    const table = makeTable({ id: 't-1', name: 'Table 1', status: 'occupied' });
+    mockListOpenBills.mockResolvedValue([makeBill()]);
+    mockGetHeldCart.mockResolvedValue({
+      id: 'bill-1',
+      label: 'Table 1',
+      cart_data: 'not json at all',
+      item_count: 1,
+      total_minor: 25000,
+      currency: 'IDR',
+      created_at: '2026-10-12T00:00:00Z',
+      bill_type: 'open_bill',
+      customer_name: null,
+      deduction_location_id: null,
+    });
+    await openDetail(table);
+
+    await userEvent.click(await screen.findByTestId('tables-print-bill-btn'));
+
+    await waitFor(() => expect(mockPrintSalesReceipt).toHaveBeenCalledTimes(1));
+    // No line prices means no breakdown to reconcile, so subtotal == stored total.
+    const receipt = mockPrintSalesReceipt.mock.calls[0]![0];
+    expect(receipt).toEqual(
+      expect.objectContaining({ subtotal: { minorUnits: 25000, currency: 'IDR' } }),
+    );
+  });
+
+  it('reports a failed bill print and says nothing was printed', async () => {
+    const table = makeTable({ id: 't-1', name: 'Table 1', status: 'occupied' });
+    mockListOpenBills.mockResolvedValue([makeBill()]);
+    mockGetHeldCart.mockResolvedValue(null);
+    await openDetail(table);
+
+    await userEvent.click(await screen.findByTestId('tables-print-bill-btn'));
+
+    await waitFor(() => expect(document.body.textContent).toContain('Failed to print bill'));
+    expect(mockPrintSalesReceipt).not.toHaveBeenCalled();
+  });
+
+  it('seats a reservation by recreating its tab before deleting the reservation bill', async () => {
+    const table = makeTable({ id: 't-1', name: 'Table 1', status: 'reserved' });
+    mockListOpenBills.mockResolvedValue([makeBill({ customer_name: 'Dr. Alice' })]);
+    mockGetHeldCart.mockResolvedValue({
+      id: 'bill-1',
+      label: 'Table 1 · Res: Dr. Alice [4p]',
+      cart_data: JSON.stringify({
+        lines: [{ sku: 'SKU-1', name: 'Mie Goreng', qty: 1, unit_price: { minor_units: 25000, currency: 'IDR' } }],
+        partySize: 4,
+        notes: 'Window seat',
+        phone: '08123456789',
+      }),
+      item_count: 1,
+      total_minor: 25000,
+      currency: 'IDR',
+      created_at: '2026-10-12T00:00:00Z',
+      bill_type: 'open_bill',
+      customer_name: 'Dr. Alice',
+      deduction_location_id: null,
+    });
+    await openDetail(table);
+
+    await userEvent.click(await screen.findByTestId('tables-seat-guests-btn'));
+
+    await waitFor(() => {
+      expect(mockHoldCart).toHaveBeenCalledWith(
+        expect.objectContaining({
+          customer_name: 'Dr. Alice',
+          cart_data: expect.stringContaining('"guestCount":"4"'),
+        }),
+      );
+      expect(mockDeleteHeldCart).toHaveBeenCalledWith('bill-1');
+      expect(mockUpdateTableStatus).toHaveBeenCalledWith(MOCK_SESSION_TOKEN, 't-1', 'occupied');
+    });
+    await waitFor(() => expect(document.body.textContent).toContain('Guests seated at'));
+  });
+
+  it('marks the table available when seating cannot hold the occupied status', async () => {
+    const table = makeTable({ id: 't-1', name: 'Table 1', status: 'reserved' });
+    mockListOpenBills.mockResolvedValue([makeBill()]);
+    mockGetHeldCart.mockResolvedValue({
+      id: 'bill-1',
+      label: 'Table 1',
+      cart_data: JSON.stringify({ lines: [] }),
+      item_count: 0,
+      total_minor: 0,
+      currency: 'IDR',
+      created_at: '2026-10-12T00:00:00Z',
+      bill_type: 'open_bill',
+      customer_name: null,
+      deduction_location_id: null,
+    });
+    mockUpdateTableStatus
+      .mockRejectedValueOnce(new Error('no active sale'))
+      .mockResolvedValueOnce(makeTable({ id: 't-1', status: 'available' }));
+    await openDetail(table);
+
+    await userEvent.click(await screen.findByTestId('tables-seat-guests-btn'));
+
+    // TBL-01: 'occupied' without an active sale is rejected, so the fallback must
+    // park the bill against an AVAILABLE table rather than leave it reserved.
+    await waitFor(() => {
+      expect(mockUpdateTableStatus).toHaveBeenNthCalledWith(1, MOCK_SESSION_TOKEN, 't-1', 'occupied');
+      expect(mockUpdateTableStatus).toHaveBeenNthCalledWith(2, MOCK_SESSION_TOKEN, 't-1', 'available');
+    });
+    await waitFor(() => expect(document.body.textContent).toContain('Guests seated at'));
+  });
+
+  it('refuses to seat a party when the reservation cannot be read, before any write', async () => {
+    const table = makeTable({ id: 't-1', name: 'Table 1', status: 'reserved' });
+    mockListOpenBills.mockResolvedValue([makeBill()]);
+    mockGetHeldCart.mockRejectedValue(new Error('held cart read failed'));
+    await openDetail(table);
+
+    await userEvent.click(await screen.findByTestId('tables-seat-guests-btn'));
+
+    await waitFor(() =>
+      expect(document.body.textContent).toContain('Could not read this reservation'),
+    );
+    // RESERVATION-SEAT-READ-FAILS-OPEN-01: a failed read is not an empty booking.
+    expect(mockHoldCart).not.toHaveBeenCalled();
+    expect(mockDeleteHeldCart).not.toHaveBeenCalled();
+  });
+
+  it('releases an occupied table only after the release banner is confirmed', async () => {
+    const table = makeTable({ id: 't-1', name: 'Table 1', status: 'occupied' });
+    mockListOpenBills.mockResolvedValue([makeBill()]);
+    await openDetail(table);
+
+    await userEvent.click(screen.getByText('Release'));
+    await waitFor(() => expect(document.body.textContent).toContain('Table has an active tab'));
+    await userEvent.click(screen.getByText('Cancel'));
+    await waitFor(() => expect(document.body.textContent).not.toContain('Table has an active tab'));
+    expect(mockReleaseTable).not.toHaveBeenCalled();
+
+    await userEvent.click(screen.getByText('Release'));
+    await userEvent.click(await screen.findByText('Confirm Release'));
+
+    await waitFor(() =>
+      expect(mockReleaseTable).toHaveBeenCalledWith(MOCK_SESSION_TOKEN, 't-1'),
+    );
+  });
+
+  // ── Arrange inspector size steps ───────────────────────────────────────
+
+  it('steps an arranged table size down and back up, one even percent at a time', async () => {
+    const table = makeTable({ shape: 'rectangle', width: 8, height: 8 });
+    await enterArrangeWithSelection(table);
+
+    await userEvent.click(screen.getByTestId('tables-arrange-width-dec'));
+    await waitFor(() =>
+      expect(mockUpdateTable).toHaveBeenLastCalledWith(
+        expect.objectContaining({ id: 't-1', width: 6, height: 8 }),
+      ),
+    );
+
+    await userEvent.click(screen.getByTestId('tables-arrange-height-dec'));
+    await waitFor(() =>
+      expect(mockUpdateTable).toHaveBeenLastCalledWith(
+        expect.objectContaining({ id: 't-1', width: 6, height: 6 }),
+      ),
+    );
+
+    await userEvent.click(screen.getByTestId('tables-arrange-height-inc'));
+    await waitFor(() =>
+      expect(mockUpdateTable).toHaveBeenLastCalledWith(
+        expect.objectContaining({ id: 't-1', width: 6, height: 8 }),
+      ),
+    );
+  });
+
+  // ── Move and Merge: destination choice and both dismissals ─────────────
+
+  it('lets the operator pick a destination and close the move dialog from its X', async () => {
+    const source = makeTable({ id: 't-1', name: 'Table 1', status: 'occupied' });
+    const first = makeTable({ id: 't-2', name: 'Table 2', status: 'available', sort_order: 2 });
+    const second = makeTable({ id: 't-3', name: 'Table 3', status: 'available', sort_order: 3 });
+    mockListTables.mockResolvedValue([source, first, second]);
+    mockListOpenBills.mockResolvedValue([makeBill()]);
+    renderScreen();
+    await waitFor(() => expect(screen.getByText('Table 1')).toBeDefined());
+    await userEvent.click(screen.getByText('Table 1').closest('button')!);
+
+    await userEvent.click(await screen.findByTestId('tables-move-table-btn'));
+    const select = document.getElementById('tables-move-dest-select') as HTMLSelectElement;
+    // The dialog preselects the first free table; choosing the second is the
+    // path that proves the select is wired, not just rendered.
+    fireEvent.change(select, { target: { value: 't-3' } });
+    await waitFor(() => expect(select.value).toBe('t-3'));
+
+    await clickModalX(topDialog());
+    await waitFor(() => expect(screen.queryByTestId('tables-move-confirm-btn')).toBeNull());
+    expect(mockHoldCart).not.toHaveBeenCalled();
+  });
+
+  it('lets the operator pick a merge target and cancel from the footer', async () => {
+    const source = makeTable({ id: 't-1', name: 'Table 1', status: 'occupied' });
+    const otherA = makeTable({ id: 't-2', name: 'Table 2', status: 'occupied', sort_order: 2 });
+    const otherB = makeTable({ id: 't-3', name: 'Table 3', status: 'occupied', sort_order: 3 });
+    mockListTables.mockResolvedValue([source, otherA, otherB]);
+    mockListOpenBills.mockResolvedValue([
+      makeBill({ id: 'bill-1', label: 'Table 1' }),
+      makeBill({ id: 'bill-2', label: 'Table 2', total_minor: 10000 }),
+      makeBill({ id: 'bill-3', label: 'Table 3', total_minor: 15000 }),
+    ]);
+    renderScreen();
+    await waitFor(() => expect(screen.getByText('Table 1')).toBeDefined());
+    await userEvent.click(screen.getByText('Table 1').closest('button')!);
+
+    await userEvent.click(await screen.findByTestId('tables-merge-table-btn'));
+    const select = document.getElementById('tables-merge-dest-select') as HTMLSelectElement;
+    fireEvent.change(select, { target: { value: 't-3' } });
+    await waitFor(() => expect(select.value).toBe('t-3'));
+
+    await userEvent.click(within(topDialog()).getByText('Cancel'));
+    await waitFor(() => expect(screen.queryByTestId('tables-merge-confirm-btn')).toBeNull());
+    expect(mockHoldCart).not.toHaveBeenCalled();
+    expect(mockDeleteHeldCart).not.toHaveBeenCalled();
+  });
+
+  // ── Remaining small branches ───────────────────────────────────────────
+
+  it('carries the party size the operator typed into the reservation payload', async () => {
+    const table = makeTable({ id: 't-1', name: 'Table 1' });
+    await openDetail(table);
+    await userEvent.click(await screen.findByTestId('tables-open-reserve-btn'));
+
+    await userEvent.type(document.getElementById('reserve-modal-name')!, 'Party of Three');
+    fireEvent.change(document.getElementById('reserve-modal-party')!, { target: { value: '3' } });
+    await userEvent.click(screen.getByTestId('tables-reserve-confirm-btn'));
+
+    await waitFor(() => {
+      const args = mockHoldCart.mock.calls[0]![0] as { label: string; cart_data: string };
+      expect(args.label).toContain('[3p]');
+      expect(JSON.parse(args.cart_data)).toEqual(expect.objectContaining({ partySize: 3 }));
+    });
+  });
+
+  it('saves a table into a section name typed by hand and adds it to the chips', async () => {
+    mockListTables.mockResolvedValue([makeTable({ id: 't-1', name: 'Table 1' })]);
+    mockListSections.mockResolvedValue(['Main']);
+    renderScreen();
+    await waitFor(() => expect(screen.getByText('Table 1')).toBeDefined());
+
+    await userEvent.click(screen.getByTestId('tables-add-table-btn'));
+    await userEvent.type(document.getElementById('table-modal-name')!, 'Table 2');
+    fireEvent.change(document.getElementById('table-modal-section')!, { target: { value: 'Teras' } });
+    await userEvent.click(within(topDialog()).getByText('Save Table'));
+
+    await waitFor(() =>
+      expect(mockCreateTable).toHaveBeenCalledWith(
+        expect.objectContaining({ name: 'Table 2', section: 'Teras' }),
+      ),
+    );
+    // A new section name is added to the chips, not silently dropped.
+    // The chip carries its table count in the same button ("Teras1"), so the name
+    // is matched on the label element rather than the button's accessible name.
+    await waitFor(() => {
+      const chips = document.querySelector('.tables-sections');
+      expect(chips?.textContent).toContain('Teras');
+    });
+  });
+
+  it('offers a way back to All from the empty-section state', async () => {
+    mockListTables.mockResolvedValue([makeTable({ id: 't-1', name: 'Table 1' })]);
+    mockListSections.mockResolvedValue(['Main', 'Patio']);
+    renderScreen();
+    await waitFor(() => expect(screen.getByText('Table 1')).toBeDefined());
+
+    const chips = document.querySelector('.tables-sections')!;
+    await userEvent.click(within(chips as HTMLElement).getByText('Patio'));
+
+    // Patio has no tables, so the FILTERED empty message renders — and its All
+    // button is the only control that can undo the filter from inside the plan.
+    await waitFor(() => expect(screen.getByText('No tables in this section.')).toBeDefined());
+    const empty = document.querySelector('.tables-empty')!;
+    await userEvent.click(within(empty as HTMLElement).getByText('All'));
+    await waitFor(() => expect(screen.getByText('Table 1')).toBeDefined());
+  });
 });
