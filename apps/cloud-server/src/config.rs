@@ -350,17 +350,24 @@ pub struct CloudServerConfig {
     pub smtp_from: String,
 }
 
-/// Redacted: secret-named fields never print (check-secret-debug gate).
+/// Redacted: secret-bearing fields never print their value
+/// (check-secret-debug gate) — the URL fields included, because their
+/// userinfo carries a password. Presence still prints (Some vs
+/// None): whether a credential is configured is diagnosis, what it
+/// is must never reach a log line.
 impl std::fmt::Debug for CloudServerConfig {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        fn redacted(value: &Option<String>) -> Option<&'static str> {
+            value.as_ref().map(|_| "<redacted>")
+        }
         f.debug_struct("CloudServerConfig")
             .field("db_path", &self.db_path)
-            .field("database_url", &self.database_url)
+            .field("database_url", &redacted(&self.database_url))
             .field("require_tls", &self.require_tls)
             .field("db_pool_size", &self.db_pool_size)
             .field("apply_schema", &self.apply_schema)
             .field("port", &self.port)
-            .field("admin_key", &self.admin_key)
+            .field("admin_key", &redacted(&self.admin_key))
             .field("allow_open_mint", &self.allow_open_mint)
             .field("allow_rls_unenforced", &self.allow_rls_unenforced)
             .field("master_key_posture", &self.master_key_posture)
@@ -370,20 +377,26 @@ impl std::fmt::Debug for CloudServerConfig {
             .field("log_format", &self.log_format)
             .field("redirect_only", &self.redirect_only)
             .field("sync_redirect_url", &self.sync_redirect_url)
-            .field("stripe_webhook_secret", &"<redacted>")
+            .field(
+                "stripe_webhook_secret",
+                &redacted(&self.stripe_webhook_secret),
+            )
             .field("stripe_pro_price_ids", &self.stripe_pro_price_ids)
-            .field("square_webhook_signature_key", &"<redacted>")
+            .field(
+                "square_webhook_signature_key",
+                &redacted(&self.square_webhook_signature_key),
+            )
             .field("square_webhook_url", &self.square_webhook_url)
-            .field("midtrans_server_key", &self.midtrans_server_key)
+            .field("midtrans_server_key", &redacted(&self.midtrans_server_key))
             .field("midtrans_sandbox", &self.midtrans_sandbox)
             .field("midtrans_qris_acquirer", &self.midtrans_qris_acquirer)
-            .field("api_secret", &"<redacted>")
-            .field("redis_url", &self.redis_url)
+            .field("api_secret", &redacted(&self.api_secret))
+            .field("redis_url", &redacted(&self.redis_url))
             .field("admin_email", &self.admin_email)
             .field("smtp_host", &self.smtp_host)
             .field("smtp_port", &self.smtp_port)
             .field("smtp_user", &self.smtp_user)
-            .field("smtp_password", &"<redacted>")
+            .field("smtp_password", &redacted(&self.smtp_password))
             .field("smtp_from", &self.smtp_from)
             .finish()
     }
