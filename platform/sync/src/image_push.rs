@@ -192,31 +192,9 @@ impl ImagePushScheduler {
         }
     }
 
-    /// One drain cycle: peek queue → read files → POST → process outcomes.
-    async fn drain_once(&self) {
-        // Phase 1: brief DB lock — read config + peek push batch.
-        let (config, pending) = {
-            let db = self.db.lock().await;
-            let store = Store::new(&db);
-            let config = SyncConfig::from_settings(&store).ok().flatten();
-            // `read_push_batch` refuses on a failed read instead of returning an
-            // empty batch; `None` here means the read FAILED, which is not the same
-            // thing as a queue with nothing due.
-            let Some(pending) = read_push_batch(&store) else {
-                return;
-            };
-            (config, pending)
-        };
-
-        let Some(config) = config else {
-            tracing::trace!("image push: sync not configured, skipping");
-            return;
-        };
-        if pending.is_empty() {
-            tracing::trace!("image push: queue empty");
-            return;
-        }
-
+    /// Construction gates: canonical base URL + usable API key, or
+    /// `None` to skip the cycle without burning a queue attempt.
+    fn validated_config(mut config: SyncConfig) -> Option<(SyncConfig, String)> {
         // Mirror the transport's construction gate: a configured
         // server URL that is not an absolute http(s) base URL
         // (blank, garbage, non-http, credential-bearing,
@@ -226,14 +204,13 @@ impl ImagePushScheduler {
         // like the no-key case instead; a padded/trailing-slash
         // spelling of a real base URL canonicalises and drains.
         // The URL is never logged: it may carry credentials.
-        let mut config = config;
         match crate::transport::validated_base_url(&config.server_url) {
             Some(base_url) => config.server_url = base_url,
             None => {
                 tracing::warn!(
                     "image push: configured sync_server_url is not an absolute http(s) base URL"
                 );
-                return;
+                return None;
             }
         }
 
@@ -249,23 +226,25 @@ impl ImagePushScheduler {
             }
             _ => {
                 tracing::warn!("image push: no usable API key configured");
-                return;
+                return None;
             }
         };
 
-        // Phase 1b: fetch the server-side `missing_hashes` nudge and
-        // reorder pending hashes so the cloud's missing set is pushed
-        // first (spec 0046b §3.6).  On failure we fall back to queue order.
-        let missing_set = self.fetch_missing_set(&config, &token, &pending).await;
-        let ordered = reorder_missing_first(&pending, missing_set.as_ref());
+        Some((config, token))
+    }
 
+    /// Read batch files into length-prefixed frames (no DB lock held).
+    async fn read_batch_frames(
+        &self,
+        ordered: &[(String, i64, i32)],
+    ) -> (Vec<u8>, Vec<String>, Vec<String>) {
         // Phase 2: read files from the app cache (no DB lock held).
         let mut frames: Vec<u8> = Vec::with_capacity(batch_max_bytes().min(8192));
         let mut batch_hashes: Vec<String> = Vec::with_capacity(ordered.len());
         let mut total_bytes = 0usize;
         let mut missing_files: Vec<String> = Vec::new();
 
-        for (hash, _size_bytes, _attempts) in &ordered {
+        for (hash, _size_bytes, _attempts) in ordered {
             let path = self.cache_dir.join("images").join(format!("{hash}.webp"));
             match tokio::fs::read(&path).await {
                 Ok(bytes) => {
@@ -299,19 +278,17 @@ impl ImagePushScheduler {
             }
         }
 
-        // O-M39: accumulate missing file failures and mark under a single lock hold
-        if !missing_files.is_empty() {
-            let db = self.db.lock().await;
-            let store = Store::new(&db);
-            for hash in &missing_files {
-                let _ = store.mark_push_attempt(hash, false);
-            }
-        }
+        (frames, batch_hashes, missing_files)
+    }
 
-        if batch_hashes.is_empty() {
-            return;
-        }
-
+    /// POST the batch; `None` after marking every hash failed.
+    async fn post_batch(
+        &self,
+        config: &SyncConfig,
+        token: &str,
+        frames: Vec<u8>,
+        batch_hashes: &[String],
+    ) -> Option<std::collections::HashMap<String, String>> {
         // Phase 3: POST the batch (no DB lock).
         // Trim like the missing-set fetch: a trailing slash on the
         // configured URL must not produce `//api/v1/images:batch`.
@@ -322,7 +299,7 @@ impl ImagePushScheduler {
         let resp = self
             .client
             .post(&url)
-            .bearer_auth(&token)
+            .bearer_auth(token)
             .header("content-type", "application/octet-stream")
             .body(frames)
             .send()
@@ -338,7 +315,8 @@ impl ImagePushScheduler {
                     }
                     Err(e) => {
                         tracing::error!(error = %e, "image push: failed to parse batch response");
-                        return self.mark_all_failed(&batch_hashes).await;
+                        self.mark_all_failed(batch_hashes).await;
+                        return None;
                     }
                 }
             }
@@ -346,12 +324,74 @@ impl ImagePushScheduler {
                 let status = r.status();
                 let body = r.text().await.unwrap_or_default();
                 tracing::warn!(status = %status, body = %body, "image push: batch rejected");
-                return self.mark_all_failed(&batch_hashes).await;
+                self.mark_all_failed(batch_hashes).await;
+                return None;
             }
             Err(e) => {
                 tracing::warn!(error = %e, "image push: network error");
-                return self.mark_all_failed(&batch_hashes).await;
+                self.mark_all_failed(batch_hashes).await;
+                return None;
             }
+        };
+
+        Some(outcomes)
+    }
+
+    /// One drain cycle: peek queue → read files → POST → process outcomes.
+    async fn drain_once(&self) {
+        // Phase 1: brief DB lock — read config + peek push batch.
+        let (config, pending) = {
+            let db = self.db.lock().await;
+            let store = Store::new(&db);
+            let config = SyncConfig::from_settings(&store).ok().flatten();
+            // `read_push_batch` refuses on a failed read instead of returning an
+            // empty batch; `None` here means the read FAILED, which is not the same
+            // thing as a queue with nothing due.
+            let Some(pending) = read_push_batch(&store) else {
+                return;
+            };
+            (config, pending)
+        };
+
+        let Some(config) = config else {
+            tracing::trace!("image push: sync not configured, skipping");
+            return;
+        };
+        if pending.is_empty() {
+            tracing::trace!("image push: queue empty");
+            return;
+        }
+
+        let Some((config, token)) = Self::validated_config(config) else {
+            return;
+        };
+
+        // Phase 1b: fetch the server-side `missing_hashes` nudge and
+        // reorder pending hashes so the cloud's missing set is pushed
+        // first (spec 0046b §3.6).  On failure we fall back to queue order.
+        let missing_set = self.fetch_missing_set(&config, &token, &pending).await;
+        let ordered = reorder_missing_first(&pending, missing_set.as_ref());
+
+        let (frames, batch_hashes, missing_files) = self.read_batch_frames(&ordered).await;
+
+        // O-M39: accumulate missing file failures and mark under a single lock hold
+        if !missing_files.is_empty() {
+            let db = self.db.lock().await;
+            let store = Store::new(&db);
+            for hash in &missing_files {
+                let _ = store.mark_push_attempt(hash, false);
+            }
+        }
+
+        if batch_hashes.is_empty() {
+            return;
+        }
+
+        let Some(outcomes) = self
+            .post_batch(&config, &token, frames, &batch_hashes)
+            .await
+        else {
+            return;
         };
 
         // Phase 4: apply per-hash outcomes (brief DB lock per hash).
@@ -498,11 +538,11 @@ fn outcome_is_success(outcomes: &std::collections::HashMap<String, String>, hash
 
 /// Generate a uniform random delay in [min, max] seconds.
 fn rand_jitter(min: u64, max: u64) -> std::time::Duration {
-    use rand::Rng;
-    // Clamp inverted bounds: gen_range panics on an empty range, and a
+    use rand::RngExt;
+    // Clamp inverted bounds: random_range panics on an empty range, and a
     // misconfigured OZ_IMG_PUSH_JITTER_MIN/MAX pair must not kill the daemon.
     let (lo, hi) = if min <= max { (min, max) } else { (max, min) };
-    let secs = rand::thread_rng().gen_range(lo..=hi);
+    let secs: u64 = rand::rng().random_range(lo..=hi);
     std::time::Duration::from_secs(secs)
 }
 

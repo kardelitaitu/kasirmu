@@ -201,6 +201,7 @@ pub struct TokenResponse {
 /// secret, so a known-constant forgery path cannot exist on a production
 /// deployment.
 const DEV_FALLBACK_SECRET: &str = "oz-pos-dev-secret-change-in-production";
+const OZ_API_SECRET_ENV: &str = "OZ_API_SECRET";
 
 /// Warn once when the dev fallback secret is in use (API-1).
 ///
@@ -232,7 +233,7 @@ fn signing_secret(provided: Option<&str>) -> String {
     match provided
         .filter(|s| !s.is_empty())
         .map(|s| s.to_owned())
-        .or_else(|| std::env::var("OZ_API_SECRET").ok())
+        .or_else(|| std::env::var(OZ_API_SECRET_ENV).ok())
         .filter(|s| !s.is_empty())
     {
         Some(secret) => secret,
@@ -334,7 +335,7 @@ pub fn create_token_full(
     };
 
     let secret = signing_secret(secret);
-    let encoding_key = EncodingKey::from_secret(secret.as_bytes());
+    let encoding_key = EncodingKey::from_secret(secret.as_bytes())?;
     let token = encode(&Header::default(), &claims, &encoding_key)?;
 
     Ok(TokenResponse {
@@ -403,9 +404,11 @@ pub async fn validate_token_with_secret(
     }
 
     // Cache miss or expired — validate the token cryptographically.
-    let decoding_key = DecodingKey::from_secret(secret_str.as_bytes());
-    let mut validation = Validation::default();
-    validation.validate_exp = true;
+    let decoding_key = DecodingKey::from_secret(secret_str.as_bytes())?;
+    let validation = Validation {
+        validate_exp: true,
+        ..Validation::default()
+    };
     let claims =
         decode::<ApiTokenClaims>(token_str, &decoding_key, &validation).map(|data| data.claims)?;
 

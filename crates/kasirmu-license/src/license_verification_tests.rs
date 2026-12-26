@@ -1,12 +1,12 @@
 use super::*;
-use rsa::RsaPrivateKey;
+use rsa::PrivateKey;
 use rsa::pkcs8::{DecodePublicKey, EncodePublicKey};
 use rsa::signature::SignatureEncoding;
 
 /// Generate a test RSA key pair and return (private, public_pem).
-fn generate_test_keypair() -> (RsaPrivateKey, String) {
-    let mut rng = rand::thread_rng();
-    let private_key = RsaPrivateKey::new(&mut rng, 2048).expect("failed to generate test RSA key");
+fn generate_test_keypair() -> (PrivateKey, String) {
+    let mut rng = rand::rng();
+    let private_key = PrivateKey::new(&mut rng, 2048).expect("failed to generate test RSA key");
     let public_pem = private_key
         .to_public_key()
         .to_public_key_pem(rsa::pkcs8::LineEnding::LF)
@@ -15,7 +15,7 @@ fn generate_test_keypair() -> (RsaPrivateKey, String) {
 }
 
 /// Sign a payload using a test RSA key (matching the license server Go code).
-fn sign_test_payload(key: &RsaPrivateKey, payload: &str) -> String {
+fn sign_test_payload(key: &PrivateKey, payload: &str) -> String {
     use rsa::pkcs1v15::SigningKey;
     use rsa::signature::Signer;
 
@@ -33,7 +33,7 @@ fn verify_valid_signature() {
     // Temporarily override the embedded key for testing.
     // In a real build, LICENSE_PUBLIC_KEY_PEM is embedded at compile time.
     // We test the core verification logic directly.
-    let public_key = RsaPublicKey::from_public_key_pem(&public_pem).expect("parse public key");
+    let public_key = PublicKey::from_public_key_pem(&public_pem).expect("parse public key");
     let sig_bytes = base64::engine::general_purpose::STANDARD
         .decode(&sig)
         .unwrap();
@@ -50,7 +50,7 @@ fn verify_tampered_payload_fails() {
     let payload = r#"{"tenant_id":"test","tier_key":"pro"}"#;
     let sig = sign_test_payload(&private_key, payload);
 
-    let public_key = RsaPublicKey::from_public_key_pem(&public_pem).expect("parse public key");
+    let public_key = PublicKey::from_public_key_pem(&public_pem).expect("parse public key");
     let sig_bytes = base64::engine::general_purpose::STANDARD
         .decode(&sig)
         .unwrap();
@@ -134,7 +134,7 @@ fn embedded_public_key_is_loadable() {
     // A corrupt or missing key file would cause this to panic.
     use rsa::traits::PublicKeyParts;
 
-    let key = RsaPublicKey::from_public_key_pem(LICENSE_PUBLIC_KEY_PEM);
+    let key = PublicKey::from_public_key_pem(LICENSE_PUBLIC_KEY_PEM);
     assert!(key.is_ok(), "embedded public key should load: {key:?}");
     let key = key.unwrap();
     // Verify it's a 2048-bit key (the expected size).
@@ -171,7 +171,7 @@ fn ping_license_server_hits_api_health_path() {
         cause: None,
     })
     .unwrap();
-    assert_eq!(json["ok"], true);
+    assert_eq!(json["ok"].as_bool(), Some(true));
     assert_eq!(json["latencyMs"], 1);
     // The new fields ride the same camelCase convention, and the state
     // serializes to the same snake_case string as_str/parse agree on.
@@ -426,7 +426,7 @@ fn serialized_forms_match_pre_extraction_wire() {
         cause: None,
     };
     let ping_json = serde_json::to_value(&ping).unwrap();
-    assert_eq!(ping_json["ok"], true);
+    assert_eq!(ping_json["ok"].as_bool(), Some(true));
     assert_eq!(ping_json["latencyMs"], 3);
     assert!(ping_json.get("cause").is_some());
 

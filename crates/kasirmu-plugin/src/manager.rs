@@ -15,7 +15,7 @@ use kasirmu_lua::{
 use mlua::RegistryKey;
 
 use crate::error::PluginError;
-use crate::loader::{LoadedPlugin, hash_plugin_set, load_plugins};
+use crate::loader::{LoadedPlugin, PluginRegistry, hash_plugin_set, load_plugins};
 use crate::manifest::Permission;
 use crate::signature::SigningPolicy;
 
@@ -202,32 +202,8 @@ impl PluginManager {
         Permission::LogWrite,
     ];
 
-    /// Create a new `PluginManager`, loading all plugins from `plugins_dir`.
-    ///
-    /// Signing is required (G8.1): every plugin found must carry a
-    /// signature verifying against [`SIGNATURE_PUBLIC_KEY_ENV`], unless
-    /// explicit dev mode is enabled via [`DEV_MODE_ENV`]. An empty or
-    /// missing `plugins_dir` still loads — there is nothing to refuse.
-    pub fn new(plugins_dir: &Path) -> Result<Self, PluginError> {
-        let policy = signing_policy_from_env(std::env::var(DEV_MODE_ENV).ok().as_deref());
-        Self::new_with_signing_policy(plugins_dir, policy)
-    }
-
-    /// Create a new `PluginManager` with an explicit signing policy.
-    ///
-    /// The flag form of [`DEV_MODE_ENV`], for callers (tests, dev
-    /// tooling) that must state the choice in code rather than inherit
-    /// it from the environment. The signing key still comes from
-    /// [`SIGNATURE_PUBLIC_KEY_ENV`]. Production shells use
-    /// [`PluginManager::new`]; passing
-    /// [`SigningPolicy::AllowUnsignedDevMode`] from production code
-    /// disables the authenticity gate for unsigned plugins.
-    pub fn new_with_signing_policy(
-        plugins_dir: &Path,
-        policy: SigningPolicy,
-    ) -> Result<Self, PluginError> {
-        let mut registry = load_plugins(plugins_dir)?;
-
+    /// Id-sort the registry and reject duplicate plugin ids (PLG-04).
+    fn sort_and_reject_duplicates(registry: &mut PluginRegistry) -> Result<(), PluginError> {
         // ── Deterministic ordering + duplicate-id rejection (PLG-04) ──
         // Plugins load in id-sorted order so hook execution order is
         // reproducible regardless of directory iteration order.
@@ -244,30 +220,14 @@ impl PluginManager {
             }
         }
 
-        // ── Record the content hash of this set (C2) ────────────────
-        // Taken here, after the id-sort above, so the value is stable across
-        // directory-iteration order. It identifies the exact bytes loaded;
-        // the signature gate below authenticates them, and this fingerprint
-        // additionally detects a changed on-disk set across restarts.
-        let content_hash = hash_plugin_set(&registry);
+        Ok(())
+    }
 
-        // Surface the fingerprint. This is the only production consumer of the
-        // value, and it is what makes the record-only fingerprint observable:
-        // the shell never swaps the live set, so without this line a changed
-        // plugin set is indistinguishable in the log from an unchanged one.
-        // An operator comparing the fingerprint across restarts can see that
-        // the set moved — the detection half of C2, with no trust model chosen.
-        tracing::info!(
-            fingerprint = format!("{content_hash:016x}"),
-            plugins = registry.plugins.len(),
-            ids = ?registry
-                .plugins
-                .iter()
-                .map(|p| p.manifest.plugin.name.as_str())
-                .collect::<Vec<_>>(),
-            "plugin set fingerprint recorded — a changed set is refused until restart"
-        );
-
+    /// Verify every plugin signature under `policy` (C2 / D7).
+    fn verify_plugin_signatures(
+        registry: &PluginRegistry,
+        policy: SigningPolicy,
+    ) -> Result<(), PluginError> {
         // ── Verify plugin signatures (C2 / D7) ──────────────────────
         // The grant gate below answers "did the operator approve this plugin's
         // permissions?"; it cannot answer "is this the plugin they approved?",
@@ -287,14 +247,14 @@ impl PluginManager {
             SigningPolicy::AllowUnsignedDevMode => {
                 tracing::warn!(
                     "plugin dev mode is ON ({DEV_MODE_ENV} or explicit policy) — \
-                     unsigned plugins will load; never enable this in production"
+                 unsigned plugins will load; never enable this in production"
                 );
             }
             SigningPolicy::Required if signing_key.is_none() && !registry.plugins.is_empty() => {
                 tracing::warn!(
                     "no {SIGNATURE_PUBLIC_KEY_ENV} configured — signed plugins cannot \
-                     verify and unsigned plugins are refused; set the key, or enable \
-                     {DEV_MODE_ENV}=1 for development only"
+                 verify and unsigned plugins are refused; set the key, or enable \
+                 {DEV_MODE_ENV}=1 for development only"
                 );
             }
             SigningPolicy::Required => {}
@@ -340,12 +300,17 @@ impl PluginManager {
                 .join("; ");
             return Err(PluginError::Signature(format!(
                 "plugin signature verification failed — refused. {detail}. \
-                 Sign each plugin and set {SIGNATURE_PUBLIC_KEY_ENV} to the \
-                 signing public key, or set {DEV_MODE_ENV}=1 to load unsigned \
-                 plugins for development only"
+             Sign each plugin and set {SIGNATURE_PUBLIC_KEY_ENV} to the \
+             signing public key, or set {DEV_MODE_ENV}=1 to load unsigned \
+             plugins for development only"
             )));
         }
 
+        Ok(())
+    }
+
+    /// Whitelist + at-least-one-permission enforcement.
+    fn enforce_plugin_permissions(registry: &PluginRegistry) -> Result<(), PluginError> {
         // ── Enforce plugin permissions ──────────────────────────────
         for plugin in &registry.plugins {
             // Check that all declared permissions are in the whitelist.
@@ -363,12 +328,20 @@ impl PluginManager {
             if plugin.manifest.permissions.required_permissions.is_empty() {
                 return Err(PluginError::Manifest(format!(
                     "plugin '{}' declares no required_permissions — \
-                     at least one permission must be declared (e.g. [\"cart:read\"])",
+                 at least one permission must be declared (e.g. [\"cart:read\"])",
                     plugin.manifest.plugin.name,
                 )));
             }
         }
 
+        Ok(())
+    }
+
+    /// Operator grant gate: declared permissions must be granted (D7).
+    fn enforce_operator_grants(
+        registry: &PluginRegistry,
+        plugins_dir: &Path,
+    ) -> Result<(), PluginError> {
         // ── Operator grant gate (C2 / D7) ───────────────────────────
         // The whitelist above answers "is this a real permission?"; it cannot
         // answer "did the operator approve it for THIS plugin?", because the
@@ -414,8 +387,8 @@ impl PluginManager {
                 .join("; ");
             return Err(PluginError::Manifest(format!(
                 "plugin permissions were not granted by the operator — refused. {detail}. \
-                 Record the approval in {} as: \
-                 {{ \"schema_version\": {}, \"grants\": {{ \"<plugin-id>\": [\"<permission>\"] }} }}",
+             Record the approval in {} as: \
+             {{ \"schema_version\": {}, \"grants\": {{ \"<plugin-id>\": [\"<permission>\"] }} }}",
                 grants_path.display(),
                 crate::grants::SUPPORTED_SCHEMA_VERSION_PUBLIC,
             )));
@@ -431,17 +404,16 @@ impl PluginManager {
             "plugin permission grants verified"
         );
 
-        let runtime = LuaRuntime::new().map_err(|e| PluginError::Lua(e.to_string()))?;
+        Ok(())
+    }
 
-        let hook_names: Arc<Mutex<HashMap<String, Vec<HookRef>>>> =
-            Arc::new(Mutex::new(HashMap::new()));
-        let pending_discounts: Arc<Mutex<Vec<PendingDiscount>>> = Arc::new(Mutex::new(Vec::new()));
-        let bridge: Arc<Mutex<LuaEventBridge>> = Arc::new(Mutex::new(LuaEventBridge::new()));
-
-        let lua = runtime.inner();
-
+    /// Shared `oz` binding implementations, cloned into each gated table.
+    fn shared_oz_bindings(
+        lua: &mlua::Lua,
+        pending_discounts: &Arc<Mutex<Vec<PendingDiscount>>>,
+    ) -> Result<(mlua::Function, mlua::Function, mlua::Function), PluginError> {
         // ── Shared binding implementations (cloned into each gated oz table) ──
-        let get_time_fn = lua
+        let get_time_fn: mlua::Function = lua
             .create_function(|ctx, ()| {
                 let now = chrono::Utc::now();
                 let tbl = ctx.create_table()?;
@@ -458,7 +430,7 @@ impl PluginManager {
                 Ok(tbl)
             })
             .map_err(|e| PluginError::Lua(e.to_string()))?;
-        let log_fn = lua
+        let log_fn: mlua::Function = lua
             .create_function(|_, (level, message): (String, String)| {
                 match level.as_str() {
                     "error" => tracing::error!(target: "plugin", "{message}"),
@@ -470,174 +442,309 @@ impl PluginManager {
                 Ok(())
             })
             .map_err(|e| PluginError::Lua(e.to_string()))?;
-        let pd = pending_discounts.clone();
-        let apply_discount_fn = lua
-            .create_function(move |_, (target, percent): (String, i64)| {
-                // P0 Finding #5: Validate discount percentage is in 0-100 range.
-                // A malicious or buggy plugin could otherwise give 1000% discounts
-                // or negative prices.
-                if !(0..=100).contains(&percent) {
-                    return Err(mlua::Error::RuntimeError(format!(
-                        "oz.apply_discount: percent must be between 0 and 100, got {percent}"
-                    )));
-                }
-                // PLG-QUEUEMONEY-01: the target was never validated, so a typo
-                // queued an opaque token and the checkout — whose only readable
-                // spelling is "cart" — applied it to the whole basket with no
-                // error at any layer. Same shape, same door, same lesson as the
-                // percent check above.
-                if !is_supported_discount_target(&target) {
-                    return Err(mlua::Error::RuntimeError(format!(
-                        "oz.apply_discount: target must be \"cart\" or \"line:<SKU>\", got {target:?}"
-                    )));
-                }
-                if let Ok(mut guard) = pd.lock() {
-                    guard.push(PendingDiscount { target, percent });
-                }
-                Ok(())
-            })
+        let pd = Arc::clone(pending_discounts);
+        let apply_discount_fn: mlua::Function = lua
+    .create_function(move |_, (target, percent): (String, i64)| {
+        // P0 Finding #5: Validate discount percentage is in 0-100 range.
+        // A malicious or buggy plugin could otherwise give 1000% discounts
+        // or negative prices.
+        if !(0..=100).contains(&percent) {
+            return Err(mlua::Error::RuntimeError(format!(
+                "oz.apply_discount: percent must be between 0 and 100, got {percent}"
+            )));
+        }
+        // PLG-QUEUEMONEY-01: the target was never validated, so a typo
+        // queued an opaque token and the checkout — whose only readable
+        // spelling is "cart" — applied it to the whole basket with no
+        // error at any layer. Same shape, same door, same lesson as the
+        // percent check above.
+        if !is_supported_discount_target(&target) {
+            return Err(mlua::Error::RuntimeError(format!(
+                "oz.apply_discount: target must be \"cart\" or \"line:<SKU>\", got {target:?}"
+            )));
+        }
+        if let Ok(mut guard) = pd.lock() {
+            guard.push(PendingDiscount { target, percent });
+        }
+        Ok(())
+    })
+    .map_err(|e| PluginError::Lua(e.to_string()))?;
+
+        Ok((get_time_fn, log_fn, apply_discount_fn))
+    }
+
+    /// Capability-gated `oz` table (PLG-03): only granted bindings.
+    #[allow(clippy::too_many_arguments)]
+    fn gated_oz_table(
+        lua: &mlua::Lua,
+        plugin_id: &str,
+        perms: &[Permission],
+        get_time_fn: &mlua::Function,
+        log_fn: &mlua::Function,
+        apply_discount_fn: &mlua::Function,
+        hook_names: &Arc<Mutex<HashMap<String, Vec<HookRef>>>>,
+        bridge: &Arc<Mutex<LuaEventBridge>>,
+    ) -> Result<mlua::Table, PluginError> {
+        // Capability-gated `oz` table (PLG-03): only bindings whose
+        // permission is granted are exposed. Missing bindings resolve to
+        // nil, so an unapproved call fails fast in the sandbox.
+        let oz = lua
+            .create_table()
             .map_err(|e| PluginError::Lua(e.to_string()))?;
+
+        if perms.contains(&Permission::SystemTime) {
+            oz.set("get_time", get_time_fn.clone())
+                .map_err(|e| PluginError::Lua(e.to_string()))?;
+        }
+        if perms.contains(&Permission::LogWrite) {
+            oz.set("log", log_fn.clone())
+                .map_err(|e| PluginError::Lua(e.to_string()))?;
+        }
+        if perms.contains(&Permission::CartWrite) {
+            oz.set("apply_discount", apply_discount_fn.clone())
+                .map_err(|e| PluginError::Lua(e.to_string()))?;
+        }
+        if perms.contains(&Permission::CartRead) {
+            // oz.register_hook — owner-scoped (PLG-04). Registering the
+            // identical (event, plugin, func_name) again is an
+            // idempotent no-op, mirroring the oz.on bridge dedupe:
+            // otherwise one event fires the handler twice (e.g. its
+            // discount applied twice). Distinct func_names, other
+            // plugins using the same name, and other events are
+            // separate registrations and all fire.
+            let hn = Arc::clone(hook_names);
+            let owner = plugin_id.to_owned();
+            let register_hook_fn = lua
+                .create_function(move |_, (event, func_name): (String, String)| {
+                    if let Ok(mut guard) = hn.lock() {
+                        let hooks = guard.entry(event).or_default();
+                        let duplicate = hooks
+                            .iter()
+                            .any(|hook| hook.plugin_id == owner && hook.func_name == func_name);
+                        if !duplicate {
+                            hooks.push(HookRef {
+                                plugin_id: owner.clone(),
+                                func_name,
+                            });
+                        }
+                    }
+                    Ok(())
+                })
+                .map_err(|e| PluginError::Lua(e.to_string()))?;
+            oz.set("register_hook", register_hook_fn)
+                .map_err(|e| PluginError::Lua(e.to_string()))?;
+
+            // oz.on / oz.off — owner-scoped (PLG-04)
+            let br = Arc::clone(bridge);
+            let owner = plugin_id.to_owned();
+            let on_fn = lua
+                .create_function(move |lua, (event, callback): (String, mlua::Function)| {
+                    if let Ok(mut guard) = br.lock() {
+                        guard
+                            .register_for(owner.clone(), lua, event, callback)
+                            .map_err(|e| mlua::Error::RuntimeError(format!("oz.on error: {e}")))?;
+                    }
+                    Ok(())
+                })
+                .map_err(|e| PluginError::Lua(e.to_string()))?;
+            oz.set("on", on_fn)
+                .map_err(|e| PluginError::Lua(e.to_string()))?;
+
+            let br_off = Arc::clone(bridge);
+            let owner = plugin_id.to_owned();
+            let off_fn = lua
+                .create_function(move |_, event: String| {
+                    if let Ok(mut guard) = br_off.lock() {
+                        // A plugin can only ever unsubscribe its own callbacks.
+                        guard.off_for(&owner, &event);
+                    }
+                    Ok(())
+                })
+                .map_err(|e| PluginError::Lua(e.to_string()))?;
+            oz.set("off", off_fn)
+                .map_err(|e| PluginError::Lua(e.to_string()))?;
+        }
+
+        Ok(oz)
+    }
+
+    /// Load one plugin into its isolated, gated environment.
+    #[allow(clippy::too_many_arguments)]
+    fn load_one_plugin(
+        runtime: &LuaRuntime,
+        plugin: &LoadedPlugin,
+        get_time_fn: &mlua::Function,
+        log_fn: &mlua::Function,
+        apply_discount_fn: &mlua::Function,
+        hook_names: &Arc<Mutex<HashMap<String, Vec<HookRef>>>>,
+        bridge: &Arc<Mutex<LuaEventBridge>>,
+    ) -> Result<PluginSandbox, PluginError> {
+        let lua = runtime.inner();
+        let plugin_id = plugin.manifest.plugin.name.clone();
+        let perms = &plugin.manifest.permissions.required_permissions;
+
+        // Isolated `_ENV` chaining `__index` to the sandboxed globals so
+        // standard libraries resolve but plugin globals never leak between
+        // plugins (PLG-04).
+        let env = lua
+            .create_table()
+            .map_err(|e| PluginError::Lua(e.to_string()))?;
+        let env_mt = lua
+            .create_table()
+            .map_err(|e| PluginError::Lua(e.to_string()))?;
+        env_mt
+            .set("__index", lua.globals())
+            .map_err(|e| PluginError::Lua(e.to_string()))?;
+        env.set_metatable(Some(env_mt))
+            .map_err(|e| PluginError::Lua(e.to_string()))?;
+        // Harden the boundary: point `_G` at the plugin's own env so a
+        // plugin writing `_G.foo = ...` cannot leak into the shared global
+        // table that every other plugin sees through `__index` (PLG-04).
+        env.set("_G", env.clone())
+            .map_err(|e| PluginError::Lua(e.to_string()))?;
+
+        let oz = Self::gated_oz_table(
+            lua,
+            &plugin_id,
+            perms,
+            get_time_fn,
+            log_fn,
+            apply_discount_fn,
+            hook_names,
+            bridge,
+        )?;
+
+        env.set("oz", oz)
+            .map_err(|e| PluginError::Lua(e.to_string()))?;
+
+        // Load every declared script into THIS plugin's environment.
+        for script in &plugin.scripts {
+            runtime
+                .load_file_in_env(script, &env)
+                .map_err(|e| PluginError::Lua(format!("{}: {e}", script.display())))?;
+            tracing::info!(
+                plugin = %plugin_id,
+                script = %script.display(),
+                "plugin script loaded"
+            );
+        }
+
+        let env_key = lua
+            .create_registry_value(env)
+            .map_err(|e| PluginError::Lua(e.to_string()))?;
+        Ok(PluginSandbox {
+            id: plugin_id,
+            permissions: perms.clone(),
+            env_key,
+        })
+    }
+
+    /// Load every plugin into its own isolated, gated environment.
+    fn load_plugin_sandboxes(
+        runtime: &LuaRuntime,
+        registry: &PluginRegistry,
+        hook_names: &Arc<Mutex<HashMap<String, Vec<HookRef>>>>,
+        pending_discounts: &Arc<Mutex<Vec<PendingDiscount>>>,
+        bridge: &Arc<Mutex<LuaEventBridge>>,
+    ) -> Result<Vec<PluginSandbox>, PluginError> {
+        let lua = runtime.inner();
+        let (get_time_fn, log_fn, apply_discount_fn) =
+            Self::shared_oz_bindings(lua, pending_discounts)?;
 
         // ── Load every plugin into its own isolated, gated environment ──
         let mut plugins = Vec::with_capacity(registry.plugins.len());
 
         for plugin in &registry.plugins {
-            let plugin_id = plugin.manifest.plugin.name.clone();
-            let perms = &plugin.manifest.permissions.required_permissions;
-
-            // Isolated `_ENV` chaining `__index` to the sandboxed globals so
-            // standard libraries resolve but plugin globals never leak between
-            // plugins (PLG-04).
-            let env = lua
-                .create_table()
-                .map_err(|e| PluginError::Lua(e.to_string()))?;
-            let env_mt = lua
-                .create_table()
-                .map_err(|e| PluginError::Lua(e.to_string()))?;
-            env_mt
-                .set("__index", lua.globals())
-                .map_err(|e| PluginError::Lua(e.to_string()))?;
-            // mlua 0.9.9's Table::set_metatable is infallible (returns `()`).
-            env.set_metatable(Some(env_mt));
-            // Harden the boundary: point `_G` at the plugin's own env so a
-            // plugin writing `_G.foo = ...` cannot leak into the shared global
-            // table that every other plugin sees through `__index` (PLG-04).
-            env.set("_G", env.clone())
-                .map_err(|e| PluginError::Lua(e.to_string()))?;
-
-            // Capability-gated `oz` table (PLG-03): only bindings whose
-            // permission is granted are exposed. Missing bindings resolve to
-            // nil, so an unapproved call fails fast in the sandbox.
-            let oz = lua
-                .create_table()
-                .map_err(|e| PluginError::Lua(e.to_string()))?;
-
-            if perms.contains(&Permission::SystemTime) {
-                oz.set("get_time", get_time_fn.clone())
-                    .map_err(|e| PluginError::Lua(e.to_string()))?;
-            }
-            if perms.contains(&Permission::LogWrite) {
-                oz.set("log", log_fn.clone())
-                    .map_err(|e| PluginError::Lua(e.to_string()))?;
-            }
-            if perms.contains(&Permission::CartWrite) {
-                oz.set("apply_discount", apply_discount_fn.clone())
-                    .map_err(|e| PluginError::Lua(e.to_string()))?;
-            }
-            if perms.contains(&Permission::CartRead) {
-                // oz.register_hook — owner-scoped (PLG-04). Registering the
-                // identical (event, plugin, func_name) again is an
-                // idempotent no-op, mirroring the oz.on bridge dedupe:
-                // otherwise one event fires the handler twice (e.g. its
-                // discount applied twice). Distinct func_names, other
-                // plugins using the same name, and other events are
-                // separate registrations and all fire.
-                let hn = hook_names.clone();
-                let owner = plugin_id.clone();
-                let register_hook_fn = lua
-                    .create_function(move |_, (event, func_name): (String, String)| {
-                        if let Ok(mut guard) = hn.lock() {
-                            let hooks = guard.entry(event).or_default();
-                            let duplicate = hooks
-                                .iter()
-                                .any(|hook| hook.plugin_id == owner && hook.func_name == func_name);
-                            if !duplicate {
-                                hooks.push(HookRef {
-                                    plugin_id: owner.clone(),
-                                    func_name,
-                                });
-                            }
-                        }
-                        Ok(())
-                    })
-                    .map_err(|e| PluginError::Lua(e.to_string()))?;
-                oz.set("register_hook", register_hook_fn)
-                    .map_err(|e| PluginError::Lua(e.to_string()))?;
-
-                // oz.on / oz.off — owner-scoped (PLG-04)
-                let br = bridge.clone();
-                let owner = plugin_id.clone();
-                let on_fn = lua
-                    .create_function(move |lua, (event, callback): (String, mlua::Function)| {
-                        if let Ok(mut guard) = br.lock() {
-                            guard
-                                .register_for(owner.clone(), lua, event, callback)
-                                .map_err(|e| {
-                                    mlua::Error::RuntimeError(format!("oz.on error: {e}"))
-                                })?;
-                        }
-                        Ok(())
-                    })
-                    .map_err(|e| PluginError::Lua(e.to_string()))?;
-                oz.set("on", on_fn)
-                    .map_err(|e| PluginError::Lua(e.to_string()))?;
-
-                let br_off = bridge.clone();
-                let owner = plugin_id.clone();
-                let off_fn = lua
-                    .create_function(move |_, event: String| {
-                        if let Ok(mut guard) = br_off.lock() {
-                            // A plugin can only ever unsubscribe its own callbacks.
-                            guard.off_for(&owner, &event);
-                        }
-                        Ok(())
-                    })
-                    .map_err(|e| PluginError::Lua(e.to_string()))?;
-                oz.set("off", off_fn)
-                    .map_err(|e| PluginError::Lua(e.to_string()))?;
-            }
-
-            env.set("oz", oz)
-                .map_err(|e| PluginError::Lua(e.to_string()))?;
-
-            // Load every declared script into THIS plugin's environment.
-            for script in &plugin.scripts {
-                runtime
-                    .load_file_in_env(script, &env)
-                    .map_err(|e| PluginError::Lua(format!("{}: {e}", script.display())))?;
-                tracing::info!(
-                    plugin = %plugin_id,
-                    script = %script.display(),
-                    "plugin script loaded"
-                );
-            }
-
-            let env_key = lua
-                .create_registry_value(env)
-                .map_err(|e| PluginError::Lua(e.to_string()))?;
-            plugins.push(PluginSandbox {
-                id: plugin_id,
-                permissions: perms.clone(),
-                env_key,
-            });
+            plugins.push(Self::load_one_plugin(
+                runtime,
+                plugin,
+                &get_time_fn,
+                &log_fn,
+                &apply_discount_fn,
+                hook_names,
+                bridge,
+            )?);
         }
 
-        // The shared binding handles borrow the VM (`'lua`); drop them so the
-        // borrow ends before `runtime` is moved into `Self`. The underlying
-        // functions survive in each plugin's gated `oz` table (via `env_key`).
-        drop(get_time_fn);
-        drop(log_fn);
-        drop(apply_discount_fn);
+        // The shared binding handles borrow the VM (`'lua`); they go out
+        // of scope here so the borrow ends before `runtime` is moved into
+        // `Self`. The underlying functions survive in each plugin's gated
+        // `oz` table (via `env_key`).
+        Ok(plugins)
+    }
+
+    /// Create a new `PluginManager`, loading all plugins from `plugins_dir`.
+    ///
+    /// Signing is required (G8.1): every plugin found must carry a
+    /// signature verifying against [`SIGNATURE_PUBLIC_KEY_ENV`], unless
+    /// explicit dev mode is enabled via [`DEV_MODE_ENV`]. An empty or
+    /// missing `plugins_dir` still loads — there is nothing to refuse.
+    pub fn new(plugins_dir: &Path) -> Result<Self, PluginError> {
+        let policy = signing_policy_from_env(std::env::var(DEV_MODE_ENV).ok().as_deref());
+        Self::new_with_signing_policy(plugins_dir, policy)
+    }
+
+    /// Create a new `PluginManager` with an explicit signing policy.
+    ///
+    /// The flag form of [`DEV_MODE_ENV`], for callers (tests, dev
+    /// tooling) that must state the choice in code rather than inherit
+    /// it from the environment. The signing key still comes from
+    /// [`SIGNATURE_PUBLIC_KEY_ENV`]. Production shells use
+    /// [`PluginManager::new`]; passing
+    /// [`SigningPolicy::AllowUnsignedDevMode`] from production code
+    /// disables the authenticity gate for unsigned plugins.
+    pub fn new_with_signing_policy(
+        plugins_dir: &Path,
+        policy: SigningPolicy,
+    ) -> Result<Self, PluginError> {
+        let mut registry = load_plugins(plugins_dir)?;
+
+        Self::sort_and_reject_duplicates(&mut registry)?;
+
+        // ── Record the content hash of this set (C2) ────────────────
+        // Taken here, after the id-sort above, so the value is stable across
+        // directory-iteration order. It identifies the exact bytes loaded;
+        // the signature gate below authenticates them, and this fingerprint
+        // additionally detects a changed on-disk set across restarts.
+        let content_hash = hash_plugin_set(&registry);
+
+        // Surface the fingerprint. This is the only production consumer of the
+        // value, and it is what makes the record-only fingerprint observable:
+        // the shell never swaps the live set, so without this line a changed
+        // plugin set is indistinguishable in the log from an unchanged one.
+        // An operator comparing the fingerprint across restarts can see that
+        // the set moved — the detection half of C2, with no trust model chosen.
+        tracing::info!(
+            fingerprint = format!("{content_hash:016x}"),
+            plugins = registry.plugins.len(),
+            ids = ?registry
+                .plugins
+                .iter()
+                .map(|p| p.manifest.plugin.name.as_str())
+                .collect::<Vec<_>>(),
+            "plugin set fingerprint recorded — a changed set is refused until restart"
+        );
+
+        Self::verify_plugin_signatures(&registry, policy)?;
+
+        Self::enforce_plugin_permissions(&registry)?;
+
+        Self::enforce_operator_grants(&registry, plugins_dir)?;
+
+        let runtime = LuaRuntime::new().map_err(|e| PluginError::Lua(e.to_string()))?;
+
+        let hook_names: Arc<Mutex<HashMap<String, Vec<HookRef>>>> =
+            Arc::new(Mutex::new(HashMap::new()));
+        let pending_discounts: Arc<Mutex<Vec<PendingDiscount>>> = Arc::new(Mutex::new(Vec::new()));
+        let bridge: Arc<Mutex<LuaEventBridge>> = Arc::new(Mutex::new(LuaEventBridge::new()));
+
+        let plugins = Self::load_plugin_sandboxes(
+            &runtime,
+            &registry,
+            &hook_names,
+            &pending_discounts,
+            &bridge,
+        )?;
 
         let plugin_index: HashMap<String, usize> = plugins
             .iter()
@@ -746,10 +853,10 @@ impl PluginManager {
     /// a silent discount. This is the peek the preview door uses.
     #[must_use]
     pub fn pending_discounts_snapshot(&self) -> Vec<PendingDiscount> {
-        self.pending_discounts
-            .lock()
-            .map(|g| g.clone())
-            .unwrap_or_default()
+        match self.pending_discounts.lock() {
+            Ok(guard) => guard.clone(),
+            Err(_) => Vec::new(),
+        }
     }
 
     /// Drain all queued discounts, returning them and clearing the queue.
@@ -871,7 +978,7 @@ impl PluginManager {
                     continue;
                 }
             };
-            func.call::<_, ()>(args.clone()).map_err(|e| {
+            func.call::<()>(args.clone()).map_err(|e| {
                 LuaError::Script(format!(
                     "hook {event}/{}/{}: {e}",
                     hook.plugin_id, hook.func_name

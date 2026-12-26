@@ -16,7 +16,7 @@ base64 = { workspace = true }
 chrono = { workspace = true }
 hex = { workspace = true }
 kasirmu-lua = { workspace = true }
-rsa = { version = "0.9", features = ["pem", "sha2"] }
+rsa = { version = "0.10", features = ["pkcs1v15"] }
 serde_json = { workspace = true }
 mlua = { workspace = true }
 serde = { workspace = true }

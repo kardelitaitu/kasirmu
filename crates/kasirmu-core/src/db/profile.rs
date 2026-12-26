@@ -130,53 +130,60 @@ impl UserProfile {
         pay_kept: bool,
     ) -> Result<(), CoreError> {
         // 1. All 8 required fields present, reported in a fixed order.
-        if self.date_of_birth.is_none() {
-            return Err(validation("date_of_birth", "date of birth is required"));
-        }
-        if self.phone.is_none() {
-            return Err(validation("phone", "phone number is required"));
-        }
-        if self.national_id_type.is_none() {
-            return Err(validation(
+        let required: [(bool, &str, &str); 8] = [
+            (
+                self.date_of_birth.is_none(),
+                "date_of_birth",
+                "date of birth is required",
+            ),
+            (self.phone.is_none(), "phone", "phone number is required"),
+            (
+                self.national_id_type.is_none(),
                 "national_id_type",
                 "national id type is required",
-            ));
-        }
-        if self.national_id.is_none() && !national_id_kept {
-            return Err(validation("national_id", "national id is required"));
-        }
-        if self.email.is_none() {
-            return Err(validation("email", "email address is required"));
-        }
-        if self.monthly_take_home_minor.is_none() && !pay_kept {
-            return Err(validation(
+            ),
+            (
+                self.national_id.is_none() && !national_id_kept,
+                "national_id",
+                "national id is required",
+            ),
+            (self.email.is_none(), "email", "email address is required"),
+            (
+                self.monthly_take_home_minor.is_none() && !pay_kept,
                 "monthly_take_home_minor",
                 "monthly take-home pay is required",
-            ));
-        }
-        if self.emergency_contact_name.is_none() {
-            return Err(validation(
+            ),
+            (
+                self.emergency_contact_name.is_none(),
                 "emergency_contact_name",
                 "emergency contact name is required",
-            ));
-        }
-        if self.emergency_contact_phone.is_none() {
-            return Err(validation(
+            ),
+            (
+                self.emergency_contact_phone.is_none(),
                 "emergency_contact_phone",
                 "emergency contact phone is required",
-            ));
+            ),
+        ];
+        for (missing, field, message) in required {
+            if missing {
+                return Err(validation(field, message));
+            }
         }
 
         // 2. National id type: ssn (US) or nik (Indonesian KTP) only.
         // INVARIANT (COR-6): the `national_id_type.is_none()` guard above
         // returns early, so this unwrap cannot fail.
         let id_type = self.national_id_type.as_deref().unwrap();
-        if id_type != "ssn" && id_type != "nik" {
-            return Err(validation(
-                "national_id_type",
-                "national id type must be 'ssn' or 'nik'",
-            ));
-        }
+        let expected = match id_type {
+            "ssn" => 9,
+            "nik" => 16,
+            _ => {
+                return Err(validation(
+                    "national_id_type",
+                    "national id type must be 'ssn' or 'nik'",
+                ));
+            }
+        };
 
         // 3. National id shape: exactly 9 digits (ssn) or 16 (nik).
         // Only checkable when a plaintext value is on hand: a preserved
@@ -185,7 +192,6 @@ impl UserProfile {
         // INVARIANT (COR-6): inside the `Some(id)` arm the shape is validated
         // against the unwrapped `national_id_type`, whose `is_none()` guard
         // above already returned early.
-        let expected = if id_type == "ssn" { 9 } else { 16 };
         if let Some(id) = self.national_id.as_deref()
             && (id.len() != expected || !id.bytes().all(|b| b.is_ascii_digit()))
         {
@@ -197,14 +203,9 @@ impl UserProfile {
 
         // 4. Email: local@domain.tld, no whitespace.
         if let Some(email) = self.email.as_deref() {
-            let valid = match email.split_once('@') {
-                Some((local, domain)) => {
-                    !local.is_empty()
-                        && domain.contains('.')
-                        && !email.chars().any(char::is_whitespace)
-                }
-                None => false,
-            };
+            let valid = email.split_once('@').is_some_and(|(local, domain)| {
+                !local.is_empty() && domain.contains('.') && !email.chars().any(char::is_whitespace)
+            });
             if !valid {
                 return Err(validation("email", "email address is not well-formed"));
             }
@@ -225,14 +226,12 @@ impl UserProfile {
         // 6. Date of birth: ISO date, never in the future.
         if let Some(dob) = self.date_of_birth.as_deref() {
             let today = chrono::Utc::now().date_naive();
-            match chrono::NaiveDate::parse_from_str(dob, "%Y-%m-%d") {
-                Ok(parsed) if parsed <= today => {}
-                _ => {
-                    return Err(validation(
-                        "date_of_birth",
-                        "date of birth must be a valid past date (YYYY-MM-DD)",
-                    ));
-                }
+            if !matches!(chrono::NaiveDate::parse_from_str(dob, "%Y-%m-%d"), Ok(parsed) if parsed <= today)
+            {
+                return Err(validation(
+                    "date_of_birth",
+                    "date of birth must be a valid past date (YYYY-MM-DD)",
+                ));
             }
         }
 
@@ -340,7 +339,7 @@ fn sha256_hex(value: &str) -> String {
     use sha2::{Digest, Sha256};
     let mut hasher = Sha256::new();
     hasher.update(value.as_bytes());
-    format!("{:x}", hasher.finalize())
+    hex::encode(hasher.finalize())
 }
 
 /// Mask a value to its last 4 characters (ADR #35 D6: national_id renders

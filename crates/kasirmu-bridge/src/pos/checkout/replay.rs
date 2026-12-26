@@ -132,7 +132,7 @@ pub(super) fn count_rekey_settlements(
     let n: i64 = conn
         .query_row(
             "SELECT COUNT(*) FROM payments              WHERE substr(idempotency_key, 1, ?2) = ?1 AND substr(idempotency_key, -2) = ':0'",
-            rusqlite::params![prefix, prefix.len()],
+            rusqlite::params![prefix, i64::try_from(prefix.len()).unwrap_or(i64::MAX)],
             |row| row.get(0),
         )
         .map_err(|e| BridgeError::Internal(format!("counting re-keyed settlements: {e}")))?;

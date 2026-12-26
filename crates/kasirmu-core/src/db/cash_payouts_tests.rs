@@ -452,7 +452,7 @@ fn payout_refused_when_shift_closes_between_read_and_write() {
     // i.e. inside the window and BEFORE its pre-read: committing B releases the
     // lock, A's pre-read then sees the closed shift, and the fast-path rejection
     // refuses the payout (see the doc comment for which arm that is and is not).
-    let writer_conn = Connection::open(&db_path).unwrap();
+    let mut writer_conn: Connection = Connection::open(&db_path).unwrap();
     writer_conn
         .pragma_update(None, "busy_timeout", "5000")
         .unwrap();
@@ -479,7 +479,7 @@ fn payout_refused_when_shift_closes_between_read_and_write() {
          with the closed-shift error, got: {outcome:?}"
     );
 
-    let conn_a = Connection::open(&db_path).unwrap();
+    let conn_a: Connection = Connection::open(&db_path).unwrap();
     let stored: i64 = conn_a
         .query_row(
             "SELECT COUNT(*) FROM cash_payouts WHERE shift_id = ?1",
@@ -518,10 +518,7 @@ fn payout_refused_when_shift_closes_between_read_and_write() {
         .unwrap();
     assert_eq!(status, "closed");
 
-    // Release the verify connection first, then the one the real call ran on
-    // (`writer_conn` owns the busy handler). The mailbox is cleared so a later
-    // run cannot send into this test's dead channel.
-    drop(conn_a);
+    // The mailbox is cleared so a later run cannot send into this
+    // test's dead channel; both connections close at scope end.
     A_WAITING_TX.lock().unwrap().take();
-    drop(writer_conn);
 }

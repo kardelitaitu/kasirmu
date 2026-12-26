@@ -136,9 +136,10 @@ impl TemplateParameter {
     /// exponent, the same trade `format_amount` makes for the report
     /// email in kasirmu-core (`export/email_report.rs`).
     pub fn currency(code: &str, amount: i64) -> Self {
-        let cur = code
-            .parse::<kasirmu_core::Currency>()
-            .unwrap_or(kasirmu_core::Currency(*b"USD"));
+        let cur = match code.parse::<kasirmu_core::Currency>() {
+            Ok(currency) => currency,
+            Err(_) => kasirmu_core::Currency(*b"USD"),
+        };
         let factor: i64 = match cur.minor_unit_exponent() {
             0 => 1000,
             1 => 100,
@@ -195,6 +196,56 @@ pub(crate) fn validate_phone_number(to: &str) -> NotificationResult<()> {
     Ok(())
 }
 
+/// Validate one template parameter by its declared type.
+fn validate_template_parameter(param: &TemplateParameter) -> NotificationResult<()> {
+    let invalid = |msg: &str| NotificationError::InvalidRequest(msg.to_string());
+    match param.param_type.as_str() {
+        "text" => {
+            let text = param
+                .text
+                .as_deref()
+                .ok_or_else(|| invalid("text parameter has no text"))?;
+            if text.is_empty() || text.contains(['\n', '\t']) {
+                return Err(invalid(
+                    "text parameter must be non-empty without newlines/tabs",
+                ));
+            }
+        }
+        "currency" => {
+            let code = param
+                .currency_code
+                .as_deref()
+                .ok_or_else(|| invalid("currency parameter has no code"))?;
+            if code.len() != 3
+                || !code.chars().all(|c| c.is_ascii_uppercase())
+                || code.parse::<kasirmu_core::Currency>().is_err()
+            {
+                return Err(invalid("currency parameter code is not ISO-4217"));
+            }
+            match param.amount_1000 {
+                None => {
+                    return Err(invalid(
+                        "currency parameter has no amount (overflow or unset)",
+                    ));
+                }
+                Some(amount) if amount < 0 => {
+                    return Err(invalid("currency parameter amount must not be negative"));
+                }
+                Some(_) => {}
+            }
+            if param.text.as_deref().is_none_or(|t| t.is_empty()) {
+                return Err(invalid("currency parameter has no fallback text"));
+            }
+        }
+        other => {
+            return Err(NotificationError::InvalidRequest(format!(
+                "unsupported template parameter type: {other}"
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// Refuse locally-invalid template requests before any network call.
 ///
 /// Previously an empty/malformed template name, empty language,
@@ -227,50 +278,7 @@ pub(crate) fn validate_template_request(
         return Err(invalid("language code is malformed"));
     }
     for param in parameters {
-        match param.param_type.as_str() {
-            "text" => {
-                let text = param
-                    .text
-                    .as_deref()
-                    .ok_or_else(|| invalid("text parameter has no text"))?;
-                if text.is_empty() || text.contains(['\n', '\t']) {
-                    return Err(invalid(
-                        "text parameter must be non-empty without newlines/tabs",
-                    ));
-                }
-            }
-            "currency" => {
-                let code = param
-                    .currency_code
-                    .as_deref()
-                    .ok_or_else(|| invalid("currency parameter has no code"))?;
-                if code.len() != 3
-                    || !code.chars().all(|c| c.is_ascii_uppercase())
-                    || code.parse::<kasirmu_core::Currency>().is_err()
-                {
-                    return Err(invalid("currency parameter code is not ISO-4217"));
-                }
-                match param.amount_1000 {
-                    None => {
-                        return Err(invalid(
-                            "currency parameter has no amount (overflow or unset)",
-                        ));
-                    }
-                    Some(amount) if amount < 0 => {
-                        return Err(invalid("currency parameter amount must not be negative"));
-                    }
-                    Some(_) => {}
-                }
-                if param.text.as_deref().is_none_or(|t| t.is_empty()) {
-                    return Err(invalid("currency parameter has no fallback text"));
-                }
-            }
-            other => {
-                return Err(NotificationError::InvalidRequest(format!(
-                    "unsupported template parameter type: {other}"
-                )));
-            }
-        }
+        validate_template_parameter(param)?;
     }
     Ok(())
 }
@@ -303,7 +311,7 @@ pub(crate) fn verify_webhook_hmac(
     payload: &[u8],
     signature_header: &str,
 ) -> NotificationResult<bool> {
-    use hmac::{Hmac, Mac};
+    use hmac::{Hmac, KeyInit, Mac};
     let app_secret = app_secret.ok_or_else(|| {
         NotificationError::Config(
             "WHATSAPP_APP_SECRET not configured — cannot verify webhook signatures".into(),

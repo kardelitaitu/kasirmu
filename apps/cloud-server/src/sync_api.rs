@@ -91,6 +91,9 @@ type SnapshotShard = std::sync::Mutex<SnapshotShardMap>;
 /// unrelated code and cannot deadlock. `lock_shard` recovers from poisoning
 /// anyway, because the map is a cache: whatever a panicking writer left in it
 /// is still valid data.
+/// Env var that disables push validation (trusted server-to-server).
+const SKIP_PUSH_VALIDATION_ENV: &str = "OZ_SKIP_PUSH_VALIDATION";
+
 #[derive(Clone)]
 pub struct SnapshotCache {
     /// One independently-locked map per shard; `shard_index` picks it.
@@ -99,28 +102,23 @@ pub struct SnapshotCache {
 
 impl Default for SnapshotCache {
     fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl SnapshotCache {
-    /// Create an empty sharded cache.
-    pub fn new() -> Self {
         let shards = (0..SNAPSHOT_SHARD_COUNT)
-            .map(|_| Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())))
+            .map(|_| Arc::new(std::sync::Mutex::new(std::collections::HashMap::default())))
             .collect::<Vec<_>>();
         Self {
             shards: Arc::new(shards),
         }
     }
+}
 
+impl SnapshotCache {
     /// Pick the shard index for a tenant key (stable across calls).
     ///
     /// Keyed on the tenant id ALONE, so every entry for a tenant lives in
     /// exactly one shard — that is what makes per-shard eviction
     /// equivalent to a global eviction.
     fn shard_index(tenant_id: &str) -> usize {
-        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        let mut hasher = std::collections::hash_map::DefaultHasher::default();
         Hash::hash(tenant_id, &mut hasher);
         Hasher::finish(&hasher) as usize % SNAPSHOT_SHARD_COUNT
     }
@@ -279,11 +277,10 @@ impl SyncState {
         Self {
             db: state.db,
             pg: None,
-            snapshot_cache: SnapshotCache::new(),
+            snapshot_cache: SnapshotCache::default(),
             rate_limiter,
-            skip_push_validation: std::env::var("OZ_SKIP_PUSH_VALIDATION")
-                .map(|v| v == "1" || v == "true")
-                .unwrap_or(false),
+            skip_push_validation: std::env::var(SKIP_PUSH_VALIDATION_ENV)
+                .is_ok_and(|v| v == "1" || v == "true"),
             tenant_count_cache: TenantCountCache::default(),
         }
     }
@@ -821,15 +818,9 @@ async fn pull_handler(
     }
 
     // P-3: decode cursor if present. Format: "created_at|id".
-    let (cursor_ts, cursor_id) = if let Some(ref cursor) = req.cursor {
-        let parts: Vec<&str> = cursor.splitn(2, '|').collect();
-        if parts.len() == 2 {
-            (Some(parts[0].to_owned()), Some(parts[1].to_owned()))
-        } else {
-            (None, None)
-        }
-    } else {
-        (None, None)
+    let (cursor_ts, cursor_id) = match req.cursor.as_deref().and_then(|c| c.split_once('|')) {
+        Some((ts, id)) => (Some(ts.to_owned()), Some(id.to_owned())),
+        None => (None, None),
     };
 
     // Build paginated query. Fetch one extra row (501) to detect more pages.
@@ -1019,76 +1010,82 @@ async fn snapshot_handler(
         }
     }
 
-    // Slow path: acquire the WRITE lock — this serialises recomputation
-    // per tenant (single-flight). Re-check freshness because another
-    // request may have just refreshed the entry while we waited.
-    let mut guard = entry.write().await;
-    if let Some(data) = guard.as_ref()
-        && data.generated_at.elapsed().as_secs() < SNAPSHOT_CACHE_TTL_SECS
-    {
-        // Single-flight loser: serves the winner's bytes, refcount only.
-        return Ok(json_snapshot_response(data.bytes.clone(), if_none_match));
+    // The write lock scopes to this block: it is released before the
+    // Redis write-back await below. `Some((version, bytes))` marks a
+    // full recompute that should also write through to Redis.
+    let (bytes, redis_write) = async {
+        // Slow path: acquire the WRITE lock — this serialises recomputation
+        // per tenant (single-flight). Re-check freshness because another
+        // request may have just refreshed the entry while we waited.
+        let mut guard = entry.write().await;
+        if let Some(data) = guard.as_ref()
+            && data.generated_at.elapsed().as_secs() < SNAPSHOT_CACHE_TTL_SECS
+        {
+            // Single-flight loser: serves the winner's bytes, refcount only.
+            return Ok((data.bytes.clone(), None));
+        }
+
+        let store = state.store();
+
+        // Version revalidation: cheap stamp first. If reference data is
+        // unchanged since the cached entry, serve the cached bytes and
+        // refresh the timestamp — no full 3-table re-serialise.
+        let version = match store.snapshot_version(tenant_id).await {
+            Ok(v) => v,
+            Err(e) => return Err(error_json(&e)),
+        };
+        if let Some(data) = guard.as_mut()
+            && data.version == version
+        {
+            let bytes = data.bytes.clone();
+            data.generated_at = std::time::Instant::now();
+            return Ok((bytes, None));
+        }
+
+        // Full recompute: query + serialise once, cache + serve the bytes.
+        let db_start = std::time::Instant::now();
+        let (products, tax_rates, users) = match store.snapshot_all(tenant_id).await {
+            Ok(v) => v,
+            Err(e) => return Err(error_json(&e)),
+        };
+
+        metrics::DB_CONTENTION_SECONDS
+            .with_label_values(&["snapshot"])
+            .observe(db_start.elapsed().as_secs_f64());
+
+        let snapshot = serde_json::json!({
+            "products": products,
+            "tax_rates": tax_rates,
+            "users": users,
+        });
+
+        // Serialize once: the bytes are both cached and served as the
+        // response body (SOTA finding C — no second JSON pass).
+        // O-M25: the serialised payload becomes an immutable `Bytes` handle, so
+        // the cached copy and the served copy share one allocation. The buffer is
+        // the exact buffer `to_vec` produced, moved — the wire bytes are
+        // unchanged.
+        let bytes = match serde_json::to_vec(&snapshot) {
+            Ok(bytes) => bytes::Bytes::from(bytes),
+            Err(e) => return Err(error_json(&e.to_string())),
+        };
+
+        *guard = Some(SnapshotData {
+            generated_at: std::time::Instant::now(),
+            version: version.clone(),
+            bytes: bytes.clone(),
+        });
+        Ok((bytes.clone(), Some((version, bytes))))
     }
-
-    let store = state.store();
-
-    // Version revalidation: cheap stamp first. If reference data is
-    // unchanged since the cached entry, serve the cached bytes and
-    // refresh the timestamp — no full 3-table re-serialise.
-    let version = match store.snapshot_version(tenant_id).await {
-        Ok(v) => v,
-        Err(e) => return Err(error_json(&e)),
-    };
-    if let Some(data) = guard.as_mut()
-        && data.version == version
-    {
-        let bytes = data.bytes.clone();
-        data.generated_at = std::time::Instant::now();
-        drop(guard);
-        return Ok(json_snapshot_response(bytes, if_none_match));
-    }
-
-    // Full recompute: query + serialise once, cache + serve the bytes.
-    let db_start = std::time::Instant::now();
-    let (products, tax_rates, users) = match store.snapshot_all(tenant_id).await {
-        Ok(v) => v,
-        Err(e) => return Err(error_json(&e)),
-    };
-
-    metrics::DB_CONTENTION_SECONDS
-        .with_label_values(&["snapshot"])
-        .observe(db_start.elapsed().as_secs_f64());
-
-    let snapshot = serde_json::json!({
-        "products": products,
-        "tax_rates": tax_rates,
-        "users": users,
-    });
-
-    // Serialize once: the bytes are both cached and served as the
-    // response body (SOTA finding C — no second JSON pass).
-    // O-M25: the serialised payload becomes an immutable `Bytes` handle, so
-    // the cached copy and the served copy share one allocation. The buffer is
-    // the exact buffer `to_vec` produced, moved — the wire bytes are
-    // unchanged.
-    let bytes = match serde_json::to_vec(&snapshot) {
-        Ok(bytes) => bytes::Bytes::from(bytes),
-        Err(e) => return Err(error_json(&e.to_string())),
-    };
-
-    *guard = Some(SnapshotData {
-        generated_at: std::time::Instant::now(),
-        version: version.clone(),
-        bytes: bytes.clone(),
-    });
-    drop(guard);
+    .await?;
 
     // ADR #43 D4: write the freshly-computed snapshot back to Redis so
     // other instances can serve it. A failure is non-fatal — the in-process
     // cache already holds the bytes for this instance.
-    if let Some(redis) = state.rate_limiter.redis()
+    if let Some((version, bytes)) = &redis_write
+        && let Some(redis) = state.rate_limiter.redis()
         && let Err(e) = redis
-            .snapshot_set(tenant_id, &version, &bytes, SNAPSHOT_CACHE_TTL_SECS)
+            .snapshot_set(tenant_id, version, bytes, SNAPSHOT_CACHE_TTL_SECS)
             .await
     {
         tracing::debug!(tenant_id, error = %e, "Redis snapshot write-back failed");

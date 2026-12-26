@@ -118,7 +118,7 @@ const MAX_DETAIL_LEN: usize = 4000;
 /// Maximum number of rows returned by a server-side audit export (AUD-09).
 /// Guards memory/response size while still covering full incident and
 /// retention windows.
-pub const MAX_AUDIT_EXPORT_ROWS: u64 = 100_000;
+pub const MAX_AUDIT_EXPORT_ROWS: i64 = 100_000;
 
 /// True when any key in the JSON tree matches a sensitive key name
 /// (case-insensitive). Used to decide whether re-serialisation is needed.
@@ -304,7 +304,7 @@ fn build_audit_where(
     }
 
     let where_sql = if where_clauses.is_empty() {
-        String::new()
+        String::default()
     } else {
         format!(" WHERE {}", where_clauses.join(" AND "))
     };
@@ -926,14 +926,14 @@ impl Store<'_> {
 
         // Total matching rows (before the cursor) — powers the server-side
         // "X of Y" count and the unreviewed badge.
-        let total: u64 = self.conn.query_row(
+        let total: i64 = self.conn.query_row(
             &format!("SELECT COUNT(*) FROM audit_log{where_sql}"),
             rusqlite::params_from_iter(params.iter().map(std::convert::AsRef::as_ref)),
             |row| row.get(0),
         )?;
 
         // Fetch one extra row to determine whether another page exists.
-        params.push(Box::new(bounded + 1));
+        params.push(Box::new(i64::try_from(bounded + 1).unwrap_or(i64::MAX)));
         let mut stmt = self.conn.prepare(&format!(
             "SELECT id, user_id, action, target_type, target_id, details, outcome, created_at
              FROM audit_log{where_sql} ORDER BY created_at DESC, id DESC LIMIT ?{idx}"
@@ -961,7 +961,7 @@ impl Store<'_> {
         if has_more {
             items.truncate(bounded as usize);
         }
-        Ok((items, total, has_more))
+        Ok((items, u64::try_from(total).unwrap_or(0), has_more))
     }
 
     /// List audit entries with the operator filters and explicit offset paging.

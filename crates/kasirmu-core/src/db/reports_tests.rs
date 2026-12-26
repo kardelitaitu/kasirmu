@@ -60,7 +60,7 @@ fn seed_completed_sale(conn: &Connection, sku: &str, qty: i64, unit_minor: i64) 
         .unwrap();
     let mut sale = Sale::from_cart(&cart).unwrap();
     let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-    sale.created_at = now.clone();
+    sale.created_at.clone_from(&now);
     sale.updated_at = now;
     s.create_sale(&sale).unwrap();
     s.update_sale_status(&sale.id, SaleStatus::Active).unwrap();
@@ -430,7 +430,7 @@ fn top_products_ranks_by_gross_profit_when_requested() {
         .unwrap();
         let mut sale = Sale::from_cart(&cart).unwrap();
         let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-        sale.created_at = now.clone();
+        sale.created_at.clone_from(&now);
         sale.updated_at = now;
         s.create_sale(&sale).unwrap();
         s.update_sale_status(&sale.id, SaleStatus::Active).unwrap();
@@ -504,7 +504,7 @@ fn top_products_with_costs_and_snapshot_fallback() {
         .unwrap();
     let mut sale = Sale::from_cart(&cart).unwrap();
     let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-    sale.created_at = now.clone();
+    sale.created_at.clone_from(&now);
     sale.updated_at = now;
     s.create_sale(&sale).unwrap();
     s.update_sale_status(&sale.id, SaleStatus::Active).unwrap();
@@ -636,7 +636,7 @@ fn category_breakdown_with_sales() {
         .unwrap();
     let mut sale = Sale::from_cart(&cart).unwrap();
     let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-    sale.created_at = now.clone();
+    sale.created_at.clone_from(&now);
     sale.updated_at = now;
     s.create_sale(&sale).unwrap();
     s.update_sale_status(&sale.id, SaleStatus::Active).unwrap();
@@ -667,7 +667,7 @@ fn category_breakdown_no_category() {
         .unwrap();
     let mut sale = Sale::from_cart(&cart).unwrap();
     let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-    sale.created_at = now.clone();
+    sale.created_at.clone_from(&now);
     sale.updated_at = now;
     s.create_sale(&sale).unwrap();
     s.update_sale_status(&sale.id, SaleStatus::Active).unwrap();
@@ -1111,7 +1111,7 @@ fn category_breakdown_keeps_deleted_product_in_its_snapshot_category() {
         .unwrap();
         let mut sale = Sale::from_cart(&cart).unwrap();
         let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-        sale.created_at = now.clone();
+        sale.created_at.clone_from(&now);
         sale.updated_at = now;
         s.create_sale(&sale).unwrap();
         s.update_sale_status(&sale.id, SaleStatus::Active).unwrap();
@@ -1160,7 +1160,7 @@ fn category_breakdown_legacy_deleted_product_falls_back_to_uncategorised() {
         .unwrap();
     let mut sale = Sale::from_cart(&cart).unwrap();
     let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-    sale.created_at = now.clone();
+    sale.created_at.clone_from(&now);
     sale.updated_at = now;
     s.create_sale(&sale).unwrap();
     s.update_sale_status(&sale.id, SaleStatus::Active).unwrap();
@@ -1251,8 +1251,8 @@ fn category_breakdown_percentage_multiple_categories() {
         .unwrap();
     let mut sale1 = Sale::from_cart(&cart1).unwrap();
     let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-    sale1.created_at = now.clone();
-    sale1.updated_at = now.clone();
+    sale1.created_at.clone_from(&now);
+    sale1.updated_at.clone_from(&now);
     s.create_sale(&sale1).unwrap();
     s.update_sale_status(&sale1.id, SaleStatus::Active).unwrap();
     s.update_sale_status(&sale1.id, SaleStatus::Completed)
@@ -1264,8 +1264,8 @@ fn category_breakdown_percentage_multiple_categories() {
         .add_line(CartLine::new(Sku::new("BURGER"), 1, price(100)))
         .unwrap();
     let mut sale2 = Sale::from_cart(&cart2).unwrap();
-    sale2.created_at = now.clone();
-    sale2.updated_at = now.clone();
+    sale2.created_at.clone_from(&now);
+    sale2.updated_at.clone_from(&now);
     s.create_sale(&sale2).unwrap();
     s.update_sale_status(&sale2.id, SaleStatus::Active).unwrap();
     s.update_sale_status(&sale2.id, SaleStatus::Completed)
@@ -1312,7 +1312,7 @@ fn weekly_revenue_excludes_non_completed() {
         .unwrap();
     let mut sale = Sale::from_cart(&cart).unwrap();
     sale.created_at = "2026-07-20T12:00:00.000Z".into();
-    sale.updated_at = sale.created_at.clone();
+    sale.updated_at.clone_from(&sale.created_at);
     s.create_sale(&sale).unwrap();
     // Status stays at Draft — never advanced to Active/Completed.
 
@@ -1422,7 +1422,7 @@ fn weekly_revenue_zero_revenue_sale() {
         .unwrap();
     let mut sale = Sale::from_cart(&cart).unwrap();
     let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-    sale.created_at = now.clone();
+    sale.created_at.clone_from(&now);
     sale.updated_at = now;
     s.create_sale(&sale).unwrap();
     s.update_sale_status(&sale.id, SaleStatus::Active).unwrap();
@@ -1830,7 +1830,7 @@ fn voided_items_ranks_products_by_qty() {
         .unwrap();
     let mut sale = Sale::from_cart(&cart).unwrap();
     let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-    sale.created_at = now.clone();
+    sale.created_at.clone_from(&now);
     sale.updated_at = now;
     s.create_sale(&sale).unwrap();
     s.update_sale_status(&sale.id, SaleStatus::Active).unwrap();
@@ -1861,7 +1861,7 @@ fn voided_items_keeps_snapshot_name_after_rename() {
         .unwrap();
     let mut sale = Sale::from_cart(&cart).unwrap();
     let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-    sale.created_at = now.clone();
+    sale.created_at.clone_from(&now);
     sale.updated_at = now;
     s.create_sale(&sale).unwrap();
     s.update_sale_status(&sale.id, SaleStatus::Active).unwrap();
@@ -1900,7 +1900,7 @@ fn voided_items_splits_rows_when_sku_is_reused() {
             .unwrap();
         let mut sale = Sale::from_cart(&cart).unwrap();
         let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-        sale.created_at = now.clone();
+        sale.created_at.clone_from(&now);
         sale.updated_at = now;
         s.create_sale(&sale).unwrap();
         s.update_sale_status(&sale.id, SaleStatus::Active).unwrap();
@@ -2051,7 +2051,7 @@ fn inventory_turnover_uses_stock_summary_and_range() {
         .unwrap();
     let mut sale = Sale::from_cart(&cart).unwrap();
     let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-    sale.created_at = now.clone();
+    sale.created_at.clone_from(&now);
     sale.updated_at = now;
     s.create_sale(&sale).unwrap();
     s.update_sale_status(&sale.id, SaleStatus::Active).unwrap();
@@ -2130,7 +2130,7 @@ fn inventory_trend_returns_daily_units() {
             .unwrap();
         let mut sale = Sale::from_cart(&cart).unwrap();
         let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-        sale.created_at = now.clone();
+        sale.created_at.clone_from(&now);
         sale.updated_at = now;
         s.create_sale(&sale).unwrap();
         s.update_sale_status(&sale.id, SaleStatus::Active).unwrap();
@@ -2160,7 +2160,7 @@ fn table_turnover_counts_completed_table_orders() {
             items_summary: "x".into(),
             item_count: 1,
             kitchen_zone: None,
-            notes: String::new(),
+            notes: String::default(),
             table_number: Some("T5".into()),
             priority: false,
         })
@@ -2172,7 +2172,7 @@ fn table_turnover_counts_completed_table_orders() {
         items_summary: "x".into(),
         item_count: 1,
         kitchen_zone: None,
-        notes: String::new(),
+        notes: String::default(),
         table_number: None,
         priority: false,
     })
@@ -2201,7 +2201,7 @@ fn table_turnover_counts_one_turn_per_table_not_per_kitchen_ticket() {
             items_summary: "x".into(),
             item_count: 1,
             kitchen_zone: Some(zone.into()),
-            notes: String::new(),
+            notes: String::default(),
             table_number: Some("T5".into()),
             priority: false,
         })
@@ -2235,7 +2235,7 @@ fn hourly_table_activity_groups_completed_table_orders_by_hour() {
             items_summary: "x".into(),
             item_count: 1,
             kitchen_zone: None,
-            notes: String::new(),
+            notes: String::default(),
             table_number: Some("T5".into()),
             priority: false,
         })
@@ -2253,7 +2253,7 @@ fn hourly_table_activity_groups_completed_table_orders_by_hour() {
         items_summary: "x".into(),
         item_count: 1,
         kitchen_zone: None,
-        notes: String::new(),
+        notes: String::default(),
         table_number: None,
         priority: false,
     })
@@ -2288,7 +2288,7 @@ fn hourly_table_activity_counts_one_turn_per_table_not_per_kitchen_ticket() {
             items_summary: "x".into(),
             item_count: 1,
             kitchen_zone: Some(zone.into()),
-            notes: String::new(),
+            notes: String::default(),
             table_number: Some("T5".into()),
             priority: false,
         })
@@ -2317,7 +2317,7 @@ fn basket_size_trend_groups_daily_averages() {
         .unwrap();
     let mut sale = Sale::from_cart(&cart).unwrap();
     sale.created_at = "2026-01-02T12:00:00.000Z".into();
-    sale.updated_at = sale.created_at.clone();
+    sale.updated_at.clone_from(&sale.created_at);
     s.create_sale(&sale).unwrap();
     s.update_sale_status(&sale.id, SaleStatus::Active).unwrap();
     s.update_sale_status(&sale.id, SaleStatus::Completed)
@@ -2738,7 +2738,7 @@ fn seed_named_sale(
         .unwrap();
     let mut sale = Sale::from_cart(&cart).unwrap();
     let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-    sale.created_at = now.clone();
+    sale.created_at.clone_from(&now);
     sale.updated_at = now;
     s.create_sale(&sale).unwrap();
     s.update_sale_status(&sale.id, SaleStatus::Active).unwrap();

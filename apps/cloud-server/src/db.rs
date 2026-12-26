@@ -169,17 +169,13 @@ impl DbPool {
         Self::connect_postgres_with_retries(url, require_tls, pool_size, apply_schema, 5).await
     }
 
-    /// Like [`Self::connect_postgres`] but with a caller-chosen retry budget.
-    /// Tests that assert a connection failure should pass `max_attempts: 1`
-    /// to avoid the 30+ seconds of backoff sleeps the production retry loop
-    /// burns on a dead port.
-    pub(crate) async fn connect_postgres_with_retries(
+    /// Build the deadpool pool (config parse, TLS policy, rustls roots,
+    /// bounded timeouts) without touching the network.
+    fn build_pg_pool(
         url: &str,
         require_tls: bool,
         pool_size: usize,
-        apply_schema: bool,
-        max_attempts: u32,
-    ) -> Result<Self, DbError> {
+    ) -> Result<deadpool_postgres::Pool, DbError> {
         use deadpool_postgres::{Manager, ManagerConfig, RecyclingMethod};
 
         let config = tokio_postgres::Config::from_str(url)
@@ -214,7 +210,15 @@ impl DbPool {
                 .add(cert)
                 .map_err(|e| DbError::Config(format!("failed to add root certificate: {e}")))?;
         }
-        let tls_config = rustls::ClientConfig::builder()
+        // rustls 0.23.48+ deprecates the ring provider for lacking
+        // post-quantum key exchange. Switching crypto providers is a
+        // deliberate decision, not a dependabot side effect, so keep
+        // ring explicitly until that decision is made.
+        #[allow(deprecated)]
+        let provider = std::sync::Arc::new(rustls::crypto::ring::default_provider());
+        let tls_config = rustls::ClientConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .map_err(|e| DbError::Config(format!("rustls protocol versions: {e}")))?
             .with_root_certificates(roots)
             .with_no_client_auth();
         let tls = tokio_postgres_rustls::MakeRustlsConnect::new(tls_config);
@@ -246,14 +250,32 @@ impl DbPool {
             .build()
             .map_err(|e| DbError::Pool(e.to_string()))?;
 
+        Ok(pool)
+    }
+
+    /// Verify connectivity with the retry loop; `Ok` on the first
+    /// successful `SELECT 1`, otherwise the last error after the budget.
+    async fn verify_pg_connectivity(
+        pool: &deadpool_postgres::Pool,
+        max_attempts: u32,
+    ) -> Result<(), DbError> {
         // Verify connectivity with retry loop.
         // PostgreSQL addon may take 30-60s to become ready after deploy.
         // Retry with exponential backoff: 2s, 4s, 8s, 16s, 30s (max 5 attempts = ~60s total).
-        let mut last_err = String::new();
-        let mut connected = false;
+        let mut last_err = String::default();
         for attempt in 1..=max_attempts {
-            let delay_secs = std::cmp::min(2u64.pow(attempt), 30);
-            info!(attempt, delay_secs, "attempting PostgreSQL connection");
+            let delay = std::time::Duration::from_secs(match attempt {
+                1 => 2,
+                2 => 4,
+                3 => 8,
+                4 => 16,
+                _ => 30,
+            });
+            info!(
+                attempt,
+                delay_secs = delay.as_secs(),
+                "attempting PostgreSQL connection"
+            );
 
             match tokio::time::timeout(std::time::Duration::from_secs(10), pool.get()).await {
                 Ok(Ok(client)) => {
@@ -265,8 +287,7 @@ impl DbPool {
                     {
                         Ok(Ok(_)) => {
                             info!(attempt, "PostgreSQL connection verified");
-                            connected = true;
-                            break;
+                            return Ok(());
                         }
                         Ok(Err(e)) => {
                             last_err = format!("SELECT 1 failed: {e}");
@@ -289,16 +310,68 @@ impl DbPool {
             }
 
             if attempt < max_attempts {
-                info!(attempt, delay_secs, "retrying after delay");
-                tokio::time::sleep(std::time::Duration::from_secs(delay_secs)).await;
+                info!(
+                    attempt,
+                    delay_secs = delay.as_secs(),
+                    "retrying after delay"
+                );
+                tokio::time::sleep(delay).await;
             }
         }
 
-        if !connected {
-            return Err(DbError::Connection(format!(
-                "failed to connect to PostgreSQL after {max_attempts} attempts: {last_err}"
-            )));
-        }
+        Err(DbError::Connection(format!(
+            "failed to connect to PostgreSQL after {max_attempts} attempts: {last_err}"
+        )))
+    }
+
+    /// Apply the full schema under the cluster-wide advisory lock.
+    async fn apply_pg_schema(pool: &deadpool_postgres::Pool) -> Result<(), DbError> {
+        // Get a fresh client for schema migration.
+        let migrate_client = tokio::time::timeout(std::time::Duration::from_secs(10), pool.get())
+            .await
+            .map_err(|_| DbError::Migration("failed to get client for migration: timeout".into()))?
+            .map_err(|e| DbError::Migration(format!("failed to get client for migration: {e}")))?;
+
+        // Schema migration can take 10-30s on first boot. Timeout at 60s
+        // to prevent indefinite hang if the migration script has issues.
+        // Serialize the DDL with a cluster-wide advisory lock: under
+        // nextest every PG integration test runs in its own process and
+        // several apply PG_INIT to the SAME base DB concurrently, which
+        // raced catalog DDL (the recurring flake); the same race exists
+        // between two app instances booting at once. The lock is
+        // session-scoped, so a crashed process releases it automatically.
+        migrate_client
+            .batch_execute(&format!("SELECT pg_advisory_lock({SCHEMA_LOCK_KEY});"))
+            .await
+            .map_err(|e| DbError::Migration(format!("failed to take schema lock: {e}")))?;
+        let apply = tokio::time::timeout(
+            std::time::Duration::from_secs(60),
+            migrate_client.batch_execute(kasirmu_core::migrations::PG_INIT),
+        )
+        .await
+        .map_err(|_| DbError::Migration("schema migration timed out after 60s".into()))?
+        .map_err(|e| DbError::Migration(describe_pg_error(&e)));
+        let _ = migrate_client
+            .batch_execute(&format!("SELECT pg_advisory_unlock({SCHEMA_LOCK_KEY});"))
+            .await;
+        apply?;
+        info!("PostgreSQL database connected and full schema applied");
+        Ok(())
+    }
+
+    /// Like [`Self::connect_postgres`] but with a caller-chosen retry budget.
+    /// Tests that assert a connection failure should pass `max_attempts: 1`
+    /// to avoid the 30+ seconds of backoff sleeps the production retry loop
+    /// burns on a dead port.
+    pub(crate) async fn connect_postgres_with_retries(
+        url: &str,
+        require_tls: bool,
+        pool_size: usize,
+        apply_schema: bool,
+        max_attempts: u32,
+    ) -> Result<Self, DbError> {
+        let pool = Self::build_pg_pool(url, require_tls, pool_size)?;
+        Self::verify_pg_connectivity(&pool, max_attempts).await?;
 
         // Apply the full schema — the Postgres port of the SQLite init
         // migration (93 tables, indexes, triggers, seed rows). `batch_execute`
@@ -310,41 +383,7 @@ impl DbPool {
         // grants, so the DDL re-apply would fail; the migration tool applies
         // the schema once as the owner instead.
         if apply_schema {
-            // Get a fresh client for schema migration.
-            let migrate_client =
-                tokio::time::timeout(std::time::Duration::from_secs(10), pool.get())
-                    .await
-                    .map_err(|_| {
-                        DbError::Migration("failed to get client for migration: timeout".into())
-                    })?
-                    .map_err(|e| {
-                        DbError::Migration(format!("failed to get client for migration: {e}"))
-                    })?;
-
-            // Schema migration can take 10-30s on first boot. Timeout at 60s
-            // to prevent indefinite hang if the migration script has issues.
-            // Serialize the DDL with a cluster-wide advisory lock: under
-            // nextest every PG integration test runs in its own process and
-            // several apply PG_INIT to the SAME base DB concurrently, which
-            // raced catalog DDL (the recurring flake); the same race exists
-            // between two app instances booting at once. The lock is
-            // session-scoped, so a crashed process releases it automatically.
-            migrate_client
-                .batch_execute(&format!("SELECT pg_advisory_lock({SCHEMA_LOCK_KEY});"))
-                .await
-                .map_err(|e| DbError::Migration(format!("failed to take schema lock: {e}")))?;
-            let apply = tokio::time::timeout(
-                std::time::Duration::from_secs(60),
-                migrate_client.batch_execute(kasirmu_core::migrations::PG_INIT),
-            )
-            .await
-            .map_err(|_| DbError::Migration("schema migration timed out after 60s".into()))?
-            .map_err(|e| DbError::Migration(describe_pg_error(&e)));
-            let _ = migrate_client
-                .batch_execute(&format!("SELECT pg_advisory_unlock({SCHEMA_LOCK_KEY});"))
-                .await;
-            apply?;
-            info!("PostgreSQL database connected and full schema applied");
+            Self::apply_pg_schema(&pool).await?;
         } else {
             info!("PostgreSQL database connected (schema application skipped: OZ_APPLY_SCHEMA=0)");
         }
@@ -355,7 +394,7 @@ impl DbPool {
     /// Panics if called on a PostgreSQL pool.
     pub fn sqlite_conn(&self) -> Arc<Mutex<rusqlite::Connection>> {
         match self {
-            Self::Sqlite(conn) => conn.clone(),
+            Self::Sqlite(conn) => Arc::clone(conn),
             Self::Postgres(_) => {
                 panic!("called sqlite_conn() on a PostgreSQL pool")
             }

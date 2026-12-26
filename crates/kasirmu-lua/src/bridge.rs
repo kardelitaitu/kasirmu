@@ -51,24 +51,16 @@ struct CallbackEntry {
 /// Callbacks are stored as `RegistryKey`s in the Lua registry so they
 /// survive garbage collection between script loads. The bridge is
 /// designed to be shared between the `PluginManager` and the Lua runtime.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct LuaEventBridge {
     /// Registry keys for callback functions, indexed by event name.
     callbacks: HashMap<String, Vec<CallbackEntry>>,
 }
 
-impl Default for LuaEventBridge {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 impl LuaEventBridge {
     /// Create a new empty event bridge.
     pub fn new() -> Self {
-        Self {
-            callbacks: HashMap::new(),
-        }
+        Self::default()
     }
 
     /// Register a Lua callback for an event (called by `oz.on()`).
@@ -79,7 +71,7 @@ impl LuaEventBridge {
     /// [`register_for`](LuaEventBridge::register_for) so their callbacks can
     /// be removed when the plugin is disabled or reloaded.
     pub fn register(&mut self, lua: &Lua, event: String, callback: Function) -> mlua::Result<()> {
-        self.register_for(String::new(), lua, event, callback)
+        self.register_for(String::default(), lua, event, callback)
     }
 
     /// Register a Lua callback for an event, tagged with the owning plugin id.
@@ -147,7 +139,7 @@ impl LuaEventBridge {
                 }
             };
 
-            match callback.call::<_, ()>(args.clone()) {
+            match callback.call::<()>(args.clone()) {
                 Ok(()) => success_count += 1,
                 Err(e) => errors.push(format!("callback for '{event}' failed: {e}")),
             }
@@ -182,11 +174,9 @@ impl LuaEventBridge {
     /// This drops the registry keys, allowing the Lua GC to collect
     /// the callback functions.
     pub fn off(&mut self, event: &str) {
-        if let Some(entries) = self.callbacks.remove(event) {
-            // RegistryKeys are dropped here, which removes them from the
-            // Lua registry.
-            drop(entries);
-        }
+        // RegistryKeys are dropped here, which removes them from the
+        // Lua registry.
+        let _entries: Option<Vec<CallbackEntry>> = self.callbacks.remove(event);
     }
 
     /// Remove every callback registered by `owner` across all events.

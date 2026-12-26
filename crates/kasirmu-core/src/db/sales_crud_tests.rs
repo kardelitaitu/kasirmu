@@ -187,7 +187,7 @@ fn a_transition_that_lost_the_race_reports_the_conflict() {
         // through a `static` mailbox, `A_WAITING_TX`, which is only read here on
         // the connection A owns: the static cannot race because the test binds
         // one connection's events at a time.
-        let conn_a = Connection::open(&db_path).unwrap();
+        let mut conn_a = Connection::open(&db_path).unwrap();
         conn_a.pragma_update(None, "busy_timeout", "5000").unwrap();
         A_WAITING_TX.lock().unwrap().replace(a_waiting_tx);
         conn_a.busy_handler(Some(note_a_is_waiting)).unwrap();

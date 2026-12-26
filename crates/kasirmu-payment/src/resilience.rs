@@ -22,7 +22,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
-use rand::Rng;
+use rand::RngExt;
 use tokio::sync::RwLock;
 
 use crate::error::{ErrorClass, PaymentError};
@@ -325,17 +325,17 @@ pub type JitterFn = Box<dyn Fn(u64) -> u64 + Send + Sync + 'static>;
 
 /// The production jitter source: a uniform draw from the thread-local RNG.
 ///
-/// `rand::thread_rng()` is the same source the sync daemon and the image-refs
+/// `rand::rng()` is the same source the sync daemon and the image-refs
 /// backoff already use (`platform/sync/src/daemon.rs:61`,
 /// `crates/kasirmu-core/src/db/image_refs.rs:263`), so this crate needs no new
 /// dependency and follows the established convention.
 fn os_jitter(bound: u64) -> u64 {
     // `bound == 0` is the degenerate window (a zero initial backoff): there is
-    // nothing to draw, and `gen_range(0..=0)` would be a needless RNG call.
+    // nothing to draw, and `random_range(0..=0)` would be a needless RNG call.
     if bound == 0 {
         return 0;
     }
-    rand::thread_rng().gen_range(0..=bound)
+    rand::rng().random_range(0..=bound)
 }
 
 /// Decorator wrapping an inner [`PaymentProcessor`] to provide retries on

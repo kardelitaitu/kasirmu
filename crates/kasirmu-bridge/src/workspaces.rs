@@ -13,7 +13,7 @@ use crate::auth::now_unix_secs;
 
 use serde::Serialize;
 
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use sha2::Sha256;
 
 use kasirmu_core::db::Store;
@@ -110,8 +110,7 @@ fn table_exists(conn: &rusqlite::Connection, table: &str) -> bool {
         rusqlite::params![table],
         |r| r.get::<_, i64>(0),
     )
-    .map(|n| n > 0)
-    .unwrap_or(false)
+    .is_ok_and(|n| n > 0)
 }
 
 /// Copy the GLOBAL DB's workspace rows into the STORE DB that lacks them.
@@ -212,7 +211,7 @@ pub async fn list_workspaces(
     //    never the claim. The assignment (ADR #35 D5 / spec 0048) is what
     //    constrains a scoped user's picker below.
     let (real_role_id, real_user_id, assignment) = {
-        let db = ctx.lock_global().await;
+        let db: tokio::sync::MutexGuard<'_, rusqlite::Connection> = ctx.lock_global().await;
         let store = Store::new(&db);
         let user = store.get_user(&user_id)?.ok_or_else(|| {
             BridgeError::PermissionDenied("picker session user no longer exists".into())
@@ -235,7 +234,7 @@ pub async fn list_workspaces(
         .open_store(&store_id)
         .map_err(|e| BridgeError::Internal(format!("opening store db: {e}")))?;
     let (mut rows, has_empty) = {
-        let db = conn
+        let db: std::sync::MutexGuard<'_, rusqlite::Connection> = conn
             .lock()
             .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
         let store = Store::new(&db);
@@ -245,18 +244,25 @@ pub async fn list_workspaces(
     };
 
     if has_empty {
-        let global_db = ctx.lock_global().await;
-        let global_store = Store::new(&global_db);
-        let mut global_rows =
-            global_store.list_workspaces(&real_role_id, Some(&real_user_id), &store_id)?;
-        if global_rows.is_empty()
-            && store_id == "default"
-            && let Ok(Some(primary)) = global_store.get_primary_location()
-        {
-            global_rows =
-                global_store.list_workspaces(&real_role_id, Some(&real_user_id), &primary.id)?;
-        }
-        drop(global_db);
+        // Scoped so the global guard releases before the store-db repair.
+        let global_rows = {
+            let global_db: tokio::sync::MutexGuard<'_, rusqlite::Connection> =
+                ctx.lock_global().await;
+            let global_store = Store::new(&global_db);
+            let mut global_rows =
+                global_store.list_workspaces(&real_role_id, Some(&real_user_id), &store_id)?;
+            if global_rows.is_empty()
+                && store_id == "default"
+                && let Ok(Some(primary)) = global_store.get_primary_location()
+            {
+                global_rows = global_store.list_workspaces(
+                    &real_role_id,
+                    Some(&real_user_id),
+                    &primary.id,
+                )?;
+            }
+            global_rows
+        };
 
         if !global_rows.is_empty() {
             repair_store_db_from_global_rows(&conn, &global_rows);
@@ -323,7 +329,7 @@ pub async fn list_workspace_screens(
     // rows at all the named store must be among them — the same fail-closed
     // rule `verify_instance_access` applies to a session.
     {
-        let db = ctx.lock_global().await;
+        let db: tokio::sync::MutexGuard<'_, rusqlite::Connection> = ctx.lock_global().await;
         let store = Store::new(&db);
         let user = store.get_user(&user_id)?.ok_or_else(|| {
             BridgeError::PermissionDenied("picker session user no longer exists".into())
@@ -362,12 +368,11 @@ pub async fn list_workspace_screens(
         .db_manager
         .open_store(&store_id)
         .map_err(|e| BridgeError::Internal(format!("opening store db: {e}")))?;
-    let db = conn
+    let db: std::sync::MutexGuard<'_, rusqlite::Connection> = conn
         .lock()
         .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
     let store = Store::new(&db);
     let rows = store.list_workspace_type_screens(&type_key)?;
-    drop(db);
     Ok(rows
         .into_iter()
         .map(|r| WorkspaceScreenDto {
@@ -397,7 +402,7 @@ pub async fn list_workspaces_scoped(
     // restaurant_starter bundle lists kds even though the Plus tier
     // statically excludes it (C3.2).
     let (sub, assignment) = {
-        let global_db = ctx.lock_global().await;
+        let global_db: tokio::sync::MutexGuard<'_, rusqlite::Connection> = ctx.lock_global().await;
         TenantSubscription::validate_clock_rollback(&global_db)?;
         let sub = TenantSubscription::load(&global_db, "default")?.unwrap_or_else(|| {
             tracing::warn!("no subscription found for tenant 'default', defaulting to Free tier");
@@ -415,7 +420,7 @@ pub async fn list_workspaces_scoped(
         .db_manager
         .open_store(&session.store_id)
         .map_err(|e| BridgeError::Internal(format!("opening store db: {e}")))?;
-    let db = conn
+    let db: std::sync::MutexGuard<'_, rusqlite::Connection> = conn
         .lock()
         .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
     let store = Store::new(&db);
@@ -425,7 +430,6 @@ pub async fn list_workspaces_scoped(
         &session.store_id,
         &sub,
     )?;
-    drop(db);
     // Scope-filter through the user's assignment (scoped-sessions follow-up):
     // global assignments and legacy users (no assignment) pass everything; a
     // scoped assignment keeps only instances whose store (branch) and
@@ -453,12 +457,11 @@ pub async fn get_workspace_instance_scoped(
         .db_manager
         .open_store(&session.store_id)
         .map_err(|e| BridgeError::Internal(format!("opening store db: {e}")))?;
-    let db = conn
+    let db: std::sync::MutexGuard<'_, rusqlite::Connection> = conn
         .lock()
         .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
     let store = Store::new(&db);
     let dto = store.get_workspace_instance(&instance_id, Some(&session.user_id))?;
-    drop(db);
     Ok(dto)
 }
 
@@ -483,7 +486,7 @@ pub async fn create_workspace_instance_scoped(
     // This must happen before opening the store DB to avoid holding
     // a std::sync::MutexGuard across an .await boundary.
     let sub = {
-        let global_db = ctx.lock_global().await;
+        let global_db: tokio::sync::MutexGuard<'_, rusqlite::Connection> = ctx.lock_global().await;
         TenantSubscription::validate_clock_rollback(&global_db)?;
         TenantSubscription::load(&global_db, "default")?
             .ok_or_else(|| BridgeError::Internal("default tenant subscription not found".into()))?
@@ -494,7 +497,7 @@ pub async fn create_workspace_instance_scoped(
         .db_manager
         .open_store(&session.store_id)
         .map_err(|e| BridgeError::Internal(format!("opening store db: {e}")))?;
-    let db = conn
+    let db: std::sync::MutexGuard<'_, rusqlite::Connection> = conn
         .lock()
         .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
     let store = Store::new(&db);
@@ -515,7 +518,6 @@ pub async fn create_workspace_instance_scoped(
             .unwrap_or_else(|| "general".to_string()),
     })?;
     let dto = store.get_workspace_instance(&req.id, Some(&session.user_id))?;
-    drop(db);
     tracing::info!(
         instance_id = %req.id,
         type_key = %req.type_key,
@@ -545,7 +547,7 @@ pub async fn update_workspace_instance_scoped(
         .db_manager
         .open_store(&session.store_id)
         .map_err(|e| BridgeError::Internal(format!("opening store db: {e}")))?;
-    let db = conn
+    let db: std::sync::MutexGuard<'_, rusqlite::Connection> = conn
         .lock()
         .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
     let store = Store::new(&db);
@@ -555,7 +557,6 @@ pub async fn update_workspace_instance_scoped(
         description.as_deref(),
         colour.as_deref(),
     )?;
-    drop(db);
     tracing::info!(instance_id = %instance_id, "workspace instance updated (scoped)");
     Ok(())
 }
@@ -576,12 +577,11 @@ pub async fn archive_workspace_instance_scoped(
         .db_manager
         .open_store(&session.store_id)
         .map_err(|e| BridgeError::Internal(format!("opening store db: {e}")))?;
-    let db = conn
+    let db: std::sync::MutexGuard<'_, rusqlite::Connection> = conn
         .lock()
         .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
     let store = Store::new(&db);
     store.archive_instance(&instance_id)?;
-    drop(db);
     tracing::info!(instance_id = %instance_id, "workspace instance archived (scoped)");
     Ok(())
 }
@@ -644,13 +644,13 @@ pub async fn recover_workspace_instances_scoped(
     // Same async shell the desktop `resolve_remediation_target` performed: take
     // the global lock, forward, release.
     let target = {
-        let global_db = ctx.lock_global().await;
+        let global_db: tokio::sync::MutexGuard<'_, rusqlite::Connection> = ctx.lock_global().await;
         remediation_target(&global_db, &session.store_id, store_id)?
     };
 
     // Load subscription from the GLOBAL database.
     let sub = {
-        let global_db = ctx.lock_global().await;
+        let global_db: tokio::sync::MutexGuard<'_, rusqlite::Connection> = ctx.lock_global().await;
         TenantSubscription::validate_clock_rollback(&global_db)?;
         TenantSubscription::load(&global_db, "default")?
             .ok_or_else(|| BridgeError::Internal("default tenant subscription not found".into()))?
@@ -661,13 +661,12 @@ pub async fn recover_workspace_instances_scoped(
         .db_manager
         .open_store(&target)
         .map_err(|e| BridgeError::Internal(format!("opening store db: {e}")))?;
-    let db = conn
+    let db: std::sync::MutexGuard<'_, rusqlite::Connection> = conn
         .lock()
         .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
     let store = Store::new(&db);
     let effective = sub.effective_tier();
     let restored = store.auto_recover_instances(&target, &effective)?;
-    drop(db);
     tracing::info!(
         store_id = %target,
         caller_store = %session.store_id,
@@ -696,13 +695,13 @@ pub async fn suspend_surplus_workspace_instances_scoped(
     // against `locations` before its database is opened, so a typo cannot create
     // an empty store db and report a clean 0-instance suspension.
     let target = {
-        let global_db = ctx.lock_global().await;
+        let global_db: tokio::sync::MutexGuard<'_, rusqlite::Connection> = ctx.lock_global().await;
         remediation_target(&global_db, &session.store_id, store_id)?
     };
 
     // Load subscription from the GLOBAL database.
     let sub = {
-        let global_db = ctx.lock_global().await;
+        let global_db: tokio::sync::MutexGuard<'_, rusqlite::Connection> = ctx.lock_global().await;
         TenantSubscription::validate_clock_rollback(&global_db)?;
         TenantSubscription::load(&global_db, "default")?
             .ok_or_else(|| BridgeError::Internal("default tenant subscription not found".into()))?
@@ -713,13 +712,12 @@ pub async fn suspend_surplus_workspace_instances_scoped(
         .db_manager
         .open_store(&target)
         .map_err(|e| BridgeError::Internal(format!("opening store db: {e}")))?;
-    let db = conn
+    let db: std::sync::MutexGuard<'_, rusqlite::Connection> = conn
         .lock()
         .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
     let store = Store::new(&db);
     let effective = sub.effective_tier();
     let suspended = store.suspend_surplus_instances(&target, &effective)?;
-    drop(db);
     tracing::info!(
         store_id = %target,
         caller_store = %session.store_id,
@@ -738,12 +736,11 @@ pub async fn list_workspace_screens_scoped(
 ) -> Result<Vec<WorkspaceScreenDto>, BridgeError> {
     // ungated-ok: the picker's screen list - static layout metadata for the session store
     let conn = ctx.resolve_store(session_token)?;
-    let db = conn
+    let db: std::sync::MutexGuard<'_, rusqlite::Connection> = conn
         .lock()
         .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
     let store = Store::new(&db);
     let rows = store.list_workspace_type_screens(&type_key)?;
-    drop(db);
     Ok(rows
         .into_iter()
         .map(|r| WorkspaceScreenDto {
@@ -768,13 +765,12 @@ pub async fn set_user_workspace_instances_scoped(
         .db_manager
         .open_store(&session.store_id)
         .map_err(|e| BridgeError::Internal(format!("opening store db: {e}")))?;
-    let db = conn
+    let db: std::sync::MutexGuard<'_, rusqlite::Connection> = conn
         .lock()
         .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
     let store = Store::new(&db);
     let ids: Vec<&str> = instance_ids.iter().map(|s| s.as_str()).collect();
     store.set_user_workspace_instances(&user_id, ids, default_instance_id.as_deref())?;
-    drop(db);
     tracing::info!(user_id = %user_id, count = %instance_ids.len(), "user workspace instance assignments updated (scoped)");
     Ok(())
 }
@@ -792,12 +788,11 @@ pub async fn get_user_workspace_instances_scoped(
         .db_manager
         .open_store(&session.store_id)
         .map_err(|e| BridgeError::Internal(format!("opening store db: {e}")))?;
-    let db = conn
+    let db: std::sync::MutexGuard<'_, rusqlite::Connection> = conn
         .lock()
         .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
     let store = Store::new(&db);
     let ids = store.get_user_workspace_instance_ids(&user_id)?;
-    drop(db);
     Ok(ids)
 }
 
@@ -834,7 +829,7 @@ pub async fn list_workspaces_for_store_scoped(
     // exactly how this function failed to compile once: the read-repair added a
     // second `ctx.lock_global().await` below the store open.
     let (assignment, sub, global_rows) = {
-        let global_db = ctx.lock_global().await;
+        let global_db: tokio::sync::MutexGuard<'_, rusqlite::Connection> = ctx.lock_global().await;
         TenantSubscription::validate_clock_rollback(&global_db)?;
         let sub = TenantSubscription::load(&global_db, "default")?.unwrap_or_else(|| {
             tracing::warn!("no subscription found for tenant 'default', defaulting to Free tier");
@@ -861,17 +856,19 @@ pub async fn list_workspaces_for_store_scoped(
         .db_manager
         .open_store(&store_id)
         .map_err(|e| BridgeError::Internal(format!("opening store db: {e}")))?;
-    let db = conn
-        .lock()
-        .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
-    let store = Store::new(&db);
-    let mut rows = store.list_workspaces_with_entitlement(
-        &session.role_id,
-        Some(&session.user_id),
-        &store_id,
-        &sub,
-    )?;
-    drop(db);
+    // Scoped so the store guard releases before the read-repair below
+    // re-locks the same connection.
+    let mut rows = {
+        let db: std::sync::MutexGuard<'_, rusqlite::Connection> = conn
+            .lock()
+            .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+        Store::new(&db).list_workspaces_with_entitlement(
+            &session.role_id,
+            Some(&session.user_id),
+            &store_id,
+            &sub,
+        )?
+    };
 
     // The same read-repair its sibling `list_workspaces` has had all along
     // (O-M77). Without it the terminal-management screen's cross-store picker
@@ -919,12 +916,11 @@ pub async fn list_all_workspaces_scoped(
         .db_manager
         .open_store(&session.store_id)
         .map_err(|e| BridgeError::Internal(format!("opening store db: {e}")))?;
-    let db = conn
+    let db: std::sync::MutexGuard<'_, rusqlite::Connection> = conn
         .lock()
         .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
     let store = Store::new(&db);
     let rows = store.list_all_workspace_types()?;
-    drop(db);
     Ok(rows
         .into_iter()
         .map(|r| WorkspaceTypeDto {
@@ -979,15 +975,15 @@ pub async fn resolve_boot_store(
     let device_id = device_id
         .filter(|d| !d.is_empty())
         .or_else(|| {
-            std::env::var("COMPUTERNAME")
-                .or_else(|_| std::env::var("HOSTNAME"))
-                .ok()
+            ["COMPUTERNAME", "HOSTNAME"]
+                .iter()
+                .find_map(|name| std::env::var(name).ok())
         })
         .unwrap_or_default();
 
     if device_id.is_empty() {
         let primary_id = {
-            let db = ctx.lock_global().await;
+            let db: tokio::sync::MutexGuard<'_, rusqlite::Connection> = ctx.lock_global().await;
             let store = Store::new(&db);
             let primary = store
                 .get_primary_location()?
@@ -1006,7 +1002,7 @@ pub async fn resolve_boot_store(
     }
 
     let binding_info: Option<(String, String, String, String)> = {
-        let db = ctx.lock_global().await;
+        let db: tokio::sync::MutexGuard<'_, rusqlite::Connection> = ctx.lock_global().await;
         let store = Store::new(&db);
         match store.get_terminal_by_device_id(&device_id)? {
             None => None,
@@ -1101,7 +1097,7 @@ pub async fn resolve_boot_store(
     }
 
     let primary_id = {
-        let db = ctx.lock_global().await;
+        let db: tokio::sync::MutexGuard<'_, rusqlite::Connection> = ctx.lock_global().await;
         let store = Store::new(&db);
         let primary = store
             .get_primary_location()?

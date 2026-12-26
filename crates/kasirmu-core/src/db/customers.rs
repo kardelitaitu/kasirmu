@@ -138,7 +138,8 @@ impl Store<'_> {
         offset: u64,
     ) -> Result<(Vec<Customer>, u64), CoreError> {
         let trimmed = query.trim();
-        let bounded = limit.clamp(1, 100);
+        let bounded = i64::try_from(limit.clamp(1, 100)).unwrap_or(i64::MAX);
+        let offset = i64::try_from(offset).unwrap_or(i64::MAX);
         // Escape the LIKE wildcards so user input with literal % or _ does
         // not broaden the match beyond intent (e.g. searching "50%" must not
         // match every row).
@@ -151,7 +152,7 @@ impl Store<'_> {
         // match beyond intent.
         let filter = "(name LIKE ?1 ESCAPE '\\' OR COALESCE(email, '') LIKE ?1 ESCAPE '\\' OR COALESCE(phone, '') LIKE ?1 ESCAPE '\\')";
 
-        let total: u64 = self.conn.query_row(
+        let total: i64 = self.conn.query_row(
             &format!("SELECT COUNT(*) FROM customers WHERE {filter}"),
             params![pattern],
             |row| row.get(0),
@@ -168,7 +169,7 @@ impl Store<'_> {
         let items = rows
             .map(|r| Ok(r?))
             .collect::<Result<Vec<_>, CoreError>>()?;
-        Ok((items, total))
+        Ok((items, u64::try_from(total).unwrap_or(0)))
     }
 
     /// Look up a single customer by id.

@@ -17,7 +17,7 @@ next: none | perf: N/A
 
 use async_trait::async_trait;
 #[cfg(test)]
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 #[cfg(test)]
 use sha2::Sha256;
 
@@ -106,6 +106,58 @@ impl std::fmt::Debug for WhatsAppClient {
     }
 }
 
+/// Parse `HH:MM:SS` to seconds of day (leap second 60 tolerated).
+fn parse_hms_secs(value: &str) -> Option<u64> {
+    let mut time = value.split(':');
+    let hour: u64 = time.next()?.parse().ok()?;
+    let minute: u64 = time.next()?.parse().ok()?;
+    let second: u64 = time.next()?.parse().ok()?;
+    if time.next().is_some() || hour > 23 || minute > 59 || second > 60 {
+        return None;
+    }
+    Some(hour * 3600 + minute * 60 + second)
+}
+
+/// Epoch seconds for a civil date + seconds of day (Howard Hinnant's
+/// days-from-civil algorithm).
+fn civil_epoch_secs(year: i64, month: i64, day: i64, secs_of_day: u64) -> Option<i64> {
+    let y = if month <= 2 { year - 1 } else { year };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let mp = (month + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    days.checked_mul(86_400)?.checked_add(secs_of_day as i64)
+}
+
+/// Parse an IMF-fixdate HTTP-date to epoch seconds (may be <= 0).
+fn parse_http_date_epoch(value: &str) -> Option<i64> {
+    // "Wed, 01 Jan 2098 00:00:00 GMT"
+    let mut parts = value.split_whitespace();
+    let weekday = parts.next()?;
+    if !["Mon,", "Tue,", "Wed,", "Thu,", "Fri,", "Sat,", "Sun,"].contains(&weekday) {
+        return None;
+    }
+    let day: u32 = parts.next()?.parse().ok()?;
+    let month_name = parts.next()?;
+    let month = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ]
+    .iter()
+    .position(|name| *name == month_name)? as i64
+        + 1;
+    let year: i64 = parts.next()?.parse().ok()?;
+    let secs_of_day = parse_hms_secs(parts.next()?)?;
+    if parts.next()? != "GMT" || parts.next().is_some() {
+        return None;
+    }
+    if !(1..=31).contains(&day) {
+        return None;
+    }
+    civil_epoch_secs(year, month, day as i64, secs_of_day)
+}
+
 /// Parse a `Retry-After` header value: delta-seconds, or an
 /// HTTP-date (IMF-fixdate, RFC 9110) converted to seconds from
 /// `now_epoch_secs` (a past date is 0). Anything else is `None` and
@@ -116,53 +168,7 @@ fn parse_retry_after(value: &str, now_epoch_secs: u64) -> Option<u64> {
     if let Ok(secs) = value.parse::<u64>() {
         return Some(secs);
     }
-    // "Wed, 01 Jan 2098 00:00:00 GMT"
-    let mut parts = value.split_whitespace();
-    let weekday = parts.next()?;
-    if !matches!(
-        weekday,
-        "Mon," | "Tue," | "Wed," | "Thu," | "Fri," | "Sat," | "Sun,"
-    ) {
-        return None;
-    }
-    let day: u32 = parts.next()?.parse().ok()?;
-    let month = match parts.next()? {
-        "Jan" => 1,
-        "Feb" => 2,
-        "Mar" => 3,
-        "Apr" => 4,
-        "May" => 5,
-        "Jun" => 6,
-        "Jul" => 7,
-        "Aug" => 8,
-        "Sep" => 9,
-        "Oct" => 10,
-        "Nov" => 11,
-        "Dec" => 12,
-        _ => return None,
-    };
-    let year: i64 = parts.next()?.parse().ok()?;
-    let mut time = parts.next()?.split(':');
-    let hour: u64 = time.next()?.parse().ok()?;
-    let minute: u64 = time.next()?.parse().ok()?;
-    let second: u64 = time.next()?.parse().ok()?;
-    if time.next().is_some() || parts.next()? != "GMT" || parts.next().is_some() {
-        return None;
-    }
-    if !(1..=31).contains(&day) || hour > 23 || minute > 59 || second > 60 {
-        return None;
-    }
-    // Days from civil date (Howard Hinnant's algorithm), then epoch.
-    let y = if month <= 2 { year - 1 } else { year };
-    let era = if y >= 0 { y } else { y - 399 } / 400;
-    let yoe = y - era * 400;
-    let mp = (month + 9) % 12;
-    let doy = (153 * mp + 2) / 5 + day as i64 - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    let days = era * 146_097 + doe - 719_468;
-    let epoch = days
-        .checked_mul(86_400)?
-        .checked_add((hour * 3600 + minute * 60 + second) as i64)?;
+    let epoch = parse_http_date_epoch(value)?;
     if epoch <= 0 {
         return Some(0);
     }
@@ -200,7 +206,8 @@ impl WhatsAppClient {
         }
         let phone_number_id = required_env("WHATSAPP_PHONE_NUMBER_ID")?;
         let access_token = required_env("WHATSAPP_ACCESS_TOKEN")?;
-        let app_secret = std::env::var("WHATSAPP_APP_SECRET")
+        const WHATSAPP_APP_SECRET_ENV: &str = "WHATSAPP_APP_SECRET";
+        let app_secret = std::env::var(WHATSAPP_APP_SECRET_ENV)
             .ok()
             .map(|v| v.trim().to_owned())
             .filter(|v| !v.is_empty());
@@ -350,8 +357,7 @@ impl WhatsAppClient {
             .and_then(|s| {
                 let now = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
-                    .map(|d| d.as_secs())
-                    .unwrap_or(0);
+                    .map_or(0, |d| d.as_secs());
                 parse_retry_after(s, now)
             });
         let body: serde_json::Value = response.json().await.unwrap_or_default();

@@ -56,6 +56,37 @@ fn validate_line_quantities(line: &StockCountLine) -> Result<(), CoreError> {
 impl Store<'_> {
     // ── Stock Count CRUD ───────────────────────────────────────────
 
+    /// Decode a `stock_counts` row.
+    fn stock_count_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<StockCount> {
+        let status_str: String = row.get("status")?;
+        let type_str: String = row.get("count_type")?;
+        Ok(StockCount {
+            id: row.get("id")?,
+            count_number: row.get("count_number")?,
+            status: StockCountStatus::from_db_str(&status_str).unwrap_or(StockCountStatus::Draft),
+            count_type: CountType::from_db_str(&type_str).unwrap_or(CountType::Full),
+            notes: row.get("notes")?,
+            counted_by: row.get("counted_by")?,
+            created_at: row.get("created_at")?,
+            completed_at: row.get("completed_at")?,
+            updated_at: row.get("updated_at")?,
+        })
+    }
+
+    /// Decode a `stock_count_lines` row.
+    fn stock_count_line_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<StockCountLine> {
+        Ok(StockCountLine {
+            id: row.get("id")?,
+            count_id: row.get("count_id")?,
+            sku: row.get("sku")?,
+            product_name: row.get("product_name")?,
+            expected_qty: row.get("expected_qty")?,
+            counted_qty: row.get("counted_qty")?,
+            difference: row.get("difference")?,
+            notes: row.get("notes")?,
+        })
+    }
+
     /// Create a new stock count record.
     ///
     /// C18 P1.10: runs inside a transaction — the caller's if one is open
@@ -208,21 +239,7 @@ impl Store<'_> {
             "SELECT id, count_number, status, count_type, notes, counted_by, created_at, completed_at, updated_at
              FROM stock_counts WHERE id = ?1",
             params![id],
-            |row| {
-                let status_str: String = row.get("status")?;
-                let type_str: String = row.get("count_type")?;
-                Ok(StockCount {
-                    id: row.get("id")?,
-                    count_number: row.get("count_number")?,
-                    status: StockCountStatus::from_db_str(&status_str).unwrap_or(StockCountStatus::Draft),
-                    count_type: CountType::from_db_str(&type_str).unwrap_or(CountType::Full),
-                    notes: row.get("notes")?,
-                    counted_by: row.get("counted_by")?,
-                    created_at: row.get("created_at")?,
-                    completed_at: row.get("completed_at")?,
-                    updated_at: row.get("updated_at")?,
-                })
-            },
+            Self::stock_count_from_row,
         );
         match result {
             Ok(c) => Ok(Some(c)),
@@ -237,22 +254,7 @@ impl Store<'_> {
             "SELECT id, count_number, status, count_type, notes, counted_by, created_at, completed_at, updated_at
              FROM stock_counts ORDER BY created_at DESC",
         )?;
-        let rows = stmt.query_map([], |row| {
-            let status_str: String = row.get("status")?;
-            let type_str: String = row.get("count_type")?;
-            Ok(StockCount {
-                id: row.get("id")?,
-                count_number: row.get("count_number")?,
-                status: StockCountStatus::from_db_str(&status_str)
-                    .unwrap_or(StockCountStatus::Draft),
-                count_type: CountType::from_db_str(&type_str).unwrap_or(CountType::Full),
-                notes: row.get("notes")?,
-                counted_by: row.get("counted_by")?,
-                created_at: row.get("created_at")?,
-                completed_at: row.get("completed_at")?,
-                updated_at: row.get("updated_at")?,
-            })
-        })?;
+        let rows = stmt.query_map([], Self::stock_count_from_row)?;
         rows.map(|r| Ok(r?)).collect()
     }
 
@@ -449,18 +451,7 @@ impl Store<'_> {
             "SELECT id, count_id, sku, product_name, expected_qty, counted_qty, difference, notes
              FROM stock_count_lines WHERE id = ?1",
             params![line_id],
-            |row| {
-                Ok(StockCountLine {
-                    id: row.get("id")?,
-                    count_id: row.get("count_id")?,
-                    sku: row.get("sku")?,
-                    product_name: row.get("product_name")?,
-                    expected_qty: row.get("expected_qty")?,
-                    counted_qty: row.get("counted_qty")?,
-                    difference: row.get("difference")?,
-                    notes: row.get("notes")?,
-                })
-            },
+            Self::stock_count_line_from_row,
         );
         match result {
             Ok(l) => Ok(Some(l)),
@@ -471,68 +462,30 @@ impl Store<'_> {
 
     /// Get all lines for a stock count.
     pub fn get_count_lines(&self, count_id: &str) -> Result<Vec<StockCountLine>, CoreError> {
-        let mut stmt = self.conn.prepare(
-            "SELECT id, count_id, sku, product_name, expected_qty, counted_qty, difference, notes
-             FROM stock_count_lines WHERE count_id = ?1 ORDER BY sku",
-        )?;
-        let rows = stmt.query_map(params![count_id], |row| {
-            Ok(StockCountLine {
-                id: row.get("id")?,
-                count_id: row.get("count_id")?,
-                sku: row.get("sku")?,
-                product_name: row.get("product_name")?,
-                expected_qty: row.get("expected_qty")?,
-                counted_qty: row.get("counted_qty")?,
-                difference: row.get("difference")?,
-                notes: row.get("notes")?,
-            })
-        })?;
-        rows.map(|r| Ok(r?)).collect()
+        Self::stock_count_lines(self.conn, count_id)
     }
 
     // ── Complete ─────────────────────────────────────────────────────
 
-    /// Finalise a stock count: generate stock adjustments, update inventory
-    /// quantities, and mark the count as completed.
-    ///
-    /// Returns the list of adjustments that were created.
-    pub fn complete_stock_count(
-        &self,
+    /// Read the count and claim completion inside `tx` (conditional
+    /// status update; a concurrent winner rolls this transaction back).
+    fn claim_stock_count(
+        tx: &rusqlite::Transaction<'_>,
         count_id: &str,
-        completed_by: Option<&str>,
-    ) -> Result<Vec<StockAdjustment>, CoreError> {
-        let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-        let mut adjustments: Vec<StockAdjustment> = Vec::new();
-        let tx = self.conn.unchecked_transaction()?;
-
+        now: &str,
+    ) -> Result<StockCount, CoreError> {
         // Read, claim, and write through one transaction. The conditional
         // status update is the completion claim; if another caller wins it,
         // this transaction rolls back before any adjustment is committed.
         let (count, status): (StockCount, String) = tx
             .query_row(
                 "SELECT id, count_number, status, count_type, notes, counted_by,
-                    created_at, completed_at, updated_at
-             FROM stock_counts WHERE id = ?1",
+                created_at, completed_at, updated_at
+         FROM stock_counts WHERE id = ?1",
                 params![count_id],
                 |row| {
                     let status: String = row.get("status")?;
-                    let count_type: String = row.get("count_type")?;
-                    Ok((
-                        StockCount {
-                            id: row.get("id")?,
-                            count_number: row.get("count_number")?,
-                            status: StockCountStatus::from_db_str(&status)
-                                .unwrap_or(StockCountStatus::Draft),
-                            count_type: CountType::from_db_str(&count_type)
-                                .unwrap_or(CountType::Full),
-                            notes: row.get("notes")?,
-                            counted_by: row.get("counted_by")?,
-                            created_at: row.get("created_at")?,
-                            completed_at: row.get("completed_at")?,
-                            updated_at: row.get("updated_at")?,
-                        },
-                        status,
-                    ))
+                    Ok((Self::stock_count_from_row(row)?, status))
                 },
             )
             .map_err(|error| match error {
@@ -552,7 +505,7 @@ impl Store<'_> {
         }
         let claimed = tx.execute(
             "UPDATE stock_counts SET status = 'completed', completed_at = ?1, updated_at = ?2
-             WHERE id = ?3 AND status IN ('draft', 'in_progress')",
+         WHERE id = ?3 AND status IN ('draft', 'in_progress')",
             params![now, now, count_id],
         )?;
         if claimed != 1 {
@@ -561,178 +514,219 @@ impl Store<'_> {
                 message: "stock count was completed or changed concurrently".into(),
             });
         }
-        let mut lines_stmt = tx.prepare(
+        Ok(count)
+    }
+
+    /// Load the count lines in SKU order.
+    fn stock_count_lines(
+        conn: &rusqlite::Connection,
+        count_id: &str,
+    ) -> Result<Vec<StockCountLine>, CoreError> {
+        let mut lines_stmt: rusqlite::Statement<'_> = conn.prepare(
             "SELECT id, count_id, sku, product_name, expected_qty, counted_qty, difference, notes
-             FROM stock_count_lines WHERE count_id = ?1 ORDER BY sku",
+         FROM stock_count_lines WHERE count_id = ?1 ORDER BY sku",
         )?;
         let lines: Vec<StockCountLine> = lines_stmt
-            .query_map(params![count_id], |row| {
-                Ok(StockCountLine {
-                    id: row.get("id")?,
-                    count_id: row.get("count_id")?,
-                    sku: row.get("sku")?,
-                    product_name: row.get("product_name")?,
-                    expected_qty: row.get("expected_qty")?,
-                    counted_qty: row.get("counted_qty")?,
-                    difference: row.get("difference")?,
-                    notes: row.get("notes")?,
-                })
-            })?
+            .query_map(params![count_id], Self::stock_count_line_from_row)?
             .collect::<Result<_, _>>()?;
-        drop(lines_stmt);
+        Ok(lines)
+    }
 
-        for line in &lines {
-            validate_line_quantities(line)?;
-            // STOCK-COUNT-UNCOUNTED-LINE-01: an uncounted line is "no information",
-            // not "counted as expected". Falling back to `expected_qty` here made
-            // Complete write an adjustment per untouched line — and because the
-            // delta is taken against the LIVE baseline, it forced stock back to the
-            // line's snapshot, undoing every sale made while the count was open.
-            // The validator already reads `None` as "difference 0", so skipping is
-            // the consistent reading; the line stays visible, unchanged and
-            // unadjusted.
-            let Some(counted_qty) = line.counted_qty else {
-                continue;
+    /// Apply one line's delta through the canonical per-location adjust
+    /// fn (shrink waterfall / surplus to largest holder or default).
+    fn apply_count_delta(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        line: &StockCountLine,
+        product_id: &str,
+        delta: i64,
+        reason: &str,
+    ) -> Result<(), CoreError> {
+        // Apply the count delta through the canonical per-location adjust
+        // fn so there is exactly one stock writer and the legacy aggregate
+        // is recomputed as the SUM over all locations. A shrink is
+        // waterfalled across the locations that hold stock (largest first,
+        // never underflowing one); a surplus credits the largest holder —
+        // or the canonical default location when the product has no
+        // per-location rows.
+        Self::bridge_legacy_inventory_into_stock_summary_in_tx(tx, product_id)?;
+        let holders: Vec<(String, i64)> = {
+            let mut stmt = tx.prepare(
+                "SELECT location_id, qty FROM stock_summary
+                 WHERE item_id = ?1 ORDER BY qty DESC, location_id ASC",
+            )?;
+            stmt.query_map(params![product_id], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+            })?
+            .collect::<Result<Vec<_>, _>>()?
+        };
+        let mut remaining = delta;
+        for (location_id, location_qty) in &holders {
+            if remaining == 0 {
+                break;
+            }
+            let step = if remaining < 0 {
+                // Shrink: deduct up to what this location holds.
+                -(-remaining).min(*location_qty)
+            } else {
+                // Surplus: credit the largest holder once.
+                remaining
             };
+            if step == 0 {
+                continue;
+            }
+            self.adjust_stock_at_location_with_reason(
+                tx,
+                &line.sku,
+                step,
+                &crate::inventory::LocationId::from(location_id.as_str()),
+                Some(reason),
+                None,
+                None,
+                None,
+            )?;
+            remaining -= step;
+        }
+        if remaining != 0 {
+            // Surplus with no per-location holder (or a defensive
+            // shortfall): land the remainder at the canonical default.
+            self.adjust_stock_at_location_with_reason(
+                tx,
+                &line.sku,
+                remaining,
+                &crate::inventory::LocationId::from(
+                    crate::inventory::CANONICAL_DEFAULT_LOCATION_UUID,
+                ),
+                Some(reason),
+                None,
+                None,
+                None,
+            )?;
+        }
 
-            let product_id: String = tx
-                .query_row(
-                    "SELECT id FROM products WHERE sku = ?1",
-                    params![line.sku],
-                    |row| row.get(0),
-                )
-                .map_err(|error| match error {
-                    rusqlite::Error::QueryReturnedNoRows => CoreError::NotFound {
-                        entity: "product",
-                        id: line.sku.clone(),
-                    },
-                    other => CoreError::Db(other),
-                })?;
+        Ok(())
+    }
 
-            // Baseline: read the same value the product-grid reader derives —
-            // SUM over the per-location stock_summary rows, falling back to the
-            // legacy single-PK inventory row when the product has none — so the
-            // count delta is computed against what the user actually sees
-            // rather than a stale aggregate. Read through the active
-            // transaction so the baseline and the writes see one snapshot.
-            let previous_qty: i64 = match tx.query_row(
+    /// Complete one count line; `None` when the line needs no adjustment.
+    fn complete_stock_count_line(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        count: &StockCount,
+        line: &StockCountLine,
+        completed_by: Option<&str>,
+        now: &str,
+    ) -> Result<Option<StockAdjustment>, CoreError> {
+        validate_line_quantities(line)?;
+        // STOCK-COUNT-UNCOUNTED-LINE-01: an uncounted line is "no information",
+        // not "counted as expected". Falling back to `expected_qty` here made
+        // Complete write an adjustment per untouched line — and because the
+        // delta is taken against the LIVE baseline, it forced stock back to the
+        // line's snapshot, undoing every sale made while the count was open.
+        // The validator already reads `None` as "difference 0", so skipping is
+        // the consistent reading; the line stays visible, unchanged and
+        // unadjusted.
+        let Some(counted_qty) = line.counted_qty else {
+            return Ok(None);
+        };
+
+        let product_id: String = tx
+            .query_row(
+                "SELECT id FROM products WHERE sku = ?1",
+                params![line.sku],
+                |row| row.get(0),
+            )
+            .map_err(|error| match error {
+                rusqlite::Error::QueryReturnedNoRows => CoreError::NotFound {
+                    entity: "product",
+                    id: line.sku.clone(),
+                },
+                other => CoreError::Db(other),
+            })?;
+
+        // Baseline: read the same value the product-grid reader derives —
+        // SUM over the per-location stock_summary rows, falling back to the
+        // legacy single-PK inventory row when the product has none — so the
+        // count delta is computed against what the user actually sees
+        // rather than a stale aggregate. Read through the active
+        // transaction so the baseline and the writes see one snapshot.
+        let previous_qty: i64 = tx
+            .query_row(
                 "SELECT COALESCE((SELECT SUM(ss.qty) FROM stock_summary ss
                                   WHERE ss.item_id = ?1),
                                  (SELECT COALESCE(qty, 0) FROM inventory
                                   WHERE product_id = ?1))",
                 params![product_id],
                 |row| row.get(0),
-            ) {
-                Ok(q) => q,
-                Err(e) => return Err(CoreError::Db(e)),
-            };
-            validate_non_negative("previous_qty", previous_qty)?;
-            let delta =
-                counted_qty
-                    .checked_sub(previous_qty)
-                    .ok_or_else(|| CoreError::Validation {
-                        field: "counted_qty",
-                        message: "quantity difference overflow".into(),
-                    })?;
+            )
+            .map_err(CoreError::Db)?;
+        validate_non_negative("previous_qty", previous_qty)?;
+        let delta = counted_qty
+            .checked_sub(previous_qty)
+            .ok_or_else(|| CoreError::Validation {
+                field: "counted_qty",
+                message: "quantity difference overflow".into(),
+            })?;
 
-            if delta == 0 {
-                // Skip only when the count AGREES with the live baseline. The
-                // old gate compared `counted_qty` with `expected_qty` before
-                // reading stock at all, so a line whose snapshot matched its
-                // count was dropped even when stock had moved while the count
-                // was open: the count then completed with stock that never
-                // equalled its counted quantity, and reported zero adjustments.
-                continue;
+        if delta == 0 {
+            // Skip only when the count AGREES with the live baseline. The
+            // old gate compared `counted_qty` with `expected_qty` before
+            // reading stock at all, so a line whose snapshot matched its
+            // count was dropped even when stock had moved while the count
+            // was open: the count then completed with stock that never
+            // equalled its counted quantity, and reported zero adjustments.
+            return Ok(None);
+        }
+
+        let reason = format!("stock count {}", count.count_number);
+        self.apply_count_delta(tx, line, &product_id, delta, &reason)?;
+
+        let adj_id = uuid::Uuid::now_v7().to_string();
+        let adjustment = StockAdjustment {
+            id: adj_id.clone(),
+            count_id: Some(count.id.clone()),
+            sku: line.sku.clone(),
+            product_name: line.product_name.clone(),
+            previous_qty,
+            adjusted_qty: counted_qty,
+            reason: format!("stock count {} ({})", count.count_number, line.notes),
+            created_by: completed_by.map(std::borrow::ToOwned::to_owned),
+            created_at: now.to_owned(),
+        };
+
+        tx.execute(
+            "INSERT INTO stock_adjustments (id, count_id, sku, product_name, previous_qty, adjusted_qty, reason, created_by, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            params![
+                adj_id, count.id, line.sku, line.product_name,
+                previous_qty, counted_qty, adjustment.reason, completed_by, now,
+            ],
+        )?;
+
+        Ok(Some(adjustment))
+    }
+
+    /// Finalise a stock count: generate stock adjustments, update inventory
+    /// quantities, and mark the count as completed.
+    ///
+    /// Returns the list of adjustments that were created.
+    pub fn complete_stock_count(
+        &self,
+        count_id: &str,
+        completed_by: Option<&str>,
+    ) -> Result<Vec<StockAdjustment>, CoreError> {
+        let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        let mut adjustments: Vec<StockAdjustment> = Vec::new();
+        let tx = self.conn.unchecked_transaction()?;
+
+        let count = Self::claim_stock_count(&tx, count_id, &now)?;
+        let lines = Self::stock_count_lines(&tx, count_id)?;
+
+        for line in &lines {
+            if let Some(adjustment) =
+                self.complete_stock_count_line(&tx, &count, line, completed_by, &now)?
+            {
+                adjustments.push(adjustment);
             }
-
-            // Apply the count delta through the canonical per-location adjust
-            // fn so there is exactly one stock writer and the legacy aggregate
-            // is recomputed as the SUM over all locations. A shrink is
-            // waterfalled across the locations that hold stock (largest first,
-            // never underflowing one); a surplus credits the largest holder —
-            // or the canonical default location when the product has no
-            // per-location rows.
-            Self::bridge_legacy_inventory_into_stock_summary_in_tx(&tx, &product_id)?;
-            if delta != 0 {
-                let holders: Vec<(String, i64)> = {
-                    let mut stmt = tx.prepare(
-                        "SELECT location_id, qty FROM stock_summary
-                         WHERE item_id = ?1 ORDER BY qty DESC, location_id ASC",
-                    )?;
-                    stmt.query_map(params![product_id], |row| {
-                        Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
-                    })?
-                    .collect::<Result<Vec<_>, _>>()?
-                };
-                let reason = format!("stock count {}", count.count_number);
-                let mut remaining = delta;
-                for (location_id, location_qty) in &holders {
-                    if remaining == 0 {
-                        break;
-                    }
-                    let step = if remaining < 0 {
-                        // Shrink: deduct up to what this location holds.
-                        -(-remaining).min(*location_qty)
-                    } else {
-                        // Surplus: credit the largest holder once.
-                        remaining
-                    };
-                    if step == 0 {
-                        continue;
-                    }
-                    self.adjust_stock_at_location_with_reason(
-                        &tx,
-                        &line.sku,
-                        step,
-                        &crate::inventory::LocationId::from(location_id.as_str()),
-                        Some(reason.as_str()),
-                        None,
-                        None,
-                        None,
-                    )?;
-                    remaining -= step;
-                }
-                if remaining != 0 {
-                    // Surplus with no per-location holder (or a defensive
-                    // shortfall): land the remainder at the canonical default.
-                    self.adjust_stock_at_location_with_reason(
-                        &tx,
-                        &line.sku,
-                        remaining,
-                        &crate::inventory::LocationId::from(
-                            crate::inventory::CANONICAL_DEFAULT_LOCATION_UUID,
-                        ),
-                        Some(reason.as_str()),
-                        None,
-                        None,
-                        None,
-                    )?;
-                }
-            }
-
-            let adj_id = uuid::Uuid::now_v7().to_string();
-            let adjustment = StockAdjustment {
-                id: adj_id.clone(),
-                count_id: Some(count_id.to_owned()),
-                sku: line.sku.clone(),
-                product_name: line.product_name.clone(),
-                previous_qty,
-                adjusted_qty: counted_qty,
-                reason: format!("stock count {} ({})", count.count_number, line.notes),
-                created_by: completed_by.map(std::borrow::ToOwned::to_owned),
-                created_at: now.clone(),
-            };
-
-            tx.execute(
-                "INSERT INTO stock_adjustments (id, count_id, sku, product_name, previous_qty, adjusted_qty, reason, created_by, created_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-                params![
-                    adj_id, count_id, line.sku, line.product_name,
-                    previous_qty, counted_qty, adjustment.reason, completed_by, now,
-                ],
-            )?;
-
-            adjustments.push(adjustment);
         }
 
         tx.commit()?;
@@ -772,7 +766,7 @@ impl Store<'_> {
             .conn
             .query_row(
                 "SELECT COALESCE(MAX(CAST(SUBSTR(count_number, ?2) AS INTEGER)), 0) FROM stock_counts WHERE count_number LIKE ?1",
-                params![format!("{prefix}%"), prefix.len() + 1],
+                params![format!("{prefix}%"), i64::try_from(prefix.len() + 1).unwrap_or(i64::MAX)],
                 |row| row.get(0),
             )?;
         Ok(format!("{}{:03}", prefix, max_seq + 1))

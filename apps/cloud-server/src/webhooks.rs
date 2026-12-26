@@ -49,7 +49,7 @@ mod midtrans;
 use axum::{
     Router, extract::State, http::StatusCode, middleware, response::Response, routing::post,
 };
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use rusqlite::{OptionalExtension as _, params};
 use sha2::Sha256;
 
@@ -419,7 +419,7 @@ async fn handle_subscription_event(
                     format!("failed to set tenant plan: {e}"),
                 )
             })?;
-        drop(conn);
+        // The conn guard drops at the end of this block, before the log line below.
     }
 
     tracing::info!(tenant_id, plan = plan.as_db_str(), event_type = %event.r#type, "stripe subscription updated tenant plan");
@@ -466,8 +466,7 @@ fn verify_stripe_signature(payload: &[u8], signature_header: &str, secret: &str)
     };
     let now_unix = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0);
+        .map_or(0, |d| d.as_secs() as i64);
     if (now_unix - ts_unix).abs() > 300 {
         return false;
     }
@@ -522,8 +521,7 @@ fn verify_square_signature(
     };
     let now_unix = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0);
+        .map_or(0, |d| d.as_secs() as i64);
     if (now_unix - signed_at).abs() > 300 {
         return false;
     }

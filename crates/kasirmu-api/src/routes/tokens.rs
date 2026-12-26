@@ -85,6 +85,7 @@ pub struct CreateTokenResponse {
 /// Header carrying the admin key that gates token minting (ADR
 /// sync-auth-hardening P2).
 const ADMIN_KEY_HEADER: &str = "x-admin-key";
+const OZ_TERMINAL_READ_TIER_ENV: &str = "OZ_TERMINAL_READ_TIER";
 
 /// Check whether the request is authorised to mint a token.
 ///
@@ -99,7 +100,7 @@ const ADMIN_KEY_HEADER: &str = "x-admin-key";
 /// here: the admin key is not attacker-chosen secret input to the MAC, the
 /// hashing exists only to make the equality check data-independent.
 pub fn admin_key_authorised(headers: &HeaderMap, configured: Option<&str>) -> bool {
-    use hmac::{Hmac, Mac};
+    use hmac::{Hmac, KeyInit, Mac};
     use sha2::Sha256;
 
     let Some(key) = configured else {
@@ -207,13 +208,13 @@ pub async fn create_token_handler(
                 .await
                 .map_err(|e| e.to_string())
         } else {
-            let db = state.db.lock().await;
+            let db: tokio::sync::MutexGuard<'_, rusqlite::Connection> = state.db.lock().await;
             let verified = crate::routes::terminals::verify_terminal_credentials(
                 &db,
                 client_id,
                 client_secret,
             );
-            drop(db);
+            // The db guard drops at the end of this block.
             verified.map_err(|e| e.to_string())
         };
         return match verified {
@@ -222,7 +223,7 @@ pub async fn create_token_handler(
                 // unconditionally (spec 0047 F2).  The escape hatch
                 // OZ_TERMINAL_READ_TIER=full preserves legacy full-read.
                 let permissions: Option<Vec<String>> =
-                    if std::env::var("OZ_TERMINAL_READ_TIER").as_deref() == Ok("full") {
+                    if std::env::var(OZ_TERMINAL_READ_TIER_ENV).as_deref() == Ok("full") {
                         warn_terminal_read_tier_escape_once();
                         None
                     } else {

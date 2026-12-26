@@ -349,7 +349,7 @@ fn validate_order_in_env_non_table_return_fails_closed() {
     let env = lua.lua.create_table().unwrap();
     let env_mt = lua.lua.create_table().unwrap();
     env_mt.set("__index", lua.lua.globals()).unwrap();
-    env.set_metatable(Some(env_mt));
+    env.set_metatable(Some(env_mt)).unwrap();
     lua.load_str_in_env("function validate_order(_, _, _) return \"nope\" end", &env)
         .unwrap();
     let result = lua.validate_order_in_env(&env, &[], 0, "USD");
@@ -362,7 +362,7 @@ fn validate_order_in_env_non_table_return_fails_closed() {
     let env = lua.lua.create_table().unwrap();
     let env_mt = lua.lua.create_table().unwrap();
     env_mt.set("__index", lua.lua.globals()).unwrap();
-    env.set_metatable(Some(env_mt));
+    env.set_metatable(Some(env_mt)).unwrap();
     lua.load_str_in_env(
         "function validate_order(_, _, _) return { \"house rule\" } end",
         &env,
@@ -692,7 +692,7 @@ result = factorial(10)
     let result: i64 = lua
         .inner()
         .globals()
-        .get::<_, mlua::Value>("result")
+        .get::<mlua::Value>("result")
         .ok()
         .and_then(|v| match v {
             mlua::Value::Integer(i) => Some(i),
@@ -861,7 +861,7 @@ fn sandbox_contract_survives_the_fuzz_crash_input() {
     for safe_key in ["date", "time", "clock"] {
         assert!(
             !matches!(
-                os_table.get::<_, mlua::Value>(safe_key).unwrap(),
+                os_table.get::<mlua::Value>(safe_key).unwrap(),
                 mlua::Value::Nil
             ),
             "restricted os.{safe_key} should survive malicious input"
@@ -870,7 +870,7 @@ fn sandbox_contract_survives_the_fuzz_crash_input() {
     for dangerous_key in ["execute", "remove", "rename", "exit"] {
         assert!(
             matches!(
-                os_table.get::<_, mlua::Value>(dangerous_key).unwrap(),
+                os_table.get::<mlua::Value>(dangerous_key).unwrap(),
                 mlua::Value::Nil
             ),
             "os.{dangerous_key} should be nil after malicious input"
@@ -893,10 +893,7 @@ fn sandbox_contract_survives_the_fuzz_crash_input() {
         "load",
     ] {
         assert!(
-            matches!(
-                globals.get::<_, mlua::Value>(name).unwrap(),
-                mlua::Value::Nil
-            ),
+            matches!(globals.get::<mlua::Value>(name).unwrap(), mlua::Value::Nil),
             "dangerous global '{name}' should be nil after malicious input"
         );
     }
@@ -1058,7 +1055,7 @@ fn validate_order_in_env_defined_as_non_function_fails_closed() {
     let env = lua.lua.create_table().unwrap();
     let env_mt = lua.lua.create_table().unwrap();
     env_mt.set("__index", lua.lua.globals()).unwrap();
-    env.set_metatable(Some(env_mt));
+    env.set_metatable(Some(env_mt)).unwrap();
     lua.load_str_in_env("validate_order = true", &env).unwrap();
     let result = lua.validate_order_in_env(&env, &[], 0, "USD");
     assert!(
@@ -1178,11 +1175,11 @@ fn calc_line_tax_mistyped_fields_treated_as_no_override() {
 /// Build a per-plugin environment the way the plugin manager does
 /// (PLG-04): `__index` chains to the sandboxed globals and `_G`
 /// points at the plugin's own env.
-fn plugin_env(lua: &LuaRuntime) -> mlua::Table<'_> {
+fn plugin_env(lua: &LuaRuntime) -> mlua::Table {
     let env = lua.lua.create_table().unwrap();
     let env_mt = lua.lua.create_table().unwrap();
     env_mt.set("__index", lua.lua.globals()).unwrap();
-    env.set_metatable(Some(env_mt));
+    env.set_metatable(Some(env_mt)).unwrap();
     env.set("_G", env.clone()).unwrap();
     env
 }
@@ -1215,12 +1212,12 @@ fn plugin_env_cannot_pollute_shared_library_tables() {
         &env_b,
     )
     .unwrap();
-    assert_eq!(env_b.get::<_, String>("probe_format").unwrap(), "42");
-    assert_eq!(env_b.get::<_, String>("probe_concat").unwrap(), "a,b");
-    assert_eq!(env_b.get::<_, i64>("probe_floor").unwrap(), 1);
-    assert_eq!(env_b.get::<_, String>("probe_upper").unwrap(), "ABC");
-    assert_eq!(env_b.get::<_, String>("probe_os").unwrap(), "function");
-    assert_eq!(env_b.get::<_, i64>("probe_utf8").unwrap(), 3);
+    assert_eq!(env_b.get::<String>("probe_format").unwrap(), "42");
+    assert_eq!(env_b.get::<String>("probe_concat").unwrap(), "a,b");
+    assert_eq!(env_b.get::<i64>("probe_floor").unwrap(), 1);
+    assert_eq!(env_b.get::<String>("probe_upper").unwrap(), "ABC");
+    assert_eq!(env_b.get::<String>("probe_os").unwrap(), "function");
+    assert_eq!(env_b.get::<i64>("probe_utf8").unwrap(), 3);
     assert!(
         attack.is_err(),
         "writing a shared library table must refuse, got {attack:?}"
@@ -1243,7 +1240,7 @@ fn plugin_env_cannot_pollute_shared_library_tables() {
     let env_b = plugin_env(&lua);
     lua.load_str_in_env(r#"probe_format = string.format("%d", 42)"#, &env_b)
         .unwrap();
-    assert_eq!(env_b.get::<_, String>("probe_format").unwrap(), "42");
+    assert_eq!(env_b.get::<String>("probe_format").unwrap(), "42");
 
     // Library functions that write through their argument must hit
     // the same read-only wall, not write into the proxy raw.
@@ -1277,8 +1274,8 @@ fn string_metatable_cannot_pollute_string_library() {
         &env_b,
     )
     .unwrap();
-    assert_eq!(env_b.get::<_, String>("probe_format").unwrap(), "42");
-    assert_eq!(env_b.get::<_, String>("probe_upper").unwrap(), "ABC");
+    assert_eq!(env_b.get::<String>("probe_format").unwrap(), "42");
+    assert_eq!(env_b.get::<String>("probe_upper").unwrap(), "ABC");
     assert!(
         attack.is_err(),
         "string metatable must be protected, got {attack:?}"
@@ -1324,7 +1321,7 @@ fn load_str_in_env_points_g_at_the_plugin_env() {
     let env_a = lua.lua.create_table().unwrap();
     let env_mt = lua.lua.create_table().unwrap();
     env_mt.set("__index", lua.lua.globals()).unwrap();
-    env_a.set_metatable(Some(env_mt));
+    env_a.set_metatable(Some(env_mt)).unwrap();
     lua.load_str_in_env(
         r#"_G.validate_order = function() return {"own"} end"#,
         &env_a,
@@ -1352,7 +1349,7 @@ fn plugin_cannot_replace_its_env_metatable() {
     );
     lua.load_str_in_env(r#"probe_format = string.format("%d", 42)"#, &env_a)
         .unwrap();
-    assert_eq!(env_a.get::<_, String>("probe_format").unwrap(), "42");
+    assert_eq!(env_a.get::<String>("probe_format").unwrap(), "42");
     assert!(
         attack.is_err(),
         "replacing the env metatable must refuse, got {attack:?}"
@@ -1363,7 +1360,7 @@ fn plugin_cannot_replace_its_env_metatable() {
     let attack = lua.load_str_in_env("setmetatable(_ENV, nil)", &env_a);
     lua.load_str_in_env(r#"probe_format = string.format("%d", 42)"#, &env_a)
         .unwrap();
-    assert_eq!(env_a.get::<_, String>("probe_format").unwrap(), "42");
+    assert_eq!(env_a.get::<String>("probe_format").unwrap(), "42");
     assert!(
         attack.is_err(),
         "clearing the env metatable must refuse, got {attack:?}"
@@ -1399,18 +1396,18 @@ fn legitimate_metatable_and_library_use_still_works_in_env() {
         &env,
     )
     .unwrap();
-    assert_eq!(env.get::<_, String>("probe_greet").unwrap(), "hi kasir");
-    assert!(env.get::<_, bool>("probe_mt_same").unwrap());
-    assert_eq!(env.get::<_, String>("probe_format").unwrap(), "x-7");
-    assert_eq!(env.get::<_, String>("probe_concat").unwrap(), "1-2-3");
-    assert_eq!(env.get::<_, i64>("probe_floor").unwrap(), 9);
-    assert_eq!(env.get::<_, String>("probe_upper").unwrap(), "ABC");
-    assert_eq!(env.get::<_, i64>("probe_utf8").unwrap(), 3);
-    assert_eq!(env.get::<_, String>("probe_os_type").unwrap(), "function");
-    assert_eq!(env.get::<_, String>("probe_lib_mt").unwrap(), "protected");
-    assert_eq!(env.get::<_, String>("probe_str_mt").unwrap(), "protected");
-    assert_eq!(env.get::<_, String>("probe_env_mt").unwrap(), "protected");
-    assert!(env.get::<_, i64>("probe_pairs").unwrap() > 5);
+    assert_eq!(env.get::<String>("probe_greet").unwrap(), "hi kasir");
+    assert!(env.get::<bool>("probe_mt_same").unwrap());
+    assert_eq!(env.get::<String>("probe_format").unwrap(), "x-7");
+    assert_eq!(env.get::<String>("probe_concat").unwrap(), "1-2-3");
+    assert_eq!(env.get::<i64>("probe_floor").unwrap(), 9);
+    assert_eq!(env.get::<String>("probe_upper").unwrap(), "ABC");
+    assert_eq!(env.get::<i64>("probe_utf8").unwrap(), 3);
+    assert_eq!(env.get::<String>("probe_os_type").unwrap(), "function");
+    assert_eq!(env.get::<String>("probe_lib_mt").unwrap(), "protected");
+    assert_eq!(env.get::<String>("probe_str_mt").unwrap(), "protected");
+    assert_eq!(env.get::<String>("probe_env_mt").unwrap(), "protected");
+    assert!(env.get::<i64>("probe_pairs").unwrap() > 5);
     assert!(
         lua.validate_order_in_env(&env, &[], 0, "USD")
             .unwrap()
@@ -1484,7 +1481,7 @@ fn failed_env_load_leaves_no_hook_or_helper_live() {
         &env,
     )
     .unwrap();
-    assert_eq!(env.get::<_, String>("probe_format").unwrap(), "42");
+    assert_eq!(env.get::<String>("probe_format").unwrap(), "42");
     assert_eq!(
         lua.validate_order_in_env(&env, &[], 0, "USD").unwrap(),
         vec!["own".to_string()]
@@ -1522,9 +1519,9 @@ fn failed_reload_restores_prior_definitions() {
         vec!["old".to_string()],
         "failed reload must restore the prior hook, not keep the new one"
     );
-    assert_eq!(env.get::<_, String>("partial_helper").unwrap(), "old");
+    assert_eq!(env.get::<String>("partial_helper").unwrap(), "old");
     assert_eq!(
-        env.get::<_, String>("partial_keep").unwrap(),
+        env.get::<String>("partial_keep").unwrap(),
         "keep",
         "a key deleted before the error must be restored"
     );
@@ -1570,7 +1567,7 @@ fn successful_reload_overwrites_cleanly() {
         lua.validate_order_in_env(&env, &[], 0, "USD").unwrap(),
         vec!["new".to_string()]
     );
-    assert_eq!(env.get::<_, String>("partial_helper").unwrap(), "new");
+    assert_eq!(env.get::<String>("partial_helper").unwrap(), "new");
 }
 
 #[test]
