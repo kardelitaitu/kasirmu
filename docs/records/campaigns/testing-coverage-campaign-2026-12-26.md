@@ -5729,3 +5729,41 @@ This is the Assignment Access editor of the staff drawer (ADR #35 D5, ADR #47). 
 ### Verification
 
 47/47 on the cart suite, 17/17 on the matrix suite, 335/335 across screenExtraction + featureCommentPaths + errorPolicyCompliance; UI typecheck at the standing 26 production errors; ESLint clean. Committed 451019b1e.
+
+## Round 100 — the header search field's two global shortcuts, and the deploy history browser
+
+| File | Statements | Functions | Branches |
+| --- | --- | --- | --- |
+| ui/src/features/restaurant/components/MenuSearchBar.tsx | 34/44 -> 43/44 | 9/9 | 29/39 -> 36/39 |
+| ui/src/features/locations/TopologyRevisionBrowser.tsx | 62/75 -> 75/75 | 20/20 | 62/81 -> 81/81 |
+
+### MenuSearchBar — asserted on the mechanism, never executed
+
+menuSearchNativeSetter.test.ts reads the SHORT file text and asserts that a prototype descriptor setter is called; MenuHeaderControls.a11y only renders the field. So the app's type-to-search and Ctrl+F behaviour — the two handlers that run on every keystroke the operator makes outside a field — had never executed. NEW ui/src/__tests__/menuSearchBarShortcuts.test.tsx (17 cases) keeps the query in real state, so each injected keystroke is proven end to end through native setter -> input event -> React onChange -> re-render.
+
+- Ctrl+F focuses the field and leaves the query alone, and the focus is WITHHELD while the hamburger popover, the product context menu, an aria-modal dialog or the popover's own focus is in play — four separate gates that share one condition.
+- Escape clears and blurs; with an overlay open it does neither.
+- A bare character appends at the end, INSERT at the caret, and replaces a selected range — the selection arithmetic is the part that has no other test.
+- Modifiers (ctrl/meta/alt), multi-character keys (Tab, Enter) and the Shift chords (Shift+K belongs to the kitchen manifest) are all ignored, and other inputs/textareas/selects are left alone.
+- The keystroke is default-prevented, so the character is not typed twice.
+- The clear button appears only with a query, clears it, and disappears again; every keystroke in the field itself is forwarded.
+
+Ceilings (1 statement, 3 branches): :69 `if (!input) return;` cannot fire while the handler is installed (the input is rendered by the same component), and :71/:72's `?? value.length` / `?? selStart` arms need selectionStart to be null, which jsdom only returns for input types this field never uses (type="search" always supports selection).
+
+### TopologyRevisionBrowser — the pin, the stale answer and the detail's four shapes
+
+The sibling suite drives the browser against the real dev-mock, which is the right basis for what the backend RETURNS but cannot express a late answer, a vanished row, or a revision with no diagram. NEW ui/src/__tests__/topologyRevisionBrowserFlows.test.tsx (27 cases) replaces the three API calls so each shape is staged exactly. Result: 100% statements, functions and branches on the file.
+
+- The LIST read asks for an explicit page size (50) and the branch it was given; a rejected read becomes a role=alert whose text never contains the IPC message (ERR-10), and the spinner is gone.
+- Pinning: the row flips from the ANSWER (aria-pressed + the star glyph), the pin is disabled for the round trip and re-enabled after, a not-found answer RE-READS the list rather than guessing, and pinning one row leaves its neighbour's state untouched.
+- Two selects in flight: the older success landing last is dropped, and so is an older FAILURE — a late rejection must not paint an error over a good read, and a late success must not arm a restore of the revision the operator moved on from.
+- The detail's four shapes: a refused read reports 'Could not load this revision' with no raw IPC text; not-found says the revision is gone; deflated keeps the record and the remedy but offers no preview; an older contract raises the role=note warning with both versions.
+- Geometry is COUNTED: a wire that rerouted between the two deploys produces 'Same configuration as now' plus the moved/rerouted note, never an itemised change.
+- §5 restore: no seam means no button; with a seam the aria-label names the revision, the click hands it to the host, and `restoringRevision` disables and relabels only THAT revision's button.
+- The overlay swallows a mousedown so the canvas behind keeps its selection, and closes through its own button.
+
+Three harness facts worth keeping: the FTL stub must substitute BOTH the authored '{ $name }' hole form and the brace form the component's own fallbacks use, or the aria-label silently asserts the raw key; exactOptionalPropertyTypes forbids `diagram: undefined` in a Partial override (omit the key by deleting it from the built object); and the typecheck COUNT is the gate — this round went 26 -> 30 on two `delete`-less undefined assignments, one HTMLElement .value read and one unused helper, all caught before the commit.
+
+### Verification
+
+27/27 + 17/17 new cases, 58/58 across both files' four suites, 338/338 across screenExtraction + featureCommentPaths + errorPolicyCompliance + popupBackgroundCompliance; UI typecheck at the standing 26 production errors; ESLint clean. Committed 68690ba7b.
