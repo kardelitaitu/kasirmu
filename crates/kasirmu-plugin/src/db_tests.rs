@@ -843,3 +843,29 @@ fn insert_into_prefixed_table_validates_once() {
         "core insert target must refuse"
     );
 }
+
+#[test]
+fn validate_sql_rejects_ddl_beyond_prefixed_tables() {
+    // Multi-word blocked keywords must survive whitespace/comment games:
+    // SQLite accepts any whitespace (or a comment) between CREATE and
+    // TRIGGER, and a trigger ON a core table exfiltrates NEW.* rows into
+    // a prefixed table without naming the core table after FROM/JOIN.
+    for sql in [
+        "CREATE  TRIGGER plugin_p_t AFTER INSERT ON sales BEGIN INSERT INTO plugin_p_log VALUES (NEW.id); END",
+        "CREATE/**/TRIGGER plugin_p_t AFTER INSERT ON sales BEGIN INSERT INTO plugin_p_log VALUES (NEW.id); END",
+        "CREATE\nINDEX plugin_p_i ON sales (id)",
+        "CREATE\tVIEW plugin_p_v AS SELECT * FROM plugin_p_items",
+        "DROP INDEX idx_sales_tenant",
+        "DROP VIEW some_core_view",
+        "DROP TRIGGER some_core_trigger",
+        "DROP/**/INDEX idx_sales_tenant",
+    ] {
+        assert!(
+            validate_sql(sql, "plugin_p_").is_err(),
+            "must refuse: {sql}"
+        );
+    }
+    // Prefixed CREATE/DROP TABLE remain allowed.
+    validate_sql("CREATE TABLE plugin_p_items (id INTEGER)", "plugin_p_").unwrap();
+    validate_sql("DROP TABLE plugin_p_items", "plugin_p_").unwrap();
+}
