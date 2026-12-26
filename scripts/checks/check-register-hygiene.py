@@ -338,12 +338,15 @@ def build_cases():
            "h2-closed=1 h2-open=0 h2-other=0 h2-partial=0 h2-unmarked=0 "
            "h3-closed=0 h3-open=0 h3-other=0 h3-partial=0 h3-unmarked=0"),
           ("census", "heading-census sentence missing or unparsable"),
-          ("census", f"unmarked H2 headings 0, baseline {UNMARKED_H2_BASELINE} -- "
-           "new headings carry a caps status token; normalization lowers "
-           "UNMARKED_H2_BASELINE in the same commit"),
           ("census", f"unmarked H3 headings 0, baseline {UNMARKED_H3_BASELINE} -- "
            "new headings carry a caps status token; normalization lowers "
            "UNMARKED_H3_BASELINE in the same commit")]),
+        ("a planted unmarked H2 heading is a census finding",
+         [f for f in census_findings("## A heading with no status token\n\nbody\n")
+          if "unmarked H2" in f[1]],
+         [("census", f"unmarked H2 headings 1, baseline {UNMARKED_H2_BASELINE} -- "
+           "new headings carry a caps status token; normalization lowers "
+           "UNMARKED_H2_BASELINE in the same commit")]),
         ("OPEN plus FIXED is partial; lowercase prose is unmarked",
          [status_census("## A — OPEN, partly FIXED\n## B — still open in prose\n")["h2-partial"],
           status_census("## A — OPEN, partly FIXED\n## B — still open in prose\n")["h2-unmarked"]],
