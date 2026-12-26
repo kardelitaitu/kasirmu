@@ -189,6 +189,14 @@ pub async fn ingest_to_store(
             tokio::io::AsyncWriteExt::write_all(&mut tmp, &webp_bytes)
                 .await
                 .map_err(|e| BridgeError::Internal(format!("writing temp file: {e}")))?;
+            // Flush + sync before the rename: dropping the handle alone
+            // left a renamed-but-empty store file under CI load.
+            tokio::io::AsyncWriteExt::flush(&mut tmp)
+                .await
+                .map_err(|e| BridgeError::Internal(format!("flushing temp file: {e}")))?;
+            tmp.sync_all()
+                .await
+                .map_err(|e| BridgeError::Internal(format!("syncing temp file: {e}")))?;
         }
         tokio::fs::rename(&temp_path, &store_path)
             .await
