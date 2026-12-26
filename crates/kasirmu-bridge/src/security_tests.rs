@@ -1223,3 +1223,192 @@ async fn s26d_scoped_doors_pass_door_failures_through_after_the_gate() {
         other => panic!("expected the door failure verbatim, got {other:?}"),
     }
 }
+
+// ── Slice 27b: the boot install seam end to end ─────────────────────
+//
+// `install_at_rest_key_with` is the whole boot path minus the two
+// effects a test must never perform (the platform keychain, the
+// process-global setters). These drive it with fake builders so the
+// worker thread, join and resolution run for real.
+
+/// Drive `install_at_rest_key_with` with recording setters.
+fn s27b_install_with<C>(create: C) -> (InstallKeyOutcome, Vec<String>)
+where
+    C: FnOnce() -> Result<Box<dyn Keyring>, kasirmu_security::SecurityError> + Send + 'static,
+{
+    let log = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let current_log = std::rc::Rc::clone(&log);
+    let previous_log = std::rc::Rc::clone(&log);
+    let require_log = std::rc::Rc::clone(&log);
+    let outcome = install_at_rest_key_with(
+        create,
+        move |secret| {
+            current_log
+                .borrow_mut()
+                .push(format!("current:{:02x}", secret[0]));
+            true
+        },
+        move |secret| {
+            previous_log
+                .borrow_mut()
+                .push(format!("previous:{:02x}", secret[0]));
+            true
+        },
+        move || {
+            require_log
+                .borrow_mut()
+                .push("require-confidential".to_owned())
+        },
+    );
+    let log = log.borrow().clone();
+    (outcome, log)
+}
+
+#[test]
+fn s27b_install_with_loads_current_and_parked_keys_through_the_worker() {
+    use kasirmu_security::install_key::{INSTALL_KEY_ENTRY, INSTALL_KEY_PREV_ENTRY};
+
+    // Rotation in flight on the store the builder hands the worker:
+    // both keys resolve on the worker thread and install parked
+    // first, exactly as the boot path would do it.
+    let keyring = kasirmu_security::InMemoryKeyring::new();
+    keyring
+        .set_secret(INSTALL_KEY_ENTRY, &hex::encode([0x0Au8; 32]))
+        .unwrap();
+    keyring
+        .set_secret(INSTALL_KEY_PREV_ENTRY, &hex::encode([0x0Bu8; 32]))
+        .unwrap();
+    let (outcome, log) = s27b_install_with(move || Ok(Box::new(keyring) as Box<dyn Keyring>));
+    assert_eq!(
+        outcome,
+        InstallKeyOutcome::Ready {
+            installed_now: true,
+            source: InstallKeySource::Loaded,
+        }
+    );
+    assert_eq!(
+        log,
+        vec!["previous:0b".to_owned(), "current:0a".to_owned()],
+        "the parked key installs before the current key"
+    );
+}
+
+#[test]
+fn s27b_install_with_generates_once_on_a_durable_store_then_loads_it() {
+    use kasirmu_security::install_key::INSTALL_KEY_ENTRY;
+    use std::sync::Arc;
+
+    // A durable store over a shared in-memory inner, so the entry
+    // the first boot generates is the entry the second boot reads.
+    struct DurableFake {
+        inner: Arc<kasirmu_security::InMemoryKeyring>,
+    }
+    impl Keyring for DurableFake {
+        fn get_secret(
+            &self,
+            name: &str,
+        ) -> Result<Option<String>, kasirmu_security::SecurityError> {
+            self.inner.get_secret(name)
+        }
+        fn set_secret(
+            &self,
+            name: &str,
+            value: &str,
+        ) -> Result<(), kasirmu_security::SecurityError> {
+            self.inner.set_secret(name, value)
+        }
+        fn delete_secret(&self, name: &str) -> Result<bool, kasirmu_security::SecurityError> {
+            self.inner.delete_secret(name)
+        }
+        fn is_durable(&self) -> bool {
+            true
+        }
+    }
+
+    let store = Arc::new(kasirmu_security::InMemoryKeyring::new());
+    let first_store = Arc::clone(&store);
+    let (outcome, first_log) = s27b_install_with(move || {
+        Ok(Box::new(DurableFake { inner: first_store }) as Box<dyn Keyring>)
+    });
+    assert_eq!(
+        outcome,
+        InstallKeyOutcome::Ready {
+            installed_now: true,
+            source: InstallKeySource::Generated,
+        },
+        "an absent entry on a durable store generates, once"
+    );
+    assert_eq!(
+        first_log.len(),
+        1,
+        "only the current key installs: {first_log:?}"
+    );
+    let stored = store
+        .get_secret(INSTALL_KEY_ENTRY)
+        .unwrap()
+        .expect("the generated key is stored for the next boot");
+    assert_eq!(stored.len(), 64, "a 256-bit key rides as 64 hex chars");
+
+    // Second boot over the same store: the same key loads, nothing
+    // regenerates, and the stored entry is untouched.
+    let second_store = Arc::clone(&store);
+    let (outcome, second_log) = s27b_install_with(move || {
+        Ok(Box::new(DurableFake {
+            inner: second_store,
+        }) as Box<dyn Keyring>)
+    });
+    assert_eq!(
+        outcome,
+        InstallKeyOutcome::Ready {
+            installed_now: true,
+            source: InstallKeySource::Loaded,
+        }
+    );
+    assert_eq!(
+        second_log, first_log,
+        "the second boot installs the same key"
+    );
+    assert_eq!(
+        store.get_secret(INSTALL_KEY_ENTRY).unwrap().as_deref(),
+        Some(stored.as_str()),
+        "a loaded key is never regenerated over"
+    );
+}
+
+#[test]
+fn s27b_install_with_refuses_absent_on_a_non_durable_store_and_fails_loud() {
+    // The H3 refusal through the whole seam: nothing installs, the
+    // confidential-writes requirement arms, and the outcome is the
+    // refusal — not Unavailable, not a generated key.
+    let (outcome, log) = s27b_install_with(|| {
+        Ok(Box::new(kasirmu_security::InMemoryKeyring::new()) as Box<dyn Keyring>)
+    });
+    assert_eq!(outcome, InstallKeyOutcome::RefusedNonDurableKeyring);
+    assert_eq!(log, vec!["require-confidential".to_owned()]);
+}
+
+#[test]
+fn s27b_install_with_builder_failure_and_worker_panic_are_unavailable() {
+    // No keychain at all: Unavailable with the builder's reason,
+    // fail-loud armed, nothing installed — and boot still proceeds.
+    let (outcome, log) = s27b_install_with(|| {
+        Err(kasirmu_security::SecurityError::KeyUnavailable(
+            "no secret service".into(),
+        ))
+    });
+    assert_eq!(
+        outcome,
+        InstallKeyOutcome::Unavailable("key unavailable: no secret service".into())
+    );
+    assert_eq!(log, vec!["require-confidential".to_owned()]);
+
+    // A builder that panics on the worker thread is the same
+    // Unavailable shape with the panic reason, never a boot crash.
+    // (The panic line on stderr is this fake's.)
+    let (outcome, log) = s27b_install_with(|| panic!("scripted builder panic"));
+    assert_eq!(
+        outcome,
+        InstallKeyOutcome::Unavailable("the keychain worker thread panicked".into())
+    );
+    assert_eq!(log, vec!["require-confidential".to_owned()]);
+}

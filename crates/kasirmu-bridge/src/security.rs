@@ -302,20 +302,46 @@ where
 /// late is therefore worse than not installing it at all. The desktop shell calls
 /// this in its `setup` closure ahead of `AppState::new`.
 pub fn install_at_rest_key() -> InstallKeyOutcome {
+    install_at_rest_key_with(
+        kasirmu_security::default_keyring,
+        kasirmu_crypto::set_install_key,
+        kasirmu_crypto::set_previous_install_key,
+        kasirmu_crypto::require_confidential_at_rest_writes,
+    )
+}
+
+/// [`install_at_rest_key`] with the keyring builder and the
+/// process-global setters injected.
+///
+/// The real builder reaches the platform keychain (which blocks in an
+/// unsigned macOS test binary) and the real setters write `OnceLock`
+/// slots that cannot be undone, so neither can run in a test. This
+/// seam keeps both fake while everything between them — the worker
+/// thread, the join, the resolution, the outcome mapping — runs for
+/// real, which is the part a boot regression would break.
+fn install_at_rest_key_with<C>(
+    create: C,
+    install_current: impl FnOnce([u8; 32]) -> bool,
+    install_previous: impl FnOnce([u8; 32]) -> bool,
+    require_confidential: impl FnOnce(),
+) -> InstallKeyOutcome
+where
+    C: FnOnce() -> Result<Box<dyn Keyring>, kasirmu_security::SecurityError> + Send + 'static,
+{
     // The worker's result type. `InstallKeyOutcome` is not `Send`-constrained by
     // anything but is a plain enum, so it crosses the join boundary fine.
     let worker = std::thread::spawn(
-        || -> Result<(InstallKeyResolution, Option<[u8; 32]>), String> {
-            let keyring = kasirmu_security::default_keyring().map_err(|e| e.to_string())?;
+        move || -> Result<(InstallKeyResolution, Option<[u8; 32]>), String> {
+            let keyring = create().map_err(|e| e.to_string())?;
             resolve_at_rest_keys(keyring.as_ref())
         },
     );
 
     install_at_rest_key_from(
         join_install_worker(worker),
-        kasirmu_crypto::set_install_key,
-        kasirmu_crypto::set_previous_install_key,
-        kasirmu_crypto::require_confidential_at_rest_writes,
+        install_current,
+        install_previous,
+        require_confidential,
     )
 }
 

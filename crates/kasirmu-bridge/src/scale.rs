@@ -14,7 +14,9 @@
 
 use serde::Serialize;
 
-use kasirmu_hal::WeightReading;
+use std::sync::Arc;
+
+use kasirmu_hal::{WeightReading, WeightScale};
 
 use crate::ctx::BridgeCtx;
 use crate::error::BridgeError;
@@ -43,12 +45,20 @@ pub struct ScaleDeviceInfo {
 /// Propagates scale [`kasirmu_hal::HalError`]s; a register with no scale
 /// yields `Ok(None)` by design.
 pub async fn read_scale_weight(ctx: &BridgeCtx<'_>) -> Result<Option<WeightReading>, BridgeError> {
-    let scale = ctx.registry.scale("default").await;
+    read_registered_scale(ctx.registry.scale("default").await)
+}
+
+/// Read the register's scale if one is bound.
+///
+/// The one place absence and failure are told apart for a read: no
+/// scale bound is `Ok(None)` (a defined state), a bound scale whose
+/// read fails is the driver's error — never collapsed into the same
+/// `None`, or a disconnected scale would render as "no scale".
+fn read_registered_scale(
+    scale: Option<Arc<dyn WeightScale>>,
+) -> Result<Option<WeightReading>, BridgeError> {
     match scale {
-        Some(s) => {
-            let reading = s.read_weight()?;
-            Ok(Some(reading))
-        }
+        Some(s) => Ok(Some(s.read_weight()?)),
         None => Ok(None),
     }
 }
@@ -66,14 +76,7 @@ pub async fn read_scale_weight_scoped(
 ) -> Result<Option<WeightReading>, BridgeError> {
     // ungated-ok: per-REGISTER hardware read, not store data
     ctx.resolve_scope(session_token)?;
-    let scale = ctx.registry.scale("default").await;
-    match scale {
-        Some(s) => {
-            let reading = s.read_weight()?;
-            Ok(Some(reading))
-        }
-        None => Ok(None),
-    }
+    read_registered_scale(ctx.registry.scale("default").await)
 }
 
 /// List scale devices (scoped).
@@ -96,7 +99,22 @@ pub async fn list_scale_devices_scoped(
 ) -> Result<Vec<ScaleDeviceInfo>, BridgeError> {
     // ungated-ok: per-REGISTER hardware read, not store data
     ctx.resolve_scope(session_token)?;
-    let scales = ctx.registry.scales().await;
+    scale_device_infos(ctx.registry.scales().await)
+}
+
+/// Map a registry snapshot to device infos, refusing a snapshot entry
+/// whose driver no longer resolves.
+///
+/// Split from [`list_scale_devices_scoped`] so the refusal arm is
+/// reachable in a test: the registry's single-guard snapshot always
+/// pairs an id with its driver today, so the `None` entry the guard
+/// exists for cannot be produced through the registry — but if that
+/// ever changes, omitting the device would report a shorter list
+/// than the truth, and a present device is exactly what an operator
+/// must not have hidden from them.
+fn scale_device_infos(
+    scales: Vec<(String, Option<Arc<dyn WeightScale>>)>,
+) -> Result<Vec<ScaleDeviceInfo>, BridgeError> {
     let mut devices = Vec::with_capacity(scales.len());
     for (id, scale) in scales {
         let Some(scale) = scale else {
