@@ -83,7 +83,11 @@ export function WorkspaceRestaurantPosSettings({
   const hwDirty = useMemo(() => {
     if (!originalHwRef.current || !hw.profile) return false;
     return JSON.stringify(hw.profile.hardware) !== originalHwRef.current;
-  }, [hw.profile]);
+    // dirtyVersion is what makes a SAVED hardware change read as clean again: the
+    // baseline lives in a ref, so without a state dependency this memo keeps the
+    // pre-save answer until the profile object itself changes identity — measured
+    // by saving a printer change and watching Save stay armed over its own write.
+  }, [hw.profile, dirtyVersion]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const dirty = useMemo(() => hasChanges(
     { tableManagement, courseFiring } as Record<string, unknown>,
