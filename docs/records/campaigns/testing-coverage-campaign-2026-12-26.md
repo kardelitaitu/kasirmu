@@ -5040,3 +5040,71 @@ featureCommentPaths, mockFactorySurface) 359/359; UI typecheck back at exactly t
 standing 26 production errors (two TS2352/TS2493 from reading a parameterless vi.fn's
 calls were caught before commit and fixed with an explicit tuple cast); ESLint exit 0.
 Nothing pushed.
+
+## Round 83 — ProductLookupScreen: 83.5% -> 100% statements, 76.4% -> 96.6% branches
+
+ui/src/features/products/ProductLookupScreen.tsx (621 lines, 115 statements) is the
+till-side product lookup: search, category chips, and the barcode field that also expands
+a bundle SKU into its component products. Its two suites (the unit suite and its a11y
+sibling, 25 cases) measured 83.47% statements, 86.66% functions and 76.4% branches. Every
+card-level happy path was covered; the SCAN's own logic was not.
+
+The 14 dark statements, and what each one is worth:
+
+1. The barcode guard's empty return (:171) — pressing Enter on an empty field must look
+   nothing up. The case also clicks Scan with the field still empty.
+2. The card flash timer (:136-137): the second add re-arms it, and the marker clears
+   after 450 ms.
+3. The whole bundle-success path (:184-198): lookup answers an ACTIVE bundle, its items
+   expand, one add per bundled quantity, a success toast names the bundle, the field
+   clears, the flash marker is set.
+4. Enter in the SEARCH box (:234-238): focuses the first card, and does nothing when the
+   query is empty or matches nothing.
+5. The price-volatility helper (:465-466): a product whose price changed within 24 h
+   paints the marker.
+
+### Findings worth keeping
+
+* An out-of-stock product's barcode still falls through to the bundle lookup instead of
+  being added. The fixture's BROWNIE carries a barcode and in_stock false, so the case
+  proves the screen refuses the add and reports 'No product or bundle matches this
+  barcode'.
+* Mocking the expansion leaves the RESOLVER dark. The screen hands expandBundleItems an
+  arrow that calls lookupProductBySkuScoped(:188), so one case spies only that scoped
+  door and lets the REAL expansion run — otherwise 100% statements is a lie that a
+  broken resolver would pass.
+* The bundle's flash timer paints nothing, because no card carries the bundle SKU. An
+  assertion that the marker is absent therefore resolves on its first check, the case
+  ends, and the unmount cleanup clears the timer — so the callback never runs and the
+  function metric stays short. The case now waits past the 450 ms window explicitly.
+  This cost one run and is the round's clearest 'assertion passes for the wrong reason'.
+* fireEvent.change does NOT focus the input, so an activeElement assertion after filling
+  the search box reads document.body; the meaningful assertion is that no card exists.
+* The rack chip renders one span holding a box glyph and the value, so the matcher must
+  be /A-1/ rather than the bare value.
+* A signed-out shell still renders the lookup controls but no grid: the product read is
+  skipped when the token is empty, and the screen must not crash on the null token.
+
+### Measured
+
+Own-suite basis (unit + a11y), reports /tmp/pl9:
+
+| metric | before | after |
+| --- | --- | --- |
+| statements | 96/115 = 83.47% | 115/115 = 100% |
+| lines | 86.27% | 100% |
+| functions | 26/30 = 86.66% | 30/30 = 100% |
+| branches | 76.4% | 96.62% |
+| cases | 25 | 37 |
+
+Ceilings (3 branch arms, proven): :114 the ResizeObserver callback's entry guard needs
+the observer to fire with an empty entry list, which the jsdom stub never does; :441 the
+demo-fallback banner needs a failed read that the hook answers with fallback data; :399
+sits inside that banner's block.
+
+### Verified
+
+37/37 tests green across the two suites; the three source-reading guards
+(screenExtraction, featureCommentPaths, mockFactorySurface) green; UI typecheck at exactly
+the standing 26 production errors; ESLint exit 0. Nothing pushed.
+
