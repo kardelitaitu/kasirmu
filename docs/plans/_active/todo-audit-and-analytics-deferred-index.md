@@ -1934,6 +1934,9 @@ Gates manifest re-count 2026-12-26: 182 rows (section 39 said 179).
   kasirmu-mobile 41.4, `c3d1828b1`), kasirmu-cloud
   at 88.1 (phase-4 ratchet `59b958af1`, measured 90.13; the same commit
   raised kasirmu-core to 88.3, modules-inventory to 90.5 and
-  platform-sync to 88.5) and kasirmu-security at 90.0, with
-  kasirmu-test-support exempt by tier ruling. Read §50 as the decision
+  platform-sync to 88.5) and kasirmu-security at 90.0. Since `c335598c4`
+  every workspace package must carry a floor or an explicit `_exemptions`
+  entry (5 at HEAD: kasirmu-test-support by tier ruling plus the
+  giftcards/kitchen/promotions/purchasing lifecycle stubs), enforced by
+  `verify-coverage-floors.py` enumerating the Cargo workspace. Read §50 as the decision
   brief it was, not current state.
