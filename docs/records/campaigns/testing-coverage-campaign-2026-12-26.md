@@ -4107,3 +4107,49 @@ text surgery on the ORIGINAL file with `json.loads` as the guard, never a `json.
 chaining a conditional `str.replace` — the file was rebuilt from `git show HEAD:` and the
 rewrite done in a single pass instead. The guard that catches it is immediate: the gate fails on
 malformed JSON, not silently.
+
+---
+
+## Round 69 — the two Business Defaults cards: receipt format 80.76% -> 97.69%, local payment 79.83% -> 98.31%
+
+**Date:** 2026-12-27. HEAD 354986a86 (after the round-68 ratchet). Commits: suites, then this record.
+
+The fresh full-run report of round 68 (`/tmp/cov68a`) ranked the tree without a new run. Two cards on
+Settings -> Business Defaults were the weakest non-trivial files by percentage, and both were weak
+for the same structural reason: each has a suite that covers its happy path and none of its
+provenance, refusal or empty-state arms.
+
+| file | statements before | after | functions | branches | lines |
+|---|---|---|---|---|---|
+| `ReceiptFormatSettingsCard.tsx` | 105/130 = 80.76% | **127/130 = 97.69%** | 28/28 | 64/78 | 100% |
+| `LocalPaymentSettingsCard.tsx` | 95/119 = 79.83% | **117/119 = 98.31%** | 26/26 | 65/69 | 100% |
+
+**Receipt format** (11 new cases, suite 4 -> 15): both provenance mappers' non-happy arms
+(`legacy` content, `terminal` and `legacy` layout, and the `default` arm reached with an unknown
+source, which must render "Not configured" and must NOT also claim "No market content
+configured"); the literal `unset` pair; a refused format read printing the card's own copy and
+never the backend text; a token-less mount issuing no read at all; a refused layout write keeping
+the draft (paper width still 58) and reporting separately from a refused statutory write; the
+statutory switches and the decimal separator carried into the payload, with an element UNTICKED so
+the filter arm runs; every edited layout field in the write, including a cleared margin that must
+travel as `null` rather than 0; and the no-primary-location branch, which renders "No location to
+configure yet." and never asks for a format.
+
+**Local payment** (9 new cases, suite 13 -> 22): the card had never mocked `@/api/qris-listener`, so
+the whole zero-MDR listener block was unreachable. The suite now mocks its three scoped calls and
+covers the desktop fallback the status read's `.catch` writes ("Desktop / Simulation Mode", no
+permission button), the active state, the test-notification dispatch with its three-second
+self-clearing note, a refused dispatch that must stay quiet, the permission button routed to the
+shell's native `window.__kasirmuNative.openNotificationListenerSettings` when present and to the IPC
+route when not, the empty-rail list, the token-less mount (neither the rails read nor the status
+read runs), and a session that lapses mid-life so both listener callbacks refuse before touching the
+bridge.
+
+**Ceilings, proven rather than assumed:** `ReceiptFormatSettingsCard.tsx:163`, `:205`, `:218` are the
+three guard `return`s inside handlers whose buttons only exist once their preconditions hold (a
+content editor with no `contentDraft` cannot render, and the save buttons cannot render without the
+workspace). `LocalPaymentSettingsCard.tsx:160` is the save guard and `:191` the add guard, whose
+button is `disabled` unless both fields trim non-blank.
+
+**Verification:** 15 and 22 cases green; UI typecheck at the standing 26 production errors with none
+from either suite; ESLint exit 0 on both files.
