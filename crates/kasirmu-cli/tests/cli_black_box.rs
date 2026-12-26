@@ -1328,7 +1328,7 @@ fn quiet_suppresses_progress_on_maintenance_lanes() {
     assert_eq!(code(&init), 0, "stderr: {}", stderr(&init));
     assert!(!stderr(&init).contains("seeding database with preset"));
     assert!(!stderr(&init).contains("seeding currencies"));
-    assert!(stderr(&init).contains("default admin PIN"));
+    assert!(stderr(&init).contains("one-time admin PIN"));
     assert!(stderr(&init).contains("database initialised successfully"));
 
     let backup_path = std::path::Path::new(&store.db).with_file_name("quiet-backup.db");
