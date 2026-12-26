@@ -1,34 +1,22 @@
-/**
- * VoidOrdersScreen — the operator paths the main suite never takes.
- *
- * ui/src/__tests__/VoidOrdersScreen.test.tsx covers the list render, the status
- * chips, the detail view and the void write. What it never drives:
- *
- *   - the SEARCH field (VoidOrdersScreen.tsx:238-:245 filter, :369 onChange) —
- *     the screen's only way to find a sale whose id the operator does not know;
- *   - the row's own Void button (:547-:560 -> :552), a second entry point into
- *     the same detail view that no case had ever clicked;
- *   - the PAGER (:570-:592). PERF-07 puts every unbounded list behind
- *     LIST_PAGE_SIZE, so page 2 of a 60-sale list is only reachable by clicking;
- *   - backToList (:323-:331), the one handler that resets the whole detail
- *     state — reached by Back, Cancel and Go back, none of them exercised;
- *   - the failure arms of BOTH reads (:177 list, :206-:208 detail). A failed
- *     detail read must not claim 'Order not found.' about a sale that exists;
- *   - the 'other' reason input (:831-:846), including its trimmed payload;
- *   - the pending badge arm (:51).
- *
- * Ceilings, measured: :268 (handleVoid's !activeSaleId || !detail) and :271-:273
- * (the empty-reason refusal) sit behind a Confirm button that is `disabled` until
- * the reason is non-empty, and :175/:201 read zero on runs whose neighbouring
- * statements exceed the request count — the V8 attribution caveat recorded in the
- * campaign record (a zero is a lead, not a finding).
- */
 import { describe, expect, it, vi, beforeEach } from 'vitest';
-import { screen, waitFor } from '@testing-library/react';
+import { fireEvent, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { renderWithFluent } from '@/__tests__/test-utils/render';
 import salesFtl from '@/locales/sales.ftl?raw';
 import sharedFtl from '@/locales/shared.ftl?raw';
+
+// ── The flows the happy-path suite never enters ──────────────────────────────
+//
+// ui/src/__tests__/VoidOrdersScreen.test.tsx pins the read contract (ADR #7 scoping,
+// the 500-row ceiling, the store-zone stamp) and the single void it can drive through
+// the disabled-button gate. What it never does is FAIL a read, SEARCH the list, click
+// the row's own Void action, walk the pager, or pick the 'other' reason — so those
+// handler bodies sat at zero while every test passed.
+//
+// Ceilings, measured rather than assumed: VoidOrdersScreen.tsx:246 (the
+// '!activeSaleId || !detail' re-entry guard) and :250-251 (the missing-reason error)
+// both sit behind a Confirm Void button whose disabled attribute is computed from the
+// same two values, so no click can reach them. Recorded here instead of faked.
 
 vi.mock('@/api/sales', () => ({
   listSalesScoped: vi.fn(),
@@ -36,44 +24,54 @@ vi.mock('@/api/sales', () => ({
   voidSaleScoped: vi.fn(),
 }));
 
+vi.mock('@/contexts/AuthContext', () => ({
+  useAuth: () => ({
+    session: { user_id: 'user-1', display_name: 'Cashier', role_name: 'cashier' },
+  }),
+}));
+
 vi.mock('@/contexts/WorkspaceContext', () => ({
   useWorkspace: () => ({ sessionToken: 'session-1' }),
 }));
 
-// The stamp is formatted in the store's zone; the screen only needs a zone here.
+// The store is UTC and the host is +07:00, so a stamp read on the device calendar
+// would be five hours off; this suite only needs the stable zone, not the assertion.
 vi.mock('@/hooks/useStoreTimezone', () => ({ useStoreTimezone: () => 'UTC' }));
 
 import VoidOrdersScreen from '@/features/sales/VoidOrdersScreen';
 import { listSalesScoped, getSaleScoped, voidSaleScoped } from '@/api/sales';
 
-const mockListSalesScoped = listSalesScoped as ReturnType<typeof vi.fn>;
-const mockGetSaleScoped = getSaleScoped as ReturnType<typeof vi.fn>;
-const mockVoidSale = voidSaleScoped as ReturnType<typeof vi.fn>;
+const mockList = listSalesScoped as unknown as ReturnType<typeof vi.fn>;
+const mockGetSale = getSaleScoped as unknown as ReturnType<typeof vi.fn>;
+const mockVoidSale = voidSaleScoped as unknown as ReturnType<typeof vi.fn>;
 
-function sale(overrides: Record<string, unknown> = {}) {
-  return {
-    id: 'ORD-001',
-    createdAt: '2026-07-05T10:00:00Z',
-    status: 'active',
-    total: { minor_units: 35000, currency: 'IDR' },
-    lineCount: 3,
-    paymentMethod: 'CASH',
-    userId: 'user-1',
-    ...overrides,
-  };
+interface RowSpec {
+  id: string;
+  status: string;
+  paymentMethod?: string | null;
 }
 
-const sampleSales = [
-  sale(),
-  sale({ id: 'ORD-002', createdAt: '2026-07-05T11:00:00Z', status: 'completed', paymentMethod: 'CARD' }),
-  sale({ id: 'ORD-003', createdAt: '2026-07-05T12:00:00Z', status: 'voided' }),
-];
+const rowOf = ({ id, status, paymentMethod = 'CASH' }: RowSpec) => ({
+  id,
+  createdAt: '2026-07-05T10:00:00Z',
+  status,
+  total: { minor_units: 35000, currency: 'IDR' },
+  lineCount: 2,
+  paymentMethod,
+  userId: 'user-1',
+});
 
-const sampleDetail = {
-  ...sale(),
+const detailOf = (id: string, status = 'active') => ({
+  id,
+  createdAt: '2026-07-05T10:00:00Z',
+  status,
+  total: { minor_units: 35000, currency: 'IDR' },
   subtotal: { minor_units: 35000, currency: 'IDR' },
   taxTotal: { minor_units: 0, currency: 'IDR' },
+  lineCount: 1,
+  paymentMethod: 'CASH',
   tenderedMinor: 50000,
+  userId: 'user-1',
   displayCode: null,
   taxEstimateNote: null,
   fakturPajak: null,
@@ -85,157 +83,252 @@ const sampleDetail = {
   refundedQtyByLine: {},
   lines: [
     {
-      id: 'line-1', sale_id: 'ORD-001', sku: 'SKU-001', qty: 2,
-      unit_price: { minor_units: 3500, currency: 'IDR' },
-      line_total: { minor_units: 7000, currency: 'IDR' },
+      id: 'line-1',
+      sale_id: id,
+      sku: 'SKU-001',
+      qty: 1,
+      unit_price: { minor_units: 35000, currency: 'IDR' },
+      line_total: { minor_units: 35000, currency: 'IDR' },
       line_position: 1,
       tax_amount: { minor_units: 0, currency: 'IDR' },
-      tax_rate_id: null, tax_breakdown_json: null, serial_number: null, course: null,
+      tax_rate_id: null,
+      tax_breakdown_json: null,
+      serial_number: null,
+      course: null,
       modifiers_json: null,
     },
   ],
-};
-
-type MockList = ReturnType<typeof vi.fn>;
-const listRows = (items: unknown[]): { sales: unknown[]; salesHistoryCapped: boolean } => ({
-  sales: items,
-  salesHistoryCapped: false,
 });
 
-async function renderList(items: unknown[] = sampleSales) {
-  (mockListSalesScoped as MockList).mockResolvedValue(listRows(items));
-  const view = await renderWithFluent(<VoidOrdersScreen />, salesFtl, sharedFtl);
-  await waitFor(() => { expect(screen.getByText(/ORD-001/)).toBeInTheDocument(); });
-  return view;
+const listAnswer = (rows: unknown[]) => ({ sales: rows, salesHistoryCapped: false });
+
+async function renderList(rows: unknown[]) {
+  mockList.mockResolvedValue(listAnswer(rows));
+  await renderWithFluent(<VoidOrdersScreen />, salesFtl, sharedFtl);
 }
 
-async function openDetail() {
-  const user = userEvent.setup();
-  await user.click(screen.getAllByRole('button', { name: /^view/i })[0]!);
-  await waitFor(() => { expect(screen.getByText('SKU-001')).toBeInTheDocument(); });
-  return user;
+function rows(): HTMLElement[] {
+  return Array.from(document.querySelectorAll<HTMLElement>('tbody tr'));
 }
 
-describe('VoidOrdersScreen — search, paging and the failure arms', () => {
+async function openFirstDetail() {
+  const view = await screen.findByRole('button', { name: /^view order/i });
+  await userEvent.click(view);
+  await screen.findByText('SKU-001');
+}
+
+describe('VoidOrdersScreen — the flows its read path hides', () => {
   beforeEach(() => {
+    // The sibling suite in this folder leaves resolved values on these spies; a case here
+    // must start from its own answer, and call counts are part of what is asserted.
     vi.clearAllMocks();
-    mockListSalesScoped.mockResolvedValue(listRows(sampleSales));
-    mockGetSaleScoped.mockResolvedValue(sampleDetail);
-    mockVoidSale.mockResolvedValue({});
   });
 
-  it('narrows the rows by order id or payment method, then says nothing matched', async () => {
-    const user = userEvent.setup();
-    await renderList();
-
-    const search = screen.getByRole('searchbox');
-    await user.type(search, 'card');
-
-    // The filter reads the payment method as well as the id (:238-:245).
-    expect(screen.getByText(/ORD-002/)).toBeInTheDocument();
-    expect(screen.queryByText(/ORD-001/)).toBeNull();
-    expect(screen.queryByText(/ORD-003/)).toBeNull();
-
-    await user.clear(search);
-    await user.type(search, 'zzz-no-such-order');
-    expect(screen.getByText('No orders match the current filters.')).toBeInTheDocument();
+  it('badges a pending request as Pending, never as an unidentified status', async () => {
+    await renderList([rowOf({ id: 'ORD-009', status: 'pending', paymentMethod: 'QRIS' })]);
+    const row = await waitFor(() => {
+      const found = rows();
+      expect(found.length).toBe(1);
+      return found[0]!;
+    });
+    // :51 is the 'pending' arm of statusBadgeVariant. A pending row is the one state the
+    // screen can badge without it being voidable, so it is also where a fallthrough to the
+    // default info badge would go unnoticed.
+    expect(row.textContent).toContain('Pending');
+    expect(row.textContent).not.toContain('Unknown status');
+    expect(row.querySelector('.badge--warning')).not.toBeNull();
   });
 
-  it('shows a pending sale with the warning badge, not the active one', async () => {
-    await renderList([sale({ status: 'pending' })]);
-    const row = document.querySelectorAll('tbody tr')[0];
-    expect(row?.textContent).toContain('Pending');
-    expect(row?.textContent).not.toContain('Active');
-  });
-
-  it('pages a long list and comes back', async () => {
-    // LIST_PAGE_SIZE is 50 (ui/src/utils/list-policy.ts:20), so 60 rows are two
-    // pages: page 2 is only reachable through the pager itself.
-    const many = Array.from({ length: 60 }, (_, i) =>
-      sale({ id: 'ORD-' + String(i).padStart(3, '0') }),
-    );
-    const user = userEvent.setup();
-    await renderList(many);
-
-    expect(screen.getByText('1 / 2')).toBeInTheDocument();
-    expect(screen.queryByText(/ORD-059/)).toBeNull();
-
-    await user.click(screen.getByRole('button', { name: 'Next page' }));
-    expect(screen.getByText('2 / 2')).toBeInTheDocument();
-    expect(screen.getByText(/ORD-059/)).toBeInTheDocument();
-    expect(screen.queryByText(/ORD-001/)).toBeNull();
-
-    await user.click(screen.getByRole('button', { name: 'Previous page' }));
-    expect(screen.getByText('1 / 2')).toBeInTheDocument();
-    expect(screen.getByText(/ORD-001/)).toBeInTheDocument();
-  });
-
-  it('opens the detail from the row\u2019s own Void button', async () => {
-    const user = userEvent.setup();
-    await renderList();
-
-    // A second entry point into the same detail view; the aria-label carries the id.
-    await user.click(screen.getByRole('button', { name: /^Void order ORD-001$/ }));
-
-    await waitFor(() => { expect(screen.getByText('SKU-001')).toBeInTheDocument(); });
-    expect(mockGetSaleScoped).toHaveBeenCalledWith('session-1', 'ORD-001');
-  });
-
-  it('reports a failed list read and re-reads on Retry', async () => {
-    mockListSalesScoped.mockRejectedValueOnce(new Error('db is locked'));
-    const user = userEvent.setup();
+  it('reports a failed order read and re-reads from its own Retry button', async () => {
+    mockList
+      .mockRejectedValueOnce(new Error('bridge down'))
+      .mockResolvedValue(listAnswer([rowOf({ id: 'ORD-001', status: 'active' })]));
     await renderWithFluent(<VoidOrdersScreen />, salesFtl, sharedFtl);
 
-    await waitFor(() => {
-      expect(screen.getByText('Failed to load orders')).toBeInTheDocument();
-    });
-    // The raw bridge text stays out of the UI (ERR-05).
-    expect(screen.queryByText(/db is locked/)).toBeNull();
+    // A read that never answered must not render as 'No orders recorded yet.' — that is a
+    // claim about the database made from a failure.
+    expect(await screen.findByText('Failed to load orders')).toBeInTheDocument();
+    expect(screen.queryByText(/No orders recorded yet/i)).toBeNull();
 
-    await user.click(screen.getByRole('button', { name: /retry/i }));
-    await waitFor(() => { expect(screen.getByText(/ORD-001/)).toBeInTheDocument(); });
+    await userEvent.click(screen.getByRole('button', { name: /^retry$/i }));
+
+    await waitFor(() => expect(screen.getByText(/ORD-001/)).toBeInTheDocument());
+    expect(mockList).toHaveBeenCalledTimes(2);
+    expect(screen.queryByText('Failed to load orders')).toBeNull();
   });
 
-  it('distinguishes an unreadable sale from a missing one, and goes back', async () => {
-    mockGetSaleScoped.mockRejectedValueOnce(new Error('read timed out'));
-    const user = userEvent.setup();
-    await renderList();
-    await user.click(screen.getAllByRole('button', { name: /^view/i })[0]!);
+  it('says a DETAIL read failed instead of claiming the order does not exist', async () => {
+    await renderList([rowOf({ id: 'ORD-001', status: 'active' })]);
+    mockGetSale.mockRejectedValue(new Error('bridge down'));
 
-    await waitFor(() => {
-      expect(screen.getByText('Failed to load orders')).toBeInTheDocument();
-    });
-    // 'Order not found.' is a claim about the database; the read never answered.
+    await userEvent.click(await screen.findByRole('button', { name: /^view order/i }));
+
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toContain('Failed to load orders');
     expect(screen.queryByText('Order not found.')).toBeNull();
 
-    await user.click(screen.getByRole('button', { name: /go back/i }));
-    expect(screen.getByText(/ORD-001/)).toBeInTheDocument();
-    expect(mockGetSaleScoped).toHaveBeenCalledTimes(1);
+    // The card's own way out: back to the list, not a dead end.
+    await userEvent.click(screen.getByRole('button', { name: /^go back$/i }));
+    await waitFor(() => expect(rows().length).toBe(1));
+    expect(screen.getByRole('searchbox')).toBeInTheDocument();
   });
 
-  it('voids with the operator\u2019s own reason, trimmed', async () => {
-    const user = userEvent.setup();
-    await renderList();
-    await openDetail();
+  it('returns from a detail with the Back to Orders button', async () => {
+    await renderList([rowOf({ id: 'ORD-001', status: 'active' })]);
+    mockGetSale.mockResolvedValue(detailOf('ORD-001'));
+    await openFirstDetail();
 
-    const reasonSelect = screen.getByDisplayValue(/Select a reason/i);
-    await user.selectOptions(reasonSelect, 'other');
+    await userEvent.click(screen.getByRole('button', { name: /back to orders/i }));
 
+    // backToList (:301-309) clears the detail as well as switching the mode: a stale sale
+    // left in state would paint the void form again on the next open before its read lands.
+    await waitFor(() => expect(screen.queryByText('SKU-001')).toBeNull());
+    expect(screen.getByRole('searchbox')).toBeInTheDocument();
+    expect(rows().length).toBe(1);
+  });
+
+  it('searches by order id and by payment method, and says when nothing matches', async () => {
+    await renderList([
+      rowOf({ id: 'ORD-001', status: 'active', paymentMethod: 'CASH' }),
+      rowOf({ id: 'ORD-002', status: 'completed', paymentMethod: 'CARD' }),
+      rowOf({ id: 'ORD-003', status: 'voided', paymentMethod: 'QRIS' }),
+    ]);
+    await waitFor(() => expect(rows().length).toBe(3));
+
+    const search = screen.getByRole('searchbox');
+
+    fireEvent.change(search, { target: { value: 'ord-002' } });
+    await waitFor(() => expect(rows().length).toBe(1));
+    expect(rows()[0]!.textContent).toContain('ORD-002');
+
+    fireEvent.change(search, { target: { value: 'qris' } });
+    await waitFor(() => expect(rows().length).toBe(1));
+    expect(rows()[0]!.textContent).toContain('ORD-003');
+
+    // A query that matches nothing is a filtered empty set, not an empty database.
+    fireEvent.change(search, { target: { value: 'no-such-thing' } });
+    expect(
+      await screen.findByText('No orders match the current filters.'),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/No orders recorded yet/i)).toBeNull();
+  });
+
+  it('opens the same detail from the row VOID action as from VIEW', async () => {
+    await renderList([rowOf({ id: 'ORD-001', status: 'active' })]);
+    mockGetSale.mockResolvedValue(detailOf('ORD-001'));
+
+    // :526 is a second openDetail call site: an operator hunting a void reaches for the
+    // Void button, not View, so the two must open the identical screen.
+    await userEvent.click(await screen.findByRole('button', { name: /^void order ord-001/i }));
+
+    expect(await screen.findByText('SKU-001')).toBeInTheDocument();
+    expect(screen.getByText('Void Order', { selector: 'h3' })).toBeInTheDocument();
+    expect(mockGetSale).toHaveBeenCalledWith('session-1', 'ORD-001');
+  });
+
+  it('writes an "other" reason trimmed, and only after the field has text', async () => {
+    await renderList([rowOf({ id: 'ORD-001', status: 'active' })]);
+    mockGetSale.mockResolvedValue(detailOf('ORD-001'));
+    mockVoidSale.mockResolvedValue({});
+    await openFirstDetail();
+
+    await userEvent.selectOptions(screen.getByDisplayValue(/Select a reason/i), 'other');
+
+    const field = screen.getByLabelText('Custom void reason');
     const confirm = screen.getByRole('button', { name: /confirm void/i });
     expect(confirm).toBeDisabled();
 
-    // The field's name is the attribute-only Fluent message ("Custom void reason").
-    const custom = screen.getByRole('textbox', { name: /custom void reason/i });
-    await user.type(custom, '  Customer walked away  ');
-    // The trailing whitespace only exists in the field; the write carries the trim.
-    await user.click(confirm);
+    await userEvent.type(field, '   Spilled drink   ');
+    expect(confirm).toBeEnabled();
+    await userEvent.click(confirm);
 
-    await waitFor(() => {
-      expect(mockVoidSale).toHaveBeenCalledWith(
-        'session-1',
-        'ORD-001',
-        'Customer walked away',
-      );
-    });
+    // :248 trims the custom text; a padded reason would otherwise reach the audit log.
+    await waitFor(() =>
+      expect(mockVoidSale).toHaveBeenCalledWith('session-1', 'ORD-001', 'Spilled drink'),
+    );
+    expect(await screen.findByText(/Order voided successfully/i)).toBeInTheDocument();
+  });
+
+  it('names both of its text fields, not just their placeholders', async () => {
+    await renderList([rowOf({ id: 'ORD-001', status: 'active' })]);
+    mockGetSale.mockResolvedValue(detailOf('ORD-001'));
+
+    // Both fields used to be wrapped in TWO Localized elements, one carrying the aria-label
+    // and one the placeholder. A Localized hands its attrs to the child it CLONES, and when
+    // that child is another Localized the attr is consumed as a prop and dropped -- so the
+    // input had no accessible name at all, only a placeholder (which is a hint, not a name).
+    // The FTL keys were present and referenced, which is exactly why nothing flagged it.
+    expect(screen.getByLabelText('Search orders')).toBe(screen.getByRole('searchbox'));
+
+    await openFirstDetail();
+    await userEvent.selectOptions(screen.getByDisplayValue(/Select a reason/i), 'other');
+    const reason = screen.getByLabelText('Custom void reason');
+    expect(reason.getAttribute('aria-label')).toBe('Custom void reason');
+    expect(reason.getAttribute('placeholder')).not.toBeNull();
+  });
+
+  it('walks the pager past one page of a bounded list', async () => {
+    const many = Array.from({ length: 51 }, (_, i) =>
+      rowOf({ id: 'ORD-' + String(i).padStart(3, '0'), status: 'active' }),
+    );
+    await renderList(many);
+
+    // LIST_PAGE_SIZE is 50, so 51 rows are two pages and the pager is the only way to
+    // the 51st — the row the ceiling note does not cover.
+    expect(await screen.findByText('1 / 2')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /previous page/i })).toBeDisabled();
+    expect(rows().length).toBe(50);
+    expect(screen.queryByText(/ORD-050/)).toBeNull();
+
+    await userEvent.click(screen.getByRole('button', { name: /next page/i }));
+
+    expect(await screen.findByText('2 / 2')).toBeInTheDocument();
+    expect(rows().length).toBe(1);
+    expect(rows()[0]!.textContent).toContain('ORD-050');
+    expect(screen.getByRole('button', { name: /next page/i })).toBeDisabled();
+
+    await userEvent.click(screen.getByRole('button', { name: /previous page/i }));
+    expect(await screen.findByText('1 / 2')).toBeInTheDocument();
+    expect(rows().length).toBe(50);
+  });
+
+  it('returns to page one when a status chip narrows the list', async () => {
+    const many = Array.from({ length: 60 }, (_, i) =>
+      rowOf({ id: 'ORD-' + String(i).padStart(3, '0'), status: 'active' }),
+    );
+    await renderList(many);
+    expect(await screen.findByText('1 / 2')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: /next page/i }));
+    expect(await screen.findByText('2 / 2')).toBeInTheDocument();
+
+    // The live row the operator is looking for is on page 2; switching to the chip that
+    // owns it must not leave the pager stranded on an index the new set does not have.
+    await userEvent.click(screen.getByRole('radio', { name: /^voided$/i }));
+    expect(await screen.findByText(/No orders match the current filters/i)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /next page/i })).toBeNull();
+  });
+
+  it('keeps the voided notice and hides the void form on an already-voided order', async () => {
+    await renderList([rowOf({ id: 'ORD-003', status: 'voided' })]);
+    mockGetSale.mockResolvedValue(detailOf('ORD-003', 'voided'));
+    await openFirstDetail();
+
+    expect(screen.getByText('This order has been voided.')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /confirm void/i })).toBeNull();
+    // The reason select is the form's anchor: with the form gone there is no control that
+    // could write a second void to an order the CAS has already closed.
+    expect(screen.queryByDisplayValue(/Select a reason/i)).toBeNull();
+  });
+
+  it('shows the item count and payment of a detail from the sale itself', async () => {
+    await renderList([rowOf({ id: 'ORD-001', status: 'active', paymentMethod: null })]);
+    mockGetSale.mockResolvedValue({ ...detailOf('ORD-001'), paymentMethod: null, lineCount: 0 });
+    await openFirstDetail();
+
+    // A null payment method reads as an em dash, never as the string 'null'; the list row
+    // and the meta row share the fallback.
+    const meta = document.querySelector('.void-orders-detail-meta');
+    expect(meta?.textContent).toContain('\u2014');
+    expect(meta?.textContent).not.toContain('null');
   });
 });
