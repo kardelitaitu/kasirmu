@@ -2052,3 +2052,218 @@ async fn memo_create_and_publish_gate_locations_and_authorship() {
         "publish must resource-gate the stored location_ids"
     );
 }
+
+// ── Slice 27d: the fresh-pairing leg and store-db fault arms ───────
+//
+// `resolve_ack_client_credentials` was pinned for the stored pairing,
+// the stale pairing, the partial pairing and the unresolved device —
+// but never for the leg that actually pairs: register, mint, and only
+// then persist. These cases drive that leg against a scripted
+// loopback server (the sync_tests pattern) and assert the wire
+// identity as well as the outcome: the registration's terminal_id is
+// the resolved ROW id, never the device identity, and a refused mint
+// persists nothing.
+
+/// Scripted two-request sync server for the pairing leg: answers the
+/// registration POST, then the token POST with `token_status` /
+/// `token_body`, and returns both raw requests for wire assertions.
+async fn s27d_pairing_server(
+    token_status: &'static str,
+    token_body: &'static str,
+) -> (String, tokio::task::JoinHandle<Vec<String>>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let server_url = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        let register_body = r#"{"terminal_id":"terminal-1","device_secret":"devsec-fresh"}"#;
+        let responses = [("200 OK", register_body), (token_status, token_body)];
+        let mut requests = Vec::new();
+        for (status, body) in responses {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                break;
+            };
+            // Read one complete request: headers, then the
+            // Content-Length body, however TCP segments it.
+            let mut buffer = Vec::new();
+            let mut chunk = [0_u8; 4096];
+            loop {
+                let read = socket.read(&mut chunk).await.unwrap_or(0);
+                if read == 0 {
+                    break;
+                }
+                buffer.extend_from_slice(&chunk[..read]);
+                let text = String::from_utf8_lossy(&buffer);
+                if let Some(head_end) = text.find("\r\n\r\n") {
+                    let content_length = text[..head_end]
+                        .lines()
+                        .find_map(|line| {
+                            line.to_ascii_lowercase()
+                                .strip_prefix("content-length:")
+                                .and_then(|value| value.trim().parse::<usize>().ok())
+                        })
+                        .unwrap_or(0);
+                    if buffer.len() >= head_end + 4 + content_length {
+                        break;
+                    }
+                }
+            }
+            requests.push(String::from_utf8_lossy(&buffer).to_string());
+            let response = format!(
+                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = socket.write_all(response.as_bytes()).await;
+        }
+        requests
+    });
+    (server_url, server)
+}
+
+#[tokio::test]
+async fn s27d_fresh_pairing_registers_mints_and_persists_the_row_id() {
+    let conn = crate::testing::temp_conn();
+    seed_terminal(&conn, "terminal-1", "dev-terminal-1");
+    let tb = TestBridge::new().with_conn(conn);
+    let session = session_for_device("user-staff", "role-staff", "dev-terminal-1");
+    let (server_url, server) =
+        s27d_pairing_server("200 OK", r#"{"token":{"token":"jwt-1","expires_at":null}}"#).await;
+
+    let resolved = resolve_ack_client_credentials(&tb.ctx(), &session, &server_url)
+        .await
+        .expect("a fresh pairing resolves");
+    assert_eq!(
+        resolved,
+        Some(("terminal-1".into(), "devsec-fresh".into())),
+        "the pairing hands out the registered row id and its secret"
+    );
+
+    // Persisted only after the mint succeeded, under the same pair.
+    let conn = tb.ctx().lock_global().await;
+    let store = Store::new(&conn);
+    assert_eq!(
+        Settings::get_sync_terminal_id(store.conn()).unwrap(),
+        Some("terminal-1".into())
+    );
+    assert_eq!(
+        Settings::get_sync_terminal_secret(store.conn()).unwrap(),
+        Some("devsec-fresh".into())
+    );
+    drop(conn);
+
+    // The wire identity is the ROW id on both legs — the device
+    // identity must never reach the server as a terminal id, or the
+    // minted claim would key a recipient row that cannot exist.
+    let requests = server.await.expect("the scripted server finishes");
+    assert_eq!(requests.len(), 2, "register, then mint: {requests:?}");
+    assert!(
+        requests[0].contains("POST /api/v1/terminals")
+            && requests[0].contains(r#""terminal_id":"terminal-1""#)
+            && !requests[0].contains("dev-terminal-1"),
+        "registration must name the row id, got {}",
+        requests[0]
+    );
+    assert!(
+        requests[1].contains("POST /api/v1/tokens")
+            && requests[1].contains(r#""client_id":"terminal-1""#)
+            && requests[1].contains(r#""client_secret":"devsec-fresh""#),
+        "the mint must present the fresh pairing, got {}",
+        requests[1]
+    );
+}
+
+#[tokio::test]
+async fn s27d_refused_mint_persists_no_pairing_and_falls_back() {
+    // Registration succeeds but the mint refuses: the half-finished
+    // pair must NOT be persisted (it would look like a good pairing
+    // on the next run) and the caller falls back to the stored key.
+    let conn = crate::testing::temp_conn();
+    seed_terminal(&conn, "terminal-1", "dev-terminal-1");
+    let tb = TestBridge::new().with_conn(conn);
+    let session = session_for_device("user-staff", "role-staff", "dev-terminal-1");
+    let (server_url, server) =
+        s27d_pairing_server("403 Forbidden", r#"{"error":"mint refused"}"#).await;
+
+    let resolved = resolve_ack_client_credentials(&tb.ctx(), &session, &server_url)
+        .await
+        .expect("a refused mint is an answer, not an error");
+    assert_eq!(resolved, None);
+
+    let conn = tb.ctx().lock_global().await;
+    let store = Store::new(&conn);
+    assert_eq!(
+        Settings::get_sync_terminal_id(store.conn()).unwrap(),
+        None,
+        "a pairing whose mint refused must not be persisted"
+    );
+    assert_eq!(
+        Settings::get_sync_terminal_secret(store.conn()).unwrap(),
+        None
+    );
+    drop(conn);
+    let requests = server.await.expect("the scripted server finishes");
+    assert_eq!(requests.len(), 2, "the mint really was attempted");
+}
+
+#[test]
+fn s27d_store_registered_terminals_faults_are_errors_not_empty() {
+    // Publishing reads the store db's terminals to mirror them. A
+    // store db that exists but cannot be read must fault — an empty
+    // list would under-deliver silently — and a poisoned store lock
+    // is an Internal fault, not an empty fan-out either.
+    let conn = crate::testing::temp_conn();
+    let tb = TestBridge::new().with_conn(conn);
+    let session = session_for_device("user-manager", "role-manager", "DESKTOP-AUTHOR");
+    let ctx = tb.ctx();
+
+    // Control: an existing, readable store db with one bound
+    // terminal resolves it with its location binding.
+    let store_conn = ctx.db_manager.open_store("store-a").unwrap();
+    {
+        let db = store_conn.lock().unwrap();
+        db.execute_batch(
+            "INSERT INTO locations (id, name) VALUES ('loc-1', 'Front');
+             INSERT INTO terminals (id, name, device_id, bound_location_id)
+             VALUES ('term-store-1', 'Front POS', 'FRONT-POS', 'loc-1');",
+        )
+        .unwrap();
+    }
+    let registered = store_registered_terminals(&ctx, &session).expect("readable store db");
+    assert_eq!(registered.len(), 1);
+    assert_eq!(registered[0].0.id, "term-store-1");
+    assert_eq!(registered[0].1.as_deref(), Some("loc-1"));
+
+    // The bound-location read faults: propagate, do not drop the
+    // binding and mirror the terminal unbound.
+    {
+        let db = store_conn.lock().unwrap();
+        db.execute_batch(
+            "ALTER TABLE terminals RENAME COLUMN bound_location_id TO bound_location_away;",
+        )
+        .unwrap();
+    }
+    let fault = store_registered_terminals(&ctx, &session);
+    assert!(
+        matches!(
+            &fault,
+            Err(BridgeError::Core {
+                sub_kind: kasirmu_core::CoreErrorKind::Db,
+                ..
+            })
+        ),
+        "an unreadable bound location must fault, got {fault:?}"
+    );
+
+    // A poisoned store lock is Internal, naming the lock.
+    let poisoner = std::thread::spawn(move || {
+        let _guard = store_conn.lock().unwrap();
+        panic!("scripted store db lock poison");
+    });
+    assert!(poisoner.join().is_err());
+    let fault = store_registered_terminals(&ctx, &session);
+    assert!(
+        matches!(&fault, Err(BridgeError::Internal(msg)) if msg.contains("store db lock")),
+        "a poisoned store lock must fault as Internal, got {fault:?}"
+    );
+}

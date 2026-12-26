@@ -768,9 +768,10 @@ impl Store<'_> {
             params![id, username, pin_hash, display_name.trim(), role_id, now, now, index_id],
         )
         .map_err(|e| match e {
-            rusqlite::Error::SqliteFailure(ref err, _)
-                if err.code == rusqlite::ErrorCode::ConstraintViolation =>
-            {
+            // SQLITE_CONSTRAINT_UNIQUE only: a CHECK/FK/trigger failure
+            // is Db, not a username conflict (the inventory mapping
+            // applies the same rule to its own UNIQUE column).
+            rusqlite::Error::SqliteFailure(ref err, _) if err.extended_code == 2067 => {
                 CoreError::Conflict {
                     entity: "user",
                     field: "username",
