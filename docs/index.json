@@ -16562,7 +16562,7 @@
    "path": "docs/records/findings/audit-open-findings.md",
    "class": "records",
    "title": "Audit Open Findings — Consolidated",
-   "lines": 17871,
+   "lines": 17886,
    "headings": [
     "Audit Open Findings — Consolidated",
     "RESTORE-CANDIDATE-SCHEMA-AUDIT-01 — CLOSED (2026-12-26)",
@@ -16602,7 +16602,7 @@
     "MIDTRANS-REFUND-MUTATION-01 — OPEN (2026-12-26, Medium)",
     "AUDIT-ALLOWLIST-EXPIRY-01 — OPEN (2026-12-26, dated trigger 2027-01-25)",
     "WEB-BFF-TOKEN-01 — CLOSED (2026-12-26, High, deploy-A residue)",
-    "ERASURE-PURGE-01 — PARTIAL (2026-12-26, High, policy questions open)",
+    "ERASURE-PURGE-01 — PARTIAL (2026-12-26, High, policy ruled; operator/website residue)",
     "OPERATOR-LIVE-CHECKS-01 — OPEN (2026-12-26, operator checklist)",
     "LOCATIONS-QUOTA-AXIS-INERT-01 — CLOSED (2026-12-25, transferred 2026-12-25, manager D10-A discharged)",
     "RECEIVABLE-WRITTEN-AFTER-COMMIT-01 — CLOSED round 241 (2026-12-24)",

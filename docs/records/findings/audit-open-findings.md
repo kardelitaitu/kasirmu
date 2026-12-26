@@ -371,7 +371,7 @@
   CSP enforcement follows it. Trigger: complete the cutover
   before public beta traffic.
 
-## `ERASURE-PURGE-01` — PARTIAL (2026-12-26, High, policy questions open)
+## `ERASURE-PURGE-01` — PARTIAL (2026-12-26, High, policy ruled; operator/website residue)
 
 - **PARTIAL 2026-12-26** (staff schedule `947244113`, customer
   anonymisation + sync `3ed8d69d0`/`9a1d9179e`/`3b24ec179`,
@@ -384,12 +384,27 @@
   subscriptions, identities, trial rows, sessions dropped) with
   revenue/license-key rows retained-but-anonymized per retention
   policy, and `DEPLOY.md` carries the PG sync-DB purge
-  procedure. Recorded OPEN earlier the same day. Open half is
-  policy, not mechanism: trial-abuse claim-hash retention,
-  PG `audit_log` retention vs immediate erasure, loyalty
-  points/total-spent forfeit on erasure, names surviving in
-  `held_carts`/prior backups/exports, and the privacy mailbox
-  (operator provisioning). Trigger: rulings before privacy copy
+  procedure. Recorded OPEN earlier the same day. Policy half
+  resolved by owner rulings 2026-12-26, all nine questions
+  decided and implemented: transacted-customer erasure is
+  Owner-only (plain delete stays `customers:delete`), loyalty
+  points balance forfeited in the erasure transaction and on
+  sync receivers (lifetime/total-spent kept as ledger),
+  `held_carts.customer_name` scrubbed, erased tombstone
+  hard-deletable once references vanish, delete-confirm copy
+  (EN/ID) states erase-personal-data/keep-history
+  (`3f0ffa336`); trial-abuse email/device hashes retained
+  across tenant erasure so erasure cannot reset trial
+  eligibility (`87c65b17b`); retention rulings recorded —
+  PG `audit_log` retained append-only, provider-id split on
+  retained rows, identity audit rows deleted, prior
+  backups/exports accepted as time-bounded disclosed copies
+  (`7f998d141`). Remaining residue, not mechanism: privacy
+  mailbox provisioning (operator), website privacy-policy
+  disclosure of the retained-hash/retention terms (handed to
+  the website lane), and the held-cart scrub matching by
+  customer name, so a held cart under a variant spelling can
+  survive. Trigger: residue cleared before privacy copy
   promises erasure to real customers.
 
 ## `OPERATOR-LIVE-CHECKS-01` — OPEN (2026-12-26, operator checklist)
