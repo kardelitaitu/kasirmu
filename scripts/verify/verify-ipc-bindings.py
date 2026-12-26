@@ -88,7 +88,12 @@ def check_text(name: str, text: str, commands: list[str]) -> list[str]:
 def check_registry(name: str, text: str) -> list[str]:
     """PILOT_COMMANDS == collect_commands! == generated; events likewise."""
     src = (ROOT / SHELLS[name]).read_text()
-    pilot = set(re.findall(r'"([a-z0-9_]+)"', src.split("PILOT_COMMANDS")[1].split("];")[0]))
+    # The desktop registry list lives in ipc_specta_pilot.rs (split
+    # 2026-12-27 for the per-file size budget); the tablet list is still
+    # inline. Either way the same PILOT == collect == generated grade runs.
+    pilot_path = (ROOT / SHELLS[name]).with_name("ipc_specta_pilot.rs")
+    pilot_src = pilot_path.read_text() if pilot_path.is_file() else src
+    pilot = set(re.findall(r'"([a-z0-9_]+)"', pilot_src.split("const PILOT_COMMANDS")[1].split("];")[0]))
     collect = set(re.findall(r"commands::\w+::([a-z0-9_]+)",
                              src.split("collect_commands!")[1].split("])")[0]))
     generated = set(re.findall(r'__TAURI_INVOKE(?:<[^>]*>)?\("([a-z0-9_]+)"', text))
