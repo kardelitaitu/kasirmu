@@ -883,3 +883,442 @@ describe('KioskScreen — the checkout carries an attempt id', () => {
     expect(second.attemptId, 'the next customer replayed the previous sale').not.toBe(first.attemptId);
   });
 });
+
+/**
+ * Cart stepping, sheet dismissals, refused wiring and the session countdown.
+ *
+ * The cases above read the screen; these drive the controls a customer
+ * actually touches on the cart bar and the checkout header, plus the two
+ * best-effort writes the sale survives without (a refused table assignment
+ * and a refused kitchen ticket) and the idle timeout landing MID-CHAIN.
+ */
+describe('KioskScreen — cart steps, sheet dismissals and the session countdown', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  const openMenu = async () => {
+    mockListProducts.mockResolvedValue(sampleProducts);
+    mockListCategories.mockResolvedValue(sampleCategories);
+    await renderKiosk(kioskFtl);
+    await waitFor(() => {
+      expect(screen.getByText('Indomie Goreng')).toBeInTheDocument();
+    });
+  };
+
+  const cartQty = (): string | undefined | null =>
+    document.querySelector('.kiosk-cart-item .kiosk-cart-controls span')?.textContent;
+
+  it('steps a cart line up and drops it once it reaches zero', async () => {
+    await openMenu();
+    await userEvent.click(screen.getByText('Indomie Goreng'));
+    expect(cartQty()).toBe('1');
+
+    await userEvent.click(screen.getByRole('button', { name: 'Increase' }));
+    expect(cartQty()).toBe('2');
+
+    await userEvent.click(screen.getByRole('button', { name: 'Decrease' }));
+    expect(cartQty()).toBe('1');
+
+    // The last step down removes the line: the cart bar's own filter is what
+    // keeps a zero-qty row from lingering as a free item.
+    await userEvent.click(screen.getByRole('button', { name: 'Decrease' }));
+    await waitFor(() => {
+      expect(document.querySelector('.kiosk-cart-item')).toBeNull();
+    });
+  });
+
+  const customizableProduct = {
+    sku: 'SKU-MOD-CART',
+    name: 'Kopi Susu Gula Aren',
+    category: 'cat-drink',
+    price: { minor_units: 18000, currency: 'IDR' },
+    barcode: null,
+    in_stock: true,
+    stock_qty: 30,
+    tax_rate_ids: [],
+    created_at: '',
+    price_updated_at: '',
+    notes: JSON.stringify([
+      {
+        id: 'grp-ice',
+        name: 'Ice Level',
+        minSelections: 1,
+        maxSelections: 1,
+        modifiers: [
+          { id: 'opt-normal-ice', name: 'Normal Ice', priceMinor: 0 },
+          { id: 'opt-less-ice', name: 'Less Ice', priceMinor: 1000 },
+        ],
+      },
+    ]),
+  };
+
+  it('closes the modifier sheet without adding a line', async () => {
+    mockListProducts.mockResolvedValue([...sampleProducts, customizableProduct]);
+    mockListCategories.mockResolvedValue(sampleCategories);
+    await renderKiosk(kioskFtl);
+    await waitFor(() => {
+      expect(screen.getByText('Kopi Susu Gula Aren')).toBeInTheDocument();
+    });
+
+    await userEvent.click(screen.getByText('Kopi Susu Gula Aren'));
+    await waitFor(() => {
+      expect(screen.getByText('Ice Level')).toBeInTheDocument();
+    });
+
+    // The sheet's own close control (ItemModifierModal.tsx:287-289) has to
+    // reach the kiosk's onCloseModifiers, or a mis-tap would strand the sheet.
+    const close = document.querySelector('.modifier-close-btn');
+    expect(close).not.toBeNull();
+    await userEvent.click(close as Element);
+    await waitFor(() => {
+      expect(screen.queryByText('Ice Level')).toBeNull();
+    });
+    expect(document.querySelector('.kiosk-cart-item')).toBeNull();
+  });
+
+  it('backs out of checkout with the cart intact', async () => {
+    await openMenu();
+    await userEvent.click(screen.getByText('Indomie Goreng'));
+    await userEvent.click(screen.getByText('Checkout'));
+    await waitFor(() => {
+      expect(document.querySelector('.kiosk-checkout')).not.toBeNull();
+    });
+
+    // aria-label comes from the shared 'back' key, which the kiosk bundle does
+    // not carry, so the class is the stable handle.
+    await userEvent.click(document.querySelector('.kiosk-checkout-back') as Element);
+    await waitFor(() => {
+      expect(screen.getByText('Teh Botol Sosro')).toBeInTheDocument();
+    });
+    expect(document.querySelector('.kiosk-cart-item')).not.toBeNull();
+  });
+
+  it('closes the QRIS sheet without recording a sale', async () => {
+    await openMenu();
+    await userEvent.click(screen.getByText('Indomie Goreng'));
+    await userEvent.click(screen.getByText('Checkout'));
+
+    const qrisButton = await screen.findByText('Pay with QRIS');
+    await waitFor(() => {
+      expect(screen.getByText('Pay with QRIS')).toBeInTheDocument();
+    });
+    await userEvent.click(qrisButton);
+    await waitFor(() => {
+      expect(document.querySelector('.qris-close')).not.toBeNull();
+    });
+
+    await userEvent.click(document.querySelector('.qris-close') as Element);
+    await waitFor(() => {
+      expect(document.querySelector('.qris-close')).toBeNull();
+    });
+    expect(mockCompleteSaleScoped).not.toHaveBeenCalled();
+    expect(document.querySelector('.kiosk-checkout')).not.toBeNull();
+  });
+
+  it('shows the recent-price hint only for a fresh price', async () => {
+    const fresh = {
+      ...sampleProducts[0]!,
+      sku: 'SKU-FRESH',
+      name: 'Ayam Geprek',
+      price_updated_at: new Date().toISOString(),
+    };
+    const stale = {
+      ...sampleProducts[1]!,
+      sku: 'SKU-STALE',
+      name: 'Es Teh Manis',
+      price_updated_at: '2020-01-01T00:00:00.000Z',
+    };
+    mockListProducts.mockResolvedValue([fresh, stale]);
+    mockListCategories.mockResolvedValue(sampleCategories);
+    await renderKiosk(kioskFtl);
+    await waitFor(() => {
+      expect(screen.getByText('Ayam Geprek')).toBeInTheDocument();
+    });
+
+    // isPriceRecent answers true only inside the 24 h window; a stale stamp
+    // must not paint the hint, or every card would carry one.
+    expect(document.querySelectorAll('.kiosk-price-volatility-hint').length).toBe(1);
+    const freshCard = screen.getByRole('button', { name: /Ayam Geprek/ });
+    const staleCard = screen.getByRole('button', { name: /Es Teh Manis/ });
+    expect(freshCard.querySelector('.kiosk-price-volatility-hint')).not.toBeNull();
+    expect(staleCard.querySelector('.kiosk-price-volatility-hint')).toBeNull();
+  });
+
+  it('finishes the order when the table write and the kitchen ticket are refused', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      mockAssignTableOrderScoped.mockRejectedValueOnce(new Error('no table'));
+      mockCreateKdsOrderFromSaleScoped.mockRejectedValueOnce(new Error('kds down'));
+      await openMenu();
+      await userEvent.type(screen.getByLabelText(/table number/i), '4');
+      await userEvent.click(screen.getByText('Indomie Goreng'));
+      await userEvent.click(screen.getByText('Checkout'));
+      await waitFor(() => {
+        expect(screen.getByText('Pay')).toBeInTheDocument();
+      });
+      await userEvent.click(screen.getByText('Pay'));
+
+      // The sale is durable before either write, so a refusal is a warning,
+      // never a failed order: the customer still sees the receipt.
+      await waitFor(() => {
+        expect(screen.getByText('Order Placed!')).toBeInTheDocument();
+      });
+      expect(warn).toHaveBeenCalledWith('assignTableOrderScoped failed', expect.any(Error));
+      expect(warn).toHaveBeenCalledWith('createKdsOrderFromSale failed', expect.any(Error));
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('returns to the attract screen when the success countdown runs out', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    await openMenu();
+    fireEvent.click(screen.getByText('Indomie Goreng'));
+    fireEvent.click(screen.getByText('Checkout'));
+    await waitFor(() => {
+      expect(screen.getByText('Pay')).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByText('Pay'));
+    await waitFor(() => {
+      expect(screen.getByText('Order Placed!')).toBeInTheDocument();
+    });
+
+    await act(async () => {
+      vi.advanceTimersByTime(11_000);
+    });
+    await waitFor(() => {
+      expect(screen.getByLabelText('Kiosk attract screen')).toBeInTheDocument();
+    });
+  });
+
+  it('abandons the chain when the idle timeout lands between cart lines', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    await openMenu();
+    fireEvent.click(screen.getByText('Indomie Goreng'));
+    fireEvent.click(screen.getByText('Teh Botol Sosro'));
+    fireEvent.click(screen.getByText('Checkout'));
+    await waitFor(() => {
+      expect(screen.getByText('Pay')).toBeInTheDocument();
+    });
+
+    // Hold the FIRST line's write open: the idle timeout then fires while the
+    // loop is parked, which is the only window in which the per-line session
+    // check can see a dead session.
+    const release: { current: ((value: { lineId: string }) => void) | null } = { current: null };
+    mockAddLineScoped.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          release.current = resolve as (value: { lineId: string }) => void;
+        }),
+    );
+    fireEvent.click(screen.getByText('Pay'));
+    await waitFor(() => {
+      expect(mockAddLineScoped).toHaveBeenCalledTimes(1);
+    });
+
+    await act(async () => {
+      vi.advanceTimersByTime(61_000);
+    });
+    await act(async () => {
+      release.current?.({ lineId: 'line-1' });
+    });
+    await waitFor(() => {
+      expect(screen.getByLabelText('Kiosk attract screen')).toBeInTheDocument();
+    });
+
+    expect(mockCompleteSaleScoped).not.toHaveBeenCalled();
+    // The second line is never even attempted: the loop returns before it.
+    expect(mockAddLineScoped).toHaveBeenCalledTimes(1);
+  });
+
+  it('steps one line without disturbing the other', async () => {
+    await openMenu();
+    await userEvent.click(screen.getByText('Indomie Goreng'));
+    await userEvent.click(screen.getByText('Teh Botol Sosro'));
+    const lines = () => Array.from(document.querySelectorAll('.kiosk-cart-item'));
+    expect(lines().length).toBe(2);
+
+    // The updater maps over the WHOLE cart, so the untouched line takes the
+    // identity arm: it must come back unchanged and still in the bar.
+    // Two lines means two Increase controls: the FIRST belongs to the line
+    // added first (the updater maps in cart order).
+    await userEvent.click(screen.getAllByRole('button', { name: 'Increase' })[0]!);
+    const qtys = Array.from(
+      document.querySelectorAll('.kiosk-cart-item .kiosk-cart-controls span'),
+    ).map((el) => el.textContent);
+    expect(qtys).toEqual(['2', '1']);
+    expect(lines().length).toBe(2);
+  });
+
+  it('reuses an existing table when the number already names one', async () => {
+    mockListTablesScoped.mockResolvedValue([{ id: 'tbl-12', name: 'Table 12', capacity: 4, active: true }]);
+    await openMenu();
+    await userEvent.type(screen.getByLabelText(/table number/i), 'Table 12');
+    await userEvent.click(screen.getByText('Indomie Goreng'));
+    await userEvent.click(screen.getByText('Checkout'));
+    await waitFor(() => {
+      expect(screen.getByText('Pay')).toBeInTheDocument();
+    });
+    await userEvent.click(screen.getByText('Pay'));
+    await waitFor(() => {
+      expect(screen.getByText('Order Placed!')).toBeInTheDocument();
+    });
+    // A name that already reads as 'Table N' is used verbatim and matched
+    // case-insensitively instead of being prefixed a second time.
+    expect(mockCreateTableScoped).not.toHaveBeenCalled();
+    // The sale id comes from whichever completeSale fixture this case inherited
+    // (mockResolvedValue from an earlier case survives clearAllMocks).
+    expect(mockAssignTableOrderScoped).toHaveBeenCalledWith(
+      expect.any(String),
+      'tbl-12',
+      expect.stringMatching(/^sale-kiosk-/),
+    );
+  });
+
+  it('keeps the sale when the idle timeout lands after it is recorded', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    await openMenu();
+    fireEvent.click(screen.getByText('Indomie Goreng'));
+    fireEvent.click(screen.getByText('Checkout'));
+    await waitFor(() => {
+      expect(screen.getByText('Pay')).toBeInTheDocument();
+    });
+
+    const release: { current: ((value: unknown) => void) | null } = { current: null };
+    mockCompleteSaleScoped.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          release.current = resolve;
+        }),
+    );
+    fireEvent.click(screen.getByText('Pay'));
+    await waitFor(() => {
+      expect(mockCompleteSaleScoped).toHaveBeenCalledTimes(1);
+    });
+
+    await act(async () => {
+      vi.advanceTimersByTime(61_000);
+    });
+    await act(async () => {
+      release.current?.({
+        saleId: 'sale-kiosk-late',
+        receiptNumber: 'RCP-LATE-001',
+        lineCount: 1,
+        total: { minor_units: 3500, currency: 'IDR' },
+      });
+    });
+    await waitFor(() => {
+      expect(screen.getByLabelText('Kiosk attract screen')).toBeInTheDocument();
+    });
+
+    // Past the sale the writes still finish — a recorded sale is never left
+    // half-wired — but the customer-facing success screen is skipped and the
+    // attempt id is NOT rotated (the next customer must not inherit it).
+    expect(mockCreateKdsOrderFromSaleScoped).toHaveBeenCalledWith(expect.any(String), 'sale-kiosk-late');
+    expect(screen.queryByText('Order Placed!')).toBeNull();
+  });
+
+  it('creates a table named the way the customer typed it when none matches', async () => {
+    mockListTablesScoped.mockResolvedValue([]);
+    mockCreateTableScoped.mockResolvedValue({ id: 'tbl-77', name: 'Table 77', capacity: 4, active: true });
+    await openMenu();
+    await userEvent.type(screen.getByLabelText(/table number/i), 'Table 77');
+    await userEvent.click(screen.getByText('Indomie Goreng'));
+    await userEvent.click(screen.getByText('Checkout'));
+    await waitFor(() => {
+      expect(screen.getByText('Pay')).toBeInTheDocument();
+    });
+    await userEvent.click(screen.getByText('Pay'));
+    await waitFor(() => {
+      expect(screen.getByText('Order Placed!')).toBeInTheDocument();
+    });
+
+    // The create branch only runs when nothing matched, and it must not prefix
+    // a second 'Table ' onto a name that already carries one.
+    expect(mockCreateTableScoped).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.objectContaining({ name: 'Table 77' }),
+    );
+    expect(mockAssignTableOrderScoped).toHaveBeenCalledWith(expect.any(String), 'tbl-77', expect.any(String));
+  });
+
+  it('places the order even when the table create answers nothing', async () => {
+    mockListTablesScoped.mockResolvedValue([]);
+    mockCreateTableScoped.mockResolvedValue(null);
+    await openMenu();
+    await userEvent.type(screen.getByLabelText(/table number/i), '9');
+    await userEvent.click(screen.getByText('Indomie Goreng'));
+    await userEvent.click(screen.getByText('Checkout'));
+    await waitFor(() => {
+      expect(screen.getByText('Pay')).toBeInTheDocument();
+    });
+    await userEvent.click(screen.getByText('Pay'));
+    await waitFor(() => {
+      expect(screen.getByText('Order Placed!')).toBeInTheDocument();
+    });
+
+    // A shell that answers no row leaves nothing to assign to; the sale still
+    // stands, because the table wiring is best-effort.
+    expect(mockCreateTableScoped).toHaveBeenCalled();
+    expect(mockAssignTableOrderScoped).not.toHaveBeenCalled();
+  });
+
+  it('shows a takeaway receipt keyed by the sale id when no receipt number came back', async () => {
+    mockCompleteSaleScoped.mockResolvedValueOnce({
+      saleId: 'sale-kiosk-walkin',
+      receiptNumber: '',
+      lineCount: 1,
+      total: { minor_units: 3500, currency: 'IDR' },
+    });
+    await openMenu();
+    await userEvent.click(screen.getByRole('radio', { name: 'Takeaway' }));
+    await userEvent.click(screen.getByText('Indomie Goreng'));
+    await userEvent.click(screen.getByText('Checkout'));
+    await waitFor(() => {
+      expect(screen.getByText('Pay')).toBeInTheDocument();
+    });
+    await userEvent.click(screen.getByText('Pay'));
+    await waitFor(() => {
+      expect(screen.getByText('Order Placed!')).toBeInTheDocument();
+    });
+
+    // The success screen falls back to the sale id when the receipt number is
+    // blank, and a takeaway order carries no table row at all.
+    expect(screen.getByText(/sale-kiosk-walkin/)).toBeInTheDocument();
+    expect(screen.queryByText(/Table 4/)).toBeNull();
+  });
+});
+
+/*
+ * Coverage ceiling, measured (KioskScreen.tsx, 303/305 statements, 132/141
+ * branches over these four suites):
+ *
+ *   :232 `if (!sessionIsCurrent()) return null;` — the check that follows
+ *        addKioskCartLines runs in the SAME microtask turn that returns from
+ *        it, and every endSession() in this file is timer-driven (the idle
+ *        timeout or the success countdown), so a lapse cannot land inside
+ *        that gap. The case above reaches the per-line guard at :115 instead,
+ *        which is the reachable half of the same contract.
+ *   :986 `if (!customizingProduct) return;` — handleConfirmModifiers is only
+ *        reachable from the modifier sheet, which renders only while
+ *        customizingProduct is non-null (KioskScreen.tsx:739-740 returns
+ *        null otherwise), so the guard is shadowed by the render.
+ *   :948 the preview's catch arm needs previewPromotedTotalFromLinesScoped to
+ *        reject; that door is mocked inline in the shared vi.mock factory with
+ *        no handle a case can override without forking the factory.
+ *   :801 `rawToken || ''` is the boot race where the kiosk mounts before the
+ *        workspace token exists; every path in this suite mounts signed in.
+ *   :85/:90 are the note arm of kioskModifiersJson (`item.note`) and its
+ *        `?? []` twin: the kiosk has no note UI, so a note-bearing line cannot
+ *        be produced from the screen.
+ *   :134 `attemptId !== null` is always true by construction —
+ *        claimKioskOrder mints the id before any payload is built.
+ *   :970/:974 need a cart line that already carries modifiers to be re-tapped
+ *        as a plain product with the same SKU; tapping a customizable product
+ *        always reopens the sheet, and a wrapped line gets a fresh id.
+ */
