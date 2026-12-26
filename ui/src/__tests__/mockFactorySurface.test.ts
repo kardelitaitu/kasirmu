@@ -186,11 +186,6 @@ const KNOWN_DEAD: Record<string, string[]> = {
     'getHeldCart', 'holdCart', 'listHeldCarts', 'listRefunds',
     'processRefund', 'setCartDiscount', 'startSale', 'voidPendingSaleScoped',
     'voidSale',
-    // The five below are the UNSCOPED spellings of exports @/api/sales only has in
-    // its '...Scoped' form (listSalesScoped, getSaleScoped, exportDailySummaryScoped,
-    // exportSalesByHourScoped, exportEodReportScoped). A test arranging on the bare
-    // name configures a function no production code can reach.
-    'exportDailySummary', 'exportEodReport', 'exportSalesByHour', 'getSale', 'listSales',
   ],
   '@/api/settings <- createSettingsApiMock': [
     'getCreditSettings', 'getReceiptSettings', 'getStoreSettings', 'getUserPreferences',
