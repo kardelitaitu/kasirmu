@@ -64,17 +64,10 @@ use crate::auth::ApiTokenClaims;
 /// Maximum size of a single uploaded image (spec 0046b §3.4: 32 KB).
 pub const MAX_IMAGE_BYTES: usize = 32 * 1024;
 /// Maximum declared width/height of an uploaded image, in pixels.
-///
-/// The client transcode pipeline resizes every product/avatar image to a
-/// 512 px longest edge before upload (`TARGET_DIMENSION` in
-/// kasirmu-bridge), so no legitimate upload declares more than 512 on
-/// either side. The byte cap alone does not bound decode cost: a few
-/// dozen bytes of VP8/VP8L/VP8X header can declare a 16383×16383 (or, via
-/// VP8X, far larger) canvas that a tablet decoder would try to allocate
-/// on display — a decompression bomb the cloud must refuse to store and
-/// redistribute. Aligning the ceiling with the pipeline target means a
-/// future target change must move both, deliberately.
-pub const MAX_IMAGE_DIMENSION: u32 = 512;
+/// The ceiling and the header parser that enforces it live in
+/// `kasirmu_core::webp`, shared with the tablet download cache so the
+/// cloud door and the tablet door can never drift apart.
+pub use kasirmu_core::webp::MAX_IMAGE_DIMENSION;
 /// Batch limits (spec 0046b §3.6): 16 images / 512 KB per request.
 pub const BATCH_MAX_IMAGES: usize = 16;
 /// Batch byte cap (spec 0046b §3.6).
@@ -89,9 +82,6 @@ pub const PACK_MAX_BYTES: usize = 2 * 1024 * 1024;
 /// while an unbounded `?hashes=` list cannot turn one request into an
 /// unbounded set-difference query and response.
 pub const MISSING_MAX_HASHES: usize = 1024;
-/// WebP RIFF magic prefix.
-const WEBP_MAGIC: &[u8] = b"RIFF";
-
 // ── Per-tenant storage quota ───────────────────────────────────────────
 
 /// Environment variable that overrides [`DEFAULT_IMAGE_QUOTA_BYTES`].
@@ -179,141 +169,14 @@ pub fn is_valid_hash16(s: &str) -> bool {
     kasirmu_core::db::Hash16::is_valid(s)
 }
 
-/// Check the WebP RIFF magic bytes (`RIFF....WEBP`).
-fn is_webp_magic(data: &[u8]) -> bool {
-    data.len() >= 12 && data.starts_with(WEBP_MAGIC) && &data[8..12] == b"WEBP"
-}
-
-/// One RIFF chunk header at `offset`: (FourCC, payload range), with the
-/// payload proven to lie inside the RIFF container (`riff_end`). Chunk
-/// payloads are padded to even sizes; the NEXT chunk starts after the
-/// pad, which the caller accounts for.
-fn webp_chunk(
-    data: &[u8],
-    offset: usize,
-    riff_end: usize,
-) -> Option<(&[u8], std::ops::Range<usize>)> {
-    let header_end = offset.checked_add(8)?;
-    if header_end > riff_end {
-        return None;
-    }
-    let tag = &data[offset..offset + 4];
-    let size = u32::from_le_bytes(data[offset + 4..header_end].try_into().ok()?) as usize;
-    let payload_end = header_end.checked_add(size)?;
-    if payload_end > riff_end {
-        return None;
-    }
-    Some((tag, header_end..payload_end))
-}
-
-/// Declared dimensions of a VP8 (lossy) payload: a keyframe frame tag,
-/// the `9d 01 2a` start code, then width and height as 14-bit fields
-/// (2 scale bits above each, ignored). A non-keyframe first frame
-/// carries no dimensions and is not a standalone image.
-fn vp8_dimensions(payload: &[u8]) -> Option<(u32, u32)> {
-    if payload.len() < 10 || payload[0] & 1 != 0 || payload[3..6] != [0x9d, 0x01, 0x2a] {
-        return None;
-    }
-    let width = u32::from(u16::from_le_bytes([payload[6], payload[7]]) & 0x3fff);
-    let height = u32::from(u16::from_le_bytes([payload[8], payload[9]]) & 0x3fff);
-    (width > 0 && height > 0).then_some((width, height))
-}
-
-/// Declared dimensions of a VP8L (lossless) payload: the `0x2f`
-/// signature, then width-1 and height-1 as 14-bit fields, an alpha bit,
-/// and a 3-bit version that must be zero.
-fn vp8l_dimensions(payload: &[u8]) -> Option<(u32, u32)> {
-    if payload.len() < 5 || payload[0] != 0x2f {
-        return None;
-    }
-    let packed = u32::from_le_bytes(payload[1..5].try_into().ok()?);
-    if packed >> 29 != 0 {
-        return None;
-    }
-    Some(((packed & 0x3fff) + 1, ((packed >> 14) & 0x3fff) + 1))
-}
-
-/// The canvas dimensions a WebP body declares, parsed from its header
-/// chunks without decoding — or `None` when the header is malformed,
-/// truncated, animated, or carries no image chunk.
-///
-/// - Simple lossy/lossless files declare dimensions in the first
-///   `VP8 `/`VP8L` chunk.
-/// - Extended (`VP8X`) files declare a canvas, and the image chunk that
-///   follows (after any `ALPH`/`ICCP`/`EXIF`/`XMP ` chunks) declares its
-///   own frame size. Both are read and must agree: bounding only the
-///   canvas would let a small canvas wrap a huge inner frame, which is
-///   the allocation a decoder actually makes. Animated files (`ANIM`/
-///   `ANMF`, or the VP8X animation flag) are refused outright — the
-///   pipeline emits stills, and frame compositing is decode cost this
-///   store never agreed to redistribute.
-fn webp_dimensions(data: &[u8]) -> Option<(u32, u32)> {
-    if !is_webp_magic(data) || data.len() < 20 {
-        return None;
-    }
-    // The RIFF size covers everything after its own 8-byte header; a
-    // container claiming more than the body carries is truncated.
-    let riff_size = u32::from_le_bytes(data[4..8].try_into().ok()?) as usize;
-    let riff_end = 8usize.checked_add(riff_size)?;
-    if riff_end > data.len() || riff_end < 20 {
-        return None;
-    }
-    let (tag, payload) = webp_chunk(data, 12, riff_end)?;
-    match tag {
-        b"VP8 " => vp8_dimensions(&data[payload]),
-        b"VP8L" => vp8l_dimensions(&data[payload]),
-        b"VP8X" => {
-            let header = &data[payload.clone()];
-            // VP8X payload is exactly 10 bytes: flags, 3 reserved, then
-            // canvas width-1 and height-1 as 24-bit little-endian.
-            if header.len() != 10 {
-                return None;
-            }
-            let flags = header[0];
-            // Reserved bits (0xc1) must be zero; the animation bit (0x02)
-            // is refused per the doc comment above.
-            if flags & 0xc3 != 0 || header[1..4] != [0, 0, 0] {
-                return None;
-            }
-            let canvas = (
-                u32::from_le_bytes([header[4], header[5], header[6], 0]) + 1,
-                u32::from_le_bytes([header[7], header[8], header[9], 0]) + 1,
-            );
-            // Walk the remaining chunks for the image chunk. Every step
-            // advances by at least the 8-byte header inside a ≤32 KB
-            // body, so the walk is bounded by construction.
-            let mut offset = payload.end + (payload.len() % 2);
-            loop {
-                let (tag, payload) = webp_chunk(data, offset, riff_end)?;
-                let frame = match tag {
-                    b"VP8 " => vp8_dimensions(&data[payload.clone()]),
-                    b"VP8L" => vp8l_dimensions(&data[payload.clone()]),
-                    b"ANIM" | b"ANMF" => return None,
-                    _ => None,
-                };
-                if let Some(frame) = frame {
-                    return (frame == canvas).then_some(canvas);
-                }
-                if matches!(tag, b"VP8 " | b"VP8L") {
-                    return None; // image chunk present but malformed
-                }
-                offset = payload.end + (payload.len() % 2);
-            }
-        }
-        _ => None,
-    }
-}
-
-/// Whether `data` is a WebP whose declared canvas fits the product-image
-/// ceiling ([`MAX_IMAGE_DIMENSION`] on each side). Fail-closed: a header
-/// that cannot be parsed is refused, never waved through on magic alone.
-fn is_bounded_webp(data: &[u8]) -> bool {
-    matches!(
-        webp_dimensions(data),
-        Some((width, height))
-            if width <= MAX_IMAGE_DIMENSION && height <= MAX_IMAGE_DIMENSION
-    )
-}
+/// Whether `data` is a WebP whose declared canvas fits the
+/// product-image ceiling. Delegates to the shared core parser
+/// (`kasirmu_core::webp`), which the tablet download cache also
+/// applies before caching — fail-closed on malformed, truncated, or
+/// animated headers, never waved through on magic alone.
+use kasirmu_core::webp::is_bounded_webp;
+#[cfg(test)]
+use kasirmu_core::webp::is_webp_magic;
 
 /// End offset of a length-prefixed frame starting at `offset`, or
 /// `None` when the frame would run past `body_len` — including the

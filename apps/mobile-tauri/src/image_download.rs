@@ -14,10 +14,12 @@
 //! The cache is content-addressed, so nothing is trusted by name alone:
 //! a referenced hash must match the 16-lowercase-hex grammar before it
 //! reaches a URL or a filesystem path, a downloaded body is streamed
-//! under a 48 KiB cap (the ingest hard-reject) and must carry WebP
-//! magic and hash to the referenced name before it is cached, and a
-//! cached file that no longer verifies is treated as missing and
-//! re-downloaded instead of being served forever.
+//! under a 48 KiB cap (the ingest hard-reject) and must be a WebP
+//! declaring at most 512 px per side (the shared core dimension gate
+//! the cloud upload doors apply) and hash to the referenced name
+//! before it is cached, and a cached file that no longer verifies is
+//! treated as missing and re-downloaded instead of being served
+//! forever.
 
 use std::collections::VecDeque;
 use std::time::UNIX_EPOCH;
@@ -141,13 +143,21 @@ fn sha256_hex16(bytes: &[u8]) -> String {
 }
 
 /// Whether `bytes` may be cached under `hash`: within the size cap,
-/// WebP magic (`RIFF....WEBP`), and hashing to exactly that name.
+/// a WebP whose declared canvas fits the 512 px ceiling, and hashing
+/// to exactly that name.
+///
+/// The dimension gate mirrors the cloud upload doors through the
+/// shared core parser (`kasirmu_core::webp::is_bounded_webp`),
+/// fail-closed on malformed or animated headers. The tablet cannot
+/// trust that every body it is offered passed the cloud door —
+/// legacy stored bodies and a compromised or misconfigured server
+/// are both in scope — and the tablet decoder is where a declared
+/// 16383x16383 canvas would be allocated, so the bound is re-checked
+/// here, before cache/write, even when the hash matches.
 fn verified_image_bytes(hash: &str, bytes: &[u8]) -> bool {
     !bytes.is_empty()
         && bytes.len() <= MAX_IMAGE_BYTES
-        && bytes.len() >= 12
-        && bytes.starts_with(b"RIFF")
-        && &bytes[8..12] == b"WEBP"
+        && kasirmu_core::webp::is_bounded_webp(bytes)
         && sha256_hex16(bytes) == hash
 }
 
@@ -224,7 +234,7 @@ async fn read_bounded_verified_body(mut resp: reqwest::Response, hash: &str) -> 
         tracing::warn!(
             hash,
             bytes = body.len(),
-            "image download: body is not a WebP hashing to the referenced name, retrying next cycle"
+            "image download: body is not a bounded WebP hashing to the referenced name, retrying next cycle"
         );
         return None;
     }
@@ -475,7 +485,7 @@ impl ImageDownloadManager {
         // in memory, rather than issuing N sequential try_exists stat syscalls.
         // Only referenced, grammar-valid hashes are candidates, and a
         // candidate file counts as present only if its bytes still
-        // verify (size cap, WebP magic, content hash): a zero-byte,
+        // verify (size cap, bounded WebP header, content hash): a zero-byte,
         // truncated, oversize or otherwise poisoned file is deleted and
         // re-downloaded instead of being counted present forever.
         let referenced_valid: std::collections::HashSet<&str> = referenced
@@ -559,7 +569,7 @@ impl ImageDownloadManager {
                             match resp {
                                 Ok(r) if r.status().is_success() => {
                                     // Streamed under the 48 KiB cap and
-                                    // verified (WebP magic + content hash)
+                                    // verified (bounded WebP + content hash)
                                     // before it can be cached. A failed,
                                     // empty, oversize or mismatched body
                                     // is NOT a successful image: caching
