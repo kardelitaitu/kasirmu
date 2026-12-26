@@ -5838,3 +5838,32 @@ Repair: the latch is reset where the dialog OPENS (the row's button), not where 
 ### Verification
 
 27/27 in the suite; 414/414 with errorPolicyCompliance + featureCommentPaths + screenExtraction + mockFactorySurface + CustomerManagementScreen; UI typecheck at the standing 26 production errors; ESLint clean. Committed separately: the latch repair, then the suite.
+
+## Round 103 — the staff roster: its own suite, and the comparator arms that only one input order reaches
+
+`ui/src/features/staff/components/StaffRoster.tsx` (522 lines, 100 statements) had no suite of its own. `StaffManagementScreen.test.tsx` mounts it, but those 76 cases are about the SCREEN — load, create, deactivate, the drawer — so the filter chips, the two sort modes, the three-rule ordering inside a role group and every per-card fallback measured 84/100 statements, 27/28 functions and 73/99 branches on that basis.
+
+### Result
+
+| metric | before | after |
+|---|---|---|
+| statements | 84/100 = 84.0% | 100/100 = 100% |
+| functions | 27/28 = 96.4% | 28/28 = 100% |
+| branches | 73/99 = 73.7% | 99/99 = 100% |
+
+New `ui/src/__tests__/staffRoster.test.tsx`, 20 cases (report `/tmp/ros5`).
+
+### What was dark
+
+- The role switch's `auditor` / `role-auditor` arms and its unknown-label default: no fixture had ever carried those role names, so three of its thirteen arms were unreachable by data.
+- `getRoleRank`'s role-id fallback (a tenant label beside a preset id) and its final `return 0` (an unknown label with NO id at all).
+- Three of `compareOldestFirst`'s four exits. This is the finding worth keeping: an `Array.prototype.sort` comparator is called as `(candidate, incumbent)`, so a two-element fixture only ever reaches ONE of the two asymmetric arms — `[undated, dated]` exercises `hasA && !hasB`, and `[dated, undated]` exercises `!hasA && hasB`. My first draft passed its order assertion while the arm it was written for stayed at zero, because the fall-through name comparison happened to produce the same order. The suite now carries both orders, each naming the arm it owns.
+- The clear-search button (never clicked), the staff-code badge, the missing-phone mark, the workspace key that is absent from the name map, the empty workspace list, and the global/`workspaces_all` short label.
+
+### Cases
+
+Stats and chips (total/active/inactive/roles counts, all three filters and `aria-selected`); search over name, username, masked id and staff code, a code-bearing member whose code does NOT match, and the clear control's `aria-hidden`/`tabindex` pair before and after typing; ordering by role group (headings lower-cased, hierarchy order, oldest first inside a group), by name, by equal-rank-different-label tie-break, by role-id fallback, by rank-0 sinking with alphabetical order among the sunk, and all four `compareOldestFirst` exits; badge variants per role including `custom`, `auditor`, `role-auditor` and an unknown label; workspace label fallbacks (global, `workspaces_all`, mapped key, unmapped key, empty list); phone present/missing; the inactive card class and its `onEdit` payload; and the workspaces-unavailable banner leaving every card up.
+
+### Verification
+
+20/20 new; 431/431 with StaffManagementScreen + errorPolicyCompliance + screenExtraction + featureCommentPaths; UI typecheck at the standing 26 production errors; ESLint clean. No production change this round.
