@@ -16451,7 +16451,7 @@
    "path": "docs/records/campaigns/testing-coverage-campaign-2026-12-26.md",
    "class": "records",
    "title": "Testing lane — the coverage campaign of 2026-12-25/26",
-   "lines": 4019,
+   "lines": 4064,
    "headings": [
     "Testing lane — the coverage campaign of 2026-12-25/26",
     "2026-12-26 — Testing lane: grader defects, four red pins, UI ratchet, seven floors, and a red HEAD repaired",
@@ -16509,7 +16509,8 @@
     "Round 63 — StaffDetailDrawer: the field validation and the edit mode",
     "Round 64 — StaffDetailDrawer part two: the edit save",
     "Round 65 — TaxConfigurationScreen: 88.17% -> 98.09%, and every failure arm it owed",
-    "Round 66 — ExpoScreen: store scoping and the push arm"
+    "Round 66 — ExpoScreen: store scoping and the push arm",
+    "Round 67 — ExpoScreen: the item ladder (88.65% -> 95.14%)"
    ],
    "keywords": "bindings both cabang case functions harga kuota lanjutkan lines lokasi outlet pelanggan pembayaran quota refund resume retur row run sinkronisasi specta src struk suite toko v8"
   },

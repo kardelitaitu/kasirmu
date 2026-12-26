@@ -4016,3 +4016,48 @@ guard — the next slice for this file.
 
 **Verification:** 24/24 own suite, 83/83 together with the KdsScreen suite, ESLint exit 0, UI
 typecheck at the standing 26 production errors with none from the file.
+
+---
+
+## Round 67 — ExpoScreen: the item ladder (88.65% -> 95.14%)
+
+**Date:** 2026-12-27. Own-suite basis, continuing round 66.
+
+| metric | before | after |
+|---|---|---|
+| statements | 164/185 = 88.65% | 176/185 = 95.14% |
+| functions | 54/57 = 94.74% | 55/57 = 96.49% |
+| branches | 79/101 = 78.22% | 82/101 = 81.19% |
+
+**Three cases:**
+
+1. the ITEM ladder (`ExpoScreen.tsx:311`-`:329`) had never run in any suite because the
+   fixture's `getKdsOrderLinesScoped` answered `[]`, so no dish row existed to tap. With a
+   pending dish the card renders `kds-order-card-7-item-item-1`; one tap calls
+   `updateKdsLineItem('item-1', 'preparing')`, and the SAME tap on a refused write must put the
+   dish back and report `kds-error-update-failed` — a poll replaces the DISPLAY, not the
+   WRITE, which is the defect the source comment at `:319`-`:327` records;
+2. a ticket reaching the pass speaks its number (`:298`);
+3. a refused TICKET advance reports the same banner and leaves the ticket on the board — a
+   refused write is not a served ticket.
+
+**Ladder fact that cost two runs:** the status order is `pending → preparing → ready → served`
+(`kdsStatus.ts:22`-`:27`). There is no `cooking` rung, so a fixture carrying `status: 'cooking'`
+renders NO advance button at all (`canAdvanceKdsStatus` is false for an unknown status) and the
+`findByTestId('...-status-advance')` fails — the first draft did exactly that, and the second
+draft asserted the item next-status as `cooking` for the same reason. Both were read out of
+`STATUS_ORDER` rather than guessed.
+
+**Harness note:** a successful advance re-renders the card, so a case cannot click the SAME
+advance button twice to exercise success-then-failure; the refusal needs its own mount. Both
+`mockList` and `mockLines` are reset per case in this describe, because the round-66 describe
+leaves `mockList` with a queued implementation.
+
+**Remaining dark (9 statements):** `:179` (no-token load) and `:184` (stale-token drop) need the
+token to lapse mid-flight; `:294` is `advanceStatus` on a served ticket (no forward rung, and the
+button is not rendered for one); `:312`/`:316` are the item's own `ready` speak arm, reachable by
+starting a dish at `preparing`; `:335` is the recall double-tap guard; `:546`/`:548` are JSX
+attribute expressions of the recall dialog.
+
+**Verification:** 27/27 own suite; 459/459 with the three KDS suites and the guards; UI typecheck
+at the standing 26 production errors; ESLint exit 0.
