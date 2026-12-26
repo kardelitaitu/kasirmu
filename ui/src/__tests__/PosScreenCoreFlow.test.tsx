@@ -85,6 +85,9 @@ vi.mock('@/api/products', () => ({
     };
     return Promise.resolve(products[sku] ?? null);
   }),
+  // The SKU fallback handleEditModifiers reaches when the line's product is not in
+  // the loaded menu: a closed mock factory answers only the names it declares.
+  lookupProductBySkuScoped: vi.fn(() => Promise.resolve(null)),
   listProducts: vi.fn(() => Promise.resolve([
     {
       sku: 'ITEM-001',
@@ -190,6 +193,27 @@ vi.mock('@/components/useSound', () => ({
     setSoundEnabled: vi.fn(),
   }),
 }));
+
+// The floor plan is read after EVERY completed dine-in sale to decide whether the
+// table may be freed, so these three are mocked rather than left to the real module.
+// The real listTablesScoped reaches a Tauri command the harness does not implement,
+// which made the release path unreachable and its branches unmeasurable.
+const tablesSpies = vi.hoisted(() => ({
+  listTablesScoped: vi.fn((_section?: string) => Promise.resolve([] as unknown[])),
+  updateTableStatusScoped: vi.fn((_id: string, _status: string) => Promise.resolve()),
+  releaseTableScoped: vi.fn((_id: string) => Promise.resolve()),
+}));
+
+vi.mock('@/api/tables', async (importOriginal) => {
+  const actual = await importOriginal<Record<string, unknown>>();
+  return {
+    ...actual,
+    listTablesScoped: (_token: string, section?: string) => tablesSpies.listTablesScoped(section),
+    updateTableStatusScoped: (_token: string, id: string, status: string) =>
+      tablesSpies.updateTableStatusScoped(id, status),
+    releaseTableScoped: (_token: string, id: string) => tablesSpies.releaseTableScoped(id),
+  };
+});
 
 vi.mock('@/contexts/AuthContext', async () => {
   const { createAuthContextMock } = await import('@/__tests__/test-utils/mocks/contexts');
@@ -1621,6 +1645,69 @@ describe('PosScreen — Core Sale Flow (TDD)', () => {
 
     // The receipt preview is the last step before the cart resets — reaching it is
     // what makes this a COMPLETED sale rather than an abandoned one.
+    await waitFor(() => expect(screen.getByText('Skip')).toBeInTheDocument());
+    await userEvent.click(screen.getByRole('button', { name: /skip/i }));
+    await waitFor(() => expect(screen.getByText('Cart is empty')).toBeInTheDocument(), {
+      timeout: 5000,
+    });
+  };
+
+  function makeTable(overrides: Record<string, unknown> = {}) {
+    return {
+      id: 't-1',
+      name: 'Table 1',
+      capacity: 4,
+      pos_x: 10,
+      pos_y: 20,
+      shape: 'circle',
+      width: 8,
+      height: 8,
+      status: 'available',
+      active_sale_id: null,
+      section: 'Main',
+      active: true,
+      sort_order: 1,
+      created_at: '',
+      updated_at: '',
+      ...overrides,
+    } as never;
+  }
+
+  /**
+   * A completed dine-in sale rung up against a table number.
+   *
+   * The post-payment table release (PosScreen.tsx:1045-1079) had never executed in
+   * any suite: it needs BOTH a completed checkout AND a table number, and the cash
+   * helper above completes sales without one. Its outcomes are covered below.
+   */
+  const completeDineInSaleAtTable = async (tableNumber = 'Table 5') => {
+    await renderPosScreenWithShift();
+    await waitFor(() => expect(screen.getByText(/\d+m/)).toBeInTheDocument());
+
+    const tableInput = document.querySelector('.pos-cart-table-input');
+    expect(tableInput, 'the dine-in table field did not render').not.toBeNull();
+    fireEvent.change(tableInput!, { target: { value: tableNumber } });
+
+    vi.mocked(productsApi.lookupByBarcodeScoped).mockResolvedValueOnce({
+      sku: 'ITEM-001',
+      name: 'Test Item',
+      category: 'Test',
+      price: { minor_units: 700, currency: 'USD' },
+      barcode: 'BARCODE-001',
+      in_stock: true,
+      stock_qty: 100,
+      tax_rate_ids: [],
+      product_type: 'standard',
+      created_at: '',
+      price_updated_at: '',
+    });
+    await act(async () => { mockedBarcode.triggerScan('BARCODE-001'); });
+
+    const payButtons = await screen.findAllByRole('button', { name: /charge/i });
+    await userEvent.click(payButtons[payButtons.length - 1]!);
+    await waitFor(() => expect(screen.getByText('Complete Order')).toBeInTheDocument());
+    await userEvent.type(screen.getByLabelText(/amount tendered/i), '10.00');
+    await userEvent.click(screen.getByRole('button', { name: /^complete$/i }));
     await waitFor(() => expect(screen.getByText('Skip')).toBeInTheDocument());
     await userEvent.click(screen.getByRole('button', { name: /skip/i }));
     await waitFor(() => expect(screen.getByText('Cart is empty')).toBeInTheDocument(), {
@@ -3632,6 +3719,239 @@ describe('PosScreen — Core Sale Flow (TDD)', () => {
       document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
     });
     await waitFor(() => expect(document.querySelector('.pos-cart-panel')).not.toBeNull());
+  });
+
+  // ── Post-payment table release, restaurant shortcuts, exit-cancel ──
+  //
+  // These branches had no coverage: the release needs a completed checkout AND a
+  // table number together, and nothing else in the file drives both.
+
+  it('frees the occupied table after a completed dine-in sale', async () => {
+    wsState.activeWorkspace = 'restaurant-pos';
+    tablesSpies.listTablesScoped.mockResolvedValue([
+      makeTable({ id: 't-5', name: 'Table 5', status: 'occupied' }),
+    ]);
+    tablesSpies.releaseTableScoped.mockClear();
+
+    await completeDineInSaleAtTable('Table 5');
+
+    await waitFor(() => {
+      expect(tablesSpies.releaseTableScoped).toHaveBeenCalledWith('t-5');
+    });
+    // The match is by NAME here (the input holds a label, not an id) — a change that
+    // only ever matched ids would leave the table occupied on the floor plan.
+    expect(tablesSpies.listTablesScoped).toHaveBeenCalled();
+  });
+
+  it('keeps the table when another open bill still sits on it', async () => {
+    wsState.activeWorkspace = 'restaurant-pos';
+    tablesSpies.listTablesScoped.mockResolvedValue([
+      makeTable({ id: 't-5', name: 'Table 5', status: 'occupied' }),
+    ]);
+    tablesSpies.releaseTableScoped.mockClear();
+    vi.mocked(salesApi.listOpenBillsScoped).mockResolvedValue([
+      {
+        id: 'bill-still-open',
+        label: 'Table 5',
+        item_count: 2,
+        total_minor: 1400,
+        currency: 'USD',
+        created_at: '2026-01-01T00:00:00Z',
+        bill_type: 'open_bill',
+        customer_name: null,
+      },
+    ] as never);
+
+    await completeDineInSaleAtTable('Table 5');
+    await waitFor(() => expect(screen.getByText('Cart is empty')).toBeInTheDocument());
+
+    expect(
+      tablesSpies.releaseTableScoped,
+      'the sale freed a table that still has an open tab on it',
+    ).not.toHaveBeenCalled();
+  });
+
+  it('warns without failing the sale when the floor plan cannot be read', async () => {
+    wsState.activeWorkspace = 'restaurant-pos';
+    tablesSpies.listTablesScoped.mockReset().mockRejectedValue(new Error('ipc down'));
+
+    await completeDineInSaleAtTable('Table 5');
+
+    // The sale stands — the warning is the whole point of the catch (:1076-1078).
+    await waitFor(() => expect(screen.getByText('Cart is empty')).toBeInTheDocument());
+    await waitFor(() => {
+      expect(document.body.textContent ?? '').toMatch(/could not update this table|tables-action-error/i);
+    });
+    expect(tablesSpies.releaseTableScoped).not.toHaveBeenCalled();
+  });
+
+  it('opens the floor plan with Shift+L and comes back on Escape', async () => {
+    wsState.activeWorkspace = 'restaurant-pos';
+    await renderPosScreenWithShift();
+    await waitFor(() => expect(screen.getByText(/\d+m/)).toBeInTheDocument());
+
+    fireEvent.keyDown(document.body, { key: 'L', shiftKey: true });
+    await waitFor(() => expect(document.querySelector('.pos-cart-panel')).toBeNull());
+
+    await act(async () => {
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    });
+    await waitFor(() => expect(document.querySelector('.pos-cart-panel')).not.toBeNull());
+  });
+
+  it('opens the split-bill modal with Shift+B', async () => {
+    wsState.activeWorkspace = 'restaurant-pos';
+    await renderPosScreenWithShift();
+    await waitFor(() => expect(screen.getByText(/\d+m/)).toBeInTheDocument());
+
+    fireEvent.keyDown(document.body, { key: 'B', shiftKey: true });
+    await waitFor(() =>
+      expect(screen.getByTestId('pos-split-modal-confirm-btn')).toBeInTheDocument(),
+    );
+  });
+
+  it('cancels Exit Terminal without navigating away', async () => {
+    wsState.activeWorkspace = 'restaurant-pos';
+    await renderPosScreenWithShift();
+    await waitFor(() => expect(screen.getByText(/\d+m/)).toBeInTheDocument());
+
+    // The exit control lives in the sidebar, which starts collapsed.
+    await openSidebar();
+    await userEvent.click(
+      await waitFor(() => screen.getByRole('button', { name: /exit terminal/i })),
+    );
+    await waitFor(() => expect(screen.getByTestId('confirm-dialog-cancel')).toBeInTheDocument());
+
+    window.location.hash = '#still-here';
+    await userEvent.click(screen.getByTestId('confirm-dialog-cancel'));
+    await waitFor(() => expect(screen.queryByTestId('confirm-dialog-cancel')).toBeNull());
+    expect(window.location.hash, 'Cancel navigated away from the till').toBe('#still-here');
+  });
+
+  // ── In-cart modifier editing (handleEditModifiers) ──────────────────
+  //
+  // The customize button on a cart line had never been pressed in any suite, so the
+  // SKU fallback, the two refusals and the modal confirm all sat at 0%. The first
+  // case drives the FALLBACK lookup, which is the branch that matters: a line whose
+  // product is not in the loaded menu (a stale draft, a resumed tab) must still be
+  // editable.
+
+  const modifierNotes = JSON.stringify([
+    {
+      id: 'g1',
+      name: 'Spice',
+      minSelections: 0,
+      maxSelections: 1,
+      sortOrder: 1,
+      modifiers: [
+        { id: 'm1', name: 'Extra spicy', priceMinor: 0, sortOrder: 1, isDefault: false },
+        { id: 'm2', name: 'Mild', priceMinor: 0, sortOrder: 2, isDefault: false },
+      ],
+    },
+  ]);
+
+  const scanItem = async (sku = 'ITEM-001', barcode = 'BARCODE-001') => {
+    vi.mocked(productsApi.lookupByBarcodeScoped).mockResolvedValueOnce({
+      sku,
+      name: 'Test Item',
+      category: 'Test',
+      price: { minor_units: 700, currency: 'USD' },
+      barcode,
+      in_stock: true,
+      stock_qty: 100,
+      tax_rate_ids: [],
+      product_type: 'standard',
+      created_at: '',
+      price_updated_at: '',
+    });
+    await act(async () => { mockedBarcode.triggerScan(barcode); });
+    await waitFor(() => expect(screen.getByTestId('cart-panel-line-item')).toBeInTheDocument());
+  };
+
+  // A line with no modifiers renders the "customize" button; the "edit modifiers"
+  // testid only exists once the line already carries modifiers.
+  it('edits a line whose product is not in the menu, through the SKU fallback', async () => {
+    wsState.activeWorkspace = 'restaurant-pos';
+    await renderPosScreenWithShift();
+    await waitFor(() => expect(screen.getByText(/\d+m/)).toBeInTheDocument());
+    await scanItem();
+
+    vi.mocked(productsApi.lookupProductBySkuScoped).mockResolvedValueOnce({
+      sku: 'ITEM-001',
+      name: 'Test Item',
+      category: 'Test',
+      price: { minor_units: 700, currency: 'USD' },
+      barcode: 'BARCODE-001',
+      in_stock: true,
+      stock_qty: 100,
+      tax_rate_ids: [],
+      product_type: 'standard',
+      created_at: '',
+      price_updated_at: '',
+      notes: modifierNotes,
+    } as never);
+
+    await userEvent.click(screen.getByTestId('cart-line-add-modifier-btn'));
+    await waitFor(() => expect(screen.getByTestId('modifier-m1')).toBeInTheDocument());
+
+    await userEvent.click(screen.getByTestId('modifier-m1'));
+    await userEvent.click(document.querySelector('.modifier-confirm-btn') as HTMLElement);
+
+    await waitFor(() => expect(screen.queryByTestId('modifier-m1')).toBeNull());
+    // The choice reached the LINE, not just the dialog: a confirm that closed the
+    // modal and dropped the selection would pass the assertion above alone.
+    await waitFor(() =>
+      expect(screen.getByTestId('cart-panel-line-item').textContent).toMatch(/extra spicy/i),
+    );
+  });
+
+  it('says an item has no modifiers instead of opening an empty dialog', async () => {
+    wsState.activeWorkspace = 'restaurant-pos';
+    // A MENU product, so the handler resolves it from loaded state (the branch that
+    // does not need the SKU lookup) and finds no groups on it.
+    vi.mocked(productsApi.listProductsScoped).mockResolvedValue([
+      {
+        sku: 'REST-1',
+        name: 'Nasi Rendang',
+        category: 'Makanan',
+        price: { minor_units: 25000, currency: 'IDR' },
+        barcode: 'BAR-R1',
+        in_stock: true,
+        stock_qty: 10,
+        tax_rate_ids: [],
+        product_type: 'restaurant',
+        created_at: '',
+        price_updated_at: '',
+      } as never,
+    ]);
+    vi.mocked(productsApi.lookupProductBySkuScoped).mockClear();
+    await renderPosScreenWithShift();
+    await waitFor(() => expect(screen.getByText(/\d+m/)).toBeInTheDocument());
+    await userEvent.click(await waitFor(() => screen.getByText('Nasi Rendang')));
+    await waitFor(() => expect(screen.getByTestId('cart-panel-line-item')).toBeInTheDocument());
+
+    await userEvent.click(screen.getByTestId('cart-line-add-modifier-btn'));
+
+    await waitFor(() =>
+      expect(document.body.textContent ?? '').toMatch(/no modifiers are configured|pos-toast-no-modifiers/i),
+    );
+    // It resolved from state, so it never asked the backend.
+    expect(productsApi.lookupProductBySkuScoped).not.toHaveBeenCalled();
+    expect(screen.queryByTestId('modifier-m1')).toBeNull();
+  });
+
+  it('reports when the line product cannot be resolved at all', async () => {
+    wsState.activeWorkspace = 'restaurant-pos';
+    await renderPosScreenWithShift();
+    await waitFor(() => expect(screen.getByText(/\d+m/)).toBeInTheDocument());
+    await scanItem('ITEM-999', 'BARCODE-999');
+    vi.mocked(productsApi.lookupProductBySkuScoped).mockResolvedValueOnce(null as never);
+
+    await userEvent.click(screen.getByTestId('cart-line-add-modifier-btn'));
+
+    await waitFor(() =>
+      expect(document.body.textContent ?? '').toMatch(/product details could not be loaded/i),
+    );
   });
 
   // ── Barcode lookup FAILURE (last in the suite, on purpose) ───────────
