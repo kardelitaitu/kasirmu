@@ -69,6 +69,9 @@ ROOT_FILE_ALLOWLIST = frozenset({
     "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "deny.toml",
     ".gitignore", ".gitattributes", ".dockerignore", ".editorconfig",
     ".gitleaks.toml", ".trivyignore",
+    # DeepSource reads .deepsource.toml from the repo root by name; the UI/Python
+    # coverage configuration is only valid there (user request, 2026-12-26).
+    ".deepsource.toml",
     ".tarpaulin.toml", ".env.example",
     # .nvmrc is a tool contract in the strictest sense: `nvm use` looks for it BY
     # NAME in the current directory and walks UP, so at the root it is what a
