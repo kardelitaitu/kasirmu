@@ -1,7 +1,7 @@
 {
  "_generated_by": "scripts/dev/generate-docs-index.mjs",
  "_note": "GENERATED — never hand-edit. Regenerate: node scripts/dev/generate-docs-index.mjs",
- "count": 1038,
+ "count": 1039,
  "docs": [
   {
    "path": "docs/README.md",
@@ -6493,7 +6493,7 @@
    "path": "docs/records/README.md",
    "class": "generated",
    "title": "Engineering Records",
-   "lines": 869,
+   "lines": 870,
    "headings": [
     "Engineering Records",
     "Architectural Decision Records (docs/decisions/)",
@@ -16446,6 +16446,36 @@
    ],
    "keywords": "amplop bindings box cabang cargo cashier coder commands desktop envelope files jeda kasir kuota lanjutkan line outlet pause quota refund resume retur v0 v1 v2 v7 zero",
    "audited": "2026-09-29"
+  },
+  {
+   "path": "docs/records/campaigns/testing-coverage-campaign-2026-12-26.md",
+   "class": "records",
+   "title": "Testing lane — the coverage campaign of 2026-12-25/26",
+   "lines": 1746,
+   "headings": [
+    "Testing lane — the coverage campaign of 2026-12-25/26",
+    "2026-12-26 — Testing lane: grader defects, four red pins, UI ratchet, seven floors, and a red HEAD repaired",
+    "Round 4 — ShiftManagementScreen write paths",
+    "Round 7 — PosScreen: sidebar/admin surfaces, then a crash in four listeners",
+    "Round 8 — PosScreen: table release, modifiers, promotions, shortcuts",
+    "Round 9 — the api branch floor, the ui ratchet, and two more screens (2026-12-26, evening)",
+    "Round 9 — RestaurantReceiptsScreen, RetailModals, WarehouseCountFlow",
+    "Round 10 — KdsHamburgerPanel, StockCountDetail, TopologyScreen (goal round 9)",
+    "Sales History: the sort controls never rendered, and seven cases that say so",
+    "Menu editor: the failure arms and the pickers nobody clicks in a demo",
+    "Analytics: the keyboard is a second client of the same handlers",
+    "Round 11 — handler-layer suites and a spinner race (2026-12-26, continued)",
+    "Round 12 — RetailPos cart affordances, then a verified UI floor ratchet",
+    "Round 13 — VendorBillsScreen refusal/failure arms",
+    "Round 14 — purchasing picks up its last handlers, and six red test typings",
+    "Round 15 — PosScreen: choosing a table inside management, and Shift+T",
+    "Round 20 — 2026-12-26 21:4x — KdsTicketCard rendered through its own handler layer",
+    "Round 21 — 2026-12-26 21:4x — TopologyScreen: deep links, the §B gates, the revision-restore seam",
+    "Round 26 — AppShell.tsx: 81.0% → 95.06% statements",
+    "Round 28 — menu editor guards, payments hydration, and 15 red topology tests",
+    "Round 29 — 2026-12-26 — RestaurantReceiptsScreen 90.7% → 99.4%, and the overlay that never ran"
+   ],
+   "keywords": "bindings both button cabang functions lanjutkan lines open outlet pembayaran read refund resume retur specta src suite v8"
   },
   {
    "path": "docs/records/findings/2026-10-23-guide-pairing-one-sided.md",

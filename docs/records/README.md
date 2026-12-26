@@ -771,6 +771,7 @@ same scan that lists the other documentation directories; `README.md` itself is 
 | products | [Benchmark Regression Tracking](benchmarks/regression-tracking.md) | — |
 | general | [MANAGER-2 JOURNAL - POS-SCREEN. LIVE STATE BLOCK (authoritative head, READ FIRST)](campaigns/manager-2-journal-posscreen.md) | — |
 | general | [MANAGER-2 CURRENT-STATE LEDGER (condensed; authoritative head - READ THIS FIRST)](campaigns/manager-2-journal.md) | — |
+| quality | [Testing lane — the coverage campaign of 2026-12-25/26](campaigns/testing-coverage-campaign-2026-12-26.md) | — |
 | general | [The guide hreflang rule accepts a one-sided pair](findings/2026-10-23-guide-pairing-one-sided.md) | — |
 | general | [Seven pinned base-image digests have drifted, unnoticed](findings/2026-10-23-seven-pins-drifted.md) | — |
 | general | [kasirmu-core exceeded its size ceiling, from another lane's committed work](findings/2026-10-24-kasirmu-core-over-size-ceiling.md) | — |
