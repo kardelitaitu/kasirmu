@@ -43,7 +43,7 @@ polling `/health` (see §5). The field that tells you which backend the server i
 (`sqlite` during the cutover window, `postgres` after) is **`db`** — *not* `db_kind`,
 which this page named until 2026-10-11 and which no response carries. The struct
 field is `db` (`apps/cloud-server/src/main.rs:676`, the `uptime_seconds` sibling); the two are easy to conflate
-because the *local variable* that feeds it is called `db_kind` (`:831`), and the
+because the *local variable* that feeds it is called `db_kind` (`:835`), and the
 variable name is not the wire name. `rls_posture` and `db_connected` ride in the
 same response and are the fields to read for isolation and reachability.
 
