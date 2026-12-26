@@ -143,20 +143,31 @@ async fn store_image_atomic_detects_duplicate() {
     cleanup(&dir);
 }
 
-#[test]
-fn process_image_rejects_empty_body() {
-    let (state, dir, _scratch) = temp_image_dir();
-    let claims = crate::auth::ApiTokenClaims {
+/// Signed-in claims for `tenant`, shaped exactly as the auth middleware
+/// produces them (no terminal, no permission list).
+fn claims_for(tenant: &str) -> crate::auth::ApiTokenClaims {
+    crate::auth::ApiTokenClaims {
         sub: "test".into(),
         jti: uuid::Uuid::new_v4().to_string(),
         exp: 9999999999,
         iat: 1000000000,
-        tenant_id: Some("tenant-a".into()),
+        tenant_id: Some(tenant.into()),
         terminal_id: None,
         permissions: None,
-    };
+    }
+}
+
+#[test]
+fn process_image_rejects_empty_body() {
+    let (state, dir, _scratch) = temp_image_dir();
+    let claims = claims_for("tenant-a");
     let rt = tokio::runtime::Runtime::new().unwrap();
-    let outcome = rt.block_on(process_image(&state, &claims, b""));
+    let outcome = rt.block_on(process_image_with_quota(
+        &state,
+        &claims,
+        b"",
+        DEFAULT_IMAGE_QUOTA_BYTES,
+    ));
     assert_eq!(outcome, ImageOutcome::Rejected);
     cleanup(&dir);
 }
@@ -339,14 +350,18 @@ async fn put_image_db_refcount_failure_returns_500_not_400() {
         .await
         .unwrap();
 
-    // O-L07: Must be 500 Internal Server Error, NOT 400 Bad Request
+    // O-L07: Must be 500 Internal Server Error, NOT 400 Bad Request.
+    // Since M8 the FIRST spine statement of an upload is the quota lookup
+    // (`image_ref_exists`), so a missing table is named there; the intent —
+    // a broken spine is an internal failure the client must not retry as a
+    // bad image — is unchanged.
     assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
     let json = body_json(resp).await;
     assert!(
         json["error"]
             .as_str()
             .unwrap()
-            .contains("refcount write failed"),
+            .contains("image spine lookup failed"),
         "error message must describe the internal failure: {json:?}"
     );
     cleanup(&dir);
@@ -987,5 +1002,321 @@ async fn missing_with_no_valid_hashes_is_bad_request() {
         .unwrap();
     assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
     assert_eq!(body_json(resp).await["error"], "no valid hashes");
+    cleanup(&dir);
+}
+
+// ── Per-tenant quota (M8) ────────────────────────────────────────────
+
+/// `OZ_IMAGE_QUOTA_BYTES` mapping: absent/blank → the documented default, a
+/// byte count → itself (including `0`, which refuses everything — fail
+/// closed), and garbage → the default rather than an unbounded cap.
+#[test]
+fn parse_image_quota_defaults_and_overrides() {
+    assert_eq!(parse_image_quota(None), DEFAULT_IMAGE_QUOTA_BYTES);
+    assert_eq!(parse_image_quota(Some("")), DEFAULT_IMAGE_QUOTA_BYTES);
+    assert_eq!(parse_image_quota(Some("   ")), DEFAULT_IMAGE_QUOTA_BYTES);
+    assert_eq!(parse_image_quota(Some("1024")), 1024);
+    assert_eq!(parse_image_quota(Some(" 4096 ")), 4096);
+    assert_eq!(
+        parse_image_quota(Some("0")),
+        0,
+        "0 is a legal cap: refuse every upload"
+    );
+    assert_eq!(
+        parse_image_quota(Some("256MiB")),
+        DEFAULT_IMAGE_QUOTA_BYTES,
+        "an unparseable value must fall back to the default, never to no cap"
+    );
+    assert_eq!(DEFAULT_IMAGE_QUOTA_BYTES, 256 * 1024 * 1024);
+}
+
+/// Over-quota upload: typed `413` naming the cap, and NOTHING stored — no
+/// file, no refcount row, zero counted bytes. The quota is decided before the
+/// first byte is written, which is what makes "unchanged" true rather than
+/// merely likely.
+#[tokio::test]
+async fn over_quota_upload_is_refused_and_stores_nothing() {
+    let (state, dir, _scratch) = temp_image_dir();
+    let claims = claims_for("tenant-a");
+    let img = make_webp_body();
+    let hash = sha256_hex16(&img);
+    let quota = img.len() as u64 - 1; // one byte short of fitting
+
+    let resp = put_image_with_quota(
+        state.clone(),
+        claims.clone(),
+        PutImageQuery::default(),
+        Bytes::from(img.clone()),
+        quota,
+    )
+    .await;
+
+    assert_eq!(resp.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    let json = body_json(resp).await;
+    assert_eq!(json["error"], "tenant image quota exceeded");
+    assert_eq!(json["quota_bytes"], quota);
+    assert_eq!(json["used_bytes"], 0);
+    assert_eq!(json["quota_env"], IMAGE_QUOTA_ENV_VAR);
+
+    assert!(
+        !dir.join(format!("{hash}.webp")).exists(),
+        "a refused upload must not write the file"
+    );
+    let db = state.db.lock().await;
+    let store = kasirmu_core::db::Store::new(&db);
+    assert_eq!(
+        store.image_bytes_used("tenant-a").unwrap(),
+        0,
+        "a refused upload must not be counted"
+    );
+    let rows: i64 = store
+        .conn()
+        .query_row("SELECT COUNT(*) FROM image_refs", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(rows, 0, "a refused upload must not create a refcount row");
+    drop(db);
+    cleanup(&dir);
+}
+
+/// Within quota: stored, fetchable through the backend, and counted at
+/// exactly the image's byte size. The boundary is strict `>`, so
+/// `used + incoming == quota` still passes.
+#[tokio::test]
+async fn within_quota_upload_succeeds_and_is_counted() {
+    let (state, dir, _scratch) = temp_image_dir();
+    let claims = claims_for("tenant-a");
+    let img = make_webp_body();
+    let hash = sha256_hex16(&img);
+
+    let resp = put_image_with_quota(
+        state.clone(),
+        claims.clone(),
+        PutImageQuery::default(),
+        Bytes::from(img.clone()),
+        img.len() as u64,
+    )
+    .await;
+    assert_eq!(
+        resp.status(),
+        StatusCode::CREATED,
+        "exactly at the cap passes"
+    );
+
+    {
+        let db = state.db.lock().await;
+        let store = kasirmu_core::db::Store::new(&db);
+        assert_eq!(
+            store.image_bytes_used("tenant-a").unwrap(),
+            img.len() as i64,
+            "the live image bytes ARE the tenant's charge"
+        );
+        assert!(store.image_ref_exists("tenant-a", &hash).unwrap());
+    }
+    assert!(dir.join(format!("{hash}.webp")).exists());
+
+    // A different image may use the remaining headroom but not exceed it.
+    let mut img2 = img.clone();
+    img2[16] ^= 0x01; // past the WebP header: still a valid body, new hash
+    let quota = img.len() as u64 + img2.len() as u64;
+    let resp = put_image_with_quota(
+        state.clone(),
+        claims.clone(),
+        PutImageQuery::default(),
+        Bytes::from(img2.clone()),
+        quota,
+    )
+    .await;
+    assert_eq!(
+        resp.status(),
+        StatusCode::CREATED,
+        "used + incoming == quota must pass"
+    );
+    let db = state.db.lock().await;
+    let store = kasirmu_core::db::Store::new(&db);
+    assert_eq!(
+        store.image_bytes_used("tenant-a").unwrap(),
+        (img.len() + img2.len()) as i64
+    );
+    drop(db);
+    cleanup(&dir);
+}
+
+/// Re-pushing a hash the tenant already holds must not be charged twice: the
+/// bytes are already in `used`, so with zero headroom the identical re-upload
+/// is still a `duplicate`, not a 413. (Without this, a retrying push
+/// scheduler deadlocks against its own quota.)
+#[tokio::test]
+async fn re_upload_of_a_held_hash_is_not_charged_twice() {
+    let (state, dir, _scratch) = temp_image_dir();
+    let claims = claims_for("tenant-a");
+    let img = make_webp_body();
+
+    let resp = put_image_with_quota(
+        state.clone(),
+        claims.clone(),
+        PutImageQuery::default(),
+        Bytes::from(img.clone()),
+        img.len() as u64,
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::CREATED);
+
+    // No headroom left at all — only the exists-check can let this through.
+    let resp = put_image_with_quota(
+        state.clone(),
+        claims.clone(),
+        PutImageQuery::default(),
+        Bytes::from(img.clone()),
+        img.len() as u64,
+    )
+    .await;
+    assert_eq!(
+        resp.status(),
+        StatusCode::CREATED,
+        "a duplicate push is idempotent even at the cap"
+    );
+
+    let db = state.db.lock().await;
+    let store = kasirmu_core::db::Store::new(&db);
+    assert_eq!(
+        store.image_bytes_used("tenant-a").unwrap(),
+        img.len() as i64,
+        "the duplicate must not double-count"
+    );
+    drop(db);
+    cleanup(&dir);
+}
+
+/// **M8 (Postgres).** End-to-end through the PG arm: upload → counted → fetch
+/// → foreign tenant refused → quota from PG accounting → orphan sweep.
+///
+/// Skipped unless a Postgres is reachable (`OZ_TEST_PG_URL`, default the dev
+/// container on :15432), so the default `cargo test -p kasirmu-api image` run
+/// exercises the SQLite backend only.
+#[cfg_attr(not(feature = "pg-tests"), ignore)]
+#[tokio::test]
+async fn pg_backend_upload_fetch_quota_and_gc() {
+    let url = std::env::var("OZ_TEST_PG_URL")
+        .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
+    let Some((pool, db_name, admin_pool)) =
+        crate::pg::tests::throwaway_test_pool(&url, "oz_img").await
+    else {
+        eprintln!("image PG test skipped: throwaway_test_pool returned None ({url})");
+        #[cfg(not(feature = "pg-tests"))]
+        return;
+        #[cfg(feature = "pg-tests")]
+        panic!("PG test enabled but the resource is unreachable - see the skip message above");
+    };
+
+    // The SQLite half is the deliberately EMPTY fixture a PG deployment boots
+    // with. Every assertion below fails if a handler still reads it.
+    let (mut state, dir, _scratch) = temp_image_dir();
+    state.pg = Some(pool.clone());
+    let claims = claims_for("tenant-pg");
+    let token = test_token(&state, "tenant-pg");
+    let img = make_webp_body();
+    let hash = sha256_hex16(&img);
+
+    let resp = router(state.clone())
+        .oneshot(image_req("PUT", "/api/v1/images", &token, img.clone()))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::CREATED);
+
+    assert_eq!(
+        crate::pg::image_bytes_used(&pool, "tenant-pg")
+            .await
+            .unwrap(),
+        img.len() as i64,
+        "the upload must be counted on the PG spine"
+    );
+    assert!(
+        crate::pg::image_ref_exists(&pool, "tenant-pg", &hash)
+            .await
+            .unwrap()
+    );
+
+    let resp = router(state.clone())
+        .oneshot(image_req(
+            "GET",
+            &format!("/api/v1/images/{hash}"),
+            &token,
+            Vec::new(),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(
+        resp.status(),
+        StatusCode::OK,
+        "a PG deployment must serve an image it stored (the pre-M8 bug 404'd here)"
+    );
+
+    // Tenant scoping is unchanged: the same hash is invisible to another tenant.
+    let other = test_token(&state, "tenant-other");
+    let resp = router(state.clone())
+        .oneshot(image_req(
+            "GET",
+            &format!("/api/v1/images/{hash}"),
+            &other,
+            Vec::new(),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+
+    // Quota is enforced from the PG accounting: the tenant already holds
+    // `img.len()` bytes, so a DIFFERENT image cannot fit under a smaller cap
+    // (re-sending the identical body would be a duplicate, correctly allowed).
+    let mut img2 = img.clone();
+    img2[16] ^= 0x01;
+    let resp = put_image_with_quota(
+        state.clone(),
+        claims.clone(),
+        PutImageQuery::default(),
+        Bytes::from(img2),
+        img.len() as u64 - 1,
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::PAYLOAD_TOO_LARGE);
+
+    // Orphan sweep: retire the tenant's only reference and age it past the
+    // 24-hour grace, exactly what a product-retire leaves behind, then run the
+    // spine half of the GC cycle (the cycle itself is runtime-tested on
+    // SQLite in `image_gc_tests`).
+    let client = pool.get().await.unwrap();
+    client
+        .execute(
+            "UPDATE image_refs SET refcount = 0, updated_at = $2              WHERE tenant_id = $1 AND hash = $3",
+            &[&"tenant-pg", &"2000-01-01T00:00:00.000Z", &hash],
+        )
+        .await
+        .unwrap();
+    let swept = crate::pg::gc_images(&pool, "tenant-pg", 86_400)
+        .await
+        .unwrap();
+    assert_eq!(swept, vec![hash.clone()], "the orphan must be swept");
+    assert!(
+        !crate::pg::image_hash_still_referenced(&pool, &hash)
+            .await
+            .unwrap(),
+        "no tenant references the swept hash any more"
+    );
+    assert_eq!(
+        crate::pg::image_bytes_used(&pool, "tenant-pg")
+            .await
+            .unwrap(),
+        0
+    );
+    assert!(
+        crate::pg::image_ref_tenants(&pool)
+            .await
+            .unwrap()
+            .is_empty(),
+        "the throwaway database has no refs left"
+    );
+
+    drop(client);
+    drop(pool);
+    crate::pg::tests::drop_throwaway_db(&admin_pool, &db_name).await;
     cleanup(&dir);
 }

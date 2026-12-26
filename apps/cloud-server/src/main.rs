@@ -333,6 +333,16 @@ async fn async_main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             // Start the background prune loop (ADR #6 Q4 / P-1 Ledger Retention).
             prune::start_prune_loop(conn.clone());
 
+            // M8: fix the per-tenant image quota ONCE, before the first
+            // request. `OZ_IMAGE_QUOTA_BYTES` (default 256 MiB) is otherwise
+            // resolved lazily on the first upload; doing it here keeps boot
+            // log the authority on the active cap.
+            let image_quota = kasirmu_api::routes::images::init_image_quota_from_env();
+            info!(
+                quota_bytes = image_quota,
+                "per-tenant image upload quota fixed for this process"
+            );
+
             // Start the background image GC loop (spec 0046b §3.4/§3.7) —
             // sweeps orphaned `image_refs` (refcount = 0, 24h grace) and
             // deletes the corresponding files from the image volume.
@@ -430,6 +440,18 @@ async fn async_main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             // ADR #57 §2.4 (Option A): Server-side quota effect detector for
             // products and staff limits on PostgreSQL.
             quota_detector::start_quota_detector_loop_pg(pg_pool.clone(), config.clone());
+
+            // M8: the image spine lives in Postgres on this branch, so both the
+            // upload quota and the GC sweep must read it from THERE. The SQLite
+            // image GC above is not started on this branch (its in-memory
+            // connection is an empty fixture), which is why PG deployments used
+            // to collect nothing.
+            let image_quota = kasirmu_api::routes::images::init_image_quota_from_env();
+            info!(
+                quota_bytes = image_quota,
+                "per-tenant image upload quota fixed for this process"
+            );
+            image_gc::start_image_gc_loop_pg(pg_pool.clone(), kasirmu_api::image_dir_from_env());
 
             let app = build_router(state, rate_limiter, &config, Some(pg_pool.clone()));
             serve(app, config).await?;

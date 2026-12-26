@@ -910,6 +910,294 @@ pub async fn adjust_stock(
     })
 }
 
+// ── Image content spine (spec 0046b §3.4/§3.7) ───────────────────────
+//
+// The POSTGRES arm of the cloud image spine: the refcount rows behind the
+// image routes, the per-tenant byte accounting the upload quota enforces,
+// and the sweep the cloud GC loop drives. They sit beside
+// [`list_missing_hashes`] because that was already this layer's one image
+// query.
+//
+// SCOPE NOTE: `image_refs` is RLS-EXEMPT (`RLS_EXEMPT` in
+// `scripts/db/generate-pg-migration.py`), so there is no
+// `tenant_isolation` policy to catch a forgotten predicate: every
+// tenant-scoped statement below carries `tenant_id = $1` explicitly, and
+// that predicate IS the isolation boundary. The prologue still sets
+// `oz.tenant_id` LOCAL per this module's invariant, so moving the table
+// into the curated RLS list later needs no change here. The two
+// deliberately cross-tenant reads are the GC's own lookups
+// ([`image_ref_tenants`], [`image_hash_still_referenced`]) — see their
+// docs.
+
+/// Increment a tenant's refcount for `hash`, recording `bytes` on first
+/// insert.
+///
+/// Mirrors [`kasirmu_core::db::Store::ref_image`]: `(tenant_id, hash)` is
+/// the identity, so a repeat upload of the same content is ONE row whose
+/// refcount rises. `bytes` is re-stamped from the caller because a
+/// content-addressed hash always describes the same byte length — a repeat
+/// upload can therefore never inflate the tenant's byte total.
+pub async fn ref_image(
+    pool: &Pool,
+    tenant_id: &str,
+    hash: &str,
+    bytes: i64,
+) -> Result<(), PgError> {
+    let mut client = pool
+        .get()
+        .await
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
+    let tx = client
+        .transaction()
+        .await
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
+    tx.execute("SELECT set_config('oz.tenant_id', $1, true)", &[&tenant_id])
+        .await
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
+    let now = now_rfc3339();
+    tx.execute(
+        "INSERT INTO image_refs (tenant_id, hash, refcount, bytes, updated_at)
+         VALUES ($1, $2, 1, $3, $4)
+         ON CONFLICT (tenant_id, hash) DO UPDATE SET
+             refcount = image_refs.refcount + 1,
+             bytes = EXCLUDED.bytes,
+             updated_at = EXCLUDED.updated_at",
+        &[&tenant_id, &hash, &bytes, &now],
+    )
+    .await
+    .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
+    tx.commit()
+        .await
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
+    Ok(())
+}
+
+/// Whether the tenant holds an ACTIVE reference (`refcount > 0`) to `hash`.
+///
+/// The tenancy gate for `GET /api/v1/images/{hash}`: the existence check
+/// runs here, never against the empty local SQLite fixture of a Postgres
+/// deployment (M8).
+pub async fn image_ref_exists(pool: &Pool, tenant_id: &str, hash: &str) -> Result<bool, PgError> {
+    let mut client = pool
+        .get()
+        .await
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
+    let tx = client
+        .transaction()
+        .await
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
+    tx.execute("SELECT set_config('oz.tenant_id', $1, true)", &[&tenant_id])
+        .await
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
+    let row = tx
+        .query_one(
+            "SELECT COUNT(*)::BIGINT FROM image_refs
+             WHERE tenant_id = $1 AND hash = $2 AND refcount > 0",
+            &[&tenant_id, &hash],
+        )
+        .await
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
+    let count: i64 = row
+        .try_get(0)
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
+    tx.commit()
+        .await
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
+    Ok(count > 0)
+}
+
+/// Total LIVE image bytes for the tenant — the same accounting
+/// [`kasirmu_core::db::Store::image_bytes_used`] uses (`SUM(bytes)` over
+/// `refcount > 0`), and therefore the number the upload quota compares
+/// against.
+///
+/// The `::BIGINT` cast is load-bearing: PostgreSQL types `SUM(bigint)` as
+/// `NUMERIC`, which `try_get::<i64>` refuses, so an uncast sum would turn
+/// every quota check into a 500.
+pub async fn image_bytes_used(pool: &Pool, tenant_id: &str) -> Result<i64, PgError> {
+    let mut client = pool
+        .get()
+        .await
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
+    let tx = client
+        .transaction()
+        .await
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
+    tx.execute("SELECT set_config('oz.tenant_id', $1, true)", &[&tenant_id])
+        .await
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
+    let row = tx
+        .query_one(
+            "SELECT COALESCE(SUM(bytes), 0)::BIGINT FROM image_refs
+             WHERE tenant_id = $1 AND refcount > 0",
+            &[&tenant_id],
+        )
+        .await
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
+    let used: i64 = row
+        .try_get(0)
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
+    tx.commit()
+        .await
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
+    Ok(used)
+}
+
+/// Which of `hashes` the tenant references with `refcount > 0` — the
+/// batched, order-preserving form of [`image_ref_exists`].
+///
+/// Same chunking contract as [`list_missing_hashes`]: the list length comes
+/// from the caller (a cold-start pack asks for up to 64 hashes), each value
+/// costs one parameter, and a long list is read in MORE chunks rather than
+/// in an unscoped sweep. ONE transaction, so every chunk reads one snapshot
+/// and a concurrent ref/unref cannot make two hashes of the same pack
+/// disagree.
+pub async fn image_refs_present(
+    pool: &Pool,
+    tenant_id: &str,
+    hashes: &[&str],
+) -> Result<Vec<bool>, PgError> {
+    if hashes.is_empty() {
+        return Ok(vec![]);
+    }
+    let mut client = pool
+        .get()
+        .await
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
+    let tx = client
+        .transaction()
+        .await
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
+    tx.execute("SELECT set_config('oz.tenant_id', $1, true)", &[&tenant_id])
+        .await
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
+    // A pack repeats hashes routinely; chunk count scales with DISTINCT
+    // hashes, not with the raw list length.
+    let distinct: Vec<&str> = {
+        let mut seen = std::collections::HashSet::new();
+        hashes.iter().copied().filter(|h| seen.insert(*h)).collect()
+    };
+    let mut present: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for chunk in distinct.chunks(PG_IN_CHUNK) {
+        let sql = format!(
+            "SELECT hash FROM image_refs WHERE tenant_id = $1 AND hash IN ({}) AND refcount > 0",
+            pg_placeholders(1 + PG_LEAD_PARAMS, chunk.len())
+        );
+        let stmt = tx
+            .prepare(&sql)
+            .await
+            .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
+        let mut params: Vec<&(dyn tokio_postgres::types::ToSql + Sync)> =
+            Vec::with_capacity(chunk.len() + PG_LEAD_PARAMS);
+        params.push(&tenant_id as &(dyn tokio_postgres::types::ToSql + Sync));
+        for c in chunk {
+            // `c: &&str`; the referent (`&str`) is the type that implements
+            // `ToSql`, so push the reference rather than deref it.
+            params.push(c);
+        }
+        let rows = tx
+            .query(&stmt, &params)
+            .await
+            .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
+        present.extend(rows.iter().map(|r| r.get::<_, String>("hash")));
+    }
+    tx.commit()
+        .await
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
+    Ok(hashes.iter().map(|h| present.contains(*h)).collect())
+}
+
+/// Every tenant that still has rows in `image_refs` — the cloud GC's sweep
+/// list.
+///
+/// Deliberately NOT tenant-scoped: the loop exists to visit every tenant, and
+/// `image_refs` is RLS-exempt, so there is no policy to open per tenant. It
+/// returns tenant ids only — no path, hash or byte count crosses tenants.
+pub async fn image_ref_tenants(pool: &Pool) -> Result<Vec<String>, PgError> {
+    let client = pool
+        .get()
+        .await
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
+    let rows = client
+        .query(
+            "SELECT DISTINCT tenant_id FROM image_refs ORDER BY tenant_id",
+            &[],
+        )
+        .await
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
+    Ok(rows.iter().map(|r| r.get::<_, String>(0)).collect())
+}
+
+/// Sweep one tenant's rows where `refcount = 0` and `updated_at` is older
+/// than `grace_secs`, returning the deleted hashes so the caller can remove
+/// the files.
+///
+/// The cutoff is computed in Rust in the SAME RFC 3339-millisecond form the
+/// column is written in (by this module and by the schema DEFAULT), so the
+/// comparison is a plain string compare on a lexicographically ordered
+/// format — no timestamp parsing, no timezone handling on the server.
+/// Negative grace sweeps every zero-refcount row, matching the SQLite path.
+pub async fn gc_images(
+    pool: &Pool,
+    tenant_id: &str,
+    grace_secs: i64,
+) -> Result<Vec<String>, PgError> {
+    let mut client = pool
+        .get()
+        .await
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
+    let tx = client
+        .transaction()
+        .await
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
+    tx.execute("SELECT set_config('oz.tenant_id', $1, true)", &[&tenant_id])
+        .await
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
+    let cutoff = (chrono::Utc::now() - chrono::Duration::seconds(grace_secs))
+        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    let rows = tx
+        .query(
+            "DELETE FROM image_refs
+             WHERE tenant_id = $1 AND refcount = 0 AND updated_at <= $2
+             RETURNING hash",
+            &[&tenant_id, &cutoff],
+        )
+        .await
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
+    tx.commit()
+        .await
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
+    Ok(rows.iter().map(|r| r.get::<_, String>("hash")).collect())
+}
+
+/// Whether ANY tenant still holds an active reference to `hash`.
+///
+/// **IMG-01.** Image files are content-addressed in ONE shared directory
+/// while the refcounts are PER TENANT: two tenants that upload the same
+/// bytes get one file and two rows. The GC sweeps one tenant at a time, so
+/// before it deletes a file it asks this question — the row it just removed
+/// was its own, so any `refcount > 0` row left belongs to somebody else.
+///
+/// Deliberately NOT tenant-scoped, and it reports a single bit: whether the
+/// file is still needed, never which tenant needs it.
+pub async fn image_hash_still_referenced(pool: &Pool, hash: &str) -> Result<bool, PgError> {
+    let client = pool
+        .get()
+        .await
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
+    let row = client
+        .query_one(
+            "SELECT COUNT(*)::BIGINT FROM image_refs WHERE hash = $1 AND refcount > 0",
+            &[&hash],
+        )
+        .await
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
+    let count: i64 = row
+        .try_get(0)
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
+    Ok(count > 0)
+}
+
 #[cfg(test)]
 #[path = "products_tests.rs"]
 mod tests;
