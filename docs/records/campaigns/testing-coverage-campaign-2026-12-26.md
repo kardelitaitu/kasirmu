@@ -2247,3 +2247,51 @@ run:
 
 Lesson recorded: a coverage ranking is only valid for the tree it was produced on; a list older
 than a day of parallel landings sends a round after work that is already done.
+
+## Round 40 — StockTransfersScreen 85.0% -> 98.2%, and the five guards that stay (2026-12-27)
+
+Target taken from round 39's fresh ranking: `ui/src/features/stock-transfers/StockTransfersScreen.tsx`,
+42 uncovered statements. New suite `ui/src/__tests__/stockTransfersEdgeFlows.test.tsx` (414 lines,
+17 cases) against the five suites that mount the screen.
+
+| | Before | After |
+|---|---|---|
+| statements | 238 / 280 (85.00%) | **275 / 280 (98.21%)** |
+| functions | — | **70 / 70** |
+
+### What the cases prove
+
+* **No session is not a blank screen.** The audit read is skipped outright rather than issued
+  unscoped, and the create — the one write on this screen with no confirm step — never reaches IPC.
+* **A synchronous throw in the list read is reported.** `listStockTransfers(...)` runs OUTSIDE
+  `settleRead`'s promise wrapper, so a throw escapes `Promise.all` and lands in `load`'s own catch —
+  the one arm a rejected promise never reaches.
+* **A superseded detail rejection is dropped.** The late failure must not raise a banner over a
+  detail that answered, nor clear the spinner of the read still in flight.
+* **The receive validations are the boundary, not the backend.** A fractional quantity and a
+  quantity over the outstanding count are refused before any write, and the over-count message
+  names the SKU and what is left (`SKU-003: only 8 left to receive`).
+* **A refused receipt is reported inside the modal that asked for it** — the screen banner sits
+  behind the overlay, so it used to look like nothing happened.
+* **Cancel closes the detail it cancelled, reverse confirms first and reports its own refusal**, and
+  the audit card's number is a second door into the detail besides the table row.
+* **The create form wires terminals, notes, catalogue autofill and row removal into one payload**, and
+  the three refusals (fractional quantity, no lines, refused write) leave the form open with its ref
+  released — the button is usable again, not latched.
+* **An undateable value never reads as a warning**: a null or unparseable `sent_at` produces no
+  overdue badge, and a null `created_at` prints an em dash rather than `Invalid Date`.
+
+### The five statements that stay uncovered, and why
+
+`:266`, `:277`, `:295`, `:311`, `:376` are entry guards on handlers bound only inside markup that
+requires the very state they test (`openSend` sits in a detail-gated dialog, `openReceiveModal`
+beside it, `handleReceive` under `receiveTransferId !== null`, `handleReverseConfirm` under the open
+confirm dialog, and `:311` skips a line id that `detail.lines` always contains). They are defence
+against a future caller, not reachable paths today; recorded here so a later round does not burn
+an attempt on them.
+
+Harness notes worth keeping: this screen renders the detail overlay and a modal opened from it as
+TWO `role="dialog"` nodes (address the last one), the detail's danger button is localised to
+`Cancel` even though the JSX fallback reads "Cancel Transfer", the audit panel's copy lives in
+`inventory.ftl` (a suite that loads only `stock-transfers.ftl` sees the raw message id), and every
+row query must be preceded by a `waitFor` on the table — `getByText` is synchronous.
