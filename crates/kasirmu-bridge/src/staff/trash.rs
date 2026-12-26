@@ -2,10 +2,12 @@
 //!
 //! All five commands are owner-gated and operate on the global identity DB.
 //!
-//! Invariant: the 90-day retention window has NO scheduler. Each trash read
-//! runs its own purge sweep before it lists, so a window closes the next time
-//! anyone looks - and a row past its deadline can never be read or restored as
-//! if it still had time left. Both clocks read `TRASH_RETENTION_DAYS` in core.
+//! Invariant: the 90-day retention window closes on schedule, not on
+//! inspection. The shells' retention daemon runs
+//! `Store::purge_expired_trash` on startup and then hourly; each trash read
+//! ALSO re-runs its own half before it lists (idempotent), so a row past its
+//! deadline can never be read or restored as if it still had time left even
+//! between daemon ticks. Both clocks read `TRASH_RETENTION_DAYS` in core.
 
 use kasirmu_core::db::Store;
 use kasirmu_core::db::audit_security::{
@@ -22,11 +24,6 @@ use super::{
     RoleDto, StaffMemberDto, invalidate_user_sessions_except, require_permission_for_user,
     role_dto, to_staff_dto,
 };
-
-// The 90-day retention window has no scheduler. Each trash read runs its own
-// purge sweep before it lists, so a window closes the next time anyone looks —
-// and a row past its deadline can never be read or restored as if it still had
-// time left. Both clocks read `TRASH_RETENTION_DAYS` in core.
 
 /// Move a staff member to the trash (the soft delete, 90-day window).
 ///
@@ -148,9 +145,9 @@ pub async fn list_staff_trash_scoped(
     let db = ctx.lock_global().await;
     let store = Store::new(&db);
     require_permission_for_user(&store, &session.user_id, permissions::STAFF_DELETE)?;
-    // The retention sweep rides the read: opening the trash is what closes the
-    // windows that have expired, so a stale row is never listed as restorable
-    // after its deadline.
+    // The daemon sweep closes expired windows on schedule; re-running this
+    // half before listing (idempotent) means a stale row is never listed as
+    // restorable after its deadline, even between daemon ticks.
     store.purge_expired_users()?;
     // Same three reads as the roster, and the same rule: a trash entry that
     // cannot be read is an error, not a name with a blank profile.

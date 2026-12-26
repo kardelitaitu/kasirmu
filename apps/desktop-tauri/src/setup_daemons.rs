@@ -1,6 +1,7 @@
 //! Long-lived background daemons for the desktop shell: prune, image push,
 //! email scheduler, session cleanup, KDS health, memo expiry, topology
-//! retention, audit retention/hash-chain and the PG sync daemon.
+//! retention, audit retention/hash-chain, staff/role trash purge and the
+//! PG sync daemon.
 //!
 //! Extracted from `run()`'s setup closure (2026-12-10, SC-3). Invariant: each
 //! daemon takes a clone of the state it needs and runs detached — nothing here
@@ -363,6 +364,41 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
                             "audit retention sweep failed"
                         ),
                     }
+                }
+            }
+        });
+    }
+
+    // ── Staff/role trash purge daemon (90-day erasure) ─────────
+    // Closes the trash retention window on schedule: expired staff are
+    // anonymised and expired custom roles deleted whether or not anyone
+    // ever opens a trash list (the list doors keep their own idempotent
+    // sweep between ticks). Staff and roles live in the GLOBAL identity
+    // DB, so this is the only handle it needs. Hourly with an immediate
+    // first tick — startup sweep, then a long-running shell crosses a
+    // deadline within the hour, mirroring the audit-chain daemon below.
+    // Best-effort: a failed sweep only logs and retries next tick; it
+    // must never brick boot.
+    {
+        let db = app.state::<AppState>().db.clone();
+        platform_startup::spawn_daemon("trash purge sweep", async move {
+            let mut interval = tokio::time::interval(std::time::Duration::from_secs(3600));
+            // First tick fires immediately: startup sweep, then hourly.
+            loop {
+                interval.tick().await;
+                let conn = db.lock().await;
+                let store = kasirmu_core::db::Store::new(&conn);
+                match store.purge_expired_trash() {
+                    Ok(counts) if counts.users > 0 || counts.roles > 0 => tracing::info!(
+                        users = counts.users,
+                        roles = counts.roles,
+                        "trash purge sweep: erased expired staff/role trash entries"
+                    ),
+                    Ok(_) => {}
+                    Err(e) => tracing::warn!(
+                        error = %e,
+                        "trash purge sweep failed (retries next tick)"
+                    ),
                 }
             }
         });

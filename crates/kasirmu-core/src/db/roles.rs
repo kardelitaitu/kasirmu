@@ -741,9 +741,9 @@ impl Store<'_> {
     /// `TRASH_RETENTION_DAYS`, the same strict-before comparison — so a role is
     /// restorable precisely when the sweep has not yet claimed it. Without the
     /// predicate the window held only as a side effect of the purge having
-    /// run: the sweep rides the trash read, so a list taken inside the window
-    /// and a restore clicked after it would resurrect a row the window had
-    /// closed. See [`Store::restore_user`](crate::db::staff) for the same
+    /// run: between the last daemon sweep (or a list taken inside the window)
+    /// and a restore clicked after it, the row would resurrect past a window
+    /// that had closed. See [`Store::restore_user`](crate::db::staff) for the same
     /// reasoning on the staff half.
     ///
     /// # Errors

@@ -1006,10 +1006,11 @@ fn update_user_tx_veto_allows_headroom_deactivation_and_unarmed_updates() {
 
 #[test]
 fn restore_refuses_a_member_whose_window_has_closed() {
-    // The retention sweep rides the trash READS, so between a list taken
-    // inside the window and a Restore clicked after the deadline nothing has
-    // purged anything. The deadline has to be a predicate on the restore
-    // itself, not a side effect of a list having run first.
+    // The retention sweep runs on a daemon tick and on trash reads, so
+    // between the last sweep (or a list taken inside the window) and a
+    // Restore clicked after the deadline nothing has purged anything. The
+    // deadline has to be a predicate on the restore itself, not a side
+    // effect of a sweep having run first.
     let conn = fresh();
     seed_users(&conn);
     deactivate(&conn, "user-3");
@@ -1204,6 +1205,77 @@ fn purge_anonymises_only_past_the_window() {
     // A tombstone is spent: not restorable, not listed.
     assert!(store(&conn).restore_user("user-3").is_err());
     assert!(store(&conn).list_trashed_users().unwrap().is_empty());
+}
+
+/// The scheduled sweep's whole point: expired staff AND roles are erased
+/// without anyone opening a trash list first. The list doors keep their
+/// own idempotent sweep; this pins the daemon-facing entry point both
+/// shells call on startup and then hourly.
+#[test]
+fn trash_purge_sweep_erases_expired_staff_and_roles_without_a_trash_list() {
+    let conn = fresh();
+    seed_users(&conn);
+    // Expired half: one member, one authored role, both backdated below.
+    deactivate(&conn, "user-3");
+    store(&conn).soft_delete_user("user-3").unwrap();
+    // In-window controls: trashed now, so the sweep must leave both alone.
+    deactivate(&conn, "user-1");
+    store(&conn).soft_delete_user("user-1").unwrap();
+    conn.execute_batch(
+        "INSERT INTO roles (id, name, description, permissions, created_at, updated_at) VALUES
+            ('role-night-manager', 'Night Manager', 'Overnight lead', '[]',
+             '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z'),
+            ('role-weekend', 'Weekend', 'Weekend cover', '[]',
+             '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z');",
+    )
+    .unwrap();
+    store(&conn).soft_delete_role("role-night-manager").unwrap();
+    store(&conn).soft_delete_role("role-weekend").unwrap();
+
+    let old = (chrono::Utc::now() - chrono::Duration::days(TRASH_RETENTION_DAYS + 1))
+        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    conn.execute(
+        "UPDATE users SET deleted_at = ?1 WHERE id = 'user-3'",
+        params![old],
+    )
+    .unwrap();
+    conn.execute(
+        "UPDATE roles SET deleted_at = ?1 WHERE id = 'role-night-manager'",
+        params![old],
+    )
+    .unwrap();
+
+    // No list_trashed_* call before this: the sweep alone closes the windows.
+    let counts = store(&conn).purge_expired_trash().unwrap();
+    assert_eq!(
+        counts,
+        TrashPurgeCounts { users: 1, roles: 1 },
+        "one expired member anonymised and one expired role deleted"
+    );
+    let (display_name, purged): (String, Option<String>) = conn
+        .query_row(
+            "SELECT display_name, purged_at FROM users WHERE id = 'user-3'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(display_name, "Deleted staff");
+    assert!(purged.is_some());
+    assert!(
+        store(&conn)
+            .get_role("role-night-manager")
+            .unwrap()
+            .is_none(),
+        "the expired role row is really deleted"
+    );
+    // In-window entries survive, still restorable.
+    assert_eq!(store(&conn).list_trashed_users().unwrap().len(), 1);
+    assert_eq!(store(&conn).list_trashed_roles().unwrap().len(), 1);
+    // Idempotent: the list doors and the next daemon tick may re-run it.
+    assert_eq!(
+        store(&conn).purge_expired_trash().unwrap(),
+        TrashPurgeCounts::default()
+    );
 }
 
 // ── Username normalization ────────────────────────────────────
