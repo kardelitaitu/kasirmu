@@ -618,6 +618,148 @@ async fn create_session_allows_real_owner() {
     assert_eq!(app.sessions().read().unwrap().len(), 1);
 }
 
+// ── Session scope derivation (Wave5 IPC residuals) ──────────────────
+//
+// type_key and terminal_id arrive as caller arguments, but neither is
+// the caller's to choose: type_key is a property of the workspace
+// instance row (claiming an entitled type for an unentitled instance
+// walked straight past the ADR #5 tier gate), and terminal_id is the
+// device identity the shell resolved, optionally pinned to a store /
+// instance by the terminal binding. Mismatched claims must refuse.
+
+fn owner_session_args(instance_id: &str, type_key: &str, terminal_id: &str) -> CreateSessionArgs {
+    CreateSessionArgs {
+        user_id: "user-owner".into(),
+        role_id: "role-owner".into(),
+        store_id: "default".into(),
+        instance_id: instance_id.into(),
+        type_key: type_key.into(),
+        terminal_id: terminal_id.into(),
+        picker_ticket: test_picker_ticket("user-owner"),
+        org_id: None,
+    }
+}
+
+#[tokio::test]
+async fn create_session_refuses_a_forged_type_key_for_an_unentitled_instance() {
+    // The instance row says kds (Free tier: not entitled); the caller
+    // claims store-pos. Before derivation, the tier gate judged the
+    // CLAIM and minted a kds session on a Free tenant.
+    let conn = crate::testing::temp_conn();
+    seed_owner(&conn);
+    let app = test_app(conn);
+
+    let result = create_session(
+        &app.ctx(),
+        &owner_session_args("default-kds", "store-pos", "terminal-1"),
+    )
+    .await;
+    assert!(
+        matches!(result, Err(BridgeError::Invalid(_))),
+        "a type_key that disagrees with the instance row must not mint, got {result:?}"
+    );
+    assert_eq!(app.sessions().read().unwrap().len(), 0);
+}
+
+#[tokio::test]
+async fn create_session_refuses_a_mismatched_type_key_on_an_entitled_instance() {
+    let conn = crate::testing::temp_conn();
+    seed_owner(&conn);
+    let app = test_app(conn);
+
+    let result = create_session(
+        &app.ctx(),
+        &owner_session_args("default-restaurant-pos", "admin", "terminal-1"),
+    )
+    .await;
+    assert!(
+        matches!(result, Err(BridgeError::Invalid(_))),
+        "the session type must come from the instance row, not the caller, got {result:?}"
+    );
+    assert_eq!(app.sessions().read().unwrap().len(), 0);
+}
+
+#[tokio::test]
+async fn create_session_refuses_a_terminal_bound_to_another_instance() {
+    // The claimed device is a registered terminal pinned by its binding
+    // to the store-pos instance; opening a restaurant-pos session under
+    // that identity is a forged terminal claim.
+    let conn = crate::testing::temp_conn();
+    seed_owner(&conn);
+    conn.execute(
+        "INSERT INTO terminals (id, name, device_id, bound_location_id, bound_instance_id, binding_signature)
+         VALUES ('term-bound', 'Bound', 'dev-bound', 'default', 'default-store-pos', 'sig')",
+        [],
+    )
+    .unwrap();
+    let app = test_app(conn);
+
+    let result = create_session(
+        &app.ctx(),
+        &owner_session_args("default-restaurant-pos", "restaurant-pos", "dev-bound"),
+    )
+    .await;
+    assert!(
+        matches!(result, Err(BridgeError::Invalid(_))),
+        "a terminal bound elsewhere must not mint here, got {result:?}"
+    );
+    assert_eq!(app.sessions().read().unwrap().len(), 0);
+}
+
+#[tokio::test]
+async fn create_session_refuses_a_terminal_the_shell_did_not_resolve() {
+    // The shell resolved this device's identity into the bridge context
+    // (mobile get_device_id cache / desktop multi-terminal registration);
+    // a caller naming a different terminal is forging the attribution
+    // every sale and audit row will carry.
+    let conn = crate::testing::temp_conn();
+    seed_owner(&conn);
+    let app = test_app(conn).with_terminal_id("device-real");
+
+    let result = create_session(
+        &app.ctx(),
+        &owner_session_args("default-restaurant-pos", "restaurant-pos", "device-forged"),
+    )
+    .await;
+    assert!(
+        matches!(result, Err(BridgeError::Invalid(_))),
+        "a terminal_id the shell did not resolve must not mint, got {result:?}"
+    );
+    assert_eq!(app.sessions().read().unwrap().len(), 0);
+}
+
+#[tokio::test]
+async fn create_session_derives_type_and_canonical_terminal_from_the_rows() {
+    // Claiming the DEVICE id of a registered, correctly bound terminal
+    // mints a session carrying the terminal ROW id and the instance
+    // row's type_key — the derived values, not the caller's spellings.
+    let conn = crate::testing::temp_conn();
+    seed_owner(&conn);
+    conn.execute(
+        "INSERT INTO terminals (id, name, device_id, bound_location_id, bound_instance_id, binding_signature)
+         VALUES ('term-registered', 'Registered', 'dev-registered', 'default', 'default-restaurant-pos', 'sig')",
+        [],
+    )
+    .unwrap();
+    let app = test_app(conn);
+
+    let settled = create_session(
+        &app.ctx(),
+        &owner_session_args("default-restaurant-pos", "restaurant-pos", "dev-registered"),
+    )
+    .await;
+    if !seeded_row_loads() {
+        assert_refused_by_the_seeded_row(&app, settled, "free").await;
+        return;
+    }
+    let result = settled.unwrap();
+    assert_eq!(result.context.type_key, "restaurant-pos");
+    assert_eq!(
+        result.context.terminal_id, "term-registered",
+        "the session must carry the terminal row id, not the claimed device id"
+    );
+}
+
 #[tokio::test]
 async fn create_session_denies_tier_disallowed_workspace_type() {
     // ADR #5: the tenant subscription gates which workspace types a

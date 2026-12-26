@@ -133,9 +133,12 @@ pub struct CreateSessionArgs {
     pub store_id: String,
     /// The resolved workspace instance ID.
     pub instance_id: String,
-    /// The workspace type key (derived from the instance).
+    /// The workspace type key — a CLAIM, validated against the instance
+    /// row; the session carries the row's value, never this one.
     pub type_key: String,
-    /// The terminal/device ID.
+    /// The terminal/device ID — a CLAIM, validated against the identity
+    /// the shell resolved and the terminal's binding; the session
+    /// carries the registered terminal row id when one resolves.
     pub terminal_id: String,
     /// HMAC-signed picker ticket from `staff_login`/`bootstrap_owner`.
     /// Used to authenticate the caller's identity before minting a session.
@@ -830,8 +833,26 @@ pub async fn create_session(
     };
 
     // Server-side authorization: verify the user has a valid role assignment
-    // for the requested workspace instance (ADR #4 / ADR #7).
-    {
+    // for the requested workspace instance (ADR #4 / ADR #7), then DERIVE
+    // the session scope the caller does not get to choose:
+    //
+    // - `type_key` is a property of the instance row. Judging the caller's
+    //   claim instead let an unentitled instance (kds on Free) mint by
+    //   claiming an entitled type — the ADR #5 gate below must judge the
+    //   row, and a claim that disagrees with the row is refused outright
+    //   rather than silently corrected, so a confused client fails loudly
+    //   instead of opening a workspace it did not ask for.
+    // - `terminal_id` is the device identity the SHELL resolved
+    //   (`ctx.terminal_id`: the mobile get_device_id cache, the desktop
+    //   multi-terminal registration), optionally pinned to a store /
+    //   instance by the terminal binding. A claim naming a different
+    //   terminal than the shell resolved, or a registered terminal bound
+    //   to another store/instance, is refused. An unregistered, unbound
+    //   claim stands as the device identity (the desktop hostname path —
+    //   no row exists to derive from), and a registered claim resolves
+    //   to the terminal ROW id the session then carries.
+    let shell_terminal_id = ctx.terminal_id().await;
+    let (derived_type_key, derived_terminal_id) = {
         let db = ctx.lock_global().await;
         let store = Store::new(&db);
         if !store.verify_instance_access(
@@ -850,7 +871,99 @@ pub async fn create_session(
                 "User does not have access to this workspace instance".into(),
             ));
         }
-    }
+
+        let instance_type: Option<String> = db
+            .query_row(
+                "SELECT type_key FROM workspace_instances
+                 WHERE id = ?1 AND location_id = ?2 AND status = 'active'",
+                rusqlite::params![args.instance_id, args.store_id],
+                |row| row.get(0),
+            )
+            .map(Some)
+            .or_else(|e| match e {
+                rusqlite::Error::QueryReturnedNoRows => Ok(None),
+                other => Err(other),
+            })
+            .map_err(kasirmu_core::CoreError::from)?;
+        let Some(derived_type_key) = instance_type else {
+            // verify_instance_access already required an active instance
+            // in this store on every path that returns true; a missing
+            // row here means the two reads disagree, so fail closed with
+            // the same uniform denial.
+            return Err(BridgeError::Invalid(
+                "User does not have access to this workspace instance".into(),
+            ));
+        };
+        if derived_type_key != args.type_key {
+            tracing::warn!(
+                user_id = %args.user_id,
+                instance_id = %args.instance_id,
+                claimed_type_key = %args.type_key,
+                instance_type_key = %derived_type_key,
+                "session creation denied — type_key does not match the instance row"
+            );
+            return Err(BridgeError::Invalid(
+                "Workspace type does not match the workspace instance".into(),
+            ));
+        }
+
+        let resolved_terminal = store.resolve_terminal_row_id("default", &args.terminal_id)?;
+        if let Some(row_id) = resolved_terminal.as_deref() {
+            if let Some(bound_store) = store.get_terminal_bound_location(row_id)?
+                && bound_store != args.store_id
+            {
+                tracing::warn!(
+                    user_id = %args.user_id,
+                    terminal_id = %row_id,
+                    bound_store_id = %bound_store,
+                    store_id = %args.store_id,
+                    "session creation denied — terminal is bound to another store"
+                );
+                return Err(BridgeError::Invalid(
+                    "Terminal is bound to another workspace".into(),
+                ));
+            }
+            if let Some((bound_store, bound_instance, _signature)) =
+                store.get_terminal_binding(row_id)?
+                && (bound_store != args.store_id || bound_instance != args.instance_id)
+            {
+                tracing::warn!(
+                    user_id = %args.user_id,
+                    terminal_id = %row_id,
+                    bound_store_id = %bound_store,
+                    bound_instance_id = %bound_instance,
+                    instance_id = %args.instance_id,
+                    "session creation denied — terminal is bound to another instance"
+                );
+                return Err(BridgeError::Invalid(
+                    "Terminal is bound to another workspace".into(),
+                ));
+            }
+        }
+        if let Some(shell_terminal) = shell_terminal_id.as_deref() {
+            // The claim may spell the shell identity directly (mobile:
+            // the device id) or resolve to it (desktop: the hostname
+            // resolves to the registered row the shell cached). Anything
+            // else names a terminal this device is not.
+            let shell_row = store.resolve_terminal_row_id("default", shell_terminal)?;
+            let claim_matches_shell = args.terminal_id == shell_terminal
+                || resolved_terminal.as_deref() == Some(shell_terminal)
+                || (resolved_terminal.is_some() && resolved_terminal == shell_row);
+            if !claim_matches_shell {
+                tracing::warn!(
+                    user_id = %args.user_id,
+                    claimed_terminal_id = %args.terminal_id,
+                    shell_terminal_id = %shell_terminal,
+                    "session creation denied — terminal_id is not this device"
+                );
+                return Err(BridgeError::Invalid(
+                    "Terminal does not match this device".into(),
+                ));
+            }
+        }
+        let derived_terminal_id = resolved_terminal.unwrap_or_else(|| args.terminal_id.clone());
+        (derived_type_key, derived_terminal_id)
+    };
 
     // Uphold the authorization invariant before the session exists: scoped
     // commands authorize the session user in the STORE DB, and the desktop can
@@ -946,7 +1059,7 @@ pub async fn create_session(
         match platform_core::database::starter_tax_rates::ensure_starter_tax_rates_in_store(
             &global,
             &store_guard,
-            &args.terminal_id,
+            &derived_terminal_id,
         ) {
             Ok(0) => {}
             Ok(n) => tracing::info!(
@@ -1011,7 +1124,7 @@ pub async fn create_session(
         match platform_core::database::starter_location::ensure_primary_location_in_store(
             &global,
             &store_guard,
-            &args.terminal_id,
+            &derived_terminal_id,
         ) {
             Ok(false) => {}
             Ok(true) => tracing::info!(
@@ -1044,15 +1157,15 @@ pub async fn create_session(
         sub.verify_signature()?;
         sub
     };
-    if !sub.allows_workspace_type(&args.type_key) {
+    if !sub.allows_workspace_type(&derived_type_key) {
         tracing::warn!(
             user_id = %args.user_id,
-            type_key = %args.type_key,
+            type_key = %derived_type_key,
             "session creation denied — workspace type not entitled by tenant subscription"
         );
         return Err(BridgeError::Invalid(format!(
             "Workspace type '{}' is not entitled by the tenant subscription",
-            args.type_key
+            derived_type_key
         )));
     }
 
@@ -1147,7 +1260,7 @@ pub async fn create_session(
     if sub.lifecycle_state() == kasirmu_core::subscription::SubscriptionLifecycleState::Revoked {
         tracing::warn!(
             user_id = %args.user_id,
-            terminal_id = %args.terminal_id,
+            terminal_id = %derived_terminal_id,
             "session creation denied — this tenant has been revoked by an administrator"
         );
         return Err(BridgeError::Invalid(
@@ -1160,8 +1273,8 @@ pub async fn create_session(
     // The verdict is the *cached* server answer (written by
     // `license::check_license_status`), so this is a local read and cannot
     // block on the network — §2.7 forbids a network call that could brick a
-    // register. `args.terminal_id` is already resolved by the caller, so no
-    // new plumbing is needed.
+    // register. The terminal identity was derived and validated above,
+    // so no new plumbing is needed.
     //
     // Fail-open by construction: an absent or unparseable value reads as
     // "not revoked", because a missing cache must never lock a till (§2.4).
@@ -1173,7 +1286,7 @@ pub async fn create_session(
         if revoked {
             tracing::warn!(
                 user_id = %args.user_id,
-                terminal_id = %args.terminal_id,
+                terminal_id = %derived_terminal_id,
                 "session creation denied — this device has been revoked by an administrator"
             );
             return Err(BridgeError::Invalid(
@@ -1186,10 +1299,10 @@ pub async fn create_session(
         ctx,
         &args.user_id,
         &args.role_id,
-        &args.terminal_id,
+        &derived_terminal_id,
         &args.store_id,
         &args.instance_id,
-        &args.type_key,
+        &derived_type_key,
         now_ts,
     )?;
 
@@ -1210,8 +1323,8 @@ pub async fn create_session(
             role_id: args.role_id.clone(),
             store_id: args.store_id.clone(),
             instance_id: args.instance_id.clone(),
-            type_key: args.type_key.clone(),
-            terminal_id: args.terminal_id.clone(),
+            type_key: derived_type_key,
+            terminal_id: derived_terminal_id,
             org_label,
         },
     })
