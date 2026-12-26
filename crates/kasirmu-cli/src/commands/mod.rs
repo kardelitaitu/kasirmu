@@ -708,7 +708,15 @@ pub fn run() -> std::result::Result<(), CliError> {
             input,
             password,
             dry_run,
-        } => run_import_kasirpkg(&conn, &input, &password, dry_run).map(|_| ()),
+            allow_owner_import,
+        } => run_import_kasirpkg_with_owner_flag(
+            &conn,
+            &input,
+            &password,
+            dry_run,
+            allow_owner_import,
+        )
+        .map(|_| ()),
         Command::SeedDemo(args) => run_seed_demo(&conn, &args),
         Command::CredentialDeltas(args) => run_credential_deltas(&conn, &args),
         Command::StockVariance(args) => run_stock_variance(&conn, &args),

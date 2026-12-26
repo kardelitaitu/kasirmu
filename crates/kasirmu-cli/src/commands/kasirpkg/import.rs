@@ -142,12 +142,62 @@ fn package_summary_json(
     })
 }
 
+/// Refuse a package that would mint an Owner (see
+/// [`run_import_kasirpkg_with_owner_flag`]). Owner-equivalent means the
+/// resolved role grants the global wildcard. A row naming an existing
+/// account already holding that exact role changes nothing and passes.
+fn require_no_owner_mint(conn: &Connection, users: &Option<Vec<serde_json::Value>>) -> Result<()> {
+    let Some(users) = users else { return Ok(()) };
+    let store = Store::new(conn);
+    for val in users {
+        let (Some(id), Some(role_id)) = (
+            val.get("id").and_then(serde_json::Value::as_str),
+            val.get("role_id").and_then(serde_json::Value::as_str),
+        ) else {
+            continue;
+        };
+        let resolved = store.resolve_import_role(role_id)?;
+        let owner_equivalent = store.get_role(&resolved.role_id)?.map_or(false, |role| {
+            role.permission_keys().iter().any(|grant| grant == "*")
+        });
+        if !owner_equivalent {
+            continue;
+        }
+        let unchanged = store
+            .get_user(id)?
+            .map_or(false, |existing| existing.role_id == resolved.role_id);
+        if !unchanged {
+            anyhow::bail!(
+                "the import package would create or promote user '{id}' into the owner-equivalent role '{}'; re-run with --allow-owner-import if an Owner authorised this. Nothing was imported.",
+                resolved.role_id
+            );
+        }
+    }
+    Ok(())
+}
+
 /// Import data from an encrypted .kasirpkg file.
 pub(crate) fn run_import_kasirpkg(
     conn: &Connection,
     input: &str,
     password: &str,
     dry_run: bool,
+) -> Result<ImportSummary> {
+    run_import_kasirpkg_with_owner_flag(conn, input, password, dry_run, false)
+}
+
+/// IMPORT-NEW-OWNER-01 (CLI twin of the bridge gate): the CLI has no
+/// caller identity, so a package may not silently create a new
+/// owner-equivalent account or move an existing account into one.
+/// That needs the operator's explicit `--allow-owner-import`; an
+/// unchanged Owner re-import stays a routine restore. New accounts
+/// still land inactive with no credential either way.
+pub(crate) fn run_import_kasirpkg_with_owner_flag(
+    conn: &Connection,
+    input: &str,
+    password: &str,
+    dry_run: bool,
+    allow_owner_import: bool,
 ) -> Result<ImportSummary> {
     use kasirmu_core::kasirpkg::import_kasirpkg;
 
@@ -195,6 +245,9 @@ pub(crate) fn run_import_kasirpkg(
     if !dry_run {
         require_migrated_store(conn)?;
         require_import_roles_resolvable(conn, &payload.users)?;
+        if !allow_owner_import {
+            require_no_owner_mint(conn, &payload.users)?;
+        }
     }
 
     if dry_run {

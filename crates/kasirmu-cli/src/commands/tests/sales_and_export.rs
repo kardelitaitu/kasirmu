@@ -22,6 +22,7 @@ fn import_dry_run_still_opens_an_existing_unmigrated_file() {
             .into_owned(),
         password: "pw".into(),
         dry_run: true,
+        allow_owner_import: false,
     };
     super::open_for_command(&command, path.to_str().unwrap())
         .expect("import --dry-run must still open an existing file; the schema guard is for non-dry-run import");

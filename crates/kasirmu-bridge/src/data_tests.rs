@@ -4423,3 +4423,96 @@ async fn queue_pre_update_without_a_backup_refuses_and_writes_nothing() {
         "a refused queue must leave no request for the next boot"
     );
 }
+
+#[tokio::test]
+async fn import_data_refuses_a_manager_creating_a_new_owner() {
+    use crate::testing::TestBridge;
+    let bridge = TestBridge::new();
+    let token = seed_import_session(&bridge, "user-manager", "manager", "role-manager").await;
+    let (_dir, path) = users_package(
+        "kasirmu-bridge-import-new-owner-manager",
+        vec![package_user("user-planted", "planted", "role-owner")],
+    );
+    let ctx = bridge.ctx();
+    let err = super::import_data(
+        &ctx,
+        &token,
+        ImportDataArgs {
+            file_path: path.to_string_lossy().into_owned(),
+            password: "pw".into(),
+        },
+    )
+    .await
+    .expect_err("a manager must not plant an inactive Owner via import");
+    assert!(
+        matches!(err, BridgeError::PermissionDenied(_)),
+        "got: {err}"
+    );
+    let conn = ctx.db.lock().await;
+    let count: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM users WHERE id='user-planted'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(count, 0, "refused import creates no user row");
+}
+
+#[tokio::test]
+async fn import_preview_refuses_a_manager_creating_a_new_owner() {
+    use crate::testing::TestBridge;
+    let bridge = TestBridge::new();
+    let token = seed_import_session(&bridge, "user-manager", "manager", "role-manager").await;
+    let (_dir, path) = users_package(
+        "kasirmu-bridge-import-new-owner-preview",
+        vec![package_user("user-planted", "planted", "role-owner")],
+    );
+    let ctx = bridge.ctx();
+    let err = super::import_preview(
+        &ctx,
+        &token,
+        ImportPreviewArgs {
+            file_path: path.to_string_lossy().into_owned(),
+            password: "pw".into(),
+        },
+    )
+    .await
+    .expect_err("preview must predict the new-Owner refusal");
+    assert!(
+        matches!(err, BridgeError::PermissionDenied(_)),
+        "got: {err}"
+    );
+}
+
+#[tokio::test]
+async fn import_data_lets_an_owner_create_a_new_owner_inactive() {
+    use crate::testing::TestBridge;
+    let bridge = TestBridge::new();
+    let token = seed_import_session(&bridge, "user-owner", "owner", "role-owner").await;
+    let (_dir, path) = users_package(
+        "kasirmu-bridge-import-new-owner-owner",
+        vec![package_user("user-second-owner", "second", "role-owner")],
+    );
+    let ctx = bridge.ctx();
+    super::import_data(
+        &ctx,
+        &token,
+        ImportDataArgs {
+            file_path: path.to_string_lossy().into_owned(),
+            password: "pw".into(),
+        },
+    )
+    .await
+    .expect("an Owner may import a new Owner");
+    let conn = ctx.db.lock().await;
+    let (active, pin): (i64, String) = conn
+        .query_row(
+            "SELECT is_active, pin_hash FROM users WHERE id='user-second-owner'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(active, 0, "imported Owner lands inactive");
+    assert_eq!(pin, "", "imported Owner has no usable credential");
+}

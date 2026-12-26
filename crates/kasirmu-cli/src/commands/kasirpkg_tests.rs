@@ -2602,3 +2602,66 @@ fn kasirpkg_import_counts_a_skipped_existing_sale_as_skipped_not_written() {
         .unwrap();
     assert_eq!(sales, 1, "a re-import must not duplicate the sale");
 }
+
+#[test]
+fn kasirpkg_import_refuses_new_owner_without_explicit_flag() {
+    // IMPORT-NEW-OWNER-01 CLI twin: no caller identity, so creating an
+    // owner-equivalent account requires explicit operator acknowledgement.
+    let conn = kasirmu_core::migrations::fresh_db();
+    Store::new(&conn).seed_default_roles().unwrap();
+    let mut user = kasirmu_core::User::new("planted", "", "Planted", "role-owner");
+    user.id = "user-planted".into();
+    user.is_active = true;
+    let payload = KasirpkgPayload {
+        categories: Vec::new(),
+        products: Vec::new(),
+        sales: None,
+        customers: None,
+        users: Some(vec![serde_json::to_value(&user).unwrap()]),
+        settings: None,
+    };
+    let (path, _dir) = package_for(&payload);
+    let err = run_import_kasirpkg(&conn, path.to_str().unwrap(), PWD, false)
+        .expect_err("CLI import must not silently create an Owner");
+    assert!(
+        err.to_string().contains("--allow-owner-import"),
+        "got: {err}"
+    );
+    let count: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM users WHERE id='user-planted'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(count, 0);
+}
+
+#[test]
+fn kasirpkg_import_with_flag_creates_owner_inactive() {
+    let conn = kasirmu_core::migrations::fresh_db();
+    Store::new(&conn).seed_default_roles().unwrap();
+    let mut user = kasirmu_core::User::new("planted", "", "Planted", "role-owner");
+    user.id = "user-planted".into();
+    user.is_active = true;
+    let payload = KasirpkgPayload {
+        categories: Vec::new(),
+        products: Vec::new(),
+        sales: None,
+        customers: None,
+        users: Some(vec![serde_json::to_value(&user).unwrap()]),
+        settings: None,
+    };
+    let (path, _dir) = package_for(&payload);
+    run_import_kasirpkg_with_owner_flag(&conn, path.to_str().unwrap(), PWD, false, true)
+        .expect("explicit flag allows Owner import");
+    let (active, pin): (i64, String) = conn
+        .query_row(
+            "SELECT is_active, pin_hash FROM users WHERE id='user-planted'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(active, 0);
+    assert_eq!(pin, "");
+}

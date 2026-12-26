@@ -168,6 +168,10 @@ pub enum Command {
         /// Dry-run mode: show what would be imported without writing.
         #[arg(long)]
         dry_run: bool,
+        /// Explicitly allow the package to create a new Owner account or
+        /// move an existing account into an owner-equivalent role.
+        #[arg(long)]
+        allow_owner_import: bool,
     },
     /// Seed demo data for analytics and report development.
     SeedDemo(SeedDemoArgs),

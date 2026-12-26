@@ -679,6 +679,8 @@ fn check_imported_product_money(
 /// way `authorize_with` resolves them: assignment first, `users.role_id`
 /// for a legacy account with no assignment row.
 struct ImportRoleAuthority {
+    /// Whether the importer is an active Owner (assignment-first).
+    is_owner: bool,
     /// Whether the importer held `staff:manage_roles` at snapshot time,
     /// through the same registry-aware gate every command uses — a corrupt
     /// assignment denies here exactly as it denies there.
@@ -707,7 +709,9 @@ fn import_role_authority(
         // a row deleted under the import; fail closed with no grants.
         None => Vec::new(),
     };
+    let is_owner = store.is_active_owner(importer_user_id).unwrap_or(false);
     Ok(ImportRoleAuthority {
+        is_owner,
         can_manage_roles,
         grants,
     })
@@ -734,8 +738,8 @@ fn import_grant_covers(importer_grants: &[String], target_grant: &str) -> bool {
 /// Refuse a package row that would change an EXISTING account's role past
 /// the importer's authority (IMPORT-ROLE-ESCALATION-01).
 ///
-/// Three rows pass untouched: a new account (it lands inactive and
-/// PIN-less, so the package grants nobody a login), and an existing
+/// Rows passing untouched: a new non-owner account (inactive, PIN-less;
+/// a new owner-equivalent account needs an Owner importer), and an existing
 /// account whose displayed role and assignment already name the resolved
 /// role (a routine re-import/restore changes no authority, whoever runs
 /// it). Every other existing-account row is a role change and needs both
@@ -749,6 +753,21 @@ fn check_import_role_change(
     resolved_role_id: &str,
 ) -> Result<(), BridgeError> {
     let Some(existing) = store.get_user(user_id)? else {
+        // IMPORT-NEW-OWNER-01: a new account lands inactive and PIN-less,
+        // but an Owner-role row is a planted privilege: whoever later
+        // activates it and sets a PIN mints a full Owner the importer had
+        // no authority to create. Only an Owner importer may create an
+        // owner-equivalent (global-wildcard) account, in any state.
+        if !authority.is_owner {
+            let owner_equivalent = store.get_role(resolved_role_id)?.map_or(false, |role| {
+                role.permission_keys().iter().any(|grant| grant == "*")
+            });
+            if owner_equivalent {
+                return Err(BridgeError::PermissionDenied(format!(
+                    "import would create new user {user_id} with the owner-equivalent role {resolved_role_id}; only an Owner may import a new Owner account"
+                )));
+            }
+        }
         return Ok(());
     };
     let assigned_role = store

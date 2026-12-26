@@ -217,10 +217,12 @@ fn cli_parse_import() {
             input,
             password,
             dry_run,
+            allow_owner_import,
         }) => {
             assert_eq!(input, "data.kasirpkg");
             assert_eq!(password, "secret123");
             assert!(dry_run);
+            assert!(!allow_owner_import);
         }
         _ => panic!("expected Import"),
     }
