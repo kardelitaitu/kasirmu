@@ -154,7 +154,7 @@ initialised store (`be3dec251`, +19 lines above them).)
 - `require_rekey_database` refuses a database path it would have to create
   at `crates/kasirmu-cli/src/commands/rekey.rs:798`.
 - The keychain line prints `NOT DURABLE` right after `LONG_HELP`
-  at `crates/kasirmu-cli/src/commands/rekey.rs:840-849`.
+  at `crates/kasirmu-cli/src/commands/rekey.rs:854-863`.
 - `credential-deltas` says `LEDGER ONLY` at `crates/kasirmu-cli/src/commands/credential_deltas.rs:107`
 and `NOTHING DELETED` at `crates/kasirmu-cli/src/commands/credential_deltas.rs:598`.
 
