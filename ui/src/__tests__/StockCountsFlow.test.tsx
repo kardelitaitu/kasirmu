@@ -1,5 +1,5 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 
 // Mock all child components.
 vi.mock('@/features/inventory/StockCountsScreen', () => ({
@@ -68,4 +68,80 @@ describe('StockCountsFlow', () => {
     // For now, verify the form renders initially.
     expect(screen.getByTestId('stock-count-form')).toBeInTheDocument();
   });
+
+  // ── Below: the callbacks and the hash listener the cases above never called.
+  //
+  // The suite's existing routing cases only assert which child RENDERS; none of
+  // them click, so every navigation callback was dark. These drive the mocked
+  // children's own buttons, which is the only way the flow's state machine and
+  // its hash clearing are observable.
+
+  it('routes to the detail view when the hash changes while mounted', async () => {
+    render(<StockCountsFlow />);
+    expect(screen.getByTestId('stock-counts-screen')).toBeInTheDocument();
+
+    window.location.hash = '#stock-count-sc-live';
+    act(() => { window.dispatchEvent(new HashChangeEvent('hashchange')); });
+
+    expect(screen.getByText('Detail: sc-live')).toBeInTheDocument();
+  });
+
+  it('routes to the form when the hash changes to #stock-count-new', () => {
+    window.location.hash = '#stock-count-sc-first';
+    render(<StockCountsFlow />);
+    expect(screen.getByTestId('stock-count-detail')).toBeInTheDocument();
+
+    window.location.hash = '#stock-count-new';
+    act(() => { window.dispatchEvent(new HashChangeEvent('hashchange')); });
+
+    expect(screen.getByTestId('stock-count-form')).toBeInTheDocument();
+  });
+
+  it('returns to the list and clears the hash after a count is created', async () => {
+    window.location.hash = '#stock-count-new';
+    render(<StockCountsFlow />);
+
+    fireEvent.click(screen.getByText('Created'));
+
+    // Clearing location.hash queues a hashchange; the flow re-reads the hash
+    // in that listener, so the list only renders once jsdom delivers it.
+    await waitFor(() => expect(screen.getByTestId('stock-counts-screen')).toBeInTheDocument());
+    expect(window.location.hash).toBe('');
+  });
+
+  it('returns to the list and clears the hash when the form is cancelled', async () => {
+    window.location.hash = '#stock-count-new';
+    render(<StockCountsFlow />);
+
+    fireEvent.click(screen.getByText('Cancel Form'));
+
+    await waitFor(() => expect(screen.getByTestId('stock-counts-screen')).toBeInTheDocument());
+    expect(window.location.hash).toBe('');
+  });
+
+  it('returns to the list and clears the hash from the detail view', async () => {
+    window.location.hash = '#stock-count-sc-back';
+    render(<StockCountsFlow />);
+    expect(screen.getByText('Detail: sc-back')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByText('Back'));
+
+    await waitFor(() => expect(screen.getByTestId('stock-counts-screen')).toBeInTheDocument());
+    expect(window.location.hash).toBe('');
+  });
+
+  it('routes #stock-count-history to the DETAIL view, not history', () => {
+    // PINNED DEFECT, not an aspiration: the detail matcher
+    // /^#stock-count-(.+)$/ is tested before the history check, so 'history'
+    // is captured as a count id. StockCountHistory is therefore DEAD CODE —
+    // no hash and no reachable local state renders it (the 'history' view
+    // state is never set). This case fails the day somebody fixes ordering,
+    // and that failure is the prompt to delete this pin and the dead branch.
+    window.location.hash = '#stock-count-history';
+    render(<StockCountsFlow />);
+
+    expect(screen.getByText('Detail: history')).toBeInTheDocument();
+    expect(screen.queryByTestId('stock-count-history')).toBeNull();
+  });
+
 });
