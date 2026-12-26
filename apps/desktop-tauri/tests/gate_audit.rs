@@ -483,9 +483,10 @@ static PINNED_TABLET: &[(&str, usize, &[&str])] = &[
     // sync 11) — the same arrangement as currencies/fiscal below.
     ("auth", 0, &[]),
     ("avatars", 0, &[]),
-    ("branding", 0, &[]),
-    // ADR #36/#37/#38 opener browser plugin: no permission-gated commands.
-    ("browser", 0, &[]),
+    // 0 -> 4: tablet branding doors gate on settings keys in-module.
+    ("branding", 4, &["SETTINGS_EDIT", "SETTINGS_READ"]),
+    // 0 -> 1: open_product_images_scoped gates PRODUCTS_READ (BR-S4).
+    ("browser", 1, &["PRODUCTS_READ"]),
     ("bundles", 0, &[]),
     // 2026-09-29: re-measured. The tablet categories module carries 3 gate calls
     // (:141 PRODUCTS_CREATE, :192 PRODUCTS_UPDATE, :240 PRODUCTS_DELETE) — the
@@ -493,10 +494,16 @@ static PINNED_TABLET: &[(&str, usize, &[&str])] = &[
     // PRODUCTS_READ is deliberately NOT a key here: the only occurrence is the
     // prose at :266, which the census skips (it cuts comments before collecting),
     // so adding it would pin a name no gate call carries.
+    // 3 -> 4: a PRODUCTS_READ gate call joined the write doors.
     (
         "categories",
-        3,
-        &["PRODUCTS_CREATE", "PRODUCTS_DELETE", "PRODUCTS_UPDATE"],
+        4,
+        &[
+            "PRODUCTS_CREATE",
+            "PRODUCTS_DELETE",
+            "PRODUCTS_READ",
+            "PRODUCTS_UPDATE",
+        ],
     ),
     // Tablet: the four rows below went to ZERO calls on 2026-12-23 because the
     // bodies moved to the bridge (8bfdd80de features and promotions, 9f2940ddb
@@ -566,7 +573,8 @@ static PINNED_TABLET: &[(&str, usize, &[&str])] = &[
     ("loyalty", 0, &[]),
     ("memo", 0, &[]),
     // 3 -> 4 by the same fd4a0ff6e as the desktop row: the module is parity-shared.
-    ("offline", 4, &["SYNC_MANAGE"]),
+    // 4 -> 6: two more SYNC_MANAGE gate calls in the tablet module.
+    ("offline", 6, &["SYNC_MANAGE"]),
     ("picker_ticket", 0, &[]),
     // 17 -> 22: aggregated with pos/ submodules in tablet commands.
     // 22 -> 20 in 636935f4f "refactor(pos): retire uncalled
@@ -584,8 +592,9 @@ static PINNED_TABLET: &[(&str, usize, &[&str])] = &[
         // 8 -> 9 on 2026-12-24: `adjust_stock_scoped` grew the INVENTORY_ADJUST
         // gate it never had (MOBILE-ADJUST-STOCK-SKIPS-PERMISSION-01), so the
         // count and the constant list both move.
+        // 9 -> 15: six more gate calls, same key set.
         "products",
-        9,
+        15,
         &[
             "INVENTORY_ADJUST",
             "PRODUCTS_CREATE",
@@ -659,7 +668,8 @@ static PINNED_TABLET: &[(&str, usize, &[&str])] = &[
     // 2026-09-29: re-measured. The tablet tax module carries 8 gate calls
     // (:96,:346,:372,:446 SETTINGS_READ and :141,:230,:314,:412 SETTINGS_EDIT);
     // the count was pinned at 1, which matched neither the reads nor the writes.
-    ("tax", 8, &["SETTINGS_EDIT", "SETTINGS_READ"]),
+    // 8 -> 9: one more settings gate call in the tablet module.
+    ("tax", 9, &["SETTINGS_EDIT", "SETTINGS_READ"]),
     // No `testing` row: testing.rs was renamed to testing_tests.rs
     // (cfg(test)-only vocabulary for the tablet fixtures), and the census
     // skips every `*_tests` stem — a pin row for it would name a module

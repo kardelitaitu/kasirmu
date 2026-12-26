@@ -528,12 +528,28 @@ fn fn_sources(dir: &Path, want: &BTreeSet<String>) -> BTreeMap<String, Vec<Strin
             while j < chars.len() && chars[j] != '(' && chars[j] != '<' {
                 j += 1;
             }
+            // A generic fn (`fn door_with<F>(...)`) puts its parameter
+            // list after the type parameters; skipping the definition
+            // read the key-rotation doors as ungated debt although
+            // their `_with` helpers enforce security:manage.
+            if j < chars.len() && chars[j] == '<' {
+                match scan(&chars, j, '<', '>') {
+                    Some(close) => j = close + 1,
+                    None => {
+                        i += 1;
+                        continue;
+                    }
+                }
+                while j < chars.len() && chars[j] == ' ' {
+                    j += 1;
+                }
+            }
             if j >= chars.len() || chars[j] != '(' {
                 i += 1;
                 continue;
             }
             let name: String = chars[i + 2..j].iter().collect();
-            let name = name.trim().to_string();
+            let name = name.split('<').next().unwrap_or("").trim().to_string();
             if want.contains(&name)
                 && let Some((sig, body)) = grab(&chars, j)
             {
@@ -730,12 +746,26 @@ fn all_fn_sources(src: &str) -> Vec<(String, String)> {
         while j < chars.len() && chars[j] != '(' && chars[j] != '<' {
             j += 1;
         }
+        // Generic definitions: see fn_sources — the parameter list
+        // follows the type parameters.
+        if j < chars.len() && chars[j] == '<' {
+            match scan(&chars, j, '<', '>') {
+                Some(close) => j = close + 1,
+                None => {
+                    i += 1;
+                    continue;
+                }
+            }
+            while j < chars.len() && chars[j] == ' ' {
+                j += 1;
+            }
+        }
         if j >= chars.len() || chars[j] != '(' {
             i += 1;
             continue;
         }
         let name: String = chars[i + 2..j].iter().collect();
-        let name = name.trim().to_string();
+        let name = name.split('<').next().unwrap_or("").trim().to_string();
         if !name.is_empty()
             && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
             && let Some((sig, body)) = grab(&chars, j)
@@ -1071,6 +1101,23 @@ fn classifier_follows_directory_modules_aliases_and_helper_gates() {
         "kasirmu_bridge::avatars::set_avatar_scoped(&ctx, &session_token, args).await",
         &index
     ));
+}
+
+#[test]
+fn scanner_indexes_generic_helper_definitions() {
+    // The key-rotation shape: the gate lives in a generic `_with`
+    // helper. A scanner that stops at `<` never indexes it and the
+    // door reads as ungated debt.
+    let src = "pub async fn rotate_scoped(ctx: &Ctx, session_token: &str) -> R { \
+               rotate_scoped_with(ctx, session_token, door()).await } \
+               async fn rotate_scoped_with<F>(ctx: &Ctx, session_token: &str, door: F) -> R \
+               where F: Future { ctx.require_session_permission(&s, permissions::SECURITY_MANAGE) }";
+    let fns = all_fn_sources(src);
+    let helper = fns
+        .iter()
+        .find(|(name, _)| name == "rotate_scoped_with")
+        .expect("generic helper must be indexed");
+    assert!(names_permission(&helper.1));
 }
 
 fn run_sweep() -> &'static Sweep {
