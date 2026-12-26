@@ -2427,3 +2427,81 @@ reservation re-read; `:554` skips an edit whose row vanished from the list; the 
 tail (`:1136-2032`) is one-statement failure and guard arms in the transfer, seat and
 assign handlers that the sibling suite already reaches from the happy side only.
 
+---
+
+## Round 43 — RetailPosScreen: the resize frame, the stored-width clamp, and a catalogue that never arrives
+
+**Commit:** 5d429d1c9 (test(retail): drive the resize frame, the viewport clamp and the
+catalogue failure) — one file, +132 lines, four cases appended to
+ui/src/__tests__/retailPosQuickReturnFlows.test.tsx.
+
+**Measured over the six retail mounting suites** (RetailPosAttributes, RetailPosScreen,
+RetailPosScreenCheckout, RetailPosScreenCustomerSearch, RetailPosScreenInteractions,
+retailPosQuickReturnFlows), report /tmp/retcov4:
+
+| metric | before | after |
+|---|---|---|
+| statements | 1046 / 1203 (86.95%) | **1062 / 1203 (88.27%)** |
+| functions | 213 / 268 | 218 / 268 |
+| branches | 499 / 658 | 506 / 658 |
+| lines | — | 845 / 896 (94.30%) |
+
+176 tests green (172 before). Typecheck: the file contributes no error (the tree carries
+26 pre-existing production errors owned by the React 19 / TS 6 migration lane). ESLint
+exit 0 on the file.
+
+### The four arms and why each one matters
+
+1. **The drag coalescer** (RetailPosScreen.tsx:349-359). PERF-04 replaced a setState per
+   pointer move with one frame per burst. The early return at :354 is what makes that
+   true, and the frame body at :355-357 is what makes the drag paint at all — a drag
+   that coalesces but never applies its last position is a lost gesture.
+2. **The unmount cancel** (:365). A drag that outlives the screen would otherwise call
+   setState on an unmounted tree. The cleanup cancels the pending frame and then calls
+   stopResize(), which cancels the same id again — the case asserts the id rather than a
+   call count, because the double cancel is the code as written.
+3. **The viewport clamp** (:372-375). The panel width is persisted to localStorage and
+   re-read on mount, so a viewport that shrinks (a tablet rotation) must re-clamp the
+   STORED value or the next mount reopens the cart wider than the window.
+4. **The catalogue failure and its retry** (:576-581, :595). DATA-01: a failed load
+   leaves the grid EMPTY rather than half-filled, and the banner retry is the only door
+   back. The case asserts the empty grid (no Indomie row) as well as the banner, then
+   drives the retry to a rendered catalogue and an absent banner.
+5. **The refused category write** (:739-740). ADR #36: the category must not be adopted
+   locally when the server refused it, or products get filed under a category that does
+   not exist. The case pins that no chip appears and the modal closes.
+
+### Harness facts that cost a run each
+
+* The frame coalescer is only observable if the frames are HELD: the case spies on
+  window.requestAnimationFrame, collects the callbacks, and asserts that a second move
+  in the same burst schedules nothing. A real frame would collapse the two observations
+  into one, which is why the existing drag case could stay green over the early return.
+* window.innerWidth is not writable in jsdom; the clamp case defines it with
+  Object.defineProperty and restores the original getter in a finally block.
+* The catalogue is fetched through src/utils/catalog-cache.ts, whose cache and inflight
+  maps are MODULE-LEVEL and keyed by token. A previous case in the same file has already
+  cached the fixtures, so a one-shot rejection is never reached without calling
+  invalidateCatalog() first.
+* The dev build answers isDemoMode() true, so the failed-load banner uses the demo copy
+  (retail-load-error, "...Showing demo data.") and not the unavailable variant the
+  catch also handles. Assert the prefix, not the full sentence.
+* The category modal's submit button renders retail-edit-save, which is "Save Changes"
+  — the component's JSX fallback says "Save Category", and the FTL value wins whenever
+  a suite loads sales.ftl.
+
+### Ceilings recorded for this screen
+
+The remaining uncovered clusters (137, 194, 205, 215, 229, 313, 392, 455, 475, 512, 553,
+882, 927, 954, 985, 1007, 1023-1026, 1042-1045, 1091, 1097, 1131, 1190, 1202, 1242,
+1273-1279, 1294, 1371, 1446, 1463, 1484-1506, 1545, 1557, 1592-1594, 1621, 1635, 1664,
+1784, 1802, 1806, 1886, 1896, 1900, 1924, 1939, 2014-2018, 2024, 2043, 2056-2062, 2090,
+2109-2112, 2127, 2136, 2145, 2255, 2318-2320, 2361, 2377-2385, 2397-2398, 2431,
+2440-2493) are, in the main, the Escape-ladder arm bodies (each overlay is an aria-modal
+dialog whose own focus trap closes first, so the ladder's arms are unreachable while a
+dialog is up) and the RetailModals prop arrows whose five onClose props have zero
+readers — a cleanup candidate, recorded in round 36, not coverage to chase.
+
+**Next by mass after this round:** TableManagementScreen (112 uncovered at last
+measurement, though round 42 took it to 92.92%), PosScreen (88), PaymentModal (65),
+RestaurantMenu (41).
