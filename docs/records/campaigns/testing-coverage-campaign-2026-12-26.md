@@ -6376,3 +6376,69 @@ The 34 per-area floors were re-based on the same pair: measurement minus 2, floo
 `python3.12 scripts/verify/verify-ui-coverage-floors.py` against coverage/ui/coverage-summary.json seeded from run A: exit 0, self-test included, "ui-coverage-floors: OK (every metric at or above its floor; 34 area(s) graded)". The narrowest margins after the act are features/tables branches (79.70 against 77.6) and features/terminals branches (80.12 against 78.1).
 
 Committed as 240e48210 (2 files changed in the stat view: the manifest; +41/-35 lines of text surgery - the compacted arrays are edited in place, never reflowed by a json.dump round trip).
+
+## Round 114 - AppearanceSettings: 112/128 -> 126/128 statements, and the Rust gate attempted
+
+Target: ui/src/features/settings/AppearanceSettings.tsx (551 lines, 128 statements), chosen from a fresh ranking of the round-113 full-run report (/tmp/cov113a/coverage-final.json) where it was the weakest percentage in the features/settings band at 87.5%.
+
+### The Rust blocker, first
+
+Before touching another screen, the standing gap was attacked directly: the coverage-floors gate has never been gradeable because a workspace coverage-probe.json has never existed. The prerequisites were checked (cargo-llvm-cov 0.9.4, cargo-nextest 0.9.152, the oz-pg-test-15432 container up, no uncommitted Rust sources, HEAD clean on crates/ and apps/) and the CI job was reproduced verbatim in a background job:
+
+    cargo llvm-cov clean --profraw-only
+    OZ_TEST_PG_URL=postgres://postgres:postgres@localhost:15432/postgres cargo llvm-cov nextest --workspace --all-features --exclude kasirmu-app --exclude kasirmu-mobile --json --output-path coverage-probe.json
+
+The run is 15,115 tests and takes tens of minutes; it was still running when the UI work below was finished, so the gate grading belongs to the next round.
+
+### Measurement
+
+Own-suite basis - the union of every suite that mounts the panel - before and after:
+
+| Metric | Before | After | Floor |
+|---|---|---|---|
+| Statements | 112/128 (87.5%) | 126/128 (98.4%) | 93.3 |
+| Functions | 17/22 | 22/22 (100%) | 93.1 |
+| Branches | 54/67 (80.6%) | 63/67 (94.0%) | 85.6 |
+
+Reports /tmp/app1 (before), /tmp/app5 (after). 85 tests across the three suites (the sibling AppearanceSettings.test.tsx, SettingsPage.test.tsx which mounts the embedded panel, and the new file).
+
+### What was dark, and why
+
+The sibling suite pins the panel render and the colour save. Four regions had never executed:
+
+1. normaliseHex (AppearanceSettings.tsx:33-39) - the empty-input null return, the three-digit shorthand doubling, the longer-than-six truncation and the shorter-than-six padEnd. Only a six-digit value was ever typed.
+2. The hex field context menu (:83) - the field spreads a memoised cmInput whose onContextMenu opens the shared text menu, and nothing had ever fired a contextmenu on it.
+3. The logo gate (:167-175) - the tablet toast and the no-session return. The suite never stubbed isTabletShell and always had a token, so both guards were unreachable by construction.
+4. Every EMBEDDED colour write (:137) and the reset path (:226-227, :247) plus the native picker and zoom onChange arrows (:270, :384).
+
+### Cases (13)
+
+New file ui/src/__tests__/appearanceSettingsEdgeFlows.test.tsx, committed as dcc08c5a3 (create mode, 293 lines):
+
+- shorthand #abc -> picker #aabbcc, and deriveAccentPalette is called with the EXPANDED value (a colour applied from the shorthand must be the same colour the palette derives).
+- a single digit a -> #aa0000: the doubling happens BEFORE the padding, so the digit is not left as a dim leading nibble.
+- #abcdef00 -> #abcdef (truncate, not reject).
+- !!! -> the picker keeps #147efb and deriveAccentPalette is never called: null means the operator typed something unparseable, and treating that as black would repaint the storefront on a typo.
+- a contextmenu on the hex field opens .ctx-menu with at least one menuitem.
+- tablet + Choose Logo -> one info toast carrying the desktop-only copy, and pickLogoFileScoped is never called (the tablet shell registers no picker at all).
+- empty session token + Choose Logo -> silence, no picker call: the scoped picker enforces SETTINGS_EDIT, so the guard has to sit here or the dialog opens and the write fails.
+- embedded colour reset -> onColourChange(empty) and clearAccentPalette(), never local state.
+- a full reset -> the three sequential writes setBrandPrimaryColour / setBrandStoreName / setBrandLogoPath all carry the empty string, clearAccentPalette and refreshBrandSettings run, and the success toast is appearance-reset-all-success.
+- a refused reset -> the error toast is appearance-reset-all-failed and the backend text (db is locked) never reaches the UI (ERR-05).
+- the native colour picker -> deriveAccentPalette + applyAccentPalette for the picked value.
+- the zoom dropdown -> clicking the trigger and the 125% option calls setZoomLevel(125).
+- the reset dialog Cancel -> no write at all and the dialog unmounts.
+
+### Ceilings (2 statements)
+
+AppearanceSettings.tsx:226-227 is handleConfirmReset embedded arm. It cannot run: the only control that opens the reset dialog is rendered inside {!embedded && (...)} at :516, and the one embedded host (SettingsPage) renders no reset of its own. The suite carries that reasoning as a comment where the case would have been.
+
+### Three harness facts, each paid for with a failing run
+
+- The reset-all button does not exist in embedded mode, so the first draft of two reset cases failed with Unable to fire a click event - please provide a DOM element. That failure IS the ceiling proof above.
+- SettingsSelect puts the id prop on its HIDDEN native select (for label association), not on the trigger; clicking #interface-zoom toggles nothing. The custom control is .ssel-trigger, and the options render in a portal with role=option.
+- jsdom has no Element.prototype.scrollIntoView, and SettingsSelect calls it whenever activeIndex changes; opening the dropdown threw an uncaught TypeError until the suite stubbed it in beforeEach.
+
+### Verification
+
+13/13 in the new file, 85/85 with its two siblings, UI typecheck at the standing 26 production errors (the COUNT is the gate), ESLint exit 0 on the new file. Nothing pushed.

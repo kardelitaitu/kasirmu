@@ -16451,7 +16451,7 @@
    "path": "docs/records/campaigns/testing-coverage-campaign-2026-12-26.md",
    "class": "records",
    "title": "Testing lane — the coverage campaign of 2026-12-25/26",
-   "lines": 6379,
+   "lines": 6445,
    "headings": [
     "Testing lane — the coverage campaign of 2026-12-25/26",
     "2026-12-26 — Testing lane: grader defects, four red pins, UI ratchet, seven floors, and a red HEAD repaired",
@@ -16556,7 +16556,8 @@
     "Round 110 - the KDS device badge and the memo banner's flip-zoom (2026-12-27)",
     "Round 111 - the completed KDS pane's load loop (2026-12-27)",
     "Round 112 - the modifier modal's seeds, fade and batched cap (2026-12-27)",
-    "Round 113 - the UI floor ratchet, paid at last (2026-12-27)"
+    "Round 113 - the UI floor ratchet, paid at last (2026-12-27)",
+    "Round 114 - AppearanceSettings: 112/128 -> 126/128 statements, and the Rust gate attempted"
    ],
    "keywords": "bindings both cabang case cashier error file harga jeda karyawan kasir kuota lanjutkan lines lokasi opname outlet pause pelanggan pembayaran printing quota refund resume retur row run sinkronisasi specta src stok struk toko v1 v8"
   },
