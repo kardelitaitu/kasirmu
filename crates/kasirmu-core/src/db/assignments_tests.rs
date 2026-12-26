@@ -1896,3 +1896,153 @@ fn assignment_covers_assignment_walks_the_location_axis() {
         "a caller bound to one location must not cover a target bound to another"
     );
 }
+
+// ── list_assignments_map: the display projection must name corrupt rows ──
+
+/// The bridge staff list renders from `list_assignments_map_with_corrupt`:
+/// a row it cannot read must be REPORTED as unreadable, never omitted
+/// silently (which renders as the widest scope) and never widened to
+/// all/all. Each corrupt column shape is refused the same way, while the
+/// readable rows keep their exact dimensions, sorted.
+#[test]
+fn list_assignments_map_reports_every_unreadable_row_and_keeps_the_readable_ones() {
+    let conn = migrations::fresh_db();
+    seed_user(&conn);
+    conn.execute_batch(
+        "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at) VALUES
+             ('u2', 'u2', 'h', 'U2', 'role-staff', 1, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z'),
+             ('u3', 'u3', 'h', 'U3', 'role-staff', 1, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z'),
+             ('u4', 'u4', 'h', 'U4', 'role-staff', 1, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z'),
+             ('u5', 'u5', 'h', 'U5', 'role-staff', 1, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z'),
+             ('u6', 'u6', 'h', 'U6', 'role-staff', 1, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z');
+         INSERT INTO assignments (user_id, role_id, scope_mode, branch_scope, workspace_scope, scope_type, scope_id) VALUES
+             ('u1', 'role-staff', 'scoped', 'list', 'list', 'location', 'loc-1'),
+             ('u2', 'role-staff', 'global', 'all', 'all', 'organization', NULL),
+             ('u3', 'role-staff', 'scoped', 'list', 'all', 'organization', NULL),
+             ('u4', 'role-staff', 'global', 'all', 'all', 'organization', NULL),
+             ('u5', 'role-staff', 'scoped', 'list', 'all', 'organization', NULL),
+             ('u6', 'role-staff', 'scoped', 'all', 'list', 'organization', NULL);
+         INSERT INTO assignment_branches (assignment_user_id, branch_id) VALUES
+             ('u1', 'store-b'), ('u1', 'store-a'), ('u3', 'store-secret');
+         INSERT INTO assignment_workspaces (assignment_user_id, workspace_key) VALUES
+             ('u1', 'warehouse'), ('u1', 'retail-pos');",
+    )
+    .unwrap();
+
+    // Corrupt one column per row the way a hand-edited DB would; the
+    // scope_type row keeps a scope_id so the pair trigger stays satisfied.
+    conn.execute_batch("PRAGMA ignore_check_constraints = ON;")
+        .unwrap();
+    conn.execute_batch(
+        "UPDATE assignments SET scope_mode = 'weird' WHERE user_id = 'u3';
+         UPDATE assignments SET scope_type = 'galaxy', scope_id = 'loc-x' WHERE user_id = 'u4';
+         UPDATE assignments SET branch_scope = 'everything' WHERE user_id = 'u5';
+         UPDATE assignments SET workspace_scope = 'everything' WHERE user_id = 'u6';",
+    )
+    .unwrap();
+    conn.execute_batch("PRAGMA ignore_check_constraints = OFF;")
+        .unwrap();
+
+    let store = Store::new(&conn);
+    let (map, mut corrupt) = store.list_assignments_map_with_corrupt().unwrap();
+    corrupt.sort();
+    assert_eq!(
+        corrupt,
+        vec!["u3", "u4", "u5", "u6"],
+        "every unreadable row must be named, whatever column is corrupt"
+    );
+    assert_eq!(map.len(), 2, "corrupt rows are omitted, not widened");
+
+    let scoped = map.get("u1").expect("readable scoped row");
+    assert_eq!(scoped.scope_mode, ScopeMode::Scoped);
+    assert!(!scoped.branches_all && !scoped.workspaces_all);
+    assert_eq!(scoped.branches, vec!["store-a", "store-b"]);
+    assert_eq!(scoped.workspaces, vec!["retail-pos", "warehouse"]);
+    assert_eq!(scoped.scope_type, Some(ScopeType::Location));
+    assert_eq!(scoped.scope_id.as_deref(), Some("loc-1"));
+
+    let global = map.get("u2").expect("readable global row");
+    assert_eq!(global.scope_mode, ScopeMode::Global);
+    assert!(global.branches_all && global.workspaces_all);
+    assert!(global.branches.is_empty() && global.workspaces.is_empty());
+    assert_eq!(global.scope_type, Some(ScopeType::Organization));
+    assert_eq!(global.scope_id, None);
+
+    // The plain wrapper is the same projection without the corrupt list:
+    // it must not resurrect a corrupt row as a missing (widest) entry.
+    let plain = store.list_assignments_map().unwrap();
+    assert_eq!(plain.len(), 2);
+    assert!(plain.contains_key("u1") && plain.contains_key("u2"));
+}
+
+/// An empty assignments table is two empty answers, not an error and not
+/// a fabricated org-wide row.
+#[test]
+fn list_assignments_map_on_an_empty_table_is_empty() {
+    let conn = migrations::fresh_db();
+    let store = Store::new(&conn);
+    let (map, corrupt) = store.list_assignments_map_with_corrupt().unwrap();
+    assert!(map.is_empty());
+    assert!(corrupt.is_empty());
+    assert!(store.list_assignments_map().unwrap().is_empty());
+}
+
+/// The corrupt arms the gate tests do not reach: an unparsable
+/// `scope_type` and an unparsable `workspace_scope` refuse the scope
+/// verdict exactly like a corrupt `scope_mode` does, while the diagnostic
+/// loaders keep their historical `None`.
+#[test]
+fn a_corrupt_scope_type_or_workspace_scope_refuses_the_scope_verdict() {
+    let conn = migrations::fresh_db();
+    seed_user(&conn);
+    insert_scoped_assignment(&conn, "location", Some("loc-1"));
+    let store = Store::new(&conn);
+
+    // Positive control: the readable row loads and covers its location.
+    assert!(store.assignment_for_user("u1").unwrap().is_some());
+    assert_eq!(
+        store
+            .assignment_covers_resource("u1", ScopeType::Location, "loc-1")
+            .unwrap(),
+        Some(true)
+    );
+
+    for corrupt_sql in [
+        "UPDATE assignments SET scope_type = 'galaxy' WHERE user_id = 'u1'",
+        "UPDATE assignments SET workspace_scope = 'everything' WHERE user_id = 'u1'",
+    ] {
+        conn.execute_batch("PRAGMA ignore_check_constraints = ON;")
+            .unwrap();
+        conn.execute(corrupt_sql, []).unwrap();
+        conn.execute_batch("PRAGMA ignore_check_constraints = OFF;")
+            .unwrap();
+
+        assert!(
+            store.assignment_for_user("u1").unwrap().is_none(),
+            "diagnostic loader keeps None for: {corrupt_sql}"
+        );
+        assert!(
+            matches!(
+                store.assignment_for_scope_verdict("u1"),
+                Err(CoreError::PermissionDenied(_))
+            ),
+            "an unreadable row must refuse, not read as unrestricted: {corrupt_sql}"
+        );
+        assert_eq!(
+            store
+                .assignment_covers_resource("u1", ScopeType::Location, "loc-1")
+                .unwrap(),
+            None,
+            "no coverage verdict may be reported for an unreadable row"
+        );
+
+        // Restore the readable row before corrupting the next column.
+        conn.execute_batch(
+            "UPDATE assignments
+             SET scope_type = 'location', scope_id = 'loc-1', workspace_scope = 'all'
+             WHERE user_id = 'u1';",
+        )
+        .unwrap();
+        assert!(store.assignment_for_user("u1").unwrap().is_some());
+    }
+}

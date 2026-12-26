@@ -348,6 +348,22 @@ impl Store<'_> {
 
         let tx = self.conn.unchecked_transaction()?;
 
+        // A missing ticket is `NotFound` with or without structured lines:
+        // without this check the line replacement below dies on the
+        // `kds_line_items` foreign key and reports a database failure for
+        // what is simply an absent order.
+        let exists: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM kds_orders WHERE id = ?1)",
+            params![input.id],
+            |row| row.get(0),
+        )?;
+        if !exists {
+            return Err(CoreError::NotFound {
+                entity: "kds_order",
+                id: input.id.clone(),
+            });
+        }
+
         // ── Replace line items when provided (status-preserving) ───
         if let Some(ref line_items) = input.line_items {
             type LineItemStateTuple = (String, Option<String>, Option<String>, Option<String>);

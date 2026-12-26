@@ -540,3 +540,7 @@ mod tests;
 #[cfg(test)]
 #[path = "kds_orders_dynamic_where_tests.rs"]
 mod dynamic_where_tests;
+
+#[cfg(test)]
+#[path = "kds_lines_tests.rs"]
+mod lines_tests;
