@@ -2240,3 +2240,195 @@ describe('§B administrative gate (todo-global-saas-1.md)', () => {
     });
   });
 });
+
+// ── The keyboard, the palette's action arms, and the popover dismissals ──
+//
+// The cases above drive the toolbar BUTTONS. Measured 2026-12-26, the screen's
+// keyboard-only arms (zoom +/-, reset 0, collapse-all c, refresh r), five of the
+// six command-palette actions, and the outside-pointerdown dismissal of the
+// toolbar popovers had never executed: the buttons were tested, the shortcuts
+// that reach the same handlers were not.
+describe('AnalyticsScreen — keyboard shortcuts, palette actions and dismissals', () => {
+  // This describe sits OUTSIDE the file's main one, so its beforeEach is not
+  // inherited: every mock the render path needs must be re-armed here. The
+  // store-zone read is the one that bites — an undefined return there throws
+  // inside useStoreTimezone's effect, not in the assertion.
+  beforeEach(() => {
+    mockGetPrimaryLocationScoped.mockResolvedValue({ id: 'loc-1', timezone: 'UTC' });
+  });
+
+  it('zooms with + and - and resets with 0 from the keyboard', () => {
+    renderWithFluentSync(<AnalyticsScreen />, analyticsFtl, sharedFtl, reportsFtl);
+    const grid = document.querySelector('.analytics-grid') as HTMLElement;
+    expect(grid.style.zoom).toBe('1');
+
+    fireEvent.keyDown(window, { key: '+' });
+    expect(grid.style.zoom).toBe('1.2');
+    fireEvent.keyDown(window, { key: '+' });
+    expect(grid.style.zoom).toBe('1.4');
+
+    // '_' is what a US layout produces for the unshifted key beside '+'.
+    fireEvent.keyDown(window, { key: '-' });
+    expect(grid.style.zoom).toBe('1.2');
+    fireEvent.keyDown(window, { key: '_' });
+    expect(grid.style.zoom).toBe('1');
+
+    fireEvent.keyDown(window, { key: '+' });
+    fireEvent.keyDown(window, { key: '0' });
+    expect(grid.style.zoom).toBe('1');
+    expect(screen.getByText('Zoom reset to 100%')).toBeTruthy();
+  });
+
+  it('collapses and expands every card with c', () => {
+    renderWithFluentSync(<AnalyticsScreen />, analyticsFtl, sharedFtl, reportsFtl);
+    expect(document.querySelectorAll('.analytics-card--collapsed').length).toBe(0);
+
+    fireEvent.keyDown(window, { key: 'c' });
+    expect(document.querySelectorAll('.analytics-card--collapsed').length).toBeGreaterThan(0);
+
+    fireEvent.keyDown(window, { key: 'C' });
+    expect(document.querySelectorAll('.analytics-card--collapsed').length).toBe(0);
+  });
+
+  it('refreshes from r and clears the cached payloads', () => {
+    // Seed a payload the refresh must drop. Asserting the seeded key is gone is
+    // stricter than counting misses: a re-render refills the cache immediately,
+    // so the miss counter climbs either way.
+    analyticsDataCache.set('card:revenue:retail:daily', { seed: true });
+    renderWithFluentSync(<AnalyticsScreen />, analyticsFtl, sharedFtl, reportsFtl);
+    expect(analyticsDataCache.get('card:revenue:retail:daily')).toBeDefined();
+
+    fireEvent.keyDown(window, { key: 'r' });
+
+    // The cache wipe is the whole observable effect of the SHORTCUT: unlike the
+    // toolbar's Refresh button (which toasts "Refreshing data…"), the 'r' arm
+    // calls startRecalculating(true) and says nothing. Asserting the seed is
+    // gone is the only honest check of the forced recalc, and it is stricter
+    // than a toast, which the button already covers.
+    expect(analyticsDataCache.get('card:revenue:retail:daily')).toBeUndefined();
+    expect(screen.queryByText(/Refreshing data/)).toBeNull();
+  });
+
+  it('runs the collapse, reset-zoom and shortcuts palette actions', () => {
+    renderWithFluentSync(<AnalyticsScreen />, analyticsFtl, sharedFtl, reportsFtl);
+    const run = (query: string) => {
+      fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
+      fireEvent.change(screen.getByRole('textbox', { name: 'Search actions…' }), {
+        target: { value: query },
+      });
+      fireEvent.keyDown(window, { key: 'Enter' });
+    };
+
+    run('collapse all');
+    expect(document.querySelectorAll('.analytics-card--collapsed').length).toBeGreaterThan(0);
+
+    run('expand all');
+    expect(document.querySelectorAll('.analytics-card--collapsed').length).toBe(0);
+
+    run('reset zoom');
+    expect(screen.getByText('Zoom reset to 100%')).toBeTruthy();
+
+    run('shortcuts');
+    expect(screen.getByRole('dialog')).toBeTruthy();
+  });
+
+  it('returns home from the palette', () => {
+    renderWithFluentSync(<AnalyticsScreen />, analyticsFtl, sharedFtl, reportsFtl);
+    mockGoToPicker.mockClear();
+
+    fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
+    fireEvent.change(screen.getByRole('textbox', { name: 'Search actions…' }), {
+      target: { value: 'home' },
+    });
+    fireEvent.keyDown(window, { key: 'Enter' });
+
+    expect(mockGoToPicker).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole('dialog', { name: 'Quick actions' })).toBeNull();
+  });
+
+  it('closes the toolbar popovers on a pointer press outside them', () => {
+    renderWithFluentSync(<AnalyticsScreen />, analyticsFtl, sharedFtl, reportsFtl);
+
+    fireEvent.click(screen.getByRole('button', { name: 'TTL cache metrics' }));
+    expect(screen.getByRole('dialog', { name: 'TTL cache metrics' })).toBeTruthy();
+    // The chip itself counts as "inside": pressing it must not close-then-reopen.
+    fireEvent.pointerDown(screen.getByRole('button', { name: 'TTL cache metrics' }));
+    expect(screen.getByRole('dialog', { name: 'TTL cache metrics' })).toBeTruthy();
+
+    fireEvent.pointerDown(document.body);
+    expect(screen.queryByRole('dialog', { name: 'TTL cache metrics' })).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Keyboard shortcuts' }));
+    expect(screen.getByRole('dialog')).toBeTruthy();
+    fireEvent.pointerDown(document.body);
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('ticks the cache readout once a second while it is open', () => {
+    vi.useFakeTimers();
+    renderWithFluentSync(<AnalyticsScreen />, analyticsFtl, sharedFtl, reportsFtl);
+
+    fireEvent.click(screen.getByRole('button', { name: 'TTL cache metrics' }));
+    const popover = screen.getByRole('dialog', { name: 'TTL cache metrics' });
+    const before = popover.textContent;
+
+    // One tick re-renders the readout from the live metrics map. The hit count
+    // MOVES on a tick — the re-render lets the cards re-read through the cache —
+    // so a frozen frame is the failure this case is looking for.
+    act(() => { vi.advanceTimersByTime(1100); });
+    const after = screen.getByRole('dialog', { name: 'TTL cache metrics' }).textContent;
+    expect(after).toContain('Cache metrics');
+    expect(after).not.toBe(before);
+
+    fireEvent.click(screen.getByRole('button', { name: 'TTL cache metrics' }));
+    expect(screen.queryByRole('dialog', { name: 'TTL cache metrics' })).toBeNull();
+    act(() => { vi.advanceTimersByTime(3000); });
+  });
+
+  it('closes the card options menu from its backdrop and restores focus', () => {
+    renderWithFluentSync(<AnalyticsScreen />, analyticsFtl, sharedFtl, reportsFtl);
+
+    const trigger = screen.getAllByRole('button', { name: 'Card options' })[0]!;
+    fireEvent.click(trigger);
+    const menu = screen.getByRole('menu', { name: 'Card options' });
+    expect(menu).toBeTruthy();
+    // Opening focuses the first enabled item, not the trigger.
+    expect(document.activeElement?.getAttribute('role')).toBe('menuitem');
+
+    const backdrop = document.querySelector('.analytics-menu-backdrop') as HTMLElement;
+    expect(backdrop).toBeTruthy();
+    fireEvent.click(backdrop);
+
+    expect(screen.queryByRole('menu', { name: 'Card options' })).toBeNull();
+    // Focus goes back to the control that opened it, not to body.
+    expect(document.activeElement).toBe(trigger);
+  });
+
+  it('expands a card from the options menu item', () => {
+    renderWithFluentSync(<AnalyticsScreen />, analyticsFtl, sharedFtl, reportsFtl);
+
+    fireEvent.click(screen.getAllByRole('button', { name: 'Card options' })[0]!);
+    const menuitems = screen.getAllByRole('menuitem');
+    const expand = menuitems.find((m) => m.textContent === 'Expand card')!;
+    fireEvent.click(expand);
+
+    // Expanded mode scales the card content to the body (smart scale), which is
+    // only computed by the effect that reads the expanded body node.
+    const content = document.querySelector('.analytics-card-content') as HTMLElement;
+    expect(content.style.transform).toMatch(/^scale\(/);
+  });
+
+  it('scrolls the grid home from the back-to-top button', async () => {
+    const scrollTo = vi.fn();
+    Element.prototype.scrollTo = scrollTo;
+    renderWithFluentSync(<AnalyticsScreen />, analyticsFtl, sharedFtl, reportsFtl);
+
+    const main = document.querySelector('.analytics-main') as HTMLElement;
+    Object.defineProperty(main, 'scrollTop', { value: 400, configurable: true });
+    fireEvent.scroll(main);
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Back to top' })).toBeTruthy());
+
+    fireEvent.click(screen.getByRole('button', { name: 'Back to top' }));
+    expect(scrollTo).toHaveBeenCalledWith({ top: 0, behavior: 'smooth' });
+  });
+});
