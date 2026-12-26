@@ -34,7 +34,8 @@ use super::appliers::{
 };
 use super::appliers_payloads::{LocationDeletedPayload, LocationPayload};
 use super::{
-    SyncQueue, optional_payload_str, product_delete_sku, refuse_future_envelope, settings_stamp_for,
+    SyncQueue, customer_erasure_identity, optional_payload_str, product_delete_sku,
+    refuse_future_envelope, settings_stamp_for,
 };
 
 impl SyncQueue {
@@ -120,6 +121,23 @@ impl SyncQueue {
                     && !matches!(error, CoreError::NotFound { .. })
                 {
                     return Err(error);
+                }
+                Ok(())
+            }
+            // A customer erased on another terminal — anonymise locally
+            // (absent is already satisfied; see the atomic arm).
+            "customer.erased" => {
+                let payload: Value =
+                    serde_json::from_str(&item.payload).map_err(|e| CoreError::Validation {
+                        field: "payload",
+                        message: format!("invalid pull payload: {e}"),
+                    })?;
+                let (customer_id, erased_at) = customer_erasure_identity(&payload, item)?;
+                let tx = store.conn().unchecked_transaction()?;
+                match Store::erase_customer_in_tx(&tx, customer_id, erased_at) {
+                    Ok(_) => tx.commit()?,
+                    Err(CoreError::NotFound { .. }) => {}
+                    Err(error) => return Err(error),
                 }
                 Ok(())
             }

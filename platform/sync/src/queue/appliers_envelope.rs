@@ -27,6 +27,7 @@ use serde_json::Value;
 /// - `stock.movement`  → `stock_movement:<movement_id>`
 /// - `product.created` → `product:<sku>:create`
 /// - `product.deleted` → `product:<sku>:delete`
+/// - `customer.erased` → `customer:<id>:erase`
 /// - `location.created` → `location:<id>:create`
 /// - `location.deleted` → `location:<id>:delete`
 ///
@@ -233,6 +234,7 @@ pub(super) fn remote_effect_key(action: &str, payload: &str) -> Option<String> {
         "stock.movement" if !is_crdt_envelope => Some(format!("stock_movement:{}", field("id")?)),
         "product.created" => Some(format!("product:{}:create", field("sku")?)),
         "product.deleted" => Some(format!("product:{}:delete", field("sku")?)),
+        "customer.erased" => Some(format!("customer:{}:erase", field("customer_id")?)),
         "location.created" => Some(format!("location:{}:create", field("id")?)),
         "location.deleted" => Some(format!("location:{}:delete", field("id")?)),
         // NOT keyed by the location id, for the same reason settings

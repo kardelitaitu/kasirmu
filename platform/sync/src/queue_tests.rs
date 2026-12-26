@@ -4197,6 +4197,71 @@ fn a_remote_product_deletion_removes_the_row_and_tolerates_an_absent_one() {
     );
 }
 
+/// Wave 3 erasure propagation: the `customer.erased` tombstone scrubs
+/// the same customer on a receiving terminal (identity gone, ledger
+/// kept), tolerates a terminal that never had the row, refuses a
+/// payload that names nobody, and does not echo a new tombstone into
+/// the receiver's own outbox.
+#[test]
+fn a_remote_customer_erasure_scrubs_locally_and_tolerates_an_absent_one() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    let queue = SyncQueue::new();
+    store
+        .conn()
+        .execute_batch(
+            "INSERT INTO customers (id, name, email, phone, notes, total_spent_minor,
+                                    created_at, updated_at)
+             VALUES ('cust-1', 'Alice', 'alice@example.com', '+1-555-0101', 'Regular', 2500,
+                     '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z');
+             INSERT INTO sales (id, total_minor, currency, line_count, status, customer_id,
+                                created_at, updated_at, subtotal_minor, tax_total_minor)
+             VALUES ('s-1', 2500, 'USD', 1, 'completed', 'cust-1',
+                     '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z', 2500, 0);",
+        )
+        .unwrap();
+
+    let remote = OfflineQueueItem::new(
+        "customer.erased",
+        r#"{"customer_id":"cust-1","erased_at":"2026-12-26T00:00:00.000Z"}"#,
+    );
+    assert!(
+        queue.apply_remote_atomic(&store, &remote).unwrap(),
+        "the erasure must apply"
+    );
+    let tombstone = store.get_customer("cust-1").unwrap().unwrap();
+    assert_eq!(tombstone.name, "Erased customer");
+    assert!(tombstone.email.is_none() && tombstone.phone.is_none());
+    assert_eq!(tombstone.total_spent_minor, 2500, "the ledger is preserved");
+    assert!(store.list_customers().unwrap().is_empty());
+    let echoed: i64 = store
+        .conn()
+        .query_row(
+            "SELECT COUNT(*) FROM offline_queue WHERE action = 'customer.erased'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(echoed, 0, "applying a tombstone must not re-enqueue it");
+
+    // A receiver that never had the row: already satisfied.
+    let absent = OfflineQueueItem::new(
+        "customer.erased",
+        r#"{"customer_id":"never-here","erased_at":"2026-12-26T00:00:00.000Z"}"#,
+    );
+    assert!(
+        queue.apply_remote_atomic(&store, &absent).unwrap(),
+        "an absent customer must not fail the pull"
+    );
+
+    // A payload naming nobody is drift, not a satisfied erasure.
+    let malformed = OfflineQueueItem::new("customer.erased", r#"{"customer_id":""}"#);
+    assert!(
+        queue.apply_remote_atomic(&store, &malformed).is_err(),
+        "an empty customer_id must refuse, not receipt"
+    );
+}
+
 /// SETTINGS-SYNC-LAST-WRITE-LOST-01: successive remote updates to the
 /// SAME key are distinct effects, not repeats of the first. Keying the
 /// effect receipt by setting name made the pull apply only the first
