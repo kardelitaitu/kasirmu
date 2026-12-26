@@ -30,7 +30,7 @@ pub async fn generate_filtered_report_email_pg(
 ) -> Result<kasirmu_core::export::email_report::ReportEmail, String> {
     let lookback_start = Utc::now()
         .checked_sub_signed(chrono::Duration::days(schedule.lookback_days as i64))
-        .unwrap_or(Utc::now())
+        .unwrap_or_else(Utc::now)
         .format("%Y-%m-%d")
         .to_string();
     let end = Utc::now().format("%Y-%m-%d").to_string();

@@ -24,7 +24,7 @@ fn source_image() -> Vec<u8> {
 
 #[test]
 fn transform_produces_original_plus_thumbnails() {
-    let storage = LocalStorage::new("/tmp/media");
+    let storage = LocalStorage::new("/fixtures/media");
     let pipeline = MediaPipeline::new(storage);
     let src = source_image();
 
@@ -55,7 +55,7 @@ fn transform_produces_original_plus_thumbnails() {
 fn process_applies_transforms_without_persisting() {
     // process() is a stub for persistence but must apply the real
     // transforms and return the same variants as transform().
-    let storage = LocalStorage::new("/tmp/media");
+    let storage = LocalStorage::new("/fixtures/media");
     let pipeline = MediaPipeline::new(storage);
     let src = source_image();
 
@@ -79,7 +79,7 @@ fn process_applies_transforms_without_persisting() {
 
 #[test]
 fn transform_rejects_oversized_input() {
-    let storage = LocalStorage::new("/tmp/media");
+    let storage = LocalStorage::new("/fixtures/media");
     let pipeline = MediaPipeline::new(storage);
     let big = vec![0u8; 21 * 1024 * 1024]; // > 20 MiB default limit.
     let result = pipeline.transform(
@@ -119,7 +119,7 @@ fn content_hash_differs_for_diff_inputs() {
 /// modes returned InvalidDimensions and only TrimBorders could ever run.
 #[test]
 fn transform_supports_target_based_crop_modes() {
-    let pipeline = MediaPipeline::new(LocalStorage::new("/tmp/media"));
+    let pipeline = MediaPipeline::new(LocalStorage::new("/fixtures/media"));
     let src = source_image();
     let target = ImageDimensions::new(100, 100);
 
@@ -142,7 +142,7 @@ fn transform_supports_target_based_crop_modes() {
 /// A target-based mode without a target is still a clean error.
 #[test]
 fn transform_requires_a_target_for_target_based_modes() {
-    let pipeline = MediaPipeline::new(LocalStorage::new("/tmp/media"));
+    let pipeline = MediaPipeline::new(LocalStorage::new("/fixtures/media"));
     let err = pipeline
         .transform(
             "photo.png",
@@ -186,7 +186,7 @@ fn degenerate_crop_target_is_refused() {
 
 #[test]
 fn transform_rejects_dimensions_over_max_side() {
-    let storage = LocalStorage::new("/tmp/media");
+    let storage = LocalStorage::new("/fixtures/media");
     // 400x300 source vs a tiny max_side: the header probe must reject
     // before any decode allocates a pixel buffer.
     let limits = MediaLimits {
@@ -213,7 +213,7 @@ fn transform_rejects_dimensions_over_max_side() {
 
 #[test]
 fn transform_rejects_pixel_count_over_max_pixels() {
-    let storage = LocalStorage::new("/tmp/media");
+    let storage = LocalStorage::new("/fixtures/media");
     // 400x300 = 120_000 pixels vs a 50_000 cap: sides are fine, the total
     // pixel budget is not.
     let limits = MediaLimits {
@@ -242,7 +242,7 @@ fn transform_rejects_pixel_count_over_max_pixels() {
 
 #[test]
 fn transform_all_presets_suffixes_and_dimensions() {
-    let pipeline = MediaPipeline::new(LocalStorage::new("/tmp/media"));
+    let pipeline = MediaPipeline::new(LocalStorage::new("/fixtures/media"));
     let variants = pipeline
         .transform(
             "photo.png",
@@ -281,7 +281,7 @@ fn transform_all_presets_suffixes_and_dimensions() {
 fn transform_webp_and_png_target_formats() {
     // WebP through the pipeline exercises the real WebP encoder arm
     // (the byte-level compress API passes WebP through untouched).
-    let pipeline = MediaPipeline::new(LocalStorage::new("/tmp/media"));
+    let pipeline = MediaPipeline::new(LocalStorage::new("/fixtures/media"));
     for format in [ImageFormat::WebP, ImageFormat::Png] {
         let variants = pipeline
             .transform(
@@ -303,7 +303,7 @@ fn transform_webp_and_png_target_formats() {
 
 #[test]
 fn transform_refuses_empty_and_corrupt_input() {
-    let pipeline = MediaPipeline::new(LocalStorage::new("/tmp/media"));
+    let pipeline = MediaPipeline::new(LocalStorage::new("/fixtures/media"));
     for input in [&b""[..], &b"not-an-image"[..]] {
         let result = pipeline.transform(
             "photo.png",
@@ -327,7 +327,7 @@ fn transform_refuses_truncated_png() {
     // Signature + IHDR + a stub of the next chunk: the header probe
     // can read dimensions, but the full decode must still refuse.
     let src = source_image();
-    let pipeline = MediaPipeline::new(LocalStorage::new("/tmp/media"));
+    let pipeline = MediaPipeline::new(LocalStorage::new("/fixtures/media"));
     let result = pipeline.transform(
         "photo.png",
         &src[..40],
@@ -350,7 +350,7 @@ fn transform_limit_boundaries_are_inclusive() {
         max_input_bytes: src.len() as u64,
         max_side: 400,
     };
-    let pipeline = MediaPipeline::with_limits(LocalStorage::new("/tmp/media"), at_limits);
+    let pipeline = MediaPipeline::with_limits(LocalStorage::new("/fixtures/media"), at_limits);
     let variants = pipeline
         .transform(
             "photo.png",
@@ -391,7 +391,7 @@ fn transform_limit_boundaries_are_inclusive() {
             ..at_limits
         },
     ] {
-        let pipeline = MediaPipeline::with_limits(LocalStorage::new("/tmp/media"), limits);
+        let pipeline = MediaPipeline::with_limits(LocalStorage::new("/fixtures/media"), limits);
         let result = pipeline.transform(
             "photo.png",
             &src,
@@ -415,12 +415,12 @@ fn pipeline_reports_configured_and_default_limits() {
         max_input_bytes: 2_000,
         max_side: 300,
     };
-    let pipeline = MediaPipeline::with_limits(LocalStorage::new("/tmp/media"), custom);
+    let pipeline = MediaPipeline::with_limits(LocalStorage::new("/fixtures/media"), custom);
     assert_eq!(pipeline.limits().max_pixels, 1_000);
     assert_eq!(pipeline.limits().max_input_bytes, 2_000);
     assert_eq!(pipeline.limits().max_side, 300);
 
-    let pipeline = MediaPipeline::new(LocalStorage::new("/tmp/media"));
+    let pipeline = MediaPipeline::new(LocalStorage::new("/fixtures/media"));
     assert_eq!(pipeline.limits().max_pixels, 40_000_000);
     assert_eq!(pipeline.limits().max_input_bytes, 20 * 1024 * 1024);
     assert_eq!(pipeline.limits().max_side, 8192);
@@ -428,7 +428,7 @@ fn pipeline_reports_configured_and_default_limits() {
 
 #[test]
 fn transform_degenerate_crop_target_refused() {
-    let pipeline = MediaPipeline::new(LocalStorage::new("/tmp/media"));
+    let pipeline = MediaPipeline::new(LocalStorage::new("/fixtures/media"));
     for (mode, target) in [
         (CropMode::CenterCrop, ImageDimensions::new(0, 100)),
         (CropMode::Smart, ImageDimensions::new(100, 0)),

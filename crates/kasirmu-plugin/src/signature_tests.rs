@@ -1,6 +1,6 @@
 use super::*;
 
-use rsa::RsaPrivateKey;
+use rsa::PrivateKey;
 use rsa::pkcs1v15::SigningKey;
 use rsa::pkcs8::{EncodePublicKey, LineEnding};
 use rsa::signature::{SignatureEncoding, Signer};
@@ -8,17 +8,17 @@ use rsa::traits::PublicKeyParts;
 
 /// A deterministic-ish test keypair. 2048 bits keeps generation fast enough for
 /// a unit test while staying the real algorithm.
-fn test_keypair() -> (RsaPrivateKey, String) {
-    let mut rng = rand::thread_rng();
-    let private = RsaPrivateKey::new(&mut rng, 2048).expect("keygen");
-    let pem = RsaPublicKey::from(&private)
+fn test_keypair() -> (PrivateKey, String) {
+    let mut rng = rand::rng();
+    let private = PrivateKey::new(&mut rng, 2048).expect("keygen");
+    let pem = PublicKey::from(&private)
         .to_public_key_pem(LineEnding::LF)
         .expect("pem");
     (private, pem)
 }
 
 /// Sign a digest exactly as the companion signing helper does.
-fn sign(private: &RsaPrivateKey, digest: &[u8; 32]) -> String {
+fn sign(private: &PrivateKey, digest: &[u8; 32]) -> String {
     let signing_key = SigningKey::<Sha256>::new(private.clone());
     let signature = signing_key.sign(signed_payload(digest).as_bytes());
     base64::engine::general_purpose::STANDARD.encode(signature.to_bytes())
@@ -216,7 +216,7 @@ fn write_script(dir: &Path, body: &str) {
 /// Must be called AFTER the script is written: the digest covers the real script
 /// bytes, so signing a not-yet-written file would cover different content than
 /// the verifier later reads.
-fn sign_on_disk(dir: &Path, private: &RsaPrivateKey, id: &str, version: &str, declared: &[String]) {
+fn sign_on_disk(dir: &Path, private: &PrivateKey, id: &str, version: &str, declared: &[String]) {
     let scripts = disk_scripts(dir);
     let digest = plugin_digest(id, version, declared, &scripts);
     std::fs::write(dir.join(SIGNATURE_FILE_NAME), sign(private, &digest)).unwrap();
@@ -461,7 +461,7 @@ fn unreadable_signature_file_refuses() {
     // A directory where the .sig file belongs is present-but-unreadable:
     // refused with the path named, never treated as unsigned.
     let dir = kasirmu_test_support::tempdir();
-    std::fs::create_dir(dir.path().join(SIGNATURE_FILE_NAME)).unwrap();
+    std::fs::create_dir_all(dir.path().join(SIGNATURE_FILE_NAME)).unwrap();
     let err = verify_plugin(
         dir.path(),
         "p",

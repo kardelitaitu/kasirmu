@@ -78,6 +78,7 @@ export interface RestaurantSidebarActions {
 }
 
 /** Keyboard glyph for the shortcut-help row. */
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function KeyboardGlyph() {
   return (
     <svg
@@ -102,20 +103,20 @@ function KeyboardGlyph() {
 export interface RestaurantSidebarProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  sidebarRef: React.RefObject<HTMLDivElement>;
-  container?: HTMLElement | null | undefined;
-  cartActions?: RestaurantSidebarActions | undefined;
-  onRequestExit?: (() => void) | undefined;
-  triggerRef?: React.RefObject<HTMLButtonElement> | undefined;
+  sidebarRef: React.RefObject<HTMLDivElement | null>;
+  container?: HTMLElement | null | undefined; // skipcq: JS-T1001 -- exactOptionalPropertyTypes: callers pass explicit undefined
+  cartActions?: RestaurantSidebarActions | undefined; // skipcq: JS-T1001 -- exactOptionalPropertyTypes: callers pass explicit undefined
+  onRequestExit?: (() => void) | undefined; // skipcq: JS-T1001 -- exactOptionalPropertyTypes: callers pass explicit undefined
+  triggerRef?: React.RefObject<HTMLButtonElement | null> | undefined; // skipcq: JS-T1001 -- exactOptionalPropertyTypes: callers pass explicit undefined
   /** Cashier identity for the header. Absent = no header block. */
-  profile?: RestaurantSidebarProfile | undefined;
+  profile?: RestaurantSidebarProfile | undefined; // skipcq: JS-T1001 -- exactOptionalPropertyTypes: callers pass explicit undefined
   /**
    * Opens the photo picker. Absent = the avatar renders as a static tile, so a
    * host with no upload path does not get a button that does nothing.
    */
-  onChangePhoto?: (() => void) | undefined;
+  onChangePhoto?: (() => void) | undefined; // skipcq: JS-T1001 -- exactOptionalPropertyTypes: callers pass explicit undefined
   /** Override manager permissions (defaults to useAuth().isManager). */
-  isManager?: boolean | undefined;
+  isManager?: boolean | undefined; // skipcq: JS-T1001 -- exactOptionalPropertyTypes: callers pass explicit undefined
 }
 
 // ── Row glyphs ─────────────────────────────────────────────────────────
@@ -236,6 +237,7 @@ const DrawerGlyph = () => (
  * A row's icon tile. `aria-hidden` because the button already carries the
  * accessible name, and a glyph announced twice is noise.
  */
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function Tile({ children }: { children: React.ReactNode }) {
   return (
     <span className="restaurant-sidebar-tile" aria-hidden="true">
@@ -244,6 +246,506 @@ function Tile({ children }: { children: React.ReactNode }) {
   );
 }
 
+type SidebarRowKeyDown = (event: React.KeyboardEvent<HTMLButtonElement>) => void;
+
+interface SidebarProfileHeaderProps {
+  profile: RestaurantSidebarProfile | undefined;
+  onChangePhoto: (() => void) | undefined;
+}
+
+const SidebarProfileHeader = ({ profile, onChangePhoto }: SidebarProfileHeaderProps) => {
+  const { l10n } = useLocalization();
+  if (!profile) return null;
+  const avatar = (
+    <ProductThumb
+      hash={profile.avatarHash}
+      name={profile.displayName}
+      size={48}
+      shape="circle"
+      lazy={false}
+      hue={hueFromName(profile.displayName)}
+    />
+  );
+  return (
+    <>
+      <header className="restaurant-sidebar-profile">
+        {onChangePhoto ? (
+          <button
+            type="button"
+            className="restaurant-sidebar-avatar restaurant-sidebar-avatar--button"
+            onClick={onChangePhoto}
+            aria-label={l10n.getString('restaurant-avatar-edit-aria', { name: profile.displayName })}
+          >
+            {avatar}
+          </button>
+        ) : (
+          <span className="restaurant-sidebar-avatar">{avatar}</span>
+        )}
+        <div className="restaurant-sidebar-identity">
+          <span className="restaurant-sidebar-name">{profile.displayName}</span>
+          <span className="restaurant-sidebar-role">{profile.roleName}</span>
+        </div>
+      </header>
+      <div className="restaurant-sidebar-divider" role="separator" />
+    </>
+  );
+};
+
+interface ManagerGateBadgeProps {
+  effectiveIsManager: boolean;
+  gateBlockedByPermission: boolean;
+}
+
+const ManagerGateBadge = ({ effectiveIsManager, gateBlockedByPermission }: ManagerGateBadgeProps) => {
+  if (effectiveIsManager) return null;
+  return (
+    <span className="restaurant-sidebar-badge-manager">
+      <LockSmallGlyph />
+      <Localized id={gateBlockedByPermission ? 'restaurant-permission-required' : 'restaurant-manager-required'}>
+        <span>{gateBlockedByPermission ? 'Needs permission' : 'Manager+'}</span>
+      </Localized>
+    </span>
+  );
+};
+
+interface ManagerSidebarRowProps extends ManagerGateBadgeProps {
+  labelKey: string;
+  labelFallback: string;
+  testId: string;
+  glyph: React.ReactNode;
+  onKeyDown: SidebarRowKeyDown;
+  onActivate: () => void;
+}
+
+/** A manager-gated row: disabled (with the gate badge) for non-managers, so
+ *  a non-manager click can never reach the handler; no guard is needed. */
+const ManagerSidebarRow = (props: ManagerSidebarRowProps) => {
+  const { l10n } = useLocalization();
+  return (
+    <button
+      type="button"
+      className={`restaurant-sidebar-item${!props.effectiveIsManager ? ' restaurant-sidebar-item--disabled' : ''}`}
+      disabled={!props.effectiveIsManager}
+      onKeyDown={props.onKeyDown}
+      aria-label={l10n.getString(props.labelKey)}
+      data-testid={props.testId}
+      onClick={props.onActivate}
+    >
+      <Tile>
+        {props.glyph}
+      </Tile>
+      <Localized id={props.labelKey}><span>{props.labelFallback}</span></Localized>
+      <ManagerGateBadge
+        effectiveIsManager={props.effectiveIsManager}
+        gateBlockedByPermission={props.gateBlockedByPermission}
+      />
+    </button>
+  );
+};
+
+interface CartActionRowsProps extends ManagerGateBadgeProps {
+  cartActions: RestaurantSidebarActions | undefined;
+  onKeyDown: SidebarRowKeyDown;
+  onClose: () => void;
+}
+
+interface CartActionRowProps {
+  cartActions: RestaurantSidebarActions;
+  onKeyDown: SidebarRowKeyDown;
+  onClose: () => void;
+}
+
+const DeductionSidebarRow = ({ cartActions, onKeyDown, onClose }: CartActionRowProps) => {
+  const { l10n } = useLocalization();
+  if (!cartActions.deductionLocationName) return null;
+  return (
+    <button
+      type="button"
+      className="restaurant-sidebar-item"
+      onKeyDown={onKeyDown}
+      aria-label={l10n.getString('pos-cart-deduction-badge-aria', { name: cartActions.deductionLocationName })}
+      onClick={() => { cartActions.onOverrideDeduction(); onClose(); }}
+    >
+      <Tile>
+        <DeductionGlyph />
+      </Tile>
+      <Localized id="pos-cart-deducting-label" vars={{ name: cartActions.deductionLocationName }}>
+        <span>Deducting: {cartActions.deductionLocationName}</span>
+      </Localized>
+      {cartActions.deductionOverridden && (
+        <span className="restaurant-sidebar-override" data-testid="restaurant-sidebar-deduction-override">
+          {' '}(Override)
+        </span>
+      )}
+    </button>
+  );
+};
+
+const ShiftSidebarRow = ({ cartActions, onKeyDown, onClose }: CartActionRowProps) => {
+  const { l10n } = useLocalization();
+  if (cartActions.shiftLoading) return null;
+  return cartActions.hasActiveShift ? (
+    <button
+      type="button"
+      className="restaurant-sidebar-item"
+      onKeyDown={onKeyDown}
+      aria-label={l10n.getString('pos-shift-close-aria')}
+      onClick={() => { cartActions.onCloseShift(); onClose(); }}
+      data-testid="restaurant-sidebar-close-shift"
+    >
+      <Tile>
+        <ShiftGlyph />
+      </Tile>
+      <Localized id="pos-shift-close-aria"><span>Close current shift</span></Localized>
+    </button>
+  ) : (
+    <button
+      type="button"
+      className="restaurant-sidebar-item"
+      onKeyDown={onKeyDown}
+      aria-label={l10n.getString('pos-shift-open-aria')}
+      onClick={() => { cartActions.onOpenShift(); onClose(); }}
+      data-testid="restaurant-sidebar-open-shift"
+    >
+      <Tile>
+        <ShiftGlyph />
+      </Tile>
+      <Localized id="pos-shift-open-aria"><span>Open a new shift</span></Localized>
+    </button>
+  );
+};
+
+interface SimpleSidebarRowProps {
+  show: boolean;
+  labelKey: string;
+  labelFallback: string;
+  testId: string | undefined;
+  glyph: React.ReactNode;
+  onKeyDown: SidebarRowKeyDown;
+  onActivate: () => void;
+}
+
+const SimpleSidebarRow = (props: SimpleSidebarRowProps) => {
+  const { l10n } = useLocalization();
+  if (!props.show) return null;
+  return (
+    <button
+      type="button"
+      className="restaurant-sidebar-item"
+      onKeyDown={props.onKeyDown}
+      aria-label={l10n.getString(props.labelKey)}
+      onClick={props.onActivate}
+      data-testid={props.testId}
+    >
+      <Tile>
+        {props.glyph}
+      </Tile>
+      <Localized id={props.labelKey}><span>{props.labelFallback}</span></Localized>
+    </button>
+  );
+};
+
+const CartActionRows = (props: CartActionRowsProps) => {
+  const { cartActions, onKeyDown, onClose } = props;
+  if (!cartActions) return null;
+  const activateAndClose = (action: (() => void) | undefined) => () => {
+    action?.();
+    onClose();
+  };
+  return (
+    <>
+      <DeductionSidebarRow cartActions={cartActions} onKeyDown={onKeyDown} onClose={onClose} />
+      <ShiftSidebarRow cartActions={cartActions} onKeyDown={onKeyDown} onClose={onClose} />
+      <SimpleSidebarRow
+        show={cartActions.showTables}
+        labelKey="tables-title"
+        labelFallback="Table Management"
+        testId="restaurant-sidebar-tables"
+        glyph={<TablesGlyph />}
+        onKeyDown={onKeyDown}
+        onActivate={activateAndClose(cartActions.onOpenTables)}
+      />
+      <SimpleSidebarRow
+        show
+        labelKey="retail-fn-history"
+        labelFallback="History"
+        testId="restaurant-sidebar-history"
+        glyph={<HistoryGlyph />}
+        onKeyDown={onKeyDown}
+        onActivate={activateAndClose(cartActions.onOpenHistory)}
+      />
+      <SimpleSidebarRow
+        show={cartActions.showKitchenDisplay}
+        labelKey="kds-title"
+        labelFallback="Kitchen Display"
+        testId="restaurant-sidebar-kds"
+        glyph={<KitchenGlyph />}
+        onKeyDown={onKeyDown}
+        onActivate={activateAndClose(cartActions.onOpenKitchenDisplay)}
+      />
+      <ManagerSidebarRow
+        labelKey="restaurant-sidebar-menu-editor"
+        labelFallback="Menu Editor"
+        testId="restaurant-sidebar-menu-editor"
+        glyph={<MenuEditorGlyph />}
+        effectiveIsManager={props.effectiveIsManager}
+        gateBlockedByPermission={props.gateBlockedByPermission}
+        onKeyDown={onKeyDown}
+        onActivate={activateAndClose(cartActions.onOpenMenuEditor)}
+      />
+      <ManagerSidebarRow
+        labelKey="restaurant-sidebar-receipts"
+        labelFallback="Receipts"
+        testId="restaurant-sidebar-receipts"
+        glyph={<ReceiptGlyph />}
+        effectiveIsManager={props.effectiveIsManager}
+        gateBlockedByPermission={props.gateBlockedByPermission}
+        onKeyDown={onKeyDown}
+        onActivate={activateAndClose(cartActions.onOpenReceipts)}
+      />
+      <ManagerSidebarRow
+        labelKey="restaurant-sidebar-payments"
+        labelFallback="Payments"
+        testId="restaurant-sidebar-payments"
+        glyph={<PaymentGlyph />}
+        effectiveIsManager={props.effectiveIsManager}
+        gateBlockedByPermission={props.gateBlockedByPermission}
+        onKeyDown={onKeyDown}
+        onActivate={activateAndClose(cartActions.onOpenPayments)}
+      />
+      <ManagerSidebarRow
+        labelKey="restaurant-sidebar-settings"
+        labelFallback="Settings"
+        testId="restaurant-sidebar-settings"
+        glyph={<SettingsGlyph />}
+        effectiveIsManager={props.effectiveIsManager}
+        gateBlockedByPermission={props.gateBlockedByPermission}
+        onKeyDown={onKeyDown}
+        onActivate={activateAndClose(cartActions.onOpenSettings)}
+      />
+      <SimpleSidebarRow
+        show={Boolean(cartActions.onOpenCashDrawer)}
+        labelKey="pos-cart-open-drawer"
+        labelFallback="Open Cash Drawer"
+        testId={undefined}
+        glyph={<DrawerGlyph />}
+        onKeyDown={onKeyDown}
+        onActivate={activateAndClose(cartActions.onOpenCashDrawer)}
+      />
+      <div className="restaurant-sidebar-divider" role="separator" />
+    </>
+  );
+};
+
+interface SidebarFooterRowsProps {
+  showShortcuts: boolean;
+  onToggleShortcuts: () => void;
+  onCloseShortcuts: () => void;
+  onLockTerminal: () => void;
+  onExitTerminal: () => void;
+  onKeyDown: SidebarRowKeyDown;
+  currentVersion: ReturnType<typeof useVersionStatus>['currentVersion'];
+  buildId: ReturnType<typeof useVersionStatus>['buildId'];
+}
+
+const SidebarFooterRows = (props: SidebarFooterRowsProps) => {
+  const { l10n } = useLocalization();
+  return (
+    <>
+      {/* ── Keyboard shortcuts ───────────────────────────────────────────
+          The five restaurant bindings had no discoverability surface at all:
+          `restaurantShortcuts.ts` declared them and both locale bundles carried
+          their labels, but nothing rendered a `labelId` (grep
+          `restaurant-shortcut-` returned the manifest and the locales only).
+          The keys worked and their documentation was unreachable. Retail solves
+          this with a `?` overlay; here the list lives in the sidebar, which is
+          already the panel a waiter opens to find operations. */}
+      <button
+        type="button"
+        className="restaurant-sidebar-item"
+        onKeyDown={props.onKeyDown}
+        aria-label={l10n.getString('restaurant-shortcuts-help-title')}
+        aria-expanded={props.showShortcuts}
+        data-testid="restaurant-sidebar-shortcuts"
+        onClick={props.onToggleShortcuts}
+      >
+        <Tile>
+          <KeyboardGlyph />
+        </Tile>
+        <Localized id="restaurant-shortcuts-help-title">
+          <span>Keyboard shortcuts</span>
+        </Localized>
+      </button>
+      {props.showShortcuts && (
+        <RestaurantShortcutsHelp onClose={props.onCloseShortcuts} />
+      )}
+      <button
+        type="button"
+        className="restaurant-sidebar-item"
+        onKeyDown={props.onKeyDown}
+        aria-label={l10n.getString('restaurant-lock-terminal')}
+        onClick={props.onLockTerminal}
+      >
+        <Tile>
+          <LockGlyph />
+        </Tile>
+        <Localized id="restaurant-lock-terminal"><span>Lock Terminal</span></Localized>
+      </button>
+      <button
+        type="button"
+        className="restaurant-sidebar-item"
+        onKeyDown={props.onKeyDown}
+        aria-label={l10n.getString('restaurant-exit-terminal')}
+        onClick={props.onExitTerminal}
+      >
+        <Tile>
+          <ExitGlyph />
+        </Tile>
+        <Localized id="restaurant-exit-terminal"><span>Exit Terminal</span></Localized>
+      </button>
+      {/* Mirrors the login screen's bottom-left: the one place in this panel that
+          names the product. `margin-top: auto` pins it to the foot of the flex
+          column, so it sits flush with the bottom when the rows do not fill the
+          panel and scrolls with them when they do. */}
+      <footer className="restaurant-sidebar-footer">
+        <span className="restaurant-sidebar-version">{formatDisplayVersion(props.currentVersion, null, props.buildId)}</span>
+        <Localized id="restaurant-sidebar-copyright">
+          <span className="restaurant-sidebar-copyright">
+            &copy; 2026 kasir.mu. All rights reserved.
+          </span>
+        </Localized>
+      </footer>
+    </>
+  );
+};
+
+type SidebarSession = ReturnType<typeof useAuth>['session'];
+
+/** The session's granted permissions are authoritative when present
+ *  (wildcard-aware via `hasGrantedPermission`, which handles the Owner
+ *  preset's `["*"]`); an older session shape without a grant list falls back
+ *  to the role, so a session that cannot answer is not silently locked out. */
+const sidebarCanEditSettings = (
+  session: SidebarSession,
+  isManagerProp: boolean | undefined,
+  authIsManager: boolean,
+): boolean =>
+  session?.permissions !== undefined
+    ? hasGrantedPermission(session.permissions, 'settings:edit')
+    : (isManagerProp ?? authIsManager);
+
+/** True exactly when the session answered the permission question, so a
+ *  disabled manager row carries the permission wording instead of "Manager+"
+ *  (which would mislabel a Manager-role user blocked by a narrowed grant). */
+const sidebarGateBlockedByPermission = (
+  session: SidebarSession,
+  isManagerProp: boolean | undefined,
+): boolean => isManagerProp === undefined && session?.permissions !== undefined;
+
+const sidebarNextExiting = (
+  open: boolean,
+  prevOpen: boolean,
+  wasEverOpen: boolean,
+): boolean | null => {
+  if (prevOpen === open) return null;
+  if (!open && wasEverOpen) return true;
+  if (open) return false;
+  return null;
+};
+
+/** Exit-animation state for the sliding panel: adjusts synchronously during
+ *  render when `open` flips true -> false, avoiding a 1-frame unmount gap
+ *  where the sidebar disappears before exiting begins. */
+const useSidebarExitAnimation = (open: boolean): boolean => {
+  const [prevOpen, setPrevOpen] = useState(open);
+  const [exiting, setExiting] = useState(false);
+  const exitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const wasEverOpenRef = useRef(open);
+
+  if (open) {
+    wasEverOpenRef.current = true;
+  }
+
+  const nextExiting = sidebarNextExiting(open, prevOpen, wasEverOpenRef.current);
+  if (prevOpen !== open) setPrevOpen(open);
+  if (nextExiting !== null) setExiting(nextExiting);
+
+  useEffect(() => {
+    if (!exiting) {
+      // No stale timer to clear here: `exitTimerRef.current` is nulled either
+      // by the timer callback (before it calls setExiting(false)) or by the
+      // effect's own cleanup on transition, so it is always null by the time
+      // `exiting` is false.
+      return undefined;
+    }
+    exitTimerRef.current = setTimeout(() => {
+      setExiting(false);
+      exitTimerRef.current = null;
+    }, animDuration(300));
+    return () => {
+      if (exitTimerRef.current !== null) {
+        clearTimeout(exitTimerRef.current);
+        exitTimerRef.current = null;
+      }
+    };
+  }, [exiting]);
+
+  return exiting;
+};
+
+interface SidebarAsideProps {
+  sidebarRef: RestaurantSidebarProps['sidebarRef'];
+  exiting: boolean;
+  profile: RestaurantSidebarProps['profile'];
+  onChangePhoto: RestaurantSidebarProps['onChangePhoto'];
+  cartActions: RestaurantSidebarProps['cartActions'];
+  effectiveIsManager: boolean;
+  gateBlockedByPermission: boolean;
+  showShortcuts: boolean;
+  onToggleShortcuts: () => void;
+  onCloseShortcuts: () => void;
+  onLockTerminal: () => void;
+  onExitTerminal: () => void;
+  onKeyDown: SidebarRowKeyDown;
+  onClose: () => void;
+  currentVersion: string;
+  buildId: string;
+}
+
+const SidebarAside = (props: SidebarAsideProps) => {
+  const { l10n } = useLocalization();
+  return (
+    <aside
+      ref={props.sidebarRef}
+      id="restaurant-sidebar-panel"
+      className={`restaurant-sidebar${props.exiting ? ' restaurant-sidebar--exiting' : ''}`}
+      role="region"
+      tabIndex={-1}
+      aria-label={l10n.getString('restaurant-sidebar-toggle-aria')}
+    >
+      <SidebarProfileHeader profile={props.profile} onChangePhoto={props.onChangePhoto} />
+      <CartActionRows
+        cartActions={props.cartActions}
+        effectiveIsManager={props.effectiveIsManager}
+        gateBlockedByPermission={props.gateBlockedByPermission}
+        onKeyDown={props.onKeyDown}
+        onClose={props.onClose}
+      />
+      <SidebarFooterRows
+        showShortcuts={props.showShortcuts}
+        onToggleShortcuts={props.onToggleShortcuts}
+        onCloseShortcuts={props.onCloseShortcuts}
+        onLockTerminal={props.onLockTerminal}
+        onExitTerminal={props.onExitTerminal}
+        onKeyDown={props.onKeyDown}
+        currentVersion={props.currentVersion}
+        buildId={props.buildId}
+      />
+    </aside>
+  );
+};
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
 export function RestaurantSidebar({
   open,
   onOpenChange,
@@ -256,7 +758,6 @@ export function RestaurantSidebar({
   onChangePhoto,
   isManager: isManagerProp,
 }: RestaurantSidebarProps) {
-  const { l10n } = useLocalization();
   const { isManager: authIsManager, session } = useAuth();
 
   // F8: the manager rows (Menu Editor / Receipts / Payments / Settings) all write
@@ -289,28 +790,8 @@ export function RestaurantSidebar({
   // said the prop was kept for "workspace-card and inspector hosts": grepping
   // `RestaurantSidebar` shows `RestaurantMenu` is its only host and `PosScreen` the
   // only host of THAT, so no such caller exists.)
-  const canEditSettings =
-    session?.permissions !== undefined
-      ? hasGrantedPermission(session.permissions, 'settings:edit')
-      : (isManagerProp ?? authIsManager);
-  const effectiveIsManager = canEditSettings;
-
-  /**
-   * Which string a disabled manager row carries.
-   *
-   * The gate is a PERMISSION (`settings:edit`), so when the session answered the
-   * permission question and said no, a "Manager+" badge can be actively wrong: a
-   * user whose role IS Manager, blocked by a narrowed grant, would be told they
-   * need to become something they already are (`__tests__/RestaurantSidebar.logic`
-   * pins that case). The permission wording is used exactly then.
-   *
-   * The role fallback is the one case where "Manager+" is the honest answer: the
-   * session carried no permission list, so `authIsManager` decided, and a role is
-   * what is missing. Same reasoning the component's header gives for the KDS row,
-   * where a badge would mislabel a route entitlement (:56-64).
-   */
-  const gateBlockedByPermission =
-    isManagerProp === undefined && session?.permissions !== undefined;
+  const effectiveIsManager = sidebarCanEditSettings(session, isManagerProp, authIsManager);
+  const gateBlockedByPermission = sidebarGateBlockedByPermission(session, isManagerProp);
   // The live app version, from the ONE shared probe (`StatusBar` reads the same
   // singleton, so this adds no second updater check). Not a hardcoded string:
   // the login footer's `v0.0.39` is already duplicated in three files.
@@ -319,50 +800,11 @@ export function RestaurantSidebar({
   const sidebarWasOpenRef = useRef(false);
   const sidebarOpenedWithKeyboardRef = useRef(false);
 
-  // Animation state for sliding out when open flips to false
-  const [prevOpen, setPrevOpen] = useState(open);
-  const [exiting, setExiting] = useState(false);
   // The keyboard-shortcut help is INLINE panel state, not a route: it renders
   // above the rows inside this aside so it inherits the sidebar's own focus trap
   // and Escape handling rather than opening a second dialog to fight them.
   const [showShortcuts, setShowShortcuts] = useState(false);
-  const exitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const wasEverOpenRef = useRef(open);
-
-  if (open) {
-    wasEverOpenRef.current = true;
-  }
-
-  // Adjust state synchronously during render when open transitions true -> false
-  // to avoid a 1-frame unmount gap where the sidebar disappears before exiting begins.
-  if (prevOpen !== open) {
-    setPrevOpen(open);
-    if (!open && wasEverOpenRef.current) {
-      setExiting(true);
-    } else if (open) {
-      setExiting(false);
-    }
-  }
-
-  useEffect(() => {
-    if (!exiting) {
-      // No stale timer to clear here: `exitTimerRef.current` is nulled either
-      // by the timer callback (before it calls setExiting(false)) or by the
-      // effect's own cleanup on transition, so it is always null by the time
-      // `exiting` is false.
-      return;
-    }
-    exitTimerRef.current = setTimeout(() => {
-      setExiting(false);
-      exitTimerRef.current = null;
-    }, animDuration(300));
-    return () => {
-      if (exitTimerRef.current !== null) {
-        clearTimeout(exitTimerRef.current);
-        exitTimerRef.current = null;
-      }
-    };
-  }, [exiting]);
+  const exiting = useSidebarExitAnimation(open);
 
   // Focus management: move focus into the sidebar on open, restore on close.
   // The first ROW is focused, not the first button: the header's avatar button
@@ -437,348 +879,41 @@ export function RestaurantSidebar({
     items[next ?? -1]?.focus();
   }, [sidebarRef]);
 
-  const avatar = profile ? (
-    <ProductThumb
-      hash={profile.avatarHash}
-      name={profile.displayName}
-      size={48}
-      shape="circle"
-      lazy={false}
-      hue={hueFromName(profile.displayName)}
-    />
-  ) : null;
+  const closeSidebar = () => onOpenChange(false);
+
+  const handleExitTerminal = () => {
+    if (cartActions?.onRequestExit) {
+      cartActions.onRequestExit();
+    } else if (onRequestExit) {
+      onRequestExit();
+    } else {
+      goToWorkspacePicker();
+    }
+    onOpenChange(false);
+  };
 
   const asideContent = (
-    <aside
-      ref={sidebarRef}
-      id="restaurant-sidebar-panel"
-      className={`restaurant-sidebar${exiting ? ' restaurant-sidebar--exiting' : ''}`}
-      role="region"
-      tabIndex={-1}
-      aria-label={l10n.getString('restaurant-sidebar-toggle-aria')}
-    >
-      {profile && (
-        <>
-          <header className="restaurant-sidebar-profile">
-            {onChangePhoto ? (
-              <button
-                type="button"
-                className="restaurant-sidebar-avatar restaurant-sidebar-avatar--button"
-                onClick={onChangePhoto}
-                aria-label={l10n.getString('restaurant-avatar-edit-aria', { name: profile.displayName })}
-              >
-                {avatar}
-              </button>
-            ) : (
-              <span className="restaurant-sidebar-avatar">{avatar}</span>
-            )}
-            <div className="restaurant-sidebar-identity">
-              <span className="restaurant-sidebar-name">{profile.displayName}</span>
-              <span className="restaurant-sidebar-role">{profile.roleName}</span>
-            </div>
-          </header>
-          <div className="restaurant-sidebar-divider" role="separator" />
-        </>
-      )}
-      {cartActions && (
-        <>
-          {cartActions.deductionLocationName && (
-            <button
-              type="button"
-              className="restaurant-sidebar-item"
-              onKeyDown={handleSidebarKeyDown}
-              aria-label={l10n.getString('pos-cart-deduction-badge-aria', { name: cartActions.deductionLocationName })}
-              onClick={() => { cartActions.onOverrideDeduction(); onOpenChange(false); }}
-            >
-              <Tile>
-                <DeductionGlyph />
-              </Tile>
-              <Localized id="pos-cart-deducting-label" vars={{ name: cartActions.deductionLocationName }}>
-                <span>Deducting: {cartActions.deductionLocationName}</span>
-              </Localized>
-              {cartActions.deductionOverridden && (
-                <span className="restaurant-sidebar-override" data-testid="restaurant-sidebar-deduction-override">
-                  {' '}(Override)
-                </span>
-              )}
-            </button>
-          )}
-          {!cartActions.shiftLoading && (cartActions.hasActiveShift ? (
-            <button
-              type="button"
-              className="restaurant-sidebar-item"
-              onKeyDown={handleSidebarKeyDown}
-              aria-label={l10n.getString('pos-shift-close-aria')}
-              onClick={() => { cartActions.onCloseShift(); onOpenChange(false); }}
-              data-testid="restaurant-sidebar-close-shift"
-            >
-              <Tile>
-                <ShiftGlyph />
-              </Tile>
-              <Localized id="pos-shift-close-aria"><span>Close current shift</span></Localized>
-            </button>
-          ) : (
-            <button
-              type="button"
-              className="restaurant-sidebar-item"
-              onKeyDown={handleSidebarKeyDown}
-              aria-label={l10n.getString('pos-shift-open-aria')}
-              onClick={() => { cartActions.onOpenShift(); onOpenChange(false); }}
-              data-testid="restaurant-sidebar-open-shift"
-            >
-              <Tile>
-                <ShiftGlyph />
-              </Tile>
-              <Localized id="pos-shift-open-aria"><span>Open a new shift</span></Localized>
-            </button>
-          ))}
-          {cartActions.showTables && (
-            <button
-              type="button"
-              className="restaurant-sidebar-item"
-              onKeyDown={handleSidebarKeyDown}
-              aria-label={l10n.getString('tables-title')}
-              onClick={() => { cartActions.onOpenTables(); onOpenChange(false); }}
-              data-testid="restaurant-sidebar-tables"
-            >
-              <Tile>
-                <TablesGlyph />
-              </Tile>
-              <Localized id="tables-title"><span>Table Management</span></Localized>
-            </button>
-          )}
-          <button
-            type="button"
-            className="restaurant-sidebar-item"
-            onKeyDown={handleSidebarKeyDown}
-            aria-label={l10n.getString('retail-fn-history')}
-            onClick={() => { cartActions.onOpenHistory(); onOpenChange(false); }}
-              data-testid="restaurant-sidebar-history"
-          >
-            <Tile>
-              <HistoryGlyph />
-            </Tile>
-            <Localized id="retail-fn-history"><span>History</span></Localized>
-          </button>
-          {cartActions.showKitchenDisplay && (
-            <button
-              type="button"
-              className="restaurant-sidebar-item"
-              onKeyDown={handleSidebarKeyDown}
-              aria-label={l10n.getString('kds-title')}
-              onClick={() => { cartActions.onOpenKitchenDisplay(); onOpenChange(false); }}
-              data-testid="restaurant-sidebar-kds"
-            >
-              <Tile>
-                <KitchenGlyph />
-              </Tile>
-              <Localized id="kds-title"><span>Kitchen Display</span></Localized>
-            </button>
-          )}
-          <button
-            type="button"
-            className={`restaurant-sidebar-item${!effectiveIsManager ? ' restaurant-sidebar-item--disabled' : ''}`}
-            disabled={!effectiveIsManager}
-            onKeyDown={handleSidebarKeyDown}
-            aria-label={l10n.getString('restaurant-sidebar-menu-editor')}
-            data-testid="restaurant-sidebar-menu-editor"
-            onClick={() => {
-              // The button is disabled for non-managers, so a non-manager click
-              // can never reach here; no guard is needed.
-              cartActions.onOpenMenuEditor?.();
-              onOpenChange(false);
-            }}
-          >
-            <Tile>
-              <MenuEditorGlyph />
-            </Tile>
-            <Localized id="restaurant-sidebar-menu-editor"><span>Menu Editor</span></Localized>
-            {!effectiveIsManager && (
-              <span className="restaurant-sidebar-badge-manager">
-                <LockSmallGlyph />
-                <Localized id={gateBlockedByPermission ? 'restaurant-permission-required' : 'restaurant-manager-required'}>
-                  <span>{gateBlockedByPermission ? 'Needs permission' : 'Manager+'}</span>
-                </Localized>
-              </span>
-            )}
-          </button>
-          <button
-            type="button"
-            className={`restaurant-sidebar-item${!effectiveIsManager ? ' restaurant-sidebar-item--disabled' : ''}`}
-            disabled={!effectiveIsManager}
-            onKeyDown={handleSidebarKeyDown}
-            aria-label={l10n.getString('restaurant-sidebar-receipts')}
-            data-testid="restaurant-sidebar-receipts"
-            onClick={() => {
-              // The button is disabled for non-managers, so a non-manager
-              // click can never reach here; no guard is needed.
-              cartActions.onOpenReceipts?.();
-              onOpenChange(false);
-            }}
-          >
-            <Tile>
-              <ReceiptGlyph />
-            </Tile>
-            <Localized id="restaurant-sidebar-receipts"><span>Receipts</span></Localized>
-            {!effectiveIsManager && (
-              <span className="restaurant-sidebar-badge-manager">
-                <LockSmallGlyph />
-                <Localized id={gateBlockedByPermission ? 'restaurant-permission-required' : 'restaurant-manager-required'}>
-                  <span>{gateBlockedByPermission ? 'Needs permission' : 'Manager+'}</span>
-                </Localized>
-              </span>
-            )}
-          </button>
-          <button
-            type="button"
-            className={`restaurant-sidebar-item${!effectiveIsManager ? ' restaurant-sidebar-item--disabled' : ''}`}
-            disabled={!effectiveIsManager}
-            onKeyDown={handleSidebarKeyDown}
-            aria-label={l10n.getString('restaurant-sidebar-payments')}
-            data-testid="restaurant-sidebar-payments"
-            onClick={() => {
-              // The button is disabled for non-managers, so a non-manager
-              // click can never reach here; no guard is needed.
-              cartActions.onOpenPayments?.();
-              onOpenChange(false);
-            }}
-          >
-            <Tile>
-              <PaymentGlyph />
-            </Tile>
-            <Localized id="restaurant-sidebar-payments"><span>Payments</span></Localized>
-            {!effectiveIsManager && (
-              <span className="restaurant-sidebar-badge-manager">
-                <LockSmallGlyph />
-                <Localized id={gateBlockedByPermission ? 'restaurant-permission-required' : 'restaurant-manager-required'}>
-                  <span>{gateBlockedByPermission ? 'Needs permission' : 'Manager+'}</span>
-                </Localized>
-              </span>
-            )}
-          </button>
-          <button
-            type="button"
-            className={`restaurant-sidebar-item${!effectiveIsManager ? ' restaurant-sidebar-item--disabled' : ''}`}
-            disabled={!effectiveIsManager}
-            onKeyDown={handleSidebarKeyDown}
-            aria-label={l10n.getString('restaurant-sidebar-settings')}
-            data-testid="restaurant-sidebar-settings"
-            onClick={() => {
-              // The button is disabled for non-managers, so a non-manager
-              // click can never reach here; no guard is needed.
-              cartActions.onOpenSettings?.();
-              onOpenChange(false);
-            }}
-          >
-            <Tile>
-              <SettingsGlyph />
-            </Tile>
-            <Localized id="restaurant-sidebar-settings"><span>Settings</span></Localized>
-            {!effectiveIsManager && (
-              <span className="restaurant-sidebar-badge-manager">
-                <LockSmallGlyph />
-                <Localized id={gateBlockedByPermission ? 'restaurant-permission-required' : 'restaurant-manager-required'}>
-                  <span>{gateBlockedByPermission ? 'Needs permission' : 'Manager+'}</span>
-                </Localized>
-              </span>
-            )}
-          </button>
-          {cartActions.onOpenCashDrawer && (
-            <button
-              type="button"
-              className="restaurant-sidebar-item"
-              onKeyDown={handleSidebarKeyDown}
-              aria-label={l10n.getString('pos-cart-open-drawer')}
-              onClick={() => {
-                cartActions.onOpenCashDrawer?.();
-                onOpenChange(false);
-              }}
-            >
-              <Tile>
-                <DrawerGlyph />
-              </Tile>
-              <Localized id="pos-cart-open-drawer"><span>Open Cash Drawer</span></Localized>
-            </button>
-          )}
-          <div className="restaurant-sidebar-divider" role="separator" />
-        </>
-      )}
-      {/* ── Keyboard shortcuts ───────────────────────────────────────────
-          The five restaurant bindings had no discoverability surface at all:
-          `restaurantShortcuts.ts` declared them and both locale bundles carried
-          their labels, but nothing rendered a `labelId` (grep
-          `restaurant-shortcut-` returned the manifest and the locales only).
-          The keys worked and their documentation was unreachable. Retail solves
-          this with a `?` overlay; here the list lives in the sidebar, which is
-          already the panel a waiter opens to find operations. */}
-      <button
-        type="button"
-        className="restaurant-sidebar-item"
-        onKeyDown={handleSidebarKeyDown}
-        aria-label={l10n.getString('restaurant-shortcuts-help-title')}
-        aria-expanded={showShortcuts}
-        data-testid="restaurant-sidebar-shortcuts"
-        onClick={() => setShowShortcuts((v) => !v)}
-      >
-        <Tile>
-          <KeyboardGlyph />
-        </Tile>
-        <Localized id="restaurant-shortcuts-help-title">
-          <span>Keyboard shortcuts</span>
-        </Localized>
-      </button>
-      {showShortcuts && (
-        <RestaurantShortcutsHelp onClose={() => setShowShortcuts(false)} />
-      )}
-      <button
-        type="button"
-        className="restaurant-sidebar-item"
-        onKeyDown={handleSidebarKeyDown}
-        aria-label={l10n.getString('restaurant-lock-terminal')}
-        onClick={() => {
-          window.dispatchEvent(new CustomEvent('app:lock'));
-          onOpenChange(false);
-        }}
-      >
-        <Tile>
-          <LockGlyph />
-        </Tile>
-        <Localized id="restaurant-lock-terminal"><span>Lock Terminal</span></Localized>
-      </button>
-      <button
-        type="button"
-        className="restaurant-sidebar-item"
-        onKeyDown={handleSidebarKeyDown}
-        aria-label={l10n.getString('restaurant-exit-terminal')}
-        onClick={() => {
-          if (cartActions?.onRequestExit) {
-            cartActions.onRequestExit();
-          } else if (onRequestExit) {
-            onRequestExit();
-          } else {
-            goToWorkspacePicker();
-          }
-          onOpenChange(false);
-        }}
-      >
-        <Tile>
-          <ExitGlyph />
-        </Tile>
-        <Localized id="restaurant-exit-terminal"><span>Exit Terminal</span></Localized>
-      </button>
-      {/* Mirrors the login screen's bottom-left: the one place in this panel that
-          names the product. `margin-top: auto` pins it to the foot of the flex
-          column, so it sits flush with the bottom when the rows do not fill the
-          panel and scrolls with them when they do. */}
-      <footer className="restaurant-sidebar-footer">
-        <span className="restaurant-sidebar-version">{formatDisplayVersion(currentVersion, null, buildId)}</span>
-        <Localized id="restaurant-sidebar-copyright">
-          <span className="restaurant-sidebar-copyright">
-            &copy; 2026 kasir.mu. All rights reserved.
-          </span>
-        </Localized>
-      </footer>
-    </aside>
+    <SidebarAside
+      sidebarRef={sidebarRef}
+      exiting={exiting}
+      profile={profile}
+      onChangePhoto={onChangePhoto}
+      cartActions={cartActions}
+      effectiveIsManager={effectiveIsManager}
+      gateBlockedByPermission={gateBlockedByPermission}
+      showShortcuts={showShortcuts}
+      onToggleShortcuts={() => setShowShortcuts((visible) => !visible)}
+      onCloseShortcuts={() => setShowShortcuts(false)}
+      onLockTerminal={() => {
+        window.dispatchEvent(new CustomEvent('app:lock'));
+        onOpenChange(false);
+      }}
+      onExitTerminal={handleExitTerminal}
+      onKeyDown={handleSidebarKeyDown}
+      onClose={closeSidebar}
+      currentVersion={currentVersion}
+      buildId={buildId}
+    />
   );
 
   if (!open && !exiting) return null;

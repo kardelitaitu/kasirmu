@@ -96,7 +96,7 @@ pub use kasirmu_bridge::history::{EodReport, PaymentBreakdown};
 ///   the same sibling method (`…_paged`) rather than a param change.
 /// * The precedent to mirror already exists: `Store::list_sales_for_customer`
 ///   runs a real `ORDER BY created_at DESC LIMIT ?2 OFFSET ?3`
-///   (`crates/kasirmu-core/src/db/sales_crud.rs:596`).
+///   (`crates/kasirmu-core/src/db/sales_crud.rs:633`).
 ///
 /// What bounds the read TODAY is the tier's history window
 /// (`sales_history_days()`: Free 3 months, Plus 1 year, Pro 5 years), which
@@ -138,7 +138,6 @@ pub async fn list_sales_scoped(
     let db = &*db_guard;
     let store = Store::new(&db);
     let (sales, capped) = store.list_sales_with_history_cap_bounded(days, limit, offset)?;
-    drop(db_guard);
     Ok(SaleListResponse {
         sales: sales
             .into_iter()
@@ -187,7 +186,6 @@ pub async fn export_daily_summary_scoped(
     let db = &*db_guard;
     let store = Store::new(&db);
     let rows = store.export_daily_summary()?;
-    drop(db);
     Ok(rows)
 }
 
@@ -208,7 +206,6 @@ pub async fn export_sales_by_hour_scoped(
     let db = &*db_guard;
     let store = Store::new(&db);
     let rows = store.export_sales_by_hour()?;
-    drop(db);
     Ok(rows)
 }
 

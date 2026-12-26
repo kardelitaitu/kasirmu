@@ -632,7 +632,7 @@ async fn daemon_surfaces_plan_required_without_retry_or_quarantine() {
     }
 
     // The item stays pending — no quarantine, no mark_all_failed.
-    let (_, pending, _) = tokio::task::spawn_blocking({
+    let (_, pending, ..) = tokio::task::spawn_blocking({
         let db = db.clone();
         move || {
             let conn = db.blocking_lock();
@@ -672,7 +672,7 @@ async fn daemon_surfaces_plan_required_without_retry_or_quarantine() {
 //
 // The panic path itself still exists and is still handled: every closure that
 // DOES take the lock joins through `spawn_blocking` and surfaces a
-// `JoinError` (daemon.rs:438, :473, :589, :620; the prune path logs it at :858), so
+// `JoinError` (daemon.rs:407, :463, :491, :612; the prune path logs it at :849), so
 // the behaviour is covered where it actually lives. Nothing is owed here.
 
 /// The acceptance case: a LOW-priority item is enqueued FIRST, so the
@@ -2019,8 +2019,7 @@ async fn daemon_migration_redirect_refuses_an_unshaped_target() {
             Settings::get_sync_server_url(&conn).unwrap(),
             Settings::get(&conn, "sync_enabled")
                 .unwrap()
-                .map(|v| v != "false")
-                .unwrap_or(false),
+                .is_some_and(|v| v != "false"),
         )
     })
     .await
@@ -2172,7 +2171,9 @@ async fn the_orderly_path_clears_the_flag() {
 #[tokio::test]
 async fn a_run_that_still_owns_the_slot_clears_on_drop() {
     let (status, _slot, guard) = armed_guard(true);
-    drop(guard);
+    {
+        let _guard = guard;
+    }
     assert!(
         !status.read().await.running,
         "dropping the guard with the slot still ours must clear the flag"
@@ -2201,7 +2202,9 @@ async fn a_superseded_run_does_not_clear_the_new_runs_flag() {
     );
 
     // Drop path: the panic/early-return route must apply the same rule.
-    drop(RunningFlagGuard::arm(Arc::clone(&status), slot, old_tx));
+    {
+        let _guard = RunningFlagGuard::arm(Arc::clone(&status), slot, old_tx);
+    }
     assert!(
         status.read().await.running,
         "a superseded run cleared the flag a newer run owns (drop path)"
@@ -2232,7 +2235,9 @@ async fn an_empty_slot_still_clears_the_flag() {
 async fn an_empty_slot_clears_the_flag_on_drop() {
     let (status, slot, guard) = armed_guard(true);
     *slot.lock().await = None;
-    drop(guard);
+    {
+        let _guard = guard;
+    }
     assert!(
         !status.read().await.running,
         "an empty slot must clear the flag on the drop path too"
@@ -2251,7 +2256,9 @@ async fn presence_of_a_sender_is_not_ownership() {
     let (other_tx, _other_rx) = watch::channel(false);
     let slot = Arc::new(Mutex::new(Some(other_tx)));
 
-    drop(RunningFlagGuard::arm(Arc::clone(&status), slot, own_tx));
+    {
+        let _guard = RunningFlagGuard::arm(Arc::clone(&status), slot, own_tx);
+    }
 
     assert!(
         status.read().await.running,

@@ -123,14 +123,14 @@ fn cart_id_new_generates_unique_ids() {
 #[test]
 fn cart_id_default() {
     let id = CartId::default();
-    assert!(!format!("{id}").is_empty());
+    assert_ne!(format!("{id}"), "");
 }
 
 #[test]
 fn cart_id_display() {
     let id = CartId::new();
     let display = format!("{id}");
-    assert!(!display.is_empty());
+    assert_ne!(display, "");
     // UUID format: 8-4-4-4-12 hex chars
     assert_eq!(display.len(), 36);
 }
@@ -157,7 +157,7 @@ fn cart_currency_accessor() {
 #[test]
 fn cart_id_accessor() {
     let cart = Cart::new(usd());
-    assert!(!format!("{}", cart.id()).is_empty());
+    assert_ne!(format!("{}", cart.id()), "");
 }
 
 #[test]
@@ -401,7 +401,7 @@ fn cart_error_display_sku_not_in_cart() {
 #[test]
 fn cart_error_debug() {
     let err = CartError::SkuNotInCart("TEST".into());
-    assert!(!format!("{err:?}").is_empty());
+    assert_ne!(format!("{err:?}"), "");
 }
 
 #[test]
@@ -1003,7 +1003,7 @@ fn set_modifiers_stores_verbatim_and_clears_on_blank_or_none() {
     line.set_modifiers(Some("[]".to_owned()));
     line.set_modifiers(None);
     assert_eq!(line.modifiers_json, None);
-    line.set_modifiers(Some(String::new()));
+    line.set_modifiers(Some(String::default()));
     assert_eq!(line.modifiers_json, None);
 }
 
@@ -1031,6 +1031,6 @@ fn set_note_stores_verbatim_and_clears_on_blank_or_none() {
     line.set_note(Some("no sugar".to_owned()));
     line.set_note(None);
     assert_eq!(line.note, None);
-    line.set_note(Some(String::new()));
+    line.set_note(Some(String::default()));
     assert_eq!(line.note, None);
 }

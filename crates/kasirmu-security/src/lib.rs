@@ -75,16 +75,25 @@ pub mod install_key;
 pub mod keychain_status;
 #[cfg(target_os = "linux")]
 pub mod linux;
+pub mod machine_id;
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 pub mod macos;
 pub mod mask;
+// Deliberately NOT platform-gated: the Linux backend that consumes this is
+// compiled only on Linux, so orchestration living beside it would be
+// untested on every other host and unmeasured where the service is absent.
+// See the module docs.
+// Only the Linux adapter consumes it in production; on other hosts the
+// module is exercised by its tests alone, hence the scoped allow.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(crate) mod secret_service;
 #[cfg(test)]
 pub mod test_helpers;
 pub mod tls;
 #[cfg(target_os = "windows")]
 pub mod windows;
 
-use rand::RngCore;
+use rand::TryRng;
 use serde::{Deserialize, Serialize};
 use zeroize::{Zeroize, Zeroizing};
 
@@ -189,7 +198,7 @@ pub trait Keyring {
     /// the current key was still the old one.
     fn rotate_key(&self, name: &str) -> Result<RotationInfo, SecurityError> {
         let mut key_bytes = [0u8; 32];
-        rand::thread_rng()
+        rand::rngs::SysRng
             .try_fill_bytes(&mut key_bytes)
             .map_err(|e| SecurityError::KeyGenerationFailed(format!("rng error: {e}")))?;
 
@@ -264,7 +273,7 @@ pub fn default_keyring() -> Result<Box<dyn Keyring>, SecurityError> {
         target_os = "android"
     )))]
     {
-        Ok(Box::new(InMemoryKeyring::new()))
+        Ok(Box::<InMemoryKeyring>::default())
     }
 }
 
@@ -323,7 +332,7 @@ impl Keyring for InMemoryKeyring {
     /// the contract, and the trait doc should not be read as this method's spec.
     fn rotate_key(&self, name: &str) -> Result<RotationInfo, SecurityError> {
         let mut key_bytes = [0u8; 32];
-        rand::thread_rng()
+        rand::rngs::SysRng
             .try_fill_bytes(&mut key_bytes)
             .map_err(|e| SecurityError::KeyGenerationFailed(format!("rng error: {e}")))?;
 

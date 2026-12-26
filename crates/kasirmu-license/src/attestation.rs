@@ -17,7 +17,7 @@ use std::sync::OnceLock;
 use std::time::Duration;
 
 use base64::Engine;
-use rsa::RsaPublicKey;
+use rsa::PublicKey;
 use rsa::pkcs1v15::VerifyingKey;
 use rsa::signature::Verifier;
 use serde::Deserialize;
@@ -163,7 +163,7 @@ pub fn verify_attestation_signature(
 
     // No BOOTSTRAP_FREE short-circuit: accepting that sentinel here would make
     // every candidate origin attestable in a debug build.
-    let public_key = RsaPublicKey::from_public_key_pem(public_pem).map_err(|e| {
+    let public_key = PublicKey::from_public_key_pem(public_pem).map_err(|e| {
         LicenseError::InvalidSubscriptionSignature(format!("attestation public key: {e}"))
     })?;
     let sig_bytes = base64::engine::general_purpose::STANDARD

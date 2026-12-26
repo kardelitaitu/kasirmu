@@ -15,7 +15,7 @@ fn audit_entry_dto_serialize() {
         action: "login".into(),
         target_type: None,
         target_id: None,
-        details: String::new(),
+        details: String::default(),
         outcome: "success".into(),
         created_at: "2025-02-01T00:00:00.000Z".into(),
     };
@@ -362,7 +362,7 @@ async fn the_gate_still_denies_a_session_without_audit_view() {
     // has nothing to do with `audit:view`.
     let db = ctx.lock_global().await;
     assert_gate_projection(&db, "premium");
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     if seeded_row_reaches_a_paid_tier() {
         assert!(err.is_none(), "owner has audit:view: {err:?}");
     } else {

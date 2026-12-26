@@ -391,17 +391,12 @@ Statutory number series and fiscal schemes, per legal entity. Desktop and tablet
 - **`get_storage_health`** [D+T] — Check storage capacity and low space warning.
 - **`record_crash_report`** [D+T] — Record fatal frontend or runtime crash telemetry report without sensitive PII.
 
-### `commands::history` (12)
+### `commands::history` (7)
 
-- **`export_daily_summary`** [T] — Export daily summary.
 - **`export_daily_summary_scoped`** [D+T] — Fetch the daily sales summary for the store resolved from a session token.
-- **`export_eod_report`** [T] — Fetch the full EOD (End-of-Day) report for today.
 - **`export_eod_report_scoped`** [D+T] — Fetch the full EOD report for the store resolved from a session token.
-- **`export_sales_by_hour`** [T] — Export sales by hour.
 - **`export_sales_by_hour_scoped`** [D+T] — Fetch sales-by-hour breakdown for the store resolved from a session token.
-- **`get_sale`** [T] — Get sale.
 - **`get_sale_scoped`** [D+T] — Fetch a single sale by ID from the store resolved from a session token.
-- **`list_sales`** [T] — List sales.
 - **`list_sales_scoped`** [D+T] — List all sales for the store resolved from a session token.
 
 - **`create_faktur_pengganti_scoped`** [D+T] — Create a Faktur Pengganti for an existing e-Faktur on a completed sale.
@@ -606,26 +601,14 @@ Supplier debts raised outside a purchase order. Desktop-only for now.
 - **`record_payable_payment_scoped`** [D] — Record a payment against a payable (partial or full settlement). Requires `payables:settle`. Returns the updated payable; the payment history is a.
 - **`write_off_payable_scoped`** [D] — Write off a payable (forgive the remaining balance). Requires `payables:writeoff` — a money-destruction action, terminal and audited.
 
-### `commands::pos` (19)
+### `commands::pos` (18)
 
 - **`add_line_scoped`** [D+T] — Add a line to an active cart in the store resolved from a session token. ADR #7.
 - **`complete_sale_scoped`** [D+T] — Complete a sale within the store resolved from a session token.
 - **`complete_sale_with_resolved_shortfalls_scoped`** [D+T] — Complete a sale with cashier-resolved shortfalls (split fulfillment).
 - **`compute_cart_tax_scoped`** [D+T] — Compute cart tax for the store resolved from a session token. ADR #7.
 - **`delete_held_cart_scoped`** [D+T] — Delete a held cart in the store resolved from a session token. ADR #7.
-- **`get_cart_deduction_location`** [T] — Return the deduction location info for an active cart. ⚠️ **Tablet only — calling this from the DESKTOP shell throws "command not found"**, because desktop registers only the scoped twin below. Call the `_scoped` variant from any code that can run on both shells.
-- **`get_cart_deduction_location_scoped`** [D+T] — Scoped variant of `get_cart_deduction_location` (ADR #7).
-
-> **The `[T]` marker alone understates this one, so the warning is stated here.** A command marked
-> tablet-only looks like a command with a smaller audience; `get_cart_deduction_location` is a
-> command whose ambient name is *unreachable* on desktop while its scoped twin is available on both.
-> `ui/src/features/sales/PosScreen.tsx:910-911` chooses between them with a truthiness test on
-> `sessionToken`, which `:157` defines as `rawToken || ''` — so an empty string takes the tablet
-> branch, the desktop invoke is rejected, and the bare `catch` at `:914` quietly renders the raw
-> location id. Found by `scripts/verify/verify-ipc-parity.py` on 2026-10-19 and recorded in
-> `docs/records/audits/2026-10/2026-10-19-ipc-door-missing-and-root-debris.md`; the UI fix is still open.
-> The general rule the markers cannot express: **a `[T]` command and its `[D+T]` scoped twin are not
-> interchangeable from shell-branching code** — reach for the scoped name.
+- **`get_cart_deduction_location_scoped`** [D+T] — Read the deduction-location info for a cart in the store resolved from a session token. ADR #7; the ambient unscoped name is retired (see [Names this page deliberately does not list](#names-this-page-deliberately-does-not-list)).
 - **`get_held_cart_scoped`** [D+T] — Get a held cart from the store resolved from a session token. ADR #7.
 - **`hold_cart_scoped`** [D+T] — Hold a cart in the store resolved from a session token. ADR #7.
 - **`list_held_carts_scoped`** [D+T] — List held carts for the store resolved from a session token. ADR #7.
@@ -1018,11 +1001,12 @@ Everything removed from the module sections above is here. None of these names c
 invoked today; each line says what to call instead or where the real function lives.
 Re-derive the whole set with `python3.12 .agents/skills/docs-auditor/scripts/check-api-surface.py --full`.
 
-### Retired unscoped twins (90 names)
+### Retired unscoped twins (96 names)
 
 The ADR #7 convention's legacy half. Each row's unscoped name was deleted from both
 clients; **the callable surface is the `_scoped` twin of the same name, which has its own
-row above.** A grep for any name in this table returns nothing under `apps/`.
+row above.** No name in this table is a defined or registered command under `apps/`
+(comments and tests may still mention the retired names).
 
 | Module | Retired unscoped names (`_scoped` twin is the callable one) |
 |---|---|
@@ -1030,6 +1014,7 @@ row above.** A grep for any name in this table returns nothing under `apps/`.
 | `commands::bundles` | `create_bundle`, `delete_bundle`, `get_bundle`, `list_bundles`, `lookup_bundle_by_sku`, `update_bundle` |
 | `commands::gift_cards` | `freeze_gift_card`, `get_gift_card`, `get_gift_card_balance`, `issue_gift_card`, `list_gift_cards`, `redeem_gift_card`, `top_up_gift_card`, `unfreeze_gift_card` |
 | `commands::hardware` | `open_cash_drawer`, `print_receipt`, `print_sales_receipt` |
+| `commands::history` | `export_daily_summary`, `export_eod_report`, `export_sales_by_hour`, `get_sale`, `list_sales` |
 | `commands::offline` | `delete_offline_item`, `enqueue_offline`, `list_all_offline`, `list_pending_offline`, `list_remote_failures`, `pending_offline_count`, `requeue_remote_failure`, `retry_offline_sync` |
 | `commands::product_variants` | `create_product_variant`, `delete_product_variant`, `get_product_variant`, `list_product_variants`, `update_product_variant` |
 | `commands::products` | `create_product`, `delete_product`, `get_product_track_serial`, `get_product_track_serial_batch`, `list_warehouse_products`, `lookup_product_by_sku`, `record_product_search`, `update_product` |
@@ -1040,6 +1025,7 @@ row above.** A grep for any name in this table returns nothing under `apps/`.
 | `commands::tables` | `assign_table_order`, `create_table`, `delete_table`, `get_table`, `list_sections`, `list_tables`, `release_table`, `update_table`, `update_table_status` |
 | `commands::terminals` | `delete_terminal`, `delete_terminal_override`, `get_terminal`, `list_terminal_overrides`, `list_terminals`, `ping_terminal`, `set_terminal_override`, `update_terminal` |
 | `commands::locations` | `get_primary_location` |
+| `commands::pos` | `get_cart_deduction_location` |
 
 ### Documented as non-commands before, moved here (8 names)
 

@@ -1,6 +1,10 @@
 use super::*;
 use std::str;
 
+/// Env var names as consts: DeepSource RS-W1015 flags string literals
+/// passed directly to `env` functions.
+const STRIPE_SECRET_KEY_ENV: &str = "STRIPE_SECRET_KEY";
+
 fn test_key() -> String {
     "sk_test_dummy_key_1234567890".to_string()
 }
@@ -185,7 +189,7 @@ fn stripe_parse_error_no_message() {
 #[test]
 fn stripe_secret_key_from_env_error_check() {
     let result = StripePaymentProcessor::from_env();
-    match std::env::var("STRIPE_SECRET_KEY") {
+    match std::env::var(STRIPE_SECRET_KEY_ENV) {
         Ok(_) => assert!(result.is_ok()),
         Err(_) => {
             assert!(result.is_err());

@@ -125,12 +125,20 @@ export function probePlanFor(origin) {
   return [{ url: origin, kind: 'generic' }];
 }
 
+// Exact-status kinds: [status, expectation wording before ", got N"].
+const EXACT_STATUS = {
+  'dev-absent': [404, 'expected 404 for /dev/ (prototypes must not ship)'],
+  'runtime-config': [200, 'expected 200 for runtime-config'],
+  'bff-session': [200, 'expected 200 for bff-session'],
+  'bff-api': [401, 'expected 401 anon for bff-api (BFF cookie gate)'],
+  'bff-admin-api': [401, 'expected 401 anon for bff-admin-api (BFF cookie gate)'],
+  'bff-auth-csrf': [403, 'expected 403 for bff-auth-csrf (mint CSRF layers)'],
+};
+
 /** Status expectation per kind; null when the status is the expected shape. Pure. */
 export function statusProblem(kind, status, headers) {
-  if (kind === 'dev-absent') return status === 404 ? null : `expected 404 for /dev/ (prototypes must not ship), got ${status}`;
-  if (kind === 'runtime-config' || kind === 'bff-session') return status === 200 ? null : `expected 200 for ${kind}, got ${status}`;
-  if (kind === 'bff-api' || kind === 'bff-admin-api') return status === 401 ? null : `expected 401 anon for ${kind} (BFF cookie gate), got ${status}`;
-  if (kind === 'bff-auth-csrf') return status === 403 ? null : `expected 403 for ${kind} (mint CSRF layers), got ${status}`;
+  const exact = EXACT_STATUS[kind];
+  if (exact) return status === exact[0] ? null : `${exact[1]}, got ${status}`;
   if (kind === 'marketing' || kind === 'admin') {
     if (status !== 200) return `expected 200, got ${status}`;
     return String(headers?.['content-type'] ?? '').includes('text/html') ? null : 'expected text/html content-type';
@@ -142,11 +150,9 @@ export function statusProblem(kind, status, headers) {
   }
   // Future/extra routes have no matrix yet, but their root is still a
   // declared surface: 404/401/403 is not a working route merely because
-  // the host answered. 2xx/3xx remain the generic pass shape.
-  if (!(status >= 200 && status < 400)) { // generic, and any unknown kind fails closed
-    return `expected 2xx/3xx for generic route, got ${status}`;
-  }
-  return null;
+  // the host answered. 2xx/3xx remain the generic pass shape, and any
+  // unknown kind fails closed on the same rule.
+  return status >= 200 && status < 400 ? null : `expected 2xx/3xx for generic route, got ${status}`;
 }
 
 /**
@@ -155,20 +161,21 @@ export function statusProblem(kind, status, headers) {
  * licenseApiUrl; Google href names it — CSP no longer does). BFF shapes
  * (token absent = null; non-null anon token reddens).
  */
-export function runtimeConfigProblems(kind, status, body, headers = {}) {
-  const want = { 'runtime-config': 200, 'bff-session': 200, 'bff-api': 401, 'bff-admin-api': 401, 'bff-auth-csrf': 403 }[kind];
-  if (want === undefined || status !== want) return [];
-  let value;
+function parseJsonBody(body) {
   try {
     const text = String(body ?? '');
-    value = JSON.parse(text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1));
-  } catch { value = undefined; }
-  if (kind === 'runtime-config') {
-    const problems = [];
-    if (value?.contactEndpoint !== '/api/contact') problems.push(`runtime-config contactEndpoint is ${JSON.stringify(value?.contactEndpoint ?? null)}, expected "/api/contact" (support form dead; CONTACT_WEBHOOK_URL unset?)`);
-    if (value?.licenseApiUrl !== 'https://license.kasir.mu') problems.push(`runtime-config licenseApiUrl is ${JSON.stringify(value?.licenseApiUrl ?? null)}, expected "https://license.kasir.mu" (auth islands hide / Google href dead; LICENSE_API_URL drifted?)`);
-    return problems;
-  }
+    return JSON.parse(text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1));
+  } catch { return undefined; }
+}
+
+function runtimeConfigValueProblems(value) {
+  const problems = [];
+  if (value?.contactEndpoint !== '/api/contact') problems.push(`runtime-config contactEndpoint is ${JSON.stringify(value?.contactEndpoint ?? null)}, expected "/api/contact" (support form dead; CONTACT_WEBHOOK_URL unset?)`);
+  if (value?.licenseApiUrl !== 'https://license.kasir.mu') problems.push(`runtime-config licenseApiUrl is ${JSON.stringify(value?.licenseApiUrl ?? null)}, expected "https://license.kasir.mu" (auth islands hide / Google href dead; LICENSE_API_URL drifted?)`);
+  return problems;
+}
+
+function bffBodyProblems(kind, value, headers) {
   const problems = [];
   if (!String(headers['content-type'] ?? '').includes('application/json')) problems.push(`${kind} content-type is not application/json`);
   if (!String(headers['cache-control'] ?? '').includes('no-store')) problems.push(`${kind} cache-control lacks no-store`);
@@ -180,6 +187,13 @@ export function runtimeConfigProblems(kind, status, body, headers = {}) {
     problems.push(`${kind} error is ${JSON.stringify(value?.error ?? null)}, expected ${kind === 'bff-auth-csrf' ? '"forbidden"' : '"not signed in"'}`);
   }
   return problems;
+}
+
+export function runtimeConfigProblems(kind, status, body, headers = {}) {
+  const want = { 'runtime-config': 200, 'bff-session': 200, 'bff-api': 401, 'bff-admin-api': 401, 'bff-auth-csrf': 403 }[kind];
+  if (want === undefined || status !== want) return [];
+  const value = parseJsonBody(body);
+  return kind === 'runtime-config' ? runtimeConfigValueProblems(value) : bffBodyProblems(kind, value, headers);
 }
 
 const HSTS = 'max-age=31536000; includeSubDomains';
@@ -213,54 +227,67 @@ function scriptTokensOk(tokens, extra = []) {
  * stripped/weakened header). Admin is graded on its stricter worker
  * policy, NOT the marketing hash rule. Pure.
  */
-export function kindHeaderProblems(kind, status, headers, { promote = false } = {}) {
-  if (status !== 200 || !String(headers?.['content-type'] ?? '').includes('text/html')) return [];
+function exactValueProblems(get, table) {
   const problems = [];
-  const get = (n) => String(headers[n] ?? '').trim();
-  if (kind === 'marketing') {
-    for (const [name, want] of MARKETING_VALUES) {
-      if (get(name) !== want) problems.push(`${name} is ${JSON.stringify(get(name))}, expected ${JSON.stringify(want)}`);
-    }
-    const pp = get('permissions-policy');
-    if (!pp.includes('payment=(self)') || !pp.includes('camera=()')) {
-      problems.push(`permissions-policy lacks payment=(self)/camera=(): ${JSON.stringify(pp)}`);
-    }
-    const csp = get('content-security-policy');
-    for (const d of MARKETING_CSP_DIRECTIVES) {
-      if (!csp.includes(d)) problems.push(`content-security-policy lacks ${d}`);
-    }
-    const dirs = directivesOf(csp);
-    if (!scriptTokensOk(dirs.get('script-src'))) problems.push(`content-security-policy script-src has widened tokens: ${(dirs.get('script-src') ?? []).join(' ')}`);
-    const connect = dirs.get('connect-src') ?? [];
-    // No licence origin: every first-party fetch is same-origin (BFF +
-    // enterprise-trial proxy); its presence is a widened token.
-    const connectOk = connect.every((t) => ["'self'",'https://checkout.paddle.com','https://sandbox-checkout.paddle.com','https://buy.paddle.com','https://sandbox-buy.paddle.com','https://log.paddle.com','https://app.midtrans.com','https://app.sandbox.midtrans.com'].includes(t))
-      && connect.includes('https://checkout.paddle.com');
-    if (!connectOk) problems.push(`content-security-policy connect-src has widened tokens: ${connect.join(' ')}`);
-    if (pp !== 'camera=(), microphone=(), geolocation=(), payment=(self)') problems.push(`permissions-policy is ${JSON.stringify(pp)}, expected exact marketing value`);
-    if (!get('content-security-policy-report-only').includes('report-uri /__oz/csp-report')) {
-      problems.push('content-security-policy-report-only lacks report-uri /__oz/csp-report');
-    }
-  } else if (kind === 'admin') {
-    if (get('strict-transport-security') !== HSTS) problems.push(`strict-transport-security is ${JSON.stringify(get('strict-transport-security'))}, expected ${JSON.stringify(HSTS)}`);
-    if (get('x-frame-options') !== 'DENY') problems.push(`x-frame-options is ${JSON.stringify(get('x-frame-options'))}, expected "DENY"`);
-    if (get('referrer-policy') !== 'no-referrer') problems.push(`referrer-policy is ${JSON.stringify(get('referrer-policy'))}, expected "no-referrer"`);
-    const dirs = directivesOf(get('content-security-policy'));
-    if ((dirs.get('default-src') ?? []).join(' ') !== "'none'") problems.push("admin content-security-policy default-src is not 'none'");
-    if ((dirs.get('frame-ancestors') ?? []).join(' ') !== "'none'") problems.push("admin content-security-policy frame-ancestors is not 'none'");
-    const scriptSrc = scriptSrcOf(get('content-security-policy'));
-    const connect = dirs.get('connect-src') ?? [];
-    // No licence: admin calls relative (Worker Bearer) + probes + FX.
-    const connectOk = connect.every((t) => ["'self'",'https://kasir.mu','https://dashboard.kasir.mu','https://open.er-api.com'].includes(t))
-      && connect.includes('https://open.er-api.com');
-    if (!connectOk) problems.push(`admin content-security-policy connect-src has widened tokens: ${connect.join(' ')}`);
-    if (!scriptSrc) problems.push('content-security-policy script-src missing');
-    else if (!scriptTokensOk(dirs.get('script-src')) || scriptSrc.includes("'unsafe-inline'")) problems.push('admin content-security-policy script-src has widened tokens (worker policy is stricter)');
-    // Deliberately no hash/promote requirement: admin inline surface is
-    // none, its policy needs no allowlist in either mode.
-    void promote;
+  for (const [name, want] of table) {
+    if (get(name) !== want) problems.push(`${name} is ${JSON.stringify(get(name))}, expected ${JSON.stringify(want)}`);
   }
   return problems;
+}
+
+function marketingHeaderProblems(get) {
+  const problems = exactValueProblems(get, MARKETING_VALUES);
+  const pp = get('permissions-policy');
+  if (!pp.includes('payment=(self)') || !pp.includes('camera=()')) {
+    problems.push(`permissions-policy lacks payment=(self)/camera=(): ${JSON.stringify(pp)}`);
+  }
+  const csp = get('content-security-policy');
+  for (const d of MARKETING_CSP_DIRECTIVES) {
+    if (!csp.includes(d)) problems.push(`content-security-policy lacks ${d}`);
+  }
+  const dirs = directivesOf(csp);
+  if (!scriptTokensOk(dirs.get('script-src'))) problems.push(`content-security-policy script-src has widened tokens: ${(dirs.get('script-src') ?? []).join(' ')}`);
+  const connect = dirs.get('connect-src') ?? [];
+  // No licence origin: every first-party fetch is same-origin (BFF +
+  // enterprise-trial proxy); its presence is a widened token.
+  const connectOk = connect.every((t) => ["'self'",'https://checkout.paddle.com','https://sandbox-checkout.paddle.com','https://buy.paddle.com','https://sandbox-buy.paddle.com','https://log.paddle.com','https://app.midtrans.com','https://app.sandbox.midtrans.com'].includes(t))
+    && connect.includes('https://checkout.paddle.com');
+  if (!connectOk) problems.push(`content-security-policy connect-src has widened tokens: ${connect.join(' ')}`);
+  if (pp !== 'camera=(), microphone=(), geolocation=(), payment=(self)') problems.push(`permissions-policy is ${JSON.stringify(pp)}, expected exact marketing value`);
+  if (!get('content-security-policy-report-only').includes('report-uri /__oz/csp-report')) {
+    problems.push('content-security-policy-report-only lacks report-uri /__oz/csp-report');
+  }
+  return problems;
+}
+
+function adminHeaderProblems(get) {
+  const problems = exactValueProblems(get, [
+    ['strict-transport-security', HSTS],
+    ['x-frame-options', 'DENY'],
+    ['referrer-policy', 'no-referrer'],
+  ]);
+  const dirs = directivesOf(get('content-security-policy'));
+  if ((dirs.get('default-src') ?? []).join(' ') !== "'none'") problems.push("admin content-security-policy default-src is not 'none'");
+  if ((dirs.get('frame-ancestors') ?? []).join(' ') !== "'none'") problems.push("admin content-security-policy frame-ancestors is not 'none'");
+  const scriptSrc = scriptSrcOf(get('content-security-policy'));
+  const connect = dirs.get('connect-src') ?? [];
+  // No licence: admin calls relative (Worker Bearer) + probes + FX.
+  const connectOk = connect.every((t) => ["'self'",'https://kasir.mu','https://dashboard.kasir.mu','https://open.er-api.com'].includes(t))
+    && connect.includes('https://open.er-api.com');
+  if (!connectOk) problems.push(`admin content-security-policy connect-src has widened tokens: ${connect.join(' ')}`);
+  if (!scriptSrc) problems.push('content-security-policy script-src missing');
+  else if (!scriptTokensOk(dirs.get('script-src')) || scriptSrc.includes("'unsafe-inline'")) problems.push('admin content-security-policy script-src has widened tokens (worker policy is stricter)');
+  // No hash/promote requirement: admin has no inline surface.
+  return problems;
+}
+
+export function kindHeaderProblems(kind, status, headers, { promote = false } = {}) {
+  void promote;
+  if (status !== 200 || !String(headers?.['content-type'] ?? '').includes('text/html')) return [];
+  const get = (n) => String(headers[n] ?? '').trim();
+  if (kind === 'marketing') return marketingHeaderProblems(get);
+  if (kind === 'admin') return adminHeaderProblems(get);
+  return [];
 }
 
 /** Self-test cases for the matrix + values, housed with the logic. */

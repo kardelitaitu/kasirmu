@@ -5,10 +5,14 @@
 
 use super::*;
 
+/// Env var names as consts: DeepSource RS-W1015 flags string literals
+/// passed directly to `env` functions.
+const OZ_TEST_PG_URL_ENV: &str = "OZ_TEST_PG_URL";
+
 async fn throwaway_or_skip(
     prefix: &str,
 ) -> Option<(deadpool_postgres::Pool, String, deadpool_postgres::Pool)> {
-    let url = std::env::var("OZ_TEST_PG_URL")
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@127.0.0.1:15432/postgres".into());
     let pool = crate::pg::tests::throwaway_test_pool(&url, prefix).await;
     if pool.is_none() {
@@ -67,6 +71,6 @@ async fn pg_list_categories_orders_by_name_and_maps_fields() {
     let defaults = &listed[1];
     assert_eq!(defaults.colour, "#6366f1", "schema default colour");
     assert_eq!(defaults.icon, "", "schema default icon");
-    drop(pool);
+    drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     crate::pg::tests::drop_throwaway_db(&admin_pool, &db_name).await;
 }

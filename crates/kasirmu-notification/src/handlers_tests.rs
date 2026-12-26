@@ -143,7 +143,7 @@ async fn stock_low_alert_sends_when_below_threshold() {
     assert_eq!(msgs[0].to, "+6289876543210");
     assert_eq!(msgs[0].template_name, "low_stock_alert");
     assert!(msgs[0].parameters_json.contains("COFFEE"));
-    assert!(msgs[0].parameters_json.contains("3"));
+    assert!(msgs[0].parameters_json.contains('3'));
 }
 
 #[tokio::test]

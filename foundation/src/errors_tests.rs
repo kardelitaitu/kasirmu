@@ -22,7 +22,7 @@ fn not_found_error_debug() {
         entity: "product",
         id: "SKU-999".into(),
     };
-    assert!(!format!("{err:?}").is_empty());
+    assert_ne!(format!("{err:?}"), "");
 }
 
 #[test]
@@ -40,7 +40,7 @@ fn conflict_error_debug() {
         entity: "category",
         field: "name",
     };
-    assert!(!format!("{err:?}").is_empty());
+    assert_ne!(format!("{err:?}"), "");
 }
 
 #[test]
@@ -61,7 +61,7 @@ fn validation_error_debug() {
         field: "email",
         message: "invalid format".into(),
     };
-    assert!(!format!("{err:?}").is_empty());
+    assert_ne!(format!("{err:?}"), "");
 }
 
 #[test]

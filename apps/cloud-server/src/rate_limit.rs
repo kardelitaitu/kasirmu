@@ -92,7 +92,7 @@ const RATE_LIMITS: &[(&str, RateLimitConfig)] = &[
         "/api/payment/midtrans/",
         RateLimitConfig {
             capacity: 60,
-            refill_per_sec: 60.0 / 60.0, // 60/min
+            refill_per_sec: 1.0, // 60/min
         },
     ),
 ];

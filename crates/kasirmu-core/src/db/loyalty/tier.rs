@@ -79,7 +79,7 @@ impl Store<'_> {
         // "gone" may recreate the row, so storage breakage would hide behind a
         // successful-looking repair. Only `QueryReturnedNoRows` means absence;
         // the module's other probes already say so with `.optional()?`
-        // (`crates/kasirmu-core/src/db/loyalty.rs:136`, `:697`).
+        // (`crates/kasirmu-core/src/db/loyalty.rs:137`, `:698`).
         let tier_exists: bool = self
             .conn
             .query_row(

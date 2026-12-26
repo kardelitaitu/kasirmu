@@ -78,7 +78,7 @@ fn apply_customer_stats_on_completion(tx: &rusqlite::Transaction<'_>, sale_id: &
     let (customer_id, base_total_minor, total_minor, sale_currency) = match sale_row {
         Ok((Some(cid), base, total, currency)) => (cid, base, total, currency),
         // No customer attached (or row vanished): nothing to award.
-        Ok((None, _, _, _)) => return,
+        Ok((None, ..)) => return,
         Err(e) => {
             tracing::warn!(error = %e, sale_id, "loyalty award: sale lookup failed (non-fatal)");
             return;
@@ -366,7 +366,7 @@ impl Store<'_> {
         // Resolve primary/default location once for non-resolution lines.
         //
         // PROPAGATES rather than falling back, matching every bridge caller
-        // (`crates/kasirmu-bridge/src/pos/checkout.rs:656`, `:800`, `:974`, `:1044`, `:1077`;
+        // (`crates/kasirmu-bridge/src/pos/checkout.rs:709`, `:869`, `:1041`, `:1111`, `:1157`;
         // `crates/kasirmu-bridge/src/pos/cart.rs:165` and `:170`),
         // `None` means LEGACY SINGLE-LOCATION, and the canonical default LOCATION is
         // the right answer for that — the same correction as the sibling in

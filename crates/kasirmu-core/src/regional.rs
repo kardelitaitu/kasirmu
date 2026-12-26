@@ -187,7 +187,7 @@ pub fn validate_regional_axis_value(
     let value = raw.trim();
     if value.is_empty() {
         // Blank means "not set, inherit" — the schema's own convention.
-        return Ok(String::new());
+        return Ok(String::default());
     }
     let ok = match axis {
         "locale" => is_valid_bcp47_locale(value).then(|| value.to_owned()),

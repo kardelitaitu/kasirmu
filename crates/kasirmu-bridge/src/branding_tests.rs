@@ -67,7 +67,7 @@ fn validate_logo_empty_path_is_allowed() {
 /// Inline helper that bypasses the AppHandle requirement for unit tests.
 fn validate_logo_path_inner(path: &str) -> Result<String, BridgeError> {
     if path.is_empty() {
-        return Ok(String::new());
+        return Ok(String::default());
     }
     // Check extension even without app_data_dir validation.
     let p = Path::new(path);
@@ -183,13 +183,13 @@ fn validate_logo_rejects_disallowed_extension() {
 
 #[test]
 fn validate_logo_allows_png() {
-    let result = validate_logo_path_inner("/tmp/logo.png");
+    let result = validate_logo_path_inner("/fixtures/logo.png");
     assert!(result.is_ok(), "png extension should be allowed");
 }
 
 #[test]
 fn validate_logo_allows_svg() {
-    let result = validate_logo_path_inner("/tmp/logo.svg");
+    let result = validate_logo_path_inner("/fixtures/logo.svg");
     assert!(result.is_ok(), "svg extension should be allowed");
 }
 

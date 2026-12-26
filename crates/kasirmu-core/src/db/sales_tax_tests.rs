@@ -57,7 +57,7 @@ fn make_test_sale_with_line(
         customer_id: None,
         lines: vec![SaleLine {
             id: line_id.to_string(),
-            sale_id: String::new(), // will be set by create_sale
+            sale_id: String::default(), // will be set by create_sale
             sku: sku.to_string(),
             qty: 1,
             unit_price: money(line_total_minor, currency),
@@ -375,7 +375,8 @@ fn lua_override_uses_winning_rate_statutory_rounding() {
     assert_eq!(breakdown.len(), 1);
     assert_eq!(breakdown[0]["rate_bps"], 1500, "should use override rate");
     assert_eq!(
-        breakdown[0]["is_inclusive"], false,
+        breakdown[0]["is_inclusive"].as_bool(),
+        Some(false),
         "should use override inclusive"
     );
     assert_eq!(

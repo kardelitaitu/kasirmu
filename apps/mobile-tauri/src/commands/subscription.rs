@@ -178,7 +178,7 @@ pub async fn get_subscription_capabilities(
     let expires_at = loaded.as_ref().and_then(|sub| sub.expires_at.clone());
     let grace_until = grace_until_for(loaded.as_ref(), &ent.tier, &ent.state);
 
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     Ok(project_capabilities(
         &ent,

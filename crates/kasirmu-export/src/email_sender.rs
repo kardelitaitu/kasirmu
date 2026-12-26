@@ -468,7 +468,7 @@ pub fn load_analytics_bundle<S: AnalyticsBundleSource>(
 ) -> Result<AnalyticsBundle, S::Error> {
     let lookback_start = Utc::now()
         .checked_sub_signed(chrono::Duration::days(i64::from(schedule.lookback_days)))
-        .unwrap_or(Utc::now())
+        .unwrap_or_else(Utc::now)
         .format("%Y-%m-%d")
         .to_string();
     let end = Utc::now().format("%Y-%m-%d").to_string();
@@ -504,7 +504,7 @@ pub fn render_report_email(
 
     let lookback_start = Utc::now()
         .checked_sub_signed(chrono::Duration::days(i64::from(schedule.lookback_days)))
-        .unwrap_or(Utc::now())
+        .unwrap_or_else(Utc::now)
         .format("%Y-%m-%d")
         .to_string();
     let end = Utc::now().format("%Y-%m-%d").to_string();

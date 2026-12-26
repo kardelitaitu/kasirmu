@@ -154,7 +154,7 @@ fn seed_split_candidate_ticket(app: &TestBridge) -> String {
                 items_summary: "Burger, Cocktail".into(),
                 item_count: 2,
                 kitchen_zone: Some("grill".into()),
-                notes: String::new(),
+                notes: String::default(),
                 table_number: None,
                 priority: false,
             })

@@ -62,7 +62,7 @@ pub async fn void_sale_scoped(
     let store = Store::new(&db);
 
     let sale = store.void_sale(&args.sale_id, &session.user_id, &args.reason)?;
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     tracing::info!(sale_id = %args.sale_id, reason = %args.reason, "sale voided (scoped)");
     Ok(sale)

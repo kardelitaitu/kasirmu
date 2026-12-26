@@ -338,6 +338,8 @@ def build_cases():
            "h2-closed=1 h2-open=0 h2-other=0 h2-partial=0 h2-unmarked=0 "
            "h3-closed=0 h3-open=0 h3-other=0 h3-partial=0 h3-unmarked=0"),
           ("census", "heading-census sentence missing or unparsable"),
+          # No unmarked-H2 finding: the fixture has 0 and UNMARKED_H2_BASELINE
+          # is 0, so got == baseline. The H3 arm (0 vs its baseline) still fires.
           ("census", f"unmarked H3 headings 0, baseline {UNMARKED_H3_BASELINE} -- "
            "new headings carry a caps status token; normalization lowers "
            "UNMARKED_H3_BASELINE in the same commit")]),

@@ -108,7 +108,7 @@ fn product_variant_dto_serialize() {
     };
     let json = serde_json::to_value(&dto).unwrap();
     assert_eq!(json["sku"], "COFFEE-L");
-    assert_eq!(json["is_active"], false);
+    assert_eq!(json["is_active"].as_bool(), Some(false));
 }
 
 #[test]
@@ -145,7 +145,7 @@ fn create_product_variant_args_debug() {
         is_active: None,
     };
     let d = format!("{args:?}");
-    assert!(d.contains("S"));
+    assert!(d.contains('S'));
 }
 
 #[test]
@@ -178,7 +178,7 @@ fn update_product_variant_args_debug() {
         is_active: None,
     };
     let d = format!("{args:?}");
-    assert!(d.contains("S"));
+    assert!(d.contains('S'));
 }
 
 #[test]
@@ -249,7 +249,7 @@ async fn slice7_variant_crud_round_trip() {
         name: Some("Matcha".into()),
         price_minor: Some(2000),
         currency: Some("IDR".into()),
-        barcode: Some(String::new()),
+        barcode: Some(String::default()),
         sort_order: Some(5),
         is_active: Some(false),
     };

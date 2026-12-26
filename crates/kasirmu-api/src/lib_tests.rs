@@ -7,6 +7,11 @@ use http_body_util::BodyExt;
 use serde_json::Value;
 use tower::ServiceExt;
 
+/// Env var names as consts: DeepSource RS-W1015 flags string literals
+/// passed directly to `env` functions.
+const OZ_API_SECRET_ENV: &str = "OZ_API_SECRET";
+const OZ_TEST_PG_URL_ENV: &str = "OZ_TEST_PG_URL";
+
 /// Helper: open an in-memory connection with all migrations pre-applied.
 fn fresh_conn() -> Connection {
     kasirmu_core::migrations::fresh_db()
@@ -46,7 +51,7 @@ fn test_app_seeded() -> Router {
         db: Arc::new(Mutex::new(conn)),
         pg: None,
         admin_key: None,
-        api_secret: String::new(),
+        api_secret: String::default(),
         allow_terminal_credentials: true,
         multi_tenant: false,
         db_path: ":memory:".into(),
@@ -660,8 +665,8 @@ async fn create_tax_rate_returns_fields() {
     let json = body_json(resp).await;
     assert_eq!(json["name"], "GST 5%");
     assert_eq!(json["rate_bps"], 500);
-    assert_eq!(json["is_default"], false);
-    assert_eq!(json["is_inclusive"], true);
+    assert_eq!(json["is_default"].as_bool(), Some(false));
+    assert_eq!(json["is_inclusive"].as_bool(), Some(true));
     assert!(json["id"].is_string());
     assert!(json["created_at"].is_string());
 }
@@ -686,7 +691,7 @@ fn test_app_with_roles() -> Router {
         db: Arc::new(Mutex::new(conn)),
         pg: None,
         admin_key: None,
-        api_secret: String::new(),
+        api_secret: String::default(),
         allow_terminal_credentials: true,
         multi_tenant: false,
         db_path: ":memory:".into(),
@@ -717,7 +722,7 @@ async fn create_user_returns_fields() {
     assert_eq!(json["username"], "staff-user");
     assert_eq!(json["display_name"], "Staff User");
     assert_eq!(json["role_id"], "role-owner");
-    assert_eq!(json["is_active"], true);
+    assert_eq!(json["is_active"].as_bool(), Some(true));
     assert!(json["id"].is_string());
     assert!(json["created_at"].is_string());
 }
@@ -1032,7 +1037,7 @@ async fn memo_sync_refuses_a_terminal_token_when_device_credentials_are_disabled
         pg: None,
         // An admin key IS configured, so `require_admin_write` would demand it.
         admin_key: Some("operator-secret".to_string()),
-        api_secret: String::new(),
+        api_secret: String::default(),
         // The embedder has opted OUT of device credentials.
         allow_terminal_credentials: false,
         multi_tenant: false,
@@ -1310,7 +1315,7 @@ fn api1_signing_secret_fallback_is_dev_constant() {
     // fallback path via an empty provided value and empty env is NOT
     // guaranteed. Instead assert the DEV constant through provided=None
     // only when the env var is absent in the test environment.
-    if std::env::var("OZ_API_SECRET").is_err() {
+    if std::env::var(OZ_API_SECRET_ENV).is_err() {
         let secret = crate::auth::signing_secret_for_tests();
         assert_eq!(secret, "oz-pos-dev-secret-change-in-production");
     }
@@ -1843,7 +1848,7 @@ fn resolve_image_dir_defaults_follow_production() {
         std::path::PathBuf::from("/data/images")
     );
     assert_eq!(
-        resolve_image_dir(Some(String::new()), false),
+        resolve_image_dir(Some(String::default()), false),
         std::path::PathBuf::from("./data/images")
     );
 }
@@ -1880,7 +1885,7 @@ fn build_serve_state_opens_migrates_and_creates_image_dir() {
     assert_eq!(state.api_secret, "signing-secret");
     assert_eq!(state.cors_origins, vec!["https://kasir.mu".to_string()]);
     assert!(state.pg.is_none());
-    drop(state);
+    drop(state); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -1939,7 +1944,7 @@ fn build_serve_state_blank_admin_key_is_no_admin_key() {
     .expect("dev state must build");
     assert_eq!(state.admin_key, None);
     assert_eq!(state.api_secret, "");
-    drop(state);
+    drop(state); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -1996,13 +2001,13 @@ async fn bind_and_serve_answers_health_over_a_real_socket() {
     // is the standard ephemeral-port test tradeoff.
     let probe = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = probe.local_addr().unwrap().port();
-    drop(probe);
+    drop(probe); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     let server = tokio::spawn(bind_and_serve(
         std::net::SocketAddr::from(([127, 0, 0, 1], port)),
         AppState::test(fresh_conn()),
     ));
-    let mut last_err = String::new();
-    let mut response = String::new();
+    let mut last_err = String::default();
+    let mut response = String::default();
     for _ in 0..50 {
         match tokio::net::TcpStream::connect(("127.0.0.1", port)).await {
             Ok(mut stream) => {
@@ -2043,13 +2048,12 @@ async fn bind_and_serve_refuses_an_occupied_port() {
         AppState::test(fresh_conn()),
     )
     .await
-    .err()
-    .expect("occupied port must refuse, not panic");
+    .expect_err("occupied port must refuse, not panic");
     assert!(
         err.to_string().contains("failed to bind API address"),
         "unexpected error: {err}"
     );
-    drop(holder);
+    drop(holder); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 }
 
 // ── Postgres-backed router (cloud mount shape) ─────────────────
@@ -2086,7 +2090,7 @@ async fn pg_router(
     deadpool_postgres::Pool,
     deadpool_postgres::Pool,
 )> {
-    let url = std::env::var("OZ_TEST_PG_URL")
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
     let Some((pool, db_name, admin_pool)) =
         crate::pg::tests::throwaway_test_pool(&url, prefix).await
@@ -2236,7 +2240,7 @@ async fn pg_router_master_data_roundtrip() {
     assert_eq!(resp.status(), StatusCode::OK);
     let json = body_json(resp).await;
     assert_eq!(json["products"].as_array().unwrap().len(), 1);
-    assert_eq!(json["has_more"], true);
+    assert_eq!(json["has_more"].as_bool(), Some(true));
     let next_after = json["next_after"].as_str().unwrap().to_owned();
     let resp = app
         .clone()
@@ -2252,7 +2256,7 @@ async fn pg_router_master_data_roundtrip() {
         .unwrap();
     let json = body_json(resp).await;
     assert_eq!(json["products"].as_array().unwrap().len(), 1);
-    assert_eq!(json["has_more"], false);
+    assert_eq!(json["has_more"].as_bool(), Some(false));
     assert!(json["next_after"].is_null());
 
     let resp = app
@@ -2628,7 +2632,7 @@ async fn pg_router_master_data_roundtrip() {
         .unwrap();
     assert_eq!(body_json(resp).await["plan"], "free");
 
-    drop(state);
+    drop(state); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     crate::pg::tests::drop_throwaway_db(&admin_pool, &db_name).await;
 }
 
@@ -2973,8 +2977,8 @@ async fn pg_router_sales_tokens_images_settings_roundtrip() {
     assert_eq!(resp.status(), StatusCode::OK);
     assert!(body_json(resp).await["store_name"].is_null());
 
-    drop(state);
-    drop(query_pool);
+    drop(state); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    drop(query_pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     crate::pg::tests::drop_throwaway_db(&admin_pool, &db_name).await;
 }
 

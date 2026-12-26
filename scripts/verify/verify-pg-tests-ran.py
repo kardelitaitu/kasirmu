@@ -48,6 +48,7 @@ from __future__ import annotations
 import argparse
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -147,7 +148,17 @@ ARM_FLOOR = 65  # headroom below 97: absorbs a legitimate conversion, fires on d
 # lanes in other crates contribute none of it. Membership is unchanged --
 # all six files sit in crates/kasirmu-api, a crate the census already
 # walks -- so this is population size, not scope, and the floor stays put.
-ARM_BASELINE = 128  # measured 2026-12-26 -- see the census history above for the +5, the +1, the +1s and the +16
+# +6 measured 2026-12-26 (PR #159 round 3): per-file census at the 128 pin
+# (e8739290f) vs HEAD (134) attributes the whole delta to committed PG
+# test code added since -- quota_detector_tests.rs 5 -> 6 (262fe5533),
+# image_gc_tests.rs 0 -> 2 (6afb146c6), midtrans_ledger_tests.rs 0 -> 2
+# (8bcc9c736) and routes/images_tests.rs 0 -> 1 (3f1408e82), 23 -> 26
+# files. Every arm is the loud eprintln! skip shape this census counts,
+# the silent channel still measures 0, and all four files sit in trees
+# the census already walks (apps/cloud-server, crates/kasirmu-api), so
+# membership is unchanged -- population size, not scope -- and the floor
+# stays put.
+ARM_BASELINE = 134  # measured 2026-12-26 -- see the census history above for the +5, the +1, the +1s, the +16 and the +6
 # Per-crate membership: each crate that owns arms today must keep at least one.
 # Renaming a file survives this; a whole crate's arms going uncounted does not,
 # which is the "fix landed in one crate, 17 left behind" failure in another form.
@@ -409,6 +420,9 @@ def parse_log(text: str) -> dict:
 
 
 def run_cargo(crates: list[str], serialize: bool = False) -> tuple[int, str]:
+    cargo = shutil.which("cargo")
+    if cargo is None:
+        return 127, "cargo not found on PATH; nothing was run"
     chunks: list[str] = []
     rc = 0
     for krate in crates:
@@ -417,7 +431,7 @@ def run_cargo(crates: list[str], serialize: bool = False) -> tuple[int, str]:
         # it, a test module sitting behind a feature gate never compiles, so this
         # runner would report fewer cases than the environment it is being compared
         # to -- the same under-read, arriving from the opposite direction.
-        cmd = ["cargo", "test", "-p", krate, "--all-features", "--", "--nocapture"]
+        cmd = [cargo, "test", "-p", krate, "--all-features", "--", "--nocapture"]
         if serialize:
             # See the harness note in main(): one base-DB-writing test in
             # apps/cloud-server skips under the default parallel harness on every
@@ -426,7 +440,10 @@ def run_cargo(crates: list[str], serialize: bool = False) -> tuple[int, str]:
             # inferred from context.
             cmd.append("--test-threads=1")
         print(f"$ {' '.join(cmd)}", file=sys.stderr)
-        proc = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True)
+        # check=False: a failing test run is data for the grader, and
+        # the return code is folded into rc below.
+        proc = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True,
+                              check=False)
         chunks.append(proc.stdout or "")
         chunks.append(proc.stderr or "")
         if proc.returncode != 0:
@@ -1118,7 +1135,6 @@ def self_test() -> int:
     # FileNotFoundError, which exits 1 by accident rather than by decision). Grade the
     # real entry point here -- in a temp dir this never writes to -- so the refusal
     # cannot be deleted without reddening this case.
-    import tempfile
     with tempfile.TemporaryDirectory() as _td:
         absent = Path(_td) / "no-such-report.xml"
         _buf = io.StringIO()
@@ -1172,7 +1188,6 @@ def _shell_ladder_body() -> int:
     """r297: main()'s shell -- argv and root graded against throwaway fixture trees."""
     import contextlib as _c
     import io as _io
-    import shutil as _shutil
 
     def _shell(files, argv=None):
         d = Path(tempfile.mkdtemp(dir=fixture_root()))
@@ -1190,7 +1205,7 @@ def _shell_ladder_body() -> int:
             out = buf_out.getvalue() + buf_err.getvalue()
             return rc, out
         finally:
-            _shutil.rmtree(d, ignore_errors=True)
+            shutil.rmtree(d, ignore_errors=True)
 
     rungs = []
 

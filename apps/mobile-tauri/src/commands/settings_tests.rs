@@ -1164,7 +1164,7 @@ fn swept_literals(source: &str) -> Vec<String> {
         }
         if c == '"' {
             i += 1;
-            let mut lit = String::new();
+            let mut lit = String::default();
             while i < chars.len() && chars[i] != '"' {
                 if chars[i] == '\\' && i + 1 < chars.len() {
                     lit.push(chars[i + 1]);
@@ -1435,7 +1435,7 @@ fn read_door_body(src: &str, signature: &str) -> String {
     let rest = &src[start..];
     let open = rest.find('{').expect("a function body opens with a brace");
     let mut depth = 0usize;
-    let mut body = String::new();
+    let mut body = String::default();
     for ch in rest[open..].chars() {
         body.push(ch);
         match ch {
@@ -1588,7 +1588,7 @@ fn decision_pin_both_read_doors_on_both_shells_reach_the_refused_function() {
 //
 #[test]
 fn wire_pin_credit_sale_carries_every_key_the_renderer_declares() {
-    // ui/src/api/settings.ts:74 — CreditSaleDto. The renderer reads it as
+    // ui/src/api/settings.ts:79 — CreditSaleDto. The renderer reads it as
     // camelCase in three places: features/retail/RetailModals.tsx:375-389
     // (`c.saleId` as the row key and again for Settle, `c.customerName`,
     // `c.totalMinor`, `c.createdAt`) and features/retail/RetailPosScreen.tsx:1274
@@ -2344,8 +2344,8 @@ fn pin_hardware_settings_dto_carries_every_renderer_key() {
     assert_eq!(back["scaleConnection"], "serial");
     assert_eq!(back["kitchenPrinterDevicePath"], "192.168.1.50");
     assert_eq!(back["soundVolume"], 55);
-    assert_eq!(back["darkMode"], true);
-    assert_eq!(back["scaleAutoZero"], true);
+    assert_eq!(back["darkMode"].as_bool(), Some(true));
+    assert_eq!(back["scaleAutoZero"].as_bool(), Some(true));
 }
 
 #[tokio::test]

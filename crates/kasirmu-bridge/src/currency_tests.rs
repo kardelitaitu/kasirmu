@@ -39,7 +39,7 @@ fn currency_info_debug_output() {
     };
     let d = format!("{info:?}");
     assert!(d.contains("USD"));
-    assert!(d.contains("2"));
+    assert!(d.contains('2'));
 }
 
 #[test]

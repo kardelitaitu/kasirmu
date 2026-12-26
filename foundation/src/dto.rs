@@ -20,6 +20,8 @@ next: none | perf: N/A
 
 use serde::{Deserialize, Serialize};
 
+use crate::{Currency, Money, ValidationError};
+
 // ── Product DTOs ────────────────────────────────────────────────────
 
 /// Payload for creating a new product.
@@ -249,3 +251,48 @@ pub struct StockAlertDto {
 #[cfg(test)]
 #[path = "dto_tests.rs"]
 mod tests;
+
+/// Shared money wire type (Specta H2): one definition for every domain
+/// that crosses IPC with a flat money amount, replacing five identical
+/// mirrors. Wire shape: snake_case (`minor_units`), matching the
+/// front-end `Money` type; deserialization also accepts the camelCase
+/// `minorUnits` key the hardware definition used.
+///
+/// Flat serialisable money — snake_case keys matching the front-end
+/// `Money` type; `minorUnits` accepted as a deserialize alias for the
+/// hardware print payloads that historically sent camelCase.
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
+pub struct MoneyDto {
+    /// Amount in minor units.
+    #[serde(alias = "minorUnits")]
+    pub minor_units: i64,
+    /// ISO-4217 currency code.
+    pub currency: String,
+}
+
+impl MoneyDto {
+    /// Convert to a [`Money`], validating the currency code.
+    ///
+    /// # Errors
+    ///
+    /// [`ValidationError`] when `currency` is not a known ISO-4217 code.
+    pub fn to_money(&self) -> Result<Money, ValidationError> {
+        let currency: Currency = self.currency.parse().map_err(|_| ValidationError {
+            field: "currency",
+            message: format!("invalid currency code '{}'", self.currency),
+        })?;
+        Ok(Money {
+            minor_units: self.minor_units,
+            currency,
+        })
+    }
+}
+
+impl From<Money> for MoneyDto {
+    fn from(m: Money) -> Self {
+        Self {
+            minor_units: m.minor_units,
+            currency: m.currency.to_string(),
+        }
+    }
+}

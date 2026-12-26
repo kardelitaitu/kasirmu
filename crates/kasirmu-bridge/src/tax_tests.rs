@@ -53,7 +53,7 @@ fn tax_rate_dto_serialize() {
     };
     let json = serde_json::to_value(&dto).unwrap();
     assert_eq!(json["name"], "GST");
-    assert_eq!(json["is_inclusive"], true);
+    assert_eq!(json["is_inclusive"].as_bool(), Some(true));
 }
 
 // ── CreateTaxRateArgs ───────────────────────────────────────────────
@@ -82,7 +82,7 @@ fn create_tax_rate_args_debug() {
         effective_to: None,
     };
     let d = format!("{args:?}");
-    assert!(d.contains("T"));
+    assert!(d.contains('T'));
 }
 
 // ── UpdateTaxRateArgs ───────────────────────────────────────────────
@@ -111,7 +111,7 @@ fn update_tax_rate_args_debug() {
         effective_to: None,
     };
     let d = format!("{args:?}");
-    assert!(d.contains("N"));
+    assert!(d.contains('N'));
 }
 
 // ── SetCategoryTaxRatesArgs ─────────────────────────────────────────
@@ -138,7 +138,7 @@ fn set_category_tax_rates_args_debug() {
         tax_rate_ids: vec!["t1".into()],
     };
     let d = format!("{args:?}");
-    assert!(d.contains("c"));
+    assert!(d.contains('c'));
 }
 
 // ── CategoryTaxRateRow ──────────────────────────────────────────────
@@ -951,7 +951,7 @@ async fn slice13_tax_crud_round_trip_and_category_assignment() {
     let modes = rounding_modes_scoped(
         &ctx,
         &read,
-        &[a.id.clone(), "ghost".to_string(), String::new()],
+        &[a.id.clone(), "ghost".to_string(), String::default()],
     )
     .await
     .unwrap();
@@ -1064,7 +1064,7 @@ async fn slice13_tax_validation_refusals_preserve_state() {
     }
     for ids in [
         vec!["ghost".to_string()],
-        vec![String::new()],
+        vec![String::default()],
         vec![seed.id.clone(), "ghost".to_string()],
     ] {
         assert!(

@@ -12,6 +12,10 @@ use std::sync::Arc;
 use tokio::sync::Mutex;
 use tower::ServiceExt;
 
+/// Env var names as consts: DeepSource RS-W1015 flags string literals
+/// passed directly to `env` functions.
+const OZ_TEST_PG_URL_ENV: &str = "OZ_TEST_PG_URL";
+
 // ── Helpers ──────────────────────────────────────────────────────────
 
 /// A unique scratch directory for image storage, kept INSIDE the checkout.
@@ -337,7 +341,7 @@ async fn put_image_hash_mismatch_returns_409_without_storing() {
         .query_row("SELECT COUNT(*) FROM image_refs", [], |r| r.get(0))
         .unwrap();
     assert_eq!(n, 0, "hash mismatch must not create a refcount");
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     cleanup(&dir);
 }
 
@@ -1216,7 +1220,7 @@ async fn over_quota_upload_is_refused_and_stores_nothing() {
         .query_row("SELECT COUNT(*) FROM image_refs", [], |r| r.get(0))
         .unwrap();
     assert_eq!(rows, 0, "a refused upload must not create a refcount row");
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     cleanup(&dir);
 }
 
@@ -1280,7 +1284,7 @@ async fn within_quota_upload_succeeds_and_is_counted() {
         store.image_bytes_used("tenant-a").unwrap(),
         (img.len() + img2.len()) as i64
     );
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     cleanup(&dir);
 }
 
@@ -1326,7 +1330,7 @@ async fn re_upload_of_a_held_hash_is_not_charged_twice() {
         img.len() as i64,
         "the duplicate must not double-count"
     );
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     cleanup(&dir);
 }
 
@@ -1339,7 +1343,7 @@ async fn re_upload_of_a_held_hash_is_not_charged_twice() {
 #[cfg_attr(not(feature = "pg-tests"), ignore)]
 #[tokio::test]
 async fn pg_backend_upload_fetch_quota_and_gc() {
-    let url = std::env::var("OZ_TEST_PG_URL")
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
     let Some((pool, db_name, admin_pool)) =
         crate::pg::tests::throwaway_test_pool(&url, "oz_img").await
@@ -1458,8 +1462,8 @@ async fn pg_backend_upload_fetch_quota_and_gc() {
         "the throwaway database has no refs left"
     );
 
-    drop(client);
-    drop(pool);
+    drop(client); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     crate::pg::tests::drop_throwaway_db(&admin_pool, &db_name).await;
     cleanup(&dir);
 }

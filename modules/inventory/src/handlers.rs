@@ -130,7 +130,7 @@ impl InventoryStockHandler {
                 "unmapped product_type on sale line; stock was deducted anyway because the type could not be mapped"
             );
         }
-        let tracks_finished_goods = product_type.map(|pt| pt.tracks_inventory()).unwrap_or(true);
+        let tracks_finished_goods = product_type.is_none_or(|pt| pt.tracks_inventory());
 
         // Query recipe ingredients with joined product SKU (O-M65).
         let mut stmt = tx.prepare_cached(

@@ -30,14 +30,14 @@ fn test_kds_order(id: &str) -> KdsOrder {
         items_summary: "Burger".into(),
         item_count: 1,
         display_number: Some(1),
-        ticket_prefix: String::new(),
+        ticket_prefix: String::default(),
         received_at: "2026-08-09T12:00:00.000Z".into(),
         started_at: None,
         ready_at: None,
         served_at: None,
         prep_time_seconds: 0,
         kitchen_zone: None,
-        notes: String::new(),
+        notes: String::default(),
         table_number: None,
         priority: false,
     }
@@ -684,14 +684,14 @@ async fn integration_enrollment_full_lifecycle() {
             items_summary: "Burger x2".into(),
             item_count: 2,
             display_number: None,
-            ticket_prefix: String::new(),
+            ticket_prefix: String::default(),
             received_at: "2026-08-21T10:00:00.000Z".into(),
             started_at: None,
             ready_at: None,
             served_at: None,
             prep_time_seconds: 0,
             kitchen_zone: Some("grill".into()),
-            notes: String::new(),
+            notes: String::default(),
             table_number: None,
             priority: false,
         },
@@ -795,14 +795,14 @@ async fn integration_broadcast_device_receives_all_orders() {
             items_summary: "Mixed items".into(),
             item_count: 3,
             display_number: None,
-            ticket_prefix: String::new(),
+            ticket_prefix: String::default(),
             received_at: "2026-08-21T10:00:00.000Z".into(),
             started_at: None,
             ready_at: None,
             served_at: None,
             prep_time_seconds: 0,
             kitchen_zone: Some("grill".into()),
-            notes: String::new(),
+            notes: String::default(),
             table_number: None,
             priority: false,
         },
@@ -869,14 +869,14 @@ async fn integration_inactive_device_excluded_from_routing() {
             items_summary: "Fries".into(),
             item_count: 1,
             display_number: None,
-            ticket_prefix: String::new(),
+            ticket_prefix: String::default(),
             received_at: "2026-08-21T10:00:00.000Z".into(),
             started_at: None,
             ready_at: None,
             served_at: None,
             prep_time_seconds: 0,
             kitchen_zone: None,
-            notes: String::new(),
+            notes: String::default(),
             table_number: None,
             priority: false,
         },
@@ -983,14 +983,14 @@ async fn integration_concurrent_ack_only_first_wins() {
             items_summary: "Pizza".into(),
             item_count: 1,
             display_number: None,
-            ticket_prefix: String::new(),
+            ticket_prefix: String::default(),
             received_at: "2026-08-21T10:00:00.000Z".into(),
             started_at: None,
             ready_at: None,
             served_at: None,
             prep_time_seconds: 0,
             kitchen_zone: None,
-            notes: String::new(),
+            notes: String::default(),
             table_number: None,
             priority: false,
         },
@@ -1393,7 +1393,7 @@ async fn scoped_update_order_items_rejects_invalid_token() {
         "bad-token",
         kasirmu_core::UpdateKdsOrderItemsInput {
             id: "order-1".into(),
-            items_summary: String::new(),
+            items_summary: String::default(),
             item_count: 0,
             line_items: None,
         },
@@ -1478,7 +1478,7 @@ fn seed_zoned_ticket(app: &TestBridge) -> KdsOrder {
             items_summary: "Burger, Fries".into(),
             item_count: 2,
             kitchen_zone: Some("grill".into()),
-            notes: String::new(),
+            notes: String::default(),
             table_number: None,
             priority: false,
         })
@@ -1632,7 +1632,7 @@ async fn routing_restaurant_pos_session_falls_back_to_terminal_id() {
             items_summary: "Burger".into(),
             item_count: 1,
             kitchen_zone: Some("grill".into()),
-            notes: String::new(),
+            notes: String::default(),
             table_number: None,
             priority: false,
         })
@@ -1884,12 +1884,13 @@ async fn slice12c_print_for_order_prefers_kitchen_then_default_and_emits() {
     let sink_dyn: Arc<dyn EventSink> = sink.clone();
     assert!(print_kds_chit_for_order(&order, &registry, Some(&sink_dyn)).await);
     assert_eq!(default_printer.printed_raw.lock().unwrap().len(), 1);
-    let events = sink.events.lock().unwrap();
-    assert_eq!(events.len(), 1);
-    assert_eq!(events[0].0, "kds:chit-printed");
-    assert_eq!(events[0].1["orderId"], "o1");
-    assert!(events[0].1["targetInstanceId"].is_null());
-    drop(events);
+    {
+        let events = sink.events.lock().unwrap();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].0, "kds:chit-printed");
+        assert_eq!(events[0].1["orderId"], "o1");
+        assert!(events[0].1["targetInstanceId"].is_null());
+    }
 
     // Kitchen wins over default when both are registered.
     let kitchen = Arc::new(kasirmu_hal::drivers::mock::MockReceiptPrinter::new());

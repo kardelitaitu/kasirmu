@@ -116,8 +116,10 @@ if [ -n "$STAGED_NORM" ]; then
 fi
 
 
-# Commit-tree materialization (folded between sections, deliberately NOT a
-# tenth section header: verify-agents-mirrors.py grades the section count).
+# Commit-tree materialization (infrastructure between sections, deliberately
+# NOT a tenth section header: verify-agents-mirrors.py grades the section
+# count, and verify-hook-gates.py grades folded CHECKS -- this block is not
+# a check, it is the tree every section below grades).
 #
 # Every content-gate section below grades the COMMIT, not the working tree. The shared
 # checkout normally holds other lanes' dirty hunks while a commit is made,

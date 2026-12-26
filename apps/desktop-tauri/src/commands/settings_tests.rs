@@ -42,7 +42,7 @@ fn fn_body(src: &str, signature: &str) -> String {
     let rest = &src[start..];
     let open = rest.find('{').expect("function body opens with a brace");
     let mut depth = 0usize;
-    let mut body = String::new();
+    let mut body = String::default();
     for ch in rest[open..].chars() {
         body.push(ch);
         match ch {

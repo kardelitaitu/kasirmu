@@ -134,7 +134,7 @@ fn full_lifecycle_issue_redeem_topup() {
     assert_eq!(topped.card.current_balance_minor, 120000);
 
     // Final balance check.
-    let (final_bal, _, _) = store(&conn)
+    let (final_bal, ..) = store(&conn)
         .get_gift_card_balance("GC-LIFECYCLE")
         .unwrap()
         .unwrap();

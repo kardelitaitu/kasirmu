@@ -61,8 +61,8 @@ fn sale_from_cart_builds_lines_and_totals() {
     assert_eq!(sale.version, 1);
     assert!(sale.payment_method.is_none());
     assert!(sale.user_id.is_none());
-    assert!(!sale.created_at.is_empty());
-    assert!(!sale.updated_at.is_empty());
+    assert_ne!(sale.created_at, "");
+    assert_ne!(sale.updated_at, "");
 }
 
 #[test]
@@ -77,7 +77,7 @@ fn sale_from_cart_empty_yields_zero_line_sale() {
     let empty = Cart::new(usd());
     let sale = Sale::from_cart(&empty).unwrap();
     assert_eq!(sale.line_count, 0);
-    assert!(sale.lines.is_empty());
+    assert_eq!(sale.lines, Vec::new());
     assert_eq!(sale.total.minor_units, 0);
 }
 
@@ -165,7 +165,7 @@ fn refund_new_stamps_id_on_lines() {
     assert_eq!(refund.processed_by, "staff-1");
     assert_eq!(refund.lines.len(), 1);
     assert_eq!(refund.lines[0].refund_id, refund.id);
-    assert!(!refund.id.is_empty());
+    assert_ne!(refund.id, "");
 }
 
 #[test]
@@ -174,8 +174,8 @@ fn refund_line_new_has_unique_id_and_timestamps() {
     assert_eq!(line.sale_line_id, "sl-2");
     assert_eq!(line.sku, "TEA");
     assert_eq!(line.qty, 1);
-    assert!(!line.id.is_empty());
-    assert!(!line.created_at.is_empty());
+    assert_ne!(line.id, "");
+    assert_ne!(line.created_at, "");
 }
 
 #[test]

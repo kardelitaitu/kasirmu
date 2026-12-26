@@ -329,7 +329,7 @@ fn validate_candidate_refuses_a_missing_core_column() {
          CREATE TABLE users (id TEXT PRIMARY KEY, username TEXT, role_id TEXT);",
     )
     .unwrap();
-    drop(conn);
+    drop(conn); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     let report = validate_candidate(&candidate);
     assert_eq!(

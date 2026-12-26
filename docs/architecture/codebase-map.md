@@ -87,7 +87,7 @@ the shape of the workspace rather than its third-party surface.
 | `crates/kasirmu-core` | `kasirmu-core` | Domain types for kasir.mu: money, currency, cart, sale, inventory. | `foundation`, `kasirmu-crypto`, `kasirmu-export`, `kasirmu-license`, `platform-core` | yes |
 | `crates/kasirmu-crypto` | `kasirmu-crypto` | AES-256-GCM encryption helpers for encrypting sensitive data at rest. | - | yes |
 | `crates/kasirmu-export` | `kasirmu-export` | Analytics export for kasir.mu: bundle types, CSV writer, report email, SMTP scheduling, cloud warehouse destinations. | `foundation`, `kasirmu-crypto` | yes |
-| `crates/kasirmu-hal` | `kasirmu-hal` | Hardware Abstraction Layer for kasir.mu: barcode scanners, receipt printers, cash drawers, customer displays, weight scales. | `kasirmu-core` | yes |
+| `crates/kasirmu-hal` | `kasirmu-hal` | Hardware Abstraction Layer for kasir.mu: barcode scanners, receipt printers, cash drawers, customer displays, weight scales. | `kasirmu-core`, `kasirmu-security` | yes |
 | `crates/kasirmu-lan` | `kasirmu-lan` | Headless LAN event forwarder: broadcasts domain events to KDS tablet peers over TCP (noise-psk-v2 only; v1 removed 2026-12-26). | `foundation`, `kasirmu-core` | yes |
 | `crates/kasirmu-license` | `kasirmu-license` | Licence verification and activation client for kasir.mu: RSA signature checks, CRL, server origin attestation. | - | yes |
 | `crates/kasirmu-local-api` | `kasirmu-local-api` | Headless loopback REST API server for the register: embeds the kasirmu-api router on 127.0.0.1 with settings-driven enable/port/secret and per-store audit sink. | `kasirmu-api`, `kasirmu-core`, `platform-core` | yes |

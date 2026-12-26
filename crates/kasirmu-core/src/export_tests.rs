@@ -23,7 +23,7 @@ fn seed_sale(conn: &rusqlite::Connection, sku: &str, qty: i64, unit_minor: i64) 
         .unwrap();
     let mut sale = Sale::from_cart(&cart).unwrap();
     let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-    sale.created_at = now.clone();
+    sale.created_at.clone_from(&now);
     sale.updated_at = now;
     s.create_sale(&sale).unwrap();
     s.update_sale_status(&sale.id, SaleStatus::Active).unwrap();

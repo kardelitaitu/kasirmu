@@ -79,7 +79,7 @@ fn mock_verify_webhook_mirrors_real_client() {
 
     // With a secret, verification is the real HMAC check: valid
     // signature passes, bare hex and wrong signatures do not.
-    use hmac::Mac;
+    use hmac::{KeyInit, Mac};
     let secret = "test-secret-key";
     let payload = b"payload";
     let mut mac = hmac::Hmac::<sha2::Sha256>::new_from_slice(secret.as_bytes()).unwrap();

@@ -148,8 +148,8 @@ fn row(events: &[&str], active: bool) -> EndpointRow {
         secret: "s".into(),
         events: events.iter().map(|s| s.to_string()).collect(),
         active,
-        created_at: String::new(),
-        updated_at: String::new(),
+        created_at: String::default(),
+        updated_at: String::default(),
     }
 }
 
@@ -677,6 +677,15 @@ fn address_classifier_accepts_public_unicast_and_range_boundaries() {
         // 100.63/16 and 100.128/16 sit on either side of 100.64.0.0/10
         "100.63.255.255",
         "100.128.0.1",
+        // Neighbours of the /24 and /15 documentation/benchmark blocks and
+        // of the 224.0.0.0/3 multicast+reserved block stay public.
+        "192.0.1.1",
+        "192.0.3.1",
+        "198.20.0.1",
+        "223.255.255.254",
+        "169.253.0.1",
+        "126.0.0.1",
+        "128.0.0.1",
         "2001:4860:4860::8888",
         "2606:4700:4700::1111",
         "::ffff:8.8.8.8",

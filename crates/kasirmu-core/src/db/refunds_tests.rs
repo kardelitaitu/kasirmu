@@ -1813,7 +1813,7 @@ fn default_location_credit_rejects_instead_of_wrapping_near_i64_max() {
         Ok(()) => panic!("a wrapping quantity bound must never credit stock"),
         other => panic!("expected a Validation rejection, got: {other:?}"),
     }
-    drop(tx);
+    drop(tx); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     let credited: i64 = conn
         .query_row(

@@ -79,6 +79,16 @@ use tower_http::cors::{AllowOrigin, Any, CorsLayer};
 use tower_http::trace::TraceLayer;
 use tracing::info;
 
+/// Env var names as consts: DeepSource RS-W1015 flags string literals
+/// passed directly to `env` functions.
+const OZ_PRODUCTION_ENV: &str = "OZ_PRODUCTION";
+const OZ_IMAGE_DIR_ENV: &str = "OZ_IMAGE_DIR";
+const OZ_CORS_ORIGINS_ENV: &str = "OZ_CORS_ORIGINS";
+const OZ_DB_PATH_ENV: &str = "OZ_DB_PATH";
+const OZ_ADMIN_KEY_ENV: &str = "OZ_ADMIN_KEY";
+const OZ_API_SECRET_ENV: &str = "OZ_API_SECRET";
+const OZ_API_PORT_ENV: &str = "OZ_API_PORT";
+
 /// Shared application state passed to all axum handlers.
 ///
 /// Wraps the SQLite connection in `Arc<Mutex<>>` so axum can cheaply
@@ -162,7 +172,7 @@ pub fn is_production_value(value: Option<&str>) -> bool {
 
 /// Whether this process runs in production (`OZ_PRODUCTION`).
 fn production_from_env() -> bool {
-    is_production_value(std::env::var("OZ_PRODUCTION").ok().as_deref())
+    is_production_value(std::env::var(OZ_PRODUCTION_ENV).ok().as_deref())
 }
 
 /// Resolve the image storage directory from an `OZ_IMAGE_DIR` value.
@@ -182,7 +192,7 @@ pub fn resolve_image_dir(env: Option<String>, production: bool) -> std::path::Pa
 /// Resolve the image storage directory from `OZ_IMAGE_DIR` /
 /// `OZ_PRODUCTION` (see [`resolve_image_dir`]).
 pub fn image_dir_from_env() -> std::path::PathBuf {
-    resolve_image_dir(std::env::var("OZ_IMAGE_DIR").ok(), production_from_env())
+    resolve_image_dir(std::env::var(OZ_IMAGE_DIR_ENV).ok(), production_from_env())
 }
 
 /// Default CORS allowlist — the documented origins in
@@ -242,7 +252,7 @@ pub fn build_cors(origins: &[String]) -> CorsLayer {
 /// Resolve the CORS origins from `OZ_CORS_ORIGINS` (see [`parse_cors_origins`]).
 /// Convenience for `serve()` and the cloud server's router.
 pub fn cors_origins_from_env() -> Vec<String> {
-    parse_cors_origins(std::env::var("OZ_CORS_ORIGINS").ok())
+    parse_cors_origins(std::env::var(OZ_CORS_ORIGINS_ENV).ok())
 }
 
 /// The `Strict-Transport-Security` value — only in production (browsers
@@ -288,7 +298,7 @@ impl AppState {
             db: Arc::new(Mutex::new(conn)),
             pg: None,
             admin_key: None,
-            api_secret: String::new(),
+            api_secret: String::default(),
             allow_terminal_credentials: true,
             // Loopback-equivalent fixture: legacy tokens keep full write,
             // matching the local API mount the existing tests exercise.
@@ -621,12 +631,12 @@ fn validate_bind_secrets(
 /// structured error rather than a process-fatal panic.
 pub async fn serve() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let state = build_serve_state(
-        std::env::var("OZ_DB_PATH").unwrap_or_else(|_| "kasir.db".into()),
-        std::env::var("OZ_ADMIN_KEY").ok(),
-        std::env::var("OZ_API_SECRET").ok(),
+        std::env::var(OZ_DB_PATH_ENV).unwrap_or_else(|_| "kasir.db".into()),
+        std::env::var(OZ_ADMIN_KEY_ENV).ok(),
+        std::env::var(OZ_API_SECRET_ENV).ok(),
         production_from_env(),
         image_dir_from_env(),
-        std::env::var("OZ_API_PORT")
+        std::env::var(OZ_API_PORT_ENV)
             .ok()
             .and_then(|p| p.parse().ok())
             .unwrap_or(3099),

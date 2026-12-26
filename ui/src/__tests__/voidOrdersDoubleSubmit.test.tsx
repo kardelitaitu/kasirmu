@@ -21,8 +21,6 @@ import salesFtl from '@/locales/sales.ftl?raw';
 import sharedFtl from '@/locales/shared.ftl?raw';
 
 vi.mock('@/api/sales', () => ({
-  listSales: vi.fn(),
-  getSale: vi.fn(),
   listSalesScoped: vi.fn(),
   getSaleScoped: vi.fn(),
   voidSaleScoped: vi.fn(),

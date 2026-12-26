@@ -17,10 +17,11 @@
 // the null-token guards reject before invoking, scoped reads forward
 // session+key, void wrappers resolve undefined, errors propagate.
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { trimTrailingUndefinedOptions } from '@/__tests__/test-utils/loggedInvokeMock';
 
 const mockInvoke = vi.fn();
 vi.mock('@/utils/logged-invoke', () => ({
-  loggedInvoke: (...args: unknown[]) => mockInvoke(...args),
+  loggedInvoke: (...args: unknown[]) => mockInvoke(...trimTrailingUndefinedOptions(args)),
 }));
 
 import {

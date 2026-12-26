@@ -82,6 +82,7 @@ const REGISTER_TSX = 'ui/src/features/sales/register.tsx';
 const EOD_SCREEN = 'ui/src/features/sales/EodReportScreen.tsx';
 const API_SALES = 'ui/src/api/sales.ts';
 const GENERATED_DESKTOP = 'ui/src/api/generated/desktop.ts';
+const GENERATED_TABLET = 'ui/src/api/generated/tablet.ts';
 const TABLET_HISTORY = 'apps/mobile-tauri/src/commands/history.rs';
 const RBAC = 'platform/core/src/rbac.rs';
 const PRESETS = 'platform/core/src/rbac_presets.rs';
@@ -228,6 +229,21 @@ describe('EOD-report arm token vs the export command gate', () => {
     const generated = read(GENERATED_DESKTOP);
     const wrapper = /exportEodReportScoped:[^\n]*__TAURI_INVOKE<[^>]*>\("([a-z_]+)"/.exec(generated);
     expect(wrapper?.[1], 'the generated wrapper points at another command').toBe('export_eod_report_scoped');
+    // Since the Specta history slice the wrapper delegates to the generated
+    // command instead of hand-invoking by name, so follow both hops: the
+    // sales.ts wrapper must call commands.exportEodReportScoped, and the
+    // generated binding must map that name to the export command string.
+    // Either hop repointed alone is the mismatch moving, not disappearing.
+    const api = read(API_SALES);
+    expect(api).toMatch(
+      /export const exportEodReportScoped[\s\S]{0,200}?commands\.exportEodReportScoped\(sessionToken\)/,
+    );
+    const generated = read(GENERATED_TABLET);
+    const binding =
+      /exportEodReportScoped: \(sessionToken: string[^)]*\) => __TAURI_INVOKE<[^>]*>\("([a-z_]+)"/.exec(
+        generated,
+      );
+    expect(binding?.[1]).toBe('export_eod_report_scoped');
   });
 
   it('tokens_are_resolved_at_the_producer_not_retyped_here', () => {

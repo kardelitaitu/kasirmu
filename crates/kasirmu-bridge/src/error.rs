@@ -69,6 +69,12 @@ pub enum BridgeError {
     Internal(String),
 }
 
+impl From<foundation::ValidationError> for BridgeError {
+    fn from(e: foundation::ValidationError) -> Self {
+        Self::Invalid(e.message)
+    }
+}
+
 impl From<kasirmu_core::CoreError> for BridgeError {
     fn from(e: kasirmu_core::CoreError) -> Self {
         Self::Core {

@@ -94,9 +94,9 @@ fn archive_with_compressed(password: &str, version: u32, compressed: &[u8]) -> V
     let aad: &[u8] = if version == 1 { &[] } else { &padded };
     let ciphertext = cipher
         .encrypt(
-            Nonce::from_slice(&nonce_bytes),
+            &aes_gcm::aead::array::Array::from(nonce_bytes),
             Payload {
-                msg: compressed.as_ref(),
+                msg: compressed,
                 aad,
             },
         )

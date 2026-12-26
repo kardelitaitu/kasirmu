@@ -157,7 +157,7 @@ pub async fn hold_cart_scoped(
         args.customer_name.as_deref(),
         args.deduction_location_id.as_deref(),
     )?;
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     tracing::info!(held_cart_id = %id, label = %args.label, "cart held (scoped)");
     if let Some(emitter) = &ctx.emitter {
         emitter.emit("tabs:changed", serde_json::Value::Null);
@@ -215,7 +215,7 @@ pub async fn list_held_carts_scoped(
     } else {
         store.list_held_carts_excluding_open_bills()?
     };
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     Ok(carts)
 }
 
@@ -254,7 +254,7 @@ pub async fn list_open_bills_scoped(
     let store = Store::new(&db);
 
     let carts = store.list_open_bills()?;
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     Ok(carts)
 }
 
@@ -328,7 +328,7 @@ pub async fn get_held_cart_scoped(
 
     refuse_cross_vertical_open_bill(&store, &session, &id)?;
     let cart = store.get_held_cart(&id)?;
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     Ok(cart)
 }
 
@@ -361,7 +361,7 @@ pub async fn delete_held_cart_scoped(
     // removing it and reporting afterwards.
     refuse_cross_vertical_open_bill(&store, &session, &id)?;
     store.delete_held_cart(&id)?;
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     tracing::info!(held_cart_id = %id, "held cart deleted (scoped)");
     if let Some(emitter) = &ctx.emitter {
         emitter.emit("tabs:changed", serde_json::Value::Null);

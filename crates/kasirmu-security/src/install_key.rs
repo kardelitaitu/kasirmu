@@ -22,7 +22,7 @@
 //! answer.
 
 use crate::{Keyring, SecurityError};
-use rand::RngCore;
+use rand::TryRng;
 use zeroize::Zeroizing;
 
 /// The keychain entry holding the per-install at-rest key.
@@ -124,7 +124,7 @@ pub fn resolve_install_key(keyring: &dyn Keyring) -> Result<InstallKeyResolution
     }
 
     let mut secret = [0u8; 32];
-    rand::thread_rng()
+    rand::rngs::SysRng
         .try_fill_bytes(&mut secret)
         .map_err(|e| SecurityError::KeyGenerationFailed(format!("rng error: {e}")))?;
 
@@ -277,7 +277,7 @@ pub fn begin_install_key_rotation(
     };
 
     let mut new_secret = [0u8; 32];
-    rand::thread_rng()
+    rand::rngs::SysRng
         .try_fill_bytes(&mut new_secret)
         .map_err(|e| SecurityError::KeyGenerationFailed(format!("rng error: {e}")))?;
 

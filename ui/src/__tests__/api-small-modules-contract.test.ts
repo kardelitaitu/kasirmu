@@ -10,10 +10,11 @@
  * it will fail with "document is not defined" rather than silently degrade.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { trimTrailingUndefinedOptions } from '@/__tests__/test-utils/loggedInvokeMock';
 
 const mockInvoke = vi.fn();
 vi.mock('@/utils/logged-invoke', () => ({
-  loggedInvoke: (...args: unknown[]) => mockInvoke(...args),
+  loggedInvoke: (...args: unknown[]) => mockInvoke(...trimTrailingUndefinedOptions(args)),
 }));
 
 // Opt out of the global @/api/branding stub installed by test-setup.ts. That
@@ -50,7 +51,9 @@ describe('branding.ts API contract', () => {
   it('getBrandSettings calls correct command (no args)', async () => {
     mockInvoke.mockResolvedValue({ primaryColour: '#000000' });
     await getBrandSettings();
-    expect(mockInvoke).toHaveBeenCalledWith('get_brand_settings');
+    // Generated no-args command: the args slot crosses as explicit undefined
+    // (only the trailing options undefined is normalised by the harness).
+    expect(mockInvoke).toHaveBeenCalledWith('get_brand_settings', undefined);
   });
 
   it('getBrandSettingsScoped calls correct command', async () => {

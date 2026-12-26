@@ -226,7 +226,7 @@ async fn the_legacy_backfill_is_idempotent_and_never_overwrites() {
             device_id: None,
             mode: kasirmu_core::db::provisioning::ProvisioningMode::Local,
             home_region: "global".into(),
-            provisioned_at: String::new(),
+            provisioned_at: String::default(),
         })
         .unwrap();
     let tb = TestBridge::new().with_conn(conn);
@@ -260,7 +260,7 @@ async fn a_provisioning_row_is_what_makes_a_terminal_provisioned() {
             device_id: None,
             mode: kasirmu_core::db::provisioning::ProvisioningMode::Local,
             home_region: "global".into(),
-            provisioned_at: String::new(),
+            provisioned_at: String::default(),
         })
         .unwrap();
 
@@ -301,7 +301,7 @@ async fn the_gate_is_keyed_per_terminal() {
             device_id: None,
             mode: kasirmu_core::db::provisioning::ProvisioningMode::Local,
             home_region: "global".into(),
-            provisioned_at: String::new(),
+            provisioned_at: String::default(),
         })
         .unwrap();
 
@@ -961,7 +961,7 @@ async fn provisioning_a_fresh_terminal_on_a_populated_install_is_refused_without
         preset_before,
         "store preset must be unchanged by a refused provision"
     );
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     assert_eq!(provisioning_rows(&tb, "dev-gate-02").await, 0);
 }
 

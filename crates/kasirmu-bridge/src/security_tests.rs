@@ -217,7 +217,7 @@ fn the_outcome_debug_carries_no_key_material() {
     assert!(rendered.contains("Generated"), "got: {rendered}");
     // A 64-char hex string is what a key would look like if it leaked.
     assert!(
-        !rendered.chars().filter(|c| c.is_ascii_hexdigit()).count() >= 64,
+        !rendered.matches(|c: char| c.is_ascii_hexdigit()).count() >= 64,
         "the Debug rendering must not contain key material: {rendered}"
     );
 }
@@ -702,7 +702,7 @@ fn key_rotation_status_wire_shape_carries_no_key_material() {
         age_days: Some(3),
     };
     let json = serde_json::to_value(&status).unwrap();
-    assert_eq!(json["has_key"], true);
+    assert_eq!(json["has_key"].as_bool(), Some(true));
     assert_eq!(json["created_at"], "2026-07-31T00:00:00+00:00");
     assert_eq!(json["age_days"], 3);
     assert_eq!(

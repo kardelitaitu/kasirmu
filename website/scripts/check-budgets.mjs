@@ -74,7 +74,7 @@ export function pageJsRefs(htmlByRel) {
     for (const m of html.matchAll(re)) {
       const value = (m[1] ?? m[2] ?? m[3] ?? '').trim();
       if (/^(?:https?:)?\/\//i.test(value)) {
-        let host = '';
+        let host;
         try { host = new URL(value.startsWith('//') ? `https:${value}` : value).hostname.toLowerCase().replace(/\.$/, ''); } catch { continue; }
         if (host !== 'kasir.mu' && host !== 'www.kasir.mu') continue;
       }

@@ -47,7 +47,7 @@ fn backup_creates_valid_copy() {
     // Close the read-only copy before the guard drops so Windows can remove
     // the dir (an open handle would make the removal fail, leaving the
     // fixture behind for the next run).
-    drop(copy);
+    drop(copy); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 }
 
 /* ── check_integrity ────────────────────────────────────────────── */

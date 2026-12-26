@@ -401,7 +401,7 @@ fn resolve_receipt_date_honours_the_location_offset() {
 /// MSL-29: `resolve_receipt_date` must resolve the SAME zone vocabulary its
 /// documented mirror does.
 ///
-/// `tz_modifier` (`reports/datetime.rs:120-130`) states the contract: `timezone`
+/// `tz_modifier` (`reports/datetime.rs:72-78`) states the contract: `timezone`
 /// holds `'+HH:MM'` / `'-HH:MM'` / `'UTC'` / **an IANA zone name** — the last
 /// resolved through `crate::timezone::offset_for_zone`, so reports and the tax
 /// path agree on the business day. `resolve_receipt_date` uses `offset_seconds`,
@@ -523,7 +523,7 @@ fn eager_allocation_and_code_lookups_for_locations() {
         id: "loc-1".into(),
         name: "Branch 1".into(),
         address: "Address 1".into(),
-        tax_id: String::new(),
+        tax_id: String::default(),
         currency: "USD".into(),
         timezone: "UTC".into(),
         is_primary: false,
@@ -538,7 +538,7 @@ fn eager_allocation_and_code_lookups_for_locations() {
         id: "loc-2".into(),
         name: "Branch 2".into(),
         address: "Address 2".into(),
-        tax_id: String::new(),
+        tax_id: String::default(),
         currency: "USD".into(),
         timezone: "UTC".into(),
         is_primary: false,
@@ -557,7 +557,7 @@ fn eager_allocation_and_code_lookups_for_locations() {
         id: "loc-3".into(),
         name: "Branch 3".into(),
         address: "Address 3".into(),
-        tax_id: String::new(),
+        tax_id: String::default(),
         currency: "USD".into(),
         timezone: "UTC".into(),
         is_primary: false,

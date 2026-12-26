@@ -599,12 +599,12 @@ describe('Cloudflare Worker — worker.ts', () => {
   //
   // The admin host's Step 2 gate reads whatever cookie arrives under
   // `kasirmu_session` and hands out the admin SPA shell on presence alone
-  // (worker.ts:864); /__oz/session echoes that same token to the SPA
-  // (worker.ts:542-546). Only the marketing mint can put a CUSTOMER's token
+  // (worker.ts:1181, Step 3); /__oz/session echoes that same token to the SPA
+  // (worker.ts:351-356). Only the marketing mint can put a CUSTOMER's token
   // into the admin host's cookie jar — and it did: `setCookieHeader` stamped
   // `Domain=kasir.mu`, and an apex Domain cookie is sent to every subdomain,
   // admin.kasir.mu included. The H4 comment on `setCookieHeader`
-  // (worker.ts:267-275) claims the opposite ("never sent to the marketing
+  // (worker.ts:266-269) claims the opposite ("never sent to the marketing
   // site or other subdomains"). The license server's own 403 is the only
   // thing that turns the crossed token into a refusal, so the isolation the
   // comment promises does not exist. Bug-hunt round 7 (area 9 follow-up d).

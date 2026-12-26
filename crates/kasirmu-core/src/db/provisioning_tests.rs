@@ -40,7 +40,7 @@ fn a_record(terminal_id: &str) -> ProvisioningRecord {
         device_id: None,
         mode: ProvisioningMode::Local,
         home_region: "global".to_owned(),
-        provisioned_at: String::new(),
+        provisioned_at: String::default(),
     }
 }
 
@@ -1189,9 +1189,10 @@ fn a_currency_the_parser_normalises_is_stored_canonically() {
 #[test]
 fn empty_required_fields_are_refused_by_name_and_write_nothing() {
     let conn = fresh();
-    let cases: [(&str, fn(&mut ProvisionDeviceArgs)); 5] = [
+    type FieldSpoiler = fn(&mut ProvisionDeviceArgs);
+    let cases: [(&str, FieldSpoiler); 5] = [
         ("location_name", |a| a.location_name = "  ".into()),
-        ("owner_username", |a| a.owner_username = String::new()),
+        ("owner_username", |a| a.owner_username = String::default()),
         ("owner_display_name", |a| a.owner_display_name = " ".into()),
         ("owner_pin", |a| a.owner_pin = "123".into()),
         ("terminal_id", |a| a.terminal_id = "  ".into()),
@@ -1237,7 +1238,7 @@ fn a_mid_transaction_failure_rolls_back_location_workspaces_and_marker() {
     // Same owner username as the first terminal: create_owner_in_tx refuses.
     let err = provision_device(&conn, &args_for("dev-second"))
         .expect_err("a duplicate owner username must fail provisioning");
-    assert!(!err.to_string().is_empty());
+    assert_ne!(err.to_string(), "");
     assert!(!store(&conn).is_provisioned("dev-second").unwrap());
     assert_eq!(count("locations"), locations, "the location must roll back");
     assert_eq!(

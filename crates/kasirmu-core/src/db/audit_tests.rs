@@ -332,7 +332,7 @@ fn audit_log_unicode_in_details() {
     let entries = s.list_audit_entries(10, 0).unwrap();
     assert_eq!(entries.len(), 1);
     assert!(
-        entries[0].details.contains("🌏"),
+        entries[0].details.contains('🌏'),
         "emoji should survive round-trip"
     );
     assert!(
@@ -521,7 +521,7 @@ fn filtered_entries_limit_clamped_to_200() {
     assert_eq!(items.len(), 4);
     assert_eq!(total, 4);
     // 0 clamps to 1 and still returns a row.
-    let (items, _, _) = store(&conn)
+    let (items, ..) = store(&conn)
         .list_audit_entries_filtered(None, None, None, None, 0)
         .unwrap();
     assert_eq!(items.len(), 1);
@@ -1504,7 +1504,7 @@ fn log_audit_inside_open_tx_does_not_error() {
     );
     // The row is visible INSIDE the transaction, from the same connection.
     assert_eq!(audit_count(&tx), 1, "the row joins the open transaction");
-    drop(tx); // rollback
+    drop(tx); // skipcq: RS-E1011 -- rollback
     assert_eq!(
         audit_count(&conn),
         0,
@@ -1968,7 +1968,7 @@ fn log_audit_in_tx_rolls_back_sync_item_atomically() {
         let tx = conn.unchecked_transaction().unwrap();
         Store::log_audit_in_tx(&tx, &entry).unwrap();
         // Rollback transaction
-        drop(tx);
+        drop(tx); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     }
 
     let pending = s.list_pending_offline().unwrap();
@@ -2139,7 +2139,8 @@ fn audit_chain_whole_chain_recompute_is_detected_by_checkpoint() {
         rusqlite::params![ids[0]],
     )
     .unwrap();
-    let rows: Vec<(
+    // (id, user_id, action, target_type, target_id, details, outcome, created_at)
+    type ChainedAuditRow = (
         String,
         String,
         String,
@@ -2148,7 +2149,8 @@ fn audit_chain_whole_chain_recompute_is_detected_by_checkpoint() {
         String,
         String,
         String,
-    )> = {
+    );
+    let rows: Vec<ChainedAuditRow> = {
         let mut stmt = conn
             .prepare(
                 "SELECT id, user_id, action, target_type, target_id, details, outcome, created_at \

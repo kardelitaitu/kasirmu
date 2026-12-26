@@ -9,7 +9,7 @@
  * @property {string} [sourceKey]
  * @property {string} [valueKey]
  * @property {string} [color]
- * @property {function(number): string} [fmt]
+ * @property {(value: number) => string} [fmt]
  * @property {Array<{key: string, color?: string, label?: string}>} [stack]
  * @typedef {Object} AdminStats
  * @property {ChartRow[]} revenueTrend
@@ -83,7 +83,7 @@ var flashMessage;
 /** @type {(fetchImpl: typeof fetch | undefined, url: string, opts?: RequestInit, timeoutMs?: number) => Promise<Response>} */
 var fetchWithTimeout;
 /** @type {(fetchImpl: typeof fetch | undefined) => Promise<string|null>} */
-var serverLogout;
+var serverLogout = /** @type {any} */ (window).serverLogout;
 /** @type {(btns: ArrayLike<HTMLElement>, activeBtn: HTMLElement | null | undefined) => void} */
 var setNavActive;
 /** @type {(status: number) => boolean} */
@@ -793,7 +793,7 @@ var authDeniedError;
       }
     }
 
-    /** @param {string|number} id @param {string} action @param {string} label @param {string} [body] @param {(function(): void)|null} [close] */
+    /** @param {string|number} id @param {string} action @param {string} label @param {string} [body] @param {(() => void) | null} [close] */
     async function doAction(id, action, label, body, close) {
       const modal = /** @type {HTMLElement} */ (document.getElementById('modal-root'));
       try { await api('/api/v1/admin/tenants/' + id + '/' + action, body); if (close) { close(); } else { modal.innerHTML = ''; } flash(label + t('common.successfully')); renderTenants(); } catch { flash(label + t('common.failed')); }
@@ -950,7 +950,7 @@ var authDeniedError;
     let healthAutoOn = true;
     let healthLastRefresh = 0;
     let healthUpdatedAgo = /** @type {HTMLElement|null} */ (null);
-    let healthLoader = /** @type {{refreshAll: function(): void, refreshAuto: function(): void}|null} */ (null); // set by buildHealthTab
+    let healthLoader = /** @type {{refreshAll: () => void, refreshAuto: () => void} | null} */ (null); // set by buildHealthTab
     function stopHealthAuto() { healthTimers.forEach(clearInterval); healthTimers = []; }
     function startHealthAuto() {
       stopHealthAuto();

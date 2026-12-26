@@ -214,8 +214,8 @@ fn test_dirty_shutdown_and_wal_durability() {
 
         // Checkpoint is deliberately NOT called here.
         // Simulate dirty abrupt power drop by dropping connection handle directly.
-        drop(store);
-        drop(conn);
+        drop(store); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+        drop(conn); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     }
 
     // Phase 2: Re-open DB after abrupt shutdown and verify zero data loss

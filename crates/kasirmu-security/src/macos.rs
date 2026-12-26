@@ -26,13 +26,13 @@ remain environment-bound by construction.
 //! secrets in the user's default keychain.
 //!
 //! The raw generic-password operations sit behind
-//! [`GenericPasswordBackend`] so the mapping logic in the [`Keyring`]
+//! `GenericPasswordBackend` so the mapping logic in the [`Keyring`]
 //! implementation — absence vs genuine failure, UTF-8 refusal, error
 //! propagation — is testable with a fake backend. That matters because the
 //! real keychain is environment-bound: in a session without a GUI (for
 //! example over SSH) the login keychain cannot prompt to unlock, and writes
 //! fail with `errSecInteractionNotAllowed`. Production always uses
-//! [`SecurityFrameworkBackend`]; the injection point is test-only.
+//! `SecurityFrameworkBackend`; the injection point is test-only.
 
 use crate::Keyring;
 use crate::error::SecurityError;

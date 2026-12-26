@@ -207,7 +207,7 @@ pub struct CloudServerConfig {
     /// explicit, loud waiver of the mandatory PostgreSQL tenant-isolation
     /// posture (ADR-83 D2).
     ///
-    /// Cutover window ([`docs/operations/rls-cutover.md`]) and local
+    /// Cutover window (`docs/operations/rls-cutover.md`) and local
     /// development only. The RLS half of the posture is decided against the
     /// live catalog in `main::report_rls_posture`, which refuses any
     /// non-enforced verdict unless this is set; the boot logs an ERROR banner
@@ -467,8 +467,8 @@ impl CloudServerConfig {
         Self::from_lookup_with_master_key(lookup, Ok(false))
     }
 
-    /// [`from_lookup`] with the master-key answer injected — the whole of
-    /// [`from_env`] with both the environment and the crypto crate's
+    /// [`from_lookup`](Self::from_lookup) with the master-key answer injected — the whole of
+    /// [`from_env`](Self::from_env) with both the environment and the crypto crate's
     /// resolution replaced by local values.
     ///
     /// The seam exists because the crypto crate resolves the key ONCE per
@@ -532,10 +532,7 @@ impl CloudServerConfig {
         // `off` disables it (the opposite of `env_bool`, where unset means
         // false). `OZ_APPLY_SCHEMA=0` is the post-cutover deployment shape.
         let apply_schema = !matches!(
-            lookup("OZ_APPLY_SCHEMA")
-                .as_deref()
-                .map(str::trim)
-                .unwrap_or("1"),
+            lookup("OZ_APPLY_SCHEMA").as_deref().map_or("1", str::trim),
             "0" | "false" | "FALSE" | "off" | "OFF"
         );
 
@@ -663,9 +660,7 @@ fn parse_sync_min_app_version(raw: Option<String>) -> Result<Option<String>, Str
 }
 
 fn env_bool_via(lookup: &impl Fn(&str) -> Option<String>, name: &str) -> bool {
-    lookup(name)
-        .map(|v| matches!(v.as_str(), "1" | "true" | "TRUE" | "on" | "ON"))
-        .unwrap_or(false)
+    lookup(name).is_some_and(|v| matches!(v.as_str(), "1" | "true" | "TRUE" | "on" | "ON"))
 }
 
 /// Normalise the raw `MIDTRANS_QRIS_ACQUIRER` value into an acquirer override.

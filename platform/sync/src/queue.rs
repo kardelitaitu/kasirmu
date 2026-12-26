@@ -209,7 +209,7 @@ impl SyncQueue {
                 return Ok(None);
             }
         }
-        drop(stmt);
+        drop(stmt); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
         store
             .enqueue_offline_with_tenant(action, &canonical, tenant_id)
             .map(Some)
@@ -639,7 +639,7 @@ impl SyncQueue {
         let effect_still_owed = match refuse_conflicting_redelivery(&tx, item, already) {
             Ok(owed) => owed,
             Err(error) => {
-                drop(tx);
+                drop(tx); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
                 let max_attempts = if error.is_permanent() { 1 } else { 3 };
                 store.record_remote_failure(
                     &item.id,
@@ -679,7 +679,7 @@ impl SyncQueue {
                 })
             }
             Err(error) => {
-                drop(tx);
+                drop(tx); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
                 // A permanent failure (a malformed payload, a missing
                 // referenced row, an id/conflict, a denied permission) will
                 // never succeed on replay, so it is quarantined on its FIRST
@@ -1163,7 +1163,7 @@ fn settings_stamp_for(item: &OfflineQueueItem, key: &str) -> Result<String, Core
     if remote_sync_admits(key) {
         normalised_stamp(&item.created_at)
     } else {
-        Ok(String::new())
+        Ok(String::default())
     }
 }
 

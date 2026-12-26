@@ -318,9 +318,7 @@ fn tampered_ciphertext_of_ours_still_fails_closed() {
 // reads OZ_MASTER_KEY, so a set_var here would race them.
 fn selection_from_raw(raw: Option<String>) -> bool {
     match raw {
-        Some(v) => hex::decode(v.trim())
-            .map(|b| b.len() == 32)
-            .unwrap_or(false),
+        Some(v) => hex::decode(v.trim()).is_ok_and(|b| b.len() == 32),
         None => false,
     }
 }
@@ -333,7 +331,7 @@ fn selection_reports_only_usable_master_values() {
         "unset must report the legacy selection"
     );
     assert!(
-        !selection_from_raw(Some(String::new())),
+        !selection_from_raw(Some(String::default())),
         "empty must not count as set"
     );
     assert!(

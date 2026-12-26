@@ -26,7 +26,7 @@ type SortMode = (typeof SORT_MODES)[number];
 export interface MenuPreferencesMenuProps {
   open: boolean;
   onOpenChange: Dispatch<SetStateAction<boolean>>;
-  dropdownRef: React.RefObject<HTMLDivElement>;
+  dropdownRef: React.RefObject<HTMLDivElement | null>;
   sortMode: SortMode;
   onSelectSort: (mode: SortMode) => void;
   cardSize: number;
@@ -35,6 +35,7 @@ export interface MenuPreferencesMenuProps {
   onFontSizeStep: (delta: number) => void;
 }
 
+// skipcq: JS-0067 -- ES module scope, not the global scope
 export function MenuPreferencesMenu({
   open,
   onOpenChange,

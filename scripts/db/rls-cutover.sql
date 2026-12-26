@@ -204,11 +204,11 @@ END $$;
 --     stays exactly where it was — in the completion script.
 --
 --     THE ONE WITH A LIVE WRITE PATH: sale_idempotency. The cloud server
---     mounts the full kasirmu_api router (apps/cloud-server/src/main.rs:926,
---     crates/kasirmu-api/src/lib.rs:391 mounts POST /api/v1/sales), and the
+--     mounts the full kasirmu_api router (apps/cloud-server/src/main.rs:1043,
+--     crates/kasirmu-api/src/lib.rs:441 mounts POST /api/v1/sales), and the
 --     PG branch of that handler CLAIMS IDEMPOTENCY BEFORE ANY SALE ROW IS
 --     WRITTEN (crates/kasirmu-api/src/routes/sales.rs:352 ->
---     crates/kasirmu-api/src/pg/sales.rs:531, INSERT INTO
+--     crates/kasirmu-api/src/pg/sales.rs:511, INSERT INTO
 --     sale_idempotency). That insert is GUC-scoped (set_config precedes it
 --     at :525), so the policy is satisfied — it was the missing GRANT,
 --     not the policy, that turned a retried idempotent POST /api/v1/sales

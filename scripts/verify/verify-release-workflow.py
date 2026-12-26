@@ -55,6 +55,8 @@ from __future__ import annotations
 import io
 import os
 import re
+import shutil
+import subprocess
 import sys
 import tempfile
 from contextlib import redirect_stderr, redirect_stdout
@@ -135,36 +137,7 @@ def strip_updater_archive(line: str) -> str:
     return _UPDATER_ARCHIVE_RE.sub("", line)
 
 
-def validate(text: str, root=None) -> list[str]:
-    """Return a list of human-readable problems. Empty means the workflow is sound.
-
-    r171: `root` redirects the cross-reference scan, the git-log evidence and the
-    referenced-path existence checks together (the r166 contract); None keeps
-    this repository's own ROOT."""
-    base = ROOT if root is None else Path(root).resolve()
-    problems: list[str] = []
-
-    try:
-        doc = yaml.safe_load(text)
-    except yaml.YAMLError as e:
-        return [f"release.yml does not parse as YAML: {e}"]
-
-    if not isinstance(doc, dict):
-        return ["release.yml does not parse to a mapping"]
-
-    jobs = doc.get("jobs") or {}
-    if not jobs:
-        problems.append("no jobs defined")
-
-    # `on:` parses as Python True because YAML 1.1 treats bare `on` as a boolean.
-    trig = doc.get("on", doc.get(True))
-    if not trig:
-        problems.append("no trigger defined")
-    else:
-        tags = (trig.get("push") or {}).get("tags") or []
-        if not any("v*" in str(t) for t in tags):
-            problems.append(f"push.tags does not include a v* pattern: {tags}")
-
+def _validate_action_pins(text: str, base: Path, problems: list[str]) -> None:
     # ── Action pins ───────────────────────────────────────────────────
     known: set[tuple[str, str]] = set()
     # Retired workflows moved to attic/ (P4) still count as cross-references:
@@ -175,19 +148,29 @@ def validate(text: str, root=None) -> list[str]:
     for p in sorted(workflow_dir.glob("*")) + sorted(workflow_dir.glob("attic/*")):
         if p == here or not p.is_file():
             continue
-        other = io.open(p, encoding="utf-8", errors="replace").read()
+        with io.open(p, encoding="utf-8", errors="replace") as fh:
+            other = fh.read()
         known.update(re.findall(r"([A-Za-z0-9_.\-/]+)@([0-9a-f]{40})", other))
 
-    # Actions bumped by Dependabot PRs (e.g. chore(deps) group updates) may
-    # introduce new version SHAs for actions unique to release.yml (such as
-    # signpath, upload/download-artifact, attest-build-provenance).
+    # Actions bumped by Dependabot PRs may introduce new version SHAs for
+    # actions unique to release.yml (such as signpath, upload/download-artifact,
+    # attest-build-provenance). The author is the authoritative signal: the
+    # group bump that carried signpath v3.3 + download-artifact v8.0.2 has a
+    # build(deps): subject, so a chore(deps) subject grep alone missed it and
+    # both pins read as fabricated. Subject greps stay for squash merges that
+    # lose the dependabot author.
     try:
-        import subprocess
+        git = shutil.which("git")
+        if git is None:
+            raise OSError("git not found on PATH")
         log_out = subprocess.run(
-            ["git", "log", "--grep=dependabot", "--grep=chore(deps)", "-n", "5", "-p", "--", ".github/workflows"],
+            [git, "log", "--author=dependabot", "--grep=dependabot",
+             "--grep=chore(deps)", "--grep=build(deps)", "-n", "20", "-p",
+             "--", ".github/workflows"],
             capture_output=True,
             text=True,
             cwd=str(base),
+            check=False,
         ).stdout
         known.update(re.findall(r"([A-Za-z0-9_.\-/]+)@([0-9a-f]{40})", log_out))
     except Exception:
@@ -202,6 +185,8 @@ def validate(text: str, root=None) -> list[str]:
                 f"action {owner}@{sha[:12]} appears in no other workflow -- "
                 f"unverifiable pin (typo or fabricated SHA?)")
 
+
+def _validate_referenced_paths(text: str, base: Path, problems: list[str]) -> None:
     # ── Referenced paths ──────────────────────────────────────────────
     # Each pattern is root-anchored with a lookbehind: without it, the unanchored
     # `install/...` pattern matched the TAIL of `ops/install/...` (P3 moved
@@ -215,6 +200,8 @@ def validate(text: str, root=None) -> list[str]:
             if not (base / ref).exists():
                 problems.append(f"referenced path missing: {ref}")
 
+
+def _validate_docker_residue(text: str, problems: list[str]) -> None:
     # ── Docker residue ────────────────────────────────────────────────
     # `\.tar\b` rather than `.tar`: the bare substring also matches
     # `matrix.target`, which produced five false positives on the first run.
@@ -231,6 +218,8 @@ def validate(text: str, root=None) -> list[str]:
         problems.append(
             f"stale docker-era reference '.tar' on live line(s) {tar_hits[:5]}")
 
+
+def _validate_universal_target(text: str, problems: list[str]) -> None:
     # ── cargo's nonexistent universal target ─────────────────────────
     # rustc has no `universal-apple-darwin` target ("could not find
     # specification"); Tauri's CLI fakes it with lipo and the release job must
@@ -246,6 +235,8 @@ def validate(text: str, root=None) -> list[str]:
                 f"line {i}: cargo has no universal-apple-darwin target -- "
                 "build the aarch64 and x86_64 slices, then lipo them")
 
+
+def _validate_inventory_vs_matrix(text: str, jobs: dict, problems: list[str]) -> None:
     # ── Inventory vs matrix ───────────────────────────────────────────
     matrix_ext: set[str] = set()
     for entry in (jobs.get("release-build", {})
@@ -267,6 +258,8 @@ def validate(text: str, root=None) -> list[str]:
                 f"them (matrix produces {sorted(matrix_ext)}) -- every release "
                 f"would fail")
 
+
+def _validate_installer_keys(text: str, jobs: dict, problems: list[str]) -> dict:
     # ── Every bundle a client can be INSTALLED FROM needs its own key ──
     #
     # The updater picks its manifest key from the bundle the RUNNING binary was
@@ -309,7 +302,10 @@ def validate(text: str, root=None) -> list[str]:
                     f"{prefix}-<arch>-{bundle} manifest key first -- but "
                     f"release.yml never emits that key, so such an install falls "
                     f"back to the other payload and {consequence}")
+    return INSTALLER_SUFFIX_BUNDLES
 
+
+def _validate_installer_key_fired(text: str, jobs: dict, INSTALLER_SUFFIX_BUNDLES: dict, problems: list[str]) -> None:
     # ── An emitted key must prove it FIRED, not just that the line exists ──
     #
     # Every installer-suffix emit is wrapped in `[ -n "$..._SIG" ]`, so a build
@@ -350,6 +346,8 @@ def validate(text: str, root=None) -> list[str]:
             "gates on a .$bundle actually being in artifacts/, so every "
             "iteration is skipped and the emits stay unverified")
 
+
+def _validate_signing_fatal(text: str, problems: list[str]) -> None:
     # ── Signing must stay fatal, and must happen where the build happens ──
     #
     # Two separate facts, graded separately, because they now live in two places:
@@ -395,6 +393,8 @@ def validate(text: str, root=None) -> list[str]:
                     "build signs the updater payload, so the key must be present "
                     "there, not only in a later job")
 
+
+def _validate_pilot_signing_gate(text: str, problems: list[str]) -> None:
     # ── G7.2 pilot signing gate must stay fail-closed (ADR-79) ───────
     # A v* tag is a pilot build: signed+notarized Windows/macOS or no
     # build. The gate lives in release-validate so a missing secret
@@ -434,6 +434,8 @@ def validate(text: str, root=None) -> list[str]:
                 "the G7.2 pilot signing gate is not in release-validate -- "
                 "it must refuse the tag before any matrix build starts")
 
+
+def _validate_manifest_urls(text: str, problems: list[str]) -> None:
     # ── Every manifest URL must name an ATTACHED asset ────────────────
     #
     # The inventory gate above proves an .exe / .AppImage / .app archive
@@ -461,6 +463,8 @@ def validate(text: str, root=None) -> list[str]:
             "the latest.json/asset cross-check no longer fails on a missing "
             "asset -- it must exit non-zero, not warn")
 
+
+def _validate_android_wait(text: str, problems: list[str]) -> None:
     # ── Android assets must be attached before the draft is published ──
     #
     # The desktop inventory above never names Android files, so without this
@@ -500,6 +504,9 @@ def validate(text: str, root=None) -> list[str]:
         problems.append(
             "the Android-asset wait does not hard-fail when the APK and "
             "latest-android.json never arrive -- the draft would publish anyway")
+
+
+def _validate_android_crosscheck(text: str, problems: list[str]) -> None:
     # Structural, like the desktop cross-check: locate the read loop that feeds
     # from /tmp/android-payloads.txt and grade its BODY, so deleting the loop
     # cannot pass by leaving the file NAME behind in the line that writes it.
@@ -529,6 +536,13 @@ def validate(text: str, root=None) -> list[str]:
             "the latest-android.json/asset cross-check runs AFTER the draft is "
             "published -- publishing before the gate proves nothing")
 
+
+def _validate_android_assets(text: str, problems: list[str]) -> None:
+    _validate_android_wait(text, problems)
+    _validate_android_crosscheck(text, problems)
+
+
+def _validate_attestation(jobs: dict, problems: list[str]) -> None:
     # ── Attestation must cover every published asset class ─────────────
     #
     # The publish job creates a provenance attestation for the release
@@ -554,6 +568,8 @@ def validate(text: str, root=None) -> list[str]:
                     "subject-path -- provenance would not cover every "
                     "published asset class")
 
+
+def _validate_release_test_net(jobs: dict, problems: list[str]) -> list:
     # ── The release test net must be runnable on a bare runner ────────
     #
     # v0.0.42's tag run failed every desktop leg here. Two independent mistakes
@@ -599,7 +615,10 @@ def validate(text: str, root=None) -> list[str]:
             problems.append(
                 "the Linux system-deps step is no longer gated on Linux -- other "
                 "runners would try apt-get")
+    return build_steps
 
+
+def _validate_macos_signing(build_steps: list, problems: list[str]) -> None:
     # ── macOS signing: optional, fail-closed, secrets scoped to build ──
     #
     # Tauri's keychain() checks var_os("APPLE_CERTIFICATE"), which is Some("")
@@ -642,18 +661,24 @@ def validate(text: str, root=None) -> list[str]:
             problems.append(
                 "the macOS signing step must fail closed (exit 1) on partial "
                 "signing or notarization credentials")
-        build_lm = [s for s in build_steps
-                    if str(s.get("name", "")) == "Build desktop installers (Linux/macOS)"]
-        if build_lm:
-            env = build_lm[0].get("env") or {}
-            run = str(build_lm[0].get("run", ""))
-            if any(str(k).startswith("APPLE_") for k in env) and "unset" not in run:
-                problems.append(
-                    "the macOS build step carries APPLE_* in its step env "
-                    "without unsetting empty values -- an empty secret is "
-                    "Some(\"\") to tauri's var_os and would import an "
-                    "empty certificate")
+        _validate_macos_build_env(build_steps, problems)
 
+
+def _validate_macos_build_env(build_steps: list, problems: list[str]) -> None:
+    build_lm = [s for s in build_steps
+                if str(s.get("name", "")) == "Build desktop installers (Linux/macOS)"]
+    if build_lm:
+        env = build_lm[0].get("env") or {}
+        run = str(build_lm[0].get("run", ""))
+        if any(str(k).startswith("APPLE_") for k in env) and "unset" not in run:
+            problems.append(
+                "the macOS build step carries APPLE_* in its step env "
+                "without unsetting empty values -- an empty secret is "
+                "Some(\"\") to tauri's var_os and would import an "
+                "empty certificate")
+
+
+def _validate_signpath_resign(build_steps: list, problems: list[str]) -> None:
     # ── Windows SignPath re-signs the installer, so the updater .sig must be
     #    produced AFTER it ────────────────────────────────────────────────
     #
@@ -703,6 +728,8 @@ def validate(text: str, root=None) -> list[str]:
                     "installers are uploaded -- the published .sig would still "
                     "describe the pre-SignPath bytes")
 
+
+def _validate_signpath_candidate(jobs: dict, build_steps: list, problems: list[str]) -> None:
     # ── The SignPath candidate must not reach the publish job ────────
     #
     # The unsigned candidate artifact is uploaded with name windows-unsigned
@@ -724,25 +751,31 @@ def validate(text: str, root=None) -> list[str]:
                 "and the documented '*.exe'/'*.msi' artifact configuration "
                 "matches nothing; stage the installers flat instead")
     if windows_unsigned_uploads:
-        publish_downloads = [
-            s for s in (jobs.get("release-publish", {}).get("steps") or [])
-            if "download-artifact" in str(s.get("uses", ""))]
-        for step in publish_downloads:
-            w = step.get("with") or {}
-            pattern = str(w.get("pattern", ""))
-            if not pattern:
-                problems.append(
-                    "release-publish downloads every artifact, including the "
-                    "unsigned SignPath candidate windows-unsigned -- find could "
-                    "pick its stale .sig or unsigned installer instead of the "
-                    "signed desktop-windows artifact")
-            elif "desktop-" not in pattern:
-                problems.append(
-                    "release-publish's artifact download pattern does not "
-                    "restrict to the desktop-* target artifacts, so the "
-                    "unsigned windows-unsigned candidate can still be picked "
-                    "up by find")
+        _validate_publish_downloads(jobs, problems)
 
+
+def _validate_publish_downloads(jobs: dict, problems: list[str]) -> None:
+    publish_downloads = [
+        s for s in (jobs.get("release-publish", {}).get("steps") or [])
+        if "download-artifact" in str(s.get("uses", ""))]
+    for step in publish_downloads:
+        w = step.get("with") or {}
+        pattern = str(w.get("pattern", ""))
+        if not pattern:
+            problems.append(
+                "release-publish downloads every artifact, including the "
+                "unsigned SignPath candidate windows-unsigned -- find could "
+                "pick its stale .sig or unsigned installer instead of the "
+                "signed desktop-windows artifact")
+        elif "desktop-" not in pattern:
+            problems.append(
+                "release-publish's artifact download pattern does not "
+                "restrict to the desktop-* target artifacts, so the "
+                "unsigned windows-unsigned candidate can still be picked "
+                "up by find")
+
+
+def _validate_macos_payload_find(text: str, problems: list[str]) -> None:
     # ── The macOS payload must be found by NAME, not by a bundle/ path ──
     #
     # upload-artifact roots a multi-path artifact at the least common ancestor
@@ -772,6 +805,8 @@ def validate(text: str, root=None) -> list[str]:
                 "macos/), so downloaded entries are <artifact>/macos/... and "
                 "this find matches nothing; match by name instead")
 
+
+def _validate_ordering_privilege(doc: dict, jobs: dict, problems: list[str]) -> None:
     # ── Ordering and privilege ────────────────────────────────────────
     if jobs.get("release-publish", {}).get("needs") != "release-build":
         problems.append("release-publish does not need release-build")
@@ -788,6 +823,54 @@ def validate(text: str, root=None) -> list[str]:
         if need not in pub_perms:
             problems.append(f"release-publish lacks permission {need}")
 
+
+def validate(text: str, root=None) -> list[str]:
+    """Return a list of human-readable problems. Empty means the workflow is sound.
+
+    r171: `root` redirects the cross-reference scan, the git-log evidence and the
+    referenced-path existence checks together (the r166 contract); None keeps
+    this repository's own ROOT."""
+    base = ROOT if root is None else Path(root).resolve()
+    problems: list[str] = []
+
+    try:
+        doc = yaml.safe_load(text)
+    except yaml.YAMLError as e:
+        return [f"release.yml does not parse as YAML: {e}"]
+
+    if not isinstance(doc, dict):
+        return ["release.yml does not parse to a mapping"]
+
+    jobs = doc.get("jobs") or {}
+    if not jobs:
+        problems.append("no jobs defined")
+
+    # `on:` parses as Python True because YAML 1.1 treats bare `on` as a boolean.
+    trig = doc.get("on", doc.get(True))
+    if not trig:
+        problems.append("no trigger defined")
+    else:
+        tags = (trig.get("push") or {}).get("tags") or []
+        if not any("v*" in str(t) for t in tags):
+            problems.append(f"push.tags does not include a v* pattern: {tags}")
+    _validate_action_pins(text, base, problems)
+    _validate_referenced_paths(text, base, problems)
+    _validate_docker_residue(text, problems)
+    _validate_universal_target(text, problems)
+    _validate_inventory_vs_matrix(text, jobs, problems)
+    installer_bundles = _validate_installer_keys(text, jobs, problems)
+    _validate_installer_key_fired(text, jobs, installer_bundles, problems)
+    _validate_signing_fatal(text, problems)
+    _validate_pilot_signing_gate(text, problems)
+    _validate_manifest_urls(text, problems)
+    _validate_android_assets(text, problems)
+    _validate_attestation(jobs, problems)
+    build_steps = _validate_release_test_net(jobs, problems)
+    _validate_macos_signing(build_steps, problems)
+    _validate_signpath_resign(build_steps, problems)
+    _validate_signpath_candidate(jobs, build_steps, problems)
+    _validate_macos_payload_find(text, problems)
+    _validate_ordering_privilege(doc, jobs, problems)
     return problems
 
 
@@ -1166,21 +1249,7 @@ ANDROID_MUTATIONS: list[tuple[str, str, str]] = [
 ]
 
 
-def self_test(*, _ladder_owner=None) -> int:
-    """Prove every mutated release.yml is caught, then run the rung ladder.
-
-    _ladder_owner=None (the default) means "I do not know who my caller is", and
-    then the GUARD decides: if a ladder is already running this call is the nested
-    one and hands its tail back, otherwise it owns the ladder. main() states True
-    explicitly, because main() is never inside a ladder.
-    """
-    if _ladder_owner is None:
-        _ladder_owner = not _LADDER_RUNNING
-    if not WF.is_file():
-        print(f"FAIL: {WF} not found")
-        return 1
-    original = io.open(WF, encoding="utf-8").read()
-
+def _release_baseline_ok(original: str) -> bool:
     # The baseline has two correct shapes, keyed to where this file runs. In a
     # checkout, git history is available as a pin cross-reference and the baseline
     # must be clean. In a copy with no .git -- this harness stages exactly that --
@@ -1188,11 +1257,14 @@ def self_test(*, _ladder_owner=None) -> int:
     # workflow file are HONESTLY unverifiable there and a clean baseline is not
     # achievable. What must still hold: no problem of any OTHER kind, and every
     # mutation below is still caught.
-    import subprocess
     try:
+        git = shutil.which("git")
+        if git is None:
+            raise OSError("git not found on PATH")
         in_repo = subprocess.run(
-            ["git", "rev-parse", "--is-inside-work-tree"],
+            [git, "rev-parse", "--is-inside-work-tree"],
             cwd=str(ROOT), capture_output=True, text=True, timeout=60,
+            check=False,
         ).returncode == 0
     except OSError:
         in_repo = False
@@ -1202,7 +1274,7 @@ def self_test(*, _ladder_owner=None) -> int:
             print(f"FAIL: baseline release.yml is not clean ({len(base)} problem(s)):")
             for p in base:
                 print(f"    - {p}")
-            return 1
+            return False
         print("  baseline: release.yml clean")
     else:
         other = [p for p in base if "appears in no other workflow" not in p]
@@ -1211,56 +1283,116 @@ def self_test(*, _ladder_owner=None) -> int:
                   "in a history-less copy:")
             for p in other:
                 print(f"    - {p}")
-            return 1
+            return False
         print(f"  baseline: {len(base)} unverifiable-pin finding(s) -- expected: no "
               ".git here, so git-log cross-references are unavailable")
+    return True
 
-    def _apply(text: str, old: str | re.Pattern[str], new: str) -> tuple[str, bool]:
-        if isinstance(old, re.Pattern):
-            mutated, count = old.subn(new, text, count=1)
-            return mutated, count > 0
-        if old not in text:
-            return text, False
-        return text.replace(old, new, 1), True
 
+def _apply(text: str, old: str | re.Pattern[str], new: str) -> tuple[str, bool]:
+    if isinstance(old, re.Pattern):
+        mutated, count = old.subn(new, text, count=1)
+        return mutated, count > 0
+    if old not in text:
+        return text, False
+    return text.replace(old, new, 1), True
+
+def _run_mutations(original: str, mutations, validator) -> int:
     rc = 0
-    for name, old, new in MUTATIONS:
+    for name, old, new in mutations:
         mutated, applied = _apply(original, old, new)
         if not applied:
             print(f"  SKIP    {name:40s} anchor missing -- test needs updating")
             rc = 1
             continue
-        found = validate(mutated)
+        found = validator(mutated)
         ok = bool(found)
         print(f"  {'CAUGHT ' if ok else 'MISSED!'} {name:40s} "
               f"{(found[0][:60] if found else '')}")
         if not ok:
             rc = 1
+    return rc
 
+
+def _android_baseline() -> str | None:
     if not ANDROID_WF.is_file():
         print(f"FAIL: {ANDROID_WF} not found")
-        return 1
-    android_original = io.open(ANDROID_WF, encoding="utf-8").read()
+        return None
+    with io.open(ANDROID_WF, encoding="utf-8") as fh:
+        android_original = fh.read()
     android_base = validate_android(android_original)
     if android_base:
         print(f"FAIL: baseline android.yml is not clean ({len(android_base)} problem(s)):")
         for p in android_base:
             print(f"    - {p}")
-        return 1
+        return None
     print("  baseline: android.yml clean")
-    for name, old, new in ANDROID_MUTATIONS:
-        mutated, applied = _apply(android_original, old, new)
-        if not applied:
-            print(f"  SKIP    {name:40s} anchor missing -- test needs updating")
-            rc = 1
-            continue
-        found = validate_android(mutated)
-        ok = bool(found)
-        print(f"  {'CAUGHT ' if ok else 'MISSED!'} {name:40s} "
-              f"{(found[0][:60] if found else '')}")
-        if not ok:
-            rc = 1
+    return android_original
 
+
+def _release_fixture(over_text, with_missing_script=False):
+    td = tempfile.mkdtemp()
+    root = Path(td)
+    (root / ".github" / "workflows").mkdir(parents=True)
+    (root / "scripts").mkdir()
+    if not with_missing_script:
+        (root / "scripts" / "fixture-only-tool.mjs").write_text("ok\n",
+                                                               encoding="utf-8")
+    if over_text is not None:
+        (root / ".github" / "workflows" / "release.yml").write_text(
+            over_text, encoding="utf-8")
+    return root
+def _release_shell(over_text, with_missing_script=False):
+    root = _release_fixture(over_text, with_missing_script)
+    out, err = io.StringIO(), io.StringIO()
+    with redirect_stdout(out), redirect_stderr(err):
+        rc = main(argv=[], root=root)
+    return rc, out.getvalue() + err.getvalue()
+
+
+def _release_shell_cases_basic(clean: str, shell_bad: list[str]) -> None:
+    src, stext = _release_shell(clean)
+    if src != 0 or "release.yml validates" not in stext:
+        shell_bad.append(f"a clean fixture must exit 0 (src={src} text={stext[:200]!r})")
+    src, stext = _release_shell(None)
+    if src != 1 or "not found" not in stext:
+        shell_bad.append(f"a missing release.yml must exit 1 (src={src} "
+                         f"text={stext[:80]!r})")
+    src, stext = _release_shell("on:\n  push:\njobs:\n  a: {\n")
+    if src != 1 or "does not parse as YAML" not in stext:
+        shell_bad.append(f"unparseable YAML must exit 1 (src={src} "
+                         f"text={stext[:80]!r})")
+    src, stext = _release_shell(clean.replace("tags: ['v*']", "tags: ['v1']"))
+    if src != 1 or "does not include a v* pattern" not in stext:
+        shell_bad.append(f"a non-v* tag trigger must exit 1 (src={src} "
+                         f"text={stext[:80]!r})")
+
+
+def _release_shell_cases_mutated(clean: str, shell_bad: list[str]) -> None:
+    src, stext = _release_shell(clean.replace("for ext in AppImage exe; do",
+                                    "for ext in AppImage exe apk; do"))
+    if src != 1 or "no matrix target builds" not in stext:
+        shell_bad.append("an inventory demanding an unbuildable ext must exit 1 "
+                         f"(src={src} text={stext[:100]!r})")
+    src, stext = _release_shell(clean.replace("            exit 1\n", "            exit 0\n", 1))
+    if src != 1 or "UNSIGNED" not in stext:
+        shell_bad.append("a signing guard that does not exit 1 must fail "
+                         f"(src={src} text={stext[:100]!r})")
+    # The manifest/asset cross-check: its ABSENCE and its SOFTENING are separate
+    # failures, and a fixture that merely drops the step must not read as clean.
+    src, stext = _release_shell(clean.replace("done < /tmp/manifest-payloads.txt", "done"))
+    if src != 1 or "cross-check" not in stext:
+        shell_bad.append("a fixture without the latest.json/asset cross-check must "
+                         f"fail (src={src} text={stext[:100]!r})")
+    src, stext = _release_shell(clean.replace(
+        '{ echo "no such asset is attached: $name"; exit 1; }',
+        '{ echo "no such asset is attached: $name"; }'))
+    if src != 1 or "exit non-zero" not in stext:
+        shell_bad.append("a cross-check softened to a warning must fail "
+                         f"(src={src} text={stext[:100]!r})")
+
+
+def _self_test_shell_cases() -> list[str]:
     # r171: main()'s shell -- argv and root graded against a tempdir fixture,
     # the r166/r169/r170 pattern. The clean corpus must satisfy ALL of
     # validate()'s families at once: v* trigger, least privilege, the
@@ -1268,27 +1400,8 @@ def self_test(*, _ladder_owner=None) -> int:
     # inventory loop covered by the matrix, a fatal signing guard, and a
     # scripts/ reference that exists ONLY under the fixture root (a path that
     # also exists in the real repo would not pin the redirect).
-    import contextlib
-    import tempfile
     shell_bad: list[str] = []
-    def _fixture(over_text, with_missing_script=False):
-        td = tempfile.mkdtemp()
-        root = Path(td)
-        (root / ".github" / "workflows").mkdir(parents=True)
-        (root / "scripts").mkdir()
-        if not with_missing_script:
-            (root / "scripts" / "fixture-only-tool.mjs").write_text("ok\n",
-                                                                   encoding="utf-8")
-        if over_text is not None:
-            (root / ".github" / "workflows" / "release.yml").write_text(
-                over_text, encoding="utf-8")
-        return root
-    def _shell(over_text, with_missing_script=False):
-        root = _fixture(over_text, with_missing_script)
-        out, err = io.StringIO(), io.StringIO()
-        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-            rc = main(argv=[], root=root)
-        return rc, out.getvalue() + err.getvalue()
+    shell_bad: list[str] = []
     CLEAN = (
         "name: release\n"
         "on:\n"
@@ -1348,42 +1461,34 @@ def self_test(*, _ladder_owner=None) -> int:
         "            grep -qx \"$name\" /tmp/attached.txt || { echo \"no such asset is attached: $name\"; exit 1; }\n"
         "          done < /tmp/manifest-payloads.txt\n"
         + _FIXTURE_ANDROID_GATE)
-    src, stext = _shell(CLEAN)
-    if src != 0 or "release.yml validates" not in stext:
-        shell_bad.append("a clean fixture must exit 0 (src=%d text=%r)" % (src, stext[:200]))
-    src, stext = _shell(None)
-    if src != 1 or "not found" not in stext:
-        shell_bad.append("a missing release.yml must exit 1 (src=%d text=%r)"
-                         % (src, stext[:80]))
-    src, stext = _shell("on:\n  push:\njobs:\n  a: {\n")
-    if src != 1 or "does not parse as YAML" not in stext:
-        shell_bad.append("unparseable YAML must exit 1 (src=%d text=%r)"
-                         % (src, stext[:80]))
-    src, stext = _shell(CLEAN.replace("tags: ['v*']", "tags: ['v1']"))
-    if src != 1 or "does not include a v* pattern" not in stext:
-        shell_bad.append("a non-v* tag trigger must exit 1 (src=%d text=%r)"
-                         % (src, stext[:80]))
-    src, stext = _shell(CLEAN.replace("for ext in AppImage exe; do",
-                                    "for ext in AppImage exe apk; do"))
-    if src != 1 or "no matrix target builds" not in stext:
-        shell_bad.append("an inventory demanding an unbuildable ext must exit 1 "
-                         "(src=%d text=%r)" % (src, stext[:100]))
-    src, stext = _shell(CLEAN.replace("            exit 1\n", "            exit 0\n", 1))
-    if src != 1 or "UNSIGNED" not in stext:
-        shell_bad.append("a signing guard that does not exit 1 must fail "
-                         "(src=%d text=%r)" % (src, stext[:100]))
-    # The manifest/asset cross-check: its ABSENCE and its SOFTENING are separate
-    # failures, and a fixture that merely drops the step must not read as clean.
-    src, stext = _shell(CLEAN.replace("done < /tmp/manifest-payloads.txt", "done"))
-    if src != 1 or "cross-check" not in stext:
-        shell_bad.append("a fixture without the latest.json/asset cross-check must "
-                         "fail (src=%d text=%r)" % (src, stext[:100]))
-    src, stext = _shell(CLEAN.replace(
-        '{ echo "no such asset is attached: $name"; exit 1; }',
-        '{ echo "no such asset is attached: $name"; }'))
-    if src != 1 or "exit non-zero" not in stext:
-        shell_bad.append("a cross-check softened to a warning must fail "
-                         "(src=%d text=%r)" % (src, stext[:100]))
+    _release_shell_cases_basic(CLEAN, shell_bad)
+    _release_shell_cases_mutated(CLEAN, shell_bad)
+    return shell_bad
+
+def self_test(*, _ladder_owner=None) -> int:
+    """Prove every mutated release.yml is caught, then run the rung ladder.
+
+    _ladder_owner=None (the default) means "I do not know who my caller is", and
+    then the GUARD decides: if a ladder is already running this call is the nested
+    one and hands its tail back, otherwise it owns the ladder. main() states True
+    explicitly, because main() is never inside a ladder.
+    """
+    if _ladder_owner is None:
+        _ladder_owner = not _LADDER_RUNNING
+    if not WF.is_file():
+        print(f"FAIL: {WF} not found")
+        return 1
+    with io.open(WF, encoding="utf-8") as fh:
+        original = fh.read()
+    if not _release_baseline_ok(original):
+        return 1
+    rc = _run_mutations(original, MUTATIONS, validate)
+    android_original = _android_baseline()
+    if android_original is None:
+        return 1
+    rc = _run_mutations(android_original, ANDROID_MUTATIONS,
+                        validate_android) or rc
+    shell_bad = _self_test_shell_cases()
     if shell_bad:
         rc = 2
         print("  SHELL    " + "; ".join(shell_bad))
@@ -1474,7 +1579,8 @@ def _shell_ladder_body() -> int:
         for rel, content in files.items():
             dst = base / rel
             dst.parent.mkdir(parents=True, exist_ok=True)
-            io.open(dst, "w", encoding="utf-8", newline="\n").write(content)
+            with io.open(dst, "w", encoding="utf-8", newline="\n") as fh:
+                fh.write(content)
         return base
 
     def grade(base, argv=()):
@@ -1690,11 +1796,14 @@ def main(argv: list[str] | None = None, root: str | Path | None = None) -> int:
     if not wf.is_file():
         print(f"FAIL: {wf} not found")
         return 1
-    problems = validate(io.open(wf, encoding="utf-8").read(), root=root_path)
+    with io.open(wf, encoding="utf-8") as fh:
+        problems = validate(fh.read(), root=root_path)
     android_wf = (ANDROID_WF if root_path is None
                   else root_path / ".github" / "workflows" / "android.yml")
-    android_problems = (validate_android(io.open(android_wf, encoding="utf-8").read())
-                        if android_wf.is_file() else [])
+    android_problems: list[str] = []
+    if android_wf.is_file():
+        with io.open(android_wf, encoding="utf-8") as fh:
+            android_problems = validate_android(fh.read())
     if problems or android_problems:
         if problems:
             print(f"verify-release-workflow: {len(problems)} problem(s) in release.yml:")

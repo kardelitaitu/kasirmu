@@ -461,54 +461,77 @@ fn capabilities_reflect_server_status_refresh() {
         assert_eq!(before.expires_at, None);
     }
 
-    // ADR-81 D4: `expires_at` is a SIGNATURE-COVERED claim. The status
-    // endpoint never re-issues a payload, so a refresh naming a new expiry is
-    // refused outright - an unsigned extension is exactly what ADR-81 closes.
-    let seeded_expiry_before = if seeded_row_reaches_a_paid_tier() {
-        None
-    } else {
-        assert_seeded_row(&conn, "pro").expires_at.clone()
-    };
-    let refused = kasirmu_core::license_verification::refresh_subscription_status_from_server(
+    // ADR-81 D4: the status endpoint may refresh the lifecycle STATUS
+    // unsigned, but `expires_at` is a signature-covered claim. Offering a
+    // new expiry through the refresh does not write it — an unsigned expiry
+    // write is exactly the grant-forgery the ruling closes — while the
+    // status verdict in the same refresh still lands. (The refresh used to
+    // refuse totally, which discarded revoked verdicts whose expiry the
+    // stored payload did not bind; the decoupling is asserted, not assumed.)
+    kasirmu_core::license_verification::refresh_subscription_status_from_server(
         &conn,
         "default",
         "active",
         Some(&future),
-    );
-    assert!(
-        refused.is_err(),
-        "an unsigned licence-expiry write must be refused (ADR-81 D4)"
+    )
+    .expect("an unbound expiry is ignored, not an error (ADR-81 D4)");
+    let row = assert_seeded_row(&conn, "pro");
+    assert_eq!(row.status, "active", "the status verdict refreshes the row");
+    assert_eq!(
+        row.expires_at, None,
+        "the unsigned expiry must not reach the row"
     );
 
-    // A status-only refresh IS allowed (status is the server's lifecycle
-    // verdict) and must leave the signature-covered expiry column alone.
-    kasirmu_core::license_verification::refresh_subscription_status_from_server(
-        &conn, "default", "active", None,
+    // A real extension arrives as a freshly signed payload through
+    // `store_subscription` — the re-sign path. The signature below is the
+    // BOOTSTRAP_FREE sentinel, the only signature a test can seed (the
+    // production private key is not in the repo; see license_tests.rs),
+    // so the row forks exactly as the seeded paid stamp above does:
+    // debug reads the columns, release fails closed.
+    let grace = (chrono::Utc::now() + chrono::Duration::days(59)).to_rfc3339();
+    let payload = format!(
+        "{{\"tenant_id\":\"default\",\"tier_key\":\"pro\",\"status\":\"active\",\
+          \"max_locations\":2,\"max_pos_instances\":5,\
+          \"allowed_types\":[\"store-pos\",\"restaurant-pos\",\"admin\"],\
+          \"starts_at\":\"2026-01-01T00:00:00Z\",\"expires_at\":\"{future}\",\
+          \"grace_until\":\"{grace}\",\"issued_at\":\"2026-01-01T00:00:00Z\"}}"
+    );
+    kasirmu_core::license_verification::store_subscription(
+        &conn,
+        "default",
+        &payload,
+        "BOOTSTRAP_FREE",
     )
     .unwrap();
 
+    // Cache should immediately reflect the re-signed status and expiry
     let after = caps(&conn);
     if seeded_row_reaches_a_paid_tier() {
         assert_eq!(after.status, "active");
-        assert_eq!(
-            after.expires_at, None,
-            "a status-only refresh must not invent an expiry"
-        );
+        assert_eq!(after.expires_at.as_deref(), Some(future.as_str()));
         assert_eq!(after.state, "active");
+        assert!(!after.is_expired);
     } else {
+        // Release: the re-sign DID write - the row carries both stamps - and
+        // the read still projects the fail-closed pair, because an
+        // unverifiable row is never trusted with a status or a date.
         let row = assert_seeded_row(&conn, "pro");
         assert_eq!(
             row.status, "active",
-            "the refreshed status stamp must be on the row"
+            "the re-signed status stamp must be on the row"
         );
         assert_eq!(
-            row.expires_at, seeded_expiry_before,
-            "a status-only refresh must not move the signed expiry"
+            row.expires_at.as_deref(),
+            Some(future.as_str()),
+            "the re-signed expiry stamp must be on the row"
         );
         assert_caps_fail_closed(&after);
     }
 
-    // Cancellation is a status change, so it needs no new expiry either.
+    // Now simulate cancellation from server. Status-only (`None` expiry):
+    // the lifecycle verdict is the server's to refresh unsigned, and a
+    // missing expiry must leave the signed one untouched rather than
+    // clearing it into a perpetual licence (ADR-81 D4).
     kasirmu_core::license_verification::refresh_subscription_status_from_server(
         &conn, "default", "canceled", None,
     )
@@ -518,11 +541,21 @@ fn capabilities_reflect_server_status_refresh() {
     if seeded_row_reaches_a_paid_tier() {
         assert_eq!(canceled.status, "canceled");
         assert_eq!(canceled.state, "canceled");
+        assert_eq!(
+            canceled.expires_at.as_deref(),
+            Some(future.as_str()),
+            "a status-only refresh must not clear the signed expiry"
+        );
     } else {
         let row = assert_seeded_row(&conn, "pro");
         assert_eq!(
             row.status, "canceled",
             "the server-sent cancellation must be on the row the release arm reads"
+        );
+        assert_eq!(
+            row.expires_at.as_deref(),
+            Some(future.as_str()),
+            "a status-only refresh must not clear the signed expiry"
         );
         assert_caps_fail_closed(&canceled);
     }
@@ -1171,8 +1204,8 @@ fn per_location_rows_emit_at_cap_and_omit_zero_counts() {
             .create_location_profile(&kasirmu_core::LocationProfile {
                 id: sid.clone(),
                 name: "Pro Store".into(),
-                address: String::new(),
-                tax_id: String::new(),
+                address: String::default(),
+                tax_id: String::default(),
                 currency: "IDR".into(),
                 timezone: "UTC".into(),
                 is_primary: true,

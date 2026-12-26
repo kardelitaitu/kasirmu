@@ -319,19 +319,17 @@ def scan(root=None) -> list[str]:
 
 def self_test() -> int:
     """Prove the detector fires, using a throwaway git index."""
-    import tempfile
-
     with tempfile.TemporaryDirectory() as td:
         tmp = Path(td)
         subprocess.run(["git", "init", "-q"], cwd=tmp, shell=(sys.platform == "win32"),
                        check=True)
         (tmp / "docs" / "guides").mkdir(parents=True)
         (tmp / "docs" / "records").mkdir(parents=True)
-        io.open(tmp / "docs" / "guides" / "tiers.md", "w", encoding="utf-8").write(
-            "# Tiers\n\n> Status: FINAL. Single source of truth for pricing.\n"
+        with io.open(tmp / "docs" / "guides" / "tiers.md", "w", encoding="utf-8") as fh:
+            fh.write("# Tiers\n\n> Status: FINAL. Single source of truth for pricing.\n"
             "| white-label | yes | yes |\n")
-        io.open(tmp / "docs" / "records" / "tiers.md", "w", encoding="utf-8").write(
-            "# Tiers\n\n> Status: FINAL. Single source of truth for pricing.\n"
+        with io.open(tmp / "docs" / "records" / "tiers.md", "w", encoding="utf-8") as fh:
+            fh.write("# Tiers\n\n> Status: FINAL. Single source of truth for pricing.\n"
             "| white-label | no | yes |\n")
         subprocess.run(["git", "add", "."], cwd=tmp, shell=(sys.platform == "win32"),
                        check=True)
@@ -347,8 +345,8 @@ def self_test() -> int:
         print(f"          {hits[0][:100]}")
 
         # And confirm it does NOT fire when one copy disclaims authority.
-        io.open(tmp / "docs" / "records" / "tiers.md", "w", encoding="utf-8").write(
-            "# Tiers (archived snapshot, 2026-08-17)\n\n"
+        with io.open(tmp / "docs" / "records" / "tiers.md", "w", encoding="utf-8") as fh:
+            fh.write("# Tiers (archived snapshot, 2026-08-17)\n\n"
             "Historical copy. Not maintained.\n| white-label | no | yes |\n")
         subprocess.run(["git", "add", "."], cwd=tmp, shell=(sys.platform == "win32"),
                        check=True)
@@ -442,7 +440,8 @@ def _shell_ladder_body() -> int:
         for rel, content in files.items():
             dst = base / rel
             dst.parent.mkdir(parents=True, exist_ok=True)
-            io.open(dst, "w", encoding="utf-8", newline="\n").write(content)
+            with io.open(dst, "w", encoding="utf-8", newline="\n") as fh:
+                fh.write(content)
         subprocess.run(run + ["add", "."], shell=(_sys.platform == "win32"),
                        capture_output=True, text=True)
         return base
@@ -538,7 +537,8 @@ def _shell_ladder_body() -> int:
         plain = base / "five"
         plain.mkdir(parents=True, exist_ok=True)
         (plain / "docs").mkdir(parents=True, exist_ok=True)
-        io.open(plain / "docs" / "README.md", "w", encoding="utf-8").write("# r" + chr(10))
+        with io.open(plain / "docs" / "README.md", "w", encoding="utf-8") as fh:
+            fh.write("# r" + chr(10))
         rc, said = grade(plain)
         refused = isinstance(rc, str) and rc.startswith("git ls-files failed")
         if not refused:

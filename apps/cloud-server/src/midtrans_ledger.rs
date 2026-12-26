@@ -24,7 +24,7 @@
 //! **The terminal set is three statuses and lives in exactly two places that
 //! must agree**: `mark_status`'s SQL guard (Postgres and SQLite arms) and the
 //! webhook's `already_processed` check
-//! (`webhooks/midtrans.rs:219-221`). They are `settlement`, `capture` and
+//! (`webhooks/midtrans.rs:352-354`). They are `settlement`, `capture` and
 //! `amount_mismatch`. **`amount_mismatch` is NOT a settled status** — it is an
 //! INCIDENT status, written when a correctly-signed settlement disagrees with the
 //! amount charged — and it belongs in the set for the opposite reason to the
@@ -341,9 +341,9 @@ impl LedgerDb {
         let now = now_ms();
         // The terminal set is THREE statuses, not two. `amount_mismatch` is written
         // by the webhook when a correctly-signed settlement disagrees with the amount
-        // we charged (`webhooks/midtrans.rs:212`), and that same file treats it as
+        // we charged (`webhooks/midtrans.rs:221`), and that same file treats it as
         // terminal when deciding whether a redelivery is already processed
-        // (`:219-221`). Leaving it out here made the incident record overwritable by
+        // (`:352-354`). Leaving it out here made the incident record overwritable by
         // any later notification — Midtrans redelivers as a matter of course, and a
         // `pending` or `expire` follow-up is ordinary — so the flag that exists to
         // make a money discrepancy visible could be erased while the discrepancy

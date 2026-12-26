@@ -217,6 +217,41 @@
         "area": "static",
         "label": "secret debug",
         "skip_label": "secret debug"
+      },
+      {
+        "id": "cite-lines",
+        "order": 17,
+        "area": "static",
+        "label": "path:line citations",
+        "skip_label": "path:line citations"
+      },
+      {
+        "id": "ci-docs-drift",
+        "order": 18,
+        "area": "static",
+        "label": "ci docs drift",
+        "skip_label": "ci docs drift"
+      },
+      {
+        "id": "runner-labels",
+        "order": 19,
+        "area": "static",
+        "label": "runner labels",
+        "skip_label": "runner labels"
+      },
+      {
+        "id": "agents-mirrors",
+        "order": 20,
+        "area": "static",
+        "label": "agents mirrors",
+        "skip_label": "agents mirrors"
+      },
+      {
+        "id": "ci-gate-matrix",
+        "order": 21,
+        "area": "static",
+        "label": "ci gate matrix",
+        "skip_label": "ci gate matrix"
       }
     ],
     "tier1": [
@@ -303,7 +338,8 @@
       "pre-push:                         verify-pg-schema-drift, verify-no-raw-params,",
       "pre-push:                         verify-scoped-coverage (H-1),",
       "pre-push:                         verify-scoped-authorization (H-1b), register hygiene,",
-      "pre-push:                         secret debug",
+      "pre-push:                         secret debug, path:line citations, ci docs drift,",
+      "pre-push:                         runner labels, agents mirrors, ci gate matrix",
       "pre-push:     - Tier 1: Rust    -- cargo check --workspace, rustfmt --check (diff),",
       "pre-push:                         cargo fmt --all --check (workspace, advisory)",
       "pre-push:     - Tier 1: UI      -- ui typecheck, ui vitest, analytics timezone invariance",

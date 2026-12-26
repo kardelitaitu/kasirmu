@@ -30,9 +30,10 @@ export interface MenuSearchBarProps {
   onChange: (query: string) => void;
   menuOpen: boolean;
   contextMenuOpenRef: React.MutableRefObject<boolean>;
-  popoverRef: React.RefObject<HTMLDivElement>;
+  popoverRef: React.RefObject<HTMLDivElement | null>;
 }
 
+// skipcq: JS-0067 -- ES module scope, not the global scope
 export function MenuSearchBar({ value, onChange, menuOpen, contextMenuOpenRef, popoverRef }: MenuSearchBarProps) {
   const { l10n } = useLocalization();
   const searchInputRef = useRef<HTMLInputElement>(null);

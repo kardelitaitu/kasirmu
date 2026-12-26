@@ -587,7 +587,7 @@ fn read_zip(path: &std::path::Path) -> Vec<(String, String)> {
     for i in 0..archive.len() {
         let mut entry = archive.by_index(i).unwrap();
         let name = entry.name().to_string();
-        let mut body = String::new();
+        let mut body = String::default();
         entry.read_to_string(&mut body).unwrap();
         entries.push((name, body));
     }
@@ -967,12 +967,12 @@ fn crash_report_and_export_result_wire_shapes() {
     assert!(minimal.shell.is_none());
 
     let result = DiagnosticExportResult {
-        path: "/tmp/d.zip".into(),
+        path: "/fixtures/d.zip".into(),
         size_bytes: 42,
         files_included: vec!["system_info.json".into()],
     };
     let json = serde_json::to_value(&result).unwrap();
-    assert_eq!(json["path"], "/tmp/d.zip");
+    assert_eq!(json["path"], "/fixtures/d.zip");
     assert_eq!(json["sizeBytes"], 42);
     assert_eq!(json["filesIncluded"][0], "system_info.json");
     let back: DiagnosticExportResult = serde_json::from_value(json).unwrap();

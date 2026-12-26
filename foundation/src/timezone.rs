@@ -58,7 +58,7 @@ const KNOWN_ZONES: &[&str] = &[
 /// Whether `tz_name` is a value [`offset_for_zone`] resolves rather than
 /// falls back on. Case-insensitive, compared exactly as [`offset_for_zone`]
 /// compares it; an unrecognised *or empty* name is `false`.
-pub(crate) fn is_known_zone(tz_name: &str) -> bool {
+pub fn is_known_zone(tz_name: &str) -> bool {
     KNOWN_ZONES.contains(&tz_name.to_ascii_lowercase().as_str())
 }
 
@@ -67,9 +67,14 @@ pub(crate) fn is_known_zone(tz_name: &str) -> bool {
 /// Returns UTC for the empty string, `utc`/`gmt`, or any unrecognised name.
 /// Indonesia's three launch zones carry stable offsets (no DST), so a constant
 /// lookup is sufficient; future zones extend this match.
-pub(crate) fn offset_for_zone(tz_name: &str) -> FixedOffset {
+pub fn offset_for_zone(tz_name: &str) -> FixedOffset {
     match tz_name.to_ascii_lowercase().as_str() {
-        "" | "utc" | "gmt" => {
+        // London/Lisbon sit in this arm rather than a second `east_opt(0)`
+        // arm of their own (`match_same_arms`): they resolve at their
+        // STANDARD offset under the DST approximation below, and that
+        // standard offset is 00:00 — the same value, reached deliberately,
+        // not the unknown-zone fallback at the bottom of the match.
+        "" | "utc" | "gmt" | "europe/london" | "europe/lisbon" => {
             // SAFETY: 00:00 is a compile-time constant inside chrono's +/-23:59:59 range.
             FixedOffset::east_opt(0).unwrap()
         }
@@ -102,10 +107,6 @@ pub(crate) fn offset_for_zone(tz_name: &str) -> FixedOffset {
         "australia/auckland" => {
             // SAFETY: +12:00 is a compile-time constant inside chrono's +/-23:59:59 range.
             FixedOffset::east_opt(12 * 3600).unwrap()
-        }
-        "europe/london" | "europe/lisbon" => {
-            // SAFETY: 00:00 is a compile-time constant inside chrono's +/-23:59:59 range.
-            FixedOffset::east_opt(0).unwrap()
         }
         "europe/berlin" | "europe/paris" | "europe/rome" | "europe/madrid" | "europe/amsterdam" => {
             // SAFETY: +01:00 is a compile-time constant inside chrono's +/-23:59:59 range.
@@ -156,7 +157,7 @@ pub(crate) fn offset_for_zone(tz_name: &str) -> FixedOffset {
 /// literal `UTC`/`GMT`/empty, and a known IANA name. Returns `None` for an
 /// unrecognised name so the caller can warn instead of silently reading it as
 /// UTC — the distinction `offset_for_zone`'s fallback arm cannot make.
-pub(crate) fn resolve_offset(raw: &str) -> Option<FixedOffset> {
+pub fn resolve_offset(raw: &str) -> Option<FixedOffset> {
     let name = raw.trim();
     if name.is_empty() {
         return Some(offset_for_zone(name));
@@ -216,6 +217,69 @@ pub fn business_date_in_zone(instant: DateTime<Utc>, tz_name: &str) -> String {
         .with_timezone(&offset_for_zone(tz_name))
         .format("%Y-%m-%d")
         .to_string()
+}
+
+/// Parse the REP-03 timezone contract into a SQLite date modifier.
+///
+/// Accepts, in order: a fixed UTC offset string (`'+HH:MM'` / `'-HH:MM'`),
+/// the literal `'UTC'` (normalized to `'+00:00'`), or an IANA zone name
+/// ([`is_known_zone`]) which resolves through
+/// [`offset_for_zone`] to the `±HH:MM` shape.
+///
+/// Returns `None` for anything else — an unknown zone, an empty value, a
+/// shape that is neither an offset nor a zone. `None` means *unresolvable*,
+/// not *UTC*: a caller that wants to report the fallback must treat it as
+/// such. A real UTC store returns `Some("+00:00")`.
+///
+/// The normalization to `'+00:00'` is deliberate: SQLite's `'UTC'`
+/// *modifier* is not a no-op on bare values (in 3.45 `DATE('now','UTC')`
+/// reinterprets the UTC `now` as local time and can shift a whole day;
+/// 3.50 changed the behavior). A `±HH:MM` offset is pure arithmetic and
+/// version-stable — which is why an IANA name is resolved to an offset here
+/// rather than passed to SQLite as a zone name.
+pub fn parse_utc_offset(raw: &str) -> Option<String> {
+    if let Some(fixed) = parse_fixed_offset(raw) {
+        return Some(fixed);
+    }
+    // Not an explicit offset: try the crate's IANA zone resolver, so reports
+    // bucket on the same business day the tax path resolves (ADR #48).
+    // `is_known_zone` is what keeps "this store is on UTC" distinguishable
+    // from "this value could not be resolved": `offset_for_zone` answers
+    // +00:00 for both, so the offset alone cannot tell the caller which one
+    // it got — and only the second should warn.
+    let zone = raw.trim();
+    if is_known_zone(zone) {
+        // `Display for FixedOffset` is `±HH:MM` (zero-padded, seconds omitted
+        // at :00), the exact shape the fixed branch below produces and the
+        // only thing the callers may embed in `format!`-built SQL.
+        return Some(offset_for_zone(zone).to_string());
+    }
+    None
+}
+
+/// The literal-and-shape half of [`parse_utc_offset`], unchanged since
+/// REP-03: `'UTC'` or a six-byte `±HH:MM` with in-range digits.
+fn parse_fixed_offset(raw: &str) -> Option<String> {
+    if raw == "UTC" {
+        return Some("+00:00".into());
+    }
+    let b = raw.as_bytes();
+    if b.len() != 6 || !matches!(b[0], b'+' | b'-') || b[3] != b':' {
+        return None;
+    }
+    if !(b[1].is_ascii_digit()
+        && b[2].is_ascii_digit()
+        && b[4].is_ascii_digit()
+        && b[5].is_ascii_digit())
+    {
+        return None;
+    }
+    let hh = (b[1] - b'0') * 10 + (b[2] - b'0');
+    let mm = (b[4] - b'0') * 10 + (b[5] - b'0');
+    if hh > 23 || mm > 59 {
+        return None;
+    }
+    Some(raw.to_string())
 }
 
 #[cfg(test)]

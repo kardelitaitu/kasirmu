@@ -170,6 +170,20 @@ pub async fn drain_sqlite(
     conn: &SharedSqliteConn,
     deliver_fn: &(dyn Fn(SharedSqliteConn, &str, &str) -> DeliverFuture + Send + Sync),
 ) -> Result<usize, String> {
+    let entries = claim_due_entries_sqlite(conn).await?;
+    let mut processed = 0;
+    for entry in &entries {
+        let result = deliver_fn(conn.clone(), &entry.topic, &entry.payload).await;
+        record_delivery_outcome_sqlite(conn, entry, result).await?;
+        processed += 1;
+    }
+    refresh_dead_letter_gauge(conn).await;
+    Ok(processed)
+}
+
+/// Claim up to [`DRAIN_BATCH_SIZE`] due entries for one [`drain_sqlite`]
+/// cycle, atomically, as `delivering` (C19).
+async fn claim_due_entries_sqlite(conn: &SharedSqliteConn) -> Result<Vec<OutboxEntry>, String> {
     // ── CLAIM, atomically, as `delivering` (C19) ─────────────────────────
     // The SELECT and the claim are ONE transaction so a concurrent drainer
     // cannot see a row this cycle has taken. Before this, the read left the
@@ -266,57 +280,60 @@ pub async fn drain_sqlite(
             .map_err(|e| format!("outbox drain claim commit failed: {e}"))?;
         entries
     };
+    Ok(entries)
+}
 
-    let mut processed = 0;
-    for entry in &entries {
-        let result = deliver_fn(conn.clone(), &entry.topic, &entry.payload).await;
-        let db = conn.lock().await;
-        if let Err(e) = result {
-            let new_attempts = entry.attempts + 1;
-            let dead = new_attempts >= entry.max_attempts;
-            let next_at = if dead {
-                now_rfc3339()
-            } else {
-                backoff_deadline(new_attempts as u64)
-            };
-            db.execute(
-                "UPDATE outbox SET status = ?1, attempts = ?2, next_attempt_at = ?3, \
-                 last_error = ?4 WHERE id = ?5",
-                params![
-                    if dead { "dead_letter" } else { "pending" },
-                    new_attempts,
-                    next_at,
-                    e,
-                    entry.id
-                ],
-            )
-            .map_err(|e| format!("outbox update failed: {e}"))?;
-            if dead {
-                // A dead letter will NEVER be delivered and no admin route lists
-                // outbox rows: this line and the metrics are the only signal.
-                crate::metrics::OUTBOX_DEAD_LETTERED_TOTAL
-                    .with_label_values(&[&entry.topic])
-                    .inc();
-                tracing::error!(
-                    entry_id = %entry.id,
-                    topic = %entry.topic,
-                    attempts = new_attempts,
-                    last_error = %e,
-                    "outbox entry dead-lettered after exhausting its delivery attempts"
-                );
-            }
+/// Record one delivery outcome for [`drain_sqlite`]: delivered, retry with
+/// backoff, or dead-letter once the attempt budget is spent.
+async fn record_delivery_outcome_sqlite(
+    conn: &SharedSqliteConn,
+    entry: &OutboxEntry,
+    result: Result<(), String>,
+) -> Result<(), String> {
+    let db = conn.lock().await;
+    if let Err(e) = result {
+        let new_attempts = entry.attempts + 1;
+        let dead = new_attempts >= entry.max_attempts;
+        let next_at = if dead {
+            now_rfc3339()
         } else {
-            db.execute(
-                "UPDATE outbox SET status = 'delivered', attempts = ?1, last_error = NULL \
-                 WHERE id = ?2",
-                params![entry.attempts + 1, entry.id],
-            )
-            .map_err(|e| format!("outbox deliver update failed: {e}"))?;
+            backoff_deadline(new_attempts as u64)
+        };
+        db.execute(
+            "UPDATE outbox SET status = ?1, attempts = ?2, next_attempt_at = ?3, \
+             last_error = ?4 WHERE id = ?5",
+            params![
+                if dead { "dead_letter" } else { "pending" },
+                new_attempts,
+                next_at,
+                e,
+                entry.id
+            ],
+        )
+        .map_err(|e| format!("outbox update failed: {e}"))?;
+        if dead {
+            // A dead letter will NEVER be delivered and no admin route lists
+            // outbox rows: this line and the metrics are the only signal.
+            crate::metrics::OUTBOX_DEAD_LETTERED_TOTAL
+                .with_label_values(&[&entry.topic])
+                .inc();
+            tracing::error!(
+                entry_id = %entry.id,
+                topic = %entry.topic,
+                attempts = new_attempts,
+                last_error = %e,
+                "outbox entry dead-lettered after exhausting its delivery attempts"
+            );
         }
-        processed += 1;
+    } else {
+        db.execute(
+            "UPDATE outbox SET status = 'delivered', attempts = ?1, last_error = NULL \
+             WHERE id = ?2",
+            params![entry.attempts + 1, entry.id],
+        )
+        .map_err(|e| format!("outbox deliver update failed: {e}"))?;
     }
-    refresh_dead_letter_gauge(conn).await;
-    Ok(processed)
+    Ok(())
 }
 
 /// Record the standing dead-letter backlog as a gauge (all topics).

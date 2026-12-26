@@ -363,7 +363,7 @@ describe('NodeTopologyEditor — canvas pan', () => {
     renderEditor();
     const canvas = document.querySelector('.node-canvas-container') as HTMLElement;
     const viewport = document.querySelector('.node-canvas-viewport') as HTMLElement;
-    expect(viewport.style.transform).toContain('translate(0px, 0px)');
+    expect(viewport.style.transform).toContain('translate(0px)');
 
     // Left-button empty-background drag is the marquee selector now, so pan
     // lives on the middle (or right) button. mousedown at (100,100), drag
@@ -449,7 +449,7 @@ describe('NodeTopologyEditor — canvas pan', () => {
     fireEvent.mouseUp(canvas, { button: 0 });
 
     expect(firstNode.style.left).not.toBe(beforeLeft);
-    expect(viewport.style.transform).toContain('translate(0px, 0px)');
+    expect(viewport.style.transform).toContain('translate(0px)');
   });
 
   it('a grab-and-return drag with snap OFF leaves NO undo entry (undo would be a no-op)', () => {
@@ -606,7 +606,7 @@ describe('NodeTopologyEditor — canvas pan', () => {
 
     expect(document.querySelector('.topology-marquee')).toBeNull(); // marquee is transient; released already
     expect(document.querySelectorAll('.topology-node.node-selected')).toHaveLength(2);
-    expect(viewport.style.transform).toContain('translate(0px, 0px)');
+    expect(viewport.style.transform).toContain('translate(0px)');
   });
 });
 
@@ -623,7 +623,7 @@ describe('NodeTopologyEditor — touch gestures', () => {
     renderEditor();
     const canvas = document.querySelector('.node-canvas-container') as HTMLElement;
     const viewport = document.querySelector('.node-canvas-viewport') as HTMLElement;
-    expect(viewport.style.transform).toContain('translate(0px, 0px)');
+    expect(viewport.style.transform).toContain('translate(0px)');
 
     fireEvent.pointerDown(canvas, { pointerId: 1, pointerType: 'touch', clientX: 100, clientY: 100 });
     fireEvent.pointerMove(canvas, { pointerId: 1, pointerType: 'touch', clientX: 150, clientY: 130 });
@@ -645,7 +645,7 @@ describe('NodeTopologyEditor — touch gestures', () => {
     fireEvent.pointerMove(canvas, { pointerId: 1, pointerType: 'touch', clientX: 105, clientY: 103 });
     fireEvent.pointerUp(canvas, { pointerId: 1, pointerType: 'touch' });
 
-    expect(viewport.style.transform).toContain('translate(0px, 0px)');
+    expect(viewport.style.transform).toContain('translate(0px)');
     expect(document.querySelectorAll('.topology-node.node-selected')).toHaveLength(0);
   });
 
@@ -692,7 +692,7 @@ describe('NodeTopologyEditor — touch gestures', () => {
     fireEvent.pointerUp(canvas, { pointerId: 1, pointerType: 'touch' });
 
     expect(firstNode.style.left).not.toBe(beforeLeft);
-    expect(viewport.style.transform).toContain('translate(0px, 0px)');
+    expect(viewport.style.transform).toContain('translate(0px)');
   });
 
   it('a second finger cancels an armed node drag and enters pinch', () => {
@@ -752,7 +752,7 @@ describe('NodeTopologyEditor — cursor readout isolation', () => {
     fireEvent.mouseDown(canvas, { button: 1, clientX: 100, clientY: 100 });
     fireEvent.mouseMove(document, { clientX: 150, clientY: 100 });
     fireEvent.mouseUp(document, { button: 1 });
-    expect(viewport.style.transform).toContain('translate(50px, 0px)');
+    expect(viewport.style.transform).toContain('translate(50px)');
 
     fireEvent.mouseMove(canvas, { clientX: 150, clientY: 50 });
     await waitFor(() => expect(document.querySelector('.canvas-hud-cursor')?.textContent).toBe('100, 50'));
@@ -884,12 +884,17 @@ describe('NodeTopologyEditor — wire crossing under cards', () => {
     } as never);
     renderEditor();
     await waitFor(() => expect(getWireCount()).toBe(1));
-    const overlayPath = document.querySelector('.node-wires-crossing path') as Element;
 
     const hitbox = document.querySelector('.wire-hitbox') as Element;
     fireEvent.click(hitbox);
 
-    expect(overlayPath.getAttribute('class')).toContain('node-wires-crossing-selected');
+    // Re-query inside the wait: selection re-renders the overlay segment,
+    // so a node captured before the click can be the detached old one.
+    await waitFor(() =>
+      expect(
+        document.querySelector('.node-wires-crossing path')?.getAttribute('class'),
+      ).toContain('node-wires-crossing-selected'),
+    );
   });
 
   it('dims the under-card overlay segment with the base wire in hover-focus mode', async () => {
@@ -1048,7 +1053,7 @@ describe('NodeTopologyEditor — tool-slot shortcuts', () => {
 
 describe('NodeTopologyEditor — unsaved-changes indicator', () => {
   it('shows the chip after an edit and clears it on Apply', async () => {
-    renderEditor({ onSave: async () => undefined });
+    renderEditor({ onSave: () => Promise.resolve() });
     expect(screen.queryByText('Unsaved changes')).not.toBeInTheDocument();
 
     // A name edit is validation-safe (unlike adding a second branch), so
@@ -1643,13 +1648,13 @@ describe('NodeTopologyEditor — minimap overview', () => {
     renderEditor();
     const map = document.querySelector('.topology-minimap') as HTMLElement;
     const viewport = document.querySelector('.node-canvas-viewport') as HTMLElement;
-    expect(viewport.style.transform).toContain('translate(0px, 0px)');
+    expect(viewport.style.transform).toContain('translate(0px)');
 
     // jsdom rects are zero-sized, so the pointer lands at raw minimap px.
     fireEvent.mouseDown(map, { button: 0, clientX: 160, clientY: 60 });
 
     // Recentering computes a non-zero pan → the viewport translate changes.
-    expect(viewport.style.transform).not.toContain('translate(0px, 0px)');
+    expect(viewport.style.transform).not.toContain('translate(0px)');
   });
 
   it('the viewport rect tracks panning on the main canvas', () => {

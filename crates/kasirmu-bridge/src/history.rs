@@ -111,7 +111,7 @@ pub async fn list_sales_scoped_bounded(
         store.sale_display_codes(&ids)?.into_iter().collect();
     // Phase 6: batch read of 17-digit DJP e-Faktur string for approved sales.
     let fp_map = store.get_faktur_pajak_map(&ids)?;
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     Ok(SaleListResponse {
         sales: sales
             .into_iter()
@@ -252,7 +252,7 @@ pub async fn get_sale_scoped(
         Some(s) => store.refunded_qty_by_sale_line(&s.id)?,
         None => std::collections::BTreeMap::new(),
     };
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     Ok(sale.map(|s| {
         map_sale_to_detail(
             s,
@@ -368,7 +368,7 @@ pub async fn export_daily_summary_scoped(
         .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
     let store = Store::new(&db);
     let rows = store.export_daily_summary()?;
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     Ok(rows)
 }
 
@@ -389,7 +389,7 @@ pub async fn export_sales_by_hour_scoped(
         .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
     let store = Store::new(&db);
     let rows = store.export_sales_by_hour()?;
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     Ok(rows)
 }
 
@@ -603,13 +603,10 @@ pub fn build_eod_report(db: &rusqlite::Connection) -> Result<EodReport, BridgeEr
         })
         .collect();
 
-    let total_sales = headline.as_ref().map(|s| s.sale_count).unwrap_or(0);
-    let total_revenue = headline.as_ref().map(|s| s.total_minor).unwrap_or(0);
-    let discount_count = headline.as_ref().map(|s| s.discount_count).unwrap_or(0);
-    let discount_total = headline
-        .as_ref()
-        .map(|s| s.discount_total_minor)
-        .unwrap_or(0);
+    let total_sales = headline.as_ref().map_or(0, |s| s.sale_count);
+    let total_revenue = headline.as_ref().map_or(0, |s| s.total_minor);
+    let discount_count = headline.as_ref().map_or(0, |s| s.discount_count);
+    let discount_total = headline.as_ref().map_or(0, |s| s.discount_total_minor);
 
     // The same rule as the sales figures above, for the same reason: the
     // receivable block is denominated in `currency`, so a collection in another
@@ -644,8 +641,8 @@ pub fn build_eod_report(db: &rusqlite::Connection) -> Result<EodReport, BridgeEr
         // Voids are reported for the headline currency only, the same rule the
         // sales totals follow; every currency's own void line is in
         // `totals_by_currency`.
-        void_count: headline.as_ref().map(|s| s.void_count).unwrap_or(0),
-        void_total: headline.as_ref().map(|s| s.void_total_minor).unwrap_or(0),
+        void_count: headline.as_ref().map_or(0, |s| s.void_count),
+        void_total: headline.as_ref().map_or(0, |s| s.void_total_minor),
         discount_count,
         discount_total,
         hourly_breakdown: hourly,

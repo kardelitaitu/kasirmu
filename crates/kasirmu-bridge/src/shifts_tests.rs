@@ -38,7 +38,7 @@ fn shift_dto_debug() {
         total_voids_minor: 0,
         total_refunds_minor: 0,
         total_payouts_minor: 0,
-        notes: String::new(),
+        notes: String::default(),
         status: "open".into(),
         created_at: "2025-01-01".into(),
         updated_at: "2025-01-01".into(),
@@ -93,7 +93,7 @@ fn open_shift_args_debug() {
         opening_balance_minor: 100,
     };
     let d = format!("{args:?}");
-    assert!(d.contains("u"));
+    assert!(d.contains('u'));
 }
 
 #[test]
@@ -114,7 +114,7 @@ fn close_shift_args_debug() {
         notes: None,
     };
     let d = format!("{args:?}");
-    assert!(d.contains("s"));
+    assert!(d.contains('s'));
 }
 
 #[test]
@@ -160,7 +160,7 @@ fn create_cash_payout_args_debug() {
         reason: "R".into(),
     };
     let d = format!("{args:?}");
-    assert!(d.contains("R"));
+    assert!(d.contains('R'));
 }
 
 #[tokio::test]

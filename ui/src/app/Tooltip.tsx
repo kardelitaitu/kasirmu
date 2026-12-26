@@ -47,6 +47,7 @@ export interface TooltipProps {
  * - Optional `portal` mode renders to document.body via createPortal with
  *   position:fixed, escaping parent overflow clipping
  */
+// skipcq: JS-0067 -- ES module scope, not the global scope
 export default function Tooltip({
   content,
   position = 'right',
@@ -62,8 +63,8 @@ export default function Tooltip({
   const [visible, setVisible] = useState(false);
   const uid = useId();
   const tooltipId = `tooltip-${uid}`;
-  const showTimer = useRef<ReturnType<typeof setTimeout>>();
-  const hideTimer = useRef<ReturnType<typeof setTimeout>>();
+  const showTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined); // skipcq: JS-W1042 -- React 19 useRef types require an explicit initial argument
+  const hideTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined); // skipcq: JS-W1042 -- React 19 useRef types require an explicit initial argument
   const triggerRef = useRef<HTMLElement>(null);
   const tooltipRef = useRef<HTMLDivElement>(null);
   const [triggerRect, setTriggerRect] = useState<DOMRect | null>(null);

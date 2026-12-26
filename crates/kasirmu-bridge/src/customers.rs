@@ -20,131 +20,14 @@
 //! [`BridgeError`](crate::error::BridgeError) back to `AppError` so the
 //! wire shape never moves.
 
-use serde::{Deserialize, Serialize};
-
 use foundation::validate_not_empty;
-use kasirmu_core::Customer;
 use kasirmu_core::db::Store;
 use kasirmu_core::permissions;
 
 use crate::ctx::{BridgeCtx, map_gate_error};
 use crate::error::BridgeError;
 
-// ── DTO for the front-end ────────────────────────────────────────────
-
-/// Customer as seen by the front-end.
-#[derive(Debug, Serialize, specta::Type)]
-pub struct CustomerDto {
-    /// Unique identifier.
-    pub id: String,
-    /// Display name.
-    pub name: String,
-    /// Email address.
-    pub email: Option<String>,
-    /// Phone number.
-    pub phone: Option<String>,
-    /// Notes.
-    pub notes: String,
-    /// ISO-8601 creation timestamp.
-    pub created_at: String,
-    /// ISO-8601 last-update timestamp.
-    pub updated_at: String,
-}
-
-impl From<Customer> for CustomerDto {
-    fn from(c: Customer) -> Self {
-        Self {
-            id: c.id,
-            name: c.name,
-            email: c.email.map(|e| e.to_string()),
-            phone: c.phone.map(|p| p.to_string()),
-            notes: c.notes,
-            created_at: c.created_at,
-            updated_at: c.updated_at,
-        }
-    }
-}
-
-/// Arguments for creating a customer in the session's store.
-#[derive(Debug, Deserialize, specta::Type)]
-#[serde(rename_all = "camelCase")]
-pub struct CreateCustomerScopedArgs {
-    /// Display name.
-    pub name: String,
-    /// Email address.
-    pub email: Option<String>,
-    /// Phone number.
-    pub phone: Option<String>,
-    /// Notes.
-    pub notes: Option<String>,
-}
-
-/// Arguments for updating a customer in the session's store.
-#[derive(Debug, Deserialize, specta::Type)]
-#[serde(rename_all = "camelCase")]
-pub struct UpdateCustomerScopedArgs {
-    /// Unique identifier.
-    pub id: String,
-    /// Display name.
-    pub name: String,
-    /// Email address.
-    pub email: Option<String>,
-    /// Phone number.
-    pub phone: Option<String>,
-    /// Notes.
-    pub notes: Option<String>,
-}
-
-/// Bounded page of search results (CUST-06) — server-side query with an
-/// explicit sort order and total count for pagination.
-#[derive(Debug, Serialize, specta::Type)]
-pub struct CustomerSearchPage {
-    /// Matching customers on this page.
-    pub items: Vec<CustomerDto>,
-    /// Total number of matches across all pages.
-    pub total: u64,
-}
-
-/// Summary of a single sale for the history view.
-#[derive(Debug, Serialize, specta::Type)]
-pub struct CustomerSaleSummaryDto {
-    /// Sale id.
-    pub id: String,
-    /// Total in minor units.
-    pub total_minor: i64,
-    /// Currency code (e.g. "USD") for the total.
-    pub currency: String,
-    /// Status string (e.g. "Completed").
-    pub status: String,
-    /// Number of line items.
-    pub line_count: i64,
-    /// ISO-8601 creation timestamp.
-    pub created_at: String,
-}
-
-/// Loyalty summary for the history view (CUST-05).
-#[derive(Debug, Serialize, specta::Type)]
-pub struct CustomerLoyaltySummaryDto {
-    /// Current redeemable points.
-    pub points: i64,
-    /// Lifetime points earned.
-    pub lifetime_points: i64,
-    /// Current tier name (None when unassigned).
-    pub tier_name: Option<String>,
-}
-
-/// Read-only customer history: profile, loyalty summary, recent sales.
-#[derive(Debug, Serialize, specta::Type)]
-pub struct CustomerHistoryDto {
-    /// The customer profile.
-    pub customer: CustomerDto,
-    /// Loyalty account summary, if any.
-    pub loyalty: Option<CustomerLoyaltySummaryDto>,
-    /// Recent sales for this customer (most recent first).
-    pub sales: Vec<CustomerSaleSummaryDto>,
-    /// Total number of sales across all pages.
-    pub sales_total: u64,
-}
+pub use foundation::customers_dto::*;
 
 /// Verify a customer permission against the global identity database.
 ///
@@ -284,7 +167,7 @@ pub async fn list_scoped(
         .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
     let store = Store::new(&db);
     let customers = store.list_customers()?;
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     Ok(customers.into_iter().map(CustomerDto::from).collect())
 }
 
@@ -315,7 +198,7 @@ pub async fn get_scoped(
         .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
     let store = Store::new(&db);
     let customer = store.get_customer(id)?;
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     Ok(customer.map(CustomerDto::from))
 }
 

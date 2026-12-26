@@ -29,7 +29,7 @@ impl Row {
     /// Checksum fragment: a stable textual encoding of every cell, folded
     /// into the table checksum via FNV-1a (identical on both sides).
     pub fn checksum_fragment(&self) -> String {
-        let mut out = String::new();
+        let mut out = String::default();
         for cell in &self.cells {
             match cell {
                 Cell::Null => out.push_str("\\N;"),

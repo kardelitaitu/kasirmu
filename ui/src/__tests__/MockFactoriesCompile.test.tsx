@@ -257,8 +257,10 @@ describe('createSalesApiMock scoped/ambient shape parity', () => {
     }
 
     // Without this the loop could pair nothing and "pass" -- the vacuous-green failure this
-    // repo keeps rediscovering, in a test written to prevent vacuous-green.
-    expect(paired).toBeGreaterThanOrEqual(15);
+    // repo keeps rediscovering, in a test written to prevent vacuous-green. Floor is the
+    // exact paired count: 13 after the five unscoped sales wrappers were retired
+    // (2026-12-26), so any further silent unpairing fails here.
+    expect(paired).toBeGreaterThanOrEqual(13);
     expect(mismatches, `scoped/ambient shape drift:\n${mismatches.join('\n')}`).toEqual([]);
   });
 });

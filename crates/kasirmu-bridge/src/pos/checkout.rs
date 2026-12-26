@@ -493,8 +493,7 @@ pub async fn complete_sale_with_resolved_shortfalls_scoped(
     };
     let deduction_instance_id = stock_target_instance_ids
         .first()
-        .map(String::as_str)
-        .unwrap_or(&session.instance_id);
+        .map_or(session.instance_id.as_str(), String::as_str);
     let conn = ctx
         .db_manager
         .open_store(&session.store_id)
@@ -857,8 +856,7 @@ pub async fn complete_sale_scoped(
     };
     let deduction_instance_id = stock_target_instance_ids
         .first()
-        .map(String::as_str)
-        .unwrap_or(&session.instance_id);
+        .map_or(session.instance_id.as_str(), String::as_str);
     let conn = ctx
         .db_manager
         .open_store(&session.store_id)
@@ -1191,7 +1189,7 @@ pub async fn complete_sale_scoped(
             sale_id: sale_id.clone(),
             store_id: Some(session.store_id.clone()),
             line_items,
-            total_minor: total.map(|m| m.minor_units).unwrap_or(0),
+            total_minor: total.map_or(0, |m| m.minor_units),
             currency: String::from_utf8_lossy(&sale.currency.0).into_owned(),
             customer_id: args.customer_id.clone(),
         };

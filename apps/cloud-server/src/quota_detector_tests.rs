@@ -1,6 +1,10 @@
 use super::*;
 use rusqlite::Connection;
 
+/// Env var name as a const: DeepSource RS-W1015 flags string literals
+/// passed directly to `env` functions.
+const OZ_TEST_PG_URL_ENV: &str = "OZ_TEST_PG_URL";
+
 fn setup_test_db() -> Connection {
     let conn = kasirmu_core::migrations::fresh_db();
     conn.execute_batch(
@@ -728,7 +732,7 @@ fn a_count_that_could_not_run_fails_the_check_rather_than_reporting_compliance()
 #[cfg_attr(not(feature = "pg-tests"), ignore)]
 #[tokio::test]
 async fn pg_integration_locations_axis_counts_zero_on_the_cloud() {
-    let url = std::env::var("OZ_TEST_PG_URL")
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
     let pool = match crate::db::DbPool::connect_postgres(&url, false, 4, false).await {
         Ok(p) => p,
@@ -816,7 +820,7 @@ async fn pg_integration_locations_axis_counts_zero_on_the_cloud() {
 #[cfg_attr(not(feature = "pg-tests"), ignore)]
 #[tokio::test]
 async fn pg_integration_a_tier_lookup_that_could_not_run_fails_closed() {
-    let url = std::env::var("OZ_TEST_PG_URL")
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
     let pool = match crate::db::DbPool::connect_postgres(&url, false, 2, false).await {
         Ok(p) => p,
@@ -879,7 +883,7 @@ async fn pg_integration_a_tier_lookup_that_could_not_run_fails_closed() {
 #[cfg_attr(not(feature = "pg-tests"), ignore)]
 #[tokio::test]
 async fn pg_integration_scan_fails_when_a_tenant_check_could_not_run() {
-    let url = std::env::var("OZ_TEST_PG_URL")
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
     let pool = match crate::db::DbPool::connect_postgres(&url, false, 1, false).await {
         Ok(p) => p,
@@ -902,7 +906,7 @@ async fn pg_integration_scan_fails_when_a_tenant_check_could_not_run() {
         .batch_execute("CREATE TEMP TABLE tenant_subscription (tenant_id text PRIMARY KEY)")
         .await
         .expect("create the shadowing temp table");
-    drop(client);
+    drop(client); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     let result = scan_all_tenants_quota_pg(pg_pool).await;
     assert!(
@@ -995,7 +999,7 @@ async fn fake_smtp_relay() -> (u16, tokio::sync::mpsc::Receiver<String>) {
                 let (read_half, mut write_half) = socket.into_split();
                 let mut lines = tokio::io::BufReader::new(read_half).lines();
                 let _ = write_half.write_all(b"220 localhost fake relay\r\n").await;
-                let mut envelope = String::new();
+                let mut envelope = String::default();
                 let mut data: Option<String> = None;
                 while let Ok(Some(line)) = lines.next_line().await {
                     if let Some(body) = data.as_mut() {
@@ -1018,7 +1022,7 @@ async fn fake_smtp_relay() -> (u16, tokio::sync::mpsc::Receiver<String>) {
                         envelope.push('\n');
                         b"250 ok\r\n"
                     } else if upper == "DATA" {
-                        data = Some(String::new());
+                        data = Some(String::default());
                         b"354 end with . on its own line\r\n"
                     } else if upper == "QUIT" {
                         let _ = write_half.write_all(b"221 bye\r\n").await;
@@ -1220,7 +1224,7 @@ async fn run_quota_scan_cycle_sqlite_broken_schema_returns_without_alerting() {
 // namespaced by pid and cleaned up.
 
 async fn pg_pool_or_skip(pool_size: usize) -> Option<crate::db::DbPool> {
-    let url = std::env::var("OZ_TEST_PG_URL")
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
     match crate::db::DbPool::connect_postgres(&url, false, pool_size, false).await {
         Ok(p) => Some(p),
@@ -1447,7 +1451,7 @@ async fn pg_integration_run_quota_scan_cycle_alerts_then_broken_scan_is_silent()
             .await
             .expect("seed location");
     }
-    drop(client);
+    drop(client); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     let state = QuotaAlertState::new();
     run_quota_scan_cycle_pg(pg_pool, &config, &state).await;
@@ -1477,7 +1481,7 @@ async fn pg_integration_run_quota_scan_cycle_alerts_then_broken_scan_is_silent()
         .batch_execute("CREATE TEMP TABLE tenant_subscription (tenant_id text PRIMARY KEY)")
         .await
         .expect("create shadowing temp table");
-    drop(client);
+    drop(client); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     // Drain any stragglers from the first cycle before the negative
     // assertion (other tenants on a shared database).
     while tokio::time::timeout(Duration::from_millis(100), rx.recv())

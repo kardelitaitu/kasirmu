@@ -153,7 +153,7 @@ fn test_workspace_locations() {
         .create_inventory_location("Warehouse A", "warehouse", "")
         .unwrap();
     let bindings = vec![WorkspaceInventoryLocation {
-        id: String::new(),
+        id: String::default(),
         instance_id: "ws-1".to_owned(),
         location_id: loc_id.clone(),
         is_primary: true,
@@ -840,7 +840,7 @@ fn set_workspace_locations_replaces_existing_bindings() {
 
     // Set initial binding
     let initial = vec![WorkspaceInventoryLocation {
-        id: String::new(),
+        id: String::default(),
         instance_id: "ws-replace".into(),
         location_id: loc_a.clone(),
         is_primary: true,
@@ -853,7 +853,7 @@ fn set_workspace_locations_replaces_existing_bindings() {
     // Replace with two bindings (different locations, different settings)
     let replacement = vec![
         WorkspaceInventoryLocation {
-            id: String::new(),
+            id: String::default(),
             instance_id: "ws-replace".into(),
             location_id: loc_b.clone(),
             is_primary: true,
@@ -861,7 +861,7 @@ fn set_workspace_locations_replaces_existing_bindings() {
             sort_order: 0,
         },
         WorkspaceInventoryLocation {
-            id: String::new(),
+            id: String::default(),
             instance_id: "ws-replace".into(),
             location_id: loc_a.clone(),
             is_primary: false,
@@ -927,7 +927,7 @@ fn set_workspace_inventory_locations_invalidates_the_location_cache() {
 
     let bind = |loc: &str| {
         vec![WorkspaceInventoryLocation {
-            id: String::new(),
+            id: String::default(),
             instance_id: "ws-inv".into(),
             location_id: loc.to_owned(),
             is_primary: true,
@@ -2204,7 +2204,7 @@ fn inventory_transaction_failures_roll_back_header_lines_and_stock() {
 
     let err = create("no-such-staff", &[wave2_line("WAVE2-SKU", 10, 10)]).unwrap_err();
     assert!(matches!(err, CoreError::Db(_)), "got {err:?}");
-    assert!(s.list_inventory_transactions().unwrap().is_empty());
+    assert_eq!(s.list_inventory_transactions().unwrap(), Vec::new());
     assert_eq!(wave2_stock(&conn, &loc), 50);
 
     conn.execute_batch(
@@ -2239,7 +2239,7 @@ fn inventory_transaction_failures_roll_back_header_lines_and_stock() {
         ),
         "got {err:?}"
     );
-    assert!(s.list_inventory_transactions().unwrap().is_empty());
+    assert_eq!(s.list_inventory_transactions().unwrap(), Vec::new());
     assert_eq!(
         wave2_stock(&conn, &loc),
         50,

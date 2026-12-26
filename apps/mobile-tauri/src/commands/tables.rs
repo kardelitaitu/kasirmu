@@ -23,7 +23,7 @@ pub async fn list_tables_scoped(
     let db = &*db_guard;
     let store = Store::new(&db);
     let tables = store.list_tables(section.as_deref())?;
-    drop(db);
+    drop(db_guard); // skipcq: RS-E1011 -- not a Copy type; early drop releases the db lock
     Ok(tables)
 }
 
@@ -43,7 +43,7 @@ pub async fn get_table_scoped(
     let db = &*db_guard;
     let store = Store::new(&db);
     let table = store.get_table(&id)?;
-    drop(db);
+    drop(db_guard); // skipcq: RS-E1011 -- not a Copy type; early drop releases the db lock
     Ok(table)
 }
 
@@ -98,7 +98,7 @@ pub async fn create_table_scoped(
     let db = &*db_guard;
     let store = Store::new(&db);
     let created = store.create_table(&table)?;
-    drop(db);
+    drop(db_guard); // skipcq: RS-E1011 -- not a Copy type; early drop releases the db lock
     Ok(created)
 }
 
@@ -121,7 +121,7 @@ pub async fn update_table_scoped(
     let db = &*db_guard;
     let store = Store::new(&db);
     let result = store.update_table(&table)?;
-    drop(db);
+    drop(db_guard); // skipcq: RS-E1011 -- not a Copy type; early drop releases the db lock
     Ok(result)
 }
 
@@ -144,7 +144,7 @@ pub async fn delete_table_scoped(
     let db = &*db_guard;
     let store = Store::new(&db);
     store.delete_table(&id)?;
-    drop(db);
+    drop(db_guard); // skipcq: RS-E1011 -- not a Copy type; early drop releases the db lock
     Ok(())
 }
 
@@ -168,7 +168,7 @@ pub async fn update_table_status_scoped(
     let db = &*db_guard;
     let store = Store::new(&db);
     let table = store.update_table_status(&id, &status)?;
-    drop(db);
+    drop(db_guard); // skipcq: RS-E1011 -- not a Copy type; early drop releases the db lock
 
     let event = kasirmu_lan::TableSyncEvent::StatusChanged(kasirmu_lan::TableStatusChanged {
         table: table.clone(),
@@ -265,7 +265,7 @@ pub async fn assign_table_order_scoped(
     let db = &*db_guard;
     let store = Store::new(&db);
     let table = store.assign_table_order(&table_id, &sale_id)?;
-    drop(db);
+    drop(db_guard); // skipcq: RS-E1011 -- not a Copy type; early drop releases the db lock
     Ok(table)
 }
 
@@ -288,7 +288,7 @@ pub async fn release_table_scoped(
     let db = &*db_guard;
     let store = Store::new(&db);
     let table = store.release_table(&table_id)?;
-    drop(db);
+    drop(db_guard); // skipcq: RS-E1011 -- not a Copy type; early drop releases the db lock
     Ok(table)
 }
 
@@ -307,7 +307,7 @@ pub async fn list_sections_scoped(
     let db = &*db_guard;
     let store = Store::new(&db);
     let sections = store.list_sections()?;
-    drop(db);
+    drop(db_guard); // skipcq: RS-E1011 -- not a Copy type; early drop releases the db lock
     Ok(sections)
 }
 

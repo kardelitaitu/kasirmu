@@ -6,6 +6,11 @@
    fonts.gstatic.com hops from the LCP chain. */
 @import '@fontsource-variable/inter';
 @import '@fontsource-variable/jetbrains-mono';
+/* Tailwind import sits with the other @imports: CSS requires every
+   @import to precede all other rules (the @font-face below included),
+   so the previous position after @font-face was invalid and only
+   worked because the bundler hoisted it. */
+@import "tailwindcss";
 
 /* Metric-matched fallback for the swap period. fontsource ships
    font-display:swap, so on a throttled first visit text paints in the
@@ -24,8 +29,6 @@
   descent-override: 22.56%;
   line-gap-override: 0%;
 }
-
-@import "tailwindcss";
 
 /* ── kasir.mu Design Language Tokens ─────────────────────────────
    Applied from prototypes/design-language.html (UX Guidelines).

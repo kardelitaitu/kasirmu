@@ -8,11 +8,11 @@ Audit stamp: 2026-08-29 · docs-auditor · status: ACCURATE (counts refreshed) �
 
 # `ui/` — kasir.mu Frontend
 
-React 18 + TypeScript + Vite 6 + Tauri v2 webview.
+React 19 + TypeScript + Vite 8 + Tauri v2 webview.
 
 ## Stack
 
-- **React 18** + react-dom
+- **React 19** + react-dom
 - **Vite 6** (dev server + bundler)
 - **TypeScript 5** (strict: `exactOptionalPropertyTypes`, `noUncheckedIndexedAccess`)
 - **@fluent/react** (i18n via `.ftl` files)
@@ -55,8 +55,9 @@ npm approve-scripts --no-allow-scripts-pin <package>
 
 Only approve packages you trust and understand. The approval is written to `package.json` (`allowScripts`) and must be committed with the dependency change. The authoritative list is always in [`package.json`](./package.json); the examples below may become stale:
 
-- `esbuild@0.25.12`
-- `msw@2.15.0`
+- (none currently — Vite 8/Rolldown dropped esbuild and msw 3 ships no
+  install script, so `allowScripts` is empty; `npm approve-scripts
+  --allow-scripts-pending` reports nothing pending)
 
 CI skips postinstall scripts entirely via `npm ci --ignore-scripts`, so these local approvals only affect development environments.
 

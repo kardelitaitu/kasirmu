@@ -373,6 +373,7 @@ describe('PaymentModal — edge cases', () => {
         lineItems={[lineItem()]}
         total={usd(700)}
         userId="test-user-id"
+        sessionToken="mock-session-token"
         onComplete={vi.fn()}
         onClose={vi.fn()}
       />,

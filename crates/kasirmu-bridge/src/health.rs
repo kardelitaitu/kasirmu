@@ -15,6 +15,11 @@ use serde::Serialize;
 use crate::ctx::BridgeCtx;
 use crate::error::BridgeError;
 
+/// Env var names as consts: DeepSource RS-W1015 flags string literals
+/// passed directly to `env` functions.
+const COMPUTERNAME_ENV: &str = "COMPUTERNAME";
+const HOSTNAME_ENV: &str = "HOSTNAME";
+
 /// Build/version information for the About dialog.
 #[derive(Debug, Serialize, specta::Type)]
 pub struct VersionInfo {
@@ -74,8 +79,8 @@ pub async fn version_scoped(
 /// to `"unknown-device"`. This is used by WorkspaceContext to populate
 /// the `terminal_id` field when creating session tokens (ADR #7).
 pub async fn get_device_id() -> Result<String, BridgeError> {
-    Ok(std::env::var("COMPUTERNAME")
-        .or_else(|_| std::env::var("HOSTNAME"))
+    Ok(std::env::var(COMPUTERNAME_ENV)
+        .or_else(|_| std::env::var(HOSTNAME_ENV))
         .unwrap_or_else(|_| "unknown-device".to_string()))
 }
 

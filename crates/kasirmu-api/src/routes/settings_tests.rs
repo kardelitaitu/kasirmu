@@ -10,12 +10,16 @@ use std::sync::Arc;
 use tokio::sync::Mutex;
 use tower::ServiceExt;
 
+/// Env var names as consts: DeepSource RS-W1015 flags string literals
+/// passed directly to `env` functions.
+const OZ_TEST_PG_URL_ENV: &str = "OZ_TEST_PG_URL";
+
 fn state_with(admin_key: Option<&str>) -> AppState {
     AppState {
         db: Arc::new(Mutex::new(kasirmu_core::migrations::fresh_db())),
         pg: None,
         admin_key: admin_key.map(|s| s.to_owned()),
-        api_secret: String::new(),
+        api_secret: String::default(),
         allow_terminal_credentials: true,
         multi_tenant: false,
         db_path: ":memory:".into(),
@@ -275,7 +279,7 @@ async fn scoped_key_falls_back_to_bare() {
         db: Arc::new(Mutex::new(conn)),
         pg: None,
         admin_key: None,
-        api_secret: String::new(),
+        api_secret: String::default(),
         allow_terminal_credentials: true,
         multi_tenant: false,
         db_path: ":memory:".into(),
@@ -485,7 +489,7 @@ async fn put_omitting_smtp_username_preserves_the_stored_account_and_secret() {
     // The supplied fields still move — that is the control inside the fix.
     assert_eq!(json["smtp_config"]["host"], "smtp2.example.com");
     assert_eq!(json["smtp_config"]["port"], 465);
-    assert_eq!(json["smtp_config"]["use_tls"], true);
+    assert_eq!(json["smtp_config"]["use_tls"].as_bool(), Some(true));
     // And both absent fields survive, in the response...
     assert_eq!(json["smtp_config"]["username"], "relay-account");
     assert_eq!(json["smtp_config"]["password"], "secret");
@@ -645,7 +649,7 @@ async fn put_rejects_invalid_tenant() {
 async fn test_pool(
     prefix: &str,
 ) -> Option<(deadpool_postgres::Pool, String, deadpool_postgres::Pool)> {
-    let url = std::env::var("OZ_TEST_PG_URL")
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
     crate::pg::tests::throwaway_test_pool(&url, prefix).await
 }
@@ -681,7 +685,7 @@ async fn pg_integration_settings_provision_per_tenant() {
         db: Arc::new(Mutex::new(kasirmu_core::migrations::fresh_db())),
         pg: Some(pool),
         admin_key: Some("sekret".into()),
-        api_secret: String::new(),
+        api_secret: String::default(),
         allow_terminal_credentials: true,
         multi_tenant: false,
         db_path: ":memory:".into(),
@@ -755,7 +759,7 @@ async fn pg_integration_settings_provision_per_tenant() {
     let json = body_json(resp).await;
     assert_eq!(json["store_name"], "B Cloud Store");
     assert_eq!(json["smtp_config"]["host"], "smtp.example.com");
-    drop(query_pool);
+    drop(query_pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     crate::pg::tests::drop_throwaway_db(&admin_pool, &db_name).await;
 }
 
@@ -821,7 +825,7 @@ fn scoped_setting_key_cannot_spell_a_deny_listed_credential() {
             let spelled = if is_secret_setting_key(tenant) {
                 format!(" and IS the deny-listed key {tenant}")
             } else {
-                String::new()
+                String::default()
             };
             offenders.push(format!(
                 "fixture {tenant:?} carries the `.` namespace separator{spelled}"
@@ -1022,7 +1026,7 @@ async fn a_failing_second_op_rolls_back_the_first() {
             Op::Leave,
             Op::Leave,
         );
-        drop(tx); // no commit: rusqlite rolls back
+        drop(tx); // skipcq: RS-E1011 -- no commit: rusqlite rolls back
         let store = Store::new(&db);
         let name = store
             .get_setting(&scoped_key(STORE_NAME_SETTINGS_KEY, tenant))
@@ -1151,7 +1155,7 @@ async fn pg_a_failing_second_op_rolls_back_the_first() {
         ))
         .await
         .expect("drop leftover trigger objects");
-    drop(setup);
+    drop(setup); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     // Seed the first op with a known previous value, so the rollback has
     // something to restore and "it never wrote" is distinguishable from
@@ -1160,7 +1164,7 @@ async fn pg_a_failing_second_op_rolls_back_the_first() {
         db: Arc::new(Mutex::new(kasirmu_core::migrations::fresh_db())),
         pg: Some(pool.clone()),
         admin_key: Some("sekret".into()),
-        api_secret: String::new(),
+        api_secret: String::default(),
         allow_terminal_credentials: true,
         multi_tenant: false,
         db_path: ":memory:".into(),
@@ -1245,7 +1249,7 @@ async fn pg_a_failing_second_op_rolls_back_the_first() {
             Op::Leave,
         )
         .await;
-        drop(tx); // no commit: Postgres rolls back
+        drop(tx); // skipcq: RS-E1011 -- no commit: Postgres rolls back
     }
     assert_eq!(
         pg_raw(&pool, &store_key).await.as_deref(),
@@ -1281,9 +1285,9 @@ async fn pg_a_failing_second_op_rolls_back_the_first() {
         None,
         "{schedule_key} must not exist"
     );
-    drop(teardown);
-    drop(state);
-    drop(pool);
+    drop(teardown); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    drop(state); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     crate::pg::tests::drop_throwaway_db(&admin_pool, &db_name).await;
 }
 
@@ -1310,7 +1314,7 @@ async fn pg_a_saving_call_writes_all_three_keys() {
         db: Arc::new(Mutex::new(kasirmu_core::migrations::fresh_db())),
         pg: Some(pool.clone()),
         admin_key: Some("sekret".into()),
-        api_secret: String::new(),
+        api_secret: String::default(),
         allow_terminal_credentials: true,
         multi_tenant: false,
         db_path: ":memory:".into(),
@@ -1345,9 +1349,9 @@ async fn pg_a_saving_call_writes_all_three_keys() {
         .batch_execute("DELETE FROM settings WHERE key LIKE 'pg-o27-%'")
         .await
         .ok();
-    drop(cleanup);
-    drop(state);
-    drop(pool);
+    drop(cleanup); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    drop(state); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     crate::pg::tests::drop_throwaway_db(&admin_pool, &db_name).await;
 }
 
@@ -1642,7 +1646,7 @@ async fn batched_read_resolves_each_base_independently() {
     let (store_name, smtp_raw, schedule_raw, last_sent) = {
         let db = state.db.lock().await;
         let rows = get_settings_batch_sqlite(&db, &keys).unwrap();
-        drop(db);
+        drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
         resolve_settings_from_map(&rows, PRECEDENCE_TENANT)
     };
 

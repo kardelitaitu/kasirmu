@@ -40,14 +40,14 @@ fn tls_config_builder_with_paths() {
 fn tls_config_validates_both_or_neither() {
     // Only cert, no key — should fail.
     let err = TlsConfig::builder()
-        .cert_path("/tmp/cert.pem")
+        .cert_path("/fixtures/cert.pem")
         .build()
         .unwrap_err();
     assert!(matches!(err, SecurityError::KeyUnavailable(_)));
 
     // Only key, no cert — should fail.
     let err = TlsConfig::builder()
-        .key_path("/tmp/key.pem")
+        .key_path("/fixtures/key.pem")
         .build()
         .unwrap_err();
     assert!(matches!(err, SecurityError::KeyUnavailable(_)));
@@ -56,8 +56,8 @@ fn tls_config_validates_both_or_neither() {
 #[test]
 fn tls_config_validates_file_exists() {
     let err = TlsConfig::builder()
-        .cert_path("/tmp/nonexistent-cert.pem")
-        .key_path("/tmp/nonexistent-key.pem")
+        .cert_path("/fixtures/nonexistent-cert.pem")
+        .key_path("/fixtures/nonexistent-key.pem")
         .build()
         .unwrap_err();
     assert!(matches!(err, SecurityError::KeyUnavailable(_)));
@@ -277,7 +277,7 @@ fn tls_config_json_default_resolution() {
 /// cannot bypass the cert/key coupling guard.
 #[test]
 fn tls_config_json_cert_without_key_fails_validate() {
-    let json = r#"{"cert_path": "/tmp/cert.pem"}"#;
+    let json = r#"{"cert_path": "/fixtures/cert.pem"}"#;
     let config: TlsConfig = serde_json::from_str(json).unwrap();
     let err = config.validate().unwrap_err();
     assert!(matches!(err, SecurityError::KeyUnavailable(_)));

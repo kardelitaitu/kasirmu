@@ -351,7 +351,7 @@ async fn status_reports_issued_then_settled() {
     assert_eq!(resp.status(), StatusCode::OK);
     let json = body_json(resp).await;
     assert_eq!(json["status"], "issued");
-    assert_eq!(json["settled"], false);
+    assert!(json["settled"] == false);
 
     LedgerDb {
         db: state.db.clone(),
@@ -369,7 +369,7 @@ async fn status_reports_issued_then_settled() {
         .unwrap();
     let json = body_json(resp).await;
     assert_eq!(json["status"], "settlement");
-    assert_eq!(json["settled"], true);
+    assert!(json["settled"] == true);
 }
 
 #[tokio::test]

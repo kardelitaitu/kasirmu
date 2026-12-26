@@ -998,7 +998,7 @@ impl Store<'_> {
                     currency: sale.currency,
                 },
                 due_date: None,
-                note: String::new(),
+                note: String::default(),
             };
             self.create_receivable_in_tx(&receivable)?;
         }

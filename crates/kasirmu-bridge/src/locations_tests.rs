@@ -31,8 +31,8 @@ fn location_profile_dto_serialize() {
         id: "sp2".into(),
         code: Some("01".into()),
         name: "Branch".into(),
-        address: String::new(),
-        tax_id: String::new(),
+        address: String::default(),
+        tax_id: String::default(),
         currency: "IDR".into(),
         timezone: "Asia/Jakarta".into(),
         is_primary: false,
@@ -43,7 +43,7 @@ fn location_profile_dto_serialize() {
     assert_eq!(v["id"], "sp2");
     assert_eq!(v["code"], "01");
     assert_eq!(v["name"], "Branch");
-    assert_eq!(v["is_primary"], false);
+    assert_eq!(v["is_primary"].as_bool(), Some(false));
     assert_eq!(v["currency"], "IDR");
     assert_eq!(v["timezone"], "Asia/Jakarta");
 }
@@ -357,7 +357,7 @@ async fn update_location_profile_scoped_denies_manager_of_other_location() {
             id: "loc-b".into(),
             name: "Hostile Rename".into(),
             address: "1 Elsewhere".into(),
-            tax_id: String::new(),
+            tax_id: String::default(),
             currency: "USD".into(),
             timezone: "UTC".into(),
         },
@@ -385,7 +385,7 @@ async fn update_location_profile_scoped_allows_manager_of_own_location() {
             id: "default".into(),
             name: "Renamed Flagship".into(),
             address: "1 Main St".into(),
-            tax_id: String::new(),
+            tax_id: String::default(),
             currency: "USD".into(),
             timezone: "UTC".into(),
         },
@@ -413,7 +413,7 @@ async fn update_location_profile_scoped_rejects_unsupported_timezone() {
             id: "default".into(),
             name: "Renamed Flagship".into(),
             address: "1 Main St".into(),
-            tax_id: String::new(),
+            tax_id: String::default(),
             currency: "USD".into(),
             timezone: "Europe/Berlin".into(),
         },
@@ -708,7 +708,7 @@ fn slice13_update_args(id: &str, name: &str, timezone: &str) -> UpdateLocationAr
         id: id.into(),
         name: name.into(),
         address: "1 Slice St".into(),
-        tax_id: String::new(),
+        tax_id: String::default(),
         currency: "IDR".into(),
         timezone: timezone.into(),
     }
@@ -736,7 +736,7 @@ fn slice13_seed_second(tb: &TestBridge, id: &str) {
             id: id.into(),
             name: "Second".into(),
             address: "2 Slice St".into(),
-            tax_id: String::new(),
+            tax_id: String::default(),
             currency: "IDR".into(),
             timezone: "Asia/Jakarta".into(),
             is_primary: false,
@@ -1033,7 +1033,7 @@ async fn slice13_locations_validation_refusals_preserve_state() {
     let mut bad_currency = slice13_update_args("loc-s13", "Second", "Asia/Jakarta");
     bad_currency.currency = "US".into();
     let mut blank_currency = slice13_update_args("loc-s13", "Second", "Asia/Jakarta");
-    blank_currency.currency = String::new();
+    blank_currency.currency = String::default();
     for args in [
         slice13_update_args("loc-s13", "Second", "Europe/Berlin"),
         slice13_update_args("loc-s13", "Second", ""),

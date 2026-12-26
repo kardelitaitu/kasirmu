@@ -3728,7 +3728,11 @@ fn checkout_stamps_estimate_note_when_the_client_claims_one() {
         )
         .unwrap();
     let parsed: serde_json::Value = serde_json::from_str(&note).unwrap();
-    assert_eq!(parsed["estimated"], true, "the claim is recorded");
+    assert_eq!(
+        parsed["estimated"].as_bool(),
+        Some(true),
+        "the claim is recorded"
+    );
     assert_eq!(
         parsed["computed_tax"], 70,
         "the tax is CORE's computed number, not a client string"
@@ -4775,7 +4779,7 @@ fn checkout_promo(id: &str, promo_type: &str, value_minor: i64) -> crate::Promot
     crate::Promotion {
         id: id.into(),
         name: "Checkout Promo".into(),
-        description: String::new(),
+        description: String::default(),
         promo_type: promo_type.into(),
         value_minor,
         min_qty: None,

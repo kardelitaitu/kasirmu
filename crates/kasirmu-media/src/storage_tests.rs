@@ -19,7 +19,7 @@ fn assert_not_implemented<T: std::fmt::Debug>(result: Result<T, MediaError>, op:
 }
 
 fn local() -> LocalStorage {
-    LocalStorage::new("/tmp/media")
+    LocalStorage::new("/fixtures/media")
 }
 
 fn object() -> ObjectStorage {
@@ -95,7 +95,7 @@ async fn local_stub_writes_nothing_for_traversal_or_empty_keys() {
     for key in [
         format!("../{escape_name}"),
         format!("a/../../{escape_name}"),
-        String::new(),
+        String::default(),
         "/absolute/photo.jpg".to_string(),
     ] {
         assert_not_implemented(

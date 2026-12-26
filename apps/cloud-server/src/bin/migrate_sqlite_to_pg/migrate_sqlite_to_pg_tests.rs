@@ -4,6 +4,10 @@
 
 use super::*;
 
+/// Env var name as a const: DeepSource RS-W1015 flags string literals
+/// passed directly to `env` functions.
+const OZ_TEST_PG_URL_ENV: &str = "OZ_TEST_PG_URL";
+
 /// Create an isolated throwaway database and return its `(url, name)`.
 ///
 /// Both PG tests here used to point `connect_postgres` at the **shared base**
@@ -21,7 +25,7 @@ use super::*;
 /// Caller must release the database with [`drop_throwaway_pg_db`].
 async fn throwaway_pg_db() -> Option<(String, String)> {
     use std::str::FromStr;
-    let url = std::env::var("OZ_TEST_PG_URL")
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
     let config = tokio_postgres::Config::from_str(&url).ok()?;
     let admin_mgr = deadpool_postgres::Manager::new(config, tokio_postgres::NoTls);
@@ -61,8 +65,8 @@ async fn throwaway_pg_db() -> Option<(String, String)> {
         .execute(&format!("CREATE DATABASE {db_name}"), &[])
         .await
         .ok()?;
-    drop(admin);
-    drop(admin_pool);
+    drop(admin); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    drop(admin_pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     // Swap the path segment, preserving any query string (e.g. `?sslmode=`).
     let (base, query) = match url.split_once('?') {
@@ -82,7 +86,7 @@ async fn throwaway_pg_db() -> Option<(String, String)> {
 /// stale sweep in [`throwaway_pg_db`] reclaims it.
 async fn drop_throwaway_pg_db(db_name: &str) {
     use std::str::FromStr;
-    let url = std::env::var("OZ_TEST_PG_URL")
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
     let Ok(config) = tokio_postgres::Config::from_str(&url) else {
         return;
@@ -341,8 +345,8 @@ async fn pg_integration_migrate_and_verify() {
     // existed only because the base database outlived the run; they are kept
     // because deleting them would widen this change past the connection itself,
     // and because they cost nothing.
-    drop(client);
-    drop(pool);
+    drop(client); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     drop_throwaway_pg_db(&db_name).await;
 }
 
@@ -579,8 +583,8 @@ async fn pg_integration_migrate_large_db() {
     // See the matching note in `pg_integration_migrate_and_verify`: the row
     // DELETEs are retained for a minimal diff, and the isolation now comes from
     // dropping the database the whole test wrote into.
-    drop(client);
-    drop(pool);
+    drop(client); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     drop_throwaway_pg_db(&db_name).await;
 }
 

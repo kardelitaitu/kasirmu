@@ -392,7 +392,6 @@ def _shell_ladder_body() -> int:
     """
     import contextlib
     import io
-    import tempfile
 
     NL = chr(10)
 

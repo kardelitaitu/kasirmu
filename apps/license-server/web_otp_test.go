@@ -952,8 +952,10 @@ func TestOTPStore_SweepRemovesExpired(t *testing.T) {
 	}
 	store.codes["expired@example.com"] = &otpCode{purpose: purposeLogin, hash: "x", expiresAt: time.Now().Add(-time.Minute)}
 	store.codes["fresh@example.com"] = &otpCode{purpose: purposeLogin, hash: "y", expiresAt: time.Now().Add(time.Hour)}
-	store.sessions["expiredhash"] = &webSession{tenantID: "t", expiresAt: time.Now().Add(-time.Minute)}
-	store.sessions["freshhash"] = &webSession{tenantID: "t", expiresAt: time.Now().Add(time.Hour)}
+	store.sessions["expiredhash"] = &webSession{tenantID: "t", expiresAt: time.Now().Add(-time.Minute), absoluteExpiresAt: time.Now().Add(time.Hour)}
+	// Sliding expiry still fresh, absolute deadline passed: swept anyway.
+	store.sessions["absoluteexpiredhash"] = &webSession{tenantID: "t", expiresAt: time.Now().Add(time.Hour), absoluteExpiresAt: time.Now().Add(-time.Minute)}
+	store.sessions["freshhash"] = &webSession{tenantID: "t", expiresAt: time.Now().Add(time.Hour), absoluteExpiresAt: time.Now().Add(webSessionAbsoluteLifetime)}
 
 	store.sweep()
 
@@ -965,6 +967,9 @@ func TestOTPStore_SweepRemovesExpired(t *testing.T) {
 	}
 	if _, ok := store.sessions["expiredhash"]; ok {
 		t.Error("expired session should be swept")
+	}
+	if _, ok := store.sessions["absoluteexpiredhash"]; ok {
+		t.Error("session past its absolute deadline should be swept")
 	}
 	if _, ok := store.sessions["freshhash"]; !ok {
 		t.Error("fresh session should remain")

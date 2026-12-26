@@ -77,7 +77,7 @@ zstd = { version = "0.13", features = ["zstdmt"], optional = true }
 # kasirmu-lua migrated from rlua to mlua 0.9; the lua_sandbox target inspects
 # the sandbox via mlua types, so mlua must be a direct dep with the same
 # features kasirmu-lua enables (lua54, vendored, send).
-mlua = { version = "0.9", features = ["lua54", "vendored", "send"] }
+mlua = { version = "0.12", features = ["lua54", "vendored", "send"] }
 # Pure-Rust; unconditional because percentage_parse exercises the serde
 # range-check boundary (previously only pulled in via kasirmu-core-fuzz).
 serde_json = "1"

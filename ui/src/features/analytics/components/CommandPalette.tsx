@@ -20,7 +20,7 @@ export interface CommandPaletteProps<T extends PaletteItemShape> {
   query: string;
   activeIndex: number;
   filteredItems: T[];
-  inputRef: RefObject<HTMLInputElement>;
+  inputRef: RefObject<HTMLInputElement | null>;
   onQueryChange: (value: string) => void;
   onIndexChange: (index: number) => void;
   /** Close that also clears the query (the backdrop's contract). */
@@ -28,6 +28,7 @@ export interface CommandPaletteProps<T extends PaletteItemShape> {
   onRunItem: (item: T) => void;
 }
 
+// skipcq: JS-0067 -- ES module scope, not the global scope
 export function CommandPalette<T extends PaletteItemShape>({
   open,
   query,

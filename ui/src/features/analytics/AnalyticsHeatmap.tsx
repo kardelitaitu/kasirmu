@@ -1,4 +1,4 @@
-import { useCallback, useMemo } from 'react';
+import { useCallback, useMemo, type JSX } from 'react';
 import { useLocalization, type ReactLocalization } from '@fluent/react';
 import Tooltip from '@/app/Tooltip';
 import { l10nErrorMessage } from '@/utils/app-error';
@@ -22,6 +22,7 @@ interface HeatmapQueryData {
  * the query since the export button in the card header also needs
  * `heatmapData` / `heatmapGranularity` / `heatmapRange`).
  */
+// skipcq: JS-0067 -- ES module scope, not the global scope
 export function AnalyticsHeatmap({
   granularity,
   range,

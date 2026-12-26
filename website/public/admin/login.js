@@ -1,7 +1,9 @@
 // Type-checking declarations (tsconfig.admin.json, checkJs): admin-utils.js
 // loads first and installs these helpers as window globals; the bare `var`
 // declarations below only tell the checker their shapes — a no-initializer
-// var never overwrites the installed global at runtime.
+// var never overwrites the installed global at runtime. The helpers this
+// file actually calls are bound from the installed global explicitly, so
+// the binding is visible instead of relying on the shared window scope.
 /** @type {(key: string) => string} */
 var t;
 /** @type {(btn: HTMLElement | null, seconds: number, fmt: (s: number) => string, restore: () => string) => void} */
@@ -11,11 +13,11 @@ var startCountdown;
 /** @type {(btn: HTMLElement | null | undefined) => boolean} */
 var isLockoutActive;
 /** @type {(fetchImpl: typeof fetch | undefined, url: string, opts?: RequestInit, timeoutMs?: number) => Promise<Response>} */
-var fetchWithTimeout;
+var fetchWithTimeout = /** @type {any} */ (window).fetchWithTimeout;
 /** @type {(res: Response) => Promise<Record<string, any>>} */
-var readJsonBody;
+var readJsonBody = /** @type {any} */ (window).readJsonBody;
 /** @type {(res: Response, body: Record<string, any>) => number} */
-var retryAfterSeconds;
+var retryAfterSeconds = /** @type {any} */ (window).retryAfterSeconds;
 
 // BFF: auth posts go to the same-origin Worker /__oz/auth/* routes, which
 // mint-intercept into the httpOnly cookie — the token never reaches JS and

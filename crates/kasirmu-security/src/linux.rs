@@ -3,18 +3,37 @@ last audited 25-07-26 by RSA-Agent
 crate: kasirmu-security | status: SAFE | lint: N/A (platform-gated, source-reviewed on Windows host)
 findings: SEC-2 embeds a private tokio Runtime and block_on per op — panics if invoked from an async context; SEC-9 FIXED 2026-10-04 the Delete inside set_secret is no longer swallowed (`let _ =` removed, the error now aborts the write) — a failed supersede would have left the old value live under the same name; atomicity itself is unachievable for a Secret Service that has no transaction; "plain" OpenSession sends secrets unencrypted over D-Bus
 next: reentrancy strategy for Runtime; numeric error matching; SEC-9 documents that atomic set is impossible without a Secret Service transaction | perf: per-instance runtime + D-Bus connection is heavy for short-lived use
+
+INCREMENT 2026-12-26 (secret-service measurability seam — NOT a full re-audit):
+the orchestration (absence vs failure, SEC-9 delete-then-create ordering,
+UTF-8 refusal) moved to the non-platform-gated `secret_service` module
+behind `SecretServiceBackend`, mirroring the macOS backend's
+GenericPasswordBackend split of the same day. This file is now only the
+D-Bus adapter: one `call` helper carrying the error-message discipline,
+one backend method per service call, and `LibSecretKeyring` delegating to
+the shared logic. Reason: the real-service tests are #[ignore]d (no
+session bus in CI), so as one platform-gated file this backend's logic
+was unexercised and unmeasured on the Linux CI that grades coverage —
+486/736 lines for the crate, the shortfall almost entirely this file —
+while the macOS measurement that set the floor never compiled it.
+Wire behaviour is unchanged: same destination, paths, interfaces,
+method names, argument tuples, and error strings as before the split.
 */
 //! Linux Secret Service (libsecret / DBus) implementation of [`Keyring`].
 //!
 //! Talks to the `org.freedesktop.secrets` DBus service to store and
-//! retrieve secrets.
+//! retrieve secrets. The decision logic lives in
+//! `crate::secret_service`; this module is the transport adapter.
+
+use std::collections::HashMap;
+
+use tokio::runtime::Runtime;
+use zbus::Connection;
+use zbus::zvariant::{OwnedObjectPath, OwnedValue, Value};
 
 use crate::Keyring;
 use crate::error::SecurityError;
-use std::collections::HashMap;
-use tokio::runtime::Runtime;
-use zbus::Connection;
-use zbus::zvariant::{OwnedObjectPath, Value};
+use crate::secret_service::{self, SecretServiceBackend};
 
 const SECRET_SERVICE: &str = "org.freedesktop.secrets";
 const SECRET_PATH: &str = "/org/freedesktop/secrets";
@@ -27,190 +46,37 @@ const ITEM_IFACE: &str = "org.freedesktop.Secret.Item";
 /// Stores secrets in the FreeDesktop Secret Service using the
 /// `org.freedesktop.secrets` DBus API.
 pub struct LibSecretKeyring {
-    rt: Runtime,
-    conn: Connection,
+    backend: Box<dyn SecretServiceBackend>,
 }
 
 impl LibSecretKeyring {
     /// Create a new libsecret keyring instance.
     pub fn new() -> Result<Self, SecurityError> {
-        let rt = Runtime::new().map_err(|e| {
-            SecurityError::KeyUnavailable(format!("failed to create tokio runtime: {e}"))
-        })?;
-        let conn = rt.block_on(Connection::session()).map_err(|e| {
-            SecurityError::KeyUnavailable(format!("failed to connect to session D-Bus: {e}"))
-        })?;
-        Ok(Self { rt, conn })
+        Ok(Self {
+            backend: Box::new(DbusBackend::new()?),
+        })
     }
 
-    async fn open_session(&self) -> Result<OwnedObjectPath, SecurityError> {
-        let msg = self
-            .conn
-            .call_method(
-                Some(SECRET_SERVICE),
-                SECRET_PATH,
-                Some(SECRET_IFACE),
-                "OpenSession",
-                &("plain", Value::new("")),
-            )
-            .await
-            .map_err(|e| SecurityError::KeyUnavailable(format!("OpenSession failed: {e}")))?;
-        let body = msg.body();
-        let result: (Value<'_>, OwnedObjectPath) = body.deserialize().map_err(|e| {
-            SecurityError::KeyUnavailable(format!("OpenSession body deserialize failed: {e}"))
-        })?;
-        Ok(result.1)
-    }
-
-    async fn default_collection(&self) -> Result<OwnedObjectPath, SecurityError> {
-        let msg = self
-            .conn
-            .call_method(
-                Some(SECRET_SERVICE),
-                SECRET_PATH,
-                Some(SECRET_IFACE),
-                "ReadAlias",
-                &("default",),
-            )
-            .await
-            .map_err(|e| SecurityError::KeyUnavailable(format!("ReadAlias failed: {e}")))?;
-        let body = msg.body();
-        let path: OwnedObjectPath = body.deserialize().map_err(|e| {
-            SecurityError::KeyUnavailable(format!("ReadAlias body deserialize failed: {e}"))
-        })?;
-        Ok(path)
-    }
-
-    async fn search_items(
-        &self,
-        attrs: &HashMap<String, String>,
-    ) -> Result<Vec<OwnedObjectPath>, SecurityError> {
-        let msg = self
-            .conn
-            .call_method(
-                Some(SECRET_SERVICE),
-                SECRET_PATH,
-                Some(SECRET_IFACE),
-                "SearchItems",
-                &(attrs,),
-            )
-            .await
-            .map_err(|e| SecurityError::KeyUnavailable(format!("SearchItems failed: {e}")))?;
-        let body = msg.body();
-        let (unlocked, _locked): (Vec<OwnedObjectPath>, Vec<OwnedObjectPath>) =
-            body.deserialize().map_err(|e| {
-                SecurityError::KeyUnavailable(format!("SearchItems body deserialize failed: {e}"))
-            })?;
-        Ok(unlocked)
+    /// Create an instance over an injected backend. Test-only: production
+    /// code must go through [`LibSecretKeyring::new`] so the real Secret
+    /// Service is always the store of record.
+    #[cfg(test)]
+    pub(crate) fn with_backend(backend: Box<dyn SecretServiceBackend>) -> Self {
+        Self { backend }
     }
 }
 
 impl Keyring for LibSecretKeyring {
     fn get_secret(&self, name: &str) -> Result<Option<String>, SecurityError> {
-        let attrs = attributes(name);
-        let items = self.rt.block_on(self.search_items(&attrs))?;
-
-        if items.is_empty() {
-            return Ok(None);
-        }
-
-        let session = self.rt.block_on(self.open_session())?;
-
-        let msg = self
-            .rt
-            .block_on(self.conn.call_method(
-                Some(SECRET_SERVICE),
-                &items[0],
-                Some(ITEM_IFACE),
-                "GetSecret",
-                &(&session,),
-            ))
-            .map_err(|e| SecurityError::KeyUnavailable(format!("GetSecret failed: {e}")))?;
-        let body = msg.body();
-        let secret: (OwnedObjectPath, Vec<u8>, String) = body.deserialize().map_err(|e| {
-            SecurityError::KeyUnavailable(format!("GetSecret body deserialize failed: {e}"))
-        })?;
-
-        let s = String::from_utf8(secret.1).map_err(|e| {
-            SecurityError::KeyUnavailable(format!("secret is not valid UTF-8: {e}"))
-        })?;
-
-        Ok(Some(s))
+        secret_service::get_secret(self.backend.as_ref(), name)
     }
 
     fn set_secret(&self, name: &str, value: &str) -> Result<(), SecurityError> {
-        // Overwrite is delete-then-create because the Secret Service has no
-        // transaction, so it can never be made atomic. The delete is NOT
-        // best-effort: the previous item must be gone before the replacement
-        // is created, because one name resolving to two live items makes a
-        // later read return either value. A failed delete therefore aborts
-        // the write instead of being swallowed.
-        for item_path in &self.rt.block_on(self.search_items(&attributes(name)))? {
-            self.rt
-                .block_on(self.conn.call_method(
-                    Some(SECRET_SERVICE),
-                    item_path,
-                    Some(ITEM_IFACE),
-                    "Delete",
-                    &(),
-                ))
-                .map_err(|e| SecurityError::KeyUnavailable(format!("Delete failed: {e}")))?;
-        }
-
-        let session = self.rt.block_on(self.open_session())?;
-        let collection = self.rt.block_on(self.default_collection())?;
-
-        let properties = HashMap::from([
-            (
-                "org.freedesktop.Secret.Item.Label".to_string(),
-                Value::new(name.to_string()),
-            ),
-            (
-                "org.freedesktop.Secret.Item.Attributes".to_string(),
-                Value::new(attributes(name)),
-            ),
-        ]);
-        let secret = (session, value.as_bytes().to_vec(), "text/plain".to_string());
-
-        let msg = self
-            .rt
-            .block_on(self.conn.call_method(
-                Some(SECRET_SERVICE),
-                &collection,
-                Some(COLLECTION_IFACE),
-                "CreateItem",
-                &(properties, secret, true),
-            ))
-            .map_err(|e| SecurityError::KeyUnavailable(format!("CreateItem failed: {e}")))?;
-        let body = msg.body();
-        let (_item, _created): (OwnedObjectPath, bool) = body.deserialize().map_err(|e| {
-            SecurityError::KeyUnavailable(format!("CreateItem body deserialize failed: {e}"))
-        })?;
-
-        Ok(())
+        secret_service::set_secret(self.backend.as_ref(), name, value)
     }
 
     fn delete_secret(&self, name: &str) -> Result<bool, SecurityError> {
-        let attrs = attributes(name);
-        let items = self.rt.block_on(self.search_items(&attrs))?;
-
-        if items.is_empty() {
-            return Ok(false);
-        }
-
-        for item_path in &items {
-            self.rt
-                .block_on(self.conn.call_method(
-                    Some(SECRET_SERVICE),
-                    item_path,
-                    Some(ITEM_IFACE),
-                    "Delete",
-                    &(),
-                ))
-                .map_err(|e| SecurityError::KeyUnavailable(format!("Delete failed: {e}")))?;
-        }
-
-        Ok(true)
+        secret_service::delete_secret(self.backend.as_ref(), name)
     }
 
     /// The Secret Service persists across restarts, so a generated key survives
@@ -220,11 +86,146 @@ impl Keyring for LibSecretKeyring {
     }
 }
 
-fn attributes(name: &str) -> HashMap<String, String> {
-    HashMap::from([
-        ("application".to_string(), "oz-pos".to_string()),
-        ("oz-pos-name".to_string(), name.to_string()),
-    ])
+/// Production backend: the session-bus connection plus the private
+/// runtime each call blocks on (SEC-2: panics from an async context).
+struct DbusBackend {
+    rt: Runtime,
+    conn: Connection,
+}
+
+impl DbusBackend {
+    fn new() -> Result<Self, SecurityError> {
+        let rt = Runtime::new().map_err(|e| {
+            SecurityError::KeyUnavailable(format!("failed to create tokio runtime: {e}"))
+        })?;
+        let conn = rt.block_on(Connection::session()).map_err(|e| {
+            SecurityError::KeyUnavailable(format!("failed to connect to session D-Bus: {e}"))
+        })?;
+        Ok(Self { rt, conn })
+    }
+
+    /// Backend over an already-built connection. Test-only: lets the
+    /// wire adapter run against a peer-to-peer fake Secret Service
+    /// instead of the session bus.
+    #[cfg(test)]
+    pub(crate) fn with_connection(rt: Runtime, conn: Connection) -> Self {
+        Self { rt, conn }
+    }
+
+    /// One Secret Service method call, with the error discipline every
+    /// call site used to repeat: a transport failure and a body that
+    /// does not deserialize are both `KeyUnavailable` naming the method.
+    fn call<B, R>(
+        &self,
+        path: &str,
+        iface: &str,
+        method: &str,
+        body: &B,
+    ) -> Result<R, SecurityError>
+    where
+        B: serde::Serialize + zbus::zvariant::DynamicType,
+        R: for<'s> zbus::zvariant::DynamicDeserialize<'s>,
+    {
+        let msg = self
+            .rt
+            .block_on(
+                self.conn
+                    .call_method(Some(SECRET_SERVICE), path, Some(iface), method, body),
+            )
+            .map_err(|e| SecurityError::KeyUnavailable(format!("{method} failed: {e}")))?;
+        msg.body().deserialize().map_err(|e| {
+            SecurityError::KeyUnavailable(format!("{method} body deserialize failed: {e}"))
+        })
+    }
+
+    /// [`call`](Self::call) for methods whose reply body carries nothing
+    /// the caller reads (`Delete`): the reply is still awaited, so a
+    /// service-side failure surfaces instead of being assumed away.
+    fn call_unit<B>(
+        &self,
+        path: &str,
+        iface: &str,
+        method: &str,
+        body: &B,
+    ) -> Result<(), SecurityError>
+    where
+        B: serde::Serialize + zbus::zvariant::DynamicType,
+    {
+        self.rt
+            .block_on(
+                self.conn
+                    .call_method(Some(SECRET_SERVICE), path, Some(iface), method, body),
+            )
+            .map(|_| ())
+            .map_err(|e| SecurityError::KeyUnavailable(format!("{method} failed: {e}")))
+    }
+}
+
+impl SecretServiceBackend for DbusBackend {
+    fn search_items(&self, attrs: &HashMap<String, String>) -> Result<Vec<String>, SecurityError> {
+        let (unlocked, _locked): (Vec<OwnedObjectPath>, Vec<OwnedObjectPath>) =
+            self.call(SECRET_PATH, SECRET_IFACE, "SearchItems", &(attrs,))?;
+        Ok(unlocked.iter().map(ToString::to_string).collect())
+    }
+
+    fn open_session(&self) -> Result<String, SecurityError> {
+        let (_output, session): (OwnedValue, OwnedObjectPath) = self.call(
+            SECRET_PATH,
+            SECRET_IFACE,
+            "OpenSession",
+            &("plain", Value::new("")),
+        )?;
+        Ok(session.to_string())
+    }
+
+    fn default_collection(&self) -> Result<String, SecurityError> {
+        let path: OwnedObjectPath =
+            self.call(SECRET_PATH, SECRET_IFACE, "ReadAlias", &("default",))?;
+        Ok(path.to_string())
+    }
+
+    fn get_secret_item(&self, item: &str, session: &str) -> Result<Vec<u8>, SecurityError> {
+        let session = OwnedObjectPath::try_from(session).map_err(|e| {
+            SecurityError::KeyUnavailable(format!("invalid session path {session:?}: {e}"))
+        })?;
+        let (_session, bytes, _mime): (OwnedObjectPath, Vec<u8>, String) =
+            self.call(item, ITEM_IFACE, "GetSecret", &(&session,))?;
+        Ok(bytes)
+    }
+
+    fn delete_item(&self, item: &str) -> Result<(), SecurityError> {
+        self.call_unit(item, ITEM_IFACE, "Delete", &())
+    }
+
+    fn create_item(
+        &self,
+        collection: &str,
+        session: &str,
+        name: &str,
+        value: &str,
+    ) -> Result<(), SecurityError> {
+        let session = OwnedObjectPath::try_from(session).map_err(|e| {
+            SecurityError::KeyUnavailable(format!("invalid session path {session:?}: {e}"))
+        })?;
+        let properties = HashMap::from([
+            (
+                "org.freedesktop.Secret.Item.Label".to_string(),
+                Value::new(name.to_string()),
+            ),
+            (
+                "org.freedesktop.Secret.Item.Attributes".to_string(),
+                Value::new(secret_service::attributes(name)),
+            ),
+        ]);
+        let secret = (session, value.as_bytes().to_vec(), "text/plain".to_string());
+        let (_item, _created): (OwnedObjectPath, bool) = self.call(
+            collection,
+            COLLECTION_IFACE,
+            "CreateItem",
+            &(properties, secret, true),
+        )?;
+        Ok(())
+    }
 }
 
 #[cfg(test)]

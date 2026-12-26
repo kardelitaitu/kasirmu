@@ -244,7 +244,7 @@ async fn drain_receives_topic_and_payload() {
     assert_eq!(delivered.len(), 2);
     assert!(delivered.iter().any(|(t, _)| t == "email_report"));
     assert!(delivered.iter().any(|(t, _)| t == "webhook"));
-    assert!(delivered.iter().any(|(_, p)| p.contains("x")));
+    assert!(delivered.iter().any(|(_, p)| p.contains('x')));
     assert!(delivered.iter().any(|(_, p)| p.contains("url")));
 }
 

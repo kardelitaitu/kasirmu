@@ -112,10 +112,13 @@ describe('sales.ts IPC contract', () => {
   });
 
   it('listSalesScoped invokes "list_sales_scoped" with sessionToken', async () => {
-    mockInvoke.mockResolvedValue([]);
+    mockInvoke.mockResolvedValue({ sales: [], salesHistoryCapped: false });
     await listSalesScoped('tok');
     // C1.2 paging: the bound is marshalled explicitly, null meaning "no bound", so
     // the backend sees one shape whether or not the caller paginates.
+    // Generated command always carries the Option args (null = absent):
+    // the wrapper null-coalesces omitted limit/offset, matching the
+    // generated `limit: number | null, offset: number | null` signature.
     expect(mockInvoke).toHaveBeenCalledWith('list_sales_scoped', {
       sessionToken: 'tok',
       limit: null,

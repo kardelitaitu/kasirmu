@@ -68,7 +68,7 @@ impl Store<'_> {
 
         // MSL-52: the vocabulary is the schema's CHECK, and until this guard it was
         // the ONLY thing enforcing it — the bridge checks non-emptiness only
-        // (`crates/kasirmu-bridge/src/terminals.rs:703`) and the UI types the field as
+        // (`crates/kasirmu-bridge/src/terminals.rs:701`) and the UI types the field as
         // a bare `string`, so an unknown value surfaced as a raw
         // `CHECK constraint failed` naming no field.
         // The front-end branches on `profileType === 'kds_kiosk'`

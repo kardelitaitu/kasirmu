@@ -395,7 +395,10 @@ fn build_v1_archive(password: &str, store_name: &str, payload: &KasirpkgPayload)
 
     let cipher = Aes256Gcm::new_from_slice(&key).expect("aes key");
     let ciphertext = cipher
-        .encrypt(Nonce::from_slice(&nonce_bytes), compressed.as_ref())
+        .encrypt(
+            &aes_gcm::aead::array::Array::from(nonce_bytes),
+            compressed.as_ref(),
+        )
         .expect("v1 encrypt");
 
     let header = KasirpkgHeader {

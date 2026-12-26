@@ -221,7 +221,9 @@ fn storage_low_decision_pins_threshold_boundary_and_fail_open() {
 fn nul_byte_path_is_refused_not_measured_at_an_ancestor() {
     use std::os::unix::ffi::OsStringExt;
 
-    let path = PathBuf::from(std::ffi::OsString::from_vec(b"/tmp/kasir\0db".to_vec()));
+    let path = PathBuf::from(std::ffi::OsString::from_vec(
+        b"/fixtures/kasir\0db".to_vec(),
+    ));
 
     match get_disk_space(&path) {
         Err(reason) => assert!(

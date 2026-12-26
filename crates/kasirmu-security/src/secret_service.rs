@@ -1,0 +1,131 @@
+//! Secret Service orchestration for the Linux keyring, minus D-Bus.
+//!
+//! The Linux backend talks to `org.freedesktop.secrets` over the session
+//! bus. That transport is environment-bound — headless CI has no session
+//! bus and no Secret Service daemon, so the real roundtrip tests are
+//! `#[ignore]`d — but the *decisions* layered on top of it are not:
+//! absence vs failure, the delete-then-create overwrite ordering (SEC-9),
+//! and the UTF-8 refusal are pure logic over a small set of raw
+//! operations.
+//!
+//! Those decisions therefore live here, in a module that is deliberately
+//! **not** behind `#[cfg(target_os = "linux")]`, behind the
+//! [`SecretServiceBackend`] seam — the same pattern `keychain_status`
+//! established for the macOS predicate (SEC-1) and the macOS/Android
+//! backends use for their raw stores. Every CI host exercises this logic
+//! against a fake; `linux.rs` keeps only the thin D-Bus adapter that
+//! implements the seam against the real service. Before this split the
+//! whole Linux backend was one platform-gated file whose tests could not
+//! run in CI, so its logic was both unmeasured and unexercised there.
+
+use std::collections::HashMap;
+
+use crate::error::SecurityError;
+
+/// The raw Secret Service operations the keyring logic is built on.
+///
+/// One method per D-Bus call, addressed by object path exactly as the
+/// service API is. Implementations report failures as
+/// [`SecurityError::KeyUnavailable`] with the failing call named; absence
+/// is *not* an error here — an empty [`search_items`](Self::search_items)
+/// result is how the service reports "no such item", and the caller
+/// decides what that means.
+pub(crate) trait SecretServiceBackend: Send + Sync {
+    /// Paths of unlocked items whose attributes match `attrs`.
+    fn search_items(&self, attrs: &HashMap<String, String>) -> Result<Vec<String>, SecurityError>;
+
+    /// Open a plain session; returns the session object path.
+    fn open_session(&self) -> Result<String, SecurityError>;
+
+    /// Object path of the default collection.
+    fn default_collection(&self) -> Result<String, SecurityError>;
+
+    /// Raw secret bytes of `item`, read over `session`.
+    fn get_secret_item(&self, item: &str, session: &str) -> Result<Vec<u8>, SecurityError>;
+
+    /// Delete `item` from its collection.
+    fn delete_item(&self, item: &str) -> Result<(), SecurityError>;
+
+    /// Create an item labelled `name` holding `value` in `collection`,
+    /// sealed over `session`, replacing any item with matching
+    /// attributes at the service's discretion. Callers delete first —
+    /// see [`set_secret`].
+    fn create_item(
+        &self,
+        collection: &str,
+        session: &str,
+        name: &str,
+        value: &str,
+    ) -> Result<(), SecurityError>;
+}
+
+/// The search attributes every kasir.mu item carries: the application tag
+/// plus the entry name, so a name resolves to at most the items this app
+/// created under it.
+pub(crate) fn attributes(name: &str) -> HashMap<String, String> {
+    HashMap::from([
+        ("application".to_string(), "oz-pos".to_string()),
+        ("oz-pos-name".to_string(), name.to_string()),
+    ])
+}
+
+/// Read `name`: absent is `Ok(None)`, a present-but-unreadable item is an
+/// error, and non-UTF-8 secret bytes are refused rather than lossily
+/// decoded — a mangled secret read back as a different string would
+/// silently fail every later comparison.
+pub(crate) fn get_secret(
+    backend: &dyn SecretServiceBackend,
+    name: &str,
+) -> Result<Option<String>, SecurityError> {
+    let items = backend.search_items(&attributes(name))?;
+    let Some(item) = items.first() else {
+        return Ok(None);
+    };
+    let session = backend.open_session()?;
+    let bytes = backend.get_secret_item(item, &session)?;
+    let secret = String::from_utf8(bytes)
+        .map_err(|e| SecurityError::KeyUnavailable(format!("secret is not valid UTF-8: {e}")))?;
+    Ok(Some(secret))
+}
+
+/// Write `value` under `name`, replacing any existing item.
+///
+/// Overwrite is delete-then-create because the Secret Service has no
+/// transaction, so it can never be made atomic. The delete is NOT
+/// best-effort (SEC-9): the previous item must be gone before the
+/// replacement is created, because one name resolving to two live items
+/// makes a later read return either value. A failed delete therefore
+/// aborts the write — before any session or collection work — instead of
+/// being swallowed.
+pub(crate) fn set_secret(
+    backend: &dyn SecretServiceBackend,
+    name: &str,
+    value: &str,
+) -> Result<(), SecurityError> {
+    for item in backend.search_items(&attributes(name))? {
+        backend.delete_item(&item)?;
+    }
+    let session = backend.open_session()?;
+    let collection = backend.default_collection()?;
+    backend.create_item(&collection, &session, name, value)
+}
+
+/// Delete every item under `name`; `true` when at least one existed.
+/// Absence is `Ok(false)`, never an error.
+pub(crate) fn delete_secret(
+    backend: &dyn SecretServiceBackend,
+    name: &str,
+) -> Result<bool, SecurityError> {
+    let items = backend.search_items(&attributes(name))?;
+    if items.is_empty() {
+        return Ok(false);
+    }
+    for item in &items {
+        backend.delete_item(item)?;
+    }
+    Ok(true)
+}
+
+#[cfg(test)]
+#[path = "secret_service_tests.rs"]
+mod tests;

@@ -1647,13 +1647,13 @@ fn brand_primary_colour_roundtrip_and_clear() {
 // `decrypt(value).unwrap_or(value)`:
 //
 //   typed.rs:414  get_sync_api_key          -> decrypt_sync_api_key
-//   typed.rs:451  get_sync_terminal_secret  -> decrypt_sync_terminal_secret
-//   typed.rs:538  get_pg_sync_password      -> decrypt_pg_sync_password
-//   typed.rs:664  get_rate_sync_api_key     -> decrypt_rate_api_key
-//   typed.rs:760  get_lan_server_psk        -> decrypt_lan_psk
+//   typed.rs:457  get_sync_terminal_secret  -> decrypt_sync_terminal_secret
+//   typed.rs:546  get_pg_sync_password      -> decrypt_pg_sync_password
+//   typed.rs:687  get_rate_sync_api_key     -> decrypt_rate_api_key
+//   typed.rs:785  get_lan_server_psk        -> decrypt_lan_psk
 //
 // (All five moved when `LanPskState` and `Settings::lan_psk_state` landed at
-// typed.rs:67 and :778; the map is by function name so a reader can re-derive
+// typed.rs:67 and :809; the map is by function name so a reader can re-derive
 // it with a grep rather than trusting the numbers.)
 //
 // That `unwrap_or` is load-bearing, not sloppiness. An install whose row
@@ -2004,7 +2004,7 @@ fn fail_closed_leaves_unset_and_empty_values_reading_back_as_before() {
     seed_bare_row(&conn, keys::LAN_SERVER_PSK, "");
     assert_eq!(
         Settings::get_lan_server_psk(&conn).unwrap(),
-        Some(String::new()),
+        Some(String::default()),
         "an empty LAN PSK is still the empty string, not an error"
     );
 }

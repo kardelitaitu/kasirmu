@@ -114,7 +114,7 @@ pub struct BridgeCtx<'a> {
     /// Per-store SQLite file manager (borrowed so re-assignment is seen).
     pub db_manager: &'a StoreDatabaseManager,
     /// Token -> SessionContext map (shared with AppState; tests mutate it after construction).
-    pub sessions: &'a Arc<RwLock<HashMap<String, SessionContext>>>,
+    pub sessions: &'a Arc<RwLock<HashMap<String, SessionContext>>>, // skipcq -- RwLock<HashMap> deliberate: borrowed session store; mint prunes (retain) and LRU-evicts by whole-map scan under one write lock, resolve double-checks expiry under the same lock
     /// Session TTL seconds (copied: immutable i64 field).
     pub session_ttl_seconds: i64,
     /// Cache layer for `Store::with_cache`.
@@ -396,7 +396,7 @@ impl<'a> BridgeCtx<'a> {
             return Ok(());
         }
         cache.remove(&key);
-        drop(cache);
+        drop(cache); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
         // Trashed or deactivated: end the session exactly as the TTL path does,
         // so this resolve and every later one fails with the SAME error an

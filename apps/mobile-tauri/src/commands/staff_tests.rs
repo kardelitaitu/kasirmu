@@ -63,7 +63,7 @@ fn staff_member_dto_serialize() {
     let json = serde_json::to_value(&dto).unwrap();
     assert_eq!(json["username"], "asmith");
     assert_eq!(json["role_name"], "Cashier");
-    assert_eq!(json["is_active"], false);
+    assert_eq!(json["is_active"].as_bool(), Some(false));
 }
 
 // ── RoleDto ─────────────────────────────────────────────────────────
@@ -93,7 +93,7 @@ fn role_dto_serialize() {
     let dto = RoleDto {
         id: "r2".into(),
         name: "Viewer".into(),
-        description: String::new(),
+        description: String::default(),
         permissions: vec![],
         deleted_at: None,
         is_builtin: false,
@@ -161,7 +161,7 @@ fn bootstrap_owner_result_debug() {
             role_id: "role-owner".into(),
             permissions: vec![],
         },
-        picker_ticket: String::new(),
+        picker_ticket: String::default(),
     };
     let d = format!("{result:?}");
     assert!(d.contains("Boss"));

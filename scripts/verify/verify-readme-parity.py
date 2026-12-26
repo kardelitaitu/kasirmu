@@ -30,8 +30,10 @@ from __future__ import annotations
 
 import pathlib
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 
 # Three levels up: this file lives in scripts/verify/.
 ROOT = pathlib.Path(__file__).resolve().parent.parent.parent
@@ -73,18 +75,10 @@ def pricing_amounts(text: str, heading: str, root: pathlib.Path) -> list[str] | 
     return sorted(a.replace(" ", "") for a in AMOUNT_RE.findall(section))
 
 
-def check(root: pathlib.Path, counts: tuple[int, int]) -> list[str]:
-    """Grade the READMEs under root against injected actual counts."""
+def _floor_problems(texts: dict[str, str],
+                    counts: tuple[int, int]) -> list[str]:
     rust_actual, ui_actual = counts
     problems: list[str] = []
-    texts: dict[str, str] = {}
-    for name in FLOOR_PATTERNS:
-        path = root / name
-        if not path.exists():
-            problems.append(f"{name}: not found")
-            continue
-        texts[name] = path.read_text(encoding="utf-8", errors="replace")
-
     for name, (rust_re, ui_re) in FLOOR_PATTERNS.items():
         if name not in texts:
             continue
@@ -104,8 +98,13 @@ def check(root: pathlib.Path, counts: tuple[int, int]) -> list[str]:
                 problems.append(
                     f"{name}: claims {floor:,}+ {label} but the tree has {actual:,}"
                 )
+    return problems
 
+
+def _version_problems(root: pathlib.Path,
+                      texts: dict[str, str]) -> list[str]:
     versions: dict[str, str] = {}
+    problems: list[str] = []
     for name, pattern in VERSION_PATTERNS.items():
         if name not in texts:
             continue
@@ -122,7 +121,12 @@ def check(root: pathlib.Path, counts: tuple[int, int]) -> list[str]:
     if len(set(versions.values())) > 1:
         detail = ", ".join(f"{k}={v}" for k, v in sorted(versions.items()))
         problems.append(f"version disagreement: {detail}")
+    return problems
 
+
+def _pricing_problems(root: pathlib.Path,
+                      texts: dict[str, str]) -> list[str]:
+    problems: list[str] = []
     amounts = {
         name: pricing_amounts(texts[name], PRICING_HEADINGS[name], root)
         for name in texts
@@ -141,13 +145,36 @@ def check(root: pathlib.Path, counts: tuple[int, int]) -> list[str]:
     return problems
 
 
+def check(root: pathlib.Path, counts: tuple[int, int]) -> list[str]:
+    """Grade the READMEs under root against injected actual counts."""
+    problems: list[str] = []
+    texts: dict[str, str] = {}
+    for name in FLOOR_PATTERNS:
+        path = root / name
+        if not path.exists():
+            problems.append(f"{name}: not found")
+            continue
+        texts[name] = path.read_text(encoding="utf-8", errors="replace")
+    problems.extend(_floor_problems(texts, counts))
+    problems.extend(_version_problems(root, texts))
+    problems.extend(_pricing_problems(root, texts))
+    return problems
+
+
 def actual_counts(root: pathlib.Path) -> tuple[int, int] | None:
+    git = shutil.which("git")
+    if git is None:
+        return None
+
     def run(args: list[str]) -> str | None:
-        proc = subprocess.run(args, cwd=root, capture_output=True, text=True)
+        # check=False: a nonzero git exit means "could not recompute",
+        # which main() already refuses on via the None return.
+        proc = subprocess.run(args, cwd=root, capture_output=True, text=True,
+                              check=False)
         return proc.stdout if proc.returncode == 0 else None
 
-    rust = run(["git", "grep", "-hE", r"#\[(test|tokio::test)\]", "--", "*.rs"])
-    ui = run(["git", "ls-files", "ui/src/**"])
+    rust = run([git, "grep", "-hE", r"#\[(test|tokio::test)\]", "--", "*.rs"])
+    ui = run([git, "ls-files", "ui/src/**"])
     if rust is None or ui is None:
         return None
     ui_files = sum(1 for line in ui.splitlines() if re.search(r"\.test\.(ts|tsx)$", line))
@@ -155,8 +182,6 @@ def actual_counts(root: pathlib.Path) -> tuple[int, int] | None:
 
 
 def self_test() -> tuple[int, int]:
-    import tempfile
-
     ok = bad = 0
 
     def case(label: str, cond: bool) -> None:

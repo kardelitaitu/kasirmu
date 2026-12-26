@@ -302,7 +302,10 @@ WORD_NUM_ALT = "|".join(WORD_NUM)
 
 def read(root: Path, rel: str) -> str:
     p = root / rel
-    return io.open(p, encoding="utf-8", errors="replace").read() if p.is_file() else ""
+    if not p.is_file():
+        return ""
+    with io.open(p, encoding="utf-8", errors="replace") as fh:
+        return fh.read()
 
 
 # ── Ground truth ────────────────────────────────────────────────────────────
@@ -501,8 +504,11 @@ def step_enumerations(text: str, hook_names: list[str]) -> list[list]:
 def live_workflows(root: Path) -> dict[str, str]:
     """name -> text, for workflows GitHub actually executes (.bak is retired)."""
     d = root / ".github" / "workflows"
-    return {p.name: io.open(p, encoding="utf-8", errors="replace").read()
-            for p in sorted(list(d.glob("*.yml")) + list(d.glob("*.yaml")))}
+    out: dict[str, str] = {}
+    for p in sorted(list(d.glob("*.yml")) + list(d.glob("*.yaml"))):
+        with io.open(p, encoding="utf-8", errors="replace") as fh:
+            out[p.name] = fh.read()
+    return out
 
 
 def workflow_jobs(text: str) -> list[str]:
@@ -2157,8 +2163,10 @@ def make_fixture(src: Path, dst: Path) -> None:
             continue
         d = dst / rel
         d.parent.mkdir(parents=True, exist_ok=True)
-        io.open(d, "w", encoding="utf-8", newline="\n").write(
-            io.open(s, encoding="utf-8", errors="replace").read())
+        with io.open(s, encoding="utf-8", errors="replace") as _src_fh:
+            _content = _src_fh.read()
+        with io.open(d, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(_content)
 
 
 def self_test() -> int:
@@ -2197,9 +2205,6 @@ def self_test() -> int:
 
 
 def _self_test_cases() -> int:
-    import shutil
-    import tempfile
-
     src = DEFAULT_ROOT
     bad = 0
     for rel in MIRRORS:
@@ -2222,7 +2227,8 @@ def _self_test_cases() -> int:
             with tempfile.TemporaryDirectory() as td:
                 tmp = Path(td)
                 make_fixture(src, tmp)
-                io.open(tmp / rel, "w", encoding="utf-8", newline="\n").write(mutated)
+                with io.open(tmp / rel, "w", encoding="utf-8", newline="\n") as fh:
+                    fh.write(mutated)
                 try:
                     probs = scan(tmp)
                 except SystemExit as e:
@@ -2262,8 +2268,8 @@ def _self_test_cases() -> int:
                     ("stale count claimed as current", stale, True),
                     ("same count on a historical line", hist, False),
                 ):
-                    io.open(tmp / skill_rel, "w", encoding="utf-8", newline="\n").write(
-                        base + payload)
+                    with io.open(tmp / skill_rel, "w", encoding="utf-8", newline="\n") as fh:
+                        fh.write(base + payload)
                     probs = scan(tmp)
                     hit = any(skill_rel in p and "pre-commit steps" in p for p in probs)
                     if hit == want_hit:
@@ -2325,8 +2331,9 @@ def _self_test_cases() -> int:
             with tempfile.TemporaryDirectory() as td:
                 tmp = Path(td)
                 make_fixture(src, tmp)
-                io.open(tmp / ".githooks/pre-commit", "w", encoding="utf-8",
-                        newline="\n").write(worktree_hook)
+                with io.open(tmp / ".githooks/pre-commit", "w", encoding="utf-8",
+                        newline="\n") as fh:
+                    fh.write(worktree_hook)
                 base_text = read(tmp, mirror_rel)
                 mutated = _set_first_step_count(base_text, claim)
                 # Guard on the value the fixture actually states, not on the substitution
@@ -2338,8 +2345,9 @@ def _self_test_cases() -> int:
                           f"{claimed_step_count(mutated)}) -- dead anchor")
                     bad += 1
                     continue
-                io.open(tmp / mirror_rel, "w", encoding="utf-8",
-                        newline="\n").write(mutated)
+                with io.open(tmp / mirror_rel, "w", encoding="utf-8",
+                        newline="\n") as fh:
+                    fh.write(mutated)
                 notes: list[str] = []
                 probs = scan(tmp, head_hook_text=committed_hook, notices=notes)
                 hit = [p for p in probs
@@ -2387,8 +2395,9 @@ def _self_test_cases() -> int:
         with tempfile.TemporaryDirectory() as td:
             tmp = Path(td)
             make_fixture(src, tmp)
-            io.open(tmp / rel8, "w", encoding="utf-8",
-                    newline="\n").write(mutated8)
+            with io.open(tmp / rel8, "w", encoding="utf-8",
+                    newline="\n") as fh:
+                fh.write(mutated8)
             probs = scan(tmp)
             hit = [p for p in probs
                    if rel8 in p and "disagrees with the hook's step NAMES" in p]
@@ -2439,8 +2448,9 @@ def _self_test_cases() -> int:
             with tempfile.TemporaryDirectory() as td:
                 tmp = Path(td)
                 make_fixture(src, tmp)
-                io.open(tmp / ".githooks/pre-commit", "w", encoding="utf-8",
-                        newline="\n").write(renamed_hook)
+                with io.open(tmp / ".githooks/pre-commit", "w", encoding="utf-8",
+                        newline="\n") as fh:
+                    fh.write(renamed_hook)
                 changed = 0
                 for rel in MIRRORS:
                     base9 = read(tmp, rel)
@@ -2451,8 +2461,9 @@ def _self_test_cases() -> int:
                         bad += 1
                     else:
                         changed += 1
-                    io.open(tmp / rel, "w", encoding="utf-8",
-                            newline="\n").write(mut9)
+                    with io.open(tmp / rel, "w", encoding="utf-8",
+                            newline="\n") as fh:
+                        fh.write(mut9)
                 if changed != len(MIRRORS):
                     continue
                 notes9: list[str] = []
@@ -2508,8 +2519,9 @@ def _self_test_cases() -> int:
         with tempfile.TemporaryDirectory() as td:
             tmp = Path(td)
             make_fixture(src, tmp)
-            io.open(tmp / rel10, "w", encoding="utf-8",
-                    newline="\n").write(mut10)
+            with io.open(tmp / rel10, "w", encoding="utf-8",
+                    newline="\n") as fh:
+                fh.write(mut10)
             probs10 = scan(tmp)
             hit10 = [p for p in probs10
                      if rel10 in p and "i18n lint" in p
@@ -2558,8 +2570,9 @@ def _self_test_cases() -> int:
                 if mut11 == base11 and want_notice:
                     anchored = False
                     continue
-                io.open(tmp / rel, "w", encoding="utf-8",
-                        newline="\n").write(mut11)
+                with io.open(tmp / rel, "w", encoding="utf-8",
+                        newline="\n") as fh:
+                    fh.write(mut11)
             if not anchored:
                 print(f"  WRONG {MIRRORS[0]}: case (11) cannot render the table -- no "
                       "numbered bold items found to convert")
@@ -2667,8 +2680,9 @@ def _self_test_cases() -> int:
                               f"{enum_lines}-item enumeration -- the predicate would be "
                               "accidental")
                         short += 1
-                io.open(tmp / rel, "w", encoding="utf-8",
-                        newline="\n").write(mut13)
+                with io.open(tmp / rel, "w", encoding="utf-8",
+                        newline="\n") as fh:
+                    fh.write(mut13)
             if short:
                 bad += 1
                 continue
@@ -2796,9 +2810,10 @@ def _self_test_cases() -> int:
             with tempfile.TemporaryDirectory() as td:
                 tmp = Path(td)
                 make_fixture(src, tmp)
-                io.open(tmp / devci_rel, "w", encoding="utf-8", newline="\n").write(
-                    devci_stripped)
-                io.open(tmp / mirror16, "w", encoding="utf-8", newline="\n").write(mutated16)
+                with io.open(tmp / devci_rel, "w", encoding="utf-8", newline="\n") as fh:
+                    fh.write(devci_stripped)
+                with io.open(tmp / mirror16, "w", encoding="utf-8", newline="\n") as fh:
+                    fh.write(mutated16)
                 probs16 = scan(tmp)
                 hit16 = [p for p in probs16
                          if p.startswith(f"{mirror16}:2 asserts a push trigger")]
@@ -2890,8 +2905,9 @@ def _self_test_cases() -> int:
             with tempfile.TemporaryDirectory() as td:
                 tmp = Path(td)
                 make_fixture(src, tmp)
-                io.open(tmp / prose_rel, "w", encoding="utf-8",
-                        newline="\n").write(mut)
+                with io.open(tmp / prose_rel, "w", encoding="utf-8",
+                        newline="\n") as fh:
+                    fh.write(mut)
                 probs17 = scan(tmp)
                 # The claim must be READ, not merely planted: a mutation the parser
                 # never sees is a case that cannot fail, which reads exactly like a
@@ -2964,9 +2980,9 @@ def _self_test_cases() -> int:
         with tempfile.TemporaryDirectory() as td:
             tmp = Path(td)
             make_fixture(src, tmp)
-            io.open(tmp / probe_rel, "w", encoding="utf-8", newline="\n").write(
-                "# probe\n\n" + retirement + "\n"
-                "This gate mirrors .github/workflows/attic/ci.yml.bak\n")
+            with io.open(tmp / probe_rel, "w", encoding="utf-8", newline="\n") as fh:
+                fh.write("# probe\n\n" + retirement + "\n"
+                         "This gate mirrors .github/workflows/attic/ci.yml.bak\n")
             probs18 = scan(tmp)
             rec = [p for p in probs18
                    if probe_rel in p and "attic/ci.yml.bak" in p]
@@ -3136,9 +3152,6 @@ def shell_ladder() -> int:
 
 def _shell_ladder_body() -> int:
     """r299: main()'s shell -- argv= and root= graded against throwaway fixture repos."""
-    import contextlib
-    import io as _io
-
     def _shell(setup_fn=None, argv=None):
         td = tempfile.mkdtemp(dir=fixture_root())
         try:
@@ -3146,7 +3159,7 @@ def _shell_ladder_body() -> int:
             make_fixture(DEFAULT_ROOT, tmp)
             if setup_fn is not None:
                 setup_fn(tmp)
-            buf_out, buf_err = _io.StringIO(), _io.StringIO()
+            buf_out, buf_err = io.StringIO(), io.StringIO()
             with contextlib.redirect_stdout(buf_out), contextlib.redirect_stderr(buf_err):
                 try:
                     rc = main(argv=[] if argv is None else argv, root=tmp)
@@ -3224,7 +3237,7 @@ def _shell_ladder_body() -> int:
     ))
 
     # 6. Nested --self-test passes rc 0 through argv under re-entry guard.
-    buf_out6, buf_err6 = _io.StringIO(), _io.StringIO()
+    buf_out6, buf_err6 = io.StringIO(), io.StringIO()
     with contextlib.redirect_stdout(buf_out6), contextlib.redirect_stderr(buf_err6):
         try:
             rc6 = main(argv=["--self-test"])

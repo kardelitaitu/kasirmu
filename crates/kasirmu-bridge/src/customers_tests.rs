@@ -345,7 +345,7 @@ fn customer_dto_debug() {
         name: "Alice".into(),
         email: Some("alice@test.com".into()),
         phone: None,
-        notes: String::new(),
+        notes: String::default(),
         created_at: "2025-01-01".into(),
         updated_at: "2025-01-01".into(),
     };
@@ -736,7 +736,7 @@ async fn get_customer_scoped_denies_user_without_view_permission() {
 
 // ── validate_customer_fields: the refusals the commands rely on ──────
 
-/// WHY THESE EXIST. `validate_customer_fields` (`customers.rs:233`) guards FOUR call
+/// WHY THESE EXIST. `validate_customer_fields` (`customers.rs:240`) guards FOUR call
 /// sites -- `create_customer`, `update_customer`, `create_customer_scoped` and
 /// `update_customer_scoped` -- and had no direct test: `customers_tests.rs` covered the
 /// args structs' serde and Debug shapes instead. MEASURED: replacing the whole body with
@@ -843,7 +843,7 @@ async fn slice6_create_customer_scoped_refuses_blank_and_malformed_fields() {
     a.email = Some("not-an-email".into());
     cases.push(("malformed email", a));
     let mut a = create_args("Grace");
-    a.email = Some(String::new());
+    a.email = Some(String::default());
     cases.push(("blank email", a));
     let mut a = create_args("Grace");
     a.phone = Some("not a phone".into());

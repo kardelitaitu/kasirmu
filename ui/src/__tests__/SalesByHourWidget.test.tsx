@@ -11,9 +11,7 @@ import { registerSalesWidgets } from '@/features/sales/widgets';
 const mockExportSalesByHour = vi.fn();
 
 vi.mock('@/api/sales', () => ({
-  exportDailySummary: vi.fn(),
   exportDailySummaryScoped: vi.fn(),
-  exportSalesByHour: (...args: unknown[]) => mockExportSalesByHour(...args),
   exportSalesByHourScoped: (...args: unknown[]) => mockExportSalesByHour(...args),
 }));
 

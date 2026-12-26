@@ -358,9 +358,9 @@ fn delete_customer_with_sales_erases_in_place_and_preserves_the_ledger() {
     let listed = store(&conn).list_customers().unwrap();
     assert!(listed.iter().all(|c| c.id != "cust-1"));
     let (found, _) = store(&conn).search_customers("Alice", 10, 0).unwrap();
-    assert!(found.is_empty());
+    assert_eq!(found, Vec::new());
     let (found, _) = store(&conn).search_customers("Erased", 10, 0).unwrap();
-    assert!(found.is_empty());
+    assert_eq!(found, Vec::new());
 
     // Idempotent: deleting again is a no-op success, not an error.
     let again = store(&conn).delete_customer("cust-1").unwrap();

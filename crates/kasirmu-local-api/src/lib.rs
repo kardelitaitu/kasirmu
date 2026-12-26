@@ -498,9 +498,9 @@ pub fn resolve_port(conn: &Connection) -> Result<u16, String> {
 /// two-UUIDv7 construction whose 48-bit timestamps shave no entropy
 /// but add structure for no benefit).
 fn new_secret() -> String {
-    use rand::RngCore;
+    use rand::Rng;
     let mut bytes = [0u8; 32];
-    rand::rngs::OsRng.fill_bytes(&mut bytes);
+    rand::rng().fill_bytes(&mut bytes);
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 

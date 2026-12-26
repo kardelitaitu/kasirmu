@@ -7,6 +7,10 @@
 use super::*;
 use serial_test::serial;
 
+/// Env var name as a const: DeepSource RS-W1015 flags string literals
+/// passed directly to `env` functions.
+const OZ_API_PORT_ENV: &str = "OZ_API_PORT";
+
 #[test]
 fn env_bool_true_values() {
     // Can't set env in unit tests without serial_test, so test the
@@ -35,7 +39,7 @@ fn matches_bool_str(s: &str) -> bool {
 #[test]
 fn default_port_is_3099() {
     // from_env reads the real env, but we can verify the default.
-    let port: u16 = std::env::var("OZ_API_PORT")
+    let port: u16 = std::env::var(OZ_API_PORT_ENV)
         .ok()
         .and_then(|p| p.parse().ok())
         .unwrap_or(3099);
@@ -296,7 +300,7 @@ fn db_pool_size_respects_custom_value() {
 #[test]
 fn blank_qris_acquirer_is_not_an_acquirer() {
     assert_eq!(parse_qris_acquirer(None), None);
-    assert_eq!(parse_qris_acquirer(Some(String::new())), None);
+    assert_eq!(parse_qris_acquirer(Some(String::default())), None);
     assert_eq!(parse_qris_acquirer(Some("   ".into())), None);
 }
 
@@ -508,7 +512,7 @@ fn sync_min_app_version_garbage_refuses_startup() {
 fn stripe_pro_price_ids_parse_comma_list_blank_is_empty() {
     // Empty is the fail-closed default: no price may grant Pro.
     assert!(parse_price_id_list(None).is_empty());
-    assert!(parse_price_id_list(Some(String::new())).is_empty());
+    assert!(parse_price_id_list(Some(String::default())).is_empty());
     assert!(parse_price_id_list(Some("  , ,".into())).is_empty());
     assert_eq!(
         parse_price_id_list(Some(" price_a ,price_b ".into())),

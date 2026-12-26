@@ -448,7 +448,7 @@ async fn staff_login_records_a_failure_event_with_its_classifier() {
 
     let rows = audit_rows(&app).await;
     assert_eq!(rows.len(), 1);
-    let (_, action, outcome, _, details) = &rows[0];
+    let (_, action, outcome, .., details) = &rows[0];
     assert_eq!(action, "login.failed");
     assert_eq!(outcome, "failure");
     assert!(
@@ -1232,7 +1232,7 @@ fn create_session_args_require_the_ui_wire_picker_ticket() {
 /// The `debug_upgrade` flag is a PER-CLIENT policy, and the two shells answer it
 /// differently on purpose.
 ///
-/// `crates/kasirmu-core/src/db/audit_security.rs:369-373` says so in the shared store's own doc
+/// `crates/kasirmu-core/src/db/audit_security.rs:59-63` says so in the shared store's own doc
 /// ("desktop's dev Free->Premium promotion records in a debug build ... and tablet passes
 /// `false` so it never mirrors the desktop divergence"). The values are therefore not drift
 /// to be fixed -- which matters because everything else in this shell is being consolidated,

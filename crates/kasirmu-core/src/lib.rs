@@ -105,7 +105,7 @@ pub use kasirmu_license::attestation;
 /// Desktop device-link client (ADR #54 §2.5): PKCE plus the two link calls.
 pub mod desktop_link;
 
-pub mod audit;
+pub use foundation::audit;
 /// Authentication and session management.
 pub mod auth;
 /// Feature-availability verdicts — *why* a feature is unavailable.
@@ -374,7 +374,7 @@ pub mod terminal;
 pub mod terminal_override;
 /// Terminal profile configuration.
 pub mod terminal_profile;
-pub mod timezone;
+pub use foundation::timezone;
 /// Semantic validation for the topology graph (ADR #34 contract gates).
 ///
 /// Lives in `foundation` since 2026-12-25 (core-ceiling policy E extraction);

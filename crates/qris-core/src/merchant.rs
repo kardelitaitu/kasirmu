@@ -36,9 +36,9 @@ impl MerchantAccountInfo {
     /// Parse the nested TLV value of a Merchant Account Info slot.
     pub(crate) fn from_nested(tag: u8, value: &str) -> Result<Self, QrisError> {
         let sub_tlvs = tlv::parse_nested(value)?;
-        let mut guid = String::new();
+        let mut guid = String::default();
         let mut merchant_pan = None;
-        let mut nmid = String::new();
+        let mut nmid = String::default();
         let mut criteria = None;
         let mut extra = Vec::new();
         let mut seen_known: Vec<u8> = Vec::new();
@@ -231,7 +231,7 @@ impl AdditionalData {
             fields.push((*t, v.clone()));
         }
 
-        let mut out = String::new();
+        let mut out = String::default();
         for (t, v) in &fields {
             out.push_str(&tlv::encode_field(*t, v)?);
         }

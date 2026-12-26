@@ -37,7 +37,7 @@ async fn sync_run_scoped_pushes_critical_before_an_earlier_low_item() {
     let server_url = format!("http://{}", listener.local_addr().unwrap());
     let server = tokio::spawn(async move {
         let Ok((mut socket, _)) = listener.accept().await else {
-            return String::new();
+            return String::default();
         };
         let mut buffer = vec![0_u8; 64 * 1024];
         let read = socket.read(&mut buffer).await.unwrap_or(0);
@@ -212,8 +212,8 @@ fn sync_settings_serialize() {
     };
     let json = serde_json::to_value(&s).unwrap();
     assert_eq!(json["serverUrl"], "https://sync.example.com");
-    assert_eq!(json["hasApiKey"], true);
-    assert_eq!(json["enabled"], true);
+    assert_eq!(json["hasApiKey"].as_bool(), Some(true));
+    assert_eq!(json["enabled"].as_bool(), Some(true));
     // The resolved origin is diagnostics, not a setting: it must reach the UI under
     // its camelCase keys or the settings surface cannot show which tier won.
     assert_eq!(json["resolvedOrigin"], "https://license.kasir.mu");
@@ -231,8 +231,8 @@ fn sync_settings_no_url_disabled() {
     };
     let json = serde_json::to_value(&s).unwrap();
     assert!(json["serverUrl"].is_null());
-    assert_eq!(json["hasApiKey"], false);
-    assert_eq!(json["enabled"], false);
+    assert_eq!(json["hasApiKey"].as_bool(), Some(false));
+    assert_eq!(json["enabled"].as_bool(), Some(false));
 }
 // ── The probe fallback is a two-profile pair, not one debug-only test ──
 //
@@ -259,7 +259,7 @@ fn sync_probe_falls_back_to_cloud_url_when_unconfigured() {
     let resolved = resolve_sync_probe_url(None, None, true);
     assert_eq!(resolved.as_deref(), Some("https://license.kasir.mu"));
     assert_eq!(
-        resolve_sync_probe_url(None, Some(String::new()), true).as_deref(),
+        resolve_sync_probe_url(None, Some(String::default()), true).as_deref(),
         Some("https://license.kasir.mu")
     );
     // Explicit allow_local_fallback = false still returns None (production).
@@ -282,7 +282,7 @@ fn sync_probe_does_not_fall_back_to_cloud_url_in_release() {
         "release must not probe a URL the operator did not configure"
     );
     assert_eq!(
-        resolve_sync_probe_url(None, Some(String::new()), true),
+        resolve_sync_probe_url(None, Some(String::default()), true),
         None,
         "an empty saved URL is unconfigured, not a fallback trigger"
     );
@@ -542,13 +542,13 @@ fn pg_sync_settings_dto_serialize_camel_case() {
         require_tls: true,
     };
     let json = serde_json::to_value(&dto).unwrap();
-    assert_eq!(json["enabled"], true);
+    assert_eq!(json["enabled"].as_bool(), Some(true));
     assert_eq!(json["host"], "db.example.com");
     assert_eq!(json["port"], "5432");
     assert_eq!(json["dbname"], "oz_sync");
     assert_eq!(json["user"], "sync_user");
-    assert_eq!(json["hasPassword"], true);
-    assert_eq!(json["requireTls"], true);
+    assert_eq!(json["hasPassword"].as_bool(), Some(true));
+    assert_eq!(json["requireTls"].as_bool(), Some(true));
 }
 
 #[test]
@@ -1383,7 +1383,7 @@ async fn slice11_sync_scoped_doors_refuse_invalid_session() {
             SyncPullArgs {
                 confirm_destructive: true
             },
-            Path::new("/tmp/slice11-main.db"),
+            Path::new("/fixtures/slice11-main.db"),
         )
         .await,
         Err(BridgeError::InvalidSession)
@@ -1443,7 +1443,7 @@ async fn slice11_sync_manage_gate_is_exact_and_unconfigured_doors_answer() {
         SyncPullArgs {
             confirm_destructive: true,
         },
-        Path::new("/tmp/slice11-main.db"),
+        Path::new("/fixtures/slice11-main.db"),
     )
     .await
     .unwrap();
@@ -1559,7 +1559,7 @@ async fn slice11_sync_manage_gate_is_exact_and_unconfigured_doors_answer() {
             SyncPullArgs {
                 confirm_destructive: true
             },
-            Path::new("/tmp/slice11-main.db"),
+            Path::new("/fixtures/slice11-main.db"),
         )
         .await,
         Err(BridgeError::PermissionDenied(_))
@@ -1737,7 +1737,7 @@ async fn slice11_sync_pull_consent_gate_order() {
         SyncPullArgs {
             confirm_destructive: false,
         },
-        Path::new("/tmp/slice11-main.db"),
+        Path::new("/fixtures/slice11-main.db"),
     )
     .await
     .expect_err("pull without consent must refuse");
@@ -1754,7 +1754,7 @@ async fn slice11_sync_pull_consent_gate_order() {
             SyncPullArgs {
                 confirm_destructive: false
             },
-            Path::new("/tmp/slice11-main.db"),
+            Path::new("/fixtures/slice11-main.db"),
         )
         .await,
         Err(BridgeError::PermissionDenied(_))
@@ -1974,7 +1974,7 @@ fn slice11_sync_probe_and_target_validation_edges() {
         Some("https://saved.example.com")
     );
     assert_eq!(
-        resolve_sync_probe_url(Some(String::new()), Some("  ".into()), false),
+        resolve_sync_probe_url(Some(String::default()), Some("  ".into()), false),
         None
     );
 
@@ -2826,11 +2826,11 @@ fn s17_empty_settings_read_as_unconfigured_and_pg_port_zero_refused() {
         &conn,
         &UpdatePgSyncSettingsArgs {
             enabled: false,
-            host: Some(String::new()),
-            port: Some(String::new()),
-            dbname: Some(String::new()),
-            user: Some(String::new()),
-            password: Some(String::new()),
+            host: Some(String::default()),
+            port: Some(String::default()),
+            dbname: Some(String::default()),
+            user: Some(String::default()),
+            password: Some(String::default()),
             require_tls: Some(false),
         },
     )

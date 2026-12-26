@@ -41,6 +41,7 @@ vi.mock('@/hooks/useVersionStatus', () => ({
   useVersionStatus: () => ({ currentVersion: '0.0.40' }),
 }));
 
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function makeActions(overrides: Partial<RestaurantSidebarActions> = {}): RestaurantSidebarActions {
   return {
     shiftLoading: false,
@@ -67,18 +68,19 @@ function makeActions(overrides: Partial<RestaurantSidebarActions> = {}): Restaur
 interface HarnessProps {
   open?: boolean;
   cartActions?: RestaurantSidebarActions;
-  onRequestExit?: (() => void) | undefined;
+  onRequestExit?: (() => void) | undefined; // skipcq: JS-T1001 -- exactOptionalPropertyTypes: callers pass explicit undefined
   isManager?: boolean;
   onOpenChange?: (open: boolean) => void;
-  triggerRef?: React.RefObject<HTMLButtonElement>;
+  triggerRef?: React.RefObject<HTMLButtonElement | null>;
 }
 
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function Harness({ open = true, cartActions, onRequestExit, isManager, onOpenChange, triggerRef }: HarnessProps) {
   const ref = createRef<HTMLDivElement>();
   return (
     <RestaurantSidebar
       open={open}
-      onOpenChange={onOpenChange ?? (() => {})}
+      onOpenChange={onOpenChange ?? (() => undefined)}
       sidebarRef={ref}
       cartActions={cartActions}
       onRequestExit={onRequestExit}
@@ -454,7 +456,7 @@ describe('RestaurantSidebar — exit animation & focus lifecycle', () => {
     const triggerEl = document.createElement('button');
     triggerEl.id = 'side-trigger';
     document.body.appendChild(triggerEl);
-    const triggerRef = { current: triggerEl } as unknown as React.RefObject<HTMLButtonElement>;
+    const triggerRef = { current: triggerEl } as unknown as React.RefObject<HTMLButtonElement | null>;
     triggerEl.focus();
     const onOpenChange = vi.fn();
 

@@ -378,9 +378,7 @@ pub fn canonical_topology_revision_payload(
 ) -> String {
     use sha2::{Digest, Sha256};
     let envelope_hash = hex::encode(Sha256::digest(envelope.as_bytes()));
-    let base_str = base_revision
-        .map(|b| b.to_string())
-        .unwrap_or_else(|| "none".to_string());
+    let base_str = base_revision.map_or_else(|| "none".to_string(), |b| b.to_string());
     format!("{tenant_id}:{org_id}:{branch_id}:{revision}:{base_str}:{envelope_hash}")
 }
 
@@ -392,8 +390,8 @@ pub fn sign_topology_revision_payload(key: &[u8], canonical_payload: &str) -> St
     // maximum for the key, and the hmac crate's `new_from_slice` returns Err only for
     // algorithms with a fixed-size key (e.g. SipHash). The error message is the
     // invariant stated in the one place a maintainer would look.
-    let mut mac =
-        <Hmac<Sha256> as Mac>::new_from_slice(key).expect("HMAC-SHA256 accepts any key length");
+    let mut mac = <Hmac<Sha256> as hmac::KeyInit>::new_from_slice(key)
+        .expect("HMAC-SHA256 accepts any key length");
     mac.update(canonical_payload.as_bytes());
     hex::encode(mac.finalize().into_bytes())
 }
@@ -409,7 +407,7 @@ pub fn verify_topology_revision_signature(
     let Ok(sig_bytes) = hex::decode(hex_signature) else {
         return false;
     };
-    let Ok(mut mac) = <Hmac<Sha256> as Mac>::new_from_slice(key) else {
+    let Ok(mut mac) = <Hmac<Sha256> as hmac::KeyInit>::new_from_slice(key) else {
         return false;
     };
     mac.update(canonical_payload.as_bytes());
@@ -896,8 +894,8 @@ pub fn insert_topology_revision_scoped(
             ctx.workspace_archives as i64,
             graph.node_count as i64,
             graph.wire_count as i64,
-            // The CONTRACT axis, not the envelope axis — model.rs:273-285 is
-            // explicit that the two must never be conflated, and ADR #46 §7's
+            // The CONTRACT axis, not the envelope axis — foundation/src/topology_model.rs:273-285
+            // is explicit that the two must never be conflated, and ADR #46 §7's
             // "can this still be restored?" question is answered by this one.
             kasirmu_core::topology::TOPOLOGY_CONTRACT_SCHEMA_VERSION as i64,
             published_at,

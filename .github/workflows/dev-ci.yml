@@ -322,7 +322,7 @@ jobs:
       # prebuild has no coverage mode to swap in CI-only, and skipping
       # prebuild would drop its other gates. Failing floors fail the job.
       # Gate: scripts/gates.json -> "website-admin-types". The admin
-      # panel scripts are served as-is outside astro check; checkJs
+      # panel scripts are served as-is outside the main tsc check; checkJs
       # (tsconfig.admin.json) is their only type gate.
       - name: Website admin type check
         run: cd website && npm run check:admin
@@ -420,7 +420,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       # `.cargo/config.toml` sets rustc-wrapper = "sccache" for the whole
@@ -487,7 +487,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       # `.cargo/config.toml` sets rustc-wrapper = "sccache"; without it the
@@ -789,7 +789,7 @@ jobs:
       # left implicit it warns "no tool specified", installs nothing, and the
       # next step dies with "error: no such command: `llvm-cov`".
       - name: Install cargo-llvm-cov
-        uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # cargo-llvm-cov
+        uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # cargo-llvm-cov
         with:
           tool: cargo-llvm-cov
       # nextest, because the plain runner was racing the PG tests. `cargo llvm-cov`
@@ -805,7 +805,7 @@ jobs:
       # PG test instead. `cargo llvm-cov nextest` internally calls `cargo nextest run`,
       # so the group serialization applies and the flake receipt keeps working.
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2
+        uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2
         with:
           tool: cargo-nextest
       # Postgres is declared as a service above because kasirmu-cloud and
@@ -920,7 +920,7 @@ jobs:
           mkdir -p ui/dist ui/dist-mobile ui/dist-desktop
           touch ui/dist/index.html ui/dist-mobile/index.html ui/dist-desktop/index.html
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2
+        uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2
         with:
           tool: cargo-nextest
       - name: Run Nextest
@@ -1013,7 +1013,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: mozilla/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
@@ -1088,7 +1088,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libudev-dev pkg-config
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2
+        uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2
         with:
           tool: cargo-nextest
       - name: Run bridge tests in the release profile
@@ -1867,20 +1867,20 @@ jobs:
       # against scripts/raw-key-assertions-baseline.json. Gates.json: raw-key-assertions.
       - name: Raw-key assertion scan
         run: python3 scripts/checks/check-raw-key-assertions.py
-      # The COR-7 per-attempt idempotency rules exist TWICE -- the implementation
-      # in kasirmu-bridge and a fork in the tablet shell -- and the fork drifted
-      # into a security defect: only the bridge refused a colon in the attempt id,
-      # which is what stops a crafted id forging another attempt's re-key LOOKUP
-      # key (fixed 1596631d2). A rule added to one fork without a cross-shell pin
-      # drifts silently; this pins the control set on both sides.
+      # The COR-7 per-attempt idempotency rules once existed TWICE -- bridge
+      # implementation and a tablet fork -- and the fork drifted into a security
+      # defect: only the bridge refused a colon in the attempt id, which stops a
+      # crafted id forging another attempt's re-key LOOKUP key (1596631d2). The
+      # fork is deleted; tablet POS shims delegate both checkout doors to the
+      # bridge. This pins that state so the fork cannot regrow silently.
       - name: Replay fork control set
         run: python3 scripts/checks/check-replay-fork.py
       # Its own cases, beside the gate it proves, per the convention at "Docs dead
       # references self-test". `check-replay-fork.py` has NO `--self-test` flag -- its
-      # 12 cases live in `scripts/tests/test-replay-fork.py`, which scripts/check.sh runs and
-      # CI did not. That mattered here more than usual: those cases are what prove the
-      # CONTROLS markers key on the DEFINITION (`fn NAME(`) rather than the bare name,
-      # so a renamed control cannot survive as a substring inside its own new name.
+      # 20 cases live in `scripts/tests/test-replay-fork.py`, which scripts/check.sh runs and
+      # CI did not. That mattered here more than usual: those cases prove the
+      # markers key on definition/call sites, not bare names, so a renamed
+      # control or delegation cannot survive as a substring in its new name.
       # A bare run of the gate cannot see that distinction at all -- it prints the same
       # clean line either way.
       - name: Replay fork self-test
@@ -2676,7 +2676,14 @@ jobs:
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
-      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2
+      # `.cargo/config.toml` sets rustc-wrapper = "sccache" for the whole
+      # workspace, so cargo deny's `cargo metadata` dies without the wrapper
+      # on PATH ("could not execute process `sccache ...`", measured on this
+      # job's first run with the Trivy steps restored: cargo-deny failed,
+      # every later scan step skipped, and the if: always() SARIF upload
+      # then failed on the missing reports).
+      - uses: mozilla/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+      - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2
         with:
           tool: cargo-deny
       - name: cargo-deny check (blocking)
@@ -2690,6 +2697,12 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '26'
+      # Same Python floor as static-gates: the audit-allowlist checker is a
+      # gate script (>= 3.12), and this job ran it on the runner image's
+      # unpinned python3.
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
       - name: Audit allowlist self-test
         run: python3 scripts/security/check-audit-allowlist.py --self-test
       - name: npm audit website + ui (blocking)

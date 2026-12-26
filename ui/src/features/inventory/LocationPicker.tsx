@@ -31,6 +31,7 @@ const LOCATION_TYPE_KEYS: Record<InventoryLocation['type'], string> = {
   virtual: 'loc-type-virtual',
 };
 
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function locationTypeLabel(l10n: ReturnType<typeof useLocalization>['l10n'], type: string): string {
   const key = LOCATION_TYPE_KEYS[type as InventoryLocation['type']] ?? 'loc-type-unknown';
   return requiredLocalized(l10n, key);
@@ -428,18 +429,18 @@ const LocationPicker = memo(function LocationPicker({
                     className={`location-picker-option ${loc.id === value ? 'location-picker-option--active' : ''} ${activeIndex === idx ? 'location-picker-option--highlighted' : ''}`}
                     onClick={() => handleSelect(loc)}
                   >
-                    <span className="location-picker-option-name">{loc.name}</span>
+                    <span className="location-picker-option-name">{loc.name}</span>{' '}
                     <span className="location-picker-option-meta">
                       {locationTypeLabel(l10n, loc.type)}
-                      {loc.is_primary && (
-                        <span className="location-picker-badge location-picker-badge--primary">
+                      {loc.is_primary && (<>
+                        {' '}<span className="location-picker-badge location-picker-badge--primary">
                           {requiredLocalized(l10n, 'loc-picker-badge-primary')}
-                        </span>
+                        </span></>
                       )}
-                      {loc.allow_negative_stock && (
-                        <span className="location-picker-badge location-picker-badge--neg">
+                      {loc.allow_negative_stock && (<>
+                        {' '}<span className="location-picker-badge location-picker-badge--neg">
                           {requiredLocalized(l10n, 'loc-picker-badge-neg-stock')}
-                        </span>
+                        </span></>
                       )}
                     </span>
                   </button>

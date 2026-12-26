@@ -10,6 +10,10 @@ use std::time::Instant;
 use tokio::sync::Mutex;
 use tower::ServiceExt;
 
+/// Env var name as a const: DeepSource RS-W1015 flags string literals
+/// passed directly to `env` functions.
+const OZ_TEST_PG_URL_ENV: &str = "OZ_TEST_PG_URL";
+
 fn fresh_db() -> rusqlite::Connection {
     kasirmu_core::migrations::fresh_db()
 }
@@ -128,7 +132,7 @@ fn square_signature(payload: &[u8], url: &str, secret: &str) -> String {
     mac.update(url.as_bytes());
     mac.update(payload);
     let bytes = mac.finalize().into_bytes();
-    let mut out = String::new();
+    let mut out = String::default();
     for chunk in bytes.chunks(3) {
         let b = [
             chunk[0],
@@ -657,7 +661,7 @@ async fn post_stripe_subscription(
     let status = resp.status();
     let body_bytes = resp.into_body().collect().await.unwrap().to_bytes();
     let json: serde_json::Value =
-        serde_json::from_slice(&body_bytes).unwrap_or(serde_json::json!({}));
+        serde_json::from_slice(&body_bytes).unwrap_or_else(|_| serde_json::json!({}));
     (status, json)
 }
 
@@ -1094,7 +1098,7 @@ async fn square_non_completed_or_mismatched_payment_never_finalizes() {
 #[cfg_attr(not(feature = "pg-tests"), ignore)]
 #[tokio::test]
 async fn pg_integration_webhooks_read_write_postgres() {
-    let url = std::env::var("OZ_TEST_PG_URL")
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
     let pool = match crate::db::DbPool::connect_postgres(&url, false, 20, true).await {
         Ok(crate::db::DbPool::Postgres(pool)) => pool,
@@ -1177,7 +1181,7 @@ async fn pg_integration_webhooks_read_write_postgres() {
             .await
             .unwrap();
     }
-    let (found, found_tenant, _, _) = lookup_sale_by_gateway_reference(&state, &gateway_ref)
+    let (found, found_tenant, ..) = lookup_sale_by_gateway_reference(&state, &gateway_ref)
         .await
         .expect("sale must resolve via gateway reference");
     assert_eq!(found, sale_id);
@@ -1314,7 +1318,7 @@ async fn pg_integration_webhooks_read_write_postgres() {
 #[tokio::test]
 #[serial(pg_rls_cutover)]
 async fn pg_integration_webhooks_restricted_role_after_cutover() {
-    let url = std::env::var("OZ_TEST_PG_URL")
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
     // Admin connection is raw (apply_schema = false): it only sweeps
     // stale databases/roles and creates the throwaway DB, so it must not
@@ -1609,11 +1613,11 @@ async fn pg_integration_webhooks_restricted_role_after_cutover() {
 
     // ── Cleanup: drop every handle, then the throwaway database, and
     //    restore the shared cluster's role state ──
-    drop(state);
-    drop(app_pool);
-    drop(owner);
-    drop(schema_pool);
-    drop(pool);
+    drop(state); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    drop(app_pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    drop(owner); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    drop(schema_pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     admin
         .batch_execute(&format!("DROP DATABASE IF EXISTS {db_name} WITH (FORCE);"))
         .await
@@ -1919,7 +1923,7 @@ fn midtrans_gross_parse_policy() {
 /// **The existing `midtrans_gross_parse_policy` covers the happy shapes and the
 /// obvious rejections.** This pins the edges, because the parser's job is to feed
 /// an amount COMPARISON: `gross_to_minor(signed) == entry.amount_minor` decides
-/// whether a settlement is trusted (`webhooks/midtrans.rs:197-201`). A parser that
+/// whether a settlement is trusted (`webhooks/midtrans.rs:339-345`). A parser that
 /// accepted something it should not could make a mismatched settlement look equal.
 ///
 /// Two of these would be exploitable if they returned `Some`:
@@ -2120,7 +2124,7 @@ fn stripe_signature_refuses_every_malformed_shape() {
         .unwrap()
         .as_secs();
     for header in [
-        String::new(),
+        String::default(),
         "v1=abcd".into(),                    // no timestamp
         format!("t={now}"),                  // no signature
         "t=notanumber,v1=abcd".into(),       // unparseable timestamp

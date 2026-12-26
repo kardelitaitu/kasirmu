@@ -76,3 +76,7 @@ impl<'a, K: Keyring> std::fmt::Debug for CredentialGuard<'a, K> {
             .finish()
     }
 }
+
+#[cfg(test)]
+#[path = "test_helpers_tests.rs"]
+mod tests;

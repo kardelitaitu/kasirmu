@@ -72,8 +72,8 @@ fn slice6_to_money_refuses_blank_and_malformed_currency_codes() {
         .to_money()
         .expect_err("malformed currency must be refused");
         assert!(
-            matches!(&err, BridgeError::Invalid(msg) if msg.contains("invalid currency code")),
-            "{code:?} must refuse as Invalid, got {err:?}"
+            err.field == "currency" && err.message.contains("invalid currency code"),
+            "{code:?} must refuse as a currency validation error, got {err:?}"
         );
     }
     // Lowercase normalises rather than refusing.
