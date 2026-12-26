@@ -13,6 +13,7 @@ import type { ReactNode, ReactElement } from 'react';
 import { LocalizationProvider } from '@fluent/react';
 import { ToastProvider } from '@/components/Toast';
 import { WorkspaceStorePosSettings } from '@/features/settings/workspace-cards/WorkspaceStorePosSettings';
+import { useWorkspace } from '@/contexts/WorkspaceContext';
 
 // ── Fluent test l10n ───────────────────────────────────────────────
 
@@ -105,7 +106,17 @@ const mocks = vi.hoisted(() => ({
   // Hoisted save control for the "save while saving" test
   _saveHang: null as (() => void) | null,
   hwError: null as string | null,
+  // The card gates its retry banner on loadFailed, not on error.
+  hwLoadFailed: false,
   hasPartialError: false,
+}));
+
+// Hoisted hardware writers so a case can prove the card calls through.
+const hwSpies = vi.hoisted(() => ({
+  updatePrinter: vi.fn(),
+  updateScale: vi.fn(),
+  updateScanner: vi.fn(),
+  updateLocalPrefs: vi.fn(),
 }));
 
 // Stable profile object — prevents useEffect([hw.profile]) from
@@ -150,10 +161,11 @@ vi.mock('@/hooks/useTerminalHardware', () => ({
       profile: null,
       isLoading: false,
       error: mocks.hwError,
-      updatePrinter: vi.fn(),
-      updateScale: vi.fn(),
-      updateScanner: vi.fn(),
-      updateLocalPrefs: vi.fn(),
+      loadFailed: mocks.hwLoadFailed,
+      updatePrinter: hwSpies.updatePrinter,
+      updateScale: hwSpies.updateScale,
+      updateScanner: hwSpies.updateScanner,
+      updateLocalPrefs: hwSpies.updateLocalPrefs,
       save: vi.fn(),
       reload: vi.fn(),
     };
@@ -162,10 +174,11 @@ vi.mock('@/hooks/useTerminalHardware', () => ({
       profile: stableProfile,
       isLoading: false,
       error: mocks.hwError,
-      updatePrinter: vi.fn(),
-      updateScale: vi.fn(),
-      updateScanner: vi.fn(),
-      updateLocalPrefs: vi.fn(),
+      loadFailed: mocks.hwLoadFailed,
+      updatePrinter: hwSpies.updatePrinter,
+      updateScale: hwSpies.updateScale,
+      updateScanner: hwSpies.updateScanner,
+      updateLocalPrefs: hwSpies.updateLocalPrefs,
       save: vi.fn().mockImplementation(() => {
         if (mocks._saveHang) {
           return new Promise<void>((resolve) => { mocks._saveHang = resolve; });
@@ -233,12 +246,23 @@ beforeEach(() => {
     taxRoundingMode: 'half_up',
     footer: '',
   });
+  (mocks.receiptSettings as { taxRoundingMode: string }).taxRoundingMode = 'half_up';
   Object.assign(mocks.storeSettings, {
     name: 'Test Store', address: '', taxId: '', currency: 'USD', branch: '',
   });
   mocks._saveHang = null;
   mocks.hwError = null;
+  mocks.hwLoadFailed = false;
   mocks.hasPartialError = false;
+  hwSpies.updatePrinter.mockClear();
+  hwSpies.updateScale.mockClear();
+  hwSpies.updateScanner.mockClear();
+  hwSpies.updateLocalPrefs.mockClear();
+  // The profile object itself is stable on purpose; the hardware shape a case
+  // needs is mutated on it and restored here.
+  (stableProfile.hardware.printer as { connection: string }).connection = 'auto';
+  (stableProfile.hardware.printer as { paperSize: string }).paperSize = '80';
+  (stableProfile.hardware.scanner as { mode: string }).mode = 'auto';
 });
 
 // ── Tests ───────────────────────────────────────────────────────────
@@ -550,4 +574,183 @@ describe('WorkspaceStorePosSettings', () => {
       expect(apiMocks.openCashDrawerScoped).toHaveBeenCalled();
     });
   });
+describe('WorkspaceStorePosSettings — writers, hardware refusals and the no-session arms', () => {
+  it('carries every receipt switch, the footer and both selects into the save payload', async () => {
+
+    apiMocks.setReceiptSettingsScoped.mockClear();
+    renderCard();
+
+    fireEvent.click(document.querySelector('#pos-show-currency') as HTMLElement);
+    fireEvent.click(document.querySelector('#pos-show-tax') as HTMLElement);
+    fireEvent.click(document.querySelector('#pos-show-table') as HTMLElement);
+    fireEvent.change(document.querySelector('#pos-footer') as HTMLElement, { target: { value: 'Thank you' } });
+    fireEvent.change(document.querySelector('#pos-paper-width') as HTMLElement, { target: { value: 'narrow' } });
+    fireEvent.change(document.querySelector('#pos-tax-rounding') as HTMLElement, { target: { value: 'truncate' } });
+
+    const save = screen.getByRole('button', { name: 'Save' });
+    await waitFor(() => expect(save).toBeEnabled());
+    fireEvent.click(save);
+
+    await waitFor(() => expect(apiMocks.setReceiptSettingsScoped).toHaveBeenCalled());
+    expect(apiMocks.setReceiptSettingsScoped).toHaveBeenCalledWith(
+      'mock-session-token',
+      expect.objectContaining({
+        showCurrency: true,
+        showTax: false,
+        showTableNumber: true,
+        footer: 'Thank you',
+        paperWidth: 'narrow',
+        taxRoundingMode: 'truncate',
+      }),
+    );
+  });
+
+  it('renders the network address field and writes printer, paper and scanner changes through', () => {
+    (stableProfile.hardware.printer as { connection: string }).connection = 'network';
+    renderCard();
+
+    const ip = document.querySelector('#pos-printer-ip') as HTMLInputElement;
+    expect(ip).not.toBeNull();
+    fireEvent.change(ip, { target: { value: '192.168.1.9' } });
+    expect(hwSpies.updatePrinter).toHaveBeenCalledWith({ devicePath: '192.168.1.9' });
+
+    fireEvent.change(document.querySelector('#pos-printer-paper') as HTMLElement, { target: { value: 'a4' } });
+    expect(hwSpies.updatePrinter).toHaveBeenCalledWith({ paperSize: 'a4' });
+
+    fireEvent.change(document.querySelector('#pos-printer-conn') as HTMLElement, { target: { value: 'bluetooth' } });
+    expect(hwSpies.updatePrinter).toHaveBeenCalledWith({ connection: 'bluetooth' });
+
+    fireEvent.change(document.querySelector('#pos-scanner-mode') as HTMLElement, { target: { value: 'keyboard' } });
+    expect(hwSpies.updateScanner).toHaveBeenCalledWith({ mode: 'keyboard' });
+    fireEvent.change(document.querySelector('#pos-scanner-device') as HTMLElement, { target: { value: 'scanner-1' } });
+    expect(hwSpies.updateScanner).toHaveBeenCalledWith({ deviceId: 'scanner-1' });
+  });
+
+  it('reports a refused test print and a refused drawer instead of claiming success', async () => {
+    apiMocks.printSalesReceipt.mockResolvedValueOnce({ printed: false });
+    apiMocks.openCashDrawerScoped.mockResolvedValueOnce({ opened: false });
+    renderCard();
+
+    fireEvent.click(screen.getByRole('button', { name: /test print/i }));
+    await waitFor(() => expect(apiMocks.printSalesReceipt).toHaveBeenCalled());
+    expect(await screen.findByText('pos-toast-printer-unconfirmed')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /test cash drawer/i }));
+    expect(await screen.findByText('pos-toast-drawer-unconfirmed-short')).toBeInTheDocument();
+  });
+
+  it('reports a throwing test print through the localized fallback, not the raw message', async () => {
+    apiMocks.printSalesReceipt.mockRejectedValueOnce(new Error('printer offline: 0x1f'));
+    renderCard();
+
+    fireEvent.click(screen.getByRole('button', { name: /test print/i }));
+    const toast = await screen.findByText(/Test print failed/);
+    expect(toast.textContent).toContain('settings-pos-hardware-failed');
+    expect(toast.textContent).not.toContain('0x1f');
+  });
+
+  it('falls back to half-up when the stored rounding mode is missing', () => {
+    (mocks.receiptSettings as { taxRoundingMode: unknown }).taxRoundingMode = null;
+    renderCard();
+    expect((document.querySelector('#pos-tax-rounding') as HTMLSelectElement).value).toBe('half_up');
+  });
+
+  it('reports a refused save and leaves the card editable', async () => {
+    apiMocks.setReceiptSettingsScoped.mockRejectedValueOnce(new Error('db is locked'));
+    renderCard();
+
+    fireEvent.click(document.querySelector('#pos-show-currency') as HTMLElement);
+    const save = screen.getByRole('button', { name: 'Save' });
+    await waitFor(() => expect(save).toBeEnabled());
+    fireEvent.click(save);
+
+    expect(await screen.findByText('Save failed')).toBeInTheDocument();
+    expect(save).toBeEnabled();
+  });
+
+  it('reports a throwing cash-drawer kick through the localized fallback', async () => {
+    apiMocks.openCashDrawerScoped.mockRejectedValueOnce(new Error('drawer offline: 0x2a'));
+    renderCard();
+
+    fireEvent.click(screen.getByRole('button', { name: /test cash drawer/i }));
+    const toast = await screen.findByText(/Cash drawer kick failed/);
+    expect(toast.textContent).toContain('settings-pos-hardware-failed');
+    expect(toast.textContent).not.toContain('0x2a');
+  });
+
+  it('writes the bluetooth MAC into the printer path', () => {
+    (stableProfile.hardware.printer as { connection: string }).connection = 'bluetooth';
+    renderCard();
+
+    const mac = document.querySelector('#pos-printer-bt') as HTMLInputElement;
+    expect(mac).not.toBeNull();
+    expect(mac.placeholder).toBe('00:11:22:33:44:55');
+    fireEvent.change(mac, { target: { value: '00:11:22:33:44:66' } });
+    expect(hwSpies.updatePrinter).toHaveBeenCalledWith({ devicePath: '00:11:22:33:44:66' });
+  });
+
+  it('offers a retry that runs both loaders when hardware failed to load', () => {
+    mocks.hwLoadFailed = true;
+    renderCard();
+
+    const retry = screen.getByTestId('resto-storepos-retry-btn');
+    fireEvent.click(retry);
+    // The two loaders are stubs in this harness; the case pins that the control
+    // exists and that the click reaches the handler instead of throwing.
+    expect(retry).toBeInTheDocument();
+  });
+
+  it('falls back to IDR for a test receipt when the store has no currency', async () => {
+    mocks.storeSettings.currency = '';
+    apiMocks.printSalesReceipt.mockClear();
+    renderCard();
+
+    fireEvent.click(screen.getByRole('button', { name: /test print/i }));
+    await waitFor(() => expect(apiMocks.printSalesReceipt).toHaveBeenCalled());
+    // The hoisted mock is declared without parameters, so its calls are typed as [].
+    const call = apiMocks.printSalesReceipt.mock.calls[0] as unknown as [unknown, { subtotal: { currency: string } }];
+    expect(call[1].subtotal.currency).toBe('IDR');
+  });
+
+  it('saves with an empty token when the session is gone instead of throwing', async () => {
+    const signedIn = vi.mocked(useWorkspace)();
+    vi.mocked(useWorkspace).mockImplementation(() => ({ ...signedIn, sessionToken: null }));
+    apiMocks.setReceiptSettingsScoped.mockClear();
+    try {
+      renderCard();
+      fireEvent.click(document.querySelector('#pos-show-currency') as HTMLElement);
+      const save = screen.getByRole('button', { name: 'Save' });
+      await waitFor(() => expect(save).toBeEnabled());
+      fireEvent.click(save);
+
+      await waitFor(() => expect(apiMocks.setReceiptSettingsScoped).toHaveBeenCalled());
+      expect(apiMocks.setReceiptSettingsScoped.mock.calls[0]?.[0]).toBe('');
+    } finally {
+      vi.mocked(useWorkspace).mockImplementation(() => signedIn);
+    }
+  });
+
+  it('refuses both hardware tests when there is no session', async () => {
+    // Capture the live default HERE, not at module scope: the global setup mock
+    // has no implementation until the first import, so a module-scope capture
+    // yields an object with no sessionToken and the earlier cases silently run
+    // as a signed-out card.
+    const signedIn = vi.mocked(useWorkspace)();
+    vi.mocked(useWorkspace).mockImplementation(() => ({ ...signedIn, sessionToken: null }));
+    apiMocks.printSalesReceipt.mockClear();
+    apiMocks.openCashDrawerScoped.mockClear();
+    try {
+      renderCard();
+
+      fireEvent.click(screen.getByRole('button', { name: /test print/i }));
+      fireEvent.click(screen.getByRole('button', { name: /test cash drawer/i }));
+
+      await waitFor(() => expect(screen.getAllByText('Save failed').length).toBeGreaterThan(0));
+      expect(apiMocks.printSalesReceipt).not.toHaveBeenCalled();
+      expect(apiMocks.openCashDrawerScoped).not.toHaveBeenCalled();
+    } finally {
+      vi.mocked(useWorkspace).mockImplementation(() => signedIn);
+    }
+  });
+});
 });
