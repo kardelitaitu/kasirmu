@@ -442,3 +442,218 @@ fn slice14_validate_logo_path_error_branches() {
     .unwrap_err();
     assert!(format!("{missing}").contains("not accessible"));
 }
+
+// ── term15: pre-auth read, logo setter doors, permission refusals ───
+
+#[tokio::test]
+async fn term15_get_brand_settings_refuses_without_any_location() {
+    let tb = TestBridge::new();
+    {
+        let ctx = tb.ctx();
+        let global = ctx.lock_global().await;
+        global
+            .execute_batch(
+                "PRAGMA foreign_keys = OFF; DELETE FROM locations; PRAGMA foreign_keys = ON;",
+            )
+            .unwrap();
+    }
+    let err = get_brand_settings(&tb.ctx()).await.unwrap_err();
+    assert!(
+        matches!(&err, BridgeError::Internal(m) if m.contains("no location profile")),
+        "{err:?}"
+    );
+}
+
+#[tokio::test]
+async fn term15_get_brand_settings_falls_back_then_prefers_primary() {
+    let tb = TestBridge::new();
+    let ctx = tb.ctx();
+    {
+        let global = ctx.lock_global().await;
+        global
+            .execute_batch(
+                "PRAGMA foreign_keys = OFF; DELETE FROM locations; PRAGMA foreign_keys = ON;",
+            )
+            .unwrap();
+        global
+            .execute(
+                "INSERT INTO locations (id, name, is_primary) VALUES ('loc-fallback-15', 'Fallback', 0)",
+                [],
+            )
+            .unwrap();
+    }
+    // Brand the fallback store; with no primary the lock screen reads it.
+    {
+        let conn = tb.db_manager().open_store("loc-fallback-15").unwrap();
+        let db = conn.lock().unwrap();
+        Settings::set_brand_store_name(&db, "Fallback Store").unwrap();
+        Settings::set_brand_primary_colour(&db, "#111111").unwrap();
+    }
+    let settings = get_brand_settings(&ctx).await.unwrap();
+    assert_eq!(settings.store_name, "Fallback Store");
+    assert_eq!(settings.primary_colour, "#111111");
+    assert!(settings.logo_path.is_none());
+
+    // Once a primary exists it wins, even though the fallback came first.
+    {
+        let global = ctx.lock_global().await;
+        global
+            .execute(
+                "INSERT INTO locations (id, name, is_primary) VALUES ('loc-primary-15', 'Primary', 1)",
+                [],
+            )
+            .unwrap();
+    }
+    {
+        let conn = tb.db_manager().open_store("loc-primary-15").unwrap();
+        let db = conn.lock().unwrap();
+        Settings::set_brand_store_name(&db, "Primary Store").unwrap();
+        Settings::set_brand_primary_colour(&db, "#222222").unwrap();
+    }
+    let settings = get_brand_settings(&ctx).await.unwrap();
+    assert_eq!(settings.store_name, "Primary Store");
+    assert_eq!(settings.primary_colour, "#222222");
+}
+
+#[tokio::test]
+async fn term15_set_brand_logo_path_with_app_data_validates_then_writes() {
+    let tb = TestBridge::new();
+    let ctx = tb.ctx();
+    let app_data = kasirmu_test_support::ScratchDir::new("kasirmu-bridge-branding-term15");
+    let logo = file_in(app_data.path(), "logo.PNG");
+
+    // An app-data resolution failure refuses and writes nothing.
+    let err = set_brand_logo_path(&ctx, &logo, Some(Err("no dir".into())))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&err, BridgeError::Internal(m) if m.contains("resolving app data dir")),
+        "{err:?}"
+    );
+    {
+        let global = ctx.lock_global().await;
+        assert!(Settings::get_brand_logo_path(&global).unwrap().is_none());
+    }
+
+    // Uppercase extension is accepted (case-folded) and the canonical
+    // path is what lands in the global settings.
+    set_brand_logo_path(&ctx, &logo, Some(Ok(app_data.path().to_path_buf())))
+        .await
+        .unwrap();
+    let expected = std::fs::canonicalize(&logo).unwrap();
+    {
+        let global = ctx.lock_global().await;
+        assert_eq!(
+            Settings::get_brand_logo_path(&global).unwrap().as_deref(),
+            expected.to_str()
+        );
+    }
+
+    // A disallowed type inside app data refuses and keeps the old logo.
+    let bad = file_in(app_data.path(), "payload.exe");
+    let err = set_brand_logo_path(&ctx, &bad, Some(Ok(app_data.path().to_path_buf())))
+        .await
+        .unwrap_err();
+    assert!(matches!(err, BridgeError::Invalid(_)), "{err:?}");
+    let global = ctx.lock_global().await;
+    assert_eq!(
+        Settings::get_brand_logo_path(&global).unwrap().as_deref(),
+        expected.to_str(),
+        "a refused logo must not replace the stored one"
+    );
+}
+
+#[test]
+fn term15_validate_logo_path_remaining_branches() {
+    let app_data = kasirmu_test_support::ScratchDir::new("kasirmu-bridge-branding-term15-ext");
+    // No extension at all is refused by name.
+    let no_ext = file_in(app_data.path(), "logo");
+    let err = validate_logo_path(&Ok(app_data.path().to_path_buf()), &no_ext).unwrap_err();
+    assert!(
+        matches!(&err, BridgeError::Invalid(m) if m.contains("not allowed")),
+        "{err:?}"
+    );
+    // The file exists but the app-data dir does not: Internal, because
+    // the fault is the install's, not the caller's path.
+    let logo = file_in(app_data.path(), "logo.png");
+    let err = validate_logo_path(
+        &Ok(std::path::PathBuf::from("/nonexistent-kasirmu-appdata-15")),
+        &logo,
+    )
+    .unwrap_err();
+    assert!(
+        matches!(&err, BridgeError::Internal(m) if m.contains("app data dir not accessible")),
+        "{err:?}"
+    );
+    // Every advertised extension is accepted inside app data.
+    for ext in ALLOWED_LOGO_EXTENSIONS {
+        let path = file_in(app_data.path(), &format!("logo.{ext}"));
+        assert!(
+            validate_logo_path(&Ok(app_data.path().to_path_buf()), &path).is_ok(),
+            ".{ext} must be accepted"
+        );
+    }
+}
+
+#[tokio::test]
+async fn term15_scoped_brand_writes_refuse_read_only_token_without_writing() {
+    let tb = TestBridge::new();
+    let read = tb.token_granting(permissions::SETTINGS_READ).await;
+    let ctx = tb.ctx();
+
+    // Control: the read token reads the (empty) scoped branding.
+    let before = get_brand_settings_scoped(&ctx, &read).await.unwrap();
+    assert_eq!(before.store_name, "");
+
+    for denied in [
+        set_brand_primary_colour_scoped(&ctx, "#999999", &read).await,
+        set_brand_store_name_scoped(&ctx, "Nope", &read).await,
+        set_brand_logo_path_scoped(&ctx, "", &read, None).await,
+    ] {
+        assert!(
+            matches!(denied, Err(BridgeError::PermissionDenied(_))),
+            "settings:read must not write branding: {denied:?}"
+        );
+    }
+    let after = get_brand_settings_scoped(&ctx, &read).await.unwrap();
+    assert_eq!(after.primary_colour, before.primary_colour);
+    assert_eq!(after.store_name, before.store_name);
+    assert_eq!(after.logo_path, before.logo_path);
+}
+
+#[tokio::test]
+async fn term15_scoped_logo_clear_with_and_without_app_data() {
+    let conn = temp_conn();
+    seed_owner(&conn);
+    let tb = scoped_bridge(conn, "tok", "user-owner", "role-owner", "s1");
+    let ctx = tb.ctx();
+    let app_data = kasirmu_test_support::ScratchDir::new("kasirmu-bridge-branding-term15-clear");
+    let logo = file_in(app_data.path(), "logo.png");
+
+    set_brand_logo_path_scoped(&ctx, &logo, "tok", Some(Ok(app_data.path().to_path_buf())))
+        .await
+        .unwrap();
+    assert!(
+        get_brand_settings_scoped(&ctx, "tok")
+            .await
+            .unwrap()
+            .logo_path
+            .is_some()
+    );
+    // Clear through the validated door.
+    set_brand_logo_path_scoped(&ctx, "", "tok", Some(Ok(app_data.path().to_path_buf())))
+        .await
+        .unwrap();
+    let cleared = get_brand_settings_scoped(&ctx, "tok").await.unwrap();
+    assert!(cleared.logo_path.is_none_or(|v| v.is_empty()));
+
+    // Re-set, then clear through the no-AppHandle door (empty needs none).
+    set_brand_logo_path_scoped(&ctx, &logo, "tok", Some(Ok(app_data.path().to_path_buf())))
+        .await
+        .unwrap();
+    set_brand_logo_path_scoped(&ctx, "", "tok", None)
+        .await
+        .unwrap();
+    let cleared = get_brand_settings_scoped(&ctx, "tok").await.unwrap();
+    assert!(cleared.logo_path.is_none_or(|v| v.is_empty()));
+}

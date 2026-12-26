@@ -1195,3 +1195,245 @@ async fn slice5_delete_terminal_refuses_unknown_and_blank() {
             .is_err()
     );
 }
+
+// ── term15: identity fields, unbound binding, keyring refusals ──────
+
+struct Term15WriteFailKeyring;
+
+impl Keyring for Term15WriteFailKeyring {
+    fn get_secret(&self, _name: &str) -> Result<Option<String>, kasirmu_security::SecurityError> {
+        Ok(None)
+    }
+    fn set_secret(&self, _name: &str, _value: &str) -> Result<(), kasirmu_security::SecurityError> {
+        Err(kasirmu_security::SecurityError::KeyUnavailable(
+            "credential store read-only".into(),
+        ))
+    }
+    fn delete_secret(&self, _name: &str) -> Result<bool, kasirmu_security::SecurityError> {
+        Ok(false)
+    }
+}
+
+#[test]
+fn term15_sign_binding_refuses_unreadable_and_unwritable_keyring() {
+    // A locked credential store is an Internal refusal, never a signature
+    // minted under an ephemeral secret the verifier could not reproduce.
+    let err = sign_binding(&UnreadableKeyring, "term-1", "store-a", "ws-1").unwrap_err();
+    assert!(
+        matches!(&err, BridgeError::Internal(m) if m.contains("keyring read failed")),
+        "{err:?}"
+    );
+    let err = sign_binding(&Term15WriteFailKeyring, "term-1", "store-a", "ws-1").unwrap_err();
+    assert!(
+        matches!(&err, BridgeError::Internal(m) if m.contains("keyring write failed")),
+        "{err:?}"
+    );
+    // Verify against an unreadable store likewise refuses (not Ok(false)).
+    let err = verify_binding(&UnreadableKeyring, "term-1", "store-a", "ws-1", "00").unwrap_err();
+    assert!(matches!(err, BridgeError::Internal(_)), "{err:?}");
+}
+
+#[tokio::test]
+async fn term15_register_and_update_carry_every_identity_field() {
+    let tb = TestBridge::new();
+    let register = tb
+        .token_granting(kasirmu_core::permissions::TERMINALS_REGISTER)
+        .await;
+    let edit = tb
+        .token_granting(kasirmu_core::permissions::TERMINALS_EDIT)
+        .await;
+    let read = tb
+        .token_granting(kasirmu_core::permissions::TERMINALS_READ)
+        .await;
+    let ctx = tb.ctx();
+
+    let created = register_terminal_scoped(
+        &ctx,
+        &register,
+        RegisterTerminalArgs {
+            name: "POS-15".into(),
+            device_id: "dev-15".into(),
+            terminal_secret: Some("secret-15".into()),
+            metadata: Some("{\"lane\":15}".into()),
+        },
+    )
+    .await
+    .unwrap();
+    let dto = get_terminal_scoped(&ctx, &read, created.id.clone())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(dto.device_id, "dev-15");
+    assert_eq!(dto.metadata.as_deref(), Some("{\"lane\":15}"));
+    assert!(dto.is_active);
+
+    // Blank device_id on update refuses and writes nothing.
+    let blank = update_terminal_scoped(
+        &ctx,
+        &edit,
+        UpdateTerminalArgs {
+            id: created.id.clone(),
+            name: Some("Should Not Land".into()),
+            device_id: Some("  ".into()),
+            terminal_secret: None,
+            is_active: None,
+            metadata: None,
+        },
+    )
+    .await;
+    assert!(matches!(blank, Err(BridgeError::Invalid(_))), "{blank:?}");
+    let dto = get_terminal_scoped(&ctx, &read, created.id.clone())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(dto.name, "POS-15", "a refused update must not rename");
+    assert_eq!(dto.device_id, "dev-15");
+
+    // Full-field update lands: new device identity, deactivated, new meta.
+    update_terminal_scoped(
+        &ctx,
+        &edit,
+        UpdateTerminalArgs {
+            id: created.id.clone(),
+            name: Some("POS-15B".into()),
+            device_id: Some("dev-15b".into()),
+            terminal_secret: Some("secret-15b".into()),
+            is_active: Some(false),
+            metadata: Some("{\"lane\":16}".into()),
+        },
+    )
+    .await
+    .unwrap();
+    let dto = get_terminal_scoped(&ctx, &read, created.id.clone())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(dto.name, "POS-15B");
+    assert_eq!(dto.device_id, "dev-15b");
+    assert!(!dto.is_active);
+    assert_eq!(dto.metadata.as_deref(), Some("{\"lane\":16}"));
+    assert_eq!(list_terminals_scoped(&ctx, &read).await.unwrap().len(), 1);
+
+    // Profile with a locked screen lists and reads back verbatim.
+    set_terminal_profile_scoped(
+        &ctx,
+        &edit,
+        SetTerminalProfileArgs {
+            terminal_id: created.id.clone(),
+            profile_type: "counter_pos".into(),
+            locked_screen: Some("pos".into()),
+        },
+    )
+    .await
+    .unwrap();
+    let profiles = list_terminal_profiles_scoped(&ctx, &read).await.unwrap();
+    assert_eq!(profiles.len(), 1);
+    assert_eq!(profiles[0].terminal_id, created.id);
+    assert_eq!(profiles[0].locked_screen.as_deref(), Some("pos"));
+
+    // Override toggles off in place rather than duplicating the row.
+    set_terminal_override_scoped(&ctx, &edit, created.id.clone(), "kds".into(), true)
+        .await
+        .unwrap();
+    set_terminal_override_scoped(&ctx, &edit, created.id.clone(), "kds".into(), false)
+        .await
+        .unwrap();
+    let overrides = list_terminal_overrides_scoped(&ctx, &read, created.id)
+        .await
+        .unwrap();
+    assert_eq!(overrides.len(), 1);
+    assert!(!overrides[0].enabled);
+}
+
+#[tokio::test]
+async fn term15_unbound_terminal_reads_unbound_and_clear_is_a_no_op() {
+    let tb = TestBridge::new();
+    let read = tb
+        .token_granting(kasirmu_core::permissions::TERMINALS_READ)
+        .await;
+    let edit = tb
+        .token_granting(kasirmu_core::permissions::TERMINALS_EDIT)
+        .await;
+    let ctx = tb.ctx();
+    let terminal = {
+        let conn = tb.db_manager().open_store("store-pin").unwrap();
+        let db = conn.lock().unwrap();
+        let terminal = Terminal::new("POS-UNBOUND", "dev-unbound-15");
+        Store::new(&db).create_terminal(&terminal).unwrap();
+        terminal
+    };
+
+    // No global row exists for this device: the read is unbound, and
+    // clearing must succeed without inventing a global row.
+    let dto = get_device_binding_scoped(&ctx, &read, terminal.id.clone())
+        .await
+        .unwrap();
+    assert!(!dto.bounded);
+    assert_eq!(dto.bound_store_id, None);
+    assert_eq!(dto.bound_instance_id, None);
+    assert!(!dto.signature_valid);
+    clear_device_binding_scoped(&ctx, &edit, terminal.id.clone())
+        .await
+        .unwrap();
+    let dto = get_device_binding_scoped(&ctx, &read, terminal.id.clone())
+        .await
+        .unwrap();
+    assert!(!dto.bounded);
+    {
+        let global = ctx.lock_global().await;
+        assert!(
+            Store::new(&global)
+                .get_terminal_by_device_id("dev-unbound-15")
+                .unwrap()
+                .is_none(),
+            "clearing an unbound terminal must not mirror it into global"
+        );
+    }
+
+    // Blank binding identity fields refuse before any write.
+    for args in [
+        SetDeviceBindingArgs {
+            terminal_id: " ".into(),
+            bound_store_id: "default".into(),
+            bound_instance_id: "ws-1".into(),
+        },
+        SetDeviceBindingArgs {
+            terminal_id: terminal.id.clone(),
+            bound_store_id: "default".into(),
+            bound_instance_id: " ".into(),
+        },
+    ] {
+        let err = set_device_binding_scoped(&ctx, &edit, args).await;
+        assert!(matches!(err, Err(BridgeError::Invalid(_))), "{err:?}");
+    }
+    let err = clear_device_binding_scoped(&ctx, &edit, "".into()).await;
+    assert!(matches!(err, Err(BridgeError::Invalid(_))), "{err:?}");
+}
+
+#[test]
+fn term15_dto_wire_shapes_use_camel_case() {
+    let args: RegisterTerminalArgs = serde_json::from_str(
+        r#"{"name":"POS","deviceId":"dev-1","terminalSecret":"s","metadata":"m"}"#,
+    )
+    .unwrap();
+    assert_eq!(args.device_id, "dev-1");
+    assert_eq!(args.terminal_secret.as_deref(), Some("s"));
+    let dto = DeviceBindingDto {
+        bounded: true,
+        bound_store_id: Some("store-a".into()),
+        bound_instance_id: Some("ws-1".into()),
+        signature_valid: true,
+    };
+    let json = serde_json::to_value(&dto).unwrap();
+    assert_eq!(json["boundStoreId"], "store-a");
+    assert_eq!(json["boundInstanceId"], "ws-1");
+    assert_eq!(json["signatureValid"], true);
+    let profile = TerminalProfileDto::from(TerminalProfile {
+        terminal_id: "term-1".into(),
+        profile_type: "counter_pos".into(),
+        locked_screen: None,
+        updated_at: "2026-07-31T00:00:00.000Z".into(),
+    });
+    assert_eq!(profile.terminal_id, "term-1");
+    assert!(profile.locked_screen.is_none());
+}

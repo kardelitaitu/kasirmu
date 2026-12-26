@@ -1052,3 +1052,224 @@ async fn provisioning_another_terminal_requires_a_live_owner_session() {
     assert!(second.created);
     assert_ne!(second.owner_user_id, first.owner_user_id);
 }
+
+// ── term15: preset table, role seeding, backfill binding, gate edges ─
+
+#[tokio::test]
+async fn term15_preset_features_known_and_unknown() {
+    let tb = TestBridge::new();
+    let ctx = tb.ctx();
+    let retail = get_preset_features(&ctx, "simple-retail".into())
+        .await
+        .unwrap();
+    assert!(!retail.features.is_empty());
+    assert!(
+        retail.features.iter().any(|f| f == "cash-payment"),
+        "simple-retail must enable cash payment: {:?}",
+        retail.features
+    );
+    // The bridge answer is the core table, not a second copy.
+    assert_eq!(
+        retail.features,
+        kasirmu_core::features::preset_feature_keys("simple-retail").unwrap()
+    );
+    for unknown in ["banana", "", "SIMPLE-RETAIL"] {
+        let err = get_preset_features(&ctx, unknown.into()).await.unwrap_err();
+        assert!(
+            matches!(&err, BridgeError::Invalid(m) if m.contains("unknown store preset")),
+            "{unknown:?}: {err:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn term15_seed_default_roles_scoped_gate_and_idempotence() {
+    let tb = TestBridge::new();
+    let manage = tb
+        .token_granting(kasirmu_core::permissions::STAFF_MANAGE_ROLES)
+        .await;
+    let read = tb
+        .token_granting(kasirmu_core::permissions::SETTINGS_READ)
+        .await;
+    let ctx = tb.ctx();
+
+    assert!(matches!(
+        seed_default_roles_scoped(&ctx, "bogus").await,
+        Err(BridgeError::InvalidSession)
+    ));
+    assert!(matches!(
+        seed_default_roles_scoped(&ctx, &read).await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+    // The authorised door seeds (or confirms) the default roles; a second
+    // run is a no-op success, never a duplicate-role error.
+    let _first = seed_default_roles_scoped(&ctx, &manage).await.unwrap();
+    let _second = seed_default_roles_scoped(&ctx, &manage).await.unwrap();
+    let conn = tb.db_manager().open_store("store-pin").unwrap();
+    let db = conn.lock().unwrap();
+    let owners: i64 = db
+        .query_row(
+            "SELECT COUNT(*) FROM roles WHERE id = 'role-owner'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(owners, 1, "seeding twice must not duplicate the owner role");
+}
+
+#[tokio::test]
+async fn term15_legacy_backfill_carries_a_resolving_location_binding() {
+    let tb = TestBridge::new();
+    plant_legacy_dismissal(&tb).await;
+    {
+        let ctx = tb.ctx();
+        let db = ctx.lock_global().await;
+        db.execute_batch(
+            "INSERT INTO locations (id, name) VALUES ('loc-15', 'Bound Store');
+             INSERT INTO terminals (id, name, device_id, bound_location_id)
+                 VALUES ('term-15', 'Legacy till', 'legacy-bound-15', 'loc-15');",
+        )
+        .unwrap();
+    }
+    match get_first_run_state(&tb.ctx(), "legacy-bound-15")
+        .await
+        .unwrap()
+    {
+        FirstRunStateDto::Provisioned {
+            location_id, mode, ..
+        } => {
+            assert_eq!(location_id.as_deref(), Some("loc-15"));
+            assert_eq!(mode, "local");
+        }
+        other => panic!("expected provisioned, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn term15_legacy_backfill_drops_a_stale_location_binding() {
+    let tb = TestBridge::new();
+    plant_legacy_dismissal(&tb).await;
+    {
+        let ctx = tb.ctx();
+        let db = ctx.lock_global().await;
+        // A binding whose location row is gone (planted with FK checks off,
+        // the shape a restored legacy backup can carry) must backfill with
+        // a NULL location, never a dangling id.
+        db.execute_batch(
+            "PRAGMA foreign_keys = OFF;
+             INSERT INTO terminals (id, name, device_id, bound_location_id)
+                 VALUES ('term-stale-15', 'Legacy till', 'legacy-stale-15', 'loc-gone-15');
+             PRAGMA foreign_keys = ON;",
+        )
+        .unwrap();
+    }
+    match get_first_run_state(&tb.ctx(), "legacy-stale-15")
+        .await
+        .unwrap()
+    {
+        FirstRunStateDto::Provisioned { location_id, .. } => {
+            assert_eq!(location_id, None);
+        }
+        other => panic!("expected provisioned, got {other:?}"),
+    }
+    assert_eq!(provisioning_rows(&tb, "legacy-stale-15").await, 1);
+}
+
+#[tokio::test]
+async fn term15_populated_install_refuses_empty_token_and_inactive_owner() {
+    let tb = TestBridge::new();
+    let first = provision_device(&tb.ctx(), None, provision_args("dev-term15-01", "owner"))
+        .await
+        .expect("first-run provisioning must succeed");
+    assert!(first.created);
+
+    // An empty token is no token: PermissionDenied, and nothing created.
+    let empty = provision_device(
+        &tb.ctx(),
+        Some(""),
+        provision_args("dev-term15-02", "second-owner"),
+    )
+    .await;
+    assert!(
+        matches!(empty, Err(BridgeError::PermissionDenied(_))),
+        "{empty:?}"
+    );
+    assert_eq!(provisioning_rows(&tb, "dev-term15-02").await, 0);
+
+    // The owner's own session stops working once the account is inactive:
+    // the gate re-reads role + activity from the identity DB.
+    tb.sessions().write().unwrap().insert(
+        "owner-token-15".into(),
+        kasirmu_core::session::SessionContext::new(
+            first.owner_user_id.clone(),
+            "role-owner".into(),
+            "dev-term15-01".into(),
+            first.location_id.clone(),
+            "ws-1".into(),
+            "store-pos".into(),
+            None,
+            0,
+        ),
+    );
+    {
+        let ctx = tb.ctx();
+        let db = ctx.lock_global().await;
+        db.execute(
+            "UPDATE users SET is_active = 0 WHERE id = ?1",
+            rusqlite::params![first.owner_user_id],
+        )
+        .unwrap();
+    }
+    let inactive = provision_device(
+        &tb.ctx(),
+        Some("owner-token-15"),
+        provision_args("dev-term15-02", "second-owner"),
+    )
+    .await;
+    assert!(
+        matches!(inactive, Err(BridgeError::PermissionDenied(_))),
+        "{inactive:?}"
+    );
+    assert_eq!(provisioning_rows(&tb, "dev-term15-02").await, 0);
+}
+
+#[test]
+fn term15_setup_wire_defaults_and_tags() {
+    // CompleteSetupArgs: currency defaults to IDR when omitted.
+    let args: CompleteSetupArgs =
+        serde_json::from_str(r#"{"preset":"simple-retail","features":["cash-payment"]}"#).unwrap();
+    assert_eq!(args.default_currency, "IDR");
+    assert_eq!(args.features, vec!["cash-payment".to_string()]);
+    let args: CompleteSetupArgs =
+        serde_json::from_str(r#"{"preset":"restaurant","features":[],"default_currency":"USD"}"#)
+            .unwrap();
+    assert_eq!(args.default_currency, "USD");
+
+    let status = SetupStatus {
+        completed: true,
+        preset: Some("simple-retail".into()),
+    };
+    let json = serde_json::to_value(&status).unwrap();
+    assert_eq!(json["completed"], true);
+    assert_eq!(json["preset"], "simple-retail");
+
+    let json = serde_json::to_value(FirstRunStateDto::unprovisioned()).unwrap();
+    assert_eq!(json["state"], "unprovisioned");
+
+    // ProvisionDeviceArgs: optional fields default when the shell omits them.
+    let args: ProvisionDeviceArgs = serde_json::from_str(
+        r#"{"terminal_id":"dev-1","location_name":"Store","currency":"IDR",
+            "timezone":"Asia/Jakarta","owner_username":"owner",
+            "owner_display_name":"Owner","owner_pin":"123456",
+            "preset":"simple-retail","location_kind":"retail","mode":"local"}"#,
+    )
+    .unwrap();
+    assert!(args.features.is_empty());
+    assert!(args.tenant_id.is_none());
+    assert!(args.device_credential_id.is_none());
+    assert!(args.tax_preset.is_none());
+    assert!(args.seed_sample_products.is_none());
+    let core: kasirmu_core::db::provisioning::ProvisionDeviceArgs = args.into();
+    assert_eq!(core.terminal_id, "dev-1");
+    assert_eq!(core.location_name, "Store");
+}
