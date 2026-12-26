@@ -578,6 +578,15 @@ pub const ALL: &[Migration] = &[
         id: "20261225_settings_origin_stamp.sql",
         sql: include_str!("../migrations/20261225_settings_origin_stamp.sql"),
     },
+    // Wave 3 customer erasure: `customers.erased_at`, the tombstone stamp
+    // for a transacted customer anonymised in place (the staff-trash purge
+    // shape). One nullable column, no index, table or trigger — the schema
+    // surface pins are unchanged. Appended at the registry tail so no
+    // earlier migration reorders.
+    Migration {
+        id: "20261226_customer_erasure.sql",
+        sql: include_str!("../migrations/20261226_customer_erasure.sql"),
+    },
 ];
 
 /// Postgres DDL for the full schema, parallel to the SQLite `init.sql`.

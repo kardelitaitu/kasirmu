@@ -910,6 +910,7 @@ BEGIN
             ('customers', 'updated_at', 'TEXT', 'to_char(now() AT TIME ZONE ''UTC'', ''YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'')', true),
             ('customers', 'store_id', 'TEXT', NULL::text, false),
             ('customers', 'credit_limit_minor', 'BIGINT', NULL::text, false),
+            ('customers', 'erased_at', 'TEXT', NULL::text, false),
             ('terminals', 'id', 'TEXT', NULL::text, true),
             ('terminals', 'name', 'TEXT', NULL::text, true),
             ('terminals', 'device_id', 'TEXT', NULL::text, true),
@@ -2419,7 +2420,7 @@ CREATE TABLE IF NOT EXISTS "customers" (
     created_at      TEXT NOT NULL DEFAULT (to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')),
     updated_at      TEXT NOT NULL DEFAULT (to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')),
     store_id        TEXT REFERENCES "locations"(id) ON DELETE SET NULL ON UPDATE CASCADE
-, credit_limit_minor BIGINT);
+, credit_limit_minor BIGINT, erased_at TEXT);
 
 CREATE TABLE IF NOT EXISTS terminals (
     id              TEXT PRIMARY KEY,
