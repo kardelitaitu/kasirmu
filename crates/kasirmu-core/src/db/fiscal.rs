@@ -164,7 +164,7 @@ impl ResetPeriod {
     #[must_use]
     pub fn period_key_for(self, now: &str) -> String {
         match self {
-            Self::Never => String::new(),
+            Self::Never => String::default(),
             Self::Daily => now.get(..10).unwrap_or("").to_owned(),
             Self::Monthly => now.get(..7).unwrap_or("").to_owned(),
             Self::Yearly => now.get(..4).unwrap_or("").to_owned(),

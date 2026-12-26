@@ -88,12 +88,19 @@ export default defineConfig(({ command }) => ({
   build: {
     rollupOptions: {
       output: {
-        manualChunks: {
-          'vendor-react': ['react', 'react-dom'],
-          'vendor-fluent': ['@fluent/bundle', '@fluent/react'],
-          'vendor-charts': ['recharts'],
-          'vendor-search': ['fuse.js'],
-          'vendor-window': ['react-window'],
+        // Vite 8 (Rolldown) dropped the object form of manualChunks; the
+        // function form matches the same vendor packages by path. Keep the
+        // two vite configs in step.
+        manualChunks(id: string) {
+          const path = id.replace(/\\/g, '/');
+          const vendorChunks: Array<[RegExp, string]> = [
+            [/\/node_modules\/(react|react-dom|scheduler)\//, 'vendor-react'],
+            [/\/node_modules\/@fluent\/(bundle|react)\//, 'vendor-fluent'],
+            [/\/node_modules\/recharts\//, 'vendor-charts'],
+            [/\/node_modules\/fuse\.js\//, 'vendor-search'],
+            [/\/node_modules\/react-window\//, 'vendor-window'],
+          ];
+          return vendorChunks.find(([pattern]) => pattern.test(path))?.[1];
         },
       },
     },

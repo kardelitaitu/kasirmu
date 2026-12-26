@@ -1377,7 +1377,7 @@ fn origin_lww_origin_stamp_cases() {
     seed_stamped(&conn, "unpaired", "v", Some(T_MID), Some(""));
     assert_eq!(
         Settings::origin_stamp(&conn, "unpaired").unwrap(),
-        Some((T_MID.to_string(), String::new())),
+        Some((T_MID.to_string(), String::default())),
         "the empty unpaired terminal is a stamp, distinct from NULL"
     );
 
@@ -1634,7 +1634,7 @@ fn origin_lww_null_origin_accepts_and_partial_null_compares_as_empty() {
     );
     assert_eq!(
         Settings::origin_stamp(&conn, "created.only").unwrap(),
-        Some((T_MID.to_string(), String::new())),
+        Some((T_MID.to_string(), String::default())),
         "the re-land completes the stamp with the empty terminal"
     );
 }

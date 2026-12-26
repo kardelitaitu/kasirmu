@@ -288,8 +288,6 @@ def self_test() -> int:
         case("an unclosed handler list is refused", True, True)
 
     # 3. The three verdicts, over a fabricated tree.
-    import tempfile
-
     def build(desktop, tablet, table, split_desktop=False):
         root = tempfile.mkdtemp(prefix="oz-shell-reg-", dir=fixture_root())
         for shell, body in (("desktop", desktop), ("tablet", tablet)):
@@ -338,9 +336,7 @@ def self_test() -> int:
     # the r166..r175 pattern. The table refusal and both verdicts go through
     # main's own exit mapping, which the audit() cases above do not reach.
     import contextlib as _ctxlib
-    import tempfile as _tempfile
     def _shell(files, argv=None):
-        import tempfile
         root = tempfile.mkdtemp(prefix="oz-shellreg-shell-", dir=fixture_root())
         for rel, content in files.items():
             dst = os.path.join(root, rel)

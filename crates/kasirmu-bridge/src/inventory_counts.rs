@@ -285,7 +285,7 @@ fn create_count_in_store(
         .ok_or_else(|| BridgeError::Invalid(format!("invalid count type: {}", args.count_type)))?;
     let mut count = StockCount {
         id: uuid::Uuid::now_v7().to_string(),
-        count_number: String::new(),
+        count_number: String::default(),
         status: StockCountStatus::Draft,
         count_type,
         notes: args.notes,
@@ -421,7 +421,7 @@ pub async fn add_count_line_scoped(
         expected_qty: args.expected_qty,
         counted_qty: None,
         difference: 0,
-        notes: String::new(),
+        notes: String::default(),
     };
     store.add_count_line(&line)?;
     Ok(line.into())

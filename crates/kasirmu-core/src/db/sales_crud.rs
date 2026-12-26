@@ -357,7 +357,8 @@ impl Store<'_> {
             tendered_minor: row.get("tendered_minor")?,
             discount_percent: row
                 .get::<_, Option<i64>>("discount_percent")
-                .unwrap_or(Some(0))
+                .ok()
+                .flatten()
                 .unwrap_or(0),
             discount_label: row.get("discount_label")?,
             user_id: row.get("user_id")?,
@@ -644,8 +645,9 @@ impl Store<'_> {
         limit: u64,
         offset: u64,
     ) -> Result<(Vec<Sale>, u64), CoreError> {
-        let bounded = limit.clamp(1, 100);
-        let total: u64 = self.conn.query_row(
+        let bounded = i64::try_from(limit.clamp(1, 100)).unwrap_or(i64::MAX);
+        let offset = i64::try_from(offset).unwrap_or(i64::MAX);
+        let total: i64 = self.conn.query_row(
             "SELECT COUNT(*) FROM sales WHERE customer_id = ?1",
             params![customer_id],
             |row| row.get(0),
@@ -674,7 +676,7 @@ impl Store<'_> {
         let items = rows
             .map(|r| Ok(r?))
             .collect::<Result<Vec<_>, CoreError>>()?;
-        Ok((items, total))
+        Ok((items, u64::try_from(total).unwrap_or(0)))
     }
 
     /// Look up a single sale by id, including all line items.

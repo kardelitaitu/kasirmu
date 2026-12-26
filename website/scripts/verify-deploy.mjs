@@ -167,25 +167,28 @@ export function reachable(status) {
  * in order; the last entry is what the origin finally answered. An empty list
  * is zero attempts — NOT reachable, because nothing was checked.
  */
+// Status shape for a bare probe (no header/body evidence to grade).
+function bareStatusProblem(kind, status) {
+  if (typeof status !== 'number') return null;
+  if (kind === 'marketing' || kind === 'admin') return status === 200 ? null : `expected 200, got ${status}`;
+  if (kind === 'redirect') return status >= 300 && status < 400 ? null : `expected 3xx redirect to apex, got ${status}`;
+  return statusProblem(kind, status, {});
+}
+
+function evidenceProblems(kind, status, probe, promote) {
+  return [...headerProblems(status, probe.headers, { promote, kind }),
+    ...kindHeaderProblems(kind, status, probe.headers, { promote }),
+    ...runtimeConfigProblems(kind, status, probe.body, probe.headers)];
+}
+
 export function verdict(attemptStatuses, { promote = CSP_PROMOTE, kind = 'generic' } = {}) {
   const attempts = attemptStatuses.length;
   const last = attempts > 0 ? attemptStatuses[attempts - 1] : undefined;
-  // An attempt is a probe object, or (older self-test fakes) a bare
-  // status/error string carrying no header/body evidence.
-  const status = last !== null && typeof last === 'object' ? last.status : last;
-  // Status shape applies even to bare probes; header/body evidence
-  // needs the object form.
-  const bareShape = typeof status !== 'number' ? null
-    : kind === 'marketing' || kind === 'admin' ? (status === 200 ? null : `expected 200, got ${status}`)
-    : kind === 'redirect' ? (status >= 300 && status < 400 ? null : `expected 3xx redirect to apex, got ${status}`)
-    : statusProblem(kind, status, {});
-  const shape = last !== null && typeof last === 'object' ? statusProblem(kind, status, last.headers) : bareShape;
-  const problems = [
-    ...(shape ? [shape] : []),
-    ...(last !== null && typeof last === 'object'
-      ? [...headerProblems(status, last.headers, { promote, kind }), ...kindHeaderProblems(kind, status, last.headers, { promote }), ...runtimeConfigProblems(kind, status, last.body, last.headers)]
-      : []),
-  ];
+  // An attempt is a probe object, or (older fakes) a bare status/error.
+  const isProbe = last !== null && typeof last === 'object';
+  const status = isProbe ? last.status : last;
+  const shape = isProbe ? statusProblem(kind, status, last.headers) : bareStatusProblem(kind, status);
+  const problems = [...(shape ? [shape] : []), ...(isProbe ? evidenceProblems(kind, status, last, promote) : [])];
   return { ok: reachable(status) && problems.length === 0, attempts, status, headerProblems: problems };
 }
 

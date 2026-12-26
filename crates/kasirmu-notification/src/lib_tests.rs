@@ -90,7 +90,7 @@ fn notification_status_serialization() {
     };
     let json = serde_json::to_value(&status).unwrap();
     assert_eq!(json["message_id"], "wamid.abc123");
-    assert_eq!(json["accepted"], true);
+    assert_eq!(json["accepted"].as_bool(), Some(true));
 }
 
 #[test]
@@ -160,9 +160,9 @@ fn webhook_non_hex_64_char_signature_is_invalid_not_an_error() {
     // other server error a webhook handler would 500 on. The mixed
     // case pins that one bad digit anywhere fails the whole decode.
     for sig in ["z".repeat(64), format!("{}z", "a".repeat(63))] {
-        assert_eq!(
-            verify_webhook_hmac(Some("test-secret"), b"payload", &format!("sha256={sig}")).unwrap(),
-            false,
+        assert!(
+            !verify_webhook_hmac(Some("test-secret"), b"payload", &format!("sha256={sig}"))
+                .unwrap(),
             "signature {sig}"
         );
     }

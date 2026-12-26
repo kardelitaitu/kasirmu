@@ -583,7 +583,7 @@ All 6 restructuring phases have been completed.
   The 131-file history was squashed into `20260813_init.sql` — not `init.sql`. `kasirmu_core::migrations::run(conn)` is invoked at
   **application-state construction**, not by a platform subsystem:
   `apps/desktop-tauri/src/state.rs:294` (`migrations::run`), `apps/mobile-tauri/src/state.rs:239` (`migrations::run`),
-  `migrations::run` at `apps/cloud-server/src/db.rs:147` and `:156` (file and in-memory), `migrations::run` at `crates/kasirmu-api/src/lib.rs:667`
+  `migrations::run` at `apps/cloud-server/src/db.rs:147` and `:156` (file and in-memory), `migrations::run` at `crates/kasirmu-api/src/lib.rs:677`
   (inside `build_serve_state`, called by `serve()`) and `crates/kasirmu-cli`. The `:212`/`:117`/`:134`/`:457` citations this line carried were
   correct when written and have drifted with the files they name — re-derive with
   `git grep -n 'migrations::run' -- apps crates`.
@@ -680,7 +680,7 @@ Each app crate has an identical command surface, wired through `platform-startup
 - **Currency module** (`modules/currency`): Manages exchange rates, currency listings, and currency-format settings via `CurrencyRepository`. Provides `ExchangeRateRow`, `CurrencyDto`, `CurrencyError` (with `Platform`, `Db`, `Validation`, `NotFound` variants), and 15+ typed DB methods. All settings delegate to `platform_core::settings::Settings`. The original 15 `kasirmu-core` Store wrappers are `#[deprecated]` in favour of direct `CurrencyRepository` calls.
 
 ### ui/ (React Frontend)
-- **Stack**: React 18 + TypeScript + Vite 6 + `@fluent/react` (i18n) + Vitest (testing).
+- **Stack**: React 19 + TypeScript + Vite 8 + `@fluent/react` (i18n) + Vitest (testing).
 - **Architecture rule**: Components never call `invoke()` directly — they go through `ui/src/api/` (or a documented infrastructure adapter). `scripts/verify/verify-architecture-boundaries.py` blocks new production direct calls and tracks existing exceptions in an expiring baseline.
 - **i18n rule**: All user-visible strings use `@fluent/react`. No hardcoded English in JSX.
 - **Types**: `ui/src/types/domain.ts` mirrors Rust types with branded TypeScript (CartId, LineId, Sku, Money). Pilot IPC DTOs are the exception: since 2026-12-25 (`8adefc812`) currency (+exchange-rates)/categories/audit/customers/products commands (42 desktop / 41 tablet) dispatch through each shell's `ipc_specta.rs` tauri-specta Builder ahead of the legacy `generate_handler!` list, with DTOs generated into `ui/src/api/generated/{desktop,tablet}.ts`, routed through `loggedInvoke`, re-exported by the domain wrappers in `ui/src/api/{currency,audit,customers,products}.ts`, and drift-gated by `verify-ipc-bindings.py`. The rest of `ui/src/api/*` remains hand-written.

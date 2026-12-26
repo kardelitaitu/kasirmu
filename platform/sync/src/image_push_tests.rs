@@ -398,7 +398,7 @@ async fn drain_once_oversized_head_does_not_block_queue() {
 }
 
 /// Misconfigured jitter bounds (OZ_IMG_PUSH_JITTER_MIN > MAX) must not
-/// panic the daemon: gen_range on an empty range panics, killing the
+/// panic the daemon: random_range on an empty range panics, killing the
 /// scheduler task silently. Bounds are clamped instead.
 #[test]
 fn rand_jitter_tolerates_inverted_bounds() {
@@ -793,9 +793,9 @@ async fn drain_once_failure_matrix_retries_except_advisory_missing_set() {
                 "{mode}: batch must be attempted, saw: {seen:?}"
             );
         }
-        let db = sched.db.lock().await;
         let row: Option<i32> = {
             use rusqlite::OptionalExtension;
+            let db = sched.db.lock().await;
             db.query_row(
                 "SELECT attempts FROM image_push_queue WHERE hash = ?1",
                 rusqlite::params![hash],
@@ -813,7 +813,6 @@ async fn drain_once_failure_matrix_retries_except_advisory_missing_set() {
         } else {
             assert_eq!(row, None, "{mode}: stored outcome leaves the queue");
         }
-        drop(db);
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }
@@ -852,19 +851,19 @@ async fn drain_once_invalid_server_url_burns_no_attempt_and_padded_url_drains() 
 
         sched.drain_once().await;
 
-        let db = sched.db.lock().await;
-        let attempts: i32 = db
-            .query_row(
+        let attempts: i32 = {
+            let db = sched.db.lock().await;
+            db.query_row(
                 "SELECT attempts FROM image_push_queue WHERE hash = ?1",
                 rusqlite::params![hash],
                 |r| r.get(0),
             )
-            .unwrap();
+            .unwrap()
+        };
         assert_eq!(
             attempts, 0,
             "server_url {url:?} is a config skip, not a failed push attempt"
         );
-        drop(db);
         let _ = std::fs::remove_dir_all(&tmp);
     }
 

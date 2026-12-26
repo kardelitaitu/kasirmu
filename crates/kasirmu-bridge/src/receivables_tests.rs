@@ -24,7 +24,7 @@ fn receivable_dto_uses_camel_case_wire_fields_and_derives_balance() {
         paid: idr(400),
         due_date: Some("2999-01-01".into()),
         status: ReceivableStatus::Partial,
-        note: String::new(),
+        note: String::default(),
         created_at: "2026-09-01T00:00:00.000Z".into(),
         updated_at: "2026-09-02T00:00:00.000Z".into(),
         settled_at: None,
@@ -41,7 +41,7 @@ fn receivable_dto_uses_camel_case_wire_fields_and_derives_balance() {
         json["balance"]["minor_units"], 600,
         "balance = amount - paid"
     );
-    assert_eq!(json["isOverdue"], false);
+    assert_eq!(json["isOverdue"].as_bool(), Some(false));
     assert!(json.get("customer_id").is_none());
     assert!(json.get("due_date").is_none());
 }
@@ -54,19 +54,19 @@ fn receivable_dto_flags_overdue_past_due_open_receivable() {
         customer_id: "cust-1".into(),
         sale_id: None,
         source: "pos".into(),
-        reference: String::new(),
+        reference: String::default(),
         amount: idr(500),
         paid: idr(0),
         due_date: Some("2000-01-01".into()),
         status: ReceivableStatus::Open,
-        note: String::new(),
+        note: String::default(),
         created_at: "2026-09-01T00:00:00.000Z".into(),
         updated_at: "2026-09-01T00:00:00.000Z".into(),
         settled_at: None,
         written_off_at: None,
     };
     let json = serde_json::to_value(ReceivableDto::from_receivable(r)).unwrap();
-    assert_eq!(json["isOverdue"], true);
+    assert_eq!(json["isOverdue"].as_bool(), Some(true));
 }
 
 #[test]
@@ -223,10 +223,10 @@ async fn staff_can_view_and_collect_but_not_create_or_writeoff() {
             customer_id: "cust-1".into(),
             sale_id: None,
             source: "pos".into(),
-            reference: String::new(),
+            reference: String::default(),
             amount: idr(500),
             due_date: None,
-            note: String::new(),
+            note: String::default(),
         })
         .unwrap()
         .id;

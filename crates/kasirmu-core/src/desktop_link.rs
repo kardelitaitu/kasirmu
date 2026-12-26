@@ -448,7 +448,7 @@ async fn post_json(
 // beside the device-link calls rather than in the shell.
 //
 // **Why Rust and not `fetch` from the WebView.** `/web/*` enforces an Origin
-// allowlist (`webOriginAllowed`, apps/license-server/web_otp.go:466). A Tauri
+// allowlist (`webOriginAllowed`, apps/license-server/web_otp.go:634). A Tauri
 // WebView sends `Origin: tauri://localhost` (desktop) or
 // `https://tauri.localhost` (Android), and neither is on it, so a browser call
 // would be refused with 403 — the same status a CORS failure wears. From here

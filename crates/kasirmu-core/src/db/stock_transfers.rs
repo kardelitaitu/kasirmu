@@ -562,7 +562,7 @@ impl Store<'_> {
                 })
             })?
             .collect::<Result<_, _>>()?;
-        drop(lines_stmt);
+        drop(lines_stmt); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
         // Decrement source inventory for each line.
         for line in &lines {
@@ -852,7 +852,7 @@ impl Store<'_> {
             let lines: Vec<(String, i64)> = lines_stmt
                 .query_map(params![id], |row| Ok((row.get(0)?, row.get(1)?)))?
                 .collect::<Result<_, _>>()?;
-            drop(lines_stmt);
+            drop(lines_stmt); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
             for (sku, qty) in lines {
                 let product_id: String = tx

@@ -150,14 +150,14 @@ fn open_cash_drawer_args_debug() {
         device_id: Some("d".into()),
     };
     let d = format!("{args:?}");
-    assert!(d.contains("d"));
+    assert!(d.contains('d'));
 }
 
 #[test]
 fn open_cash_drawer_result_serialize() {
     let result = OpenCashDrawerResult { opened: true };
     let json = serde_json::to_value(&result).unwrap();
-    assert_eq!(json["opened"], true);
+    assert_eq!(json["opened"].as_bool(), Some(true));
 }
 
 #[test]
@@ -180,7 +180,7 @@ fn scanner_info_serialize() {
 fn scanner_info_debug() {
     let info = ScannerInfo { id: "s".into() };
     let d = format!("{info:?}");
-    assert!(d.contains("s"));
+    assert!(d.contains('s'));
 }
 
 #[test]
@@ -1242,7 +1242,7 @@ fn edc_args(currency: Option<&str>, total_amount: Option<i64>) -> PrintEdcSettle
             transaction_count: 7,
             total_amount,
             currency: currency.map(str::to_owned),
-            message: String::new(),
+            message: String::default(),
         },
         date: "2026-12-26".into(),
     }
@@ -1472,7 +1472,7 @@ async fn run_print_receipt_inner_routes_by_document_kind_and_target() {
     let config = || receipt::ReceiptConfig::default();
     let store_info = || receipt::StoreInfo {
         name: "Kopi Senja".into(),
-        address: String::new(),
+        address: String::default(),
         tax_id: None,
         tax_id_label: None,
     };

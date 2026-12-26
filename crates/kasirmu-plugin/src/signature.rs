@@ -49,7 +49,7 @@
 use std::path::Path;
 
 use base64::Engine;
-use rsa::RsaPublicKey;
+use rsa::PublicKey;
 use rsa::pkcs1v15::Signature;
 use rsa::pkcs8::DecodePublicKey;
 use rsa::signature::Verifier;
@@ -151,7 +151,7 @@ pub fn verify_plugin_signature(
     digest: &[u8; 32],
     signature_base64: &str,
 ) -> Result<(), PluginError> {
-    let public_key = RsaPublicKey::from_public_key_pem(public_pem)
+    let public_key = PublicKey::from_public_key_pem(public_pem)
         .map_err(|e| PluginError::Signature(format!("plugin public key is unusable: {e}")))?;
 
     let signature_bytes = base64::engine::general_purpose::STANDARD

@@ -10,14 +10,14 @@ fn audit_entry_new_generates_id_and_timestamp() {
         Some(r#"{"reason": "customer request"}"#),
         "success",
     );
-    assert!(!entry.id.is_empty());
+    assert_ne!(entry.id, "");
     assert_eq!(entry.user_id, "user-1");
     assert_eq!(entry.action, "sale.void");
     assert_eq!(entry.target_type.as_deref(), Some("sale"));
     assert_eq!(entry.target_id.as_deref(), Some("sale-abc"));
     assert_eq!(entry.details, r#"{"reason": "customer request"}"#);
     assert_eq!(entry.outcome, "success");
-    assert!(!entry.created_at.is_empty());
+    assert_ne!(entry.created_at, "");
 }
 
 #[test]
@@ -60,9 +60,9 @@ fn audit_entry_generates_uuid() {
         None::<String>,
         "success",
     );
-    assert!(!entry.id.is_empty());
+    assert_ne!(entry.id, "");
     assert_eq!(entry.id.len(), 36); // UUID v4 format
-    assert_eq!(entry.id.chars().filter(|&c| c == '-').count(), 4);
+    assert_eq!(entry.id.matches('-').count(), 4);
 }
 
 #[test]
@@ -75,7 +75,7 @@ fn audit_entry_generates_iso8601_timestamp() {
         None::<String>,
         "success",
     );
-    assert!(!entry.created_at.is_empty());
+    assert_ne!(entry.created_at, "");
     assert!(entry.created_at.contains('T'), "expected ISO-8601 format");
     assert!(entry.created_at.ends_with('Z'), "expected UTC timezone");
 }

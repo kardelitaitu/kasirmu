@@ -321,7 +321,7 @@ export const importData = (
 // firing a doomed invoke.
 //
 // WIRE KEYS ARE SNAKE_CASE throughout — the Rust DTOs in
-// crates/kasirmu-bridge/src/data/dto.rs:117-191 derive `Serialize` with no
+// foundation/src/data_dto.rs:121-205 derive `Serialize` with no
 // `rename_all`, the same trap `BackupStatus` documents above. `size_bytes`,
 // `candidate_schema` and `candidate_path` are NOT camelCase on the wire.
 

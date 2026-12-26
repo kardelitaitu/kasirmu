@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"github.com/pocketbase/pocketbase/core"
+	"github.com/pocketbase/pocketbase/tests"
 )
 
 // seedErasureRecord saves one record in collection with the given fields.
@@ -55,33 +56,11 @@ func countWhere(t *testing.T, app core.App, collection, filter string, params ma
 	return len(rows)
 }
 
-func TestAdminDeleteTenant_ErasureCascadeCompleteness(t *testing.T) {
-	app, mux := dashboardMux(t)
-	defer app.Cleanup()
-	const email = "erase-me@test.com"
-	tenantID, _ := seedDashboardTenant(t, app, email)
-	otherID, _ := seedDashboardTenant(t, app, "keep-me@test.com")
-	// seedDashboardTenant's token is shared across tenants, so mint a
-	// session bound to the erased tenant explicitly.
-	token := "erase-session-token"
-	webOtpStore.createSession(hashWebToken(token), tenantID)
-	t.Setenv("OZ_ADMIN_KEY", "secret-admin-key")
-	t.Setenv("OZ_ADMIN_EMAIL", lifecycleNonAdminEmail)
-	sub := findSubFor(t, app, tenantID)
-	if sub == nil {
-		t.Fatal("precondition: subscription seeded")
-	}
-	if err := ensureTrialEmailLogCollection(app); err != nil {
-		t.Fatalf("ensureTrialEmailLogCollection: %v", err)
-	}
-
-	// License key: kept, unlinked, identifying notes scrubbed.
-	key := seedErasureRecord(t, app, "license_keys", map[string]any{
-		"key": "OZ-PRO-ERAS-ERAS-ERAS-ERAS", "tier_key": "pro", "status": "activated",
-		"expires_at": "2027-01-01T00:00:00Z", "activated_by": tenantID,
-		"notes": "Enterprise trial; tenant " + tenantID + "; contact " + email,
-	})
-
+// seedErasureIdentityRows seeds identity link + audit rows for the
+// erased tenant (by tenant, by email-only, by subject-only) and the
+// control tenant.
+func seedErasureIdentityRows(t *testing.T, app core.App, email, tenantID, otherID string) {
+	t.Helper()
 	// Identity link + audit rows (by tenant, by email-only, by subject-only).
 	seedErasureRecord(t, app, identityCollection, map[string]any{
 		"provider": providerGoogle, "subject": "subject-erase-1",
@@ -103,7 +82,12 @@ func TestAdminDeleteTenant_ErasureCascadeCompleteness(t *testing.T) {
 		"provider": providerGoogle, "subject": "subject-keep-1",
 		"email_at_provider": "keep-me@test.com", "tenant": otherID,
 	})
+}
 
+// seedErasureTrialRows seeds trial registration/claim/email-log rows
+// for the erased tenant and a control claim for the other tenant.
+func seedErasureTrialRows(t *testing.T, app core.App, email, tenantID, otherID string, sub *core.Record) {
+	t.Helper()
 	// Trial rows: registration by tenant; claims by tenant and by email-only.
 	seedErasureRecord(t, app, "trial_registrations", map[string]any{
 		"hardware_fingerprint": "hw-erase-1", "first_seen_at": "2026-01-01T00:00:00Z",
@@ -128,7 +112,12 @@ func TestAdminDeleteTenant_ErasureCascadeCompleteness(t *testing.T) {
 	seedErasureRecord(t, app, "trial_email_log", map[string]any{
 		"subscription": sub.Id, "day_offset": 7, "sent_at": "2026-01-08T00:00:00Z",
 	})
+}
 
+// seedErasureOpsRows seeds the enterprise approval code, checkout
+// intent, region audit, and build-integrity rows for the tenant.
+func seedErasureOpsRows(t *testing.T, app core.App, email, tenantID string) {
+	t.Helper()
 	// Enterprise approval code issued to the tenant email.
 	seedErasureRecord(t, app, "enterprise_approvals", map[string]any{
 		"code": "ENT-ERASE-0001", "email": email, "prospect_name": "Erase Prospect",
@@ -154,14 +143,20 @@ func TestAdminDeleteTenant_ErasureCascadeCompleteness(t *testing.T) {
 		"tenant_id": tenantID, "condition": buildVerdictMismatch,
 		"last_alert_at": "2026-01-03T00:00:00Z",
 	})
+}
 
+// seedErasureRevenueRows seeds the retained financial rows for the
+// erased tenant plus a control revenue row, returning the erased
+// tenant's revenue event and adjustment.
+func seedErasureRevenueRows(t *testing.T, app core.App, email, tenantID, otherID string) (rev, adj *core.Record) {
+	t.Helper()
 	// Revenue: retained for tax/audit, linkage + identifying notes anonymized.
-	rev := seedErasureRecord(t, app, "revenue_events", map[string]any{
+	rev = seedErasureRecord(t, app, "revenue_events", map[string]any{
 		"tenant_id": tenantID, "event_id": "evt-erase-1", "provider": "midtrans",
 		"amount_idr": 99000, "currency": "IDR", "tier_key": "pro",
 		"subscription_id": "midtrans-sub-erase", "notes": "paid by " + email,
 	})
-	adj := seedErasureRecord(t, app, "revenue_adjustments", map[string]any{
+	adj = seedErasureRecord(t, app, "revenue_adjustments", map[string]any{
 		"tenant_id": tenantID, "event_id": "adj-erase-1", "provider": "midtrans",
 		"kind": "refund", "amount_idr": 99000, "currency": "IDR",
 		"notes": "refund to " + email + " tenant " + tenantID,
@@ -170,22 +165,34 @@ func TestAdminDeleteTenant_ErasureCascadeCompleteness(t *testing.T) {
 		"tenant_id": otherID, "event_id": "evt-keep-1", "provider": "midtrans",
 		"amount_idr": 49000, "currency": "IDR", "tier_key": "plus",
 	})
+	return rev, adj
+}
 
+// seedErasureLockoutRow seeds the persisted login-lockout row for
+// the email (raw table, not a collection).
+func seedErasureLockoutRow(t *testing.T, app core.App, email string) {
+	t.Helper()
 	// Persisted login-lockout row for the email (raw table, not a collection).
 	if _, err := app.DB().NewQuery(
 		`CREATE TABLE IF NOT EXISTS rate_limit_login_lockouts (
-			key TEXT PRIMARY KEY, count INTEGER NOT NULL,
-			last_attempt TEXT NOT NULL, lockout_until TEXT)`,
+		key TEXT PRIMARY KEY, count INTEGER NOT NULL,
+		last_attempt TEXT NOT NULL, lockout_until TEXT)`,
 	).Execute(); err != nil {
 		t.Fatalf("create lockout table: %v", err)
 	}
 	if _, err := app.DB().NewQuery(
 		`INSERT INTO rate_limit_login_lockouts (key, count, last_attempt, lockout_until)
-		 VALUES ({:key}, 3, {:last}, '')`,
+	 VALUES ({:key}, 3, {:last}, '')`,
 	).Bind(map[string]any{"key": loginLockoutKey(email), "last": time.Now().UTC().Format(time.RFC3339)}).Execute(); err != nil {
 		t.Fatalf("seed lockout row: %v", err)
 	}
+}
 
+// seedErasureInMemoryState seeds the in-memory OTP code, exchange
+// code, pairing session, lockout, and email-keyed window limiter,
+// returning the exchange code.
+func seedErasureInMemoryState(t *testing.T, email, tenantID string) string {
+	t.Helper()
 	// In-memory state: OTP code, exchange code, pairing session, lockout,
 	// email-keyed window limiter.
 	webOtpStore.storeCode(email, "hash-erase")
@@ -194,7 +201,7 @@ func TestAdminDeleteTenant_ErasureCascadeCompleteness(t *testing.T) {
 		t.Fatalf("mint exchange code: %v", err)
 	}
 	if !globalPairingStore.put(&pairingSession{
-		Code: "ERAS-0001", PollToken: "poll-erase-1", MachineID: "mach-1",
+		Code: "ERAS-0001", PollToken: "test-poll-erase-token", MachineID: "mach-1", // skipcq: SCT-1000, SCT-A000 -- obviously fake test fixture, not a real credential
 		CreatedAt: time.Now(), ExpiresAt: time.Now().Add(10 * time.Minute),
 		Status: "claimed", TenantID: tenantID, Email: email,
 	}) {
@@ -202,20 +209,58 @@ func TestAdminDeleteTenant_ErasureCascadeCompleteness(t *testing.T) {
 	}
 	recordLoginFailure(email)
 	otpRequestLimiter.allow(email)
+	return exchangeCode
+}
 
-	var logBuf bytes.Buffer
-	log.SetOutput(&logBuf)
-	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+// erasureCascadeFixture carries the seeded tenants and records the
+// erasure-completeness assertions inspect after the delete.
+type erasureCascadeFixture struct {
+	tenantID, otherID, token, exchangeCode string
+	sub, key, rev, adj                     *core.Record
+}
 
-	rec := doJSON(mux, http.MethodDelete, "/api/v1/admin/tenants/"+tenantID, lifecycleAdminKey,
-		`{"confirm_email":"`+email+`","reason":"erasure request for `+email+`"}`)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+// seedErasureCascade seeds one row of every tenant-referencing
+// collection for the erased tenant plus control rows for the other
+// tenant, and returns the fixture the assertions check.
+func seedErasureCascade(t *testing.T, app *tests.TestApp, email string) erasureCascadeFixture {
+	t.Helper()
+	tenantID, _ := seedDashboardTenant(t, app, email)
+	otherID, _ := seedDashboardTenant(t, app, "keep-me@test.com")
+	// seedDashboardTenant's token is shared across tenants, so mint a
+	// session bound to the erased tenant explicitly.
+	token := "erase-session-token"
+	webOtpStore.createSession(hashWebToken(token), tenantID)
+	t.Setenv("OZ_ADMIN_KEY", "secret-admin-key")
+	t.Setenv("OZ_ADMIN_EMAIL", lifecycleNonAdminEmail)
+	sub := findSubFor(t, app, tenantID)
+	if sub == nil {
+		t.Fatal("precondition: subscription seeded")
 	}
-	var body map[string]any
-	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
-		t.Fatalf("bad JSON: %v", err)
+	if err := ensureTrialEmailLogCollection(app); err != nil {
+		t.Fatalf("ensureTrialEmailLogCollection: %v", err)
 	}
+	// License key: kept, unlinked, identifying notes scrubbed.
+	key := seedErasureRecord(t, app, "license_keys", map[string]any{
+		"key": "OZ-PRO-ERAS-ERAS-ERAS-ERAS", "tier_key": "pro", "status": "activated",
+		"expires_at": "2027-01-01T00:00:00Z", "activated_by": tenantID,
+		"notes": "Enterprise trial; tenant " + tenantID + "; contact " + email,
+	})
+	seedErasureIdentityRows(t, app, email, tenantID, otherID)
+	seedErasureTrialRows(t, app, email, tenantID, otherID, sub)
+	seedErasureOpsRows(t, app, email, tenantID)
+	rev, adj := seedErasureRevenueRows(t, app, email, tenantID, otherID)
+	seedErasureLockoutRow(t, app, email)
+	exchangeCode := seedErasureInMemoryState(t, email, tenantID)
+	return erasureCascadeFixture{
+		tenantID: tenantID, otherID: otherID, token: token,
+		exchangeCode: exchangeCode, sub: sub, key: key, rev: rev, adj: adj,
+	}
+}
+
+// assertErasureResponseCounts pins the per-collection counts in the
+// delete response body.
+func assertErasureResponseCounts(t *testing.T, body map[string]any) {
+	t.Helper()
 	for field, want := range map[string]float64{
 		"machines": 1, "subscriptions": 1, "keys_unlinked": 1, "sessions_dropped": 1,
 		"identities": 1, "identity_events": 3, "trial_registrations": 1,
@@ -228,7 +273,12 @@ func TestAdminDeleteTenant_ErasureCascadeCompleteness(t *testing.T) {
 			t.Errorf("response %s = %v, want %v (body %v)", field, body[field], want, body)
 		}
 	}
+}
 
+// assertErasureDeletedCollections checks no deleted collection still
+// holds a row referencing the erased tenant or email.
+func assertErasureDeletedCollections(t *testing.T, app core.App, email, tenantID string, sub *core.Record) {
+	t.Helper()
 	// Deleted collections: no row may still reference the tenant or email.
 	for _, check := range []struct {
 		collection, filter string
@@ -253,7 +303,11 @@ func TestAdminDeleteTenant_ErasureCascadeCompleteness(t *testing.T) {
 			t.Errorf("%s still holds %d row(s) for the erased tenant", check.collection, n)
 		}
 	}
+}
 
+// assertErasureControlTenant checks the control tenant's rows survive.
+func assertErasureControlTenant(t *testing.T, app core.App, otherID string) {
+	t.Helper()
 	// Control tenant untouched.
 	if n := countWhere(t, app, identityCollection, "tenant = {:v}", map[string]any{"v": otherID}); n != 1 {
 		t.Errorf("control identity rows = %d, want 1", n)
@@ -264,7 +318,12 @@ func TestAdminDeleteTenant_ErasureCascadeCompleteness(t *testing.T) {
 	if n := countWhere(t, app, "revenue_events", "tenant_id = {:v}", map[string]any{"v": otherID}); n != 1 {
 		t.Errorf("control revenue_events = %d, want 1", n)
 	}
+}
 
+// assertErasureRetainedKey checks the license key survives unlinked
+// with identifying notes scrubbed.
+func assertErasureRetainedKey(t *testing.T, app core.App, email, tenantID string, key *core.Record) {
+	t.Helper()
 	// Retained financial rows: present, amounts intact, linkage anonymized.
 	keptKey, err := app.FindRecordById("license_keys", key.Id)
 	if err != nil {
@@ -276,6 +335,12 @@ func TestAdminDeleteTenant_ErasureCascadeCompleteness(t *testing.T) {
 	if notes := keptKey.GetString("notes"); strings.Contains(notes, email) || strings.Contains(notes, tenantID) {
 		t.Errorf("license key notes still identify the tenant: %q", notes)
 	}
+}
+
+// assertErasureRetainedRevenue checks the revenue rows are retained
+// with amounts intact and linkage/notes anonymized.
+func assertErasureRetainedRevenue(t *testing.T, app core.App, email, tenantID string, rev, adj *core.Record) {
+	t.Helper()
 	keptRev, err := app.FindRecordById("revenue_events", rev.Id)
 	if err != nil {
 		t.Fatalf("revenue event must be retained: %v", err)
@@ -302,7 +367,11 @@ func TestAdminDeleteTenant_ErasureCascadeCompleteness(t *testing.T) {
 	if notes := keptAdj.GetString("notes"); strings.Contains(notes, email) || strings.Contains(notes, tenantID) {
 		t.Errorf("adjustment notes still identify the tenant: %q", notes)
 	}
+}
 
+// assertErasureLockoutGone checks the persisted lockout row is gone.
+func assertErasureLockoutGone(t *testing.T, app core.App, email string) {
+	t.Helper()
 	// Persisted lockout row gone.
 	rows, err := app.DB().NewQuery(
 		`SELECT COUNT(*) FROM rate_limit_login_lockouts WHERE key = {:key}`,
@@ -320,7 +389,12 @@ func TestAdminDeleteTenant_ErasureCascadeCompleteness(t *testing.T) {
 	if lockoutRows != 0 {
 		t.Errorf("persisted login-lockout rows = %d, want 0", lockoutRows)
 	}
+}
 
+// assertErasureInMemoryGone checks every in-memory trace (session,
+// OTP code, exchange code, pairing, lockout, limiter) is dropped.
+func assertErasureInMemoryGone(t *testing.T, email, token, exchangeCode string) {
+	t.Helper()
 	// In-memory state gone.
 	if webOtpStore.getSession(hashWebToken(token)) != "" {
 		t.Error("web session must be dropped")
@@ -334,7 +408,7 @@ func TestAdminDeleteTenant_ErasureCascadeCompleteness(t *testing.T) {
 	if _, ok := globalPairingStore.getByCode("ERAS-0001"); ok {
 		t.Error("pairing session must be dropped")
 	}
-	if _, ok := globalPairingStore.getByToken("poll-erase-1"); ok {
+	if _, ok := globalPairingStore.getByToken("test-poll-erase-token"); ok {
 		t.Error("pairing poll token must be dropped")
 	}
 	loginLockoutTrackerInst.mu.Lock()
@@ -349,6 +423,34 @@ func TestAdminDeleteTenant_ErasureCascadeCompleteness(t *testing.T) {
 	if limiterKept {
 		t.Error("email-keyed window limiter entry must be dropped")
 	}
+}
+
+func TestAdminDeleteTenant_ErasureCascadeCompleteness(t *testing.T) {
+	app, mux := dashboardMux(t)
+	defer app.Cleanup()
+	const email = "erase-me@test.com"
+	fx := seedErasureCascade(t, app, email)
+
+	var logBuf bytes.Buffer
+	log.SetOutput(&logBuf)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+
+	rec := doJSON(mux, http.MethodDelete, "/api/v1/admin/tenants/"+fx.tenantID, lifecycleAdminKey,
+		`{"confirm_email":"`+email+`","reason":"erasure request for `+email+`"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var body map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("bad JSON: %v", err)
+	}
+	assertErasureResponseCounts(t, body)
+	assertErasureDeletedCollections(t, app, email, fx.tenantID, fx.sub)
+	assertErasureControlTenant(t, app, fx.otherID)
+	assertErasureRetainedKey(t, app, email, fx.tenantID, fx.key)
+	assertErasureRetainedRevenue(t, app, email, fx.tenantID, fx.rev, fx.adj)
+	assertErasureLockoutGone(t, app, email)
+	assertErasureInMemoryGone(t, email, fx.token, fx.exchangeCode)
 
 	// The delete log line carries counts only — no email, no reason text.
 	if strings.Contains(logBuf.String(), email) {

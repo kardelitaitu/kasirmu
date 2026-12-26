@@ -603,7 +603,7 @@ async fn api_writes_land_in_the_audit_log_of_the_served_store() {
     // The sink spawns the INSERT — poll until BOTH outcomes are present
     // (the two rows race each other across spawned tasks).
     let ui_conn = manager.open_store("default").unwrap();
-    let mut joined = String::new();
+    let mut joined = String::default();
     let mut count = 0usize;
     for _ in 0..50 {
         // (user_id, details) — the label lives in user_id; `details`
@@ -813,7 +813,7 @@ async fn a_full_channel_delays_events_and_still_loses_nothing() {
             while !*open {
                 open = cvar.wait(open).unwrap();
             }
-            drop(open);
+            drop(open); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
             let conn = Connection::open(&self.dir).map_err(|e| e.to_string())?;
             conn.execute(
                 "INSERT INTO audit_log (id, user_id, action, target_type, target_id, details, outcome, created_at)
@@ -1011,7 +1011,7 @@ async fn audit_writes_do_not_hold_the_handlers_connection() {
     );
 
     sink.flush().await;
-    drop(sink);
+    drop(sink); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     await_audit_writers().await;
     let read = handlers.lock().await;
     let count: i64 = read
@@ -1451,12 +1451,6 @@ async fn embedded_surface_refuses_a_caller_supplied_tenant_at_the_mint() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// LOCALAPI-EMPTY-SECRET-01: `admin_key: Some("")` accepts an EMPTY
-/// `X-Admin-Key`, and `signing_secret` filters the empty string out so tokens are
-/// signed with the public DEV fallback — two independent failures from one empty
-/// argument. No caller in the tree passes one, so the door must refuse rather than
-/// depend on that staying true. The refusal happens before the listener binds.
-
 // ── L2: the Host header must name this loopback service ────────────
 
 /// The allow-list is exact: the three loopback names, with or without a port,
@@ -1614,6 +1608,11 @@ async fn non_loopback_host_is_refused_before_routing() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// LOCALAPI-EMPTY-SECRET-01: `admin_key: Some("")` accepts an EMPTY
+/// `X-Admin-Key`, and `signing_secret` filters the empty string out so tokens are
+/// signed with the public DEV fallback — two independent failures from one empty
+/// argument. No caller in the tree passes one, so the door must refuse rather than
+/// depend on that staying true. The refusal happens before the listener binds.
 #[tokio::test]
 async fn an_empty_secret_is_refused_before_binding() {
     let scratch = kasirmu_test_support::ScratchDir::new("kasirmu-local-api-empty-secret");

@@ -97,7 +97,7 @@ pub async fn get_sync_settings_scoped(
     let server_url = Settings::get_sync_server_url(db)?.filter(|s| !s.is_empty());
     let api_key = Settings::get_sync_api_key(db)?.filter(|k| !k.is_empty());
     let enabled = Settings::is_sync_enabled(db)?;
-    drop(db_guard);
+    drop(db_guard); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     let resolved = kasirmu_core::attestation::resolved_origin();
     Ok(SyncSettingsDto {
         server_url,

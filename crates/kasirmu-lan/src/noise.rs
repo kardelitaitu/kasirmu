@@ -37,7 +37,7 @@ use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWrite
 use tokio::net::TcpStream;
 
 use argon2::{Algorithm, Argon2, Params, Version};
-use rand::RngCore;
+use rand::Rng;
 #[cfg(test)]
 use sha2::{Digest, Sha256};
 
@@ -332,7 +332,7 @@ impl PskV2Config {
     /// [PskV2Error] when Argon2id or the keypair generator fails.
     pub fn generate(passphrase: &str) -> Result<(Self, String), PskV2Error> {
         let mut salt = [0u8; LAN_PSK_SALT_LEN];
-        rand::rngs::OsRng.fill_bytes(&mut salt);
+        rand::rng().fill_bytes(&mut salt);
         let keypair = snow::Builder::new(noise_params()?)
             .generate_keypair()
             .map_err(|e| PskV2Error::Keygen(e.to_string()))?;

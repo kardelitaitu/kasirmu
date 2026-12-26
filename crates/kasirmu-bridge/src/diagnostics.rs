@@ -11,6 +11,7 @@
 //! - [`sanitize_log_text`](crate::diagnostics::sanitize_log_text): Redacts authorization tokens,
 //!   bearer headers, PINs, and passwords.
 
+use std::fs::File;
 use std::io::Write;
 use std::path::Path;
 
@@ -20,6 +21,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::ctx::BridgeCtx;
 use crate::error::BridgeError;
+
+pub use kasirmu_security::mask::sanitize_log_text;
 
 /// Wire payload for diagnostic export result.
 #[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
@@ -75,84 +78,157 @@ struct AuditDiagnosticReport {
     pub last_event_at: Option<String>,
 }
 
-/// Find an ASCII `needle` in `haystack` at or after `from`, ASCII
-/// case-insensitively, returning a byte offset into `haystack` itself.
-///
-/// Searching the original text matters: lowercasing is not
-/// length-preserving ('İ' grows by a byte, 'K' shrinks by two), so an
-/// offset measured on a lowercased copy points at the wrong bytes of the
-/// original -- shifting the redaction window off the secret, or into the
-/// middle of a character. An ASCII needle is safe to match bytewise in
-/// UTF-8: ASCII bytes never occur inside a multi-byte sequence, so every
-/// match starts on a character boundary.
-fn find_ascii_case_insensitive(haystack: &str, needle: &str, from: usize) -> Option<usize> {
-    let bytes = haystack.as_bytes().get(from..)?;
-    let needle = needle.as_bytes();
-    bytes
-        .windows(needle.len())
-        .position(|window| window.eq_ignore_ascii_case(needle))
-        .map(|offset| from + offset)
+/// Serialize `value` as pretty JSON and append it as a zip entry,
+/// recording the entry name in `files_included`.
+fn write_json_entry<T: Serialize>(
+    zip: &mut zip::ZipWriter<File>,
+    options: zip::write::FileOptions<'_, ()>,
+    name: &str,
+    value: &T,
+    files_included: &mut Vec<String>,
+) -> Result<(), BridgeError> {
+    let bytes = serde_json::to_vec_pretty(value)
+        .map_err(|e| BridgeError::Internal(format!("serializing {name}: {e}")))?;
+    zip.start_file::<&str, ()>(name, options)
+        .map_err(|e| BridgeError::Internal(format!("writing {name}: {e}")))?;
+    zip.write_all(&bytes)
+        .map_err(|e| BridgeError::Internal(format!("writing {name} bytes: {e}")))?;
+    files_included.push(name.to_string());
+    Ok(())
 }
 
-/// Redact every `Bearer <token>` on the line, not just the first: a retry
-/// line can carry the old credential and the new one side by side.
-fn redact_bearer_tokens(clean: &mut String) {
-    let mut cursor = 0;
-    while let Some(idx) = find_ascii_case_insensitive(clean, "bearer ", cursor) {
-        let start = idx + "bearer ".len();
-        let end = clean[start..]
-            .find(|c: char| c.is_whitespace() || c == '"' || c == '\'')
-            .map(|offset| start + offset)
-            .unwrap_or(clean.len());
-        clean.replace_range(start..end, "[REDACTED]");
-        cursor = start + "[REDACTED]".len();
-    }
-}
+/// Build the sync + audit reports from one connection. A failed read
+/// fails the export (DIAG-FAILOPEN-01, detailed at the queue read).
+fn read_sync_audit_reports(
+    db: &rusqlite::Connection,
+) -> Result<(SyncDiagnosticReport, AuditDiagnosticReport), BridgeError> {
+    let mut pending_count: u64 = 0;
+    let mut synced_count: u64 = 0;
+    let mut failed_count: u64 = 0;
+    let mut recent_failures = Vec::new();
 
-/// Redact every `"key": "value"` string value for `key` on the line.
-/// A malformed occurrence (no colon, non-string or unterminated value) is
-/// skipped, never allowed to shield a later well-formed one.
-fn redact_json_string_values(clean: &mut String, key: &str) {
-    let mut cursor = 0;
-    while let Some(idx) = find_ascii_case_insensitive(clean, key, cursor) {
-        let after_key = idx + key.len();
-        let value = clean[after_key..]
-            .trim_start()
-            .strip_prefix(':')
-            .map(str::trim_start)
-            .and_then(|rest| rest.strip_prefix('"'));
-        let Some(value) = value else {
-            cursor = after_key;
-            continue;
-        };
-        let value_start = clean.len() - value.len();
-        let Some(end_quote) = value.find('"') else {
-            cursor = after_key;
-            continue;
-        };
-        clean.replace_range(value_start..value_start + end_quote, "[REDACTED]");
-        cursor = value_start + "[REDACTED]".len() + 1;
-    }
-}
-
-/// Redact sensitive secrets from log lines before packaging.
-pub fn sanitize_log_text(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    for line in input.lines() {
-        let mut clean = line.to_string();
-        redact_bearer_tokens(&mut clean);
-        for key in [
-            "\"pin\"",
-            "\"password\"",
-            "\"session_token\"",
-            "\"sessiontoken\"",
-        ] {
-            redact_json_string_values(&mut clean, key);
+    // **DIAG-FAILOPEN-01.** A prepared read that fails (or a row that
+    // fails to decode) must fail the export, not disappear: this archive
+    // is the artifact support reads to decide why a terminal is not
+    // syncing. A dropped `offline_queue` read would serialise as
+    // `pendingCount: 0, failedCount: 0` — a clean-looking archive for the
+    // exact fault it is meant to reveal. The earlier `if let Ok(mut stmt)`
+    // and `while let Ok(Some(row))` swallowed prepare/step errors, and
+    // `row.get(..).unwrap_or_default()` turned a column mismatch into an
+    // empty status string (counted in no bucket) or an empty failure id.
+    {
+        let mut stmt = db.prepare("SELECT status, COUNT(*) FROM offline_queue GROUP BY status")?;
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            let status: String = row.get(0)?;
+            let count: i64 = row.get(1)?;
+            match status.as_str() {
+                "pending" => pending_count = count.max(0) as u64,
+                "synced" => synced_count = count.max(0) as u64,
+                "failed" => failed_count = count.max(0) as u64,
+                _ => {}
+            }
         }
-        out.push_str(&clean);
-        out.push('\n');
     }
-    out
+
+    {
+        let mut stmt = db.prepare(
+            "SELECT id, action, retry_count, created_at FROM offline_queue WHERE status = 'failed' ORDER BY created_at DESC LIMIT 20",
+        )?;
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            recent_failures.push(SyncFailureItem {
+                id: row.get(0)?,
+                action: row.get(1)?,
+                retry_count: row.get(2)?,
+                created_at: row.get(3)?,
+            });
+        }
+    }
+
+    let sync_rep = SyncDiagnosticReport {
+        pending_count,
+        synced_count,
+        failed_count,
+        recent_failures,
+    };
+
+    // Same rule for the audit checkpoint: a failed read must not serialise
+    // as "0 events, no last event" — an archive that says a device has no
+    // audit trail when the table is broken is worse than no archive.
+    // `.optional()` distinguishes "no rows" from a failed read.
+    let total_events: i64 = db.query_row("SELECT COUNT(*) FROM audit_log", [], |r| r.get(0))?;
+    let total_events = u64::try_from(total_events).unwrap_or(0);
+    let last_event_at: Option<String> = db
+        .query_row(
+            "SELECT created_at FROM audit_log ORDER BY id DESC LIMIT 1",
+            [],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let audit_rep = AuditDiagnosticReport {
+        total_events,
+        last_event_at,
+    };
+    Ok((sync_rep, audit_rep))
+}
+
+/// Package the newest rolling logs (top 3, sanitized) plus the crash
+/// telemetry log when present.
+fn add_log_entries(
+    zip: &mut zip::ZipWriter<File>,
+    options: zip::write::FileOptions<'_, ()>,
+    dir: &Path,
+    files_included: &mut Vec<String>,
+) -> Result<(), BridgeError> {
+    if dir.is_dir()
+        && let Ok(entries) = std::fs::read_dir(dir)
+    {
+        let mut log_files: Vec<_> = entries
+            .filter_map(|e| e.ok())
+            .filter(|e| {
+                e.path().is_file() && e.path().extension().and_then(|s| s.to_str()) == Some("log")
+            })
+            .collect();
+
+        // Sort by modified descending (newest first)
+        log_files.sort_by(|a, b| {
+            let ma = a.metadata().and_then(|m| m.modified()).ok();
+            let mb = b.metadata().and_then(|m| m.modified()).ok();
+            mb.cmp(&ma)
+        });
+
+        // Package the top 3 newest log files
+        for entry in log_files.into_iter().take(3) {
+            let file_name = entry.file_name().to_string_lossy().to_string();
+            let archive_name = format!("logs/{file_name}");
+            if let Ok(raw_content) = std::fs::read_to_string(entry.path()) {
+                let sanitized = sanitize_log_text(&raw_content);
+                zip.start_file::<&str, ()>(&archive_name, options)
+                    .map_err(|e| {
+                        BridgeError::Internal(format!("starting zip entry for {archive_name}: {e}"))
+                    })?;
+                zip.write_all(sanitized.as_bytes())
+                    .map_err(|e| BridgeError::Internal(format!("writing log content: {e}")))?;
+                files_included.push(archive_name);
+            }
+        }
+    }
+
+    // 5. Always include crash_telemetry.log if present in log_dir
+    let crash_log = dir.join("crash_telemetry.log");
+    let archive_name = "logs/crash_telemetry.log".to_string();
+    if crash_log.is_file()
+        && !files_included.contains(&archive_name)
+        && let Ok(raw_content) = std::fs::read_to_string(&crash_log)
+    {
+        let sanitized = sanitize_log_text(&raw_content);
+        if zip.start_file::<&str, ()>(&archive_name, options).is_ok() {
+            let _ = zip.write_all(sanitized.as_bytes());
+            files_included.push(archive_name);
+        }
+    }
+    Ok(())
 }
 
 /// Generate a complete diagnostic `.zip` archive containing system telemetry,
@@ -180,7 +256,7 @@ pub async fn export_diagnostics(
     ctx.require_session_permission(&session, permissions::SETTINGS_READ)
         .await?;
 
-    let out_file = Path::new(output_path);
+    let out_file: &Path = Path::new(output_path);
     if let Some(parent) = out_file.parent()
         && !parent.as_os_str().is_empty()
     {
@@ -226,13 +302,13 @@ pub async fn export_diagnostics(
         storage_total_bytes: space.total_bytes,
         is_low_space,
     };
-    let sys_bytes = serde_json::to_vec_pretty(&sys_info)
-        .map_err(|e| BridgeError::Internal(format!("serializing system info: {e}")))?;
-    zip.start_file::<&str, ()>("system_info.json", options)
-        .map_err(|e| BridgeError::Internal(format!("writing system_info.json: {e}")))?;
-    zip.write_all(&sys_bytes)
-        .map_err(|e| BridgeError::Internal(format!("writing system_info bytes: {e}")))?;
-    files_included.push("system_info.json".to_string());
+    write_json_entry(
+        &mut zip,
+        options,
+        "system_info.json",
+        &sys_info,
+        &mut files_included,
+    )?;
 
     // 2. sync_diagnostics.json and 3. audit_summary.json.
     //
@@ -247,150 +323,33 @@ pub async fn export_diagnostics(
     // shape `create_backup_direct` records for the desktop backup twin.
     let (sync_rep, audit_rep) = {
         let db = ctx.lock_global().await;
-        let mut pending_count: u64 = 0;
-        let mut synced_count: u64 = 0;
-        let mut failed_count: u64 = 0;
-        let mut recent_failures = Vec::new();
-
-        // **DIAG-FAILOPEN-01.** A prepared read that fails (or a row that
-        // fails to decode) must fail the export, not disappear: this archive
-        // is the artifact support reads to decide why a terminal is not
-        // syncing. A dropped `offline_queue` read would serialise as
-        // `pendingCount: 0, failedCount: 0` — a clean-looking archive for the
-        // exact fault it is meant to reveal. The earlier `if let Ok(mut stmt)`
-        // and `while let Ok(Some(row))` swallowed prepare/step errors, and
-        // `row.get(..).unwrap_or_default()` turned a column mismatch into an
-        // empty status string (counted in no bucket) or an empty failure id.
-        {
-            let mut stmt =
-                db.prepare("SELECT status, COUNT(*) FROM offline_queue GROUP BY status")?;
-            let mut rows = stmt.query([])?;
-            while let Some(row) = rows.next()? {
-                let status: String = row.get(0)?;
-                let count: i64 = row.get(1)?;
-                match status.as_str() {
-                    "pending" => pending_count = count.max(0) as u64,
-                    "synced" => synced_count = count.max(0) as u64,
-                    "failed" => failed_count = count.max(0) as u64,
-                    _ => {}
-                }
-            }
-        }
-
-        {
-            let mut stmt = db.prepare(
-                "SELECT id, action, retry_count, created_at FROM offline_queue WHERE status = 'failed' ORDER BY created_at DESC LIMIT 20",
-            )?;
-            let mut rows = stmt.query([])?;
-            while let Some(row) = rows.next()? {
-                recent_failures.push(SyncFailureItem {
-                    id: row.get(0)?,
-                    action: row.get(1)?,
-                    retry_count: row.get(2)?,
-                    created_at: row.get(3)?,
-                });
-            }
-        }
-
-        let sync_rep = SyncDiagnosticReport {
-            pending_count,
-            synced_count,
-            failed_count,
-            recent_failures,
-        };
-
-        // Same rule for the audit checkpoint: a failed read must not serialise
-        // as "0 events, no last event" — an archive that says a device has no
-        // audit trail when the table is broken is worse than no archive.
-        // `.optional()` distinguishes "no rows" from a failed read.
-        let total_events: u64 = db.query_row("SELECT COUNT(*) FROM audit_log", [], |r| r.get(0))?;
-        let last_event_at: Option<String> = db
-            .query_row(
-                "SELECT created_at FROM audit_log ORDER BY id DESC LIMIT 1",
-                [],
-                |r| r.get(0),
-            )
-            .optional()?;
-        let audit_rep = AuditDiagnosticReport {
-            total_events,
-            last_event_at,
-        };
-        (sync_rep, audit_rep)
+        read_sync_audit_reports(&db)?
     };
-    let sync_bytes = serde_json::to_vec_pretty(&sync_rep)
-        .map_err(|e| BridgeError::Internal(format!("serializing sync diagnostics: {e}")))?;
-    zip.start_file::<&str, ()>("sync_diagnostics.json", options)
-        .map_err(|e| BridgeError::Internal(format!("writing sync_diagnostics.json: {e}")))?;
-    zip.write_all(&sync_bytes)
-        .map_err(|e| BridgeError::Internal(format!("writing sync diagnostics bytes: {e}")))?;
-    files_included.push("sync_diagnostics.json".to_string());
+    write_json_entry(
+        &mut zip,
+        options,
+        "sync_diagnostics.json",
+        &sync_rep,
+        &mut files_included,
+    )?;
 
-    let audit_bytes = serde_json::to_vec_pretty(&audit_rep)
-        .map_err(|e| BridgeError::Internal(format!("serializing audit summary: {e}")))?;
-    zip.start_file::<&str, ()>("audit_summary.json", options)
-        .map_err(|e| BridgeError::Internal(format!("writing audit_summary.json: {e}")))?;
-    zip.write_all(&audit_bytes)
-        .map_err(|e| BridgeError::Internal(format!("writing audit summary bytes: {e}")))?;
-    files_included.push("audit_summary.json".to_string());
+    write_json_entry(
+        &mut zip,
+        options,
+        "audit_summary.json",
+        &audit_rep,
+        &mut files_included,
+    )?;
 
-    // 4. app_logs
+    // 4. app_logs (plus crash telemetry, inside the helper)
     if let Some(dir) = log_dir {
-        if dir.is_dir()
-            && let Ok(entries) = std::fs::read_dir(dir)
-        {
-            let mut log_files: Vec<_> = entries
-                .filter_map(|e| e.ok())
-                .filter(|e| {
-                    e.path().is_file()
-                        && e.path().extension().and_then(|s| s.to_str()) == Some("log")
-                })
-                .collect();
-
-            // Sort by modified descending (newest first)
-            log_files.sort_by(|a, b| {
-                let ma = a.metadata().and_then(|m| m.modified()).ok();
-                let mb = b.metadata().and_then(|m| m.modified()).ok();
-                mb.cmp(&ma)
-            });
-
-            // Package the top 3 newest log files
-            for entry in log_files.into_iter().take(3) {
-                let file_name = entry.file_name().to_string_lossy().to_string();
-                let archive_name = format!("logs/{file_name}");
-                if let Ok(raw_content) = std::fs::read_to_string(entry.path()) {
-                    let sanitized = sanitize_log_text(&raw_content);
-                    zip.start_file::<&str, ()>(&archive_name, options)
-                        .map_err(|e| {
-                            BridgeError::Internal(format!(
-                                "starting zip entry for {archive_name}: {e}"
-                            ))
-                        })?;
-                    zip.write_all(sanitized.as_bytes())
-                        .map_err(|e| BridgeError::Internal(format!("writing log content: {e}")))?;
-                    files_included.push(archive_name);
-                }
-            }
-        }
-
-        // 5. Always include crash_telemetry.log if present in log_dir
-        let crash_log = dir.join("crash_telemetry.log");
-        let archive_name = "logs/crash_telemetry.log".to_string();
-        if crash_log.is_file()
-            && !files_included.contains(&archive_name)
-            && let Ok(raw_content) = std::fs::read_to_string(&crash_log)
-        {
-            let sanitized = sanitize_log_text(&raw_content);
-            if zip.start_file::<&str, ()>(&archive_name, options).is_ok() {
-                let _ = zip.write_all(sanitized.as_bytes());
-                files_included.push(archive_name);
-            }
-        }
+        add_log_entries(&mut zip, options, dir, &mut files_included)?;
     }
 
     zip.finish()
         .map_err(|e| BridgeError::Internal(format!("finalizing zip archive: {e}")))?;
 
-    let size_bytes = std::fs::metadata(out_file).map(|m| m.len()).unwrap_or(0);
+    let size_bytes = std::fs::metadata(out_file).map_or(0, |m| m.len());
 
     Ok(DiagnosticExportResult {
         path: output_path.to_string(),

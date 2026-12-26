@@ -17,7 +17,7 @@ next: none | perf: blocking DB phases in spawn_blocking
 use std::sync::Arc;
 use std::time::Duration;
 
-use rand::Rng;
+use rand::RngExt;
 use serde::Serialize;
 use tokio::sync::{Mutex, Notify, RwLock, watch};
 
@@ -59,7 +59,7 @@ const DAEMON_STOP_GRACE: Duration = Duration::from_secs(30);
 fn compute_backoff(consecutive_failures: u32) -> Duration {
     let base = 2_000u64.saturating_mul(2u64.saturating_pow(consecutive_failures));
     let backoff_ms = std::cmp::min(MAX_BACKOFF_MS, base);
-    let jittered = rand::thread_rng().gen_range(0..=backoff_ms);
+    let jittered = rand::rng().random_range(0..=backoff_ms);
     Duration::from_millis(jittered)
 }
 
@@ -158,11 +158,13 @@ impl<T: HasRunningFlag + Send + Sync + 'static> RunningFlagGuard<T> {
 
     /// The shared clear rule, run exactly once.
     async fn clear_inner(&self) {
-        let slot = self.shutdown_slot.lock().await;
-        if !Self::still_owns_slot(&slot, &self.own_shutdown) {
-            return;
+        {
+            let slot: tokio::sync::MutexGuard<'_, Option<watch::Sender<bool>>> =
+                self.shutdown_slot.lock().await;
+            if !Self::still_owns_slot(&slot, &self.own_shutdown) {
+                return;
+            }
         }
-        drop(slot);
         let mut s = self.status.write().await;
         *s.running_mut() = false;
     }
@@ -624,25 +626,14 @@ async fn prune_once(db: &DbConnection) -> PruneOutcome {
 impl SyncDaemon {
     /// Create a new sync daemon.
     pub fn new() -> Self {
-        Self {
-            interval: DEFAULT_SYNC_INTERVAL,
-            status: Arc::new(RwLock::new(DaemonStatus::default())),
-            shutdown_tx: Arc::new(Mutex::new(None)),
-            worker: Arc::new(Mutex::new(None)),
-            settings_sink: Arc::new(|_: &SettingsUpdated| {}),
-            wakeup: Arc::new(Notify::new()),
-        }
+        Self::default()
     }
 
     /// Create a new sync daemon with a custom interval.
     pub fn with_interval(interval: Duration) -> Self {
         Self {
             interval,
-            status: Arc::new(RwLock::new(DaemonStatus::default())),
-            shutdown_tx: Arc::new(Mutex::new(None)),
-            worker: Arc::new(Mutex::new(None)),
-            settings_sink: Arc::new(|_: &SettingsUpdated| {}),
-            wakeup: Arc::new(Notify::new()),
+            ..Self::default()
         }
     }
 
@@ -755,7 +746,7 @@ impl SyncDaemon {
                         let mut s = daemon_status.write().await;
                         s.backoff_ms = None;
                     }
-                    Duration::from_secs(rand::thread_rng().gen_range(60..=120))
+                    Duration::from_secs(rand::rng().random_range(60..=120))
                 } else {
                     {
                         let mut s = daemon_status.write().await;
@@ -842,7 +833,7 @@ impl SyncDaemon {
             tracing::info!("prune daemon started interval_range_secs=60..=120");
 
             loop {
-                let sleep_dur = Duration::from_secs(rand::thread_rng().gen_range(60..=120));
+                let sleep_dur = Duration::from_secs(rand::rng().random_range(60..=120));
                 tokio::time::sleep(sleep_dur).await;
 
                 match prune_once(&db).await {
@@ -933,7 +924,14 @@ impl SyncDaemon {
 
 impl Default for SyncDaemon {
     fn default() -> Self {
-        Self::new()
+        Self {
+            interval: DEFAULT_SYNC_INTERVAL,
+            status: Arc::new(RwLock::new(DaemonStatus::default())),
+            shutdown_tx: Arc::new(Mutex::new(None)),
+            worker: Arc::new(Mutex::new(None)),
+            settings_sink: Arc::new(|_: &SettingsUpdated| {}),
+            wakeup: Arc::new(Notify::new()),
+        }
     }
 }
 

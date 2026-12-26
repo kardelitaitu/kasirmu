@@ -158,8 +158,10 @@ fn autocheckpoint(conn: &Connection) -> i64 {
 /// Read the page size in bytes, needed to convert pages to file bytes.
 fn page_size(conn: &Connection) -> u64 {
     // SAFETY: `page_size` always returns exactly one row.
-    conn.query_row("PRAGMA page_size", [], |r| r.get(0))
-        .expect("read page_size")
+    let size: i64 = conn
+        .query_row("PRAGMA page_size", [], |r| r.get(0))
+        .expect("read page_size");
+    u64::try_from(size).unwrap_or(0)
 }
 
 fn main() {
@@ -194,7 +196,7 @@ fn main() {
     let mut samples: Vec<Sample> = Vec::with_capacity(INSERTS);
 
     for _ in 0..INSERTS {
-        let before = std::fs::metadata(&wal_path).map(|m| m.len()).unwrap_or(0);
+        let before = std::fs::metadata(&wal_path).map_or(0, |m| m.len());
 
         let start = Instant::now();
         let sku = format!("T-{:09}", samples.len());
@@ -205,7 +207,7 @@ fn main() {
             .expect("insert");
         let latency = start.elapsed();
 
-        let after = std::fs::metadata(&wal_path).map(|m| m.len()).unwrap_or(0);
+        let after = std::fs::metadata(&wal_path).map_or(0, |m| m.len());
 
         samples.push(Sample {
             latency,

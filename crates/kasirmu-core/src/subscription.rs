@@ -488,7 +488,8 @@ impl TenantSubscription {
         self.expires_at = Some(claims.expires_at.clone());
         self.max_locations = claims.max_locations;
         self.max_pos_instances = claims.max_pos_instances;
-        self.allowed_types_json = claims.allowed_types_json.clone();
+        self.allowed_types_json
+            .clone_from(&claims.allowed_types_json);
         self
     }
 
@@ -743,9 +744,9 @@ impl TenantSubscription {
             max_pos_instances: 1,
             allowed_types_json: "[]".into(),
             signature: BOOTSTRAP_FREE_SIGNATURE.into(),
-            signed_payload: String::new(),
-            api_key: String::new(),
-            updated_at: String::new(),
+            signed_payload: String::default(),
+            api_key: String::default(),
+            updated_at: String::default(),
         }
     }
 

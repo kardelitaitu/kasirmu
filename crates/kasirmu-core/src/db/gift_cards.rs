@@ -350,7 +350,7 @@ impl Store<'_> {
         }
 
         let where_sql = if where_clauses.is_empty() {
-            String::new()
+            String::default()
         } else {
             format!("WHERE {}", where_clauses.join(" AND "))
         };

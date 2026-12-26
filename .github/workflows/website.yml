@@ -142,7 +142,7 @@ jobs:
       # browser for it — build-only, never shipped to the client.
       - name: Install Playwright (for Mermaid render)
         run: cd website && npx playwright install --with-deps chromium webkit
-      # `npm run check` = astro check behind `precheck` (i18n audit, password
+      # `npm run check` = astro sync + tsc (TS7 content mapper) behind `precheck` (i18n audit, password
       # policy, vitest). `npm run build` = `prebuild` (sync-dev-files, i18n
       # audit, UI-string audit, password policy, portal import, vitest) then
       # the build. Between them this is the same gate set `dev-ci.yml#website`
@@ -178,7 +178,7 @@ jobs:
       - name: Website E2E + accessibility smoke
         run: cd website && npm run test:e2e
       # Gate: scripts/gates.json -> "website-admin-types". The admin
-      # panel scripts are served as-is outside astro check; checkJs
+      # panel scripts are served as-is outside the main tsc check; checkJs
       # (tsconfig.admin.json, full strict) is their only type gate, so
       # the deploy repeats it rather than trusting the PR run.
       - name: Website admin type check

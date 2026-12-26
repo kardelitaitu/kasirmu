@@ -62,6 +62,7 @@ import { applyTopologyWithDiagram } from './topologyApply';
  * Deliberately hook-free and class-shared with nothing: it renders before
  * `TopologyScreenContent` mounts, so not one unregistered command fires.
  */
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function TopologyTabletNotice() {
   return (
     <section className="topology-tablet-unavailable" data-testid="topology-tablet-unavailable">
@@ -83,6 +84,7 @@ function TopologyTabletNotice() {
  * ADR-66 D3 / Phase 6: on tablet for multi-store web-managed tenants,
  * inform that topology is managed centrally via Web Dashboard.
  */
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function TopologyTabletWebManagedNotice() {
   return (
     <section className="topology-tablet-unavailable" data-testid="topology-tablet-web-managed">
@@ -136,6 +138,7 @@ export interface TopologyScreenProps {
   openCreateOnMount?: boolean;
 }
 
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function parseTopologyHash(): { branchId: string | null; create: boolean } {
   if (typeof window === 'undefined') return { branchId: null, create: false };
   const rawHash = window.location.hash;
@@ -152,12 +155,527 @@ function parseTopologyHash(): { branchId: string | null; create: boolean } {
   }
 }
 
+type SubscriptionCaps = ReturnType<typeof useSubscription>['caps'];
+
+const topologyLicenseTier = (caps: SubscriptionCaps): string =>
+  caps?.tier?.toLowerCase() ?? 'free';
+
+const isWebManagedTopology = (caps: SubscriptionCaps, licenseTier: string): boolean => {
+  const isMultiStoreEligible = ['pro', 'premium', 'enterprise'].includes(licenseTier);
+  return isMultiStoreEligible && (caps?.features?.['web_topology_authoring'] ?? false);
+};
+
+const isAtLocationLimit = (caps: SubscriptionCaps): boolean =>
+  caps !== null && caps.maxLocations !== null && caps.locationCount >= caps.maxLocations;
+
+const topologyCanSave = (
+  topologySaveAllowed: boolean,
+  storesUnavailable: boolean,
+  instancesUnavailable: boolean,
+  topologyUnavailable: boolean,
+): boolean =>
+  topologySaveAllowed && !storesUnavailable && !instancesUnavailable && !topologyUnavailable;
+
+const topologyMaxLocations = (caps: SubscriptionCaps): number => caps?.maxLocations ?? 0;
+
+const deleteTargetNameFor = (stores: LocationProfile[], deleteTargetId: string | null): string =>
+  stores.find((store) => store.id === deleteTargetId)?.name ?? '';
+
+const topologyLocale = (localeContext: { locale: string } | null | undefined): string =>
+  localeContext?.locale ?? 'en';
+
+type TopologyEditorProps = React.ComponentProps<typeof NodeTopologyEditor>;
+
+interface TopologyEditorSlotProps {
+  selectedBranchId: string | null;
+  licenseTier: string;
+  compareOverlay: Exclude<TopologyEditorProps['compareOverlay'], undefined>;
+  compareFocus: boolean;
+  workspaceSeed: WorkspaceInstanceSeed[] | undefined;
+  branchLocationSeed: BranchLocationSeed[] | undefined;
+  onRenameBranch: NonNullable<TopologyEditorProps['onRenameBranch']>;
+  onRenameWorkspace: NonNullable<TopologyEditorProps['onRenameWorkspace']>;
+  onSave: NonNullable<TopologyEditorProps['onSave']>;
+  restoreDraft: Exclude<TopologyEditorProps['restoreSeed'], undefined>;
+  canSave: boolean;
+  webAuthoringManaged: boolean;
+  onDirtyChange: NonNullable<TopologyEditorProps['onDirtyChange']>;
+  onLoadError: NonNullable<TopologyEditorProps['onLoadError']>;
+  onLoadSuccess: NonNullable<TopologyEditorProps['onLoadSuccess']>;
+  branchToolbar: React.ReactNode;
+}
+
+/** Keying by branch makes each branch's topology a fresh editor session:
+ *  switching branches remounts the canvas and loads that branch's saved
+ *  diagram instead of leaking the previous branch's nodes onto the new
+ *  graph. Seeds stay absent (not empty) until their reads resolve. */
+const TopologyEditorSlot = (props: TopologyEditorSlotProps) => (
+  <NodeTopologyEditor
+    key={props.selectedBranchId ?? 'unassigned'}
+    branchId={props.selectedBranchId ?? 'unassigned'}
+    currentTier={props.licenseTier as 'free' | 'one_time' | 'plus' | 'pro' | 'premium' | 'enterprise'}
+    compareOverlay={props.compareOverlay}
+    compareFocus={props.compareFocus}
+    {...(props.workspaceSeed !== undefined ? { workspaceInstances: props.workspaceSeed } : {})}
+    {...(props.branchLocationSeed !== undefined ? { branchLocations: props.branchLocationSeed } : {})}
+    onRenameBranch={props.onRenameBranch}
+    onRenameWorkspace={props.onRenameWorkspace}
+    allowLegacyApply={false}
+    onSave={props.onSave}
+    restoreSeed={props.restoreDraft}
+    canSave={props.canSave}
+    webAuthoringManaged={props.webAuthoringManaged}
+    onDirtyChange={props.onDirtyChange}
+    onLoadError={props.onLoadError}
+    onLoadSuccess={props.onLoadSuccess}
+    branchToolbar={props.branchToolbar}
+  />
+);
+
+type TopologyHistoryBrowserProps = React.ComponentProps<typeof TopologyRevisionBrowser>;
+
+interface TopologyHistorySlotProps {
+  historyOpen: boolean;
+  sessionToken: string | null;
+  selectedBranchId: string | null;
+  historyCurrent: TopologyHistoryBrowserProps['currentGraph'];
+  onClose: () => void;
+  onPreview: TopologyHistoryBrowserProps['onPreview'];
+  canSaveTopologyLocally: boolean;
+  onRestore: TopologyHistoryBrowserProps['onRestore'];
+  restoringRevision: number | null;
+}
+
+/** Deploy history browser. Sibling of the compare panel, not inside it — the
+ *  two are independent affordances that happen to share the editor's single
+ *  overlay slot. */
+const TopologyHistorySlot = (props: TopologyHistorySlotProps) => {
+  if (!props.historyOpen || !props.sessionToken || !props.selectedBranchId) return null;
+  return (
+    <TopologyRevisionBrowser
+      sessionToken={props.sessionToken}
+      branchId={props.selectedBranchId}
+      currentGraph={props.historyCurrent}
+      onClose={props.onClose}
+      onPreview={props.onPreview}
+      onRestore={props.canSaveTopologyLocally ? props.onRestore : undefined}
+      restoringRevision={props.restoringRevision}
+    />
+  );
+};
+
+interface TopologyBranchSelectorProps {
+  stores: LocationProfile[];
+  selectedBranchId: string | null;
+  storesUnavailable: boolean;
+  storesResolved: boolean;
+  deletingBranch: boolean;
+  onSelectBranch: (branchId: string) => void;
+}
+
+const branchSelectorPlaceholder = (
+  l10n: ReturnType<typeof useLocalization>['l10n'],
+  storesUnavailable: boolean,
+  storesResolved: boolean,
+  storeCount: number,
+): string =>
+  storesUnavailable
+    ? l10n.getString('topology-branch-selector-unavailable')
+    : storesResolved && storeCount === 0
+      ? l10n.getString('topology-branch-selector-empty')
+      : l10n.getString('topology-branch-selector-label');
+
+const TopologyBranchSelector = (props: TopologyBranchSelectorProps) => {
+  const { l10n } = useLocalization();
+  const placeholder = branchSelectorPlaceholder(
+    l10n,
+    props.storesUnavailable,
+    props.storesResolved,
+    props.stores.length,
+  );
+  return (
+    <div className="topology-branch-selector">
+      <label className="topology-branch-label" htmlFor="topology-branch-select">
+        {l10n.getString('topology-branch-selector-label')}
+      </label>
+      <SettingsSelect
+        id="topology-branch-select"
+        value={props.selectedBranchId ?? ''}
+        onChange={props.onSelectBranch}
+        options={props.stores.map((store) => ({
+          value: store.id,
+          label: store.code ? `[${store.code}] ${store.name}` : store.name,
+        }))}
+        ariaLabel={l10n.getString('topology-branch-selector-aria')}
+        /* With branches present a branch is always auto-selected, so
+           the placeholder never shows — it only surfaces when the
+           list settles empty, where the bare "Branch" label read
+           like a fake selected value sitting on an openable empty
+           dropdown. A failed store fetch also renders [] and must
+           not claim the branches don't exist ("No branches yet"
+           would lie — the load-error toast already fired), and the
+           pre-resolution window keeps the plain label so a slow IPC
+           roundtrip doesn't flash the empty-state text. */
+        placeholder={placeholder}
+        /* Nothing to pick while the list is empty (or still loading)
+           — disabling also keeps the empty dropdown popover closed;
+           the adjacent Add Branch button is the real action. */
+        disabled={props.deletingBranch || props.stores.length === 0}
+      />
+    </div>
+  );
+};
+
+interface TopologyBranchToolbarProps {
+  stores: LocationProfile[];
+  selectedBranchId: string | null;
+  storesUnavailable: boolean;
+  storesResolved: boolean;
+  deletingBranch: boolean;
+  addingBranch: boolean;
+  atLocationLimit: boolean;
+  maxLocations: number;
+  newBranchName: string;
+  addBranchSaving: boolean;
+  deleteTargetId: string | null;
+  deleteBranchSaving: boolean;
+  compareOpen: boolean;
+  historyOpen: boolean;
+  canViewTopologyHistory: boolean;
+  onSelectBranch: (branchId: string) => void;
+  onNewBranchNameChange: (name: string) => void;
+  onAddBranch: () => void;
+  onCancelAddBranch: () => void;
+  onStartAddBranch: () => void;
+  onDeleteBranch: () => void;
+  onCancelDeleteBranch: () => void;
+  onStartDeleteBranch: () => void;
+  onOpenCompare: () => void;
+  onOpenHistory: () => void;
+}
+
+const TopologyAddBranchControl = (props: TopologyBranchToolbarProps) => {
+  const { l10n } = useLocalization();
+  if (props.deletingBranch) return null;
+  if (!props.addingBranch) {
+    return (
+      <Button variant="secondary" onClick={props.onStartAddBranch}>
+        {l10n.getString('topology-branch-add')}
+      </Button>
+    );
+  }
+  return (
+    <div className="topology-branch-add-form">
+      <input
+        className="topology-branch-add-input"
+        value={props.newBranchName}
+        onChange={(event) => props.onNewBranchNameChange(event.target.value)}
+        onKeyDown={(event) => {
+          if (event.key === 'Enter') {
+            if (props.addBranchSaving) return;
+            props.onAddBranch();
+          }
+          if (event.key === 'Escape') props.onCancelAddBranch();
+        }}
+        aria-label={l10n.getString('topology-branch-add-name-placeholder')}
+        placeholder={l10n.getString('topology-branch-add-name-placeholder')}
+      />
+      <Button
+        variant="primary"
+        onClick={props.onAddBranch}
+        disabled={!props.newBranchName.trim()}
+        state={props.addBranchSaving ? 'processing' : 'ready'}
+      >
+        {l10n.getString('topology-branch-add-confirm')}
+      </Button>
+      <Button variant="secondary" onClick={props.onCancelAddBranch}>
+        {l10n.getString('topology-branch-add-cancel')}
+      </Button>
+    </div>
+  );
+};
+
+const TopologyDeleteBranchControl = (props: TopologyBranchToolbarProps) => {
+  const { l10n } = useLocalization();
+  if (props.deletingBranch) {
+    return (
+      <div className="topology-branch-delete-form">
+        <span className="topology-branch-delete-msg">
+          {l10n.getString('topology-branch-delete-confirm', { name: deleteTargetNameFor(props.stores, props.deleteTargetId) })}
+        </span>
+        <Button variant="danger" onClick={props.onDeleteBranch} disabled={props.deleteBranchSaving}>
+          {l10n.getString('topology-branch-delete-confirm-btn')}
+        </Button>
+        <Button variant="secondary" onClick={props.onCancelDeleteBranch}>
+          {l10n.getString('topology-branch-add-cancel')}
+        </Button>
+      </div>
+    );
+  }
+  if (props.addingBranch) return null;
+  return (
+    <Button
+      variant="secondary"
+      onClick={props.onStartDeleteBranch}
+      disabled={!props.selectedBranchId}
+    >
+      {l10n.getString('topology-branch-delete')}
+    </Button>
+  );
+};
+
+const TopologyToolbarActions = (props: TopologyBranchToolbarProps) => {
+  const { l10n } = useLocalization();
+  return (
+    <>
+      {props.stores.length >= 2 && props.selectedBranchId ? (
+        <Button variant="secondary" onClick={props.onOpenCompare} disabled={props.compareOpen}>
+          {l10n.getString('topology-compare-open')}
+        </Button>
+      ) : null}
+      {props.canViewTopologyHistory && props.selectedBranchId ? (
+        <Button variant="secondary" disabled={props.historyOpen} onClick={props.onOpenHistory}>
+          {l10n.getString('topology-history-open')}
+        </Button>
+      ) : null}
+    </>
+  );
+};
+
+const TopologyBranchToolbar = (props: TopologyBranchToolbarProps) => {
+  const { l10n } = useLocalization();
+  const locale = topologyLocale(useContext(LocaleContext));
+  return (
+    <div className="topology-branch-toolbar">
+      <TopologyBranchSelector
+        stores={props.stores}
+        selectedBranchId={props.selectedBranchId}
+        storesUnavailable={props.storesUnavailable}
+        storesResolved={props.storesResolved}
+        deletingBranch={props.deletingBranch}
+        onSelectBranch={props.onSelectBranch}
+      />
+      {props.addingBranch && props.atLocationLimit && (
+        <div className="topology-store-limit-banner" role="note">
+          <span>{l10n.getString('location-limit-upgrade-pro', { max: props.maxLocations })}</span>
+          <Button variant="primary" size="sm" onClick={() => openUpgradePricing(locale, 'pro')}>
+            {l10n.getString('location-limit-upgrade-cta')}
+          </Button>
+        </div>
+      )}
+      <TopologyAddBranchControl {...props} />
+      <TopologyDeleteBranchControl {...props} />
+      <TopologyToolbarActions {...props} />
+    </div>
+  );
+};
+
+interface TopologyComparePanelProps {
+  open: boolean;
+  focus: boolean;
+  stores: LocationProfile[];
+  selectedBranchId: string | null;
+  compareOtherBranchId: string | null;
+  compareLoading: boolean;
+  compareResult: BranchTopologyComparison | null;
+  onToggleFocus: () => void;
+  onClose: () => void;
+  onSelectOtherBranch: (branchId: string) => void;
+}
+
+const compareOtherBranchName = (
+  stores: LocationProfile[],
+  compareOtherBranchId: string | null,
+): string =>
+  stores.find((store) => store.id === compareOtherBranchId)?.name ??
+  compareOtherBranchId ??
+  '';
+
+const TopologyCompareSummaryRows = (
+  props: TopologyComparePanelProps & { compareResult: BranchTopologyComparison },
+) => {
+  const { l10n } = useLocalization();
+  const { compareResult } = props;
+  const otherBranchName = compareOtherBranchName(props.stores, props.compareOtherBranchId);
+  return (
+    <div className="topology-compare-summary">
+      <p>
+        {l10n.getString('topology-compare-counts', {
+          onlyInCurrent: compareResult.onlyInCurrent.length,
+          onlyInOther: compareResult.onlyInOther.length,
+          differ: compareResult.differing.length,
+          otherBranch: otherBranchName,
+        })}
+      </p>
+      {compareResult.onlyInCurrent.length > 0 ? (
+        <p>{l10n.getString('topology-compare-only-here', { names: compareResult.onlyInCurrent.map((workspace) => workspace.name).join(', ') })}</p>
+      ) : null}
+      {compareResult.onlyInOther.length > 0 ? (
+        <p>{l10n.getString('topology-compare-only-there', {
+          names: compareResult.onlyInOther.map((workspace) => workspace.name).join(', '),
+          otherBranch: otherBranchName,
+        })}</p>
+      ) : null}
+      {compareResult.differing.length > 0 ? (
+        <p>{l10n.getString('topology-compare-differing', { names: compareResult.differing.map((workspace) => workspace.name).join(', ') })}</p>
+      ) : null}
+    </div>
+  );
+};
+
+const isIdenticalComparison = (compareResult: BranchTopologyComparison): boolean =>
+  compareResult.onlyInCurrent.length === 0 &&
+  compareResult.onlyInOther.length === 0 &&
+  compareResult.differing.length === 0;
+
+const TopologyCompareSummary = (props: TopologyComparePanelProps) => {
+  const { l10n } = useLocalization();
+  const { compareResult } = props;
+  if (props.compareLoading) {
+    return <p>{l10n.getString('topology-compare-loading')}</p>;
+  }
+  if (!compareResult) return null;
+  if (isIdenticalComparison(compareResult)) {
+    return <p>{l10n.getString('topology-compare-none')}</p>;
+  }
+  return <TopologyCompareSummaryRows {...props} compareResult={compareResult} />;
+};
+
+/** Branch-to-branch comparison panel (round 154). Summarises how the
+ *  selected branch's saved topology differs from another branch's — workspaces
+ *  only here / only there / shared-but-differing — so an operator can see how
+ *  locations differ before editing either one. Display-only. */
+const TopologyComparePanel = (props: TopologyComparePanelProps) => {
+  const { l10n } = useLocalization();
+  if (!props.open) return null;
+  return (
+    <div className="topology-compare-panel" role="region" aria-label={l10n.getString('topology-compare-title')}>
+      <div className="topology-compare-header">
+        <h3>{l10n.getString('topology-compare-title')}</h3>
+        <div className="topology-compare-header-actions">
+          <Button
+            variant="secondary"
+            aria-pressed={props.focus}
+            onClick={props.onToggleFocus}
+          >
+            {l10n.getString('topology-compare-focus')}
+          </Button>
+          <Button variant="secondary" onClick={props.onClose}>
+            {l10n.getString('topology-compare-close')}
+          </Button>
+        </div>
+      </div>
+      <div className="topology-compare-other">
+        <label htmlFor="topology-compare-other-select">
+          {l10n.getString('topology-compare-other-label')}
+        </label>
+        <SettingsSelect
+          id="topology-compare-other-select"
+          value={props.compareOtherBranchId ?? ''}
+          onChange={props.onSelectOtherBranch}
+          options={props.stores
+            .filter((store) => store.id !== props.selectedBranchId)
+            .map((store) => ({ value: store.id, label: store.name }))}
+          ariaLabel={l10n.getString('topology-compare-other-label')}
+        />
+      </div>
+      <TopologyCompareSummary {...props} />
+    </div>
+  );
+};
+
+interface TopologyDiscardDialogsProps {
+  discardPendingBranchId: string | null;
+  stores: LocationProfile[];
+  discardPendingRestore: number | null;
+  onCancelBranchDiscard: () => void;
+  onConfirmBranchDiscard: () => void;
+  onCancelRestoreDiscard: () => void;
+  onConfirmRestoreDiscard: () => void;
+}
+
+const TopologyDiscardDialogs = (props: TopologyDiscardDialogsProps) => {
+  const { l10n } = useLocalization();
+  const discardBranchName =
+    props.stores.find((store) => store.id === props.discardPendingBranchId)?.name ??
+    props.discardPendingBranchId ??
+    '';
+  return (
+    <>
+      {/* Dirty branch-switch guard: confirm before discarding unsaved
+          edits. The controlled selector never changed — cancel leaves
+          the current branch; confirm applies the stashed target. */}
+      <ConfirmDialog
+        open={props.discardPendingBranchId !== null}
+        variant="warning"
+        onCancel={props.onCancelBranchDiscard}
+        onConfirm={props.onConfirmBranchDiscard}
+        title={l10n.getString('topology-discard-changes-title')}
+        message={l10n.getString('topology-discard-changes-msg', { name: discardBranchName })}
+        confirmLabel={l10n.getString('topology-discard-changes-confirm')}
+      />
+
+      {/* Restore over a dirty canvas: the editor's restoreSeed would
+          silently discard unsaved edits, so the same discard-confirm class
+          intercepts first. Confirm discards and arms; cancel keeps both. */}
+      <ConfirmDialog
+        open={props.discardPendingRestore !== null}
+        variant="warning"
+        onCancel={props.onCancelRestoreDiscard}
+        onConfirm={props.onConfirmRestoreDiscard}
+        title={l10n.getString('topology-restore-discard-title')}
+        message={l10n.getString('topology-restore-discard-body')}
+        confirmLabel={l10n.getString('topology-restore-discard-confirm')}
+      />
+    </>
+  );
+};
+
+interface DefaultBranchResolution {
+  nextBranchId: string | null;
+  consumeDeepLink: boolean;
+}
+
+const fallbackBranchId = (stores: LocationProfile[], resolvedStoreId: string): string | null =>
+  resolvedStoreId && stores.some((store) => store.id === resolvedStoreId)
+    ? resolvedStoreId
+    : stores[0]?.id ?? null;
+
+const resolveDeepLinkBranch = (
+  deepLinkId: string | null,
+  stores: LocationProfile[],
+  storesResolved: boolean,
+): DefaultBranchResolution => {
+  if (deepLinkId !== null && stores.some((store) => store.id === deepLinkId)) {
+    return { nextBranchId: deepLinkId, consumeDeepLink: true };
+  }
+  // Stale hint confirmed dead once the store list has resolved — consume it
+  // so a later store-list refresh cannot resurrect it over a healthy default.
+  return { nextBranchId: null, consumeDeepLink: deepLinkId !== null && storesResolved };
+};
+
+const resolveDefaultBranch = (
+  deepLinkId: string | null,
+  stores: LocationProfile[],
+  storesResolved: boolean,
+  resolvedStoreId: string,
+): DefaultBranchResolution => {
+  const deepLink = resolveDeepLinkBranch(deepLinkId, stores, storesResolved);
+  if (deepLink.nextBranchId !== null) return deepLink;
+  return {
+    nextBranchId: fallbackBranchId(stores, resolvedStoreId),
+    consumeDeepLink: deepLink.consumeDeepLink,
+  };
+};
+
+
 /**
  * §B administrative gate (todo-global-saas-1.md): topology editing is an
  * administrative SaaS feature — the editor locks while the subscription is
  * not `active`. Location *viewing* stays operational (workspace picker,
  * dashboard); this screen is the management surface.
  */
+// skipcq: JS-0067 -- ES module scope, not the global scope
 export default function TopologyScreen({ initialBranchId, openCreateOnMount }: TopologyScreenProps = {}) {
   const { locked } = useAdminGate();
   const { caps } = useSubscription();
@@ -188,6 +706,8 @@ export default function TopologyScreen({ initialBranchId, openCreateOnMount }: T
   );
 }
 
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function TopologyScreenContent({ initialBranchId, openCreateOnMount }: TopologyScreenProps) {
   const { sessionToken, resolvedStoreId } = useWorkspace();
   const { session } = useAuth();
@@ -229,7 +749,8 @@ function TopologyScreenContent({ initialBranchId, openCreateOnMount }: TopologyS
   // Named apart from the api wrapper canSaveTopology (the backend
   // capability probe, deliberately not called here): the parity
   // gate reads a same-named local as a call to that desktop-only
-  // door.
+  // door. The topologyCanSave parameter and the history slot's prop
+  // are named apart for the same reason.
   const canSaveTopologyLocally = useMemo(() => {
     if (!session) return false;
     return hasGrantedPermission(session.permissions, 'topology:write');
@@ -336,7 +857,7 @@ function TopologyScreenContent({ initialBranchId, openCreateOnMount }: TopologyS
         setDiscardPendingRestore(revision);
         return;
       }
-      void armRestoreDraft(revision);
+      armRestoreDraft(revision).catch(() => undefined);
     },
     [armRestoreDraft],
   );
@@ -506,19 +1027,19 @@ function TopologyScreenContent({ initialBranchId, openCreateOnMount }: TopologyS
   // intermediate render from issuing a self-comparison fetch.
   useEffect(() => {
     if (!compareOpen || compareOtherBranchId === null || compareOtherBranchId === selectedBranchId) return;
-    void loadCompare(compareOtherBranchId);
+    loadCompare(compareOtherBranchId).catch(() => undefined);
   }, [compareOpen, compareOtherBranchId, selectedBranchId, loadCompare]);
 
-  useEffect(() => { void load(); }, [load]);
+  useEffect(() => { load().catch(() => undefined); }, [load]);
   // Mount: load the default branch's instances once.
-  useEffect(() => { void loadWorkspaceInstances(); }, [loadWorkspaceInstances]);
+  useEffect(() => { loadWorkspaceInstances().catch(() => undefined); }, [loadWorkspaceInstances]);
   // Branch switch: reload that branch's graph. The ref ignores the initial
   // null→default resolution (already loaded on mount) so a genuine change
   // is the only thing that triggers a refetch.
   useEffect(() => {
     if (selectedBranchId === null || selectedBranchId === lastBranchRef.current) return;
     lastBranchRef.current = selectedBranchId;
-    void loadWorkspaceInstances();
+    loadWorkspaceInstances().catch(() => undefined);
   }, [selectedBranchId, loadWorkspaceInstances]);
 
   /** The branch whose graph is currently loaded on canvas. Lets the
@@ -540,29 +1061,28 @@ function TopologyScreenContent({ initialBranchId, openCreateOnMount }: TopologyS
    *  branch instead of a ghost selector value over an empty graph. The
    *  hint is consumed once; afterwards the user's own selection wins. */
   useEffect(() => {
-    setSelectedBranchId((prev) => {
-      if (prev) {
-        if (lastBranchRef.current === null) lastBranchRef.current = prev;
-        return prev;
-      }
-      const deepLinkId = deepLinkBranchRef.current;
-      if (deepLinkId !== null && stores.some((s) => s.id === deepLinkId)) {
-        deepLinkBranchRef.current = null;
-        lastBranchRef.current = deepLinkId;
-        return deepLinkId;
-      }
-      if (deepLinkId !== null && storesResolvedRef.current) {
-        // Stale hint confirmed dead — drop it so a later store-list refresh
-        // cannot resurrect it over a healthy default.
-        deepLinkBranchRef.current = null;
-      }
-      const next = resolvedStoreId && stores.some((s) => s.id === resolvedStoreId)
-        ? resolvedStoreId
-        : stores[0]?.id ?? null;
-      if (next !== null) lastBranchRef.current = next;
-      return next;
-    });
-  }, [resolvedStoreId, stores]);
+    // Computed outside a state updater: consuming the one-shot hint and
+    // recording lastBranchRef are side effects, and React may invoke an
+    // updater more than once — the second invocation would see the hint
+    // already consumed and fall through to the wrong branch.
+    if (selectedBranchId) {
+      if (lastBranchRef.current === null) lastBranchRef.current = selectedBranchId;
+      return;
+    }
+    const resolution = resolveDefaultBranch(
+      deepLinkBranchRef.current,
+      stores,
+      storesResolvedRef.current,
+      resolvedStoreId,
+    );
+    if (resolution.consumeDeepLink) {
+      deepLinkBranchRef.current = null;
+    }
+    if (resolution.nextBranchId !== null) {
+      lastBranchRef.current = resolution.nextBranchId;
+      setSelectedBranchId(resolution.nextBranchId);
+    }
+  }, [resolvedStoreId, stores, selectedBranchId]);
 
   /** §15 creation hand-off: arrive with the Add Branch form armed. Deep-link
    *  only — a user who manually navigates to the section must not find the
@@ -572,9 +1092,6 @@ function TopologyScreenContent({ initialBranchId, openCreateOnMount }: TopologyS
     if (openCreateOnMount) setAddingBranch(true);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- mount-only hint
   }, []);
-
-  /** Name of the branch armed for deletion, for the delete-confirm message. */
-  const deleteTargetName = stores.find((s) => s.id === deleteTargetId)?.name ?? '';
 
   /** Seed the topology editor with real workspace instances for the selected branch. */
   const branchLocationSeed: BranchLocationSeed[] | undefined = useMemo(
@@ -623,12 +1140,9 @@ function TopologyScreenContent({ initialBranchId, openCreateOnMount }: TopologyS
   // owner of that debug override — so the badge now inherits the gate's answer
   // instead of duplicating it. `null` before first load stays conservatively
   // FREE rather than advertising a tier nothing has confirmed.
-  const licenseTier = caps?.tier?.toLowerCase() ?? 'free';
-  const isMultiStoreEligible = ['pro', 'premium', 'enterprise'].includes(licenseTier);
-  const isWebManaged = isMultiStoreEligible && (caps?.features?.['web_topology_authoring'] ?? false);
-  const locale = useContext(LocaleContext)?.locale ?? 'en';
-  const atLocationLimit =
-    caps !== null && caps.maxLocations !== null && caps.locationCount >= caps.maxLocations;
+  const licenseTier = topologyLicenseTier(caps);
+  const isWebManaged = isWebManagedTopology(caps, licenseTier);
+  const atLocationLimit = isAtLocationLimit(caps);
 
   const handleAddBranch = async () => {
     const name = newBranchName.trim();
@@ -679,7 +1193,7 @@ function TopologyScreenContent({ initialBranchId, openCreateOnMount }: TopologyS
       return;
     }
     // No sync ref here, on purpose: `deleteBranchSaving` is rendered as the confirm
-    // button's `disabled` (:971), and React flushes a discrete click's state update to the
+    // button's `disabled` (:406), and React flushes a discrete click's state update to the
     // DOM before the next click, so the second tap of a double press is on a really
     // disabled button and never reaches this handler. Measured (round 186): the handler
     // logs one invocation for two fireEvent.click()s, and a ref added above it changed
@@ -870,258 +1384,125 @@ function TopologyScreenContent({ initialBranchId, openCreateOnMount }: TopologyS
           session: switching branches remounts the canvas and loads that
           branch's saved diagram instead of leaking the previous branch's
           nodes onto the new graph. */}
-      <NodeTopologyEditor
-        key={selectedBranchId ?? 'unassigned'}
-        branchId={selectedBranchId ?? 'unassigned'}
-        currentTier={licenseTier as 'free' | 'one_time' | 'plus' | 'pro' | 'premium' | 'enterprise'}
+      <TopologyEditorSlot
+        selectedBranchId={selectedBranchId}
+        licenseTier={licenseTier}
         compareOverlay={compareOverlay}
         compareFocus={compareFocus}
-        {...(workspaceSeed !== undefined ? { workspaceInstances: workspaceSeed } : {})}
-        {...(branchLocationSeed !== undefined ? { branchLocations: branchLocationSeed } : {})}
+        workspaceSeed={workspaceSeed}
+        branchLocationSeed={branchLocationSeed}
         onRenameBranch={handleRenameBranch}
         onRenameWorkspace={handleRenameWorkspace}
-        allowLegacyApply={false}
         onSave={handleTopologySave}
-        restoreSeed={restoreDraft}
-        canSave={canSaveTopologyLocally && !storesUnavailable && !instancesUnavailable && !topologyUnavailable}
+        restoreDraft={restoreDraft}
+        canSave={topologyCanSave(canSaveTopologyLocally, storesUnavailable, instancesUnavailable, topologyUnavailable)}
         webAuthoringManaged={isWebManaged}
         onDirtyChange={handleEditorDirtyChange}
         onLoadError={handleTopologyLoadError}
         onLoadSuccess={handleTopologyLoadSuccess}
         branchToolbar={(
-          /* ── Branch (graph) selector toolbar, merged into the editor header ── */
-          <div className="topology-branch-toolbar">
-            <div className="topology-branch-selector">
-              <label className="topology-branch-label" htmlFor="topology-branch-select">
-                {l10n.getString('topology-branch-selector-label')}
-              </label>
-              <SettingsSelect
-                id="topology-branch-select"
-                value={selectedBranchId ?? ''}
-                onChange={(id) => {
-                  if (id === selectedBranchId) return;
-                  // A branch switch drops any armed restore draft: the
-                  // editor remounts, and the seed is one-shot for the
-                  // branch it was armed on.
-                  setRestoreDraft(null);
-                  if (editorDirtyRef.current) {
-                    // The canvas holds unsaved edits — switching would
-                    // silently discard them (the editor remounts keyed by
-                    // branch). Intercept and ask first.
-                    setDiscardPendingBranchId(id);
-                  } else {
-                    setSelectedBranchId(id);
-                  }
-                }}
-                options={stores.map((s) => ({ value: s.id, label: s.code ? `[${s.code}] ${s.name}` : s.name }))}
-                ariaLabel={l10n.getString('topology-branch-selector-aria')}
-                /* With branches present a branch is always auto-selected, so
-                   the placeholder never shows — it only surfaces when the
-                   list settles empty, where the bare "Branch" label read
-                   like a fake selected value sitting on an openable empty
-                   dropdown. A failed store fetch also renders [] and must
-                   not claim the branches don't exist ("No branches yet"
-                   would lie — the load-error toast already fired), and the
-                   pre-resolution window keeps the plain label so a slow IPC
-                   roundtrip doesn't flash the empty-state text. */
-                placeholder={
-                  storesUnavailable
-                    ? l10n.getString('topology-branch-selector-unavailable')
-                    : storesResolvedRef.current && stores.length === 0
-                      ? l10n.getString('topology-branch-selector-empty')
-                      : l10n.getString('topology-branch-selector-label')
-                }
-                /* Nothing to pick while the list is empty (or still loading)
-                   — disabling also keeps the empty dropdown popover closed;
-                   the adjacent Add Branch button is the real action. */
-                disabled={deletingBranch || stores.length === 0}
-              />
-            </div>
-            {addingBranch && atLocationLimit && (
-              <div className="topology-store-limit-banner" role="note">
-                <span>{l10n.getString('location-limit-upgrade-pro', { max: caps?.maxLocations ?? 0 })}</span>
-                <Button variant="primary" size="sm" onClick={() => openUpgradePricing(locale, 'pro')}>
-                  {l10n.getString('location-limit-upgrade-cta')}
-                </Button>
-              </div>
-            )}
-            {deletingBranch ? null : addingBranch ? (
-              <div className="topology-branch-add-form">
-                <input
-                  className="topology-branch-add-input"
-                  value={newBranchName}
-                  onChange={(e) => setNewBranchName(e.target.value)}
-                  onKeyDown={(e) => { if (e.key === 'Enter') { if (addBranchSaving) return; void handleAddBranch(); } if (e.key === 'Escape') { setAddingBranch(false); setNewBranchName(''); } }}
-                  aria-label={l10n.getString('topology-branch-add-name-placeholder')}
-                  placeholder={l10n.getString('topology-branch-add-name-placeholder')}
-                />
-                <Button variant="primary" onClick={() => void handleAddBranch()} disabled={!newBranchName.trim()} state={addBranchSaving ? 'processing' : 'ready'}>
-                  {l10n.getString('topology-branch-add-confirm')}
-                </Button>
-                <Button variant="secondary" onClick={() => { setAddingBranch(false); setNewBranchName(''); }}>
-                  {l10n.getString('topology-branch-add-cancel')}
-                </Button>
-              </div>
-            ) : (
-              <Button variant="secondary" onClick={() => { setDeleteTargetId(null); setDeletingBranch(false); setAddingBranch(true); }}>
-                {l10n.getString('topology-branch-add')}
-              </Button>
-            )}
-            {deletingBranch ? (
-              <div className="topology-branch-delete-form">
-                <span className="topology-branch-delete-msg">
-                  {l10n.getString('topology-branch-delete-confirm', { name: deleteTargetName })}
-                </span>
-                <Button variant="danger" onClick={() => void handleDeleteBranch()} disabled={deleteBranchSaving}>
-                  {l10n.getString('topology-branch-delete-confirm-btn')}
-                </Button>
-                <Button variant="secondary" onClick={() => { setDeleteTargetId(null); setDeletingBranch(false); }}>
-                  {l10n.getString('topology-branch-add-cancel')}
-                </Button>
-              </div>
-            ) : !addingBranch ? (
-              <Button
-                variant="secondary"
-                onClick={() => { setAddingBranch(false); setDeleteTargetId(selectedBranchId); setDeletingBranch(true); }}
-                disabled={!selectedBranchId}
-              >
-                {l10n.getString('topology-branch-delete')}
-              </Button>
-            ) : null}
-            {stores.length >= 2 && selectedBranchId ? (
-              <Button variant="secondary" onClick={() => openCompare()} disabled={compareOpen}>
-                {l10n.getString('topology-compare-open')}
-              </Button>
-            ) : null}
-            {canViewTopologyHistory && selectedBranchId ? (
-              <Button
-                variant="secondary"
-                disabled={historyOpen}
-                onClick={() => {
-                  // Fetch the saved diagram first so the very first revision
-                  // the operator selects can be diffed without a second round
-                  // trip. R1: the read is sessioned — with no session, the
-                  // panel degrades exactly like a failed fetch below.
-                  if (!sessionToken) {
-                    setHistoryOpen(true);
-                    return;
-                  }
-                  void loadTopology(sessionToken, selectedBranchId)
-                    .then((data) => {
-                      setHistoryCurrent(data);
-                      setHistoryOpen(true);
-                    })
-                    .catch(() => setHistoryOpen(true));
-                }}
-              >
-                {l10n.getString('topology-history-open')}
-              </Button>
-            ) : null}
-          </div>
+          <TopologyBranchToolbar
+            stores={stores}
+            selectedBranchId={selectedBranchId}
+            storesUnavailable={storesUnavailable}
+            storesResolved={storesResolvedRef.current}
+            deletingBranch={deletingBranch}
+            addingBranch={addingBranch}
+            atLocationLimit={atLocationLimit}
+            maxLocations={topologyMaxLocations(caps)}
+            newBranchName={newBranchName}
+            addBranchSaving={addBranchSaving}
+            deleteTargetId={deleteTargetId}
+            deleteBranchSaving={deleteBranchSaving}
+            compareOpen={compareOpen}
+            historyOpen={historyOpen}
+            canViewTopologyHistory={canViewTopologyHistory}
+            onSelectBranch={(branchId) => {
+              if (branchId === selectedBranchId) return;
+              // A branch switch drops any armed restore draft: the
+              // editor remounts, and the seed is one-shot for the
+              // branch it was armed on.
+              setRestoreDraft(null);
+              if (editorDirtyRef.current) {
+                // The canvas holds unsaved edits — switching would
+                // silently discard them (the editor remounts keyed by
+                // branch). Intercept and ask first.
+                setDiscardPendingBranchId(branchId);
+              } else {
+                setSelectedBranchId(branchId);
+              }
+            }}
+            onNewBranchNameChange={setNewBranchName}
+            onAddBranch={async () => { await handleAddBranch(); }}
+            onCancelAddBranch={() => { setAddingBranch(false); setNewBranchName(''); }}
+            onStartAddBranch={() => { setDeleteTargetId(null); setDeletingBranch(false); setAddingBranch(true); }}
+            onDeleteBranch={async () => { await handleDeleteBranch(); }}
+            onCancelDeleteBranch={() => { setDeleteTargetId(null); setDeletingBranch(false); }}
+            onStartDeleteBranch={() => { setAddingBranch(false); setDeleteTargetId(selectedBranchId); setDeletingBranch(true); }}
+            onOpenCompare={() => openCompare()}
+            onOpenHistory={() => {
+              if (!selectedBranchId) return;
+              // Fetch the saved diagram first so the very first revision
+              // the operator selects can be diffed without a second round
+              // trip. R1: the read is sessioned — with no session, the
+              // panel degrades exactly like a failed fetch below.
+              if (!sessionToken) {
+                setHistoryOpen(true);
+                return;
+              }
+              loadTopology(sessionToken, selectedBranchId)
+                .then((data) => {
+                  setHistoryCurrent(data);
+                  setHistoryOpen(true);
+                })
+                .catch(() => setHistoryOpen(true));
+            }}
+          />
         )}
       />
 
-      {/* ── ADR #46 §2: deploy history browser ──────────────────────
-          Sibling of the compare panel, not inside it — the two are
-          independent affordances that happen to share the editor's single
-          overlay slot. */}
-      {historyOpen && sessionToken && selectedBranchId && (
-        <TopologyRevisionBrowser
-          sessionToken={sessionToken}
-          branchId={selectedBranchId}
-          currentGraph={historyCurrent}
-          onClose={() => setHistoryOpen(false)}
-          // Preview reuses the branch-compare overlay: the editor draws
-          // whatever second graph it is handed and does not care that this one
-          // came from the past. One slot means one preview at a time, so
-          // previewing a revision replaces any live branch compare.
-          onPreview={(graph) => {
-            setCompareOverlay(
-              historyCurrent && graph ? buildTopologyOverlay(historyCurrent, graph) : null,
-            );
-          }}
-          onRestore={canSaveTopologyLocally ? handleRestoreDraft : undefined}
-          restoringRevision={restoringRevision}
-        />
-      )}
+      {/* Deploy history browser. Sibling of the compare panel, not inside
+          it — the two are independent affordances that happen to share the
+          editor's single overlay slot. */}
+      <TopologyHistorySlot
+        historyOpen={historyOpen}
+        sessionToken={sessionToken}
+        selectedBranchId={selectedBranchId}
+        historyCurrent={historyCurrent}
+        onClose={() => setHistoryOpen(false)}
+        // Preview reuses the branch-compare overlay: the editor draws
+        // whatever second graph it is handed and does not care that this one
+        // came from the past. One slot means one preview at a time, so
+        // previewing a revision replaces any live branch compare.
+        onPreview={(graph) => {
+          setCompareOverlay(
+            historyCurrent && graph ? buildTopologyOverlay(historyCurrent, graph) : null,
+          );
+        }}
+        canSaveTopologyLocally={canSaveTopologyLocally}
+        onRestore={handleRestoreDraft}
+        restoringRevision={restoringRevision}
+      />
 
-      {/* ── Branch-to-branch comparison panel ───────────────────────
-          Summarises how the selected branch's saved topology differs
-          from another branch's — workspaces only here / only there /
-          shared-but-differing — so an operator can see how locations
-          differ before editing. Display-only. */}
-      {compareOpen ? (
-        <div className="topology-compare-panel" role="region" aria-label={l10n.getString('topology-compare-title')}>
-          <div className="topology-compare-header">
-            <h3>{l10n.getString('topology-compare-title')}</h3>
-            <div className="topology-compare-header-actions">
-              <Button
-                variant="secondary"
-                aria-pressed={compareFocus}
-                onClick={() => setCompareFocus((f) => !f)}
-              >
-                {l10n.getString('topology-compare-focus')}
-              </Button>
-              <Button variant="secondary" onClick={() => closeCompare()}>
-                {l10n.getString('topology-compare-close')}
-              </Button>
-            </div>
-          </div>
-          <div className="topology-compare-other">
-            <label htmlFor="topology-compare-other-select">
-              {l10n.getString('topology-compare-other-label')}
-            </label>
-            <SettingsSelect
-              id="topology-compare-other-select"
-              value={compareOtherBranchId ?? ''}
-              onChange={(id) => setCompareOtherBranchId(id)}
-              options={stores.filter((s) => s.id !== selectedBranchId).map((s) => ({ value: s.id, label: s.name }))}
-              ariaLabel={l10n.getString('topology-compare-other-label')}
-            />
-          </div>
-          {compareLoading ? (
-            <p>{l10n.getString('topology-compare-loading')}</p>
-          ) : compareResult ? (
-            compareResult.onlyInCurrent.length === 0 &&
-            compareResult.onlyInOther.length === 0 &&
-            compareResult.differing.length === 0 ? (
-              <p>{l10n.getString('topology-compare-none')}</p>
-            ) : (
-              <div className="topology-compare-summary">
-                <p>
-                  {l10n.getString('topology-compare-counts', {
-                    onlyInCurrent: compareResult.onlyInCurrent.length,
-                    onlyInOther: compareResult.onlyInOther.length,
-                    differ: compareResult.differing.length,
-                    otherBranch: stores.find((s) => s.id === compareOtherBranchId)?.name ?? compareOtherBranchId ?? '',
-                  })}
-                </p>
-                {compareResult.onlyInCurrent.length > 0 ? (
-                  <p>{l10n.getString('topology-compare-only-here', { names: compareResult.onlyInCurrent.map((w) => w.name).join(', ') })}</p>
-                ) : null}
-                {compareResult.onlyInOther.length > 0 ? (
-                  <p>{l10n.getString('topology-compare-only-there', {
-                    names: compareResult.onlyInOther.map((w) => w.name).join(', '),
-                    otherBranch: stores.find((s) => s.id === compareOtherBranchId)?.name ?? compareOtherBranchId ?? '',
-                  })}</p>
-                ) : null}
-                {compareResult.differing.length > 0 ? (
-                  <p>{l10n.getString('topology-compare-differing', { names: compareResult.differing.map((w) => w.name).join(', ') })}</p>
-                ) : null}
-              </div>
-            )
-          ) : null}
-        </div>
-      ) : null}
+      <TopologyComparePanel
+        open={compareOpen}
+        focus={compareFocus}
+        stores={stores}
+        selectedBranchId={selectedBranchId}
+        compareOtherBranchId={compareOtherBranchId}
+        compareLoading={compareLoading}
+        compareResult={compareResult}
+        onToggleFocus={() => setCompareFocus((focus) => !focus)}
+        onClose={() => closeCompare()}
+        onSelectOtherBranch={(branchId) => setCompareOtherBranchId(branchId)}
+      />
 
-      {/* ── Dirty branch-switch guard: confirm before discarding unsaved
-             edits. The controlled selector never changed — cancel leaves
-             the current branch; confirm applies the stashed target. ── */}
-      <ConfirmDialog
-        open={discardPendingBranchId !== null}
-        variant="warning"
-        onCancel={() => setDiscardPendingBranchId(null)}
-        onConfirm={() => {
+      <TopologyDiscardDialogs
+        discardPendingBranchId={discardPendingBranchId}
+        stores={stores}
+        discardPendingRestore={discardPendingRestore}
+        onCancelBranchDiscard={() => setDiscardPendingBranchId(null)}
+        onConfirmBranchDiscard={() => {
           if (discardPendingBranchId !== null) {
             setSelectedBranchId(discardPendingBranchId);
           }
@@ -1130,28 +1511,12 @@ function TopologyScreenContent({ initialBranchId, openCreateOnMount }: TopologyS
           setRestoreDraft(null);
           setDiscardPendingBranchId(null);
         }}
-        title={l10n.getString('topology-discard-changes-title')}
-        message={l10n.getString('topology-discard-changes-msg', {
-          name: stores.find((s) => s.id === discardPendingBranchId)?.name ?? discardPendingBranchId ?? '',
-        })}
-        confirmLabel={l10n.getString('topology-discard-changes-confirm')}
-      />
-
-      {/* ── §5 restore over a dirty canvas: the editor's restoreSeed would
-          silently discard unsaved edits, so the same discard-confirm class
-          intercepts first. Confirm discards and arms; cancel keeps both. ── */}
-      <ConfirmDialog
-        open={discardPendingRestore !== null}
-        variant="warning"
-        onCancel={() => setDiscardPendingRestore(null)}
-        onConfirm={() => {
+        onCancelRestoreDiscard={() => setDiscardPendingRestore(null)}
+        onConfirmRestoreDiscard={() => {
           const revision = discardPendingRestore;
           setDiscardPendingRestore(null);
-          if (revision !== null) void armRestoreDraft(revision);
+          if (revision !== null) armRestoreDraft(revision).catch(() => undefined);
         }}
-        title={l10n.getString('topology-restore-discard-title')}
-        message={l10n.getString('topology-restore-discard-body')}
-        confirmLabel={l10n.getString('topology-restore-discard-confirm')}
       />
     </div>
   );

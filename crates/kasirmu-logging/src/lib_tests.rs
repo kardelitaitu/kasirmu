@@ -6,6 +6,12 @@ use tracing_subscriber::layer::{Context, Layer};
 use tracing_subscriber::prelude::*;
 use tracing_subscriber::registry::LookupSpan;
 
+/// Env var names as consts: DeepSource RS-W1015 flags string literals
+/// passed directly to `env` functions.
+const KASIRMU_LOGGING_CHILD_ENV: &str = "KASIRMU_LOGGING_CHILD";
+const KASIRMU_LOGGING_CHILD_DIR_ENV: &str = "KASIRMU_LOGGING_CHILD_DIR";
+const RUST_LOG_ENV: &str = "RUST_LOG";
+
 // ── Scratch directories ──────────────────────────────────────────────
 //
 // Every fixture in this file lives under `target/test-scratch` via
@@ -185,7 +191,7 @@ struct CaptureLayer(Arc<Mutex<String>>);
 
 impl<S: tracing::Subscriber + for<'a> LookupSpan<'a>> Layer<S> for CaptureLayer {
     fn on_event(&self, event: &tracing::Event<'_>, _ctx: Context<'_, S>) {
-        let mut msg = String::new();
+        let mut msg = String::default();
         let mut visitor = MessageVisitor(&mut msg);
         event.record(&mut visitor);
         let mut guard = self.0.lock().unwrap();
@@ -197,7 +203,7 @@ fn capture_event<F>(f: F) -> String
 where
     F: Fn(),
 {
-    let buf = Arc::new(Mutex::new(String::new()));
+    let buf = Arc::new(Mutex::new(String::default()));
     let layer = CaptureLayer(buf.clone());
 
     let subscriber = tracing_subscriber::registry().with(layer);
@@ -844,10 +850,10 @@ fn absurd_retention_days_is_refused_before_anything_is_created() {
 
 #[test]
 fn child_init_entry() {
-    let Ok(mode) = std::env::var("KASIRMU_LOGGING_CHILD") else {
+    let Ok(mode) = std::env::var(KASIRMU_LOGGING_CHILD_ENV) else {
         return; // parent run: nothing to do
     };
-    let dir = std::env::var("KASIRMU_LOGGING_CHILD_DIR").unwrap_or_default();
+    let dir = std::env::var(KASIRMU_LOGGING_CHILD_DIR_ENV).unwrap_or_default();
     match mode.as_str() {
         "try-text" => {
             crate::try_init().expect("first try_init must succeed");
@@ -914,9 +920,9 @@ fn global_init_doors_succeed_in_fresh_processes() {
         let (_scratch, dir) = scratch("kasirmu-logging-child");
         let output = std::process::Command::new(&exe)
             .args(["--exact", "tests::child_init_entry", "--nocapture"])
-            .env("KASIRMU_LOGGING_CHILD", mode)
-            .env("KASIRMU_LOGGING_CHILD_DIR", &dir)
-            .env_remove("RUST_LOG")
+            .env(KASIRMU_LOGGING_CHILD_ENV, mode)
+            .env(KASIRMU_LOGGING_CHILD_DIR_ENV, &dir)
+            .env_remove(RUST_LOG_ENV)
             .output()
             .expect("child must spawn");
         assert!(
@@ -925,7 +931,7 @@ fn global_init_doors_succeed_in_fresh_processes() {
             String::from_utf8_lossy(&output.stderr)
         );
         if mode.contains("file") {
-            let mut contents = String::new();
+            let mut contents = String::default();
             for entry in std::fs::read_dir(&dir).unwrap().flatten() {
                 contents.push_str(&std::fs::read_to_string(entry.path()).unwrap_or_default());
             }
@@ -948,8 +954,8 @@ fn duplicate_init_wrapper_panics_as_documented() {
     let exe = std::env::current_exe().expect("test binary path");
     let output = std::process::Command::new(&exe)
         .args(["--exact", "tests::child_init_entry", "--nocapture"])
-        .env("KASIRMU_LOGGING_CHILD", "panic-duplicate")
-        .env_remove("RUST_LOG")
+        .env(KASIRMU_LOGGING_CHILD_ENV, "panic-duplicate")
+        .env_remove(RUST_LOG_ENV)
         .output()
         .expect("child must spawn");
     assert!(

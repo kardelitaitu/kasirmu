@@ -17,6 +17,11 @@ use crate::error::AppError;
 pub use kasirmu_bridge::diagnostics::{CrashReport, DiagnosticExportResult};
 pub use kasirmu_bridge::health::VersionInfo;
 
+/// Env var names as consts: DeepSource RS-W1015 flags string literals
+/// passed directly to `env` functions.
+const COMPUTERNAME_ENV: &str = "COMPUTERNAME";
+const HOSTNAME_ENV: &str = "HOSTNAME";
+
 /// Liveness probe. Returns `Ok("pong")` if the Tauri runtime is alive.
 #[command]
 #[specta::specta]
@@ -104,7 +109,7 @@ pub(crate) fn resolve_persistent_device_id(
     is_android: bool,
 ) -> Result<String, AppError> {
     if !is_android
-        && let Ok(id) = std::env::var("COMPUTERNAME").or_else(|_| std::env::var("HOSTNAME"))
+        && let Ok(id) = std::env::var(COMPUTERNAME_ENV).or_else(|_| std::env::var(HOSTNAME_ENV))
         && !id.trim().is_empty()
     {
         return Ok(id);

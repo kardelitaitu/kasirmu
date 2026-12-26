@@ -5,8 +5,9 @@
 //! half: a revocation record the server consults on every authenticated request.
 //!
 //! The record is ONE JSON document in the existing `settings` table (SQLite
-//! `settings`; Postgres `settings`) under [`SETTINGS_KEY`]. No schema change:
-//! a key-value row already exists, and a migration would need owner approval.
+//! `settings`; Postgres `settings`) under
+//! [`SETTINGS_KEY`](crate::revocation::SETTINGS_KEY). No schema change: a
+//! key-value row already exists, and a migration would need owner approval.
 //!
 //! * `global_cutoff` — every token whose `iat` is at or before this epoch second
 //!   is refused ("revoke everything");
@@ -15,11 +16,13 @@
 //! * `denied` — individual `jti`s ("revoke exactly this leaked token"), pruned
 //!   once their own `exp` has passed so the document stays bounded.
 //!
-//! Main functions: [`revoke_all`], [`revoke_terminal`], [`revoke_token`] write
-//! the record; [`revoked_reason`] reads it. The read runs inside the auth
-//! middleware's bearer-token step, so every surface that validates a token is
-//! covered — including the cloud server's sync and payment routers, which share
-//! that middleware.
+//! Main functions: [`revoke_all`](crate::revocation::revoke_all),
+//! [`revoke_terminal`](crate::revocation::revoke_terminal) and
+//! [`revoke_token`](crate::revocation::revoke_token) write the record;
+//! [`revoked_reason`](crate::revocation::revoked_reason) reads it. The read
+//! runs inside the auth middleware's bearer-token step, so every surface that
+//! validates a token is covered — including the cloud server's sync and
+//! payment routers, which share that middleware.
 //!
 //! # Operator procedure
 //!
@@ -40,7 +43,7 @@
 //!
 //! The revoking process applies the change to its in-memory snapshot and to the
 //! store in one step, so the next authenticated request in that process is
-//! already refused. Other processes re-read the store at most [`SNAPSHOT_TTL`]
+//! already refused. Other processes re-read the store at most `SNAPSHOT_TTL`
 //! after their last read, so a fleet sees a revocation within that window —
 //! sufficient for the single-container deployment, and the honest limit if the
 //! server is ever scaled out.
@@ -302,11 +305,13 @@ struct CachedTable {
 /// Snapshots keyed by the RESOLVED signing secret — the same partition
 /// `JWT_CACHE` uses, so two mounts with different secrets never share a record.
 static TABLES: LazyLock<RwLock<HashMap<String, CachedTable>>> =
+    // skipcq -- RwLock<HashMap> deliberate: tiny per-secret snapshot registry read on every request; whole-map guard keeps snapshot publish atomic with the STATE_LOCK refresh protocol, no sharding benefit
     LazyLock::new(|| RwLock::new(HashMap::new()));
 
 /// Persistence handles keyed the same way, registered by the mount that owns
 /// the secret (see [`install_backend`]).
 static BACKENDS: LazyLock<RwLock<HashMap<String, Backend>>> =
+    // skipcq -- RwLock<HashMap> deliberate: tiny per-secret backend registry written once per mount (entry/or_insert first-wins under one lock); no sharding benefit
     LazyLock::new(|| RwLock::new(HashMap::new()));
 
 /// Serializes snapshot refreshes and revokes, so a revoke can never be
@@ -356,7 +361,7 @@ fn fresh(key: &str) -> Option<Arc<RevocationTable>> {
 }
 
 /// The current snapshot for a signing secret, loading it from the store when
-/// the cached copy is missing or older than [`SNAPSHOT_TTL`].
+/// the cached copy is missing or older than `SNAPSHOT_TTL`.
 async fn snapshot(secret: Option<&str>) -> Arc<RevocationTable> {
     let key = signing_secret(secret);
     if let Some(table) = fresh(&key) {

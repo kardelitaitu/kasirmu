@@ -453,7 +453,7 @@ pub async fn get_subscription_capabilities(
 ) -> Result<SubscriptionCapabilitiesDto, BridgeError> {
     let db = ctx.lock_global().await;
     let dto = load_capabilities(&db);
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     dto
 }
 

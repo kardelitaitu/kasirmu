@@ -367,7 +367,7 @@ fn create_product_args_debug() {
         default_supplier_id: None,
     };
     let d = format!("{args:?}");
-    assert!(d.contains("N"));
+    assert!(d.contains('N'));
 }
 
 #[test]
@@ -383,7 +383,7 @@ fn create_product_result_serialize() {
 fn create_product_result_debug() {
     let result = CreateProductResult { sku: "X".into() };
     let d = format!("{result:?}");
-    assert!(d.contains("X"));
+    assert!(d.contains('X'));
 }
 
 #[test]
@@ -432,7 +432,7 @@ fn delete_product_args_debug() {
         sku: "S".into(),
     };
     let d = format!("{args:?}");
-    assert!(d.contains("S"));
+    assert!(d.contains('S'));
 }
 
 // ── Session resolution ───────────────────────────────────────────
@@ -996,7 +996,7 @@ async fn slice6_update_product_scoped_refuses_blank_and_negative() {
 
     let mut cases: Vec<(&str, UpdateProductScopedArgs)> = Vec::new();
     let mut a = update_args("SKU-S6-UPD", None);
-    a.name = String::new();
+    a.name = String::default();
     cases.push(("blank name", a));
     let mut a = update_args("SKU-S6-UPD", None);
     a.price_minor = -100;

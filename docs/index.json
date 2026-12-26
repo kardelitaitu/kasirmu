@@ -2780,7 +2780,7 @@
    "path": "docs/guides/developer/api-reference.md",
    "class": "claims",
    "title": "API Reference — kasir.mu",
-   "lines": 1084,
+   "lines": 1070,
    "headings": [
     "API Reference — kasir.mu",
     "commands::analytics (7)",
@@ -2802,7 +2802,7 @@
     "commands::giftcards (8)",
     "commands::hardware (11)",
     "commands::health (13)",
-    "commands::history (12)",
+    "commands::history (7)",
     "commands::inventory (24)",
     "commands::inventorycounts (10)",
     "commands::desktoplink (8)",
@@ -2817,7 +2817,7 @@
     "commands::memo (7)",
     "commands::offline (9)",
     "commands::payables (4)",
-    "commands::pos (19)",
+    "commands::pos (18)",
     "commands::productvariants (5)",
     "commands::products (15)",
     "commands::productsimages (3)",
@@ -2847,12 +2847,12 @@
     "commands::void (1)",
     "commands::workspaces (16)",
     "Names this page deliberately does not list",
-    "Retired unscoped twins (90 names)",
+    "Retired unscoped twins (96 names)",
     "Documented as non-commands before, moved here (8 names)",
     "Retired by a rename, with no unscoped twin (3 names)",
     "Defined but in no handler (3 names)"
    ],
-   "keywords": "active adr apps bindings both cancel card cart cashier check count create current delete desktop device dinamis entity every export generate gift jeda karyawan kategori key kuota langganan lanjutkan legal licence line lines lisensi listed local lokasi loyalitas marker module name number open opname order pajak pause payment pelanggan pembayaran pengguna penjualan print produk profile quota rate read receipt record registered resolved resume retur return row sale sales scoped sections session set sinkronisasi specta src status stock stok store struk summary surface table tablet tauri tenant token toko transfer update user variant workspace write",
+   "keywords": "active adr apps bindings both cancel card cart cashier check count create current delete desktop device dinamis entity every export generate gift items jeda karyawan kategori key kuota langganan lanjutkan legal licence line lines lisensi listed local lokasi loyalitas module name number open opname order pajak pause payment pelanggan pembayaran pengguna penjualan primary print produk profile quota rate read receipt record registered resolved resume retur return row sale scoped sections session set sinkronisasi specta src status stock stok store struk summary surface table tablet tauri tenant token toko transfer update user variant workspace write",
    "audited": "2026-10-11"
   },
   {
@@ -3958,7 +3958,7 @@
    "path": "docs/operations/ci-pipeline.md",
    "class": "claims",
    "title": "CI Pipeline Documentation",
-   "lines": 565,
+   "lines": 569,
    "headings": [
     "CI Pipeline Documentation",
     "Job Matrix",
@@ -3974,7 +3974,7 @@
     "Retiring a gate",
     "Removing a gate"
    ],
-   "keywords": "added advisory android audit bak bindings block blocking build cargo checker cli clippy comment coverage deploy dev dispatch dmg docker drift every fails file fmt github guard ipc json key kuota leg list live main manifest migration needs never nextest nightly northflank nothing opname parity path push quota read records release required restored retired row run rust self shell specta static step still stock stok tag test typecheck updater v0 verify website yml",
+   "keywords": "added advisory android audit bak bindings block blocking build cargo checker cli clippy comment coverage deploy dev dispatch dmg docker drift every fails file fmt ftl github guard ipc json key kuota list live main manifest migration needs never nextest nightly northflank nothing opname parity path push quota read records release required restored retired row run rust self shell specta static step still stock stok tag test typecheck updater v0 verify website yml",
    "audited": "2026-12-20"
   },
   {
@@ -4512,7 +4512,7 @@
    "path": "docs/plans/_active/todo-audit-and-analytics-deferred-index.md",
    "class": "in-flight",
    "title": "Deferred items index — analytics and UI surfaces pending a human look",
-   "lines": 1958,
+   "lines": 1960,
    "headings": [
     "Deferred items index — analytics and UI surfaces pending a human look",
     "Completed (no longer open)",
@@ -4670,7 +4670,7 @@
     "50. Coverage floors decision brief (2026-12-26, doc-audit)",
     "51. Specta registry + coverage floors after 2026-12-26 landings — correction forward; §49/§50 stand as dated records"
    ],
-   "keywords": "bindings both bridge cabang cadangan call core crates dmg every files grep jeda karyawan kasirmu kategori lane lanjutkan licence lisensi loyalitas never opname outlet pajak pause pelanggan produk question rather refund resume retur rule stok toko tsx v2 v7 verify",
+   "keywords": "bindings both bridge cabang cadangan call core crates dmg every files grep jeda json karyawan kasirmu kategori lane lanjutkan licence lisensi loyalitas never opname outlet pajak pause pelanggan produk rather refund resume retur rule stok toko tsx v2 v7 verify",
    "audited": "2026-10-11",
    "token": "todo"
   },

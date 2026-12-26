@@ -928,7 +928,10 @@ describe('NodeTopologyEditor Component', () => {
       wires: [],
     } as never);
     renderEditor();
-    await waitFor(() => expect(getNodeCount()).toBe(3));
+    // Seed also renders 3 nodes, so node count cannot prove the
+    // async load landed; its empty wire set can. Arming before the
+    // load resolves lets the load cancel the in-flight connection.
+    await waitFor(() => { expect(getNodeCount()).toBe(3); expect(getWireCount()).toBe(0); });
 
     // Arm a connection from the workspace's stock-out row.
     fireEvent.click(portRowOf(nodeAt(1), 'right', 0));
@@ -944,7 +947,7 @@ describe('NodeTopologyEditor Component', () => {
     // being swallowed by the mid-marquee guard.
     fireEvent.mouseDown(document.querySelector('.node-canvas-container')!);
     fireEvent.mouseUp(document.querySelector('.node-canvas-container')!);
-    await act(async () => {});
+    await act(async () => { await Promise.resolve(); });
     expect(previewLine()).not.toBeNull();
     expect(getWireCount()).toBe(0);
 
@@ -964,7 +967,10 @@ describe('NodeTopologyEditor Component', () => {
       wires: [],
     } as never);
     renderEditor();
-    await waitFor(() => expect(getNodeCount()).toBe(3));
+    // Seed also renders 3 nodes, so node count cannot prove the
+    // async load landed; its empty wire set can. Arming before the
+    // load resolves lets the load cancel the in-flight connection.
+    await waitFor(() => { expect(getNodeCount()).toBe(3); expect(getWireCount()).toBe(0); });
 
     // Arm from the workspace's stock-out row...
     fireEvent.click(portRowOf(nodeAt(1), 'right', 0));
@@ -992,7 +998,10 @@ describe('NodeTopologyEditor Component', () => {
       wires: [],
     } as never);
     renderEditor();
-    await waitFor(() => expect(getNodeCount()).toBe(3));
+    // Seed also renders 3 nodes, so node count cannot prove the
+    // async load landed; its empty wire set can. Arming before the
+    // load resolves lets the load cancel the in-flight connection.
+    await waitFor(() => { expect(getNodeCount()).toBe(3); expect(getWireCount()).toBe(0); });
 
     // Arm a connection from the workspace's stock-out row.
     fireEvent.click(portRowOf(nodeAt(1), 'right', 0));
@@ -1014,7 +1023,10 @@ describe('NodeTopologyEditor Component', () => {
       wires: [],
     } as never);
     renderEditor();
-    await waitFor(() => expect(getNodeCount()).toBe(3));
+    // Seed also renders 3 nodes, so node count cannot prove the
+    // async load landed; its empty wire set can. Arming before the
+    // load resolves lets the load cancel the in-flight connection.
+    await waitFor(() => { expect(getNodeCount()).toBe(3); expect(getWireCount()).toBe(0); });
 
     // Arm a connection from the workspace's stock-out row.
     fireEvent.click(portRowOf(nodeAt(1), 'right', 0));
@@ -1031,7 +1043,10 @@ describe('NodeTopologyEditor Component', () => {
       wires: [],
     } as never);
     renderEditor();
-    await waitFor(() => expect(getNodeCount()).toBe(3));
+    // Seed also renders 3 nodes, so node count cannot prove the
+    // async load landed; its empty wire set can. Arming before the
+    // load resolves lets the load cancel the in-flight connection.
+    await waitFor(() => { expect(getNodeCount()).toBe(3); expect(getWireCount()).toBe(0); });
     mockCanvasSize(1200, 800);
 
     // Arm a connection from the workspace's stock-out row.
@@ -2157,6 +2172,7 @@ describe('NodeTopologyEditor Component', () => {
  *  both the branch list AND the workspace instances empty in one update —
  *  the instances-changed-wins case that lands in the full rebuild with a
  *  provided-but-empty branch list. */
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function DeleteAllHarness() {
   const [instances, setInstances] = useState<WorkspaceInstanceSeed[]>(renameWsInstances);
   const [locations, setLocations] = useState<BranchLocationSeed[]>([
@@ -2180,6 +2196,7 @@ function DeleteAllHarness() {
  *  removing a branch swaps the branchLocations identity (the parent's
  *  stores-state update) WITHOUT touching workspace instances — the
  *  light-merge path must drop the deleted branch's card and wires. */
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function BranchDeleteHarness() {
   const [locations, setLocations] = useState<BranchLocationSeed[]>([
     { id: 'store-1', name: 'Downtown Branch' },

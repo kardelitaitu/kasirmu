@@ -419,7 +419,7 @@ impl Store<'_> {
     /// hash cannot both read attempts=N and both write N+1 - a silent lost
     /// update that under-counts the backoff schedule.
     pub fn mark_push_attempt(&self, hash: &str, success: bool) -> Result<(), CoreError> {
-        use rand::Rng;
+        use rand::RngExt;
         if success {
             self.conn.execute(
                 "DELETE FROM image_push_queue WHERE hash = ?1",
@@ -485,7 +485,7 @@ impl Store<'_> {
         let attempts = u32::try_from(attempts).unwrap_or(0);
         let max_base = 60_i64 * 2_i64.pow(attempts.min(57));
         let limit = max_base.min(1800); // 30 minutes in seconds
-        let delay_secs: i64 = rand::thread_rng().gen_range(1..=limit.max(1));
+        let delay_secs: i64 = rand::rng().random_range(1..=limit.max(1));
         let next_at = format!("+{delay_secs} seconds");
         tx.execute(
             "UPDATE image_push_queue

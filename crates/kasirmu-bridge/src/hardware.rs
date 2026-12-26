@@ -388,8 +388,7 @@ fn read_receipt_config_for_scope(
     let decimal_separator = match effective
         .content
         .as_ref()
-        .map(|c| c.decimal_separator.as_str())
-        .unwrap_or("dot")
+        .map_or("dot", |c| c.decimal_separator.as_str())
     {
         "comma" => receipt::DecimalSeparator::Comma,
         "none" => receipt::DecimalSeparator::None,
@@ -402,14 +401,13 @@ fn read_receipt_config_for_scope(
     // Content is the statutory layer (entity) when present; when it is absent
     // the resolver's legacy fallback may still have supplied it, so read the
     // legacy keys directly to preserve the pre-existing behaviour exactly.
-    let (show_tax, show_currency) = effective
-        .content
-        .as_ref()
-        .map(|c| (c.show_tax, c.show_currency))
-        .unwrap_or((
+    let (show_tax, show_currency) = match effective.content.as_ref() {
+        Some(content) => (content.show_tax, content.show_currency),
+        None => (
             Settings::get_receipt_show_tax(conn)?,
             Settings::get_receipt_show_currency(conn)?,
-        ));
+        ),
+    };
     // Footer precedence: entity footer text, else the scoped layout note, else
     // the legacy footer — the same order the resolver documents.
     //
@@ -504,25 +502,16 @@ fn read_receipt_config_for_scope(
     Ok((config, store_info))
 }
 
-/// Async inner: format and print receipt (no DB reference — all config already loaded).
-///
-/// Deliberately does NOT pulse the cash drawer: this layer has no session
-/// or permission context, and the payments it renders are caller-supplied.
-/// The scoped caller pulses after printing only when the session holds
-/// `payments:cash` (see `print_sales_receipt_scoped`); every other caller
-/// gets a print with no drawer side effect.
-pub async fn run_print_receipt_inner(
+/// Resolve the target printer and refuse a faulted one.
+async fn resolve_ready_printer(
     ctx: &BridgeCtx<'_>,
-    args: PrintSalesReceiptArgs,
-    config: receipt::ReceiptConfig,
-    store_info: receipt::StoreInfo,
-) -> Result<PrintSalesReceiptResult, BridgeError> {
-    let target = args.printer_target.as_deref().or_else(|| {
-        if args.document_kind.as_deref() == Some("kitchen")
-            || args.document_kind.as_deref() == Some("kot")
-        {
+    printer_target: Option<&str>,
+    document_kind: Option<&str>,
+) -> Result<std::sync::Arc<dyn kasirmu_hal::ReceiptPrinter>, BridgeError> {
+    let target = printer_target.or_else(|| {
+        if document_kind == Some("kitchen") || document_kind == Some("kot") {
             Some("kitchen")
-        } else if args.document_kind.as_deref() == Some("bar") {
+        } else if document_kind == Some("bar") {
             Some("bar")
         } else {
             None
@@ -559,11 +548,18 @@ pub async fn run_print_receipt_inner(
         );
     }
 
-    let mut store_info = store_info;
+    Ok(printer)
+}
+
+/// Apply caller store-info overrides and derive credit terms.
+fn receipt_store_and_credit(
+    mut store_info: receipt::StoreInfo,
+    args: &mut PrintSalesReceiptArgs,
+) -> Result<(receipt::StoreInfo, Option<receipt::CreditTermsInfo>), BridgeError> {
     if let Some(ref name) = args.store_name
         && !name.is_empty()
     {
-        store_info.name = name.clone();
+        store_info.name.clone_from(name);
     }
     if let Some(ref tax_id) = args.tax_id
         && !tax_id.is_empty()
@@ -584,9 +580,13 @@ pub async fn run_print_receipt_inner(
         if has_pay_later || args.due_date.is_some() || args.outstanding_balance.is_some() {
             Some(receipt::CreditTermsInfo {
                 customer_name: cust_name,
-                customer_phone: args.customer_phone,
-                due_date: args.due_date,
-                outstanding_balance: args.outstanding_balance.map(|b| b.to_money()).transpose()?,
+                customer_phone: args.customer_phone.take(),
+                due_date: args.due_date.take(),
+                outstanding_balance: args
+                    .outstanding_balance
+                    .take()
+                    .map(|b| b.to_money())
+                    .transpose()?,
             })
         } else {
             None
@@ -595,6 +595,15 @@ pub async fn run_print_receipt_inner(
         None
     };
 
+    Ok((store_info, credit_terms))
+}
+
+/// Build the sales receipt from print args.
+fn build_sales_receipt(
+    args: PrintSalesReceiptArgs,
+    store_info: receipt::StoreInfo,
+    credit_terms: Option<receipt::CreditTermsInfo>,
+) -> Result<receipt::SalesReceipt, BridgeError> {
     let receipt = receipt::SalesReceipt {
         store: store_info,
         date: args.date,
@@ -644,6 +653,33 @@ pub async fn run_print_receipt_inner(
         reprint_stamp: args.reprint_stamp,
         tenders_unavailable_note: args.tenders_unavailable_note,
     };
+
+    Ok(receipt)
+}
+
+/// Async inner: format and print receipt (no DB reference — all config already loaded).
+///
+/// Deliberately does NOT pulse the cash drawer: this layer has no session
+/// or permission context, and the payments it renders are caller-supplied.
+/// The scoped caller pulses after printing only when the session holds
+/// `payments:cash` (see `print_sales_receipt_scoped`); every other caller
+/// gets a print with no drawer side effect.
+pub async fn run_print_receipt_inner(
+    ctx: &BridgeCtx<'_>,
+    mut args: PrintSalesReceiptArgs,
+    config: receipt::ReceiptConfig,
+    store_info: receipt::StoreInfo,
+) -> Result<PrintSalesReceiptResult, BridgeError> {
+    let printer = resolve_ready_printer(
+        ctx,
+        args.printer_target.as_deref(),
+        args.document_kind.as_deref(),
+    )
+    .await?;
+
+    let (store_info, credit_terms) = receipt_store_and_credit(store_info, &mut args)?;
+
+    let receipt = build_sales_receipt(args, store_info, credit_terms)?;
 
     let data = receipt::format_sales_receipt(&receipt, &config);
     let line_count = receipt.items.len() + 6;
@@ -733,20 +769,7 @@ pub async fn print_receipt_scoped(
     // the data at this terminal. See print_kasbon_settlement_slip_scoped for
     // the one command in this module that required a permission gate.
     ctx.resolve_scope(session_token)?;
-    let printer = ctx
-        .registry
-        .printer("default")
-        .await
-        .ok_or_else(|| BridgeError::Invalid("no receipt printer registered".into()))?;
-    let status = printer.get_status().await?;
-    if status.has_fault() {
-        return Err(BridgeError::Invalid(
-            "Printer is not ready: check paper supply and cover".into(),
-        ));
-    }
-    if status.paper != kasirmu_hal::PaperStatus::Ok {
-        tracing::warn!(paper = ?status.paper, "printer paper is low, continuing");
-    }
+    let printer = resolve_ready_printer(ctx, None, None).await?;
     let lines: Vec<&str> = args.body.lines().collect();
     let n = lines.len();
     printer.print_receipt(&args.body).await?;
@@ -786,9 +809,10 @@ fn settlement_currency(
             ))
         });
     }
-    Ok(store_default
-        .parse::<kasirmu_core::Currency>()
-        .unwrap_or(kasirmu_core::Currency(*b"IDR")))
+    Ok(match store_default.parse::<kasirmu_core::Currency>() {
+        Ok(currency) => currency,
+        Err(_) => kasirmu_core::Currency(*b"IDR"),
+    })
 }
 
 /// Print an EDC settlement slip (scoped — requires valid session).

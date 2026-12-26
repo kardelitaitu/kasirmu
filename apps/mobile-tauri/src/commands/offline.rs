@@ -49,8 +49,8 @@
 //! - **Log text** — [`delete_offline_item_scoped`](kasirmu_bridge::offline::delete_offline_item_scoped) and
 //!   [`requeue_remote_failure_scoped`](kasirmu_bridge::offline::requeue_remote_failure_scoped), and *nothing else* differs. The bridge
 //!   appends `" (scoped)"` where this shell says `"offline queue item deleted"`
-//!   (`:446` vs bridge `:417`) and `"dead-lettered remote item requeued for sync
-//!   retry"` (`:479` vs bridge `:439`) — both re-measured 2026-09-25, because the
+//!   (`:486` vs bridge `:418`) and `"dead-lettered remote item requeued for sync
+//!   retry"` (`:520` vs bridge `:440`) — both re-measured 2026-09-25, because the
 //!   pointers here had rotted by ~40 lines each. §4 pins log text byte-identical — the
 //!   `resolve_boot_store` refusal set that precedent — so these two are a
 //!   **decision rather than work**: reconcile the suffix and both doors become
@@ -188,8 +188,7 @@ pub async fn enqueue_offline_scoped(
     let priority = args
         .priority
         .as_deref()
-        .map(SyncPriority::from_str_lenient)
-        .unwrap_or(SyncPriority::Normal);
+        .map_or(SyncPriority::Normal, SyncPriority::from_str_lenient);
 
     let session = state.resolve_session(&session_token)?;
     require_permission_for_session(&state, &session, permissions::SYNC_MANAGE).await?;
@@ -200,7 +199,7 @@ pub async fn enqueue_offline_scoped(
     let db = &*db_guard;
     let store = Store::new(&db);
     let item = store.enqueue_offline_scoped(&args.action, &args.payload, tenant_id, priority)?;
-    drop(db);
+    drop(db_guard); // skipcq: RS-E1011 -- not a Copy type; early drop releases the db lock
 
     tracing::info!(id = %item.id, action = %item.action, tenant_id, "offline transaction enqueued");
     Ok(item.into())
@@ -280,7 +279,7 @@ pub async fn pending_offline_count_scoped(
     let db = &*db_guard;
     let store = Store::new(&db);
     let count = store.pending_offline_count()?;
-    drop(db);
+    drop(db_guard); // skipcq: RS-E1011 -- not a Copy type; early drop releases the db lock
     Ok(count)
 }
 
@@ -304,7 +303,7 @@ pub async fn offline_queue_status_summary_scoped(
         .map_err(|e| AppError::Internal(format!("store db lock: {e}")))?;
     let store = Store::new(&db_guard);
     let summary = store.offline_queue_status_summary()?;
-    drop(db_guard);
+    drop(db_guard); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     Ok(OfflineQueueSummaryDto {
         pending_count: summary.pending_count,
         synced_count: summary.synced_count,
@@ -461,7 +460,7 @@ pub async fn retry_offline_sync_scoped(
 /// Refused 2026-09-16. The body is otherwise statement-identical to
 /// [`kasirmu_bridge::offline::delete_offline_item_scoped`]: same gate
 /// (`SYNC_MANAGE`), same order, same SQL. The one delta is the log text — this
-/// shell logs `"offline queue item deleted"` (line 446 here) where the bridge logs
+/// shell logs `"offline queue item deleted"` (line 486 here) where the bridge logs
 /// `"offline queue item deleted (scoped)"`
 /// (`crates/kasirmu-bridge/src/offline.rs:417`). §4 pins log text byte-identical, and
 /// the `resolve_boot_store` refusal set that precedent.
@@ -487,7 +486,7 @@ pub async fn delete_offline_item_scoped(
     let db = &*db_guard;
     let store = Store::new(&db);
     store.delete_offline_item(&id)?;
-    drop(db);
+    drop(db_guard); // skipcq: RS-E1011 -- not a Copy type; early drop releases the db lock
 
     tracing::info!(id, "offline queue item deleted");
     Ok(())
@@ -500,9 +499,9 @@ pub async fn delete_offline_item_scoped(
 /// Refused 2026-09-16 on the same ground as [`delete_offline_item_scoped`]. The
 /// SQL is already shared — this door calls `run_requeue_remote_failure`, the
 /// bridge's own helper — and the gate matches, so nothing but the log text
-/// differs: `"dead-lettered remote item requeued for sync retry"` here (line 479)
+/// differs: `"dead-lettered remote item requeued for sync retry"` here (line 520)
 /// against `"dead-lettered remote item requeued (scoped)"` in the twin
-/// (`crates/kasirmu-bridge/src/offline.rs:439`). §4 pins log text byte-identical.
+/// (`crates/kasirmu-bridge/src/offline.rs:451`). §4 pins log text byte-identical.
 #[allow(clippy::needless_borrow, dropping_references)]
 #[command]
 #[specta::specta]
@@ -521,7 +520,7 @@ pub async fn requeue_remote_failure_scoped(
         .map_err(|e| AppError::Internal(format!("store db lock: {e}")))?;
     let db = &*db_guard;
     run_requeue_remote_failure(&db, &args.item_id)?;
-    drop(db);
+    drop(db_guard); // skipcq: RS-E1011 -- not a Copy type; early drop releases the db lock
 
     tracing::info!(item_id = %args.item_id, "dead-lettered remote item requeued for sync retry");
     Ok(())

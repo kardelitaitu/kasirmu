@@ -300,7 +300,7 @@ fn eod_report_serialize() {
     assert_eq!(json["receivable_collections_count"], 1);
     assert_eq!(json["receivable_collections_total"], 50000);
     assert!(!json["payment_breakdown"].as_array().unwrap().is_empty());
-    assert_eq!(json["mixed_currency"], false);
+    assert_eq!(json["mixed_currency"].as_bool(), Some(false));
     assert_eq!(json["totals_by_currency"][0]["currency"], "USD");
 }
 

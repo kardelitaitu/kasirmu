@@ -2,7 +2,7 @@
 /*
 last audited 25-07-26 by RSA-Agent (kasirmu-core slice C4: features deep read)
 crate: kasirmu-core | status: SAFE | lint: CLEAN
-findings: production logic clean — dependency DAG with recursive enable, kebab-case settings keys, FeatureGuard veto registry (KDS tickets / open shifts), format! interpolates an internal constant only; COR-33 CLOSED 2026-10-04: the inline tests were moved out — this file is 748 lines and ends with #[cfg(test)] #[path = "features_tests.rs"] mod tests; plus #[path = "features_proptests.rs"] mod proptests (no inline #[test]/proptest remains); COR-11/25 CLOSED 2026-10-04: both guard COUNT queries (KdsFeatureGuard::can_disable kds_orders, ShiftFeatureGuard::can_disable shifts) now propagate the read error with .map_err(..)? so an unreadable count fails CLOSED instead of vetoing open
+findings: production logic clean — dependency DAG with recursive enable, kebab-case settings keys, FeatureGuard veto registry (KDS tickets / open shifts), format! interpolates an internal constant only; COR-33 CLOSED 2026-10-04: the inline tests were moved out — this file is 748 lines and ends with #[cfg(test)] #[path = "features_tests.rs"] mod tests; plus #[path = "features_prop_tests.rs"] mod proptests (no inline #[test]/proptest remains); COR-11/25 CLOSED 2026-10-04: both guard COUNT queries (KdsFeatureGuard::can_disable kds_orders, ShiftFeatureGuard::can_disable shifts) now propagate the read error with .map_err(..)? so an unreadable count fails CLOSED instead of vetoing open
 next: none | perf: N/A
 */
 //!
@@ -744,5 +744,5 @@ impl FeatureGuardRegistry {
 mod tests;
 
 #[cfg(test)]
-#[path = "features_proptests.rs"]
+#[path = "features_prop_tests.rs"]
 mod proptests;

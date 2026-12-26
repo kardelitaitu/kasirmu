@@ -68,7 +68,7 @@ fn to_json_pretty_roundtrip() {
         dependencies: vec!["core".into()],
         permissions: vec!["test:read".into()],
         capabilities: vec![],
-        database_namespace: String::new(),
+        database_namespace: String::default(),
     };
 
     let json = manifest.to_json_pretty().unwrap();
@@ -87,12 +87,12 @@ fn validate_valid_manifest() {
         id: "test".into(),
         name: "Test".into(),
         version: "1.0.0".into(),
-        description: String::new(),
-        author: String::new(),
+        description: String::default(),
+        author: String::default(),
         dependencies: vec![],
         permissions: vec![],
         capabilities: vec![],
-        database_namespace: String::new(),
+        database_namespace: String::default(),
     };
     assert!(manifest.validate().is_ok());
 }
@@ -103,12 +103,12 @@ fn validate_empty_id() {
         id: "".into(),
         name: "Test".into(),
         version: "1.0.0".into(),
-        description: String::new(),
-        author: String::new(),
+        description: String::default(),
+        author: String::default(),
         dependencies: vec![],
         permissions: vec![],
         capabilities: vec![],
-        database_namespace: String::new(),
+        database_namespace: String::default(),
     };
     assert!(manifest.validate().is_err());
 }
@@ -119,12 +119,12 @@ fn validate_empty_name() {
         id: "test".into(),
         name: "".into(),
         version: "1.0.0".into(),
-        description: String::new(),
-        author: String::new(),
+        description: String::default(),
+        author: String::default(),
         dependencies: vec![],
         permissions: vec![],
         capabilities: vec![],
-        database_namespace: String::new(),
+        database_namespace: String::default(),
     };
     assert!(manifest.validate().is_err());
 }
@@ -135,12 +135,12 @@ fn validate_invalid_version() {
         id: "test".into(),
         name: "Test".into(),
         version: "abc".into(),
-        description: String::new(),
-        author: String::new(),
+        description: String::default(),
+        author: String::default(),
         dependencies: vec![],
         permissions: vec![],
         capabilities: vec![],
-        database_namespace: String::new(),
+        database_namespace: String::default(),
     };
     assert!(manifest.validate().is_err());
 }
@@ -151,12 +151,12 @@ fn validate_empty_version() {
         id: "test".into(),
         name: "Test".into(),
         version: "".into(),
-        description: String::new(),
-        author: String::new(),
+        description: String::default(),
+        author: String::default(),
         dependencies: vec![],
         permissions: vec![],
         capabilities: vec![],
-        database_namespace: String::new(),
+        database_namespace: String::default(),
     };
     assert!(manifest.validate().is_err());
 }
@@ -167,12 +167,12 @@ fn validate_version_too_many_parts() {
         id: "test".into(),
         name: "Test".into(),
         version: "1.0.0.0".into(),
-        description: String::new(),
-        author: String::new(),
+        description: String::default(),
+        author: String::default(),
         dependencies: vec![],
         permissions: vec![],
         capabilities: vec![],
-        database_namespace: String::new(),
+        database_namespace: String::default(),
     };
     assert!(manifest.validate().is_err());
 }
@@ -198,7 +198,7 @@ fn debug_output() {
         dependencies: vec!["core".into()],
         permissions: vec![],
         capabilities: vec![],
-        database_namespace: String::new(),
+        database_namespace: String::default(),
     };
     let debug = format!("{manifest:?}");
     assert!(debug.contains("test"));
@@ -212,12 +212,12 @@ fn validate_version_non_numeric_part() {
         id: "test".into(),
         name: "Test".into(),
         version: "1.x.0".into(),
-        description: String::new(),
-        author: String::new(),
+        description: String::default(),
+        author: String::default(),
         dependencies: vec![],
         permissions: vec![],
         capabilities: vec![],
-        database_namespace: String::new(),
+        database_namespace: String::default(),
     };
     assert!(manifest.validate().is_err());
 }
@@ -228,12 +228,12 @@ fn validate_version_pre_release_rejected() {
         id: "test".into(),
         name: "Test".into(),
         version: "1.0.0-alpha".into(),
-        description: String::new(),
-        author: String::new(),
+        description: String::default(),
+        author: String::default(),
         dependencies: vec![],
         permissions: vec![],
         capabilities: vec![],
-        database_namespace: String::new(),
+        database_namespace: String::default(),
     };
     assert!(manifest.validate().is_err());
 }
@@ -244,12 +244,12 @@ fn validate_id_must_be_kebab_case() {
         id: "SalesModule".into(),
         name: "Test".into(),
         version: "1.0.0".into(),
-        description: String::new(),
-        author: String::new(),
+        description: String::default(),
+        author: String::default(),
         dependencies: vec![],
         permissions: vec![],
         capabilities: vec![],
-        database_namespace: String::new(),
+        database_namespace: String::default(),
     };
     let err = manifest.validate().unwrap_err();
     let msg = err.to_string();
@@ -265,12 +265,12 @@ fn validate_id_with_underscore_rejected() {
         id: "my_module".into(),
         name: "Test".into(),
         version: "1.0.0".into(),
-        description: String::new(),
-        author: String::new(),
+        description: String::default(),
+        author: String::default(),
         dependencies: vec![],
         permissions: vec![],
         capabilities: vec![],
-        database_namespace: String::new(),
+        database_namespace: String::default(),
     };
     assert!(manifest.validate().is_err());
 }
@@ -281,12 +281,12 @@ fn validate_duplicate_dependencies_rejected() {
         id: "test".into(),
         name: "Test".into(),
         version: "1.0.0".into(),
-        description: String::new(),
-        author: String::new(),
+        description: String::default(),
+        author: String::default(),
         dependencies: vec!["a".into(), "a".into()],
         permissions: vec![],
         capabilities: vec![],
-        database_namespace: String::new(),
+        database_namespace: String::default(),
     };
     assert!(manifest.validate().is_err());
 }
@@ -297,12 +297,12 @@ fn validate_duplicate_permissions_rejected() {
         id: "test".into(),
         name: "Test".into(),
         version: "1.0.0".into(),
-        description: String::new(),
-        author: String::new(),
+        description: String::default(),
+        author: String::default(),
         dependencies: vec![],
         permissions: vec!["sales:void".into(), "sales:void".into()],
         capabilities: vec![],
-        database_namespace: String::new(),
+        database_namespace: String::default(),
     };
     assert!(manifest.validate().is_err());
 }
@@ -313,12 +313,12 @@ fn validate_permission_must_have_domain_action() {
         id: "test".into(),
         name: "Test".into(),
         version: "1.0.0".into(),
-        description: String::new(),
-        author: String::new(),
+        description: String::default(),
+        author: String::default(),
         dependencies: vec![],
         permissions: vec!["invalidformat".into()],
         capabilities: vec![],
-        database_namespace: String::new(),
+        database_namespace: String::default(),
     };
     let err = manifest.validate().unwrap_err();
     let msg = err.to_string();
@@ -334,12 +334,12 @@ fn validate_permission_empty_domain_rejected() {
         id: "test".into(),
         name: "Test".into(),
         version: "1.0.0".into(),
-        description: String::new(),
-        author: String::new(),
+        description: String::default(),
+        author: String::default(),
         dependencies: vec![],
         permissions: vec![":action".into()],
         capabilities: vec![],
-        database_namespace: String::new(),
+        database_namespace: String::default(),
     };
     assert!(manifest.validate().is_err());
 }
@@ -414,12 +414,12 @@ fn manifest_with_capabilities(capabilities: Vec<String>) -> ModuleManifest {
         id: "test".into(),
         name: "Test".into(),
         version: "1.0.0".into(),
-        description: String::new(),
-        author: String::new(),
+        description: String::default(),
+        author: String::default(),
         dependencies: vec![],
         permissions: vec![],
         capabilities,
-        database_namespace: String::new(),
+        database_namespace: String::default(),
     }
 }
 

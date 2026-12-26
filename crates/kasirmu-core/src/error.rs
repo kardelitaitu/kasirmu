@@ -269,6 +269,15 @@ impl From<platform_core::CurrencyError> for CoreError {
     }
 }
 
+impl From<foundation::ValidationError> for CoreError {
+    fn from(e: foundation::ValidationError) -> Self {
+        Self::Validation {
+            field: e.field,
+            message: e.message,
+        }
+    }
+}
+
 impl From<foundation::TopologyValidationError> for CoreError {
     fn from(e: foundation::TopologyValidationError) -> Self {
         Self::TopologyValidation {

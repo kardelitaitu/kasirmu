@@ -18,9 +18,12 @@
 --
 -- This file closes the remaining 7. It is deliberately SEPARATE from
 -- scripts/db/rls-cutover.sql because that script is executed VERBATIM by two tests
--- (include_str! at apps/cloud-server/src/db_tests.rs:955 and
--- src/webhooks_tests.rs:973), and both pin its current behaviour — editing it in
--- place would change what those tests prove, in the same commit that changes
+-- (include_str! in `pg_integration_rls_force_blocks_owner` in
+-- apps/cloud-server/src/db_tests.rs and in
+-- `pg_integration_webhooks_restricted_role_after_cutover` in
+-- apps/cloud-server/src/webhooks_tests.rs), and both pin its current
+-- behaviour — editing it in place would change what those tests prove, in
+-- the same commit that changes
 -- what production runs. Two files make the delta reviewable.
 --
 -- ORDERING: run scripts/db/rls-cutover.sql FIRST (it creates the roles and the

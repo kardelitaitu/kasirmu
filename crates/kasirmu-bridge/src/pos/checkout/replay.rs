@@ -55,9 +55,9 @@ pub(super) fn replay_receipt(sale: &kasirmu_core::Sale) -> CompleteSaleResult {
 
 /// Validate a client-supplied checkout attempt id.
 ///
-/// Mirrors the tablet's `normalized_attempt_id` — trim, and absent/empty/
-/// whitespace-only all collapse to `None` (UNGUARDED) — with one hard
-/// rejection the tablet normalizer does not have: an attempt id containing
+/// Both shells reach this through the bridge checkout doors — trim, and
+/// absent/empty/whitespace-only all collapse to `None` (UNGUARDED) — with
+/// one hard rejection: an attempt id containing
 /// `:' is refused. The id is OPAQUE and never parsed, but the KEY namespace
 /// around it is colon-separated, so a crafted id like `a:rekey:b` would
 /// stamp a base key identical to another attempt's re-key LOOKUP key and
@@ -132,7 +132,7 @@ pub(super) fn count_rekey_settlements(
     let n: i64 = conn
         .query_row(
             "SELECT COUNT(*) FROM payments              WHERE substr(idempotency_key, 1, ?2) = ?1 AND substr(idempotency_key, -2) = ':0'",
-            rusqlite::params![prefix, prefix.len()],
+            rusqlite::params![prefix, i64::try_from(prefix.len()).unwrap_or(i64::MAX)],
             |row| row.get(0),
         )
         .map_err(|e| BridgeError::Internal(format!("counting re-keyed settlements: {e}")))?;

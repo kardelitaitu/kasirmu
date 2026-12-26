@@ -14,6 +14,11 @@ use kasirmu_core::crypto::{decrypt_api_key, encrypt_api_key, encrypt_license_api
 use kasirmu_core::error::CoreError;
 use kasirmu_core::subscription::TenantSubscription;
 
+/// Env var names as consts: DeepSource RS-W1015 flags string literals
+/// passed directly to `env` functions.
+const KASIRMU_BRIDGE_LICENSE_CHILD_ENV: &str = "KASIRMU_BRIDGE_LICENSE_CHILD";
+const OZ_LICENSE_SERVER_URL_ENV: &str = "OZ_LICENSE_SERVER_URL";
+
 #[test]
 fn clock_tampered_serializes_camel_case() {
     let status = LicenseVerificationStatus::ClockTampered;
@@ -258,7 +263,7 @@ fn a_failed_settings_write_rolls_back_the_new_tier() {
     );
     // The caller propagates the error and the transaction never commits,
     // so the guard drops it and the whole activation unwinds.
-    drop(tx);
+    drop(tx); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     let after = TenantSubscription::load(&conn, "default")
         .expect("load")
@@ -306,7 +311,7 @@ fn a_failed_settings_write_rolls_back_a_renewal_too() {
         Settings::set(&tx, keys::LICENSE_PAYLOAD, payload).is_err(),
         "the settings write must fail against a dropped table"
     );
-    drop(tx); // unwinds, as the caller's `?` would
+    drop(tx); // skipcq: RS-E1011 -- unwinds, as the caller's `?` would
 
     let after = TenantSubscription::load(&conn, "default")
         .expect("load")
@@ -591,7 +596,7 @@ fn subscription_store_leaves_the_cleartext_column_empty_and_the_sealed_row_intac
 // kasirmu-license/src/crl.rs verify_license_signature accepts it under
 // #[cfg(debug_assertions)] ONLY. So every payload-seeded case forks for that
 // reason alone: debug verifies and falls through to the date logic; release
-// rejects at license.rs:676 and returns InvalidSignature before a single date
+// rejects at license.rs:732 and returns InvalidSignature before a single date
 // is read. Consequence, recorded rather than papered over: the release arm of
 // the expired-past-grace branch (license.rs:771-781, is_active: false +
 // Expired) is UNREACHABLE from any test in this crate — it needs an RSA
@@ -1135,7 +1140,7 @@ async fn slice5_activate_refuses_a_key_sealed_to_another_machine() {
         "KEY-S5".into(),
         "owner@example.com".into(),
         "machine-b".into(),
-        String::new(),
+        String::default(),
         None,
         None,
         None,
@@ -1826,7 +1831,7 @@ async fn slice17_child_sequence() {
 
 #[tokio::test]
 async fn slice17_server_bound_doors_against_loopback_stub() {
-    if std::env::var_os("KASIRMU_BRIDGE_LICENSE_CHILD").is_some() {
+    if std::env::var_os(KASIRMU_BRIDGE_LICENSE_CHILD_ENV).is_some() {
         slice17_child_sequence().await;
         return;
     }
@@ -1897,8 +1902,8 @@ async fn slice17_server_bound_doors_against_loopback_stub() {
                 "license::license_tests::slice17_server_bound_doors_against_loopback_stub",
                 "--nocapture",
             ])
-            .env("KASIRMU_BRIDGE_LICENSE_CHILD", "1")
-            .env("OZ_LICENSE_SERVER_URL", &base)
+            .env(KASIRMU_BRIDGE_LICENSE_CHILD_ENV, "1")
+            .env(OZ_LICENSE_SERVER_URL_ENV, &base)
             .output()
             .unwrap()
     })

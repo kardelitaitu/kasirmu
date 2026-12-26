@@ -11,7 +11,7 @@ fn state_with_admin_key(key: Option<&str>) -> AppState {
         db: Arc::new(Mutex::new(kasirmu_core::migrations::fresh_db())),
         pg: None,
         admin_key: key.map(|s| s.to_owned()),
-        api_secret: String::new(),
+        api_secret: String::default(),
         allow_terminal_credentials: true,
         multi_tenant: false,
         db_path: ":memory:".into(),

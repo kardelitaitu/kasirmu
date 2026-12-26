@@ -183,7 +183,7 @@ fn staff_member_dto_serialize() {
     let json = serde_json::to_value(&dto).unwrap();
     assert_eq!(json["username"], "asmith");
     assert_eq!(json["staff_code"], "03");
-    assert_eq!(json["is_active"], false);
+    assert_eq!(json["is_active"].as_bool(), Some(false));
     // The list carries each member's avatar hash as a plain string so the
     // roster can render a photo; null is the "no photo" case, not an omission.
     assert_eq!(json["avatar"], "abcdef0123456789");
@@ -216,7 +216,7 @@ fn role_dto_serialize() {
     let dto = RoleDto {
         id: "r2".into(),
         name: "Viewer".into(),
-        description: String::new(),
+        description: String::default(),
         permissions: vec![],
         deleted_at: None,
         is_builtin: false,
@@ -254,8 +254,8 @@ fn create_staff_args_debug() {
         caller_user_id: "c".into(),
     };
     let d = format!("{args:?}");
-    assert!(d.contains("u"));
-    assert!(d.contains("r"));
+    assert!(d.contains('u'));
+    assert!(d.contains('r'));
 }
 
 // ── UpdateStaffArgs ─────────────────────────────────────────────────
@@ -279,7 +279,7 @@ fn update_staff_args_debug() {
         caller_user_id: "c".into(),
     };
     let d = format!("{args:?}");
-    assert!(d.contains("z"));
+    assert!(d.contains('z'));
 }
 
 // ── STAFF-01 / STAFF-04 — session-scoped authorization (audit-open-findings) ───
@@ -424,7 +424,7 @@ async fn scoped_create_staff_allows_owner_session() {
         &ctx,
     )
     .await;
-    // Release: staff.rs:663 verifies the seeded row signature BEFORE the tier gate
+    // Release: staff.rs:1210 verifies the seeded row signature BEFORE the tier gate
     // and before any write, so this refusal is not the staff-quota answer the
     // fixture is about and there is no DTO to read.
     if !seeded_row_reaches_a_paid_tier() {
@@ -461,7 +461,7 @@ async fn scoped_create_staff_blocked_at_free_tier_staff_limit() {
     .await;
 
     // Broken-seed fallback, not a profile fork: since 19-09-26 the seeded Free
-    // row verifies in BOTH profiles, so staff.rs:663 proceeds past the
+    // row verifies in BOTH profiles, so staff.rs:1210 proceeds past the
     // signature in both and the QUOTA verdict below is asserted in both. This
     // arm is reached only when the row exists but does not verify - then the
     // signature gate refuses FIRST, the free tier 1-staff limit is never
@@ -506,7 +506,7 @@ async fn scoped_create_staff_allowed_with_headroom_tier() {
         &ctx,
     )
     .await;
-    // Release: staff.rs:663 verifies the seeded row signature BEFORE the tier gate
+    // Release: staff.rs:1210 verifies the seeded row signature BEFORE the tier gate
     // and before any write, so this refusal is not the staff-quota answer the
     // fixture is about and there is no DTO to read.
     if !seeded_row_reaches_a_paid_tier() {
@@ -1642,7 +1642,7 @@ async fn scoped_staff_commands_use_global_identity_db_for_any_store() {
         &ctx,
     )
     .await;
-    // Release: staff.rs:663 verifies the seeded row signature BEFORE the tier gate
+    // Release: staff.rs:1210 verifies the seeded row signature BEFORE the tier gate
     // and before any write, so this refusal is not the staff-quota answer the
     // fixture is about and there is no DTO to read.
     if !seeded_row_reaches_a_paid_tier() {
@@ -1694,7 +1694,7 @@ fn bootstrap_owner_result_serialize() {
             role_id: "role-owner".into(),
             permissions: vec!["*".into()],
         },
-        picker_ticket: String::new(),
+        picker_ticket: String::default(),
     };
     let json = serde_json::to_value(&result).unwrap();
     assert_eq!(json["session"]["user_id"], "u1");
@@ -1712,7 +1712,7 @@ fn bootstrap_owner_result_debug() {
             role_id: "role-owner".into(),
             permissions: vec![],
         },
-        picker_ticket: String::new(),
+        picker_ticket: String::default(),
     };
     let d = format!("{result:?}");
     assert!(d.contains("Alice"));
@@ -2101,7 +2101,7 @@ async fn scoped_update_staff_reactivation_after_restore_is_refused_at_the_cap() 
         .create_user("dana", "hash", "Dana", "role-lite")
         .unwrap();
     assert_eq!(Store::new(&db).count_staff_users().unwrap(), 1);
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     let err = update_staff_scoped(
         "owner-token".into(),
@@ -2793,7 +2793,7 @@ fn staff_door_assignment_spec_accepts_org_default_and_location_pair() {
         scope_mode: "global".into(),
         branches_all: true,
         workspaces_all: true,
-        scope_type: Some(String::new()),
+        scope_type: Some(String::default()),
         scope_id: Some("   ".into()),
         ..Default::default()
     })
@@ -2898,7 +2898,7 @@ fn staff_door_assignment_and_member_dto_render_scoped_and_unknown_role() {
         .get_user("user-cashier")
         .unwrap()
         .expect("seeded cashier");
-    user.created_at = String::new();
+    user.created_at = String::default();
     // No matching role row and no profile: blanks, never invented values.
     let member = to_staff_dto(&user, &[], None, Some(&assignment));
     assert_eq!(member.role_name, "");

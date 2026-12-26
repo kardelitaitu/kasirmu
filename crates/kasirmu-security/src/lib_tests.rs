@@ -119,7 +119,7 @@ fn in_memory_empty_name_roundtrip() {
 fn in_memory_empty_value_is_valid() {
     let k = InMemoryKeyring::new();
     k.set_secret("flag", "").unwrap();
-    assert_eq!(k.get_secret("flag").unwrap(), Some(String::new()));
+    assert_eq!(k.get_secret("flag").unwrap(), Some(String::default()));
 }
 
 /// Secret names containing path separators, slashes, dots, and

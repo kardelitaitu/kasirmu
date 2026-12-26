@@ -36,7 +36,7 @@ fn no_bridge_module_timestamps_a_credential_from_a_defaulted_clock() {
     ];
 
     for (name, source) in sources {
-        let compact: String = source.chars().filter(|c| !c.is_whitespace()).collect();
+        let compact: String = source.split_whitespace().collect();
         assert!(
             !compact.contains("duration_since(UNIX_EPOCH).unwrap_or_default()")
                 && !compact.contains("duration_since(std::time::UNIX_EPOCH).unwrap_or_default()"),
@@ -73,7 +73,7 @@ fn no_bridge_module_timestamps_a_credential_from_a_defaulted_clock() {
 #[test]
 fn no_bridge_module_answers_an_unreadable_ledger_with_the_wall_clock() {
     let source = include_str!("auth.rs");
-    let compact: String = source.chars().filter(|c| !c.is_whitespace()).collect();
+    let compact: String = source.split_whitespace().collect();
 
     assert!(
         !compact.contains("compute_max_ledger_timestamp(&db){Ok(ts)=>chrono::DateTime::parse_from_rfc3339(&ts).map(|dt|dt.with_timezone(&chrono::Utc)).unwrap_or_else(|_|chrono::Utc::now()),Err(_)=>chrono::Utc::now(),}"),
@@ -119,7 +119,7 @@ fn timing_mask_degrades_to_a_non_constant_seed() {
     let copies = [("auth/session.rs", include_str!("auth/session.rs"))];
 
     for (name, source) in copies {
-        let compact: String = source.chars().filter(|c| !c.is_whitespace()).collect();
+        let compact: String = source.split_whitespace().collect();
 
         // The mask itself must be present, or this assertion is vacuous for that copy.
         assert!(
@@ -188,7 +188,7 @@ fn no_bridge_module_defaults_a_deduction_location() {
     ];
 
     for (name, source) in sources {
-        let compact: String = source.chars().filter(|c| !c.is_whitespace()).collect();
+        let compact: String = source.split_whitespace().collect();
         assert!(
             !compact.contains("resolve_primary_location(..None,)||get_default_location_id()")
                 && !compact.contains("get_default_location_id()),"),
@@ -248,7 +248,7 @@ fn staff_login_args_debug() {
         device_id: Some("term-1".into()),
     };
     let d = format!("{args:?}");
-    assert!(d.contains("u"));
+    assert!(d.contains('u'));
 }
 
 #[test]
@@ -305,7 +305,7 @@ fn staff_login_result_serialize() {
     };
     let result = StaffLoginResult {
         session,
-        picker_ticket: String::new(),
+        picker_ticket: String::default(),
         device_id: "dev-serialize".into(),
     };
     let json = serde_json::to_value(&result).unwrap();
@@ -328,7 +328,7 @@ fn staff_login_result_debug() {
     };
     let result = StaffLoginResult {
         session,
-        picker_ticket: String::new(),
+        picker_ticket: String::default(),
         device_id: "dev-debug".into(),
     };
     let d = format!("{result:?}");
@@ -348,7 +348,7 @@ fn staff_login_result_empty_display_name() {
     };
     let result = StaffLoginResult {
         session,
-        picker_ticket: String::new(),
+        picker_ticket: String::default(),
         device_id: "dev-empty".into(),
     };
     let json = serde_json::to_value(&result).unwrap();
@@ -366,7 +366,7 @@ fn staff_login_result_null_role_id() {
     };
     let result = StaffLoginResult {
         session,
-        picker_ticket: String::new(),
+        picker_ticket: String::default(),
         device_id: "dev-nullrole".into(),
     };
     let json = serde_json::to_value(&result).unwrap();
@@ -1642,15 +1642,15 @@ async fn staff_login_on_free_records_only_because_a_debug_build_promotes_it() {
     // The row count now DIFFERS by profile, and the 19-09-26 ruling is why.
     //
     // `Store::record_security_event` skips on `ent.loaded &&
-    // tier.audit_retention_days().is_none()` (db/audit_security.rs:389-391).
+    // tier.audit_retention_days().is_none()` (db/audit_security.rs:82-84).
     // That is the documented rule that **Free keeps no tenant-facing audit
-    // records; paid tiers keep them** (db/audit_security.rs:400) — so the
+    // records; paid tiers keep them** (db/audit_security.rs:34-35) — so the
     // skip needs a CONFIRMED Free row, not merely an unverifiable one.
     //
     // Before the ruling release had no confirmed row at all: the
     // migration-seeded BOOTSTRAP_FREE signature never verified, `loaded` was
     // false, and the recorder wrote ON PURPOSE — the deliberate fail-open
-    // asymmetry at db/audit_security.rs:357-366 ("an attacker who corrupts one
+    // asymmetry at db/audit_security.rs:47-57 ("an attacker who corrupts one
     // row" must not be able to switch the security trail off, and "a stray
     // audit row costs nothing, while a missing security event costs the
     // evidence"). Release therefore produced 1 too, and this test could not
@@ -3041,9 +3041,9 @@ async fn create_session_refuses_empty_ids() {
     for blank in ["store_id", "instance_id", "user_id"] {
         let mut args = slice12b_create_args();
         match blank {
-            "store_id" => args.store_id = String::new(),
-            "instance_id" => args.instance_id = String::new(),
-            _ => args.user_id = String::new(),
+            "store_id" => args.store_id = String::default(),
+            "instance_id" => args.instance_id = String::default(),
+            _ => args.user_id = String::default(),
         }
         let err = create_session(&app.ctx(), &args)
             .await
@@ -3126,7 +3126,7 @@ async fn create_session_empty_org_id_is_no_org_scope() {
     seed_owner(&conn);
     let app = test_app(conn);
     let mut args = slice12b_create_args();
-    args.org_id = Some(String::new());
+    args.org_id = Some(String::default());
     let settled = create_session(&app.ctx(), &args).await;
     if !seeded_row_loads() {
         assert_refused_by_the_seeded_row(&app, settled, "free").await;

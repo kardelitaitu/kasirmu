@@ -24,7 +24,15 @@ pub async fn connect_postgres(url: &str) -> Result<Pool, String> {
             .add(cert)
             .map_err(|e| format!("failed to add root certificate: {e}"))?;
     }
-    let tls_config = rustls::ClientConfig::builder()
+    // rustls 0.23.48+ deprecates the ring provider for lacking
+    // post-quantum key exchange. Switching crypto providers is a
+    // deliberate decision, not a dependabot side effect, so keep
+    // ring explicitly until that decision is made.
+    #[allow(deprecated)]
+    let provider = std::sync::Arc::new(rustls::crypto::ring::default_provider());
+    let tls_config = rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .map_err(|e| format!("rustls protocol versions: {e}"))?
         .with_root_certificates(roots)
         .with_no_client_auth();
     let tls = tokio_postgres_rustls::MakeRustlsConnect::new(tls_config);

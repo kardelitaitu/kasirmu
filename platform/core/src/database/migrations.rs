@@ -65,7 +65,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 // to `database::statements` with the proof.
 #[cfg(test)]
 use rusqlite::OptionalExtension;
-use rusqlite::{Connection, DatabaseName, Transaction, params};
+use rusqlite::{Connection, MAIN_DB, Transaction, params};
 use sha2::{Digest, Sha256};
 
 use super::proofs::{already_satisfied, insert_would_insert_nothing};
@@ -230,7 +230,7 @@ fn snapshot_before_migration(conn: &Connection) -> Result<(), PlatformError> {
     // A leftover temp file from an interrupted run would make the backup API
     // copy *into* an existing database rather than create a fresh one.
     let _ = std::fs::remove_file(&temp);
-    if let Err(e) = conn.backup(DatabaseName::Main, &temp, None) {
+    if let Err(e) = conn.backup(MAIN_DB, &temp, rusqlite::backup::NO_PROGRESS) {
         let _ = std::fs::remove_file(&temp);
         return Err(PlatformError::Internal(format!(
             "pre-migration snapshot to {temp:?}: {e}"

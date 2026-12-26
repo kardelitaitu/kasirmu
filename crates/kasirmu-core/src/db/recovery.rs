@@ -91,8 +91,10 @@ fn refuse_oversize_candidate(path: &Path) -> Result<(), String> {
 /// orders of magnitude smaller; a candidate needing more is refused by
 /// the read that trips the limit.
 fn bound_candidate_connection(conn: &Connection) {
-    conn.set_limit(Limit::SQLITE_LIMIT_LENGTH, 64 * 1024 * 1024);
-    conn.set_limit(Limit::SQLITE_LIMIT_COLUMN, 256);
+    // rusqlite 0.41 returns the previous limit as a Result; the bound is
+    // best-effort hardening on an already-open candidate connection.
+    let _ = conn.set_limit(Limit::SQLITE_LIMIT_LENGTH, 64 * 1024 * 1024);
+    let _ = conn.set_limit(Limit::SQLITE_LIMIT_COLUMN, 256);
 }
 
 /// `PRAGMA integrity_check(1)` — stop at the first finding. The candidate
@@ -521,17 +523,22 @@ pub fn candidate_sha256(path: &Path) -> Result<String, CoreError> {
         ))
     })?;
     let mut hasher = sha2::Sha256::new();
-    std::io::copy(&mut file, &mut hasher).map_err(|e| {
-        CoreError::Internal(format!(
-            "cannot read candidate '{}' to hash it: {e}",
-            path.display()
-        ))
-    })?;
-    Ok(hasher
-        .finalize()
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect())
+    // sha2 0.11 dropped the io::Write impl; stream through Digest::update.
+    let mut buf = [0u8; 8192];
+    loop {
+        use std::io::Read as _;
+        let n = file.read(&mut buf).map_err(|e| {
+            CoreError::Internal(format!(
+                "cannot read candidate '{}' to hash it: {e}",
+                path.display()
+            ))
+        })?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Ok(hex::encode(hasher.finalize()))
 }
 
 /// Copy the live database to `snapshot` as ONE complete, integrity-checked file.
@@ -621,7 +628,7 @@ fn copy_through_wal(db_path: &Path, destination: &Path) -> Result<(), rusqlite::
         let backup = rusqlite::backup::Backup::new(&source, &mut sink)?;
         backup.run_to_completion(512, std::time::Duration::from_millis(10), None)?;
     }
-    drop(sink);
+    drop(sink); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     Ok(())
 }
 
@@ -675,7 +682,7 @@ pub(crate) fn same_file(a: &Path, b: &Path) -> bool {
         let parent = p
             .parent()
             .filter(|q| !q.as_os_str().is_empty())
-            .unwrap_or(Path::new("."));
+            .unwrap_or_else(|| Path::new("."));
         std::fs::canonicalize(parent)
             .ok()
             .map(|d| (d, p.file_name().map(std::ffi::OsStr::to_os_string)))

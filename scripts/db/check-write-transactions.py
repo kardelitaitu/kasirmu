@@ -127,7 +127,7 @@ multi-write - and both of those two are crates/kasirmu-core/src/db/staff.rs
 create_user_in_tx, whose own doc comment (staff.rs:572-579) says it writes on
 self.conn WITHOUT opening a transaction because the caller must already hold one
 on this connection, and whose every caller does Store::new(&tx) (staff.rs:540,
-profile/user.rs:147, provisioning.rs:846). The shape is therefore a TRIAGE
+profile/user.rs:147, provisioning.rs:1042). The shape is therefore a TRIAGE
 POINTER, not a verdict: it names the fns whose statements are not already
 atomic, and the by-design spelling is the same one round 50 measured 17 times.
 
@@ -253,7 +253,7 @@ stopped recording would report the tx-handle population clean without reading it
 ROUND-56 ADDENDUM: the census still graded ONE hop, and a `param` verdict is an
 ASSUMPTION rather than a measurement - the door belongs to the caller's caller, and
 nothing read the frame that opens it. Round 53 chased that assumption by hand for one
-fn (provisioning.rs:846, whose caller opens the tx at :419). `--chains` does the same
+fn (provisioning.rs:1042, whose caller opens the tx at :419). `--chains` does the same
 chase for every traced fn: it follows a call chain only while each frame takes the
 handle as a parameter, and stops at the first frame that OPENS one (tx), the first
 that opens none (no-tx), the first that has no caller anywhere in the production
@@ -671,7 +671,7 @@ DOOR_ORDER = ("own-tx", "tx-handle", "tx-param", "conn-param", "door")
 # OWN_TX cannot see either and the fn reads as one autocommit statement per
 # line: a SAVEPOINT <name> (TOOLING-WTXWINDOW-01, round 52, downgrade.rs:78) and
 # a BEGIN [IMMEDIATE|DEFERRED|EXCLUSIVE] (TOOLING-WTXBEGIN-01, round 51,
-# popularity.rs:982 and stock_counts.rs:114). Both feed the position comparison,
+# popularity.rs:982 and stock_counts.rs:145). Both feed the position comparison,
 # so a transaction that opens AFTER the write still guards nothing. What does
 # NOT open one: a RELEASE, a ROLLBACK TO or a COMMIT of the same name - none of
 # them carries the opening word. The trailing boundary keeps BEGINNING from
@@ -1584,7 +1584,7 @@ def caller_sites(rel: str, code: str, name: str) -> list[dict[str, str]]:
              that opens one after the call site is still graded.
     param    the enclosing fn takes a &Transaction / &Connection parameter, so
              the door belongs to the caller's caller: the one shape the round-53
-             hand census had to chase two hops (provisioning.rs:846
+             hand census had to chase two hops (provisioning.rs:1042
              create_owner_in_tx, whose own caller opens it at :419).
     self     a recursive call inside the fn itself. No frame in it carries a
              caller's transaction, and its doors are baselined debt rather than
@@ -1768,7 +1768,7 @@ def caller_census(
     Measured over HEAD b6b3ad16d on 2026-12-12: 16 traced fns (2 door, 4 conn-param,
     10 tx-handle), 53 call sites, all protected - 36 own-tx, 17 param, 0 self,
     0 no-tx. The door half alone measured 2 fns over 6 sites (5 own-tx, 1 param,
-    0 self, 0 no-tx); the param one is provisioning.rs:846, reached by a second
+    0 self, 0 no-tx); the param one is provisioning.rs:1042, reached by a second
     hop, which is exactly the claim the baseline sentence made and nothing could
     check, and the round-55 census confirmed it at 4 param sites in the conn
     family too (write_assignment_scope_on at assignments.rs and
@@ -1978,7 +1978,7 @@ def chain_terminals(
     a &Transaction / &Connection parameter is graded `param`, and that grade is
     an ASSUMPTION, not a measurement: the door belongs to the caller's caller,
     and nothing in that census looks at the frame that opens it. Round 53 chased
-    the assumption by hand for one fn (provisioning.rs:846
+    the assumption by hand for one fn (provisioning.rs:1042
     create_owner_in_tx, whose own caller opens it at :419); this walk generalises
     that chase, so the one thing a `param` verdict takes on faith is something a
     checker can now test. A chain is followed only while every frame takes the
@@ -4292,7 +4292,7 @@ impl Store {
         # --- the chain walk (round 56) -------------------------------------
         # The one-hop census grades a site `param` and stops. That grade is an
         # ASSUMPTION - the door belongs to the caller's caller, and round 53 had
-        # to chase it by hand for provisioning.rs:846. The walk below follows the
+        # to chase it by hand for provisioning.rs:1042. The walk below follows the
         # chain until a frame opens a transaction, dead-ends, or loops, and every
         # direction here is one the caller census alone cannot express: in each
         # of these fixtures the callee's own call site is `param`, so the census

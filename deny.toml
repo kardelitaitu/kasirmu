@@ -58,6 +58,10 @@ allow = [
     "BSD-2-Clause",
     "BSD-3-Clause",
     "BSL-1.0",
+    # libbz2-rs-sys 0.2.8 (via zip default `bzip2` feature -> bzip2
+    # 0.6.1). Permissive bzip2/libbzip2 license; reviewed 2026-12-26
+    # when the blocking cargo-deny leg first flagged it.
+    "bzip2-1.0.6",
     "CC0-1.0",
     "CDLA-Permissive-2.0",
     "ISC",
@@ -275,6 +279,27 @@ version = "*"
 expression = "LicenseRef-kasirmu-Proprietary"
 license-files = [{ path = "../../LICENSE", hash = 0x8dcfb81a }]
 
+[[licenses.clarify]]
+name = "kasirmu-export"
+version = "*"
+expression = "LicenseRef-kasirmu-Proprietary"
+license-files = [{ path = "../../LICENSE", hash = 0x8dcfb81a }]
+[[licenses.clarify]]
+name = "kasirmu-license"
+version = "*"
+expression = "LicenseRef-kasirmu-Proprietary"
+license-files = [{ path = "../../LICENSE", hash = 0x8dcfb81a }]
+[[licenses.clarify]]
+name = "kasirmu-test-support"
+version = "*"
+expression = "LicenseRef-kasirmu-Proprietary"
+license-files = [{ path = "../../LICENSE", hash = 0x8dcfb81a }]
+[[licenses.clarify]]
+name = "platform-instance-guard"
+version = "*"
+expression = "LicenseRef-kasirmu-Proprietary"
+license-files = [{ path = "../../LICENSE", hash = 0x8dcfb81a }]
+
 [advisories]
 # Keep yanked crates visible but non-blocking (default is already warn).
 yanked = "warn"
@@ -287,10 +312,38 @@ yanked = "warn"
 # thing reports them either.
 unmaintained = "workspace"
 unsound = "workspace"
-# RUSTSEC-2023-0071 — Marvin Attack (rsa 0.9.x, medium 5.9). Mirrors the
-# ignore in .cargo/audit.toml (Owner: architecture team · Reviewed:
-# 2026-08-03): no fixed 0.9.x release; the private key is used only by the
-# operator-side signing path, never for network-originated oracle queries.
+# Advisory ignores below mirror .cargo/audit.toml. Each carries an expiry
+# following the scripts/security/audit-allowlist.json convention (30 days);
+# cargo-deny itself does not enforce the date, so expiry is a review
+# deadline: remove the entry or re-justify it by then. Owner: architecture
+# team · Reviewed: 2026-12-26.
+#
+# (RUSTSEC-2023-0071, the rsa 0.9.x Marvin Attack ignore that lived here,
+# was removed 2026-12-26: the lockfile now holds rsa 0.10.0 and
+# cargo-deny reported the advisory as not detected.)
+#
+# zip 4.6.1 x6 — Expires: 2027-01-25. No fixed release exists within ^4
+# (`cargo update -p zip` locks 0 packages, measured 2026-12-26) and
+# tauri-plugin-updater 2.12.0 also pins zip ^4, so bumping the workspace
+# `zip = "4"` alone cannot clear the graph. Exposure: production code
+# never calls ZipArchive::extract, ZipStreamReader, or the AES decrypt
+# APIs (grep, 2026-12-26) — kasirmu-plugin reads entries manually via
+# by_index behind sanitise_entry_name plus entry/size/ratio caps,
+# kasirmu-bridge only writes via ZipWriter, and tauri-plugin-updater
+# extracts minisign-verified update bundles (pubkey in
+# apps/desktop-tauri/tauri.conf.json). Remove when tauri-plugin-updater
+# moves off zip ^4 and the workspace zip dependency is bumped with it.
+#
+# chrono 0.4.46 unmaintained — Expires: 2027-01-25. Informational only
+# (no vulnerability); chrono is a direct dependency across the workspace,
+# so migrating to jiff/time is a workspace-wide change, not an audit-leg
+# repair. Re-justify or schedule the migration by expiry.
 ignore = [
-    "RUSTSEC-2023-0071",
+    "RUSTSEC-2026-0367", # zip: SUID/SGID bits preserved during extract()
+    "RUSTSEC-2026-0368", # zip: extract() symlinks escape destination
+    "RUSTSEC-2026-0369", # zip: extract() permissions applied through symlinks
+    "RUSTSEC-2026-0429", # zip: extract() aborts on large symlink entry
+    "RUSTSEC-2026-0545", # zip: AES entries returned without auth check
+    "RUSTSEC-2026-0548", # zip: ZipStreamReader local-header name mismatch
+    "RUSTSEC-2026-0543", # chrono: unmaintained (informational)
 ]

@@ -131,8 +131,11 @@ func TestStore_SweepRemovesExpiredCodesAndSessions(t *testing.T) {
 	s := &otpStore{codes: map[string]*otpCode{}, sessions: map[string]*webSession{}}
 	s.codes["expired"] = &otpCode{purpose: purposeLogin, hash: "x", expiresAt: time.Now().Add(-time.Minute)}
 	s.codes["fresh"] = &otpCode{purpose: purposeLogin, hash: "y", expiresAt: time.Now().Add(time.Hour)}
-	s.sessions["sess-expired"] = &webSession{tenantID: "t", expiresAt: time.Now().Add(-time.Minute)}
-	s.sessions["sess-fresh"] = &webSession{tenantID: "t", expiresAt: time.Now().Add(time.Hour)}
+	s.sessions["sess-expired"] = &webSession{tenantID: "t", expiresAt: time.Now().Add(-time.Minute), absoluteExpiresAt: time.Now().Add(time.Hour)}
+	// Sliding expiry still fresh, absolute deadline passed: the 30-day cap
+	// must sweep it anyway (a zero absoluteExpiresAt reads as long past).
+	s.sessions["sess-absolute-expired"] = &webSession{tenantID: "t", expiresAt: time.Now().Add(time.Hour), absoluteExpiresAt: time.Now().Add(-time.Minute)}
+	s.sessions["sess-fresh"] = &webSession{tenantID: "t", expiresAt: time.Now().Add(time.Hour), absoluteExpiresAt: time.Now().Add(webSessionAbsoluteLifetime)}
 
 	s.sweep()
 
@@ -144,6 +147,9 @@ func TestStore_SweepRemovesExpiredCodesAndSessions(t *testing.T) {
 	}
 	if _, exists := s.sessions["sess-expired"]; exists {
 		t.Error("sweep should remove the expired session")
+	}
+	if _, exists := s.sessions["sess-absolute-expired"]; exists {
+		t.Error("sweep should remove the session past its absolute deadline")
 	}
 	if _, exists := s.sessions["sess-fresh"]; !exists {
 		t.Error("sweep should keep the fresh session")

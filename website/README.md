@@ -12,7 +12,9 @@ dashboard. Static build — deployed to Cloudflare Workers static assets.
 ```bash
 npm install        # first time
 npm run dev        # http://localhost:4321
-npm run check      # astro check, preceded by precheck:
+npm run check      # astro sync + tsc --noEmit --runExternalCode (TypeScript 7
+                   # checks .astro files via @astrojs/ts-content-mapper;
+                   # astro check does not support TypeScript 7), preceded by precheck:
                    #   scripts/audit-i18n.mjs + scripts/check-password-policy.mjs + vitest run
 npm run build      # astro build, with prebuild (scripts/prebuild.mjs) and postbuild
                    #   (bust-admin-cache.mjs, then inject-module-preloads.mjs)

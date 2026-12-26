@@ -409,7 +409,7 @@ impl RefundLine {
         let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
         Self {
             id: uuid::Uuid::now_v7().to_string(),
-            refund_id: String::new(),
+            refund_id: String::default(),
             sale_line_id: sale_line_id.into(),
             sku: sku.into(),
             qty,

@@ -29,7 +29,7 @@ import { mkdirSync, readFileSync } from 'fs';
 import { fileURLToPath } from 'url';
 import { dirname, resolve } from 'path';
 
-// ── Windows environment hardening (AGENTS.md §5, agent-gates.md:889) ──
+// ── Windows environment hardening (AGENTS.md §5, agent-gates.md:567) ──
 const __dirname = dirname(fileURLToPath(import.meta.url));
 if (process.platform === 'win32') {
   // Prepend Git\bin to ensure Git Bash takes precedence over System32 WSL bash (AGENTS §5)

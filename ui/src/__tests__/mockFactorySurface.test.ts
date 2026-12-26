@@ -313,10 +313,15 @@ const KNOWN_GAPS: Record<string, string[]> = {
   // still does not mock it) but left the REACHABLE map below after the gift-card
   // span: every production call site migrated to setSettingScoped/setSettingsScoped,
   // so the plain name is now an unreachable gap -- coverage debt, not a live call.
+  // `seedDefaultRolesScoped` left 2026-12-26: its Specta wrapper
+  // (`commands.seedDefaultRolesScoped(...)` in api/settings.ts) reads to the
+  // productionCallers scan as a call site, flipping it REACHABLE below; the
+  // factory now mocks it (resolving 0 roles created) rather than recording a
+  // reachable gap that is a scanner artefact — the getProductTrackSerialScoped
+  // precedent under products below.
   '@/api/settings <- createSettingsApiMock': [
     'getDeploymentInfo', 'getHardwareSettingsScoped',
-    'onSettingsUpdated', 'seedDefaultRolesScoped',
-    'setSettingsScoped',
+    'onSettingsUpdated', 'setSettingsScoped',
   ],
   // 8 names. `getProductTrackSerialScoped` LEFT this list 2026-12-25: Specta H2
   // rewrote its wrapper as `commands.getProductTrackSerialScoped(...)`, which the
@@ -332,14 +337,15 @@ const KNOWN_GAPS: Record<string, string[]> = {
     'productsClearImageScoped', 'productsListImagesScoped', 'productsSetImageScoped',
     'recordProductSearchScoped', 'updateCategoryScoped',
   ],
-  // 14 names, including `publishCourseFiredScoped` -- the publish half of today's
+  // 9 names, including `publishCourseFiredScoped` -- the publish half of today's
   // coursing feature is also unmocked here, so only the read half was caught.
+  // Five device/ack/target names left 2026-12-26 the same way
+  // `seedDefaultRolesScoped` left settings above: their Specta wrappers in
+  // api/kds.ts flipped them REACHABLE, so the factory now mocks them.
   '@/api/kds      <- createKdsApiMock': [
-    'ackKdsOrderScoped', 'deactivateKdsDeviceScoped', 'getKdsDeviceScoped',
     'getKdsOrderLinesScoped', 'getKdsRoutingRulesScoped', 'listKdsDevicesScoped',
     'printKdsChitScoped', 'publishCourseFiredScoped', 'registerKdsDeviceScoped',
-    'resolveKdsTargetsScoped', 'saveKdsRoutingRulesScoped',
-    'updateKdsDeviceStatusScoped', 'updateKdsLineItemStatusScoped',
+    'saveKdsRoutingRulesScoped', 'updateKdsLineItemStatusScoped',
     'updateKdsOrderItemsScoped',
   ],
   // 15 names. Every report reader in this repo mocks a module whose reports surface
@@ -458,7 +464,7 @@ describe('mock factory surface conforms to the module it replaces', () => {
       ],
       '@/api/settings <- createSettingsApiMock': [
         'getDeploymentInfo', 'getHardwareSettingsScoped',
-        'onSettingsUpdated', 'seedDefaultRolesScoped', 'setSettingsScoped',
+        'onSettingsUpdated', 'setSettingsScoped',
       ],
       '@/api/products <- createProductsApiMock': [
         'createCategoryScoped', 'deleteCategoryScoped', 'listWarehouseProductsAtLocation',
@@ -466,11 +472,9 @@ describe('mock factory surface conforms to the module it replaces', () => {
         'recordProductSearchScoped', 'updateCategoryScoped',
       ],
       '@/api/kds      <- createKdsApiMock': [
-        'ackKdsOrderScoped', 'deactivateKdsDeviceScoped', 'getKdsDeviceScoped',
         'getKdsOrderLinesScoped', 'getKdsRoutingRulesScoped', 'listKdsDevicesScoped',
         'printKdsChitScoped', 'publishCourseFiredScoped', 'registerKdsDeviceScoped',
-        'resolveKdsTargetsScoped', 'saveKdsRoutingRulesScoped', 'updateKdsDeviceStatusScoped',
-        'updateKdsLineItemStatusScoped', 'updateKdsOrderItemsScoped',
+        'saveKdsRoutingRulesScoped', 'updateKdsLineItemStatusScoped', 'updateKdsOrderItemsScoped',
       ],
       '@/api/reports  <- createReportsApiMock': [
         'getBasketSizeTrend', 'getCategoryForecast', 'getCategoryPopularity',

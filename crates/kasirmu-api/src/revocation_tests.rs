@@ -91,7 +91,7 @@ fn sign(secret: &str, claims: &ApiTokenClaims) -> String {
     jsonwebtoken::encode(
         &jsonwebtoken::Header::default(),
         claims,
-        &jsonwebtoken::EncodingKey::from_secret(secret.as_bytes()),
+        &jsonwebtoken::EncodingKey::from_secret(secret.as_bytes()).expect("encoding key"),
     )
     .expect("hand-encoding a test token")
 }

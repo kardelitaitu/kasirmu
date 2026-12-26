@@ -122,12 +122,8 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
             "{}".to_string()
         });
         let cache = state.kds_queue_cache.clone();
-        let provider: crate::lan_server::KdsQueueProvider = std::sync::Arc::new(move || {
-            cache
-                .read()
-                .map(|snapshot| snapshot.clone())
-                .unwrap_or_default()
-        });
+        let provider: crate::lan_server::KdsQueueProvider =
+            std::sync::Arc::new(move || cache.read().ok().as_deref().cloned().unwrap_or_default());
         let table_db_manager = state.db_manager.clone();
         let table_provider: crate::lan_server::TableStateProvider =
             std::sync::Arc::new(move || {

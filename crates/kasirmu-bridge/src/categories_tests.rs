@@ -38,7 +38,7 @@ fn category_dto_serialize() {
         id: "cat2".into(),
         name: "Bakery".into(),
         colour: "#f59e0b".into(),
-        icon: String::new(),
+        icon: String::default(),
     };
     let json = serde_json::to_value(&dto).unwrap();
     assert_eq!(json["name"], "Bakery");
@@ -64,7 +64,7 @@ fn create_category_args_debug() {
         icon: "".into(),
     };
     let d = format!("{args:?}");
-    assert!(d.contains("N"));
+    assert!(d.contains('N'));
 }
 
 // ── CreateCategoryResult ────────────────────────────────────────────
@@ -102,7 +102,7 @@ fn update_category_args_debug() {
         icon: "".into(),
     };
     let d = format!("{args:?}");
-    assert!(d.contains("Y"));
+    assert!(d.contains('Y'));
 }
 
 // ── UpdateCategoryResult ────────────────────────────────────────────
@@ -127,7 +127,7 @@ fn delete_category_args_deserialize() {
 fn delete_category_args_debug() {
     let args = DeleteCategoryArgs { id: "x".into() };
     let d = format!("{args:?}");
-    assert!(d.contains("x"));
+    assert!(d.contains('x'));
 }
 
 // ── Scoped-command permission + isolation (CAT-01) ─────────────────

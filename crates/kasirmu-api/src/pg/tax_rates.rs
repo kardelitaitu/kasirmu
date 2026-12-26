@@ -50,7 +50,7 @@ impl TaxRateWrite {
         Self {
             scope: TaxRateScope::Global,
             window: TaxRateWindow::default(),
-            rounding_mode: String::new(),
+            rounding_mode: String::default(),
         }
     }
 }
@@ -174,7 +174,7 @@ pub fn validate_tax_rate_write(
     // (migration 20260929). '' and None both mean "store preference
     // applies"; anything else is a clean 400, never a silent ''.
     let rounding = match rounding_mode {
-        None | Some("") => String::new(),
+        None | Some("") => String::default(),
         Some(m @ ("half_up" | "truncate")) => m.to_owned(),
         Some(other) => {
             return Err(PgError::Validation(format!(

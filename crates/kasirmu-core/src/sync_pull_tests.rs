@@ -179,7 +179,8 @@ fn upsert_tax_rates_refuses_a_rate_above_the_authoring_ceiling() {
 }
 
 /// SYNC-PULL-PRICE-UNVALIDATED-01: "Pull from server" is user-facing
-/// (`crates/kasirmu-bridge/src/sync.rs:966`, `apps/mobile-tauri/src/commands/sync.rs:449`)
+/// (`crates/kasirmu-bridge/src/sync.rs:972` applies the snapshot;
+/// `apps/mobile-tauri/src/commands/sync.rs:193` is the tablet shim)
 /// and this applier wrote `price_minor` and `currency` straight from the payload. The
 /// sibling applier refuses a negative price (`platform/sync/src/lib.rs:553-558`) and so
 /// do both local product doors (`products_crud.rs:382-387`); this one did not, so a

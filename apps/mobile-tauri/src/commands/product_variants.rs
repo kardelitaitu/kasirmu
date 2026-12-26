@@ -169,7 +169,7 @@ pub async fn create_product_variant_scoped(
     let db = &*db_guard;
     let store = Store::new(&db);
     store.create_product_variant(&variant)?;
-    drop(db);
+    drop(db_guard); // skipcq: RS-E1011 -- not a Copy type; early drop releases the db lock
 
     tracing::info!(sku = %variant.sku, parent_sku = %variant.parent_sku, "product variant created");
     Ok(CreateProductVariantResult { sku: variant.sku })
@@ -236,7 +236,7 @@ pub async fn update_product_variant_scoped(
     }
 
     store.update_product_variant(&variant)?;
-    drop(db);
+    drop(db_guard); // skipcq: RS-E1011 -- not a Copy type; early drop releases the db lock
 
     tracing::info!(sku = %variant.sku, "product variant updated");
     Ok(UpdateProductVariantResult { sku: variant.sku })

@@ -224,7 +224,7 @@ fn terminal_dto_serialize() {
     let json = serde_json::to_value(&dto).unwrap();
     assert_eq!(json["name"], "Drive-Thru");
     assert_eq!(json["code"], "02");
-    assert_eq!(json["isActive"], false);
+    assert_eq!(json["isActive"].as_bool(), Some(false));
 }
 
 #[test]
@@ -244,7 +244,7 @@ fn register_terminal_args_debug() {
         metadata: None,
     };
     let d = format!("{args:?}");
-    assert!(d.contains("N"));
+    assert!(d.contains('N'));
 }
 
 #[test]
@@ -281,7 +281,7 @@ fn update_terminal_args_debug() {
         metadata: None,
     };
     let d = format!("{args:?}");
-    assert!(d.contains("x"));
+    assert!(d.contains('x'));
 }
 
 #[test]
@@ -580,7 +580,7 @@ async fn device_binding_is_written_to_the_global_db_boot_reads() {
         .unwrap();
         let terminal = Terminal::new("POS-1", "dev-001");
         Store::new(&db).create_terminal(&terminal).unwrap();
-        drop(db);
+        drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
         terminal
     };
 
@@ -645,7 +645,7 @@ async fn device_binding_round_trips_and_clears_on_the_global_row() {
         .unwrap();
         let terminal = Terminal::new("POS-2", "dev-002");
         Store::new(&db).create_terminal(&terminal).unwrap();
-        drop(db);
+        drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
         terminal
     };
     let ctx = tb.ctx();
@@ -716,7 +716,7 @@ fn bindable_device() -> (TestBridge, Terminal) {
         store
             .create_workspace_instance("ws-a-1", "store-pos", "s1", "POS", "", None)
             .unwrap();
-        drop(db);
+        drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
         terminal
     };
     (tb, terminal)

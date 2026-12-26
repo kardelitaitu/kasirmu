@@ -19,7 +19,7 @@ fn customer_new_sets_defaults() {
     assert_eq!(c.loyalty_points, 0);
     assert_eq!(c.total_spent_minor, 0);
     assert_eq!(c.currency, "USD");
-    assert!(c.notes.is_empty());
+    assert_eq!(c.notes, "");
 }
 
 #[test]

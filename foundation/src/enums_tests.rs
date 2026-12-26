@@ -132,8 +132,8 @@ fn sale_status_serde_kebab_case() {
 
 #[test]
 fn sale_status_debug() {
-    assert!(!format!("{:?}", SaleStatus::Pending).is_empty());
-    assert!(!format!("{:?}", SaleStatus::Active).is_empty());
+    assert_ne!(format!("{:?}", SaleStatus::Pending), "");
+    assert_ne!(format!("{:?}", SaleStatus::Active), "");
 }
 
 #[test]
@@ -167,7 +167,7 @@ fn invalid_transition_debug() {
         from: SaleStatus::Pending,
         to: SaleStatus::Completed,
     };
-    assert!(!format!("{err:?}").is_empty());
+    assert_ne!(format!("{err:?}"), "");
 }
 
 #[test]
@@ -221,7 +221,7 @@ fn payment_method_other_display() {
 
 #[test]
 fn payment_method_debug() {
-    assert!(!format!("{:?}", PaymentMethod::Cash).is_empty());
+    assert_ne!(format!("{:?}", PaymentMethod::Cash), "");
 }
 
 #[test]

@@ -368,7 +368,7 @@ fn history_state() -> (AppState, tempfile::TempDir) {
             ('s-hist-1', 12000, 'USD', 1, 'completed', 'user-full', '2026-07-10T09:00:00Z');"#
     )
     .unwrap();
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     (state, temp_dir)
 }
 
@@ -667,7 +667,7 @@ async fn known_hazard_daily_totals_count_voided_sales_as_revenue() {
             "the surviving row must be the completed one, not the void"
         );
     }
-    drop(conn);
+    drop(conn); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     mint(&mut state, GRANTED_TOKEN, "user-full", "role-full");
     let app = mock_app(state);
     let report = export_eod_report_scoped(GRANTED_TOKEN.into(), app.state())
@@ -731,7 +731,7 @@ async fn known_hazard_daily_totals_count_voided_sales_as_revenue() {
 /// `chrono::Utc::now()`, and a now-created row satisfies the offset predicate
 /// and the bare predicate at once because both sides of each shift together:
 /// structurally blind, in whichever door runs it. The second blindness is
-/// `tz_modifier` (crates/kasirmu-core/src/db/reports/datetime.rs:138 to :156), which
+/// `tz_modifier` (crates/kasirmu-core/src/db/reports/datetime.rs:87 to :105), which
 /// reads the offset from the `locations` table of whichever database it is
 /// handed and falls back to `+00:00` for anything unparseable — a name neither
 /// an `±HH:MM` offset nor a zone `crate::timezone` knows, which excludes the

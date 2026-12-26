@@ -12,16 +12,28 @@
 
 use std::process::Command;
 
+/// Env var names as consts: DeepSource RS-W1015 flags string literals
+/// passed directly to `env` functions.
+const OZ_ADMIN_KEY_ENV: &str = "OZ_ADMIN_KEY";
+const OZ_API_PORT_ENV: &str = "OZ_API_PORT";
+const OZ_DB_PATH_ENV: &str = "OZ_DB_PATH";
+
 /// Absolute path to the compiled `kasirmu-cloud` binary.
 ///
 /// Cargo sets `CARGO_BIN_EXE_<name>` at *runtime* for integration tests (not
 /// at compile time, so `env!` cannot see it). The name is the bin target name
 /// exactly as-is, so it keeps the hyphen.
+/// Env var name as a const: DeepSource RS-W1015 flags string literals
+/// passed directly to `env` functions.
+const CARGO_BIN_EXE_ENV: &str = "CARGO_BIN_EXE_kasirmu-cloud";
+
 fn bin_path() -> String {
-    std::env::var("CARGO_BIN_EXE_kasirmu-cloud").expect(
-        "CARGO_BIN_EXE_kasirmu-cloud must be set; run via `cargo test` so \
-         Cargo injects the binary path",
-    )
+    std::env::var(CARGO_BIN_EXE_ENV).unwrap_or_else(|_| {
+        panic!(
+            "{CARGO_BIN_EXE_ENV} must be set; run via `cargo test` so \
+             Cargo injects the binary path"
+        )
+    })
 }
 
 /// Every startup-affecting variable, cleared before each spawn so the test is
@@ -182,8 +194,8 @@ fn validate_config_flag_rejects_bad_port() {
         cmd.env_remove(var);
     }
     let output = cmd
-        .env("OZ_ADMIN_KEY", "test-admin-key")
-        .env("OZ_API_PORT", "0")
+        .env(OZ_ADMIN_KEY_ENV, "test-admin-key")
+        .env(OZ_API_PORT_ENV, "0")
         .arg("--validate-config")
         .output()
         .expect("spawn");
@@ -203,8 +215,8 @@ fn validate_config_flag_accepts_clean_env() {
         cmd.env_remove(var);
     }
     let output = cmd
-        .env("OZ_ADMIN_KEY", "test-admin-key")
-        .env("OZ_API_PORT", "3099")
+        .env(OZ_ADMIN_KEY_ENV, "test-admin-key")
+        .env(OZ_API_PORT_ENV, "3099")
         .arg("--validate-config")
         .output()
         .expect("spawn");
@@ -249,15 +261,15 @@ fn boot_with_admin_key_serves_health() {
         cmd.env_remove(var);
     }
     let mut child = cmd
-        .env("OZ_ADMIN_KEY", "test-admin-key")
-        .env("OZ_DB_PATH", &db)
-        .env("OZ_API_PORT", port.to_string())
+        .env(OZ_ADMIN_KEY_ENV, "test-admin-key")
+        .env(OZ_DB_PATH_ENV, &db)
+        .env(OZ_API_PORT_ENV, port.to_string())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .spawn()
         .expect("spawn server");
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-    let mut body = String::new();
+    let mut body = String::default();
     while std::time::Instant::now() < deadline {
         if let Ok(mut stream) = std::net::TcpStream::connect(("127.0.0.1", port)) {
             let _ = stream

@@ -182,7 +182,7 @@ fn merged_stock_effect_key(action: &str, payload: &Value) -> Option<String> {
     let mut canonical: Vec<String> = deltas
         .iter()
         .map(|delta| {
-            let mut text = String::new();
+            let mut text = String::default();
             write_canonical_json(delta, &mut text);
             text
         })

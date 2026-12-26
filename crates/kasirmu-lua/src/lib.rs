@@ -114,8 +114,13 @@ impl Drop for InvocationGuard<'_> {
             state.deadline = None;
             if state.poisoned {
                 state.poisoned = false;
-                drop(state);
-                install_budget_hook(&self.runtime.lua, &self.runtime.state);
+                drop(state); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+                // A failed reinstall leaves the poison hook (or a broken
+                // VM) in place; the next `begin_invocation` retries and
+                // fails closed before any Lua runs.
+                if let Err(e) = install_budget_hook(&self.runtime.lua, &self.runtime.state) {
+                    tracing::error!(error = %e, "failed to reinstall Lua budget hook");
+                }
             }
         }
     }
@@ -129,11 +134,11 @@ impl Drop for InvocationGuard<'_> {
 /// runs in the caller's scope and errors again, unwinding one `pcall`
 /// layer per instruction until the error reaches Rust. Finite nesting
 /// therefore always terminates.
-fn install_budget_hook(lua: &mlua::Lua, state: &Arc<Mutex<InvocationState>>) {
+fn install_budget_hook(lua: &mlua::Lua, state: &Arc<Mutex<InvocationState>>) -> mlua::Result<()> {
     let state = Arc::clone(state);
     lua.set_hook(
         mlua::HookTriggers::new().every_nth_instruction(HOOK_INTERVAL),
-        move |lua: &mlua::Lua, _: mlua::Debug| {
+        move |lua, _| {
             let breach = {
                 let mut state = state.lock().unwrap_or_else(|e| e.into_inner());
                 state.instructions += u64::from(HOOK_INTERVAL);
@@ -152,20 +157,23 @@ fn install_budget_hook(lua: &mlua::Lua, state: &Arc<Mutex<InvocationState>>) {
                 }
             };
             match breach {
-                None => Ok(()),
+                None => Ok(mlua::VmState::Continue),
                 Some(message) => {
                     let poison_message = message.clone();
-                    lua.set_hook(
+                    // If the poison hook cannot be installed the counting
+                    // hook remains and `poisoned` makes it error again at
+                    // the next interval, so the abort stays bounded.
+                    if let Err(e) = lua.set_hook(
                         mlua::HookTriggers::new().every_nth_instruction(1),
-                        move |_: &mlua::Lua, _: mlua::Debug| {
-                            Err(mlua::Error::RuntimeError(poison_message.clone()))
-                        },
-                    );
+                        move |_, _| Err(mlua::Error::RuntimeError(poison_message.clone())),
+                    ) {
+                        tracing::error!(error = %e, "failed to install Lua poison hook");
+                    }
                     Err(mlua::Error::RuntimeError(message))
                 }
             }
         },
-    );
+    )
 }
 
 /// Maximum memory (in bytes) the Lua VM can allocate before being interrupted.
@@ -241,8 +249,8 @@ pub struct LuaRuntime {
 
 impl Default for LuaRuntime {
     fn default() -> Self {
-        // SAFETY: `Default` must be infallible; `new()` only fails on VM-init programming errors (memory-limit / hook install).
-        Self::new().expect("Failed to initialize LuaRuntime")
+        // SAFETY: `Default` must be infallible; creation only fails on VM-init programming errors (memory-limit / hook install).
+        Self::create().expect("Failed to initialize LuaRuntime")
     }
 }
 
@@ -251,6 +259,10 @@ impl LuaRuntime {
     ///
     /// Removes dangerous globals, sets memory limits, and sets instruction limit.
     pub fn new() -> Result<Self, LuaError> {
+        Self::create()
+    }
+
+    fn create() -> Result<Self, LuaError> {
         let lua = mlua::Lua::new();
 
         // Enforce 10 MiB native memory limit in Lua VM
@@ -297,9 +309,9 @@ impl LuaRuntime {
             let safe_os = lua
                 .create_table()
                 .map_err(|e| LuaError::Init(e.to_string()))?;
-            if let Ok(real_os) = globals.get::<_, mlua::Table>("os") {
+            if let Ok(real_os) = globals.get::<mlua::Table>("os") {
                 for safe_key in &["date", "time", "clock"] {
-                    if let Ok(val) = real_os.get::<_, mlua::Value>(*safe_key) {
+                    if let Ok(val) = real_os.get::<mlua::Value>(*safe_key) {
                         safe_os
                             .set(*safe_key, val)
                             .map_err(|e| LuaError::Init(e.to_string()))?;
@@ -368,7 +380,7 @@ impl LuaRuntime {
         }
 
         let state = Arc::new(Mutex::new(InvocationState::default()));
-        install_budget_hook(&lua, &state);
+        install_budget_hook(&lua, &state).map_err(|e| LuaError::Init(e.to_string()))?;
 
         Ok(Self {
             lua,
@@ -381,7 +393,7 @@ impl LuaRuntime {
     /// Bound one Lua invocation by the hook budget. Every entry point
     /// that calls into Lua (hook doors below, and the plugin manager's
     /// event dispatch) holds this guard for the duration of the call;
-    /// see [`InvocationState`] for the nesting semantics.
+    /// see `InvocationState` for the nesting semantics.
     pub fn invocation_guard(&self) -> InvocationGuard<'_> {
         self.begin_invocation(self.hook_budget)
     }
@@ -397,11 +409,15 @@ impl LuaRuntime {
             state.instructions = 0;
             state.poisoned = false;
             state.deadline = Some(deadline);
-            drop(state);
-            // A previous invocation may have left the poison hook
-            // installed if its guard was forgotten; always start from
-            // the counting hook.
-            install_budget_hook(&self.lua, &self.state);
+            drop(state); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+            // INVARIANT: install failure panics (fail closed) rather than
+            // running Lua without the budget hook — that is the one outcome
+            // this guard exists to prevent, and install failure is a VM-init
+            // programming error (init propagates it as such). A previous
+            // invocation may have left the poison hook installed if its
+            // guard was forgotten; always start from the counting hook.
+            install_budget_hook(&self.lua, &self.state)
+                .expect("failed to install Lua invocation budget hook");
             let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
             state.depth = 1;
         } else {
@@ -488,7 +504,7 @@ impl LuaRuntime {
         let _guard = self.load_guard();
         env.set("_G", env.clone())
             .map_err(|e| LuaError::Script(e.to_string()))?;
-        if let Some(env_mt) = env.get_metatable() {
+        if let Some(env_mt) = env.metatable() {
             env_mt
                 .set("__metatable", "protected")
                 .map_err(|e| LuaError::Script(e.to_string()))?;
@@ -782,7 +798,7 @@ fn parse_validation_errors(val: mlua::Value) -> Result<Vec<String>, LuaError> {
 /// strings, booleans, non-integral floats, and absence are `None`,
 /// dropping the whole pricing result fail-safe.
 fn strict_i64_field(tbl: &mlua::Table, key: &str) -> Option<i64> {
-    match tbl.get::<_, mlua::Value>(key).ok()? {
+    match tbl.get::<mlua::Value>(key).ok()? {
         mlua::Value::Integer(i) => Some(i),
         mlua::Value::Number(f)
             if f.is_finite()
@@ -822,7 +838,7 @@ fn parse_discount_result(val: mlua::Value) -> Option<DiscountResult> {
             // (measured), so `.ok()?` silently yields the wrong answer. A required
             // bool must be tested with `Table::contains_key` — see
             // `parse_tax_override`.
-            let label: Option<String> = match tbl.get::<_, mlua::Value>("label").ok()? {
+            let label: Option<String> = match tbl.get::<mlua::Value>("label").ok()? {
                 mlua::Value::Nil => None,
                 mlua::Value::String(s) => Some(s.to_str().ok()?.to_string()),
                 _ => return None,
@@ -878,7 +894,7 @@ fn parse_tax_override(val: mlua::Value) -> Option<TaxOverride> {
             // divisor to the opposite of what the plugin stated. The
             // explicit Value match also subsumes the presence test
             // above: absent reads as nil, which is not a boolean.
-            let is_inclusive: bool = match tbl.get::<_, mlua::Value>("is_inclusive").ok()? {
+            let is_inclusive: bool = match tbl.get::<mlua::Value>("is_inclusive").ok()? {
                 mlua::Value::Boolean(b) => b,
                 _ => return None,
             };
@@ -894,10 +910,7 @@ fn parse_tax_override(val: mlua::Value) -> Option<TaxOverride> {
 // ── Helpers ──────────────────────────────────────────────────────────────
 
 /// Build an mlua table from CartLineData.
-fn build_lines_table<'lua>(
-    lua: &'lua mlua::Lua,
-    lines: &[CartLineData],
-) -> Result<mlua::Table<'lua>, LuaError> {
+fn build_lines_table(lua: &mlua::Lua, lines: &[CartLineData]) -> Result<mlua::Table, LuaError> {
     let table = lua
         .create_table()
         .map_err(|e| LuaError::Script(e.to_string()))?;
@@ -935,12 +948,12 @@ fn build_lines_table<'lua>(
 /// leave every hook resolving globals/helpers in the staging table
 /// instead of the real env/globals. Running in the real target and
 /// restoring its top level on error keeps `_ENV` identity intact.
-struct TopLevelSnapshot<'lua> {
-    entries: Vec<(mlua::Value<'lua>, mlua::Value<'lua>)>,
-    metatable: Option<mlua::Table<'lua>>,
+struct TopLevelSnapshot {
+    entries: Vec<(mlua::Value, mlua::Value)>,
+    metatable: Option<mlua::Table>,
 }
 
-fn snapshot_top_level<'lua>(table: &mlua::Table<'lua>) -> Result<TopLevelSnapshot<'lua>, LuaError> {
+fn snapshot_top_level(table: &mlua::Table) -> Result<TopLevelSnapshot, LuaError> {
     let mut entries = Vec::new();
     // `for_each` is raw `lua_next`: own keys only, never the
     // `__index` chain a plugin env resolves libraries through.
@@ -952,11 +965,11 @@ fn snapshot_top_level<'lua>(table: &mlua::Table<'lua>) -> Result<TopLevelSnapsho
         .map_err(|e| LuaError::Script(e.to_string()))?;
     Ok(TopLevelSnapshot {
         entries,
-        metatable: table.get_metatable(),
+        metatable: table.metatable(),
     })
 }
 
-fn restore_top_level(table: &mlua::Table, snapshot: TopLevelSnapshot<'_>) {
+fn restore_top_level(table: &mlua::Table, snapshot: TopLevelSnapshot) {
     // Remove keys added since the snapshot. Collect first: mutating
     // a table while iterating it is undefined in Lua.
     let mut current_keys = Vec::new();
@@ -975,7 +988,7 @@ fn restore_top_level(table: &mlua::Table, snapshot: TopLevelSnapshot<'_>) {
     for (key, value) in snapshot.entries {
         let _ = table.raw_set(key, value);
     }
-    table.set_metatable(snapshot.metatable);
+    let _ = table.set_metatable(snapshot.metatable);
 }
 
 /// Run `load` against `target`, restoring its top level on error.

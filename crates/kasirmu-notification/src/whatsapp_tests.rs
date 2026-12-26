@@ -7,6 +7,12 @@
 
 use super::*;
 
+/// Env var names as consts: DeepSource RS-W1015 flags string literals
+/// passed directly to `env` functions.
+const WHATSAPP_PHONE_NUMBER_ID_ENV: &str = "WHATSAPP_PHONE_NUMBER_ID";
+const WHATSAPP_ACCESS_TOKEN_ENV: &str = "WHATSAPP_ACCESS_TOKEN";
+const WHATSAPP_APP_SECRET_ENV: &str = "WHATSAPP_APP_SECRET";
+
 #[test]
 fn validate_phone_accepts_valid_number() {
     assert!(WhatsAppClient::validate_phone("+6281234567890").is_ok());
@@ -37,15 +43,15 @@ fn from_env_missing_vars_returns_config_error() {
     // Save original values so we can restore after the test.
     // SAFETY: serial_test::serial serializes access to this test,
     // preventing races with other tests that read these env vars.
-    let saved_phone_id = std::env::var("WHATSAPP_PHONE_NUMBER_ID").ok();
-    let saved_access_token = std::env::var("WHATSAPP_ACCESS_TOKEN").ok();
-    let saved_app_secret = std::env::var("WHATSAPP_APP_SECRET").ok();
+    let saved_phone_id = std::env::var(WHATSAPP_PHONE_NUMBER_ID_ENV).ok();
+    let saved_access_token = std::env::var(WHATSAPP_ACCESS_TOKEN_ENV).ok();
+    let saved_app_secret = std::env::var(WHATSAPP_APP_SECRET_ENV).ok();
 
     // Clear env vars to simulate missing config
     unsafe {
-        std::env::remove_var("WHATSAPP_PHONE_NUMBER_ID");
-        std::env::remove_var("WHATSAPP_ACCESS_TOKEN");
-        std::env::remove_var("WHATSAPP_APP_SECRET");
+        std::env::remove_var(WHATSAPP_PHONE_NUMBER_ID_ENV);
+        std::env::remove_var(WHATSAPP_ACCESS_TOKEN_ENV);
+        std::env::remove_var(WHATSAPP_APP_SECRET_ENV);
     }
 
     let result = WhatsAppClient::from_env();
@@ -58,13 +64,13 @@ fn from_env_missing_vars_returns_config_error() {
     // restoring prevents leakage to other tests in the same process.
     unsafe {
         if let Some(val) = saved_phone_id {
-            std::env::set_var("WHATSAPP_PHONE_NUMBER_ID", val);
+            std::env::set_var(WHATSAPP_PHONE_NUMBER_ID_ENV, val);
         }
         if let Some(val) = saved_access_token {
-            std::env::set_var("WHATSAPP_ACCESS_TOKEN", val);
+            std::env::set_var(WHATSAPP_ACCESS_TOKEN_ENV, val);
         }
         if let Some(val) = saved_app_secret {
-            std::env::set_var("WHATSAPP_APP_SECRET", val);
+            std::env::set_var(WHATSAPP_APP_SECRET_ENV, val);
         }
     }
 }
@@ -222,9 +228,9 @@ fn from_env_blank_values_are_config_errors() {
     .collect();
     // SAFETY: serial_test::serial serializes env access in this crate.
     unsafe {
-        std::env::set_var("WHATSAPP_PHONE_NUMBER_ID", "  ");
-        std::env::set_var("WHATSAPP_ACCESS_TOKEN", "token");
-        std::env::remove_var("WHATSAPP_APP_SECRET");
+        std::env::set_var(WHATSAPP_PHONE_NUMBER_ID_ENV, "  ");
+        std::env::set_var(WHATSAPP_ACCESS_TOKEN_ENV, "token");
+        std::env::remove_var(WHATSAPP_APP_SECRET_ENV);
     }
     let result = WhatsAppClient::from_env();
     // SAFETY: serial_test::serial serializes env access in this crate.
@@ -1011,7 +1017,7 @@ async fn closed_port_is_a_network_error_for_both_send_paths() {
     // never as Api/Config, and must not hang.
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
-    drop(listener);
+    drop(listener); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     let client = stub_client(format!("http://{addr}/v21.0"));
     let err = client
         .send_text("+6281234567890", "hello")
@@ -1064,9 +1070,9 @@ fn from_env_success_trims_values_and_wires_secret() {
     .collect();
     // SAFETY: serial_test::serial serializes env access in this crate.
     unsafe {
-        std::env::set_var("WHATSAPP_PHONE_NUMBER_ID", " 123456 ");
-        std::env::set_var("WHATSAPP_ACCESS_TOKEN", " env-token ");
-        std::env::set_var("WHATSAPP_APP_SECRET", " env-secret ");
+        std::env::set_var(WHATSAPP_PHONE_NUMBER_ID_ENV, " 123456 ");
+        std::env::set_var(WHATSAPP_ACCESS_TOKEN_ENV, " env-token ");
+        std::env::set_var(WHATSAPP_APP_SECRET_ENV, " env-secret ");
     }
     let client = WhatsAppClient::from_env();
     // SAFETY: serial_test::serial serializes env access in this crate.
@@ -1112,15 +1118,15 @@ fn from_env_missing_token_and_blank_secret() {
     .collect();
     // SAFETY: serial_test::serial serializes env access in this crate.
     unsafe {
-        std::env::set_var("WHATSAPP_PHONE_NUMBER_ID", "123456");
-        std::env::remove_var("WHATSAPP_ACCESS_TOKEN");
-        std::env::remove_var("WHATSAPP_APP_SECRET");
+        std::env::set_var(WHATSAPP_PHONE_NUMBER_ID_ENV, "123456");
+        std::env::remove_var(WHATSAPP_ACCESS_TOKEN_ENV);
+        std::env::remove_var(WHATSAPP_APP_SECRET_ENV);
     }
     let missing_token = WhatsAppClient::from_env();
     // SAFETY: serial_test::serial serializes env access in this crate.
     unsafe {
-        std::env::set_var("WHATSAPP_ACCESS_TOKEN", "token");
-        std::env::set_var("WHATSAPP_APP_SECRET", "   ");
+        std::env::set_var(WHATSAPP_ACCESS_TOKEN_ENV, "token");
+        std::env::set_var(WHATSAPP_APP_SECRET_ENV, "   ");
     }
     let blank_secret = WhatsAppClient::from_env();
     // SAFETY: serial_test::serial serializes env access in this crate.

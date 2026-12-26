@@ -137,6 +137,10 @@ pub struct CloudServerState {
     pub midtrans_qris_acquirer: Option<String>,
 }
 
+/// Env var name as a const: DeepSource RS-W1015 flags string literals
+/// passed directly to `env` functions.
+const OZ_WORKER_THREADS_ENV: &str = "OZ_WORKER_THREADS";
+
 /// Read the Tokio worker-thread count from `OZ_WORKER_THREADS`.
 ///
 /// Defaults to 2 (the historical value, conservative for a cheap single
@@ -144,7 +148,7 @@ pub struct CloudServerState {
 /// (`available_parallelism`). Unparseable values fall back to 2 with a
 /// warning so a bad env var can never crash startup.
 fn worker_threads_from_env() -> usize {
-    parse_worker_threads(std::env::var("OZ_WORKER_THREADS"))
+    parse_worker_threads(std::env::var(OZ_WORKER_THREADS_ENV))
 }
 
 /// Pure parsing half of [`worker_threads_from_env`], split out so tests can
@@ -152,9 +156,7 @@ fn worker_threads_from_env() -> usize {
 fn parse_worker_threads(raw: Result<String, std::env::VarError>) -> usize {
     match raw {
         Ok(v) => match v.trim().parse::<usize>() {
-            Ok(0) => std::thread::available_parallelism()
-                .map(|n| n.get())
-                .unwrap_or(2),
+            Ok(0) => std::thread::available_parallelism().map_or(2, |n| n.get()),
             Ok(n) => n,
             Err(_) => {
                 tracing::warn!(
@@ -838,8 +840,7 @@ async fn health_handler(
                         &[],
                     )
                     .await
-                    .map(|r| r.get::<_, Option<String>>(0))
-                    .unwrap_or(None);
+                    .map_or(None, |r| r.get::<_, Option<String>>(0));
                 // Tenant-isolation posture, read on the SAME client the
                 // ping just used — one checkout, no extra pool slot. A
                 // catalog read that fails is reported as "unknown" rather
@@ -891,8 +892,7 @@ async fn health_handler(
                                 &[],
                             )
                             .await
-                            .map(|r| r.get::<_, i64>(0))
-                            .unwrap_or(-1),
+                            .map_or(-1, |r| r.get::<_, i64>(0)),
                         _ => -1,
                     }
                 } else {
@@ -979,9 +979,9 @@ async fn health_handler(
         sync_queue_depth,
         last_sync_at,
         rls_posture,
-        rls_protected_tables: rls_counts.map(|(protected, _, _)| protected),
-        rls_forced_tables: rls_counts.map(|(_, forced, _)| forced),
-        rls_granted_tables: rls_counts.map(|(_, _, granted)| granted),
+        rls_protected_tables: rls_counts.map(|(protected, ..)| protected),
+        rls_forced_tables: rls_counts.map(|(_, forced, ..)| forced),
+        rls_granted_tables: rls_counts.map(|(.., granted)| granted),
         // Read per request, never cached: the answer describes the process
         // that is answering, and it costs one env read plus one hex decode.
         portable_derivation_uses_master_key: kasirmu_core::crypto::master_key_derivation_active(),

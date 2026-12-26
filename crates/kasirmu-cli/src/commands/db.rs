@@ -16,10 +16,10 @@ use crate::cli::InitDbArgs;
 /// One-time 6-digit admin PIN from the OS CSPRNG (rejection-sampled,
 /// never a documented default).
 fn generate_admin_pin() -> String {
-    use rand::RngCore;
+    use rand::Rng;
     loop {
         let mut b = [0u8; 4];
-        rand::rngs::OsRng.fill_bytes(&mut b);
+        rand::rng().fill_bytes(&mut b);
         let n = u32::from_le_bytes(b);
         if n < 4_294_000_000 {
             return format!("{:06}", n % 1_000_000);

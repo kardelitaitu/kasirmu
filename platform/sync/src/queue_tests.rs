@@ -2039,7 +2039,7 @@ fn assert_location_scoped_merge(store: &Store<'_>, pid: &str) {
         .unwrap()
         .collect::<Result<Vec<_>, _>>()
         .unwrap();
-    drop(stmt);
+    drop(stmt); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     // 1. Each location row moved by its OWN delta (7+10, 3-3).
     assert_eq!(
@@ -2436,9 +2436,10 @@ fn remote_settings_update_applies_a_key_the_exclusion_list_misses() {
 ///   criterion. The criterion is "a peer named it and nobody meant that".
 ///
 /// None of the six is ever a queue producer on the paths that matter, so refusing
-/// them at the ingest door drops no working traffic: sync_server_url's four writers
-/// are crates/kasirmu-bridge/src/sync.rs:71, apps/mobile-tauri/src/commands/sync.rs:87,
-/// apps/desktop-tauri/src/sync_bootstrap.rs:83 and platform/sync/src/daemon_tick.rs:83,
+/// them at the ingest door drops no working traffic: sync_server_url's five writers
+/// are crates/kasirmu-bridge/src/sync.rs:169, apps/mobile-tauri/src/commands/sync.rs:119
+/// (delegating to that bridge writer), apps/desktop-tauri/src/sync_bootstrap.rs:92,
+/// crates/kasirmu-core/src/sync_auth.rs:653 and platform/sync/src/daemon_tick.rs:385,
 /// none of which calls Store::enqueue_settings_update_superseding
 /// (crates/kasirmu-core/src/db/offline/enqueue.rs:328). That is what makes this set safe to
 /// refuse while the wider allow-list is not.
@@ -6863,7 +6864,7 @@ fn payment_same_id_or_key_different_amount_is_a_conflict() {
     let tender = |id: &str, amount: i64, key: Option<&str>| {
         let key_json = match key {
             Some(k) => format!(r#","idempotency_key":"{k}""#),
-            None => String::new(),
+            None => String::default(),
         };
         OfflineQueueItem::new(
             "payment.recorded",

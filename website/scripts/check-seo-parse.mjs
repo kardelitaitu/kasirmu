@@ -200,7 +200,7 @@ function selfTest() {
     [['x-content-type-options', 'nosniff']]);
 
   const page = createParsePage({
-    builtUrl: (file) => '/index.html',
+    builtUrl: () => '/index.html',
     dirUrl: (url) => url,
     classify: () => ({ kind: 'home' }),
     renderedHeadings: () => [],
@@ -210,7 +210,7 @@ function selfTest() {
   want('parsePage carries the classified kind', page.rec && page.rec.kind, 'home');
   want('parsePage exposes the body text', page.body, 'Hi');
   const page2 = createParsePage({
-    builtUrl: (file) => '/index.html', dirUrl: (url) => url,
+    builtUrl: () => '/index.html', dirUrl: (url) => url,
     classify: () => ({ kind: 'home' }), renderedHeadings: () => [],
     readFileSync: () =>
       "<html><head><title lang='en'>T</title><link rel='canonical' href='/y/'>" +
@@ -221,7 +221,7 @@ function selfTest() {
   want('ld+json with id before type is seen', page2.ld, ['{"@type":"Thing"}']);
 
   const page3 = createParsePage({
-    builtUrl: (file) => '/index.html', dirUrl: (url) => url,
+    builtUrl: () => '/index.html', dirUrl: (url) => url,
     classify: () => ({ kind: 'home' }), renderedHeadings: () => [],
     readFileSync: () =>
       '<HTML><HEAD><TITLE>Up</TITLE><LINK REL="Alternate Canonical" HREF="/z/">' +
@@ -237,7 +237,7 @@ function selfTest() {
   want('uppercase ld+json seen', page3.ld, ['{"@type":"Thing"}']);
 
   const page4 = createParsePage({
-    builtUrl: (file) => '/index.html', dirUrl: (url) => url,
+    builtUrl: () => '/index.html', dirUrl: (url) => url,
     classify: () => ({ kind: 'home' }), renderedHeadings: () => [],
     readFileSync: () =>
       '<!-- <link rel="canonical" href="https://kasir.mu/ghost/"> -->' +

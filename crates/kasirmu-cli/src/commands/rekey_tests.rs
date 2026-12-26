@@ -325,7 +325,7 @@ fn rebuild_cloud_export_blob_replaces_only_the_credential_member() {
     assert_eq!(parsed["destination"]["Snowflake"]["warehouse"], "WH");
     assert_eq!(parsed["destination"]["Snowflake"]["username"], "svc");
     assert_eq!(parsed["report_types"][0], "sales");
-    assert_eq!(parsed["include_all_reports"], false);
+    assert_eq!(parsed["include_all_reports"].as_bool(), Some(false));
 }
 
 /// A blob whose destination carries no sealed credential is not in scope: it

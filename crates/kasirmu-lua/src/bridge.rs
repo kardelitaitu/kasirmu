@@ -57,13 +57,13 @@ const MAX_CALLBACKS_PER_OWNER: usize = 128;
 /// copy is Rust-driven allocation the VM cap does not bound);
 /// functions/userdata/threads are shared by reference — they are
 /// capabilities, not data, and copying them is not meaningful.
-pub fn clone_value<'a>(lua: &'a Lua, value: &Value<'a>) -> mlua::Result<Value<'a>> {
-    fn clone_inner<'a>(
-        lua: &'a Lua,
-        value: &Value<'a>,
+pub fn clone_value(lua: &Lua, value: &Value) -> mlua::Result<Value> {
+    fn clone_inner(
+        lua: &Lua,
+        value: &Value,
         depth: usize,
         nodes: &mut usize,
-    ) -> mlua::Result<Value<'a>> {
+    ) -> mlua::Result<Value> {
         *nodes += 1;
         if *nodes > 4096 || depth > 8 {
             return Err(mlua::Error::RuntimeError(
@@ -73,7 +73,7 @@ pub fn clone_value<'a>(lua: &'a Lua, value: &Value<'a>) -> mlua::Result<Value<'a
         match value {
             Value::Table(tbl) => {
                 let copy = lua.create_table()?;
-                for pair in tbl.clone().pairs::<Value<'a>, Value<'a>>() {
+                for pair in tbl.clone().pairs::<Value, Value>() {
                     let (k, v) = pair?;
                     copy.set(
                         clone_inner(lua, &k, depth + 1, nodes)?,
@@ -93,24 +93,16 @@ pub fn clone_value<'a>(lua: &'a Lua, value: &Value<'a>) -> mlua::Result<Value<'a
 /// Callbacks are stored as `RegistryKey`s in the Lua registry so they
 /// survive garbage collection between script loads. The bridge is
 /// designed to be shared between the `PluginManager` and the Lua runtime.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct LuaEventBridge {
     /// Registry keys for callback functions, indexed by event name.
     callbacks: HashMap<String, Vec<CallbackEntry>>,
 }
 
-impl Default for LuaEventBridge {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 impl LuaEventBridge {
     /// Create a new empty event bridge.
     pub fn new() -> Self {
-        Self {
-            callbacks: HashMap::new(),
-        }
+        Self::default()
     }
 
     /// Register a Lua callback for an event (called by `oz.on()`).
@@ -121,7 +113,7 @@ impl LuaEventBridge {
     /// [`register_for`](LuaEventBridge::register_for) so their callbacks can
     /// be removed when the plugin is disabled or reloaded.
     pub fn register(&mut self, lua: &Lua, event: String, callback: Function) -> mlua::Result<()> {
-        self.register_for(String::new(), lua, event, callback)
+        self.register_for(String::default(), lua, event, callback)
     }
 
     /// Register a Lua callback for an event, tagged with the owning plugin id.
@@ -188,11 +180,7 @@ impl LuaEventBridge {
     /// removed mid-dispatch still fires for the current event (the cloned
     /// `Function` keeps it alive); one registered mid-dispatch applies
     /// from the next event.
-    pub fn snapshot_callbacks<'a>(
-        &self,
-        lua: &'a Lua,
-        event: &str,
-    ) -> Vec<Result<Function<'a>, String>> {
+    pub fn snapshot_callbacks(&self, lua: &Lua, event: &str) -> Vec<Result<Function, String>> {
         let Some(entries) = self.callbacks.get(event) else {
             return Vec::new();
         };
@@ -229,7 +217,7 @@ impl LuaEventBridge {
     pub fn fire_snapshot(
         lua: &Lua,
         event: &str,
-        callbacks: Vec<Result<Function<'_>, String>>,
+        callbacks: Vec<Result<Function, String>>,
         args: Value,
     ) -> Result<(), crate::LuaError> {
         if callbacks.is_empty() {
@@ -258,7 +246,7 @@ impl LuaEventBridge {
                     continue;
                 }
             };
-            match callback.call::<_, ()>(owned_args) {
+            match callback.call::<()>(owned_args) {
                 Ok(()) => success_count += 1,
                 Err(e) => errors.push(format!("callback for '{event}' failed: {e}")),
             }
@@ -293,11 +281,9 @@ impl LuaEventBridge {
     /// This drops the registry keys, allowing the Lua GC to collect
     /// the callback functions.
     pub fn off(&mut self, event: &str) {
-        if let Some(entries) = self.callbacks.remove(event) {
-            // RegistryKeys are dropped here, which removes them from the
-            // Lua registry.
-            drop(entries);
-        }
+        // RegistryKeys are dropped here, which removes them from the
+        // Lua registry.
+        let _entries: Option<Vec<CallbackEntry>> = self.callbacks.remove(event);
     }
 
     /// Remove every callback registered by `owner` across all events.

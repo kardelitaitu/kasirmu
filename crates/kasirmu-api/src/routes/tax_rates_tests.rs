@@ -13,7 +13,7 @@ fn state() -> AppState {
         db: Arc::new(Mutex::new(db)),
         pg: None,
         admin_key: None,
-        api_secret: String::new(),
+        api_secret: String::default(),
         allow_terminal_credentials: true,
         multi_tenant: false,
         db_path: ":memory:".into(),

@@ -84,7 +84,7 @@ pub async fn set_cart_discount_scoped(
         .ok_or_else(|| BridgeError::Invalid(format!("cart not found: {}", args.cart_id)))?;
     cart.set_discount(percent, args.label);
     store.save_active_cart(&cart, None)?;
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     tracing::info!(cart_id = %args.cart_id, percent = %args.percent, "cart discount set (scoped)");
     Ok(())
 }
@@ -176,7 +176,7 @@ pub async fn start_sale_scoped(
     };
 
     store.save_active_cart(&cart, Some(deduction_location_id.as_str()))?;
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     tracing::info!(
         cart_id = %id,
@@ -374,7 +374,7 @@ pub async fn add_line_scoped(
     cart.add_line(line)
         .map_err(|e| BridgeError::Invalid(e.to_string()))?;
     store.save_active_cart(&cart, None)?;
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     Ok(AddLineResult {
         line_id,
@@ -742,7 +742,7 @@ pub async fn compute_cart_tax_scoped(
         kasirmu_core::Settings::get_tax_rounding_mode(&db)?,
         Some(&tax_scope_now(&store, &session.store_id)),
     )?;
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     Ok(tax)
 }
 
@@ -763,7 +763,7 @@ pub async fn get_cart_deduction_location_scoped(
         .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
     let store = Store::new(&db);
     let result = store.get_active_cart_deduction_location_info(&cart_id)?;
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     Ok(
         result.map(|(loc_id, loc_name, overridden_at)| DeductionLocationInfo {
             location_id: loc_id,

@@ -16,14 +16,12 @@ import { FALLBACK_STORE_TZ } from '@/features/analytics/analytics-data';
 
 // ── Mocks ────────────────────────────────────────────────────────────
 
-const mockEodReport = vi.fn();
 const mockEodReportScoped = vi.fn();
 const mockListShifts = vi.fn();
 const mockPrintReceipt = vi.fn();
 const mockCloseShift = vi.fn();
 
 vi.mock('@/api/sales', () => ({
-  exportEodReport: (...args: unknown[]) => mockEodReport(...args),
   // Separate fn, not the shared-target trick used for listShifts/listShiftsScoped two lines
   // below: the point of the ADR #7 case is to tell the two apart, and aliasing them makes the
   // assertion unfalsifiable.
@@ -139,7 +137,6 @@ function renderScreen() {
 
 describe('EodReportScreen', () => {
   beforeEach(() => {
-    mockEodReport.mockReset();
     // Reset alongside its ambient twin: the ADR #7 case asserts the ambient one is NOT called, and
     // a scoped call count leaking from an earlier test would not break that assertion -- it would
     // just make the scoped side untrustworthy.
@@ -763,10 +760,11 @@ describe('EodReportScreen', () => {
     });
   });
 
-  // ADR #7: load() reads the report and the shifts in one Promise.all -- exportEodReport() ambient
-  // beside listShiftsScoped(sessionToken). The shifts call was scoped and the report call beside it
-  // was not, and desktop-client registers no export_eod_report command, so the screen's load threw
-  // on every desktop visit and rendered its error state.
+  // ADR #7: load() reads the report and the shifts in one Promise.all, both
+  // scoped. The report call used to be the ambient exportEodReport() beside
+  // listShiftsScoped(sessionToken), and no shell registers export_eod_report,
+  // so the screen's load threw on every desktop visit and rendered its error
+  // state. The ambient wrapper is deleted; the scoped call is the only door.
   it('loads the report through the scoped command when a session token exists', async () => {
     mockEodReportScoped.mockResolvedValue(makeEodReport());
     mockListShifts.mockResolvedValue([]);
@@ -775,7 +773,6 @@ describe('EodReportScreen', () => {
     await waitFor(() => {
       expect(mockEodReportScoped).toHaveBeenCalled();
     });
-    expect(mockEodReport).not.toHaveBeenCalled();
   });
 });
 

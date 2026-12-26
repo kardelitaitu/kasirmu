@@ -363,7 +363,7 @@
     },
     {
       "id": "website-csp-dist-live",
-      "budget_note": "net-new: no existing gate grades the built dist CSP mode against its marker; website-budget-selftest covers budgets and the CSP hash self-tests never read dist/, so a stale or report-only policy could ship ungraded (owed since 2026-12-25, recorded in gate-budget-baseline.json)",
+      "budget_note": "net-new: no existing gate grades the built dist CSP mode against its marker; website-budget-selftest covers budgets and the CSP hash self-tests never read dist/, so a stale or report-only policy could ship ungraded (owed since 2026-12-25, recorded in gate-budget-baseline.json) net-new: csp-hashes.mjs --check-dist grades the built website dist CSP mode against its marker post-build in the deploy job; the other website live gates (seo/budget/size/links) grade other dist properties and none checks CSP hash/marker agreement, so a stale or dev-mode CSP could ship ungraded",
       "label": "CSP dist mode matches marker (live, post-build)",
       "status": "required",
       "ci": {
@@ -412,7 +412,7 @@
           "Website admin type check"
         ]
       },
-      "_note": "Added 2026-12-25. public/admin/*.js is served as-is, outside astro check and coverage. tsconfig.admin.json (checkJs, full strict — noImplicitAny turned ON 2026-12-25, closing 244 flag-on errors with JSDoc only) plus the check:admin script type-check it; enforced in dev-ci.yml#website and repeated in website.yml before deploy. No check.sh runner."
+      "_note": "Added 2026-12-25. public/admin/*.js is served as-is, outside the main tsc check and coverage. tsconfig.admin.json (checkJs, full strict — noImplicitAny turned ON 2026-12-25, closing 244 flag-on errors with JSDoc only) plus the check:admin script type-check it; enforced in dev-ci.yml#website and repeated in website.yml before deploy. No check.sh runner."
     },
     {
       "id": "website-e2e",
@@ -1264,7 +1264,16 @@
           "Drift checker self-test",
           "Verify CI docs agree with gates.json and the workflows"
         ]
-      }
+      },
+      "hooks": [
+        {
+          "surface": "pre-push",
+          "tier": 0,
+          "area": "static",
+          "order": 18,
+          "label": "ci docs drift"
+        }
+      ]
     },
     {
       "id": "ci-routing-test",
@@ -1438,7 +1447,7 @@
     },
     {
       "id": "audit",
-      "budget_note": "net-new: no existing gate runs dependency vulnerability scanning; the retired audit row named a dead ci.yml job, and the Wave 2 blocking legs (cargo-deny, npm audit, govulncheck, Trivy) are the first live supply-chain enforcement (owed since 2026-12-26, recorded in gate-budget-baseline.json)",
+      "budget_note": "net-new: no existing gate runs dependency vulnerability scanning; the retired audit row named a dead ci.yml job, and the Wave 2 blocking legs (cargo-deny, npm audit, govulncheck, Trivy) are the first live supply-chain enforcement (owed since 2026-12-26, recorded in gate-budget-baseline.json) net-new: the dependency-audit job's blocking legs (cargo-deny, npm audit website+ui, govulncheck, Trivy on both images) are required coverage no existing gate provides -- the retired advisory audit row never failed a run and graded Rust only; promotion to blocking required is the net-new part, not a rename of an existing required gate",
       "label": "Dependency audit (cargo-deny + npm audit + govulncheck + Trivy, blocking legs)",
       "status": "required",
       "runners": {
@@ -1848,7 +1857,16 @@
         "workflow": "dev-ci.yml",
         "job": "ci-docs-drift",
         "step": "AGENTS.md mirror truthfulness"
-      }
+      },
+      "hooks": [
+        {
+          "surface": "pre-push",
+          "tier": 0,
+          "area": "static",
+          "order": 20,
+          "label": "agents mirrors"
+        }
+      ]
     },
     {
       "id": "commit-subjects",
@@ -2025,7 +2043,16 @@
         "workflow": "dev-ci.yml",
         "job": "ci-docs-drift",
         "step": "Runner label integrity"
-      }
+      },
+      "hooks": [
+        {
+          "surface": "pre-push",
+          "tier": 0,
+          "area": "static",
+          "order": 19,
+          "label": "runner labels"
+        }
+      ]
     },
     {
       "id": "exhaustive-deps-ratchet",
@@ -2101,6 +2128,20 @@
         ]
       },
       "_note": "Added in 0.0.39. Every /api route the licence server registers must be claimed by the FIRST matching handle in apps/unified/Caddyfile that proxies to :8080 — caddy handle is first-match-wins, so the generic /api/* fallback does not cover anything under /api/v1/*. A route without a carve-out answers 404 in production while its tests pass, which is how the whole device-link flow (ADR #54 §2.5) sat unrouted. Runner: node scripts/checks/check-unified-routes.mjs."
+    },
+    {
+      "id": "opener-scope",
+      "label": "Tauri opener scope names its destinations",
+      "status": "required",
+      "budget_note": "net-new: no existing gate grades the Tauri capability opener grant -- capability-parity grades module-manifest capability namespaces, not the shells' opener:allow-open-url scope; a bare grant (no destination list) or a scope entry no call site justifies was invisible to every other gate, and the check.sh steps ran unrowed until this row",
+      "_note": "Added 2026-12-26 (audit item L5). scripts/checks/check-opener-scope.mjs grades both shells' capability files: every opener permission must carry a non-empty allow list of https URL globs, every destination the product opens (discovered from openExternalUrl / open_in_browser call sites) must be covered, and every allow entry must justify a discovered call site. --self-test grades the grader on fixtures. Local check.sh only for now: no workflow step runs it yet, so there is deliberately no ci block -- naming one would claim CI enforcement that does not exist. Rowed 2026-12-26 (Wave 7 gate repairs): the checker and its check.sh steps already existed and pass (12 destinations covered); no ci block -- no workflow runs it yet, so required here means check.sh-blocking, and naming a CI job would be a false claim. CI wiring is the follow-up that earns the ci block.",
+      "runners": {
+        "check.sh": [
+          "opener scope",
+          "opener scope self-test"
+        ]
+      },
+      "self_test": "node scripts/checks/check-opener-scope.mjs --self-test"
     },
     {
       "id": "auditor-selftests",
@@ -2535,7 +2576,7 @@
       "id": "replay-fork",
       "label": "COR-7 replay fork control set",
       "status": "required",
-      "_note": "Added 2026-10-05. The tablet command layer is a fork of the desktop one, so the per-attempt idempotency rules (COR-7) exist twice -- kasirmu-bridge/src/pos/checkout/replay.rs and apps/mobile-tauri/src/commands/pos/checkout.rs -- and the fork's own header says 'a second implementation of the SAME rules ... keep them in step'. Nothing checked that, and they drifted into a SECURITY defect: only the bridge refused a colon in the attempt id (validated_attempt_id), which is what stops a crafted `a:rekey:b` from composing a base key byte-identical to another attempt's re-key LOOKUP key and making the replay guard answer with a sale the basket never rang up (1596631d2). The trim half of the same contract stayed in step ONLY because `whitespace_only_attempt_id_is_unguarded_like_the_tablet` pinned it, so the failure mode is precisely a rule added to one fork without a cross-shell pin. The checker pins the CONTROL SET and not the bodies: the fork returns a different error type (AppError vs BridgeError) and legitimately diverges in behaviour, so a body diff would over-report, but a control present on one side only is always a regression. Exits 2 on a refused --root so a starved corpus never reads as a clean tree. NOT gating the tablet's missing re-key EPOCH counter: that is the Rekey-vs-refuse product ruling plus a missing port, not a control that can be required today.",
+      "_note": "Added 2026-10-05. The tablet command layer was a fork of the desktop one, so the per-attempt idempotency rules (COR-7) existed twice -- kasirmu-bridge/src/pos/checkout/replay.rs and the since-deleted tablet fork -- and they drifted into a SECURITY defect: only the bridge refused a colon in the attempt id (validated_attempt_id), which is what stops a crafted `a:rekey:b` from composing a base key byte-identical to another attempt's re-key LOOKUP key and making the replay guard answer with a sale the basket never rang up (1596631d2). The fork is now deleted and the tablet POS shims in apps/mobile-tauri/src/commands/pos.rs delegate both checkout doors (complete_sale_scoped and the resolved-shortfalls door, the two bridge doors that call the validator) to kasirmu_bridge::pos, so the colon rejection and the re-key epoch reach the tablet by construction. The checker pins that state rather than any bodies: the bridge control stays defined, both tablet doors keep delegating, and no tablet-local attempt-id control (normalized_attempt_id, or validated_attempt_id under the bridge's name) regrows. Exits 2 on a refused --root so a starved corpus never reads as a clean tree.",
       "runners": {
         "check.sh": [
           "replay fork",
@@ -2794,7 +2835,16 @@
         "steps": [
           "path:line citations"
         ]
-      }
+      },
+      "hooks": [
+        {
+          "surface": "pre-push",
+          "tier": 0,
+          "area": "static",
+          "order": 17,
+          "label": "path:line citations"
+        }
+      ]
     },
     {
       "id": "doc-parity",
@@ -3323,7 +3373,16 @@
           "ci gate matrix self-test"
         ]
       },
-      "self_test": "python3 scripts/dev/generate-ci-gate-matrix.py --self-test"
+      "self_test": "python3 scripts/dev/generate-ci-gate-matrix.py --self-test",
+      "hooks": [
+        {
+          "surface": "pre-push",
+          "tier": 0,
+          "area": "static",
+          "order": 21,
+          "label": "ci gate matrix"
+        }
+      ]
     },
     {
       "id": "shell-shims",
@@ -3397,22 +3456,7 @@
         }
       ],
       "budget_note": "net-new: the pre-push Tier 1 website astro check task ran with no roster row; website-admin-types covers public/admin JS outside astro check and no existing gate names the astro type check"
-    }    ,
-    {
-      "id": "opener-scope",
-      "label": "Opener scope (capability grants name their URL destinations)",
-      "status": "required",
-      "runners": {
-        "check.sh": [
-          "opener scope",
-          "opener scope self-test"
-        ]
-      },
-      "self_test": "node scripts/checks/check-opener-scope.mjs --self-test",
-      "budget_note": "net-new: no existing gate grades Tauri opener capability scope; both shells granted opener:allow-open-url as a bare string, leaving the plugin as the only barrier between renderer JS and the OS URL handler, and the check.sh steps ran unrowed (invisible to gate-iterating checkers) until this row",
-      "_note": "Rowed 2026-12-26 (Wave 7 gate repairs): the checker and its check.sh steps already existed and pass (12 destinations covered); no ci block -- no workflow runs it yet, so required here means check.sh-blocking, and naming a CI job would be a false claim. CI wiring is the follow-up that earns the ci block."
     }
-
   ],
   "classified_check_sh_steps": {
     "npm ci": "install, not a gate -- the ui dependency install (node_modules conditional); manifest note 2026-09-29",

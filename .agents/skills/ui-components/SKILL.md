@@ -11,7 +11,7 @@ description: React + TypeScript UI conventions for the kasir.mu front-end — @f
 
 # React UI & Front-end Conventions
 
-The kasir.mu front-end is a Tauri v2 webview running React 18 + TypeScript. The UI must be **accessible** (a cashier with a screen reader is a real user), **internationalized** (we ship in many locales), and **strictly typed** (a missing `prop` should be a compile error, not a runtime crash). Visually, it must follow one design language — see the next section.
+The kasir.mu front-end is a Tauri v2 webview running React 19 + TypeScript. The UI must be **accessible** (a cashier with a screen reader is a real user), **internationalized** (we ship in many locales), and **strictly typed** (a missing `prop` should be a compile error, not a runtime crash). Visually, it must follow one design language — see the next section.
 
 ---
 

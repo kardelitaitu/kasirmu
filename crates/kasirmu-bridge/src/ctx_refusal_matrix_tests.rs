@@ -125,7 +125,7 @@ async fn permission_denial_matrix_per_role() {
     ];
     let rows: Vec<(String, &str, i64)> = cases
         .iter()
-        .map(|(role, _, _)| (format!("user-{role}"), *role, 1))
+        .map(|(role, ..)| (format!("user-{role}"), *role, 1))
         .collect();
     let conn = crate::testing::temp_conn();
     Store::new(&conn).seed_default_roles().unwrap();
@@ -538,7 +538,7 @@ async fn revalidation_busy_db_fails_open_without_consuming_the_window() {
         ctx.resolve_session("owner-token").is_ok(),
         "a busy identity DB must not revoke the session"
     );
-    drop(held);
+    drop(held); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     // …and the skipped check did not refresh the window, so the very next
     // resolve re-reads, sees the deactivated account, and revokes.
     assert!(
@@ -844,7 +844,7 @@ fn event_sink_emit_ui_defaults_to_emit_and_override_wins() {
     assert_eq!(events.len(), 1);
     assert_eq!(events[0].0, "ctx:probe");
     assert_eq!(events[0].1["n"], 1);
-    drop(events);
+    drop(events); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     // Override: emit_ui reaches the override, not emit.
     let sink = UiOnlySink16::default();

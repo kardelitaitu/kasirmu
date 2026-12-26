@@ -15,7 +15,7 @@ This guide gets kasir.mu building and running on your machine in under 15 minute
 | Tool | Version | Why |
 |------|---------|-----|
 | **Rust** | 1.88+ stable (`rustup install stable`) | The workspace uses edition 2024 and axum/tower-http deps that require rustc ≥ 1.88 |
-| **Node.js** | >=22 LTS | Tauri v2 webview (React 18 + TypeScript) |
+| **Node.js** | >=22 LTS | Tauri v2 webview (React 19 + TypeScript) |
 | **npm** | >=11 | Required by `ui/package.json` `engines`; needed for `allowScripts`/`npm approve-scripts` |
 | **Tauri v2 prerequisites** | Per [Tauri docs](https://tauri.app/v2/guides/) | WebView2 on Windows, webkit2gtk on Linux, etc. |
 | **SQLite** | 3.x (bundled via `rusqlite`) | Local persistence — no separate install needed |
@@ -179,7 +179,7 @@ prints `1` for each.
 **Pre-push is the one place it does not block you**, and the distinction is worth knowing
 before you read a red push as a red build. `scripts/run-pre-push.py` runs the workspace-wide
 `cargo fmt --all -- --check` as an **advisory** task — its label is literally
-`cargo fmt --all --check (workspace, advisory)` (`scripts/run-pre-push.py:245`), and an
+`cargo fmt --all --check (workspace, advisory)` (`scripts/run-pre-push.py:255`), and an
 advisory failure is reported and never counted (`:186`). What the hook *enforces* is the
 diff-scoped copy: `rustfmt --check --edition 2024` over the batches of files the push
 touches (`scripts/run-pre-push.py:117`). That split exists for the same reason the

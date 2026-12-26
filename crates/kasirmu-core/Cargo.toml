@@ -31,11 +31,11 @@ aead = { workspace = true }
 rand = { workspace = true }
 hex = { workspace = true }
 serde_json = { workspace = true }
-rsa = { version = "0.9", features = ["pem", "sha2"] }
+rsa = { version = "0.10", features = ["pkcs1v15"] }
 base64 = { workspace = true }
 sha2 = { workspace = true }
 lettre = { workspace = true }
-redis = { version = "0.27", optional = true }
+redis = { version = "1.6", optional = true }
 mdns-sd = { workspace = true, optional = true }
 
 [features]

@@ -154,7 +154,7 @@ pub(crate) fn with_env<T>(
 
 /// Best-effort extraction of the pending Java exception's message.
 fn exception_message(env: &mut JNIEnv) -> HalError {
-    let mut text = String::new();
+    let mut text = String::default();
     if let Ok(throwable) = env.exception_occurred() {
         if let Ok(value) = env.call_method(&throwable, "getMessage", "()Ljava/lang/String;", &[]) {
             if let Ok(obj) = value.l() {

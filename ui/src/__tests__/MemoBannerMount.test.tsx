@@ -53,6 +53,7 @@ vi.mock('@/contexts/AuthContext', () => ({
   useAuth: () => mockAuthSession(),
 }));
 
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function mockSession(roleName = 'cashier') {
   mockAuthSession.mockReturnValue({
     session: {
@@ -158,6 +159,7 @@ vi.mock('@/hooks/useOrientation', () => ({
 // bails on a falsy token before touching the API, making every reading 0).
 vi.mocked(useWorkspace).mockImplementation(() => workspaceValue());
 
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function workspaceValue(overrides: Record<string, unknown> = {}) {
   return {
     activeWorkspace: null,
@@ -226,6 +228,7 @@ beforeEach(() => {
 
 // ── Assertions shared by every surface ───────────────────────
 
+// skipcq: JS-0067 -- ES module scope, not the global scope
 async function expectBannerOnSurface(surfaceProbe: () => HTMLElement) {
   await waitFor(() => {
     // The read must have fired through the real WorkspaceContext with the
@@ -236,7 +239,10 @@ async function expectBannerOnSurface(surfaceProbe: () => HTMLElement) {
   await waitFor(() => {
     expect(surfaceProbe()).toBeInTheDocument();
   });
-  expect(screen.getByText('Restock aisle 3')).toBeInTheDocument();
+  // The memo read resolves on its own fetch, after the surface paints.
+  await waitFor(() => {
+    expect(screen.getByText('Restock aisle 3')).toBeInTheDocument();
+  });
   // The scope badge was dropped (owner direction, 2026-09-08); the bubble
   // now exposes the memo through the open trigger + the (x) ack. The app's
   // bundles run with useIsolating: false, so no directional marks surround

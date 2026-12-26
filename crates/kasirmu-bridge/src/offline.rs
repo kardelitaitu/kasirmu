@@ -222,8 +222,7 @@ pub async fn enqueue_offline_scoped(
     let priority = args
         .priority
         .as_deref()
-        .map(SyncPriority::from_str_lenient)
-        .unwrap_or(SyncPriority::Normal);
+        .map_or(SyncPriority::Normal, SyncPriority::from_str_lenient);
 
     // Wave 5 census: enqueue is a queue WRITE with a caller-chosen action
     // and payload, so it carries SYNC_MANAGE like the other write paths;
@@ -248,7 +247,7 @@ pub async fn enqueue_offline_scoped(
         .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
     let store = Store::new(&db);
     let item = store.enqueue_offline_scoped(&args.action, &args.payload, tenant_id, priority)?;
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     tracing::info!(id = %item.id, action = %item.action, tenant_id, "offline transaction enqueued (scoped)");
     Ok(item.into())
@@ -301,7 +300,7 @@ pub async fn offline_queue_status_summary_scoped(
         .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
     let store = Store::new(&db);
     let summary = store.offline_queue_status_summary()?;
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     Ok(OfflineQueueSummaryDto {
         pending_count: summary.pending_count,
         synced_count: summary.synced_count,
@@ -324,7 +323,7 @@ pub async fn pending_offline_count_scoped(
         .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
     let store = Store::new(&db);
     let count = store.pending_offline_count()?;
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     Ok(count)
 }
 
@@ -398,7 +397,7 @@ pub async fn retry_offline_sync_scoped(
         // gated, not broken). See `sync_client::undelivered_batch`.
         Err(e) => sync_client::undelivered_batch(&e),
     };
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     Ok(SyncResult {
         synced_count: attempt.synced as i64,
@@ -425,7 +424,7 @@ pub async fn delete_offline_item_scoped(
         .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
     let store = Store::new(&db);
     store.delete_offline_item(&id)?;
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     tracing::info!(id, "offline queue item deleted (scoped)");
     Ok(())
@@ -447,7 +446,7 @@ pub async fn requeue_remote_failure_scoped(
         .lock()
         .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
     run_requeue_remote_failure(&db, &args.item_id)?;
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     tracing::info!(item_id = %args.item_id, "dead-lettered remote item requeued (scoped)");
     Ok(())
@@ -464,7 +463,7 @@ pub async fn list_remote_failures_scoped(
         .lock()
         .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
     let failures = run_list_remote_failures(&db)?;
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     Ok(failures)
 }
 

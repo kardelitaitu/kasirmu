@@ -19,9 +19,13 @@
 // slice (2026-12-26) the checkout arg shapes are generated
 // (`CompleteSaleScopedArgs_Deserialize` /
 // `CompleteSaleWithResolvedShortfallsArgs_Deserialize` in generated/tablet.ts),
-// so those rows read the generated type; SaleDetail is still a hand interface
-// in sales.ts. The guard stays: it now also pins that generation did not
-// flatten Option fields into required ones.
+// so those rows read the generated type. SaleDetail joined them in the
+// history slice: sales.ts aliases it to `SaleDetail_Serialize`, the wire
+// shape the backend emits, so its row reads the Serialize variant — the
+// Deserialize twin makes `#[serde(default)]` fields optional, which is the
+// inaccuracy the SaleDetail row exists to catch. The guard stays: it now
+// also pins that generation did not flatten Option fields into required
+// ones, nor required fields into optional ones.
 
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
@@ -91,6 +95,7 @@ const CONTRACTS: Array<{
 }> = [
   {
     ts: 'SaleDetail',
+    // sales.ts: `export type SaleDetail = SaleDetail_Serialize`.
     rust: 'SaleDetail',
     src: HISTORY,
     direction: 'serialize',

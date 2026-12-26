@@ -194,7 +194,7 @@ fn group_thousands_places_the_boundary_correctly() {
 
 #[test]
 fn thousands_separator_parses_the_stored_vocabulary() {
-    // `platform/core/src/settings/typed.rs:656` names these four values.
+    // `platform/core/src/settings/typed.rs:766` names these four values.
     assert_eq!(
         ThousandSeparator::from_setting("dot"),
         ThousandSeparator::Dot
@@ -555,7 +555,7 @@ fn sales_receipt_ends_with_cut() {
 }
 
 fn strip_esc(s: &str) -> String {
-    let mut out = String::new();
+    let mut out = String::default();
     let mut it = s.chars().peekable();
     while let Some(c) = it.next() {
         if c == '\x1b' {
@@ -587,7 +587,7 @@ fn narrow_width_uses_32_chars() {
     let text = String::from_utf8_lossy(&data);
     for line in text.lines() {
         let clean = strip_esc(line);
-        let dash_count = clean.chars().filter(|&c| c == '─').count();
+        let dash_count = clean.matches('─').count();
         if dash_count > 0 {
             assert!(dash_count <= 32, "separator too long: {dash_count}");
         }
@@ -1073,7 +1073,7 @@ fn an_under_tot_tender_prints_a_balance_due_line() {
         text.contains("BALANCE DUE"),
         "an under-total tender must say what is still owed:\n{text}"
     );
-    assert!(text.contains("7"), "the marker carries the amount:\n{text}");
+    assert!(text.contains('7'), "the marker carries the amount:\n{text}");
 
     // A settled receipt prints no marker.
     r.balance_due = None;
@@ -1103,7 +1103,7 @@ fn a_reprint_stamp_and_unavailable_tenders_note_print_on_paper() {
     }
     // Visible width only: ESC/POS command bytes ride on the same lines.
     for line in text.lines() {
-        let mut visible = String::new();
+        let mut visible = String::default();
         let mut chars = line.chars();
         while let Some(c) = chars.next() {
             if c == '\u{1b}' || c == '\u{1d}' {
@@ -1346,8 +1346,8 @@ fn a_bar_chit_prints_no_prices_and_no_totals() {
 fn a_kitchen_chit_names_its_table_even_when_receipts_hide_it() {
     // KITCHEN-CHIT-TABLE-SETTING-01 (round 99): `show_table_number` is a RECEIPT
     // layout option ("Show table number" under Receipt format, settings.ftl:1108)
-    // and it DEFAULTS TO FALSE - ReceiptConfig::default at receipt.rs:208, the bridge's
-    // unwrap_or(false) at crates/kasirmu-bridge/src/hardware.rs:479, pinned by
+    // and it DEFAULTS TO FALSE - ReceiptConfig::default at receipt.rs:207, the bridge's
+    // unwrap_or(false) at crates/kasirmu-bridge/src/hardware.rs:488, pinned by
     // crates/kasirmu-bridge/src/settings_tests.rs:47. The table
     // line honoured it for every document, so a restaurant on shipped defaults sent
     // kitchen and bar tickets that named their items and no table, with nothing for the
@@ -1439,7 +1439,7 @@ fn hal2_blank_identity_fields_print_like_absent_ones() {
     blank.store.tax_id_label = Some("NPWP".into());
     blank.faktur_pajak = Some(" ".into());
     blank.table_number = Some("  ".into());
-    blank.customer_name = Some(String::new());
+    blank.customer_name = Some(String::default());
     let blank_cfg = ReceiptConfig {
         show_table_number: true,
         footer: Some("   ".into()),
@@ -1500,12 +1500,12 @@ fn hal2_blank_payment_and_credit_optionals_print_nothing() {
     let mut blank = sample_receipt();
     blank.payments = vec![
         PaymentInfo::new("PAY_LATER", usd_money(1320), None)
-            .with_card_details(Some(" ".into()), Some(String::new())),
+            .with_card_details(Some(" ".into()), Some(String::default())),
     ];
     blank.credit_terms = Some(CreditTermsInfo {
         customer_name: "Budi".into(),
         customer_phone: Some("  ".into()),
-        due_date: Some(String::new()),
+        due_date: Some(String::default()),
         outstanding_balance: None,
     });
     let mut absent = blank.clone();
@@ -1558,7 +1558,7 @@ fn hal2_blank_slip_optionals_print_like_absent_ones() {
         batch_number: None,
         transaction_count: 14,
         total_amount: None,
-        message: String::new(),
+        message: String::default(),
     };
     assert_eq!(
         format_edc_settlement_slip(
@@ -1584,7 +1584,7 @@ fn hal2_blank_slip_optionals_print_like_absent_ones() {
         settlement_number: "PAY-REC-001".into(),
         customer_name: "Ahmad Wijaya".into(),
         customer_phone: Some(" ".into()),
-        receivable_reference: Some(String::new()),
+        receivable_reference: Some(String::default()),
         payment_method: "cash".into(),
         previous_balance: idr_money(150_000),
         amount_paid: idr_money(100_000),

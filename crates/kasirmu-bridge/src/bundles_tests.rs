@@ -67,7 +67,7 @@ fn create_bundle_item_arg_debug() {
         unit_price_minor: Some(100),
     };
     let d = format!("{args:?}");
-    assert!(d.contains("S"));
+    assert!(d.contains('S'));
 }
 
 /// BUNDLE-CURRENCY-DEFAULT-01: `create_bundle_scoped` hardcoded `"USD"` when the

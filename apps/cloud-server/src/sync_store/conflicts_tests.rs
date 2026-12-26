@@ -39,7 +39,7 @@ fn conflict_row(id: &str, tenant_id: &str, severity: &str) -> SyncConflictRow {
         resolution: Some("ignored".to_string()),
         resolved_by: Some("ignored".to_string()),
         resolved_at: Some("ignored".to_string()),
-        created_at: String::new(),
+        created_at: String::default(),
     }
 }
 

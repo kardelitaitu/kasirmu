@@ -13,12 +13,14 @@
 // history/refunds joined in the gift-cards/tax/history/branding/
 // refunds batch (2026-12-26): response shapes re-export the generated
 // `_Serialize` type, argument shapes the `_Deserialize` type. The
-// unscoped history/report wrappers below stay hand-invoked — those
-// doors are registered in neither shell (dev-mock only); only their
-// scoped twins are generated. The receipt-print door is collected
-// on desktop (generated/desktop.ts); the tablet registers the same
-// name hand-written with the identical bridge DTO, so the generated
-// call works on both shells.
+// unscoped history/report wrappers were deleted 2026-12-26 with
+// their doors (92240ba7e): neither shell registers them, so reads
+// go through the scoped twins and a missing session token rejects
+// at the call site instead of invoking a session-free door. The
+// receipt-print door is collected on desktop (generated/desktop.ts);
+// the tablet registers the same name hand-written with the identical
+// bridge DTO, so the generated call works on both shells. Other print
+// commands stay hand-invoked.
 
 import { loggedInvoke } from '@/utils/logged-invoke';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';

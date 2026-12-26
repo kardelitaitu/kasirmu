@@ -192,9 +192,7 @@ impl Store<'_> {
             let mut line_breakdown: Vec<serde_json::Value> = Vec::new();
 
             // Check for a Lua plugin override first.
-            let override_idx = lua_overrides
-                .iter()
-                .position(|(sku, _, _)| sku == &line.sku);
+            let override_idx = lua_overrides.iter().position(|(sku, ..)| sku == &line.sku);
 
             if let Some(idx) = override_idx {
                 let (_, rate_bps, is_inclusive) = &lua_overrides[idx];

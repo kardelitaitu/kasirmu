@@ -122,7 +122,7 @@ fn duplicate_or_out_of_range_merchant_slots_fail_validation() {
     assert!(validate(&p).is_err(), "slot tag outside 26-51");
 
     let mut p = valid();
-    p.postal_code = Some(String::new());
+    p.postal_code = Some(String::default());
     assert!(validate(&p).is_err(), "empty optional postal code");
 }
 
@@ -176,15 +176,16 @@ fn empty_optional_fields_fail_validation() {
 
     let mut p = valid();
     p.merchant_accounts[0].guid.clear();
-    p.merchant_accounts[0].merchant_pan = Some(String::new());
-    p.merchant_accounts[0].criteria = Some(String::new());
+    p.merchant_accounts[0].merchant_pan = Some(String::default());
+    p.merchant_accounts[0].criteria = Some(String::default());
     assert_eq!(validate_all(&p).len(), 3);
 
     let mut p = valid();
-    let mut ad = crate::AdditionalData::default();
-    ad.bill_number = Some(String::new());
-    ad.terminal_label = Some(String::new());
-    p.additional_data = Some(ad);
+    p.additional_data = Some(crate::AdditionalData {
+        bill_number: Some(String::default()),
+        terminal_label: Some(String::default()),
+        ..Default::default()
+    });
     assert_eq!(validate_all(&p).len(), 2);
 }
 

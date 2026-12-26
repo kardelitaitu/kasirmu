@@ -29,7 +29,7 @@ pub async fn link_device_google(
             Ok(creds) => creds,
             Err(_) => {
                 let machine_id = kasirmu_bridge::license::get_machine_id(&ctx).await?;
-                (String::new(), machine_id)
+                (String::default(), machine_id)
             }
         }
     };

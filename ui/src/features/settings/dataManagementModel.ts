@@ -63,8 +63,8 @@ export interface ExportState {
 /**
  * The previewed package's header, as `import_preview` reported it.
  *
- * `headerAuthenticated` is the bridge's `header_authenticated`
- * (crates/kasirmu-bridge/src/data/dto.rs:109). It is `false` for a v1
+ * `headerAuthenticated` is the Rust DTO's `header_authenticated`
+ * (foundation/src/data_dto.rs:109). It is `false` for a v1
  * `.kasirpkg`: the header was never signed, so the store name, app version,
  * creation time and data types below may have been rewritten before the
  * preview opened the file — and nothing in the package can tell. The screen

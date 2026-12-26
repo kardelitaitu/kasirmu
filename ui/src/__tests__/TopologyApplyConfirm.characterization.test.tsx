@@ -133,8 +133,8 @@ const openDialog = async () => {
 beforeEach(() => {
   pinGate.accept = true;
   pinGate.calls.length = 0;
-  vi.spyOn(console, 'log').mockImplementation(() => {});
-  vi.spyOn(console, 'warn').mockImplementation(() => {});
+  vi.spyOn(console, 'log').mockImplementation(() => undefined);
+  vi.spyOn(console, 'warn').mockImplementation(() => undefined);
 });
 
 describe('Apply confirmation dialog — characterization (pre-extraction net)', () => {
@@ -259,14 +259,14 @@ describe('Apply confirmation dialog — characterization (pre-extraction net)', 
     fireEvent.change(pin, { target: { value: '0000' } }); // wrong PIN
     fireEvent.click(screen.getByText('Apply').closest('button') as HTMLButtonElement);
 
+    // One waitFor for presence AND text: the dialog remounts on reopen,
+    // so an element captured by a first query can be replaced before a
+    // second query reads it.
     await waitFor(() =>
       expect(
-        document.querySelector('.topology-apply-confirm-pin-error'),
-      ).not.toBeNull(),
+        document.querySelector('.topology-apply-confirm-pin-error')?.textContent,
+      ).toContain('Incorrect PIN'),
     );
-    expect(
-      document.querySelector('.topology-apply-confirm-pin-error')?.textContent,
-    ).toContain('Incorrect PIN');
     // Cleared, so the operator retypes rather than resubmitting blind.
     expect((document.getElementById('topology-apply-pin') as HTMLInputElement).value).toBe('');
     // And the canvas was never written.

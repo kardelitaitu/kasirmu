@@ -980,7 +980,7 @@ async fn jitter_cannot_exceed_the_configured_ceiling() {
 /// Not a `>= 0` test: `u64` cannot go negative, so that would prove nothing.
 /// What this pins is the property the production path actually needs — every
 /// real draw lands in `[0, bound]`, including the endpoints — and it also
-/// exercises the degenerate `bound == 0` path that `thread_rng` skips. It is
+/// exercises the degenerate `bound == 0` path that `rand::rng` skips. It is
 /// deliberately paired with the seeded tests above rather than replacing them:
 /// this one cannot assert a duration, only that the source respects its bound.
 #[test]

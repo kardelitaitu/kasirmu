@@ -134,6 +134,17 @@ def toolchain_env():
     (python3.12 / npm / sccache live there), then whatever PATH the caller had.
     """
     env = os.environ.copy()
+    # The pre-push hook runs with GIT_DIR (and friends) set by git, pointing
+    # at the pushing worktree gitdir. Gate children must discover the repo
+    # from their cwd (REPO_ROOT), not inherit that: verify-agents-mirrors
+    # resolves its root via git rev-parse --show-toplevel and, under the
+    # hook env in a linked worktree, landed on a tree with no Cargo.toml
+    # and refused. Strip the hook-scoped GIT_* location vars; identity and
+    # config vars (GIT_AUTHOR_*, GIT_CONFIG_*) are untouched.
+    for var in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
+                "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR", "GIT_NAMESPACE",
+                "GIT_PREFIX"):
+        env.pop(var, None)
     parts = [str(Path(get_cargo()).parent)]
     homebrew = "/opt/homebrew/bin"
     if Path(homebrew).is_dir():
@@ -222,7 +233,10 @@ def run_task(task):
 #     loudly is this file's job; the friction decision belongs to the hook.
 
 # The final line the historical script printed when nothing was dropped. Kept
-# verbatim so a clean run reads and parses exactly as it did before.
+# verbatim ONLY for a run where everything selected ran and nothing was
+# routed off: with routing, "all N checks passed" reads as a total while N
+# is a routed subset (2026-12-26: 20 ran, 10 not selected, line still said
+# "all 20"). A routed run states the subset instead -- see summary_lines.
 LEGACY_PASS_LINE = "pre-push: all {n} checks passed in {t}s (parallel)."
 
 
@@ -301,11 +315,14 @@ def format_skips(skipped):
 def summary_lines(ran, elapsed, skipped, not_routed, advisory=()):
     """The closing lines. Pure.
 
-    With zero skips and zero advisory drift the final line is LEGACY_PASS_LINE,
-    unchanged. With any skip the total-shaped line is replaced by one that
-    states what did not run; the routing count is reported separately so it
-    cannot be misread as a list of skipped checks. Advisory drift is named the
-    same way: a check that reported drift must never hide behind "all N passed".
+    LEGACY_PASS_LINE prints only when zero skips, zero advisory drift AND
+    zero routed-off checks -- the one case where "all N" is a true total.
+    With routing, the closing line states the subset plainly (N selected
+    passed, M not selected by routing, CI runs the rest) so a routed run
+    cannot be misread as the full matrix. With any skip the total-shaped
+    line is replaced by one that states what did not run. Advisory drift is
+    named the same way: a check that reported drift must never hide behind
+    "all N passed".
     """
     lines = [
         f"pre-push accounting: {ran} checks RAN, {len(skipped)} SKIPPED "
@@ -318,19 +335,31 @@ def summary_lines(ran, elapsed, skipped, not_routed, advisory=()):
             f"{YELLOW}pre-push: {len(advisory)} advisory check(s) reported drift "
             f"(REPORTED, not a verdict): {', '.join(advisory)}{NC}"
         )
-    if not skipped and not advisory:
+    subset = (
+        f"; {len(not_routed)} not selected by routing -- a routed subset, "
+        f"not the full matrix (CI runs the rest)"
+        if not_routed else ""
+    )
+    if not skipped and not advisory and not not_routed:
         lines.append(f"\n{GREEN}" + LEGACY_PASS_LINE.format(n=ran, t=elapsed) + f"{NC}")
+        return lines
+    if not skipped and not advisory:
+        lines.append(
+            f"\n{GREEN}pre-push: {ran} selected checks passed in {elapsed}s "
+            f"(parallel){subset}.{NC}"
+        )
         return lines
     if not skipped:
         lines.append(
             f"\n{GREEN}pre-push: {ran} checks passed in {elapsed}s (parallel); "
-            f"advisory drift reported above -- the verdict is the diff-scoped checks.{NC}"
+            f"advisory drift reported above -- the verdict is the diff-scoped "
+            f"checks{subset}.{NC}"
         )
         return lines
     names = ", ".join(label for label, _ in skipped)
     lines.append(
         f"\n{YELLOW}pre-push: {ran} checks passed in {elapsed}s (parallel); "
-        f"{len(skipped)} did NOT run: {names}. Not a total.{NC}"
+        f"{len(skipped)} did NOT run: {names}. Not a total{subset}.{NC}"
     )
     return lines
 
@@ -356,26 +385,7 @@ def read_rust_file_list(argv):
             if line.strip().endswith(".rs")]
 
 
-def self_test():
-    """--self-test: pure assertions on the planner. No subprocess.
-
-    Guards the guard. Three things must never regress: a missing dependency
-    yields at least one NAMED skip; a routed-off area is not a skip; and a
-    dropped check can never be summarised as a total.
-    """
-    failures = []
-
-    def expect(cond, msg):
-        print(f"  {'ok  ' if cond else 'FAIL'}  {msg}")
-        if not cond:
-            failures.append(msg)
-
-    ui_tasks = [
-        ("Tier 1: UI", "ui typecheck", ["npm", "run", "typecheck"], "ui"),
-        ("Tier 1: UI", "ui vitest", ["npx", "vitest", "run"], "ui"),
-        ("Tier 1: UI", "analytics timezone invariance", ["python", "x.py"], "."),
-    ]
-
+def _self_test_routing(expect, ui_tasks):
     print("  run-pre-push self-test / a dependency drop must be a named skip")
     created, skipped, not_routed = plan_area_tasks(ui_tasks, True, False, "ui")
     expect(created == [], "nothing is created when ui/node_modules is absent")
@@ -407,6 +417,8 @@ def self_test():
     expect("ui typecheck" in joined, "the summary repeats which check did not run")
     expect("routing" in joined and "1 SKIPPED" in joined, "ran / skipped / routed-off are stated as three counts")
 
+
+def _self_test_fmt(expect):
     print("  run-pre-push self-test / the fmt verdict is diff-scoped, the workspace check reports")
     enforcing, advisory = plan_fmt_tasks(["crates/a/src/x.rs"], "rustfmt", "cargo", ".")
     expect(len(enforcing) == 1, "one changed .rs file yields exactly one enforcing task")
@@ -447,6 +459,17 @@ def self_test():
     expect(LEGACY_PASS_LINE.format(n=12, t=3.0) in clean,
            "a run with no skips and no advisory drift still prints the historical pass line")
 
+    print("  run-pre-push self-test / a routed subset cannot read as a total")
+    routed = "\n".join(summary_lines(20, 13.1, [], ["ui typecheck", "lint-i18n"]))
+    expect("all 20 checks passed" not in routed,
+           "the total-shaped green line is suppressed when routing selected a subset")
+    expect("20 selected checks passed" in routed and "2 not selected by routing" in routed
+           and "not the full matrix" in routed,
+           "the closing line states the routed subset and its size")
+    expect("0 SKIPPED" in routed, "routing is still never counted as a skip")
+
+
+def _self_test_inputs(expect):
     print("  run-pre-push self-test / the hook's file list is read, filtered and normalised")
     import tempfile
     with tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False, encoding="utf-8") as fh:
@@ -482,6 +505,32 @@ def self_test():
     expect(isinstance(found, str) and found != "", f"get_bash resolves to a non-empty string (got {found!r})")
     if os.name == "nt":
         expect(found.endswith("bash.exe"), f"on Windows the resolved bash is bash.exe (got {found!r})")
+
+
+
+def self_test():
+    """--self-test: pure assertions on the planner. No subprocess.
+
+    Guards the guard. Three things must never regress: a missing dependency
+    yields at least one NAMED skip; a routed-off area is not a skip; and a
+    dropped check can never be summarised as a total.
+    """
+    failures = []
+
+    def expect(cond, msg):
+        print(f"  {'ok  ' if cond else 'FAIL'}  {msg}")
+        if not cond:
+            failures.append(msg)
+
+    ui_tasks = [
+        ("Tier 1: UI", "ui typecheck", ["npm", "run", "typecheck"], "ui"),
+        ("Tier 1: UI", "ui vitest", ["npx", "vitest", "run"], "ui"),
+        ("Tier 1: UI", "analytics timezone invariance", ["python", "x.py"], "."),
+    ]
+
+    _self_test_routing(expect, ui_tasks)
+    _self_test_fmt(expect)
+    _self_test_inputs(expect)
 
     if failures:
         print(f"\nself-test: {len(failures)} FAILURE(S)")
@@ -540,6 +589,21 @@ def main():
         # the two round numbers named, so the remedy is in the output.
         ("register hygiene", [py, "scripts/checks/check-register-hygiene.py"]),
         ("secret debug", [py, "scripts/checks/check-secret-debug.py"]),
+        # 2026-12-26: path:line citations drifted 14 deep when a repair round
+        # extracted configure helpers and shifted app_setup.rs, and nothing
+        # local caught it -- check-cite-lines ran only in CI Static Gates
+        # (and check.sh, which a push does not invoke), so the first signal
+        # was a red required check on the PR. Same CI-only gap for the cheap
+        # pure-python legs of the CI Docs Drift job below; each is sub-second
+        # to ~2s, no network, no writes. Left in CI only: check-dead-refs
+        # (~10s, would dominate Tier 0), the node records/docs index checks
+        # (not python; node resolution differs per lane), the bash CI router
+        # test, and the checker self-tests (integrity proofs, CI cadence).
+        ("path:line citations", [py, ".agents/skills/docs-auditor/scripts/check-cite-lines.py"]),
+        ("ci docs drift", [py, "scripts/verify/verify-ci-docs-drift.py"]),
+        ("runner labels", [py, "scripts/tests/test-runner-labels.py"]),
+        ("agents mirrors", [py, "scripts/verify/verify-agents-mirrors.py"]),
+        ("ci gate matrix", [py, "scripts/dev/generate-ci-gate-matrix.py", "--check"]),
     ]
 
     for label, cmd in static_gates:

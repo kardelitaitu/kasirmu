@@ -650,7 +650,7 @@ fn the_cache_does_not_skip_the_ownership_check_on_a_hit() {
             matches!(err, NamespaceError::Foreign { ref table, .. } if table == "sales"),
             "prepare_cached must refuse a foreign namespace on a warm slot: got {err:?}"
         );
-        drop(_warm);
+        drop(_warm); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
         tx.rollback().unwrap();
     }
 
@@ -715,7 +715,8 @@ fn create_sale_tx_refuses_line_keyed_to_another_sale() {
 #[test]
 fn create_sale_tx_refuses_money_in_another_currency() {
     let eur: Currency = "EUR".parse().unwrap();
-    let mutations: Vec<(&str, Box<dyn Fn(&mut Sale)>)> = vec![
+    type SaleMutation = Box<dyn Fn(&mut Sale)>;
+    let mutations: Vec<(&str, SaleMutation)> = vec![
         (
             "total",
             Box::new(move |s: &mut Sale| s.total.currency = eur),

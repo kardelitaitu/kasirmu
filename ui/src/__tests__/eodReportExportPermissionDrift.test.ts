@@ -82,6 +82,7 @@ const REGISTER_TSX = 'ui/src/features/sales/register.tsx';
 const EOD_SCREEN = 'ui/src/features/sales/EodReportScreen.tsx';
 const API_SALES = 'ui/src/api/sales.ts';
 const GENERATED_DESKTOP = 'ui/src/api/generated/desktop.ts';
+const GENERATED_TABLET = 'ui/src/api/generated/tablet.ts';
 const TABLET_HISTORY = 'apps/mobile-tauri/src/commands/history.rs';
 const RBAC = 'platform/core/src/rbac.rs';
 const PRESETS = 'platform/core/src/rbac_presets.rs';
@@ -223,11 +224,21 @@ describe('EOD-report arm token vs the export command gate', () => {
     // one being repointed moves the screen onto another command silently.
     const api = read(API_SALES);
     expect(api, 'sales.ts no longer wraps the generated command').toMatch(
-      /export const exportEodReportScoped[\s\S]{0,120}?commands\.exportEodReportScoped/,
+      /export const exportEodReportScoped[\s\S]{0,200}?commands\.exportEodReportScoped\(sessionToken\)/,
     );
-    const generated = read(GENERATED_DESKTOP);
-    const wrapper = /exportEodReportScoped:[^\n]*__TAURI_INVOKE<[^>]*>\("([a-z_]+)"/.exec(generated);
-    expect(wrapper?.[1], 'the generated wrapper points at another command').toBe('export_eod_report_scoped');
+    // Both shells' generated bindings must map that name to the export
+    // command string; either hop repointed alone is the mismatch moving,
+    // not disappearing.
+    for (const generatedPath of [GENERATED_DESKTOP, GENERATED_TABLET]) {
+      const generated = read(generatedPath);
+      const binding =
+        /exportEodReportScoped: \(sessionToken: string[^)]*\) => __TAURI_INVOKE<[^>]*>\("([a-z_]+)"/.exec(
+          generated,
+        );
+      expect(binding?.[1], 'the generated wrapper points at another command').toBe(
+        'export_eod_report_scoped',
+      );
+    }
   });
 
   it('tokens_are_resolved_at_the_producer_not_retyped_here', () => {

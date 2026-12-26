@@ -169,7 +169,7 @@ async fn assert_signature_denial(
         seeded_row_loads(),
         "the row this fixture settles against must be the row the fork predicate is about"
     );
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     let err = match settled {
         Err(err) => err,
         Ok(_) => panic!(
@@ -1079,7 +1079,7 @@ fn every_held_cart_command_carries_the_workspace_gate() {
     let body_of = |name: &str| -> String {
         let start = match src.find(&format!("pub async fn {name}")) {
             Some(i) => i,
-            None => return String::new(),
+            None => return String::default(),
         };
         // The next `pub async fn` (or the helper, or EOF) ends this one. Sliced on the
         // declaration rather than on braces so a nested block cannot truncate it.
@@ -3096,7 +3096,7 @@ fn plugin_dir(name: &str, lua: &str, permissions: &[&str]) -> tempfile::TempDir 
     // instead of `C:\WINDOWS\TEMP` on this project's Windows machines.
     let dir = kasirmu_test_support::tempdir_with_prefix("kasirmu-bridge-plugin-");
     let plugin_dir = dir.path().join(name);
-    std::fs::create_dir(&plugin_dir).unwrap();
+    std::fs::create_dir_all(&plugin_dir).unwrap();
     let perms = permissions
         .iter()
         .map(|p| format!("\"{p}\""))
@@ -3582,8 +3582,7 @@ async fn shortfall_door_applies_the_same_plugin_tax_overrides_as_the_main_door()
 /// F08 (round 109): the preview door is fed caller lines, so a non-positive qty
 /// must be REFUSED. Before this guard it reached `CartLine::new`, whose
 /// `assert!(qty > 0)` panicked inside the command — the same defect measured on
-/// the cloud door (`POST /api/v1/sales`, qty 0 → panic at foundation/src/cart.rs:106,
-/// the same assertion moved by a later upstream guard).
+/// the cloud door (`POST /api/v1/sales`, qty 0 → panic at the same assertion, now foundation/src/cart.rs:115).
 #[test]
 fn build_preview_cart_refuses_a_non_positive_qty_instead_of_panicking() {
     for qty in [0_i64, -2] {
@@ -3624,7 +3623,7 @@ async fn an_empty_requested_currency_uses_the_store_default() {
         &bridge.ctx(),
         "replay-tok",
         StartSaleArgs {
-            currency: String::new(),
+            currency: String::default(),
         },
     )
     .await
@@ -3633,17 +3632,18 @@ async fn an_empty_requested_currency_uses_the_store_default() {
         .db_manager()
         .open_store("store-replay-guard")
         .unwrap();
-    let db = store_conn.lock().unwrap();
-    let cart = Store::new(&db)
-        .load_active_cart(&started.cart_id)
-        .unwrap()
-        .expect("the started cart is persisted");
-    assert_eq!(
-        cart.currency().to_string(),
-        "IDR",
-        "an empty request must read the store default, not hardcode USD"
-    );
-    drop(db);
+    {
+        let db = store_conn.lock().unwrap();
+        let cart = Store::new(&db)
+            .load_active_cart(&started.cart_id)
+            .unwrap()
+            .expect("the started cart is persisted");
+        assert_eq!(
+            cart.currency().to_string(),
+            "IDR",
+            "an empty request must read the store default, not hardcode USD"
+        );
+    }
 
     // A code that names no currency is refused, not defaulted.
     let refused = start_sale_scoped(
@@ -4135,7 +4135,7 @@ async fn preview_refuses_an_order_the_plugin_validation_rejects() {
 async fn lines_preview_charges_the_plugin_discount_and_honours_validation() {
     // PREVIEW-SKIPS-PLUGIN-DISCOUNT-01 / PREVIEW-SKIPS-ORDER-VALIDATION-01, the
     // from-lines twin: `preview_promoted_total_from_lines_scoped` is what the
-    // sales screen calls (ui/src/api/sales.ts:372) before the cart exists, and it
+    // sales screen calls (ui/src/api/sales.ts:179-183) before the cart exists, and it
     // built its in-memory cart without consulting the plugin at all — so it
     // showed the undiscounted payable, and previewed orders the checkout refuses.
     let dir = plugin_dir(

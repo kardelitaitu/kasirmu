@@ -62,7 +62,7 @@ fn analytics_state(pre_seed: impl FnOnce(&rusqlite::Connection)) -> TestBridge {
             ('sh1', 'user-staff', '2026-07-10T08:00:00Z', '2026-07-10T16:00:00Z', 'closed', 20000, '2026-07-10T08:00:00Z', '2026-07-10T16:00:00Z');",
     )
     .unwrap();
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     bridge
 }

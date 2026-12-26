@@ -13,6 +13,7 @@ import sharedIdFtl from '@/locales/shared.id.ftl?raw';
 
 // ── Mock data factories ────────────────────────────────────────────────
 
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function makeNode(overrides: Partial<TopologyNodeData> = {}): TopologyNodeData {
   return {
     id: 'node-1',
@@ -26,6 +27,7 @@ function makeNode(overrides: Partial<TopologyNodeData> = {}): TopologyNodeData {
   };
 }
 
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function makeValidationError(overrides: Partial<TopologyValidationError> = {}): TopologyValidationError {
   return {
     code: 'warehouse-at-capacity',
@@ -37,11 +39,13 @@ function makeValidationError(overrides: Partial<TopologyValidationError> = {}): 
 
 // ── Test utilities ─────────────────────────────────────────────────────
 
+// skipcq: JS-0067 -- ES module scope, not the global scope
 async function renderWithFluent(ui: React.ReactElement) {
   const wrapped = withFluent(ui, sharedFtl, multiStoreFtl);
   await renderInAct(wrapped);
 }
 
+// skipcq: JS-0067 -- ES module scope, not the global scope
 async function renderWithFluentId(ui: React.ReactElement) {
   const wrapped = withFluentLocale('id', ui, sharedIdFtl, multiStoreIdFtl);
   await renderInAct(wrapped);
@@ -49,6 +53,7 @@ async function renderWithFluentId(ui: React.ReactElement) {
 
 // ── Default props factory ──────────────────────────────────────────────
 
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function defaultProps(overrides: Partial<{
   node: TopologyNodeData;
   isSelected: boolean;
@@ -68,7 +73,7 @@ function defaultProps(overrides: Partial<{
   renaming: boolean;
   renameDraft: string;
   l10n: Pick<ReactLocalization, 'getString'>;
-  renameInputRef: React.RefObject<HTMLInputElement>;
+  renameInputRef: React.RefObject<HTMLInputElement | null>;
   renameBaselineRef: { current: string | null };
   onSelect: (id: string) => void;
   onOpenNodeMenu: (e: React.MouseEvent, nodeId: string) => void;
@@ -107,7 +112,7 @@ function defaultProps(overrides: Partial<{
     renaming: false,
     renameDraft: node.name,
     l10n: { getString: (id: string) => id } as Pick<ReactLocalization, 'getString'>,
-    renameInputRef: { current: null } as React.RefObject<HTMLInputElement>,
+    renameInputRef: { current: null } as React.RefObject<HTMLInputElement | null>,
     renameBaselineRef: { current: null },
     onSelect: vi.fn(),
     onOpenNodeMenu: vi.fn(),

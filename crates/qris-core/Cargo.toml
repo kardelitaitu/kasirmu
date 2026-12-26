@@ -18,8 +18,8 @@ workspace = true
 thiserror = { workspace = true }
 regex  = { workspace = true }
 serde  = { workspace = true, optional = true }
-rqrr   = { version = "0.5", optional = true }
-qrcode = { version = "0.14", optional = true }
+rqrr   = { version = "0.11", optional = true }
+qrcode = { version = "0.15", optional = true }
 image  = { version = "0.25", default-features = false, features = ["jpeg", "png"], optional = true }
 
 [features]

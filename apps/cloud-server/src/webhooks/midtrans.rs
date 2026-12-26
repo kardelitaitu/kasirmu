@@ -21,7 +21,7 @@ use axum::http::StatusCode;
 use sha2::{Digest, Sha512};
 
 use crate::CloudServerState;
-use crate::midtrans_ledger::LedgerDb;
+use crate::midtrans_ledger::{LedgerDb, LedgerEntry};
 
 use super::enqueue_finalize_sale;
 
@@ -162,36 +162,8 @@ pub(super) async fn midtrans_webhook_handler(
         "MIDTRANS_SERVER_KEY not configured".into(),
     ))?;
 
-    let event: MidtransNotification = serde_json::from_slice(&body_bytes).map_err(|e| {
-        (
-            StatusCode::BAD_REQUEST,
-            format!("invalid notification body: {e}"),
-        )
-    })?;
-
-    if let Some(t) = &event.signature_type
-        && !t.eq_ignore_ascii_case("sha512")
-    {
-        return Err((
-            StatusCode::UNAUTHORIZED,
-            format!("unsupported signature_type '{t}'"),
-        ));
-    }
-    let provided = event
-        .signature_key
-        .as_deref()
-        .ok_or((StatusCode::UNAUTHORIZED, "missing signature_key".into()))?;
-
+    let event = parse_and_verify_midtrans_notification(server_key, &body_bytes)?;
     let status_code = event.status_code.as_deref().unwrap_or("");
-    let gross = event.gross_amount.as_deref().unwrap_or("");
-    if !verify_midtrans_signature(&event.order_id, status_code, gross, server_key, provided) {
-        tracing::warn!(
-            order_id = %event.order_id,
-            transaction_status = %event.transaction_status,
-            "midtrans webhook: signature verification failed"
-        );
-        return Err((StatusCode::UNAUTHORIZED, "invalid webhook signature".into()));
-    }
 
     let ledger = LedgerDb {
         db: state.db.clone(),
@@ -219,13 +191,8 @@ pub(super) async fn midtrans_webhook_handler(
     // "201" in the signed preimage) and no fraud hold. A settle-shaped
     // status failing either check is ignored without touching the
     // ledger, so a later genuine settlement still lands.
-    let fraud_ok = match event.fraud_status.as_deref() {
-        None => true,
-        Some(f) => f.eq_ignore_ascii_case("accept"),
-    };
-    let settle_like =
-        (status == "settlement" || status == "capture") && status_code == "200" && fraud_ok;
-    if (status == "settlement" || status == "capture") && !settle_like {
+    let settle_like = is_settle_like(&event, &status, status_code);
+    if is_settlement_status(&status) && !settle_like {
         tracing::warn!(
             order_id = %event.order_id,
             transaction_status = %status,
@@ -257,11 +224,7 @@ pub(super) async fn midtrans_webhook_handler(
         // values, or relaxing the `<= 0` check to a `== 0` check, would open a path
         // where a negative signed amount matches a positive charge and a
         // disagreement is recorded as a settlement.
-        let minor_ok = match event.gross_amount.as_deref().map(midtrans_gross_to_minor) {
-            Some(Some(v)) => v == entry.amount_minor,
-            Some(None) => false, // malformed fraction/garbage in a signed field
-            None => false,       // settlement without a signed amount
-        };
+        let minor_ok = signed_amount_matches_ledger(&event, &entry);
         if !minor_ok {
             tracing::error!(
                 order_id = %event.order_id,
@@ -279,10 +242,7 @@ pub(super) async fn midtrans_webhook_handler(
                 "status": "recorded", "reason": "amount_mismatch",
             })));
         }
-        if entry.status == "settlement"
-            || entry.status == "capture"
-            || entry.status == "amount_mismatch"
-        {
+        if is_terminal_ledger_status(&entry.status) {
             // Sequential duplicate (the common redelivery) — the ledger
             // status is the idempotency gate. Fully concurrent duplicates
             // (both reads before either write) may double-enqueue; the
@@ -312,7 +272,7 @@ pub(super) async fn midtrans_webhook_handler(
         // `mark_status` refuses to downgrade a settled row, so a late
         // `expire` after `settlement` becomes an observable anomaly instead
         // of a rewrite.
-        if entry.status == "settlement" || entry.status == "capture" {
+        if is_settlement_status(&entry.status) {
             tracing::error!(
                 order_id = %event.order_id,
                 late_status = %status,
@@ -329,4 +289,83 @@ pub(super) async fn midtrans_webhook_handler(
             "transaction_status": status,
         })))
     }
+}
+
+/// Parse a notification body and verify its signature, answering the same
+/// 400/401 shapes the handler always has. Split out of
+/// `midtrans_webhook_handler` so the handler itself only orchestrates the
+/// ledger: nothing here touches stored state, and a notification that
+/// fails any check is refused before a ledger row is even read.
+fn parse_and_verify_midtrans_notification(
+    server_key: &str,
+    body_bytes: &[u8],
+) -> Result<MidtransNotification, (StatusCode, String)> {
+    let event: MidtransNotification = serde_json::from_slice(body_bytes).map_err(|e| {
+        (
+            StatusCode::BAD_REQUEST,
+            format!("invalid notification body: {e}"),
+        )
+    })?;
+
+    if let Some(t) = &event.signature_type
+        && !t.eq_ignore_ascii_case("sha512")
+    {
+        return Err((
+            StatusCode::UNAUTHORIZED,
+            format!("unsupported signature_type '{t}'"),
+        ));
+    }
+    let provided = event
+        .signature_key
+        .as_deref()
+        .ok_or((StatusCode::UNAUTHORIZED, "missing signature_key".into()))?;
+
+    let status_code = event.status_code.as_deref().unwrap_or("");
+    let gross = event.gross_amount.as_deref().unwrap_or("");
+    if !verify_midtrans_signature(&event.order_id, status_code, gross, server_key, provided) {
+        tracing::warn!(
+            order_id = %event.order_id,
+            transaction_status = %event.transaction_status,
+            "midtrans webhook: signature verification failed"
+        );
+        return Err((StatusCode::UNAUTHORIZED, "invalid webhook signature".into()));
+    }
+    Ok(event)
+}
+
+/// The two statuses that mean the money settled, whether they arrive as a
+/// notification's `transaction_status` or sit on a ledger row.
+fn is_settlement_status(status: &str) -> bool {
+    status == "settlement" || status == "capture"
+}
+
+/// Whether a notification may settle: a settlement-shaped status, the
+/// SIGNED `status_code` at `"200"`, and no fraud hold. See the unsigned-
+/// status note at the call site for why all three are required.
+fn is_settle_like(event: &MidtransNotification, status: &str, status_code: &str) -> bool {
+    let fraud_ok = match event.fraud_status.as_deref() {
+        None => true,
+        Some(f) => f.eq_ignore_ascii_case("accept"),
+    };
+    is_settlement_status(status) && status_code == "200" && fraud_ok
+}
+
+/// Whether the signed amount equals the ledger row's charged amount. A
+/// missing amount and a malformed one (bad fraction/garbage in a signed
+/// field) both fail closed as `false`, never as a match.
+fn signed_amount_matches_ledger(event: &MidtransNotification, entry: &LedgerEntry) -> bool {
+    event
+        .gross_amount
+        .as_deref()
+        .and_then(midtrans_gross_to_minor)
+        == Some(entry.amount_minor)
+}
+
+/// The terminal ledger statuses a redelivery must not move a row out of:
+/// the two settled statuses plus `amount_mismatch`, the incident record
+/// that must survive for manual reconciliation. This is one of the two
+/// places that set lives; `mark_status`'s SQL guard is the other, and
+/// they must agree (see `midtrans_ledger`).
+fn is_terminal_ledger_status(status: &str) -> bool {
+    is_settlement_status(status) || status == "amount_mismatch"
 }

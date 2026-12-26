@@ -40,9 +40,6 @@ use platform_core::settings::keys;
 use crate::ctx::BridgeCtx;
 use crate::error::BridgeError;
 
-/// PocketBase requires IDs to be exactly 15 lowercase alphanumeric chars.
-pub(super) const MACHINE_ID_LEN: usize = 15;
-
 /// Represents the front-end state of a license.
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
@@ -759,12 +756,10 @@ pub async fn get_license_status(ctx: &BridgeCtx<'_>) -> Result<LicenseStatusDto,
         let now = Utc::now();
 
         let expires_at = DateTime::parse_from_rfc3339(&payload.expires_at)
-            .map(|dt| dt.with_timezone(&Utc))
-            .unwrap_or(now);
+            .map_or(now, |dt| dt.with_timezone(&Utc));
 
         let grace_until = DateTime::parse_from_rfc3339(&payload.grace_until)
-            .map(|dt| dt.with_timezone(&Utc))
-            .unwrap_or(now);
+            .map_or(now, |dt| dt.with_timezone(&Utc));
 
         // The grace verdict uses the published per-tier contract (§B,
         // `offline_grace_days`: 7/14/14/30/60) — the SAME table

@@ -22,8 +22,8 @@ vi.mock('@/contexts/AuthContext', () => ({
 }));
 
 vi.mock('@/api/sales', () => ({
-  listSales: vi.fn(() => Promise.resolve({ sales: [], salesHistoryCapped: false })),
-  voidSale: vi.fn(),
+  listSalesScoped: vi.fn(() => Promise.resolve({ sales: [], salesHistoryCapped: false })),
+  voidSaleScoped: vi.fn(),
 }));
 
 // The screen resolves staff from the workspace session token; the global

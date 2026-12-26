@@ -310,7 +310,7 @@ async fn a_panicking_audit_target_is_counted_not_fatal() {
 #[test]
 fn record_into_a_closed_queue_counts_the_loss() {
     let (sink, rx) = sink_with_held_receiver("store-closed");
-    drop(rx);
+    drop(rx); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     sink.record(&write_event("/api/v1/", 503, None));
     assert_eq!(
         sink.failure_count(),
@@ -335,7 +335,7 @@ async fn flush_reports_a_dead_writer_instead_of_hanging() {
         writers_spawned: Arc::new(AtomicU64::new(0)),
         shutdown: None,
     };
-    drop(rx);
+    drop(rx); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     let result = sink.flush_inner().await;
     assert!(
         result.is_err(),

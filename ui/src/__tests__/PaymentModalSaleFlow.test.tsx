@@ -1225,6 +1225,7 @@ describe('PaymentModal — sale flow', () => {
         lineItems={[lineItem()]}
         total={usd(700)}
         userId="test-user-id"
+        sessionToken="mock-token"
         onComplete={onComplete}
         onClose={vi.fn()}
       />,
@@ -1250,6 +1251,7 @@ describe('PaymentModal — sale flow', () => {
         lineItems={[lineItem()]}
         total={usd(700)}
         userId="test-user-id"
+        sessionToken="mock-token"
         onComplete={onComplete}
         onClose={vi.fn()}
       />,
@@ -1444,6 +1446,7 @@ describe('PaymentModal — sale flow', () => {
         lineItems={[lineItem()]}
         total={usd(700)}
         userId="test-user-id"
+        sessionToken="mock-token"
         onComplete={vi.fn()}
         onClose={vi.fn()}
       />,

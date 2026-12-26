@@ -54,8 +54,8 @@ unduhan ini — tetapi hanya lewati peringatan tersebut untuk berkas yang
 checksum-nya cocok seperti di atas dan yang berasal dari halaman unduh
 atau GitHub Releases. Untuk membukanya pertama kali, Control-klik (klik
 kanan) **kasir.mu** di **Applications**, pilih **Open**, lalu konfirmasi
-**Open**. Jika macOS masih memblokirnya, buka **System Settings → Privacy
-& Security**, gulir ke pesan tentang kasir.mu, lalu pilih **Open Anyway**.
+**Open**. Jika macOS masih memblokirnya, buka **System Settings**, masuk ke
+**Privacy & Security**, gulir ke pesan tentang kasir.mu, lalu pilih **Open Anyway**.
 
 **Windows** — segera hadir. Belum ada penginstal Windows yang dapat
 diunduh saat ini.

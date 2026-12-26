@@ -29,7 +29,7 @@ fn profit_is_measured_against_revenue_net_of_refunds() {
 fn refund_only_bucket_reports_zero_margin_not_a_division() {
     // Refunds exceed sales: net revenue negative, profit negative,
     // margin pinned at 0 rather than a sign-flipped percentage.
-    let (_, _, profit, margin) = revenue_profit_fields(0, 0, 50_000);
+    let (.., profit, margin) = revenue_profit_fields(0, 0, 50_000);
     assert_eq!(profit, -50_000);
     assert_eq!(margin, 0.0);
     assert_eq!(margin_percent(10_000, 0), 0.0);
@@ -41,10 +41,10 @@ fn refund_only_bucket_reports_zero_margin_not_a_division() {
 fn extreme_aggregates_saturate_instead_of_panicking_or_wrapping() {
     // PG bigint sums can sit at the i64 edge; plain subtraction would
     // panic in debug and wrap to a plausible profit in release.
-    let (_, _, profit, margin) = revenue_profit_fields(i64::MIN, 1, 1);
+    let (.., profit, margin) = revenue_profit_fields(i64::MIN, 1, 1);
     assert_eq!(profit, i64::MIN);
     assert_eq!(margin, 0.0);
-    let (_, _, profit, _) = revenue_profit_fields(i64::MAX, -1, -1);
+    let (.., profit, _) = revenue_profit_fields(i64::MAX, -1, -1);
     assert_eq!(profit, i64::MAX);
 }
 

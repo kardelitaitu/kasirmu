@@ -147,7 +147,7 @@ async fn cashier_can_list_locations_but_cannot_create_them() {
         "cashier-token",
         "Rogue Loc".into(),
         "store".into(),
-        String::new(),
+        String::default(),
     )
     .await;
     assert!(matches!(created, Err(BridgeError::PermissionDenied(_))));
@@ -295,7 +295,7 @@ async fn owner_can_update_location_name_and_type() {
         // "store", not "warehouse": warehouses are Premium+ since 2026-09-29
         // and this Free-tier fixture only needs a location to rename.
         "store".into(),
-        String::new(),
+        String::default(),
     )
     .await;
     // Broken-seed fallback, not a profile fork: since 19-09-26 the seeded Free
@@ -357,7 +357,7 @@ async fn cashier_cannot_update_location() {
         // "store", not "warehouse": Premium+ only since 2026-09-29, and this
         // Free-tier fixture exists to be the target of a denied cashier edit.
         "store".into(),
-        String::new(),
+        String::default(),
     )
     .await;
     // Broken-seed fallback, not a profile fork: since 19-09-26 the seeded Free
@@ -444,7 +444,7 @@ async fn owner_can_start_and_end_inventory_shift() {
         "owner-token",
         "Front Counter".into(),
         "store".into(),
-        String::new(),
+        String::default(),
     )
     .await;
     // Broken-seed fallback, not a profile fork: since 19-09-26 the seeded Free
@@ -665,7 +665,7 @@ async fn retyping_a_store_to_warehouse_is_refused_by_the_tier_gate() {
         "owner-token",
         "Future Warehouse".into(),
         "store".into(),
-        String::new(),
+        String::default(),
     )
     .await;
     if !seeded_row_loads() {
@@ -680,7 +680,7 @@ async fn retyping_a_store_to_warehouse_is_refused_by_the_tier_gate() {
         id.clone(),
         "Future Warehouse".into(),
         "warehouse".into(),
-        String::new(),
+        String::default(),
     )
     .await;
     assert!(
@@ -767,21 +767,27 @@ async fn slice5_view_only_token_refuses_every_inventory_write() {
     invalidate_location_cache_scoped(&ctx, &view).await.unwrap();
 
     for denied in [
-        create_inventory_location(&ctx, &view, "Rogue".into(), "store".into(), String::new())
-            .await
-            .map(|_| ()),
+        create_inventory_location(
+            &ctx,
+            &view,
+            "Rogue".into(),
+            "store".into(),
+            String::default(),
+        )
+        .await
+        .map(|_| ()),
         update_inventory_location(
             &ctx,
             &view,
             "loc-1".into(),
             "Rogue".into(),
             "store".into(),
-            String::new(),
+            String::default(),
         )
         .await,
         deactivate_inventory_location(&ctx, &view, "loc-1".into()).await,
         set_workspace_inventory_locations(&ctx, &view, "ws-1".into(), vec![]).await,
-        start_inventory_shift(&ctx, &view, "loc-1".into(), String::new())
+        start_inventory_shift(&ctx, &view, "loc-1".into(), String::default())
             .await
             .map(|_| ()),
         end_inventory_shift(&ctx, &view, "shift-1".into()).await,
@@ -792,7 +798,7 @@ async fn slice5_view_only_token_refuses_every_inventory_write() {
             &view,
             "manual-adjustment".into(),
             "loc-1".into(),
-            String::new(),
+            String::default(),
             vec![slice5_line("SKU-S5", 1, 0)],
         )
         .await
@@ -833,7 +839,7 @@ async fn slice5_location_guards_refuse_unknown_duplicate_and_invalid() {
     // Blank name, unknown type and Free-tier warehouse all refuse.
     for (name, kind) in [("   ", "store"), ("Room", "banana"), ("Room", "warehouse")] {
         assert!(
-            create_inventory_location(&ctx, &manage, name.into(), kind.into(), String::new())
+            create_inventory_location(&ctx, &manage, name.into(), kind.into(), String::default())
                 .await
                 .is_err(),
             "create ({name:?}, {kind:?}) must refuse"
@@ -845,7 +851,7 @@ async fn slice5_location_guards_refuse_unknown_duplicate_and_invalid() {
         &manage,
         "Slice5 Room".into(),
         "store".into(),
-        String::new(),
+        String::default(),
     )
     .await
     .unwrap();
@@ -856,7 +862,7 @@ async fn slice5_location_guards_refuse_unknown_duplicate_and_invalid() {
             &manage,
             "Slice5 Room ".into(),
             "store".into(),
-            String::new()
+            String::default()
         )
         .await
         .is_err()
@@ -867,7 +873,7 @@ async fn slice5_location_guards_refuse_unknown_duplicate_and_invalid() {
         &manage,
         "Slice5 Annex".into(),
         "store".into(),
-        String::new(),
+        String::default(),
     )
     .await
     .unwrap();
@@ -879,7 +885,7 @@ async fn slice5_location_guards_refuse_unknown_duplicate_and_invalid() {
             annex.clone(),
             "Slice5 Room".into(),
             "store".into(),
-            String::new()
+            String::default()
         )
         .await
         .is_err()
@@ -891,7 +897,7 @@ async fn slice5_location_guards_refuse_unknown_duplicate_and_invalid() {
             "loc-ghost".into(),
             "X".into(),
             "store".into(),
-            String::new()
+            String::default()
         )
         .await
         .is_err()
@@ -903,7 +909,7 @@ async fn slice5_location_guards_refuse_unknown_duplicate_and_invalid() {
             annex.clone(),
             "Annex".into(),
             "banana".into(),
-            String::new()
+            String::default()
         )
         .await
         .is_err()
@@ -912,7 +918,7 @@ async fn slice5_location_guards_refuse_unknown_duplicate_and_invalid() {
     // Workspace binding to a ghost instance / ghost location refuses and
     // writes nothing readable back.
     let binding = |instance: &str, location: &str| WorkspaceInventoryLocation {
-        id: String::new(),
+        id: String::default(),
         instance_id: instance.into(),
         location_id: location.into(),
         is_primary: true,
@@ -965,7 +971,7 @@ async fn slice5_shift_transaction_threshold_and_alert_guards() {
         &manage,
         "Slice5 Shift Room".into(),
         "store".into(),
-        String::new(),
+        String::default(),
     )
     .await
     .unwrap();
@@ -973,7 +979,7 @@ async fn slice5_shift_transaction_threshold_and_alert_guards() {
     // Shifts: unknown location refuses; duplicate active shift at the
     // same location refuses; ending unknown/ended refuses.
     assert!(
-        start_inventory_shift(&ctx, &sales, "loc-ghost".into(), String::new())
+        start_inventory_shift(&ctx, &sales, "loc-ghost".into(), String::default())
             .await
             .is_err()
     );
@@ -1010,7 +1016,7 @@ async fn slice5_shift_transaction_threshold_and_alert_guards() {
             &sales,
             "banana".into(),
             room.clone(),
-            String::new(),
+            String::default(),
             vec![slice5_line("SKU-S5", 1, 0)],
         )
         .await,
@@ -1023,7 +1029,7 @@ async fn slice5_shift_transaction_threshold_and_alert_guards() {
                 &sales,
                 "manual-adjustment".into(),
                 room.clone(),
-                String::new(),
+                String::default(),
                 vec![slice5_line("SKU-S5", qty, 0)],
             )
             .await
@@ -1037,7 +1043,7 @@ async fn slice5_shift_transaction_threshold_and_alert_guards() {
             &sales,
             "manual-adjustment".into(),
             "loc-ghost".into(),
-            String::new(),
+            String::default(),
             vec![slice5_line("SKU-S5", 1, 0)],
         )
         .await

@@ -443,7 +443,7 @@ step "unified routes self-test" "node scripts/checks/check-unified-routes.mjs --
 # All three capability files granted "opener:allow-open-url" as a bare string. That
 # permission is documented as enabling open_url "without any pre-configured scope",
 # and the plugin's check allows a URL only when the scope list holds a matching entry
-# (tauri-plugin-opener-2.5.4 src/commands.rs:36-40 and src/scope.rs:117-124), so the
+# (tauri-plugin-opener-2.5.4 src/commands.rs:36-40 and src/scope.rs:117-124), so the comment-citation: allow: vendored plugin source, not this tree
 # grant both withholds the destination list the product needs and would widen to
 # whatever a later scope entry names. The gate keeps every destination the call sites
 # open named in the capability file, so the grant can neither drift nor go bare again.
@@ -867,19 +867,19 @@ step "merged lines" "$PYTHON scripts/checks/check-merged-lines.py" "$PYTHON" scr
 # no runner used, so they were verified by hand once and never again.
 step "merged lines self-test" "$PYTHON scripts/checks/check-merged-lines.py --self-test" "$PYTHON" scripts/checks/check-merged-lines.py --self-test
 
-# COR-7 replay fork: the tablet shell re-implements the per-attempt idempotency
-# rules, and nothing checked the two copies. They drifted into a security defect --
-# the fork had no rejection for a colon in the attempt id, which is what keeps a
-# crafted id from forging another attempt's re-key LOOKUP key (fixed 1596631d2).
-# This pins the CONTROL SET rather than the bodies: the fork legitimately returns a
-# different error type, so a body diff would over-report, but a control present on
-# one side only is always a regression. Exits 2 on a refused --root, so a starved
-# corpus never reads as clean.
+# COR-7 replay fork: the tablet shell once re-implemented the per-attempt
+# idempotency rules, and nothing checked the two copies. They drifted into a
+# security defect -- the fork had no colon rejection for the attempt id, which
+# keeps a crafted id from forging another re-key LOOKUP key (1596631d2). The
+# fork is deleted; tablet POS shims delegate both checkout doors to the bridge.
+# This pins that state: bridge control defined, both doors delegating, and no
+# tablet-local attempt-id control regrowing. Exits 2 on a refused --root, so a
+# starved corpus never reads as clean.
 step "replay fork" "$PYTHON scripts/checks/check-replay-fork.py" "$PYTHON" scripts/checks/check-replay-fork.py
 # Self-test for the gate above, following the sibling checkers' convention. It proves
-# the control check keys on the DEFINITION site rather than a bare name, which is
-# what stops a rename of a control from passing as presence -- the exact false pass
-# the first mutation attempt hit. Touches no files.
+# the check keys on definition/call sites rather than bare names, which is what
+# stops a rename of a control or delegation from passing as presence -- the exact
+# false pass the first mutation attempt hit. Touches no files.
 step "replay fork self-test" "$PYTHON scripts/tests/test-replay-fork.py" "$PYTHON" scripts/tests/test-replay-fork.py
 
 # scripts/gates.json is the single source of truth for gate names and status
@@ -1503,7 +1503,7 @@ step "comment script names self-test" "node scripts/checks/check-comment-script-
 # scripts/python-interpreter.mjs for the Node tests - but .github/workflows/*.yml
 # carried NO setup-python step, so every interpreter step in the workflow resolved to
 # whatever the runner image shipped and the suite could die at IMPORT (measured 2026-12-11:
-# scripts/verify/verify-ci-docs-drift.py:204 `TypeError: unsupported operand type(s) for |:
+# scripts/verify/verify-ci-docs-drift.py:205 `TypeError: unsupported operand type(s) for |:
 # 'types.GenericAlias' and 'NoneType'` under the host python3.9.6; green under 3.12).
 # This gate fails when a live workflow run: step invokes an interpreter without a version
 # pin, so the pin cannot be dropped again. A $PYTHON reference is NOT a pin for it:

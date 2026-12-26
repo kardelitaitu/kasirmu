@@ -94,7 +94,7 @@ pub fn to_staff_dto_with_role_name(
             .and_then(|p| p.national_id.as_deref())
             .map(mask_last4)
             .unwrap_or_else(|| "****".to_string()),
-        is_profile_complete: profile.map(|p| p.is_complete()).unwrap_or(false),
+        is_profile_complete: profile.is_some_and(|p| p.is_complete()),
         assignment: assignment_dto(assignment),
         created_at: if user.created_at.is_empty() {
             None
@@ -133,8 +133,7 @@ pub fn assignment_dto(assignment: Option<&Assignment>) -> AssignmentDto {
             workspace_keys: a.workspaces.clone(),
             scope_type: a
                 .scope_type
-                .map(ScopeType::as_str)
-                .unwrap_or("organization")
+                .map_or("organization", ScopeType::as_str)
                 .to_string(),
             scope_id: a.scope_id.clone(),
         },
@@ -332,7 +331,7 @@ fn effective_caller_role(
 /// `sales:refund` (or `staff:manage_roles` itself) and hand it to an accomplice:
 /// a privilege escalation one write deep. The rule below is the one the
 /// assignment gate already applies to the role a USER may be given
-/// ([`role_grants_subset_of_caller`]): write only what you hold.
+/// (`role_grants_subset_of_caller`): write only what you hold.
 ///
 /// The comparison is against the REQUESTED final set, never against what the
 /// role currently carries, so removing a key is always allowed — including a key
@@ -342,7 +341,7 @@ fn effective_caller_role(
 ///
 /// The builtin Owner is exempt: it is the one org-global role whose seed is `*`,
 /// derived from `builtin_roles::OWNER` — the same constant the last-owner guard
-/// and [`is_org_global_caller`] already read, never a new name list. Admin is
+/// and `is_org_global_caller` already read, never a new name list. Admin is
 /// deliberately NOT exempt: its grant list is finite, and the ceiling is
 /// "what the author holds", not "what an org-global caller is". An unresolvable
 /// caller holds nothing, so every non-empty request is refused (fail closed).
@@ -577,7 +576,7 @@ pub(crate) fn staff_within_reach(
 /// `branches_all`, or author a scope wider than their own.
 ///
 /// Arms, in order:
-/// - **org-global caller** (Owner/Admin, [`is_org_global_caller`]) → allowed;
+/// - **org-global caller** (Owner/Admin, `is_org_global_caller`) → allowed;
 ///   this is the path every existing legit flow takes.
 /// - **caller with no assignment row** → REFUSED (deny-by-default, H3
 ///   residual closed 2026-12-26). The backfill migration
@@ -771,7 +770,7 @@ pub async fn list_staff_scoped(
         dto.staff_code = staff_codes.remove(&u.id);
         dtos.push(dto);
     }
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     Ok(dtos)
 }
 
@@ -803,7 +802,7 @@ pub async fn get_staff_profile_scoped(
     let view = store
         .get_user_profile_viewed_by(&session.user_id, user_id)?
         .ok_or_else(|| BridgeError::Invalid(format!("no such user: {user_id}")))?;
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     let mut dto: ProfileViewDto = view.into();
     dto.user_id = user_id.to_string();
     Ok(dto)
@@ -853,7 +852,7 @@ pub async fn list_roles_scoped(
             }
         })
         .collect();
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     Ok(dtos)
 }
 
@@ -1245,7 +1244,7 @@ pub async fn create_staff_scoped(
         ctx.debug_upgrade,
     );
     let staff_code = store.get_staff_code(&user.id)?;
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     let mut dto = to_staff_dto(&user, &roles, Some(&profile), assignment.as_ref());
     dto.staff_code = staff_code;
@@ -1487,7 +1486,7 @@ pub async fn update_staff_scoped(
         tx.commit()?;
         (user, roles, pin_rotated)
     };
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     if pin_rotated {
         // STAFF-03: a rotated PIN invalidates every OTHER session issued
@@ -1498,7 +1497,7 @@ pub async fn update_staff_scoped(
 
     let profile = match &args.profile {
         Some(p) => Some(p.clone().into_profile()),
-        None => previous_profile.and_then(|(_, _, _, _, _, p)| p),
+        None => previous_profile.and_then(|(.., p)| p),
     };
     let (assignment, staff_code) = {
         let db = ctx.lock_global().await;
@@ -1575,7 +1574,7 @@ pub fn run_bootstrap_owner(
         },
         // The command wrapper attaches the picker ticket after the pure
         // function returns (it needs the per-process secret).
-        picker_ticket: String::new(),
+        picker_ticket: String::default(),
     })
 }
 
@@ -1596,7 +1595,7 @@ pub async fn bootstrap_owner(
 ) -> Result<BootstrapOwnerResult, BridgeError> {
     let db = ctx.lock_global().await;
     let mut result = run_bootstrap_owner(&db, args)?;
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     // Mint the short-lived picker ticket bound to the new owner. It is
     // only valid for the pre-session workspace picker; `create_session`

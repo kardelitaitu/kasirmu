@@ -86,10 +86,10 @@ fn three_identical_monitors() -> [Monitor; 3] {
 
 /// Generate a random position that falls within the given monitor,
 /// with at least 50px padding from edges (so the window is fully visible).
-fn random_position_on(monitor: &Monitor, rng: &mut impl rand::Rng) -> (i32, i32) {
+fn random_position_on(monitor: &Monitor, rng: &mut impl rand::RngExt) -> (i32, i32) {
     let pad = 50;
-    let x = rng.gen_range(monitor.x_min + pad..monitor.x_max - pad);
-    let y = rng.gen_range(monitor.y_min + pad..monitor.y_max - pad);
+    let x = rng.random_range(monitor.x_min + pad..monitor.x_max - pad);
+    let y = rng.random_range(monitor.y_min + pad..monitor.y_max - pad);
     (x, y)
 }
 
@@ -148,7 +148,7 @@ fn three_monitors_have_correct_bounds() {
 #[test]
 fn random_position_on_each_monitor_is_within_bounds() {
     let monitors = three_identical_monitors();
-    let mut rng = rand::thread_rng();
+    let mut rng = rand::rng();
 
     for (i, monitor) in monitors.iter().enumerate() {
         for _ in 0..100 {
@@ -216,7 +216,7 @@ fn negative_position_is_off_screen() {
 #[test]
 fn save_restore_after_move_across_monitors() {
     let monitors = three_identical_monitors();
-    let mut rng = rand::thread_rng();
+    let mut rng = rand::rng();
 
     // ── Step 1: Random position on Monitor 1 ────────────────────
     let (x1, y1) = random_position_on(&monitors[0], &mut rng);
@@ -282,7 +282,7 @@ fn save_restore_after_move_across_monitors() {
 #[test]
 fn repeated_save_restore_cycle_does_not_drift() {
     let monitors = three_identical_monitors();
-    let mut rng = rand::thread_rng();
+    let mut rng = rand::rng();
 
     let (x, y) = random_position_on(&monitors[0], &mut rng);
     let original = WindowState {
@@ -349,7 +349,7 @@ fn fullscreen_state_is_preserved() {
 #[test]
 fn all_monitor_positions_map_to_distinct_monitors() {
     let monitors = three_identical_monitors();
-    let mut rng = rand::thread_rng();
+    let mut rng = rand::rng();
     let mut seen = HashSet::new();
 
     // Generate 30 random positions (10 per monitor) and verify
@@ -383,7 +383,7 @@ fn all_monitor_positions_map_to_distinct_monitors() {
 #[test]
 fn window_size_is_independent_of_monitor_assignment() {
     let monitors = three_identical_monitors();
-    let mut rng = rand::thread_rng();
+    let mut rng = rand::rng();
 
     // Wide window on Monitor 2
     let (x, y) = random_position_on(&monitors[1], &mut rng);

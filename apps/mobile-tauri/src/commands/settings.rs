@@ -137,7 +137,7 @@ fn app_data_dir(state: &AppState) -> std::path::PathBuf {
     state
         .db_path
         .parent()
-        .unwrap_or(std::path::Path::new("."))
+        .unwrap_or_else(|| std::path::Path::new("."))
         .to_path_buf()
 }
 

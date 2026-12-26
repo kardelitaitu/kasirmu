@@ -28,8 +28,10 @@ fn provider_guids_map_to_friendly_names() {
 #[test]
 fn additional_data_is_empty_only_when_nothing_set() {
     assert!(AdditionalData::default().is_empty());
-    let mut ad = AdditionalData::default();
-    ad.purpose = Some("Lunch".into());
+    let ad = AdditionalData {
+        purpose: Some("Lunch".into()),
+        ..Default::default()
+    };
     assert!(!ad.is_empty());
     let mut ad = AdditionalData::default();
     ad.extra.push((99, "x".into()));

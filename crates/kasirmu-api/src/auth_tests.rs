@@ -109,7 +109,7 @@ fn token_id_is_uuid_v4_format() {
     let resp = create_token("uuid-test", Some(1), Some("default"), None).unwrap();
     assert_eq!(resp.token_id.len(), 36, "UUID v4 should be 36 chars");
     assert_eq!(
-        resp.token_id.chars().filter(|c| *c == '-').count(),
+        resp.token_id.matches('-').count(),
         4,
         "UUID should have 4 hyphens"
     );
@@ -304,7 +304,7 @@ fn signing_secret_falls_back_only_when_no_secret_is_supplied() {
     );
     let via_seam = signing_secret_for_tests();
     assert!(
-        via_seam == DEV_FALLBACK_SECRET || std::env::var("OZ_API_SECRET").is_ok(),
+        via_seam == DEV_FALLBACK_SECRET || std::env::var(OZ_API_SECRET_ENV).is_ok(),
         "with no argument and no env secret, the dev fallback must be used; got {via_seam:?}"
     );
 }
@@ -322,18 +322,10 @@ fn signing_secret_falls_back_only_when_no_secret_is_supplied() {
 /// The decode is deliberately unverified: this asserts what was MINTED, not
 /// whether validation happens to pass, and every input here is ours.
 fn exp_hours_from_now(token: &str) -> i64 {
-    use jsonwebtoken::{DecodingKey, Validation, decode};
-    let mut validation = Validation::default();
-    validation.insecure_disable_signature_validation();
-    validation.validate_exp = false;
-    let data = decode::<ApiTokenClaims>(
-        token,
-        &DecodingKey::from_secret(signing_secret(None).as_bytes()),
-        &validation,
-    )
-    .expect("the minted token must decode");
-    let iat = data.claims.iat as i64;
-    let exp = data.claims.exp as i64;
+    let claims = jsonwebtoken::dangerous::insecure_decode_claims::<ApiTokenClaims>(token)
+        .expect("the minted token must decode");
+    let iat = claims.iat as i64;
+    let exp = claims.exp as i64;
     (exp - iat) / 3600
 }
 
@@ -399,7 +391,7 @@ fn hand_encoded(secret: &str, hours: i64, terminal_id: Option<&str>) -> String {
     jsonwebtoken::encode(
         &jsonwebtoken::Header::default(),
         &claims,
-        &jsonwebtoken::EncodingKey::from_secret(secret.as_bytes()),
+        &jsonwebtoken::EncodingKey::from_secret(secret.as_bytes()).expect("encoding key"),
     )
     .expect("hand-encoding a test token")
 }

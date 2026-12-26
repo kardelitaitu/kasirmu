@@ -801,7 +801,7 @@ fn provision_device_inner(
         device_id: args.device_credential_id.clone(),
         mode: args.mode,
         home_region: crate::regional::DEFAULT_REGION.to_string(),
-        provisioned_at: String::new(),
+        provisioned_at: String::default(),
     })?;
 
     Ok(ProvisionDeviceResult {

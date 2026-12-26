@@ -452,7 +452,7 @@ fn insert_session_with_token(
 ///
 /// * the refusal is uniform in *cost*, not only in wording — an unknown or
 ///   deactivated account still runs one argon2id verification, against
-///   [`DUMMY_PIN_HASH`], so the door cannot be timed to enumerate usernames;
+///   `DUMMY_PIN_HASH`, so the door cannot be timed to enumerate usernames;
 /// * the device id that rate limiting and the audit row use is the server's own
 ///   answer ([`crate::health::get_device_id`] or an id already registered to
 ///   this account), never a string the caller chose. A presented id the account
@@ -651,7 +651,7 @@ async fn staff_login_with(
         ctx.debug_upgrade,
     );
 
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     // Mint the short-lived picker ticket bound to this authenticated
     // user. It is only valid for the pre-session workspace picker;
@@ -1359,7 +1359,8 @@ async fn refresh_subscription_in_pre_expiry_window<T, F>(
         // `crates/kasirmu-core/src/subscription.rs:340-347`, "the guard would then compare the OS clock
         // against itself and pass"), and every core caller fails CLOSED on that
         // error — `is_within_grace_period_for_connection` -> `false`,
-        // `effective_tier_for_connection` -> `Free` (`crates/kasirmu-core/src/subscription.rs:424`, `:715`).
+        // `effective_tier_for_connection` -> `Free` (`crates/kasirmu-core/src/subscription.rs:941`;
+        // grace at `:650`).
         // The `.unwrap_or_else(|_| Utc::now())` here undid that at the outermost
         // caller, where a tenant with a rolled-back OS clock would never enter the
         // window and the re-auth verdict would never reach the device.

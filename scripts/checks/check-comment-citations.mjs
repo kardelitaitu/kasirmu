@@ -524,7 +524,11 @@ function selfTest() {
 // `tauri-2.11.3/src/ipc/command.rs:100` citations now carry a
 // `comment-citation: allow:` pragma (the vendored Tauri macro's source is resolved
 // through the cargo registry, not this tree), so they left the unresolvable set.
-const UNRESOLVED_BASELINE = 115;
+// Lowered 115 -> 113 on 2026-12-26: check-opener-scope.mjs header citations to
+// vendored tauri-plugin-opener / tauri-utils sources and the matching check.sh
+// opener comment now carry comment-citation: allow pragmas, and its self-test
+// fixture labels no longer spell a path:line, so eight rows left the set.
+const UNRESOLVED_BASELINE = 113;
 
 /**
  * The ratchet verdict for one census. `code` is what the gate should exit with

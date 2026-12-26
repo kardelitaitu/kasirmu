@@ -102,7 +102,7 @@ fn resolve_scope_isolates_store_databases() {
             "CREATE TABLE scope_probe (value TEXT NOT NULL); INSERT INTO scope_probe VALUES ('A');",
         )
         .unwrap();
-    drop(conn_a);
+    drop(conn_a); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     let (_, store_b) = state.resolve_scope("token-b").unwrap();
     let conn_b = store_b.lock().unwrap();
@@ -265,7 +265,7 @@ async fn plugin_change_is_refused_and_live_set_survives() {
     )
     .unwrap();
     let extra = tmp.path().join("evil-plugin");
-    std::fs::create_dir(&extra).unwrap();
+    std::fs::create_dir_all(&extra).unwrap();
     std::fs::write(
         extra.join("plugin.toml"),
         r#"[plugin]
@@ -301,7 +301,7 @@ required_permissions = ["cart:read"]
         observed > 0,
         "the watcher must observe the change and record a refusal"
     );
-    drop(watcher);
+    drop(watcher); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     // Non-vacuity: the on-disk set really did change, so a hot-swap would have
     // been observable. Without this the assertions below would also pass if the

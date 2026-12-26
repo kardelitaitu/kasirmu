@@ -380,7 +380,7 @@ fn backfill_legacy_provisioning(
         device_id: None,
         mode: ProvisioningMode::Local,
         home_region: kasirmu_core::regional::DEFAULT_REGION.to_string(),
-        provisioned_at: String::new(),
+        provisioned_at: String::default(),
     })?;
 
     if created {
@@ -485,7 +485,7 @@ pub async fn seed_default_roles_scoped(
         .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
     let store = Store::new(&db);
     let count = store.seed_default_roles()?;
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     tracing::info!(count, "default roles seeded (scoped)");
     Ok(count)
 }

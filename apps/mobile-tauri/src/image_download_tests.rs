@@ -218,7 +218,7 @@ async fn run_cycle_downloads_missing_images_from_dead_server() {
     mgr.run_cycle(&db, &tmp).await;
     // No file downloaded (server unreachable).
     let img_dir = tmp.join("images");
-    let count = std::fs::read_dir(&img_dir).map(|d| d.count()).unwrap_or(0);
+    let count = std::fs::read_dir(&img_dir).map_or(0, |d| d.count());
     assert_eq!(count, 0, "no files should be downloaded from a dead server");
     let _ = std::fs::remove_dir_all(&tmp);
 }
@@ -716,7 +716,7 @@ fn pull_knobs_are_bounded_and_inverted_jitter_does_not_panic() {
     assert_eq!(parse_bounded_knob(None, 40, 1, 1024), 40);
     assert_eq!(parse_bounded_knob(Some("forty"), 40, 1, 1024), 40);
     // A misconfigured MIN > MAX pair must not panic the scheduler task
-    // (gen_range on an empty range panics); the pair is swapped.
+    // (random_range on an empty range panics); the pair is swapped.
     let d = rand_jitter(300, 60);
     assert!((60..=300).contains(&d.as_secs()), "got {d:?}");
 }

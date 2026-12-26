@@ -8,6 +8,7 @@ import { useOrientation } from '@/hooks/useOrientation';
  * Create a mock screen.orientation object that duck-types the
  * ScreenOrientation API accessed via bracket notation in the hook.
  */
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function createMockOrientation() {
   let _angle = 0;
   let _resolveLock: (() => void) | null = null;
@@ -42,7 +43,28 @@ let mockOrientation: MockOrientation;
 // Track event listeners added to window
 let windowListeners: Map<string, Set<EventListener>>;
 
+const originalMatchMedia = window.matchMedia;
+
 beforeEach(() => {
+  // jsdom >= 31 implements matchMedia against its own default viewport and
+  // ignores the innerWidth/innerHeight a test simulates, so answer the
+  // orientation queries from the simulated viewport (the shape test-setup
+  // stubs when matchMedia is absent entirely).
+  window.matchMedia = ((query: string) => ({
+    matches:
+      query === '(orientation: landscape)'
+        ? window.innerWidth > window.innerHeight
+        : query === '(orientation: portrait)'
+          ? window.innerHeight >= window.innerWidth
+          : false,
+    media: query,
+    onchange: null,
+    addEventListener: () => undefined,
+    removeEventListener: () => undefined,
+    addListener: () => undefined,
+    removeListener: () => undefined,
+    dispatchEvent: () => true,
+  })) as typeof window.matchMedia;
   mockOrientation = createMockOrientation();
   windowListeners = new Map();
 
@@ -77,6 +99,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  window.matchMedia = originalMatchMedia;
   vi.restoreAllMocks();
   windowListeners.clear();
 });

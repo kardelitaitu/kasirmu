@@ -660,7 +660,7 @@ fn row_already_present(
     row: &[(usize, usize)],
     constraint: &[String],
 ) -> Result<bool, PlatformError> {
-    let mut predicate = String::new();
+    let mut predicate = String::default();
     let mut binds: Vec<Value> = Vec::new();
     for (index, column) in constraint.iter().enumerate() {
         let Some(position) = seed
@@ -709,7 +709,7 @@ fn unique_constraints(conn: &Connection, table: &str) -> Result<Vec<Vec<String>>
     let names: Vec<String> = indexes
         .query_map(params![table], |row| row.get(0))?
         .collect::<Result<_, _>>()?;
-    drop(indexes);
+    drop(indexes); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     for name in names {
         let mut info = conn.prepare("SELECT name FROM pragma_index_info(?1)")?;

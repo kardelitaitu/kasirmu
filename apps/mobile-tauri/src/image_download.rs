@@ -78,12 +78,12 @@ fn default_budget_bytes() -> u64 {
 /// Generate a uniform random delay in [min, max] seconds.
 #[allow(dead_code)]
 pub(crate) fn rand_jitter(min: u64, max: u64) -> std::time::Duration {
-    use rand::Rng;
+    use rand::RngExt;
     // A misconfigured MIN > MAX pair must not panic the scheduler
-    // task (gen_range on an empty range panics); swap, as image-push
+    // task (random_range on an empty range panics); swap, as image-push
     // does.
     let (lo, hi) = if min <= max { (min, max) } else { (max, min) };
-    let secs = rand::thread_rng().gen_range(lo..=hi);
+    let secs: u64 = rand::rng().random_range(lo..=hi);
     std::time::Duration::from_secs(secs)
 }
 
@@ -341,6 +341,21 @@ impl LruTracker {
     }
 }
 
+/// Hashes already present on disk as non-empty `.webp` files.
+///
+/// O-M33: scan the images directory once with read_dir into a HashSet and
+/// diff in memory, rather than issuing N sequential try_exists stat
+/// syscalls. A zero-byte file is not a cached image: an earlier failed
+/// download could leave one behind (the body read used to be
+/// `unwrap_or_default`), and counting it as present would make the cache
+
+/// Referenced hashes missing from disk, primary-first: stable sort by slot
+
+/// Fetch one image by hash. A failed or empty body read is NOT a
+/// successful image: `unwrap_or_default` turned a mid-body disconnect into
+/// an empty byte slice, which was then written as a 0-byte `.webp` — and
+/// because the missing set is "referenced minus files present on disk",
+
 // ── Download manager ───────────────────────────────────────────────────
 
 /// The tablet download manager.
@@ -450,7 +465,7 @@ impl ImageDownloadManager {
         db: &tokio::sync::Mutex<rusqlite::Connection>,
         cache_dir: &std::path::Path,
     ) {
-        let Some(client) = self.client.clone() else {
+        let Some(_client) = self.client.clone() else {
             tracing::warn!("image download: no timed HTTP client; skipping cycle (fail-closed)");
             return;
         };
@@ -552,9 +567,29 @@ impl ImageDownloadManager {
         // atomically and updates the LRU (self-healing on failure — the
         // missing set is recomputed every cycle).
         let base_url = config.server_url.trim_end_matches('/').to_owned();
+        self.download_missing(&missing, &base_url, &token, cache_dir)
+            .await;
+
+        // Phase 3: no persistence needed (missing set recomputed per cycle).
+    }
+
+    /// Download up to `cycle_cap()` missing images, `max_in_flight()` at a
+    /// time. Each task fetches one hash and returns its bytes; the caller
+    /// writes the file atomically and updates the LRU (self-healing on
+    /// failure — the missing set is recomputed every cycle).
+    async fn download_missing(
+        &mut self,
+        missing: &[(String, i32)],
+        base_url: &str,
+        token: &str,
+        cache_dir: &std::path::Path,
+    ) {
+        // Fail-closed: no timed client, no downloads (see build_image_client).
+        let Some(client) = self.client.clone() else {
+            return;
+        };
         let mut tasks = tokio::task::JoinSet::new();
         let mut downloaded = 0usize;
-
         let mut iter = missing.iter().take(cycle_cap()).peekable();
         while iter.peek().is_some() || !tasks.is_empty() {
             while tasks.len() < max_in_flight() {
@@ -562,7 +597,7 @@ impl ImageDownloadManager {
                     Some((hash, _slot)) => {
                         let url = format!("{base_url}/api/v1/images/{hash}");
                         let client = client.clone();
-                        let bearer = token.clone();
+                        let bearer = token.to_owned();
                         let h = hash.clone();
                         tasks.spawn(async move {
                             let resp = client.get(&url).bearer_auth(&bearer).send().await;
@@ -633,11 +668,10 @@ impl ImageDownloadManager {
                 }
             }
         }
-
         let _ = downloaded;
-
-        // Phase 3: no persistence needed (missing set recomputed per cycle).
     }
+
+    /// Write one downloaded image atomically (temp + rename) and touch the
 
     /// Seed the LRU from the on-disk cache (mtime-order = age estimate).
     fn seed_lru(&mut self, cache_dir: &std::path::Path) {

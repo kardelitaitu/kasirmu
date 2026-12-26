@@ -16,7 +16,7 @@ use std::collections::HashSet;
 use std::sync::{Arc, RwLock};
 
 use base64::Engine;
-use rsa::RsaPublicKey;
+use rsa::PublicKey;
 use rsa::pkcs1v15::VerifyingKey;
 
 use rsa::signature::Verifier;
@@ -244,7 +244,7 @@ pub fn verify_license_signature_with_pem(
 
     use rsa::pkcs8::DecodePublicKey;
 
-    let public_key = RsaPublicKey::from_public_key_pem(public_key_pem).map_err(|e| {
+    let public_key = PublicKey::from_public_key_pem(public_key_pem).map_err(|e| {
         LicenseError::InvalidSubscriptionSignature(format!("failed to load public key: {e}"))
     })?;
     VerifyingKey::<Sha256>::new(public_key)
@@ -268,7 +268,7 @@ fn get_embedded_verifying_key() -> Result<&'static VerifyingKey<Sha256>, License
         std::sync::OnceLock::new();
     let res = KEY.get_or_init(|| {
         use rsa::pkcs8::DecodePublicKey;
-        RsaPublicKey::from_public_key_pem(LICENSE_PUBLIC_KEY_PEM)
+        PublicKey::from_public_key_pem(LICENSE_PUBLIC_KEY_PEM)
             .map(VerifyingKey::<Sha256>::new)
             .map_err(|e| format!("failed to load embedded public key: {e}"))
     });
@@ -280,11 +280,11 @@ fn get_embedded_verifying_key() -> Result<&'static VerifyingKey<Sha256>, License
 
 /// Load the RSA-2048 public key from the embedded PEM, cached via `OnceLock` (O-M09).
 #[allow(dead_code)]
-pub fn load_public_key() -> Result<RsaPublicKey, LicenseError> {
-    static KEY: std::sync::OnceLock<Result<RsaPublicKey, String>> = std::sync::OnceLock::new();
+pub fn load_public_key() -> Result<PublicKey, LicenseError> {
+    static KEY: std::sync::OnceLock<Result<PublicKey, String>> = std::sync::OnceLock::new();
     let res = KEY.get_or_init(|| {
         use rsa::pkcs8::DecodePublicKey;
-        RsaPublicKey::from_public_key_pem(LICENSE_PUBLIC_KEY_PEM)
+        PublicKey::from_public_key_pem(LICENSE_PUBLIC_KEY_PEM)
             .map_err(|e| format!("failed to load embedded public key: {e}"))
     });
     match res {
@@ -333,7 +333,7 @@ pub fn verify_crl_signature_with_pem(
     } else {
         use rsa::pkcs8::DecodePublicKey;
 
-        let public_key = RsaPublicKey::from_public_key_pem(public_key_pem).map_err(|e| {
+        let public_key = PublicKey::from_public_key_pem(public_key_pem).map_err(|e| {
             LicenseError::InvalidSubscriptionSignature(format!("failed to load public key: {e}"))
         })?;
         let verifying_key = VerifyingKey::<Sha256>::new(public_key);

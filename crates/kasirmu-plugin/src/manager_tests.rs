@@ -22,7 +22,7 @@ fn create_plugin_dir(
 ) -> (tempfile::TempDir, PathBuf) {
     let dir = kasirmu_test_support::tempdir();
     let plugin_dir = dir.path().join(name);
-    std::fs::create_dir(&plugin_dir).unwrap();
+    std::fs::create_dir_all(&plugin_dir).unwrap();
 
     let perms_list = perms
         .iter()
@@ -211,7 +211,7 @@ fn dev_mode_env_parsing_fails_closed() {
 #[test]
 fn empty_signing_key_env_is_not_configured() {
     assert_eq!(signing_key_from_env(None), None);
-    assert_eq!(signing_key_from_env(Some(String::new())), None);
+    assert_eq!(signing_key_from_env(Some(String::default())), None);
     assert_eq!(signing_key_from_env(Some("  \n".into())), None);
     assert_eq!(
         signing_key_from_env(Some("-----BEGIN PUBLIC KEY-----".into())).as_deref(),
@@ -223,7 +223,7 @@ fn empty_signing_key_env_is_not_configured() {
 fn plugin_without_permissions_is_rejected() {
     let dir = kasirmu_test_support::tempdir();
     let plugin_dir = dir.path().join("no-perms");
-    std::fs::create_dir(&plugin_dir).unwrap();
+    std::fs::create_dir_all(&plugin_dir).unwrap();
     // No [permissions] section at all — should be rejected.
     std::fs::write(
         plugin_dir.join("plugin.toml"),
@@ -258,7 +258,7 @@ fn multiple_plugins_with_valid_permissions_all_load() {
     let dir = kasirmu_test_support::tempdir();
     for (i, name) in ["plug-a", "plug-b"].iter().enumerate() {
         let plugin_dir = dir.path().join(name);
-        std::fs::create_dir(&plugin_dir).unwrap();
+        std::fs::create_dir_all(&plugin_dir).unwrap();
         std::fs::write(
             plugin_dir.join("plugin.toml"),
             format!(
@@ -289,7 +289,7 @@ required_permissions = ["cart:read"]
 fn plugin_with_unknown_permission_is_rejected() {
     let dir = kasirmu_test_support::tempdir();
     let plugin_dir = dir.path().join("unknown-perm");
-    std::fs::create_dir(&plugin_dir).unwrap();
+    std::fs::create_dir_all(&plugin_dir).unwrap();
     std::fs::write(
         plugin_dir.join("plugin.toml"),
         r#"[plugin]
@@ -317,7 +317,7 @@ required_permissions = ["cart:read", "super:admin"]
 fn plugin_with_all_permission_types_is_accepted() {
     let dir = kasirmu_test_support::tempdir();
     let plugin_dir = dir.path().join("all-perms");
-    std::fs::create_dir(&plugin_dir).unwrap();
+    std::fs::create_dir_all(&plugin_dir).unwrap();
     std::fs::write(
         plugin_dir.join("plugin.toml"),
         r#"[plugin]
@@ -1428,7 +1428,7 @@ fn sale_table_mutation_does_not_cross_plugins() {
         ),
     ] {
         let plugin_dir = dir.path().join(name);
-        std::fs::create_dir(&plugin_dir).unwrap();
+        std::fs::create_dir_all(&plugin_dir).unwrap();
         std::fs::write(
             plugin_dir.join("plugin.toml"),
             format!(
@@ -1543,7 +1543,7 @@ fn oz_on_off_and_fire_bridge_event_are_owner_scoped() {
     let dir = kasirmu_test_support::tempdir();
     for (name, percent) in [("bridge-a", 5), ("bridge-b", 7)] {
         let plugin_dir = dir.path().join(name);
-        std::fs::create_dir(&plugin_dir).unwrap();
+        std::fs::create_dir_all(&plugin_dir).unwrap();
         std::fs::write(
             plugin_dir.join("plugin.toml"),
             format!(
@@ -1700,7 +1700,7 @@ fn script_swapped_after_signature_verification_does_not_execute() {
     let plugin_dir = root.join("toctou-plugin");
 
     // Sign the benign script exactly as the signing tool does.
-    let mut rng = rand::thread_rng();
+    let mut rng = rand::rng();
     let private = rsa::RsaPrivateKey::new(&mut rng, 2048).expect("keygen");
     let pem = rsa::RsaPublicKey::from(&private)
         .to_public_key_pem(LineEnding::LF)

@@ -22,7 +22,7 @@ use serde::{Deserialize, Serialize};
 #[cfg(test)]
 pub(crate) use base64::Engine;
 #[cfg(test)]
-pub(crate) use rsa::RsaPublicKey;
+pub(crate) use rsa::PublicKey;
 #[cfg(test)]
 pub(crate) use rsa::pkcs1v15::VerifyingKey;
 #[cfg(test)]

@@ -119,7 +119,7 @@ impl Store<'_> {
         // substitute the literal `"default"` as a workspace-instance id and resolve through
         // `resolve_primary_location`, which is a different question: that resolver is keyed
         // by workspace instance, and nothing is ever registered under that id.
-        // `provision_device` (provisioning.rs:394) creates workspaces with `new_id()`
+        // `provision_device` (provisioning.rs:418) creates workspaces with `new_id()`
         // (fresh UUIDs) and `seed_provisioned_baseline` names them `default-store-pos` and
         // friends — neither produces a bare `default`. Measured 2026-10-01: 37 tests across
         // `db::sales::tests`, `payment_failure_integration` and
@@ -998,7 +998,7 @@ impl Store<'_> {
                     currency: sale.currency,
                 },
                 due_date: None,
-                note: String::new(),
+                note: String::default(),
             };
             self.create_receivable_in_tx(&receivable)?;
         }

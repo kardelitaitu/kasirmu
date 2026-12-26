@@ -376,7 +376,7 @@ fn customer_dto_debug() {
         name: "Alice".into(),
         email: Some("alice@test.com".into()),
         phone: None,
-        notes: String::new(),
+        notes: String::default(),
         created_at: "2025-01-01".into(),
         updated_at: "2025-01-01".into(),
     };

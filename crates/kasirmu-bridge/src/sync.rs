@@ -433,7 +433,7 @@ pub async fn get_sync_settings_scoped(
     let server_url = Settings::get_sync_server_url(&db)?.filter(|s| !s.is_empty());
     let api_key = Settings::get_sync_api_key(&db)?.filter(|k| !k.is_empty());
     let enabled = Settings::is_sync_enabled(&db)?;
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     let resolved = kasirmu_core::attestation::resolved_origin();
     Ok(SyncSettingsDto {
         server_url,
@@ -451,7 +451,7 @@ pub async fn update_sync_settings(
 ) -> Result<(), BridgeError> {
     let db = ctx.lock_global().await;
     update_sync_settings_data(&db, &args)?;
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     Ok(())
 }
 
@@ -473,7 +473,7 @@ pub async fn update_sync_settings_scoped(
         .lock()
         .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
     update_sync_settings_data(&db, &args)?;
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     Ok(())
 }
 
@@ -512,7 +512,7 @@ pub async fn update_pg_sync_settings_scoped(
         .lock()
         .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
     update_pg_sync_settings_data(&db, &args)?;
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     Ok(())
 }
 
@@ -596,10 +596,7 @@ pub async fn test_sync_connection(
         // the same answer: `/health` is public, so reachability alone would
         // draw a green pill over a refused credential.
         let api_key = Settings::get_sync_api_key(&db)?;
-        let allow_local_fallback = saved
-            .as_deref()
-            .map(|value| value.trim().is_empty())
-            .unwrap_or(true);
+        let allow_local_fallback = saved.as_deref().is_none_or(|value| value.trim().is_empty());
         (saved, api_key, allow_local_fallback)
     }; // db lock dropped here
     let resolved = resolve_sync_probe_url(None, saved, allow_local_fallback);
@@ -637,10 +634,7 @@ pub async fn test_sync_connection_scoped(
         // See `test_sync_connection`: the credential verdict rides the same
         // probe so a refused key cannot render green.
         let api_key = Settings::get_sync_api_key(&db)?;
-        let allow_local_fallback = saved
-            .as_deref()
-            .map(|value| value.trim().is_empty())
-            .unwrap_or(true);
+        let allow_local_fallback = saved.as_deref().is_none_or(|value| value.trim().is_empty());
         (saved, api_key, allow_local_fallback)
     }; // conn + db dropped here
     let resolved = resolve_sync_probe_url(None, saved, allow_local_fallback);

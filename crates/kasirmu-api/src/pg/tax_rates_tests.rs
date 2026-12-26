@@ -13,6 +13,10 @@ use super::*;
 
 use kasirmu_core::db::tax::MAX_TAX_RATE_BPS;
 
+/// Env var names as consts: DeepSource RS-W1015 flags string literals
+/// passed directly to `env` functions.
+const OZ_TEST_PG_URL_ENV: &str = "OZ_TEST_PG_URL";
+
 /// A rate core would refuse must not be storable through the hub either.
 ///
 /// Before the bound existed this validator only rejected a negative rate, so
@@ -97,13 +101,7 @@ fn validate_tax_rate_write_accepts_each_tier_and_window() {
 
 #[test]
 fn validate_tax_rate_write_refuses_ambiguous_or_malformed_input() {
-    let cases: [(
-        Option<&str>,
-        Option<&str>,
-        Option<&str>,
-        Option<&str>,
-        Option<&str>,
-    ); 8] = [
+    let cases = [
         // Both scope arms: a rate prices one tier, never two.
         (Some("ent-1"), Some("loc-1"), None, None, None),
         // Blank scope ids are not the tenant-global tier.
@@ -166,7 +164,7 @@ fn unknown_scope_target_names_the_request_field() {
 async fn throwaway_or_skip(
     prefix: &str,
 ) -> Option<(deadpool_postgres::Pool, String, deadpool_postgres::Pool)> {
-    let url = std::env::var("OZ_TEST_PG_URL")
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@127.0.0.1:15432/postgres".into());
     let pool = crate::pg::tests::throwaway_test_pool(&url, prefix).await;
     if pool.is_none() {
@@ -373,7 +371,7 @@ async fn pg_create_tax_rate_scoped_tiers_defaults_and_refusals() {
         .unwrap()
         .get(0);
     assert_eq!(before, after, "refused scoped creates write no row");
-    drop(pool);
+    drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     crate::pg::tests::drop_throwaway_db(&admin_pool, &db_name).await;
 }
 
@@ -571,6 +569,6 @@ async fn pg_update_tax_rate_scoped_rewrites_moves_tiers_and_refuses() {
         .unwrap()
         .get(0);
     assert_eq!(name, "Moved VAT", "refused updates leave the row unchanged");
-    drop(pool);
+    drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     crate::pg::tests::drop_throwaway_db(&admin_pool, &db_name).await;
 }
