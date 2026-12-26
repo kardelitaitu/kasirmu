@@ -5495,3 +5495,36 @@ Seven statements stay dark, in three families:
 ### Verification
 
 21/21 cases green; union with the six editor suites green. UI typecheck at the standing 26 production errors; ESLint exit 0. Nothing pushed.
+## Round 92 — the KDS zone-chip and filter-popover keyboard trio
+
+| Metric | Before | After |
+| --- | --- | --- |
+| statements | 61/77 = 79.22% | 77/77 = 100% |
+| functions | 9/11 = 81.82% | 11/11 = 100% |
+| branches | 40/60 = 66.67% | 60/60 = 100% |
+| cases | 17 | 29 |
+
+ui/src/features/kds/useKdsFilterNav.ts is the real hook behind the KDS zone chips (ARIA tabs, roving tabindex) and the filter popover. Its suite already existed and was written deliberately against the REAL hook — its own header explains that three earlier suites retyped the index arithmetic and could not fail when the handler changed. What it had not done was walk every arm.
+
+### What was dark
+
+- Home and End on the listbox (:127-131): the arrows and Escape were covered, the two jumps were not.
+- The filter BUTTON handler (:140-149) in full. The popover opens from a click in every case, so the keyboard entry point — which opens the panel and then, on the NEXT tick, focuses an end of the option list — had never executed. Its deferred body has its own three guards (panel still bound, at least one option, pick first or last).
+- The unbound-panel guard (:113).
+
+### What the new cases pin
+
+Listbox Home/End move focus to the first and last option and preventDefault; an unbound panel ref does nothing and does not prevent; a non-handled key inside the panel moves nothing. The button: ArrowDown opens and focuses the FIRST option on the next tick, ArrowUp opens and focuses the LAST, any other key is ignored entirely, an unbound panel at tick time is survived, and a panel with no options still OPENS — it just focuses nothing. That last one matters: the popover must open even while its option list is empty, or a keyboard user could reach a popover they cannot close.
+
+Then the focus-outside arms: ArrowRight with nothing focused lands on "All", ArrowLeft lands on the last chip, two chips with an empty zone list fall back to '' rather than selecting undefined, and ArrowDown/ArrowUp from outside the list focus the first/last option. A non-Escape document key while the popover is open must not close it.
+
+### Two harness facts that each cost a measurement
+
+1. jsdom's body is not focusable, so 'document.body.focus()' leaves activeElement where it was. The "nothing focused" arm stayed dead until the case blurred the focused element explicitly — the coverage report is what caught it, not the assertion.
+2. The dismiss effect attaches only while 'showFilter' is true, so its Escape check has a FALSE arm that needs a non-Escape key dispatched while open; without it the effect's guard reads as half-covered.
+
+Reaching 100% on all three metrics here was not the goal in itself — the goal was that every keyboard exit a cashier can take (arrow, Home, End, Escape, and opening the list without touching the mouse) now has a case that fails if it breaks.
+
+### Verification
+
+29/29 cases green, all three metrics at 100% on the hook. UI typecheck at the standing 26 production errors; ESLint exit 0. Nothing pushed.
