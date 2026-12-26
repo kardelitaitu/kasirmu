@@ -1879,3 +1879,77 @@ than "covered" by a test that would have to call the prop directly and prove not
 - `:1939` — Close Shift from the drawer (needs an open shift at mount).
 - `:2440-:2493` — the five dead `onClose` arrows; `:2456` (held-cart delete) is covered.
 
+
+## Round 34 — the scale, the scan door, and a dead customer read
+
+Target: `ui/src/features/retail/RetailPosScreen.tsx` (1203 statements), measured with its six
+mounting suites. Baseline **991/1203 = 82.38% lines**, functions 204/268, branches 475/658.
+
+### A mock gap was hiding a whole money path
+
+`createHardwareApiMock` (`ui/src/__tests__/test-utils/mocks/api.ts`) did not define
+`readScaleWeightScoped` at all. `ScaleIndicator` polls that name on mount and catches the
+failure, so every retail mount sat in the indicator's error branch: no weigh button was ever
+rendered in any suite, and `handleWeighAdd` — the only add path that turns a live weight into a
+line quantity — had **zero** executions. The factory defines it now (`Promise.resolve(null)`, the
+honest answer when no scale is registered), which is what makes the four scale cases possible.
+
+Cases (all in `ui/src/__tests__/retailPosQuickReturnFlows.test.tsx`):
+
+1. **weighed add** — a stable 50 g reading, target the first product, click `Weigh & Add`: the
+   success toast carries the weight and the name, and the action row leaves with
+   `setWeighTarget(null)`.
+2. **stock cap** — a stable 1200 g reading against `stock_qty` 100 refuses with
+   `Insufficient stock for …` and **keeps** the target, so the operator can re-weigh.
+3. **unstable reading** — 50 g not stable: the indicator paints `.scale-indicator--unstable` and
+   offers no add action at all.
+4. **clear** — the `×` button drops the target without adding anything.
+
+### The scan door had never been opened
+
+`handleBarcode` (`RetailPosScreen.tsx:1021-1035`) is the scanner's only entry into the cart. The
+shared barcode mock captures `onProductFound`, but every retail case arranged its cart by
+clicking a tile, so the entire handler — the in-page hit, the bridge lookup, the miss that clears
+the scanner's buffer — was unexecuted. Three cases now drive `mockedBarcode.triggerScan(...)`:
+a barcode the loaded page already holds (asserts the bridge is **not** consulted), a barcode it
+does not hold (asserts `lookupByBarcodeScoped` is asked with the token and the code, then the
+`No product or bundle matches this barcode` toast, cart untouched), and a bridge hit for a
+product outside the page (line lands in the cart).
+
+`handleEditModifiers` (`:1441-1460`) had the same shape: its two refusals — a product with no
+modifier groups, and a product that cannot be re-read — are now driven through the cart's
+modifier button.
+
+### A customer read failure
+
+F7 opens the customer overlay and the effect behind it lowers its spinner in a `.finally` while
+the `catch` raises `Failed to load customers`. With only the happy answer arranged, a cashier on a
+dead bridge got a spinner that never stopped. The case rejects `listCustomersScoped` once, asserts
+the toast, and pins that the overlay stays mounted and usable.
+
+### Measured
+
+| Step | Statements | Lines | Functions | Branches |
+|---|---|---|---|---|
+| baseline | 991/1203 | 82.38% | 204/268 | 475/658 |
+| after the scale | 1008/1203 | 83.79% | 208/268 | 480/658 |
+| after the scan/modifier door | 1020/1203 | 84.79% | 208/268 | 487/658 |
+| after the customer read | 1023/1203 | 85.04% | 209/268 | 488/658 |
+
+Six suites: **168 passed**, then 37/37 in the quick-return file alone. UI typecheck clean for the
+touched files, eslint exit 0.
+
+### Commits
+
+- `71bca7310` — `test(retail): drive the scale weigh-and-add and its stock cap` (suite + the
+  hardware-factory entry).
+- `ae322478a` — `test(retail): drive the scan door, the modifier refusals and a dead customer read`.
+
+### Ceilings still open here
+
+`:1484-1496` (`ensureCart`) and `:1501-1530` (`handleOverrideConfirm`) need the price-override
+dialog's PIN flow, and its success arm awaits `overrideLinePriceScoped`, which
+`createSalesApiMock` does not define (it is a recorded `KNOWN_GAPS` entry on both lists).
+`:1042-1045` is the localStorage tender-preset parse — reachable but only observable through the
+payment rail. `:2109-2112` is the payment modal's `onComplete`. `:2397-2493` is the RetailModals
+prop bag, where five `onClose` props have **zero** readers (recorded in round 33).

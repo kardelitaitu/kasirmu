@@ -16451,7 +16451,7 @@
    "path": "docs/records/campaigns/testing-coverage-campaign-2026-12-26.md",
    "class": "records",
    "title": "Testing lane — the coverage campaign of 2026-12-25/26",
-   "lines": 1882,
+   "lines": 1956,
    "headings": [
     "Testing lane — the coverage campaign of 2026-12-25/26",
     "2026-12-26 — Testing lane: grader defects, four red pins, UI ratchet, seven floors, and a red HEAD repaired",
@@ -16476,9 +16476,10 @@
     "Round 29 — 2026-12-26 — RestaurantReceiptsScreen 90.7% → 99.4%, and the overlay that never ran",
     "Round 31 — the committed split, the replaced tab, and a failed check print",
     "Round 32 — the drawer refusal, a restored tab's location, a refused delete, presets",
-    "Round 33 — the retail drawer, the document Escape ladder, and dead modal props"
+    "Round 33 — the retail drawer, the document Escape ladder, and dead modal props",
+    "Round 34 — the scale, the scan door, and a dead customer read"
    ],
-   "keywords": "bindings both button cabang functions lanjutkan lines lokasi open outlet pembayaran read refund resume retur specta src suite v8"
+   "keywords": "bindings both button cabang functions lanjutkan lines lokasi open outlet pelanggan pembayaran refund resume retur row specta src suite v8"
   },
   {
    "path": "docs/records/findings/2026-10-23-guide-pairing-one-sided.md",
