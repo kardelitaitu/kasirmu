@@ -340,12 +340,6 @@ export interface CartPanelProps {
   handleSendToKitchen?: (() => Promise<void> | void) | undefined; // skipcq: JS-T1001 -- exactOptionalPropertyTypes: callers pass explicit undefined
 }
 
-const cartResizeHandleClassName = (cartExiting: boolean, cartEntering: boolean): string =>
-  `pos-resize-handle${cartExiting ? ' pos-resize-handle--exiting' : ''}${cartEntering ? ' pos-resize-handle--entering' : ''}`;
-
-const cartPanelClassName = (cartExiting: boolean, cartEntering: boolean): string =>
-  `pos-cart-panel${cartExiting ? ' pos-cart-panel--exiting' : ''}${cartEntering ? ' pos-cart-panel--entering' : ''}`;
-
 interface CartDeductionBadgeProps {
   deductionLocationName: CartPanelProps['deductionLocationName'];
   sidebarOwnsTerminalActions: boolean;
@@ -804,13 +798,19 @@ const CartTableSelectButton = (props: CartTablePillProps & { hasTable: boolean }
   );
 };
 
+const cartTableAreaVisible = (
+  showTableNumberSetting: boolean,
+  activeWorkspace: CartPanelProps['activeWorkspace'],
+): boolean => showTableNumberSetting || activeWorkspace === 'restaurant-pos';
+
 /* Table Pill: icon button (opens table map) + table input (DINE-IN only). */
 const CartTablePill = (props: CartTablePillProps) => {
   const { l10n } = useLocalization();
-  const showTableArea = props.showTableNumberSetting || props.activeWorkspace === 'restaurant-pos';
-  if (!showTableArea || props.orderType !== 'dine_in') return null;
-  const hasTable = Boolean(props.tableNumber?.trim());
-  return (
+  const { orderType } = props;
+  const hasTable = orderType === 'dine_in' && Boolean(props.tableNumber?.trim());
+  if (!cartTableAreaVisible(props.showTableNumberSetting, props.activeWorkspace)) return null;
+  if (orderType === 'dine_in') {
+    return (
     <div
       className={`pos-cart-table-pill${hasTable ? ' pos-cart-table-pill--has-table' : ''}`}
       data-testid="pos-cart-table-pill"
@@ -826,7 +826,9 @@ const CartTablePill = (props: CartTablePillProps) => {
         placeholder={requiredLocalized(l10n, 'pos-cart-table-placeholder')}
       />
     </div>
-  );
+    );
+  }
+  return null;
 };
 
 interface CartGuestPillProps {
@@ -843,11 +845,9 @@ interface CartGuestPillProps {
    own label is what a screen reader announces. */
 const CartGuestPill = (props: CartGuestPillProps) => {
   const { l10n } = useLocalization();
-  const { setGuestCount } = props;
-  if (!setGuestCount || props.guestCountEnabled === false || props.orderType !== 'dine_in') {
-    return null;
-  }
-  return (
+  const { setGuestCount, guestCountEnabled, orderType } = props;
+  if (!setGuestCount) return null;
+  return guestCountEnabled !== false && orderType === 'dine_in' && (
     <div className="pos-cart-guest-pill">
       <span className="pos-cart-guest-icon" aria-hidden="true">
         <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -870,7 +870,7 @@ const CartGuestPill = (props: CartGuestPillProps) => {
         data-testid="pos-cart-guest-input"
       />
     </div>
-  );
+  ) || null;
 };
 
 interface CartCustomerFieldProps {
@@ -882,9 +882,8 @@ interface CartCustomerFieldProps {
 /* Customer Name (box only with placeholder name). */
 const CartCustomerField = (props: CartCustomerFieldProps) => {
   const { l10n } = useLocalization();
-  const { setCustomerName } = props;
-  if (!setCustomerName || props.customerNameEnabled === false) return null;
-  return (
+  const { setCustomerName, customerNameEnabled } = props;
+  return setCustomerName && customerNameEnabled !== false && (
     <div className="pos-cart-customer-field">
       <input
         id="pos-customer-name"
@@ -897,7 +896,7 @@ const CartCustomerField = (props: CartCustomerFieldProps) => {
         data-testid="pos-cart-customer-input"
       />
     </div>
-  );
+  ) || null;
 };
 
 interface CartOrderContextBarProps extends CartTablePillProps, CartGuestPillProps, CartCustomerFieldProps {
@@ -990,7 +989,6 @@ interface CartCourseFiringAreaProps {
   fireCourse: CartPanelProps['fireCourse'];
   fireAllCourses: CartPanelProps['fireAllCourses'];
 }
-
 /* Course firing. The section is gated HERE and the conditions are repeated
    inside <CourseSelectorBar>, which returns null on the same three. That is
    not duplication for its own sake: the bar is also rendered standalone
@@ -1021,7 +1019,6 @@ const CartCourseFiringArea = (props: CartCourseFiringAreaProps) => {
     </section>
   );
 };
-
 interface CartPanelLineProps {
   line: CartLine;
   activeWorkspace: CartPanelProps['activeWorkspace'];
@@ -1040,7 +1037,6 @@ interface CartPanelLineProps {
   courseMenuLine: LineId | null;
   setCourseMenuLine: Dispatch<SetStateAction<LineId | null>>;
 }
-
 /* A permission gate, not a role gate, when the host can answer: the backend
    checks `sales:override_price` (cart.rs:345) and a custom role may hold it
    without being "manager" — or lack it while being one. Absent means fall
@@ -1339,6 +1335,54 @@ const CartSplitBillModalSlot = (props: CartSplitBillModalSlotProps) => {
   );
 };
 
+interface CartResizeHandleProps {
+  cartExiting: boolean;
+  cartEntering: boolean;
+  isFullyHidden: boolean;
+  startResize: CartPanelProps['startResize'];
+}
+
+const CartResizeHandle = (props: CartResizeHandleProps) => (
+  <div
+    className={`pos-resize-handle${props.cartExiting ? ' pos-resize-handle--exiting' : ''}${props.cartEntering ? ' pos-resize-handle--entering' : ''}`}
+    onMouseDown={props.startResize}
+    onTouchStart={props.startResize}
+    onPointerDown={props.startResize}
+    aria-hidden="true"
+    style={props.isFullyHidden ? { display: 'none' } : undefined}
+  />
+);
+
+interface CartPanelAsideProps {
+  cartExiting: boolean;
+  cartEntering: boolean;
+  isFullyHidden: boolean;
+  cartPanelRef: CartPanelProps['cartPanelRef'];
+  cartWidth: CartPanelProps['cartWidth'];
+  handleCartPanelKeyDown: CartPanelProps['handleCartPanelKeyDown'];
+  cartSwipe: CartPanelProps['cartSwipe'];
+  children: React.ReactNode;
+}
+
+/* Right: Cart panel (resizable, keyboard-nav) */
+const CartPanelAside = (props: CartPanelAsideProps) => {
+  const { l10n } = useLocalization();
+  return (
+    <aside
+      className={`pos-cart-panel${props.cartExiting ? ' pos-cart-panel--exiting' : ''}${props.cartEntering ? ' pos-cart-panel--entering' : ''}`}
+      ref={props.cartPanelRef}
+      aria-label={l10n.getString('pos-cart-panel-aria')}
+      role="region"
+      style={{ width: props.cartWidth, '--cart-width': `${props.cartWidth}px`, ...(props.isFullyHidden ? { display: 'none' } : {}) } as React.CSSProperties}
+      tabIndex={-1}
+      onKeyDown={props.handleCartPanelKeyDown}
+      {...props.cartSwipe}
+    >
+      {props.children}
+    </aside>
+  );
+};
+
 // skipcq: JS-0067 -- ES module scope, not the global scope
 export function CartPanel({
   hidden,
@@ -1569,25 +1613,20 @@ export function CartPanel({
 
   return (
     <>
-      <div
-        className={cartResizeHandleClassName(cartExiting, cartEntering)}
-        onMouseDown={startResize}
-        onTouchStart={startResize}
-        onPointerDown={startResize}
-        aria-hidden="true"
-        style={isFullyHidden ? { display: 'none' } : undefined}
+      <CartResizeHandle
+        cartExiting={cartExiting}
+        cartEntering={cartEntering}
+        isFullyHidden={isFullyHidden}
+        startResize={startResize}
       />
-
-      {/* Right: Cart panel (resizable, keyboard-nav) */}
-      <aside
-        className={cartPanelClassName(cartExiting, cartEntering)}
-        ref={cartPanelRef}
-        aria-label={l10n.getString('pos-cart-panel-aria')}
-        role="region"
-        style={{ width: cartWidth, '--cart-width': `${cartWidth}px`, ...(isFullyHidden ? { display: 'none' } : {}) } as React.CSSProperties}
-        tabIndex={-1}
-        onKeyDown={handleCartPanelKeyDown}
-        {...cartSwipe}
+      <CartPanelAside
+        cartExiting={cartExiting}
+        cartEntering={cartEntering}
+        isFullyHidden={isFullyHidden}
+        cartPanelRef={cartPanelRef}
+        cartWidth={cartWidth}
+        handleCartPanelKeyDown={handleCartPanelKeyDown}
+        cartSwipe={cartSwipe}
       >
         <header className="pos-cart-header">
           <CartHeaderTitle
@@ -1791,7 +1830,7 @@ export function CartPanel({
           tableNumber={tableNumber}
           orderType={orderType}
         />
-      </aside>
+      </CartPanelAside>
     </>
   );
 }

@@ -465,7 +465,7 @@ export async function dismissRestaurantCartSheet(page: Page): Promise<void> {
  *
  * WHY THIS IS SHARED. The default is `false` (`restaurantSettingsModel.ts:60`) and both the
  * per-line course chip and the firing bar gate on `courseFiringEnabled !== false`
- * (`CartPanel.tsx:1008`, `:1060`). Three specs must seed it: `restaurant-cart-line-course`,
+ * (`CartPanel.tsx:1006`, `:1056`). Three specs must seed it: `restaurant-cart-line-course`,
  * `restaurant-course-firing` and `restaurant-settings-cards` (2026-10-14).
  *
  * `addInitScript` rather than `page.evaluate` is the mechanism, not a preference: the
