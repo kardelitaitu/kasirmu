@@ -6285,3 +6285,34 @@ Four cases were appended to ui/src/__tests__/MemoBanner.test.tsx:
 - UI typecheck at the standing 26 production errors - the round's only slip was a missing afterEach import in the appended describe, caught as the count moving 26 -> 27 and fixed before the commit.
 - ESLint exit 0.
 - Committed as 30649db01 (2 files, +345/-2; the indicator suite in create mode).
+
+## Round 111 - the completed KDS pane's load loop (2026-12-27)
+
+ui/src/features/kds/KdsCompletedView.tsx had EIGHT suites (bucketing, day offsets, duration format, order filter, pipeline, plus the 2-case render suite) and still measured 65/84 statements (77.4%), 12/18 functions, 33/55 branches across them. The round-109 board's 83.3% was a union with KdsScreen and ExpoScreen.
+
+| Metric | Before | After |
+| --- | --- | --- |
+| Statements | 65/84 (77.4%) | 84/84 (100%) |
+| Functions | 12/18 | 18/18 |
+| Branches | 33/55 | 54/55 |
+
+New suite: ui/src/__tests__/kdsCompletedViewFlows.test.tsx, 15 cases. The pane is mounted by KdsMainContent with a live token and never hidden, so every guard below had never been taken:
+
+- **No session**: the spinner stays and no scoped read is issued; the token landing later issues exactly one read with (token, 'served').
+- **Inactive pane**: nothing is read while active is false, and becoming visible reads once (the 'both panes stay mounted, refetch on show' contract).
+- **Stale success and stale failure**: two reads in flight (hide then re-show), the newer one resolves first; releasing the older success must not repaint, and rejecting the older read must not paint the error banner over a good board.
+- **Failure and retry**: the signed-out-shaped failure paints .kds-completed-error with role=alert and the localized copy, and Retry re-reads and renders.
+- **Order-type filters**: dine-in keeps tickets with a non-blank table number; takeaway keeps the table-less and the whitespace-only ones.
+- **Bucket collapse**: aria-expanded flips, the ticket cards disappear and come back, and the empty-bucket paragraph follows the same gate.
+- **Timestamp fallbacks**: served_at missing still files the ticket under the store's today via received_at (its duration correctly reads 0s); a ticket whose two stamps are both unparsable is dropped rather than crashed; the hours rung of fmtDuration (2h 5m) and a null store zone (UTC fallback) are both pinned.
+- **Row shapes**: a null display_number falls back to the order id in the reopen test id and to 0 in its aria number, a missing onReopen makes the button a no-op, and a table-less ticket renders no chip.
+
+### Ceiling
+
+Branch 201[1] is `bucketed.get(key) ?? []`: the map is pre-seeded with every BUCKETS key before the loop, so the nullish fallback cannot be taken. Recorded rather than faked.
+
+### Verification
+
+- 15/15 new cases; 17/17 with the sibling suite; 85/85 with KdsScreen and KdsBoardFiltered.
+- UI typecheck back at the standing 26 production errors after two fixes the count caught: an optional prop that exactOptionalPropertyTypes refuses to receive `undefined` (the element is now built conditionally) and a module binding reassigned during render, which the react-hooks lint rules reject - the setter is published from an effect instead.
+- ESLint exit 0. Committed as 00bff9052 (392 insertions, create mode).
