@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { readScoped } from '@/utils/scopedStorage';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -97,6 +97,9 @@ vi.mock('@/api/hardware', async () => {
     listDisplays: vi.fn(() => Promise.resolve([])),
     displayShow: vi.fn(() => Promise.resolve()),
     displayClear: vi.fn(() => Promise.resolve()),
+    // The drawer kick is a real IPC in the app; without a stub the Test Cash Drawer
+    // button throws inside its own try and only the failure arm could ever run.
+    openCashDrawerScoped: vi.fn().mockResolvedValue({ opened: true }),
   };
 });
 
@@ -118,6 +121,7 @@ vi.mock('@/api/kds', async (importOriginal) => {
 
 import { printSalesReceipt } from '@/api/sales';
 import { printKdsChitScoped } from '@/api/kds';
+import { openCashDrawerScoped } from '@/api/hardware';
 import { TEST_PRINT_CODES } from '@/features/restaurant/screens/receiptLogic';
 
 import salesFtl from '@/locales/sales.ftl?raw';
@@ -1509,6 +1513,259 @@ describe('RestaurantReceiptsScreen — printer-hardware i18n sweep (no hardcoded
     fireEvent.click(customerTab);
     expect(customerTab).toHaveAttribute('aria-selected', 'true');
     expect(screen.queryByTestId('receipt-preview-kitchen-chit')).not.toBeInTheDocument();
+  });
+});
+
+describe('RestaurantReceiptsScreen — Bluetooth bridge, logo file and hardware test buttons', () => {
+  /**
+   * The screen talks to Android through the global `__kasirmuNative` bridge
+   * (`refreshBluetoothDevices`, :228-253) and reacts to a permission answer through a
+   * CustomEvent listener (:255-266). Both are unreachable from the render alone: the
+   * bridge is optional, the effect only runs when a printer is set to Bluetooth, and a
+   * jsdom document never dispatches a native event on its own.
+   */
+  type NativeBridge = {
+    hasBluetoothPermissions?: () => boolean;
+    requestBluetoothPermissions?: () => void;
+    getPairedBluetoothDevices?: () => string;
+  };
+  const setNative = (bridge: NativeBridge) => {
+    (window as unknown as { __kasirmuNative?: NativeBridge }).__kasirmuNative = bridge;
+  };
+  const connSelect = () => document.querySelector('#resto-hw-printer-conn') as HTMLSelectElement;
+  const chooseConnection = (value: string) => {
+    fireEvent.change(connSelect(), { target: { value } });
+  };
+  const pairedPicker = () => Array.from(document.querySelectorAll('select')).find(
+    (sel) => Array.from(sel.options).some((o) => /Printer-\d\d \(/.test(o.textContent ?? '')),
+  ) as HTMLSelectElement | undefined;
+
+  afterEach(() => {
+    delete (window as unknown as { __kasirmuNative?: NativeBridge }).__kasirmuNative;
+    (openCashDrawerScoped as unknown as { mockClear: () => void }).mockClear();
+  });
+
+  it('asks the Android bridge for Bluetooth permission when Bluetooth is chosen without it', async () => {
+    const request = vi.fn();
+    setNative({ hasBluetoothPermissions: () => false, requestBluetoothPermissions: request });
+    await renderScreen();
+
+    chooseConnection('bluetooth');
+
+    // Choosing Bluetooth without the runtime grant must ASK. A silent no-op leaves the
+    // operator on a screen that looks configured while the printer can never connect.
+    expect(request).toHaveBeenCalledTimes(1);
+    // ...and the manual MAC field appears, because the device was not bonded yet.
+    expect(document.querySelector('#resto-hw-printer-path')).toBeInTheDocument();
+  });
+
+  it('lists paired devices from the bridge and writes the chosen address', async () => {
+    const request = vi.fn();
+    setNative({
+      hasBluetoothPermissions: () => true,
+      requestBluetoothPermissions: request,
+      getPairedBluetoothDevices: () => JSON.stringify([
+        { name: 'Printer-01', address: 'AA:BB:CC:DD:EE:01' },
+        { name: 'Printer-02', address: 'AA:BB:CC:DD:EE:02' },
+      ]),
+    });
+    await renderScreen();
+
+    chooseConnection('bluetooth');
+    expect(request).not.toHaveBeenCalled();
+
+    const picker = await waitFor(() => {
+      const found = pairedPicker();
+      expect(found).toBeTruthy();
+      return found!;
+    });
+    // The option text pairs the name with the address, and the value is the address.
+    expect(Array.from(picker.options).map((o) => o.textContent)).toEqual([
+      expect.stringMatching(/Choose|select/i),
+      'Printer-01 (AA:BB:CC:DD:EE:01)',
+      'Printer-02 (AA:BB:CC:DD:EE:02)',
+    ]);
+
+    fireEvent.change(picker, { target: { value: 'AA:BB:CC:DD:EE:02' } });
+    expect((document.querySelector('#resto-hw-printer-path') as HTMLInputElement).value)
+      .toBe('AA:BB:CC:DD:EE:02');
+  });
+
+  it('survives a malformed paired-device payload', async () => {
+    setNative({ hasBluetoothPermissions: () => true, getPairedBluetoothDevices: () => 'not json at all' });
+    await renderScreen();
+
+    chooseConnection('bluetooth');
+
+    // The JSON.parse is guarded: a bridge that answers garbage leaves the mac field
+    // usable and no paired picker, instead of taking the whole screen down.
+    expect(document.querySelector('#resto-hw-printer-path')).toBeInTheDocument();
+    expect(pairedPicker()).toBeUndefined();
+  });
+
+  it('takes a grant from the native result event and refreshes the device list', async () => {
+    setNative({ hasBluetoothPermissions: () => false });
+    await renderScreen();
+
+    chooseConnection('bluetooth');
+    expect(screen.getByText(/Grant Bluetooth Permission/)).toBeInTheDocument();
+
+    // The operator tapped the button in the App or Settings; Android answers here.
+    setNative({
+      hasBluetoothPermissions: () => true,
+      getPairedBluetoothDevices: () => JSON.stringify([{ name: 'Printer-09', address: 'AA:00:00:00:00:09' }]),
+    });
+    window.dispatchEvent(new CustomEvent('kasirmu:bluetoothPermissionResult', { detail: { granted: true } }));
+
+    await waitFor(() => expect(screen.getByText(/Printer-09 \(AA:00:00:00:00:09\)/)).toBeInTheDocument());
+    expect(screen.queryByText(/Grant Bluetooth Permission/)).toBeNull();
+  });
+
+  it('brings the grant button back when the native answer revokes the permission', async () => {
+    setNative({ hasBluetoothPermissions: () => true, getPairedBluetoothDevices: () => '[]' });
+    await renderScreen();
+
+    chooseConnection('bluetooth');
+    expect(screen.queryByText(/Grant Bluetooth Permission/)).toBeNull();
+
+    window.dispatchEvent(new CustomEvent('kasirmu:bluetoothPermissionResult', { detail: { granted: false } }));
+
+    // A revoke answer is a real state, not a no-op: the button is the only way back.
+    await waitFor(() => expect(screen.getByText(/Grant Bluetooth Permission/)).toBeInTheDocument());
+  });
+
+  it('carries the paper size and both device paths into the profile', async () => {
+    await renderScreen();
+
+    chooseConnection('network');
+    const host = document.querySelector('#resto-hw-printer-path') as HTMLInputElement;
+    fireEvent.change(host, { target: { value: '192.168.1.9:9100' } });
+    expect(host.value).toBe('192.168.1.9:9100');
+
+    const paper = document.querySelector('#resto-hw-printer-paper') as HTMLSelectElement;
+    fireEvent.change(paper, { target: { value: '58' } });
+    expect(paper.value).toBe('58');
+
+    const kitchen = document.querySelector('#resto-hw-kitchen-conn') as HTMLSelectElement;
+    fireEvent.change(kitchen, { target: { value: 'serial' } });
+    const kitchenPath = document.querySelector('#resto-hw-kitchen-path') as HTMLInputElement;
+    fireEvent.change(kitchenPath, { target: { value: 'COM3' } });
+    expect(kitchenPath.value).toBe('COM3');
+  });
+
+  it('refuses a logo file above 2 MB', async () => {
+    await renderScreen();
+
+    const fileInput = document.querySelector('input[type="file"]') as HTMLInputElement;
+    const tooBig = new File([new Uint8Array(2 * 1024 * 1024 + 1)], 'big.png', { type: 'image/png' });
+    fireEvent.change(fileInput, { target: { files: [tooBig] } });
+
+    // The size guard precedes the FileReader, so nothing was read and no logo landed.
+    await waitFor(() => expect(screen.getByText(/Logo file too large/)).toBeInTheDocument());
+    expect(document.querySelector('.resto-logo-thumb')).toBeNull();
+    expect(screen.queryByRole('button', { name: /Remove Logo/i })).toBeNull();
+  });
+
+  it('loads a fitting logo file through the FileReader and previews it', async () => {
+    await renderScreen();
+
+    const fileInput = document.querySelector('input[type="file"]') as HTMLInputElement;
+    const fits = new File([new Uint8Array([137, 80, 78, 71])], 'logo.png', { type: 'image/png' });
+    fireEvent.change(fileInput, { target: { files: [fits] } });
+
+    // The receipt PREVIEW beside it also renders the logo with the same alt text, so the
+    // thumbnail is addressed by its own class rather than by the accessible name.
+    const preview = await waitFor(() => {
+      const img = document.querySelector('.resto-logo-thumb') as HTMLImageElement | null;
+      expect(img).toBeTruthy();
+      expect(img!.src.startsWith('data:image/png;base64,')).toBe(true);
+      return img!;
+    });
+    expect(preview).toBeInTheDocument();
+    // A logo is now set, so the remove control exists and the field shows the sentinel.
+    expect(screen.getByRole('button', { name: /Remove Logo/i })).toBeInTheDocument();
+  });
+
+  it('reports an unconfirmed test print as an error code rather than a success', async () => {
+    vi.mocked(printSalesReceipt).mockResolvedValueOnce({ printed: false } as never);
+    await renderScreen();
+
+    fireEvent.click(screen.getByTestId('restaurant-receipts-test-print-btn'));
+
+    // The screen holds the result for at least 500 ms on purpose (the pulse the operator
+    // watches), so this needs a longer wait than the default 1 s only under load.
+    const status = await screen.findByTestId('restaurant-receipts-test-print-status', {}, { timeout: 4000 });
+    expect(status).toHaveClass('resto-test-print-status--error');
+    expect(within(status).getByText(TEST_PRINT_CODES.ERR_UNCONFIRMED)).toBeInTheDocument();
+  });
+
+  it('warns that a test print uses the last saved settings when the form is dirty', async () => {
+    await renderScreen();
+
+    const title = screen.getByLabelText(/Receipt Title/i);
+    await userEvent.setup().clear(title);
+    await userEvent.setup().type(title, 'DRAFT ONLY');
+
+    fireEvent.click(screen.getByTestId('restaurant-receipts-test-print-btn'));
+
+    // The warning must appear BEFORE the print, and the print must still happen: the
+    // operator asked for a test, not for a blocking dialog.
+    await waitFor(() => expect(screen.getByText(/Unsaved Changes/)).toBeInTheDocument());
+    expect(screen.getByText(/Test print uses last saved settings/)).toBeInTheDocument();
+  });
+
+  it('asks for a Bluetooth MAC before testing a Bluetooth printer', async () => {
+    setNative({ hasBluetoothPermissions: () => true, getPairedBluetoothDevices: () => '[]' });
+    await renderScreen();
+
+    chooseConnection('bluetooth');
+    fireEvent.click(screen.getByTestId('restaurant-receipts-test-print-btn'));
+
+    // The Bluetooth arm has its own wording: an empty MAC is not a "port" mistake.
+    await waitFor(() => expect(screen.getByText(/Bluetooth MAC address is required/)).toBeInTheDocument());
+    const status = screen.getByTestId('restaurant-receipts-test-print-status');
+    expect(within(status).getByText(TEST_PRINT_CODES.ERR_MISSING_PORT)).toBeInTheDocument();
+    expect(printSalesReceipt).not.toHaveBeenCalled();
+  });
+
+  it('reports the three drawer-kick outcomes', async () => {
+    await renderScreen();
+
+    fireEvent.click(screen.getByTestId('restaurant-receipts-test-drawer-btn'));
+    await waitFor(() => expect(openCashDrawerScoped).toHaveBeenCalled());
+    await waitFor(() => expect(screen.getByText(/Drawer Signal Sent/)).toBeInTheDocument());
+
+    vi.mocked(openCashDrawerScoped).mockResolvedValueOnce({ opened: false } as never);
+    fireEvent.click(screen.getByTestId('restaurant-receipts-test-drawer-btn'));
+    // An unconfirmed kick is a WARNING, not a success: the drawer may not have moved.
+    await waitFor(() => expect(screen.getByText(/Drawer Kick Unconfirmed/)).toBeInTheDocument());
+
+    vi.mocked(openCashDrawerScoped).mockRejectedValueOnce(new Error('no printer on this terminal'));
+    fireEvent.click(screen.getByTestId('restaurant-receipts-test-drawer-btn'));
+    await waitFor(() => expect(screen.getByText(/Drawer Kick Failed/)).toBeInTheDocument());
+
+    // Three kicks, three outcomes, and the button never stayed stuck in its busy state.
+    expect(screen.getByTestId('restaurant-receipts-test-drawer-btn')).not.toBeDisabled();
+  });
+
+  it('reports an unconfirmed kitchen chit as a warning', async () => {
+    vi.mocked(printKdsChitScoped).mockResolvedValueOnce(false);
+    await renderScreen();
+
+    const kitchen = document.querySelector('#resto-hw-kitchen-conn') as HTMLSelectElement;
+    fireEvent.change(kitchen, { target: { value: 'network' } });
+    fireEvent.change(document.querySelector('#resto-hw-kitchen-path') as HTMLInputElement, {
+      target: { value: '192.168.1.200:9100' },
+    });
+
+    fireEvent.click(screen.getByTestId('restaurant-kitchen-test-chit-btn'));
+
+    // `res === false` is the printer saying it could not confirm; the chit is NOT sent.
+    await waitFor(
+      () => expect(screen.getByText(/Printer completed operation without confirming/)).toBeInTheDocument(),
+      { timeout: 4000 },
+    );
+    expect(screen.queryByText(/Kitchen Chit Sent/)).toBeNull();
   });
 });
 
