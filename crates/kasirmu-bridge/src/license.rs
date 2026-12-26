@@ -27,7 +27,7 @@ use kasirmu_core::crypto::{
     is_current_license_api_key_seal,
 };
 use kasirmu_core::license_verification::{
-    ActivateLicenseRequest, RenewLicenseRequest, SignedSubscriptionPayload,
+    ActivateLicenseRequest, CrlPayload, RenewLicenseRequest, SignedSubscriptionPayload,
     activate_license as core_activate_license, apply_crl_to_cache, apply_license_verdict_to_cache,
     check_license_status as core_check_license_status, fetch_license_crl,
     pause_subscription as core_pause_subscription, renew_license as core_renew_license,
@@ -188,15 +188,19 @@ pub async fn activate_license(
     // the signed payload names the tenant authoritatively, and when
     // neither names one the existing row is left alone rather than
     // overwritten empty (the next renewal would refuse as unactivated).
+    // Stored trimmed: a padded tenant row would never match the
+    // server form on the next renewal or CRL check, so the padding
+    // must not survive into Settings even when the server sent it.
     let payload_tenant_id: Option<String> =
         serde_json::from_str::<serde_json::Value>(&resp.signed_payload)
             .ok()
             .and_then(|v| v.get("tenant_id")?.as_str().map(String::from))
-            .filter(|tid| !tid.trim().is_empty());
+            .map(|tid| tid.trim().to_string())
+            .filter(|tid| !tid.is_empty());
     let effective_tenant_id = if resp.tenant_id.trim().is_empty() {
         payload_tenant_id
     } else {
-        Some(resp.tenant_id)
+        Some(resp.tenant_id.trim().to_string())
     };
     let mut settings_entries = vec![
         (keys::LICENSE_PAYLOAD, resp.signed_payload),
@@ -443,7 +447,8 @@ pub async fn renew_license(ctx: &BridgeCtx<'_>, new_key: String) -> Result<bool,
         serde_json::from_str::<serde_json::Value>(&resp.signed_payload)
             .ok()
             .and_then(|v| v.get("tenant_id")?.as_str().map(String::from))
-            .filter(|tid| !tid.trim().is_empty());
+            .map(|tid| tid.trim().to_string())
+            .filter(|tid| !tid.is_empty());
 
     let mut settings_entries = vec![
         (keys::LICENSE_PAYLOAD.to_string(), resp.signed_payload),
@@ -511,10 +516,26 @@ pub struct ServerLicenseStatusDto {
 pub async fn check_license_status(
     ctx: &BridgeCtx<'_>,
 ) -> Result<ServerLicenseStatusDto, BridgeError> {
-    let (api_key, machine_id, hardware_fingerprint, hardware_token) = {
+    let (api_key, machine_id) = {
         let conn = ctx.lock_global().await;
         let mid = Settings::get(&conn, keys::MACHINE_ID)?.unwrap_or_default();
         let api_key = sealed_api_key(&conn, &mid)?;
+        (api_key, mid)
+    };
+
+    // Refuse before minting anything: this door needs an activated
+    // licence, and minting (and persisting) a hardware fingerprint on
+    // the way to the unactivated refusal writes identity state for a
+    // device that never activated — and lets a fingerprint-write
+    // failure mask the activate-first remedy with a store error.
+    let Some(api_key) = api_key else {
+        return Err(BridgeError::Invalid(
+            "No license activated. Activate first.".into(),
+        ));
+    };
+
+    let (hardware_fingerprint, hardware_token) = {
+        let conn = ctx.lock_global().await;
         let hw_fp = match Settings::get(&conn, keys::HARDWARE_FINGERPRINT)? {
             Some(fp) if !fp.is_empty() => Some(fp),
             _ => {
@@ -533,13 +554,7 @@ pub async fn check_license_status(
             }
         };
         let hw_tok = Settings::get(&conn, keys::HARDWARE_TOKEN)?.filter(|s| !s.is_empty());
-        (api_key, mid, hw_fp, hw_tok)
-    };
-
-    let Some(api_key) = api_key else {
-        return Err(BridgeError::Invalid(
-            "No license activated. Activate first.".into(),
-        ));
+        (hw_fp, hw_tok)
     };
 
     // ADR #57 §2.1: attach this installation’s APK signing-certificate
@@ -601,26 +616,15 @@ pub async fn check_license_status(
         );
     }
 
-    // Opportunistically refresh CRL on status check (ADR #58 §2.1/§2.2)
+    // Opportunistically refresh CRL on status check (ADR #58 §2.1/§2.2).
+    // Opportunistic means every failure is swallowed: a CRL fetch,
+    // verification or cache failure must never fail the status read
+    // the operator asked for. The refresh door below propagates the
+    // same failures, because there the CRL is the whole request.
     if let Ok(crl_resp) = fetch_license_crl(None).await
         && let Ok(crl_payload) = verify_crl_signature(&crl_resp.payload, &crl_resp.signature)
     {
-        let conn = ctx.lock_global().await;
-        // `Ok(true)` IS the revocation; `Ok(false)` and `Err` both mean nothing
-        // was revoked, so they share the skip without a nested check.
-        if let Ok(true) = apply_crl_to_cache(
-            &conn,
-            &crl_payload,
-            Some(&resp.tenant_id),
-            None,
-            Some(&machine_id),
-        ) {
-            let dropped = crate::auth::invalidate_all_sessions(ctx);
-            tracing::warn!(
-                dropped,
-                "CRL revocation detected — invalidated every live session (ADR #58 §2.1/§2.2)"
-            );
-        }
+        let _ = apply_verified_crl(ctx, &crl_payload, Some(&resp.tenant_id), &machine_id).await;
     }
 
     let max_locations = resp.effective_max_locations();
@@ -651,21 +655,69 @@ pub async fn refresh_license_crl(ctx: &BridgeCtx<'_>) -> Result<bool, BridgeErro
 
     let (tenant_id, machine_id) = {
         let conn = ctx.lock_global().await;
-        let sub = TenantSubscription::load(&conn, "default")?;
-        let mid = Settings::get(&conn, keys::MACHINE_ID)?.unwrap_or_default();
-        (sub.map(|s| s.tenant_id), mid)
+        crl_identity(&conn)?
     };
 
+    apply_verified_crl(ctx, &crl_payload, tenant_id.as_deref(), &machine_id).await
+}
+
+/// The identity a verified CRL is matched against on this device:
+/// `(server tenant, machine id)`.
+///
+/// The tenant is the SERVER tenant, never the `tenant_subscription`
+/// row key: activation stores that row under `"default"` whatever
+/// tenant the server assigned, so matching a CRL against the row key
+/// meant a tenant revocation naming the real tenant could never fire
+/// through the refresh door (the status door and the sync daemon both
+/// match against the status response tenant). The stored tenant row
+/// wins; the signed payload is the fallback for a half-seeded install
+/// whose tenant row was never written; and when neither names a
+/// tenant the answer is `None` — no identity is invented, so an
+/// unactivated device matches no tenant revocation. Both sources are
+/// trimmed, because a padded tenant would never match the server
+/// form either.
+fn crl_identity(conn: &Connection) -> Result<(Option<String>, String), BridgeError> {
+    let stored_tenant = Settings::get(conn, keys::LICENSE_TENANT_ID)?
+        .map(|tid| tid.trim().to_string())
+        .filter(|tid| !tid.is_empty());
+    let tenant_id = match stored_tenant {
+        Some(tid) => Some(tid),
+        None => TenantSubscription::load(conn, "default")?
+            .and_then(|sub| {
+                serde_json::from_str::<serde_json::Value>(&sub.signed_payload)
+                    .ok()
+                    .and_then(|v| v.get("tenant_id")?.as_str().map(String::from))
+            })
+            .map(|tid| tid.trim().to_string())
+            .filter(|tid| !tid.is_empty()),
+    };
+    let machine_id = Settings::get(conn, keys::MACHINE_ID)?.unwrap_or_default();
+    Ok((tenant_id, machine_id))
+}
+
+/// Apply an ALREADY-VERIFIED CRL: cache it, and drop every live
+/// session at once when this tenant or device is revoked.
+///
+/// Private, with exactly two callers, and both verify the signature
+/// against the embedded key before calling — this extraction is not a
+/// verification seam and adds no substitution point to the trust
+/// path. It exists because the two doors had drifted: the status door
+/// matched the CRL against the response tenant while the refresh door
+/// matched it against the `"default"` row key. One application path,
+/// with the error policy left to the caller (status swallows,
+/// refresh propagates), is what keeps them from drifting again.
+/// Refusing only NEW sessions would leave a revoked tenant selling
+/// until the current session TTL expired, so the sweep is immediate.
+async fn apply_verified_crl(
+    ctx: &BridgeCtx<'_>,
+    crl_payload: &CrlPayload,
+    tenant_id: Option<&str>,
+    machine_id: &str,
+) -> Result<bool, BridgeError> {
     let is_revoked = {
         let conn = ctx.lock_global().await;
-        apply_crl_to_cache(
-            &conn,
-            &crl_payload,
-            tenant_id.as_deref(),
-            None,
-            Some(&machine_id),
-        )
-        .map_err(|e| BridgeError::Internal(e.to_string()))?
+        apply_crl_to_cache(&conn, crl_payload, tenant_id, None, Some(machine_id))
+            .map_err(|e| BridgeError::Internal(e.to_string()))?
     };
 
     if is_revoked {
