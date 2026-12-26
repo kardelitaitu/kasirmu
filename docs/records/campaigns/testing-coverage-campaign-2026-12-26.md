@@ -5803,3 +5803,38 @@ The hardware mock is STATEFUL: the `vi.mock` factory imports React and owns a re
 ### Verification
 
 22/22 new + 15/15 sibling; 365/365 across errorPolicyCompliance + featureCommentPaths + screenExtraction + mockFactorySurface + userActionTokenGuardReports; UI typecheck at the standing 26 production errors; ESLint clean. Committed separately: the memo repair, then the suite.
+
+## Round 102 — the kasbon settlement modal, and the write-off that could fire twice
+
+The round-98 board put `ui/src/features/customers/KasbonSettlementModal.tsx` at 83.8% statements. Its single suite covers the happy paths (list, per-currency total, grouped amount, double-click on Confirm Payment, the write-off consent, the printed slip, the store-clock stamps and the two refusal messages), so every FAILURE branch, the drawer's three controls, the overlay dismissal and the write-off dialog's cancel had never run.
+
+### Result
+
+| metric | before | after |
+|---|---|---|
+| statements | 87/105 = 82.9% | 103/105 = 98.1% |
+| functions | 15/21 = 71.4% | 21/21 = 100% |
+| branches | 47/59 = 79.7% | 57/59 = 96.6% |
+
+Thirteen cases appended to `ui/src/__tests__/KasbonSettlementModal.test.tsx` (534 -> 800 lines, 27 cases). The module-level `useOptionalCurrency` mock gained a `missing` flag so the no-currency-context fallback is reachable. Report `/tmp/kas6`.
+
+### The defect this round found
+
+The write-off latch was cleared in the handler's `finally`. A refused first write settles that `finally` BEFORE React commits `confirmTarget = null`, and the dialog's footer is still mounted and still bound to the closure that holds the target — so a press landing in that window found the latch free and dispatched a SECOND `write_off_receivable_scoped` for the same id. The backend CASes `status IN ('open','partial')`, so the replay is refused and the operator is told 'Failed to write off receivable' over a write-off that landed: the exact misreport the file's own comment above the latch describes, one line below the guard that was supposed to prevent it.
+
+Repair: the latch is reset where the dialog OPENS (the row's button), not where the write finishes. Re-opening from the row is the retry path, so a genuinely failed write still retries; the close-out window no longer re-arms it. Verified by the new case 'refuses a second confirm that lands while the dialog is closing', which fails on the old ordering with two calls and passes on the new one.
+
+### What the cases drive
+
+- Failures: a refused receivables read logs its console line, announces the toast and still leaves the empty state up; a refused repayment keeps the drawer, its Confirm button and its re-entry latch usable, and the retry lands; a failed settlement print warns, toasts and still records the money and closes the drawer; a refused write-off toasts and closes the dialog in `finally`.
+- The drawer's own controls: the payment method select reaches the write AND the printed slip; the note input travels trimmed as `note` and is omitted when blank; the print checkbox, cleared, suppresses the slip entirely; Cancel closes without a write.
+- Fallbacks: a blank `reference` falls back to the receivable id in the drawer and to `source` in the row, a null `dueDate` prints the em dash, and a store with no currency context names its zero total in IDR.
+- Dismissal: a mousedown on the overlay closes the modal, a mousedown inside the panel does not, and the write-off dialog's Cancel closes it without a write.
+
+### Ceilings, measured
+
+`KasbonSettlementModal.tsx:128` (`if (!payingTarget) return;`) and `:247` (`if (!confirmTarget) return;`) are unreachable: each handler's mount condition is the same state its guard tests, and in the write-off dialog the footer is unmounted in the same commit that clears the target (verified by querying the testid immediately after the flush). The reachable race is the pre-commit window, which the pending-ref latch owns.
+
+### Verification
+
+27/27 in the suite; 414/414 with errorPolicyCompliance + featureCommentPaths + screenExtraction + mockFactorySurface + CustomerManagementScreen; UI typecheck at the standing 26 production errors; ESLint clean. Committed separately: the latch repair, then the suite.
