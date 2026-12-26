@@ -39,3 +39,9 @@ tokio = { workspace = true }
 [dev-dependencies]
 serde_json = { workspace = true }
 kasirmu-test-support = { path = "../kasirmu-test-support" }
+
+# Test-only: the peer-to-peer fake Secret Service in linux_tests.rs serves
+# org.freedesktop.secrets over a socket pair, which needs zbus's `p2p`
+# feature. Dev-dependency so the production build keeps the feature off.
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+zbus = { version = "5", default-features = false, features = ["tokio", "p2p"] }

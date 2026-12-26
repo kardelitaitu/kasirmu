@@ -108,6 +108,8 @@ vi.mock('@fluent/react', () => {
     'data-mgmt-import-package-rows': '{count} rows in this package.',
     'data-mgmt-import-dry-run-complete': 'Importing…',
     'data-mgmt-import-dry-run-title': 'What this package carries',
+    'data-mgmt-import-header-unauthenticated-desc': 'This file was created before package headers were signed. Its store name, app version, creation time and data types are readable, but they are not authenticated and tampering with them cannot be detected. Import is still allowed; treat the details above as unverified.',
+    'data-mgmt-import-header-unauthenticated-title': 'Legacy package format — header not authenticated',
     'data-mgmt-import-meta-contains': 'Contains',
     'data-mgmt-import-meta-created': 'Created',
     'data-mgmt-import-meta-file': 'File',

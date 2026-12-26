@@ -79,6 +79,14 @@ pub mod machine_id;
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 pub mod macos;
 pub mod mask;
+// Deliberately NOT platform-gated: the Linux backend that consumes this is
+// compiled only on Linux, so orchestration living beside it would be
+// untested on every other host and unmeasured where the service is absent.
+// See the module docs.
+// Only the Linux adapter consumes it in production; on other hosts the
+// module is exercised by its tests alone, hence the scoped allow.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(crate) mod secret_service;
 #[cfg(test)]
 pub mod test_helpers;
 pub mod tls;

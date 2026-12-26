@@ -163,3 +163,91 @@ fn unflockable_lock_path_reports_unusable_not_held() {
         Ok(_lock) => panic!("an unflockable lock path must not be acquired"),
     }
 }
+
+/// The three lock-attempt outcomes map to three different caller verdicts,
+/// and the error outcome is the one no filesystem shape reaches any more:
+/// the regular-file check refuses a FIFO before `flock` is consulted, so
+/// only a genuine OS failure (`ENOLCK`, `EIO`, ...) on a regular file lands
+/// here. It must be Unusable -- naming the path and the underlying error --
+/// never Held, which would tell the caller another process owns the claim
+/// and it should stand down quietly over what is really a broken lock.
+#[test]
+fn lock_attempt_outcomes_map_to_distinct_verdicts() {
+    let dir = scratch();
+    let path = dir.path().join("kasir.lock");
+    let open = || {
+        OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&path)
+            .expect("open lock file")
+    };
+
+    let acquired = finish_lock(&path, open(), Ok(true)).expect("a won attempt acquires");
+    drop(acquired);
+
+    assert!(
+        matches!(
+            finish_lock(&path, open(), Ok(false)),
+            Err(FileLockError::Held)
+        ),
+        "a lost attempt is Held, the stand-down verdict"
+    );
+
+    let failure = std::io::Error::new(
+        std::io::ErrorKind::PermissionDenied,
+        "locking refused by the filesystem",
+    );
+    match finish_lock(&path, open(), Err(failure)) {
+        Err(FileLockError::Unusable(reason)) => {
+            assert!(
+                reason.contains("cannot lock"),
+                "the reason must name the lock failure, got: {reason}"
+            );
+            assert!(
+                reason.contains(&path.display().to_string()),
+                "the reason must name the lock path {}, got: {reason}",
+                path.display()
+            );
+            assert!(
+                reason.contains("locking refused by the filesystem"),
+                "the reason must carry the underlying OS error, got: {reason}"
+            );
+        }
+        Err(FileLockError::Held) => {
+            panic!("an OS lock failure must not report Held")
+        }
+        Ok(_lock) => panic!("an OS lock failure must not be acquired"),
+    }
+}
+
+/// `flock` classification: only `EWOULDBLOCK` means another handle holds
+/// the lock. Every other errno is an error the caller must see -- reading
+/// one as Held would stand this process down over a broken lock location,
+/// and reading it as success would claim a lock nobody took. A stale errno
+/// left over from an earlier call must not turn a successful `flock` into
+/// either verdict.
+#[cfg(unix)]
+#[test]
+fn flock_outcome_classifies_would_block_apart_from_real_errors() {
+    assert!(
+        flock_outcome(0, std::io::Error::from_raw_os_error(libc::EWOULDBLOCK))
+            .expect("a successful flock acquires whatever errno was left over"),
+        "a successful flock owns the lock"
+    );
+    assert!(
+        !flock_outcome(-1, std::io::Error::from_raw_os_error(libc::EWOULDBLOCK))
+            .expect("EWOULDBLOCK is a held lock, not a failure"),
+        "EWOULDBLOCK means another handle holds the lock"
+    );
+
+    let error = flock_outcome(-1, std::io::Error::from_raw_os_error(libc::EIO))
+        .expect_err("EIO is a lock failure, not a held lock");
+    assert_eq!(
+        error.raw_os_error(),
+        Some(libc::EIO),
+        "the original errno must reach the caller unaltered"
+    );
+}
