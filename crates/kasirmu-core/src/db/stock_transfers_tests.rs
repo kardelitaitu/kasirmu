@@ -1013,3 +1013,664 @@ fn a_transfer_between_one_location_and_itself_is_refused() {
         .unwrap();
     assert_eq!(ok.status, "draft");
 }
+
+// ── Wave-2: transfer lifecycle refusals, insufficient stock, atomicity ──
+
+fn wave2_seed(conn: &Connection) {
+    seed_user(conn, "user-1");
+    seed_product(conn, "SKU-001", "Widget");
+    seed_inventory(conn, "SKU-001", 50);
+}
+
+fn wave2_qty(conn: &Connection, sku: &str) -> i64 {
+    conn.query_row(
+        "SELECT qty FROM inventory WHERE product_id = (SELECT id FROM products WHERE sku = ?1)",
+        params![sku],
+        |r| r.get(0),
+    )
+    .unwrap()
+}
+
+fn wave2_field(err: CoreError) -> &'static str {
+    match err {
+        CoreError::Validation { field, .. } => field,
+        other => panic!("expected Validation, got {other:?}"),
+    }
+}
+
+/// The create door must refuse a non-positive line quantity by name,
+/// exactly as `add_transfer_line` and `send_transfer` already do. Before
+/// this pin the schema CHECK was the only guard, so a keypad slip at
+/// creation reached the operator as an opaque Db constraint error —
+/// and a valid first line did not save the transfer from that fate.
+#[test]
+fn create_transfer_refuses_a_non_positive_line_quantity_by_name() {
+    let conn = fresh();
+    wave2_seed(&conn);
+    for bad in [0, -3] {
+        let lines = vec![
+            make_line("SKU-001", "Widget", 10),
+            make_line("SKU-001", "Widget", bad),
+        ];
+        let err = store(&conn)
+            .create_transfer(None, None, None, None, "", "user-1", &lines)
+            .unwrap_err();
+        assert_eq!(wave2_field(err), "qty", "qty {bad}");
+    }
+    assert!(
+        store(&conn).list_transfers().unwrap().is_empty(),
+        "no header may survive a refused create"
+    );
+    let line_rows: i64 = conn
+        .query_row("SELECT COUNT(*) FROM stock_transfer_lines", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(line_rows, 0);
+}
+
+/// Header and lines are one unit: a failing line insert rolls the header
+/// back, and a failing header insert stores no lines.
+#[test]
+fn create_transfer_is_atomic_across_header_and_lines() {
+    let conn = fresh();
+    wave2_seed(&conn);
+    conn.execute_batch(
+        "CREATE TRIGGER wave2_fail_transfer_line BEFORE INSERT ON stock_transfer_lines
+         WHEN NEW.sku = 'BOOM' BEGIN SELECT RAISE(ABORT, 'wave2'); END;",
+    )
+    .unwrap();
+    let lines = vec![
+        make_line("SKU-001", "Widget", 10),
+        make_line("BOOM", "Boom", 1),
+    ];
+    let err = store(&conn)
+        .create_transfer(None, None, None, None, "", "user-1", &lines)
+        .unwrap_err();
+    assert!(matches!(err, CoreError::Db(_)), "got {err:?}");
+    assert!(
+        store(&conn).list_transfers().unwrap().is_empty(),
+        "the header must roll back with its lines"
+    );
+
+    conn.execute_batch("DROP TRIGGER wave2_fail_transfer_line;")
+        .unwrap();
+    let err = store(&conn)
+        .create_transfer(
+            Some("no-such-location"),
+            None,
+            None,
+            None,
+            "",
+            "user-1",
+            &lines[..1],
+        )
+        .unwrap_err();
+    assert!(
+        matches!(err, CoreError::Db(_)),
+        "a missing source location is a storage refusal, got {err:?}"
+    );
+    assert!(store(&conn).list_transfers().unwrap().is_empty());
+}
+
+/// Send refusals roll the lifecycle claim back: an unknown product is
+/// NotFound by SKU, and a stored non-positive quantity (written behind
+/// the CHECK) is a named qty refusal. A pending transfer may still send.
+#[test]
+fn send_refusals_roll_back_the_claim_and_pending_may_send() {
+    let conn = fresh();
+    wave2_seed(&conn);
+    let unknown = store(&conn)
+        .create_transfer(
+            None,
+            None,
+            None,
+            None,
+            "",
+            "user-1",
+            &[make_line("NO-SKU", "Ghost", 5)],
+        )
+        .unwrap();
+    match store(&conn).send_transfer(&unknown.id).unwrap_err() {
+        CoreError::NotFound { entity, id } => {
+            assert_eq!(entity, "product");
+            assert_eq!(id, "NO-SKU");
+        }
+        other => panic!("expected NotFound product, got {other:?}"),
+    }
+    assert_eq!(
+        store(&conn)
+            .get_transfer(&unknown.id)
+            .unwrap()
+            .unwrap()
+            .status,
+        "draft"
+    );
+
+    let zero = store(&conn)
+        .create_transfer(None, None, None, None, "", "user-1", &[])
+        .unwrap();
+    conn.execute_batch("PRAGMA ignore_check_constraints = ON;")
+        .unwrap();
+    conn.execute(
+        "INSERT INTO stock_transfer_lines (id, transfer_id, sku, product_name, qty, received_qty)
+         VALUES ('l-zero', ?1, 'SKU-001', 'Widget', 0, 0)",
+        params![zero.id],
+    )
+    .unwrap();
+    conn.execute_batch("PRAGMA ignore_check_constraints = OFF;")
+        .unwrap();
+    assert_eq!(
+        wave2_field(store(&conn).send_transfer(&zero.id).unwrap_err()),
+        "qty"
+    );
+    assert_eq!(
+        store(&conn).get_transfer(&zero.id).unwrap().unwrap().status,
+        "draft"
+    );
+    assert_eq!(
+        wave2_qty(&conn, "SKU-001"),
+        50,
+        "a refused send moves no stock"
+    );
+
+    let pending = store(&conn)
+        .create_transfer(
+            None,
+            None,
+            None,
+            None,
+            "",
+            "user-1",
+            &[make_line("SKU-001", "Widget", 10)],
+        )
+        .unwrap();
+    conn.execute(
+        "UPDATE stock_transfers SET status = 'pending' WHERE id = ?1",
+        params![pending.id],
+    )
+    .unwrap();
+    assert_eq!(
+        store(&conn).send_transfer(&pending.id).unwrap().status,
+        "in_transit"
+    );
+}
+
+/// Insufficient stock on the SECOND line rolls back the first line's
+/// deduction, the claim, and every movement row.
+#[test]
+fn send_insufficient_stock_on_a_later_line_rolls_back_everything() {
+    let conn = fresh();
+    wave2_seed(&conn);
+    seed_product(&conn, "SKU-002", "Gadget");
+    seed_inventory(&conn, "SKU-002", 5);
+    let lines = vec![
+        make_line("SKU-001", "Widget", 10),
+        make_line("SKU-002", "Gadget", 10),
+    ];
+    let t = store(&conn)
+        .create_transfer(None, None, None, None, "", "user-1", &lines)
+        .unwrap();
+
+    assert_eq!(
+        wave2_field(store(&conn).send_transfer(&t.id).unwrap_err()),
+        "qty"
+    );
+    assert_eq!(
+        store(&conn).get_transfer(&t.id).unwrap().unwrap().status,
+        "draft"
+    );
+    assert_eq!(
+        wave2_qty(&conn, "SKU-001"),
+        50,
+        "the first deduction must roll back"
+    );
+    assert_eq!(wave2_qty(&conn, "SKU-002"), 5);
+    let movements: i64 = conn
+        .query_row("SELECT COUNT(*) FROM stock_movements", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(movements, 0, "no movement may survive a refused send");
+}
+
+/// A storage failure inside the stock writer is passed through as Db
+/// (not relabelled as insufficient stock) and still rolls the send back.
+#[test]
+fn send_storage_failure_is_db_and_rolls_back() {
+    let conn = fresh();
+    wave2_seed(&conn);
+    let t = store(&conn)
+        .create_transfer(
+            None,
+            None,
+            None,
+            None,
+            "",
+            "user-1",
+            &[make_line("SKU-001", "Widget", 10)],
+        )
+        .unwrap();
+    conn.execute_batch(
+        "CREATE TRIGGER wave2_fail_movement BEFORE INSERT ON stock_movements
+         BEGIN SELECT RAISE(ABORT, 'wave2'); END;",
+    )
+    .unwrap();
+    let err = store(&conn).send_transfer(&t.id).unwrap_err();
+    assert!(matches!(err, CoreError::Db(_)), "got {err:?}");
+    assert_eq!(
+        store(&conn).get_transfer(&t.id).unwrap().unwrap().status,
+        "draft"
+    );
+    assert_eq!(wave2_qty(&conn, "SKU-001"), 50);
+}
+
+/// Receive quantities are monotonic and non-negative: going backwards
+/// after a partial credit, or below zero, is refused by name and the
+/// credited stock does not move.
+#[test]
+fn receive_refuses_negative_and_decreasing_quantities() {
+    let conn = fresh();
+    wave2_seed(&conn);
+    let t = store(&conn)
+        .create_transfer(
+            None,
+            None,
+            None,
+            None,
+            "",
+            "user-1",
+            &[make_line("SKU-001", "Widget", 10)],
+        )
+        .unwrap();
+    store(&conn).send_transfer(&t.id).unwrap();
+    let line_id = store(&conn).get_transfer_lines(&t.id).unwrap()[0]
+        .id
+        .clone();
+    let receive = |qty: i64| {
+        store(&conn).receive_transfer(
+            &t.id,
+            "user-1",
+            &[ReceivedLine {
+                line_id: line_id.clone(),
+                received_qty: qty,
+            }],
+        )
+    };
+
+    assert_eq!(wave2_field(receive(-1).unwrap_err()), "received_qty");
+    assert_eq!(receive(4).unwrap().status, "received_partial");
+    assert_eq!(wave2_qty(&conn, "SKU-001"), 44, "50 - 10 sent + 4 received");
+    assert_eq!(wave2_field(receive(3).unwrap_err()), "received_qty");
+    assert_eq!(
+        wave2_qty(&conn, "SKU-001"),
+        44,
+        "a decreasing receive must not un-credit stock"
+    );
+    assert_eq!(
+        store(&conn).get_transfer_lines(&t.id).unwrap()[0].received_qty,
+        4
+    );
+    assert_eq!(
+        store(&conn).get_transfer(&t.id).unwrap().unwrap().status,
+        "received_partial"
+    );
+}
+
+/// A bogus line in a multi-line receive rolls back the valid line's
+/// credit: the transfer stays in transit with nothing received.
+#[test]
+fn receive_with_a_bogus_line_rolls_back_the_valid_credit() {
+    let conn = fresh();
+    wave2_seed(&conn);
+    seed_product(&conn, "SKU-002", "Gadget");
+    seed_inventory(&conn, "SKU-002", 50);
+    let lines = vec![
+        make_line("SKU-001", "Widget", 10),
+        make_line("SKU-002", "Gadget", 10),
+    ];
+    let t = store(&conn)
+        .create_transfer(None, None, None, None, "", "user-1", &lines)
+        .unwrap();
+    store(&conn).send_transfer(&t.id).unwrap();
+    let stored = store(&conn).get_transfer_lines(&t.id).unwrap();
+
+    let err = store(&conn)
+        .receive_transfer(
+            &t.id,
+            "user-1",
+            &[
+                ReceivedLine {
+                    line_id: stored[0].id.clone(),
+                    received_qty: 10,
+                },
+                ReceivedLine {
+                    line_id: "no-such-line".into(),
+                    received_qty: 10,
+                },
+            ],
+        )
+        .unwrap_err();
+    assert!(matches!(err, CoreError::Db(_)), "got {err:?}");
+    assert_eq!(
+        store(&conn).get_transfer(&t.id).unwrap().unwrap().status,
+        "in_transit"
+    );
+    for line in store(&conn).get_transfer_lines(&t.id).unwrap() {
+        assert_eq!(
+            line.received_qty, 0,
+            "no line may keep a rolled-back receipt"
+        );
+    }
+    assert_eq!(
+        wave2_qty(&conn, "SKU-001"),
+        40,
+        "the first credit must roll back"
+    );
+    assert_eq!(wave2_qty(&conn, "SKU-002"), 40);
+}
+
+/// If the product vanishes after dispatch, both receive and cancel
+/// refuse as NotFound by SKU and leave the transfer in transit —
+/// neither may credit stock to a product that no longer exists.
+#[test]
+fn receive_and_cancel_refuse_when_the_product_vanished() {
+    for door in ["receive", "cancel"] {
+        let conn = fresh();
+        wave2_seed(&conn);
+        let t = store(&conn)
+            .create_transfer(
+                None,
+                None,
+                None,
+                None,
+                "",
+                "user-1",
+                &[make_line("SKU-001", "Widget", 10)],
+            )
+            .unwrap();
+        store(&conn).send_transfer(&t.id).unwrap();
+        let line_id = store(&conn).get_transfer_lines(&t.id).unwrap()[0]
+            .id
+            .clone();
+        conn.execute_batch("PRAGMA foreign_keys = OFF; DELETE FROM products WHERE sku = 'SKU-001'; PRAGMA foreign_keys = ON;")
+            .unwrap();
+
+        let err = if door == "receive" {
+            store(&conn)
+                .receive_transfer(
+                    &t.id,
+                    "user-1",
+                    &[ReceivedLine {
+                        line_id,
+                        received_qty: 10,
+                    }],
+                )
+                .unwrap_err()
+        } else {
+            store(&conn).cancel_transfer(&t.id).unwrap_err()
+        };
+        match err {
+            CoreError::NotFound { entity, id } => {
+                assert_eq!(entity, "product", "{door}");
+                assert_eq!(id, "SKU-001", "{door}");
+            }
+            other => panic!("{door}: expected NotFound product, got {other:?}"),
+        }
+        assert_eq!(
+            store(&conn).get_transfer(&t.id).unwrap().unwrap().status,
+            "in_transit",
+            "{door} must not move the lifecycle"
+        );
+    }
+}
+
+/// A partially received transfer cannot be cancelled: destination stock
+/// was already credited, so cancellation would strand the reversal.
+#[test]
+fn cancel_received_partial_is_refused_and_stock_stays() {
+    let conn = fresh();
+    wave2_seed(&conn);
+    let t = store(&conn)
+        .create_transfer(
+            None,
+            None,
+            None,
+            None,
+            "",
+            "user-1",
+            &[make_line("SKU-001", "Widget", 10)],
+        )
+        .unwrap();
+    store(&conn).send_transfer(&t.id).unwrap();
+    let line_id = store(&conn).get_transfer_lines(&t.id).unwrap()[0]
+        .id
+        .clone();
+    store(&conn)
+        .receive_transfer(
+            &t.id,
+            "user-1",
+            &[ReceivedLine {
+                line_id,
+                received_qty: 4,
+            }],
+        )
+        .unwrap();
+
+    assert_eq!(
+        wave2_field(store(&conn).cancel_transfer(&t.id).unwrap_err()),
+        "status"
+    );
+    assert_eq!(
+        store(&conn).get_transfer(&t.id).unwrap().unwrap().status,
+        "received_partial"
+    );
+    assert_eq!(wave2_qty(&conn, "SKU-001"), 44);
+}
+
+/// Lifecycle claims that update no row (a concurrent winner, modelled
+/// by IGNORE triggers) refuse by name and roll their stock writes back,
+/// on all three doors.
+#[test]
+fn lost_lifecycle_claims_refuse_and_roll_back() {
+    // Send claim.
+    let conn = fresh();
+    wave2_seed(&conn);
+    let t = store(&conn)
+        .create_transfer(
+            None,
+            None,
+            None,
+            None,
+            "",
+            "user-1",
+            &[make_line("SKU-001", "Widget", 10)],
+        )
+        .unwrap();
+    conn.execute_batch(
+        "CREATE TRIGGER wave2_ignore_send BEFORE UPDATE OF status ON stock_transfers
+         WHEN NEW.status = 'in_transit' BEGIN SELECT RAISE(IGNORE); END;",
+    )
+    .unwrap();
+    assert_eq!(
+        wave2_field(store(&conn).send_transfer(&t.id).unwrap_err()),
+        "status"
+    );
+    assert_eq!(wave2_qty(&conn, "SKU-001"), 50);
+    conn.execute_batch("DROP TRIGGER wave2_ignore_send;")
+        .unwrap();
+    store(&conn).send_transfer(&t.id).unwrap();
+    assert_eq!(wave2_qty(&conn, "SKU-001"), 40);
+
+    // Receive claim: the credit must roll back with the lost claim.
+    let line_id = store(&conn).get_transfer_lines(&t.id).unwrap()[0]
+        .id
+        .clone();
+    conn.execute_batch(
+        "CREATE TRIGGER wave2_ignore_receive BEFORE UPDATE OF status ON stock_transfers
+         WHEN NEW.status IN ('received', 'received_partial') BEGIN SELECT RAISE(IGNORE); END;",
+    )
+    .unwrap();
+    let err = store(&conn)
+        .receive_transfer(
+            &t.id,
+            "user-1",
+            &[ReceivedLine {
+                line_id: line_id.clone(),
+                received_qty: 10,
+            }],
+        )
+        .unwrap_err();
+    assert_eq!(wave2_field(err), "status");
+    assert_eq!(
+        wave2_qty(&conn, "SKU-001"),
+        40,
+        "the receive credit must roll back"
+    );
+    assert_eq!(
+        store(&conn).get_transfer_lines(&t.id).unwrap()[0].received_qty,
+        0
+    );
+    conn.execute_batch("DROP TRIGGER wave2_ignore_receive;")
+        .unwrap();
+
+    // Cancel claim: the source restoration must roll back too.
+    conn.execute_batch(
+        "CREATE TRIGGER wave2_ignore_cancel BEFORE UPDATE OF status ON stock_transfers
+         WHEN NEW.status = 'cancelled' BEGIN SELECT RAISE(IGNORE); END;",
+    )
+    .unwrap();
+    assert_eq!(
+        wave2_field(store(&conn).cancel_transfer(&t.id).unwrap_err()),
+        "status"
+    );
+    assert_eq!(
+        wave2_qty(&conn, "SKU-001"),
+        40,
+        "the cancel reversal must roll back"
+    );
+    assert_eq!(
+        store(&conn).get_transfer(&t.id).unwrap().unwrap().status,
+        "in_transit"
+    );
+}
+
+/// Line removal refuses an orphan line as a storage failure, and a
+/// delete that removes no row as NotFound — never as silent success.
+#[test]
+fn remove_transfer_line_orphan_and_noop_delete_refuse() {
+    let conn = fresh();
+    wave2_seed(&conn);
+    conn.execute_batch("PRAGMA foreign_keys = OFF;").unwrap();
+    conn.execute(
+        "INSERT INTO stock_transfer_lines (id, transfer_id, sku, product_name, qty, received_qty)
+         VALUES ('l-orphan', 'no-transfer', 'SKU-001', 'Widget', 1, 0)",
+        [],
+    )
+    .unwrap();
+    conn.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
+    let err = store(&conn).remove_transfer_line("l-orphan").unwrap_err();
+    assert!(
+        matches!(err, CoreError::Db(_)),
+        "an orphan line is not a missing line, got {err:?}"
+    );
+
+    let t = store(&conn)
+        .create_transfer(
+            None,
+            None,
+            None,
+            None,
+            "",
+            "user-1",
+            &[make_line("SKU-001", "Widget", 10)],
+        )
+        .unwrap();
+    let line_id = store(&conn).get_transfer_lines(&t.id).unwrap()[0]
+        .id
+        .clone();
+    conn.execute_batch(
+        "CREATE TRIGGER wave2_ignore_line_delete BEFORE DELETE ON stock_transfer_lines
+         BEGIN SELECT RAISE(IGNORE); END;",
+    )
+    .unwrap();
+    match store(&conn).remove_transfer_line(&line_id).unwrap_err() {
+        CoreError::NotFound { entity, .. } => assert_eq!(entity, "stock_transfer_line"),
+        other => panic!("expected NotFound stock_transfer_line, got {other:?}"),
+    }
+    assert_eq!(
+        store(&conn).get_transfer_lines(&t.id).unwrap().len(),
+        1,
+        "the line is still there"
+    );
+}
+
+/// A failing line insert on the add door stores nothing, and read
+/// failures across the transfer surface are Db, never None/empty.
+#[test]
+fn transfer_write_and_read_failures_are_db() {
+    let conn = fresh();
+    wave2_seed(&conn);
+    let t = store(&conn)
+        .create_transfer(None, None, None, None, "", "user-1", &[])
+        .unwrap();
+    conn.execute_batch(
+        "CREATE TRIGGER wave2_fail_add_line BEFORE INSERT ON stock_transfer_lines
+         BEGIN SELECT RAISE(ABORT, 'wave2'); END;",
+    )
+    .unwrap();
+    assert!(matches!(
+        store(&conn)
+            .add_transfer_line(&t.id, "SKU-001", "Widget", 5)
+            .unwrap_err(),
+        CoreError::Db(_)
+    ));
+    assert!(store(&conn).get_transfer_lines(&t.id).unwrap().is_empty());
+    conn.execute_batch("DROP TRIGGER wave2_fail_add_line;")
+        .unwrap();
+
+    // An unreadable stored status fails every lifecycle door as Db.
+    conn.execute_batch("PRAGMA ignore_check_constraints = ON;")
+        .unwrap();
+    conn.execute(
+        "UPDATE stock_transfers SET status = x'00ff' WHERE id = ?1",
+        params![t.id],
+    )
+    .unwrap();
+    conn.execute_batch("PRAGMA ignore_check_constraints = OFF;")
+        .unwrap();
+    assert!(matches!(
+        store(&conn).send_transfer(&t.id).unwrap_err(),
+        CoreError::Db(_)
+    ));
+    assert!(matches!(
+        store(&conn)
+            .receive_transfer(&t.id, "user-1", &[])
+            .unwrap_err(),
+        CoreError::Db(_)
+    ));
+    assert!(matches!(
+        store(&conn).cancel_transfer(&t.id).unwrap_err(),
+        CoreError::Db(_)
+    ));
+
+    conn.execute_batch("DROP TABLE stock_transfer_lines;")
+        .unwrap();
+    assert!(matches!(
+        store(&conn).get_transfer_lines(&t.id).unwrap_err(),
+        CoreError::Db(_)
+    ));
+    conn.execute_batch("DROP TABLE stock_transfers;").unwrap();
+    assert!(matches!(
+        store(&conn).get_transfer(&t.id).unwrap_err(),
+        CoreError::Db(_)
+    ));
+    assert!(matches!(
+        store(&conn).list_transfers().unwrap_err(),
+        CoreError::Db(_)
+    ));
+    assert!(matches!(
+        store(&conn)
+            .list_transfers_with_lines_by_status("draft")
+            .unwrap_err(),
+        CoreError::Db(_)
+    ));
+}

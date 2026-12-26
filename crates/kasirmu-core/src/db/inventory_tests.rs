@@ -1878,3 +1878,522 @@ fn start_shift_with_a_stale_location_id_is_a_named_refusal() {
         Err(other) => panic!("expected a named refusal, got {other:?}"),
     }
 }
+
+// ── Wave-2: location/shift/transaction/threshold refusals and atomicity ──
+
+fn wave2_seed_staff(conn: &Connection) {
+    conn.execute_batch(
+        "INSERT INTO roles (id, name, description, permissions) VALUES ('r-wave2', 'Wave2', '', '[]');
+         INSERT INTO users (id, username, pin_hash, display_name, role_id)
+             VALUES ('staff-wave2', 'wave2', 'hash', 'Wave2', 'r-wave2');",
+    )
+    .unwrap();
+}
+
+fn wave2_seed_product(conn: &Connection, loc_id: &str, qty: i64) {
+    conn.execute(
+        "INSERT INTO products (id, sku, name, price_minor, currency, product_type)
+         VALUES ('prod-wave2', 'WAVE2-SKU', 'Wave2 Item', 500, 'USD', 'retail')",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO stock_summary (item_id, location_id, qty) VALUES ('prod-wave2', ?1, ?2)",
+        params![loc_id, qty],
+    )
+    .unwrap();
+}
+
+fn wave2_stock(conn: &Connection, loc_id: &str) -> i64 {
+    conn.query_row(
+        "SELECT qty FROM stock_summary WHERE item_id = 'prod-wave2' AND location_id = ?1",
+        params![loc_id],
+        |r| r.get(0),
+    )
+    .unwrap()
+}
+
+fn wave2_line(sku: &str, qty: i64, delta: i64) -> InventoryTransactionLineInput {
+    InventoryTransactionLineInput {
+        sku: sku.into(),
+        product_name: sku.into(),
+        qty,
+        delta,
+        barcode_scanned: None,
+    }
+}
+
+/// Renaming a location onto another active location's name is a named
+/// Conflict (the update twin of the create rule), and a failing update
+/// leaves the stored row exactly as it was.
+#[test]
+fn renaming_a_location_onto_an_existing_name_conflicts() {
+    let conn = fresh();
+    let s = store(&conn);
+    let _a = s
+        .create_inventory_location("Alpha Room", "store", "")
+        .unwrap();
+    let b = s
+        .create_inventory_location("Beta Room", "store", "")
+        .unwrap();
+
+    match s
+        .update_inventory_location(&b, "Alpha Room", "store", "")
+        .unwrap_err()
+    {
+        CoreError::Conflict { entity, field } => {
+            assert_eq!(entity, "inventory_location");
+            assert_eq!(field, "name");
+        }
+        other => panic!("expected Conflict on name, got {other:?}"),
+    }
+    let name: String = conn
+        .query_row(
+            "SELECT name FROM inventory_locations WHERE id = ?1",
+            params![b],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(name, "Beta Room", "a refused rename keeps the old name");
+
+    conn.execute_batch(
+        "CREATE TRIGGER wave2_fail_location_update BEFORE UPDATE ON inventory_locations
+         BEGIN SELECT RAISE(ABORT, 'wave2'); END;",
+    )
+    .unwrap();
+    assert!(matches!(
+        s.update_inventory_location(&b, "Beta Room 2", "store", "")
+            .unwrap_err(),
+        CoreError::Db(_)
+    ));
+    // Deactivation's final write failing likewise leaves the location active.
+    assert!(matches!(
+        s.deactivate_inventory_location(&b).unwrap_err(),
+        CoreError::Db(_)
+    ));
+    let active: i64 = conn
+        .query_row(
+            "SELECT is_active FROM inventory_locations WHERE id = ?1",
+            params![b],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(active, 1, "a failed deactivation must not half-apply");
+}
+
+/// Deactivation checks fail as Db — never as a pass — when the balance
+/// table, the transfer table, or the stored active flag is unreadable.
+#[test]
+fn deactivate_check_failures_are_db_not_a_pass() {
+    // Unreadable active flag.
+    let conn = fresh();
+    let s = store(&conn);
+    let loc = s
+        .create_inventory_location("Blob Room", "store", "")
+        .unwrap();
+    conn.execute(
+        "UPDATE inventory_locations SET is_active = x'00ff' WHERE id = ?1",
+        params![loc],
+    )
+    .unwrap();
+    assert!(matches!(
+        s.deactivate_inventory_location(&loc).unwrap_err(),
+        CoreError::Db(_)
+    ));
+
+    // Balance check cannot run.
+    let conn = fresh();
+    let s = store(&conn);
+    let loc = s
+        .create_inventory_location("Balance Room", "store", "")
+        .unwrap();
+    conn.execute_batch("DROP TABLE stock_summary;").unwrap();
+    assert!(matches!(
+        s.deactivate_inventory_location(&loc).unwrap_err(),
+        CoreError::Db(_)
+    ));
+
+    // Pending-transfer check cannot run.
+    let conn = fresh();
+    let s = store(&conn);
+    let loc = s
+        .create_inventory_location("Transfer Room", "store", "")
+        .unwrap();
+    conn.execute_batch("DROP TABLE stock_transfers;").unwrap();
+    assert!(matches!(
+        s.deactivate_inventory_location(&loc).unwrap_err(),
+        CoreError::Db(_)
+    ));
+    let active: i64 = conn
+        .query_row(
+            "SELECT is_active FROM inventory_locations WHERE id = ?1",
+            params![loc],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        active, 1,
+        "the location stays active when a check cannot run"
+    );
+}
+
+/// Replacing workspace bindings is atomic: a binding set containing a
+/// bogus location rolls back the delete of the previous bindings, and
+/// caller-supplied binding ids are preserved as given.
+#[test]
+fn workspace_binding_replace_is_atomic_and_preserves_ids() {
+    let conn = fresh();
+    let s = store(&conn);
+    conn.execute_batch(
+        "INSERT OR IGNORE INTO workspace_types (key, name) VALUES ('retail', 'Retail POS');
+         INSERT INTO workspace_instances (id, type_key, location_id, name)
+             VALUES ('ws-wave2', 'retail', 'default', 'Wave2 POS');",
+    )
+    .unwrap();
+    let loc_a = s.create_inventory_location("Bind A", "store", "").unwrap();
+    let loc_b = s.create_inventory_location("Bind B", "store", "").unwrap();
+    let binding = |id: &str, location_id: &str, sort_order: i64| WorkspaceInventoryLocation {
+        id: id.into(),
+        instance_id: "ws-wave2".into(),
+        location_id: location_id.into(),
+        is_primary: sort_order == 0,
+        allow_negative_stock: false,
+        sort_order,
+    };
+
+    s.set_workspace_inventory_locations("ws-wave2", &[binding("bind-1", &loc_a, 0)])
+        .unwrap();
+    let stored = s.get_workspace_inventory_locations("ws-wave2").unwrap();
+    assert_eq!(
+        stored[0].id, "bind-1",
+        "a supplied binding id is kept, not regenerated"
+    );
+
+    let err = s
+        .set_workspace_inventory_locations(
+            "ws-wave2",
+            &[binding("", &loc_b, 0), binding("", "no-such-location", 1)],
+        )
+        .unwrap_err();
+    assert!(matches!(err, CoreError::Db(_)), "got {err:?}");
+    let stored = s.get_workspace_inventory_locations("ws-wave2").unwrap();
+    assert_eq!(
+        stored.len(),
+        1,
+        "the previous bindings must survive a failed replace"
+    );
+    assert_eq!(stored[0].id, "bind-1");
+    assert_eq!(stored[0].location_id, loc_a);
+
+    conn.execute_batch("DROP TABLE workspace_inventory_locations;")
+        .unwrap();
+    assert!(matches!(
+        s.set_workspace_inventory_locations("ws-wave2", &[binding("", &loc_a, 0)])
+            .unwrap_err(),
+        CoreError::Db(_)
+    ));
+    assert!(matches!(
+        s.get_workspace_inventory_locations("ws-wave2").unwrap_err(),
+        CoreError::Db(_)
+    ));
+}
+
+/// Shift doors fail as Db when their reads/writes cannot run, and a
+/// failed end-of-shift leaves the shift active.
+#[test]
+fn shift_failures_are_db_and_leave_the_shift_active() {
+    let conn = fresh();
+    let s = store(&conn);
+    wave2_seed_staff(&conn);
+    let loc = s
+        .create_inventory_location("Shift Room", "store", "")
+        .unwrap();
+    let shift = s
+        .start_inventory_shift("staff-wave2", &loc, None, "")
+        .unwrap();
+
+    conn.execute_batch(
+        "CREATE TRIGGER wave2_fail_shift_update BEFORE UPDATE ON inventory_shifts
+         BEGIN SELECT RAISE(ABORT, 'wave2'); END;",
+    )
+    .unwrap();
+    assert!(matches!(
+        s.end_inventory_shift(&shift.id).unwrap_err(),
+        CoreError::Db(_)
+    ));
+    assert_eq!(
+        s.get_active_inventory_shift("staff-wave2")
+            .unwrap()
+            .unwrap()
+            .id,
+        shift.id,
+        "a failed end must not close the shift"
+    );
+    conn.execute_batch("DROP TRIGGER wave2_fail_shift_update;")
+        .unwrap();
+
+    // An unreadable stored column fails the active-shift read as Db
+    // (the row still matches status = 'active', so this is the mapper).
+    conn.execute(
+        "UPDATE inventory_shifts SET notes = x'00ff' WHERE id = ?1",
+        params![shift.id],
+    )
+    .unwrap();
+    assert!(matches!(
+        s.get_active_inventory_shift("staff-wave2").unwrap_err(),
+        CoreError::Db(_)
+    ));
+
+    conn.execute_batch("DROP TABLE inventory_shifts;").unwrap();
+    assert!(matches!(
+        s.list_inventory_shifts().unwrap_err(),
+        CoreError::Db(_)
+    ));
+    assert!(matches!(
+        s.start_inventory_shift("staff-wave2", &loc, None, "")
+            .unwrap_err(),
+        CoreError::Db(_)
+    ));
+
+    // The location-existence check failing is Db, not a named refusal:
+    // the location may well exist, the store simply cannot tell.
+    let conn = fresh();
+    let s = store(&conn);
+    wave2_seed_staff(&conn);
+    let loc = s
+        .create_inventory_location("Gone Room", "store", "")
+        .unwrap();
+    conn.execute_batch("DROP TABLE inventory_locations;")
+        .unwrap();
+    assert!(matches!(
+        s.start_inventory_shift("staff-wave2", &loc, None, "")
+            .unwrap_err(),
+        CoreError::Db(_)
+    ));
+    assert!(matches!(
+        s.count_warehouse_locations().unwrap_err(),
+        CoreError::Db(_)
+    ));
+    assert!(matches!(
+        s.list_inventory_locations().unwrap_err(),
+        CoreError::Db(_)
+    ));
+}
+
+/// An inventory transaction is atomic across header, lines, and stock:
+/// a bad staff reference, a failing line insert, and an unknown SKU on
+/// a later line each leave no header and unmoved stock.
+#[test]
+fn inventory_transaction_failures_roll_back_header_lines_and_stock() {
+    let conn = fresh();
+    let s = store(&conn);
+    wave2_seed_staff(&conn);
+    let loc = s
+        .create_inventory_location("Txn Room", "store", "")
+        .unwrap();
+    wave2_seed_product(&conn, &loc, 50);
+    let create = |staff: &str, lines: &[InventoryTransactionLineInput]| {
+        s.create_inventory_transaction(
+            crate::inventory_transaction::InventoryTransactionType::ManualAdjustment,
+            &loc,
+            staff,
+            "wave2",
+            lines,
+        )
+    };
+
+    let err = create("no-such-staff", &[wave2_line("WAVE2-SKU", 10, 10)]).unwrap_err();
+    assert!(matches!(err, CoreError::Db(_)), "got {err:?}");
+    assert!(s.list_inventory_transactions().unwrap().is_empty());
+    assert_eq!(wave2_stock(&conn, &loc), 50);
+
+    conn.execute_batch(
+        "CREATE TRIGGER wave2_fail_txn_line BEFORE INSERT ON inventory_transaction_lines
+         BEGIN SELECT RAISE(ABORT, 'wave2'); END;",
+    )
+    .unwrap();
+    let err = create("staff-wave2", &[wave2_line("WAVE2-SKU", 10, 10)]).unwrap_err();
+    assert!(matches!(err, CoreError::Db(_)), "got {err:?}");
+    assert!(
+        s.list_inventory_transactions().unwrap().is_empty(),
+        "the header rolls back with its lines"
+    );
+    assert_eq!(wave2_stock(&conn, &loc), 50);
+    conn.execute_batch("DROP TRIGGER wave2_fail_txn_line;")
+        .unwrap();
+
+    // First line would credit +10; the second names an unknown SKU, so
+    // the credit must roll back with the header.
+    let err = create(
+        "staff-wave2",
+        &[wave2_line("WAVE2-SKU", 10, 10), wave2_line("NO-SKU", 1, 1)],
+    )
+    .unwrap_err();
+    assert!(
+        matches!(
+            err,
+            CoreError::NotFound {
+                entity: "product",
+                ..
+            }
+        ),
+        "got {err:?}"
+    );
+    assert!(s.list_inventory_transactions().unwrap().is_empty());
+    assert_eq!(
+        wave2_stock(&conn, &loc),
+        50,
+        "the first line's credit must roll back"
+    );
+}
+
+/// The shift-window list mapper honours the same fail-loudly contract
+/// for an unknown stored type as the other two transaction mappers,
+/// and a missing table is Db on both list doors.
+#[test]
+fn unknown_transaction_type_fails_the_shift_list_read() {
+    let conn = fresh();
+    let s = store(&conn);
+    conn.execute_batch(
+        "DROP TABLE inventory_transactions;
+         CREATE TABLE inventory_transactions (
+             id TEXT PRIMARY KEY,
+             type TEXT NOT NULL,
+             location_id TEXT NOT NULL,
+             staff_id TEXT NOT NULL,
+             transfer_id TEXT,
+             purchase_order_id TEXT,
+             notes TEXT NOT NULL DEFAULT '',
+             created_at TEXT NOT NULL DEFAULT '2026-01-01T00:00:00.000Z',
+             inventory_shift_id TEXT
+         );
+         INSERT INTO inventory_transactions (id, type, location_id, staff_id, notes)
+             VALUES ('tx-future', 'layaway-hold', 'loc-x', 'staff-x', '');",
+    )
+    .unwrap();
+    assert!(
+        matches!(
+            s.list_inventory_transactions_for_shift("staff-x", "loc-x", "2025-01-01")
+                .unwrap_err(),
+            CoreError::Db(_)
+        ),
+        "an unknown type must not be relabelled in the shift list"
+    );
+
+    conn.execute_batch("DROP TABLE inventory_transactions;")
+        .unwrap();
+    assert!(matches!(
+        s.list_inventory_transactions().unwrap_err(),
+        CoreError::Db(_)
+    ));
+    assert!(matches!(
+        s.list_inventory_transactions_for_shift("staff-x", "loc-x", "2025-01-01")
+            .unwrap_err(),
+        CoreError::Db(_)
+    ));
+}
+
+/// Fetching a transaction whose lines cannot be read is Db, not a
+/// header with silently empty lines.
+#[test]
+fn get_transaction_with_unreadable_lines_is_db() {
+    let conn = fresh();
+    let s = store(&conn);
+    wave2_seed_staff(&conn);
+    let loc = s
+        .create_inventory_location("Detail Room", "store", "")
+        .unwrap();
+    wave2_seed_product(&conn, &loc, 50);
+    let tx_id = s
+        .create_inventory_transaction(
+            crate::inventory_transaction::InventoryTransactionType::StockCount,
+            &loc,
+            "staff-wave2",
+            "wave2",
+            &[wave2_line("WAVE2-SKU", 50, 0)],
+        )
+        .unwrap();
+
+    conn.execute_batch("DROP TABLE inventory_transaction_lines;")
+        .unwrap();
+    assert!(matches!(
+        s.get_inventory_transaction(&tx_id).unwrap_err(),
+        CoreError::Db(_)
+    ));
+}
+
+/// Threshold upserts update in place per location, failing writes keep
+/// the prior threshold, and a missing table is Db on every door —
+/// including both the per-location and global arms.
+#[test]
+fn threshold_upsert_and_failures_keep_prior_state() {
+    let conn = fresh();
+    let s = store(&conn);
+    conn.execute(
+        "INSERT INTO products (id, sku, name, price_minor, currency) VALUES ('p-wave2', 'SKU-W2', 'Wave2', 100, 'USD')",
+        [],
+    )
+    .unwrap();
+    let loc = s
+        .create_inventory_location("Threshold Room", "store", "")
+        .unwrap();
+
+    s.set_stock_threshold("p-wave2", Some(&loc), 10, true)
+        .unwrap();
+    s.set_stock_threshold("p-wave2", Some(&loc), 20, false)
+        .unwrap();
+    let list = s.get_stock_thresholds(Some(&loc)).unwrap();
+    assert_eq!(
+        list.len(),
+        1,
+        "a per-location upsert updates, never duplicates"
+    );
+    assert_eq!(list[0].threshold, 20);
+    assert!(!list[0].enabled);
+
+    conn.execute_batch(
+        "CREATE TRIGGER wave2_fail_threshold_update BEFORE UPDATE ON stock_thresholds
+         BEGIN SELECT RAISE(ABORT, 'wave2'); END;
+         CREATE TRIGGER wave2_fail_threshold_insert BEFORE INSERT ON stock_thresholds
+         BEGIN SELECT RAISE(ABORT, 'wave2'); END;",
+    )
+    .unwrap();
+    assert!(matches!(
+        s.set_stock_threshold("p-wave2", Some(&loc), 99, true)
+            .unwrap_err(),
+        CoreError::Db(_)
+    ));
+    assert!(matches!(
+        s.set_stock_threshold("p-wave2", None, 99, true)
+            .unwrap_err(),
+        CoreError::Db(_)
+    ));
+    assert_eq!(s.get_stock_thresholds(Some(&loc)).unwrap()[0].threshold, 20);
+    assert!(
+        s.get_stock_thresholds(None).unwrap().is_empty(),
+        "no global row may survive a failed insert"
+    );
+
+    conn.execute_batch("DROP TABLE stock_thresholds;").unwrap();
+    assert!(matches!(
+        s.set_stock_threshold("p-wave2", Some(&loc), 1, true)
+            .unwrap_err(),
+        CoreError::Db(_)
+    ));
+    assert!(matches!(
+        s.set_stock_threshold("p-wave2", None, 1, true).unwrap_err(),
+        CoreError::Db(_)
+    ));
+    assert!(matches!(
+        s.get_stock_thresholds(Some(&loc)).unwrap_err(),
+        CoreError::Db(_)
+    ));
+    assert!(matches!(
+        s.get_stock_thresholds(None).unwrap_err(),
+        CoreError::Db(_)
+    ));
+    assert!(matches!(
+        s.delete_stock_threshold("any").unwrap_err(),
+        CoreError::Db(_)
+    ));
+}

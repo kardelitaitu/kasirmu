@@ -618,8 +618,9 @@ impl Store<'_> {
             let previous_qty: i64 = match tx.query_row(
                 "SELECT COALESCE((SELECT SUM(ss.qty) FROM stock_summary ss
                                   WHERE ss.item_id = ?1),
-                                 (SELECT COALESCE(qty, 0) FROM inventory
-                                  WHERE product_id = ?1))",
+                                 (SELECT qty FROM inventory
+                                  WHERE product_id = ?1),
+                                 0)",
                 params![product_id],
                 |row| row.get(0),
             ) {
