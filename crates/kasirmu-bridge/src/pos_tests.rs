@@ -7491,3 +7491,732 @@ async fn s25d_poisoned_lock_refuses_the_routed_checkout_precheck() {
         "expected the poisoned-lock Internal, got {err:?}"
     );
 }
+
+// ── Slice 26c: pos/preview uncovered doors ──────────────────────────
+//
+// The slice-25 measurement left pos/preview.rs with 21 uncovered lines:
+// the real-promotion discount mapping on BOTH doors (no test ever
+// previewed an actual promotion), the plugin fault arms, the
+// unsafe-store / poisoned-lock arms, and the tax / overflow refusals.
+// Writing those pins also exposed two caller-input holes in
+// `build_preview_cart`: a blank SKU reached `Sku::new` and panicked
+// (the shortfall door guards exactly this), and a negative unit price
+// previewed a negative payable the checkout refuses.
+
+fn s26c_preview_line(
+    sku: &str,
+    qty: i64,
+    unit_price_minor: i64,
+    currency: &str,
+) -> PreviewLineArgs {
+    PreviewLineArgs {
+        sku: sku.into(),
+        qty,
+        unit_price_minor,
+        unit_price_currency: currency.into(),
+    }
+}
+
+fn s26c_from_lines(
+    lines: Vec<PreviewLineArgs>,
+    promotion_ids: Vec<String>,
+) -> PreviewPromotedTotalFromLinesArgs {
+    PreviewPromotedTotalFromLinesArgs {
+        lines,
+        discount_percent: 0,
+        promotion_ids,
+        tip_minor: None,
+        service_charge_minor: None,
+    }
+}
+
+fn s26c_store_exec(bridge: &crate::testing::TestBridge, store_id: &str, sql: &str) {
+    let conn = bridge.db_manager().open_store(store_id).unwrap();
+    let db = conn.lock().unwrap();
+    db.execute_batch(sql).unwrap();
+}
+
+async fn s26c_plugin_cart(ctx: &BridgeCtx<'_>) -> CartId {
+    let started = start_sale_scoped(
+        ctx,
+        "plugin-tok",
+        StartSaleArgs {
+            currency: "USD".into(),
+        },
+    )
+    .await
+    .unwrap();
+    add_line_scoped(
+        ctx,
+        "plugin-tok",
+        AddLineArgs {
+            cart_id: started.cart_id,
+            sku: Sku::new("PLUGIN-COFFEE"),
+            qty: 1,
+            unit_price_minor: 1000,
+            unit_price_currency: None,
+            course: None,
+            modifiers_json: None,
+            note: None,
+        },
+    )
+    .await
+    .unwrap();
+    started.cart_id
+}
+
+#[tokio::test]
+async fn s26c_build_preview_cart_refuses_blank_sku_and_negative_price() {
+    // The from-lines preview is fed caller lines exactly like the
+    // shortfall checkout reconstruction, which refuses a blank SKU
+    // (Sku::new panics on it) and a negative unit price. The preview
+    // guarded only qty, so a blank SKU panicked inside the command
+    // and a negative price previewed money back to the customer.
+    for sku in ["", "   "] {
+        let line = s26c_preview_line(sku, 1, 1000, "USD");
+        match build_preview_cart(std::slice::from_ref(&line), 0) {
+            Err(BridgeError::Invalid(message)) => assert!(
+                message.contains("sku must not be empty"),
+                "the refusal must name the rule, got {message}"
+            ),
+            other => panic!("blank sku {sku:?} must be Invalid, got {other:?}"),
+        }
+    }
+    for price in [-1_i64, -1000] {
+        let line = s26c_preview_line("S26C-ITEM", 1, price, "USD");
+        match build_preview_cart(std::slice::from_ref(&line), 0) {
+            Err(BridgeError::Invalid(message)) => assert!(
+                message.contains("unit price must be >= 0"),
+                "the refusal must name the rule, got {message}"
+            ),
+            other => panic!("negative price {price} must be Invalid, got {other:?}"),
+        }
+    }
+    // A bad SECOND line refuses too: the guard is per line, not a
+    // first-line-only check the rest of the basket slips past.
+    let good = || s26c_preview_line("S26C-ITEM", 1, 1000, "USD");
+    for bad in [
+        s26c_preview_line("", 1, 1000, "USD"),
+        s26c_preview_line("S26C-OTHER", 1, -5, "USD"),
+    ] {
+        assert!(
+            matches!(
+                build_preview_cart(&[good(), bad], 0),
+                Err(BridgeError::Invalid(_))
+            ),
+            "a bad second preview line must refuse the whole preview"
+        );
+    }
+
+    // And through the scoped door itself: Invalid, never a panic.
+    let bridge = owner_bridge("s26c-preview-blank-sku");
+    let err = preview_promoted_total_from_lines_scoped(
+        &bridge.ctx(),
+        "tok",
+        s26c_from_lines(vec![s26c_preview_line("  ", 1, 1000, "USD")], vec![]),
+    )
+    .await
+    .expect_err("a blank-SKU preview must be refused at the door");
+    assert!(
+        matches!(&err, BridgeError::Invalid(m) if m.contains("sku must not be empty")),
+        "expected the blank-SKU Invalid, got {err:?}"
+    );
+}
+
+#[test]
+fn s26c_build_preview_cart_rejects_second_line_currency_faults() {
+    let good = || s26c_preview_line("S26C-ITEM", 1, 1000, "USD");
+    // An unparseable currency on a later line is the same Invalid the
+    // first line gets, not a silently re-stamped cart currency.
+    match build_preview_cart(
+        &[good(), s26c_preview_line("S26C-X", 1, 500, "NOT-A-CODE")],
+        0,
+    ) {
+        Err(BridgeError::Invalid(message)) => assert!(
+            message.contains("invalid currency"),
+            "the refusal must name the currency, got {message}"
+        ),
+        other => panic!("bad second currency must be Invalid, got {other:?}"),
+    }
+    // A real but different currency is rejected by the cart itself:
+    // one preview, one currency, never a mixed-currency payable.
+    match build_preview_cart(&[good(), s26c_preview_line("S26C-X", 1, 500, "EUR")], 0) {
+        Err(BridgeError::Invalid(message)) => assert!(
+            message.contains("cart line rejected"),
+            "the cart rejection must surface, got {message}"
+        ),
+        other => panic!("mixed currencies must be Invalid, got {other:?}"),
+    }
+    // A negative discount percent clamps to no discount (the shared
+    // clamp), never a surcharge.
+    let cart = build_preview_cart(std::slice::from_ref(&good()), -25).unwrap();
+    assert_eq!(
+        cart.discount_percent(),
+        0,
+        "negative percent is no discount"
+    );
+}
+
+#[tokio::test]
+async fn s26c_preview_real_promotions_stack_on_both_doors_and_spare_the_tip() {
+    // No earlier test previewed an ACTUAL promotion: both doors'
+    // discount mapping ran only over an empty vec, so a swapped
+    // id/amount or a dropped description would have passed. Two
+    // stacking promotions with distinct amounts pin the mapping, the
+    // application order, and that promotions price the goods only.
+    let bridge = owner_bridge("s26c-promo");
+    let (cart_id, _line_id) = started_cart_with_line(&bridge).await;
+    s26c_store_exec(
+        &bridge,
+        "s26c-promo",
+        "INSERT INTO promotions (id, name, description, promo_type, value_minor, min_order_minor, active, created_at, updated_at)
+         VALUES ('promo-pct10', 'Ten Percent', '', 'percentage', 10, 0, 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z'),
+                ('promo-fixed50', 'Fifty Off', '', 'fixed_amount', 50, 0, 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');",
+    );
+    let promo_ids = || vec!["promo-pct10".to_string(), "promo-fixed50".to_string()];
+
+    let preview = preview_promoted_total_scoped(
+        &bridge.ctx(),
+        "tok",
+        PreviewPromotedTotalArgs {
+            cart_id,
+            promotion_ids: promo_ids(),
+            tip_minor: None,
+            service_charge_minor: None,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(preview.base_total_minor, 1000, "pre-promotion payable");
+    assert_eq!(preview.total_minor, 850, "1000 - 100 - 50");
+    assert_eq!(preview.discounts.len(), 2, "both promotions reported");
+    assert_eq!(preview.discounts[0].promotion_id, "promo-pct10");
+    assert_eq!(preview.discounts[0].discount_minor, 100, "10% of 1000");
+    assert!(
+        preview.discounts[0].description.contains("Ten Percent"),
+        "the description names its promotion, got {}",
+        preview.discounts[0].description
+    );
+    assert_eq!(preview.discounts[1].promotion_id, "promo-fixed50");
+    assert_eq!(preview.discounts[1].discount_minor, 50, "fixed 50 off");
+    assert!(
+        preview.discounts[1].description.contains("Fifty Off"),
+        "the description names its promotion, got {}",
+        preview.discounts[1].description
+    );
+    // Previewing must not consume the cart.
+    assert_eq!(load_cart(&bridge, "s26c-promo", &cart_id).line_count(), 1);
+
+    // From lines, with a tip: the tip rides the payable but is not
+    // discounted — the same 100 + 50 comes off the goods alone.
+    let mut args = s26c_from_lines(
+        vec![s26c_preview_line("POS15-ITEM", 1, 1000, "USD")],
+        promo_ids(),
+    );
+    args.tip_minor = Some(200);
+    let preview = preview_promoted_total_from_lines_scoped(&bridge.ctx(), "tok", args)
+        .await
+        .unwrap();
+    assert_eq!(
+        preview.base_total_minor, 1200,
+        "goods + tip before promotions"
+    );
+    assert_eq!(
+        preview.total_minor, 1050,
+        "1200 - 100 - 50; the tip is spared"
+    );
+    assert_eq!(
+        preview
+            .discounts
+            .iter()
+            .map(|d| (d.promotion_id.as_str(), d.discount_minor))
+            .collect::<Vec<_>>(),
+        vec![("promo-pct10", 100), ("promo-fixed50", 50)],
+        "the lines door maps the same discounts in the same order"
+    );
+
+    // A ghost promotion on the CART door refuses (the lines door was
+    // already pinned), and the same promotion twice refuses rather
+    // than discounting twice.
+    let ghost = preview_promoted_total_scoped(
+        &bridge.ctx(),
+        "tok",
+        PreviewPromotedTotalArgs {
+            cart_id,
+            promotion_ids: vec!["no-such-promotion".into()],
+            tip_minor: None,
+            service_charge_minor: None,
+        },
+    )
+    .await
+    .expect_err("a ghost promotion must refuse the cart preview");
+    assert!(
+        format!("{ghost:?}").contains("no-such-promotion"),
+        "the refusal must name the ghost promotion, got {ghost:?}"
+    );
+    let dup = preview_promoted_total_from_lines_scoped(
+        &bridge.ctx(),
+        "tok",
+        s26c_from_lines(
+            vec![s26c_preview_line("POS15-ITEM", 1, 1000, "USD")],
+            vec!["promo-pct10".into(), "promo-pct10".into()],
+        ),
+    )
+    .await
+    .expect_err("the same promotion twice must refuse, not stack with itself");
+    assert!(
+        format!("{dup:?}").contains("already selected"),
+        "the refusal must name the duplicate, got {dup:?}"
+    );
+}
+
+#[tokio::test]
+async fn s26c_preview_unsafe_store_and_poisoned_lock_refuse_both_doors() {
+    // Unsafe store id: Internal at the store open on both doors,
+    // never a file outside the data directory or a ghost-cart answer.
+    let conn = crate::testing::temp_conn();
+    seed_owner(&conn);
+    let bridge = crate::testing::TestBridge::new().with_conn(conn);
+    bridge.sessions().write().unwrap().insert(
+        "tok".into(),
+        SessionContext::new(
+            "user-owner".into(),
+            "role-owner".into(),
+            "terminal-1".into(),
+            "../s26c-escape".into(),
+            "instance-1".into(),
+            "pos".into(),
+            None,
+            0,
+        ),
+    );
+    let cart_door = preview_promoted_total_scoped(
+        &bridge.ctx(),
+        "tok",
+        PreviewPromotedTotalArgs {
+            cart_id: CartId::new(),
+            promotion_ids: vec![],
+            tip_minor: None,
+            service_charge_minor: None,
+        },
+    )
+    .await;
+    assert!(
+        matches!(&cart_door, Err(BridgeError::Internal(m)) if m.contains("opening store db")),
+        "cart preview with an unsafe store must refuse Internal, got {cart_door:?}"
+    );
+    let lines_door = preview_promoted_total_from_lines_scoped(
+        &bridge.ctx(),
+        "tok",
+        s26c_from_lines(vec![s26c_preview_line("S26C-ITEM", 1, 1000, "USD")], vec![]),
+    )
+    .await;
+    assert!(
+        matches!(&lines_door, Err(BridgeError::Internal(m)) if m.contains("opening store db")),
+        "lines preview with an unsafe store must refuse Internal, got {lines_door:?}"
+    );
+
+    // Poisoned store lock: Internal naming the lock on both doors.
+    let bridge = owner_bridge("s26c-preview-poison");
+    let (cart_id, _line_id) = started_cart_with_line(&bridge).await;
+    // Control: the same setup previews before the poison.
+    assert_eq!(
+        preview_promoted_total_scoped(
+            &bridge.ctx(),
+            "tok",
+            PreviewPromotedTotalArgs {
+                cart_id,
+                promotion_ids: vec![],
+                tip_minor: None,
+                service_charge_minor: None,
+            },
+        )
+        .await
+        .unwrap()
+        .total_minor,
+        1000
+    );
+    let store_conn = bridge
+        .db_manager()
+        .open_store("s26c-preview-poison")
+        .unwrap();
+    let poisoner = std::thread::spawn(move || {
+        let _guard = store_conn.lock().unwrap();
+        panic!("poison the store lock for the test");
+    });
+    assert!(poisoner.join().is_err(), "the poisoner must panic");
+    let cart_door = preview_promoted_total_scoped(
+        &bridge.ctx(),
+        "tok",
+        PreviewPromotedTotalArgs {
+            cart_id,
+            promotion_ids: vec![],
+            tip_minor: None,
+            service_charge_minor: None,
+        },
+    )
+    .await;
+    assert!(
+        matches!(&cart_door, Err(BridgeError::Internal(m)) if m.contains("store db lock")),
+        "cart preview under a poisoned lock must refuse Internal, got {cart_door:?}"
+    );
+    let lines_door = preview_promoted_total_from_lines_scoped(
+        &bridge.ctx(),
+        "tok",
+        s26c_from_lines(
+            vec![s26c_preview_line("POS15-ITEM", 1, 1000, "USD")],
+            vec![],
+        ),
+    )
+    .await;
+    assert!(
+        matches!(&lines_door, Err(BridgeError::Internal(m)) if m.contains("store db lock")),
+        "lines preview under a poisoned lock must refuse Internal, got {lines_door:?}"
+    );
+}
+
+#[tokio::test]
+async fn s26c_preview_faults_refuse_instead_of_pricing_a_guess() {
+    // A broken active-carts table faults the cart load: a Core fault,
+    // never a ghost-cart Invalid or a zero payable.
+    let bridge = owner_bridge("s26c-preview-broken-cart");
+    let (cart_id, _line_id) = started_cart_with_line(&bridge).await;
+    s26c_store_exec(
+        &bridge,
+        "s26c-preview-broken-cart",
+        "DROP TABLE active_carts;",
+    );
+    let err = preview_promoted_total_scoped(
+        &bridge.ctx(),
+        "tok",
+        PreviewPromotedTotalArgs {
+            cart_id,
+            promotion_ids: vec![],
+            tip_minor: None,
+            service_charge_minor: None,
+        },
+    )
+    .await
+    .expect_err("a broken cart table must fault the preview");
+    assert!(
+        matches!(err, BridgeError::Core { .. }),
+        "expected a Core cart-load fault, got {err:?}"
+    );
+
+    // A broken settings table faults the tax-rounding read inside
+    // the tax lock on both doors: no guessed rounding mode.
+    let bridge = owner_bridge("s26c-preview-broken-settings");
+    let (cart_id, _line_id) = started_cart_with_line(&bridge).await;
+    s26c_store_exec(
+        &bridge,
+        "s26c-preview-broken-settings",
+        "ALTER TABLE settings RENAME TO s26c_settings_gone;",
+    );
+    let cart_door = preview_promoted_total_scoped(
+        &bridge.ctx(),
+        "tok",
+        PreviewPromotedTotalArgs {
+            cart_id,
+            promotion_ids: vec![],
+            tip_minor: None,
+            service_charge_minor: None,
+        },
+    )
+    .await;
+    assert!(
+        cart_door.is_err(),
+        "a broken settings table must fault the cart preview, got {cart_door:?}"
+    );
+    let lines_door = preview_promoted_total_from_lines_scoped(
+        &bridge.ctx(),
+        "tok",
+        s26c_from_lines(
+            vec![s26c_preview_line("POS15-ITEM", 1, 1000, "USD")],
+            vec![],
+        ),
+    )
+    .await;
+    assert!(
+        lines_door.is_err(),
+        "a broken settings table must fault the lines preview, got {lines_door:?}"
+    );
+
+    // Negative charges refuse at the tax step on both doors: a
+    // preview must never promise a payable below the goods by
+    // smuggling a negative tip or service charge past the operator.
+    let bridge = owner_bridge("s26c-preview-negative-charges");
+    let (cart_id, _line_id) = started_cart_with_line(&bridge).await;
+    for (tip, service, needle) in [(Some(-1_i64), None, "tip"), (None, Some(-1_i64), "service")] {
+        let cart_door = preview_promoted_total_scoped(
+            &bridge.ctx(),
+            "tok",
+            PreviewPromotedTotalArgs {
+                cart_id,
+                promotion_ids: vec![],
+                tip_minor: tip,
+                service_charge_minor: service,
+            },
+        )
+        .await
+        .expect_err("a negative charge must refuse the cart preview");
+        assert!(
+            format!("{cart_door:?}").contains(needle),
+            "the refusal must name the {needle}, got {cart_door:?}"
+        );
+        let mut args = s26c_from_lines(
+            vec![s26c_preview_line("POS15-ITEM", 1, 1000, "USD")],
+            vec![],
+        );
+        args.tip_minor = tip;
+        args.service_charge_minor = service;
+        let lines_door = preview_promoted_total_from_lines_scoped(&bridge.ctx(), "tok", args)
+            .await
+            .expect_err("a negative charge must refuse the lines preview");
+        assert!(
+            format!("{lines_door:?}").contains(needle),
+            "the refusal must name the {needle}, got {lines_door:?}"
+        );
+    }
+    // An absurd tip refuses too, never wraps the payable negative.
+    let mut args = s26c_from_lines(
+        vec![s26c_preview_line("POS15-ITEM", 1, 1000, "USD")],
+        vec![],
+    );
+    args.tip_minor = Some(i64::MAX);
+    assert!(
+        preview_promoted_total_from_lines_scoped(&bridge.ctx(), "tok", args)
+            .await
+            .is_err(),
+        "an overflowing tip must refuse the preview"
+    );
+}
+
+#[tokio::test]
+async fn s26c_preview_overflow_refuses_both_doors_and_before_plugin_hooks() {
+    // A line total that overflows i64 has no payable: Invalid on
+    // both doors, never a wrapped or saturated total.
+    let bridge = owner_bridge("s26c-preview-overflow");
+    let err = preview_promoted_total_from_lines_scoped(
+        &bridge.ctx(),
+        "tok",
+        s26c_from_lines(
+            vec![s26c_preview_line("S26C-HUGE", 2, i64::MAX / 2 + 1, "USD")],
+            vec![],
+        ),
+    )
+    .await
+    .expect_err("an overflowing lines preview must refuse");
+    assert!(
+        matches!(&err, BridgeError::Invalid(m) if m.contains("overflow")),
+        "expected the overflow Invalid, got {err:?}"
+    );
+
+    let mut cart = kasirmu_core::Cart::new(usd());
+    cart.add_line(kasirmu_core::CartLine::new(
+        Sku::new("S26C-HUGE"),
+        2,
+        price(i64::MAX / 2 + 1),
+    ))
+    .unwrap();
+    let cart_id = cart.id();
+    {
+        let conn = bridge
+            .db_manager()
+            .open_store("s26c-preview-overflow")
+            .unwrap();
+        let db = conn.lock().unwrap();
+        Store::new(&db).save_active_cart(&cart, None).unwrap();
+    }
+    let err = preview_promoted_total_scoped(
+        &bridge.ctx(),
+        "tok",
+        PreviewPromotedTotalArgs {
+            cart_id,
+            promotion_ids: vec![],
+            tip_minor: None,
+            service_charge_minor: None,
+        },
+    )
+    .await
+    .expect_err("an overflowing cart preview must refuse");
+    assert!(
+        matches!(&err, BridgeError::Invalid(m) if m.contains("overflow")),
+        "expected the overflow Invalid, got {err:?}"
+    );
+
+    // With a plugin installed the unpriceable cart refuses BEFORE
+    // any hook runs: hooks are never handed a zero total to
+    // validate or discount against.
+    let dir = plugin_dir(
+        "preview-overflow-discounter",
+        "function on_sale_before(sale)\n    oz.apply_discount(\"cart\", 20)\nend\noz.register_hook(\"sale.before_complete\", \"on_sale_before\")\n",
+        &["cart:read", "cart:write"],
+    );
+    let plugins = tokio::sync::Mutex::new(Some(dev_plugin_manager(dir.path())));
+    let bridge = plugin_gate_bridge(
+        "role-plugin-preview-overflow",
+        "user-plugin-preview-overflow",
+        &["sales:process", "sales:discount"],
+    );
+    let ctx = ctx_with_plugins(&bridge, &plugins);
+    let mut cart = kasirmu_core::Cart::new(usd());
+    cart.add_line(kasirmu_core::CartLine::new(
+        Sku::new("PLUGIN-COFFEE"),
+        2,
+        price(i64::MAX / 2 + 1),
+    ))
+    .unwrap();
+    let cart_id = cart.id();
+    {
+        let conn = bridge.db_manager().open_store("store-plugin-gate").unwrap();
+        let db = conn.lock().unwrap();
+        Store::new(&db).save_active_cart(&cart, None).unwrap();
+    }
+    let err = preview_promoted_total_scoped(
+        &ctx,
+        "plugin-tok",
+        PreviewPromotedTotalArgs {
+            cart_id,
+            promotion_ids: vec![],
+            tip_minor: None,
+            service_charge_minor: None,
+        },
+    )
+    .await
+    .expect_err("an unpriceable cart must refuse before the plugin hooks");
+    assert!(
+        matches!(&err, BridgeError::Invalid(m) if m.contains("cannot be priced")),
+        "expected the unpriceable-cart Invalid, got {err:?}"
+    );
+}
+
+#[tokio::test]
+async fn s26c_preview_plugin_faults_and_discount_gate_refuse_both_doors() {
+    // Every plugin fault arm of the preview gates: a hook that
+    // ERRORS is an Internal refusal (never a pass), an ambiguous
+    // discount refuses, and a plugin discount shown to a caller
+    // without SALES_DISCOUNT would predict a sale the checkout
+    // refuses — so the preview refuses it on both doors.
+    for (name, lua, role, user, permissions, needle) in [
+        (
+            "preview-apply-boom",
+            "function apply_discount(lines)\n    error(\"boom-apply\")\nend\n",
+            "role-plugin-preview-apply-boom",
+            "user-plugin-preview-apply-boom",
+            &["sales:process", "sales:discount"][..],
+            "boom-apply",
+        ),
+        (
+            "preview-before-boom",
+            "function on_sale_before(sale)\n    error(\"boom-before\")\nend\noz.register_hook(\"sale.before_complete\", \"on_sale_before\")\n",
+            "role-plugin-preview-before-boom",
+            "user-plugin-preview-before-boom",
+            &["sales:process", "sales:discount"][..],
+            "boom-before",
+        ),
+        (
+            "preview-ambiguous",
+            "function apply_discount(lines)\n    return { percent = 10, label = \"Hook\" }\nend\nfunction on_sale_before(sale)\n    oz.apply_discount(\"cart\", 20)\nend\noz.register_hook(\"sale.before_complete\", \"on_sale_before\")\n",
+            "role-plugin-preview-ambiguous",
+            "user-plugin-preview-ambiguous",
+            &["sales:process", "sales:discount"][..],
+            "twice",
+        ),
+        (
+            "preview-discount-gate",
+            "function on_sale_before(sale)\n    oz.apply_discount(\"cart\", 20)\nend\noz.register_hook(\"sale.before_complete\", \"on_sale_before\")\n",
+            "role-plugin-preview-no-discount",
+            "user-plugin-preview-no-discount",
+            &["sales:process"][..],
+            "sales:discount",
+        ),
+    ] {
+        let dir = plugin_dir(name, lua, &["cart:read", "cart:write"]);
+        let plugins = tokio::sync::Mutex::new(Some(dev_plugin_manager(dir.path())));
+        let bridge = plugin_gate_bridge(role, user, permissions);
+        let ctx = ctx_with_plugins(&bridge, &plugins);
+        let cart_id = s26c_plugin_cart(&ctx).await;
+
+        let cart_door = preview_promoted_total_scoped(
+            &ctx,
+            "plugin-tok",
+            PreviewPromotedTotalArgs {
+                cart_id,
+                promotion_ids: vec![],
+                tip_minor: None,
+                service_charge_minor: None,
+            },
+        )
+        .await
+        .expect_err("the plugin fault must refuse the cart preview");
+        assert!(
+            format!("{cart_door:?}").contains(needle),
+            "{name}: cart preview refusal must name {needle}, got {cart_door:?}"
+        );
+        let lines_door = preview_promoted_total_from_lines_scoped(
+            &ctx,
+            "plugin-tok",
+            s26c_from_lines(
+                vec![s26c_preview_line("PLUGIN-COFFEE", 1, 1000, "USD")],
+                vec![],
+            ),
+        )
+        .await
+        .expect_err("the plugin fault must refuse the lines preview");
+        assert!(
+            format!("{lines_door:?}").contains(needle),
+            "{name}: lines preview refusal must name {needle}, got {lines_door:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn s26c_preview_lua_tax_fault_refuses_both_doors() {
+    // A calc_line_tax hook that errors refuses the preview rather
+    // than silently pricing at the DB rate the checkout would not
+    // charge either.
+    let dir = plugin_dir(
+        "preview-tax-boom",
+        "function calc_line_tax(sku, qty, unit_price_minor, currency)\n    error(\"boom-tax\")\nend\n",
+        &["tax:write"],
+    );
+    let plugins = tokio::sync::Mutex::new(Some(dev_plugin_manager(dir.path())));
+    let bridge = plugin_gate_bridge(
+        "role-plugin-preview-tax-boom",
+        "user-plugin-preview-tax-boom",
+        &["sales:process"],
+    );
+    let ctx = ctx_with_plugins(&bridge, &plugins);
+    let cart_id = s26c_plugin_cart(&ctx).await;
+
+    let cart_door = preview_promoted_total_scoped(
+        &ctx,
+        "plugin-tok",
+        PreviewPromotedTotalArgs {
+            cart_id,
+            promotion_ids: vec![],
+            tip_minor: None,
+            service_charge_minor: None,
+        },
+    )
+    .await
+    .expect_err("a tax-hook fault must refuse the cart preview");
+    assert!(
+        format!("{cart_door:?}").contains("boom-tax"),
+        "the tax hook error surfaces, got {cart_door:?}"
+    );
+    let lines_door = preview_promoted_total_from_lines_scoped(
+        &ctx,
+        "plugin-tok",
+        s26c_from_lines(
+            vec![s26c_preview_line("PLUGIN-COFFEE", 1, 1000, "USD")],
+            vec![],
+        ),
+    )
+    .await
+    .expect_err("a tax-hook fault must refuse the lines preview");
+    assert!(
+        format!("{lines_door:?}").contains("boom-tax"),
+        "the tax hook error surfaces, got {lines_door:?}"
+    );
+}
