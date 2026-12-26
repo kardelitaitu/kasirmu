@@ -157,3 +157,28 @@ describe('PERF-09 fixture benchmark', () => {
     });
   }
 });
+
+describe('boundLinePoints — the two defensive arms that cannot fire', () => {
+  it('keeps the last point on any stride, which is why the tail re-push is dead', () => {
+    // Downsampling only happens when data.length > max, and then
+    // stride = (n - 1) / (max - 1) >= max / (max - 1) > 1: consecutive
+    // roundings can never collide, so the dedupe arm and the final
+    // `deduped[tail] !== last` re-push are unreachable by construction.
+    // This case pins the PROPERTY the dead code defends, so removing the
+    // guard would still be caught if the stride later changed.
+    for (const n of [401, 1000, 5000]) {
+      const data = lineFixture(n);
+      const out = boundLinePoints(data, 2);
+      expect(out.length).toBe(2);
+      expect(out[0]).toBe(data[0]);
+      expect(out[out.length - 1]).toBe(data[n - 1]);
+    }
+  });
+
+  it('drops everything for a zero cap and keeps the endpoint for a cap of one', () => {
+    const data = lineFixture(10);
+    expect(boundLinePoints(data, 0)).toEqual([]);
+    expect(boundLinePoints(data, -3)).toEqual([]);
+    expect(boundLinePoints(data, 1)).toEqual([data[9]]);
+  });
+});

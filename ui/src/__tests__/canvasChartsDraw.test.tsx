@@ -463,3 +463,50 @@ describe('CanvasHeatmap — value labels and the colour ladder', () => {
     }
   });
 });
+
+// Two arms stay dark in CanvasLineChart and are recorded as ceilings rather
+// than chased: `range = maxVal - minVal || 1` (line 61) can never take the
+// `|| 1` because minVal includes 0 and maxVal at least 1, so the range is
+// always >= 1; and `ctx.canvas ? ... : '#4f46e5'` (line 66) can never take its
+// false arm because the very next line dereferences ctx.canvas in
+// getComputedStyle, while useCanvasChart always hands the chart a real canvas.
+describe('Canvas charts — the formatter, the label edge and the pie tail', () => {
+  it('formats the axis, the accessible list and the last label of a dense series', () => {
+    const data = Array.from({ length: 8 }, (_, i) => ({ label: `P${i + 1}`, value: i + 1 }));
+    render(<CanvasLineChart data={data} label="dense" formatValue={(v) => `v${Math.round(v)}`} />);
+    const r = draws()[0]!;
+    const texts = r.calls.filter((c) => c.method === 'fillText').map((c) => String(c.args[0]));
+    // Y-axis labels go through the caller's formatter, not Math.round.
+    expect(texts).toContain('v8');
+    // 8 points over a 228px plot gives step 2, so the stride loop paints
+    // P1/P3/P5/P7 and the LAST label is painted by its own arm.
+    expect(texts).toContain('P1');
+    expect(texts).toContain('P7');
+    expect(texts).toContain('P8');
+    expect(screen.getByText('P1: v1')).toBeInTheDocument();
+  });
+
+  it('aggregates the pie tail and falls back to plain numbers without a formatter', () => {
+    const data = [
+      { name: 'Big', value: 1000 },
+      ...Array.from({ length: 13 }, (_, i) => ({ name: `S${i + 1}`, value: 1 })),
+    ];
+    render(<CanvasPieChart data={data} label="bounded pie" otherLabel="Other" />);
+    const r = draws()[0]!;
+    const texts = r.calls.filter((c) => c.method === 'fillText').map((c) => String(c.args[0]));
+    // 14 slices are cut to the 12-slice cap: the policy keeps max - 1 (11)
+    // and aggregates the tail - ten 1s kept, the last three merged into
+    // Other (value 3), which is painted as its own slice.
+    expect(screen.getByText('Other: 3')).toBeInTheDocument();
+    // No formatter: the centre prints the raw total rather than an empty ring.
+    expect(texts).toContain('Total');
+    expect(texts).toContain('1013');
+    // The small slices are under 5%, so neither percentage label is drawn for
+    // them - the pct guard takes its false arm instead of painting '0%'.
+    const pctTexts = texts.filter((t) => t.endsWith('%'));
+    // The chart repaints (mount effect + deps effect), so the count is not
+    // the assertion: only the dominant slice is labelled at all, in any pass.
+    expect(pctTexts.length).toBeGreaterThan(0);
+    expect(new Set(pctTexts)).toEqual(new Set(['99%']));
+  });
+});
