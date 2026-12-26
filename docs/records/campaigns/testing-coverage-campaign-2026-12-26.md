@@ -4582,3 +4582,82 @@ any more 90%-plus screen work.
 
 **Commits.** `b04fb706c` test(api): drive every inventory, product and table
 wrapper door.
+
+## Round 77 — the currency, sales and data wrappers, and the money helpers
+
+**Target.** The next three worst API surfaces from the round-68 ranking:
+'api/currency.ts' 44/55 = 80.0%, 'api/sales.ts' 63/77 = 81.8%,
+'api/data.ts' 68/79 = 86.1% (report '/tmp/cov68a'). Same method as round 76:
+extend the existing contract suites (never create a parallel one), plus the
+pure-helper suite 'currency-convert.test.ts' and the dialog harness
+'dataFileBridge.test.ts' for the branches that need a picker.
+
+**Result (own-suite basis; reports '/tmp/apicov4' and '/tmp/apicov5').**
+
+| module | before (union, round 68) | after (its own suites) | tests |
+|---|---|---|---|
+| api/currency.ts | 44/55 = 80.0% | 55/55 = 100% (fn 16/16, br 22/23) | 9 + 21 |
+| api/data.ts | 68/79 = 86.1% | 79/79 = 100% (fn 15/15, br 28/28) | 14 + 17 |
+| api/sales.ts | 63/77 = 81.8% | 69/77 = 89.6% (fn 29/37, br 26/26) | 20 |
+
+81 tests green across five files; typecheck at the standing 26 production
+errors; ESLint clean.
+
+**The helper that had no test at all.** 'reciprocalMillionths' is the exact
+reciprocal of a fixed-point rate at the 6-decimal scale (MONEY-01). It replaced
+the float round-trip 'Math.round((1 / (rm / 1e6)) * 1e6)' when an inverse-pair
+rate has to be persisted as 'tender_rate_millionths' — and no suite in the tree
+called it, so neither its RangeError guard nor its half-up bump had ever run.
+The values are hand-derived from 'round_half_up(1e12 / rate)': 1:1 round-trips,
+1.5 -> 666_667 (bump), 3.0 -> 333_333 (truncate), and the one synthetic input
+that lands exactly on the boundary — 8192, because 2**13 divides 2**12 x 5**12
+only once — 122_070_312.5 -> 122_070_313. 'convertMinorUnits' gained the same
+kind of case for its own rate guard: a zero or fractional rate is a caller bug,
+and quietly treating it as 1 would reprice every line in the sale.
+
+**Two doors that are not "just another wrapper".**
+
+1. 'exportDataWithoutSession' ('api/data.ts:285-296') is the ADR #58 §4a Q-A
+   option-3 twin the revoked-tenant screen calls when a session is refused. Its
+   second half is the Android URI bridge: when the picker armed a pending export
+   whose cache path matches, the bytes must be copied out to the chosen
+   'content://' URI and the cache copy removed, and 'result.path' must report
+   the URI, not a cache path the merchant can no longer open. That branch is
+   exercised in 'dataFileBridge.test.ts' where the dialog and file-bridge mocks
+   already live, next to the session twin's identical case.
+2. 'getLatestExchangeRateScoped' is the CUR-04 door: checkout selects a rate by
+   EFFECTIVE DATE, not by list order. The case pins both the explicit date and
+   the 'effectiveDate ?? null' default, because a dropped date would silently
+   apply a future rate.
+
+**The guard that was worth a case.** 'pickImportFile' maps a multi-select
+answer with 'Array.isArray(picked) ? picked[0] : picked' and then refuses an
+empty result. 'multiple: false' does not stop a shell from answering '[]', and
+without that guard the empty string travels on to 'import_preview' as a
+file-not-found instead of the dismiss the operator performed.
+
+**Ceiling (1 branch).** 'formatExchangeRate''s trailing '|| "0"' cannot fire:
+'toFixed(6)' always yields digits, the two replacements leave at least one
+character, so the empty-string arm is unreachable by construction. Its other
+arms — the decimal pass-through, trailing-zero trimming, and the em dash for a
+non-finite rate — are all covered.
+
+**Finding, not a test gap: a dead module.** 'ui/src/utils/action-log.ts'
+('withActionLog', 13 statements) is at 0% coverage because NOTHING imports it:
+'git grep withActionLog' over the whole repo returns exactly one line, the
+definition, and 'git grep utils/action-log' returns none. The Tauri call log
+comes from 'loggedInvoke', which is a different module. This is not coverage
+debt that a test can pay — either a caller appears or the file should go, and
+that call belongs to the owning lane. Recorded here so the next board run does
+not try to "cover" it.
+
+**Learning for the board, second confirmation.** After the first pass this
+round, currency's only remaining dark statements were
+'exchangeRateToDecimal' / 'formatExchangeRate' (147-149) — helpers next to the
+command wrappers, in a module whose suite only drove IPC. The pattern repeats:
+API modules are cheap, honest coverage, and their non-IPC helpers (money math,
+formatting, rate selection) are the part most likely to be wrong and least
+likely to be tested.
+
+**Commits.** '79bebd01d' test(api): cover the currency, sales and data doors
+and the money helpers.
