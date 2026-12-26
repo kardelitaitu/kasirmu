@@ -3,7 +3,7 @@
 // wired into CI as `npm run check:seo`). Exits 1 when any page is wrong.
 //
 // WHY THIS EXISTS. Every other SEO invariant in this repo is asserted against
-// SOURCE (`src/__tests__/seo-head-invariants.test.ts`, `astro check`) because
+// SOURCE (`src/__tests__/seo-head-invariants.test.ts`, `tsc`) because
 // the test suite runs BEFORE the build in CI — `npm test` then `npm run build`
 // (dev-ci.yml, website job) — so a test that read `dist/**` would fail on a
 // clean checkout. That left the one thing that actually reaches a crawler, the
