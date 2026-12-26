@@ -435,7 +435,7 @@ mod redis_cache_tests {
             .expect("RedisCache start_inventory_pubsub must return a shutdown sender");
         let deadline = Instant::now() + Duration::from_secs(10);
         while Instant::now() < deadline {
-            let _ = cache.publish_inventory_change(&target_id, "SKU", 41, Some("T2"));
+            cache.publish_inventory_change(&target_id, "SKU", 41, Some("T2"));
             std::thread::sleep(Duration::from_millis(100));
             if recorder.get_inventory(&target_id).is_none() {
                 break;
