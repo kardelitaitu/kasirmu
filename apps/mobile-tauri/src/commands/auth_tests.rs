@@ -390,7 +390,7 @@ async fn audit_rows(
 #[tokio::test]
 async fn staff_login_records_a_success_event_for_a_paid_tier() {
     let app = login_app(Some("pro"));
-    staff_login(
+    let result = staff_login(
         StaffLoginArgs {
             username: "owner".into(),
             pin: "1234".into(),
@@ -408,9 +408,19 @@ async fn staff_login_records_a_success_event_for_a_paid_tier() {
     assert_eq!(action, "login", "the value auditCatalog.ts already labels");
     assert_eq!(outcome, "success");
     assert_eq!(target_id, "user-owner");
+    // L3: the tablet's id is a claim the server has not registered, so the
+    // bridge issues its own and records THAT one; the claim is never adopted.
+    assert_ne!(
+        result.device_id, "tablet-2",
+        "the claim must not be adopted"
+    );
     assert!(
-        details.contains("tablet-2"),
-        "device id recorded: {details}"
+        details.contains(&result.device_id),
+        "the server-issued device id is what gets recorded: {details}"
+    );
+    assert!(
+        !details.contains("tablet-2"),
+        "an unregistered claim must not reach the audit row: {details}"
     );
     assert!(
         !details.contains("1234"),

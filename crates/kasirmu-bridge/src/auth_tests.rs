@@ -1,3 +1,6 @@
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use super::*;
 use crate::picker;
 use crate::testing::TestBridge;
@@ -303,10 +306,15 @@ fn staff_login_result_serialize() {
     let result = StaffLoginResult {
         session,
         picker_ticket: String::new(),
+        device_id: "dev-serialize".into(),
     };
     let json = serde_json::to_value(&result).unwrap();
     assert_eq!(json["session"]["user_id"], "u1");
     assert_eq!(json["session"]["role_name"], "Manager");
+    assert_eq!(
+        json["device_id"], "dev-serialize",
+        "the issued device id must reach the client"
+    );
 }
 
 #[test]
@@ -321,6 +329,7 @@ fn staff_login_result_debug() {
     let result = StaffLoginResult {
         session,
         picker_ticket: String::new(),
+        device_id: "dev-debug".into(),
     };
     let d = format!("{result:?}");
     assert!(d.contains("Alice"));
@@ -340,6 +349,7 @@ fn staff_login_result_empty_display_name() {
     let result = StaffLoginResult {
         session,
         picker_ticket: String::new(),
+        device_id: "dev-empty".into(),
     };
     let json = serde_json::to_value(&result).unwrap();
     assert_eq!(json["session"]["display_name"], "");
@@ -357,6 +367,7 @@ fn staff_login_result_null_role_id() {
     let result = StaffLoginResult {
         session,
         picker_ticket: String::new(),
+        device_id: "dev-nullrole".into(),
     };
     let json = serde_json::to_value(&result).unwrap();
     assert_eq!(json["session"]["role_name"], "");
@@ -1331,7 +1342,7 @@ async fn audit_rows(app: &TestBridge) -> Vec<(String, String, String, String, St
 #[tokio::test]
 async fn staff_login_records_a_success_event_for_a_paid_tier() {
     let app = login_app(Some("premium"));
-    staff_login(
+    let result = staff_login(
         &app.ctx(),
         &StaffLoginArgs {
             username: "owner".into(),
@@ -1349,7 +1360,17 @@ async fn staff_login_records_a_success_event_for_a_paid_tier() {
     assert_eq!(action, "login", "the value auditCatalog.ts already labels");
     assert_eq!(outcome, "success");
     assert_eq!(target_id, "user-owner");
-    assert!(details.contains("term-4"), "device id recorded: {details}");
+    // L3: "term-4" was never registered to this account, so the door issued its
+    // own id and recorded THAT one — the presented string is not an identity.
+    assert_ne!(result.device_id, "term-4", "the claim must not be adopted");
+    assert!(
+        details.contains(&result.device_id),
+        "the server-issued device id is what gets recorded: {details}"
+    );
+    assert!(
+        !details.contains("term-4"),
+        "an unregistered claim must not reach the audit row: {details}"
+    );
     assert!(
         !details.contains("1234"),
         "the PIN must never reach the table"
@@ -3156,4 +3177,197 @@ fn insert_session_poisoned_lock_is_internal() {
     )
     .expect_err("a poisoned session map must not mint");
     assert!(matches!(err, BridgeError::Internal(_)), "got {err:?}");
+}
+
+// ── L3: uniform failure COST and server-issued device ids ───────────
+//
+// The tests above pin the wording of the uniform refusal. These pin what the
+// wording cannot show: that the unknown-account arm pays the same argon2
+// verification a real account pays (so the door cannot be timed to enumerate
+// usernames), and that the device id recorded and returned is the server's,
+// not the caller's.
+
+/// A PinVerifier that counts calls and then does the real argon2 check.
+///
+/// Wall-clock timing is not a stable CI assertion, but "the comparison ran, and
+/// against which hash" is exactly the property equalisation promises — so that
+/// is the thing measured here. Delegating (rather than returning a canned bool)
+/// keeps the door's own control flow honest under the seam.
+#[derive(Default)]
+struct CountingVerifier {
+    calls: AtomicUsize,
+    hashes: Mutex<Vec<String>>,
+}
+
+impl CountingVerifier {
+    /// How many verifications were attempted.
+    fn calls(&self) -> usize {
+        self.calls.load(Ordering::SeqCst)
+    }
+
+    /// The PHC strings those verifications were run against, in order.
+    fn hashes(&self) -> Vec<String> {
+        self.hashes.lock().unwrap().clone()
+    }
+}
+
+impl PinVerifier for CountingVerifier {
+    fn verify(&self, pin: &str, phc_hash: &str) -> Result<bool, BridgeError> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        self.hashes.lock().unwrap().push(phc_hash.to_owned());
+        kasirmu_core::auth::verify_pin(pin, phc_hash)
+            .map_err(|e| BridgeError::Internal(format!("PIN verification failed: {e}")))
+    }
+}
+
+#[tokio::test]
+async fn staff_login_unknown_account_still_runs_a_pin_verification() {
+    let verifier = CountingVerifier::default();
+    let app = login_app(None);
+    let err = staff_login_with(&app.ctx(), &slice12b_login_args("ghost", "1234"), &verifier)
+        .await
+        .expect_err("an unknown account must refuse");
+
+    assert!(matches!(err, BridgeError::Invalid(_)), "got {err:?}");
+    assert_eq!(
+        verifier.calls(),
+        1,
+        "the unknown-account arm must do the argon2 work, not skip it"
+    );
+    assert_eq!(
+        verifier.hashes(),
+        vec![DUMMY_PIN_HASH.to_owned()],
+        "and it must be the fixed dummy hash — same algorithm, same parameters"
+    );
+}
+
+#[tokio::test]
+async fn staff_login_wrong_pin_runs_exactly_one_verification_against_its_own_hash() {
+    let verifier = CountingVerifier::default();
+    let app = login_app(None);
+    let wrong = staff_login_with(&app.ctx(), &slice12b_login_args("owner", "9999"), &verifier)
+        .await
+        .expect_err("a wrong PIN must refuse");
+
+    assert_eq!(
+        verifier.calls(),
+        1,
+        "one comparison, exactly like the unknown arm"
+    );
+    let hashes = verifier.hashes();
+    assert_eq!(hashes.len(), 1);
+    assert_ne!(
+        hashes[0], DUMMY_PIN_HASH,
+        "a known account is compared against its own stored hash"
+    );
+
+    // Same variant, same message — the two arms are indistinguishable to a caller.
+    let unknown = staff_login(
+        &login_app(None).ctx(),
+        &slice12b_login_args("ghost", "1234"),
+    )
+    .await
+    .expect_err("unknown account must refuse");
+    assert_eq!(wrong.to_string(), unknown.to_string());
+}
+
+#[tokio::test]
+async fn staff_login_deactivated_account_also_pays_the_dummy_verification() {
+    // Deactivation is the third credential-failure arm and used to return
+    // before any hashing: it must not become the cheap oracle the others lost.
+    let verifier = CountingVerifier::default();
+    let app = login_app(None);
+    {
+        let db = app.ctx().lock_global().await;
+        Store::new(&db)
+            .update_user("user-owner", "owner", "Owner", "role-owner", false)
+            .unwrap();
+    }
+    let err = staff_login_with(&app.ctx(), &slice12b_login_args("owner", "1234"), &verifier)
+        .await
+        .expect_err("a deactivated account must refuse even with the right PIN");
+
+    assert!(matches!(err, BridgeError::Invalid(_)), "got {err:?}");
+    assert_eq!(verifier.calls(), 1);
+    assert_eq!(verifier.hashes(), vec![DUMMY_PIN_HASH.to_owned()]);
+}
+
+/// Login args for the device-id tests.
+fn device_args(device: Option<&str>) -> StaffLoginArgs {
+    StaffLoginArgs {
+        username: "owner".into(),
+        pin: "1234".into(),
+        device_id: device.map(str::to_owned),
+    }
+}
+
+#[tokio::test]
+async fn staff_login_replaces_an_unregistered_device_id_and_returns_the_new_one() {
+    let app = login_app(Some("premium"));
+
+    let first = staff_login(&app.ctx(), &device_args(Some("stolen-device-id")))
+        .await
+        .unwrap();
+    assert_ne!(
+        first.device_id, "stolen-device-id",
+        "a caller-supplied id must never be adopted as identity"
+    );
+    assert!(
+        !first.device_id.is_empty(),
+        "the client needs an id to persist"
+    );
+
+    let rows = audit_rows(&app).await;
+    assert_eq!(rows.len(), 1, "one login event, got {rows:?}");
+    let details = &rows[0].4;
+    assert!(
+        details.contains(&first.device_id),
+        "the issued id is the one recorded: {details}"
+    );
+    assert!(
+        !details.contains("stolen-device-id"),
+        "the spoofed claim must not reach the audit row: {details}"
+    );
+
+    // The issued id is now registered against this account, so presenting it
+    // back is the one case where a caller's id IS accepted — unchanged.
+    let second = staff_login(&app.ctx(), &device_args(Some(&first.device_id)))
+        .await
+        .unwrap();
+    assert_eq!(
+        second.device_id, first.device_id,
+        "a registered id keeps its pairing across logins"
+    );
+}
+
+#[tokio::test]
+async fn staff_login_never_adopts_another_users_registered_device_id() {
+    let app = login_app(Some("premium"));
+    let hash = kasirmu_core::auth::hash_pin("1234").unwrap();
+    {
+        let db = app.ctx().lock_global().await;
+        db.execute(
+            "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at)
+             VALUES ('user-second', 'second', ?1, 'Second', 'role-owner', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z')",
+            [hash],
+        )
+        .unwrap();
+    }
+
+    let owner = staff_login(&app.ctx(), &device_args(None)).await.unwrap();
+    let second = staff_login(
+        &app.ctx(),
+        &StaffLoginArgs {
+            username: "second".into(),
+            pin: "1234".into(),
+            device_id: Some(owner.device_id.clone()),
+        },
+    )
+    .await
+    .unwrap();
+
+    assert_ne!(
+        second.device_id, owner.device_id,
+        "one user's device must not become another user's identity"
+    );
 }

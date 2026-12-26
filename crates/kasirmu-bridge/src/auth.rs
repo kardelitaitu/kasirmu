@@ -7,8 +7,8 @@
 //! invalidation) and the headless [`staff_login`](crate::auth::staff_login), [`create_session`](crate::auth::create_session),
 //! [`verify_pin`](crate::auth::verify_pin) and [`refresh_picker_ticket`](crate::auth::refresh_picker_ticket) operations.
 //!
-//! Gate order is a verbatim port of the command bodies: rate limit → user
-//! lookup → active check → PIN verify → backoff clear → ticket mint → security
+//! Gate order is a verbatim port of the command bodies: user lookup → rate
+//! limit → active check → PIN verify → backoff clear → ticket mint → security
 //! events for login, and ticket verify → user match → instance access →
 //! subscription entitlement → prune → LRU evict → insert → invalidate for
 //! session creation. Errors are `BridgeError`s that the shim maps to
@@ -79,10 +79,15 @@ pub struct StaffLoginArgs {
     pub username: String,
     /// Plain-text PIN entered by the staff member.
     pub pin: String,
-    /// Optional device/terminal identifier for per-device abuse controls
-    /// (STAFF-07). When absent the backend derives one from the host name
-    /// (`COMPUTERNAME`/`HOSTNAME`) so distributed brute-force from a single
-    /// terminal is still bounded.
+    /// Optional device/terminal identifier the client already holds.
+    ///
+    /// This is a *claim*, and only an already-registered one is honoured:
+    /// STAFF-07's per-device abuse controls are keyed on an id the server
+    /// trusts (the host name — `COMPUTERNAME`/`HOSTNAME` — or an id this
+    /// account registered earlier). An unregistered value is discarded and a
+    /// fresh id is minted, returned in [`StaffLoginResult::device_id`], so a
+    /// caller can never adopt another device's identity while distributed
+    /// brute-force from a single terminal stays bounded.
     #[serde(default)]
     pub device_id: Option<String>,
 }
@@ -99,6 +104,13 @@ pub struct StaffLoginResult {
     /// from the database — caller-supplied `role_id` / `user_id` are
     /// never trusted for the workspace picker.
     pub picker_ticket: String,
+    /// The device id this login was recorded under (L3).
+    ///
+    /// Server-issued: either the caller's id, because this account had already
+    /// registered it, or one minted for this login. The client persists it and
+    /// presents it on the next login — which is the only way an id becomes
+    /// "registered". It is never an identity on its own.
+    pub device_id: String,
 }
 
 /// Arguments for `create_session`.
@@ -352,6 +364,17 @@ pub fn insert_session_at(
 /// backoff (STAFF-07), a security event on every exit path, then the
 /// short-lived picker ticket bound to the authenticated user.
 ///
+/// Two properties beyond the port are load-bearing here (L3):
+///
+/// * the refusal is uniform in *cost*, not only in wording — an unknown or
+///   deactivated account still runs one argon2id verification, against
+///   [`DUMMY_PIN_HASH`], so the door cannot be timed to enumerate usernames;
+/// * the device id that rate limiting and the audit row use is the server's own
+///   answer ([`crate::health::get_device_id`] or an id already registered to
+///   this account), never a string the caller chose. A presented id the account
+///   has not registered is replaced with a freshly minted one and returned on
+///   the result, so clients can persist it.
+///
 /// # Errors
 ///
 /// Returns [`BridgeError::Invalid`] for the uniform credential failure and the
@@ -360,6 +383,19 @@ pub fn insert_session_at(
 pub async fn staff_login(
     ctx: &BridgeCtx<'_>,
     args: &StaffLoginArgs,
+) -> Result<StaffLoginResult, BridgeError> {
+    staff_login_with(ctx, args, &Argon2PinVerifier).await
+}
+
+/// [`staff_login`] with the PIN comparison injected.
+///
+/// The verifier is the only part of the door a test needs to observe: the
+/// uniform-failure guarantee is "the same verification ran", which is a property
+/// of the code path rather than of any wall-clock measurement.
+async fn staff_login_with(
+    ctx: &BridgeCtx<'_>,
+    args: &StaffLoginArgs,
+    verifier: &dyn PinVerifier,
 ) -> Result<StaffLoginResult, BridgeError> {
     let username = args.username.trim().to_lowercase();
     validate_not_empty("username", &username).map_err(|e| BridgeError::Invalid(e.to_string()))?;
@@ -370,24 +406,38 @@ pub async fn staff_login(
         return Err(BridgeError::Invalid("PIN must be at least 4 digits".into()));
     }
 
-    // STAFF-07: resolve the device id — prefer the caller's, else the host.
-    let device_id = args
-        .device_id
-        .as_deref()
-        .filter(|d| !d.is_empty())
-        .map(str::to_owned)
-        .or_else(|| std::env::var("COMPUTERNAME").ok())
-        .or_else(|| std::env::var("HOSTNAME").ok());
+    // The caller's id is a claim, not an identity: it is honoured only after the
+    // account resolves and its own registry lists the id (see
+    // `accept_registered_device`). An empty string is no claim at all.
+    let presented_device = args.device_id.as_deref().filter(|d| !d.is_empty());
+
+    // STAFF-07: the fallback device key is the server's own host identity,
+    // which no caller can choose. Resolved before the DB lock — this is an
+    // `async` call and holding the guard across it would make the future
+    // non-`Send`.
+    let host_device = crate::health::get_device_id()
+        .await
+        .unwrap_or_else(|_| "unknown-device".to_owned());
 
     let db = ctx.lock_global().await;
     let store = Store::new(&db);
+
+    // The account resolves BEFORE the limiter: the attempt must be keyed on a
+    // device id the server trusts, and only the account's own registry can
+    // vouch for a presented one.
+    let user = store.get_user_by_username(&username)?;
+    let accepted_device = match user.as_ref() {
+        Some(u) => accept_registered_device(&db, &u.id, presented_device),
+        None => None,
+    };
+    let attempt_device = accepted_device.clone().unwrap_or(host_device);
 
     // Check rate limiter (persistent — survives app restarts).
     // Records the attempt — on success (PIN correct) we clear the
     // counter; on failure the attempt stays recorded.
     if let Err(retry_after) = store.record_login_attempt_scoped(
         &username,
-        device_id.as_deref(),
+        Some(attempt_device.as_str()),
         kasirmu_core::db::staff::LoginLimits {
             max_attempts: 3,         // per-account max
             window_secs: 60,         // window secs
@@ -396,9 +446,11 @@ pub async fn staff_login(
             max_backoff_secs: 3600,  // max backoff secs
         },
     )? {
+        // No device id on this line: every id this door handles was either
+        // presented by the caller or minted for it, and neither belongs in a
+        // log. The audit row below carries the server-resolved one.
         tracing::warn!(
             username = %username,
-            device_id = device_id.as_deref().unwrap_or("unknown"),
             retry_after,
             "staff login rate limit exceeded"
         );
@@ -411,7 +463,7 @@ pub async fn staff_login(
                 &username,
                 SECURITY_REASON_RATE_LIMITED,
                 None,
-                device_id.as_deref(),
+                Some(attempt_device.as_str()),
             ),
             ctx.debug_upgrade,
         );
@@ -420,24 +472,24 @@ pub async fn staff_login(
         )));
     }
 
-    // Look up user by username.
-    let user = match store.get_user_by_username(&username)? {
-        Some(u) => u,
-        None => {
-            // Recorded against the attempted name: an unknown-account probe
-            // is reconnaissance and the only identity here is the username.
-            record_security_event(
-                &store,
-                &SecurityEvent::login_failed(
-                    &username,
-                    SECURITY_REASON_UNKNOWN_USER,
-                    None,
-                    device_id.as_deref(),
-                ),
-                ctx.debug_upgrade,
-            );
-            return Err(BridgeError::Invalid("invalid username or PIN".into()));
-        }
+    // L3: an unknown account must cost what a known one costs, so this arm runs
+    // the same verification below. `?` keeps the error mapping identical to the
+    // real comparison, so a library fault cannot become a cheaper channel either.
+    let Some(user) = user else {
+        let _ = verifier.verify(&args.pin, DUMMY_PIN_HASH)?;
+        // Recorded against the attempted name: an unknown-account probe
+        // is reconnaissance and the only identity here is the username.
+        record_security_event(
+            &store,
+            &SecurityEvent::login_failed(
+                &username,
+                SECURITY_REASON_UNKNOWN_USER,
+                None,
+                Some(attempt_device.as_str()),
+            ),
+            ctx.debug_upgrade,
+        );
+        return Err(BridgeError::Invalid("invalid username or PIN".into()));
     };
 
     // Uniform failure — do not reveal that the account is deactivated.
@@ -446,6 +498,9 @@ pub async fn staff_login(
             username = %username,
             "staff login: account inactive (uniform error returned)"
         );
+        // Deactivation is a credential failure too, so it pays the same dummy
+        // comparison as an unknown account instead of returning early (L3).
+        let _ = verifier.verify(&args.pin, DUMMY_PIN_HASH)?;
         // The client still hears the uniform message; the distinction lives
         // only in the audit row, which is where it belongs.
         record_security_event(
@@ -454,7 +509,7 @@ pub async fn staff_login(
                 &username,
                 SECURITY_REASON_INACTIVE,
                 Some(&user.id),
-                device_id.as_deref(),
+                Some(attempt_device.as_str()),
             ),
             ctx.debug_upgrade,
         );
@@ -464,8 +519,7 @@ pub async fn staff_login(
     // Verify PIN against stored hash.
     // `verify_pin` fails closed (Ok(false)) on malformed/placeholder hashes;
     // the Err arm is retained for future argon2 library errors.
-    let valid = kasirmu_core::auth::verify_pin(&args.pin, &user.pin_hash)
-        .map_err(|e| BridgeError::Internal(format!("PIN verification failed: {e}")))?;
+    let valid = verifier.verify(&args.pin, &user.pin_hash)?;
 
     if !valid {
         tracing::debug!(
@@ -478,30 +532,38 @@ pub async fn staff_login(
                 &username,
                 SECURITY_REASON_BAD_PIN,
                 Some(&user.id),
-                device_id.as_deref(),
+                Some(attempt_device.as_str()),
             ),
             ctx.debug_upgrade,
         );
         return Err(BridgeError::Invalid("invalid username or PIN".into()));
     }
 
-    // PIN correct — clear rate limiter for this user and device.
+    // PIN correct — clear rate limiter for this user and the device the attempt
+    // was actually recorded against.
     store.clear_login_attempts(&username)?;
-    if let Some(dev) = device_id.as_deref().filter(|d| !d.is_empty()) {
-        store.clear_login_attempts_by_device(dev)?;
-    }
+    store.clear_login_attempts_by_device(&attempt_device)?;
 
     // Look up role for the session.
     let role = store
         .get_role(&user.role_id)?
         .ok_or_else(|| BridgeError::Internal(format!("role {} not found", user.role_id)))?;
 
+    // L3: the device identity is issued here, not accepted from the caller. A
+    // registered id is echoed back unchanged (existing pairings keep working);
+    // anything else is minted and registered against this account, so the
+    // response always carries an id the client can persist and re-present.
+    let device_id = match accepted_device {
+        Some(registered) => registered,
+        None => issue_device_id(&db, &user.id),
+    };
+
     // Recorded only once the login is genuinely going to succeed: the role
     // above is the last thing that can fail it. Still inside the DB lock, so
     // the write shares the store the attempt was authenticated against.
     record_security_event(
         &store,
-        &SecurityEvent::login_success(&user.id, &user.username, device_id.as_deref()),
+        &SecurityEvent::login_success(&user.id, &user.username, Some(device_id.as_str())),
         ctx.debug_upgrade,
     );
 
@@ -536,7 +598,118 @@ pub async fn staff_login(
             permissions,
         },
         picker_ticket,
+        device_id,
     })
+}
+
+/// Fixed argon2id PHC string that stands in for a stored hash when there is no
+/// account to compare against.
+///
+/// An unknown username has no hash, so the naive implementation skips the
+/// verification entirely and answers measurably faster than the wrong-PIN arm —
+/// a username-enumeration oracle. This digest is real (`hash_pin` produced it:
+/// argon2id, `m=19456,t=2,p=1`, the parameters every stored hash uses) and it
+/// hashes a throwaway PIN that is no account's credential, so verifying against
+/// it costs exactly what a real comparison costs and can never authenticate.
+///
+/// The salt and digest bytes are random-looking on purpose: a placeholder such
+/// as `$SALT$HASH` is rejected by the parser before any work happens, which is
+/// precisely the hole this closes.
+const DUMMY_PIN_HASH: &str = "$argon2id$v=19$m=19456,t=2,p=1$YA+LdvKvcj0f+BCJWrp1KA$zmf3wkXleUaK1a17SjUm4btcReGnzcxLL/fkVuAtQCs";
+
+/// How many device ids are remembered per account, newest last.
+const MAX_REGISTERED_DEVICE_IDS: usize = 8;
+
+/// The one comparison the login door performs against a stored hash.
+///
+/// Injected so a test can assert the work HAPPENED (one call, against which
+/// hash) instead of measuring wall time, which is not a stable assertion in CI.
+trait PinVerifier: Send + Sync {
+    /// Compare `pin` against the PHC string `phc_hash`; `Ok(false)` on mismatch.
+    fn verify(&self, pin: &str, phc_hash: &str) -> Result<bool, BridgeError>;
+}
+
+/// The production verifier: argon2id through [`kasirmu_core::auth::verify_pin`].
+struct Argon2PinVerifier;
+
+impl PinVerifier for Argon2PinVerifier {
+    fn verify(&self, pin: &str, phc_hash: &str) -> Result<bool, BridgeError> {
+        kasirmu_core::auth::verify_pin(pin, phc_hash)
+            .map_err(|e| BridgeError::Internal(format!("PIN verification failed: {e}")))
+    }
+}
+
+/// Settings key holding one account's registered device ids as a JSON array.
+///
+/// The key deliberately does not land in the platform's device-identity
+/// deny-lists (`platform/core/src/settings/keys.rs`), so a `.kasirpkg` import
+/// or a peer sync could carry or plant a row here. That is survivable only
+/// because these ids carry no privilege: the rate limiter's device key is the
+/// server host id, and a registry entry merely lets a device keep its own name
+/// in the audit row. Nothing is authorised from this list.
+fn device_registry_key(user_id: &str) -> String {
+    format!("auth.device_ids.{user_id}")
+}
+
+/// Device ids this account has registered, oldest first.
+///
+/// An unreadable or malformed value is treated as "nothing registered": the
+/// caller then mints and re-registers, which is the safe direction — a device
+/// that lost its registration gets a new id, never someone else's.
+fn read_registered_device_ids(conn: &rusqlite::Connection, user_id: &str) -> Vec<String> {
+    match Settings::get(conn, &device_registry_key(user_id)) {
+        Ok(Some(raw)) => serde_json::from_str::<Vec<String>>(&raw).unwrap_or_else(|e| {
+            tracing::warn!(error = %e, "registered device ids are unreadable; issuing a new one");
+            Vec::new()
+        }),
+        Ok(None) => Vec::new(),
+        Err(e) => {
+            tracing::warn!(error = %e, "registered device ids are unreadable; issuing a new one");
+            Vec::new()
+        }
+    }
+}
+
+/// The presented id, but only if this account has already registered it.
+///
+/// This is the whole of "never attach to another user's device row": the
+/// registry is read under the account the attempt resolved to, so an id minted
+/// for (or registered by) someone else simply is not found here.
+fn accept_registered_device(
+    conn: &rusqlite::Connection,
+    user_id: &str,
+    presented: Option<&str>,
+) -> Option<String> {
+    let presented = presented?;
+    read_registered_device_ids(conn, user_id)
+        .iter()
+        .any(|registered| registered == presented)
+        .then(|| presented.to_owned())
+}
+
+/// Mint a device id for this account, remember it, and return it.
+///
+/// Registration is best-effort: if the write fails the login still succeeds with
+/// the id minted here (the client persists it and presents it next time, when it
+/// is simply not recognised yet and gets replaced). The id is never logged — it
+/// is not a secret, but a log line is not where a device identity belongs.
+fn issue_device_id(conn: &rusqlite::Connection, user_id: &str) -> String {
+    let minted = uuid::Uuid::now_v7().to_string();
+    let mut ids = read_registered_device_ids(conn, user_id);
+    ids.push(minted.clone());
+    if ids.len() > MAX_REGISTERED_DEVICE_IDS {
+        let excess = ids.len() - MAX_REGISTERED_DEVICE_IDS;
+        ids.drain(0..excess);
+    }
+    match serde_json::to_string(&ids) {
+        Ok(value) => {
+            if let Err(e) = Settings::set_batch(conn, &[(device_registry_key(user_id), value)]) {
+                tracing::warn!(error = %e, "could not persist the issued device id");
+            }
+        }
+        Err(e) => tracing::warn!(error = %e, "could not encode the device registry"),
+    }
+    minted
 }
 
 /// Create a new session and return an opaque session token.
