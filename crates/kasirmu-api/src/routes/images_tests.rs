@@ -107,6 +107,18 @@ fn is_valid_hash16_accepts_correct_hash() {
 }
 
 #[test]
+fn frame_end_rejects_overflow_and_overrun() {
+    assert_eq!(frame_end(4, 10, 20), Some(14));
+    assert_eq!(frame_end(4, 17, 20), None, "frame past the body");
+    assert_eq!(
+        frame_end(usize::MAX - 1, 4, usize::MAX),
+        None,
+        "offset + frame_len must be checked, never wrap"
+    );
+    assert_eq!(frame_end(0, usize::MAX, usize::MAX), Some(usize::MAX));
+}
+
+#[test]
 fn is_webp_magic_detects_valid_webp() {
     let data = make_webp_body();
     assert!(is_webp_magic(&data));
@@ -984,6 +996,75 @@ async fn spine_lookup_failure_fails_closed() {
         0,
         "advisory missing-set answers empty on lookup failure"
     );
+    cleanup(&dir);
+}
+
+/// The missing-set endpoint must bound its candidate list: an unbounded
+/// `?hashes=` list turns one request into an unbounded set-difference
+/// query (and an unbounded response). The cap matches the image-push
+/// scheduler's largest batch knob (`OZ_IMG_PUSH_BATCH` max 1024), so a
+/// legitimate client can never trip it.
+#[tokio::test]
+async fn missing_rejects_more_than_the_hash_cap() {
+    let (state, dir, _scratch) = temp_image_dir();
+    let token = test_token(&state, "tenant-a");
+    let app = router(state);
+
+    let at_cap: Vec<String> = (0..1024).map(|i| format!("{i:016x}")).collect();
+    let resp = app
+        .clone()
+        .oneshot(image_req(
+            "GET",
+            &format!("/api/v1/images:missing?hashes={}", at_cap.join(",")),
+            &token,
+            Vec::new(),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK, "1024 hashes is at the cap");
+    assert_eq!(
+        body_json(resp).await["missing_hashes"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1024
+    );
+
+    let over_cap: Vec<String> = (0..1025).map(|i| format!("{i:016x}")).collect();
+    let resp = app
+        .oneshot(image_req(
+            "GET",
+            &format!("/api/v1/images:missing?hashes={}", over_cap.join(",")),
+            &token,
+            Vec::new(),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(
+        body_json(resp).await["error"],
+        "missing exceeds 1024 hashes"
+    );
+    cleanup(&dir);
+}
+
+/// A frame length prefix of `u32::MAX` must be one `rejected` result,
+/// never an overflowing `offset + frame_len` (which wraps on 32-bit
+/// targets and panics in debug builds).
+#[tokio::test]
+async fn batch_frame_length_u32_max_is_rejected_not_overflowing() {
+    let (state, dir, _scratch) = temp_image_dir();
+    let token = test_token(&state, "tenant-a");
+    let mut body = u32::MAX.to_be_bytes().to_vec();
+    body.extend_from_slice(b"abc");
+    let resp = router(state)
+        .oneshot(image_req("POST", "/api/v1/images", &token, body))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::CREATED);
+    let json = body_json(resp).await;
+    assert_eq!(json["results"].as_array().unwrap().len(), 1);
+    assert_eq!(json["results"][0]["status"], "rejected");
     cleanup(&dir);
 }
 

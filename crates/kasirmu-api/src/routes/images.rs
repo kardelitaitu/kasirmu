@@ -70,6 +70,12 @@ pub const BATCH_MAX_BYTES: usize = 512 * 1024;
 pub const PACK_MAX_FILES: usize = 64;
 /// Pack byte cap (spec 0046b §3.7).
 pub const PACK_MAX_BYTES: usize = 2 * 1024 * 1024;
+/// Missing-set candidate cap: one request may ask about at most this
+/// many hashes. Matches the image-push scheduler's largest batch knob
+/// (`OZ_IMG_PUSH_BATCH` max), so a legitimate client never trips it,
+/// while an unbounded `?hashes=` list cannot turn one request into an
+/// unbounded set-difference query and response.
+pub const MISSING_MAX_HASHES: usize = 1024;
 /// WebP RIFF magic prefix.
 const WEBP_MAGIC: &[u8] = b"RIFF";
 
@@ -163,6 +169,15 @@ pub fn is_valid_hash16(s: &str) -> bool {
 /// Check the WebP RIFF magic bytes (`RIFF....WEBP`).
 fn is_webp_magic(data: &[u8]) -> bool {
     data.len() >= 12 && data.starts_with(WEBP_MAGIC) && &data[8..12] == b"WEBP"
+}
+
+/// End offset of a length-prefixed frame starting at `offset`, or
+/// `None` when the frame would run past `body_len` — including the
+/// overflow case: a `u32::MAX` length prefix makes `offset + frame_len`
+/// wrap on 32-bit targets (and panic in debug builds), so the addition
+/// is checked, never plain.
+fn frame_end(offset: usize, frame_len: usize, body_len: usize) -> Option<usize> {
+    offset.checked_add(frame_len).filter(|&end| end <= body_len)
 }
 
 // ── File helpers ───────────────────────────────────────────────────────
@@ -552,21 +567,26 @@ pub async fn put_image_batch(
     let quota = image_quota_bytes();
     let mut results: Vec<BatchImageResult> = Vec::new();
     let mut offset = 0usize;
-    while offset + 4 <= body.len() && results.len() < BATCH_MAX_IMAGES {
-        // INVARIANT: the loop guard above proves `offset + 4 <= body.len()`, so
+    while results.len() < BATCH_MAX_IMAGES {
+        // A trailing partial length prefix ends the batch (the frames
+        // already read keep their outcomes); `frame_end` proves the
+        // 4-byte slice below is in bounds without an overflowing add.
+        let Some(len_end) = frame_end(offset, 4, body.len()) else {
+            break;
+        };
+        // INVARIANT: `frame_end` proved `offset + 4 <= body.len()`, so
         // the slice is exactly 4 bytes and `TryInto<[u8; 4]>` cannot fail.
-        let len_bytes: [u8; 4] = body[offset..offset + 4].try_into().unwrap();
+        let len_bytes: [u8; 4] = body[offset..len_end].try_into().unwrap();
         let frame_len = u32::from_be_bytes(len_bytes) as usize;
-        offset += 4;
-        if offset + frame_len > body.len() {
+        let Some(end) = frame_end(len_end, frame_len, body.len()) else {
             results.push(BatchImageResult {
                 hash: None,
                 status: "rejected",
             });
             break;
-        }
-        let frame = &body[offset..offset + frame_len];
-        offset += frame_len;
+        };
+        let frame = &body[len_end..end];
+        offset = end;
         match process_image_with_quota(&state, &claims, frame, quota).await {
             ImageOutcome::Stored(h) => results.push(BatchImageResult {
                 hash: Some(h),
@@ -743,10 +763,23 @@ pub async fn get_image_pack(
         // O-H13: async read, as above.
         match tokio::fs::read(&path).await {
             Ok(bytes) => {
-                if out.len() + 4 + bytes.len() > PACK_MAX_BYTES {
+                // Checked arithmetic for the same reason as the batch
+                // frame parser: the on-disk file size is not trusted to
+                // keep `out.len() + 4 + bytes.len()` from overflowing,
+                // and a length that does not fit the u32 frame prefix
+                // must never be truncated into a corrupt frame.
+                let Ok(frame_len) = u32::try_from(bytes.len()) else {
+                    break;
+                };
+                let fits = out
+                    .len()
+                    .checked_add(4)
+                    .and_then(|n| n.checked_add(bytes.len()))
+                    .is_some_and(|total| total <= PACK_MAX_BYTES);
+                if !fits {
                     break;
                 }
-                out.extend_from_slice(&(bytes.len() as u32).to_be_bytes());
+                out.extend_from_slice(&frame_len.to_be_bytes());
                 out.extend_from_slice(&bytes);
             }
             Err(_) => continue, // missing file → skip
@@ -789,6 +822,15 @@ pub async fn get_image_missing(
         return (
             StatusCode::BAD_REQUEST,
             Json(serde_json::json!({"error": "no valid hashes"})),
+        )
+            .into_response();
+    }
+    if candidates.len() > MISSING_MAX_HASHES {
+        return (
+            StatusCode::PAYLOAD_TOO_LARGE,
+            Json(serde_json::json!({
+                "error": format!("missing exceeds {MISSING_MAX_HASHES} hashes")
+            })),
         )
             .into_response();
     }
