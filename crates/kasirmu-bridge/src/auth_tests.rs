@@ -4069,3 +4069,350 @@ fn s19a_refresh_picker_ticket_busy_identity_db_fails_open() {
         "the minted ticket stays bound to the session user"
     );
 }
+
+// ── Slice 20a: auth/session gate order, ghost ids, edge spellings ───
+//
+// The s19a slice pinned the doors that had no direct test; this slice
+// pins the arms around them: which refusal wins when two apply (gate
+// order), what a ghost id does to state that must survive, and which
+// spellings are canonicalised versus taken literally. Every refusal
+// asserts the error variant (and Core sub-kind where one exists) plus
+// the state that must be untouched, never the message alone.
+
+#[tokio::test]
+async fn s20a_pre_auth_doors_broken_db_is_core_never_a_default_answer() {
+    // A blank username is refused syntactically BEFORE the roster is
+    // read, so it stays Invalid even when the users table is gone;
+    // a well-formed name on the same broken DB is a Core fault, never
+    // a uniform proceed that would hide a dead identity DB.
+    let conn = crate::testing::temp_conn();
+    conn.execute_batch("PRAGMA foreign_keys = OFF; DROP TABLE users;")
+        .unwrap();
+    let app = test_app(conn);
+    let err = check_username(
+        &app.ctx(),
+        &CheckUsernameArgs {
+            username: "   ".into(),
+        },
+    )
+    .await
+    .expect_err("a blank username must refuse before any lookup");
+    assert!(matches!(err, BridgeError::Invalid(_)), "got {err:?}");
+    let err = check_username(
+        &app.ctx(),
+        &CheckUsernameArgs {
+            username: "owner".into(),
+        },
+    )
+    .await
+    .expect_err("an unreadable roster must not answer proceed");
+    assert!(
+        matches!(
+            err,
+            BridgeError::Core {
+                sub_kind: kasirmu_core::CoreErrorKind::Db,
+                ..
+            }
+        ),
+        "got {err:?}"
+    );
+
+    // list_organizations: an empty enumeration is an honest empty
+    // list, but a broken table is Core — an empty list on a fault
+    // would silently offer no org to switch to.
+    let conn = crate::testing::temp_conn();
+    conn.execute_batch("PRAGMA foreign_keys = OFF; DELETE FROM legal_entities;")
+        .unwrap();
+    let app = test_app(conn);
+    assert!(
+        list_organizations(&app.ctx()).await.unwrap().is_empty(),
+        "no device-local entities means an empty enumeration"
+    );
+    let conn = crate::testing::temp_conn();
+    conn.execute_batch("PRAGMA foreign_keys = OFF; DROP TABLE legal_entities;")
+        .unwrap();
+    let app = test_app(conn);
+    let err = list_organizations(&app.ctx())
+        .await
+        .expect_err("a broken entity table must not answer empty");
+    assert!(
+        matches!(
+            err,
+            BridgeError::Core {
+                sub_kind: kasirmu_core::CoreErrorKind::Db,
+                ..
+            }
+        ),
+        "got {err:?}"
+    );
+}
+
+#[tokio::test]
+async fn s20a_destroy_session_is_idempotent_and_leaves_peers_live() {
+    // Logout replay must be a no-op: the second destroy of the same
+    // token, an empty token and a never-issued token all succeed,
+    // record nothing, and leave the peer session untouched. Exactly
+    // one logout event exists at the end.
+    let app = login_app(Some("premium"));
+    s19a_insert_session(&app, "tok-a", "user-owner", None);
+    s19a_insert_session(&app, "tok-b", "user-owner", None);
+
+    destroy_session(&app.ctx(), "tok-a").await.unwrap();
+    destroy_session(&app.ctx(), "tok-a").await.unwrap();
+    destroy_session(&app.ctx(), "").await.unwrap();
+    destroy_session(&app.ctx(), "never-issued").await.unwrap();
+
+    let sessions = app.sessions();
+    let sessions = sessions.read().unwrap();
+    assert_eq!(sessions.len(), 1, "only the peer session survives");
+    assert!(sessions.contains_key("tok-b"), "the peer stays live");
+    drop(sessions);
+    let rows = audit_rows(&app).await;
+    assert_eq!(
+        rows.len(),
+        1,
+        "one real logout, no phantom events: {rows:?}"
+    );
+    assert_eq!(rows[0].1, "logout");
+}
+
+#[tokio::test]
+async fn s20a_invalidate_all_on_empty_then_every_door_refuses() {
+    // The revocation sweep on an empty map drops 0 (not an error),
+    // and after a real sweep the dropped tokens are dead at every
+    // door that resolves them, while destroy stays a quiet no-op.
+    let app = login_app(None);
+    assert_eq!(invalidate_all_sessions(&app.ctx()), 0);
+    s19a_insert_session(&app, "tok-1", "user-owner", None);
+    s19a_insert_session(&app, "tok-2", "user-owner", None);
+    assert_eq!(invalidate_all_sessions(&app.ctx()), 2);
+    assert_eq!(
+        invalidate_all_sessions(&app.ctx()),
+        0,
+        "a second sweep has nothing left to drop"
+    );
+
+    let err =
+        session_keepalive(&app.ctx(), "tok-1").expect_err("a swept token must not keep alive");
+    assert!(matches!(err, BridgeError::InvalidSession), "got {err:?}");
+    let err = refresh_picker_ticket(&app.ctx(), "tok-2")
+        .expect_err("a swept token must not mint a picker ticket");
+    assert!(matches!(err, BridgeError::InvalidSession), "got {err:?}");
+    destroy_session(&app.ctx(), "tok-1").await.unwrap();
+    assert!(app.sessions().read().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn s20a_switch_organization_refusals_keep_the_old_token() {
+    // Dead token, blank org, an org that exists only in another
+    // tenant, and a blank PIN: four different refusals, and the live
+    // session survives every one — invalidation happens only after
+    // all checks pass, so a refused switch never strands the user.
+    let conn = crate::testing::temp_conn();
+    seed_legal_entity(&conn, "default", "org-a", "Alpha Co");
+    seed_legal_entity(&conn, "other", "org-x", "Cross Tenant Co");
+    let (app, uid) = l194_app_with(conn, None);
+    s19a_insert_session(&app, "switch-tok", &uid, None);
+
+    let err = switch_organization(&app.ctx(), "never-issued", "org-a", "1234")
+        .await
+        .expect_err("a dead token must not switch");
+    assert!(matches!(err, BridgeError::InvalidSession), "got {err:?}");
+
+    for (org_id, pin) in [
+        ("", "1234"),
+        ("   ", "1234"),
+        ("org-x", "1234"),
+        ("org-a", ""),
+    ] {
+        let err = switch_organization(&app.ctx(), "switch-tok", org_id, pin)
+            .await
+            .expect_err("a refused switch case must refuse");
+        assert!(
+            matches!(err, BridgeError::Invalid(_)),
+            "org {org_id:?}: got {err:?}"
+        );
+        assert!(
+            app.sessions().read().unwrap().contains_key("switch-tok"),
+            "a refused switch (org {org_id:?}) leaves the old token live"
+        );
+    }
+    assert_eq!(
+        app.sessions().read().unwrap().len(),
+        1,
+        "no refusal minted a replacement session"
+    );
+}
+
+#[tokio::test]
+async fn s20a_verify_pin_edge_pins_are_false_and_share_the_login_limiter() {
+    // verify_pin has no length gate of its own (unlike staff_login):
+    // a short, empty or padded PIN is simply a wrong PIN — Ok(false),
+    // not Invalid — and each failure lands in the SAME per-account
+    // bucket staff_login reads, so three verify failures lock the
+    // login door even for the correct PIN.
+    let app = login_app(None);
+    s19a_insert_session(&app, "tok-verify", "user-owner", None);
+
+    for pin in ["", "123", " 1234"] {
+        assert!(
+            !verify_pin(&app.ctx(), "tok-verify", pin).await.unwrap(),
+            "pin {pin:?} is wrong, not malformed"
+        );
+    }
+    let err = staff_login(&app.ctx(), &slice12b_login_args("owner", "1234"))
+        .await
+        .expect_err("verify_pin failures must arm the staff_login limiter");
+    assert!(matches!(err, BridgeError::Invalid(_)), "got {err:?}");
+    assert!(
+        app.sessions().read().unwrap().contains_key("tok-verify"),
+        "the lockout refuses the login, it does not kill the live session"
+    );
+}
+
+#[tokio::test]
+async fn s20a_staff_login_canonicalises_username_but_not_the_device_claim() {
+    // The username is trimmed and lower-cased before lookup, so the
+    // padded upper-case spelling logs in as the same account. A
+    // whitespace device claim is not the empty claim: it is an
+    // unregistered id, replaced by a minted one that is then
+    // registered and accepted back verbatim.
+    let app = login_app(None);
+    let result = staff_login(
+        &app.ctx(),
+        &StaffLoginArgs {
+            username: "  OWNER ".into(),
+            pin: "1234".into(),
+            device_id: Some("   ".into()),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(result.session.user_id, "user-owner");
+    assert_ne!(
+        result.device_id, "   ",
+        "a whitespace claim is never adopted as the device identity"
+    );
+    assert!(!result.device_id.trim().is_empty());
+
+    let second = staff_login(
+        &app.ctx(),
+        &StaffLoginArgs {
+            username: "owner".into(),
+            pin: "1234".into(),
+            device_id: Some(result.device_id.clone()),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        second.device_id, result.device_id,
+        "the minted id was registered and is accepted back"
+    );
+}
+
+#[tokio::test]
+async fn s20a_create_session_literal_spellings_refuse_without_minting() {
+    // Only the EMPTY org_id means "no org scope" (pinned in slice
+    // 12b); a whitespace org is a lookup that finds nothing. Role
+    // and type_key are taken literally too — padded spellings do
+    // not match the rows, and none of these refusals mints.
+    let conn = crate::testing::temp_conn();
+    seed_owner(&conn);
+    let app = test_app(conn);
+
+    let mut args = slice12b_create_args();
+    args.org_id = Some("   ".into());
+    let err = create_session(&app.ctx(), &args)
+        .await
+        .expect_err("a whitespace org_id is an unknown organization");
+    assert!(matches!(err, BridgeError::Invalid(_)), "got {err:?}");
+
+    for role_id in ["", " role-owner "] {
+        let mut args = slice12b_create_args();
+        args.role_id = role_id.into();
+        let err = create_session(&app.ctx(), &args)
+            .await
+            .expect_err("a literal role spelling has no instance access");
+        assert!(matches!(err, BridgeError::Invalid(_)), "got {err:?}");
+    }
+
+    let mut args = slice12b_create_args();
+    args.type_key = " restaurant-pos ".into();
+    let err = create_session(&app.ctx(), &args)
+        .await
+        .expect_err("a padded type_key disagrees with the instance row");
+    assert!(matches!(err, BridgeError::Invalid(_)), "got {err:?}");
+
+    assert_eq!(
+        app.sessions().read().unwrap().len(),
+        0,
+        "no literal-spelling refusal minted a session"
+    );
+}
+
+#[tokio::test]
+async fn s20a_create_session_device_revoked_spellings() {
+    // The cached revocation verdict is matched case-insensitively
+    // but literally: "TRUE" locks the device, while a padded or
+    // non-boolean value is the documented fail-open arm (an
+    // unparseable cache must never brick a till) and mints.
+    for (verdict, mints) in [
+        ("TRUE", false),
+        ("True", false),
+        (" true ", true),
+        ("1", true),
+        ("yes", true),
+        ("false", true),
+    ] {
+        let conn = crate::testing::temp_conn();
+        seed_owner(&conn);
+        Settings::set(
+            &conn,
+            platform_core::settings::keys::DEVICE_REVOKED,
+            verdict,
+        )
+        .unwrap();
+        let app = test_app(conn);
+        let result = create_session(&app.ctx(), &slice12b_create_args()).await;
+        if mints {
+            assert!(
+                result.is_ok(),
+                "verdict {verdict:?} is not a revocation and must mint: {result:?}"
+            );
+            assert_eq!(app.sessions().read().unwrap().len(), 1);
+        } else {
+            let err = result.expect_err("a revoked verdict must refuse");
+            assert!(
+                matches!(err, BridgeError::Invalid(_)),
+                "verdict {verdict:?}: got {err:?}"
+            );
+            assert_eq!(app.sessions().read().unwrap().len(), 0);
+        }
+    }
+}
+
+#[tokio::test]
+async fn s20a_refresh_picker_ticket_ghost_user_is_invalid_session() {
+    // A live token whose account row never existed (or was purged)
+    // fails the live-roster re-check exactly like a deactivated
+    // account: InvalidSession, and no ticket. The control session
+    // for a real account still refreshes and stays bound to it.
+    let conn = crate::testing::temp_conn();
+    seed_owner(&conn);
+    let app = test_app(conn);
+    s19a_insert_session(&app, "ghost-tok", "user-ghost", None);
+    s19a_insert_session(&app, "owner-tok", "user-owner", None);
+
+    let err = refresh_picker_ticket(&app.ctx(), "ghost-tok")
+        .expect_err("a ghost account must not mint a picker ticket");
+    assert!(matches!(err, BridgeError::InvalidSession), "got {err:?}");
+
+    let refreshed = refresh_picker_ticket(&app.ctx(), "owner-tok").unwrap();
+    let now = now_unix_secs().unwrap();
+    assert_eq!(
+        picker::verify_picker_ticket(TEST_PICKER_SECRET, &refreshed.picker_ticket, now).as_deref(),
+        Some("user-owner"),
+        "the control refresh stays bound to the session user"
+    );
+}

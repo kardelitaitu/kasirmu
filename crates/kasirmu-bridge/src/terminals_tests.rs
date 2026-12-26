@@ -1437,3 +1437,513 @@ fn term15_dto_wire_shapes_use_camel_case() {
     assert_eq!(profile.terminal_id, "term-1");
     assert!(profile.locked_screen.is_none());
 }
+
+// ── Slice 20a: terminal gate order, ghost kinds, binding failures ──
+//
+// Slice 5 pinned read-only and unknown/invalid refusals; this slice
+// pins which refusal wins when two apply (dead token vs blank id,
+// in both directions), the typed Core sub-kind behind each ghost
+// refusal, and the binding doors' keyring-failure state. Refusals
+// assert variant/sub-kind plus the row that must be untouched.
+
+fn s20a_assert_core_kind<T: std::fmt::Debug>(
+    result: Result<T, BridgeError>,
+    kind: kasirmu_core::CoreErrorKind,
+    what: &str,
+) {
+    match result {
+        Err(BridgeError::Core { sub_kind, .. }) => assert!(
+            matches!(sub_kind, k if std::mem::discriminant(&k) == std::mem::discriminant(&kind)),
+            "{what}: wrong Core sub-kind {sub_kind:?}, want {kind:?}"
+        ),
+        other => panic!("{what}: expected Core {kind:?}, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn s20a_terminal_read_doors_dead_token_beats_blank_id() {
+    // Read doors resolve the session first: a dead token is
+    // InvalidSession even when the id is also blank, so an
+    // unauthenticated caller learns nothing about argument shape.
+    let tb = TestBridge::new();
+    let ctx = tb.ctx();
+    for denied in [
+        list_terminals_scoped(&ctx, "never-issued")
+            .await
+            .map(|_| ()),
+        get_terminal_scoped(&ctx, "never-issued", "".into())
+            .await
+            .map(|_| ()),
+        ping_terminal_scoped(&ctx, "never-issued", " ".into()).await,
+        list_terminal_overrides_scoped(&ctx, "never-issued", "".into())
+            .await
+            .map(|_| ()),
+        list_terminal_profiles_scoped(&ctx, "never-issued")
+            .await
+            .map(|_| ()),
+        get_terminal_profile_scoped(&ctx, "never-issued", " ".into())
+            .await
+            .map(|_| ()),
+        get_device_binding_scoped(&ctx, "never-issued", "".into())
+            .await
+            .map(|_| ()),
+    ] {
+        assert!(
+            matches!(denied, Err(BridgeError::InvalidSession)),
+            "a dead token must answer InvalidSession first: {denied:?}"
+        );
+    }
+    let read = tb
+        .token_granting(kasirmu_core::permissions::TERMINALS_READ)
+        .await;
+    assert!(
+        list_terminals_scoped(&ctx, &read).await.unwrap().is_empty(),
+        "the refused reads created nothing"
+    );
+}
+
+#[tokio::test]
+async fn s20a_terminal_write_doors_blank_beats_dead_token() {
+    // Write doors validate their arguments first (the H-3 shape):
+    // a blank field is Invalid even with a dead token, and no write
+    // lands behind the refusal.
+    let tb = TestBridge::new();
+    let ctx = tb.ctx();
+    for denied in [
+        register_terminal_scoped(&ctx, "never-issued", slice5_register_args(" ", "dev-1"))
+            .await
+            .map(|_| ()),
+        update_terminal_scoped(&ctx, "never-issued", slice5_update_args("", Some("X")))
+            .await
+            .map(|_| ()),
+        delete_terminal_scoped(&ctx, "never-issued", " ".into()).await,
+        set_terminal_override_scoped(&ctx, "never-issued", "term-1".into(), "".into(), true).await,
+        delete_terminal_override_scoped(&ctx, "never-issued", " ".into(), "kds".into()).await,
+        set_terminal_profile_scoped(
+            &ctx,
+            "never-issued",
+            SetTerminalProfileArgs {
+                terminal_id: "term-1".into(),
+                profile_type: " ".into(),
+                locked_screen: None,
+            },
+        )
+        .await,
+        delete_terminal_profile_scoped(&ctx, "never-issued", "".into()).await,
+        set_device_binding_scoped(
+            &ctx,
+            "never-issued",
+            SetDeviceBindingArgs {
+                terminal_id: "term-1".into(),
+                bound_store_id: " ".into(),
+                bound_instance_id: "ws-1".into(),
+            },
+        )
+        .await,
+        clear_device_binding_scoped(&ctx, "never-issued", " ".into()).await,
+    ] {
+        assert!(
+            matches!(denied, Err(BridgeError::Invalid(_))),
+            "a blank write field must answer Invalid first: {denied:?}"
+        );
+    }
+    let read = tb
+        .token_granting(kasirmu_core::permissions::TERMINALS_READ)
+        .await;
+    assert!(
+        list_terminals_scoped(&ctx, &read).await.unwrap().is_empty(),
+        "the refused writes created nothing"
+    );
+}
+
+#[tokio::test]
+async fn s20a_register_terminal_without_subscription_row_is_internal() {
+    // Unlike create_session (which defaults an absent row to Free),
+    // registering a terminal needs the row to judge quota against:
+    // absent is an Internal fault, and no terminal is written.
+    let tb = TestBridge::new();
+    let register = tb
+        .token_granting(kasirmu_core::permissions::TERMINALS_REGISTER)
+        .await;
+    let read = tb
+        .token_granting(kasirmu_core::permissions::TERMINALS_READ)
+        .await;
+    let ctx = tb.ctx();
+    {
+        let global = ctx.lock_global().await;
+        global
+            .execute("DELETE FROM tenant_subscription", [])
+            .unwrap();
+    }
+    let err = register_terminal_scoped(&ctx, &register, slice5_register_args("POS-20", "dev-20"))
+        .await
+        .expect_err("no subscription row must not register a terminal");
+    assert!(matches!(err, BridgeError::Internal(_)), "got {err:?}");
+    assert!(
+        list_terminals_scoped(&ctx, &read).await.unwrap().is_empty(),
+        "the refused registration wrote no terminal"
+    );
+}
+
+#[tokio::test]
+async fn s20a_register_second_distinct_device_hits_the_free_quota() {
+    // Slice 5 re-registered the SAME device (quota and uniqueness
+    // both guard that); a second DISTINCT device isolates the quota
+    // arm: Free allows one register, and the refusal is the typed
+    // SubscriptionLimitExceeded kind with the count still at one.
+    let tb = TestBridge::new();
+    let register = tb
+        .token_granting(kasirmu_core::permissions::TERMINALS_REGISTER)
+        .await;
+    let read = tb
+        .token_granting(kasirmu_core::permissions::TERMINALS_READ)
+        .await;
+    let ctx = tb.ctx();
+
+    register_terminal_scoped(&ctx, &register, slice5_register_args("POS-A", "dev-a20"))
+        .await
+        .unwrap();
+    s20a_assert_core_kind(
+        register_terminal_scoped(&ctx, &register, slice5_register_args("POS-B", "dev-b20")).await,
+        kasirmu_core::CoreErrorKind::SubscriptionLimitExceeded,
+        "second distinct device on Free",
+    );
+    let terminals = list_terminals_scoped(&ctx, &read).await.unwrap();
+    assert_eq!(terminals.len(), 1, "the quota refusal wrote nothing");
+    assert_eq!(terminals[0].device_id, "dev-a20");
+}
+
+#[tokio::test]
+async fn s20a_terminal_ghost_doors_carry_typed_kinds_and_preserve_the_row() {
+    // Every ghost door answers its typed kind (NotFound for a
+    // missing row, Validation for an override on a missing
+    // terminal, Invalid for update's own lookup, None/empty for
+    // the pure reads) and the one real terminal is untouched.
+    let tb = TestBridge::new();
+    let read = tb
+        .token_granting(kasirmu_core::permissions::TERMINALS_READ)
+        .await;
+    let edit = tb
+        .token_granting(kasirmu_core::permissions::TERMINALS_EDIT)
+        .await;
+    let delete = tb
+        .token_granting(kasirmu_core::permissions::TERMINALS_DELETE)
+        .await;
+    let ctx = tb.ctx();
+    let terminal = {
+        let conn = tb.db_manager().open_store("store-pin").unwrap();
+        let db = conn.lock().unwrap();
+        let terminal = Terminal::new("POS-REAL", "dev-real20");
+        Store::new(&db).create_terminal(&terminal).unwrap();
+        terminal
+    };
+    use kasirmu_core::CoreErrorKind as Kind;
+
+    let err = update_terminal_scoped(&ctx, &edit, slice5_update_args("term-ghost", Some("X")))
+        .await
+        .expect_err("updating a ghost must refuse");
+    assert!(matches!(err, BridgeError::Invalid(_)), "got {err:?}");
+    s20a_assert_core_kind(
+        ping_terminal_scoped(&ctx, &read, "term-ghost".into()).await,
+        Kind::NotFound,
+        "ping ghost",
+    );
+    s20a_assert_core_kind(
+        set_terminal_override_scoped(&ctx, &edit, "term-ghost".into(), "kds".into(), true).await,
+        Kind::Validation,
+        "override on ghost",
+    );
+    s20a_assert_core_kind(
+        delete_terminal_override_scoped(&ctx, &edit, "term-ghost".into(), "kds".into()).await,
+        Kind::NotFound,
+        "delete override on ghost",
+    );
+    s20a_assert_core_kind(
+        set_terminal_profile_scoped(
+            &ctx,
+            &edit,
+            SetTerminalProfileArgs {
+                terminal_id: "term-ghost".into(),
+                profile_type: "counter_pos".into(),
+                locked_screen: None,
+            },
+        )
+        .await,
+        Kind::NotFound,
+        "profile on ghost",
+    );
+    s20a_assert_core_kind(
+        delete_terminal_profile_scoped(&ctx, &edit, "term-ghost".into()).await,
+        Kind::NotFound,
+        "delete profile on ghost",
+    );
+    s20a_assert_core_kind(
+        delete_terminal_scoped(&ctx, &delete, "term-ghost".into()).await,
+        Kind::NotFound,
+        "delete ghost",
+    );
+    s20a_assert_core_kind(
+        get_device_binding_scoped(&ctx, &read, "term-ghost".into()).await,
+        Kind::NotFound,
+        "binding read on ghost",
+    );
+
+    assert!(
+        get_terminal_scoped(&ctx, &read, "term-ghost".into())
+            .await
+            .unwrap()
+            .is_none(),
+        "a ghost read is None, not an error"
+    );
+    assert!(
+        list_terminal_overrides_scoped(&ctx, &read, "term-ghost".into())
+            .await
+            .unwrap()
+            .is_empty(),
+        "a ghost has no overrides"
+    );
+    assert!(
+        get_terminal_profile_scoped(&ctx, &read, "term-ghost".into())
+            .await
+            .unwrap()
+            .is_none(),
+        "a ghost has no profile"
+    );
+
+    let dto = get_terminal_scoped(&ctx, &read, terminal.id.clone())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(dto.name, "POS-REAL", "ghost refusals touched no row");
+    assert_eq!(dto.device_id, "dev-real20");
+    assert_eq!(list_terminals_scoped(&ctx, &read).await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn s20a_update_terminal_noop_and_empty_metadata_preserve_identity() {
+    // An all-None update is a successful no-op, and an explicitly
+    // empty metadata string is a value that lands (Some("")), not
+    // a missing field — while name, device and active state carry
+    // through both untouched.
+    let tb = TestBridge::new();
+    let read = tb
+        .token_granting(kasirmu_core::permissions::TERMINALS_READ)
+        .await;
+    let edit = tb
+        .token_granting(kasirmu_core::permissions::TERMINALS_EDIT)
+        .await;
+    let ctx = tb.ctx();
+    let terminal = {
+        let conn = tb.db_manager().open_store("store-pin").unwrap();
+        let db = conn.lock().unwrap();
+        let terminal = Terminal::new("POS-KEEP", "dev-keep20").with_metadata("{\"lane\":20}");
+        Store::new(&db).create_terminal(&terminal).unwrap();
+        terminal
+    };
+
+    update_terminal_scoped(
+        &ctx,
+        &edit,
+        UpdateTerminalArgs {
+            id: terminal.id.clone(),
+            name: None,
+            device_id: None,
+            terminal_secret: None,
+            is_active: None,
+            metadata: None,
+        },
+    )
+    .await
+    .unwrap();
+    let dto = get_terminal_scoped(&ctx, &read, terminal.id.clone())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(dto.name, "POS-KEEP");
+    assert_eq!(dto.metadata.as_deref(), Some("{\"lane\":20}"));
+
+    update_terminal_scoped(
+        &ctx,
+        &edit,
+        UpdateTerminalArgs {
+            id: terminal.id.clone(),
+            name: None,
+            device_id: None,
+            terminal_secret: Some(String::new()),
+            is_active: None,
+            metadata: Some(String::new()),
+        },
+    )
+    .await
+    .unwrap();
+    let dto = get_terminal_scoped(&ctx, &read, terminal.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(dto.name, "POS-KEEP", "identity survives a metadata edit");
+    assert_eq!(dto.device_id, "dev-keep20");
+    assert!(dto.is_active);
+    assert_eq!(
+        dto.metadata.as_deref(),
+        Some(""),
+        "an explicitly empty metadata lands as a value"
+    );
+}
+
+#[tokio::test]
+async fn s20a_device_binding_scoped_unbound_invalid_and_unreadable() {
+    // Through the scoped door: a global row with no binding reads
+    // unbound; a binding whose signature is not even hex reads
+    // bounded with signature_valid false (a verdict, not an error);
+    // and an unreadable keyring over that same binding is Internal,
+    // never a false verdict.
+    let (tb, source) = bindable_device();
+    let ctx = tb.ctx();
+    let global_id = {
+        let global = ctx.lock_global().await;
+        let store = Store::new(&global);
+        let row = Terminal::new("POS-GLOBAL", "dev-001");
+        store.create_terminal(&row).unwrap();
+        row.id
+    };
+
+    let dto = get_device_binding_scoped(&ctx, "tok", source.id.clone())
+        .await
+        .unwrap();
+    assert!(!dto.bounded, "a global row without a binding is unbound");
+    assert_eq!(dto.bound_store_id, None);
+
+    {
+        let global = ctx.lock_global().await;
+        Store::new(&global)
+            .update_terminal_binding(&global_id, "s1", "ws-a-1", "not-hex!")
+            .unwrap();
+    }
+    set_test_binding_keyring(Box::new(seeded_keyring()));
+    let dto = get_device_binding_scoped(&ctx, "tok", source.id.clone())
+        .await
+        .unwrap();
+    assert!(dto.bounded);
+    assert_eq!(dto.bound_store_id.as_deref(), Some("s1"));
+    assert_eq!(dto.bound_instance_id.as_deref(), Some("ws-a-1"));
+    assert!(
+        !dto.signature_valid,
+        "a non-hex signature is a false verdict, not an error"
+    );
+
+    set_test_binding_keyring(Box::new(UnreadableKeyring));
+    let err = get_device_binding_scoped(&ctx, "tok", source.id)
+        .await
+        .expect_err("an unreadable keyring must not become a verdict");
+    assert!(matches!(err, BridgeError::Internal(_)), "got {err:?}");
+}
+
+#[tokio::test]
+async fn s20a_set_device_binding_keyring_failure_writes_no_binding() {
+    // Signing fails before the binding write: the refusal is
+    // Internal and the global row carries no binding afterwards,
+    // so boot cannot honour a binding that was never signed. The
+    // same call with a readable keyring then lands.
+    let (tb, source) = bindable_device();
+    let ctx = tb.ctx();
+    let args = |terminal_id: String| SetDeviceBindingArgs {
+        terminal_id,
+        bound_store_id: "s1".into(),
+        bound_instance_id: "ws-a-1".into(),
+    };
+
+    set_test_binding_keyring(Box::new(UnreadableKeyring));
+    let err = set_device_binding_scoped(&ctx, "tok", args(source.id.clone()))
+        .await
+        .expect_err("an unreadable keyring must not sign a binding");
+    assert!(matches!(err, BridgeError::Internal(_)), "got {err:?}");
+    {
+        let global = ctx.lock_global().await;
+        let store = Store::new(&global);
+        if let Some(row) = store.get_terminal_by_device_id("dev-001").unwrap() {
+            assert!(
+                store.get_terminal_binding(&row.id).unwrap().is_none(),
+                "no binding may exist after a signing failure"
+            );
+        }
+    }
+
+    set_test_binding_keyring(Box::new(seeded_keyring()));
+    set_device_binding_scoped(&ctx, "tok", args(source.id))
+        .await
+        .unwrap();
+    let global = ctx.lock_global().await;
+    let store = Store::new(&global);
+    let row = store
+        .get_terminal_by_device_id("dev-001")
+        .unwrap()
+        .expect("the global row exists after a successful bind");
+    assert!(
+        store.get_terminal_binding(&row.id).unwrap().is_some(),
+        "the control bind lands once the keyring reads"
+    );
+}
+
+#[test]
+fn s20a_verify_binding_signature_spellings() {
+    // Hex case is not part of the signature: the upper-case spelling
+    // of a genuine signature verifies. Odd-length, truncated and
+    // extended spellings are refusals (Ok(false)), never errors and
+    // never accepts.
+    let keyring = seeded_keyring();
+    let signature = sign_binding(&keyring, "term-1", "store-a", "ws-a-1").unwrap();
+    assert!(
+        verify_binding(
+            &keyring,
+            "term-1",
+            "store-a",
+            "ws-a-1",
+            &signature.to_uppercase()
+        )
+        .unwrap(),
+        "hex case must not change the verdict"
+    );
+    for forged in [
+        "abc".to_string(),
+        signature[..signature.len() / 2].to_string(),
+        format!("{signature}00"),
+        "zz".repeat(32),
+    ] {
+        assert!(
+            !verify_binding(&keyring, "term-1", "store-a", "ws-a-1", &forged).unwrap(),
+            "spelling {forged:?} must not verify"
+        );
+    }
+}
+
+#[test]
+fn s20a_run_list_terminals_enriches_codes_and_propagates_db_failure() {
+    // The list read enriches each DTO with its Base62 code (distinct
+    // per terminal), and a broken terminals table is a Core fault,
+    // never an empty list that would hide every register.
+    let conn = fresh_conn();
+    let store = Store::new(&conn);
+    store
+        .create_terminal(&Terminal::new("Front", "host-20a"))
+        .unwrap();
+    store
+        .create_terminal(&Terminal::new("Back", "host-20b"))
+        .unwrap();
+    let terminals = run_list_terminals(&conn).unwrap();
+    assert_eq!(terminals.len(), 2);
+    let codes: Vec<&str> = terminals
+        .iter()
+        .map(|t| t.code.as_deref().expect("every listed terminal has a code"))
+        .collect();
+    assert_ne!(codes[0], codes[1], "codes are per-terminal: {codes:?}");
+    assert!(codes.iter().all(|c| !c.is_empty()));
+
+    let conn = fresh_conn();
+    conn.execute_batch("PRAGMA foreign_keys = OFF; DROP TABLE terminals;")
+        .unwrap();
+    s20a_assert_core_kind(
+        run_list_terminals(&conn),
+        kasirmu_core::CoreErrorKind::Db,
+        "list over a broken terminals table",
+    );
+}
