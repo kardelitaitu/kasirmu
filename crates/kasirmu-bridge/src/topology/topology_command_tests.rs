@@ -1371,3 +1371,425 @@ async fn slice12c_apply_persists_resolved_issue_keys_in_envelope() {
         serde_json::json!(["issue-a", "issue-b"])
     );
 }
+
+// ── Slice 19c: Apply failure/compensation doors ───────────────────
+
+fn slice19c_creation(id: &str) -> CreateInstanceRequest {
+    CreateInstanceRequest {
+        id: id.into(),
+        type_key: "admin".into(),
+        store_id: "default".into(),
+        name: "Slice19c Admin".into(),
+        purpose_key: None,
+        description: None,
+        colour: None,
+    }
+}
+
+fn slice19c_workspace_row(
+    bridge: &crate::testing::TestBridge,
+    id: &str,
+) -> Option<(String, String)> {
+    let store = bridge.db_manager().open_store("default").unwrap();
+    let db = store.lock().unwrap();
+    db.query_row(
+        "SELECT name, status FROM workspace_instances WHERE id = ?1",
+        rusqlite::params![id],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )
+    .ok()
+}
+
+async fn slice19c_recovery_journal(ctx: &crate::ctx::BridgeCtx<'_>) -> Option<String> {
+    let conn = ctx.db.lock().await;
+    kasirmu_core::Settings::get(&conn, TOPOLOGY_APPLY_RECOVERY_KEY).unwrap()
+}
+
+#[tokio::test]
+async fn slice19c_apply_ledger_fingerprint_without_revision_is_internal() {
+    let bridge = crate::testing::TestBridge::new();
+    let writer = slice8_writer(&bridge).await;
+    let ctx = bridge.ctx();
+    let nodes = vec![slice8_branch_node("default")];
+
+    let first = slice8_apply(
+        &ctx,
+        &writer,
+        vec![],
+        vec![],
+        vec![],
+        nodes.clone(),
+        None,
+        0,
+        "slice19c-ledger",
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(first.revision, 1);
+
+    // Keep the fingerprint (so the replay arm is entered) but strip the
+    // revision: the door must not invent one (0 or 1) for a ledger it
+    // cannot read back — an invented revision tells the caller a deploy
+    // landed at a revision that may not exist.
+    let request_key = topology_apply_request_key("slice19c-ledger").unwrap();
+    {
+        let conn = ctx.db.lock().await;
+        let raw = kasirmu_core::Settings::get(&conn, &request_key)
+            .unwrap()
+            .expect("the first Apply wrote a ledger entry");
+        let mut value: Value = serde_json::from_str(&raw).unwrap();
+        value.as_object_mut().unwrap().remove("revision");
+        kasirmu_core::Settings::set(&conn, &request_key, &value.to_string()).unwrap();
+    }
+    let err = slice8_apply(
+        &ctx,
+        &writer,
+        vec![],
+        vec![],
+        vec![],
+        nodes,
+        None,
+        0,
+        "slice19c-ledger",
+        None,
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        matches!(err, BridgeError::Internal(ref m) if m.contains("no revision")),
+        "a fingerprint-matched ledger without a revision is Internal, got {err:?}"
+    );
+    let loaded = load_topology(&ctx, writer, None)
+        .await
+        .unwrap()
+        .expect("the original diagram is untouched");
+    assert_eq!(loaded["revision"], 1);
+}
+
+#[tokio::test]
+async fn slice19c_apply_without_subscription_row_refuses_before_journal() {
+    let bridge = crate::testing::TestBridge::new();
+    let writer = slice8_writer(&bridge).await;
+    let ctx = bridge.ctx();
+    {
+        let conn = ctx.db.lock().await;
+        conn.execute(
+            "DELETE FROM tenant_subscription WHERE tenant_id = 'default'",
+            [],
+        )
+        .unwrap();
+    }
+
+    // Entitlement is loaded before the recovery journal is written, so a
+    // missing subscription refuses with nothing journalled, nothing
+    // created and no diagram — never a half-Apply recovery must clean up.
+    let err = slice8_apply(
+        &ctx,
+        &writer,
+        vec![slice19c_creation("slice19c-nosub")],
+        vec![],
+        vec![],
+        vec![slice8_branch_node("default")],
+        None,
+        0,
+        "slice19c-nosub",
+        None,
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        matches!(err, BridgeError::Internal(ref m) if m.contains("subscription not found")),
+        "got {err:?}"
+    );
+    assert!(slice19c_workspace_row(&bridge, "slice19c-nosub").is_none());
+    assert!(slice19c_recovery_journal(&ctx).await.is_none());
+    assert!(
+        load_topology(&ctx, writer, None).await.unwrap().is_none(),
+        "no diagram may commit without an entitlement answer"
+    );
+}
+
+#[tokio::test]
+async fn slice19c_apply_snapshot_of_unknown_update_refuses_before_journal() {
+    let bridge = crate::testing::TestBridge::new();
+    let writer = slice8_writer(&bridge).await;
+    let ctx = bridge.ctx();
+
+    // The compensation snapshot is captured before any mutation: an
+    // update naming a workspace that does not exist refuses there, so
+    // no journal is left for a later Apply to "recover" against rows
+    // this Apply never touched.
+    let err = slice8_apply(
+        &ctx,
+        &writer,
+        vec![],
+        vec![UpdateInstanceRequest {
+            id: "slice19c-ghost".into(),
+            name: "Ghost".into(),
+            purpose_key: None,
+        }],
+        vec![],
+        vec![slice8_branch_node("default")],
+        None,
+        0,
+        "slice19c-ghost-update",
+        None,
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        matches!(err, BridgeError::Internal(ref m) if m.contains("snapshot workspace slice19c-ghost")),
+        "got {err:?}"
+    );
+    assert!(slice19c_recovery_journal(&ctx).await.is_none());
+    assert!(load_topology(&ctx, writer, None).await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn slice19c_apply_crud_failure_clears_journal_and_spares_existing_workspace() {
+    let bridge = crate::testing::TestBridge::new();
+    let writer = slice8_writer(&bridge).await;
+    let ctx = bridge.ctx();
+    let nodes = vec![slice8_branch_node("default")];
+    let admin_before = slice19c_workspace_row(&bridge, "default-admin")
+        .expect("the provisioned baseline carries default-admin");
+
+    // A creation colliding with a PRE-EXISTING workspace fails inside
+    // the CRUD transaction, which rolls back whole — nothing this Apply
+    // wrote survives. The recovery journal must therefore be cleared
+    // with the refusal: left behind, the next Apply's recovery would
+    // compensate the journalled "creation" by DELETING default-admin,
+    // a workspace that existed before this Apply was ever attempted.
+    let err = slice8_apply(
+        &ctx,
+        &writer,
+        vec![slice19c_creation("default-admin")],
+        vec![],
+        vec![],
+        nodes.clone(),
+        None,
+        0,
+        "slice19c-duplicate",
+        None,
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        format!("{err}").contains("already exists"),
+        "the duplicate creation is the refusal, got {err:?}"
+    );
+    assert!(
+        slice19c_recovery_journal(&ctx).await.is_none(),
+        "a rolled-back CRUD batch leaves no recovery journal behind"
+    );
+    assert_eq!(
+        slice19c_workspace_row(&bridge, "default-admin"),
+        Some(admin_before.clone()),
+        "the pre-existing workspace is untouched by the refused Apply"
+    );
+
+    // The next, clean Apply succeeds — and its recovery pass (finding
+    // no journal) must not delete the pre-existing workspace either.
+    let applied = slice8_apply(
+        &ctx,
+        &writer,
+        vec![],
+        vec![],
+        vec![],
+        nodes,
+        None,
+        0,
+        "slice19c-after-duplicate",
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(applied.revision, 1);
+    assert_eq!(
+        slice19c_workspace_row(&bridge, "default-admin"),
+        Some(admin_before),
+        "recovery after a refused Apply must never delete a pre-existing workspace"
+    );
+}
+
+#[tokio::test]
+async fn slice19c_apply_save_failure_compensates_workspace_and_diagram() {
+    let bridge = crate::testing::TestBridge::new();
+    let writer = slice8_writer(&bridge).await;
+    let ctx = bridge.ctx();
+    let nodes = vec![slice8_branch_node("default")];
+
+    let first = slice8_apply(
+        &ctx,
+        &writer,
+        vec![],
+        vec![],
+        vec![],
+        nodes.clone(),
+        None,
+        0,
+        "slice19c-savefail-1",
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(first.revision, 1);
+    let admin_before = slice19c_workspace_row(&bridge, "default-admin").unwrap();
+    let kds_before = slice19c_workspace_row(&bridge, "default-kds").unwrap();
+
+    // Break the diagram save AFTER the workspace CRUD commits: the
+    // revision insert inside the save transaction has no table. The
+    // Apply must compensate both databases — creation deleted, update
+    // and archive restored from snapshot, previous diagram kept — and
+    // clear the journal only once compensation has run.
+    {
+        let conn = ctx.db.lock().await;
+        conn.execute("DROP TABLE topology_revisions", []).unwrap();
+    }
+    let err = slice8_apply(
+        &ctx,
+        &writer,
+        vec![slice19c_creation("slice19c-compensated")],
+        vec![UpdateInstanceRequest {
+            id: "default-admin".into(),
+            name: "Renamed By Failed Apply".into(),
+            purpose_key: None,
+        }],
+        vec!["default-kds".into()],
+        nodes,
+        None,
+        1,
+        "slice19c-savefail-2",
+        None,
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        format!("{err}").contains("topology_revisions"),
+        "the save failure itself is the reported error, got {err:?}"
+    );
+    assert!(
+        slice19c_workspace_row(&bridge, "slice19c-compensated").is_none(),
+        "the committed creation is compensated away"
+    );
+    assert_eq!(
+        slice19c_workspace_row(&bridge, "default-admin"),
+        Some(admin_before),
+        "the rename is restored from the pre-Apply snapshot"
+    );
+    assert_eq!(
+        slice19c_workspace_row(&bridge, "default-kds"),
+        Some(kds_before),
+        "the archive is restored from the pre-Apply snapshot"
+    );
+    assert!(slice19c_recovery_journal(&ctx).await.is_none());
+    let loaded = load_topology(&ctx, writer, None)
+        .await
+        .unwrap()
+        .expect("the previous diagram survives the failed save");
+    assert_eq!(loaded["revision"], 1);
+}
+
+#[tokio::test]
+async fn slice19c_apply_audit_failure_is_non_fatal() {
+    let bridge = crate::testing::TestBridge::new();
+    let writer = slice8_writer(&bridge).await;
+    let ctx = bridge.ctx();
+
+    // The audit record is deliberately not fatal: the revision row is
+    // already committed when it is written, so an audit failure must
+    // not tell the merchant their deploy did not happen.
+    {
+        let store = bridge.db_manager().open_store("default").unwrap();
+        let db = store.lock().unwrap();
+        db.execute("DROP TABLE audit_log", []).unwrap();
+    }
+    let applied = slice8_apply(
+        &ctx,
+        &writer,
+        vec![],
+        vec![],
+        vec![],
+        vec![slice8_branch_node("default")],
+        None,
+        0,
+        "slice19c-auditfail",
+        None,
+    )
+    .await
+    .expect("an audit write failure must not fail a committed Apply");
+    assert_eq!(applied.revision, 1);
+    let loaded = load_topology(&ctx, writer, None)
+        .await
+        .unwrap()
+        .expect("the diagram committed despite the audit failure");
+    assert_eq!(loaded["revision"], 1);
+}
+
+#[tokio::test]
+async fn slice19c_apply_unsafe_store_ids_refused_at_the_gate() {
+    let bridge = crate::testing::TestBridge::new();
+    let writer = slice8_writer(&bridge).await;
+    let ctx = bridge.ctx();
+
+    // A diagram naming a path-traversal store id: the ownership gate
+    // cannot open that store DB and refuses path-free, before any
+    // journal or mutation.
+    let err = slice8_apply(
+        &ctx,
+        &writer,
+        vec![],
+        vec![],
+        vec![],
+        vec![slice8_branch_node("../evil")],
+        None,
+        0,
+        "slice19c-evil-effective",
+        None,
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        matches!(err, BridgeError::Internal(ref m)
+            if m.contains("opening store db for topology gate")),
+        "got {err:?}"
+    );
+
+    // The same refusal when the SESSION carries the unsafe store id
+    // and the diagram itself is ordinary.
+    let mut evil_session = bridge
+        .sessions()
+        .read()
+        .unwrap()
+        .get(&writer)
+        .expect("the writer session is registered")
+        .clone();
+    evil_session.store_id = "../evil".into();
+    bridge
+        .sessions()
+        .write()
+        .unwrap()
+        .insert("slice19c-evil-session".into(), evil_session);
+    let err = slice8_apply(
+        &ctx,
+        "slice19c-evil-session",
+        vec![],
+        vec![],
+        vec![],
+        vec![slice8_branch_node("default")],
+        None,
+        0,
+        "slice19c-evil-session-apply",
+        None,
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        matches!(err, BridgeError::Internal(ref m)
+            if m.contains("opening store db for topology gate")),
+        "got {err:?}"
+    );
+    assert!(slice19c_recovery_journal(&ctx).await.is_none());
+    assert!(load_topology(&ctx, writer, None).await.unwrap().is_none());
+}

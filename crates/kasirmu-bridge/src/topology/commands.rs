@@ -786,14 +786,33 @@ pub async fn apply_topology_diff(
         archives = workspace_archives.len(),
         "topology Apply: opening store DB for workspace CRUD"
     );
-    apply_workspace_crud(
+    if let Err(crud_error) = apply_workspace_crud(
         ctx,
         &effective_store_id,
         effective_tier,
         &workspace_creations,
         &workspace_updates,
         &workspace_archives,
-    )?;
+    ) {
+        // The CRUD batch is a single transaction whose commit is its last
+        // statement, so an error here means the whole batch rolled back —
+        // nothing this Apply wrote survives to compensate. The recovery
+        // journal must go with the refusal: left behind, the next Apply
+        // would "recover" it by deleting the journalled creations, which
+        // includes any pre-existing workspace a duplicate creation merely
+        // collided with. A journal that cannot be cleared is reported
+        // alongside the refusal, never silently kept.
+        let clear = {
+            let db = ctx.db.lock().await;
+            clear_topology_recovery(&db)
+        };
+        if let Err(clear_error) = clear {
+            return Err(BridgeError::Internal(format!(
+                "topology workspace CRUD failed ({crud_error}); recovery journal could not be cleared ({clear_error})"
+            )));
+        }
+        return Err(crud_error);
+    }
 
     // ── Save topology diagram on global database ─────────────────────
     //
