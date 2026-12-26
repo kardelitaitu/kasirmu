@@ -1202,3 +1202,45 @@ async fn fetch_snapshot_scopes_to_tenant() {
         .await
         .ok();
 }
+
+// ── try_get decoding + payload cap (parser hardening) ───────────────
+//
+// `row.get` PANICS on a NULL in a non-Option column or a drifted
+// column type — a poisoned/drifted remote row would crash the daemon
+// instead of surfacing a SyncError it can log and retry around. Row
+// cannot be constructed without a live Postgres, so the decode seam
+// is pinned two ways: the pure mapping/cap functions, and a source
+// pin that no panicking column read remains in the transport.
+
+#[test]
+fn pg_decode_maps_errors_to_sync_error_not_panic() {
+    let ok: Result<String, SyncError> =
+        pg_decode(Ok::<String, &str>("v".to_owned()), "products.sku");
+    assert_eq!(ok.unwrap(), "v");
+    let err = pg_decode::<String, _>(Err("type mismatch"), "products.sku").unwrap_err();
+    assert!(
+        matches!(&err, SyncError::Transport(msg) if msg.contains("products.sku")),
+        "decode failure names the column, got: {err:?}"
+    );
+}
+
+#[test]
+fn pg_payload_cap_refuses_oversized_rows() {
+    assert!(check_pg_payload_cap(&"x".repeat(1024)).is_ok());
+    // 1 MiB: 2x the cloud push per-payload cap, so rows accepted
+    // before that cap existed still pull; past it is a poison row.
+    let err = check_pg_payload_cap(&"x".repeat(1024 * 1024 + 1)).unwrap_err();
+    assert!(
+        matches!(&err, SyncError::Transport(msg) if msg.contains("payload") && msg.contains("cap")),
+        "got: {err:?}"
+    );
+}
+
+#[test]
+fn pg_transport_has_no_panicking_row_get() {
+    let src = include_str!("pg_transport.rs");
+    assert!(
+        !src.contains("row.get(") && !src.contains("row.get::<"),
+        "every column read must go through try_get (pg_try_get)"
+    );
+}
