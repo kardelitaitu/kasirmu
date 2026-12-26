@@ -131,7 +131,8 @@
     "platform-instance-guard": 86.4,
     "kasirmu-lan": 85.9,
     "kasirmu-hal": 88.2,
-    "platform-startup": 93.9
+    "platform-startup": 93.9,
+    "kasirmu-cloud": 76.3
   },
   "_measured_bridge_2026_12_25": {
     "date": "2026-12-25",
@@ -367,6 +368,18 @@
       "platform-startup": { "lines": "1008/1051", "line_pct": 95.91, "regions_pct": 93.83, "floor": "none -> 93.9" }
     },
     "repeatability": "Identical denominators and covered counts in both runs for all five (reporting 238/246, guard 69/78, lan 1293/1471, hal 3193/3539, startup 1008/1051). No phantom denominators. Two crates carry thin absolute margins by nature rather than by noise: platform-instance-guard is 78 lines, so one uncovered line is 1.28 points -- 2 uncovered lines fire its 86.4 floor, which is the intended behaviour for a crate whose whole job is a guard.",
+    "caveat": "Per-crate method while the CI grader runs a workspace nextest pass; feature unification can move denominators, and the 2-point margin is the method-delta buffer. A floor that reds solely on method delta with covered lines unchanged is re-baselined as a recorded act per _moving_a_floor."
+  },
+  "_ratchet_kasirmu_cloud_2026_12_26": {
+    "date": "2026-12-26",
+    "decision": "Recorded act per _moving_a_floor: first floor for kasirmu-cloud (Critical tier, target 90) at measured minus 2, rounded down (76.3). The crate is 13.7 points under its Critical target -- the floor is the ratchet that stops it sliding further, not a statement that 76% is acceptable for a paid-tier backend.",
+    "method": "Canonical protocol per _measurement_protocol, run by the testing lane at HEAD c1f4916: 'cargo llvm-cov -p kasirmu-cloud --all-features --json --summary-only', dev profile, sequential, isolated CARGO_TARGET_DIR, 'cargo llvm-cov clean --profraw-only' before each run, two runs with identical 8773/11195 lines (78.37%, regions 75.95%).",
+    "environment": "Measured against a DEDICATED database (cloud_cov_20261226, dropped and recreated before each run), not the shared oz-pg-test-15432/postgres. The shared database refuses these migrations outright -- 'operator does not exist: boolean = integer' (SQLSTATE 42883) -- so 15 PG integration tests aborted there and no number was obtainable. The dedicated database is part of the method: a cloud measurement needs an empty database, and the fixture must be rebuilt for each run or idempotency rows leak between runs.",
+    "repairs_required_first": "The pair could not go green until two Postgres webhook fixtures were fixed (c1f4916db): webhooks_tests.rs pg_integration_webhooks_read_write_postgres and pg_integration_webhooks_restricted_role_after_cutover built their state with an EMPTY Pro price allowlist and then asserted plan 'pro'. The allowlist is fail-closed, so both read 'unchanged' -- they had been red since the allowlist gate landed, under cargo test (threads) AND --test-threads=1, i.e. not a race.",
+    "measured": {
+      "kasirmu-cloud": { "lines": "8773/11195", "line_pct": 78.37, "regions_pct": 75.95, "floor": "none -> 76.3" }
+    },
+    "largest_uncovered": "outbound_webhooks.rs 231/808 uncovered (71.4%), webhooks.rs 219/948 (76.9%), main.rs 193/531 (63.7%), sync_store/conflicts.rs 187/916 (79.6%), outbox.rs 175/330 (47.0%), quota_detector.rs 134/421 (68.2%), midtrans_ledger.rs 129/242 (46.7%), redis_backend.rs 107/124 (13.7%). The webhook pair alone is 450 lines -- and it is the surface that decides tenant plans.",
     "caveat": "Per-crate method while the CI grader runs a workspace nextest pass; feature unification can move denominators, and the 2-point margin is the method-delta buffer. A floor that reds solely on method delta with covered lines unchanged is re-baselined as a recorded act per _moving_a_floor."
   },
   "_measured_ui": {

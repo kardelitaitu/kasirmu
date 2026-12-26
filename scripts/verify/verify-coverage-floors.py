@@ -149,6 +149,7 @@ CRATE_PREFIXES = {
     "kasirmu-lan": "crates/kasirmu-lan/",
     "kasirmu-hal": "crates/kasirmu-hal/",
     "kasirmu-reporting": "crates/kasirmu-reporting/",
+    "kasirmu-cloud": "apps/cloud-server/",
     # Modules floors added 2026-12-26 (see _ratchet_modules_2026_12_26 in
     # scripts/coverage-floors.json); previously unfloored.
     "modules-crm": "modules/crm/",
