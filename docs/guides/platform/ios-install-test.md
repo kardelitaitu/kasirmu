@@ -188,7 +188,7 @@ This was a live path and is not one any more. The workflow it named is retired �
 `.github/workflows/ios.yml` was renamed to `.github/workflows/ios.yml.bak` by
 `23c963303` on 2026-09-02 and GitHub never executes a `.bak` file — so a `v*` tag
 push builds the three desktop installers and **no iOS artifact**; the live release
-workflow states its own scope at `.github/workflows/release.yml:24` (mobile is
+workflow states its own scope at `.github/workflows/release.yml:24` (`Mobile` is
 "Never part of this file"; Android ships from the live `android.yml`, iOS has no
 live workflow). Options A–C are
 the only ways to get an IPA onto a device today.
