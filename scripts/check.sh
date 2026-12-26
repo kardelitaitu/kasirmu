@@ -912,6 +912,8 @@ step "gate roster self-test" "$PYTHON scripts/checks/check-gate-runners.py --sel
 # Gate: scripts/gates.json -> "gate-completeness".
 step "gate completeness" "$PYTHON scripts/verify/verify-gate-completeness.py" "$PYTHON" scripts/verify/verify-gate-completeness.py
 step "gate completeness self-test" "$PYTHON scripts/verify/verify-gate-completeness.py --self-test" "$PYTHON" scripts/verify/verify-gate-completeness.py --self-test
+step "hook gates" "$PYTHON scripts/verify/verify-hook-gates.py" "$PYTHON" scripts/verify/verify-hook-gates.py
+step "hook gates self-test" "$PYTHON scripts/verify/verify-hook-gates.py --self-test" "$PYTHON" scripts/verify/verify-hook-gates.py --self-test
 
 # ── Namespace governance — soft rules for module seams (Round 4) ────────
 # ADR-62 named the seams; docs/architecture/module-namespace-governance.md names

@@ -118,6 +118,21 @@ HIGH = {ch: b for ch, b in CP1252_BYTE.items() if b >= 0x80}
 #: whose file starts decoding as UTF-8 fails as STALE-OPAQUE. Measured 2026-12-10: the
 #: whole working set holds exactly one such file.
 OPAQUE = {
+    "tools/fuzz/corpus/kasirpkg_parse/zip-magic-junk": (
+        "fuzz corpus seed: deliberate binary junk for the kasirpkg parser"
+    ),
+    "tools/fuzz/corpus/money_parse/short-15": (
+        "fuzz corpus seed: deliberate binary input for the money parser"
+    ),
+    "tools/fuzz/corpus/percentage_parse/money-max": (
+        "fuzz corpus seed: deliberate binary input for the percentage parser"
+    ),
+    "tools/fuzz/corpus/percentage_parse/pct-255": (
+        "fuzz corpus seed: deliberate binary input for the percentage parser"
+    ),
+    "tools/fuzz/corpus/sync_conflict/stock-float-drift": (
+        "fuzz corpus seed: deliberate binary input for the sync conflict parser"
+    ),
     "ui/logo-kasirmu-illustrator.ai": (
         "Adobe Illustrator document (PostScript-ish bytes, not source text); "
         "opaque since 2026-12-10"

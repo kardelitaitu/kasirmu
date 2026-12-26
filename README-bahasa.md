@@ -52,7 +52,7 @@ developer/operator · **iOS / iPad** di luar beta.
 
 v0.0.43 hanya menerbitkan DMG macOS arm64 tanpa tanda tangan — tidak ada
 build Windows, Android, atau Linux, dan Gatekeeper akan memberi
-peringatan saat pertama dibuka. **Versi saat ini** | **v0.0.43**
+peringatan saat pertama dibuka. **Versi saat ini** | **v0.0.44**
 
 
 ## Harga

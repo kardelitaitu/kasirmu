@@ -3456,6 +3456,28 @@
         }
       ],
       "budget_note": "net-new: the pre-push Tier 1 website astro check task ran with no roster row; website-admin-types covers public/admin JS outside astro check and no existing gate names the astro type check"
+    },
+    {
+      "id": "hook-gates",
+      "label": "hook gate lists parity",
+      "status": "required",
+      "budget_note": "net-new: verify-hook-gates.py existed with a --self-test no runner invoked (flagged by selftests-wired); no existing gate grades the three hand-written hook surfaces against hook-gates.generated.json.",
+      "_note": "Added 2026-12-26 (PR #160 round 6). Grades .githooks/pre-commit, scripts/run-pre-push.py and the .githooks/pre-push skip notice against scripts/hook-gates.generated.json, rendered from gates.json hooks metadata by scripts/dev/generate-hook-gates.py.",
+      "runners": {
+        "check.sh": [
+          "hook gates",
+          "hook gates self-test"
+        ]
+      },
+      "ci": {
+        "workflow": "dev-ci.yml",
+        "job": "static-gates",
+        "steps": [
+          "Hook gate lists parity",
+          "Hook gate lists parity self-test"
+        ]
+      },
+      "self_test": "python3 scripts/verify/verify-hook-gates.py --self-test"
     }
   ],
   "classified_check_sh_steps": {

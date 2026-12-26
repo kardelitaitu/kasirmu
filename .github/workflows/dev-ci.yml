@@ -1928,6 +1928,10 @@ jobs:
         run: python3 scripts/verify/verify-gate-completeness.py
       - name: Gate roster completeness self-test
         run: python3 scripts/verify/verify-gate-completeness.py --self-test
+      - name: Hook gate lists parity
+        run: python3 scripts/verify/verify-hook-gates.py
+      - name: Hook gate lists parity self-test
+        run: python3 scripts/verify/verify-hook-gates.py --self-test
       # The round log is the audit's own durable record; its shape is policed
       # like any other gate. Wired 2026-11-08 (round 154).
       - name: Register hygiene
