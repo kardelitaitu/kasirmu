@@ -8,7 +8,7 @@
 >
 > Fully-remediated sectors (✅ in the registry) are **not** repeated here —
 > their findings are closed by the commits recorded in the deleted reports.
-> Only sectors with open or partially-remediated findings survive here. Heading census (checker-derived, check-register-hygiene.py): 18 open + 22 partial H2, 4 open + 20 partial H3; 0 H2 / 8 H3 grandfathered unmarked. Headings are not findings — containers hold several, so this counts headings, not open defects. New headings carry a caps status token (OPEN/PARTIAL/FIXED/CLOSED/OBSERVATION/…). <!-- register-census: h2-open=18 h2-partial=22 h2-closed=545 h2-other=36 h2-unmarked=0 h3-open=4 h3-partial=20 h3-closed=81 h3-other=11 h3-unmarked=8 -->
+> Only sectors with open or partially-remediated findings survive here. Heading census (checker-derived, check-register-hygiene.py): 14 open + 23 partial H2, 4 open + 20 partial H3; 0 H2 / 8 H3 grandfathered unmarked. Headings are not findings — containers hold several, so this counts headings, not open defects. New headings carry a caps status token (OPEN/PARTIAL/FIXED/CLOSED/OBSERVATION/…). <!-- register-census: h2-open=14 h2-partial=23 h2-closed=548 h2-other=36 h2-unmarked=0 h3-open=4 h3-partial=20 h3-closed=81 h3-other=11 h3-unmarked=8 -->
 
 ---
 
@@ -309,48 +309,53 @@
   multi-tenant PG surface; direct-PG tenant is client-asserted
   until then.
 
-## `IMPORT-NEW-USER-OWNER-01` — OPEN (2026-12-26, Medium)
+## `IMPORT-NEW-USER-OWNER-01` — CLOSED (2026-12-26, Medium)
 
-- **OPEN 2026-12-26**: `.kasirpkg` import can still create a new
-  inactive PIN-less `role-owner` account under `SETTINGS_EDIT`;
-  safety rests on the activation/PIN path (Manager holds
-  `staff:update`), and the CLI import twin likely shares the hole.
-  Import also lacks last-owner/self-demotion protections.
-  Trigger: audit the activation chain before package import is
-  exposed to non-owner operators.
+- **CLOSED 2026-12-26** (`6bf6f0479`, CLI twin `b7886331b`):
+  import refuses to create an Owner account without Owner
+  authority, closing the inactive PIN-less `role-owner` chain
+  under `SETTINGS_EDIT`; the CLI default import door is
+  cfg-gated to tests. Recorded OPEN earlier the same day.
 
-## `ASSIGNMENT-SCOPE-SUBSET-01` — OPEN (2026-12-26, Medium)
+## `ASSIGNMENT-SCOPE-SUBSET-01` — PARTIAL (2026-12-26, Medium)
 
-- **OPEN 2026-12-26**: role grants are subset-checked
-  (`STAFF-ROLE-SUBSET-01`) but assignment scope is not — a
-  branch-scoped Manager can create subset-role accounts with
-  global scope; no subset seam exists in
-  `enforce_role_assignment_policy`. Trigger: before branch-scoped
-  managers are a real deployment shape.
+- **PARTIAL 2026-12-26** (`9d8d258f8`): trash doors are
+  scope-checked and role-restore grants subset-checked, so the
+  trash/restore path no longer widens a branch-scoped Manager's
+  reach. Recorded OPEN earlier the same day. Residue, not
+  claimed fixed: roster/trash read visibility, the
+  `delete_role` ceiling, and the legacy no-assignment ruling.
+  Trigger: before branch-scoped managers are a real deployment
+  shape.
 
-## `PADDLE-LICENCE-DOWNGRADE-01` — OPEN (2026-12-26, Medium, go-live gate)
+## `PADDLE-LICENCE-DOWNGRADE-01` — CLOSED (2026-12-26, Medium, go-live gate cleared)
 
-- **OPEN 2026-12-26**: licence-server Paddle refund/revocation
-  events do not downgrade entitlement. Paddle is disabled for the
-  Indonesia beta, so this is inert today. Trigger: must close
-  before Paddle is enabled anywhere.
+- **CLOSED 2026-12-26** (`d334da20c`): licence-server Paddle
+  past_due/refund events downgrade entitlement to grace.
+  Recorded OPEN earlier the same day as a go-live gate; Paddle
+  remains disabled for the Indonesia beta, so the path is inert
+  until enabled, but the gate is cleared.
 
-## `MIDTRANS-REFUND-MUTATION-01` — OPEN (2026-12-26, Medium)
+## `MIDTRANS-REFUND-MUTATION-01` — CLOSED (2026-12-26, Medium)
 
-- **OPEN 2026-12-26**: a genuine Midtrans settlement (signed
-  `status_code` 200) mutated to refund/partial_refund is not
-  bound by the signature; closing it needs Midtrans status-API
-  confirmation before grace/downgrade. First-delivery expiry is
-  still processing-time-based (replay now no-ops).
+- **CLOSED 2026-12-26** (`1c88c4ba0`): Midtrans clawbacks are
+  confirmed via the status API before any entitlement mutation,
+  so a genuine settlement mutated to refund/partial_refund no
+  longer downgrades on the unsigned fields alone. Recorded OPEN
+  earlier the same day.
 
-## `AUDIT-ALLOWLIST-EXPIRY-01` — OPEN (2026-12-26, dated trigger 2027-01-25)
+## `AUDIT-ALLOWLIST-EXPIRY-01` — OPEN (2026-12-26, dated trigger 2027-01-25, burn-down in progress)
 
-- **OPEN 2026-12-26**: the dependency-scanning allowlist
-  (`DEPENDENCY-SCANNING-BLOCKING-01`) carries 26 npm GHSA and 5
-  symbol-called Go findings expiring 2027-01-25; the gate fails
-  on expiry by design. Trigger: burn down or re-justify each
-  entry before 2027-01-25, and promote `dependency-audit` to a
-  required ruleset context once clean.
+- **OPEN 2026-12-26, burn-down same day** (`39b5cd147`,
+  `dd0434401`, `5cac4a43b`): the dependency-scanning allowlist
+  (`DEPENDENCY-SCANNING-BLOCKING-01`) is down from 31 to 16
+  entries and trivyignore from 17 to 10; the 5 symbol-called Go
+  findings are cleared. Remaining: 6 website domutils entries
+  with no fix available and 10 ui entries fixed in #154, to be
+  removed on merge. Expiry 2027-01-25 stands; the gate fails on
+  expiry by design. Trigger: burn down or re-justify each
+  remaining entry before 2027-01-25, and promote
+  `dependency-audit` to a required ruleset context once clean.
 
 ## `WEB-BFF-TOKEN-01` — CLOSED (2026-12-26, High, deploy-A residue)
 
