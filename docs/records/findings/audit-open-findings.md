@@ -8,7 +8,7 @@
 >
 > Fully-remediated sectors (✅ in the registry) are **not** repeated here —
 > their findings are closed by the commits recorded in the deleted reports.
-> Only sectors with open or partially-remediated findings survive here. Heading census (checker-derived, check-register-hygiene.py): 14 open + 23 partial H2, 4 open + 20 partial H3; 0 H2 / 8 H3 grandfathered unmarked. Headings are not findings — containers hold several, so this counts headings, not open defects. New headings carry a caps status token (OPEN/PARTIAL/FIXED/CLOSED/OBSERVATION/…). <!-- register-census: h2-open=14 h2-partial=23 h2-closed=548 h2-other=36 h2-unmarked=0 h3-open=4 h3-partial=20 h3-closed=81 h3-other=11 h3-unmarked=8 -->
+> Only sectors with open or partially-remediated findings survive here. Heading census (checker-derived, check-register-hygiene.py): 14 open + 22 partial H2, 4 open + 20 partial H3; 0 H2 / 8 H3 grandfathered unmarked. Headings are not findings — containers hold several, so this counts headings, not open defects. New headings carry a caps status token (OPEN/PARTIAL/FIXED/CLOSED/OBSERVATION/…). <!-- register-census: h2-open=14 h2-partial=22 h2-closed=549 h2-other=36 h2-unmarked=0 h3-open=4 h3-partial=20 h3-closed=81 h3-other=11 h3-unmarked=8 -->
 
 ---
 
@@ -317,16 +317,16 @@
   under `SETTINGS_EDIT`; the CLI default import door is
   cfg-gated to tests. Recorded OPEN earlier the same day.
 
-## `ASSIGNMENT-SCOPE-SUBSET-01` — PARTIAL (2026-12-26, Medium)
+## `ASSIGNMENT-SCOPE-SUBSET-01` — CLOSED (2026-12-26, Medium)
 
-- **PARTIAL 2026-12-26** (`9d8d258f8`): trash doors are
-  scope-checked and role-restore grants subset-checked, so the
-  trash/restore path no longer widens a branch-scoped Manager's
-  reach. Recorded OPEN earlier the same day. Residue, not
-  claimed fixed: roster/trash read visibility, the
-  `delete_role` ceiling, and the legacy no-assignment ruling.
-  Trigger: before branch-scoped managers are a real deployment
-  shape.
+- **CLOSED 2026-12-26** (`9d8d258f8`, `ba159f485`): trash doors are
+  scope-checked, role-restore grants subset-checked, staff reads
+  (roster, trash list, profile, role holders) are scope-filtered to
+  the caller's reach with no existence oracle, and `delete_role`
+  carries the same grant ceiling as role authoring (Owner exempt,
+  unreadable grants refuse). The legacy no-assignment caller stays
+  unrestricted per spec 0048 ruling 5, kept by owner ruling
+  2026-12-26. Recorded OPEN, then PARTIAL, earlier the same day.
 
 ## `PADDLE-LICENCE-DOWNGRADE-01` — CLOSED (2026-12-26, Medium, go-live gate cleared)
 
