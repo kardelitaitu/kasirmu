@@ -769,10 +769,10 @@ describe('CSP report-only collection', () => {
         body: method === 'GET' ? undefined : '{}',
       }), mockEnv);
 
-    it('proxies admin paths with a Bearer token, cookie stripped', async () => {
+    it('proxies admin paths injecting cookie Bearer, inbound auth/cookie stripped', async () => {
       const fn = upstream();
       const res = await call('/api/v1/admin/tenants?perPage=1', {
-        Authorization: 'Bearer admintok', Cookie: 'kasirmu_session=admintok', Origin: 'https://admin.kasir.mu',
+        Authorization: 'Bearer evil', Cookie: 'kasirmu_session=admintok', Origin: 'https://admin.kasir.mu',
       });
       expect(res.status).toBe(200);
       expect(fn).toHaveBeenCalledTimes(1);
@@ -781,16 +781,15 @@ describe('CSP report-only collection', () => {
       const h = new Headers(init?.headers);
       expect(h.get('Authorization')).toBe('Bearer admintok');
       expect(h.get('Cookie')).toBeNull();
-      expect(res.headers.get('Access-Control-Allow-Origin')).toBe('https://admin.kasir.mu');
     });
 
-    it('proxies the four login paths unauthenticated (login page needs them)', async () => {
+    it('login paths left the proxy (BFF /__oz/auth owns them, no token mint in JS)', async () => {
       const fn = upstream();
       for (const p of ['request-otp', 'verify-otp', 'login', 'exchange-issue']) {
         const res = await call('/api/v1/web/' + p, { Origin: 'https://admin.kasir.mu', 'Content-Type': 'application/json' }, 'POST');
-        expect(res.status, p).toBe(200);
+        expect(res.status, p).toBe(404);
       }
-      expect(fn).toHaveBeenCalledTimes(4);
+      expect(fn).not.toHaveBeenCalled();
     });
 
     it('refuses non-SPA api paths without calling upstream', async () => {
@@ -813,24 +812,24 @@ describe('CSP report-only collection', () => {
 
     it('refuses a browser Origin outside the allowlist, no upstream call', async () => {
       const fn = upstream();
-      const res = await call('/api/v1/web/request-otp', { Origin: 'https://evil.example', 'Content-Type': 'application/json' }, 'POST');
+      const res = await call('/api/v1/admin/tenants', { Origin: 'https://evil.example', Cookie: 'kasirmu_session=t' }, 'POST');
       expect(res.status).toBe(403);
       expect(res.headers.get('Access-Control-Allow-Origin')).not.toBe('https://evil.example');
       expect(fn).not.toHaveBeenCalled();
     });
 
-    it('no-cookie and customer-cookie admin calls reach upstream auth, not worker trust', async () => {
-      // Worker adds no credential of its own: licence-server adminAuth is
-      // the gate. A cookie alone (customer or fabricated) must not become
-      // an Authorization header upstream.
+    it('no cookie is 401 in-worker; mutations need CSRF layers', async () => {
       const fn = upstream();
-      await call('/api/v1/admin/stats');
-      await call('/api/v1/admin/stats', { Cookie: 'kasirmu_session=customertok' });
-      for (const [, init] of fn.mock.calls) {
-        const h = new Headers(init?.headers);
-        expect(h.get('Authorization')).toBeNull();
-        expect(h.get('Cookie')).toBeNull();
-      }
+      expect((await call('/api/v1/admin/stats')).status).toBe(401);
+      const base = { Cookie: 'kasirmu_session=admintok', 'Content-Type': 'application/json' };
+      // Missing custom header / foreign Origin / cross-site metadata: 403.
+      expect((await call('/api/v1/admin/tenants/x', { ...base, Origin: 'https://admin.kasir.mu', 'Sec-Fetch-Site': 'same-origin' }, 'PATCH')).status).toBe(403);
+      expect((await call('/api/v1/admin/tenants/x', { ...base, Origin: 'https://evil.example', 'X-Oz-Bff': '1' }, 'PATCH')).status).toBe(403);
+      expect((await call('/api/v1/admin/tenants/x', { ...base, Origin: 'https://admin.kasir.mu', 'Sec-Fetch-Site': 'cross-site', 'X-Oz-Bff': '1' }, 'PATCH')).status).toBe(403);
+      expect(fn).not.toHaveBeenCalled();
+      const ok = await call('/api/v1/admin/tenants/x', { ...base, Origin: 'https://admin.kasir.mu', 'Sec-Fetch-Site': 'same-origin', 'X-Oz-Bff': '1' }, 'PATCH');
+      expect(ok.status).toBe(200);
+      expect(new Headers(fn.mock.calls[0][1]?.headers).get('Authorization')).toBe('Bearer admintok');
     });
   });
 });

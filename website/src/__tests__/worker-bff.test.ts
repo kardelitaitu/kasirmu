@@ -185,4 +185,20 @@ describe('BFF deploy-A additive worker slice', () => {
       expect(res.headers.getSetCookie()).toHaveLength(0);
     }
   });
+
+  it('admin logout revokes upstream then clears cookie; failure 502 keeps cookie', async () => {
+    const calls: any[] = [];
+    global.fetch = vi.fn(async (url: string, init: any) => { calls.push([url, init]); return new Response('{}', { status: 200 }); }) as never;
+    const req = () => new Request('https://admin.kasir.mu/__oz/logout', { method: 'POST',
+      headers: { Origin: 'https://admin.kasir.mu', 'Sec-Fetch-Site': 'same-origin', 'X-Oz-Bff': '1', Cookie: 'kasirmu_session=admintok' } });
+    let res = await worker.fetch(req(), env);
+    expect(res.status).toBe(302);
+    expect(calls[0][0]).toBe('https://license.test.kasir.mu/api/v1/web/logout');
+    expect(new Headers(calls[0][1].headers).get('Authorization')).toBe('Bearer admintok');
+    expect(res.headers.getSetCookie().join()).toContain('Max-Age=0');
+    global.fetch = vi.fn(async () => new Response('{}', { status: 502 })) as never;
+    res = await worker.fetch(req(), env);
+    expect(res.status).toBe(502);
+    expect(res.headers.getSetCookie()).toHaveLength(0);
+  });
 });

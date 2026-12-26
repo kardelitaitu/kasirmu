@@ -244,10 +244,12 @@ describe('Cloudflare Worker — session & hardening', () => {
         return new Response(JSON.stringify({ ok: true }), { status: 200 });
       }) as typeof fetch;
 
-      // Proxy allowlist: only admin/* and the four login paths proxy;
-      // /api/v1/web/me now 404s in-worker with no outbound fetch, so
-      // exercise the proxy timeout via an allowed admin path.
-      await worker.fetch(new Request('https://admin.kasir.mu/api/v1/admin/tenants'), mockEnv);
+      // Admin BFF proxy: admin/* only, Bearer injected from the cookie —
+      // no cookie means 401 in-worker with no outbound fetch, so carry one
+      // to exercise the proxy timeout. Login paths no longer proxy here;
+      // they mint via /__oz/auth/* (timed in worker-bff.test.ts).
+      await worker.fetch(new Request('https://admin.kasir.mu/api/v1/admin/tenants',
+        { headers: { Cookie: 'kasirmu_session=t.jwt' } }), mockEnv);
       await worker.fetch(new Request('https://admin.kasir.mu/settings?code=abc'), mockEnv);
       await worker.fetch(
         new Request(`https://kasir.mu/en/account/?code=${'a'.repeat(48)}`),
@@ -488,7 +490,10 @@ describe('Cloudflare Worker — session & hardening', () => {
     it('api proxy does not forward spoofed forwarding headers', async () => {
       let hdrs: Headers | undefined;
       global.fetch = vi.fn(async (_i: string, init?: RequestInit) => { hdrs = new Headers(init?.headers); return new Response('{}'); }) as typeof fetch;
-      await worker.fetch(new Request('https://admin.kasir.mu/api/v1/web/login', { method: 'POST', headers: { 'X-Forwarded-For': '1.2.3.4', 'X-Real-IP': '1.2.3.4', Forwarded: 'for=1.2.3.4', 'CF-Connecting-IP': '5.6.7.8' }, body: '{}' }), mockEnv);
+      // /api/v1/web/login no longer proxies (mint is /__oz/auth/*); the
+      // admin proxy is the remaining forwarding surface. Spoofed headers
+      // must be dropped; XFF is rebuilt from CF-Connecting-IP only.
+      await worker.fetch(new Request('https://admin.kasir.mu/api/v1/admin/tenants', { headers: { Cookie: 'kasirmu_session=t.jwt', 'X-Forwarded-For': '1.2.3.4', 'X-Real-IP': '1.2.3.4', Forwarded: 'for=1.2.3.4', 'CF-Connecting-IP': '5.6.7.8' } }), mockEnv);
       expect(hdrs?.get('X-Forwarded-For')).toBe('5.6.7.8');
       expect(hdrs?.get('X-Real-IP')).toBeNull();
       expect(hdrs?.get('Forwarded')).toBeNull();
