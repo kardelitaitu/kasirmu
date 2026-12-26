@@ -304,6 +304,12 @@ pub async fn pin_topology_revision(
             None,
         )?;
     }
+    // The revision doors refuse a branch id every other topology
+    // door refuses: Some("") must not alias the unscoped legacy
+    // graph, and a key-forging id is Invalid, not not-found.
+    // Checked after the permission gate, as can_save_topology does,
+    // so a denied caller learns nothing new.
+    topology_setting_key(branch_id.as_deref())?;
     set_topology_revision_pinned(
         &global_db,
         branch_id.as_deref().unwrap_or(""),
@@ -331,6 +337,9 @@ pub async fn list_topology_revisions(
         let global_store = ctx.store(&global_db);
         ctx.require_permission_for_user(&global_store, &session.user_id, permissions::AUDIT_VIEW)?;
     }
+    // Same branch-id refusal as the write doors (see pin above):
+    // Some("") is not the unscoped graph, None is.
+    topology_setting_key(branch_id.as_deref())?;
     // `""` is the unscoped legacy graph, the same convention the write path
     // and the retention sweep use.
     list_topology_revision_summaries(
@@ -355,6 +364,7 @@ pub async fn load_topology_revision(
         let global_store = ctx.store(&global_db);
         ctx.require_permission_for_user(&global_store, &session.user_id, permissions::AUDIT_VIEW)?;
     }
+    topology_setting_key(branch_id.as_deref())?;
     let branch_id = branch_id.as_deref().unwrap_or("");
     match load_topology_revision_row(&global_db, branch_id, revision)? {
         TopologyRevisionLookup::NotFound => Ok(TopologyRevisionGraphResult {

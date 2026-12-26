@@ -2931,3 +2931,232 @@ async fn s23b_apply_save_phase_lock_fault_compensates_the_committed_crud() {
         "no diagram committed for the failed save"
     );
 }
+
+// ── Slice 24b: revision-door branch validation, save-phase ────────
+// ── store-open faults ─────────────────────────────────────────────
+
+#[tokio::test]
+async fn s24b_revision_doors_refuse_a_branch_every_other_door_refuses() {
+    // Every topology door refuses an empty or key-forging branch id
+    // (probe, authorize, templates, load, Apply). The revision doors
+    // must agree: Some("") must not silently alias the unscoped
+    // legacy graph, and "a/b" must not answer empty/not-found as if
+    // it were a branch that never deployed. Permission and session
+    // refusals still come first, so a denied caller learns nothing.
+    let bridge = crate::testing::TestBridge::new();
+    let writer = slice8_writer(&bridge).await;
+    let auditor = slice8_auditor(&bridge).await;
+    let ctx = bridge.ctx();
+    slice8_apply(
+        &ctx,
+        &writer,
+        vec![],
+        vec![],
+        vec![],
+        vec![slice8_branch_node("default")],
+        None,
+        0,
+        "s24b-revision-doors",
+        None,
+    )
+    .await
+    .unwrap();
+
+    for bad in ["", "  ", "a/b"] {
+        let branch = Some(bad.to_owned());
+        assert!(
+            matches!(
+                pin_topology_revision(&ctx, writer.clone(), branch.clone(), 1, true).await,
+                Err(BridgeError::Invalid(_))
+            ),
+            "pin must refuse branch id {bad:?}"
+        );
+        assert!(
+            matches!(
+                list_topology_revisions(&ctx, auditor.clone(), branch.clone(), None).await,
+                Err(BridgeError::Invalid(_))
+            ),
+            "list must refuse branch id {bad:?}"
+        );
+        assert!(
+            matches!(
+                load_topology_revision(&ctx, auditor.clone(), branch, 1).await,
+                Err(BridgeError::Invalid(_))
+            ),
+            "load must refuse branch id {bad:?}"
+        );
+    }
+    // The refused pin did not pin the unscoped row behind the error.
+    let history = list_topology_revisions(&ctx, auditor.clone(), None, None)
+        .await
+        .unwrap();
+    assert_eq!(history.len(), 1);
+    assert!(
+        !history[0].pinned,
+        "Some(\"\") must not alias the unscoped graph"
+    );
+
+    // Denied and ghost callers hear their own refusal first.
+    assert!(matches!(
+        pin_topology_revision(&ctx, auditor.clone(), Some("a/b".into()), 1, true).await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+    assert!(matches!(
+        list_topology_revisions(&ctx, writer.clone(), Some("a/b".into()), None).await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+    assert!(matches!(
+        load_topology_revision(&ctx, "ghost".into(), Some("a/b".into()), 1).await,
+        Err(BridgeError::InvalidSession)
+    ));
+    // A well-formed branch still answers normally.
+    assert!(
+        list_topology_revisions(&ctx, auditor, Some("branch-a".into()), None)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
+
+/// Replace a store's database file with a directory while a bulk
+/// Apply is in its CRUD phase, so the NEXT `open_store` for it
+/// faults. The journal is the signal CRUD is imminent; the short
+/// settle lets CRUD open its connection first, and the bulk batch
+/// keeps it busy while the file is swapped.
+fn s24b_break_store_open_during_crud(
+    bridge: &crate::testing::TestBridge,
+    ctx: &crate::ctx::BridgeCtx<'_>,
+    store_id: &'static str,
+) -> std::thread::JoinHandle<()> {
+    let global = std::sync::Arc::clone(ctx.db);
+    let manager = bridge.db_manager().clone();
+    std::thread::spawn(move || {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+        loop {
+            if let Ok(conn) = global.try_lock()
+                && kasirmu_core::Settings::get(&conn, TOPOLOGY_APPLY_RECOVERY_KEY)
+                    .ok()
+                    .flatten()
+                    .is_some()
+            {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the recovery journal never appeared"
+            );
+            std::thread::sleep(std::time::Duration::from_micros(200));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        manager.close_store(store_id);
+        let path = manager.store_db_path(store_id);
+        for suffix in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
+        }
+        std::fs::create_dir(&path).expect("replace the store file with a directory");
+    })
+}
+
+fn s24b_bulk_creations(prefix: &str) -> Vec<CreateInstanceRequest> {
+    (0..8000)
+        .map(|i| CreateInstanceRequest {
+            id: format!("{prefix}-{i}"),
+            type_key: "admin".into(),
+            store_id: "default".into(),
+            name: format!("Bulk {i}"),
+            purpose_key: None,
+            description: None,
+            colour: None,
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn s24b_apply_save_phase_session_store_open_fault_compensates() {
+    // The diagram save re-opens the SESSION store after the CRUD
+    // transaction commits. If that open faults, it is a save
+    // failure like any other: the committed creations are
+    // compensated, the journal cleared and no diagram committed —
+    // not an escape that leaves the merchant told "failed" while
+    // the workspaces stay.
+    let bridge = crate::testing::TestBridge::new();
+    let writer = slice8_writer(&bridge).await;
+    let ctx = bridge.ctx();
+    let breaker = s24b_break_store_open_during_crud(&bridge, &ctx, "store-pin");
+
+    let err = slice8_apply(
+        &ctx,
+        &writer,
+        s24b_bulk_creations("s24b-session-open"),
+        vec![],
+        vec![],
+        vec![slice8_branch_node("default")],
+        None,
+        0,
+        "s24b-save-session-open",
+        None,
+    )
+    .await
+    .unwrap_err();
+    breaker.join().expect("the breaker thread must have fired");
+    assert!(
+        matches!(err, BridgeError::Internal(ref m)
+            if m.contains("opening store db for topology save")
+                && m.contains("store-pin")),
+        "the save-phase open fault is the reported error, got {err:?}"
+    );
+    let store = bridge.db_manager().open_store("default").unwrap();
+    let remaining: i64 = {
+        let db = store.lock().unwrap();
+        db.query_row(
+            "SELECT COUNT(*) FROM workspace_instances WHERE id LIKE 's24b-session-open-%'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap()
+    };
+    assert_eq!(remaining, 0, "the committed CRUD batch is compensated away");
+    assert!(slice19c_recovery_journal(&ctx).await.is_none());
+    assert!(load_topology(&ctx, writer, None).await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn s24b_apply_save_phase_effective_store_open_fault_keeps_journal() {
+    // Same fault on the EFFECTIVE store: the save cannot open its
+    // ownership registry, and compensation cannot open the store
+    // either — so the error must say compensation is pending and
+    // the recovery journal must survive for the next Apply/startup
+    // to finish, rather than being cleared over uncompensated work.
+    let bridge = crate::testing::TestBridge::new();
+    let writer = slice8_writer(&bridge).await;
+    let ctx = bridge.ctx();
+    let breaker = s24b_break_store_open_during_crud(&bridge, &ctx, "default");
+
+    let err = slice8_apply(
+        &ctx,
+        &writer,
+        s24b_bulk_creations("s24b-effective-open"),
+        vec![],
+        vec![],
+        vec![slice8_branch_node("default")],
+        None,
+        0,
+        "s24b-save-effective-open",
+        None,
+    )
+    .await
+    .unwrap_err();
+    breaker.join().expect("the breaker thread must have fired");
+    assert!(
+        matches!(err, BridgeError::Internal(ref m)
+            if m.contains("opening store db for topology save")
+                && m.contains("default")
+                && m.contains("compensation pending")),
+        "save fault + pending compensation is the reported error, got {err:?}"
+    );
+    assert!(
+        slice19c_recovery_journal(&ctx).await.is_some(),
+        "the journal survives while compensation is pending"
+    );
+    assert!(load_topology(&ctx, writer, None).await.unwrap().is_none());
+}

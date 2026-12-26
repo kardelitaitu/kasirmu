@@ -1095,3 +1095,223 @@ fn cryptographic_signing_and_verification_roundtrip() {
         key, &payload, "deadbeef"
     ));
 }
+
+// ── Slice 24b: summary Debug, scoped signed rows, verify refusals,
+// ── broken-table arms, pin atomicity + deflated-unpin warning ─────
+
+#[test]
+fn s24b_revision_summary_debug_redacts_the_signature() {
+    // The summary rides logs and error reports; its signature must
+    // never print, while the fields an operator needs to identify
+    // the row stay visible.
+    let summary = TopologyRevisionSummary {
+        revision: 7,
+        change_note: "moved the kds".into(),
+        published_at: "2026-12-26T00:00:00.000Z".into(),
+        published_by: "user-rina".into(),
+        pinned: true,
+        node_count: 3,
+        wire_count: 2,
+        workspace_creations: 1,
+        workspace_updates: 0,
+        workspace_archives: 0,
+        contract_schema_version: 1,
+        restorable: true,
+        org_id: "org-1".into(),
+        actor: "user-rina".into(),
+        key_id: Some("key-2026-v1".into()),
+        signature: Some("s24b-secret-signature-value".into()),
+        base_revision: Some(6),
+    };
+    let debug = format!("{summary:?}");
+    assert!(
+        !debug.contains("s24b-secret-signature-value"),
+        "signature must be redacted in Debug: {debug}"
+    );
+    assert!(debug.contains("<redacted>"), "got {debug}");
+    for visible in [
+        "revision: 7",
+        "moved the kds",
+        "user-rina",
+        "org-1",
+        "key-2026-v1",
+    ] {
+        assert!(
+            debug.contains(visible),
+            "Debug must keep {visible}: {debug}"
+        );
+    }
+}
+
+#[test]
+fn s24b_scoped_listing_carries_signed_metadata_and_isolates_tenant() {
+    // The scoped listing is the replication/audit read: a signed row
+    // must carry key_id + signature through (not collapse to None),
+    // and another tenant's row on the same branch+org must not leak.
+    let conn = fresh_conn();
+    let tx = conn.unchecked_transaction().unwrap();
+    let signed = TopologyRevisionContext::new("signed deploy", "user-a", 0, 0, 0)
+        .with_signed_metadata(
+            Some("org-1"),
+            Some("actor-a"),
+            Some("key-2026-v1"),
+            Some("a1b2c3"),
+            Some(0),
+        );
+    insert_topology_revision_scoped(&tx, "branch-s24b", "tenant-a", 1, &EMPTY_GRAPH, &signed)
+        .unwrap();
+    let foreign = TopologyRevisionContext::new("foreign deploy", "user-b", 0, 0, 0)
+        .with_signed_metadata(Some("org-1"), Some("actor-b"), None, None, None);
+    insert_topology_revision_scoped(&tx, "branch-s24b", "tenant-b", 2, &EMPTY_GRAPH, &foreign)
+        .unwrap();
+    tx.commit().unwrap();
+
+    let rows =
+        list_topology_revision_summaries_scoped(&conn, "branch-s24b", "tenant-a", "org-1", 10)
+            .unwrap();
+    assert_eq!(rows.len(), 1, "tenant-b row must not leak into tenant-a");
+    assert_eq!(rows[0].revision, 1);
+    assert_eq!(rows[0].key_id.as_deref(), Some("key-2026-v1"));
+    assert_eq!(rows[0].signature.as_deref(), Some("a1b2c3"));
+    assert_eq!(rows[0].actor, "actor-a");
+    assert_eq!(rows[0].base_revision, Some(0));
+}
+
+#[test]
+fn s24b_verify_refuses_malformed_signatures() {
+    // A signature that is not even hex (or is odd-length / empty)
+    // is a refusal, never a panic or a pass; the genuine signature
+    // for the same payload still verifies, and an empty HMAC key is
+    // a valid key whose signatures verify only under that key.
+    let payload =
+        canonical_topology_revision_payload("tenant-a", "org-1", "branch-1", 2, None, "{}");
+    let signature = sign_topology_revision_payload(b"s24b-key", &payload);
+    assert!(verify_topology_revision_signature(
+        b"s24b-key",
+        &payload,
+        &signature
+    ));
+    for malformed in ["", "zz", "abc", "a1 b2", "0x12"] {
+        assert!(
+            !verify_topology_revision_signature(b"s24b-key", &payload, malformed),
+            "malformed signature {malformed:?} must refuse"
+        );
+    }
+    let empty_key_signature = sign_topology_revision_payload(b"", &payload);
+    assert!(verify_topology_revision_signature(
+        b"",
+        &payload,
+        &empty_key_signature
+    ));
+    assert!(!verify_topology_revision_signature(
+        b"s24b-key",
+        &payload,
+        &empty_key_signature
+    ));
+    // Base revision is bound into the payload: none != some(0).
+    let with_base =
+        canonical_topology_revision_payload("tenant-a", "org-1", "branch-1", 2, Some(0), "{}");
+    assert_ne!(payload, with_base);
+    assert!(!verify_topology_revision_signature(
+        b"s24b-key",
+        &with_base,
+        &signature
+    ));
+}
+
+#[test]
+fn s24b_broken_table_faults_surface_instead_of_empty_answers() {
+    // With the revisions table gone, the scoped listing and the
+    // retention sweep must surface the Db fault — an empty listing
+    // reads as "never deployed" and a silent sweep as "retention
+    // done", both false.
+    let conn = fresh_conn();
+    conn.execute("DROP TABLE topology_revisions", []).unwrap();
+    assert!(matches!(
+        list_topology_revision_summaries_scoped(&conn, "branch-a", "default", "org-1", 10),
+        Err(BridgeError::Core {
+            sub_kind: kasirmu_core::CoreErrorKind::Db,
+            ..
+        })
+    ));
+    assert!(matches!(
+        cleanup_old_topology_revisions(&conn, TOPOLOGY_REVISION_RESTORABLE_KEEP),
+        Err(BridgeError::Core {
+            sub_kind: kasirmu_core::CoreErrorKind::Db,
+            ..
+        })
+    ));
+}
+
+#[test]
+fn s24b_sweep_update_fault_is_reported_and_keeps_snapshots() {
+    // If the deflation UPDATE itself faults, the sweep reports it
+    // and the snapshots it was about to drop are still there — a
+    // swallowed fault would report retention done while history
+    // silently kept growing (or worse, half-deflated).
+    let conn = fresh_conn();
+    apply_n_times(&conn, 25);
+    conn.execute(
+        "CREATE TRIGGER s24b_no_deflate
+         BEFORE UPDATE OF diagram ON topology_revisions
+         BEGIN SELECT RAISE(ABORT, 's24b deflate refused'); END",
+        [],
+    )
+    .unwrap();
+    assert!(
+        cleanup_old_topology_revisions(&conn, TOPOLOGY_REVISION_RESTORABLE_KEEP).is_err(),
+        "a faulting deflation update must surface"
+    );
+    assert_eq!(
+        restorable_count(&conn, ""),
+        25,
+        "no snapshot may be dropped by a faulted sweep"
+    );
+}
+
+#[test]
+fn s24b_pin_fault_after_update_leaves_the_row_unpinned() {
+    // Pin is one decision: if reading the row back faults, the
+    // caller is told the pin failed — so the pin must not have
+    // taken effect behind the error.
+    let conn = fresh_conn();
+    apply_n_times(&conn, 1);
+    conn.execute("ALTER TABLE topology_revisions DROP COLUMN diagram", [])
+        .unwrap();
+    assert!(
+        set_topology_revision_pinned(&conn, "", 1, true).is_err(),
+        "the read-back fault must surface"
+    );
+    let pinned: i64 = conn
+        .query_row(
+            "SELECT pinned FROM topology_revisions WHERE branch_id = '' AND revision = 1",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(pinned, 0, "a failed pin must not leave the row pinned");
+}
+
+#[test]
+fn s24b_unpinning_a_deflated_row_does_not_warn_of_pruning() {
+    // pruned_by_next_sweep is a biconditional with the sweep: it
+    // warns exactly when the next sweep will drop a snapshot. A
+    // row whose snapshot is already gone cannot be pruned again,
+    // so unpinning it must not warn — the UI would tell the
+    // merchant a snapshot is about to vanish that already has.
+    let conn = fresh_conn();
+    apply_n_times(&conn, 25);
+    sweep(&conn, TOPOLOGY_REVISION_RESTORABLE_KEEP);
+    assert!(!is_restorable(&conn, "", 1));
+    set_topology_revision_pinned(&conn, "", 1, true).unwrap();
+    let result = set_topology_revision_pinned(&conn, "", 1, false).unwrap();
+    assert_eq!(result.status, "updated");
+    assert!(!result.restorable);
+    assert!(
+        !result.pruned_by_next_sweep,
+        "an already-deflated row has nothing for the next sweep to prune"
+    );
+    // And the sweep indeed drops nothing more from this row.
+    sweep(&conn, TOPOLOGY_REVISION_RESTORABLE_KEEP);
+    assert!(!is_restorable(&conn, "", 1));
+}
