@@ -5306,3 +5306,252 @@ async fn s24a_create_session_poisoned_session_map_refuses_the_mint() {
         "{err:?}"
     );
 }
+
+// ── Slice 25b: auth/session doors behind the uncovered remainder ────
+//
+// The remaining uncovered auth/session.rs lines were the pre-epoch
+// clock arms (now_ts, the STAFF-06 timing-mask fallback, and the
+// three doors' refusal to mint/refresh on one), the single-token
+// invalidation poison arm, and the DB-fault propagations inside
+// switch_organization and impersonate_user_scoped. The clock arms
+// are driven through supplied-reading seams; the switch now reads
+// its mint timestamp BEFORE invalidating the old token, so a clock
+// fault refuses with the live session intact like every other
+// switch check.
+
+#[test]
+fn s25b_clock_seams_refuse_a_pre_epoch_reading() {
+    use std::time::{Duration, UNIX_EPOCH};
+    // A pre-epoch reading is None, never 0: 0 would stamp an expiry
+    // in 1970 and a created_at that reads as already dead.
+    assert_eq!(
+        super::session::now_ts_at(UNIX_EPOCH - Duration::from_secs(1)),
+        None,
+        "a pre-epoch clock must refuse, not default"
+    );
+    assert_eq!(super::session::now_ts_at(UNIX_EPOCH), Some(0));
+    assert_eq!(
+        super::session::now_ts_at(UNIX_EPOCH + Duration::from_secs(1_700_000_000)),
+        Some(1_700_000_000)
+    );
+
+    // The timing mask normally seeds from sub-second nanoseconds.
+    assert_eq!(
+        super::session::timing_mask_nanos_at(UNIX_EPOCH + Duration::new(10, 123_456_789)),
+        123_456_789
+    );
+    // Pre-epoch, the seed must still differ per attempt: a constant
+    // would collapse the mask to one fixed delay and reopen the
+    // enumeration timing channel it exists to close.
+    let first = super::session::timing_mask_nanos_at(UNIX_EPOCH - Duration::from_secs(1));
+    let second = super::session::timing_mask_nanos_at(UNIX_EPOCH - Duration::from_secs(1));
+    assert_ne!(
+        first, second,
+        "the pre-epoch mask seed must advance per attempt"
+    );
+    for seed in [first, second] {
+        let delay_ms = 50 + (seed % 151) as u64;
+        assert!(
+            (50..=200).contains(&delay_ms),
+            "the fallback delay stays in the mask band: {delay_ms}"
+        );
+    }
+}
+
+#[test]
+fn s25b_switch_reads_the_clock_before_invalidating() {
+    // Source-order pin, because no test can move the system clock:
+    // the mint timestamp must be read before the old token is
+    // invalidated, or a pre-epoch clock strands the operator with
+    // no live session and no replacement. Whitespace-insensitive,
+    // per this file's other sweeps.
+    let source = include_str!("auth/session.rs");
+    let compact: String = source.split_whitespace().collect();
+    let switch = compact
+        .split("pubasyncfnswitch_organization")
+        .nth(1)
+        .expect("switch_organization must exist");
+    let clock = switch
+        .find("letSome(now_ts)=now_ts()else")
+        .expect("the switch must read the mint timestamp");
+    let invalidate = switch
+        .find("invalidate_session(ctx,session_token);")
+        .expect("the switch must invalidate the old token");
+    assert!(
+        clock < invalidate,
+        "the clock read must precede invalidation, or a clock fault kills the live session"
+    );
+}
+
+#[test]
+fn s25b_invalidate_session_posture() {
+    // The single-token invalidation the switch relies on: it removes
+    // exactly the named token, answers false for an unknown one, and
+    // on a poisoned map answers false instead of failing the caller
+    // (the switch's mint then refuses on the same poison).
+    let app = test_app(crate::testing::temp_conn());
+    s19a_insert_session(&app, "tok-a", "user-owner", None);
+    s19a_insert_session(&app, "tok-b", "user-owner", None);
+
+    assert!(super::session::invalidate_session(&app.ctx(), "tok-a"));
+    assert!(
+        !app.sessions().read().unwrap().contains_key("tok-a"),
+        "the named token is gone"
+    );
+    assert!(
+        app.sessions().read().unwrap().contains_key("tok-b"),
+        "the peer session stays live"
+    );
+    assert!(
+        !super::session::invalidate_session(&app.ctx(), "tok-a"),
+        "a replayed invalidation answers false"
+    );
+    assert!(!super::session::invalidate_session(
+        &app.ctx(),
+        "never-issued"
+    ));
+
+    s19a_poison_sessions(&app);
+    assert!(
+        !super::session::invalidate_session(&app.ctx(), "tok-b"),
+        "a poisoned map answers false, never panics or claims success"
+    );
+}
+
+#[tokio::test]
+async fn s25b_switch_db_faults_keep_the_old_token() {
+    // Each read inside the switch's single DB lock faults in turn:
+    // the org lookup, the assignment coverage, and the PIN check
+    // over a corrupt stored hash. Every one refuses with the old
+    // token live and no replacement minted — invalidation happens
+    // only after all checks pass.
+    for fault in ["legal_entities", "assignments", "pin_hash"] {
+        let conn = crate::testing::temp_conn();
+        seed_legal_entity(&conn, "default", "org-a", "Alpha Co");
+        let (app, uid) = l194_app_with(conn, None);
+        s19a_insert_session(&app, "switch-tok", &uid, None);
+        {
+            let db = app.ctx().lock_global().await;
+            match fault {
+                "legal_entities" => {
+                    db.execute_batch("PRAGMA foreign_keys = OFF; DROP TABLE legal_entities;")
+                        .unwrap();
+                }
+                "assignments" => {
+                    db.execute_batch("PRAGMA foreign_keys = OFF; DROP TABLE assignments;")
+                        .unwrap();
+                }
+                _ => {
+                    db.execute(
+                        "UPDATE users SET pin_hash = 'not-a-hash' WHERE id = ?1",
+                        [&uid],
+                    )
+                    .unwrap();
+                }
+            }
+        }
+
+        let err = switch_organization(&app.ctx(), "switch-tok", "org-a", "1234")
+            .await
+            .expect_err("a faulting switch check must refuse");
+        if fault == "pin_hash" {
+            // An unparseable stored hash is a clean PIN mismatch
+            // (Invalid), never an Internal that leaks which leg
+            // faulted, and never a pass.
+            assert!(
+                matches!(&err, BridgeError::Invalid(m) if m.contains("invalid PIN")),
+                "{fault}: got {err:?}"
+            );
+        } else {
+            // A broken table is a Core fault, never the Invalid
+            // denial a healthy check would produce: the operator
+            // must be able to tell corruption from refusal.
+            assert!(
+                matches!(
+                    err,
+                    BridgeError::Core {
+                        sub_kind: kasirmu_core::CoreErrorKind::Db,
+                        ..
+                    }
+                ),
+                "{fault}: got {err:?}"
+            );
+        }
+        assert!(
+            app.sessions().read().unwrap().contains_key("switch-tok"),
+            "{fault}: a refused switch leaves the old token live"
+        );
+        assert_eq!(
+            app.sessions().read().unwrap().len(),
+            1,
+            "{fault}: no refusal minted a replacement"
+        );
+    }
+}
+
+#[tokio::test]
+async fn s25b_impersonate_db_faults_mint_nothing() {
+    // The target lookup and the tenant-scope check fault in turn.
+    // Both are Core faults that mint nothing; the control proves the
+    // same setup impersonates cleanly while the tables live, so the
+    // refusals are the faults, not the fixture.
+    let seed = |conn: &rusqlite::Connection| {
+        seed_owner(conn);
+        conn.execute_batch(
+            "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at)
+             VALUES ('user-target', 'target', 'hash', 'Target', 'role-owner', 1,
+                     '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');
+             INSERT OR IGNORE INTO workspace_instances (id, type_key, location_id, name, status)
+             VALUES ('default-restaurant-pos', 'restaurant-pos', 'default', 'POS', 'active');",
+        )
+        .unwrap();
+    };
+
+    // Control: impersonation succeeds and mints the target session.
+    let conn = crate::testing::temp_conn();
+    seed(&conn);
+    let app = test_app(conn);
+    s19a_insert_session(&app, "op-tok", "user-owner", None);
+    let result = impersonate_user_scoped(&app.ctx(), "op-tok", "user-target")
+        .await
+        .expect("the control impersonation must succeed");
+    assert_eq!(result.context.user_id, "user-target");
+    assert_eq!(app.sessions().read().unwrap().len(), 2);
+
+    for fault in ["target_row", "instance_access"] {
+        let conn = crate::testing::temp_conn();
+        seed(&conn);
+        let app = test_app(conn);
+        s19a_insert_session(&app, "op-tok", "user-owner", None);
+        {
+            let db = app.ctx().lock_global().await;
+            match fault {
+                // The target row itself does not decode.
+                "target_row" => {
+                    db.execute(
+                        "UPDATE users SET pin_hash = x'00ff' WHERE id = 'user-target'",
+                        [],
+                    )
+                    .unwrap();
+                }
+                // The tenant-scope check's first read faults.
+                _ => {
+                    db.execute_batch("PRAGMA foreign_keys = OFF; DROP TABLE user_location_access;")
+                        .unwrap();
+                }
+            }
+        }
+        let err = impersonate_user_scoped(&app.ctx(), "op-tok", "user-target")
+            .await
+            .expect_err("a faulting impersonation check must refuse");
+        assert!(
+            matches!(err, BridgeError::Core { .. }),
+            "{fault}: got {err:?}"
+        );
+        assert_eq!(
+            app.sessions().read().unwrap().len(),
+            1,
+            "{fault}: only the operator session exists; the fault minted nothing"
+        );
+    }
+}

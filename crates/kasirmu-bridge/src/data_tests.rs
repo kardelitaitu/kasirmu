@@ -8007,3 +8007,404 @@ async fn s21c_backup_to_refuses_a_volume_with_no_free_space() {
     );
     assert!(!std::path::Path::new("/dev/s21c-backup.db").exists());
 }
+
+// ── Slice 25b: data doors behind the uncovered remainder ────────────
+//
+// The remaining uncovered data.rs lines were the import arms' existing-
+// key scans (seven byte-identical copies, now one helper), the export
+// sales line-load fault, and the queue door's candidate store-name
+// read. Driving them found a real preview/import divergence: the
+// preflight decoded only products and users, so a malformed
+// categories, sales or customers row previewed as a clean count and
+// refused only on import.
+
+#[tokio::test]
+async fn s25b_preview_refuses_malformed_rows_in_every_arm() {
+    use crate::testing::TestBridge;
+    // IMPORT-PREVIEW-SKIPS-IMPORT-GATES-01 residue: preview must name
+    // the same arm and row the import would refuse, for every arm —
+    // not only the products and users arms the preflight decoded.
+    for (arm, payload) in [
+        (
+            "categories",
+            kasirmu_core::kasirpkg::KasirpkgPayload {
+                categories: vec![serde_json::json!({ "id": "bad-cat" })],
+                products: Vec::new(),
+                sales: None,
+                customers: None,
+                users: None,
+                settings: None,
+            },
+        ),
+        (
+            "sales",
+            kasirmu_core::kasirpkg::KasirpkgPayload {
+                categories: Vec::new(),
+                products: Vec::new(),
+                sales: Some(vec![serde_json::json!({ "id": "bad-sale" })]),
+                customers: None,
+                users: None,
+                settings: None,
+            },
+        ),
+        (
+            "customers",
+            kasirmu_core::kasirpkg::KasirpkgPayload {
+                categories: Vec::new(),
+                products: Vec::new(),
+                sales: None,
+                customers: Some(vec![serde_json::json!({ "id": "bad-customer" })]),
+                users: None,
+                settings: None,
+            },
+        ),
+    ] {
+        let bridge = TestBridge::new();
+        let token = bridge.token_granting(permissions::SETTINGS_EDIT).await;
+        let (_dir, path) =
+            import_fixture_package(&format!("kasirmu-bridge-s25b-preview-{arm}"), &payload);
+        let err = import_preview(
+            &bridge.ctx(),
+            &token,
+            ImportPreviewArgs {
+                file_path: path.to_string_lossy().into_owned(),
+                password: "pw".into(),
+            },
+        )
+        .await
+        .expect_err("a malformed row must not preview as a clean count");
+        let rendered = err.to_string();
+        assert!(
+            rendered.contains(arm) && rendered.contains("row 1"),
+            "{arm}: the preview error must name the arm and row: {rendered}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn s25b_import_existing_key_scan_faults_roll_back() {
+    // A key stored as a blob (corruption, a hand edit) cannot decode
+    // as text. The scan must abort the import — reading the row as
+    // absent would make the arm create it again — and rows written
+    // before the fault roll back with it.
+    let sentinel = kasirmu_core::kasirpkg::KasirpkgPayload {
+        categories: vec![s21c_sentinel_category()],
+        products: Vec::new(),
+        sales: None,
+        customers: None,
+        users: None,
+        settings: None,
+    };
+
+    // Products scan (first, before any write): the sentinel category
+    // in the same package must not land either.
+    let payload = kasirmu_core::kasirpkg::KasirpkgPayload {
+        products: vec![product_value("PRD-S25B")],
+        ..kasirmu_core::kasirpkg::KasirpkgPayload {
+            categories: vec![s21c_sentinel_category()],
+            products: Vec::new(),
+            sales: None,
+            customers: None,
+            users: None,
+            settings: None,
+        }
+    };
+    let bridge = s21c_import_must_roll_back(
+        "kasirmu-bridge-s25b-blob-sku",
+        false,
+        Some(
+            "INSERT INTO products (id, sku, name, price_minor, currency) \
+             VALUES ('id-blob', x'00ff', 'Blob', 100, 'USD');",
+        ),
+        "SELECT 1;",
+        &payload,
+    )
+    .await;
+    s21c_assert_sentinel_absent(&bridge).await;
+
+    // Sales scan: runs after the category write, so the sentinel
+    // proves the transaction rolled back, not merely refused early.
+    let payload = kasirmu_core::kasirpkg::KasirpkgPayload {
+        sales: Some(Vec::new()),
+        ..kasirmu_core::kasirpkg::KasirpkgPayload {
+            categories: vec![s21c_sentinel_category()],
+            products: Vec::new(),
+            sales: None,
+            customers: None,
+            users: None,
+            settings: None,
+        }
+    };
+    let bridge = s21c_import_must_roll_back(
+        "kasirmu-bridge-s25b-blob-sale",
+        false,
+        Some(
+            "PRAGMA foreign_keys = OFF; \
+             INSERT INTO sales (id, total_minor, currency, line_count, status, \
+                                created_at, updated_at, subtotal_minor, tax_total_minor) \
+             VALUES (x'00ff', 0, 'USD', 0, 'completed', \
+                     '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z', 0, 0); \
+             PRAGMA foreign_keys = ON;",
+        ),
+        "SELECT 1;",
+        &payload,
+    )
+    .await;
+    s21c_assert_sentinel_absent(&bridge).await;
+
+    // Users scan: same shape, behind the owner session the users arm
+    // needs.
+    let payload = kasirmu_core::kasirpkg::KasirpkgPayload {
+        users: Some(vec![
+            serde_json::to_value(package_user("user-s25b-new", "new25b", "role-staff")).unwrap(),
+        ]),
+        ..kasirmu_core::kasirpkg::KasirpkgPayload {
+            categories: vec![s21c_sentinel_category()],
+            products: Vec::new(),
+            sales: None,
+            customers: None,
+            users: None,
+            settings: None,
+        }
+    };
+    let bridge = s21c_import_must_roll_back(
+        "kasirmu-bridge-s25b-blob-user",
+        true,
+        Some(
+            "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at) \
+             VALUES (x'00ff', 'blob', 'h', 'Blob', 'role-staff', 0, \
+                     '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z');",
+        ),
+        "SELECT 1;",
+        &payload,
+    )
+    .await;
+    s21c_assert_sentinel_absent(&bridge).await;
+
+    // Tax-rates scan faulting at row step, not prepare: a view whose
+    // only row overflows. The refusal names the tax rates, and the
+    // sentinel written before the scan rolls back.
+    let bridge = s21c_import_must_roll_back(
+        "kasirmu-bridge-s25b-overflow-tax",
+        false,
+        None,
+        "PRAGMA foreign_keys = OFF; \
+         DROP TABLE tax_rates; \
+         CREATE VIEW tax_rates AS SELECT abs(-9223372036854775808) AS id; \
+         PRAGMA foreign_keys = ON;",
+        &sentinel,
+    )
+    .await;
+    s21c_assert_sentinel_absent(&bridge).await;
+}
+
+#[tokio::test]
+async fn s25b_import_customers_rescan_fault_rolls_back_the_sale() {
+    use crate::testing::TestBridge;
+    // The customers arm re-scans existing ids after the sales arm.
+    // A blob customer row that appears between the two scans (here:
+    // planted by a trigger on the sale write, standing in for a
+    // concurrent corruption) must abort the whole import — the sale
+    // that triggered it rolls back too.
+    let bridge = TestBridge::new();
+    let token = bridge.token_granting(permissions::SETTINGS_EDIT).await;
+    {
+        let ctx = bridge.ctx();
+        let conn = ctx.db.lock().await;
+        conn.execute_batch(
+            "CREATE TRIGGER s25b_plant_blob_customer AFTER INSERT ON sales \
+             BEGIN \
+               INSERT INTO customers (id, name) VALUES (x'00ff', 'Blob'); \
+             END;",
+        )
+        .unwrap();
+    }
+    let usd: kasirmu_core::Currency = "USD".parse().unwrap();
+    let money = |minor: i64| kasirmu_core::Money {
+        minor_units: minor,
+        currency: usd,
+    };
+    let sale = kasirmu_core::Sale {
+        id: "sale-s25b".to_owned(),
+        status: kasirmu_core::SaleStatus::Completed,
+        total: money(1_000),
+        line_count: 1,
+        currency: usd,
+        payment_method: Some("cash".into()),
+        tendered_minor: Some(1_000),
+        discount_percent: 0,
+        discount_label: None,
+        user_id: None,
+        created_at: "2026-01-01T00:00:00.000Z".to_owned(),
+        updated_at: "2026-01-01T00:00:00.000Z".to_owned(),
+        lines: vec![kasirmu_core::SaleLine {
+            id: "line-s25b".to_owned(),
+            sale_id: "sale-s25b".to_owned(),
+            sku: "COFFEE".to_owned(),
+            qty: 1,
+            unit_price: money(1_000),
+            line_total: money(1_000),
+            line_position: 1,
+            tax_amount: money(0),
+            tax_rate_id: None,
+            tax_breakdown_json: None,
+            serial_number: None,
+            course: None,
+            modifiers_json: None,
+        }],
+        subtotal: money(1_000),
+        tax_total: money(0),
+        customer_id: None,
+        base_currency: None,
+        base_total_minor: None,
+        tender_rate_millionths: None,
+        tip_minor: 0,
+        service_charge_minor: 0,
+        version: 1,
+    };
+    let payload = kasirmu_core::kasirpkg::KasirpkgPayload {
+        categories: Vec::new(),
+        products: Vec::new(),
+        sales: Some(vec![serde_json::to_value(&sale).unwrap()]),
+        customers: Some(Vec::new()),
+        users: None,
+        settings: None,
+    };
+    let (_dir, path) = import_fixture_package("kasirmu-bridge-s25b-rescan", &payload);
+    let err = super::import_data(
+        &bridge.ctx(),
+        &token,
+        ImportDataArgs {
+            file_path: path.to_string_lossy().into_owned(),
+            password: "pw".into(),
+        },
+    )
+    .await
+    .expect_err("the re-scan fault must refuse the import");
+    assert!(
+        matches!(err, BridgeError::Core { .. } | BridgeError::Internal(_)),
+        "{err:?}"
+    );
+    let ctx = bridge.ctx();
+    let conn = ctx.db.lock().await;
+    let landed: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM sales WHERE id = 'sale-s25b'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(landed, 0, "the sale rolls back with the failed re-scan");
+}
+
+#[tokio::test]
+async fn s25b_export_sales_refuses_when_line_load_faults() {
+    use crate::testing::TestBridge;
+    // Export loads each sale's lines through get_sale; a broken
+    // sale_lines table must refuse the whole export rather than emit
+    // headers with empty lines (the BRIDGE-EXPORT-SALES-LINES-01
+    // shape returning through a fault instead of a mapper).
+    let bridge = TestBridge::new();
+    let token = bridge.token_granting(permissions::SETTINGS_EDIT).await;
+    {
+        let ctx = bridge.ctx();
+        let conn = ctx.db.lock().await;
+        conn.execute_batch(
+            "INSERT INTO sales (id, total_minor, currency, line_count, status, \
+                                created_at, updated_at, subtotal_minor, tax_total_minor) \
+             VALUES ('sale-s25b-export', 1000, 'USD', 1, 'completed', \
+                     '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z', 1000, 0);",
+        )
+        .unwrap();
+    }
+    let dir = kasirmu_test_support::ScratchDir::new("kasirmu-bridge-s25b-export-lines");
+    // Control: the same export succeeds while the lines table lives.
+    let control = dir.path().join("control.kasirpkg");
+    export_data(
+        &bridge.ctx(),
+        &token,
+        ExportDataArgs {
+            output_path: control.to_string_lossy().into_owned(),
+            password: "pw".into(),
+            types: vec!["sales".into()],
+            date_from: None,
+            date_to: None,
+        },
+    )
+    .await
+    .expect("the control export must succeed");
+    assert!(control.exists());
+
+    {
+        let ctx = bridge.ctx();
+        let conn = ctx.db.lock().await;
+        conn.execute_batch("PRAGMA foreign_keys = OFF; DROP TABLE sale_lines;")
+            .unwrap();
+    }
+    let out = dir.path().join("package.kasirpkg");
+    let err = export_data(
+        &bridge.ctx(),
+        &token,
+        ExportDataArgs {
+            output_path: out.to_string_lossy().into_owned(),
+            password: "pw".into(),
+            types: vec!["sales".into()],
+            date_from: None,
+            date_to: None,
+        },
+    )
+    .await
+    .expect_err("a faulting line load must refuse the export");
+    assert!(
+        matches!(err, BridgeError::Core { .. } | BridgeError::Internal(_)),
+        "{err:?}"
+    );
+    assert!(!out.exists(), "no partial package may be written");
+}
+
+#[tokio::test]
+async fn s25b_queue_and_prepare_refuse_an_unreadable_store_name() {
+    // The candidate validates as a database, but its store-name row
+    // does not decode as text. Both request doors read that name
+    // before writing; the fault must refuse with no request file,
+    // never queue a restore confirmed against a guessed name.
+    let scratch = RestoreScratch::new("s25b-blob-store-name");
+    let live = scratch.live();
+    scratch.write_db(&live, "Live Store");
+    scratch.write_db(&scratch.generation0(), "Kopi Senja");
+    {
+        let conn = rusqlite::Connection::open(scratch.generation0()).unwrap();
+        conn.execute_batch("UPDATE settings SET value = x'00ff';")
+            .unwrap();
+    }
+
+    let err = super::queue_pre_update_restore_candidate(&live)
+        .await
+        .expect_err("an unreadable store name must refuse the queue");
+    assert!(
+        matches!(err, BridgeError::Core { .. } | BridgeError::Internal(_)),
+        "{err:?}"
+    );
+    assert!(
+        !restore_request_file(&live).exists(),
+        "no request may be queued for an unreadable candidate"
+    );
+
+    let (bridge, token) = settings_editor().await;
+    let err = restore_prepare(
+        &bridge.ctx(),
+        &token,
+        &live,
+        RestorePrepareArgs {
+            candidate_path: scratch.generation0().display().to_string(),
+            confirm_store_name: "Kopi Senja".into(),
+        },
+    )
+    .await
+    .expect_err("an unreadable store name must refuse the prepare");
+    assert!(
+        matches!(err, BridgeError::Core { .. } | BridgeError::Internal(_)),
+        "{err:?}"
+    );
+    assert!(!restore_request_file(&live).exists());
+}

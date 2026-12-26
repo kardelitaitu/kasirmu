@@ -109,7 +109,7 @@ pub fn invalidate_all_sessions(ctx: &BridgeCtx<'_>) -> usize {
 /// Verbatim port of AppState::invalidate_session, including the warn-on-
 /// poison text: the caller gets false rather than an error, and the single
 /// invalidation never fails a command.
-fn invalidate_session(ctx: &BridgeCtx<'_>, token: &str) -> bool {
+pub(super) fn invalidate_session(ctx: &BridgeCtx<'_>, token: &str) -> bool {
     let mut store = match ctx.sessions.write() {
         Ok(s) => s,
         Err(e) => {
@@ -131,7 +131,13 @@ fn invalidate_session(ctx: &BridgeCtx<'_>, token: &str) -> bool {
 /// to fail closed as well; relying on the two to agree silently was the real
 /// hazard, and this now refuses at the source.
 fn now_ts() -> Option<i64> {
-    match SystemTime::now().duration_since(UNIX_EPOCH) {
+    now_ts_at(SystemTime::now())
+}
+
+/// [`now_ts`] over a supplied clock reading, so the pre-epoch refusal
+/// is testable without moving the system clock.
+pub(super) fn now_ts_at(now: SystemTime) -> Option<i64> {
+    match now.duration_since(UNIX_EPOCH) {
         Ok(d) => i64::try_from(d.as_secs()).ok(),
         Err(e) => {
             tracing::error!(
@@ -141,6 +147,28 @@ fn now_ts() -> Option<i64> {
             None
         }
     }
+}
+
+/// The STAFF-06 timing-mask seed for a supplied clock reading.
+///
+/// Normally the sub-second nanoseconds of the reading; on a pre-epoch
+/// clock the seed degrades to a process-local counter that still
+/// differs per attempt (see the call site for why a constant would
+/// defeat the mask). Split out so that fallback is testable without
+/// moving the system clock.
+pub(super) fn timing_mask_nanos_at(now: SystemTime) -> u32 {
+    now.duration_since(UNIX_EPOCH)
+        .map(|d| d.subsec_nanos())
+        .unwrap_or_else(|_| {
+            tracing::warn!("system clock is before the UNIX epoch; timing mask seeded without it");
+            // A CONSTANT would defeat the mask, which is this line's whole purpose,
+            // so fall back to a process-local counter that still differs per attempt.
+            use std::sync::atomic::{AtomicU32, Ordering};
+            static FALLBACK_SEQ: AtomicU32 = AtomicU32::new(0);
+            FALLBACK_SEQ
+                .fetch_add(2654435761, Ordering::Relaxed)
+                .wrapping_mul(0x9E37_79B9)
+        })
 }
 
 /// Check a username before the PIN step (STAFF-06).
@@ -177,19 +205,7 @@ pub async fn check_username(
     // Unlike the
     // `now_ts` helper below, this one does NOT propagate an error — see the note
     // there for why the two sites legitimately differ.
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.subsec_nanos())
-        .unwrap_or_else(|_| {
-            tracing::warn!("system clock is before the UNIX epoch; timing mask seeded without it");
-            // A CONSTANT would defeat the mask, which is this line's whole purpose,
-            // so fall back to a process-local counter that still differs per attempt.
-            use std::sync::atomic::{AtomicU32, Ordering};
-            static FALLBACK_SEQ: AtomicU32 = AtomicU32::new(0);
-            FALLBACK_SEQ
-                .fetch_add(2654435761, Ordering::Relaxed)
-                .wrapping_mul(0x9E37_79B9)
-        });
+    let nanos = timing_mask_nanos_at(std::time::SystemTime::now());
     let delay_ms: u64 = 50 + (nanos % 151) as u64;
 
     // Scope the DB lock so Store<'_> (which is not Send) is dropped
@@ -456,14 +472,20 @@ pub async fn switch_organization(
         (org_name, user.role_id)
     };
 
-    // 6. INVALIDATE the old token FIRST, then mint the new session.
-    invalidate_session(ctx, session_token);
-
+    // The mint timestamp is read BEFORE the old token dies: a clock
+    // fault must refuse the switch with the live session intact, the
+    // same posture every check above takes. Only the mint itself may
+    // strand the old token, and only because the alternative — both
+    // tokens live — is the leak this sequence exists to close.
     let Some(now_ts) = now_ts() else {
         return Err(BridgeError::Internal(
             "system clock is before the UNIX epoch; refusing to mint a switched session".into(),
         ));
     };
+
+    // 6. INVALIDATE the old token FIRST, then mint the new session.
+    invalidate_session(ctx, session_token);
+
     let token = insert_session(
         ctx,
         &user_id,

@@ -855,6 +855,24 @@ fn preflight_import_package(
 ) -> Result<(), BridgeError> {
     gate_import_product_batch(store, &payload.products)?;
     gate_import_user_batch(store, payload.users.as_deref().unwrap_or(&[]))?;
+    // Every arm's rows decode here, not only products and users: the
+    // categories, sales and customers arms decode inside the import
+    // transaction, so a malformed row there previewed as a clean
+    // count and only refused on import — the same lie
+    // IMPORT-PREVIEW-SKIPS-IMPORT-GATES-01 closed for the gates.
+    for (row, val) in payload.categories.iter().enumerate() {
+        let _: kasirmu_core::Category = decode_import_row(val.clone(), "categories", row + 1)?;
+    }
+    if let Some(sales) = payload.sales.as_deref() {
+        for (row, val) in sales.iter().enumerate() {
+            let _: kasirmu_core::Sale = decode_import_row(val.clone(), "sales", row + 1)?;
+        }
+    }
+    if let Some(customers) = payload.customers.as_deref() {
+        for (row, val) in customers.iter().enumerate() {
+            let _: kasirmu_core::Customer = decode_import_row(val.clone(), "customers", row + 1)?;
+        }
+    }
     for (row, val) in payload.products.iter().enumerate() {
         let product: kasirmu_core::Product = decode_import_row(val.clone(), "products", row + 1)?;
         check_imported_product_money(
@@ -878,6 +896,38 @@ fn preflight_import_package(
         }
     }
     Ok(())
+}
+
+/// Load the existing keys of one import arm (`SELECT sku FROM
+/// products`, `SELECT id FROM categories`, ...) inside the import
+/// transaction.
+///
+/// The seven arms each carried a byte-identical copy of this scan;
+/// one helper now serves them all, with the arm's own labels so a
+/// fault still names the table it could not read. A row whose key
+/// does not decode as text (a blob written by corruption or a hand
+/// edit) aborts the import: silently skipping it would read the row
+/// as absent and the arm would try to create it again.
+fn load_existing_import_keys(
+    tx: &rusqlite::Transaction<'_>,
+    sql: &str,
+    table_label: &str,
+    key_label: &str,
+) -> Result<std::collections::HashSet<String>, BridgeError> {
+    let mut stmt = tx
+        .prepare_cached(sql)
+        .map_err(|e| BridgeError::Internal(format!("loading {table_label}: {e}")))?;
+    let mut rows = stmt
+        .query([])
+        .map_err(|e| BridgeError::Internal(format!("querying {table_label}: {e}")))?;
+    let mut keys = std::collections::HashSet::new();
+    while let Some(row) = rows
+        .next()
+        .map_err(|e| BridgeError::Internal(format!("reading {key_label}: {e}")))?
+    {
+        keys.insert(row.get::<_, String>(0)?);
+    }
+    Ok(keys)
 }
 
 /// Import data.
@@ -925,42 +975,20 @@ pub async fn import_data(
 
     let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
 
-    let mut existing_skus = std::collections::HashSet::new();
-    {
-        let mut stmt = tx
-            .prepare_cached("SELECT sku FROM products")
-            .map_err(|e| BridgeError::Internal(format!("loading products: {e}")))?;
-        let mut rows = stmt
-            .query([])
-            .map_err(|e| BridgeError::Internal(format!("querying products: {e}")))?;
-        while let Some(row) = rows
-            .next()
-            .map_err(|e| BridgeError::Internal(format!("reading sku: {e}")))?
-        {
-            existing_skus.insert(row.get::<_, String>(0)?);
-        }
-    }
+    let mut existing_skus =
+        load_existing_import_keys(&tx, "SELECT sku FROM products", "products", "sku")?;
 
     // Categories are imported BEFORE products because `products.category_id`
     // is a real foreign key and every connection opens with `foreign_keys = ON`
     // (apps/desktop-tauri/src/state/db_open.rs:38): writing a categorized
     // product first aborted the whole import on a fresh store even when the
     // package carried the row it referenced.
-    let mut existing_categories = std::collections::HashSet::new();
-    {
-        let mut stmt = tx
-            .prepare_cached("SELECT id FROM categories")
-            .map_err(|e| BridgeError::Internal(format!("loading categories: {e}")))?;
-        let mut rows = stmt
-            .query([])
-            .map_err(|e| BridgeError::Internal(format!("querying categories: {e}")))?;
-        while let Some(row) = rows
-            .next()
-            .map_err(|e| BridgeError::Internal(format!("reading category id: {e}")))?
-        {
-            existing_categories.insert(row.get::<_, String>(0)?);
-        }
-    }
+    let mut existing_categories = load_existing_import_keys(
+        &tx,
+        "SELECT id FROM categories",
+        "categories",
+        "category id",
+    )?;
 
     let mut categories_imported = 0;
     for (row, val) in payload.categories.into_iter().enumerate() {
@@ -1116,54 +1144,13 @@ pub async fn import_data(
     // unrelated row.
     let mut sales_without_customer = 0usize;
     let mut lines_without_tax_rate = 0usize;
-    let existing_tax_rates: std::collections::HashSet<String> = {
-        let mut stmt = tx
-            .prepare_cached("SELECT id FROM tax_rates")
-            .map_err(|e| BridgeError::Internal(format!("loading tax rates: {e}")))?;
-        let mut rows = stmt
-            .query([])
-            .map_err(|e| BridgeError::Internal(format!("querying tax rates: {e}")))?;
-        let mut collected = std::collections::HashSet::new();
-        while let Some(row) = rows
-            .next()
-            .map_err(|e| BridgeError::Internal(format!("reading tax rate id: {e}")))?
-        {
-            collected.insert(row.get::<_, String>(0)?);
-        }
-        collected
-    };
-    let existing_customers: std::collections::HashSet<String> = {
-        let mut stmt = tx
-            .prepare_cached("SELECT id FROM customers")
-            .map_err(|e| BridgeError::Internal(format!("loading customers: {e}")))?;
-        let mut rows = stmt
-            .query([])
-            .map_err(|e| BridgeError::Internal(format!("querying customers: {e}")))?;
-        let mut collected = std::collections::HashSet::new();
-        while let Some(row) = rows
-            .next()
-            .map_err(|e| BridgeError::Internal(format!("reading customer id: {e}")))?
-        {
-            collected.insert(row.get::<_, String>(0)?);
-        }
-        collected
-    };
+    let existing_tax_rates =
+        load_existing_import_keys(&tx, "SELECT id FROM tax_rates", "tax rates", "tax rate id")?;
+    let existing_customers =
+        load_existing_import_keys(&tx, "SELECT id FROM customers", "customers", "customer id")?;
     if let Some(sales) = payload.sales {
-        let mut existing_sales = std::collections::HashSet::new();
-        {
-            let mut stmt = tx
-                .prepare_cached("SELECT id FROM sales")
-                .map_err(|e| BridgeError::Internal(format!("loading sales: {e}")))?;
-            let mut rows = stmt
-                .query([])
-                .map_err(|e| BridgeError::Internal(format!("querying sales: {e}")))?;
-            while let Some(row) = rows
-                .next()
-                .map_err(|e| BridgeError::Internal(format!("reading sale id: {e}")))?
-            {
-                existing_sales.insert(row.get::<_, String>(0)?);
-            }
-        }
+        let mut existing_sales =
+            load_existing_import_keys(&tx, "SELECT id FROM sales", "sales", "sale id")?;
         for (row, val) in sales.into_iter().enumerate() {
             let mut sale: kasirmu_core::Sale = decode_import_row(val, "sales", row + 1)?;
             if let Some(customer) = sale.customer_id.clone()
@@ -1198,21 +1185,8 @@ pub async fn import_data(
 
     let mut customers_imported = 0;
     if let Some(customers) = payload.customers {
-        let mut existing_customers = std::collections::HashSet::new();
-        {
-            let mut stmt = tx
-                .prepare_cached("SELECT id FROM customers")
-                .map_err(|e| BridgeError::Internal(format!("loading customers: {e}")))?;
-            let mut rows = stmt
-                .query([])
-                .map_err(|e| BridgeError::Internal(format!("querying customers: {e}")))?;
-            while let Some(row) = rows
-                .next()
-                .map_err(|e| BridgeError::Internal(format!("reading customer id: {e}")))?
-            {
-                existing_customers.insert(row.get::<_, String>(0)?);
-            }
-        }
+        let mut existing_customers =
+            load_existing_import_keys(&tx, "SELECT id FROM customers", "customers", "customer id")?;
         for (row, val) in customers.into_iter().enumerate() {
             let cust: kasirmu_core::Customer = decode_import_row(val, "customers", row + 1)?;
             let exists = existing_customers.contains(&cust.id);
@@ -1272,21 +1246,8 @@ pub async fn import_data(
         // package carrying the same id twice, where the second row is an
         // existing-account role change the preflight saw as a new account.
         let authority = import_role_authority(&Store::new(&tx), &session.user_id)?;
-        let mut existing_users = std::collections::HashSet::new();
-        {
-            let mut stmt = tx
-                .prepare_cached("SELECT id FROM users")
-                .map_err(|e| BridgeError::Internal(format!("loading users: {e}")))?;
-            let mut rows = stmt
-                .query([])
-                .map_err(|e| BridgeError::Internal(format!("querying users: {e}")))?;
-            while let Some(row) = rows
-                .next()
-                .map_err(|e| BridgeError::Internal(format!("reading user id: {e}")))?
-            {
-                existing_users.insert(row.get::<_, String>(0)?);
-            }
-        }
+        let mut existing_users =
+            load_existing_import_keys(&tx, "SELECT id FROM users", "users", "user id")?;
         for (row, val) in users.into_iter().enumerate() {
             let user: kasirmu_core::User = decode_import_row(val, "users", row + 1)?;
             // IMPORT-05: roles are not an exported arm, so a package role the
