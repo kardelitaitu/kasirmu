@@ -194,6 +194,104 @@ fn image_path(image_dir: &FsPath, hash16: &str) -> PathBuf {
     image_dir.join(format!("{hash16}.webp"))
 }
 
+/// Read a stored image for serving, refusing anything the upload doors
+/// would refuse today.
+///
+/// The volume may hold legacy files planted before the dimension gate
+/// (or by a hand-copy): serving them redistributes a decompression
+/// bomb to every tablet decoder that asks. The read is bounded at
+/// [`MAX_IMAGE_BYTES`] + 1 (a larger file is refused without being
+/// allocated whole), the declared canvas must fit
+/// [`MAX_IMAGE_DIMENSION`], and the bytes must hash to the name they
+/// are served under — a mismatched file is not the image the spine
+/// row describes. `None` is the uniform not-found answer; the caller
+/// logs the refusal.
+async fn read_servable_image(image_dir: &FsPath, hash16: &str) -> Option<Vec<u8>> {
+    use tokio::io::AsyncReadExt;
+    let path = image_path(image_dir, hash16);
+    let file = tokio::fs::File::open(&path).await.ok()?;
+    let mut bytes = Vec::new();
+    file.take((MAX_IMAGE_BYTES + 1) as u64)
+        .read_to_end(&mut bytes)
+        .await
+        .ok()?;
+    if bytes.len() > MAX_IMAGE_BYTES || !is_bounded_webp(&bytes) || sha256_hex16(&bytes) != hash16 {
+        tracing::warn!(
+            hash = %hash16,
+            bytes = bytes.len(),
+            "image serve refused: legacy file fails size/dimension/hash gate"
+        );
+        return None;
+    }
+    Some(bytes)
+}
+
+/// Outcome of one [`audit_image_volume`] sweep.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct ImageVolumeAudit {
+    /// `{hash16}.webp` files examined.
+    pub scanned: usize,
+    /// Files passing the size/dimension/hash gate.
+    pub ok: usize,
+    /// Hashes refused by the gate, in directory order.
+    pub refused: Vec<String>,
+    /// Refused files renamed to `{hash}.webp.quarantine` (0 in report mode).
+    pub quarantined: usize,
+}
+
+/// Sweep the image volume for legacy files the serve gate now refuses.
+///
+/// Report mode (`quarantine = false`) only counts and names them — the
+/// cloud GC cycle runs it hourly so a poisoned legacy file is visible
+/// in logs before an operator acts. Quarantine mode renames each
+/// refused file to `{hash}.webp.quarantine` (never deletes: the bytes
+/// may be the only copy, and the spine row still names the hash, so a
+/// re-push of a corrected image restores service). Non-image files
+/// and already-quarantined files are ignored. Reads are bounded at
+/// [`MAX_IMAGE_BYTES`] + 1 per file.
+pub fn audit_image_volume(image_dir: &FsPath, quarantine: bool) -> ImageVolumeAudit {
+    let mut audit = ImageVolumeAudit::default();
+    let Ok(entries) = std::fs::read_dir(image_dir) else {
+        return audit;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        let Some(hash) = name.strip_suffix(".webp") else {
+            continue;
+        };
+        if !is_valid_hash16(hash) {
+            continue;
+        }
+        audit.scanned += 1;
+        let servable = std::fs::File::open(entry.path())
+            .and_then(|file| {
+                use std::io::Read;
+                let mut bytes = Vec::new();
+                file.take((MAX_IMAGE_BYTES + 1) as u64)
+                    .read_to_end(&mut bytes)?;
+                Ok(bytes)
+            })
+            .is_ok_and(|bytes| {
+                bytes.len() <= MAX_IMAGE_BYTES
+                    && is_bounded_webp(&bytes)
+                    && sha256_hex16(&bytes) == hash
+            });
+        if servable {
+            audit.ok += 1;
+            continue;
+        }
+        audit.refused.push(hash.to_owned());
+        if quarantine {
+            let target = image_dir.join(format!("{hash}.webp.quarantine"));
+            if std::fs::rename(entry.path(), &target).is_ok() {
+                audit.quarantined += 1;
+            }
+        }
+    }
+    audit
+}
+
 /// Atomically write `bytes` to `image_dir/{hash16}.webp` via temp+rename
 /// on the same volume. Returns `true` when the file already existed
 /// (duplicate upload).
@@ -666,10 +764,10 @@ pub async fn get_image(
                 .into_response();
         }
     }
-    let path = image_path(&state.image_dir, &hash16);
-    // O-H13: async read, so serving a cached image does not park a worker thread.
-    match tokio::fs::read(&path).await {
-        Ok(bytes) => {
+    // Bounded + dimension/hash-verified read: a legacy oversize file
+    // on the volume is refused here, never redistributed.
+    match read_servable_image(&state.image_dir, &hash16).await {
+        Some(bytes) => {
             let mut response = bytes.into_response();
             let headers = response.headers_mut();
             // `from_static` instead of `"…".parse().unwrap()`: these are literal
@@ -690,7 +788,7 @@ pub async fn get_image(
             // WebP is already the compression (spec 0046b §3.7).
             response
         }
-        Err(_) => (
+        None => (
             StatusCode::NOT_FOUND,
             Json(serde_json::json!({"error": "not found"})),
         )
@@ -766,10 +864,10 @@ pub async fn get_image_pack(
         if !is_referenced {
             continue;
         }
-        let path = image_path(&state.image_dir, h);
-        // O-H13: async read, as above.
-        match tokio::fs::read(&path).await {
-            Ok(bytes) => {
+        // Same serve gate as the single fetch: legacy oversize or
+        // hash-mismatched files are skipped, never packed.
+        match read_servable_image(&state.image_dir, h).await {
+            Some(bytes) => {
                 // Checked arithmetic for the same reason as the batch
                 // frame parser: the on-disk file size is not trusted to
                 // keep `out.len() + 4 + bytes.len()` from overflowing,
@@ -789,7 +887,7 @@ pub async fn get_image_pack(
                 out.extend_from_slice(&frame_len.to_be_bytes());
                 out.extend_from_slice(&bytes);
             }
-            Err(_) => continue, // missing file → skip
+            None => continue, // missing/refused file → skip
         }
     }
     let mut response = out.into_response();

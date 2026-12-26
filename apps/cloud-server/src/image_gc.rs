@@ -55,6 +55,23 @@ fn delete_image_file(hash: &str, image_dir: &Path) -> Option<i64> {
     }
 }
 
+/// Report-mode legacy-volume audit, run once per GC cycle: names any
+/// stored file the serve gate now refuses (oversize bytes/dimensions
+/// or hash mismatch) so a pre-gate poisoned file is operator-visible.
+/// Report only — quarantine is a deliberate operator action, never a
+/// background rename under a live spine row.
+fn audit_legacy_volume(image_dir: &Path) {
+    let audit = kasirmu_api::routes::images::audit_image_volume(image_dir, false);
+    if !audit.refused.is_empty() {
+        warn!(
+            scanned = audit.scanned,
+            ok = audit.ok,
+            refused = ?audit.refused,
+            "image GC: legacy files on volume fail the serve gate (quarantine via audit_image_volume)"
+        );
+    }
+}
+
 /// Start the background image GC loop on a shared SQLite connection.
 ///
 /// Spawns a `tokio` task that runs every hour.  Each cycle:
@@ -208,6 +225,7 @@ async fn run_image_gc_cycle(db: &Arc<Mutex<Connection>>, image_dir: &Path) {
                     total_count, total_freed_bytes, "image GC cycle complete"
                 );
             }
+            audit_legacy_volume(&image_dir);
         }
     });
 
@@ -330,6 +348,7 @@ async fn run_image_gc_cycle_pg(pool: &Pool, image_dir: &Path) {
             total_count, total_freed_bytes, "image GC (Postgres) cycle complete"
         );
     }
+    audit_legacy_volume(image_dir);
 }
 
 #[cfg(test)]

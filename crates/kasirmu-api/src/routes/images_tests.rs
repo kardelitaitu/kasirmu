@@ -1557,3 +1557,107 @@ async fn batch_rejects_huge_dimension_frame_and_stores_the_rest() {
     assert_eq!(json["results"][1]["status"], "stored");
     cleanup(&dir);
 }
+
+// ── Legacy volume residue: serve-side gate + sweep ───────────────────
+
+/// Plant a legacy file directly on the volume (bypassing the upload
+/// doors, as a pre-dimension-gate store would hold it) plus its spine
+/// row, then fetch it through the router.
+async fn plant_and_fetch(body: &[u8]) -> (StatusCode, Vec<u8>) {
+    let (state, dir, _scratch) = temp_image_dir();
+    let hash = sha256_hex16(body);
+    std::fs::write(dir.join(format!("{hash}.webp")), body).unwrap();
+    {
+        let db = state.db.lock().await;
+        Store::new(&db)
+            .ref_image("tenant-a", &hash, body.len() as i64)
+            .unwrap();
+    }
+    let token = test_token(&state, "tenant-a");
+    let app = router(state);
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri(format!("/api/v1/images/{hash}"))
+                .header("authorization", format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = resp.status();
+    let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+    (status, bytes.to_vec())
+}
+
+#[tokio::test]
+async fn get_image_refuses_legacy_oversize_dimension_file() {
+    // 16384x16384 declared canvas, tiny body: the decompression bomb a
+    // pre-gate volume may still hold. Serve-side must refuse it, not
+    // redistribute it to a tablet decoder.
+    let (status, _) = plant_and_fetch(&webp_vp8l(16384, 16384)).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn get_image_refuses_legacy_oversize_byte_file() {
+    let mut body = make_webp_body();
+    body.resize(MAX_IMAGE_BYTES + 1, 0);
+    let (status, _) = plant_and_fetch(&body).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn get_image_refuses_hash_mismatched_file() {
+    // File content does not hash to its name: not the image the spine
+    // row describes, never serve it under that identity.
+    let (state, dir, _scratch) = temp_image_dir();
+    let hash = sha256_hex16(&make_webp_body());
+    std::fs::write(dir.join(format!("{hash}.webp")), webp_vp8l(2, 2)).unwrap();
+    {
+        let db = state.db.lock().await;
+        Store::new(&db).ref_image("tenant-a", &hash, 26).unwrap();
+    }
+    let token = test_token(&state, "tenant-a");
+    let resp = router(state)
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri(format!("/api/v1/images/{hash}"))
+                .header("authorization", format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+}
+
+#[test]
+fn audit_image_volume_reports_and_quarantines_oversize() {
+    let (dir, _scratch) = scratch_image_dir();
+    std::fs::create_dir_all(&dir).unwrap();
+    let good = make_webp_body();
+    let good_hash = sha256_hex16(&good);
+    std::fs::write(dir.join(format!("{good_hash}.webp")), &good).unwrap();
+    let bomb = webp_vp8l(16384, 16384);
+    let bomb_hash = sha256_hex16(&bomb);
+    std::fs::write(dir.join(format!("{bomb_hash}.webp")), &bomb).unwrap();
+    std::fs::write(dir.join("not-an-image.txt"), b"junk").unwrap();
+
+    let report = audit_image_volume(&dir, false);
+    assert_eq!(report.scanned, 2);
+    assert_eq!(report.ok, 1);
+    assert_eq!(report.refused, vec![bomb_hash.clone()]);
+    assert!(
+        dir.join(format!("{bomb_hash}.webp")).exists(),
+        "report mode moves nothing"
+    );
+
+    let report = audit_image_volume(&dir, true);
+    assert_eq!(report.quarantined, 1);
+    assert!(!dir.join(format!("{bomb_hash}.webp")).exists());
+    assert!(dir.join(format!("{bomb_hash}.webp.quarantine")).exists());
+    assert!(dir.join(format!("{good_hash}.webp")).exists());
+}
