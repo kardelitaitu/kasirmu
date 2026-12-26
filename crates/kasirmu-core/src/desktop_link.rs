@@ -6,6 +6,7 @@
 //! that can be tested without a window lives here.
 //!
 //! Key items: [`generate_pkce`](crate::desktop_link::generate_pkce),
+//! [`generate_link_state`](crate::desktop_link::generate_link_state),
 //! [`pkce_challenge`](crate::desktop_link::pkce_challenge),
 //! [`start_desktop_link`](crate::desktop_link::start_desktop_link),
 //! [`consume_desktop_link`](crate::desktop_link::consume_desktop_link) and
@@ -37,7 +38,7 @@ pub const PAIRING_POLL_PATH: &str = "/api/v1/pairing/poll";
 const LINK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
 
 /// Response from starting a device-code pairing session (ADR #56 §2.5).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 pub struct PairingSessionStart {
     /// 8-character Crockford Base32 human-friendly code (e.g. ABCD-1234).
     pub code: String,
@@ -47,6 +48,18 @@ pub struct PairingSessionStart {
     pub expires_at: String,
     /// Direct QR URL that operators can scan on their phone.
     pub qr_url: String,
+}
+
+/// Redacted: secret-named fields never print (check-secret-debug gate).
+impl std::fmt::Debug for PairingSessionStart {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PairingSessionStart")
+            .field("code", &self.code)
+            .field("poll_token", &"<redacted>")
+            .field("expires_at", &self.expires_at)
+            .field("qr_url", &self.qr_url)
+            .finish()
+    }
 }
 
 /// Response from polling an active device-code pairing session.
@@ -100,6 +113,24 @@ pub fn generate_pkce() -> Pkce {
         challenge: pkce_challenge(&verifier),
         verifier,
     }
+}
+
+/// Generates the state value for one link attempt.
+///
+/// Two UUIDv4s rendered as hex — 64 characters, 244 bits, the longest the
+/// server's opaque-token rule accepts. The state does double duty: Google
+/// echoes it to the licence server (binding the callback to the pending
+/// flow), and the server echoes it again on the loopback redirect, where
+/// the listener accepts only a callback carrying it. That second echo is
+/// what stops any local process that finds the ephemeral port from
+/// injecting a foreign code or error into the wait, so the value must be
+/// unguessable, not merely unique.
+pub fn generate_link_state() -> String {
+    format!(
+        "{}{}",
+        uuid::Uuid::new_v4().simple(),
+        uuid::Uuid::new_v4().simple()
+    )
 }
 
 /// The sync credential a completed link earned (ADR #54 §2.5 step 6).

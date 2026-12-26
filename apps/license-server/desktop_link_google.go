@@ -252,12 +252,12 @@ func handleDesktopLinkCallback(app core.App) func(e *core.RequestEvent) error {
 			desktopLinkCallbackURI(e), query.Get("code"), pending.verifier)
 		if err != nil {
 			log.Printf("/desktop/link/google/callback: token exchange failed: %v", err)
-			return linkErrorRedirect(e, pending.redirectURI, "exchange_failed")
+			return linkErrorRedirect(e, pending.redirectURI, "exchange_failed", state)
 		}
 		claims, err := validateIDToken(token.IDToken, clientID, time.Now())
 		if err != nil {
 			log.Printf("/desktop/link/google/callback: id_token rejected: %v", err)
-			return linkErrorRedirect(e, pending.redirectURI, "invalid_token")
+			return linkErrorRedirect(e, pending.redirectURI, "invalid_token", state)
 		}
 
 		// The device proved the tenant; the user proves the identity. resolveIdentity refuses
@@ -266,16 +266,16 @@ func handleDesktopLinkCallback(app core.App) func(e *core.RequestEvent) error {
 			claims.Email, claims.EmailVerified, pending.tenantID)
 		if err != nil {
 			log.Printf("/desktop/link/google/callback: resolve failed: %v", err)
-			return linkErrorRedirect(e, pending.redirectURI, "server_error")
+			return linkErrorRedirect(e, pending.redirectURI, "server_error", state)
 		}
 		switch outcome {
 		case IdentityBound, IdentityLinked, IdentityCreated:
 			log.Printf("/desktop/link/google: %s identity on tenant %s (%s)", providerGoogle, tenant.Id, outcome)
 		case IdentityConflict, IdentityRefusedMismatch, IdentityRefusedReserved, IdentityRefusedUnverified:
-			return linkErrorRedirect(e, pending.redirectURI, string(outcome))
+			return linkErrorRedirect(e, pending.redirectURI, string(outcome), state)
 		default:
 			log.Printf("/desktop/link/google/callback: unexpected outcome %q", outcome)
-			return linkErrorRedirect(e, pending.redirectURI, "server_error")
+			return linkErrorRedirect(e, pending.redirectURI, "server_error", state)
 		}
 
 		if _, err := registerMachine(app, pending.machineID, tenant.Id, false); err != nil {
@@ -285,7 +285,7 @@ func handleDesktopLinkCallback(app core.App) func(e *core.RequestEvent) error {
 		code, err := generateLinkCode()
 		if err != nil {
 			log.Printf("/desktop/link/google/callback: %v", err)
-			return linkErrorRedirect(e, pending.redirectURI, "server_error")
+			return linkErrorRedirect(e, pending.redirectURI, "server_error", state)
 		}
 		if !desktopLinkCodes.put(code, &desktopLinkCode{
 			tenantID:  tenant.Id,
@@ -294,16 +294,23 @@ func handleDesktopLinkCallback(app core.App) func(e *core.RequestEvent) error {
 			email:     claims.Email,
 			expiresAt: time.Now().Add(linkCodeTTL),
 		}) {
-			return linkErrorRedirect(e, pending.redirectURI, "busy")
+			return linkErrorRedirect(e, pending.redirectURI, "busy", state)
 		}
-		return e.Redirect(http.StatusFound, pending.redirectURI+"?link_code="+url.QueryEscape(code))
+		// Echo the flow state: the loopback listener accepts only a callback
+		// carrying it, so a local process that finds the ephemeral port
+		// cannot inject a foreign code or error into the wait.
+		return e.Redirect(http.StatusFound, pending.redirectURI+"?link_code="+url.QueryEscape(code)+
+			"&state="+url.QueryEscape(state))
 	}
 }
 
 // linkErrorRedirect sends the app back to its own listener with a reason it can show,
 // rather than leaving the browser on a JSON error nobody is looking at.
-func linkErrorRedirect(e *core.RequestEvent, redirectURI, reason string) error {
-	return e.Redirect(http.StatusFound, redirectURI+"?link_error="+url.QueryEscape(reason))
+func linkErrorRedirect(e *core.RequestEvent, redirectURI, reason, state string) error {
+	// State rides along on refusals too: the listener refuses a callback
+	// without it, genuine failure included.
+	return e.Redirect(http.StatusFound, redirectURI+"?link_error="+url.QueryEscape(reason)+
+		"&state="+url.QueryEscape(state))
 }
 
 // ── POST /api/v1/desktop/link/consume ──────────────────────────────

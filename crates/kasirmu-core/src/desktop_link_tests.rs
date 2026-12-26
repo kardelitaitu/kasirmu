@@ -336,3 +336,13 @@ async fn poll_device_pairing_parses_pending_and_claimed() {
     assert_eq!(term.terminal_id.as_deref(), Some("mach-tablet-1"));
     assert_eq!(term.device_secret.as_deref(), Some("sec-123"));
 }
+
+#[test]
+fn generate_link_state_is_long_unguessable_and_fresh() {
+    let first = generate_link_state();
+    let second = generate_link_state();
+    // 64 hex characters: 244 bits, at the server's opaque-token ceiling.
+    assert_eq!(first.len(), 64, "{first}");
+    assert!(first.chars().all(|c| c.is_ascii_hexdigit()), "{first}");
+    assert_ne!(first, second, "each attempt gets its own state");
+}

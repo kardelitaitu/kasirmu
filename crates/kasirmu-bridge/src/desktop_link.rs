@@ -9,8 +9,11 @@
 //!
 //! Invariants: the query is parsed and never reflected (the failure sentence is chosen from a
 //! fixed list of the server's own reason tokens, so a crafted `link_error` cannot inject markup
-//! into the browser), and a request carrying neither parameter — the favicon fetch a browser
-//! makes right after the redirect — is answered and ignored rather than ending the wait.
+//! into the browser), a request carrying neither parameter — the favicon fetch a browser
+//! makes right after the redirect — is answered and ignored rather than ending the wait, and
+//! a code or reason is accepted only with this flow's state echoed back by the licence
+//! server: any local process can find the ephemeral port, so a callback carrying a foreign
+//! or missing state is refused and the wait continues.
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -178,19 +181,28 @@ pub struct LoopbackListener {
     listener: TcpListener,
     port: u16,
     handoff: BrowserHandoff,
+    /// This flow's state; a callback must echo it to be accepted.
+    expected_state: Arc<str>,
 }
 
 impl LoopbackListener {
-    /// Binds `127.0.0.1` on an ephemeral port.
-    pub fn bind() -> Result<Self, BridgeError> {
-        Self::bind_with_handoff(BrowserHandoff::CloseWindow)
+    /// Binds `127.0.0.1` on an ephemeral port, accepting only callbacks
+    /// that echo `expected_state`.
+    pub fn bind(expected_state: &str) -> Result<Self, BridgeError> {
+        Self::bind_with_handoff(BrowserHandoff::CloseWindow, expected_state)
     }
 
     /// Binds 127.0.0.1 on an ephemeral port and serves pages shaped for the handoff.
     ///
     /// The caller names the handoff because only the shell knows whether it registered a URL
-    /// scheme — see BrowserHandoff.
-    pub fn bind_with_handoff(handoff: BrowserHandoff) -> Result<Self, BridgeError> {
+    /// scheme — see BrowserHandoff. The expected state is required, not
+    /// optional: a listener that accepts any callback lets a local process
+    /// that finds the port inject a foreign code or error and kill (or
+    /// hijack) the flow, so there is no constructor without one.
+    pub fn bind_with_handoff(
+        handoff: BrowserHandoff,
+        expected_state: &str,
+    ) -> Result<Self, BridgeError> {
         let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| {
             BridgeError::Internal(format!("could not bind the loopback listener: {e}"))
         })?;
@@ -202,6 +214,7 @@ impl LoopbackListener {
             listener,
             port,
             handoff,
+            expected_state: Arc::from(expected_state),
         })
     }
 
@@ -264,9 +277,10 @@ impl LoopbackListener {
                     let active = Arc::clone(&active);
                     let tx = tx.clone();
                     let handoff = self.handoff;
+                    let expected_state = Arc::clone(&self.expected_state);
                     let remaining = deadline.saturating_duration_since(Instant::now());
                     std::thread::spawn(move || {
-                        if let Some(outcome) = serve(stream, handoff, remaining) {
+                        if let Some(outcome) = serve(stream, handoff, remaining, &expected_state) {
                             let _ = tx.send(outcome);
                         }
                         active.fetch_sub(1, Ordering::SeqCst);
@@ -295,6 +309,7 @@ fn serve(
     mut stream: TcpStream,
     handoff: BrowserHandoff,
     remaining: Duration,
+    expected_state: &str,
 ) -> Option<LinkCallback> {
     // The listener is non-blocking so the deadline is honoured; whether an accepted socket
     // inherits that is platform-defined, so say it explicitly — otherwise `read_line` can
@@ -323,7 +338,7 @@ fn serve(
         let _ = write_response(&mut stream, "414 URI Too Long", "");
         return None;
     }
-    let outcome = parse_callback_target(&request_line);
+    let outcome = parse_callback_target(&request_line, expected_state);
     // The page states the outcome it actually has: a failed flow gets its reason and no
     // "return to the app" line, because the app is about to say the sign-in did not go through.
     let (status, body) = match &outcome {
@@ -352,14 +367,22 @@ fn write_response(stream: &mut TcpStream, status: &str, body: &str) -> Result<()
 
 /// Extracts the outcome from a request line, or `None` when it carries neither parameter.
 ///
+/// A code or reason counts only when the query also carries exactly one
+/// `state` equal to this flow's: the licence server echoes the state on
+/// its loopback redirect, and anything else on this host that found the
+/// port does not know it. A foreign, missing or duplicated state is
+/// refused like a favicon fetch — answered 404, wait continues — so an
+/// injection can neither kill the flow nor smuggle a code into it.
+///
 /// A code wins over a reason: if both are present the server did hand one over.
-fn parse_callback_target(request_line: &str) -> Option<LinkCallback> {
+fn parse_callback_target(request_line: &str, expected_state: &str) -> Option<LinkCallback> {
     let mut parts = request_line.split_whitespace();
     let _method = parts.next()?;
     let target = parts.next()?;
     let query = target.split_once('?')?.1;
     let mut code: Option<String> = None;
     let mut reason: Option<String> = None;
+    let mut states: Vec<String> = Vec::new();
     for pair in query.split('&') {
         let (key, value) = match pair.split_once('=') {
             Some((key, value)) => (key, value),
@@ -368,13 +391,37 @@ fn parse_callback_target(request_line: &str) -> Option<LinkCallback> {
         match key {
             "link_code" if !value.is_empty() => code = Some(decode_component(value)),
             "link_error" if !value.is_empty() => reason = Some(decode_component(value)),
+            "state" => states.push(decode_component(value)),
             _ => {}
         }
+    }
+    if code.is_none() && reason.is_none() {
+        return None;
+    }
+    // Exactly one state, compared in constant time: a duplicated parameter
+    // is ambiguous about which value the server meant, and an early-exit
+    // compare would leak the prefix to a local guesser.
+    if states.len() != 1 || !constant_time_eq(states[0].as_bytes(), expected_state.as_bytes()) {
+        return None;
     }
     if let Some(code) = code {
         return Some(LinkCallback::Code(code));
     }
     reason.map(LinkCallback::Error)
+}
+
+/// Byte equality without data-dependent early exit.
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    // Length is not secret (the state length is fixed by construction), but
+    // fold it into the accumulator so a truncated guess still walks the
+    // longer input.
+    let mut diff = (a.len() ^ b.len()) as u32;
+    for i in 0..a.len().max(b.len()) {
+        let x = a.get(i).copied().unwrap_or(0);
+        let y = b.get(i).copied().unwrap_or(0);
+        diff |= u32::from(x ^ y);
+    }
+    diff == 0
 }
 
 /// Decodes one query component: `%XX` escapes and `+` for space.
@@ -448,12 +495,14 @@ where
     F: FnOnce(String) -> Fut,
     Fut: std::future::Future<Output = Result<(), BridgeError>>,
 {
-    use kasirmu_core::desktop_link::{consume_desktop_link, generate_pkce, start_desktop_link};
+    use kasirmu_core::desktop_link::{
+        consume_desktop_link, generate_link_state, generate_pkce, start_desktop_link,
+    };
 
-    let listener = LoopbackListener::bind_with_handoff(handoff)?;
+    let state = generate_link_state();
+    let listener = LoopbackListener::bind_with_handoff(handoff, &state)?;
     let redirect_uri = listener.redirect_uri();
     let pkce = generate_pkce();
-    let state = kasirmu_core::attestation::generate_nonce();
 
     let authorize_url = start_desktop_link(
         base_url,
