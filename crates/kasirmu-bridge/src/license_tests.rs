@@ -1997,3 +1997,315 @@ async fn slice17_server_bound_doors_against_loopback_stub() {
         requests[12]
     );
 }
+
+// ── Slice 21b: licence doors — write-failure and re-seal refusal arms ──
+
+#[tokio::test]
+async fn s21b_identity_doors_write_failure_propagates_and_retry_mints() {
+    // A minted identity that cannot be persisted must not be handed
+    // out: the next launch would derive a different one and the
+    // licence server would see a new device. Both doors refuse, no
+    // row lands, and once the write path heals the retry mints and
+    // persists normally.
+    let conn = crate::testing::temp_conn();
+    conn.execute_batch(&format!(
+        "CREATE TRIGGER s21b_block_identity_write
+           BEFORE INSERT ON settings
+           WHEN NEW.key IN ('{}', '{}')
+           BEGIN SELECT RAISE(ABORT, 's21b identity write blocked'); END;",
+        keys::MACHINE_ID,
+        keys::HARDWARE_FINGERPRINT
+    ))
+    .expect("install trigger");
+    let app = crate::testing::TestBridge::new().with_conn(conn);
+    let ctx = app.ctx();
+    for refused in [
+        get_machine_id(&ctx).await.map(|_| ()),
+        get_hardware_fingerprint(&ctx).await.map(|_| ()),
+    ] {
+        let err = refused.expect_err("an unpersistable identity must refuse");
+        assert!(
+            format!("{err:?}").contains("s21b identity write blocked"),
+            "{err:?}"
+        );
+    }
+    {
+        let conn = ctx.lock_global().await;
+        assert_eq!(Settings::get(&conn, keys::MACHINE_ID).expect("read"), None);
+        assert_eq!(
+            Settings::get(&conn, keys::HARDWARE_FINGERPRINT).expect("read"),
+            None
+        );
+        conn.execute_batch("DROP TRIGGER s21b_block_identity_write;")
+            .expect("drop trigger");
+    }
+    assert_eq!(get_machine_id(&ctx).await.expect("retry mints").len(), 15);
+    assert!(
+        get_hardware_fingerprint(&ctx)
+            .await
+            .expect("retry mints")
+            .starts_with("hw_")
+    );
+}
+
+/// Child half of the re-seal refusal test: runs under a malformed
+/// master key, where the checked writer refuses every seal.
+async fn s21b_reseal_child() {
+    // The setup really is the refusal: the writer will not seal.
+    assert!(
+        encrypt_license_api_key("oz-anything").is_err(),
+        "a malformed master key must refuse the checked writer"
+    );
+    // A legacy plaintext row still reads back through the door: the
+    // refused re-seal is tolerated, the row is left byte-identical
+    // for a later boot with the key source fixed, and the licence
+    // keeps working instead of erroring on a migration write.
+    let conn = crate::testing::temp_conn();
+    Settings::set(&conn, keys::MACHINE_ID, "machine-s21b").expect("seed machine");
+    Settings::set(&conn, keys::LICENSE_API_KEY, "oz-legacy-s21b").expect("seed key");
+    let app = crate::testing::TestBridge::new().with_conn(conn);
+    let ctx = app.ctx();
+    assert_eq!(
+        stored_credentials(&ctx)
+            .await
+            .expect("credentials still read"),
+        ("oz-legacy-s21b".to_string(), "machine-s21b".to_string())
+    );
+    let conn = ctx.lock_global().await;
+    assert_eq!(
+        raw_license_api_key_row(&conn),
+        "oz-legacy-s21b",
+        "the refused re-seal leaves the existing row in place"
+    );
+}
+
+#[tokio::test]
+async fn s21b_reseal_refusal_is_tolerated_under_malformed_master_key() {
+    if std::env::var_os("KASIRMU_BRIDGE_LICENSE_RESEAL_CHILD").is_some() {
+        s21b_reseal_child().await;
+        return;
+    }
+    let exe = std::env::current_exe().unwrap();
+    let output = tokio::task::spawn_blocking(move || {
+        std::process::Command::new(exe)
+            .args([
+                "--exact",
+                "license::license_tests::s21b_reseal_refusal_is_tolerated_under_malformed_master_key",
+                "--nocapture",
+            ])
+            .env("KASIRMU_BRIDGE_LICENSE_RESEAL_CHILD", "1")
+            .env("KASIRMU_MASTER_KEY", "not-64-hex")
+            .env_remove("OZ_MASTER_KEY")
+            .output()
+            .unwrap()
+    })
+    .await
+    .unwrap();
+    assert!(
+        output.status.success(),
+        "child failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+/// Child half of the persist-failure sequence: the fingerprint
+/// write inside the status door, then the subscription write inside
+/// renewal, each blocked in turn by a trigger.
+async fn s21b_persist_child_sequence() {
+    let conn = crate::testing::temp_conn();
+    Settings::set(&conn, keys::MACHINE_ID, "machine-s21b").expect("seed machine");
+    Settings::set(&conn, keys::LICENSE_TENANT_ID, "tenant-s21b-old").expect("seed tenant");
+    let sealed = encrypt_license_api_key("ak-s21b-live").expect("seal");
+    Settings::set(&conn, keys::LICENSE_API_KEY, &sealed).expect("seed key");
+    Settings::set(
+        &conn,
+        keys::LICENSE_PAYLOAD,
+        &slice17_payload("pro", "tenant-s21b-old"),
+    )
+    .expect("seed payload");
+    let app = crate::testing::TestBridge::new().with_conn(conn);
+    let ctx = app.ctx();
+
+    // 1: the status door cannot persist the fingerprint it minted.
+    // BRIDGE-2: that write propagates — returning the unpersisted
+    // fingerprint would re-derive a different one next launch and
+    // break the one-trial-per-device lock. The refusal lands before
+    // any network call (the parent asserts the route list).
+    {
+        let conn = ctx.lock_global().await;
+        conn.execute_batch(&format!(
+            "CREATE TRIGGER s21b_block_fingerprint_write
+               BEFORE INSERT ON settings
+               WHEN NEW.key = '{}'
+               BEGIN SELECT RAISE(ABORT, 's21b fingerprint write blocked'); END;",
+            keys::HARDWARE_FINGERPRINT
+        ))
+        .expect("install trigger");
+    }
+    let err = check_license_status(&ctx)
+        .await
+        .expect_err("an unpersistable fingerprint must refuse the status door");
+    assert!(
+        format!("{err:?}").contains("s21b fingerprint write blocked"),
+        "{err:?}"
+    );
+    {
+        let conn = ctx.lock_global().await;
+        assert_eq!(
+            Settings::get(&conn, keys::HARDWARE_FINGERPRINT).expect("read"),
+            None,
+            "no fingerprint row landed"
+        );
+        conn.execute_batch("DROP TRIGGER s21b_block_fingerprint_write;")
+            .expect("drop trigger");
+    }
+
+    // 2: healed, the same door answers and mints the fingerprint.
+    let status = check_license_status(&ctx).await.expect("status");
+    assert!(status.active, "{status:?}");
+    {
+        let conn = ctx.lock_global().await;
+        let fingerprint = Settings::get(&conn, keys::HARDWARE_FINGERPRINT)
+            .expect("read")
+            .expect("fingerprint minted by the status door");
+        assert!(fingerprint.starts_with("hw_"), "{fingerprint}");
+    }
+
+    // 3: renewal whose subscription write is blocked. The whole
+    // renewal refuses and neither store moves: the old payload and
+    // tenant stay, and no premium tier reaches tenant_subscription.
+    {
+        let conn = ctx.lock_global().await;
+        conn.execute_batch(
+            "CREATE TRIGGER s21b_block_subscription_write
+               BEFORE INSERT ON tenant_subscription
+               BEGIN SELECT RAISE(ABORT, 's21b subscription write blocked'); END;",
+        )
+        .expect("install trigger");
+    }
+    let message = slice17_internal(renew_license(&ctx, "KEY-S21B".into()).await);
+    if cfg!(debug_assertions) {
+        assert!(
+            message.contains("failed to persist renewed subscription"),
+            "{message}"
+        );
+        assert!(
+            message.contains("s21b subscription write blocked"),
+            "{message}"
+        );
+    }
+    {
+        let conn = ctx.lock_global().await;
+        assert_eq!(
+            Settings::get(&conn, keys::LICENSE_PAYLOAD).expect("read"),
+            Some(slice17_payload("pro", "tenant-s21b-old")),
+            "a refused renewal keeps the old payload"
+        );
+        assert_eq!(
+            Settings::get(&conn, keys::LICENSE_TENANT_ID).expect("read"),
+            Some("tenant-s21b-old".to_string()),
+            "a refused renewal keeps the old tenant"
+        );
+        let tier_key: String = conn
+            .query_row(
+                "SELECT tier_key FROM tenant_subscription WHERE tenant_id = 'default'",
+                [],
+                |r| r.get(0),
+            )
+            .expect("bootstrap row");
+        assert_ne!(tier_key, "premium", "the blocked tier never landed");
+        conn.execute_batch("DROP TRIGGER s21b_block_subscription_write;")
+            .expect("drop trigger");
+    }
+
+    // 4: healed, the same renewal lands in full (debug sentinel) or
+    // still refuses at signature verification (release).
+    let renewed = renew_license(&ctx, "KEY-S21B".into()).await;
+    if cfg!(debug_assertions) {
+        assert!(renewed.expect("renew"));
+        let conn = ctx.lock_global().await;
+        assert_eq!(
+            Settings::get(&conn, keys::LICENSE_PAYLOAD).expect("read"),
+            Some(slice17_payload("premium", "tenant-s21b-new"))
+        );
+        assert_eq!(
+            Settings::get(&conn, keys::LICENSE_TENANT_ID).expect("read"),
+            Some("tenant-s21b-new".to_string())
+        );
+    } else {
+        slice17_internal(renewed);
+        let conn = ctx.lock_global().await;
+        assert_eq!(
+            Settings::get(&conn, keys::LICENSE_TENANT_ID).expect("read"),
+            Some("tenant-s21b-old".to_string()),
+            "a refused renewal keeps the old tenant"
+        );
+    }
+}
+
+#[tokio::test]
+async fn s21b_server_doors_persist_failures_refuse_and_roll_back() {
+    if std::env::var_os("KASIRMU_BRIDGE_LICENSE_PERSIST_CHILD").is_some() {
+        s21b_persist_child_sequence().await;
+        return;
+    }
+    let renew_ok = serde_json::json!({
+        "signed_payload": slice17_payload("premium", "tenant-s21b-new"),
+        "signature": "BOOTSTRAP_FREE",
+    })
+    .to_string();
+    let mut stub = slice17_stub(vec![
+        (
+            200,
+            r#"{"tenant_id":"tenant-s21b-old","status":"active","tier":"pro","active":true,"device_revoked":false,"hardware_verified":true,"max_locations":3}"#.into(),
+        ),
+        (500, r#"{"error":"crl down"}"#.into()),
+        (200, renew_ok.clone()),
+        (200, renew_ok),
+    ])
+    .await;
+    let exe = std::env::current_exe().unwrap();
+    let base = stub.base.clone();
+    let output = tokio::task::spawn_blocking(move || {
+        std::process::Command::new(exe)
+            .args([
+                "--exact",
+                "license::license_tests::s21b_server_doors_persist_failures_refuse_and_roll_back",
+                "--nocapture",
+            ])
+            .env("KASIRMU_BRIDGE_LICENSE_PERSIST_CHILD", "1")
+            .env("OZ_LICENSE_SERVER_URL", &base)
+            .env_remove("KASIRMU_MASTER_KEY")
+            .env_remove("OZ_MASTER_KEY")
+            .output()
+            .unwrap()
+    })
+    .await
+    .unwrap();
+    stub.task.abort();
+    assert!(
+        output.status.success(),
+        "child failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let mut requests = Vec::new();
+    while let Ok(request) = stub.requests.try_recv() {
+        requests.push(request);
+    }
+    let routes: Vec<&str> = requests
+        .iter()
+        .map(|r| r.lines().next().unwrap_or_default())
+        .collect();
+    assert_eq!(
+        routes,
+        [
+            "POST /api/v1/license/status HTTP/1.1",
+            "GET /api/v1/license/crl HTTP/1.1",
+            "POST /api/v1/license/renew HTTP/1.1",
+            "POST /api/v1/license/renew HTTP/1.1",
+        ],
+        "the blocked fingerprint step made no request; every queued response was consumed in order"
+    );
+}

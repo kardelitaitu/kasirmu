@@ -3383,3 +3383,234 @@ async fn s20b_sync_run_refresh_then_config_disabled_leaves_queue() {
     let requests = server.await.unwrap();
     assert_eq!(requests.len(), 2, "push + refresh only, no retry push");
 }
+
+// ── Slice 21b: sync doors — refresh-disable pull twin, queue faults ──
+
+/// Scripted loopback server (the `s17_server` shape) with a one-shot
+/// hook run just before the response at `hook_at` is written, so a
+/// test can change local state while a request is in flight — the
+/// operator acting during the refresh, or the queue table vanishing
+/// under an accepted push.
+async fn s21b_hooked_server(
+    responses: Vec<(u16, String)>,
+    hook_at: usize,
+    hook: impl FnOnce() + Send + 'static,
+) -> (String, tokio::task::JoinHandle<Vec<String>>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let handle = tokio::spawn(async move {
+        let mut hook = Some(hook);
+        let mut requests = Vec::new();
+        for (index, (code, body)) in responses.into_iter().enumerate() {
+            let accepted =
+                tokio::time::timeout(std::time::Duration::from_secs(10), listener.accept()).await;
+            let Ok(Ok((mut socket, _))) = accepted else {
+                break;
+            };
+            let mut raw = Vec::new();
+            let mut buf = vec![0_u8; 8192];
+            loop {
+                let n = socket.read(&mut buf).await.unwrap_or(0);
+                if n == 0 {
+                    break;
+                }
+                raw.extend_from_slice(&buf[..n]);
+                let text = String::from_utf8_lossy(&raw);
+                if let Some(split) = text.find("\r\n\r\n") {
+                    let content_length = text[..split]
+                        .lines()
+                        .find_map(|line| {
+                            let (name, value) = line.split_once(':')?;
+                            name.eq_ignore_ascii_case("content-length")
+                                .then(|| value.trim().parse::<usize>().unwrap_or(0))
+                        })
+                        .unwrap_or(0);
+                    if raw.len() >= split + 4 + content_length {
+                        break;
+                    }
+                }
+            }
+            requests.push(String::from_utf8_lossy(&raw).into_owned());
+            if index == hook_at
+                && let Some(hook) = hook.take()
+            {
+                hook();
+            }
+            let reason = match code {
+                200 => "OK",
+                401 => "Unauthorized",
+                _ => "Internal Server Error",
+            };
+            let response = format!(
+                "HTTP/1.1 {code} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = socket.write_all(response.as_bytes()).await;
+        }
+        requests
+    });
+    (url, handle)
+}
+
+#[tokio::test]
+async fn s21b_sync_pull_refresh_then_config_disabled_reports_expiry() {
+    // The pull twin of s20b's run scenario: the snapshot answers
+    // AuthExpired, the refresh mints a fresh key, but sync was
+    // disabled while the mint was in flight, so the retry config
+    // read finds nothing. No second snapshot is fetched against a
+    // config that no longer exists; the original expiry is the
+    // reported error, the fresh key still persists, and nothing was
+    // applied so no recovery backup is retained.
+    let bridge = crate::testing::TestBridge::new();
+    let manage = bridge.token_granting(permissions::SYNC_MANAGE).await;
+    let store_db = bridge
+        .db_manager()
+        .checked_store_db_path("store-pin")
+        .unwrap();
+    let hook_db = store_db.clone();
+    let (url, server) = s21b_hooked_server(
+        vec![
+            (401, r#"{"error":"token_expired"}"#.to_string()),
+            (
+                200,
+                r#"{"token":{"token":"fresh-s21b-pull-key"}}"#.to_string(),
+            ),
+        ],
+        1,
+        move || {
+            let conn = rusqlite::Connection::open(&hook_db).unwrap();
+            Settings::set_sync_enabled(&conn, false).unwrap();
+        },
+    )
+    .await;
+    s17_configure(&bridge, &url, Some("stale-key"), false);
+    {
+        let conn = bridge.db_manager().open_store("store-pin").unwrap();
+        let db = conn.lock().unwrap();
+        Settings::set_sync_terminal_id(&db, "term-s21b").unwrap();
+        Settings::set_sync_terminal_secret(&db, "secret-s21b").unwrap();
+    }
+    let main_db = store_db.with_file_name("main.db");
+    let result = sync_pull_scoped(
+        &bridge.ctx(),
+        &manage,
+        SyncPullArgs {
+            confirm_destructive: true,
+        },
+        &main_db,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        (
+            result.products_pulled,
+            result.tax_rates_pulled,
+            result.users_pulled
+        ),
+        (0, 0, 0),
+        "{result:?}"
+    );
+    assert!(
+        result
+            .error
+            .as_deref()
+            .is_some_and(|e| e.contains("token expired")),
+        "the original expiry is reported, not a retry verdict: {result:?}"
+    );
+    assert_eq!(
+        s17_stored_key(&bridge).as_deref(),
+        Some("fresh-s21b-pull-key"),
+        "the refreshed key persists even though the retry never ran"
+    );
+    assert_eq!(
+        s17_backup_count(&bridge),
+        0,
+        "nothing applied, no backup kept"
+    );
+    let requests = server.await.unwrap();
+    assert_eq!(requests.len(), 2, "snapshot + mint only, no retry snapshot");
+    assert!(
+        requests[1].starts_with("POST /api/v1/tokens "),
+        "{}",
+        requests[1]
+    );
+}
+
+#[tokio::test]
+async fn s21b_sync_run_pending_read_failure_propagates() {
+    // A queue that cannot even be listed is a fault, not an empty
+    // queue: the run must refuse rather than report a clean
+    // synced-0 no-op over a backlog it never read.
+    let bridge = crate::testing::TestBridge::new();
+    let manage = bridge.token_granting(permissions::SYNC_MANAGE).await;
+    s17_configure(&bridge, "http://127.0.0.1:1", Some("key-1"), true);
+    {
+        let conn = bridge.db_manager().open_store("store-pin").unwrap();
+        let db = conn.lock().unwrap();
+        db.execute_batch("ALTER TABLE offline_queue RENAME TO offline_queue_away;")
+            .unwrap();
+    }
+    let err = sync_run_scoped(&bridge.ctx(), &manage)
+        .await
+        .expect_err("an unreadable queue must refuse, not answer synced 0");
+    assert!(
+        format!("{err:?}").contains("offline_queue"),
+        "the fault names the queue: {err:?}"
+    );
+    {
+        let conn = bridge.db_manager().open_store("store-pin").unwrap();
+        let db = conn.lock().unwrap();
+        db.execute_batch("ALTER TABLE offline_queue_away RENAME TO offline_queue;")
+            .unwrap();
+    }
+    assert_eq!(s17_pending(&bridge), 1, "the item was never touched");
+}
+
+#[tokio::test]
+async fn s21b_sync_run_apply_failure_propagates_not_synced() {
+    // The server accepted the item, but recording that verdict
+    // locally fails (the queue table vanishes mid-push). The run
+    // must surface the fault instead of reporting the item synced:
+    // a synced report over an unrecorded verdict would tell the
+    // operator the sale reached the cloud while the queue still
+    // holds it for a duplicate push.
+    let bridge = crate::testing::TestBridge::new();
+    let manage = bridge.token_granting(permissions::SYNC_MANAGE).await;
+    let store_db = bridge
+        .db_manager()
+        .checked_store_db_path("store-pin")
+        .unwrap();
+    let (url, server) = s21b_hooked_server(
+        vec![(200, r#"{"results":[{"outcome":"accepted"}]}"#.to_string())],
+        0,
+        move || {
+            let conn = rusqlite::Connection::open(&store_db).unwrap();
+            conn.execute_batch("ALTER TABLE offline_queue RENAME TO offline_queue_away;")
+                .unwrap();
+        },
+    )
+    .await;
+    s17_configure(&bridge, &url, Some("key-1"), true);
+    let err = sync_run_scoped(&bridge.ctx(), &manage)
+        .await
+        .expect_err("an unrecordable verdict must refuse, not report synced");
+    assert!(
+        format!("{err:?}").contains("offline_queue"),
+        "the fault names the queue: {err:?}"
+    );
+    assert_eq!(server.await.unwrap().len(), 1, "one push, no retry");
+    {
+        let conn = bridge.db_manager().open_store("store-pin").unwrap();
+        let db = conn.lock().unwrap();
+        db.execute_batch("ALTER TABLE offline_queue_away RENAME TO offline_queue;")
+            .unwrap();
+    }
+    assert_eq!(
+        s17_pending(&bridge),
+        1,
+        "the accepted-but-unrecorded item stays pending for the next cycle"
+    );
+}
