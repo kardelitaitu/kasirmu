@@ -1326,3 +1326,238 @@ fn menu_engineering_drops_a_product_fully_refunded_in_the_window() {
             .collect::<Vec<_>>()
     );
 }
+
+/// MONEY-BOUNDS: poisoned stored rows (written past every ingest door)
+/// can each fit `i64` per SQL group while their merged total does not.
+/// The merge fold used `+=`, which wraps where overflow checks are off
+/// and panics where they are on — the report must refuse instead of
+/// publishing a wrapped total or crashing.
+#[test]
+fn menu_engineering_refuses_poisoned_rows_that_overflow_the_merge() {
+    let conn = fresh();
+    seed_product(&conn, "POISON-E", 500, 0);
+    let first = complete_sale(&conn, "POISON-E", 1, 500);
+    let second = complete_sale(&conn, "POISON-E", 1, 600);
+    // Two price points => two SQL groups, each fitting i64 on its own;
+    // only the Rust merge fold sums volume/revenue/margin past i64::MAX.
+    for (sale_id, unit_minor) in [(&first, i64::MAX - 10), (&second, i64::MAX - 11)] {
+        conn.execute(
+            "UPDATE sale_lines SET qty = ?1, unit_minor = ?2, line_minor = ?2, \
+             cost_minor = 0 WHERE sale_id = ?3",
+            params![i64::MAX / 2 + 1, unit_minor, sale_id],
+        )
+        .unwrap();
+    }
+
+    let err = query_menu_engineering(&conn, "2000-01-01", "2099-12-31")
+        .expect_err("merged totals past i64::MAX must refuse, not wrap");
+    assert!(
+        matches!(err, kasirmu_core::CoreError::Validation { .. }),
+        "expected a validation refusal, got {err:?}"
+    );
+}
+
+/// MONEY-BOUNDS: refund netting is the same door from the other side —
+/// a poisoned negative sold total minus a poisoned positive refund
+/// underflows `i64`. The `-=` folds wrapped/panicked; netting must
+/// refuse with the query's existing error type.
+#[test]
+fn menu_engineering_refuses_poisoned_refund_that_overflows_netting() {
+    let conn = fresh();
+    seed_product(&conn, "REF-POISON", 1000, 300);
+    let sale_id = complete_sale(&conn, "REF-POISON", 2, 1000);
+    let line_id: String = conn
+        .query_row(
+            "SELECT id FROM sale_lines WHERE sale_id = ?1",
+            rusqlite::params![sale_id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    conn.execute(
+        "UPDATE sale_lines SET line_minor = ?1, cost_minor = 0 WHERE id = ?2",
+        params![-(i64::MAX - 10), line_id],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO refunds (id, sale_id, total_minor, currency, reason, processed_by) \
+         VALUES ('rf-poison', ?1, 1000, 'USD', 'damaged', 'u1')",
+        rusqlite::params![sale_id],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO refund_lines (id, refund_id, sale_line_id, sku, qty, unit_minor, line_minor, currency) \
+         VALUES ('rfl-poison', 'rf-poison', ?1, 'REF-POISON', 1, ?2, ?2, 'USD')",
+        rusqlite::params![line_id, i64::MAX - 10],
+    )
+    .unwrap();
+
+    let err = query_menu_engineering(&conn, "2000-01-01", "2099-12-31")
+        .expect_err("refund netting past i64::MIN must refuse, not wrap");
+    assert!(
+        matches!(err, kasirmu_core::CoreError::Validation { .. }),
+        "expected a validation refusal, got {err:?}"
+    );
+}
+
+fn merge_probe_row(
+    total_volume: i64,
+    total_margin_minor: i64,
+    total_revenue_minor: i64,
+) -> MenuEngineeringRow {
+    MenuEngineeringRow {
+        product_id: "probe".to_string(),
+        sku: "PROBE".to_string(),
+        name: "Probe".to_string(),
+        total_volume,
+        unit_price_minor: 0,
+        unit_cost_minor: 0,
+        margin_per_unit: 0,
+        total_margin_minor,
+        total_revenue_minor,
+        currency: "USD".to_string(),
+    }
+}
+
+/// Each merge fold is checked on its own: reverting any one of the
+/// three to `+=` must fail exactly its case here.
+#[test]
+fn merge_same_product_rows_refuses_each_overflowing_total() {
+    let cases = [
+        (
+            "total_volume",
+            merge_probe_row(i64::MAX, 0, 0),
+            merge_probe_row(1, 0, 0),
+        ),
+        (
+            "total_margin_minor",
+            merge_probe_row(1, i64::MAX, 0),
+            merge_probe_row(1, 1, 0),
+        ),
+        (
+            "total_margin_minor",
+            merge_probe_row(1, i64::MIN, 0),
+            merge_probe_row(1, -1, 0),
+        ),
+        (
+            "total_revenue_minor",
+            merge_probe_row(1, 0, i64::MAX),
+            merge_probe_row(1, 0, 1),
+        ),
+    ];
+    for (expected_field, first, second) in cases {
+        let err = merge_same_product_rows(vec![first, second])
+            .expect_err("an overflowing merged total must refuse");
+        match err {
+            kasirmu_core::CoreError::Validation { field, .. } => {
+                assert_eq!(field, expected_field)
+            }
+            other => panic!("expected a validation refusal, got {other:?}"),
+        }
+    }
+}
+
+/// Each refund-netting subtraction is checked on its own, against a
+/// real refund row (1 unit, 1000 revenue, 300 snapshot cost).
+#[test]
+fn subtract_refunds_refuses_each_overflowing_total() {
+    // (row volume, row revenue, row margin, expected field)
+    let cases = [
+        (i64::MIN, 5000, 5000, "total_volume"),
+        (10, i64::MIN, 5000, "total_revenue_minor"),
+        (10, 5000, i64::MIN, "total_margin_minor"),
+    ];
+    for (volume, revenue, margin, expected_field) in cases {
+        let conn = fresh();
+        let product_id = seed_product(&conn, "REF-SUB", 1000, 300);
+        let sale_id = complete_sale(&conn, "REF-SUB", 2, 1000);
+        let line_id: String = conn
+            .query_row(
+                "SELECT id FROM sale_lines WHERE sale_id = ?1",
+                rusqlite::params![sale_id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        conn.execute(
+            "INSERT INTO refunds (id, sale_id, total_minor, currency, reason, processed_by) \
+             VALUES ('rf-sub', ?1, 1000, 'USD', 'damaged', 'u1')",
+            rusqlite::params![sale_id],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO refund_lines (id, refund_id, sale_line_id, sku, qty, unit_minor, line_minor, currency) \
+             VALUES ('rfl-sub', 'rf-sub', ?1, 'REF-SUB', 1, 1000, 1000, 'USD')",
+            rusqlite::params![line_id],
+        )
+        .unwrap();
+
+        let mut row = merge_probe_row(volume, margin, revenue);
+        row.product_id = product_id;
+        row.sku = "REF-SUB".to_string();
+        let mut rows = vec![row];
+        let err = subtract_refunds(
+            &conn,
+            &mut rows,
+            "2000-01-01T00:00:00.000Z",
+            "2099-12-31T00:00:00.000Z",
+        )
+        .expect_err("an overflowing netted total must refuse");
+        match err {
+            kasirmu_core::CoreError::Validation { field, .. } => {
+                assert_eq!(field, expected_field)
+            }
+            other => panic!("expected a validation refusal, got {other:?}"),
+        }
+    }
+}
+
+/// The refund margin delta itself (`revenue - cost`) is checked: a
+/// poisoned negative cost snapshot makes it overflow before any
+/// netting subtraction runs.
+#[test]
+fn subtract_refunds_refuses_overflowing_margin_delta() {
+    let conn = fresh();
+    let product_id = seed_product(&conn, "REF-DELTA", 1000, 300);
+    let sale_id = complete_sale(&conn, "REF-DELTA", 1, 1000);
+    let line_id: String = conn
+        .query_row(
+            "SELECT id FROM sale_lines WHERE sale_id = ?1",
+            rusqlite::params![sale_id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    conn.execute(
+        "UPDATE sale_lines SET cost_minor = ?1 WHERE id = ?2",
+        params![-(i64::MAX - 10), line_id],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO refunds (id, sale_id, total_minor, currency, reason, processed_by) \
+         VALUES ('rf-delta', ?1, 1000, 'USD', 'damaged', 'u1')",
+        rusqlite::params![sale_id],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO refund_lines (id, refund_id, sale_line_id, sku, qty, unit_minor, line_minor, currency) \
+         VALUES ('rfl-delta', 'rf-delta', ?1, 'REF-DELTA', 1, ?2, ?2, 'USD')",
+        rusqlite::params![line_id, i64::MAX - 10],
+    )
+    .unwrap();
+
+    let mut row = merge_probe_row(10, i64::MAX, i64::MAX);
+    row.product_id = product_id;
+    row.sku = "REF-DELTA".to_string();
+    let mut rows = vec![row];
+    let err = subtract_refunds(
+        &conn,
+        &mut rows,
+        "2000-01-01T00:00:00.000Z",
+        "2099-12-31T00:00:00.000Z",
+    )
+    .expect_err("an overflowing refund margin delta must refuse");
+    match err {
+        kasirmu_core::CoreError::Validation { field, .. } => {
+            assert_eq!(field, "total_margin_minor")
+        }
+        other => panic!("expected a validation refusal, got {other:?}"),
+    }
+}

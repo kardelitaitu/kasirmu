@@ -279,9 +279,25 @@ fn subtract_refunds(
     for row in rows.iter_mut() {
         for (product_id, sku, currency, volume, revenue, cost) in &refunds {
             if *product_id == row.product_id && *sku == row.sku && *currency == row.currency {
-                row.total_volume -= volume;
-                row.total_revenue_minor -= revenue;
-                row.total_margin_minor -= revenue - cost;
+                // MONEY-BOUNDS: checked — the sold totals and the refund
+                // totals can each fit i64 while netting one from the
+                // other does not (poisoned stored rows). Compute every
+                // netted value before assigning any, so a refusal never
+                // leaves a half-netted row behind.
+                let margin_delta = checked_total("total_margin_minor", revenue.checked_sub(*cost))?;
+                let total_volume =
+                    checked_total("total_volume", row.total_volume.checked_sub(*volume))?;
+                let total_revenue_minor = checked_total(
+                    "total_revenue_minor",
+                    row.total_revenue_minor.checked_sub(*revenue),
+                )?;
+                let total_margin_minor = checked_total(
+                    "total_margin_minor",
+                    row.total_margin_minor.checked_sub(margin_delta),
+                )?;
+                row.total_volume = total_volume;
+                row.total_revenue_minor = total_revenue_minor;
+                row.total_margin_minor = total_margin_minor;
                 break;
             }
         }
@@ -366,7 +382,7 @@ pub fn query_menu_engineering(
     // Merge rows for the same product (same product sold at different prices).
     // Note: merge_same_product_rows already returns rows sorted by total_revenue_minor descending,
     // so an immediate re-sort here is redundant (O-M55).
-    rows = merge_same_product_rows(rows);
+    rows = merge_same_product_rows(rows)?;
 
     // Calculate medians. Both stay integer (O-L20): the volume median is a
     // plain i64 because every element is one; the margin median keeps its
@@ -452,7 +468,14 @@ fn negate_offset(tz: &str) -> String {
 ///   happened to hold.
 /// - `sku` — a product whose sku was edited after the sale keeps one row per
 ///   sale-time sku instead of picking one of them arbitrarily.
-fn merge_same_product_rows(rows: Vec<MenuEngineeringRow>) -> Vec<MenuEngineeringRow> {
+///
+/// The folds are checked: groups that each fit `i64` can still sum past
+/// it on poisoned stored rows, and that refuses with
+/// [`CoreError::Validation`] naming the overflowing total rather than
+/// wrapping or panicking.
+fn merge_same_product_rows(
+    rows: Vec<MenuEngineeringRow>,
+) -> Result<Vec<MenuEngineeringRow>, CoreError> {
     let mut merged: std::collections::HashMap<(String, String, String), MenuEngineeringRow> =
         std::collections::HashMap::new();
 
@@ -465,9 +488,30 @@ fn merge_same_product_rows(rows: Vec<MenuEngineeringRow>) -> Vec<MenuEngineering
         )) {
             Entry::Occupied(mut existing) => {
                 let existing = existing.get_mut();
-                existing.total_volume += row.total_volume;
-                existing.total_margin_minor += row.total_margin_minor;
-                existing.total_revenue_minor += row.total_revenue_minor;
+                // MONEY-BOUNDS: checked — each SQL group can fit i64
+                // while the merged total does not (poisoned stored
+                // rows). `+=` wrapped where overflow checks are off
+                // and panicked where they are on; refuse instead.
+                // All three totals are computed before any is stored.
+                let total_volume = checked_total(
+                    "total_volume",
+                    existing.total_volume.checked_add(row.total_volume),
+                )?;
+                let total_margin_minor = checked_total(
+                    "total_margin_minor",
+                    existing
+                        .total_margin_minor
+                        .checked_add(row.total_margin_minor),
+                )?;
+                let total_revenue_minor = checked_total(
+                    "total_revenue_minor",
+                    existing
+                        .total_revenue_minor
+                        .checked_add(row.total_revenue_minor),
+                )?;
+                existing.total_volume = total_volume;
+                existing.total_margin_minor = total_margin_minor;
+                existing.total_revenue_minor = total_revenue_minor;
                 // REP-B: keep the first-seen unit price/cost. That is the row
                 // the SQL ordered first — the HIGHEST-REVENUE price point, not
                 // "the most common" as this comment used to claim. The merged
@@ -483,7 +527,20 @@ fn merge_same_product_rows(rows: Vec<MenuEngineeringRow>) -> Vec<MenuEngineering
 
     let mut result: Vec<MenuEngineeringRow> = merged.into_values().collect();
     result.sort_by_key(|b| std::cmp::Reverse(b.total_revenue_minor));
-    result
+    Ok(result)
+}
+
+/// Turn a checked menu-engineering total into the query's error type.
+///
+/// MONEY-BOUNDS: refusal, never saturation or wrapping — a clamped or
+/// wrapped report total is a wrong number that looks right. `field`
+/// names the total that overflowed, matching the report suite's
+/// overflow refusals (e.g. the category-breakdown grand total).
+fn checked_total(field: &'static str, value: Option<i64>) -> Result<i64, CoreError> {
+    value.ok_or_else(|| CoreError::Validation {
+        field,
+        message: format!("menu engineering {field} overflow"),
+    })
 }
 
 /// The median of an integer set, as a closed integer interval.
