@@ -5451,3 +5451,47 @@ The bubble's fixed-position custom properties themselves are not asserted after 
 ### Verification
 
 Union of Tooltip.test.tsx, tooltipPortalClamp.test.tsx and TooltipCompliance.test.tsx: 3 files green. UI typecheck at the standing 26 production errors; ESLint exit 0. Nothing pushed.
+## Round 91 — the topology wire-commit controller
+
+| Metric | Before | After |
+| --- | --- | --- |
+| statements | 47/71 = 66.20% | 64/71 = 90.14% |
+| functions | 6/7 = 85.71% | 7/7 = 100% |
+| branches | 37/52 = 71.15% | 49/52 = 94.23% |
+| cases | 0 own | 21 |
+
+Basis: the six editor suites that mount the canvas (core, wires-and-shortcuts, warehouse-and-canvas, state machines, pointer, touch), before, and the same six plus the new hook suite after — 507 tests green.
+
+### Why the hook, not the canvas
+
+useTopologyEditorWireCommit owns the three callbacks that turn a port gesture into a wire. The editor suites drive it through 550 render-and-interact tests, so the happy path was already covered — but every guard that needs a REFUSAL, a deleted endpoint, or a cancelled gesture stayed dark, because none of that is easy to stage through the canvas. The hook takes all parent state as deps fields (refs, the node map, the picker payload, the connection reducer), so each guard can be staged exactly. That is the same seam that paid in round 88 for useCardLayout.
+
+### What the cases pin
+
+Picker commits: no picker is a no-op; a source or target node deleted while the dialog is open cancels instead of throwing; a valid choice pushes history, appends the wire with the relationship ids, and closes the picker.
+
+Refusals — the block that had never run: a duplicate wire toasts topology-toast-wire-duplicate and writes nothing; a second stock wire with the tier gate closed toasts topology-toast-fallback-warehouse; and both leave history untouched, which is the difference between 'refused' and 'undone'.
+
+Labels: the first stock wire is the primary deduction (topology-wire-label-stock-deduct with priority 1), a later one is the numbered fallback (priority 2), a transfer stays a transfer even with a stock wire present, and ticket routing has its own copy. The priority is an interpolation, so the assertion reads the argument the copy was handed, not just the id.
+
+Port clicks: an input port refuses to arm (topology-port-input-only), an output port arms and clears the ghost cursor, clicking the source node again drops the gesture silently, an incompatible target toasts and drops it, and a compatible drop commits directly without opening the picker.
+
+isPortCompatible: false with no armed connection, for the source itself, for an output port, and for an armed source the map no longer holds; true for a pair the semantics table admits; and the stacked-row resolution — store-pos right[0] is stock-out, which pairs only with the warehouse's stock-in row (variant 2), so variant 0 must answer false.
+
+### Ceilings, proven rather than assumed
+
+Seven statements stay dark, in three families:
+
+1. nodeTopologyEditorWireCommit.ts:249-250 (the missing-endpoint guard): the predicate above it reads the same map with the same two ids, so a true verdict already guarantees both endpoints exist.
+2. nodeTopologyEditorWireCommit.ts:262-264 (empty options after compatibility passed): the compatibility check IS that same rowRelationshipOptions call with the same arguments.
+3. nodeTopologyEditorWireCommit.ts:268-277 (the options.length > 1 picker arm): the pairing table maps each semantic pair to exactly one row — seven rows today — so a single pair resolves to a single relationship by construction. The production comment says the picker exists for the case where that stops being true.
+
+### Harness lessons
+
+- The duplicate gate compares the CHOSEN toPortId, so a stock wire ending at the SAME warehouse collides with the pair under test even when its relationship differs from the legacy shape. Isolating the Pro-tier population gate needs a second warehouse, and the case says why in a comment.
+- renderHook re-reads the deps object each render, so a case stages 'the picker just opened' by mutating the object before the first render — no wrapper component needed.
+- getString is typed as Fluent's signature in the deps; the spy that records the interpolated priority has to be assigned through a cast, and reading args.priority off an index signature is TS4111 — both cost a typecheck round-trip before the baseline went back to 26.
+
+### Verification
+
+21/21 cases green; union with the six editor suites green. UI typecheck at the standing 26 production errors; ESLint exit 0. Nothing pushed.
