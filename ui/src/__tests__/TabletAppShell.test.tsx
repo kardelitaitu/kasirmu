@@ -13,11 +13,12 @@
 import { describe, expect, it, vi, beforeEach, afterEach, type Mock } from 'vitest';
 import { screen, waitFor, fireEvent } from '@testing-library/react';
 import { act } from 'react';
-import { renderWithProviders } from '@/__tests__/test-utils/render';
+import { renderWithProviders, rerenderWithProviders } from '@/__tests__/test-utils/render';
 import TabletAppShell from '@/app/tablet/TabletAppShell';
 import type { AuthContextValue } from '@/contexts/AuthContext';
 import { registerPage, clearPages } from '@/registries/page-registry';
 import { getFirstRunState, type FirstRunState } from '@/api/settings';
+import { getActiveRoute, setActiveRoute } from '@/utils/activeRoute';
 import { bootRetryConfig } from '@/utils/boot-retry';
 import sharedFtl from '@/locales/shared.ftl?raw';
 
@@ -104,10 +105,20 @@ vi.mock('@/features/kds/KdsScreen', () => ({
 // handler is guarded by isAnyAriaModalOpen(), so an open modal suppresses the
 // shortcut. A stub without aria-modal would make a second F10 look like a
 // toggle when production cannot do that.
+// The stub also exposes the modal's own close affordance: the shell's job is to
+// wire onClose back to its own state, and without a control inside the modal
+// that wiring is unpinnable (the real modal closes from its own header).
 vi.mock('@/features/settings/WorkspaceSettingsModal', () => ({
-  default: (props: { open: boolean; workspaceType?: string }) =>
+  default: (props: { open: boolean; workspaceType?: string; onClose?: () => void }) =>
     props.open
-      ? <div data-testid="ws-settings-modal" aria-modal="true">{props.workspaceType}</div>
+      ? (
+        <div data-testid="ws-settings-modal" aria-modal="true">
+          {props.workspaceType}
+          {props.onClose && (
+            <button type="button" onClick={props.onClose}>close settings</button>
+          )}
+        </div>
+      )
       : null,
 }));
 
@@ -125,9 +136,15 @@ vi.mock('@/features/memo/MemoBanner', () => ({
 
 // ── Mock orientation lock (side effect only, no UI impact) ───────
 
+// Portrait cases (ADR-0001 Slice 1's rotation prompt) need the measured
+// orientation to flip per test, so the factory reads a hoisted box instead of
+// a literal. The default stays landscape: every pre-existing case was written
+// against the 1024x1366 landscape stub and must not move.
+const orientationState = vi.hoisted(() => ({ landscape: true }));
+
 vi.mock('@/hooks/useOrientation', () => ({
   useOrientation: () => ({
-    orientation: { isLandscape: true, angle: 90, viewportWidth: 1024, viewportHeight: 1366 },
+    orientation: { isLandscape: orientationState.landscape, angle: 90, viewportWidth: 1024, viewportHeight: 1366 },
     locking: false,
     supported: false,
     lock: vi.fn(),
@@ -1184,5 +1201,317 @@ describe('TabletAppShell — Android hardware back', () => {
     // And it does NOT fall back into the wizard it just left.
     expect(screen.queryByTestId('provisioning-flow')).not.toBeInTheDocument();
     expect(screen.queryByTestId('create-pin-screen')).not.toBeInTheDocument();
+  });
+});
+
+// ── Page layout, deep links and the shell's own guards (round 52) ─────
+//
+// Everything below was measured DARK on TabletAppShell.tsx (180/207 statements)
+// before this block existed. Each case names the branch it lights and why that
+// branch deserves a test rather than a stub: the layout wrapper is the only
+// consumer of a page's declared `layout` (ADR-0001 Slice 1), the settings deep
+// links are the only fallback the hash router has, and the licence message is
+// the only text a merchant sees when the terminal will not boot.
+//
+// This describe carries its OWN beforeEach: the outer one belongs to a sibling
+// block and its seeding does not reach here.
+
+describe('TabletAppShell — page layout and shell guards', () => {
+  beforeEach(() => {
+    orientationState.landscape = true;
+    window.location.hash = '';
+    vi.mocked(getLicenseStatus).mockReset();
+    vi.mocked(getLicenseStatus).mockResolvedValue({
+      isActive: true,
+      status: 'valid',
+      tier: 'free',
+      payload: null,
+      message: null,
+    });
+    vi.mocked(getFirstRunState).mockReset();
+    vi.mocked(getFirstRunState).mockResolvedValue({
+      state: 'provisioned',
+      location_id: 'loc-1',
+      owner_user_id: 'user-1',
+      mode: 'local',
+      home_region: 'global',
+      tenant_id: null,
+    });
+    vi.mocked(hasUsers).mockReset();
+    vi.mocked(hasUsers).mockResolvedValue({ has_users: true });
+    mockSubscriptionState = 'active';
+    bootRetryConfig.timeoutMs = 25;
+    mockOwnerSession();
+    mockWorkspaceValue();
+    clearPages();
+    registerPage({ route: 'pos', component: () => null, label: 'POS Terminal' });
+  });
+
+  afterEach(() => {
+    window.location.hash = '';
+    orientationState.landscape = true;
+  });
+
+  it('prompts for landscape when a landscape-locked page is shown in portrait', async () => {
+    orientationState.landscape = false;
+    registerPage({
+      route: 'rotate',
+      component: () => <div data-testid="rotate-page">Rotate Page</div>,
+      label: 'Rotate',
+      layout: 'landscape-locked',
+    });
+    mockWorkspaceValue({ activeWorkspace: 'admin' });
+    window.location.hash = '#/rotate';
+
+    await renderWithProviders(<TabletAppShell />, sharedFtl);
+
+    // The page stays mounted and usable; the prompt is an overlay only, which
+    // is the portrait fallback the layout contract asks for (there is no lock
+    // to request in an Android WebView).
+    expect(await screen.findByTestId('rotate-page')).toBeInTheDocument();
+    const prompt = document.querySelector('.page-rotate-prompt');
+    expect(prompt).not.toBeNull();
+    expect(prompt?.getAttribute('data-layout')).toBe('landscape-locked');
+  });
+
+  it('does not prompt for landscape when the viewport already is landscape', async () => {
+    registerPage({
+      route: 'rotate',
+      component: () => <div data-testid="rotate-page">Rotate Page</div>,
+      label: 'Rotate',
+      layout: 'landscape-locked',
+    });
+    mockWorkspaceValue({ activeWorkspace: 'admin' });
+    window.location.hash = '#/rotate';
+
+    await renderWithProviders(<TabletAppShell />, sharedFtl);
+
+    expect(await screen.findByTestId('rotate-page')).toBeInTheDocument();
+    expect(document.querySelector('.page-rotate-prompt')).toBeNull();
+  });
+
+  it('wraps a custom-layout page in the marker CSS keys off', async () => {
+    registerPage({
+      route: 'custom',
+      component: () => <div data-testid="custom-page">Custom Page</div>,
+      label: 'Custom',
+      layout: 'custom',
+    });
+    mockWorkspaceValue({ activeWorkspace: 'admin' });
+    window.location.hash = '#/custom';
+
+    await renderWithProviders(<TabletAppShell />, sharedFtl);
+
+    expect(await screen.findByTestId('custom-page')).toBeInTheDocument();
+    expect(document.querySelector('.page-layout-custom')?.getAttribute('data-layout')).toBe(
+      'custom',
+    );
+  });
+
+  it('routes a topology deep link to settings when no topology page is registered', async () => {
+    registerPage({
+      route: 'settings',
+      component: () => <div data-testid="settings-page">Settings</div>,
+      label: 'Settings',
+    });
+    mockWorkspaceValue({ activeWorkspace: 'admin' });
+    window.location.hash = '#/settings/topology';
+
+    await renderWithProviders(<TabletAppShell />, sharedFtl);
+
+    // The nested route falls back one level: topology absent, settings the
+    // parent. A hash the registry does not know must still land somewhere.
+    expect(await screen.findByTestId('settings-page')).toBeInTheDocument();
+  });
+
+  it('routes any other settings deep link to the settings page', async () => {
+    registerPage({
+      route: 'settings',
+      component: () => <div data-testid="settings-page">Settings</div>,
+      label: 'Settings',
+    });
+    mockWorkspaceValue({ activeWorkspace: 'admin' });
+    window.location.hash = '#/settings/general';
+
+    await renderWithProviders(<TabletAppShell />, sharedFtl);
+
+    expect(await screen.findByTestId('settings-page')).toBeInTheDocument();
+  });
+
+  it('shows the activation screen with the licence reason when activation is required', async () => {
+    vi.mocked(getLicenseStatus).mockResolvedValue({
+      isActive: false,
+      status: 'expired',
+      tier: 'free',
+      payload: null,
+      message: 'Licence expired on 2026-12-01',
+    });
+    vi.mocked(getFirstRunState).mockResolvedValue({ state: 'unprovisioned' });
+    vi.mocked(hasUsers).mockResolvedValue({ has_users: false });
+    mockNoSession();
+
+    await renderWithProviders(<TabletAppShell />, sharedFtl);
+
+    expect(await screen.findByTestId('license-activation-screen')).toBeInTheDocument();
+    expect(screen.getByTestId('initial-error')).toHaveTextContent('Licence expired on 2026-12-01');
+  });
+
+  it('stays silent about the licence when the server only says it is missing', async () => {
+    // status 'missing' means nothing was ever installed, which is the ordinary
+    // first-boot answer: printing its message would greet every new merchant
+    // with an error before they have done anything.
+    vi.mocked(getLicenseStatus).mockResolvedValue({
+      isActive: false,
+      status: 'missing',
+      tier: 'free',
+      payload: null,
+      message: 'No licence found',
+    });
+    vi.mocked(getFirstRunState).mockResolvedValue({ state: 'unprovisioned' });
+    vi.mocked(hasUsers).mockResolvedValue({ has_users: false });
+    mockNoSession();
+
+    await renderWithProviders(<TabletAppShell />, sharedFtl);
+
+    expect(await screen.findByTestId('license-activation-screen')).toBeInTheDocument();
+    expect(screen.queryByTestId('initial-error')).toBeNull();
+  });
+
+  it('ignores a boot gate that answers after the shell unmounted', async () => {
+    // The gate's cancelled flag: the read is issued at mount and can answer
+    // long after the shell is gone (a slow backend on a fresh install). Without
+    // the flag that is a state update on an unmounted tree.
+    const box: { release: ((v: unknown) => void) | null } = { release: null };
+    const held = new Promise((resolve) => {
+      box.release = resolve;
+    });
+    vi.mocked(getLicenseStatus).mockImplementation(() => held as never);
+
+    const view = await renderWithProviders(<TabletAppShell />, sharedFtl);
+    view.unmount();
+    await act(async () => {
+      box.release?.({
+        isActive: true,
+        status: 'valid',
+        tier: 'free',
+        payload: null,
+        message: null,
+      });
+    });
+
+    expect(screen.queryByTestId('workspace-home')).toBeNull();
+    expect(screen.queryByTestId('license-activation-screen')).toBeNull();
+  });
+
+  it('clears the hash and returns to POS when the workspace is released', async () => {
+    mockWorkspaceValue({ activeWorkspace: 'store-pos' });
+    const view = await renderWithProviders(<TabletAppShell />, sharedFtl);
+    expect(await screen.findByTestId('retail-pos-screen')).toBeInTheDocument();
+
+    window.location.hash = '#/pos';
+    mockWorkspaceValue({ activeWorkspace: null });
+    await act(async () => {
+      rerenderWithProviders(view, <TabletAppShell />, sharedFtl);
+    });
+
+    // The rebind effect treats 'workspace gone' as 'back to the picker at the
+    // default route', so a deep link must not survive it.
+    expect(window.location.hash).toBe('');
+  });
+
+  it('denies a fullscreen page the session may not open', async () => {
+    registerPage({
+      route: 'locked',
+      component: () => <div data-testid="locked-page">Locked</div>,
+      label: 'Locked',
+      fullscreen: true,
+      requiredPermission: 'reports:read',
+    });
+    mockCashierSession();
+    window.location.hash = '#/locked';
+
+    await renderWithProviders(<TabletAppShell />, sharedFtl);
+
+    expect(await screen.findByText('Access Denied')).toBeInTheDocument();
+    expect(screen.queryByTestId('locked-page')).toBeNull();
+  });
+
+  it('hands a fullscreen page back to POS after it signals provisioning', async () => {
+    registerPage({
+      route: 'setup-page',
+      component: (({ onProvisioned }: { onProvisioned?: () => void }) => (
+        <button type="button" onClick={onProvisioned}>
+          finish setup
+        </button>
+      )) as never,
+      label: 'Setup',
+      fullscreen: true,
+    });
+    window.location.hash = '#/setup-page';
+
+    await renderWithProviders(<TabletAppShell />, sharedFtl);
+
+    fireEvent.click(await screen.findByText('finish setup'));
+
+    // Route goes to POS and the setup hash is cleared, so a reload does not
+    // drop the merchant back into the wizard they just finished.
+    await waitFor(() => {
+      expect(window.location.hash).toBe('');
+    });
+    expect(screen.queryByText('finish setup')).toBeNull();
+  });
+
+  it('renders KDS for a store-pos workspace on the kds route and backs out to POS', async () => {
+    registerPage({ route: 'kds', component: () => null, label: 'KDS' });
+    mockWorkspaceValue({ activeWorkspace: 'store-pos' });
+    window.location.hash = '#/kds';
+
+    await renderWithProviders(<TabletAppShell />, sharedFtl);
+
+    expect(await screen.findByTestId('kds-screen')).toBeInTheDocument();
+    fireEvent.click(screen.getByText('Back'));
+
+    expect(await screen.findByTestId('retail-pos-screen')).toBeInTheDocument();
+  });
+
+  it('falls back to an accessible page when navigation is refused', async () => {
+    registerPage({
+      route: 'kds',
+      component: () => <div data-testid="kds-page">KDS Page</div>,
+      label: 'KDS',
+      requiredPermission: 'kds:operate',
+    });
+    mockCashierSession();
+    mockWorkspaceValue({ activeWorkspace: 'restaurant-pos' });
+    // Seed the published route so the fallback is observable: it must REPLACE
+    // this value, not merely leave the previous one in place.
+    setActiveRoute('kds');
+
+    await renderWithProviders(<TabletAppShell />, sharedFtl);
+
+    fireEvent.click(await screen.findByText('Go KDS'));
+
+    await waitFor(() => {
+      expect(getActiveRoute()).toBe('pos');
+    });
+    expect(screen.getByTestId('pos-screen')).toBeInTheDocument();
+    expect(screen.queryByTestId('kds-page')).toBeNull();
+  });
+
+  it('closes the workspace settings modal through its own close control', async () => {
+    mockWorkspaceValue({ activeWorkspace: 'restaurant-pos' });
+    await renderWithProviders(<TabletAppShell />, sharedFtl);
+    expect(await screen.findByTestId('pos-screen')).toBeInTheDocument();
+
+    // F10 is the tablet's only keyboard route into workspace settings.
+    fireEvent.keyDown(document, { key: 'F10' });
+    expect(await screen.findByTestId('ws-settings-modal')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByText('close settings'));
+
+    // The shell owns the open flag; the modal only asks to close.
+    await waitFor(() => {
+      expect(screen.queryByTestId('ws-settings-modal')).toBeNull();
+    });
   });
 });
