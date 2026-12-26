@@ -2266,6 +2266,71 @@ async fn presence_of_a_sender_is_not_ownership() {
     );
 }
 
+/// Drop under status-lock contention: the panic path cannot await, so the
+/// clear is finished off-thread. That thread must WAIT for the lock, not
+/// try once and give up -- a single failed try leaves `running` true and
+/// wedges the daemon exactly as the pre-guard code did, just rarer.
+#[tokio::test]
+async fn a_contended_status_lock_still_clears_the_flag_on_drop() {
+    let (status, _slot, guard) = armed_guard(true);
+    // Hold the status write lock across the drop, long enough that any
+    // one-shot try_write on a spawned thread has already failed.
+    let held = status.write().await;
+    drop(guard);
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    drop(held);
+
+    for _ in 0..200 {
+        if !status.read().await.running {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!(
+        "running is still true after a contended drop -- the off-thread \
+         clear gave up instead of waiting for the status lock"
+    );
+}
+
+/// Drop under shutdown-slot contention: the slot lock is held by someone
+/// else at drop time, so ownership cannot be read. The guard treats that
+/// as owned (the only slot writer is a newer run's start, whose own start
+/// sets the flag again) and still clears, rather than leaving the flag
+/// set on a guess.
+#[tokio::test]
+async fn a_contended_shutdown_slot_still_clears_the_flag_on_drop() {
+    let (status, slot, guard) = armed_guard(true);
+    let _held = slot.lock().await;
+    drop(guard);
+    assert!(
+        !status.read().await.running,
+        "a contended shutdown slot must not strand the running flag"
+    );
+}
+
+/// `stop()` reports a timeout honestly: a run loop still finishing its
+/// cycle after the grace period yields `false`, never a pretended clean
+/// stop, and the shutdown signal was still delivered. Paused time makes
+/// the 30s grace elapse without a real wait; the worker outlives it.
+#[tokio::test(start_paused = true)]
+async fn stop_reports_a_timeout_when_the_loop_outlives_the_grace() {
+    let daemon = SyncDaemon::default();
+    let (tx, rx) = watch::channel(false);
+    *daemon.shutdown_tx.lock().await = Some(tx);
+    *daemon.worker.lock().await = Some(tokio::spawn(async {
+        tokio::time::sleep(Duration::from_secs(3600)).await;
+    }));
+
+    assert!(
+        !daemon.stop().await,
+        "stop() must report false when the loop outlives the grace period"
+    );
+    assert!(
+        *rx.borrow(),
+        "the shutdown signal must be delivered even when stop() times out"
+    );
+}
+
 /// A push that FAILS must still persist the advanced logical clock.
 ///
 /// \`SyncTransport::push_items\` burns one counter per queued item BEFORE the

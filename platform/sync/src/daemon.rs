@@ -201,14 +201,16 @@ impl<T: HasRunningFlag + Send + Sync + 'static> Drop for RunningFlagGuard<T> {
         }
 
         // Status write contended: finish the clear on a blocking thread so a
-        // panic path cannot silently leave `running` stuck true.
+        // panic path cannot silently leave `running` stuck true. The thread
+        // WAITS for the lock (`blocking_write`): a one-shot `try_write` here
+        // races the current holder and, on losing, drops the clear entirely
+        // -- the same wedged flag this guard exists to prevent.
         let status = Arc::clone(&self.status);
         let _ = std::thread::Builder::new()
             .name("running-flag-clear".into())
             .spawn(move || {
-                if let Ok(mut s) = status.try_write() {
-                    *s.running_mut() = false;
-                }
+                let mut s = status.blocking_write();
+                *s.running_mut() = false;
             });
     }
 }
