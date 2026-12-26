@@ -4226,3 +4226,73 @@ the fieldset that renders their buttons is mounted, because the same boolean gat
 is pinned by absence in the sibling suite instead).
 
 **Verification:** 17/17 green; UI typecheck at the standing 26 production errors; ESLint exit 0.
+
+## Round 72 — RetailProductGrid 82.30% -> 98.23%: the keyboard twins nobody pressed
+
+**Target:** `ui/src/features/retail/RetailProductGrid.tsx` (961 lines, 226 statements) — 25 uncovered
+statements in the round-68 full-run ranking, the only file in the top ten that is PURE UI (no IPC,
+no session token), so every one of its dark arms is reachable from a test with no seam work.
+
+**Basis matters again.** Measured over its own suite alone (`src/__tests__/RetailProductGrid.test.tsx`,
+74 cases, report `/tmp/gridcovbase`): **186/226 = 82.30% statements, 52/67 functions, 236/314
+branches.** The full-run figure of 88.93% is a UNION — the RetailPosScreen suites mount the grid too —
+which is the same trap round 50 met on CartPanel. The own-suite basis is the honest one for a file
+this suite owns.
+
+**Result after (union of both suites, report `/tmp/gridcov3`): 222/226 = 98.23% statements, 67/67
+functions = 100%, 277/314 = 88.22% branches. 91 tests green (74 + 17).**
+
+**What was dark, and why it mattered.** The sibling suite exercises the pointer path thoroughly — it
+even carries a long comment arguing about whether that path is the whole add gesture. It is not: the
+name button has a `onKeyDown` twin at `:284-291` that adds on Enter/Space, and the row has a
+`onKeyDown` twin at `:251-255` that opens the row context menu on the Menu key. **Neither had ever
+run**, so a keyboard user's two add paths were unverified prose. Same shape on the image tile: the
+tap, the long press and the scroll-cancel were covered, but the `ContextMenu`/Shift+F10 branch
+(`:464-471`), the mouse-vs-touch guard (`:437`), the slop-free move return (`:448`) and the
+post-long-press re-arm that lets a keyboard activation add after a touch long press (`:465`) were not.
+
+Closed by the 17 new cases in `ui/src/__tests__/retailProductGridGestureFlows.test.tsx`:
+
+- the exported `isProductActive` helper (`:82`), which no test called: a product with no `is_active`
+  flag is active, an explicit `false` is not;
+- the row **Menu** key and **ContextMenu** key both open the row menu at the row rect centre, and an
+  ordinary key still does neither (`:252-253`);
+- Enter and Space on the product name button each add, and an ordinary key does not (`:287-289`) —
+  this is the assertion the pointer-only comment could not make;
+- `pointerleave` cancels a pending long press, and the release afterwards still adds (`:228`);
+- a **mouse** press on a tile never starts a long press (`:437`), a mouse-move during a TOUCH long
+  press is ignored rather than cancelling it (`:448`), and a finger that stays inside the 8px slop
+  keeps the press alive (`:451`) — the sibling suite only proves the far side of that threshold;
+- a synthetic click after a long press is swallowed, then a keyboard Enter re-arms the tile so the
+  next click adds (`:465`): the re-arm arm had no case;
+- `cellValue` (`:88`): the default column set omits barcode, brand, rack and notes, so the em-dash
+  helper had never executed. Four empty optional cells now print `—` while a present category
+  prints its raw value;
+- the edit button's own handler body (`:347-349`) and the weigh button (`:363-373`, only rendered
+  with `isScaleEnabled`) reach `onEditProduct` and `onSetWeighTarget`;
+- category strip: the unbound-key early return keeps focus where it was (`:549`), the **All** tab
+  clears the filter with `null` (`:689`), and a wheel delta scrolls the strip horizontally — `deltaY`
+  and `deltaX` both, an all-zero delta leaving it alone (`:669-672`);
+- the popularity sort button (`:748`), the text/grid view toggle (`:764`), and prev/next page
+  updaters driven through their functional form (`:931`, `:935`).
+
+**Ceilings (four statements).** `:439` — the out-of-stock guard inside the tile's `pointerDown` —
+cannot fire, because the same element is `disabled={isOutOfStock}` (`:494`) and a disabled control
+receives no pointer events. `:553` — `tabs.length === 0` — cannot be true, because the All tab is
+unconditional (`:683-692`). `:575` and `:580`, the two `if (!el) return;` guards on the category-strip
+ref, cannot see a null ref: the ref is populated by the same render that starts the observer, and the
+effect's cleanup disconnects the observer before the node detaches.
+
+**Measurement note (V8 provider, again).** The pager updater arrows at `:931` col 104 and `:935` col
+148 read as zero on the sibling-only run even though that suite clicks Next with three pages and a
+live handler — the click could not have done nothing. That is the round-51 caveat in its familiar
+form: a zero is a lead, corroborate it before writing a case around it. The direct prev/next pair
+closed them; had it not, the honest answer would have been 'already covered, misattributed'.
+
+**Harness.** No mocks were needed. The sibling suite's `makeProduct`/`makeData`/`makeActions` are
+module-local, so the new file re-declares them (a fresh file is cheaper than editing a 893-line
+suite that 74 other cases depend on) and imports the component's own `isProductActive` alongside
+the default export.
+
+**Verification:** 91/91 green across both suites; UI typecheck at the standing 26 production errors,
+none from the new file; ESLint exit 0.
