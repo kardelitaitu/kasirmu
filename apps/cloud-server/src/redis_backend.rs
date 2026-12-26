@@ -103,26 +103,43 @@ pub struct RedisBackend {
 impl RedisBackend {
     /// Open a connection to Redis at `url` and verify it is reachable via
     /// `PING`.  Returns `Ok(Some(Self))` on success, `Ok(None)` if the
-    /// connection was refused (logged as a warning — the caller should
-    /// fall back to the in-process implementation), and `Err` on a
-    /// genuinely malformed URL (a configuration error).
+    /// connection was refused or did not answer within 5 seconds
+    /// (logged as a warning — the caller should fall back to the
+    /// in-process implementation), and `Err` on a genuinely malformed
+    /// URL (a configuration error).
     pub async fn connect(url: &str) -> Result<Option<Self>, String> {
         let client = redis::Client::open(url).map_err(|e| format!("invalid REDIS_URL: {e}"))?;
-        match ConnectionManager::new(client).await {
-            Ok(conn) => {
-                let backend = Self { conn };
-                if backend.ping().await {
-                    tracing::info!("Redis backend connected");
-                    Ok(Some(backend))
-                } else {
-                    tracing::warn!("Redis backend: PING failed — falling back to in-process");
+        // Bound the whole attempt: ConnectionManager retries a refused
+        // connection indefinitely, so without a deadline an unreachable
+        // Redis hangs boot forever and the documented in-process
+        // fallback is never reached. Five seconds is generous for a
+        // same-network cache and short against a hung deploy.
+        let attempt = async {
+            match ConnectionManager::new(client).await {
+                Ok(conn) => {
+                    let backend = Self { conn };
+                    if backend.ping().await {
+                        tracing::info!("Redis backend connected");
+                        Ok(Some(backend))
+                    } else {
+                        tracing::warn!("Redis backend: PING failed — falling back to in-process");
+                        Ok(None)
+                    }
+                }
+                Err(e) => {
+                    tracing::warn!(
+                        "Redis backend unavailable ({}); falling back to in-process",
+                        e
+                    );
                     Ok(None)
                 }
             }
-            Err(e) => {
+        };
+        match tokio::time::timeout(std::time::Duration::from_secs(5), attempt).await {
+            Ok(result) => result,
+            Err(_) => {
                 tracing::warn!(
-                    "Redis backend unavailable ({}); falling back to in-process",
-                    e
+                    "Redis backend did not answer within 5s; falling back to in-process"
                 );
                 Ok(None)
             }

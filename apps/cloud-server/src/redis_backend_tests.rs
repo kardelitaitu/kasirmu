@@ -97,11 +97,12 @@ async fn connect_rejects_malformed_url() {
 }
 
 #[tokio::test]
-#[ignore = "hangs: see the timing note in this test"]
 async fn connect_returns_none_when_refused() {
     // Point at a port that is (almost certainly) not listening. The
-    // connection manager will retry, so this can take a moment — the
-    // contract is `Ok(None)` (fall back to in-process), never a panic.
+    // connection manager retries a refused connection indefinitely, so
+    // `connect` bounds the attempt at 5s — the contract is `Ok(None)`
+    // (fall back to in-process) within that bound, never a hang and
+    // never a panic. This test was ignored while the hang was live.
     let url = "redis://127.0.0.1:1";
     match RedisBackend::connect(url).await {
         Ok(None) => {} // expected fallback path

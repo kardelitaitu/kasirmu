@@ -875,7 +875,10 @@ async fn health_handler(
         // cache — the healthcheck probes every 5s, so consecutive
         // probes reuse the same depth instead of re-scanning the
         // queue. The live DB ping above is what the healthcheck
-        // actually needs; depth is informational.
+        // actually needs; depth is informational. An unreadable count
+        // is -1, never 0: 0 is the idle-healthy answer, and borrowing
+        // it hides a stalled sync behind a green-looking number (the
+        // SQLite arm below honours the same contract).
         let depth = match state.health_depth_cache.cached().await {
             Some(d) => d,
             None => {
@@ -889,11 +892,11 @@ async fn health_handler(
                             )
                             .await
                             .map(|r| r.get::<_, i64>(0))
-                            .unwrap_or(0),
-                        _ => 0,
+                            .unwrap_or(-1),
+                        _ => -1,
                     }
                 } else {
-                    0
+                    -1
                 };
                 state.health_depth_cache.store(fresh).await;
                 fresh
@@ -914,9 +917,7 @@ async fn health_handler(
         // and "0 pending items" is the answer an idle but healthy queue gives.
         // A failed COUNT therefore used to render as a healthy empty queue on
         // the very signal an operator watches for a stalled sync. The PG arm
-        // above carries the same 0-on-failure, but there it is guarded by
-        // `if connected` and by the 2s pool timeout, so the two rarely diverge;
-        // the SQLite arm has no such guard. -1 is the same "unknown" the
+        // above reports -1 the same way. -1 is the same "unknown" the
         // `rls_posture` field already uses, and the field is documented as a
         // report rather than a guarantee.
         let depth = match state.health_depth_cache.cached().await {
