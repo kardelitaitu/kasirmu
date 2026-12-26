@@ -3071,3 +3071,75 @@ for a dark statement, corroborate it with (a) a smallest-covering-statement chec
 does, the number is an artefact and the honest move is to leave it, not to manufacture a
 case that "fixes" a line that was never dark. Round 46 met the mirror image of this (an
 outer wrapper at 0 while its body was covered); this is the inner form.
+
+## Round 52 — TabletAppShell: the layout wrapper, the hash fallbacks and the boot gates (2026-12-27)
+
+Target: `ui/src/app/tablet/TabletAppShell.tsx` (702 lines, 207 statements). Chosen from
+the fresh round-47 board (40 uncovered at 80.7%) because it is an APPLICATION SHELL:
+every tablet store session boots through it, so a dead branch here is dead for a whole
+surface rather than for one screen.
+
+| metric | before | after |
+|---|---|---|
+| statements | 180/207 = 86.96% | 205/207 = 99.03% |
+| functions | 40/44 = 90.91% | 44/44 = 100% |
+| branches | 119/148 = 80.41% | 137/148 = 92.57% |
+
+Measured over the three suites that mount it (`TabletAppShell.test.tsx`,
+`TabletAppShellWorkspaceRoute.test.tsx`, `TabletAppShellFeatureGateRoute.test.tsx`),
+report `/tmp/tab3`. 71 tests green (was 57).
+
+Fourteen cases appended to `ui/src/__tests__/TabletAppShell.test.tsx` under a new
+describe, `TabletAppShell — page layout and shell guards`. That describe carries its own
+`beforeEach`: the sibling block's seeding does not reach a second describe, and a case
+that inherits nothing fails for reasons unrelated to the branch it names.
+
+The branches, in the order they matter:
+
+1. **The layout wrapper** (`renderPageLayout`, :52-77). This is the ONLY consumer of a
+   page's registry-declared `layout` (ADR-0001 Slice 1). `landscape-locked` in portrait
+   renders the page PLUS a rotation prompt; in landscape it renders the page alone (both
+   pinned — the negative case is what stops a careless edit from prompting always).
+   `custom` wraps the page in the `data-layout="custom"` marker CSS keys off. The suite
+   mocks `useOrientation`, so the factory now reads a hoisted box
+   (`const orientationState = vi.hoisted(() => ({ landscape: true }))`) instead of a
+   literal: the default stays landscape so every pre-existing case is untouched, and one
+   case flips it to portrait.
+2. **The hash fallbacks** (:331-339). A deep link the registry does not know has to land
+   somewhere: `#/settings/topology` with no topology page falls back to `settings`, and
+   any other `#/settings/...` goes to `settings` directly. Both were dark because every
+   existing case registered the route it linked to.
+3. **The licence gate message** (:235-239). `bootAllowed` false is not enough — the
+   merchant also needs a reason. A non-`missing` status prints `licenseRes.value.message`
+   into `LicenseActivationScreen`'s `initialError`; `missing` prints NOTHING, because
+   'nothing installed yet' is the ordinary first boot and is not an error.
+4. **The boot gate's cancelled flag** (:224). The three-way read is issued at mount and
+   can answer after the shell is gone. Proven with a deferred `getLicenseStatus` released
+   after `unmount()`.
+5. **The workspace rebind** (:178-188). Releasing the workspace clears the hash and
+   returns the route to `pos`; a deep link must not survive it.
+6. **Fullscreen gating** (:536-573). A fullscreen page the session may not open renders
+   `PermissionDenied` and NOT the page (the sidebar branch's denial was already pinned;
+   the fullscreen branch's was not). When a fullscreen page signals provisioning the
+   shell moves to POS and clears the setup hash (:560-565), so a reload cannot drop the
+   merchant back into the wizard they just finished.
+7. **store-pos on the kds route** (:620-634). A store retail terminal can open the KDS
+   screen; the back button in that branch routes to `pos`.
+8. **Refused navigation** (:264-281). `handleNavigate` on a route the session may not
+   open falls back to the first accessible of `pos`/`products`/`sales-history`/
+   `sales-dashboard` and PUBLISHES it for the error boundary's `resetKeys`. The case seeds
+   the published route so the fallback is observable.
+9. **The settings modal's close wiring** (:253-262). The shell owns the open flag; the
+   stub now exposes a close control so `onClose` is pinnable. Without a control inside
+   the modal that wiring is untestable — the real modal closes from its own header.
+
+### Ceiling (2 statements), with the proof carried from round 47
+
+`:397-398` — step 2 of the Android back handler, `if (settingsModalOpen) {
+setSettingsModalOpen(false); return true; }`. The real `WorkspaceSettingsModal` renders
+`aria-modal="true"` (`ui/src/features/settings/WorkspaceSettingsModal.tsx:206`) and
+installs `useFocusTrap` with `onEscape = exit.requestClose()` (:135), so step 1
+(`isAnyAriaModalOpen()`) always wins while that sheet is open and dispatching an Escape
+closes it there. The arm is only reachable with a modal that is open in React state but
+absent from the DOM, which production cannot reach. Round 47 already pinned the
+ORDERING rather than faking this arm; it stays a ceiling.
