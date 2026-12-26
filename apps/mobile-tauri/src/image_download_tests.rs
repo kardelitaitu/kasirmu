@@ -590,3 +590,40 @@ fn pull_knobs_are_bounded_and_inverted_jitter_does_not_panic() {
     let d = rand_jitter(300, 60);
     assert!((60..=300).contains(&d.as_secs()), "got {d:?}");
 }
+
+#[tokio::test]
+async fn silent_server_does_not_stall_a_download_forever() {
+    // A server that accepts and then says nothing: the download must
+    // fail on its own timeout budget, not hang the cycle (and its
+    // in-flight slot) until the process dies.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let (_stream, _) = listener.accept().await.unwrap();
+        tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+    });
+    let client = build_image_client(
+        std::time::Duration::from_millis(200),
+        std::time::Duration::from_millis(200),
+        std::time::Duration::from_millis(500),
+    );
+    let outcome = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        client
+            .get(format!("http://{addr}/api/v1/images/aaaaaaaaaaaaaaaa"))
+            .send(),
+    )
+    .await;
+    server.abort();
+    let err = outcome
+        .expect("the request must end on its own budget, not the test's")
+        .expect_err("a silent server must fail the download");
+    assert!(err.is_timeout(), "expected a timeout, got {err:?}");
+}
+
+#[test]
+fn image_download_timeouts_are_bounded_and_ordered() {
+    assert!(IMAGE_CONNECT_TIMEOUT <= IMAGE_READ_TIMEOUT);
+    assert!(IMAGE_READ_TIMEOUT <= IMAGE_TOTAL_TIMEOUT);
+    assert!(IMAGE_TOTAL_TIMEOUT <= std::time::Duration::from_secs(30));
+}

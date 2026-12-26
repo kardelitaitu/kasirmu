@@ -345,14 +345,54 @@ pub struct ImageDownloadManager {
     seeded: bool,
 }
 
+/// How long an image GET may spend establishing its TCP connection.
+/// An unreachable host otherwise stalls inside `send()` — neither the
+/// read timeout (which starts once a response exists) nor a body cap
+/// bounds that wait. Mirrors the 10 s connect budget the sync and
+/// payment clients already use.
+const IMAGE_CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Per-read ceiling once a response exists: a server that drips or
+/// stalls mid-body fails the download instead of holding an in-flight
+/// slot for the whole cycle. Images are at most 48 KiB, so 15 s of
+/// silence is never a healthy transfer.
+const IMAGE_READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// Whole-request ceiling (connect through body). Unlike the APK
+/// updater, whose payload is ~105 MB, an image here is capped at
+/// 48 KiB, so a total budget cannot abort a healthy download — it
+/// only bounds a silent or trickling server.
+const IMAGE_TOTAL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Build the HTTP client used for image downloads.
+///
+/// Split out from the manager only so a test can hand it millisecond
+/// budgets and prove the ceiling really fires against a silent
+/// server; production always passes the constants above (the same
+/// split as the updater's `build_download_client`).
+fn build_image_client(
+    connect_timeout: std::time::Duration,
+    read_timeout: std::time::Duration,
+    total_timeout: std::time::Duration,
+) -> reqwest::Client {
+    reqwest::Client::builder()
+        .pool_max_idle_per_host(4)
+        .connect_timeout(connect_timeout)
+        .read_timeout(read_timeout)
+        .timeout(total_timeout)
+        .build()
+        .unwrap_or_default()
+}
+
 impl ImageDownloadManager {
     /// Create a new manager with the default 256 MB budget.
     pub fn new() -> Self {
         Self {
-            client: reqwest::Client::builder()
-                .pool_max_idle_per_host(4)
-                .build()
-                .unwrap_or_default(),
+            client: build_image_client(
+                IMAGE_CONNECT_TIMEOUT,
+                IMAGE_READ_TIMEOUT,
+                IMAGE_TOTAL_TIMEOUT,
+            ),
             lru: LruTracker::with_default_budget(),
             seeded: false,
         }
