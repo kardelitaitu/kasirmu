@@ -160,8 +160,8 @@
     var max = Math.max.apply(null, vals);
     var min = 0;
     var rng = max - min || 1;
-    var x = /** @type {(value: number) => number} */ (function (i) { return px + (i / (data.length - 1 || 1)) * pw; });
-    var y = /** @type {(value: number) => number} */ (function (v) { return py + ph - ((v - min) / rng) * ph; });
+    const x = /** @type {(value: number) => number} */ (function (i) { return px + (i / (data.length - 1 || 1)) * pw; });
+    const y = /** @type {(value: number) => number} */ (function (v) { return py + ph - ((v - min) / rng) * ph; });
     // Design-language semantic tokens — the chart re-themes with the page.
     var colors = /** @type {Record<string, string>} */ ({ usd: 'var(--primary)', idr: 'var(--success)', count: 'var(--primary)', mrr: 'var(--primary)' });
     // Horizontal gridlines at each y-label (hairline borders, not fills).
@@ -904,13 +904,13 @@
     if (maxR <= 0) {
       return '<div class="chart-empty">' + escapeHtml(t('health.trafficEmpty')) + '</div>';
     }
-    var x = /** @type {(value: number) => number} */ (function (i) { return pad + (i * plotW) / (buckets.length - 1); });
-    var yR = /** @type {(value: number) => number} */ (function (v) { return baseline - (v / maxR) * plotH; });
+    const x = /** @type {(value: number) => number} */ (function (i) { return pad + (i * plotW) / (buckets.length - 1); });
+    const yR = /** @type {(value: number) => number} */ (function (v) { return baseline - (v / maxR) * plotH; });
     // Gridlines at 0/25/50/75/100% of peak. The svg is rendered at a CSS
     // height of 150px with a 150-unit viewBox, so viewBox y maps 1:1 to
     // pixels and the HTML label column can align with top:18/43/68/93/118.
     var grid = '', yLabels = '';
-    var fmt = /** @type {(value: number) => string} */ (function (v) { v = Math.round(v); return v >= 1000 ? (v / 1000).toFixed(1) + 'k' : String(v); });
+    const fmt = /** @type {(value: number) => string} */ (function (v) { v = Math.round(v); return v >= 1000 ? `${(v / 1000).toFixed(1)}k` : String(v); });
     for (var gi = 0; gi <= 4; gi++) {
       var gy = top + (plotH / 4) * gi;
       grid += '<line x1="' + pad + '" y1="' + gy + '" x2="' + (w - pad) + '" y2="' + gy + '" stroke="var(--border)" stroke-width="1"' + (gi === 4 ? '' : ' stroke-dasharray="4 4"') + ' vector-effect="non-scaling-stroke"/>';
@@ -921,7 +921,7 @@
     var area = 'M ' + x(0) + ',' + baseline + ' L ' + pts + ' L ' + x(buckets.length - 1) + ',' + baseline + ' Z';
     var errs = '';
     if (maxE > 0) {
-      var yE = /** @type {(value: number) => number} */ (function (v) { return baseline - (v / maxE) * plotH; });
+      const yE = /** @type {(value: number) => number} */ (function (v) { return baseline - (v / maxE) * plotH; });
       var ePts = buckets.map(function (b, i) { return x(i) + ',' + yE(Number(b.err) || 0).toFixed(1); }).join(' ');
       errs = '<polyline points="' + ePts + '" fill="none" stroke="var(--danger)" stroke-width="1.5" vector-effect="non-scaling-stroke"/>';
     }
@@ -1410,8 +1410,8 @@
    */
   function normalizeStats(raw) {
     var m = /** @type {Record<string, any>} */ ((raw && typeof raw === 'object') ? raw : {});
-    var arr = /** @type {(value: unknown) => Array<Record<string, any>>} */ (function (v) { return Array.isArray(v) ? v : []; });
-    var num = /** @type {(value: unknown) => number} */ (function (v) { var n = Number(v); return Number.isFinite(n) ? n : 0; });
+    const arr = /** @type {(value: unknown) => Array<Record<string, any>>} */ (function (v) { return Array.isArray(v) ? v : []; });
+    const num = /** @type {(value: unknown) => number} */ (function (v) { var n = Number(v); return Number.isFinite(n) ? n : 0; });
     var k = /** @type {Record<string, any>} */ ((m.kpis && typeof m.kpis === 'object') ? m.kpis : {});
     var kpis = /** @type {AdminKpis} */ ({});
     var kpisRec = /** @type {Record<string, any>} */ (kpis);
