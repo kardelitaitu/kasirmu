@@ -363,6 +363,7 @@
     },
     {
       "id": "website-csp-dist-live",
+      "budget_note": "net-new: no existing gate grades the built dist CSP mode against its marker; website-budget-selftest covers budgets and the CSP hash self-tests never read dist/, so a stale or report-only policy could ship ungraded (owed since 2026-12-25, recorded in gate-budget-baseline.json)",
       "label": "CSP dist mode matches marker (live, post-build)",
       "status": "required",
       "ci": {
@@ -1437,6 +1438,7 @@
     },
     {
       "id": "audit",
+      "budget_note": "net-new: no existing gate runs dependency vulnerability scanning; the retired audit row named a dead ci.yml job, and the Wave 2 blocking legs (cargo-deny, npm audit, govulncheck, Trivy) are the first live supply-chain enforcement (owed since 2026-12-26, recorded in gate-budget-baseline.json)",
       "label": "Dependency audit (cargo-deny + npm audit + govulncheck + Trivy, blocking legs)",
       "status": "required",
       "runners": {
@@ -3395,7 +3397,22 @@
         }
       ],
       "budget_note": "net-new: the pre-push Tier 1 website astro check task ran with no roster row; website-admin-types covers public/admin JS outside astro check and no existing gate names the astro type check"
+    }    ,
+    {
+      "id": "opener-scope",
+      "label": "Opener scope (capability grants name their URL destinations)",
+      "status": "required",
+      "runners": {
+        "check.sh": [
+          "opener scope",
+          "opener scope self-test"
+        ]
+      },
+      "self_test": "node scripts/checks/check-opener-scope.mjs --self-test",
+      "budget_note": "net-new: no existing gate grades Tauri opener capability scope; both shells granted opener:allow-open-url as a bare string, leaving the plugin as the only barrier between renderer JS and the OS URL handler, and the check.sh steps ran unrowed (invisible to gate-iterating checkers) until this row",
+      "_note": "Rowed 2026-12-26 (Wave 7 gate repairs): the checker and its check.sh steps already existed and pass (12 destinations covered); no ci block -- no workflow runs it yet, so required here means check.sh-blocking, and naming a CI job would be a false claim. CI wiring is the follow-up that earns the ci block."
     }
+
   ],
   "classified_check_sh_steps": {
     "npm ci": "install, not a gate -- the ui dependency install (node_modules conditional); manifest note 2026-09-29",
