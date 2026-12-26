@@ -78,6 +78,28 @@ fn csv_row_quotes_embedded_quotes_and_commas() {
 }
 
 #[test]
+fn csv_row_neutralises_formula_cells_after_leading_whitespace_or_control() {
+    // Spreadsheets trim leading whitespace/control characters before
+    // deciding a cell is a formula, so the neutralising quote must go at
+    // the very start of the cell, before that padding.
+    let row = csv_row(&[
+        "=2+5",
+        " =2+5",
+        "\t@SUM(A1)",
+        "\u{1}+2",
+        "-2",
+        "|calc",
+        "%calc",
+        " plain",
+        "",
+    ]);
+    assert_eq!(
+        row,
+        "\"'=2+5\",\"' =2+5\",\"'\t@SUM(A1)\",\"'\u{1}+2\",\"'-2\",\"'|calc\",\"'%calc\",\" plain\",\"\""
+    );
+}
+
+#[test]
 fn csv_row_empty_and_nullable_fields() {
     let row = csv_row(&["id-1", "", "user-1"]);
     assert_eq!(row, "\"id-1\",\"\",\"user-1\"");

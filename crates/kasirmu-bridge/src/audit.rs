@@ -415,11 +415,39 @@ pub struct AuditExportDto {
     pub requested_by: String,
 }
 
+/// Whether a spreadsheet would evaluate this cell as a formula.
+///
+/// Spreadsheets trim leading whitespace/control characters before the
+/// formula check, so ` =2+5` and a TAB-prefixed `@SUM(A1)` evaluate
+/// exactly like `=2+5` — the trigger scan skips that padding. A cell
+/// whose first character is itself a control character is also
+/// neutralised (the long-standing TAB/CR rule the CLI/export writers
+/// apply), so every Rust CSV surface agrees about a cell.
+fn csv_cell_is_formula(field: &str) -> bool {
+    if field.chars().next().is_some_and(char::is_control) {
+        return true;
+    }
+    matches!(
+        field
+            .trim_start_matches(|c: char| c.is_whitespace() || c.is_control())
+            .chars()
+            .next(),
+        Some('=' | '+' | '-' | '@' | '|' | '%')
+    )
+}
+
 /// Build an RFC-4180 CSV row from the given fields (quotes embedded quotes).
+///
+/// Formula cells (see [`csv_cell_is_formula`]) get a leading `'` inside
+/// the quotes, before any padding, so the spreadsheet treats the cell
+/// as text instead of evaluating attacker-controlled audit details.
 pub fn csv_row(fields: &[&str]) -> String {
     let escaped: Vec<String> = fields
         .iter()
-        .map(|f| format!("\"{}\"", f.replace('\"', "\"\"")))
+        .map(|f| {
+            let prefix = if csv_cell_is_formula(f) { "'" } else { "" };
+            format!("\"{prefix}{}\"", f.replace('"', "\"\""))
+        })
         .collect();
     escaped.join(",")
 }

@@ -187,6 +187,13 @@ fn csv_cell_neutralises_formula_leading_cells() {
     assert_eq!(csv_cell("\tfoo"), "'\tfoo");
     assert_eq!(csv_cell("plain"), "plain");
     assert_eq!(csv_cell(""), "");
+    // Leading whitespace/control padding is trimmed by spreadsheets before
+    // the formula check, so it must not smuggle a trigger past the prefix.
+    assert_eq!(csv_cell(" =2+5"), "' =2+5");
+    assert_eq!(csv_cell("\t=2+5"), "'\t=2+5");
+    assert_eq!(csv_cell("|calc"), "'|calc");
+    assert_eq!(csv_cell("%calc"), "'%calc");
+    assert_eq!(csv_cell(" plain"), " plain");
 }
 
 #[test]

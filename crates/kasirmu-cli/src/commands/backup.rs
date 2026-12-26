@@ -310,10 +310,23 @@ fn write_report_rows<T: CsvReportRow>(
 /// beginning with `=`, `+`, `-`, `@`, TAB or CR gets a leading `'` so the
 /// spreadsheet treats it as text. `-` covers negative numeric-looking text as
 /// well, deliberately, so the CLI and the UI cannot disagree about a cell.
+///
+/// Spreadsheets also trim leading whitespace/control characters before
+/// the formula check, so the trigger scan skips that padding (` =2+5`
+/// evaluates like `=2+5`) and `|`/`%` triggers are covered too — the
+/// same rule the bridge audit export and the export bundle apply.
 pub(crate) fn neutralize_csv_cell(s: &str) -> String {
-    match s.chars().next() {
-        Some('=' | '+' | '-' | '@' | '\t' | '\r') => format!("'{s}"),
-        _ => s.to_owned(),
+    let formula = s.chars().next().is_some_and(char::is_control)
+        || matches!(
+            s.trim_start_matches(|c: char| c.is_whitespace() || c.is_control())
+                .chars()
+                .next(),
+            Some('=' | '+' | '-' | '@' | '|' | '%')
+        );
+    if formula {
+        format!("'{s}")
+    } else {
+        s.to_owned()
     }
 }
 
