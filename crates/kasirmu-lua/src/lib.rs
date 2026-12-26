@@ -28,18 +28,27 @@ next: none — crate stable | perf: N/A
 //!   another plugin's standard library. `getmetatable`/`setmetatable`
 //!   stay available for plugin-local tables; the string metatable
 //!   and each plugin env's metatable are protected.
-//! - **Instruction limit**: scripts are aborted after 100 000 Lua
-//!   instructions to prevent infinite loops.
+//! - **Instruction limit**: each invocation (script load or hook call)
+//!   is aborted after 100 000 Lua instructions, counted per invocation
+//!   so a `pcall`-wrapped retry loop cannot reset the budget by catching
+//!   the abort error.
+//! - **Wall-clock deadline**: each hook invocation also has a time
+//!   budget (loads get a larger one). On breach the VM is poisoned —
+//!   every further instruction errors — so the abort unwinds through
+//!   any nesting of `pcall` instead of being caught and retried. A
+//!   single long-running C call (e.g. a huge `string.gsub`) cannot be
+//!   interrupted mid-call; the deadline fires on the next instruction
+//!   after it returns.
 //! - **Memory limit**: Lua VM is capped at 10 MB to prevent memory
 //!   exhaustion from malicious tables or string concatenation.
 //!
 //! # Hooks
 //!
-//! | Lua function | Signature | Called when |
-//! |---|---|---|
-//! | `apply_discount` | `(lines_json) → {percent, label} \| nil` | Before sale creation |
-//! | `calc_line_tax` | `(sku, qty, unit_price_minor, currency) → {rate_bps, is_inclusive} \| nil` | During tax computation |
-//! | `validate_order` | `(lines_json, total_minor, currency) → string[]` | Before completion |
+//! | Lua function | Permission | Signature | Called when |
+//! |---|---|---|---|
+//! | `apply_discount` | `cart:write` | `(lines_json) → {percent, label} \| nil` | Before sale creation |
+//! | `calc_line_tax` | `tax:write` | `(sku, qty, unit_price_minor, currency) → {rate_bps, is_inclusive} \| nil` | During tax computation |
+//! | `validate_order` | `cart:read` | `(lines_json, total_minor, currency) → string[]` | Before completion |
 
 // RUST-06: deny at crate root — the only unsafe items are the two
 // `unsafe impl Send/Sync` for `LuaRuntime` below, each narrowly scoped
@@ -47,6 +56,8 @@ next: none — crate stable | perf: N/A
 #![deny(unsafe_code)]
 
 use std::path::Path;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 pub mod bridge;
 pub mod error;
@@ -57,6 +68,113 @@ pub use error::LuaError;
 /// Maximum number of Lua bytecode instructions before the VM is interrupted.
 /// Prevents infinite loops and runaway CPU from buggy or malicious scripts.
 const INSTRUCTION_LIMIT: u64 = 100_000;
+
+/// Instructions between deadline/counter checks in the VM hook. Small
+/// enough that a breached budget stops promptly, large enough that the
+/// Rust callback cost is negligible against the instruction cap.
+const HOOK_INTERVAL: u32 = 1_000;
+
+/// Wall-clock budget for one business-rule hook invocation. Pure Lua is
+/// already bounded by [`INSTRUCTION_LIMIT`]; this bounds C-call-heavy
+/// scripts that stay under the instruction count while burning time.
+const HOOK_BUDGET: Duration = Duration::from_millis(250);
+
+/// Wall-clock budget for one script load (top-level plugin code may do
+/// more setup work than a per-sale hook).
+const LOAD_BUDGET: Duration = Duration::from_secs(2);
+
+/// Per-invocation execution budget state shared with the VM hook.
+///
+/// `depth` makes the guard re-entrant: nested invocations (a load that
+/// triggers another load, an event callback that fires an event) share
+/// the outermost counter and the tightest deadline, and a poisoned VM
+/// stays poisoned until the outermost invocation unwinds — otherwise
+/// an inner abort could be caught and the outer script would resume
+/// with a fresh budget.
+#[derive(Default)]
+struct InvocationState {
+    depth: usize,
+    instructions: u64,
+    deadline: Option<Instant>,
+    poisoned: bool,
+}
+
+/// RAII guard bounding one Lua invocation; see
+/// [`LuaRuntime::invocation_guard`].
+pub struct InvocationGuard<'a> {
+    runtime: &'a LuaRuntime,
+}
+
+impl Drop for InvocationGuard<'_> {
+    fn drop(&mut self) {
+        let mut state = self.runtime.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.depth = state.depth.saturating_sub(1);
+        if state.depth == 0 {
+            state.instructions = 0;
+            state.deadline = None;
+            if state.poisoned {
+                state.poisoned = false;
+                drop(state); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+                // A failed reinstall leaves the poison hook (or a broken
+                // VM) in place; the next `begin_invocation` retries and
+                // fails closed before any Lua runs.
+                if let Err(e) = install_budget_hook(&self.runtime.lua, &self.runtime.state) {
+                    tracing::error!(error = %e, "failed to reinstall Lua budget hook");
+                }
+            }
+        }
+    }
+}
+
+/// Install the budget hook: every [`HOOK_INTERVAL`] instructions, count
+/// against the per-invocation cap and check the wall-clock deadline.
+/// On breach, replace the hook with one that errors on *every*
+/// instruction. That is what makes the abort uncatchable in effect:
+/// a `pcall` can catch the first error, but the very next instruction
+/// runs in the caller's scope and errors again, unwinding one `pcall`
+/// layer per instruction until the error reaches Rust. Finite nesting
+/// therefore always terminates.
+fn install_budget_hook(lua: &mlua::Lua, state: &Arc<Mutex<InvocationState>>) -> mlua::Result<()> {
+    let state = Arc::clone(state);
+    lua.set_hook(
+        mlua::HookTriggers::new().every_nth_instruction(HOOK_INTERVAL),
+        move |lua, _| {
+            let breach = {
+                let mut state = state.lock().unwrap_or_else(|e| e.into_inner());
+                state.instructions += u64::from(HOOK_INTERVAL);
+                if state.poisoned {
+                    Some("script aborted: invocation budget exceeded".to_string())
+                } else if state.instructions > INSTRUCTION_LIMIT {
+                    state.poisoned = true;
+                    Some(format!(
+                        "script aborted: instruction limit exceeded ({INSTRUCTION_LIMIT})"
+                    ))
+                } else if state.deadline.is_some_and(|d| Instant::now() >= d) {
+                    state.poisoned = true;
+                    Some("script aborted: invocation deadline exceeded".to_string())
+                } else {
+                    None
+                }
+            };
+            match breach {
+                None => Ok(mlua::VmState::Continue),
+                Some(message) => {
+                    let poison_message = message.clone();
+                    // If the poison hook cannot be installed the counting
+                    // hook remains and `poisoned` makes it error again at
+                    // the next interval, so the abort stays bounded.
+                    if let Err(e) = lua.set_hook(
+                        mlua::HookTriggers::new().every_nth_instruction(1),
+                        move |_, _| Err(mlua::Error::RuntimeError(poison_message.clone())),
+                    ) {
+                        tracing::error!(error = %e, "failed to install Lua poison hook");
+                    }
+                    Err(mlua::Error::RuntimeError(message))
+                }
+            }
+        },
+    )
+}
 
 /// Maximum memory (in bytes) the Lua VM can allocate before being interrupted.
 /// 10 MB — enough for typical discount/tax/validation scripts.
@@ -113,6 +231,9 @@ pub struct TaxOverride {
 /// optional — if no script defines them, the hooks return `Ok(None)`.
 pub struct LuaRuntime {
     lua: mlua::Lua,
+    state: Arc<Mutex<InvocationState>>,
+    hook_budget: Duration,
+    load_budget: Duration,
 }
 
 // LUA-A/LUA-B: this type deliberately implements NEITHER `Send` nor `Sync`
@@ -258,18 +379,64 @@ impl LuaRuntime {
             .map_err(|e| LuaError::Init(e.to_string()))?;
         }
 
-        // Instruction limit hook: interrupts scripts after INSTRUCTION_LIMIT operations
-        lua.set_hook(
-            mlua::HookTriggers::new().every_nth_instruction(INSTRUCTION_LIMIT as u32),
-            |_, _| {
-                Err(mlua::Error::RuntimeError(
-                    "script aborted: instruction limit exceeded (100K)".into(),
-                ))
-            },
-        )
-        .map_err(|e| LuaError::Init(e.to_string()))?;
+        let state = Arc::new(Mutex::new(InvocationState::default()));
+        install_budget_hook(&lua, &state).map_err(|e| LuaError::Init(e.to_string()))?;
 
-        Ok(Self { lua })
+        Ok(Self {
+            lua,
+            state,
+            hook_budget: HOOK_BUDGET,
+            load_budget: LOAD_BUDGET,
+        })
+    }
+
+    /// Bound one Lua invocation by the hook budget. Every entry point
+    /// that calls into Lua (hook doors below, and the plugin manager's
+    /// event dispatch) holds this guard for the duration of the call;
+    /// see `InvocationState` for the nesting semantics.
+    pub fn invocation_guard(&self) -> InvocationGuard<'_> {
+        self.begin_invocation(self.hook_budget)
+    }
+
+    fn load_guard(&self) -> InvocationGuard<'_> {
+        self.begin_invocation(self.load_budget)
+    }
+
+    fn begin_invocation(&self, budget: Duration) -> InvocationGuard<'_> {
+        let deadline = Instant::now() + budget;
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if state.depth == 0 {
+            state.instructions = 0;
+            state.poisoned = false;
+            state.deadline = Some(deadline);
+            drop(state); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+            // INVARIANT: install failure panics (fail closed) rather than
+            // running Lua without the budget hook — that is the one outcome
+            // this guard exists to prevent, and install failure is a VM-init
+            // programming error (init propagates it as such). A previous
+            // invocation may have left the poison hook installed if its
+            // guard was forgotten; always start from the counting hook.
+            install_budget_hook(&self.lua, &self.state)
+                .expect("failed to install Lua invocation budget hook");
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            state.depth = 1;
+        } else {
+            state.deadline = Some(match state.deadline {
+                Some(existing) => existing.min(deadline),
+                None => deadline,
+            });
+            state.depth += 1;
+        }
+        InvocationGuard { runtime: self }
+    }
+
+    /// Test seam: a runtime whose hook budget is `budget`, so deadline
+    /// behaviour is testable without waiting out the production budget.
+    #[cfg(test)]
+    pub(crate) fn with_hook_budget(budget: Duration) -> Result<Self, LuaError> {
+        let mut runtime = Self::new()?;
+        runtime.hook_budget = budget;
+        Ok(runtime)
     }
 
     /// Load a Lua script from a file path.
@@ -292,6 +459,7 @@ impl LuaRuntime {
     /// external registration made during the failed load is NOT
     /// rolled back.
     pub fn load_str(&self, code: &str) -> Result<(), LuaError> {
+        let _guard = self.load_guard();
         let globals = self.lua.globals();
         let sandbox_code = wrap_sandbox(code);
         run_atomic(&globals, || {
@@ -333,6 +501,7 @@ impl LuaRuntime {
     ///
     /// [`load_str`]: LuaRuntime::load_str
     pub fn load_str_in_env(&self, code: &str, env: &mlua::Table) -> Result<(), LuaError> {
+        let _guard = self.load_guard();
         env.set("_G", env.clone())
             .map_err(|e| LuaError::Script(e.to_string()))?;
         if let Some(env_mt) = env.metatable() {
@@ -413,6 +582,7 @@ impl LuaRuntime {
         &self,
         lines: &[CartLineData],
     ) -> Result<Option<DiscountResult>, LuaError> {
+        let _guard = self.invocation_guard();
         let hook: mlua::Function = {
             let globals = self.lua.globals();
             match globals.get("apply_discount") {
@@ -431,12 +601,15 @@ impl LuaRuntime {
     ///
     /// Used by the plugin manager to invoke each plugin's legacy hook within
     /// its own isolated environment rather than the shared globals (PLG-04).
+    /// Lookup is raw: a chained get follows the index chain to globals, so a
+    /// global legacy hook would fire for every plugin lacking its own.
     pub fn apply_discount_in_env(
         &self,
         env: &mlua::Table,
         lines: &[CartLineData],
     ) -> Result<Option<DiscountResult>, LuaError> {
-        let hook: mlua::Function = match env.get("apply_discount") {
+        let _guard = self.invocation_guard();
+        let hook: mlua::Function = match env.raw_get("apply_discount") {
             Ok(f) => f,
             Err(_) => return Ok(None),
         };
@@ -455,6 +628,7 @@ impl LuaRuntime {
         unit_price_minor: i64,
         currency: &str,
     ) -> Result<Option<TaxOverride>, LuaError> {
+        let _guard = self.invocation_guard();
         let hook: mlua::Function = {
             let globals = self.lua.globals();
             match globals.get("calc_line_tax") {
@@ -483,7 +657,8 @@ impl LuaRuntime {
         unit_price_minor: i64,
         currency: &str,
     ) -> Result<Option<TaxOverride>, LuaError> {
-        let hook: mlua::Function = match env.get("calc_line_tax") {
+        let _guard = self.invocation_guard();
+        let hook: mlua::Function = match env.raw_get("calc_line_tax") {
             Ok(f) => f,
             Err(_) => return Ok(None),
         };
@@ -504,6 +679,7 @@ impl LuaRuntime {
         total_minor: i64,
         currency: &str,
     ) -> Result<Vec<String>, LuaError> {
+        let _guard = self.invocation_guard();
         let hook = match validation_hook(self.lua.globals().get("validate_order"))? {
             Some(f) => f,
             None => return Ok(Vec::new()),
@@ -525,7 +701,8 @@ impl LuaRuntime {
         total_minor: i64,
         currency: &str,
     ) -> Result<Vec<String>, LuaError> {
-        let hook = match validation_hook(env.get("validate_order"))? {
+        let _guard = self.invocation_guard();
+        let hook = match validation_hook(env.raw_get("validate_order"))? {
             Some(f) => f,
             None => return Ok(Vec::new()),
         };
@@ -584,9 +761,23 @@ fn parse_validation_errors(val: mlua::Value) -> Result<Vec<String>, LuaError> {
         mlua::Value::Table(tbl) => {
             let mut errors = Vec::new();
             for pair in tbl.pairs() {
-                let (_, val): (mlua::Value, String) =
+                // Strict: typed String read coerces 42 to "42"; a
+                // non-string entry is a plugin bug, fail closed.
+                let (_, val): (mlua::Value, mlua::Value) =
                     pair.map_err(|e| LuaError::Script(e.to_string()))?;
-                errors.push(val);
+                match val {
+                    mlua::Value::String(s) => errors.push(
+                        s.to_str()
+                            .map_err(|e| LuaError::Script(e.to_string()))?
+                            .to_string(),
+                    ),
+                    other => {
+                        return Err(LuaError::Script(format!(
+                            "validate_order entries must be strings, got {}",
+                            other.type_name()
+                        )));
+                    }
+                }
             }
             Ok(errors)
         }

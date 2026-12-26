@@ -829,6 +829,34 @@ fn delete_product_archives_its_stock_movements_and_leaves_no_orphan_ledger_rows(
 }
 
 #[test]
+fn delete_product_versioned_returns_deleted_version_plus_one() {
+    // The sync producer must emit deleted-version + 1: at the row's own
+    // version a remote update ties and wins, resurrecting the product.
+    let conn = fresh();
+    let s = store(&conn);
+    let product = s
+        .create_product("VER-SKU", "Versioned", price(1000), None, None, 0, None)
+        .unwrap();
+    assert_eq!(product.version, 1);
+    let updated = s
+        .update_product(
+            "VER-SKU",
+            "Versioned 2",
+            price(1100),
+            None,
+            None,
+            None,
+            Some(1),
+        )
+        .unwrap();
+    assert_eq!(updated.version, 2);
+
+    let delete_version = s.delete_product_versioned("VER-SKU").unwrap();
+    assert_eq!(delete_version, 3, "deleted row was version 2");
+    assert!(s.get_product("VER-SKU").unwrap().is_none());
+}
+
+#[test]
 fn delete_product_not_found() {
     let conn = fresh();
     let err = store(&conn).delete_product("NOPE").unwrap_err();
@@ -1474,8 +1502,8 @@ fn update_product_variant_not_found() {
         barcode: None,
         sort_order: 0,
         is_active: true,
-        created_at: String::new(),
-        updated_at: String::new(),
+        created_at: String::default(),
+        updated_at: String::default(),
     };
     let err = s.update_product_variant(&v).unwrap_err();
     assert!(matches!(err, CoreError::NotFound { entity, .. } if entity == "product_variant"));
@@ -1495,8 +1523,8 @@ fn delete_product_variant_removes() {
         barcode: None,
         sort_order: 0,
         is_active: true,
-        created_at: String::new(),
-        updated_at: String::new(),
+        created_at: String::default(),
+        updated_at: String::default(),
     };
     s.create_product_variant(&v).unwrap();
     s.delete_product_variant("VAR-TO-DEL").unwrap();
@@ -3817,7 +3845,7 @@ fn delete_product_refuses_a_bundle_component_with_a_named_reason() {
         id: "bundle-gift".into(),
         bundle_sku: "B-GIFT".into(),
         name: "Gift Box".into(),
-        description: String::new(),
+        description: String::default(),
         bundle_price_minor: Some(500),
         currency: "USD".into(),
         active: true,
@@ -3874,7 +3902,7 @@ fn delete_product_refuses_a_bundle_row_and_names_it() {
         id: "bundle-gift".into(),
         bundle_sku: "B-GIFT".into(),
         name: "Gift Box".into(),
-        description: String::new(),
+        description: String::default(),
         bundle_price_minor: Some(500),
         currency: "USD".into(),
         active: true,

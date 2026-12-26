@@ -116,6 +116,7 @@ const DEFAULT_STORE: StoreSettingsDto = {
   taxId: '12-3456789',
   branch: 'Downtown',
   currency: 'IDR',
+  logo: '',
 };
 
 function renderSection(overrides: Record<string, unknown> = {}) {

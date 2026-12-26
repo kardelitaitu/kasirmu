@@ -214,6 +214,323 @@ function validateCaddyfile(src) {
   return errors;
 }
 
+// ── Admin-surface deny guard (M10) ───────────────────────────────────────────
+//
+// The public listener must not reach PocketBase's own administration routes.
+// The plan's acceptance for this item is "manual route review + healthcheck";
+// a review that nobody re-runs is not a gate, so the review's conclusions are
+// pinned here instead:
+//
+//   1. every denied path is matched by a `respond 404/403` handle, not a proxy
+//      — the audit's defect was a proxy that leaned on PocketBase's own auth;
+//   2. that handle is listed FIRST for the path, before the `/api/*` default.
+//      WHY FILE ORDER, when caddy adapts `handle` blocks in specificity order:
+//      the measured adapted config (caddy 2, `caddy adapt`) does put every
+//      /api denial ahead of /api/*, because each denial is the longer matcher.
+//      That is caddy's sort, not a property of this file, and the plan's
+//      requirement is that the FILE cannot re-expose the surface — so the
+//      guard is pinned in the file order the diff shows, not left to depend
+//      on an adaptation detail a future caddy could change;
+//   3. the client-required prefixes still reach PocketBase, so the fix cannot
+//      pass by denying the routes shipped clients actually call;
+//   4. every surviving proxy block still imports the shared header snippet,
+//      /metrics still reaches the sync service, and no `basic_auth` block was
+//      introduced (the brief forbids a shared operator credential).
+//
+// Each of those has a negative control in ADMIN_SELF_TEST_CASES below. Without
+// them this function would only ever see the good file, and "the rule holds"
+// is indistinguishable from "the rule was never implemented".
+
+// The matcher patterns the file must deny. Kept in sync with the enumeration in
+// the Caddyfile header; each names a PocketBase administration route group
+// (PocketBase 0.39.6 apis/base.go registers collections, records, auth, logs,
+// backups, crons, files, batch, realtime, settings and sql under /api).
+const DENIED_ADMIN_PATHS = [
+  '/_',                // admin SPA (outside /api)
+  '/_/*',              // admin SPA assets and client-side routes
+  '/api/collections*', // generic record API, schema import, superuser auth
+  '/api/backups*',     // the audit's example: list/create/upload/download/restore
+  '/api/settings*',    // instance settings, including stored S3/SMTP credentials
+  '/api/admins*',      // legacy (pre-0.23) superuser API
+  '/api/logs*',        // request logs
+  '/api/files*',       // record file downloads and file tokens
+  '/api/realtime*',    // realtime SSE subscriptions
+  '/api/batch*',       // superuser batch transaction API
+  '/api/sql*',         // superuser raw-SQL API
+  '/api/crons*',       // superuser cron control
+];
+
+// The PocketBase prefixes a shipped client calls through the public listener.
+// Enumerated from the callers, not the server: crates/kasirmu-license/src/
+// attestation.rs:32 and crates/kasirmu-core/src/desktop_link.rs:25-35 (desktop),
+// website/worker.ts:340-546 (website BFF + account portal), plus the licence
+// server's own admin dashboard and the two payment webhooks.
+const CLIENT_REQUIRED_PREFIXES = [
+  ['/api/v1/license', 'desktop activation/renew/status/attest/crl'],
+  ['/api/v1/web', 'account portal login/register/oauth/devices'],
+  ['/api/v1/desktop', 'device-link start/consume and email codes'],
+  ['/api/v1/pairing', 'pairing start/poll'],
+  ['/api/v1/admin', 'licence-server admin dashboard (admin-key gated)'],
+  ['/api/v1/paddle', 'Paddle subscription webhook'],
+  ['/api/v1/midtrans', 'Midtrans webhook'],
+];
+
+/**
+ * The `handle` statements of a Caddyfile, in FILE ORDER, each with its matcher
+ * pattern, source line and directive tokens. `handle {` (no matcher) is the
+ * catch-all and reports pattern ''. Built on lexCaddyfile so comments, quoted
+ * strings and nested braces (reverse_proxy's health block) are handled the same
+ * way the syntax gate handles them. Never throws.
+ */
+function handleBlocks(src) {
+  const tokens = lexCaddyfile(src);
+  const blocks = [];
+  let i = 0;
+  while (i < tokens.length) {
+    const t = tokens[i];
+    if (!t.firstOnLine || t.quoted || t.value !== 'handle') { i++; continue; }
+    const stmt = [];
+    let j = i;
+    while (j < tokens.length && !(tokens[j].value === '{' && !tokens[j].quoted)) { stmt.push(tokens[j]); j++; }
+    if (j >= tokens.length) break;
+    const body = [];
+    let depth = 1;
+    let k = j + 1;
+    while (k < tokens.length) {
+      const tk = tokens[k];
+      if (tk.value === '{' && !tk.quoted) depth++;
+      else if (tk.value === '}' && !tk.quoted) { depth--; if (depth === 0) break; }
+      body.push(tk.value);
+      k++;
+    }
+    blocks.push({ pattern: stmt.length > 1 ? stmt[1].value : '', line: t.line, body });
+    i = k + 1;
+  }
+  return blocks;
+}
+
+/** Does caddy's path matcher `pattern` cover `path`? (first-match-wins order.) */
+function matchesPath(pattern, path) {
+  if (pattern === '') return true; // `handle {` catch-all
+  if (pattern.endsWith('*')) return path.startsWith(pattern.slice(0, -1));
+  return path === pattern;
+}
+
+/** The first handle caddy would try for `path`, or undefined when none matches. */
+function firstMatch(blocks, path) {
+  return blocks.find((b) => matchesPath(b.pattern, path));
+}
+
+/** A concrete request path a deny pattern must cover, used as the probe. */
+function probePath(pattern) {
+  if (pattern.endsWith('*')) return pattern.slice(0, -1) + 'probe';
+  return pattern;
+}
+
+/** An explicit refusal: `respond 404|403` and no proxy in the same block. */
+function isDeny(block) {
+  if (block.body.includes('reverse_proxy')) return false;
+  const at = block.body.indexOf('respond');
+  return at !== -1 && (block.body[at + 1] === '404' || block.body[at + 1] === '403');
+}
+
+/** A proxy block: names an upstream and imports the shared header snippet. */
+function proxiesTo(block, upstream) {
+  return block.body.includes('reverse_proxy') && block.body.includes(upstream);
+}
+
+/**
+ * Grade one Caddyfile against the deny guard. Returns human-readable problems
+ * (empty = the public listener refuses every admin route and still serves the
+ * client prefixes). Never throws.
+ */
+function deniedPathProblem(blocks, pattern) {
+  const probe = probePath(pattern);
+  const first = firstMatch(blocks, probe);
+  if (!first) return pattern + ' is not denied: no handle matches ' + probe + ' at all';
+  if (isDeny(first)) return null;
+  // A refusing handle may exist but sit after the proxy in the file. Name the
+  // two lines instead of reporting a flat 'not denied' - the fix differs: one
+  // adds a handle, the other moves it. (Caddy's own adaptation happens to sort
+  // the longer /api denial ahead of /api/* today, but the plan's requirement is
+  // that the FILE order guarantees it, so a late deny is still a finding.)
+  const firstIndex = blocks.indexOf(first);
+  const later = blocks.find(
+    (b, idx) => idx > firstIndex && isDeny(b) && matchesPath(b.pattern, probe),
+  );
+  const what = first.pattern === '' ? 'the catch-all `handle {`' : '`handle ' + first.pattern + '`';
+  return later
+    ? pattern + ' is denied too late: ' + probe + ' is first matched by ' + what + ' at line ' +
+      first.line + ', and the refusing handle at line ' + later.line + ' only comes after it -' +
+      ' list the deny first so the file, not caddy\'s specificity sort, guarantees the refusal'
+    : pattern + ' is NOT denied: ' + probe + ' is first matched by ' + what +
+      ' at line ' + first.line + ', which proxies instead of refusing';
+}
+
+function clientPrefixProblems(blocks) {
+  // The client enumeration must keep working. A deny that swallowed one of
+  // these would break a shipped client while looking like a security win.
+  const problems = [];
+  for (const [prefix, why] of CLIENT_REQUIRED_PREFIXES) {
+    const block = firstMatch(blocks, prefix + '/probe');
+    if (!block || !proxiesTo(block, 'localhost:8080')) {
+      problems.push(
+        prefix + '/* no longer reaches PocketBase (needed for ' + why + ')' +
+          (block ? '; first match is `handle ' + block.pattern + '` at line ' + block.line : '; nothing matches'),
+      );
+    }
+  }
+  return problems;
+}
+
+function proxyRouteProblems(src, blocks) {
+  // Every surviving proxy route keeps the shared headers; /metrics keeps its
+  // upstream; no shared-credential basic auth was added.
+  const problems = [];
+  for (const block of blocks) {
+    if (!block.body.includes('reverse_proxy')) continue;
+    if (!block.body.includes('security_headers')) {
+      problems.push(
+        (block.pattern === '' ? 'the catch-all `handle {`' : '`handle ' + block.pattern + '`') +
+          ' at line ' + block.line + ' proxies without `import security_headers`',
+      );
+    }
+  }
+  const metrics = firstMatch(blocks, '/metrics');
+  if (!metrics || !proxiesTo(metrics, 'localhost:3099')) {
+    problems.push('/metrics no longer proxies to the sync service (localhost:3099)');
+  }
+  const catchAll = blocks.find((b) => b.pattern === '');
+  if (!catchAll || !proxiesTo(catchAll, 'localhost:3099')) {
+    problems.push('the catch-all `handle { ... }` no longer proxies to the sync service (localhost:3099)');
+  }
+  if (lexCaddyfile(src).some((t) => !t.quoted && (t.value === 'basic_auth' || t.value === 'basicauth'))) {
+    problems.push('the file declares basic_auth/basicauth - a shared operator credential is forbidden here');
+  }
+  if (!/^:80\s*\{/m.test(src)) {
+    problems.push('the public listener is no longer bound as `:80 {` - this item must not change the bind');
+  }
+  return problems;
+}
+
+function checkAdminSurface(src) {
+  const problems = [];
+  const blocks = handleBlocks(src);
+
+  // 1 + 2: denied first, denied explicitly, and before the /api/* default.
+  const defaultIndex = blocks.findIndex((b) => b.pattern === '/api/*');
+  if (defaultIndex === -1) {
+    problems.push('no `handle /api/* { ... }` block - the routing default this guard orders against is gone');
+  }
+  for (const pattern of DENIED_ADMIN_PATHS) {
+    const problem = deniedPathProblem(blocks, pattern);
+    if (problem) problems.push(problem);
+  }
+  // 3: client prefixes; 4: proxy routes, metrics, bind.
+  problems.push(...clientPrefixProblems(blocks));
+  problems.push(...proxyRouteProblems(src, blocks));
+  return problems;
+}
+
+/**
+ * A minimal Caddyfile exercising the guard. Each option carves ONE defect into
+ * an otherwise-clean file, so every negative control differs from the good
+ * fixture by exactly the property it is supposed to catch.
+ */
+function adminFixture(opts = {}) {
+  const denyBlock = (pattern) => [
+    '\thandle ' + pattern + ' {',
+    '\t\timport security_headers',
+    opts.proxyPath === pattern ? '\t\treverse_proxy localhost:8080' : '\t\trespond 404',
+    '\t}',
+  ];
+  const denies = DENIED_ADMIN_PATHS
+    .filter((pattern) => pattern !== opts.dropPath)
+    .flatMap(denyBlock);
+  const clients = CLIENT_REQUIRED_PREFIXES
+    .flatMap(([prefix]) => [
+      '\thandle ' + prefix + '/* {',
+      '\t\timport security_headers',
+      '\t\treverse_proxy localhost:8080',
+      '\t}',
+    ]);
+  const defaultBlock = [
+    '\thandle /api/* {',
+    '\t\timport security_headers',
+    '\t\treverse_proxy localhost:8080',
+    '\t}',
+  ];
+  const rest = [
+    '\thandle /metrics {',
+    '\t\timport security_headers',
+    '\t\treverse_proxy localhost:3099',
+    '\t}',
+    '\thandle {',
+    opts.bareCatchAll ? '' : '\t\timport security_headers',
+    '\t\treverse_proxy localhost:3099',
+    '\t}',
+  ].filter((line) => line !== '');
+  const blocks = opts.denyAfter
+    ? [...clients, ...defaultBlock, ...denies, ...rest]
+    : [...denies, ...clients, ...defaultBlock, ...rest];
+  // A deny that swallows a client prefix: the failure mode this guard exists
+  // to catch in reverse -- a fix that closes the admin surface by closing a
+  // route a shipped client calls.
+  if (opts.denyClient) {
+    blocks.unshift(
+      '\thandle ' + opts.denyClient + '* {',
+      '\t\timport security_headers',
+      '\t\trespond 404',
+      '\t}',
+    );
+  }
+  if (opts.basicAuth) blocks.unshift('\tbasic_auth {\n\t\tops $2a$14$notarealhash\n\t}');
+  return ':80 {\n' + blocks.join('\n') + '\n}\n';
+}
+
+const ADMIN_SELF_TEST_CASES = [
+  ['clean fixture: every admin path refused before /api/*', {}, 0],
+  ['deny blocks after the /api/* default', { denyAfter: true }, 1, 'denied too late'],
+  ['an admin path proxied instead of refused', { proxyPath: '/api/backups*' }, 1],
+  ['one admin path not denied at all', { dropPath: '/api/backups*' }, 1],
+  ['a shipped-client prefix denied', { denyClient: '/api/v1/web' }, 1],
+  ['a proxy block without the shared headers', { bareCatchAll: true }, 1],
+  ['a shared-credential basic_auth block', { basicAuth: true }, 1],
+];
+
+function adminSelfTest() {
+  const failures = [];
+  for (const [name, opts, wantMin, wantText] of ADMIN_SELF_TEST_CASES) {
+    let problems;
+    try {
+      problems = checkAdminSurface(adminFixture(opts));
+    } catch (err) {
+      failures.push('  ' + name + ': checkAdminSurface THREW (' + err.message + ') - it must never throw');
+      continue;
+    }
+    const got = problems.length;
+    const ok = wantMin === 0 ? got === 0 : got >= wantMin;
+    if (!ok) {
+      const want = wantMin === 0 ? 'no problems' : 'at least ' + wantMin + ' problem';
+      failures.push('  ' + name + ': expected ' + want + ', reported ' + got);
+    } else if (wantText && !problems.some((problem) => problem.includes(wantText))) {
+      // The count alone cannot tell a correct diagnosis from a lucky one; the
+      // late-deny case must say SO, because 'add a handle' would be the wrong fix.
+      failures.push(
+        '  ' + name + ': expected a problem naming "' + wantText + '", got: ' +
+          (problems.join(' | ') || 'none'),
+      );
+    }
+  }
+  if (failures.length === 0) {
+    console.log('ADMIN-SURFACE SELF-TEST OK (' + ADMIN_SELF_TEST_CASES.length + ' cases, no file read)');
+    return 0;
+  }
+  console.error('ADMIN-SURFACE SELF-TEST WRONG:');
+  for (const line of failures) console.error(line);
+  return 2;
+}
+
 // ── Self-test: the Caddyfile validator's failure branch ──────────────────────
 //
 // The gate's whole answer over a broken file is "errors.length === 0 ? pass : fail",
@@ -285,7 +602,9 @@ function selfTest() {
 }
 
 if (process.argv.includes('--self-test')) {
-  process.exit(selfTest());
+  const rc = selfTest();
+  if (rc !== 0) process.exit(rc);
+  process.exit(adminSelfTest());
 }
 
 // Grade the validator before grading the tree: a lexer or parser edit that made
@@ -295,6 +614,11 @@ if (process.argv.includes('--self-test')) {
   if (rc !== 0) {
     console.error('VALIDATOR WENT DEAF: not trusting the Caddyfile check below.');
     process.exit(rc);
+  }
+  const arc = adminSelfTest();
+  if (arc !== 0) {
+    console.error('ADMIN-SURFACE CHECK WENT DEAF: not trusting the deny guard below.');
+    process.exit(arc);
   }
 }
 
@@ -375,17 +699,30 @@ const missing = [...prefixes].filter((prefix) => resolvesTo(prefix) !== 'pocketb
 // in a diff that only reads the routing. Caught one such block (the device-link carve-out).
 const bare = handles.filter((h) => !h.headers).map((h) => h.pattern);
 
-if (missing.length === 0 && bare.length === 0) {
+// The public listener's admin-surface guard (M10). Graded on the same file the
+// coverage check above reads, so the two cannot disagree about which handles exist.
+const adminProblems = checkAdminSurface(caddy);
+
+if (missing.length === 0 && bare.length === 0 && adminProblems.length === 0) {
   console.log(
     'unified-routes: OK — ' + prefixes.size + ' licence-server route prefix(es), each resolving to :8080',
   );
   for (const prefix of [...prefixes].sort()) console.log('  ' + prefix + '/* -> ' + resolvesTo(prefix));
+  console.log(
+    'unified-routes: admin surface denied — ' + DENIED_ADMIN_PATHS.length +
+      ' PocketBase admin path(s) answer 404 before the /api/* default',
+  );
   process.exit(0);
 }
 
 for (const pattern of bare) {
   console.error('  - ' + pattern + ' does not `import security_headers`');
 }
+for (const problem of adminProblems) console.error('  - ' + problem);
+console.error(
+  'unified-routes: ' + adminProblems.length + ' admin-surface problem(s); the PocketBase admin routes must be',
+);
+console.error('refused with an explicit `respond 404` before the /api/* default, never proxied.');
 console.error('unified-routes: ' + missing.length + ' route prefix(es) reach the Rust service by default');
 for (const prefix of missing) console.error('  - ' + prefix + '/* is not carved out; add a matching handle block');
 console.error('A route without a carve-out answers 404 in production while its tests pass.');

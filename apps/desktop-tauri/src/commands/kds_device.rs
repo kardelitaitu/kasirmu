@@ -23,6 +23,7 @@ use crate::state::AppState;
 /// enrollment token) and its expiry timestamp. The device starts in
 /// `disconnected` status and `is_active = true`.
 #[tauri::command]
+#[specta::specta]
 pub async fn register_kds_device_scoped(
     session_token: String,
     input: RegisterKdsDeviceInput,
@@ -36,6 +37,7 @@ pub async fn register_kds_device_scoped(
 
 /// List all KDS devices for the Restaurant POS bound to the current session.
 #[tauri::command]
+#[specta::specta]
 pub async fn list_kds_devices_scoped(
     session_token: String,
     state: State<'_, AppState>,
@@ -48,6 +50,7 @@ pub async fn list_kds_devices_scoped(
 
 /// Get a single KDS device by ID.
 #[tauri::command]
+#[specta::specta]
 pub async fn get_kds_device_scoped(
     session_token: String,
     device_id: String,
@@ -64,6 +67,7 @@ pub async fn get_kds_device_scoped(
 /// The Restaurant POS calls this when a KDS device connects or
 /// disconnects. Setting `Connected` also updates `last_seen_at`.
 #[tauri::command]
+#[specta::specta]
 pub async fn update_kds_device_status_scoped(
     session_token: String,
     device_id: String,
@@ -81,6 +85,7 @@ pub async fn update_kds_device_status_scoped(
 /// Deactivated devices no longer receive routed orders. The device
 /// record is retained for audit purposes.
 #[tauri::command]
+#[specta::specta]
 pub async fn deactivate_kds_device_scoped(
     session_token: String,
     device_id: String,
@@ -98,6 +103,7 @@ pub async fn deactivate_kds_device_scoped(
 /// Uses optimistic locking: if another device already acknowledged
 /// this order, returns `false` instead of erroring.
 #[tauri::command]
+#[specta::specta]
 pub async fn ack_kds_order_scoped(
     session_token: String,
     order_id: String,

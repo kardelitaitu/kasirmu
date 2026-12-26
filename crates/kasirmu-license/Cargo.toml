@@ -11,6 +11,8 @@ description = "Licence verification and activation client for kasir.mu: RSA sign
 workspace = true
 
 [dependencies]
+# HealthState derives specta::Type for the generated IPC bindings (AuthPingResult).
+specta = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }

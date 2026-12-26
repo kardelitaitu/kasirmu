@@ -25,7 +25,16 @@ pub struct DiskSpace {
 pub const LOW_STORAGE_THRESHOLD_BYTES: u64 = 500 * 1024 * 1024;
 
 /// Returns available and total disk space for the volume containing `path`.
+///
+/// A path carrying a NUL byte is refused rather than measured: no such path
+/// can exist, so the nearest-existing-ancestor resolution below would
+/// silently answer for a different directory than the caller named, and a
+/// caller preflighting a backup destination would green-light a volume the
+/// write can never reach.
 pub fn get_disk_space(path: &Path) -> Result<DiskSpace, String> {
+    if path.as_os_str().as_encoded_bytes().contains(&0) {
+        return Err("invalid path for disk space query: contains a NUL byte".to_string());
+    }
     imp::get_disk_space(path)
 }
 

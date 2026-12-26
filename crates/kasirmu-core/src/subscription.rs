@@ -172,9 +172,85 @@ impl std::fmt::Debug for TenantSubscription {
     }
 }
 
+/// The entitlement a signature-verified licence payload actually authorises
+/// (ADR-81).
+///
+/// Built only from bytes whose RSA signature has just been checked, never from
+/// a `tenant_subscription` column: this type is the single answer to "what did
+/// the vendor sign for this tenant?". Its fields are the ones the payload
+/// carries; the row's `status` is deliberately NOT here, because ADR-81 D4
+/// keeps the server's unsigned lifecycle verdict writable.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LicenceClaims {
+    /// The tier the signed payload names (`free`, `pro`, `premium`, ...).
+    pub tier_key: String,
+    /// The expiry the signed payload names (RFC 3339; required on the wire).
+    pub expires_at: String,
+    /// Signed location allowance (`max_locations`, legacy `max_stores` fallback).
+    pub max_locations: i64,
+    /// Signed POS-register allowance.
+    pub max_pos_instances: i64,
+    /// Signed workspace-type allow-list, JSON-encoded as the column stores it.
+    pub allowed_types_json: String,
+}
+
+impl LicenceClaims {
+    /// Derive claims from a payload that has ALREADY been signature-verified.
+    fn from_payload(payload: &kasirmu_license::SignedSubscriptionPayload) -> Self {
+        Self {
+            tier_key: payload.tier_key.clone(),
+            expires_at: payload.expires_at.clone(),
+            max_locations: payload.effective_max_locations(),
+            max_pos_instances: payload.max_pos_instances,
+            allowed_types_json: serde_json::to_string(&payload.allowed_types)
+                .unwrap_or_else(|_| "[]".into()),
+        }
+    }
+
+    /// The tier these claims authorise.
+    pub fn tier(&self) -> SubscriptionTier {
+        SubscriptionTier::from_db(&self.tier_key)
+    }
+
+    /// Whether `row`'s entitlement columns state something the payload does not.
+    ///
+    /// Only the signed fields are compared; `status` is excluded on purpose
+    /// (ADR-81 D4).
+    fn disagrees_with(&self, row: &TenantSubscription) -> bool {
+        row.tier.tier_key() != self.tier_key.as_str()
+            || row.expires_at.as_deref() != Some(self.expires_at.as_str())
+            || row.max_locations != self.max_locations
+            || row.max_pos_instances != self.max_pos_instances
+            || row.allowed_types_json != self.allowed_types_json
+    }
+}
+
 impl TenantSubscription {
     /// Load the subscription for a tenant from the global database.
+    ///
+    /// The entitlement is re-derived from the row's signature-verified payload
+    /// before it is returned (ADR-81 D1): see [`Self::verified_claims`]. A row
+    /// whose columns disagree with its payload comes back AS THE PAYLOAD, and a
+    /// row whose payload does not verify comes back as the FREE tier — the
+    /// documented choice ADR-81 D2/D3 requires.
     pub fn load(conn: &rusqlite::Connection, tenant_id: &str) -> Result<Option<Self>, CoreError> {
+        Self::load_with_public_key(conn, tenant_id, None)
+    }
+
+    /// [`Self::load`] verified against an explicit public key PEM (ADR-81).
+    ///
+    /// `None` selects the embedded vendor key - the production trust anchor.
+    /// An explicit PEM exists for the same reason
+    /// `kasirmu_license::verify_crl_signature_with_pem` does: a unit or
+    /// integration test can sign with a throwaway keypair whose private half
+    /// never leaves the test. Verification still covers the STORED bytes and
+    /// the parse reads those same bytes, so an injected key cannot make a
+    /// re-serialised document verify.
+    pub fn load_with_public_key(
+        conn: &rusqlite::Connection,
+        tenant_id: &str,
+        public_key_pem: Option<&str>,
+    ) -> Result<Option<Self>, CoreError> {
         let mut stmt = conn.prepare(
             "SELECT tenant_id, tier_key, status, expires_at, max_locations,
                     max_pos_instances, allowed_types_json, signature, signed_payload,
@@ -200,7 +276,7 @@ impl TenantSubscription {
         });
 
         match result {
-            Ok(sub) => Ok(Some(sub)),
+            Ok(sub) => Ok(Some(sub.normalise_entitlement(public_key_pem))),
             Err(rusqlite::Error::QueryReturnedNoRows) => {
                 if tenant_id == "default" {
                     // Fallback for provisioned linked terminals where the row was written
@@ -229,7 +305,7 @@ impl TenantSubscription {
                         })
                     });
                     match fallback_result {
-                        Ok(sub) => Ok(Some(sub)),
+                        Ok(sub) => Ok(Some(sub.normalise_entitlement(public_key_pem))),
                         Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
                         Err(e) => Err(CoreError::from(e)),
                     }
@@ -292,6 +368,157 @@ impl TenantSubscription {
             return Ok(());
         }
         crate::license_verification::verify_license_signature(&self.signed_payload, &self.signature)
+    }
+
+    /// The entitlement a signed licence payload authorises (ADR-81).
+    ///
+    /// [`Self::verified_claims_with_key`] checks the RSA signature over the
+    /// EXACT bytes stored in `signed_payload` and then parses THOSE bytes -
+    /// never a re-serialisation of the parsed struct - so the claims returned
+    /// are the claims that were signed.
+    ///
+    /// The three outcomes are deliberately distinct:
+    ///
+    /// * `Ok(None)` - the row carries no signed claim at all: it is the seeded
+    ///   [`BOOTSTRAP_FREE_SIGNATURE`] row (every install starts here) or a
+    ///   pre-payload row. Columns are the only record such a row has, and the
+    ///   sentinel already caps it at Free ([`Self::verify_signature`]).
+    /// * `Ok(Some(claims))` - the payload verified; these claims OUTRANK the
+    ///   columns (ADR-81 D1).
+    /// * `Err(..)` - a payload is present and does NOT verify (tampered, or a
+    ///   signature issued for different bytes). Callers must fail to Free,
+    ///   never to the columns and never to a block (ADR-81 D3).
+    pub fn verified_claims(&self) -> Result<Option<LicenceClaims>, CoreError> {
+        self.verified_claims_with_key(None)
+    }
+
+    /// [`Self::verified_claims`] against an explicit public key PEM.
+    ///
+    /// See [`Self::load_with_public_key`] for why the seam exists.
+    pub fn verified_claims_with_key(
+        &self,
+        public_key_pem: Option<&str>,
+    ) -> Result<Option<LicenceClaims>, CoreError> {
+        // The schema sentinel is not a signature: it means "no licence has been
+        // activated here". It authorises no claims, and the row it names is the
+        // one shape that legitimately has no payload to read (D6).
+        if self.signature == BOOTSTRAP_FREE_SIGNATURE {
+            return Ok(None);
+        }
+        // Pre-payload rows (and rows written by a tool that kept only columns)
+        // carry nothing to verify; there is no signed claim to disagree with.
+        if self.signed_payload.trim().is_empty() {
+            return Ok(None);
+        }
+
+        match public_key_pem {
+            Some(pem) => crate::license_verification::verify_license_signature_with_pem(
+                &self.signed_payload,
+                &self.signature,
+                pem,
+            )?,
+            None => crate::license_verification::verify_license_signature(
+                &self.signed_payload,
+                &self.signature,
+            )?,
+        }
+
+        // Same bytes that were just verified: parsing the stored string, not a
+        // re-serialised struct (ADR-81 section 2: canonicalisation is the contract).
+        let payload: kasirmu_license::SignedSubscriptionPayload =
+            serde_json::from_str(&self.signed_payload).map_err(|e| {
+                CoreError::InvalidSubscriptionSignature(format!(
+                    "verified payload is not a subscription payload: {e}"
+                ))
+            })?;
+
+        Ok(Some(LicenceClaims::from_payload(&payload)))
+    }
+
+    /// Re-derive this row's entitlement from its signed payload (ADR-81 D1/D2).
+    ///
+    /// Payload wins, columns are reported, free is the floor:
+    ///
+    /// * verified claims -> those claims are applied over the columns; a
+    ///   disagreement is logged as a security-relevant event (D2) and the row
+    ///   still loads, because refusing to load buys no safety and costs the
+    ///   revalidation path its row;
+    /// * unverifiable payload -> FREE (D3), with tier/quota flattened and the
+    ///   signature and payload left in place so the row stays visibly
+    ///   unverifiable rather than looking freshly activated;
+    /// * no signed claim at all -> untouched (sentinel / legacy shape).
+    ///
+    /// This runs on a READ path, so it never writes: recording "why" is the
+    /// caller's job (the entitlement loader already surfaces
+    /// `Entitlements::loaded == false` and the POS reports free). Writing an
+    /// audit row here would recurse, because `record_security_event` builds
+    /// entitlements, which load.
+    fn normalise_entitlement(self, public_key_pem: Option<&str>) -> Self {
+        match self.verified_claims_with_key(public_key_pem) {
+            Ok(None) => self,
+            Ok(Some(claims)) => {
+                if claims.disagrees_with(&self) {
+                    tracing::warn!(
+                        tenant_id = %self.tenant_id,
+                        signed_tier = %claims.tier_key,
+                        column_tier = %self.tier.tier_key(),
+                        "licence columns disagree with the verified payload; payload wins (ADR-81 D2)"
+                    );
+                }
+                self.apply_claims(&claims)
+            }
+            Err(err) => {
+                tracing::warn!(
+                    tenant_id = %self.tenant_id,
+                    error = %err,
+                    "licence payload failed verification; entitlement is FREE (ADR-81 D3)"
+                );
+                self.degrade_to_free()
+            }
+        }
+    }
+
+    /// Overwrite the signed fields from verified claims.
+    ///
+    /// `status` is left alone: ADR-81 D4 keeps the server's unsigned lifecycle
+    /// verdict writable, and it can only ever narrow the entitlement there
+    /// (`effective_tier` downgrades canceled/revoked/paused/expired to Free).
+    fn apply_claims(mut self, claims: &LicenceClaims) -> Self {
+        self.tier = claims.tier();
+        self.expires_at = Some(claims.expires_at.clone());
+        self.max_locations = claims.max_locations;
+        self.max_pos_instances = claims.max_pos_instances;
+        self.allowed_types_json
+            .clone_from(&claims.allowed_types_json);
+        self
+    }
+
+    /// Fail to FREE (ADR-81 D3), keeping the signature and payload so the row
+    /// stays visibly unverifiable.
+    fn degrade_to_free(mut self) -> Self {
+        self.tier = SubscriptionTier::Free;
+        self.max_locations = 1;
+        self.max_pos_instances = 1;
+        self.allowed_types_json = "[]".into();
+        self
+    }
+
+    /// The subscription POS write-gating should enforce against (ADR-81 D3).
+    ///
+    /// A MISSING row and an UNVERIFIABLE one both resolve to the free
+    /// entitlement: an unverifiable licence is not a revoked one, and ADR-81
+    /// forbids turning either into a hard block on selling. A row whose
+    /// signature verifies is returned UNCHANGED, so a signed revocation, pause
+    /// or out-of-grace expiry keeps the read-only bite it has today.
+    ///
+    /// A database read error never reaches this function - callers propagate it
+    /// from [`Self::load`] - so a transient read fault cannot become an
+    /// entitlement grant (ADR-81 D3).
+    pub fn pos_entitlement_or_free(sub: Option<Self>) -> Self {
+        match sub {
+            Some(row) if row.verify_signature().is_ok() => row,
+            _ => Self::bootstrap_free(),
+        }
     }
 
     /// Verify the subscription signature and ensure neither tenant nor device is revoked in the CRL.
@@ -517,9 +744,9 @@ impl TenantSubscription {
             max_pos_instances: 1,
             allowed_types_json: "[]".into(),
             signature: BOOTSTRAP_FREE_SIGNATURE.into(),
-            signed_payload: String::new(),
-            api_key: String::new(),
-            updated_at: String::new(),
+            signed_payload: String::default(),
+            api_key: String::default(),
+            updated_at: String::default(),
         }
     }
 

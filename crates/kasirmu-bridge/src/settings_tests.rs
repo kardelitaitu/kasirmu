@@ -311,7 +311,7 @@ fn store_settings_dto_debug() {
         tax_id: "T1".into(),
         currency: "IDR".into(),
         branch: "Main".into(),
-        logo: String::new(),
+        logo: String::default(),
         thousands_separator: None,
     };
     let d = format!("{dto:?}");
@@ -968,7 +968,7 @@ fn string_literals(source: &str) -> Vec<String> {
         }
         if c == '"' {
             i += 1;
-            let mut lit = String::new();
+            let mut lit = String::default();
             while i < chars.len() && chars[i] != '"' {
                 if chars[i] == '\\' && i + 1 < chars.len() {
                     lit.push(chars[i + 1]);
@@ -1775,7 +1775,7 @@ fn batch_funnel_runs_inside_the_commands_own_outer_transaction() {
                 .map(|()| written)
                 .map_err(|e| format!("commit failed: {e}")),
             Err(e) => {
-                drop(tx);
+                drop(tx); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
                 Err(format!("{e:?}"))
             }
         }
@@ -1819,7 +1819,7 @@ fn batch_refusal_inside_the_commands_own_transaction_writes_nothing() {
         );
         // The command propagates the error, so the outer tx is dropped
         // uncommitted — that drop IS the rollback the UI relies on.
-        drop(tx);
+        drop(tx); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
         r
     };
     let err = outcome.expect_err("a manager-owned key must abort the batch");
@@ -1876,9 +1876,15 @@ fn license_writer_literals_are_swept_from_license_rs_not_from_a_transcription() 
         .into_iter()
         .filter(|lit| looks_like_a_settings_key(lit))
         .collect();
+    // Three, not five: M3c routed the four license-lane api_key reads through
+    // one helper that names `keys::LICENSE_API_KEY` instead of retyping the
+    // spelling, which is the direction this pin's rule asks for. The remaining
+    // literals (tenant_id, payload, signature) still prove the include_str path
+    // is live, and the reverse assertion above still requires every declared
+    // LICENSE_* constant to be named by the producer.
     assert!(
-        swept.len() >= 5,
-        "expected the license writer to name at least five key literals, swept {swept:?}"
+        swept.len() >= 3,
+        "expected the license writer to name at least three key literals, swept {swept:?}"
     );
 }
 
@@ -1915,7 +1921,7 @@ fn code_lines(source: &str) -> Vec<String> {
     let mut in_block = false;
     for line in source.lines() {
         let chars: Vec<char> = line.chars().collect();
-        let mut code = String::new();
+        let mut code = String::default();
         let mut i = 0usize;
         let mut in_str = false;
         while i < chars.len() {
@@ -2050,8 +2056,21 @@ fn both_shell_lanes_take_the_credential_refusal_from_its_one_producer() {
     ] {
         let literals = string_literals(source);
         let read_n = literals.len();
+        // The tablet shell file is pure bridge shims since the 2026-12-26
+        // delegation of its last native doors, so it carries only four
+        // string literals; its identity is proved by the delegation
+        // marker instead of a literal count it can no longer meet.
+        let floor = if label.starts_with("apps/mobile-tauri") {
+            assert!(
+                source.contains("kasirmu_bridge::settings::"),
+                "the sweep read {label} but it delegates nowhere: the include_str path moved"
+            );
+            1
+        } else {
+            5
+        };
         assert!(
-            read_n >= 5,
+            read_n >= floor,
             "the sweep read only {read_n} string literal(s) out of {label}: the include_str \
              path moved, so this leg finds nothing rather than finding agreement"
         );
@@ -2081,8 +2100,9 @@ fn both_shell_lanes_take_the_credential_refusal_from_its_one_producer() {
 
     // (C) Each lane asks the producer and wraps the answer in its own Invalid.
     // The expected counts are what the two files contain: the bridge asks at both
-    // of its doors (now in `settings/core.rs` after the 2026-09-27 split), the
-    // tablet at its one door.
+    // of its doors (now in `settings/core.rs` after the 2026-09-27 split); the
+    // tablet asks at ZERO doors since its settings bodies were deleted in
+    // favour of this funnel — a tablet-side ask reappearing is a second lane.
     for (label, source, wrap, asks) in [
         (
             "crates/kasirmu-bridge/src/settings.rs + settings/core.rs",
@@ -2094,7 +2114,7 @@ fn both_shell_lanes_take_the_credential_refusal_from_its_one_producer() {
             "apps/mobile-tauri/src/commands/settings.rs",
             TABLET_SETTINGS_RS,
             "AppError::Invalid(refusal)",
-            1usize,
+            0usize,
         ),
     ] {
         let lines = code_lines(source);
@@ -2329,7 +2349,7 @@ async fn scoped_settings_writer_denies_a_settings_edit_holder_out_of_scope() {
             show_currency: true,
             decimal_separator: "dot".into(),
             show_tax: true,
-            footer: String::new(),
+            footer: String::default(),
             paper_width: "standard".into(),
             show_table_number: false,
             margin_top: 0,
@@ -2846,7 +2866,7 @@ async fn settle_credit_refuses_a_sale_tracked_by_an_open_receivable() {
 /// AR-SETTLE-AFTER-WRITEOFF-01: `settle_credit_in_tx` refuses a sale tracked by an
 /// OPEN receivable (CREDIT-SETTLE-BYPASSES-RECEIVABLES-01) but not one the book has
 /// already WRITTEN OFF. Forgiving the debt drops it from the AR ageing
-/// (`db/receivables.rs:260` counts open/partial only) while the credit tender is
+/// (`db/receivables.rs:361` counts open/partial only) while the credit tender is
 /// still unsettled — so settling it afterwards frees ceiling headroom that the
 /// uncollected credit sale legitimately consumed. A forgiven debt must not restore
 /// the limit.
@@ -2990,4 +3010,717 @@ fn single_write_refuses_garbage_and_returns_canonical_typed_value() {
     run_set_setting(&conn, "store.name", "Planted", "")
         .expect_err("an empty terminal_id must refuse");
     assert_eq!(Settings::get(&conn, "store.name").unwrap(), None);
+}
+
+// ── Slice 16: the async settings doors themselves ───────────────────
+//
+// The suites above pin the `run_*` funnels and the DTOs, but almost none
+// of the async command bodies in `settings.rs` were ever driven: every
+// scoped reader, `gateway_status`, `get_deployment_info`, the scoped
+// receipt/store/credit/hardware writers, both preference doors and both
+// generic scoped writers had no caller in this file. That left the gate
+// on each door (which permission, checked at all), the store resolution
+// and the refusal-leaves-nothing-written property unproven at the door
+// a shell actually calls. These tests drive the doors over `TestBridge`:
+// `token_granting` seeds a role carrying exactly one permission, so a
+// read-only token is refused by an edit door and an edit-only token by
+// a read door — neither grant implies the other.
+
+fn s16_receipt_dto(footer: &str) -> ReceiptSettingsDto {
+    ReceiptSettingsDto {
+        show_currency: true,
+        decimal_separator: "comma".into(),
+        show_tax: false,
+        footer: footer.into(),
+        paper_width: "narrow".into(),
+        show_table_number: true,
+        margin_top: 4,
+        margin_bottom: 3,
+        margin_left: 2,
+        margin_right: 1,
+        tax_rounding_mode: Some("truncate".into()),
+    }
+}
+
+fn s16_store_dto(name: &str, currency: &str) -> StoreSettingsDto {
+    StoreSettingsDto {
+        name: name.into(),
+        address: "Jl. Dua 2".into(),
+        tax_id: "TAX-16".into(),
+        currency: currency.into(),
+        branch: "S16".into(),
+        logo: String::default(),
+        thousands_separator: None,
+    }
+}
+
+fn s16_hw_dto(device_path: &str) -> HardwareSettingsDto {
+    HardwareSettingsDto {
+        printer_connection: "usb".into(),
+        printer_device_path: device_path.into(),
+        printer_paper_size: "80mm".into(),
+        scanner_device_id: "scan-s16".into(),
+        scanner_input_mode: "keyboard".into(),
+        scale_connection: "none".into(),
+        scale_device_path: String::default(),
+        scale_baud_rate: 9600,
+        scale_zero_on_boot: false,
+        kitchen_printer_connection: "disabled".into(),
+        kitchen_printer_device_path: String::default(),
+        schema_version: 1,
+        sound_volume: 55,
+        dark_mode: true,
+        scale_auto_zero: true,
+    }
+}
+
+/// Every scoped door refuses an unknown token as `InvalidSession`
+/// before any gate or store work — readers, writers, preferences
+/// (session-only by design) and deployment info alike.
+#[tokio::test]
+async fn s16_every_scoped_door_refuses_an_unknown_token() {
+    let (base, _scratch) = hw_base_dir();
+    let tb = TestBridge::new();
+    let ctx = tb.ctx();
+    let bad = "no-such-token";
+
+    macro_rules! refused {
+        ($door:expr) => {
+            assert!(
+                matches!($door.await, Err(BridgeError::InvalidSession)),
+                "an unknown token must be InvalidSession at every scoped door"
+            );
+        };
+    }
+    refused!(get_receipt_settings_scoped(&ctx, bad));
+    refused!(get_store_settings_scoped(&ctx, bad));
+    refused!(get_credit_settings_scoped(&ctx, bad));
+    refused!(list_credit_sales_scoped(&ctx, bad));
+    refused!(get_hardware_settings_scoped(&ctx, bad, &base));
+    refused!(get_user_preferences_scoped(&ctx, bad));
+    refused!(get_setting_scoped(&ctx, "store.name", bad));
+    refused!(get_deployment_info(&ctx, bad));
+    refused!(set_receipt_settings_scoped(&ctx, bad, s16_receipt_dto("x")));
+    refused!(set_store_settings_scoped(
+        &ctx,
+        bad,
+        s16_store_dto("x", "IDR")
+    ));
+    refused!(set_credit_settings_scoped(
+        &ctx,
+        bad,
+        CreditSettingsDto {
+            enabled: true,
+            reminder_interval_hours: 24,
+            max_limit_minor: 1,
+        }
+    ));
+    refused!(settle_credit_scoped(&ctx, bad, "s-1"));
+    refused!(set_hardware_settings_scoped(
+        &ctx,
+        bad,
+        s16_hw_dto("/dev/x"),
+        &base
+    ));
+    refused!(set_user_preferences_scoped(
+        &ctx,
+        bad,
+        vec![UserPrefEntry {
+            key: "theme".into(),
+            value: "dark".into(),
+        }]
+    ));
+    refused!(set_setting_scoped(&ctx, bad, "store.name", "x"));
+    refused!(set_settings_scoped(
+        &ctx,
+        bad,
+        HashMap::from([("store.name".to_string(), "x".to_string())])
+    ));
+}
+
+/// The gate on each door is the permission its doc comment names, and
+/// the grants do not imply each other: a settings:read holder cannot
+/// write, a settings:edit holder cannot read, and the credit list
+/// keeps sales:view rather than settings:read.
+#[tokio::test]
+async fn s16_scoped_doors_refuse_the_wrong_permission() {
+    let (base, _scratch) = hw_base_dir();
+    let tb = TestBridge::new();
+    let read = tb.token_granting(permissions::SETTINGS_READ).await;
+    let edit = tb.token_granting(permissions::SETTINGS_EDIT).await;
+    let ctx = tb.ctx();
+
+    macro_rules! denied {
+        ($door:expr) => {
+            assert!(
+                matches!($door.await, Err(BridgeError::PermissionDenied(_))),
+                "the wrong permission must be PermissionDenied"
+            );
+        };
+    }
+    // Read does not write.
+    denied!(set_receipt_settings_scoped(
+        &ctx,
+        &read,
+        s16_receipt_dto("x")
+    ));
+    denied!(set_store_settings_scoped(
+        &ctx,
+        &read,
+        s16_store_dto("x", "IDR")
+    ));
+    denied!(set_credit_settings_scoped(
+        &ctx,
+        &read,
+        CreditSettingsDto {
+            enabled: true,
+            reminder_interval_hours: 24,
+            max_limit_minor: 1,
+        }
+    ));
+    denied!(settle_credit_scoped(&ctx, &read, "s-1"));
+    denied!(set_hardware_settings_scoped(
+        &ctx,
+        &read,
+        s16_hw_dto("/dev/x"),
+        &base
+    ));
+    denied!(set_setting_scoped(&ctx, &read, "store.name", "x"));
+    denied!(set_settings_scoped(
+        &ctx,
+        &read,
+        HashMap::from([("store.name".to_string(), "x".to_string())])
+    ));
+    // Edit does not read.
+    denied!(get_receipt_settings_scoped(&ctx, &edit));
+    denied!(get_store_settings_scoped(&ctx, &edit));
+    denied!(get_credit_settings_scoped(&ctx, &edit));
+    denied!(get_hardware_settings_scoped(&ctx, &edit, &base));
+    denied!(get_setting_scoped(&ctx, "store.name", &edit));
+    denied!(get_deployment_info(&ctx, &edit));
+    // The credit list is sales:view, not settings:read (verbatim from
+    // the shell) — a settings reader is refused there.
+    denied!(list_credit_sales_scoped(&ctx, &read));
+}
+
+/// Receipt settings round-trip through the scoped doors, and a refused
+/// write (unknown tax rounding mode) leaves the stored row untouched:
+/// the validating setter runs inside the transaction, so the earlier
+/// fields of the same payload roll back with it.
+#[tokio::test]
+async fn s16_receipt_settings_scoped_round_trip_and_refusal_writes_nothing() {
+    let tb = TestBridge::new();
+    let read = tb.token_granting(permissions::SETTINGS_READ).await;
+    let edit = tb.token_granting(permissions::SETTINGS_EDIT).await;
+    let ctx = tb.ctx();
+
+    set_receipt_settings_scoped(&ctx, &edit, s16_receipt_dto("S16 footer"))
+        .await
+        .unwrap();
+    let got = get_receipt_settings_scoped(&ctx, &read).await.unwrap();
+    assert_eq!(got.footer, "S16 footer");
+    assert_eq!(got.decimal_separator, "comma");
+    assert_eq!(got.paper_width, "narrow");
+    assert_eq!(got.margin_top, 4);
+    assert_eq!(got.tax_rounding_mode.as_deref(), Some("truncate"));
+
+    let mut bad = s16_receipt_dto("must not land");
+    bad.tax_rounding_mode = Some("round-half-to-even-ish".into());
+    let err = set_receipt_settings_scoped(&ctx, &edit, bad)
+        .await
+        .unwrap_err();
+    assert!(
+        err.to_string().contains("tax") || err.to_string().contains("rounding"),
+        "the refusal must name the mode, got: {err}"
+    );
+    let after = get_receipt_settings_scoped(&ctx, &read).await.unwrap();
+    assert_eq!(
+        after.footer, "S16 footer",
+        "a refused receipt write must not land its sibling fields"
+    );
+    assert_eq!(after.tax_rounding_mode.as_deref(), Some("truncate"));
+}
+
+/// Store settings round-trip through the scoped doors with the
+/// currency normalised, and an invalid currency is refused before the
+/// transaction opens, so the stored name survives the refused payload.
+#[tokio::test]
+async fn s16_store_settings_scoped_round_trip_and_refusal_writes_nothing() {
+    let tb = TestBridge::new();
+    let read = tb.token_granting(permissions::SETTINGS_READ).await;
+    let edit = tb.token_granting(permissions::SETTINGS_EDIT).await;
+    let ctx = tb.ctx();
+
+    set_store_settings_scoped(&ctx, &edit, s16_store_dto("Warung S16", "idr"))
+        .await
+        .unwrap();
+    let got = get_store_settings_scoped(&ctx, &read).await.unwrap();
+    assert_eq!(got.name, "Warung S16");
+    assert_eq!(
+        got.currency, "IDR",
+        "the scoped door stores the normalised code"
+    );
+    assert_eq!(got.branch, "S16");
+
+    let err = set_store_settings_scoped(&ctx, &edit, s16_store_dto("Must Not Land", "rp"))
+        .await
+        .unwrap_err();
+    assert!(
+        err.to_string().contains("currency"),
+        "the refusal must name the currency, got: {err}"
+    );
+    let after = get_store_settings_scoped(&ctx, &read).await.unwrap();
+    assert_eq!(after.name, "Warung S16");
+    assert_eq!(after.currency, "IDR");
+}
+
+/// Credit settings round-trip through the scoped doors, and the
+/// negative-ceiling refusal fires at the door, not only in the funnel.
+#[tokio::test]
+async fn s16_credit_settings_scoped_round_trip_and_negative_ceiling_refused() {
+    let tb = TestBridge::new();
+    let read = tb.token_granting(permissions::SETTINGS_READ).await;
+    let edit = tb.token_granting(permissions::SETTINGS_EDIT).await;
+    let ctx = tb.ctx();
+
+    set_credit_settings_scoped(
+        &ctx,
+        &edit,
+        CreditSettingsDto {
+            enabled: true,
+            reminder_interval_hours: 48,
+            max_limit_minor: 750_000,
+        },
+    )
+    .await
+    .unwrap();
+    let got = get_credit_settings_scoped(&ctx, &read).await.unwrap();
+    assert!(got.enabled);
+    assert_eq!(got.reminder_interval_hours, 48);
+    assert_eq!(got.max_limit_minor, 750_000);
+
+    let err = set_credit_settings_scoped(
+        &ctx,
+        &edit,
+        CreditSettingsDto {
+            enabled: false,
+            reminder_interval_hours: 1,
+            max_limit_minor: -5,
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        err.to_string().contains("max_limit_minor"),
+        "the refusal must name the field, got: {err}"
+    );
+    let after = get_credit_settings_scoped(&ctx, &read).await.unwrap();
+    assert!(after.enabled, "a refused credit write must not land");
+    assert_eq!(after.max_limit_minor, 750_000);
+}
+
+/// The credit list at its scoped door: empty for a fresh store, then
+/// exactly the seeded completed credit sale once one exists.
+#[tokio::test]
+async fn s16_list_credit_sales_scoped_lists_only_credit_sales() {
+    let tb = TestBridge::new();
+    let sales = tb.token_granting(permissions::SALES_VIEW).await;
+    let ctx = tb.ctx();
+
+    assert!(
+        list_credit_sales_scoped(&ctx, &sales)
+            .await
+            .unwrap()
+            .is_empty(),
+        "a fresh store has no credit sales"
+    );
+
+    // The token's session addresses store-pin; seed that store DB.
+    {
+        let conn = tb.db_manager().open_store("store-pin").unwrap();
+        let conn = conn.lock().unwrap();
+        conn.execute_batch(
+            "INSERT INTO sales (id, total_minor, currency, line_count, status, user_id, created_at, updated_at)
+               VALUES ('s16-credit', 40000, 'IDR', 1, 'completed', 'u-x', '2026-01-01', '2026-01-01'),
+                      ('s16-cash', 9000, 'IDR', 1, 'completed', 'u-x', '2026-01-02', '2026-01-02');
+             INSERT INTO payments (id, sale_id, method, amount_minor, currency, created_at)
+               VALUES ('pay-s16-credit', 's16-credit', 'credit', 40000, 'IDR', '2026-01-01'),
+                      ('pay-s16-cash', 's16-cash', 'cash', 9000, 'IDR', '2026-01-02');",
+        )
+        .expect("seeding store-pin sales");
+    }
+
+    let rows = list_credit_sales_scoped(&ctx, &sales).await.unwrap();
+    assert_eq!(rows.len(), 1, "only the credit tender is listed");
+    assert_eq!(rows[0].sale_id, "s16-credit");
+    assert_eq!(rows[0].total_minor, 40_000);
+    assert!(rows[0].settled_at.is_none());
+}
+
+/// Hardware settings round-trip through the scoped doors: the edit
+/// door writes the canonical DB row and the JSON fallback, the read
+/// door answers from them, and a read-only holder's write is refused
+/// before either store changes.
+#[tokio::test]
+async fn s16_hardware_settings_scoped_round_trip() {
+    let (base, _scratch) = hw_base_dir();
+    let tb = TestBridge::new().with_terminal_id("t-s16-hw");
+    let read = tb.token_granting(permissions::SETTINGS_READ).await;
+    let edit = tb.token_granting(permissions::SETTINGS_EDIT).await;
+    let ctx = tb.ctx();
+
+    set_hardware_settings_scoped(&ctx, &edit, s16_hw_dto("/dev/s16-printer"), &base)
+        .await
+        .unwrap();
+    let got = get_hardware_settings_scoped(&ctx, &read, &base)
+        .await
+        .unwrap();
+    assert_eq!(got.printer_device_path, "/dev/s16-printer");
+    assert_eq!(got.scanner_device_id, "scan-s16");
+    assert_eq!(got.sound_volume, 55);
+    assert!(got.dark_mode);
+    assert!(
+        TerminalProfile::profile_path(&base, "t-s16-hw").exists(),
+        "the scoped writer also writes the JSON fallback"
+    );
+
+    let err = set_hardware_settings_scoped(&ctx, &read, s16_hw_dto("/dev/must-not-land"), &base)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, BridgeError::PermissionDenied(_)));
+    let after = get_hardware_settings_scoped(&ctx, &read, &base)
+        .await
+        .unwrap();
+    assert_eq!(
+        after.printer_device_path, "/dev/s16-printer",
+        "a refused hardware write must not move the profile"
+    );
+}
+
+/// Preferences are session-scoped only (no permission gate, by
+/// design): the same session writes and reads back, an overwrite
+/// upserts, an empty batch is a no-op, and another user's session
+/// sees none of it.
+#[tokio::test]
+async fn s16_user_preferences_scoped_round_trip_and_isolation() {
+    let tb = TestBridge::new();
+    let mine = tb.token_granting(permissions::SETTINGS_READ).await;
+    let theirs = tb.token_granting(permissions::SETTINGS_EDIT).await;
+    let ctx = tb.ctx();
+
+    assert!(
+        get_user_preferences_scoped(&ctx, &mine)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    set_user_preferences_scoped(
+        &ctx,
+        &mine,
+        vec![
+            UserPrefEntry {
+                key: "theme".into(),
+                value: "dark".into(),
+            },
+            UserPrefEntry {
+                key: "card_size".into(),
+                value: "large".into(),
+            },
+        ],
+    )
+    .await
+    .unwrap();
+    let got = get_user_preferences_scoped(&ctx, &mine).await.unwrap();
+    assert_eq!(got.get("theme").map(String::as_str), Some("dark"));
+    assert_eq!(got.get("card_size").map(String::as_str), Some("large"));
+
+    set_user_preferences_scoped(
+        &ctx,
+        &mine,
+        vec![UserPrefEntry {
+            key: "theme".into(),
+            value: "light".into(),
+        }],
+    )
+    .await
+    .unwrap();
+    set_user_preferences_scoped(&ctx, &mine, Vec::new())
+        .await
+        .unwrap();
+    let after = get_user_preferences_scoped(&ctx, &mine).await.unwrap();
+    assert_eq!(after.get("theme").map(String::as_str), Some("light"));
+    assert_eq!(after.len(), 2, "an empty batch must not clear preferences");
+
+    assert!(
+        get_user_preferences_scoped(&ctx, &theirs)
+            .await
+            .unwrap()
+            .is_empty(),
+        "preferences belong to the session user, not the store"
+    );
+}
+
+/// The generic scoped single-write door: an ordinary key round-trips
+/// through the scoped reader, a secret key already in the store is
+/// redacted on read, and a managed-key write is refused with nothing
+/// stored under it.
+#[tokio::test]
+async fn s16_set_and_get_setting_scoped_round_trip_redact_and_refuse() {
+    let tb = TestBridge::new();
+    let read = tb.token_granting(permissions::SETTINGS_READ).await;
+    let edit = tb.token_granting(permissions::SETTINGS_EDIT).await;
+    let ctx = tb.ctx();
+
+    assert_eq!(
+        get_setting_scoped(&ctx, "store.name", &read).await.unwrap(),
+        None
+    );
+    set_setting_scoped(&ctx, &edit, "store.name", "Scoped Warung")
+        .await
+        .unwrap();
+    assert_eq!(
+        get_setting_scoped(&ctx, "store.name", &read)
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("Scoped Warung")
+    );
+
+    // A credential seeded behind the door's back never comes back out.
+    {
+        let conn = tb.db_manager().open_store("store-pin").unwrap();
+        let conn = conn.lock().unwrap();
+        conn.execute(
+            "INSERT OR REPLACE INTO settings (key, value) VALUES ('stripe.api_key', 'sk-live-s16')",
+            [],
+        )
+        .unwrap();
+    }
+    assert_eq!(
+        get_setting_scoped(&ctx, "stripe.api_key", &read)
+            .await
+            .unwrap(),
+        None,
+        "the scoped reader redacts secret keys exactly like the global one"
+    );
+
+    let err = set_setting_scoped(&ctx, &edit, "local_api.secret", "planted")
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, BridgeError::Invalid(_)),
+        "a managed key must be refused at the scoped door, got {err:?}"
+    );
+    let stored: Option<String> = {
+        let conn = tb.db_manager().open_store("store-pin").unwrap();
+        let conn = conn.lock().unwrap();
+        Settings::get(&conn, "local_api.secret").unwrap()
+    };
+    assert_eq!(stored, None, "the refused managed write stored nothing");
+}
+
+/// The generic scoped batch door: ordinary entries land together, an
+/// empty batch is accepted, and one refused entry aborts the whole
+/// batch — the sibling key must not land either.
+#[tokio::test]
+async fn s16_set_settings_scoped_batch_is_atomic() {
+    let tb = TestBridge::new();
+    let read = tb.token_granting(permissions::SETTINGS_READ).await;
+    let edit = tb.token_granting(permissions::SETTINGS_EDIT).await;
+    let ctx = tb.ctx();
+
+    set_settings_scoped(&ctx, &edit, HashMap::new())
+        .await
+        .unwrap();
+    set_settings_scoped(
+        &ctx,
+        &edit,
+        HashMap::from([
+            ("store.name".to_string(), "Batch Warung".to_string()),
+            ("store.branch".to_string(), "Batch Branch".to_string()),
+        ]),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        get_setting_scoped(&ctx, "store.name", &read)
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("Batch Warung")
+    );
+    assert_eq!(
+        get_setting_scoped(&ctx, "store.branch", &read)
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("Batch Branch")
+    );
+
+    let err = set_settings_scoped(
+        &ctx,
+        &edit,
+        HashMap::from([
+            ("store.name".to_string(), "Must Not Land".to_string()),
+            ("lan_server.psk".to_string(), "planted".to_string()),
+        ]),
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        matches!(err, BridgeError::Invalid(_)),
+        "a managed key must refuse the batch, got {err:?}"
+    );
+    assert_eq!(
+        get_setting_scoped(&ctx, "store.name", &read)
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("Batch Warung"),
+        "one refused entry aborts the whole batch, sibling included"
+    );
+}
+
+/// Deployment info answers a settings:read holder with the build
+/// version — the same payload the pure builder produces.
+#[tokio::test]
+async fn s16_get_deployment_info_answers_a_reader() {
+    let tb = TestBridge::new();
+    let read = tb.token_granting(permissions::SETTINGS_READ).await;
+    let info = get_deployment_info(&tb.ctx(), &read).await.unwrap();
+    assert_eq!(info.app_version, build_deployment_info().app_version);
+    assert!(!info.app_version.is_empty());
+}
+
+/// The gate-free global readers answer from the global DB: receipt,
+/// store and credit defaults on a fresh bridge, then the values
+/// seeded directly into that DB, and `get_setting` redacting a
+/// secret seeded the same way.
+#[tokio::test]
+async fn s16_global_readers_answer_from_the_global_db() {
+    let tb = TestBridge::new();
+    let ctx = tb.ctx();
+
+    let receipt = get_receipt_settings(&ctx).await.unwrap();
+    assert_eq!(receipt.decimal_separator, "dot");
+    let store = get_store_settings(&ctx).await.unwrap();
+    assert_eq!(store.currency, "IDR");
+    let credit = get_credit_settings(&ctx).await.unwrap();
+    assert!(!credit.enabled, "credit defaults off on a fresh DB");
+    assert_eq!(get_setting(&ctx, "store.name").await.unwrap(), None);
+
+    {
+        let conn = ctx.db.lock().await;
+        Settings::set_store_name(&conn, "Global Warung").unwrap();
+        Settings::set_credit_enabled(&conn, true).unwrap();
+        Settings::set_credit_max_limit(&conn, 123_000).unwrap();
+        conn.execute(
+            "INSERT OR REPLACE INTO settings (key, value) VALUES ('stripe.api_key', 'sk-live-s16')",
+            [],
+        )
+        .unwrap();
+    }
+
+    assert_eq!(
+        get_store_settings(&ctx).await.unwrap().name,
+        "Global Warung"
+    );
+    let credit = get_credit_settings(&ctx).await.unwrap();
+    assert!(credit.enabled);
+    assert_eq!(credit.max_limit_minor, 123_000);
+    assert_eq!(
+        get_setting(&ctx, "store.name").await.unwrap().as_deref(),
+        Some("Global Warung")
+    );
+    assert_eq!(
+        get_setting(&ctx, "stripe.api_key").await.unwrap(),
+        None,
+        "the global reader never returns a credential"
+    );
+}
+
+/// `gateway_status` reports booleans only: unconfigured on a fresh
+/// DB, an empty-string credential still unconfigured, and a stored
+/// credential flips exactly its own gateway — the secret itself
+/// never appears in the answer.
+#[tokio::test]
+async fn s16_gateway_status_reports_booleans_never_secrets() {
+    let tb = TestBridge::new();
+    let ctx = tb.ctx();
+
+    let fresh = gateway_status(&ctx).await.unwrap();
+    assert_eq!(fresh.len(), 3);
+    assert!(
+        fresh.iter().all(|g| !g.configured && !g.online),
+        "no credentials stored means nothing configured"
+    );
+    let names: Vec<&str> = fresh.iter().map(|g| g.name.as_str()).collect();
+    assert_eq!(names, ["Stripe", "Square", "QRIS (Midtrans)"]);
+
+    {
+        let conn = ctx.db.lock().await;
+        conn.execute_batch(
+            "INSERT OR REPLACE INTO settings (key, value) VALUES
+               ('stripe.api_key', 'sk-live-s16-secret'),
+               ('square.api_key', '');",
+        )
+        .unwrap();
+    }
+    let after = gateway_status(&ctx).await.unwrap();
+    let by_name = |name: &str| after.iter().find(|g| g.name == name).unwrap();
+    assert!(by_name("Stripe").configured && by_name("Stripe").online);
+    assert!(
+        !by_name("Square").configured,
+        "an empty-string credential is not configured"
+    );
+    assert!(!by_name("QRIS (Midtrans)").configured);
+    let wire = serde_json::to_string(&after).unwrap();
+    assert!(
+        !wire.contains("sk-live-s16-secret"),
+        "the credential must never leave through gateway_status"
+    );
+}
+
+/// A broken global settings table is an error at the gate-free
+/// readers, not a defaults-shaped success: a read fault must not
+/// look like a first run.
+#[tokio::test]
+async fn s16_global_readers_propagate_a_broken_settings_table() {
+    let tb = TestBridge::new();
+    let ctx = tb.ctx();
+    {
+        let conn = ctx.db.lock().await;
+        conn.execute_batch("ALTER TABLE settings RENAME TO settings_away;")
+            .unwrap();
+    }
+    assert!(get_receipt_settings(&ctx).await.is_err());
+    assert!(get_store_settings(&ctx).await.is_err());
+    assert!(get_credit_settings(&ctx).await.is_err());
+    assert!(get_setting(&ctx, "store.name").await.is_err());
+    assert!(gateway_status(&ctx).await.is_err());
+}
+
+/// The deprecated unscoped writer still checks the permission, not
+/// just the live session: a read-only user's own id is refused and
+/// nothing is written.
+#[tokio::test]
+async fn s16_set_setting_refuses_a_live_session_without_edit_permission() {
+    let tb = TestBridge::new();
+    let read = tb.token_granting(permissions::SETTINGS_READ).await;
+    let ctx = tb.ctx();
+    let session = ctx.resolve_session(&read).unwrap();
+
+    let err = set_setting(&ctx, "store.name", "Reader Warung", &session.user_id)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, BridgeError::PermissionDenied(_)),
+        "a live session without settings:edit must be denied, got {err:?}"
+    );
+    assert_eq!(
+        get_setting(&ctx, "store.name").await.unwrap(),
+        None,
+        "the refused deprecated write stored nothing"
+    );
 }

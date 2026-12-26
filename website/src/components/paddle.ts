@@ -89,10 +89,9 @@ function paddleEventCallback(event: PaddleEvent): void {
 const ENVIRONMENT =
   (import.meta.env.PUBLIC_PADDLE_ENVIRONMENT as string | undefined) === 'sandbox' ? 'sandbox' : 'production';
 
-// Neither storage key is declared here. `SESSION_STORAGE_KEY` and
-// `EMAIL_STORAGE_KEY` both live in lib/session.ts — the single owner of session
-// state — and this module imports them like every other call site, so the key a
-// logout clears cannot drift from the key a login wrote.
+// No session state lives here. Identity (signed-in, email, sign-out) is
+// owned by lib/session.ts and re-exported below; the credential itself
+// never reaches the browser — the Worker holds it in the httpOnly cookie.
 
 
 /**
@@ -198,12 +197,10 @@ async function openOverlay(
 }
 
 /**
- * Whether the user is signed in, cookie-first.
+ * Whether the user is signed in (identity probe against the Worker's
+ * httpOnly cookie session).
  *
  * Re-exported from session.ts — the SINGLE owner of session state — so every
- * caller (the checkout CTA gate, the header nav) resolves the same way. Never
- * read sessionStorage here: it is per-tab, so a session that lives only in the
- * httpOnly cookie (a new tab, or another tab after login) would be reported as
- * signed out.
+ * caller (the checkout CTA gate, the header nav) resolves the same way.
  */
 export { hasSession } from '../lib/session';

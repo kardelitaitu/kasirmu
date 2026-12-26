@@ -6,8 +6,6 @@ import salesFtl from '@/locales/sales.ftl?raw';
 import sharedFtl from '@/locales/shared.ftl?raw';
 
 vi.mock('@/api/sales', () => ({
-  listSales: vi.fn(),
-  getSale: vi.fn(),
   // Present so a test can assert they are chosen. The screen never called these, which is the
   // defect: the mock originally listed only the ambient pair plus voidSaleScoped, so the file
   // itself encoded "writes are scoped, reads are not" and any scoped read would have crashed
@@ -28,10 +26,8 @@ vi.mock('@/contexts/WorkspaceContext', () => ({
 }));
 
 import VoidOrdersScreen from '@/features/sales/VoidOrdersScreen';
-import { listSales, getSale, listSalesScoped, getSaleScoped, voidSaleScoped } from '@/api/sales';
+import { listSalesScoped, getSaleScoped, voidSaleScoped } from '@/api/sales';
 
-const mockListSales = listSales as ReturnType<typeof vi.fn>;
-const mockGetSale = getSale as ReturnType<typeof vi.fn>;
 const mockListSalesScoped = listSalesScoped as ReturnType<typeof vi.fn>;
 const mockGetSaleScoped = getSaleScoped as ReturnType<typeof vi.fn>;
 const mockVoidSale = voidSaleScoped as ReturnType<typeof vi.fn>;
@@ -63,10 +59,13 @@ const sampleDetail = {
   taxTotal: { minor_units: 0, currency: 'IDR' },
   lineCount: 3, paymentMethod: 'CASH', tenderedMinor: 50000,
   userId: 'user-1',
+  displayCode: null, taxEstimateNote: null, fakturPajak: null,
+  statutoryNumber: null, discountPercent: 0, discountLabel: null,
+  tipMinor: 0, serviceChargeMinor: 0, refundedQtyByLine: {},
   lines: [
-    { id: 'line-1', sku: 'SKU-001', name: 'Indomie Goreng', qty: 2, unit_price: { minor_units: 3500, currency: 'IDR' }, total_minor: 7000, tax_amount: null, tax_rate_id: null },
-    { id: 'line-2', sku: 'SKU-002', name: 'Teh Botol', qty: 1, unit_price: { minor_units: 5000, currency: 'IDR' }, total_minor: 5000, tax_amount: null, tax_rate_id: null },
-    { id: 'line-3', sku: 'SKU-003', name: 'Nasi Goreng', qty: 1, unit_price: { minor_units: 15000, currency: 'IDR' }, total_minor: 15000, tax_amount: null, tax_rate_id: null },
+    { id: 'line-1', sale_id: 'ORD-001', sku: 'SKU-001', qty: 2, unit_price: { minor_units: 3500, currency: 'IDR' }, line_total: { minor_units: 7000, currency: 'IDR' }, line_position: 1, tax_amount: { minor_units: 0, currency: 'IDR' }, tax_rate_id: null, tax_breakdown_json: null, serial_number: null, course: null, modifiers_json: null },
+    { id: 'line-2', sale_id: 'ORD-001', sku: 'SKU-002', qty: 1, unit_price: { minor_units: 5000, currency: 'IDR' }, line_total: { minor_units: 5000, currency: 'IDR' }, line_position: 2, tax_amount: { minor_units: 0, currency: 'IDR' }, tax_rate_id: null, tax_breakdown_json: null, serial_number: null, course: null, modifiers_json: null },
+    { id: 'line-3', sale_id: 'ORD-001', sku: 'SKU-003', qty: 1, unit_price: { minor_units: 15000, currency: 'IDR' }, line_total: { minor_units: 15000, currency: 'IDR' }, line_position: 3, tax_amount: { minor_units: 0, currency: 'IDR' }, tax_rate_id: null, tax_breakdown_json: null, serial_number: null, course: null, modifiers_json: null },
   ],
 };
 
@@ -141,9 +140,9 @@ describe('VoidOrdersScreen', () => {
     await userEvent.click(viewBtns[0]!);
 
     await waitFor(() => {
-      expect(screen.getByText(/Indomie Goreng/)).toBeInTheDocument();
+      // The SaleLine wire carries no product name; SKU is the identifier.
+      expect(screen.getByText('SKU-001')).toBeInTheDocument();
     });
-    expect(screen.getByText('SKU-001')).toBeInTheDocument();
   });
 
   it('shows void section for Active orders in detail view', async () => {
@@ -312,8 +311,6 @@ describe('VoidOrdersScreen', () => {
     beforeEach(() => {
       // The file has no global mock reset, and mockResolvedValue accumulates across cases, so
       // call history must be cleared here or "was not called" assertions inherit the prior test.
-      mockListSales.mockClear();
-      mockGetSale.mockClear();
       mockListSalesScoped.mockClear();
       mockGetSaleScoped.mockClear();
     });
@@ -325,7 +322,6 @@ describe('VoidOrdersScreen', () => {
         expect(mockListSalesScoped).toHaveBeenCalled();
       });
       expect(mockListSalesScoped.mock.calls[0]?.[0]).toBe('session-1');
-      expect(mockListSales).not.toHaveBeenCalled();
     });
     // The fallback used to be `active` -- the label of the state this screen exists to make
     // voidable. A status the UI cannot name would therefore have looked like the one row an
@@ -371,7 +367,6 @@ describe('VoidOrdersScreen', () => {
       await waitFor(() => {
         expect(mockGetSaleScoped).toHaveBeenCalledWith('session-1', 'ORD-001');
       });
-      expect(mockGetSale).not.toHaveBeenCalled();
     });
 
     it('refreshes detail through the scoped command after a void', async () => {
@@ -397,7 +392,6 @@ describe('VoidOrdersScreen', () => {
       });
 
       mockGetSaleScoped.mockClear();
-      mockGetSale.mockClear();
 
       await user.selectOptions(screen.getByDisplayValue(/Select a reason/i), 'cancelled-by-customer');
       await user.click(screen.getByRole('button', { name: /confirm void/i }));
@@ -405,7 +399,6 @@ describe('VoidOrdersScreen', () => {
       await waitFor(() => {
         expect(mockGetSaleScoped).toHaveBeenCalledWith('session-1', 'ORD-001');
       });
-      expect(mockGetSale).not.toHaveBeenCalled();
     });
   });
 });

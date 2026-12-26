@@ -1573,7 +1573,7 @@ fn credit_ceiling_reopens_once_the_receivable_is_paid_in_full() {
             reference: "KASBON-1".into(),
             amount: price(3000),
             due_date: None,
-            note: String::new(),
+            note: String::default(),
         })
         .unwrap();
     s.record_receivable_payment(
@@ -1649,7 +1649,7 @@ fn credit_ceiling_ignores_a_receivable_that_was_written_off() {
             reference: "KASBON-W".into(),
             amount: price(3000),
             due_date: None,
-            note: String::new(),
+            note: String::default(),
         })
         .unwrap();
     s.write_off_receivable("default", &receivable.id)
@@ -1799,4 +1799,270 @@ fn a_cash_settlement_raises_no_receivable() {
         .query_row("SELECT COUNT(*) FROM receivables", [], |r| r.get(0))
         .unwrap();
     assert_eq!(rows, 0, "collected money owes nothing");
+}
+
+// ── ADR-82: gift-card redemption happens inside this settlement ───────────
+
+fn seed_user_row(conn: &Connection, id: &str) {
+    conn.execute(
+        "INSERT OR IGNORE INTO roles (id, name, description, permissions, created_at, updated_at)
+         VALUES ('role-owner', 'Owner', 'Owner role', '[\"*\"]',
+                 '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z')",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO users (id, username, pin_hash, display_name, role_id, created_at, updated_at)
+         VALUES (?1, ?2, 'hash', ?3, 'role-owner',
+                 '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z')",
+        rusqlite::params![id, id, id],
+    )
+    .unwrap();
+}
+
+/// A tender that carries the card number where every other gateway tender
+/// carries its reference — the only channel a settlement has into the card.
+fn gift_card_split(card_number: &str, amount_minor: i64) -> crate::PaymentSplitArg {
+    crate::PaymentSplitArg {
+        method: "gift_card".into(),
+        amount_minor,
+        gateway_reference: Some(card_number.into()),
+        gateway_status: None,
+        gateway_response: None,
+        idempotency_key: None,
+    }
+}
+
+fn balance_of(conn: &Connection, card_number: &str) -> i64 {
+    conn.query_row(
+        "SELECT current_balance_minor FROM gift_cards WHERE card_number = ?1",
+        rusqlite::params![card_number],
+        |r| r.get(0),
+    )
+    .unwrap()
+}
+
+fn redeem_rows(conn: &Connection, sale_id: &str) -> i64 {
+    conn.query_row(
+        "SELECT COUNT(*) FROM gift_card_transactions
+         WHERE sale_id = ?1 AND txn_type = 'redeem'",
+        rusqlite::params![sale_id],
+        |r| r.get(0),
+    )
+    .unwrap()
+}
+
+fn payment_rows(conn: &Connection, sale_id: &str) -> i64 {
+    conn.query_row(
+        "SELECT COUNT(*) FROM payments WHERE sale_id = ?1",
+        rusqlite::params![sale_id],
+        |r| r.get(0),
+    )
+    .unwrap()
+}
+
+fn issue_card(conn: &Connection, card_number: &str, amount_minor: i64) {
+    store(conn)
+        .issue_gift_card(crate::gift_card::IssueGiftCardInput {
+            card_number: card_number.into(),
+            initial_amount_minor: amount_minor,
+            currency: "USD".into(),
+            issued_to: None,
+            created_by: "cashier-1".into(),
+            expiry_date: None,
+        })
+        .unwrap();
+}
+
+/// D1/D2/D4/D5: one settlement transaction debits the card, writes the gift
+/// ledger row AND the tender row, and closes the sale's amount due. A card
+/// tender outside this transaction cannot exist any more, so this is the whole
+/// money path.
+#[test]
+fn gift_card_tender_debits_the_card_and_writes_one_tender_row() {
+    let conn = fresh();
+    seed_user_row(&conn, "cashier-1");
+    seed_stocked_product(&conn, "SKU-GC-1");
+    seed_terminal(&conn, "term-gc");
+    issue_card(&conn, "GC-CHK-1", 50_000);
+
+    let sale = single_line_sale("SKU-GC-1", Some("cashier-1"));
+    let result = store(&conn)
+        .complete_sale_deduction_with_locations(
+            &sale,
+            None,
+            &[],
+            &[gift_card_split("GC-CHK-1", 1000)],
+            "cashier-1",
+            Some("term-gc"),
+            &[],
+        )
+        .expect("a gift-card tender inside an open sale must settle");
+
+    // The card was debited exactly once, and the ledger names this sale.
+    assert_eq!(balance_of(&conn, "GC-CHK-1"), 49_000);
+    assert_eq!(redeem_rows(&conn, &result.sale_id), 1);
+    // Exactly one tender row, method and reference carrying the card.
+    assert_eq!(payment_rows(&conn, &result.sale_id), 1);
+    let (method, amount, reference, currency): (String, i64, Option<String>, String) = conn
+        .query_row(
+            "SELECT method, amount_minor, gateway_reference, currency
+             FROM payments WHERE sale_id = ?1",
+            rusqlite::params![result.sale_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .unwrap();
+    assert_eq!(method, "gift_card");
+    assert_eq!(amount, 1000);
+    assert_eq!(reference.as_deref(), Some("GC-CHK-1"));
+    assert_eq!(currency, "USD");
+    // The sale stayed open and its amount due is now zero.
+    let (status, due): (String, i64) = conn
+        .query_row(
+            "SELECT status,
+                    total_minor - COALESCE((SELECT SUM(amount_minor) FROM payments p
+                                            WHERE p.sale_id = sales.id), 0)
+             FROM sales WHERE id = ?1",
+            rusqlite::params![result.sale_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(status, "pending");
+    assert_eq!(due, 0, "the tender must close the sale's amount due");
+}
+
+/// D2/D6: a gift-card tender with no card number cannot be settled, and a
+/// refusal writes nothing at all.
+#[test]
+fn gift_card_tender_without_a_card_reference_is_refused() {
+    let conn = fresh();
+    seed_user_row(&conn, "cashier-1");
+    seed_stocked_product(&conn, "SKU-GC-2");
+    seed_terminal(&conn, "term-gc");
+    issue_card(&conn, "GC-CHK-2", 50_000);
+
+    let mut split = gift_card_split("GC-CHK-2", 1000);
+    split.gateway_reference = None;
+    let sale = single_line_sale("SKU-GC-2", Some("cashier-1"));
+    let err = store(&conn)
+        .complete_sale_deduction_with_locations(
+            &sale,
+            None,
+            &[],
+            &[split],
+            "cashier-1",
+            Some("term-gc"),
+            &[],
+        )
+        .expect_err("a gift-card tender without a card number must be refused");
+    assert!(
+        matches!(
+            err,
+            CoreError::Validation {
+                field: "gateway_reference",
+                ..
+            }
+        ),
+        "expected the gateway_reference Validation, got: {err}"
+    );
+    assert_eq!(sale_count(&conn), 0, "a refused tender writes no sale");
+    assert_eq!(
+        payment_rows(&conn, &sale.id),
+        0,
+        "no tender row may be written"
+    );
+    assert_eq!(
+        redeem_rows(&conn, &sale.id),
+        0,
+        "no ledger row may be written"
+    );
+    assert_eq!(balance_of(&conn, "GC-CHK-2"), 50_000);
+}
+
+/// D1's rollback property, measured at the settlement door: the card is debited
+/// inside the transaction, a later insert in the SAME transaction fails on a
+/// duplicate idempotency key, and the whole thing — debit, ledger, tenders, sale
+/// — disappears.
+#[test]
+fn a_settlement_that_rolls_back_after_the_debit_leaves_the_card_untouched() {
+    let conn = fresh();
+    seed_user_row(&conn, "cashier-1");
+    seed_stocked_product(&conn, "SKU-GC-3");
+    seed_terminal(&conn, "term-gc");
+    issue_card(&conn, "GC-CHK-3", 50_000);
+
+    // 500 gift card + 500 cash split into two halves sharing one idempotency
+    // key: the second insert collides AFTER the gift-card debit.
+    let mut splits = vec![gift_card_split("GC-CHK-3", 500)];
+    splits.extend(tender_with_colliding_keys(500));
+    let sale = single_line_sale("SKU-GC-3", Some("cashier-1"));
+    let err = store(&conn)
+        .complete_sale_deduction_with_locations(
+            &sale,
+            None,
+            &[],
+            &splits,
+            "cashier-1",
+            Some("term-gc"),
+            &[],
+        )
+        .expect_err("the duplicate idempotency key must fail the settlement");
+    assert!(
+        format!("{err:?}").to_lowercase().contains("idempotency")
+            || matches!(err, CoreError::Db(_)),
+        "expected the tender insert to fail, got: {err}"
+    );
+
+    assert_eq!(
+        balance_of(&conn, "GC-CHK-3"),
+        50_000,
+        "a rolled-back settlement must leave the card untouched"
+    );
+    assert_eq!(
+        redeem_rows(&conn, &sale.id),
+        0,
+        "the ledger row rolls back too"
+    );
+    assert_eq!(
+        payment_rows(&conn, &sale.id),
+        0,
+        "no tender row may survive"
+    );
+    assert_eq!(sale_count(&conn), 0, "no sale row may survive");
+}
+
+/// D6: the shortfall-retry door writes its sale row terminal in the same
+/// transaction, so it has no open sale whose due could bound a debit — it
+/// refuses a gift-card tender instead of recording one the card never paid.
+#[test]
+fn the_shortfall_door_refuses_gift_card_tenders() {
+    let conn = fresh();
+    let s = store(&conn);
+    seed_stocked_product(&conn, "SKU-GC-4");
+    seed_rail_surface(&conn, "ent-gc-sf", &["cash", "gift_card"]);
+
+    let mut sale = single_line_sale("SKU-GC-4", Some("cashier-1"));
+    sale.payment_method = Some("split".into());
+    let err = s
+        .complete_sale_with_resolved_shortfalls(
+            &sale,
+            None,
+            &[gift_card_split("GC-NEVER-DEBITED", 1000)],
+            "cashier-1",
+            None,
+            &[],
+            &[],
+        )
+        .unwrap_err();
+    match err {
+        CoreError::Validation { field, message } => {
+            assert_eq!(field, "payment_method", "wrong field: {field}");
+            assert!(
+                message.contains("ADR-82"),
+                "the refusal must cite the ruling: {message}"
+            );
+        }
+        other => panic!("expected a Validation, got {other:?}"),
+    }
+    assert_eq!(sale_count(&conn), 0, "a refused tender writes no sale");
 }

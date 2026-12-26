@@ -150,6 +150,39 @@ impl Store<'_> {
             }
         }
 
+        // NEGATIVE-CHARGE-UNDERCHARGE-01, checked in the same pre-pass
+        // spirit as the two refusals above: tip/service are ADDED to the
+        // collectible total after the loop, so a negative value silently
+        // reduces what the customer owes — and checking only at that
+        // point left the caller holding a half-taxed sale (line tax
+        // stamped, exclusive tax already folded into `total`) that would
+        // double-count if corrected and retried. The charge sum's own
+        // overflow is decided here for the same reason; only folding the
+        // sum into `total` stays below, where the exclusive-tax
+        // correction has already landed.
+        if sale.tip_minor < 0 {
+            return Err(CoreError::Validation {
+                field: "tip_minor",
+                message: format!("tip must be non-negative, got {}", sale.tip_minor),
+            });
+        }
+        if sale.service_charge_minor < 0 {
+            return Err(CoreError::Validation {
+                field: "service_charge_minor",
+                message: format!(
+                    "service charge must be non-negative, got {}",
+                    sale.service_charge_minor
+                ),
+            });
+        }
+        let charges = sale
+            .tip_minor
+            .checked_add(sale.service_charge_minor)
+            .ok_or_else(|| CoreError::Validation {
+                field: "total",
+                message: "tip + service charge overflow".into(),
+            })?;
+
         for line in &mut sale.lines {
             let line_subtotal = line.line_total;
             let mut line_tax = Money::zero(currency);
@@ -159,9 +192,7 @@ impl Store<'_> {
             let mut line_breakdown: Vec<serde_json::Value> = Vec::new();
 
             // Check for a Lua plugin override first.
-            let override_idx = lua_overrides
-                .iter()
-                .position(|(sku, _, _)| sku == &line.sku);
+            let override_idx = lua_overrides.iter().position(|(sku, ..)| sku == &line.sku);
 
             if let Some(idx) = override_idx {
                 let (_, rate_bps, is_inclusive) = &lua_overrides[idx];
@@ -351,33 +382,8 @@ impl Store<'_> {
         // `compute_tax_reads_charges_from_the_sale_not_from_its_own_output` in
         // `sales_tests.rs`, so a future caller that feeds back an
         // already-adjusted sale goes red there.
-        // NEGATIVE-CHARGE-UNDERCHARGE-01: these fields are ADDED to the
-        // collectible total below, so a negative value silently reduces what
-        // the customer owes. The settlement doors reject it too, but this is
-        // the point where a bad sign becomes a bad total — refusing here keeps
-        // the preview path (which never settles) honest as well.
-        if sale.tip_minor < 0 {
-            return Err(CoreError::Validation {
-                field: "tip_minor",
-                message: format!("tip must be non-negative, got {}", sale.tip_minor),
-            });
-        }
-        if sale.service_charge_minor < 0 {
-            return Err(CoreError::Validation {
-                field: "service_charge_minor",
-                message: format!(
-                    "service charge must be non-negative, got {}",
-                    sale.service_charge_minor
-                ),
-            });
-        }
-        let charges = sale
-            .tip_minor
-            .checked_add(sale.service_charge_minor)
-            .ok_or_else(|| CoreError::Validation {
-                field: "total",
-                message: "tip + service charge overflow".into(),
-            })?;
+        // The charge sign/overflow refusals live in the pre-pass above
+        // (NEGATIVE-CHARGE-UNDERCHARGE-01); `charges` is their sum.
         if charges != 0 {
             sale.total = sale
                 .total

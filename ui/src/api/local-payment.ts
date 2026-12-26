@@ -1,70 +1,86 @@
-import { loggedInvoke } from '@/utils/logged-invoke';
-
 // ── Local payment methods (regional slice 6) ────────────────────────
+//
+// Specta money slice 1 (2026-12-25): command functions and wire DTOs
+// are generated from Rust (generated/tablet.ts; both shells register
+// the same commands). Generated calls route through loggedInvoke.
+//
+// The generated `EffectivePaymentRail` exposed a real wire/UI mismatch:
+// Rust serializes `railCode` / `isEnabled` (camelCase), while every UI
+// consumer and the dev mock used `rail_code` / `is_enabled`. The public
+// `LocalPaymentRail` below is therefore a normalized UI shape derived
+// from the generated wire type, and the wrappers translate at this
+// boundary — consumers keep the snake_case draft vocabulary, the wire
+// stays generated and exact. `scope` narrows the generated
+// `ConfigScope` to the two provenances this surface constructs
+// (location / legal_entity).
+
+import { commands } from './generated/tablet';
+import type {
+  ConfigScope,
+  EffectivePaymentRail,
+  LocalPaymentRailArgs_Deserialize,
+} from './generated/tablet';
+
+/** Who supplied an effective payment rail on this surface. */
+export type PaymentRailScope = Extract<ConfigScope, 'location' | 'legal_entity'>;
 
 /**
- * Who supplied an effective payment rail (mirrors
- * `kasirmu_core::regional::ConfigScope`'s serde names verbatim).
+ * One effective payment rail for a location, normalized for UI use:
+ * the MARKET surface — which rails exist, what they are called,
+ * whether the site offers them. Deliberately carries NO tier answer:
+ * `supports_qris` is a tier capability from the license layer, never
+ * derivable from these rows, and no gateway credential can appear in
+ * `parameters` (the backend write path rejects credential-shaped keys).
  */
-export type PaymentRailScope = 'location' | 'legal_entity';
-
-/**
- * One effective payment rail for a location: the MARKET surface — which
- * rails exist, what they are called, whether the site offers them.
- *
- * Deliberately carries NO tier answer: `supports_qris` is a tier capability
- * from the license layer, never derivable from these rows, and no gateway
- * credential can appear in `parameters` (the backend write path rejects
- * credential-shaped keys).
- */
-export interface LocalPaymentRail {
+export type LocalPaymentRail = Omit<
+  EffectivePaymentRail,
+  'railCode' | 'isEnabled' | 'scope'
+> & {
   /** Stable rail code (e.g. `qris`, `va-bca`). */
-  rail_code: string;
-  /** Display label. */
-  label: string;
-  /** Whether the site offers the rail. */
-  is_enabled: boolean;
+  rail_code: EffectivePaymentRail['railCode'];
+  /** Whether the scope offers the rail. */
+  is_enabled: EffectivePaymentRail['isEnabled'];
   /** Who answered: the market default (legal entity) or the site. */
   scope: PaymentRailScope;
-  /** Per-rail market metadata (JSON object string). Never credentials. */
-  parameters: string;
-}
+};
 
-/** One rail in the card's replace-set submission. */
-export interface LocalPaymentRailArgs {
-  /** Stable rail code. */
-  rail_code: string;
-  /** Display label. */
-  label: string;
-  /** Whether the scope offers the rail. */
-  is_enabled: boolean;
-  /** Per-rail market metadata (JSON object string). Never credentials. */
-  parameters: string;
+/**
+ * One rail in the card's replace-set submission. The generated type
+ * keeps the Rust DTO's snake_case/camelCase alias contract; existing
+ * callers send snake_case.
+ */
+export type LocalPaymentRailArgs = LocalPaymentRailArgs_Deserialize;
+
+function normalizeRail(row: EffectivePaymentRail): LocalPaymentRail {
+  return {
+    rail_code: row.railCode,
+    label: row.label,
+    is_enabled: row.isEnabled,
+    scope: row.scope === 'location' ? 'location' : 'legal_entity',
+    parameters: row.parameters,
+  };
 }
 
 /** Get the effective payment rails for one location (ADR #7 scoped,
  *  gated `settings:read` server-side). */
-export const getLocalPaymentMethodsScoped = (
+export const getLocalPaymentMethodsScoped = async (
   sessionToken: string,
   locationId: string,
-): Promise<LocalPaymentRail[]> =>
-  loggedInvoke<LocalPaymentRail[]>('get_local_payment_methods_scoped', {
-    sessionToken,
-    locationId,
-  });
+): Promise<LocalPaymentRail[]> => {
+  const rows = await commands.getLocalPaymentMethodsScoped(locationId, sessionToken);
+  return rows.map(normalizeRail);
+};
 
 /** Replace the location's rail list (the card's whole-list write) and get
  *  the freshly effective surface back (gated `settings:edit` server-side). */
-export const setLocalPaymentMethodsScoped = (
+export const setLocalPaymentMethodsScoped = async (
   sessionToken: string,
   locationId: string,
   rails: LocalPaymentRailArgs[],
-): Promise<LocalPaymentRail[]> =>
-  loggedInvoke<LocalPaymentRail[]>('set_local_payment_methods_scoped', {
-    sessionToken,
-    locationId,
-    rails,
-  });
+): Promise<LocalPaymentRail[]> => {
+  const rows = await commands.setLocalPaymentMethodsScoped(locationId, rails, sessionToken);
+  return rows.map(normalizeRail);
+};
 
 // ── The qris rail's static-QR payload (agents-5 R2) ─────────────────
 //

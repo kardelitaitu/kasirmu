@@ -50,6 +50,7 @@ import argparse
 import io
 import json
 import os
+import shutil
 import sys
 import tempfile
 from contextlib import redirect_stderr, redirect_stdout
@@ -75,6 +76,32 @@ def fixture_root():
     return root
 
 
+class _FixtureDir:
+    """A self-deleting temp directory that also works on Python 3.9.
+
+    `tempfile.TemporaryDirectory(ignore_cleanup_errors=True)` is 3.10+, and a
+    bare `python3` on this host is 3.9.6 -- so a direct self-test run died with
+    `TypeError: __init__() got an unexpected keyword argument
+    'ignore_cleanup_errors'` before grading a single case (measured 2026-12-26).
+    mkdtemp plus an ignore-errors rmtree is the same behaviour with no version
+    floor, and it is the substitution check-docs-budget.py and
+    verify-component-docs.py already made.
+    """
+
+    def __init__(self, parent_dir: str | None = None) -> None:
+        self._parent = parent_dir
+        self._path: str | None = None
+
+    def __enter__(self) -> str:
+        self._path = tempfile.mkdtemp(dir=self._parent)
+        return self._path
+
+    def __exit__(self, *exc_info: object) -> bool:
+        if self._path is not None:
+            shutil.rmtree(self._path, ignore_errors=True)
+        return False
+
+
 FLOORS_PATH = ROOT / "scripts" / "coverage-floors.json"
 DEFAULT_REPORT = ROOT / "coverage-probe.json"
 
@@ -97,6 +124,50 @@ CRATE_PREFIXES = {
     # _rebaseline_2026_12_25_checkpoint in scripts/coverage-floors.json).
     "kasirmu-notification": "crates/kasirmu-notification/",
     "kasirmu-plugin": "crates/kasirmu-plugin/",
+    # Bridge floor added 2026-12-25 (see _measured_bridge_2026_12_25 in
+    # scripts/coverage-floors.json); excluded from the workspace command
+    # since 2026-09-27 until its suite was green and measured twice.
+    "kasirmu-bridge": "crates/kasirmu-bridge/",
+    # Lua floor added 2026-12-26 (see _ratchet_2026_12_26 in
+    # scripts/coverage-floors.json); previously unfloored.
+    "kasirmu-lua": "crates/kasirmu-lua/",
+    # Api/security floors added 2026-12-26 (see _ratchet_stale_2026_12_26 in
+    # scripts/coverage-floors.json); previously unfloored as unmeasurable.
+    "kasirmu-api": "crates/kasirmu-api/",
+    "kasirmu-security": "crates/kasirmu-security/",
+    # Export/cli floors added 2026-12-26 (see _ratchet_export_cli_2026_12_26
+    # in scripts/coverage-floors.json); previously unfloored.
+    "kasirmu-export": "crates/kasirmu-export/",
+    "kasirmu-cli": "crates/kasirmu-cli/",
+    # Local-api/kernel floors added 2026-12-26 (see
+    # _ratchet_local_api_kernel_2026_12_26 in scripts/coverage-floors.json);
+    # previously held unfloored pending headroom.
+    "kasirmu-local-api": "crates/kasirmu-local-api/",
+    "platform-kernel": "platform/kernel/",
+    "platform-core": "platform/core/",
+    "platform-startup": "platform/startup/",
+    "platform-instance-guard": "platform/instance-guard/",
+    "kasirmu-lan": "crates/kasirmu-lan/",
+    "kasirmu-hal": "crates/kasirmu-hal/",
+    "kasirmu-reporting": "crates/kasirmu-reporting/",
+    "kasirmu-cloud": "apps/cloud-server/",
+    # Modules floors added 2026-12-26 (see _ratchet_modules_2026_12_26 in
+    # scripts/coverage-floors.json); previously unfloored.
+    "modules-crm": "modules/crm/",
+    "modules-loyalty": "modules/loyalty/",
+    "modules-reporting": "modules/reporting/",
+    "modules-staff": "modules/staff/",
+    "modules-terminal": "modules/terminal/",
+    "modules-settings": "modules/settings/",
+    # License floor added 2026-12-26 (see _ratchet_license_2026_12_26 in
+    # scripts/coverage-floors.json); previously unfloored.
+    "kasirmu-license": "crates/kasirmu-license/",
+    # Media floor added 2026-12-26 (see _ratchet_crypto_media_2026_12_26
+    # in scripts/coverage-floors.json); previously unfloored.
+    "kasirmu-media": "crates/kasirmu-media/",
+    # Logging floor added 2026-12-26 (see _ratchet_logging_2026_12_26
+    # in scripts/coverage-floors.json); previously unfloored.
+    "kasirmu-logging": "crates/kasirmu-logging/",
 }
 
 
@@ -146,7 +217,7 @@ def grade(report: dict, floors: dict[str, float]) -> tuple[int, list[str]]:
         if prefix is None:
             messages.append(
                 f"FAIL  {crate}: a floor is recorded but CRATE_PREFIXES has no "
-                f"path for it, so it was never measured"
+                "path for it, so it was never measured"
             )
             failed = True
             continue
@@ -155,7 +226,7 @@ def grade(report: dict, floors: dict[str, float]) -> tuple[int, list[str]]:
         if measured is None:
             messages.append(
                 f"FAIL  {crate}: no files under {prefix!r} in the report -- "
-                f"either the crate moved or the report is from a partial run"
+                "either the crate moved or the report is from a partial run"
             )
             failed = True
             continue
@@ -223,11 +294,6 @@ def self_test(*, _ladder_owner=None) -> int:
     ladder entirely, while rung 5 stayed green because the guard was never asked.
     main() states True explicitly, because main() is never inside a ladder.
     """
-    # Aliased so the names cannot shadow the module imports at the top of this
-    # file; the fixtures below reuse them under both entry paths.
-    import contextlib as _ctx
-    import io as _io
-    import tempfile
     if _ladder_owner is None:
         _ladder_owner = not _LADDER_RUNNING
     failures: list[str] = []
@@ -335,7 +401,6 @@ def self_test(*, _ladder_owner=None) -> int:
         except ValueError:
             expect("a manifest declaring no floors is refused, not read as 'nothing to gate'", True)
     finally:
-        import shutil
         shutil.rmtree(tmp, ignore_errors=True)
 
     # r197: the shell -- main() graded through argv and a contract root, the
@@ -345,18 +410,16 @@ def self_test(*, _ladder_owner=None) -> int:
     # refuses on a report that does not exist there, which is the kill.
     # OWNER only: rung 5 runs this whole function inside the outer ladder.
     if _ladder_owner:
-        from pathlib import Path as _Path
-        import tempfile as _tempfile
         shell = 0
         FLOORS_DOC = json.dumps({"floors": {"foundation": 97.0, "platform-sync": 66.0}})
         HEALTHY = _report({"foundation/src/a.rs": (980, 1000), "platform/sync/src/b.rs": (700, 1000)})
         REGRESSED = _report({"foundation/src/a.rs": (980, 1000), "platform/sync/src/b.rs": (600, 1000)})
-        with _tempfile.TemporaryDirectory() as tmp:
-            base = _Path(tmp)
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
             def run(*extra):
-                out, err = _io.StringIO(), _io.StringIO()
+                out, err = io.StringIO(), io.StringIO()
                 try:
-                    with _ctx.redirect_stdout(out), _ctx.redirect_stderr(err):
+                    with redirect_stdout(out), redirect_stderr(err):
                         rc = main(argv=list(extra), root=base)
                 except SystemExit as se:
                     return se.code, out.getvalue() + err.getvalue()
@@ -557,8 +620,7 @@ def _shell_ladder_body() -> int:
                 rc = se.code
         return rc, out.getvalue() + err.getvalue()
 
-    with tempfile.TemporaryDirectory(dir=fixture_root(),
-                                     ignore_cleanup_errors=True) as td:
+    with _FixtureDir(parent_dir=fixture_root()) as td:
         base = Path(td).resolve()
         floors_doc = {"scripts/coverage-floors.json": FLOORS_DOC}
 
@@ -719,16 +781,13 @@ def main(argv=None, root=None) -> int:
     except (OSError, json.JSONDecodeError) as e:
         print(
             f"FAIL  cannot read the coverage report {ns.json}: {e}\n"
-            f"Generate one with:\n"
-            f"  cargo llvm-cov --workspace --all-features \\\n"
-            f"    --exclude kasirmu-app --exclude kasirmu-mobile \\\n"
-            f"    --exclude kasirmu-bridge \\\n"
+            "Generate one with:\n"
+            "  cargo llvm-cov --workspace --all-features \\\n"
+            "    --exclude kasirmu-app --exclude kasirmu-mobile \\\n"
             f"    --json --output-path {ns.json}\n"
-            f"  kasirmu-bridge is excluded because llvm-cov aborts on any failing\n"
-            f"  test, and one in-flight bridge test would cost the whole report\n"
-            f"  rather than one crate. The floors never name bridge, so the\n"
-            f"  exclusion costs no graded crate -- this matches the command\n"
-            f"  recorded in scripts/coverage-floors.json under _measured.",
+            "  Only the two Tauri shells are excluded; kasirmu-bridge is\n"
+            "  included and floored since 2026-12-25 (see\n"
+            "  _measured_bridge_2026_12_25 in scripts/coverage-floors.json).",
             file=sys.stderr,
         )
         return 1
@@ -736,7 +795,7 @@ def main(argv=None, root=None) -> int:
     if not report.get("data") or not report["data"][0].get("files"):
         print(
             f"FAIL  {ns.json} contains no measured files -- an empty report "
-            f"reads as 0% everywhere, which is a broken run, not a coverage result",
+            "reads as 0% everywhere, which is a broken run, not a coverage result",
             file=sys.stderr,
         )
         return 1

@@ -192,7 +192,7 @@ pub struct NewReceivable {
 }
 
 /// An aging bucket breakdown for accounts receivable.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ReceivableAgingBucket {
     /// ISO-4217 code this bucket's amounts are denominated in. One bucket per
@@ -212,7 +212,7 @@ pub struct ReceivableAgingBucket {
 }
 
 /// A per-customer AR aging summary row.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct CustomerAgingRow {
     /// Unique customer identifier.
@@ -238,7 +238,7 @@ pub struct CustomerAgingRow {
 }
 
 /// Complete AR Aging report response.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ReceivableAgingReport {
     /// Effective cut-off date (`YYYY-MM-DD`).

@@ -21,7 +21,7 @@ use crate::error::BridgeError;
 pub const DEFAULT_TENANT_ID: &str = "default";
 
 /// JSON representation of a Legal Entity returned to the front-end.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct LegalEntityDto {
     /// Stable entity identifier.
@@ -61,7 +61,7 @@ impl From<LegalEntity> for LegalEntityDto {
 }
 
 /// Arguments for creating an Organization/Tenant Legal Entity.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct CreateLegalEntityArgs {
     /// Stable entity identifier.
@@ -79,7 +79,7 @@ pub struct CreateLegalEntityArgs {
 }
 
 /// Arguments for updating an Organization/Tenant Legal Entity.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdateLegalEntityArgs {
     /// Stable entity identifier.

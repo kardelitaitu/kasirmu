@@ -144,7 +144,7 @@ describe('hardware.ts IPC contract', () => {
   // ── Weight Scale ──────────────────────────────────────────
 
   it('readScaleWeight → read_scale_weight (no args)', async () => {
-    mockInvoke.mockResolvedValue({ weightGrams: 500, stable: true });
+    mockInvoke.mockResolvedValue({ weight_grams: 500, stable: true });
     await readScaleWeight();
     expect(mockInvoke).toHaveBeenCalledWith('read_scale_weight', undefined);
   });

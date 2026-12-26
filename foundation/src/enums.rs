@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 ///               │
 ///               └──→ Voided
 /// ```
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "kebab-case")]
 pub enum SaleStatus {
     /// Sale has been created but not yet started.

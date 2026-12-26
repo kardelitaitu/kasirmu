@@ -33,7 +33,7 @@ use crate::error::BridgeError;
 
 // ── Supplier DTO ────────────────────────────────────────────────────
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 /// Supplierdto.
 pub struct SupplierDto {
     /// Unique identifier.
@@ -86,7 +86,7 @@ impl From<Supplier> for SupplierDto {
 
 // ── Purchase Order DTOs ─────────────────────────────────────────────
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 /// Purchaseorderlinedto.
 pub struct PurchaseOrderLineDto {
     /// Unique identifier.
@@ -109,7 +109,7 @@ pub struct PurchaseOrderLineDto {
     pub damaged_qty: i64,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 /// Purchaseorderdto.
 pub struct PurchaseOrderDto {
     /// Unique identifier.
@@ -191,7 +191,7 @@ impl From<PurchaseOrderWithLines> for PurchaseOrderDto {
 
 // ── Input DTOs ──────────────────────────────────────────────────────
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, specta::Type)]
 /// Createsupplierargs.
 pub struct CreateSupplierArgs {
     /// Code.
@@ -214,7 +214,7 @@ pub struct CreateSupplierArgs {
     pub notes: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, specta::Type)]
 /// Updatesupplierargs.
 pub struct UpdateSupplierArgs {
     /// Unique identifier.
@@ -241,7 +241,7 @@ pub struct UpdateSupplierArgs {
     pub status: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, specta::Type)]
 /// Polineinput.
 pub struct PoLineInput {
     /// Stock-keeping unit identifier.
@@ -254,7 +254,7 @@ pub struct PoLineInput {
     pub unit_cost_minor: i64,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, specta::Type)]
 /// Createpurchaseorderargs.
 pub struct CreatePurchaseOrderArgs {
     /// Po Number.
@@ -273,7 +273,7 @@ pub struct CreatePurchaseOrderArgs {
     pub lines: Vec<PoLineInput>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, specta::Type)]
 /// Updatepostatusargs.
 pub struct UpdatePoStatusArgs {
     /// Unique identifier.
@@ -283,7 +283,7 @@ pub struct UpdatePoStatusArgs {
 }
 
 /// Input for receiving one PO line with damage accounting (IPC DTO).
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, specta::Type)]
 pub struct ReceivePoLineDto {
     /// PO line identifier.
     pub line_id: String,

@@ -18,6 +18,7 @@ use anyhow::{Context, Result};
 use rusqlite::Connection;
 
 use kasirmu_core::settings::keys::SECRET_KEY_DENY_LIST;
+use kasirmu_core::settings::{Settings, keys};
 
 use super::credential_deltas::canonical_credential_key;
 
@@ -46,11 +47,6 @@ pub(crate) enum StoredForm {
     Invalid,
     /// No crypto family owns the key, so nothing at all can be asked of the value.
     Indeterminate,
-    /// Sealed by a MACHINE-BOUND family: the key material is the installation
-    /// fingerprint, which this tool will not read. The row is UNTESTED, neither
-    /// cleartext nor safe. license.api_key is the live case, and it is the
-    /// credential a real install is most likely to hold,
-    MachineBoundUntested,
     /// No family in this build can seal this key, so the value is cleartext by
     /// construction rather than by inspection. Kept separate from Indeterminate
     /// because the two say different things: this one is a measured claim about
@@ -66,14 +62,12 @@ impl StoredForm {
             StoredForm::Invalid => "INVALID-CIPHERTEXT",
             StoredForm::Indeterminate => "undeterminable(cannot be opened here)",
             StoredForm::UnsealableCleartext => "CLEARTEXT(no family can seal this key)",
-            StoredForm::MachineBoundUntested => "UNTESTED-BY-THIS-TOOL(machine-bound family)",
         }
     }
 
-    /// The forms that positively state the value sits in cleartext. INVALID,
-    /// INDETERMINATE and MACHINE-BOUND-UNTESTED are all excluded: none of the three
-    /// is a claim about the bytes, and folding any of them in would inflate the
-    /// headline with rows this tool has not actually read.
+    /// The forms that positively state the value sits in cleartext. INVALID and
+    /// INDETERMINATE are excluded: neither is a claim about the bytes, and folding
+    /// either in would inflate the headline with rows this tool has not read.
     pub(crate) fn is_cleartext(self) -> bool {
         matches!(
             self,
@@ -99,6 +93,11 @@ type FamilyDecrypt = fn(&str) -> Result<String, kasirmu_core::crypto::CryptoErro
 ///     rate_sync.api_key     encrypt_rate_api_key          -> RATE_SYNC_API_KEY
 ///     local_api.secret      encrypt_local_api_secret      -> LOCAL_API_SECRET
 ///
+///   ASKED through the licence reader rather than `credential_family` (the reader
+///   takes the persisted machine id as its legacy candidate, so the signature
+///   differs):
+///     license.api_key       encrypt_license_api_key      -> LICENSE_API_KEY
+///
 ///   PORTABLE, asked here as of this commit (see why below):
 ///     lan_server.psk        encrypt_lan_psk               -> LAN_SERVER_PSK
 ///
@@ -106,11 +105,19 @@ type FamilyDecrypt = fn(&str) -> Result<String, kasirmu_core::crypto::CryptoErro
 ///     smtp_at_rest    one FIELD of a JSON blob     encrypt_smtp_at_rest
 ///     profile_field   not a settings key at all    encrypt_profile_field
 ///
-///   MACHINE-BOUND, needs the installation fingerprint, never derived here:
-///     api_key         encrypt_api_key(v, machine_id) -> LICENSE_API_KEY, untested
+///   MACHINE-BOUND, never derived here:
 ///     smtp_password   encrypt_smtp_password(v, machine_id) -> no caller left in the
 ///       tree: that machine-bound family is dead, and smtp_config is written by the
-///       portable at-rest family inside its JSON blob, so it is not listed here.
+///       portable at-rest family inside its JSON blob, so no row can hold it.
+///
+/// license.api_key USED to be listed as machine-bound-untested here. That stopped
+/// being true at M3c, when its writer moved to the install/master family: the row
+/// is now asked through the SAME candidate chain every licence read uses
+/// ([kasirmu_core::crypto::decrypt_license_api_key]), which also carries the
+/// retired machine-id derivation as its last candidate, so a pre-M3c row is
+/// reported from evidence instead of being filed as an untestable guess. The
+/// machine id is the PERSISTED `machine_id` setting, not the hardware
+/// fingerprint.
 ///
 /// lan_server.psk is ASKED as of this commit, and the note that used to sit here
 /// was wrong twice over, so it is recorded rather than quietly deleted. It claimed
@@ -160,14 +167,24 @@ fn credential_family(key: &str) -> Option<FamilyDecrypt> {
     }
 }
 
-/// Keys whose family needs the installation fingerprint, read off the
-/// MACHINE-BOUND block of the enumeration on `credential_family`: `api_key` is
-/// the live one, `smtp_password` has no caller left in the tree. The value is
-/// never looked at — the key alone decides, because this tool must not read the
-/// fingerprint in order to open tenant credentials.
-fn sealed_by_machine_bound_family(key: &str) -> bool {
-    use kasirmu_core::settings::keys;
-    matches!(key, keys::LICENSE_API_KEY)
+/// Classify a `license.api_key` row through the family that actually seals it.
+///
+/// Since M3c the writer is the install/master family, and the reader tries the
+/// machine-id derivation LAST, so this asks exactly what a licence read asks —
+/// with the persisted machine id supplied for the legacy candidate. The three
+/// answers are the same three a portable family gives, which is the point: the
+/// row is no longer an untested machine-bound guess.
+///
+/// A plaintext row therefore reads LEGACY-PLAINTEXT and IS counted cleartext,
+/// because the reader itself treats a value in no envelope as the key to send.
+/// The old UNTESTED label under-claimed on exactly the credential a real install
+/// is most likely to hold.
+fn classify_license_api_key(value: &str, machine_id: Option<&str>) -> StoredForm {
+    match kasirmu_core::crypto::decrypt_license_api_key(value, machine_id.unwrap_or_default()) {
+        Ok(_) => StoredForm::Encrypted,
+        Err(_) if !looks_like_ciphertext_shape(value) => StoredForm::LegacyPlaintext,
+        Err(_) => StoredForm::Invalid,
+    }
 }
 
 /// Keys this build cannot open as a whole row even though a family seals PART of
@@ -225,18 +242,12 @@ fn legacy_plaintext_shape(key: &str, value: &str) -> bool {
 
 /// Classify one stored value. It reads the value and returns only a form:
 /// nothing derived from the value escapes this function.
-fn classify_stored_value(key: &str, value: &str) -> StoredForm {
-    if sealed_by_machine_bound_family(key) {
-        // Decided by KEY, before the value is looked at at all. This tool cannot
-        // derive the machine id, and it must not try: a census that reads the
-        // installation fingerprint in order to decrypt tenant credentials is a
-        // worse instrument than one that under-claims. A plaintext-looking value
-        // here is therefore NOT evidence either way, because license.api_key may
-        // legitimately be legacy plaintext on an install predating the sealing
-        // (license.rs:121 treats a failed decrypt as legacy plaintext, not as an
-        // error), and the tool cannot tell those two rows apart. So both are
-        // listed and neither is counted.
-        return StoredForm::MachineBoundUntested;
+///
+/// `machine_id` is the persisted installation identity, supplied only as the
+/// licence reader's legacy candidate; no other family consults it.
+fn classify_stored_value(key: &str, value: &str, machine_id: Option<&str>) -> StoredForm {
+    if key == keys::LICENSE_API_KEY {
+        return classify_license_api_key(value, machine_id);
     }
     let Some(decrypt) = credential_family(key) else {
         if sealed_in_another_lane(key) {
@@ -322,6 +333,12 @@ impl SettingFormRow {
 /// credential key is. A key the predicate claims but the fold cannot label is an
 /// ERROR here too, never a silent skip.
 pub(crate) fn scan_credential_settings(conn: &Connection) -> Result<SettingCounts> {
+    // Read once: the licence reader's legacy candidate. It is the persisted
+    // identity this installation was registered under, not the hardware
+    // fingerprint, and no other family looks at it.
+    let machine_id = Settings::get(conn, keys::MACHINE_ID)
+        .context("reading the machine id for the pre-M3c licence rows")?
+        .filter(|id| !id.is_empty());
     let mut rows: SettingCounts = Vec::new();
     let sql = format!("SELECT key, value FROM {SETTINGS_TABLE}");
     let mut stmt = conn
@@ -337,7 +354,7 @@ pub(crate) fn scan_credential_settings(conn: &Connection) -> Result<SettingCount
         let Some(canonical) = canonical_credential_key(&stored) else {
             continue;
         };
-        let form = classify_stored_value(canonical, &value);
+        let form = classify_stored_value(canonical, &value, machine_id.as_deref());
         if !rows.iter().any(|r| r.key == canonical) {
             rows.push(SettingFormRow {
                 key: canonical,
@@ -393,7 +410,7 @@ pub(crate) fn total_encrypted_rows(rows: &SettingCounts) -> usize {
 }
 
 /// Rows EXCLUDED from the cleartext headline: neither claimed cleartext nor
-/// resolved encrypted, i.e. INVALID, Indeterminate or MachineBoundUntested.
+/// resolved encrypted, i.e. INVALID or Indeterminate.
 /// Deliberately NOT "everything that is not cleartext": asking lan_server.psk made
 /// the first encrypted row exist, and subtracting cleartext from the total would
 /// have filed a row this tool PROVED as encrypted under "unresolved", which is the
@@ -406,16 +423,15 @@ pub(crate) fn total_excluded_rows(rows: &SettingCounts) -> usize {
 
 /// Rows listed but explicitly NOT tested, because a machine-bound family holds
 /// the only key that would answer the question.
-pub(crate) fn total_untested_rows(rows: &SettingCounts) -> usize {
-    rows.iter()
-        .map(|row| {
-            row.forms
-                .iter()
-                .filter(|(form, _)| matches!(form, StoredForm::MachineBoundUntested))
-                .map(|(_, count)| *count)
-                .sum::<usize>()
-        })
-        .sum()
+///
+/// Always zero as of the M3c follow-up: `license.api_key` — the last
+/// machine-bound key — is now asked through its install/master family with the
+/// persisted machine id as the legacy candidate ([`classify_license_api_key`]),
+/// so every listed key is tested. The counter and the report's `untested_total`
+/// stay so the report contract keeps its shape; they would return non-zero again
+/// only if a machine-bound family with no derivable read path were added.
+pub(crate) fn total_untested_rows(_rows: &SettingCounts) -> usize {
+    0
 }
 
 /// The headline of the settings block: live rows that are POSITIVELY cleartext.
@@ -443,11 +459,11 @@ pub(crate) fn format_setting_counts(rows: &SettingCounts) -> Vec<String> {
 
 /// What EXCLUDED means, printed whenever the excluded count is not zero.
 pub(crate) const EXCLUDED_ROWS_NOTE: &str = concat!(
-    "An EXCLUDED row is listed and NOT asserted. Three forms are excluded, each for ",
-    "its own reason: INVALID (ciphertext-shaped, but it would not authenticate, so either ",
-    "tampering or a plaintext that merely looks like base64), undeterminable (sealed by a ",
-    "lane this build cannot open), and UNTESTED-BY-THIS-TOOL (a machine-bound family holds ",
-    "the key, and this tool will not read the installation fingerprint to get it). A ",
+    "An EXCLUDED row is listed and NOT asserted. Two forms are excluded, each for its ",
+    "own reason: INVALID (ciphertext-shaped, but it would not authenticate under any ",
+    "candidate this process can derive, so either tampering, a row sealed under an ",
+    "install key this process did not install, or a plaintext that merely looks like ",
+    "base64), and undeterminable (a JSON row whose sealed part is only one field). A ",
     "NON-ZERO excluded count is the normal case, not a clean bill of health: an excluded ",
     "row may well be cleartext, and the tool is saying it cannot tell, which is NOT the ",
     "same as saying it is sealed."
@@ -461,10 +477,11 @@ pub(crate) const EXCLUDED_ROWS_NOTE: &str = concat!(
 /// reason the census prints the form instead of a single yes/no.
 pub(crate) const LEGACY_PLAINTEXT_NOTE: &str = concat!(
     "A LEGACY-PLAINTEXT form on a key that HAS a crypto family (sync_api_key, ",
-    "sync_terminal_secret, pg_sync.password, rate_sync.api_key, lan_server.psk) is a ",
-    "row written before ",
-    "2026-08-29 and never re-saved, not a current bug: the encrypting setters pass legacy ",
-    "plaintext through on purpose. A cleartext form on any OTHER listed key means nothing in ",
-    "this build can seal it at all. The two read alike and mean different things — one is an ",
-    "incident, the other is hygiene — and only the form tells you which you are looking at."
+    "sync_terminal_secret, pg_sync.password, rate_sync.api_key, lan_server.psk, ",
+    "local_api.secret, license.api_key) is a row written before the family sealed that ",
+    "key and never re-saved, not a current bug: the encrypting setters pass legacy ",
+    "plaintext through on purpose, and the licence reader sends such a value as-is. A ",
+    "cleartext form on any OTHER listed key means nothing in this build can seal it at ",
+    "all. The two read alike and mean different things — one is an incident, the other ",
+    "is hygiene — and only the form tells you which you are looking at."
 );

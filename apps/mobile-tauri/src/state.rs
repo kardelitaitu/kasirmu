@@ -113,7 +113,7 @@ pub struct AppState {
 
     /// In-memory session store mapping opaque session tokens to resolved
     /// [`SessionContext`] values. ADR #4 / ADR #7.
-    pub session_store: Arc<RwLock<HashMap<String, SessionContext>>>,
+    pub session_store: Arc<RwLock<HashMap<String, SessionContext>>>, // skipcq -- RwLock<HashMap> deliberate: session mint prunes expired entries (retain) and LRU-evicts by scanning created_at under one write lock; a sharded map cannot do whole-map prune/evict atomically
 
     /// Session TTL in seconds. Read from `session.ttl_seconds` setting
     /// at startup; defaults to 86400 (24 hours). Set to 0 to disable
@@ -149,12 +149,12 @@ pub struct AppState {
     /// Plugin-manager slot, present to satisfy `BridgeCtx::plugins`
     /// (`&Mutex<Option<PluginManager>>`).
     ///
-    /// Always `None` on this shell, and the reason is *different from
-    /// desktop's*: there, `None` means "no `plugins/` directory exists or
-    /// loading failed" and a manager can appear later; here it means **this
-    /// shell has no plugin host at all** — nothing ever assigns one. A
-    /// bridge body that needs Lua business rules must treat that as
-    /// unsupported on tablet, not as a load failure to retry.
+    /// Loaded at startup from `<data_dir>/plugins/` via
+    /// `PluginManager::load_or_degraded`, like desktop: a missing or
+    /// empty directory is a healthy no-plugin manager, while a broken
+    /// plugin set yields a degraded manager that fails validation
+    /// closed instead of silently disabling merchant rules. `None`
+    /// remains only in test constructors.
     pub plugins: Mutex<Option<PluginManager>>,
 
     /// Serialises topology Applies within this process, to satisfy
@@ -320,6 +320,11 @@ impl AppState {
             .parent()
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from("."));
+        // Load plugins from <data_dir>/plugins/; a failed load is a
+        // degraded manager (validation fails closed), never None.
+        let plugins = Mutex::new(Some(PluginManager::load_or_degraded(
+            &data_dir.join("plugins"),
+        )));
         let db_manager = StoreDatabaseManager::new(data_dir, kasirmu_core::migrations::ALL);
         let registry = Arc::new(DriverRegistry::default());
 
@@ -336,7 +341,7 @@ impl AppState {
             session_ttl_seconds,
             terminal_id: Arc::new(Mutex::new(None)),
             cache: create_cache("", 300),
-            plugins: Mutex::new(None),
+            plugins,
             topology_apply_lock: Mutex::new(()),
             db_manager,
             picker_ticket_secret: uuid::Uuid::new_v4().as_bytes().to_vec(),
@@ -502,18 +507,22 @@ pub(crate) fn resolve_db_path(app: &AppHandle) -> Result<PathBuf, AppError> {
     // ── Data-dir migration ─────────────────────────────────────────────
     // Before the bundle identifier change (com.ozpos.tablet → mu.kasir.mobile),
     // the DB lived at <base>/com.ozpos.tablet/oz-pos.db. After the change,
-    // app_data_dir() returns the new path. Copy (not move) the old DB to
-    // the new location so existing installs keep their data.
+    // app_data_dir() returns the new path. Migrate the old DB so existing
+    // installs keep their data; the copy is verified, hardened, and the
+    // legacy plaintext copy secure-deleted (it used to survive forever
+    // as a second unprotected copy of the whole database).
     if let Some(base) = dir.parent() {
         let old_db = base.join("com.ozpos.tablet").join("oz-pos.db");
         let new_db = dir.join("kasir.db");
-        if old_db.exists() && !new_db.exists() {
-            std::fs::create_dir_all(&dir)
-                .map_err(|e| AppError::Internal(format!("creating app data dir {dir:?}: {e}")))?;
-            std::fs::copy(&old_db, &new_db).map_err(|e| {
-                AppError::Internal(format!("migrating db from {old_db:?} to {new_db:?}: {e}"))
-            })?;
-        }
+        platform_core::file_hardening::migrate_legacy_db(&old_db, &new_db).map_err(|e| {
+            AppError::Internal(format!("migrating db from {old_db:?} to {new_db:?}: {e}"))
+        })?;
+    }
+    // Owner-only data dir, repaired every boot.
+    if dir.exists()
+        && let Err(e) = platform_core::file_hardening::harden_dir(&dir)
+    {
+        tracing::warn!(path = %dir.display(), error = %e, "could not harden app data dir");
     }
 
     Ok(dir.join("kasir.db"))
@@ -589,6 +598,13 @@ impl AppState {
                 .map(|app| crate::commands::authz::event_sink(app)),
             scanner_cancel: &self.scanner_cancel,
             topology_apply_lock: &self.topology_apply_lock,
+            debug_upgrade: false,
+            // The tablet background sync daemon (setup_daemons.rs) drains
+            // the GLOBAL queue on its 30s tick / wakeup nudge, so scoped
+            // settings writes offer their replication items there (tenant
+            // = the session's store id), like the desktop shell.
+            settings_enqueue: kasirmu_bridge::ctx::SettingsEnqueueTarget::GlobalQueue,
+            sync_conflict_credentials: kasirmu_bridge::ctx::SyncConflictCredentials::ScopedStore,
         }
     }
 }

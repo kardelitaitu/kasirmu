@@ -80,6 +80,7 @@ pub use kasirmu_bridge::setup::{EnabledFeaturesResult, SetupStatus};
 /// statement-identical, so this is a whole-body move rather than a rewrite; the
 /// door resolves no session, which makes the delegation ledger-neutral.
 #[command]
+#[specta::specta]
 pub async fn get_enabled_features(
     state: State<'_, AppState>,
 ) -> Result<EnabledFeaturesResult, AppError> {
@@ -97,6 +98,7 @@ pub async fn get_enabled_features(
 /// carries no second copy of the lists — the same reasoning as the shared wire
 /// types above, applied to a value rather than a shape.
 #[command]
+#[specta::specta]
 pub async fn get_preset_features(
     state: State<'_, AppState>,
     preset: String,
@@ -130,6 +132,7 @@ pub async fn get_preset_features(
 /// `provision_device`). The shell calls this on mount and
 /// renders the provisioning flow when `state` is `unprovisioned`.
 #[command]
+#[specta::specta]
 pub async fn get_first_run_state(
     state: State<'_, AppState>,
     terminal_id: String,
@@ -146,12 +149,14 @@ pub async fn get_first_run_state(
 /// the workspaces, the owner, the features and the marker together, or none of
 /// them. A retry returns the existing row and creates nothing.
 #[command]
+#[specta::specta]
 pub async fn provision_device(
     state: State<'_, AppState>,
+    session_token: Option<String>,
     args: kasirmu_bridge::setup::ProvisionDeviceArgs,
 ) -> Result<kasirmu_bridge::setup::ProvisionDeviceResultDto, AppError> {
     let ctx = state.bridge_ctx();
-    kasirmu_bridge::setup::provision_device(&ctx, args)
+    kasirmu_bridge::setup::provision_device(&ctx, session_token.as_deref(), args)
         .await
         .map_err(Into::into)
 }
@@ -163,7 +168,7 @@ pub async fn provision_device(
 /// is satisfied already and by a later design than the ruling assumed: ADR #56
 /// §2.2/§2.3 retired `complete_setup`/`write_setup` outright, and the replacement
 /// `provision_device` seeds inside its own transaction
-/// (`kasirmu-core/src/db/provisioning.rs:443`, step 2, before the owner that
+/// (`kasirmu-core/src/db/provisioning.rs:473`, step 2, before the owner that
 /// references them). So the fresh-install hole R3 measured is closed.
 ///
 /// What remained is R3's own reachability gap: the desktop registered this command
@@ -174,6 +179,7 @@ pub async fn provision_device(
 /// **Requires `staff:manage_roles`**, enforced in the bridge against the global
 /// identity db before the store is opened.
 #[command]
+#[specta::specta]
 pub async fn seed_default_roles_scoped(
     session_token: String,
     state: State<'_, AppState>,

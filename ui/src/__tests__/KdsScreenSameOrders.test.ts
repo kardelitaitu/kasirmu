@@ -28,6 +28,7 @@ function order(overrides: Partial<KdsOrder> = {}): KdsOrder {
     items_summary: '2 items',
     item_count: 2,
     display_number: 1,
+    ticket_prefix: '',
     received_at: '2026-01-01T10:00:00Z',
     started_at: null,
     ready_at: null,

@@ -1,6 +1,10 @@
 use super::*;
 use std::str;
 
+/// Env var names as consts: DeepSource RS-W1015 flags string literals
+/// passed directly to `env` functions.
+const STRIPE_SECRET_KEY_ENV: &str = "STRIPE_SECRET_KEY";
+
 fn test_key() -> String {
     "sk_test_dummy_key_1234567890".to_string()
 }
@@ -185,7 +189,7 @@ fn stripe_parse_error_no_message() {
 #[test]
 fn stripe_secret_key_from_env_error_check() {
     let result = StripePaymentProcessor::from_env();
-    match std::env::var("STRIPE_SECRET_KEY") {
+    match std::env::var(STRIPE_SECRET_KEY_ENV) {
         Ok(_) => assert!(result.is_ok()),
         Err(_) => {
             assert!(result.is_err());
@@ -599,4 +603,50 @@ async fn stripe_refund_known_non_success_status_is_not_success() {
         assert!(!result.success, "{status} must not report success");
         assert_eq!(result.amount_charged.minor_units, 1000);
     }
+}
+
+#[test]
+fn stripe_infrastructure_errors_are_transient_network_not_declines() {
+    // Auth/rate-limit/connection failures say nothing about the card:
+    // classifying them as Declined would stop fallback chains and tell
+    // the customer their card was refused for a gateway-side problem.
+    for error_type in [
+        "invalid_request_error",
+        "api_error",
+        "api_connection_error",
+        "authentication_error",
+        "rate_limit_error",
+        "some_future_error_type",
+    ] {
+        let err = StripePaymentProcessor::classify_stripe_error(
+            error_type,
+            Some("gateway problem"),
+            None,
+        );
+        assert!(
+            matches!(err, PaymentError::Network(_)),
+            "{error_type} should be Network, got {err:?}"
+        );
+        assert_eq!(err.classify(), crate::error::ErrorClass::Transient);
+    }
+}
+
+#[test]
+fn stripe_malformed_refund_body_is_network_error_not_success() {
+    let err = StripePaymentProcessor::parse_refund("not json")
+        .expect_err("a malformed refund body must not parse as a refund");
+    assert!(matches!(err, PaymentError::Network(_)), "got {err:?}");
+}
+
+#[test]
+fn stripe_key_with_header_illegal_bytes_does_not_panic_construction() {
+    // A key pasted with a trailing newline is a config error, but the
+    // infallible constructor must not panic the till at startup; it falls
+    // back to a placeholder credential the gateway will refuse.
+    let proc = StripePaymentProcessor::new_with_endpoint(
+        "sk_test_bad\nkey",
+        "http://localhost.invalid",
+        false,
+    );
+    assert_eq!(proc.device_info().vendor, "Stripe");
 }

@@ -6,8 +6,29 @@
    fonts.gstatic.com hops from the LCP chain. */
 @import '@fontsource-variable/inter';
 @import '@fontsource-variable/jetbrains-mono';
-
+/* Tailwind import sits with the other @imports: CSS requires every
+   @import to precede all other rules (the @font-face below included),
+   so the previous position after @font-face was invalid and only
+   worked because the bundler hoisted it. */
 @import "tailwindcss";
+
+/* Metric-matched fallback for the swap period. fontsource ships
+   font-display:swap, so on a throttled first visit text paints in the
+   platform face and reflows when Inter lands (~780ms at Slow-4G lab):
+   measured CLS 0.0225 pricing / 0.0219 download / 0.0097 home at
+   390px — over the 0.01 pin the unthrottled e2e cannot see, because
+   locally the font arrives before first paint. Scaling local Arial to
+   Inter's metrics (size-adjust + ascent/descent overrides, the values
+   fontaine/Next derive from the two faces' hmtx/hhea tables) makes
+   the fallback occupy Inter's box, so the swap stops moving text. */
+@font-face {
+  font-family: 'Inter Fallback';
+  src: local('Arial'), local('Helvetica Neue'), local('Roboto');
+  size-adjust: 107.4%;
+  ascent-override: 90.49%;
+  descent-override: 22.56%;
+  line-gap-override: 0%;
+}
 
 /* ── kasir.mu Design Language Tokens ─────────────────────────────
    Applied from prototypes/design-language.html (UX Guidelines).
@@ -54,7 +75,17 @@
   /* The featured plan's column on the pricing comparison table. A solid value
      rather than `bg-primary/10` because that column is STICKY: a translucent
      sticky background lets the rows scrolling under it show through. */
-  --color-plan-tint: #E4EEFD;
+  --color-plan-tint: #EFF6FF;
+  /* README table design (assets/comparison.svg, assets/pricing.svg):
+     strong slate header rule, hairline row dividers, one soft-blue
+     highlighted column. Tokens so dark theme re-values, never raw hex
+     in components. */
+  --color-table-rule: #334155;
+  --color-table-hairline: #E2E8F0;
+  --color-table-tint: #EFF6FF;
+  /* Highlighted header text: AA on the tint in both themes (primary
+     #1170EC on #EFF6FF fails axe at 16px bold; dark link on dark tint too). */
+  --color-table-highlight-text: #0D5FD6;
   /* Text — light */
   --color-ink: #1A1D23;
   --color-muted: #4A4D54;
@@ -72,7 +103,7 @@
      the top of this file), then a locally-installed static copy, then the
      platform faces. The tails below are byte-identical to the app's
      --font-sans / --font-mono in ui/src/frontend/themes/tokens.css. */
-  --font: 'Inter Variable', 'Inter', -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Segoe UI', system-ui, sans-serif;
+  --font: 'Inter Variable', 'Inter Fallback', 'Inter', -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Segoe UI', system-ui, sans-serif;
   --font-mono: 'JetBrains Mono Variable', 'JetBrains Mono', 'SF Mono', 'Cascadia Code', 'Fira Code', ui-monospace, monospace;
   /* Spacing (4px base) */
   --sp-1: 0.25rem;  /* 4px */
@@ -119,6 +150,10 @@
   --color-chip-bg: #2A2E39;
   --color-border: #2A2E39;
   --color-plan-tint: #1E2C44;
+  --color-table-rule: #94A3B8;
+  --color-table-hairline: #2A2E39;
+  --color-table-tint: #1E2C44;
+  --color-table-highlight-text: #7DD6FB;
   /* Text — dark */
   --color-ink: #E8EAEF;
   --color-muted: #8B93A3;
@@ -210,10 +245,16 @@ body {
   padding-block: 0.65rem;
 }
 /* Footer links are text-xs (16px line): 0.875rem block padding gives a
-   full 44px target (was ~37px at 0.65rem). With the column gap-2 the
-   row pitch goes 44.8px -> 52px, so a six-link column grows ~43px;
-   accepted for a real 44px target at the page foot. */
+   full 44px target (was ~37px at 0.65rem). */
 .footer-link { padding-block: 0.875rem; }
+/* Sitemap column links pull 0.25rem of that padding back on each side:
+   with the old column gap-2 the row pitch was 52px, so short columns
+   looked stretched beside five-link ones and the footer ran 357px
+   (screenshot 2026-12-26). Negative block margin makes the pitch 36px
+   at every link count; neighbouring 44px boxes overlap by 8px and
+   partition the hit area between them. Scoped to the sitemap so the
+   download/support inline footer-links keep their full box. */
+.footer-sitemap-link { margin-block: -0.25rem; }
 /* Light is default: sun visible, moon hidden */
 .theme-toggle .icon-sun {
   opacity: 1;
@@ -464,11 +505,110 @@ body {
   margin-top: 2rem;
   border-color: color-mix(in srgb, var(--color-ink) 10%, transparent);
 }
-.docs-content table {
-  margin-top: 1rem;
+/* ── Table design system (README reference: assets/comparison.svg,
+   assets/pricing.svg; owner ruling 2026-12-26) ─────────────────────
+   Ultra-minimal Swiss: no outer box, no vertical rules, no zebra —
+   whitespace separates columns. One strong slate rule under the
+   header, hairlines between body rows (none above the first or
+   below the last), exactly one highlighted column on a soft blue
+   tint with rounded ends where a column is featured (pricing Pro,
+   comparison kasir.mu), brand blue the only accent, Lucide checks,
+   generous padding, footnotes muted inside the block.
+   Every table inherits it: markdown tables via rehype-table-design
+   (adds .oz-table), marketing tables by carrying the class. */
+.oz-table {
   width: 100%;
-  border-collapse: collapse;
+  border-collapse: separate;
+  border-spacing: 0;
   font-size: 0.875rem;
+  line-height: 1.55;
+}
+.oz-table :is(th, td) {
+  border: 0;
+  padding: 1rem 1.25rem;
+  text-align: left;
+  vertical-align: middle;
+}
+.oz-table thead th {
+  border-bottom: 2px solid var(--color-table-rule);
+  color: var(--color-ink);
+  font-weight: 700;
+  background: var(--color-bg);
+}
+.oz-table tbody :is(th, td) {
+  color: var(--color-muted);
+  font-weight: 400;
+}
+.oz-table tbody th[scope='row'] {
+  color: var(--color-ink);
+}
+.oz-table tbody tr:not(:last-child) :is(th, td),
+.oz-table tfoot :is(th, td) {
+  border-bottom: 1px solid var(--color-table-hairline);
+}
+.oz-table tfoot :is(th, td) {
+  border-bottom: 0;
+  border-top: 1px solid var(--color-table-hairline);
+}
+/* The one highlighted column: tint spans header through last row,
+   rounded at both ends (28px at SVG scale). Header name in the
+   AA-bearing brand blue; checks in exact brand blue (non-text). */
+.oz-table :is(th, td).oz-table-highlight {
+  background: var(--color-table-tint);
+  color: var(--color-ink);
+}
+.oz-table thead th.oz-table-highlight {
+  border-radius: 1rem 1rem 0 0;
+  color: var(--color-table-highlight-text);
+}
+.oz-table tbody tr:last-child :is(th, td).oz-table-highlight,
+.oz-table tfoot :is(th, td).oz-table-highlight {
+  border-radius: 0 0 1rem 1rem;
+}
+/* Featured ROW variant (perbandingan: kasir.mu is a row, not a column). */
+.oz-table tr.oz-table-highlight-row :is(th, td) {
+  background: var(--color-table-tint);
+  color: var(--color-ink);
+}
+.oz-table tr.oz-table-highlight-row :is(th, td):first-child {
+  border-radius: 1rem 0 0 1rem;
+}
+.oz-table tr.oz-table-highlight-row th[scope='row'] {
+  color: var(--color-table-highlight-text);
+}
+.oz-table tr.oz-table-highlight-row :is(th, td):last-child {
+  border-radius: 0 1rem 1rem 0;
+}
+.oz-table .oz-check,
+.oz-table .oz-cross {
+  display: inline-block;
+  width: 1.125rem;
+  height: 1.125rem;
+  vertical-align: -0.25rem;
+}
+.oz-table .oz-check {
+  color: var(--color-blue);
+}
+.oz-table .oz-cross {
+  color: var(--color-muted);
+  opacity: 0.65;
+}
+.oz-table .oz-dash {
+  color: var(--color-muted);
+  opacity: 0.65;
+}
+/* Footnote inside the table block: muted, smaller than body. */
+.oz-table-note {
+  margin-top: 0.75rem;
+  font-size: 0.8125rem;
+  line-height: 1.6;
+  color: var(--color-muted);
+}
+.docs-content table {
+  margin-top: 1.25rem;
+}
+.docs-content .oz-table-note {
+  margin-top: 0.75rem;
 }
 /* Narrow screens: a wide table scrolls inside its own box instead of
    pushing the page sideways. Scoped to small viewports so desktop
@@ -478,20 +618,13 @@ body {
     display: block;
     max-width: 100%;
     overflow-x: auto;
+    /* Containment stops the wide table's scroll overflow propagating
+       to the page scrollWidth (measured 481px at 390px without it). */
+    contain: paint;
   }
-}
-.docs-content :is(th, td) {
-  border: 1px solid color-mix(in srgb, var(--color-ink) 10%, transparent);
-  padding: 0.5rem 0.75rem;
-  text-align: left;
-}
-.docs-content th {
-  color: var(--color-ink);
-  font-weight: 600;
-  background: color-mix(in srgb, var(--color-ink) 5%, transparent);
-}
-.docs-content td {
-  color: var(--color-muted);
+  .oz-table :is(th, td) {
+    padding: 0.875rem 1rem;
+  }
 }
 .docs-content img {
   margin-top: 1rem;

@@ -1,76 +1,62 @@
-import { loggedInvoke } from '@/utils/logged-invoke';
+// Specta (2026-12-26): DTO types and command functions are generated
+// from Rust (ui/src/api/generated/tablet.ts — both shells register the
+// same nine locations commands; the generated object-arg call is
+// order-insensitive at the Tauri boundary). Generated calls route
+// through loggedInvoke. Do not hand-mirror these DTOs here. Response
+// DTOs re-export the generated `_Serialize` shape; argument types the
+// `_Deserialize` shape, whose optional create fields admit explicit
+// null on the wire (the hand interface admitted omission only).
+
+import { commands } from './generated/tablet';
+import type {
+  CreateLocationArgs_Deserialize,
+  LocationProfileDto_Serialize,
+  UpdateLocationArgs as GeneratedUpdateLocationArgs,
+} from './generated/tablet';
 
 /** A physical location profile with address and local configuration. */
-export interface LocationProfile {
-  id: string;
-  /** Base62 dynamic branch/location code (e.g. "01", "02"). */
-  code?: string;
-  name: string;
-  address: string;
-  tax_id: string;
-  currency: string;
-  timezone: string;
-  is_primary: boolean;
-  created_at: string;
-  updated_at: string;
-}
-
+export type LocationProfile = LocationProfileDto_Serialize;
 /** Arguments for creating a new location profile. */
-export interface CreateLocationArgs {
-  id: string;
-  name: string;
-  address?: string;
-  tax_id?: string;
-  currency?: string;
-  timezone?: string;
-}
-
+export type CreateLocationArgs = CreateLocationArgs_Deserialize;
 /** Arguments for updating an existing location profile. */
-export interface UpdateLocationArgs {
-  id: string;
-  name: string;
-  address: string;
-  tax_id: string;
-  currency: string;
-  timezone: string;
-}
+export type UpdateLocationArgs = GeneratedUpdateLocationArgs;
 
 /** List all location profiles for the session's tenant (scoped — ADR #7). */
 export const listLocationsScoped = (sessionToken: string): Promise<LocationProfile[]> =>
-  loggedInvoke<LocationProfile[]>('list_locations_scoped', { sessionToken });
+  commands.listLocationsScoped(sessionToken);
 
 /** Get a single location profile by its identifier (scoped — ADR #7). */
 export const getLocationProfileScoped = (
   sessionToken: string,
   id: string,
-): Promise<LocationProfile | null> =>
-  loggedInvoke<LocationProfile | null>('get_location_profile_scoped', { sessionToken, id });
+): Promise<LocationProfile | null> => commands.getLocationProfileScoped(id, sessionToken);
 
 /** Get the primary location profile (scoped — ADR #7). */
-export const getPrimaryLocationScoped = (sessionToken: string): Promise<LocationProfile | null> =>
-  loggedInvoke<LocationProfile | null>('get_primary_location_scoped', { sessionToken });
+export const getPrimaryLocationScoped = (
+  sessionToken: string,
+): Promise<LocationProfile | null> => commands.getPrimaryLocationScoped(sessionToken);
 
 /** Create a new location profile (scoped — ADR #7). */
 export const createLocationProfileScoped = (
   sessionToken: string,
   args: CreateLocationArgs,
-): Promise<LocationProfile> =>
-  loggedInvoke<LocationProfile>('create_location_profile_scoped', { sessionToken, args });
+): Promise<LocationProfile> => commands.createLocationProfileScoped(args, sessionToken);
 
 /** Update an existing location profile (scoped — ADR #7). */
 export const updateLocationProfileScoped = (
   sessionToken: string,
   args: UpdateLocationArgs,
-): Promise<LocationProfile> =>
-  loggedInvoke<LocationProfile>('update_location_profile_scoped', { sessionToken, args });
+): Promise<LocationProfile> => commands.updateLocationProfileScoped(args, sessionToken);
 
 /** Set a location as the primary location (scoped — ADR #7). */
-export const setPrimaryLocationScoped = (sessionToken: string, id: string): Promise<LocationProfile> =>
-  loggedInvoke<LocationProfile>('set_primary_location_scoped', { sessionToken, id });
+export const setPrimaryLocationScoped = (
+  sessionToken: string,
+  id: string,
+): Promise<LocationProfile> => commands.setPrimaryLocationScoped(id, sessionToken);
 
 /** Delete a location profile by its identifier (scoped — ADR #7). */
 export const deleteLocationProfileScoped = (sessionToken: string, id: string): Promise<void> =>
-  loggedInvoke<void>('delete_location_profile_scoped', { sessionToken, id });
+  commands.deleteLocationProfileScoped(id, sessionToken).then(() => undefined);
 
 /** Read a location's ticket prefix (scoped — ADR #7; W7-A UI half).
  *
@@ -80,8 +66,7 @@ export const deleteLocationProfileScoped = (sessionToken: string, id: string): P
 export const getLocationTicketPrefixScoped = (
   sessionToken: string,
   id: string,
-): Promise<string | null> =>
-  loggedInvoke<string | null>('get_location_ticket_prefix_scoped', { sessionToken, id });
+): Promise<string | null> => commands.getLocationTicketPrefixScoped(id, sessionToken);
 
 /** Set — or, with an empty string, CLEAR — a location's ticket prefix
  *  (scoped — ADR #7; W7-A UI half).
@@ -95,9 +80,4 @@ export const setLocationTicketPrefixScoped = (
   sessionToken: string,
   id: string,
   prefix: string,
-): Promise<string | null> =>
-  loggedInvoke<string | null>('set_location_ticket_prefix_scoped', {
-    sessionToken,
-    id,
-    prefix,
-  });
+): Promise<string | null> => commands.setLocationTicketPrefixScoped(id, prefix, sessionToken);

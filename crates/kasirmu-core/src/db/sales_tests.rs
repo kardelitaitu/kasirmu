@@ -4770,7 +4770,7 @@ fn checkout_promo(id: &str, promo_type: &str, value_minor: i64) -> crate::Promot
     crate::Promotion {
         id: id.into(),
         name: "Checkout Promo".into(),
-        description: String::new(),
+        description: String::default(),
         promo_type: promo_type.into(),
         value_minor,
         min_qty: None,
@@ -6736,4 +6736,178 @@ fn money_composition_tax_rounds_per_line_not_per_order() {
     assert_eq!(sale.lines[1].tax_amount.minor_units, 34);
     assert_eq!(sale.tax_total.minor_units, 68);
     assert_eq!(sale.total.minor_units, 738);
+}
+
+// ── Wave-2 money cluster: line-tax overflow, export windows, held doors ──
+
+/// `compute_line_tax` overflow doors: an inclusive rate so large the
+/// divisor itself overflows refuses on `rate_bps`, and a numerator at
+/// the i64 ceiling refuses HalfUp rounding on `tax` while Truncate —
+/// which needs no rounding headroom — still answers exactly. The mode
+/// deciding refusal vs answer is the contract, not an accident.
+#[test]
+fn compute_line_tax_overflow_doors_refuse_by_field() {
+    let err = compute_line_tax(1, i64::MAX, true, usd(), RoundingMode::HalfUp).unwrap_err();
+    assert!(
+        matches!(
+            err,
+            CoreError::Validation {
+                field: "rate_bps",
+                ..
+            }
+        ),
+        "inclusive divisor overflow: got {err:?}"
+    );
+
+    let err = compute_line_tax(i64::MAX, 1, false, usd(), RoundingMode::HalfUp).unwrap_err();
+    assert!(
+        matches!(err, CoreError::Validation { field: "tax", .. }),
+        "HalfUp rounding overflow: got {err:?}"
+    );
+
+    let truncated = compute_line_tax(i64::MAX, 1, false, usd(), RoundingMode::Truncate).unwrap();
+    assert_eq!(truncated.minor_units, i64::MAX / 10_000);
+}
+
+/// The bounded export windows return the completed sales inside the
+/// inclusive window and nothing else: pending and voided rows in the
+/// window are not revenue, and a completed sale outside it belongs to
+/// another day's sheet. The hourly sibling aggregates the same set.
+#[test]
+fn export_between_windows_include_only_completed_sales_inside() {
+    let conn = fresh();
+    let s = store(&conn);
+
+    let seed = |status: &str, created_at: &str, total: i64| -> String {
+        let mut cart = Cart::new(usd());
+        cart.add_line(CartLine::new(Sku::new("COFFEE"), 1, price(total)))
+            .unwrap();
+        let sale = Sale::from_cart(&cart).unwrap();
+        s.create_sale(&sale).unwrap();
+        conn.execute(
+            "UPDATE sales SET status = ?1, created_at = ?2 WHERE id = ?3",
+            rusqlite::params![status, created_at, sale.id],
+        )
+        .unwrap();
+        sale.id
+    };
+
+    let inside = seed("completed", "2026-03-10T10:15:00.000Z", 1000);
+    seed("completed", "2026-03-20T10:15:00.000Z", 2000);
+    seed("pending", "2026-03-10T11:15:00.000Z", 3000);
+    seed("voided", "2026-03-10T12:15:00.000Z", 4000);
+
+    let daily = s
+        .export_daily_summary_between("2026-03-10", "2026-03-10")
+        .unwrap();
+    assert_eq!(
+        daily.len(),
+        1,
+        "only the in-window completed sale: {daily:?}"
+    );
+    assert_eq!(daily[0].sale_id, inside);
+    assert_eq!(daily[0].total_minor, 1000);
+    assert_eq!(daily[0].status, "completed");
+
+    let hourly = s
+        .export_sales_by_hour_between("2026-03-10", "2026-03-10")
+        .unwrap();
+    assert_eq!(hourly.len(), 1, "one hour/currency bucket: {hourly:?}");
+    assert_eq!(hourly[0].sale_count, 1);
+    assert_eq!(hourly[0].total_minor, 1000);
+    assert_eq!(hourly[0].currency, "USD");
+}
+
+/// The held-cart listing doors partition the table: excluding open
+/// bills plus open bills equals every held cart, with no row served
+/// to both audiences.
+#[test]
+fn held_cart_listing_doors_partition_open_bills() {
+    let conn = fresh();
+    let s = store(&conn);
+    s.hold_cart("Parked", "{}", 1, 500, "USD", "hold", None, None)
+        .unwrap();
+    s.hold_cart("Dine in", "{}", 2, 900, "USD", "dine_in", None, None)
+        .unwrap();
+    s.hold_cart(
+        "Table 4",
+        "{}",
+        3,
+        1500,
+        "USD",
+        "open_bill",
+        Some("Walk-in"),
+        None,
+    )
+    .unwrap();
+
+    let held = s.list_held_carts_excluding_open_bills().unwrap();
+    let bills = s.list_open_bills().unwrap();
+    let all = s.list_held_carts().unwrap();
+
+    assert_eq!(held.len(), 2);
+    assert!(held.iter().all(|c| c.bill_type != "open_bill"));
+    assert_eq!(bills.len(), 1);
+    assert_eq!(bills[0].label, "Table 4");
+    assert_eq!(held.len() + bills.len(), all.len());
+}
+
+/// An unknown receipt barcode is `None`, not an error; re-saving the
+/// same barcode refuses as a DB error and the original mapping still
+/// resolves to its sale (a duplicate scan must not re-point a receipt).
+#[test]
+fn receipt_barcode_unknown_is_none_and_duplicate_save_keeps_original() {
+    let conn = fresh();
+    let s = store(&conn);
+    assert!(
+        s.lookup_sale_by_receipt_barcode("BC-UNKNOWN")
+            .unwrap()
+            .is_none()
+    );
+
+    let sale = Sale::from_cart(&make_cart()).unwrap();
+    s.create_sale(&sale).unwrap();
+    s.save_receipt_barcode(&sale.id, "BC-DUP").unwrap();
+
+    let other = Sale::from_cart(&make_cart()).unwrap();
+    s.create_sale(&other).unwrap();
+    let err = s.save_receipt_barcode(&other.id, "BC-DUP").unwrap_err();
+    assert!(
+        matches!(err, CoreError::Db(_)),
+        "duplicate barcode: got {err:?}"
+    );
+    let found = s.lookup_sale_by_receipt_barcode("BC-DUP").unwrap().unwrap();
+    assert_eq!(found.id, sale.id, "the original mapping survives");
+}
+
+/// Held-cart reads surface DB failures as `Db`, never as a missing
+/// cart: a renamed column/table is corruption, and reporting `None` /
+/// success would let a caller believe a parked order vanished cleanly.
+#[test]
+fn held_cart_db_failures_surface_as_db_errors() {
+    let conn = fresh();
+    let s = store(&conn);
+    let id = s
+        .hold_cart("Parked", "{}", 1, 500, "USD", "hold", None, None)
+        .unwrap();
+    conn.execute_batch("ALTER TABLE held_carts RENAME COLUMN cart_data TO cart_data_hidden;")
+        .unwrap();
+    let err = s.get_held_cart(&id).unwrap_err();
+    assert!(
+        matches!(err, CoreError::Db(_)),
+        "get_held_cart: got {err:?}"
+    );
+
+    let conn = fresh();
+    let s = store(&conn);
+    let id = s
+        .hold_cart("Parked", "{}", 1, 500, "USD", "hold", None, None)
+        .unwrap();
+    conn.execute_batch("ALTER TABLE held_carts RENAME TO held_carts_hidden;")
+        .unwrap();
+    let err = s.delete_held_cart(&id).unwrap_err();
+    assert!(
+        matches!(err, CoreError::Db(_)),
+        "delete_held_cart: got {err:?}"
+    );
 }

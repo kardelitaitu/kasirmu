@@ -16,7 +16,7 @@ fn test_app() -> axum::Router {
         db: Arc::new(Mutex::new(conn)),
         pg: None,
         admin_key: None,
-        api_secret: String::new(),
+        api_secret: String::default(),
         allow_terminal_credentials: true,
         multi_tenant: false,
         db_path: ":memory:".into(),
@@ -186,7 +186,7 @@ async fn set_plan_requires_admin_key_when_configured() {
         db: Arc::new(Mutex::new(conn)),
         pg: None,
         admin_key: Some("super-secret".to_string()),
-        api_secret: String::new(),
+        api_secret: String::default(),
         allow_terminal_credentials: true,
         multi_tenant: false,
         db_path: ":memory:".into(),
@@ -230,4 +230,45 @@ async fn set_plan_requires_admin_key_when_configured() {
         .await
         .unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
+}
+
+/// A broken plan store is a 500 naming the phase — never "free"
+/// (which would silently downgrade a paying tenant's panel and sync
+/// gate) and never a 200 on a write that did not land.
+#[tokio::test]
+async fn plan_db_failure_is_500_not_free() {
+    let conn = kasirmu_core::migrations::fresh_db();
+    conn.execute_batch("DROP TABLE tenant_plans").unwrap();
+    let state = AppState {
+        db: Arc::new(Mutex::new(conn)),
+        pg: None,
+        admin_key: None,
+        api_secret: String::default(),
+        allow_terminal_credentials: true,
+        multi_tenant: false,
+        db_path: ":memory:".into(),
+        port: 3099,
+        cors_origins: DEFAULT_CORS_ORIGINS.iter().map(|s| s.to_string()).collect(),
+        image_dir: std::path::PathBuf::from("./data/images"),
+    };
+    let app = router(state);
+
+    let resp = app
+        .clone()
+        .oneshot(authed_get("/api/v1/tenants/me/plan", Some("tenant-a")))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(body_json(resp).await["error"], "plan_read_failed");
+
+    let resp = app
+        .oneshot(put_plan(
+            "/api/v1/tenants/tenant-a/plan",
+            r#"{"plan":"pro"}"#,
+            None,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(body_json(resp).await["error"], "plan_update_failed");
 }

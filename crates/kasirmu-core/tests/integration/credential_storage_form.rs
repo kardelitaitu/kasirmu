@@ -87,6 +87,11 @@
 use kasirmu_core::{Settings, Store, migrations};
 use rusqlite::Connection;
 
+/// Env var names as consts: DeepSource RS-W1015 flags string literals
+/// passed directly to `env` functions.
+const OZ_PIN_CHILD_CT_ENV: &str = "OZ_PIN_CHILD_CT";
+const OZ_MASTER_KEY_ENV: &str = "OZ_MASTER_KEY";
+
 /// Written through every setter, read back from every column. Chosen so it is
 /// never valid base64 in any alphabet (`.` and `#` are absent from all four),
 /// which keeps the sentinel itself from being shape-ambiguous.
@@ -759,9 +764,9 @@ fn census_covers_the_deny_list_except_the_documented_five() {
 /// `kasirmu_core::settings::keys` re-export). The two merge seams that decide
 /// whether to re-read a stored blob and re-merge its password compare a
 /// SEPARATE declaration of the same value —
-/// `email_report::SMTP_CONFIG_SETTINGS_KEY` — one in the tablet command
-/// (`apps/mobile-tauri/src/commands/settings.rs:604`), one in the desktop
-/// funnel (`crates/kasirmu-bridge/src/settings.rs:484`). Nothing links the two
+/// `email_report::SMTP_CONFIG_SETTINGS_KEY` — both merge seams now live in
+/// the bridge the shells share (`crates/kasirmu-bridge/src/settings/core.rs:182`
+/// and `:315`). Nothing links the two
 /// constants but their text, so they are one rename apart from disagreeing:
 /// the funnel would keep excepting the key it names while the merge writes
 /// under a key the exception no longer covers, the passwordless blob would
@@ -776,7 +781,7 @@ fn smtp_config_exception_key_and_merge_key_hold_the_same_value() {
     let merge_key = kasirmu_core::export::email_report::SMTP_CONFIG_SETTINGS_KEY;
     assert_eq!(
         exception, merge_key,
-        "the cleartext-credential exception and the SMTP merge key drifted apart: keys::SMTP_CONFIG (platform/core/src/settings/keys.rs:220, compared by the tracked funnel) is {exception:?}, but SMTP_CONFIG_SETTINGS_KEY (crates/kasirmu-core/src/export/email_report.rs:112, compared by both merge seams in apps/mobile-tauri/src/commands/settings.rs and crates/kasirmu-bridge/src/settings.rs) is {merge_key:?} — reword either one and the merge writes under a key the exception no longer covers, so the passwordless blob overwrites the stored secret in silence"
+        "the cleartext-credential exception and the SMTP merge key drifted apart: keys::SMTP_CONFIG (platform/core/src/settings/keys.rs:234, compared by the tracked funnel) is {exception:?}, but SMTP_CONFIG_SETTINGS_KEY (crates/kasirmu-export/src/email_report.rs:109, compared by both merge seams in crates/kasirmu-bridge/src/settings/core.rs) is {merge_key:?} — reword either one and the merge writes under a key the exception no longer covers, so the passwordless blob overwrites the stored secret in silence"
     );
 }
 
@@ -1080,7 +1085,7 @@ fn stored_ciphertext_names_its_envelope_version_and_key() {
 #[test]
 #[ignore = "child probe: run by the branch pin with OZ_MASTER_KEY injected"]
 fn decision_pin_child_probe_under_master_key() {
-    let Ok(ct) = std::env::var("OZ_PIN_CHILD_CT") else {
+    let Ok(ct) = std::env::var(OZ_PIN_CHILD_CT_ENV) else {
         println!("OZ-PIN not-spawned");
         return;
     };
@@ -1128,10 +1133,10 @@ fn decision_pin_reads_are_branch_tolerant() {
             "--ignored",
         ])
         .env(
-            "OZ_MASTER_KEY",
+            OZ_MASTER_KEY_ENV,
             "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
         )
-        .env("OZ_PIN_CHILD_CT", &portable)
+        .env(OZ_PIN_CHILD_CT_ENV, &portable)
         .output()
         .expect("spawn the child probe");
     let stdout = String::from_utf8_lossy(&out.stdout);

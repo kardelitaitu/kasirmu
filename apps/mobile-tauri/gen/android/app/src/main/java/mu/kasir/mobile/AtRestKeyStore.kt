@@ -1,0 +1,111 @@
+package mu.kasir.mobile
+
+import android.content.Context
+import android.content.SharedPreferences
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.Base64
+import java.security.KeyStore
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
+
+/**
+ * Android Keystore-backed secret store for the per-install at-rest key.
+ *
+ * A non-exportable AES-256-GCM wrapping key lives in `AndroidKeyStore`
+ * (alias [WRAP_ALIAS]); each secret is sealed under it with the entry name
+ * as AAD and only the wrapped blob (`base64(iv):base64(ciphertext)`) is
+ * persisted, in app-private SharedPreferences with a synchronous commit so
+ * a generated install key is durable before Rust is told it exists.
+ *
+ * Called from Rust over JNI (`kasirmu-security` android backend). Failures
+ * throw: Rust maps them to KeyUnavailable and refuses to generate over an
+ * unreadable entry. Returning null means genuinely absent, nothing else.
+ *
+ * [init] must run before first use; SyncInitProvider (process boot) and
+ * MainActivity both call it.
+ */
+object AtRestKeyStore {
+  private const val WRAP_ALIAS = "kasirmu.at-rest-wrap.v1"
+  private const val PREFS = "kasirmu_at_rest"
+  private const val TRANSFORMATION = "AES/GCM/NoPadding"
+
+  @Volatile private var appContext: Context? = null
+
+  @JvmStatic
+  fun init(context: Context) {
+    appContext = context.applicationContext
+  }
+
+  private fun prefs(): SharedPreferences {
+    val ctx = appContext
+      ?: throw IllegalStateException("AtRestKeyStore not initialised")
+    return ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+  }
+
+  private fun wrappingKey(create: Boolean): SecretKey? {
+    val keyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+    (keyStore.getEntry(WRAP_ALIAS, null) as? KeyStore.SecretKeyEntry)?.let {
+      return it.secretKey
+    }
+    if (!create) return null
+    val generator = KeyGenerator.getInstance(
+      KeyProperties.KEY_ALGORITHM_AES,
+      "AndroidKeyStore"
+    )
+    generator.init(
+      KeyGenParameterSpec.Builder(
+        WRAP_ALIAS,
+        KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
+      )
+        .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+        .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+        .setKeySize(256)
+        .setRandomizedEncryptionRequired(true)
+        .build()
+    )
+    return generator.generateKey()
+  }
+
+  @JvmStatic
+  fun getSecret(name: String): String? {
+    val stored = prefs().getString(name, null) ?: return null
+    val parts = stored.split(":", limit = 2)
+    require(parts.size == 2) { "wrapped secret for $name is malformed" }
+    val key = wrappingKey(create = false)
+      ?: throw IllegalStateException("wrapping key missing for existing entry $name")
+    val cipher = Cipher.getInstance(TRANSFORMATION)
+    cipher.init(
+      Cipher.DECRYPT_MODE,
+      key,
+      GCMParameterSpec(128, Base64.decode(parts[0], Base64.NO_WRAP))
+    )
+    cipher.updateAAD(name.toByteArray(Charsets.UTF_8))
+    val plain = cipher.doFinal(Base64.decode(parts[1], Base64.NO_WRAP))
+    return String(plain, Charsets.UTF_8)
+  }
+
+  @JvmStatic
+  fun setSecret(name: String, value: String): Boolean {
+    val key = wrappingKey(create = true)
+      ?: throw IllegalStateException("could not create wrapping key")
+    val cipher = Cipher.getInstance(TRANSFORMATION)
+    cipher.init(Cipher.ENCRYPT_MODE, key)
+    cipher.updateAAD(name.toByteArray(Charsets.UTF_8))
+    val sealed = cipher.doFinal(value.toByteArray(Charsets.UTF_8))
+    val stored = Base64.encodeToString(cipher.iv, Base64.NO_WRAP) +
+      ":" + Base64.encodeToString(sealed, Base64.NO_WRAP)
+    // commit(), not apply(): the caller generates the install key exactly
+    // once and must know it survived before sealing rows under it.
+    return prefs().edit().putString(name, stored).commit()
+  }
+
+  @JvmStatic
+  fun deleteSecret(name: String): Boolean {
+    val existed = prefs().contains(name)
+    prefs().edit().remove(name).commit()
+    return existed
+  }
+}

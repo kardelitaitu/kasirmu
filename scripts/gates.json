@@ -257,6 +257,20 @@
       "_note": "Added 2026-12-25 (website audit Batch 3). The live check:budgets leg runs post-build in dev-ci.yml#website and website.yml; website-budget-selftest covers only the self-test. Promoted advisory -> required 2026-12-25: every page sat within budget on a fresh build, so check-budgets now exits 1 on breach (and on missing dist/). Also grades initial transitive JS closure per key page (account/pricing/login/signup/docs/home/download ceilings, measured 2026-12-25 + ~2 KB) and fails if the account-deferred chunk is captured into any initial closure — the codeSplitting-group brittleness guard. No check.sh runner: it audits dist/, which is gitignored build output."
     },
     {
+      "id": "website-csp-dist-live",
+      "label": "CSP dist mode matches marker (live, post-build)",
+      "status": "required",
+      "ci": {
+        "workflow": "website.yml",
+        "job": "deploy",
+        "steps": [
+          "CSP dist mode matches marker"
+        ]
+      },
+      "_note": "Added 2026-12-25 (doc audit H1): csp-hashes.mjs --check-dist landed in website.yml deploy (714abfae5) with no gates.json row and no check.sh runner, so gate-roster was red and the CSP durability gate was invisible to gate-iterating checkers. No check.sh runner: it audits dist/, which is gitignored build output; wrangler-deploy.sh repeats it pre-deploy.",
+      "budget_note": "net-new: csp-hashes.mjs --check-dist grades the built website dist CSP mode against its marker post-build in the deploy job; the other website live gates (seo/budget/size/links) grade other dist properties and none checks CSP hash/marker agreement, so a stale or dev-mode CSP could ship ungraded"
+    },
+    {
       "id": "website-size-live",
       "label": "Website file-size check (live, post-build)",
       "status": "required",
@@ -1158,7 +1172,7 @@
       "id": "docker-build-scan",
       "label": "Docker build + blocking scan",
       "status": "retired",
-      "_note": "Trivy scan runs nowhere. `docker build` exists in check.sh only behind the optional --docker-dry-run flag, so it is not part of the standard matrix. Was ci.yml#docker."
+      "_note": "Trivy scan runs nowhere. `docker build` exists in check.sh only behind the optional --docker-dry-run flag, so it is not part of the standard matrix. Was ci.yml#docker. UPDATE 2026-12-26 (Wave 2): Trivy image scans restored inside dev-ci.yml#dependency-audit (cloud + license, CRITICAL/HIGH blocking, .trivyignore with exp: dates, SARIF upload + count gate). This row stays retired because it names the old ci.yml#docker job; enforcement lives under audit."
     },
     {
       "id": "security-pr",
@@ -1180,23 +1194,27 @@
     },
     {
       "id": "audit",
-      "label": "Dependency audit (cargo-deny + npm audit + govulncheck, advisory)",
-      "status": "advisory",
+      "label": "Dependency audit (cargo-deny + npm audit + govulncheck + Trivy, blocking legs)",
+      "status": "required",
       "runners": {
         "check.sh": [
           "supply chain advisories"
         ]
       },
-      "_note": "RE-FILED, not restored: the runner named here is the local scripts/check.sh leg 'supply chain advisories (advisory)', which runs 'cargo deny check' against deny.toml and NEVER fails the run. Deliberately NO 'ci' block — no live workflow runs it (`grep -nE 'cargo deny|cargo audit|osv' .github/workflows/dev-ci.yml .github/workflows/release.yml` exits 1), so naming a job here would be a claim this checker is entitled to catch. Two of its outcomes are SKIPs — cargo-deny not installed, and the advisory database unreachable — and its fourth outcome is a non-blocking WARN, so a green check.sh is NOT proof the supply chain was checked; neither is a green PR, since .githooks/pre-push runs scripts/run-pre-push.py and never calls check.sh. Rust only: `npm ci --no-audit` in check.sh deliberately SUPPRESSES the npm side, and cargo-audit itself still runs nowhere — this row covers cargo-deny. Was 'retired / Dependency audit', ci.yml#audit only, and required-on-push before that. UPDATE 2026-12-25: dev-ci.yml#dependency-audit now runs cargo-deny, npm audit (website+ui, high+) and govulncheck (license-server) advisory on PRs touching rust/ui/website/go; Dependabot covers cargo/npm/gomod/docker weekly. Promotion to required: two consecutive weeks zero high/critical on main, Dependabot flowing, remainder allowlisted with dated reasons; then drop continue-on-error + ruleset + status flip in one commit.",
+      "_note": "RE-FILED, not restored: the runner named here is the local scripts/check.sh leg 'supply chain advisories (advisory)', which runs 'cargo deny check' against deny.toml and NEVER fails the run. Deliberately NO 'ci' block — no live workflow runs it (`grep -nE 'cargo deny|cargo audit|osv' .github/workflows/dev-ci.yml .github/workflows/release.yml` exits 1), so naming a job here would be a claim this checker is entitled to catch. Two of its outcomes are SKIPs — cargo-deny not installed, and the advisory database unreachable — and its fourth outcome is a non-blocking WARN, so a green check.sh is NOT proof the supply chain was checked; neither is a green PR, since .githooks/pre-push runs scripts/run-pre-push.py and never calls check.sh. Rust only: `npm ci --no-audit` in check.sh deliberately SUPPRESSES the npm side, and cargo-audit itself still runs nowhere — this row covers cargo-deny. Was 'retired / Dependency audit', ci.yml#audit only, and required-on-push before that. UPDATE 2026-12-25: dev-ci.yml#dependency-audit now runs cargo-deny, npm audit (website+ui, high+) and govulncheck (license-server) advisory on PRs touching rust/ui/website/go; Dependabot covers cargo/npm/gomod/docker weekly. Promotion to required: two consecutive weeks zero high/critical on main, Dependabot flowing, remainder allowlisted with dated reasons; then drop continue-on-error + ruleset + status flip in one commit. UPDATE 2026-12-26 (Wave 2): legs went BLOCKING. Promotion criteria were not met (job landed 2026-12-25, high/critical findings exist), so pre-existing findings are dated in scripts/security/audit-allowlist.json (expiry 2027-01-25) and .trivyignore exp: entries; anything new or expired fails the job. Job is still not a required ruleset context and keeps its name; status flipped advisory -> required in this manifest (job-level blocking); adding it to the branch ruleset as a required context still waits for the two-clean-weeks criteria and an empty allowlist.",
       "ci": {
         "workflow": "dev-ci.yml",
         "job": "dependency-audit",
         "steps": [
-          "cargo-deny check (advisory)",
-          "npm audit website + ui (advisory)",
-          "govulncheck license-server (advisory)"
+          "cargo-deny check (blocking)",
+          "npm audit website + ui (blocking)",
+          "govulncheck license-server (blocking)",
+          "Trivy scan cloud image (blocking)",
+          "Trivy scan license image (blocking)",
+          "Audit allowlist self-test"
         ]
-      }
+      },
+      "budget_note": "net-new: the dependency-audit job's blocking legs (cargo-deny, npm audit website+ui, govulncheck, Trivy on both images) are required coverage no existing gate provides -- the retired advisory audit row never failed a run and graded Rust only; promotion to blocking required is the net-new part, not a rename of an existing required gate"
     },
     {
       "id": "fuzz",
@@ -1792,6 +1810,20 @@
       "_note": "Added in 0.0.39. Every /api route the licence server registers must be claimed by the FIRST matching handle in apps/unified/Caddyfile that proxies to :8080 — caddy handle is first-match-wins, so the generic /api/* fallback does not cover anything under /api/v1/*. A route without a carve-out answers 404 in production while its tests pass, which is how the whole device-link flow (ADR #54 §2.5) sat unrouted. Runner: node scripts/checks/check-unified-routes.mjs."
     },
     {
+      "id": "opener-scope",
+      "label": "Tauri opener scope names its destinations",
+      "status": "required",
+      "budget_note": "net-new: no existing gate grades the Tauri capability opener grant -- capability-parity grades module-manifest capability namespaces, not the shells' opener:allow-open-url scope; a bare grant (no destination list) or a scope entry no call site justifies was invisible to every other gate",
+      "_note": "Added 2026-12-26 (audit item L5). scripts/checks/check-opener-scope.mjs grades both shells' capability files: every opener permission must carry a non-empty allow list of https URL globs, every destination the product opens (discovered from openExternalUrl / open_in_browser call sites) must be covered, and every allow entry must justify a discovered call site. --self-test grades the grader on fixtures. Local check.sh only for now: no workflow step runs it yet, so there is deliberately no ci block -- naming one would claim CI enforcement that does not exist.",
+      "runners": {
+        "check.sh": [
+          "opener scope",
+          "opener scope self-test"
+        ]
+      },
+      "self_test": "node scripts/checks/check-opener-scope.mjs --self-test"
+    },
+    {
       "id": "auditor-selftests",
       "label": "Docs-auditor checkers still run",
       "status": "required",
@@ -2208,7 +2240,7 @@
       "id": "replay-fork",
       "label": "COR-7 replay fork control set",
       "status": "required",
-      "_note": "Added 2026-10-05. The tablet command layer is a fork of the desktop one, so the per-attempt idempotency rules (COR-7) exist twice -- kasirmu-bridge/src/pos/checkout/replay.rs and apps/mobile-tauri/src/commands/pos/checkout.rs -- and the fork's own header says 'a second implementation of the SAME rules ... keep them in step'. Nothing checked that, and they drifted into a SECURITY defect: only the bridge refused a colon in the attempt id (validated_attempt_id), which is what stops a crafted `a:rekey:b` from composing a base key byte-identical to another attempt's re-key LOOKUP key and making the replay guard answer with a sale the basket never rang up (1596631d2). The trim half of the same contract stayed in step ONLY because `whitespace_only_attempt_id_is_unguarded_like_the_tablet` pinned it, so the failure mode is precisely a rule added to one fork without a cross-shell pin. The checker pins the CONTROL SET and not the bodies: the fork returns a different error type (AppError vs BridgeError) and legitimately diverges in behaviour, so a body diff would over-report, but a control present on one side only is always a regression. Exits 2 on a refused --root so a starved corpus never reads as a clean tree. NOT gating the tablet's missing re-key EPOCH counter: that is the Rekey-vs-refuse product ruling plus a missing port, not a control that can be required today.",
+      "_note": "Added 2026-10-05. The tablet command layer was a fork of the desktop one, so the per-attempt idempotency rules (COR-7) existed twice -- kasirmu-bridge/src/pos/checkout/replay.rs and the since-deleted tablet fork -- and they drifted into a SECURITY defect: only the bridge refused a colon in the attempt id (validated_attempt_id), which is what stops a crafted `a:rekey:b` from composing a base key byte-identical to another attempt's re-key LOOKUP key and making the replay guard answer with a sale the basket never rang up (1596631d2). The fork is now deleted and the tablet POS shims in apps/mobile-tauri/src/commands/pos.rs delegate both checkout doors (complete_sale_scoped and the resolved-shortfalls door, the two bridge doors that call the validator) to kasirmu_bridge::pos, so the colon rejection and the re-key epoch reach the tablet by construction. The checker pins that state rather than any bodies: the bridge control stays defined, both tablet doors keep delegating, and no tablet-local attempt-id control (normalized_attempt_id, or validated_attempt_id under the bridge's name) regrows. Exits 2 on a refused --root so a starved corpus never reads as a clean tree.",
       "runners": {
         "check.sh": [
           "replay fork",

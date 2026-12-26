@@ -1,27 +1,28 @@
 // Type-checking declarations (tsconfig.admin.json, checkJs): admin-utils.js
 // loads first and installs these helpers as window globals; the bare `var`
 // declarations below only tell the checker their shapes — a no-initializer
-// var never overwrites the installed global at runtime.
+// var never overwrites the installed global at runtime. The helpers this
+// file actually calls are bound from the installed global explicitly, so
+// the binding is visible instead of relying on the shared window scope.
 /** @type {(key: string) => string} */
 var t;
 /** @type {(btn: HTMLElement | null, seconds: number, fmt: (s: number) => string, restore: () => string) => void} */
 var startLockoutCountdown;
 /** @type {(node: HTMLElement | null, seconds: number, fmt: (s: number) => string, onEnd?: () => void) => void} */
 var startCountdown;
-/** @type {(body: unknown) => string} */
-var exchangeUrlFrom;
 /** @type {(btn: HTMLElement | null | undefined) => boolean} */
 var isLockoutActive;
+/** @type {(fetchImpl: typeof fetch | undefined, url: string, opts?: RequestInit, timeoutMs?: number) => Promise<Response>} */
+var fetchWithTimeout = /** @type {any} */ (window).fetchWithTimeout;
+/** @type {(res: Response) => Promise<Record<string, any>>} */
+var readJsonBody = /** @type {any} */ (window).readJsonBody;
+/** @type {(res: Response, body: Record<string, any>) => number} */
+var retryAfterSeconds = /** @type {any} */ (window).retryAfterSeconds;
 
-// API base: use relative path when hosted on kasir.mu subdomains (Worker API proxy)
-// to eliminate CORS and in-handler origin restrictions. Fall back to direct backend URL locally.
-// The leading dot is load-bearing: 'kasir.mu'.endsWith('kasir.mu') is also true, so the bare
-// marketing host used to take the relative branch — where the /api/v1/ proxy does not exist and
-// every call 404s. Only *.kasir.mu (admin/dashboard) has the proxy.
-const isSubdomain = window.location.hostname.endsWith('.kasir.mu');
-const LOGIN_API = isSubdomain
-  ? ''
-  : (((/** @type {any} */ (window)).__OZ_CONFIG__ && (/** @type {any} */ (window)).__OZ_CONFIG__.licenseApiUrl) || 'https://license.kasir.mu');
+// BFF: auth posts go to the same-origin Worker /__oz/auth/* routes, which
+// mint-intercept into the httpOnly cookie — the token never reaches JS and
+// there is no exchange-code round-trip. X-Oz-Bff is the CSRF custom header.
+const BFF_HEADERS = { 'Content-Type': 'application/json', 'X-Oz-Bff': '1' };
 
 let currentMode = 'otp'; // default to 'otp' since admin accounts start without a password
 // B18: the OTP cooldown timer is no longer a module global — it lives on
@@ -106,21 +107,6 @@ function startOtpCooldown(seconds = 60) {
     () => { cd.textContent = t('login.resendPrompt'); });
 }
 
-// ── Exchange token for a one-time code (hardening F1) ──────────
-/** @param {string} token */
-async function exchangeForCode(token) {
-  const res = await fetch(LOGIN_API + '/api/v1/web/exchange-issue', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token }
-  });
-  if (!res.ok) throw new Error('exchange failed');
-  const body = await res.json();
-  // B13 fix: validated via admin-utils.exchangeUrlFrom — the old code
-  // navigated to /?code=undefined when the response lacked a code,
-  // producing a silent login redirect loop with no error shown.
-  window.location.href = exchangeUrlFrom(body);
-}
-
 let isSubmitting = false;
 
 async function handleLogin() {
@@ -151,12 +137,12 @@ async function handleLogin() {
         // Step 1: Request OTP code
         setLoading(true, t('login.sendingCode'));
         try {
-          const res = await fetch(LOGIN_API + '/api/v1/web/request-otp', {
+          const res = await fetchWithTimeout(undefined, '/__oz/auth/request-otp', {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: BFF_HEADERS,
             body: JSON.stringify({ email })
-          });
-          const body = await res.json();
+          }, 15000);
+          const body = await readJsonBody(res);
           if (res.status === 200) {
             otpGroup.classList.remove('hidden');
             /** @type {HTMLElement} */ (document.getElementById('login-btn')).textContent = t('login.verifyCode');
@@ -168,7 +154,7 @@ async function handleLogin() {
             return;
           }
           if (res.status === 429) {
-            showLockoutCountdown(body.retry_after || 60);
+            showLockoutCountdown(retryAfterSeconds(res, body));
             setLoading(false);
             return;
           }
@@ -199,19 +185,19 @@ async function handleLogin() {
       }
       setLoading(true, t('login.verifyingCode'));
       try {
-        const res = await fetch(LOGIN_API + '/api/v1/web/verify-otp', {
+        const res = await fetchWithTimeout(undefined, '/__oz/auth/verify-otp', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: BFF_HEADERS,
           body: JSON.stringify({ email, code })
-        });
-        const body = await res.json();
-        if (res.status === 200 && body.token) {
+        }, 15000);
+        const body = await readJsonBody(res);
+        if (res.status === 200) {
           showSuccess(t('login.codeVerified'));
-          await exchangeForCode(body.token);
+          window.location.href = '/';
           return;
         }
         if (res.status === 429) {
-          showLockoutCountdown(body.retry_after || 60);
+          showLockoutCountdown(retryAfterSeconds(res, body));
           setLoading(false);
           return;
         }
@@ -222,7 +208,7 @@ async function handleLogin() {
         }
         showError(body.error || t('login.invalidOrExpiredCode'));
       } catch (err) {
-        showError(err && (/** @type {any} */ (err)).exchangeFailed ? t('login.exchangeFailed') : t('login.couldNotConnect'));
+        showError(t('login.couldNotConnect'));
       }
       setLoading(false);
       return;
@@ -237,20 +223,19 @@ async function handleLogin() {
     }
     setLoading(true, t('login.signingIn'));
     try {
-      const res = await fetch(LOGIN_API + '/api/v1/web/login', {
+      const res = await fetchWithTimeout(undefined, '/__oz/auth/login', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: BFF_HEADERS,
         body: JSON.stringify({ email, password })
-      });
-      const body = await res.json();
-      if (res.status === 200 && body.token) {
+      }, 15000);
+      const body = await readJsonBody(res);
+      if (res.status === 200) {
         showSuccess(t('login.signingInNow'));
-        await exchangeForCode(body.token);
+        window.location.href = '/';
         return;
       }
       if (res.status === 429) {
-        const retryAfter = body.retry_after || 60;
-        showLockoutCountdown(retryAfter);
+        showLockoutCountdown(retryAfterSeconds(res, body));
         setLoading(false);
         return;
       }

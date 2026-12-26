@@ -1055,6 +1055,16 @@ input.payment-other-input:focus-visible {
   opacity: 0.4;
 }
 
+/* ADR-82 made the gift card a tender row, and its number does not fit the box it
+   shares with the free-text "other" label: 4.5rem truncates a card number. The field
+   widens for the printed digits and gets tabular figures so they line up when read
+   back against the card. */
+.payment-split-gift-card-input {
+  width: 9.5rem;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.02em;
+}
+
 .payment-split-amount-group {
   display: flex;
   align-items: center;

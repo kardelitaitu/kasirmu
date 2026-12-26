@@ -13,7 +13,7 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
     // Read LAN server config from the settings table (C-4).
     // Default: loopback-only, no PSK. External bind requires
     // both lan_server.bind="0.0.0.0" AND a non-empty lan_server.psk.
-    let (lan_bind_addr, lan_psk) = {
+    let (lan_bind_addr, lan_psk, lan_psk_v2) = {
         let state = app.state::<AppState>();
         let db = state.db.blocking_lock();
         let bind = kasirmu_core::Settings::get(&db, "lan_server.bind")
@@ -64,7 +64,14 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
         } else {
             bind
         };
-        (format!("{bind}:9180"), psk)
+        // noise-psk-v2 (M6): derive the Argon2id key once at startup from the
+        // store's persisted salt and hold this device's own static key. Both
+        // live in one sealed setting (see load_or_create_psk_v2), never as
+        // plaintext, and the Argon2id key is never re-derived per handshake.
+        let psk_v2 = psk
+            .as_deref()
+            .and_then(|passphrase| load_or_create_psk_v2(&db, passphrase));
+        (format!("{bind}:9180"), psk, psk_v2)
     };
     // ── kds-sync: discovery payload + live queue provider ──────
     // The discovery response identifies this POS terminal to
@@ -89,7 +96,13 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
             restaurant_pos_id,
             devices: Vec::new(),
             version: env!("CARGO_PKG_VERSION").to_string(),
-            transports: vec!["noise-psk-v1".into()],
+            // Advertise v2 when this terminal holds v2 material; v1 stays
+            // listed because it is still served read-only this release.
+            transports: if lan_psk_v2.is_some() {
+                vec!["noise-psk-v2".into(), "noise-psk-v1".into()]
+            } else {
+                vec!["noise-psk-v1".into()]
+            },
             active_queue: None,
             table_states: None,
             active_leases: None,
@@ -102,12 +115,8 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
             "{}".to_string()
         });
         let cache = state.kds_queue_cache.clone();
-        let provider: crate::lan_server::KdsQueueProvider = std::sync::Arc::new(move || {
-            cache
-                .read()
-                .map(|snapshot| snapshot.clone())
-                .unwrap_or_default()
-        });
+        let provider: crate::lan_server::KdsQueueProvider =
+            std::sync::Arc::new(move || cache.read().ok().as_deref().cloned().unwrap_or_default());
         let table_db_manager = state.db_manager.clone();
         let table_provider: crate::lan_server::TableStateProvider =
             std::sync::Arc::new(move || {
@@ -138,11 +147,14 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
             });
         (json, provider, table_provider, table_lease_provider)
     };
-    let forwarder = crate::lan_server::LanEventForwarder::new(lan_bind_addr, lan_psk)
+    let mut forwarder = crate::lan_server::LanEventForwarder::new(lan_bind_addr, lan_psk)
         .with_discovery(kds_discovery_json)
         .with_kds_queue(kds_queue_provider)
         .with_table_provider(table_provider)
         .with_table_leases(table_lease_provider);
+    if let Some(psk_v2) = lan_psk_v2 {
+        forwarder = forwarder.with_psk_v2(psk_v2);
+    }
     let handle = forwarder.handle();
 
     let uplink_db_manager = app.state::<AppState>().db_manager.clone();
@@ -455,4 +467,92 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
     }
 
     Ok(())
+}
+
+/// Setting that holds the sealed noise-psk-v2 material for this terminal:
+/// the per-store salt plus this device's static secret, as ONE sealed value
+/// so a half-written pair cannot exist.
+const NOISE_V2_SETTING: &str = "lan_server.noise_v2";
+
+/// Load the persisted noise-psk-v2 material, generating it on first start.
+///
+/// The salt is generated exactly once per store and reused forever after
+/// (regenerating it would silently break every paired peer). The static
+/// secret is this device's own key, sealed through the portable-key family —
+/// it is never written in plaintext.
+///
+/// Returns None instead of a half-working identity: if the material cannot be
+/// generated, sealed, persisted or opened, this terminal serves noise-psk-v1
+/// read-only for this release and the operator sees an error line. A v2
+/// identity that is not persisted is worse than no v2 at all, because it would
+/// look healthy until the next restart.
+fn load_or_create_psk_v2(
+    db: &rusqlite::Connection,
+    passphrase: &str,
+) -> Option<kasirmu_lan::PskV2Config> {
+    match kasirmu_core::Settings::get(db, NOISE_V2_SETTING) {
+        Ok(Some(sealed)) => match kasirmu_lan::PskV2Config::unseal(passphrase, &sealed) {
+            Ok(config) => {
+                tracing::info!(
+                    salt = %config.salt_hex(),
+                    "LAN noise-psk-v2 material loaded (per-store salt reused)"
+                );
+                Some(config)
+            }
+            Err(e) => {
+                tracing::error!(
+                    error = %e,
+                    "sealed LAN noise-psk-v2 material could not be opened; this terminal will                      serve noise-psk-v1 read-only until it is re-provisioned"
+                );
+                None
+            }
+        },
+        Ok(None) => match kasirmu_lan::PskV2Config::generate(passphrase) {
+            Ok((config, public_hex)) => {
+                let sealed = match config.seal() {
+                    Ok(sealed) => sealed,
+                    Err(e) => {
+                        tracing::error!(
+                            error = %e,
+                            "could not seal LAN noise-psk-v2 material; staying on noise-psk-v1"
+                        );
+                        return None;
+                    }
+                };
+                match kasirmu_core::Settings::set(db, NOISE_V2_SETTING, &sealed) {
+                    Ok(()) => {
+                        tracing::info!(
+                            salt = %config.salt_hex(),
+                            static_public = %public_hex,
+                            "generated LAN noise-psk-v2 material (new per-store salt, new device key)"
+                        );
+                        Some(config)
+                    }
+                    Err(e) => {
+                        // Unpersisted v2 material is a broken identity: a restart
+                        // would mint a new salt and every paired peer would fail.
+                        tracing::error!(
+                            error = %e,
+                            "could not persist LAN noise-psk-v2 material; staying on noise-psk-v1"
+                        );
+                        None
+                    }
+                }
+            }
+            Err(e) => {
+                tracing::error!(
+                    error = %e,
+                    "could not generate LAN noise-psk-v2 material; staying on noise-psk-v1"
+                );
+                None
+            }
+        },
+        Err(e) => {
+            tracing::error!(
+                error = %e,
+                "could not read LAN noise-psk-v2 material; staying on noise-psk-v1"
+            );
+            None
+        }
+    }
 }

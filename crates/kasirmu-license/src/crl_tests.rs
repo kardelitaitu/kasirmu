@@ -1,0 +1,176 @@
+//! Unit tests for crl (super).
+
+use super::*;
+use rsa::PrivateKey;
+use rsa::pkcs8::{EncodePublicKey, LineEnding};
+use rsa::signature::{SignatureEncoding, Signer};
+
+fn keypair() -> (PrivateKey, String) {
+    let mut rng = rand::rng();
+    let private_key = PrivateKey::new(&mut rng, 2048).expect("test RSA key");
+    let public_pem = private_key
+        .to_public_key()
+        .to_public_key_pem(LineEnding::LF)
+        .expect("export public PEM");
+    (private_key, public_pem)
+}
+
+fn sign(key: &PrivateKey, payload: &str) -> String {
+    let signing_key = rsa::pkcs1v15::SigningKey::<Sha256>::new(key.clone());
+    base64::engine::general_purpose::STANDARD
+        .encode(signing_key.sign(payload.as_bytes()).to_bytes())
+}
+
+fn payload() -> CrlPayload {
+    CrlPayload {
+        issuer: "kasir.mu".into(),
+        issued_at: "2026-01-01T00:00:00Z".into(),
+        entries: vec![
+            CrlEntry {
+                key: "KEY-REVOKED".into(),
+                key_hash: String::default(),
+                tenant_id: Some("t9".into()),
+                revoked_at: "2026-01-01T00:00:00Z".into(),
+                reason: None,
+            },
+            CrlEntry {
+                key: String::default(),
+                key_hash: hex::encode(<Sha256 as sha2::Digest>::digest(b"KEY-HASHED")),
+                tenant_id: None,
+                revoked_at: "2026-01-01T00:00:00Z".into(),
+                reason: Some("chargeback".into()),
+            },
+        ],
+        revoked_tenants: vec!["tenant-bad".into()],
+        revoked_devices: vec!["machine-bad".into()],
+    }
+}
+
+#[test]
+fn revocation_membership_every_arm() {
+    let crl = payload();
+    assert!(is_revoked_in_crl_payload(
+        &crl,
+        None,
+        Some("tenant-bad"),
+        None
+    ));
+    assert!(is_revoked_in_crl_payload(
+        &crl,
+        None,
+        None,
+        Some("machine-bad")
+    ));
+    assert!(is_revoked_in_crl_payload(
+        &crl,
+        Some("KEY-REVOKED"),
+        None,
+        None
+    ));
+    // Hashed entry matches by digest, never needing the cleartext stored.
+    assert!(is_revoked_in_crl_payload(
+        &crl,
+        Some("KEY-HASHED"),
+        None,
+        None
+    ));
+    assert!(!is_revoked_in_crl_payload(
+        &crl,
+        Some("KEY-GOOD"),
+        Some("t1"),
+        Some("m1")
+    ));
+    assert!(!is_revoked_in_crl_payload(&crl, None, None, None));
+    // Empty key/hash entries must not make the empty string revoked.
+    assert!(!is_revoked_in_crl_payload(&crl, Some(""), None, None));
+}
+
+#[test]
+fn parsed_cache_round_trip_and_miss() {
+    let crl = payload();
+    let json = serde_json::to_string(&crl).unwrap();
+    store_parsed_crl_cache(json.clone(), Arc::new(ParsedCrlSets::from(&crl)));
+    let hit = parsed_crl_cache_for(&json).expect("cache hit");
+    assert!(hit.is_revoked(Some("KEY-REVOKED"), None, None));
+    assert!(parsed_crl_cache_for("{\"different\":true}").is_none());
+}
+
+#[test]
+fn crl_signature_verifies_and_refuses_every_forgery_shape() {
+    let (key, pem) = keypair();
+    let json = serde_json::to_string(&payload()).unwrap();
+    let sig = sign(&key, &json);
+    let verified = verify_crl_signature_with_pem(&json, &sig, &pem).unwrap();
+    assert_eq!(verified, payload());
+
+    // Tampered payload under a genuine signature.
+    let tampered = json.replace("tenant-bad", "tenant-good");
+    assert!(matches!(
+        verify_crl_signature_with_pem(&tampered, &sig, &pem),
+        Err(LicenseError::InvalidSubscriptionSignature(_))
+    ));
+    // Not base64, base64 of the wrong length, garbage PEM.
+    assert!(verify_crl_signature_with_pem(&json, "!!!", &pem).is_err());
+    let short = base64::engine::general_purpose::STANDARD.encode([7_u8; 16]);
+    assert!(verify_crl_signature_with_pem(&json, &short, &pem).is_err());
+    assert!(verify_crl_signature_with_pem(&json, &sig, "not a pem").is_err());
+    // Genuinely signed but not a CRL payload: signature passes, parse refuses.
+    let not_json_sig = sign(&key, "hello");
+    assert!(matches!(
+        verify_crl_signature_with_pem("hello", &not_json_sig, &pem),
+        Err(LicenseError::Internal(_))
+    ));
+    // The embedded-key door refuses a signature from a foreign key.
+    assert!(verify_crl_signature(&json, &sig).is_err());
+}
+
+#[test]
+fn license_signature_refusal_arms_and_embedded_key() {
+    assert!(load_public_key().is_ok());
+    assert!(matches!(
+        verify_license_signature("{}", "!!!"),
+        Err(LicenseError::InvalidSubscriptionSignature(_))
+    ));
+    let short = base64::engine::general_purpose::STANDARD.encode([7_u8; 16]);
+    assert!(verify_license_signature("{}", &short).is_err());
+    // Right length, wrong signature: reaches RSA verification and fails there.
+    let wrong = base64::engine::general_purpose::STANDARD.encode([7_u8; 256]);
+    assert!(verify_license_signature("{}", &wrong).is_err());
+}
+
+#[tokio::test]
+async fn fetch_crl_success_error_and_transport() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let task = tokio::spawn(async move {
+        for (status, body) in [
+            (200, r#"{"payload":"{}","signature":"c2ln"}"#.to_string()),
+            (500, "db down".to_string()),
+            (200, "not json".to_string()),
+        ] {
+            let Ok((mut sock, _)) = listener.accept().await else {
+                return;
+            };
+            let mut buf = [0_u8; 2048];
+            let _ = sock.read(&mut buf).await;
+            let resp = format!(
+                "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = sock.write_all(resp.as_bytes()).await;
+            let _ = sock.shutdown().await;
+        }
+    });
+    let fetched = fetch_license_crl(Some(&format!("{base}/"))).await.unwrap();
+    assert_eq!(fetched.signature, "c2ln");
+    let err = fetch_license_crl(Some(&base)).await.unwrap_err();
+    assert!(err.to_string().contains("500"), "{err}");
+    assert!(fetch_license_crl(Some(&base)).await.is_err());
+    task.abort();
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let dead = format!("http://{}", listener.local_addr().unwrap());
+    drop(listener); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    assert!(fetch_license_crl(Some(&dead)).await.is_err());
+}

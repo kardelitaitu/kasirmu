@@ -380,7 +380,7 @@ pub fn build_conflict_row(
         resolution: None,
         resolved_by: None,
         resolved_at: None,
-        created_at: String::new(),
+        created_at: String::default(),
     }
 }
 

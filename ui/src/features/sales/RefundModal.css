@@ -107,10 +107,6 @@
   color: var(--color-fg-secondary);
 }
 
-.refund-line-name {
-  font-size: var(--text-base);
-}
-
 .refund-line-qty {
   display: flex;
   align-items: center;

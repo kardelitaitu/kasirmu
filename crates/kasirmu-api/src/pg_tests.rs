@@ -1,5 +1,9 @@
 use super::*;
 
+/// Env var names as consts: DeepSource RS-W1015 flags string literals
+/// passed directly to `env` functions.
+const OZ_TEST_PG_URL_ENV: &str = "OZ_TEST_PG_URL";
+
 /// Cluster-wide advisory-lock key ("OZTESTSQ") serializing EVERY DDL window in
 /// the PG integration suite — the `PG_INIT` schema apply, `CREATE`/`DROP
 /// DATABASE` and `CREATE`/`DROP ROLE`. Roles and databases live in the
@@ -187,7 +191,7 @@ fn unique_id(prefix: &str) -> String {
 /// `cannot connect to {db_name}` (`:901`). Those name the stage and, where it
 /// exists, carry the server's error. The `unreachable` parenthetical was the
 /// outlier, not the convention.
-async fn throwaway_test_pool(
+pub(crate) async fn throwaway_test_pool(
     url: &str,
     prefix: &str,
 ) -> Option<(deadpool_postgres::Pool, String, deadpool_postgres::Pool)> {
@@ -273,7 +277,7 @@ async fn throwaway_test_pool(
         #[cfg(feature = "pg-tests")]
         panic!("PG test enabled but the resource is unreachable - see the skip message above");
     }
-    drop(admin);
+    drop(admin); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     ddl.release().await;
 
     let (base, query) = match url.split_once('?') {
@@ -301,6 +305,19 @@ async fn throwaway_test_pool(
     Some((pool, db_name, admin_pool))
 }
 
+/// Drop a throwaway database created by [`throwaway_test_pool`].
+/// `WITH (FORCE)` terminates any pooled connection a test still holds, so
+/// callers do not have to prove every clone was dropped first.
+pub(crate) async fn drop_throwaway_db(admin_pool: &deadpool_postgres::Pool, db_name: &str) {
+    admin_pool
+        .get()
+        .await
+        .expect("cleanup admin client")
+        .batch_execute(&format!("DROP DATABASE IF EXISTS {db_name} WITH (FORCE);"))
+        .await
+        .expect("drop throwaway database should succeed");
+}
+
 /// Integration test against a live Postgres (the same Docker service
 /// `db.rs` uses, port 15432). Skips when unreachable, so the suite stays
 /// green on machines without a running Postgres.
@@ -313,11 +330,24 @@ async fn throwaway_test_pool(
 /// refactor back to `e.to_string()` cannot pass silently.
 #[tokio::test]
 async fn db_detail_names_the_sqlstate_and_statement() {
-    let url = std::env::var("PG_TEST_URL")
+    // `OZ_TEST_PG_URL`, like every sibling PG test in this file: CI points
+    // that variable at its Postgres service (localhost:5432) and sets no
+    // `PG_TEST_URL`, so reading the latter fell through to the dev default
+    // on :15432, found nothing there, and panicked under `pg-tests`
+    // instead of running against the service that was up.
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
-    let Some(pool) = test_pool(&url).await else {
-        eprintln!("db_detail test skipped: PG unreachable ({url})");
+    // Throwaway DB, not the shared base DB: applying PG_INIT to the shared
+    // database fails whenever another suite has left a drifted schema there
+    // (measured 2026-12-26: platform-sync's BOOLEAN tax_rates fixture in the
+    // base DB made PG_INIT die on `boolean = integer`), and this test then
+    // silently passed without proving anything.
+    let Some((pool, db_name, admin_pool)) = throwaway_test_pool(&url, "oz_db_detail").await else {
+        eprintln!("db_detail test skipped: throwaway_test_pool returned None ({url})");
+        #[cfg(not(feature = "pg-tests"))]
         return;
+        #[cfg(feature = "pg-tests")]
+        panic!("PG test enabled but the resource is unreachable - see the skip message above");
     };
     let client = pool.get().await.expect("connection");
     let err = client
@@ -333,12 +363,15 @@ async fn db_detail_names_the_sqlstate_and_statement() {
         rendered.contains("no_such_table_round_70"),
         "the server's message must be kept, got: {rendered}"
     );
+    drop(client); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    drop_throwaway_db(&admin_pool, &db_name).await;
 }
 
 #[cfg_attr(not(feature = "pg-tests"), ignore)]
 #[tokio::test]
 async fn pg_integration_rest_roundtrip() {
-    let url = std::env::var("OZ_TEST_PG_URL")
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
     // Throwaway DB: this test exercises `adjust_stock` FOR UPDATE chains on
     // `products`; on the shared base DB a lock-ordering collision with a
@@ -653,7 +686,7 @@ async fn pg_integration_rest_roundtrip() {
     // DROP DATABASE is cluster DDL too: take the same lock so a
     // concurrent worker's CREATE DATABASE cannot interleave with it.
     let ddl = pg_ddl_guard(&url).await;
-    drop(pool);
+    drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     admin_pool
         .get()
         .await
@@ -688,7 +721,7 @@ async fn pg_integration_rest_roundtrip() {
 #[cfg_attr(not(feature = "pg-tests"), ignore)]
 #[tokio::test]
 async fn pg_integration_rest_rls_non_owner() {
-    let url = std::env::var("OZ_TEST_PG_URL")
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
     // Throwaway DB: this test creates a restricted role with DML grants
     // on shared tables and runs create_sale/adjust chains; on the shared
@@ -921,7 +954,7 @@ async fn pg_integration_rest_rls_non_owner() {
         .expect("cleanup should succeed");
 
     // Cleanup: drop the throwaway database -- inside the SAME guard taken above.
-    drop(pool);
+    drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     admin_pool
         .get()
         .await
@@ -948,7 +981,7 @@ async fn pg_integration_rest_rls_non_owner() {
 #[cfg_attr(not(feature = "pg-tests"), ignore)]
 #[tokio::test]
 async fn pg_integration_concurrent_adjust_stock() {
-    let url = std::env::var("OZ_TEST_PG_URL")
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
     // Admin connection is raw (no schema): it only creates/drops the
     // throwaway database, so it must not re-apply PG_INIT to the shared
@@ -1107,8 +1140,8 @@ async fn pg_integration_concurrent_adjust_stock() {
     // Cleanup: drop the throwaway database (and any lingering handles).
     // Cluster DDL: same lock as the create path above.
     let ddl = pg_ddl_guard(&url).await;
-    drop(pool);
-    drop(admin);
+    drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    drop(admin); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     admin_pool
         .get()
         .await
@@ -1130,7 +1163,7 @@ async fn pg_integration_concurrent_adjust_stock() {
 #[cfg_attr(not(feature = "pg-tests"), ignore)]
 #[tokio::test]
 async fn pg_integration_sale_line_freezes_bom_cost_for_a_recipe_product() {
-    let url = std::env::var("OZ_TEST_PG_URL")
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
     let Some((pool, db_name, admin_pool)) = throwaway_test_pool(&url, "oz_bom_cost").await else {
         eprintln!("PG BOM cost test skipped: throwaway_test_pool returned None ({url})");
@@ -1232,7 +1265,7 @@ async fn pg_integration_sale_line_freezes_bom_cost_for_a_recipe_product() {
 #[cfg_attr(not(feature = "pg-tests"), ignore)]
 #[tokio::test]
 async fn pg_integration_concurrent_sale_status_transition() {
-    let url = std::env::var("OZ_TEST_PG_URL")
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
     // Throwaway DB: this test exercises concurrent status transitions with
     // `FOR UPDATE` chains on `sales`; on the shared base DB a
@@ -1319,7 +1352,7 @@ async fn pg_integration_concurrent_sale_status_transition() {
     // DROP DATABASE is cluster DDL too: take the same lock so a
     // concurrent worker's CREATE DATABASE cannot interleave with it.
     let ddl = pg_ddl_guard(&url).await;
-    drop(pool);
+    drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     admin_pool
         .get()
         .await
@@ -1337,7 +1370,7 @@ async fn pg_integration_concurrent_sale_status_transition() {
 #[cfg_attr(not(feature = "pg-tests"), ignore)]
 #[tokio::test]
 async fn pg_integration_tenant_sku_isolation() {
-    let url = std::env::var("OZ_TEST_PG_URL")
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
     // Throwaway DB: this test exercises `adjust_stock` FOR UPDATE chains on
     // `products`; on the shared base DB a lock-ordering collision with a
@@ -1503,7 +1536,7 @@ async fn pg_integration_tenant_sku_isolation() {
     // DROP DATABASE is cluster DDL too: take the same lock so a
     // concurrent worker's CREATE DATABASE cannot interleave with it.
     let ddl = pg_ddl_guard(&url).await;
-    drop(pool);
+    drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     admin_pool
         .get()
         .await
@@ -1526,7 +1559,7 @@ async fn pg_integration_tenant_sku_isolation() {
 #[cfg_attr(not(feature = "pg-tests"), ignore)]
 #[tokio::test]
 async fn pg_integration_terminal_auth_survives_rls_cutover() {
-    let url = std::env::var("OZ_TEST_PG_URL")
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
     // Admin connection (raw) to create the throwaway DB.
     let Some(admin_pool) = raw_pool(&url).await else {
@@ -1593,7 +1626,7 @@ async fn pg_integration_terminal_auth_survives_rls_cutover() {
         None => format!("{head}/{db_name}"),
     };
     ddl.release().await;
-    drop(admin);
+    drop(admin); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     // Schema pool on the throwaway DB.
     let Some(pool) = test_pool(&db_url).await else {
@@ -1657,7 +1690,7 @@ async fn pg_integration_terminal_auth_survives_rls_cutover() {
         .await
         .unwrap();
     seed_tx.commit().await.unwrap();
-    drop(owner);
+    drop(owner); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     // The app pool: connects AS the restricted role (same pattern as the
     // webhook cutover test), to the throwaway database.
@@ -1698,7 +1731,7 @@ async fn pg_integration_terminal_auth_survives_rls_cutover() {
     // Cleanup: drop handles, then throwaway DB, then roles — under the
     // cluster DDL lock (released when `_ddl` drops at the end of the test).
     let _ddl = pg_ddl_guard(&url).await;
-    drop(app_pool);
+    drop(app_pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     let admin = admin_pool.get().await.unwrap();
     admin
         .batch_execute(&format!("DROP DATABASE IF EXISTS {db_name} WITH (FORCE);"))
@@ -1742,17 +1775,20 @@ fn validate_rate_request_boundaries() {
 }
 
 /// Integration roundtrip against a live Postgres (skips when
-/// unreachable). Runs on the SHARED base DB: rates are global reference
-/// data with no locking, and every row is created with a unique
-/// `source` tag and deleted by id in cleanup, so parallel tests cannot
-/// collide.
+/// unreachable). Runs on a THROWAWAY database: it used to run on the
+/// shared base DB, but applying PG_INIT there fails whenever another
+/// suite has left a drifted schema in it (measured 2026-12-26:
+/// platform-sync's BOOLEAN tax_rates fixture in the base DB made
+/// PG_INIT die on `boolean = integer` at the partial-index DDL), so the
+/// roundtrip never ran. A fresh database also makes the
+/// latest-per-pair assertions independent of other suites' rows.
 #[cfg_attr(not(feature = "pg-tests"), ignore)]
 #[tokio::test]
 async fn pg_exchange_rates_roundtrip() {
-    let url = std::env::var("OZ_TEST_PG_URL")
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
-    let Some(pool) = test_pool(&url).await else {
-        eprintln!("pg_exchange_rates_roundtrip: skipped (no PG at {url})");
+    let Some((pool, db_name, admin_pool)) = throwaway_test_pool(&url, "oz_exchange").await else {
+        eprintln!("pg_exchange_rates_roundtrip skipped: no throwaway DB ({url})");
         #[cfg(not(feature = "pg-tests"))]
         return;
         #[cfg(feature = "pg-tests")]
@@ -1820,6 +1856,8 @@ async fn pg_exchange_rates_roundtrip() {
         get_latest_exchange_rate_pg(&pool, "USD", "IDR").await,
         Err(PgError::NotFound)
     ));
+    drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    drop_throwaway_db(&admin_pool, &db_name).await;
 }
 
 /// Integration test: `locations` and `user_location_access` are tenant-scoped
@@ -1836,7 +1874,7 @@ async fn pg_exchange_rates_roundtrip() {
 #[cfg_attr(not(feature = "pg-tests"), ignore)]
 #[tokio::test]
 async fn pg_isolates_locations_by_tenant() {
-    let url = std::env::var("OZ_TEST_PG_URL")
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
     let Some((pool, db_name, admin_pool)) = throwaway_test_pool(&url, "oz_loc_rls").await else {
         eprintln!("PG location RLS test skipped: throwaway_test_pool returned None ({url})");
@@ -1994,7 +2032,7 @@ async fn pg_isolates_locations_by_tenant() {
     // DROP DATABASE is cluster DDL too: take the same lock so a
     // concurrent worker's CREATE DATABASE cannot interleave with it.
     let ddl = pg_ddl_guard(&url).await;
-    drop(pool);
+    drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     admin_pool
         .get()
         .await
@@ -2016,7 +2054,7 @@ async fn pg_isolates_locations_by_tenant() {
 #[cfg_attr(not(feature = "pg-tests"), ignore)]
 #[tokio::test]
 async fn pg_integration_memo_sync_and_active_read() {
-    let url = std::env::var("OZ_TEST_PG_URL")
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
     let Some((pool, db_name, admin_pool)) = throwaway_test_pool(&url, "oz_memo").await else {
         eprintln!("PG memo integration test skipped: throwaway_test_pool returned None ({url})");
@@ -2196,7 +2234,7 @@ async fn pg_integration_memo_sync_and_active_read() {
     // DROP DATABASE is cluster DDL too: take the same lock so a
     // concurrent worker's CREATE DATABASE cannot interleave with it.
     let ddl = pg_ddl_guard(&url).await;
-    drop(pool);
+    drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     admin_pool
         .get()
         .await
@@ -2234,7 +2272,7 @@ async fn pg_integration_memo_sync_and_active_read() {
 #[cfg_attr(not(feature = "pg-tests"), ignore)]
 #[tokio::test]
 async fn pg_create_sale_batches_product_lookup() {
-    let url = std::env::var("OZ_TEST_PG_URL")
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
     // Throwaway DB: this writes a sale header + its lines, the same
     // `sales`/`sale_lines` rows the concurrent-transition test locks; on the
@@ -2271,8 +2309,8 @@ async fn pg_create_sale_batches_product_lookup() {
     // Two products: one with a real cost, one whose cost_minor stays 0 (the
     // filter-to-None case). `create_product` writes cost_minor = 0, so the
     // non-zero one is set explicitly.
-    let mut product_id_cost = String::new();
-    let mut product_id_zero = String::new();
+    let mut product_id_cost = String::default();
+    let mut product_id_zero = String::default();
     for (sku, name, stock) in [
         (&sku_cost, "Batch Cost", 10_i64),
         (&sku_zero, "Batch Zero", 5_i64),
@@ -2439,7 +2477,7 @@ async fn pg_create_sale_batches_product_lookup() {
     // DROP DATABASE is cluster DDL too: take the same lock so a
     // concurrent worker's CREATE DATABASE cannot interleave with it.
     let ddl = pg_ddl_guard(&url).await;
-    drop(pool);
+    drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     admin_pool
         .get()
         .await
@@ -2614,7 +2652,7 @@ fn throwaway_test_pool_never_returns_none_silently() {
 #[cfg_attr(not(feature = "pg-tests"), ignore)]
 #[tokio::test]
 async fn pg_list_products_folds_several_stock_rows_into_one_product() {
-    let url = std::env::var("OZ_TEST_PG_URL")
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
     let Some((pool, db_name, admin_pool)) = throwaway_test_pool(&url, "oz_products_fold").await
     else {
@@ -2718,7 +2756,7 @@ async fn pg_list_products_folds_several_stock_rows_into_one_product() {
 
     // Drop the throwaway database: the pooled connections must go first, or
     // the DROP contends with this test's own live sessions.
-    drop(pool);
+    drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     admin_pool
         .get()
         .await
@@ -2738,7 +2776,7 @@ async fn pg_list_products_folds_several_stock_rows_into_one_product() {
 #[cfg_attr(not(feature = "pg-tests"), ignore)]
 #[tokio::test]
 async fn pg_list_products_returns_a_product_with_no_stock_summary_row() {
-    let url = std::env::var("OZ_TEST_PG_URL")
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
     let Some((pool, db_name, admin_pool)) = throwaway_test_pool(&url, "oz_products_nostock").await
     else {
@@ -2822,7 +2860,7 @@ async fn pg_list_products_returns_a_product_with_no_stock_summary_row() {
 
     // Drop the throwaway database: the pooled connections must go first, or
     // the DROP contends with this test's own live sessions.
-    drop(pool);
+    drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     admin_pool
         .get()
         .await
@@ -2842,7 +2880,7 @@ async fn pg_list_products_returns_a_product_with_no_stock_summary_row() {
 #[cfg_attr(not(feature = "pg-tests"), ignore)]
 #[tokio::test]
 async fn pg_list_products_pages_are_disjoint_and_exhaustive() {
-    let url = std::env::var("OZ_TEST_PG_URL")
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
     let Some((pool, db_name, admin_pool)) = throwaway_test_pool(&url, "oz_products_pages").await
     else {
@@ -2932,7 +2970,7 @@ async fn pg_list_products_pages_are_disjoint_and_exhaustive() {
 
     // Drop the throwaway database: the pooled connections must go first, or
     // the DROP contends with this test's own live sessions.
-    drop(pool);
+    drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     admin_pool
         .get()
         .await
@@ -2958,7 +2996,7 @@ async fn pg_list_products_pages_are_disjoint_and_exhaustive() {
 #[cfg_attr(not(feature = "pg-tests"), ignore)]
 #[tokio::test]
 async fn pg_list_products_page_restarts_the_walk_when_the_cursor_row_is_gone() {
-    let url = std::env::var("OZ_TEST_PG_URL")
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
     let Some((pool, db_name, admin_pool)) = throwaway_test_pool(&url, "oz_products_gone").await
     else {
@@ -3037,7 +3075,7 @@ async fn pg_list_products_page_restarts_the_walk_when_the_cursor_row_is_gone() {
         "the restarted page holds the whole remaining catalogue"
     );
 
-    drop(pool);
+    drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     admin_pool
         .get()
         .await
@@ -3057,7 +3095,7 @@ async fn pg_list_products_page_restarts_the_walk_when_the_cursor_row_is_gone() {
 #[cfg_attr(not(feature = "pg-tests"), ignore)]
 #[tokio::test]
 async fn pg_create_product_rejects_an_unknown_category() {
-    let url = std::env::var("OZ_TEST_PG_URL")
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
     let Some((pool, db_name, admin_pool)) = throwaway_test_pool(&url, "oz_products_cat").await
     else {
@@ -3090,7 +3128,7 @@ async fn pg_create_product_rejects_an_unknown_category() {
         "an unknown category is caller error (422), not a storage fault (500); got {err:?}"
     );
 
-    drop(pool);
+    drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     admin_pool
         .get()
         .await
@@ -3134,7 +3172,7 @@ use kasirmu_core::{Refund, RefundLine};
 const DRAIN_DAY: &str = "2026-12-25";
 
 async fn drain_harness_pool() -> (deadpool_postgres::Pool, String, deadpool_postgres::Pool) {
-    let url = std::env::var("OZ_TEST_PG_URL")
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
     throwaway_test_pool(&url, "oz_drain")
         .await
@@ -3208,7 +3246,7 @@ fn drain_refund(refund_id: &str, sale: &Sale) -> Refund {
         sale_id: sale.id.clone(),
         total: sale.total,
         reason: "drain harness".into(),
-        note: String::new(),
+        note: String::default(),
         processed_by: "drain-harness".into(),
         created_at: format!("{DRAIN_DAY}T11:00:00.000Z"),
         lines: vec![RefundLine {
@@ -3317,7 +3355,7 @@ async fn drain_acceptance_1_materialized_sale_appears_in_daily_revenue() {
     assert_eq!(read_back.total.minor_units, 25_000);
     assert_eq!(read_back.lines.len(), 1);
 
-    drop(pool);
+    drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     drain_harness_drop(&admin_pool, &db_name).await;
 }
 
@@ -3343,7 +3381,7 @@ async fn drain_acceptance_2_retried_push_does_not_double_sale() {
     );
     assert_eq!(drain_daily_revenue(&pool, &tenant).await, 25_000);
 
-    drop(pool);
+    drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     drain_harness_drop(&admin_pool, &db_name).await;
 }
 
@@ -3388,7 +3426,7 @@ async fn drain_acceptance_3_malformed_item_rejects_only_itself() {
         }
     }
     tx.commit().await.expect("batch commits");
-    drop(client);
+    drop(client); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     assert_eq!(outcomes, vec![true, false, true]);
     assert_eq!(drain_daily_revenue(&pool, &tenant).await, 25_000);
@@ -3400,7 +3438,7 @@ async fn drain_acceptance_3_malformed_item_rejects_only_itself() {
         "the malformed item must leave no row behind"
     );
 
-    drop(pool);
+    drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     drain_harness_drop(&admin_pool, &db_name).await;
 }
 
@@ -3441,9 +3479,9 @@ async fn drain_acceptance_5_refund_before_sale_is_retryable_then_lands() {
         .expect("refund lines")
         .get(0);
     assert_eq!(lines, 1);
-    drop(client);
+    drop(client); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
-    drop(pool);
+    drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     drain_harness_drop(&admin_pool, &db_name).await;
 }
 
@@ -3481,6 +3519,6 @@ async fn drain_acceptance_6_foreign_tenant_cannot_land_or_read_sale() {
     assert_eq!(drain_daily_revenue(&pool, &owner).await, 25_000);
     assert_eq!(drain_daily_revenue(&pool, &foreign).await, 0);
 
-    drop(pool);
+    drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     drain_harness_drop(&admin_pool, &db_name).await;
 }

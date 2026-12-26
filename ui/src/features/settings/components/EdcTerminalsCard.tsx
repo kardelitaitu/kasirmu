@@ -45,8 +45,8 @@ export function EdcTerminalsCard({
   const [modalOpen, setModalOpen] = useState(false);
   const [editingTerminal, setEditingTerminal] = useState<EdcTerminalDto | null>(null);
   const [name, setName] = useState('');
-  const [connectionType, setConnectionType] = useState<'wired' | 'wireless'>('wired');
-  const [transport, setTransport] = useState<'serial' | 'usb' | 'bluetooth' | 'tcp'>('serial');
+  const [connectionType, setConnectionType] = useState<string>('wired');
+  const [transport, setTransport] = useState<string>('serial');
   const [address, setAddress] = useState('');
   const [vendor, setVendor] = useState('');
   const [model, setModel] = useState('');
@@ -140,9 +140,8 @@ export function EdcTerminalsCard({
   };
 
   const handleConnectionTypeChange = (val: string) => {
-    const ct = val as 'wired' | 'wireless';
-    setConnectionType(ct);
-    if (ct === 'wired') {
+    setConnectionType(val);
+    if (val === 'wired') {
       setTransport('serial');
     } else {
       setTransport('tcp');
@@ -490,8 +489,8 @@ export function EdcTerminalsCard({
                 onChange={(e) => setAddress(e.target.value)}
                 placeholder={
                   connectionType === 'wired'
-                    ? 'COM3, /dev/ttyUSB0, or loopback'
-                    : '192.168.1.188:9000, MAC, or loopback'
+                    ? 'COM3 or /dev/ttyUSB0'
+                    : '192.168.1.188:9000 or MAC address'
                 }
                 required
                 maxLength={255}
@@ -510,7 +509,7 @@ export function EdcTerminalsCard({
                 className="settings-input"
                 value={vendor}
                 onChange={(e) => setVendor(e.target.value)}
-                placeholder="e.g. ingenico, verifone, pax, loopback"
+                placeholder="e.g. ingenico, verifone, pax"
               />
             </Localized>
           </div>

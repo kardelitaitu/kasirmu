@@ -310,7 +310,7 @@ export function StaffRoster({
                 <div className="staff-mgmt-card-who">
                   <span className="staff-mgmt-card-name">
                     {member.display_name}
-                    {(member.staff_code ?? member.code) && (
+                    {(member.staff_code) && (
                       <span
                         className="staff-mgmt-code-badge"
                         style={{
@@ -321,7 +321,7 @@ export function StaffRoster({
                           opacity: 0.75,
                         }}
                       >
-                        #{member.staff_code ?? member.code}
+                        #{member.staff_code}
                       </span>
                     )}
                   </span>

@@ -10,10 +10,11 @@
  * it will fail with "document is not defined" rather than silently degrade.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { trimTrailingUndefinedOptions } from '@/__tests__/test-utils/loggedInvokeMock';
 
 const mockInvoke = vi.fn();
 vi.mock('@/utils/logged-invoke', () => ({
-  loggedInvoke: (...args: unknown[]) => mockInvoke(...args),
+  loggedInvoke: (...args: unknown[]) => mockInvoke(...trimTrailingUndefinedOptions(args)),
 }));
 
 import {
@@ -105,7 +106,7 @@ describe('tax.ts API contract', () => {
   });
 
   it('setCategoryTaxRatesScoped calls correct command', async () => {
-    const args = { categoryId: 'c1', taxRateIds: ['t1'] };
+    const args = { category_id: 'c1', tax_rate_ids: ['t1'] };
     mockInvoke.mockResolvedValue(undefined);
     await setCategoryTaxRatesScoped(TOKEN, args);
     expect(mockInvoke).toHaveBeenCalledWith('set_category_tax_rates_scoped', {

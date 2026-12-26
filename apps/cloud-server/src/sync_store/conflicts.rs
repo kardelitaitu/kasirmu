@@ -384,7 +384,7 @@ impl SyncStore {
                     vector.clone(),
                     payload.clone(),
                 );
-                if let Decision::Flag { .. } = decision {
+                if matches!(decision, Decision::Flag { .. }) {
                     let row = conflict_row_for(
                         tenant_id,
                         entity_type,
@@ -429,7 +429,7 @@ impl SyncStore {
                     vector.clone(),
                     payload.clone(),
                 );
-                if let Decision::Flag { .. } = decision {
+                if matches!(decision, Decision::Flag { .. }) {
                     let row = conflict_row_for(
                         tenant_id,
                         entity_type,
@@ -578,7 +578,7 @@ impl SyncStore {
         let flagged: Vec<SyncConflictRow> = items
             .iter()
             .zip(&decisions)
-            .filter(|(_, (decision, _, _))| matches!(decision, Decision::Flag { .. }))
+            .filter(|(_, (decision, ..))| matches!(decision, Decision::Flag { .. }))
             .map(|(item, (_, stored_vector, stored_payload))| {
                 conflict_row_for(
                     tenant_id,
@@ -595,7 +595,7 @@ impl SyncStore {
 
         let surviving = surviving_entities(&entities, &plan);
         SyncStore::upsert_entities_locked_sqlite(tx, tenant_id, &surviving)?;
-        Ok(decisions.into_iter().map(|(d, _, _)| Some(d)).collect())
+        Ok(decisions.into_iter().map(|(d, ..)| Some(d)).collect())
     }
 
     /// The Postgres batch pass on the page's one transaction.
@@ -661,7 +661,7 @@ impl SyncStore {
         let flagged: Vec<SyncConflictRow> = items
             .iter()
             .zip(&decisions)
-            .filter(|(_, (decision, _, _))| matches!(decision, Decision::Flag { .. }))
+            .filter(|(_, (decision, ..))| matches!(decision, Decision::Flag { .. }))
             .map(|(item, (_, stored_vector, stored_payload))| {
                 conflict_row_for(
                     tenant_id,
@@ -678,7 +678,7 @@ impl SyncStore {
 
         let surviving = surviving_entities(&entities, &plan);
         Self::upsert_entities_locked_pg(tx, tenant_id, &surviving).await?;
-        Ok(decisions.into_iter().map(|(d, _, _)| Some(d)).collect())
+        Ok(decisions.into_iter().map(|(d, ..)| Some(d)).collect())
     }
 }
 
@@ -719,7 +719,7 @@ fn decide(
         incoming_payload: incoming_value.as_ref(),
     });
 
-    if let Decision::Stale = decision {
+    if matches!(decision, Decision::Stale) {
         // A push older than what is stored adds nothing the server did not
         // already know, so it must neither raise a row nor touch stored state.
         return (decision, None);
@@ -1373,3 +1373,7 @@ fn merge_additive_deltas(stored: Option<&str>, incoming: Option<&str>) -> Option
     merged.insert("delta".to_string(), Value::from(summed));
     serde_json::to_string(&Value::Object(merged)).ok()
 }
+
+#[cfg(test)]
+#[path = "conflicts_tests.rs"]
+mod tests;

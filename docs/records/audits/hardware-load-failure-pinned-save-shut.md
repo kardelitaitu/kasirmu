@@ -92,4 +92,9 @@ flags (`ProductManagementScreen`, `CustomerManagementScreen`, `CategoryManagemen
 do not gate writes and have no failure path that leaves them stuck, so no further instances
 of this defect were found this round.
 
-> last audited 11-10-26 by docs-auditor
+
+## Re-audit 2026-12-26
+
+Scoped read extracted to ui/src/hooks/useTerminalHardware.ts:256; screen keeps loadFailed state; tests 53. Dated body/pins above stay as written.
+
+> last audited 26-12-26 by docs-auditor

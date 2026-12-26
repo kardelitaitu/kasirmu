@@ -22,6 +22,7 @@ pub use kasirmu_bridge::void::{VoidSaleArgs, VoidSaleScopedArgs};
 /// ADR #7: Scoped variant of `void_sale`. The `user_id` for permission
 /// checks and the void operation is read from the resolved `SessionContext`.
 #[tauri::command]
+#[specta::specta]
 pub async fn void_sale_scoped(
     session_token: String,
     args: VoidSaleScopedArgs,

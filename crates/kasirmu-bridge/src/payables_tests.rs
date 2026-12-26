@@ -37,7 +37,7 @@ fn payable_dto_uses_camel_case_wire_fields_and_derives_balance() {
         paid: idr(400),
         due_date: Some("2999-01-01".into()),
         status: PayableStatus::Partial,
-        note: String::new(),
+        note: String::default(),
         created_at: "2026-09-01T00:00:00.000Z".into(),
         updated_at: "2026-09-02T00:00:00.000Z".into(),
         settled_at: None,
@@ -67,12 +67,12 @@ fn payable_dto_flags_overdue_past_due_open_payable() {
         supplier_id: "sup-1".into(),
         po_id: None,
         source: "manual".into(),
-        reference: String::new(),
+        reference: String::default(),
         amount: idr(500),
         paid: idr(0),
         due_date: Some("2000-01-01".into()),
         status: PayableStatus::Open,
-        note: String::new(),
+        note: String::default(),
         created_at: "2026-09-01T00:00:00.000Z".into(),
         updated_at: "2026-09-01T00:00:00.000Z".into(),
         settled_at: None,
@@ -262,10 +262,10 @@ async fn auditor_can_view_but_not_write() {
             supplier_id: "sup-1".into(),
             po_id: None,
             source: "manual".into(),
-            reference: String::new(),
+            reference: String::default(),
             amount: idr(300),
             due_date: None,
-            note: String::new(),
+            note: String::default(),
         })
         .unwrap();
     let bridge = TestBridge::new().with_conn(conn);
@@ -302,10 +302,10 @@ async fn manager_cannot_settle_a_payable() {
             supplier_id: "sup-1".into(),
             po_id: None,
             source: "manual".into(),
-            reference: String::new(),
+            reference: String::default(),
             amount: idr(500),
             due_date: None,
-            note: String::new(),
+            note: String::default(),
         })
         .unwrap()
         .id;
@@ -333,4 +333,118 @@ async fn rejects_invalid_session() {
     let bridge = TestBridge::new();
     let r = list_payables_scoped(&bridge.ctx(), None, "missing-token").await;
     assert!(matches!(r, Err(BridgeError::InvalidSession)));
+}
+
+// ── Slice 14 doors ──────────────────────────────────────────────────
+
+#[tokio::test]
+async fn slice14_payables_invalid_session_and_ghost_doors() {
+    let conn = temp_conn();
+    seed_user(&conn, "user-owner", "role-owner");
+    seed_supplier(&conn, "sup-1");
+    let bridge = TestBridge::new().with_conn(conn);
+    insert_session(&bridge, "user-owner", "role-owner");
+    let ctx = bridge.ctx();
+    assert!(matches!(
+        list_payables_scoped(&ctx, None, "bad").await,
+        Err(BridgeError::InvalidSession)
+    ));
+    assert!(matches!(
+        create_payable_scoped(&ctx, create_args("sup-1", 100), "bad").await,
+        Err(BridgeError::InvalidSession)
+    ));
+    assert!(matches!(
+        record_payable_payment_scoped(
+            &ctx,
+            RecordPayablePaymentArgs {
+                payable_id: "p".into(),
+                amount: MoneyDto {
+                    minor_units: 1,
+                    currency: "IDR".into()
+                },
+                method: "cash".into(),
+                note: None
+            },
+            "bad"
+        )
+        .await,
+        Err(BridgeError::InvalidSession)
+    ));
+    assert!(matches!(
+        write_off_payable_scoped(&ctx, "p", "bad").await,
+        Err(BridgeError::InvalidSession)
+    ));
+    assert!(matches!(
+        get_ap_aging_report_scoped(&ctx, None, "bad").await,
+        Err(BridgeError::InvalidSession)
+    ));
+    assert!(
+        list_payables_scoped(&ctx, Some("bogus".into()), "tok")
+            .await
+            .is_err()
+    );
+    let created = create_payable_scoped(&ctx, create_args("sup-1", 7000), "tok")
+        .await
+        .unwrap();
+    for status in ["open", "partial", "paid", "written_off", ""] {
+        let rows = list_payables_scoped(&ctx, Some(status.into()), "tok")
+            .await
+            .unwrap();
+        if status == "open" || status.is_empty() {
+            assert_eq!(rows.len(), 1);
+        } else {
+            assert!(rows.is_empty(), "{status}");
+        }
+    }
+    let aging = get_ap_aging_report_scoped(&ctx, Some("2999-01-01".into()), "tok")
+        .await
+        .unwrap();
+    assert!(format!("{aging:?}").len() > 10);
+    assert!(
+        record_payable_payment_scoped(
+            &ctx,
+            RecordPayablePaymentArgs {
+                payable_id: "ghost".into(),
+                amount: MoneyDto {
+                    minor_units: 1,
+                    currency: "IDR".into()
+                },
+                method: "cash".into(),
+                note: None
+            },
+            "tok"
+        )
+        .await
+        .is_err()
+    );
+    assert!(
+        record_payable_payment_scoped(
+            &ctx,
+            RecordPayablePaymentArgs {
+                payable_id: created.id.clone(),
+                amount: MoneyDto {
+                    minor_units: 1,
+                    currency: "USD".into()
+                },
+                method: "cash".into(),
+                note: None
+            },
+            "tok"
+        )
+        .await
+        .is_err()
+    );
+    assert!(
+        write_off_payable_scoped(&ctx, "ghost", "tok")
+            .await
+            .is_err()
+    );
+    assert!(
+        create_payable_scoped(&ctx, create_args("ghost-sup", 100), "tok")
+            .await
+            .is_err()
+    );
+    let mut bad_money = create_args("sup-1", 100);
+    bad_money.amount.currency = "ZZZZ".into();
+    assert!(create_payable_scoped(&ctx, bad_money, "tok").await.is_err());
 }

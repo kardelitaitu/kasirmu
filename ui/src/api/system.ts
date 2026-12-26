@@ -1,30 +1,38 @@
 // ── System: ping, version info ───────────────────────────────────
+//
+// Specta migration: DTOs are generated from Rust (generated/tablet.ts;
+// both shells register the shared health doors, notify_memory_pressure
+// is tablet-only). Wire truth the hand mirror got wrong: VersionInfo
+// carries `rust_version` (snake_case, no serde rename), not
+// `rustVersion`. CrashReport optional fields are required-nullable on
+// the Deserialize shape; the payload type keeps them optional and the
+// wrapper fills nulls.
 
-import { loggedInvoke } from '@/utils/logged-invoke';
+import { commands } from './generated/tablet';
+import type {
+  CrashReport_Deserialize,
+  DiagnosticExportResult as GeneratedDiagnosticExportResult,
+  StorageHealthResult,
+  VersionInfo as GeneratedVersionInfo,
+} from './generated/tablet';
 
 /** Placeholder type for the ping command (returns "pong" as a string). */
 export interface PingResult {
   // ping returns "pong" as a string
 }
 
-/** Application version and build information. */
-export interface VersionInfo {
-  name: string;
-  version: string;
-  rustVersion: string;
-  target: string;
-}
+/** Application version and build information (generated). */
+export type VersionInfo = GeneratedVersionInfo;
 
 /** Ping the backend to verify connectivity. Returns "pong" on success. */
-export const ping = (): Promise<string> => loggedInvoke<string>('ping');
+export const ping = (): Promise<string> => commands.ping();
 
 /** Get the application version and build details. */
-export const getVersion = (): Promise<VersionInfo> =>
-  loggedInvoke<VersionInfo>('version');
+export const getVersion = (): Promise<VersionInfo> => commands.version();
 
 /** Get application version resolved from a session token. ADR #7. Falls back to unscoped version if version_scoped is unavailable. */
 export const getVersionScoped = (sessionToken: string): Promise<VersionInfo> =>
-  loggedInvoke<VersionInfo>('version_scoped', { sessionToken }).catch((err) => {
+  commands.versionScoped(sessionToken).catch((err) => {
     const msg = typeof err === 'string' ? err : err instanceof Error ? err.message : String(err ?? '');
     if (msg.includes('version_scoped') || msg.toLowerCase().includes('not found')) {
       return getVersion();
@@ -32,14 +40,11 @@ export const getVersionScoped = (sessionToken: string): Promise<VersionInfo> =>
     throw err;
   });
 
-
 /** Get the local IP address of the device. */
-export const getLocalIp = (): Promise<string> =>
-  loggedInvoke<string>('get_local_ip');
+export const getLocalIp = (): Promise<string> => commands.getLocalIp();
 
 /** Get the stable device identifier (hostname) for terminal binding. */
-export const getDeviceId = (): Promise<string> =>
-  loggedInvoke<string>('get_device_id');
+export const getDeviceId = (): Promise<string> => commands.getDeviceId();
 
 /**
  * Subscribe to `kasirmu://reconnect` broadcasts (fired when window regains focus
@@ -57,24 +62,14 @@ export const onAppReconnect = async (
   }
 };
 
-/** Storage health status and capacity info. */
-export interface StorageHealth {
-  availableBytes: number;
-  totalBytes: number;
-  isLowSpace: boolean;
-  thresholdBytes: number;
-}
+/** Storage health status and capacity info (generated). */
+export type StorageHealth = StorageHealthResult;
 
 /** Check storage capacity and low space warning (< 500 MB). */
-export const getStorageHealth = (): Promise<StorageHealth> =>
-  loggedInvoke<StorageHealth>('get_storage_health');
+export const getStorageHealth = (): Promise<StorageHealth> => commands.getStorageHealth();
 
-/** Diagnostic export archive result. */
-export interface DiagnosticExportResult {
-  path: string;
-  sizeBytes: number;
-  filesIncluded: string[];
-}
+/** Diagnostic export archive result (generated). */
+export type DiagnosticExportResult = GeneratedDiagnosticExportResult;
 
 /** Pick output path for diagnostic archive (.zip) via native file dialog. */
 export const pickDiagnosticExportPath = async (): Promise<string | null> => {
@@ -93,10 +88,9 @@ export const pickDiagnosticExportPath = async (): Promise<string | null> => {
 export const exportDiagnostics = (
   sessionToken: string,
   outputPath: string,
-): Promise<DiagnosticExportResult> =>
-  loggedInvoke<DiagnosticExportResult>('export_diagnostics', { sessionToken, outputPath });
+): Promise<DiagnosticExportResult> => commands.exportDiagnostics(sessionToken, outputPath);
 
-/** Payload for crash telemetry reporting. */
+/** Payload for crash telemetry reporting (kind narrowed UI-side). */
 export interface CrashReportPayload {
   timestamp: string;
   kind: 'panic' | 'unhandled_rejection' | 'window_error' | 'react_error_boundary';
@@ -110,15 +104,25 @@ export interface CrashReportPayload {
 
 /** Record fatal frontend or runtime crash telemetry report without sensitive PII. */
 export const recordCrashReport = (report: CrashReportPayload): Promise<void> =>
-  loggedInvoke<void>('record_crash_report', { report });
+  commands
+    .recordCrashReport({
+      timestamp: report.timestamp,
+      kind: report.kind,
+      message: report.message,
+      stack: report.stack ?? null,
+      componentStack: report.componentStack ?? null,
+      location: report.location ?? null,
+      appVersion: report.appVersion ?? null,
+      shell: report.shell ?? null,
+    } satisfies CrashReport_Deserialize)
+    .then(() => undefined);
 
 /**
  * Notify the native backend of Android OS memory pressure callbacks (`onTrimMemory` / `onLowMemory`).
  *
  * Levels >= 10 cause non-essential background daemons (such as background sync and sweeps)
  * to temporarily back off, preserving process RAM and thread pool resources for cashier checkout.
+ * Tablet-only door: rejects on desktop exactly as the hand-invoked call did.
  */
 export const notifyMemoryPressure = (level: number): Promise<void> =>
-  loggedInvoke<void>('notify_memory_pressure', { level });
-
-
+  commands.notifyMemoryPressure(level).then(() => undefined);

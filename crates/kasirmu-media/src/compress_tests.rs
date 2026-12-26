@@ -7,7 +7,7 @@ use std::io::Cursor;
 
 use image::RgbImage;
 
-use super::compress;
+use super::{compress, compress_img};
 use crate::{ImageFormat, MediaError, compress::Quality};
 
 /// A photographic-ish source: a 100×100 gradient (JPEG-compressible).
@@ -72,4 +72,119 @@ fn rejects_invalid_input() {
 fn expected_ratio_is_reasonable() {
     assert!(super::expected_ratio(ImageFormat::Jpeg, Quality::High) < 1.0);
     assert!(super::expected_ratio(ImageFormat::Jpeg, Quality::High) > 0.0);
+}
+
+// ── M2: quality bounds, WebP encode arm, refusal paths ─────────────
+
+#[test]
+fn quality_presets_map_to_exact_jpeg_factors_within_bounds() {
+    // Quality is a closed preset enum (no numeric constructor), so the
+    // 0 / 100 / >100 inputs a raw quality knob would need refused are
+    // unrepresentable; what must hold is every preset landing strictly
+    // inside the JPEG 1..=100 range, ordered Low < Medium < High.
+    assert_eq!(Quality::Low.jpeg_quality(), 65);
+    assert_eq!(Quality::Medium.jpeg_quality(), 80);
+    assert_eq!(Quality::High.jpeg_quality(), 90);
+    for quality in [Quality::Low, Quality::Medium, Quality::High] {
+        assert!((1..=100).contains(&quality.jpeg_quality()));
+    }
+    assert!(Quality::Low.jpeg_quality() < Quality::Medium.jpeg_quality());
+    assert!(Quality::Medium.jpeg_quality() < Quality::High.jpeg_quality());
+}
+
+#[test]
+fn expected_ratio_is_exact_per_format_and_quality_invariant() {
+    for quality in [Quality::Low, Quality::Medium, Quality::High] {
+        assert_eq!(super::expected_ratio(ImageFormat::Jpeg, quality), 0.20);
+        assert_eq!(super::expected_ratio(ImageFormat::Png, quality), 0.60);
+        assert_eq!(super::expected_ratio(ImageFormat::WebP, quality), 0.18);
+    }
+}
+
+#[test]
+fn compress_img_webp_encodes_a_decodable_lossless_frame() {
+    // The byte-level `compress` passes WebP through untouched, so the
+    // real WebP encoder arm is only reachable via `compress_img`
+    // (the pipeline path). Pin its output shape, not just non-empty.
+    let img = image::load_from_memory(&source_image()).unwrap();
+    let out = compress_img(&img, ImageFormat::WebP, Quality::High).unwrap();
+    assert_eq!(&out[0..4], b"RIFF");
+    assert_eq!(&out[8..12], b"WEBP");
+    assert_eq!(image::guess_format(&out).unwrap(), image::ImageFormat::WebP);
+    let decoded = image::load_from_memory(&out).unwrap();
+    assert_eq!((decoded.width(), decoded.height()), (100, 100));
+    // Lossless: the gradient corner pixel survives exactly.
+    assert_eq!(decoded.to_rgb8().get_pixel(0, 0).0, [0, 0, 128]);
+    assert_eq!(decoded.to_rgb8().get_pixel(99, 99).0, [99, 99, 128]);
+}
+
+#[test]
+fn compress_refuses_empty_corrupt_and_truncated_input() {
+    let src = source_image();
+    // A PNG signature + partial IHDR: genuinely undecodable, not a
+    // valid-but-unusual image.
+    let truncated = &src[..20];
+    for format in [ImageFormat::Jpeg, ImageFormat::Png] {
+        for input in [&b""[..], &b"not-an-image"[..], truncated] {
+            let result = compress(input, format, Quality::Medium);
+            assert!(
+                matches!(result, Err(MediaError::InvalidImage(_))),
+                "{format:?} must refuse {} input bytes",
+                input.len()
+            );
+        }
+    }
+}
+
+#[test]
+fn compress_img_refuses_zero_size_frame_for_every_format() {
+    for (w, h) in [(0, 0), (0, 10), (10, 0)] {
+        let img = image::DynamicImage::ImageRgb8(RgbImage::new(w, h));
+        for format in [ImageFormat::Jpeg, ImageFormat::Png, ImageFormat::WebP] {
+            let result = compress_img(&img, format, Quality::Medium);
+            assert!(
+                result.is_err(),
+                "{format:?} must refuse a {w}x{h} frame, got {} bytes",
+                result.map(|bytes| bytes.len()).unwrap_or_default()
+            );
+        }
+    }
+}
+
+#[test]
+fn one_pixel_frame_round_trips_in_every_format() {
+    let img = RgbImage::from_pixel(1, 1, image::Rgb([7, 8, 9]));
+    let mut src = Vec::new();
+    img.write_to(&mut Cursor::new(&mut src), image::ImageFormat::Png)
+        .unwrap();
+
+    let jpeg = compress(&src, ImageFormat::Jpeg, Quality::High).unwrap();
+    assert_eq!(&jpeg[0..2], &[0xFF, 0xD8]);
+    assert_eq!(
+        image::guess_format(&jpeg).unwrap(),
+        image::ImageFormat::Jpeg
+    );
+    let decoded = image::load_from_memory(&jpeg).unwrap();
+    assert_eq!((decoded.width(), decoded.height()), (1, 1));
+
+    let png = compress(&src, ImageFormat::Png, Quality::Low).unwrap();
+    assert_eq!(&png[0..8], b"\x89PNG\r\n\x1a\n");
+    let decoded = image::load_from_memory(&png).unwrap();
+    assert_eq!((decoded.width(), decoded.height()), (1, 1));
+    assert_eq!(decoded.to_rgb8().get_pixel(0, 0).0, [7, 8, 9]);
+
+    let frame = image::load_from_memory(&src).unwrap();
+    let webp = compress_img(&frame, ImageFormat::WebP, Quality::Medium).unwrap();
+    let decoded = image::load_from_memory(&webp).unwrap();
+    assert_eq!((decoded.width(), decoded.height()), (1, 1));
+    assert_eq!(decoded.to_rgb8().get_pixel(0, 0).0, [7, 8, 9]);
+}
+
+#[test]
+fn jpeg_output_keeps_source_dimensions_and_format() {
+    let out = compress(&source_image(), ImageFormat::Jpeg, Quality::Low).unwrap();
+    assert_eq!(&out[0..2], &[0xFF, 0xD8]);
+    assert_eq!(image::guess_format(&out).unwrap(), image::ImageFormat::Jpeg);
+    let decoded = image::load_from_memory(&out).unwrap();
+    assert_eq!((decoded.width(), decoded.height()), (100, 100));
 }

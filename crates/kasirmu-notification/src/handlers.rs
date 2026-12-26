@@ -36,6 +36,7 @@ next: none | perf: N/A
 //! ```
 
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -61,9 +62,43 @@ pub const MIN_RETRY_DELAY_SECS: u64 = 1;
 /// the concurrency semaphore during an event burst.
 pub const MAX_QUEUED_NOTIFICATIONS: usize = 64;
 
-fn notification_semaphore() -> &'static Semaphore {
-    static SEMAPHORE: OnceLock<Semaphore> = OnceLock::new();
-    SEMAPHORE.get_or_init(|| Semaphore::new(MAX_CONCURRENT_NOTIFICATIONS))
+/// Concurrency + spawn-queue bounds for notification sends.
+///
+/// Production handlers all share the one [`NotificationLimiter::global`]
+/// limiter, so the caps hold across handlers. Tests construct a fresh
+/// limiter per handler instead: the caps used to be process-global
+/// statics, so under a plain `cargo test` (one process, parallel
+/// threads) the queue-filling and permit-holding tests dropped or
+/// starved unrelated handler sends in the same binary — green under
+/// nextest's process-per-test, red under cargo/llvm-cov.
+#[derive(Debug)]
+pub(crate) struct NotificationLimiter {
+    semaphore: Semaphore,
+    queued: AtomicUsize,
+    max_queued: usize,
+}
+
+impl NotificationLimiter {
+    fn new(max_concurrent: usize, max_queued: usize) -> Arc<Self> {
+        Arc::new(Self {
+            semaphore: Semaphore::new(max_concurrent),
+            queued: AtomicUsize::new(0),
+            max_queued,
+        })
+    }
+
+    /// The one limiter every production handler shares.
+    fn global() -> Arc<Self> {
+        static GLOBAL: OnceLock<Arc<NotificationLimiter>> = OnceLock::new();
+        Arc::clone(GLOBAL.get_or_init(|| {
+            NotificationLimiter::new(MAX_CONCURRENT_NOTIFICATIONS, MAX_QUEUED_NOTIFICATIONS)
+        }))
+    }
+
+    #[cfg(test)]
+    fn queued_count(&self) -> usize {
+        self.queued.load(Ordering::SeqCst)
+    }
 }
 
 /// How many recent event fingerprints each handler remembers.
@@ -87,9 +122,12 @@ impl EventDedupe {
     /// Claim `key`; `false` means this handler already claimed it
     /// inside the window and the delivery is a duplicate.
     fn claim(&self, key: &str) -> bool {
+        self.claim_at(key, Instant::now())
+    }
+
+    fn claim_at(&self, key: &str, now: Instant) -> bool {
         // INVARIANT: lock poison is a bug in this crate, not input.
         let mut seen = self.seen.lock().unwrap();
-        let now = Instant::now();
         seen.retain(|(_, at)| now.duration_since(*at) < DEDUPE_WINDOW);
         if seen.iter().any(|(k, _)| k == key) {
             return false;
@@ -109,20 +147,22 @@ impl EventDedupe {
     }
 }
 
-fn queued_notifications() -> &'static std::sync::atomic::AtomicUsize {
-    static QUEUED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-    &QUEUED
-}
-
 /// Releases a queue slot when the spawned task finishes or panics.
-struct QueueSlot;
+struct QueueSlot(Arc<NotificationLimiter>);
 impl Drop for QueueSlot {
     fn drop(&mut self) {
-        queued_notifications().fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+        self.0.queued.fetch_sub(1, Ordering::SeqCst);
     }
 }
 
-pub(crate) fn spawn_notification<F>(future: F)
+/// Spawn a notification send on `limiter`'s bounded queue.
+///
+/// Returns `true` when the task was accepted. `false` means the send
+/// was dropped — no Tokio runtime on the publisher thread, or the
+/// queue is full — and will never run, so the caller must release
+/// any dedupe claim it took for the event or redelivery stays
+/// suppressed for the whole dedupe window.
+pub(crate) fn spawn_notification<F>(limiter: &Arc<NotificationLimiter>, future: F) -> bool
 where
     F: std::future::Future<Output = ()> + Send + 'static,
 {
@@ -131,27 +171,30 @@ where
     // publisher. Fire-and-forget degrades to a logged drop instead.
     if tokio::runtime::Handle::try_current().is_err() {
         error!("notification dropped: no Tokio runtime on publisher thread");
-        return;
+        return false;
     }
-    let reserved = queued_notifications().fetch_update(
-        std::sync::atomic::Ordering::SeqCst,
-        std::sync::atomic::Ordering::SeqCst,
-        |queued| (queued < MAX_QUEUED_NOTIFICATIONS).then_some(queued + 1),
-    );
+    let reserved = limiter
+        .queued
+        .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |queued| {
+            (queued < limiter.max_queued).then_some(queued + 1)
+        });
     if reserved.is_err() {
         error!(
-            cap = MAX_QUEUED_NOTIFICATIONS,
+            cap = limiter.max_queued,
             "notification dropped: spawn queue full"
         );
-        return;
+        return false;
     }
+    let slot = QueueSlot(Arc::clone(limiter));
     tokio::spawn(async move {
-        let _slot = QueueSlot;
+        let _slot = slot;
         future.await;
     });
+    true
 }
 
 pub(crate) async fn send_template_with_retry(
+    limiter: &Arc<NotificationLimiter>,
     client: &Arc<dyn NotificationClient>,
     to: &str,
     template_name: &str,
@@ -166,7 +209,7 @@ pub(crate) async fn send_template_with_retry(
         // the backoff sleep: holding it while sleeping starved fresh
         // notifications behind rate-limit waits.
         let result = {
-            let _permit = match notification_semaphore().acquire().await {
+            let _permit = match limiter.semaphore.acquire().await {
                 Ok(p) => p,
                 Err(_) => {
                     return Err(NotificationError::Api(
@@ -261,6 +304,7 @@ pub struct OrderConfirmationHandler {
     /// Fallback phone number for the store (used when the customer has no phone).
     store_phone: Option<String>,
     dedupe: Arc<EventDedupe>,
+    limiter: Arc<NotificationLimiter>,
 }
 
 impl OrderConfirmationHandler {
@@ -272,10 +316,19 @@ impl OrderConfirmationHandler {
         client: Arc<dyn NotificationClient>,
         store_phone: Option<impl Into<String>>,
     ) -> Self {
+        Self::with_limiter(client, store_phone, NotificationLimiter::global())
+    }
+
+    fn with_limiter(
+        client: Arc<dyn NotificationClient>,
+        store_phone: Option<impl Into<String>>,
+        limiter: Arc<NotificationLimiter>,
+    ) -> Self {
         Self {
             client,
             store_phone: store_phone.map(|s| s.into()),
             dedupe: Arc::new(EventDedupe::default()),
+            limiter,
         }
     }
 }
@@ -319,7 +372,9 @@ impl EventHandler<SaleCompleted> for OrderConfirmationHandler {
         let sale_id = event.sale_id.clone();
         let line_count = event.line_items.len();
 
-        spawn_notification(async move {
+        let limiter = Arc::clone(&self.limiter);
+        let release_key = key.clone();
+        let accepted = spawn_notification(&self.limiter, async move {
             let params = vec![
                 template_text(&format!("#{sale_id}")),
                 TemplateParameter::text(format!("{line_count} item(s)")),
@@ -327,6 +382,7 @@ impl EventHandler<SaleCompleted> for OrderConfirmationHandler {
             ];
 
             match send_template_with_retry(
+                &limiter,
                 &client,
                 &to,
                 "order_confirmed",
@@ -352,6 +408,12 @@ impl EventHandler<SaleCompleted> for OrderConfirmationHandler {
                 }
             }
         });
+        if !accepted {
+            // The send was dropped (queue full / no runtime) and will
+            // never run: release the claim so redelivery can retry
+            // instead of being suppressed for the dedupe window.
+            self.dedupe.release(&release_key);
+        }
 
         Ok(())
     }
@@ -371,6 +433,7 @@ pub struct StockLowAlertHandler {
     /// Store manager's WhatsApp phone number.
     manager_phone: String,
     dedupe: Arc<EventDedupe>,
+    limiter: Arc<NotificationLimiter>,
 }
 
 impl StockLowAlertHandler {
@@ -385,11 +448,26 @@ impl StockLowAlertHandler {
         threshold: i64,
         manager_phone: impl Into<String>,
     ) -> Self {
+        Self::with_limiter(
+            client,
+            threshold,
+            manager_phone,
+            NotificationLimiter::global(),
+        )
+    }
+
+    fn with_limiter(
+        client: Arc<dyn NotificationClient>,
+        threshold: i64,
+        manager_phone: impl Into<String>,
+        limiter: Arc<NotificationLimiter>,
+    ) -> Self {
         Self {
             client,
             threshold,
             manager_phone: manager_phone.into(),
             dedupe: Arc::new(EventDedupe::default()),
+            limiter,
         }
     }
 }
@@ -427,7 +505,9 @@ impl EventHandler<StockAdjusted> for StockLowAlertHandler {
         let reason = event.reason.clone();
         let threshold = self.threshold;
 
-        spawn_notification(async move {
+        let limiter = Arc::clone(&self.limiter);
+        let release_key = key.clone();
+        let accepted = spawn_notification(&self.limiter, async move {
             let urgency = if new_qty <= 0 {
                 "OUT OF STOCK"
             } else {
@@ -441,6 +521,7 @@ impl EventHandler<StockAdjusted> for StockLowAlertHandler {
             ];
 
             match send_template_with_retry(
+                &limiter,
                 &client,
                 &to,
                 "low_stock_alert",
@@ -466,6 +547,12 @@ impl EventHandler<StockAdjusted> for StockLowAlertHandler {
                 }
             }
         });
+        if !accepted {
+            // The send was dropped (queue full / no runtime) and will
+            // never run: release the claim so redelivery can retry
+            // instead of being suppressed for the dedupe window.
+            self.dedupe.release(&release_key);
+        }
 
         Ok(())
     }
@@ -483,15 +570,25 @@ pub struct PaymentReceiptHandler {
     /// Recipient phone number for the receipt.
     recipient_phone: String,
     dedupe: Arc<EventDedupe>,
+    limiter: Arc<NotificationLimiter>,
 }
 
 impl PaymentReceiptHandler {
     /// Create a new payment receipt handler.
     pub fn new(client: Arc<dyn NotificationClient>, recipient_phone: impl Into<String>) -> Self {
+        Self::with_limiter(client, recipient_phone, NotificationLimiter::global())
+    }
+
+    fn with_limiter(
+        client: Arc<dyn NotificationClient>,
+        recipient_phone: impl Into<String>,
+        limiter: Arc<NotificationLimiter>,
+    ) -> Self {
         Self {
             client,
             recipient_phone: recipient_phone.into(),
             dedupe: Arc::new(EventDedupe::default()),
+            limiter,
         }
     }
 }
@@ -524,13 +621,16 @@ impl EventHandler<SaleCompleted> for PaymentReceiptHandler {
         let total = event.total_minor;
         let currency = event.currency.clone();
 
-        spawn_notification(async move {
+        let limiter = Arc::clone(&self.limiter);
+        let release_key = key.clone();
+        let accepted = spawn_notification(&self.limiter, async move {
             let params = vec![
                 template_text(&format!("#{sale_id}")),
                 TemplateParameter::currency(&currency, total),
             ];
 
             match send_template_with_retry(
+                &limiter,
                 &client,
                 &to,
                 "payment_receipt",
@@ -556,6 +656,12 @@ impl EventHandler<SaleCompleted> for PaymentReceiptHandler {
                 }
             }
         });
+        if !accepted {
+            // The send was dropped (queue full / no runtime) and will
+            // never run: release the claim so redelivery can retry
+            // instead of being suppressed for the dedupe window.
+            self.dedupe.release(&release_key);
+        }
 
         Ok(())
     }

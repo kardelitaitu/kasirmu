@@ -58,6 +58,7 @@ fn parse_status_filter(raw: Option<&str>) -> Result<Option<PayableStatus>, AppEr
 /// List payables, newest first. `status` optionally filters to one lifecycle
 /// state. Requires `payables:view`.
 #[tauri::command]
+#[specta::specta]
 pub async fn list_payables_scoped(
     status: Option<String>,
     session_token: String,
@@ -71,6 +72,7 @@ pub async fn list_payables_scoped(
 
 /// Raise a payable (a supplier debt). Requires `payables:create`.
 #[tauri::command]
+#[specta::specta]
 pub async fn create_payable_scoped(
     args: CreatePayableArgs,
     session_token: String,
@@ -86,6 +88,7 @@ pub async fn create_payable_scoped(
 /// `payables:settle`. Returns the updated payable; the payment history is a
 /// separate read once the UI needs it.
 #[tauri::command]
+#[specta::specta]
 pub async fn record_payable_payment_scoped(
     args: RecordPayablePaymentArgs,
     session_token: String,
@@ -100,6 +103,7 @@ pub async fn record_payable_payment_scoped(
 /// Write off a payable (forgive the remaining balance). Requires
 /// `payables:writeoff` — a money-destruction action, terminal and audited.
 #[tauri::command]
+#[specta::specta]
 pub async fn write_off_payable_scoped(
     payable_id: String,
     session_token: String,
@@ -113,6 +117,7 @@ pub async fn write_off_payable_scoped(
 
 /// Generate the accounts payable aging report. Requires `payables:view`.
 #[tauri::command]
+#[specta::specta]
 pub async fn get_ap_aging_report_scoped(
     as_of_date: Option<String>,
     session_token: String,

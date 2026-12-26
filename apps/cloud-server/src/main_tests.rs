@@ -73,6 +73,14 @@ fn test_config() -> config::CloudServerConfig {
         apply_schema: true,
         port: 3099,
         admin_key: None,
+        // ADR-83: this fixture boots without an admin key, which config
+        // loading only permits with the waiver active. Every /health test
+        // then sees a REAL booted shape rather than an impossible one.
+        allow_open_mint: true,
+        allow_rls_unenforced: false,
+        // No at-rest master key in a fixture: the documented absence, which
+        // is non-fatal. A test that needs another state sets the field.
+        master_key_posture: config::MasterKeyPosture::Absent,
         enforce_plans: false,
         sync_min_app_version: None,
         production: false,
@@ -85,6 +93,7 @@ fn test_config() -> config::CloudServerConfig {
         midtrans_server_key: None,
         midtrans_sandbox: false,
         midtrans_qris_acquirer: None,
+        stripe_pro_price_ids: Vec::new(),
         api_secret: None,
         redis_url: None,
         admin_email: "test-admin@kasir.mu".into(),
@@ -103,6 +112,12 @@ fn fresh_db() -> Connection {
 
 /// Helper: create a test router backed by an in-memory database.
 fn test_app() -> Router {
+    test_app_with(test_config())
+}
+
+/// Helper: the same router over an explicit config, so a test can vary the
+/// resolved security posture (ADR-83) without touching the environment.
+fn test_app_with(config: config::CloudServerConfig) -> Router {
     let state = CloudServerState {
         db: Arc::new(Mutex::new(fresh_db())),
         pg: None,
@@ -114,14 +129,40 @@ fn test_app() -> Router {
         midtrans_server_key: None,
         midtrans_sandbox: false,
         midtrans_qris_acquirer: None,
+        stripe_pro_price_ids: Vec::new(),
     };
-    let config = test_config();
     build_router(
         state,
         crate::rate_limit::RateLimiterState::new(),
         &config,
         None,
     )
+}
+
+// ── M4: /metrics requires the admin credential ─────────────────────
+
+/// The admin credential the metrics-gate tests present.
+const METRICS_ADMIN_KEY: &str = "metrics-test-admin-key";
+
+/// A config that carries an admin key — the posture `/metrics` requires.
+///
+/// `test_config()` deliberately boots WITHOUT one (the open-mint waiver, so
+/// `/health` reports a real waived posture). That is exactly the shape that
+/// must NOT serve metrics, and one of the tests below pins it.
+fn metrics_config() -> config::CloudServerConfig {
+    let mut config = test_config();
+    config.admin_key = Some(METRICS_ADMIN_KEY.to_string());
+    config.allow_open_mint = false;
+    config
+}
+
+/// `GET /metrics`, optionally presenting an admin key.
+fn metrics_request(admin_key: Option<&str>) -> Request<Body> {
+    let mut builder = Request::builder().uri("/metrics");
+    if let Some(key) = admin_key {
+        builder = builder.header("x-admin-key", key);
+    }
+    builder.body(Body::empty()).unwrap()
 }
 
 /// Create a test JWT token; ordinary cloud requests are scoped to `default`.
@@ -153,13 +194,12 @@ fn authed_post(uri: &str, body: &str, tenant_id: Option<&str>) -> Request<Body> 
 }
 
 #[tokio::test]
-async fn metrics_returns_prometheus_text() {
-    let app = test_app();
-    let req = Request::builder()
-        .uri("/metrics")
-        .body(Body::empty())
+async fn metrics_with_correct_admin_key_returns_prometheus_text() {
+    let app = test_app_with(metrics_config());
+    let resp = app
+        .oneshot(metrics_request(Some(METRICS_ADMIN_KEY)))
+        .await
         .unwrap();
-    let resp = app.oneshot(req).await.unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
     let body = resp.into_body().collect().await.unwrap().to_bytes();
     let text = String::from_utf8_lossy(&body);
@@ -169,6 +209,110 @@ async fn metrics_returns_prometheus_text() {
     assert!(text.contains("sync_anchor_expired_total"));
 }
 
+/// M4: anyone who can reach the port must not be able to read metrics.
+#[tokio::test]
+async fn metrics_without_admin_key_is_refused() {
+    let app = test_app_with(metrics_config());
+    let resp = app.oneshot(metrics_request(None)).await.unwrap();
+    assert_eq!(
+        resp.status(),
+        StatusCode::UNAUTHORIZED,
+        "an unauthenticated /metrics scrape must be refused"
+    );
+    let body = resp.into_body().collect().await.unwrap().to_bytes();
+    assert!(
+        body.is_empty(),
+        "a refused /metrics must carry no body detail: {:?}",
+        String::from_utf8_lossy(&body)
+    );
+}
+
+/// M4: a wrong key is refused exactly like a missing one — no oracle.
+#[tokio::test]
+async fn metrics_with_wrong_admin_key_is_refused() {
+    let app = test_app_with(metrics_config());
+    let resp = app
+        .oneshot(metrics_request(Some("not-the-admin-key")))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+    let body = resp.into_body().collect().await.unwrap().to_bytes();
+    assert!(body.is_empty(), "a wrong key must not even explain itself");
+}
+
+/// M4: the `OZ_ALLOW_OPEN_MINT` waiver is about the mint, not about
+/// publishing metrics. With no admin key configured there is no credential to
+/// match, so the endpoint fails closed — presenting any header cannot open it.
+#[tokio::test]
+async fn metrics_stays_closed_when_the_admin_key_is_waived() {
+    // test_config(): admin_key None + allow_open_mint true (the waiver).
+    let app = test_app();
+    for presented in [None, Some("anything")] {
+        let resp = app
+            .clone()
+            .oneshot(metrics_request(presented))
+            .await
+            .unwrap();
+        assert_eq!(
+            resp.status(),
+            StatusCode::UNAUTHORIZED,
+            "a waived admin key must not publish metrics (presented: {presented:?})"
+        );
+    }
+}
+
+/// M4: `/health` stays public by design — unchanged, and still public when
+/// an admin key IS configured (dashboard probes carry no credentials).
+#[tokio::test]
+async fn health_stays_public_when_the_admin_key_is_configured() {
+    let app = test_app_with(metrics_config());
+    for uri in ["/health", "/api/health"] {
+        let req = Request::builder().uri(uri).body(Body::empty()).unwrap();
+        let resp = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK, "{uri} must stay public");
+    }
+}
+
+/// M4: dropping the tenant label must not leak the tenant any other way —
+/// neither as a label value nor as a labelled series, while the family keeps
+/// its name and its one process-wide value.
+#[tokio::test]
+async fn metrics_body_carries_no_tenant_identifier() {
+    // 4096 is the value the old series would have rendered as
+    // `oz_image_bytes_used{tenant="<a real tenant id>"} 4096`.
+    crate::metrics::set_image_bytes_gauge(4096);
+
+    let app = test_app_with(metrics_config());
+    let resp = app
+        .oneshot(metrics_request(Some(METRICS_ADMIN_KEY)))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body = resp.into_body().collect().await.unwrap().to_bytes();
+    let text = String::from_utf8_lossy(&body);
+
+    assert!(
+        !text.contains("tenant=\""),
+        "no metric label may name a tenant:\n{text}"
+    );
+    assert!(
+        !text.contains("oz_image_bytes_used{"),
+        "the image-bytes family must carry no label set:\n{text}"
+    );
+    assert!(
+        text.contains("oz_image_bytes_used"),
+        "the family NAME must stay stable for existing dashboards:\n{text}"
+    );
+
+    // Rendered directly (not through the 10s cache) so the value just set is
+    // the value read back: one unlabelled, process-wide gauge.
+    let direct = crate::metrics::render_metrics();
+    assert!(
+        direct.contains("\noz_image_bytes_used 4096"),
+        "the aggregate must render as a single unlabelled value:\n{direct}"
+    );
+}
+
 /// Smoke test for the observability counters added with the operations
 /// runbook (docs/records/audits/2026-08/2026-08-15-unify-auth-and-sync.md §11.5 item 9): drive a REAL 429 from
 /// the token-mint rate limiter and a REAL 5xx from an unconfigured
@@ -176,7 +320,7 @@ async fn metrics_returns_prometheus_text() {
 /// counters at their expected values.
 #[tokio::test]
 async fn metrics_render_rate_limit_and_webhook_counters() {
-    let app = test_app();
+    let app = test_app_with(metrics_config());
 
     // ── 429: exhaust the token-mint limiter (30/min/IP) ──────
     // The limiter runs BEFORE auth, so no credentials are needed; all
@@ -217,11 +361,10 @@ async fn metrics_render_rate_limit_and_webhook_counters() {
     );
 
     // ── Both counters render on /metrics at the expected values ──
-    let req = Request::builder()
-        .uri("/metrics")
-        .body(Body::empty())
+    let resp = app
+        .oneshot(metrics_request(Some(METRICS_ADMIN_KEY)))
+        .await
         .unwrap();
-    let resp = app.oneshot(req).await.unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
     let body = resp.into_body().collect().await.unwrap().to_bytes();
     let text = String::from_utf8_lossy(&body);
@@ -283,7 +426,7 @@ async fn cloud_health_returns_ok_with_db_ping() {
     assert!(json["version"].is_string());
     assert_eq!(json["db"], "sqlite");
     assert!(json["uptime_seconds"].as_u64().is_some());
-    assert_eq!(json["db_connected"].as_bool(), Some(true));
+    assert!(json["db_connected"].as_bool() == Some(true));
     assert!(json["db_latency_us"].as_u64().unwrap() > 0);
     assert_eq!(json["sync_queue_depth"], 0);
     assert!(json["last_sync_at"].is_null());
@@ -356,6 +499,86 @@ async fn health_payload_matches_its_published_schema() {
     );
 }
 
+/// GET /health against a given router, parsed. Used by the posture tests.
+async fn health_json(app: Router) -> serde_json::Value {
+    let req = Request::builder()
+        .uri("/health")
+        .body(Body::empty())
+        .unwrap();
+    let resp = app.oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body = resp.into_body().collect().await.unwrap().to_bytes();
+    serde_json::from_slice(&body).unwrap()
+}
+
+/// ADR-83: /health reports the posture EXPLICITLY — the two waiver flags and
+/// an overall `posture_ok` — so an operator can verify a deployment change
+/// after setting the variable. Additive only: the schema walk above still
+/// pins every pre-existing key, so this cannot have renamed one.
+#[tokio::test]
+async fn cloud_health_reports_the_security_posture_and_its_waivers() {
+    // Full posture: an admin key, no waiver.
+    let mut full = test_config();
+    full.admin_key = Some("test-admin-key".into());
+    full.allow_open_mint = false;
+    let json = health_json(test_app_with(full)).await;
+    assert!(json["posture_ok"].as_bool() == Some(true));
+    assert!(json["open_mint_waived"].as_bool() == Some(false));
+    assert!(json["rls_unenforced_waived"].as_bool() == Some(false));
+
+    // Both waivers active (test_config boots without an admin key, so the
+    // open-mint waiver is the realistic dev shape).
+    let mut waived = test_config();
+    waived.allow_rls_unenforced = true;
+    let json = health_json(test_app_with(waived)).await;
+    assert!(json["posture_ok"].as_bool() == Some(false));
+    assert!(json["open_mint_waived"].as_bool() == Some(true));
+    assert!(json["rls_unenforced_waived"].as_bool() == Some(true));
+    // The database verdict is a separate question and stays independent.
+    assert_eq!(json["rls_posture"], "not_applicable");
+}
+
+/// ADR-83 / H1 follow-up: `/health` must DISTINGUISH a malformed master key
+/// from an absent one. `portable_derivation_uses_master_key` cannot — it is
+/// `false` for both — which is exactly the half-visibility H1 left behind, so
+/// the payload carries the boot-resolved `master_key_posture` alongside it.
+///
+/// Config loading now refuses a malformed key, so no booted process can reach
+/// that state through `from_env`. The posture is therefore built directly, the
+/// same way the waiver tests below vary the config: this pins the REPORTING
+/// contract that the boot gate and this endpoint share.
+#[tokio::test]
+async fn cloud_health_distinguishes_a_malformed_master_key_from_an_absent_one() {
+    // Absent: the documented dev default, and still the full posture.
+    let mut absent = test_config();
+    absent.admin_key = Some("test-admin-key".into());
+    absent.allow_open_mint = false;
+    absent.master_key_posture = config::MasterKeyPosture::Absent;
+    let json = health_json(test_app_with(absent)).await;
+    assert_eq!(json["master_key_posture"], "absent");
+    assert!(json["posture_ok"].as_bool() == Some(true));
+
+    // Malformed: present but unusable. Never the full posture.
+    let mut malformed = test_config();
+    malformed.admin_key = Some("test-admin-key".into());
+    malformed.allow_open_mint = false;
+    malformed.master_key_posture = config::MasterKeyPosture::Malformed;
+    let json = health_json(test_app_with(malformed)).await;
+    assert_eq!(
+        json["master_key_posture"], "malformed",
+        "the two states must not read the same"
+    );
+    assert!(
+        json["posture_ok"].as_bool() == Some(false),
+        "a malformed master key is a posture failure"
+    );
+
+    // And every waiver is off in both: the difference above is the master key
+    // alone, not a second weakened control.
+    assert!(json["open_mint_waived"].as_bool() == Some(false));
+    assert!(json["rls_unenforced_waived"].as_bool() == Some(false));
+}
+
 #[tokio::test]
 async fn cloud_health_reports_queue_depth() {
     let state = CloudServerState {
@@ -369,6 +592,7 @@ async fn cloud_health_reports_queue_depth() {
         midtrans_server_key: None,
         midtrans_sandbox: false,
         midtrans_qris_acquirer: None,
+        stripe_pro_price_ids: Vec::new(),
     };
     let app = build_router(
         state.clone(),
@@ -424,6 +648,7 @@ async fn an_unreadable_queue_depth_reports_unknown_not_zero() {
         midtrans_server_key: None,
         midtrans_sandbox: false,
         midtrans_qris_acquirer: None,
+        stripe_pro_price_ids: Vec::new(),
     };
     let app = build_router(
         state.clone(),
@@ -461,6 +686,7 @@ async fn an_unreadable_queue_depth_reports_unknown_not_zero() {
         midtrans_server_key: None,
         midtrans_sandbox: false,
         midtrans_qris_acquirer: None,
+        stripe_pro_price_ids: Vec::new(),
     };
     {
         let conn = broken.db.lock().await;
@@ -500,6 +726,7 @@ async fn cloud_health_reports_last_sync_at() {
         midtrans_server_key: None,
         midtrans_sandbox: false,
         midtrans_qris_acquirer: None,
+        stripe_pro_price_ids: Vec::new(),
     };
     let app = build_router(
         state.clone(),
@@ -592,6 +819,7 @@ async fn sync_push_and_pull_roundtrip() {
         midtrans_server_key: None,
         midtrans_sandbox: false,
         midtrans_qris_acquirer: None,
+        stripe_pro_price_ids: Vec::new(),
     };
     let rate_limiter = crate::rate_limit::RateLimiterState::new();
     let app = build_router(state.clone(), rate_limiter, &test_config(), None);
@@ -793,6 +1021,7 @@ async fn multi_tenant_tenant_a_push_invisible_to_tenant_b() {
         midtrans_server_key: None,
         midtrans_sandbox: false,
         midtrans_qris_acquirer: None,
+        stripe_pro_price_ids: Vec::new(),
     };
     let rate_limiter = crate::rate_limit::RateLimiterState::new();
     let app = build_router(state.clone(), rate_limiter, &test_config(), None);
@@ -846,6 +1075,7 @@ async fn multi_tenant_bidirectional_isolation() {
         midtrans_server_key: None,
         midtrans_sandbox: false,
         midtrans_qris_acquirer: None,
+        stripe_pro_price_ids: Vec::new(),
     };
     let rate_limiter = crate::rate_limit::RateLimiterState::new();
     let app = build_router(state.clone(), rate_limiter, &test_config(), None);
@@ -906,6 +1136,7 @@ async fn multi_tenant_status_scoped_per_tenant() {
         midtrans_server_key: None,
         midtrans_sandbox: false,
         midtrans_qris_acquirer: None,
+        stripe_pro_price_ids: Vec::new(),
     };
     let rate_limiter = crate::rate_limit::RateLimiterState::new();
     let app = build_router(state.clone(), rate_limiter, &test_config(), None);
@@ -964,6 +1195,7 @@ async fn multi_tenant_default_tenant_isolation() {
         midtrans_server_key: None,
         midtrans_sandbox: false,
         midtrans_qris_acquirer: None,
+        stripe_pro_price_ids: Vec::new(),
     };
     let rate_limiter = crate::rate_limit::RateLimiterState::new();
     let app = build_router(state.clone(), rate_limiter, &test_config(), None);
@@ -1000,6 +1232,9 @@ async fn multi_tenant_default_tenant_isolation() {
     assert_eq!(j_d["items"][0]["id"], def_id);
 }
 
+/// The Stripe price id the lifecycle fixture allowlists and its event carries.
+const LIFECYCLE_PRO_PRICE: &str = "price_lifecycle_pro";
+
 /// Full lifecycle: free tenant push → rejected → Stripe webhook
 /// upgrades plan → same push now accepted.
 #[tokio::test]
@@ -1016,10 +1251,15 @@ async fn lifecycle_free_tenant_upgraded_via_webhook_can_sync() {
         midtrans_server_key: None,
         midtrans_sandbox: false,
         midtrans_qris_acquirer: None,
+        // A Pro grant is bound to an allowlisted paid price (4b3db6681), so the
+        // fixture names the price its subscription event carries; leaving this
+        // empty is fail-closed and the webhook would answer "unchanged".
+        stripe_pro_price_ids: vec![LIFECYCLE_PRO_PRICE.to_string()],
     };
     let mut config = test_config();
     config.enforce_plans = true;
     config.stripe_webhook_secret = Some(secret.to_string());
+    config.stripe_pro_price_ids = vec![LIFECYCLE_PRO_PRICE.to_string()];
     let rate_limiter = crate::rate_limit::RateLimiterState::new();
     // O-H09: the plan gate caches a tenant's plan for PLAN_CACHE_TTL. This test
     // upgrades the tenant AFTER the router is built and then expects the very
@@ -1060,6 +1300,7 @@ async fn lifecycle_free_tenant_upgraded_via_webhook_can_sync() {
             "id": "sub_lifecycle",
             "customer": "cus_lifecycle",
             "status": "active",
+            "items": { "data": [ { "price": { "id": LIFECYCLE_PRO_PRICE } } ] },
             "metadata": { "tenant_id": tenant },
         }},
     });
@@ -1160,6 +1401,7 @@ async fn pg_integration_health_fails_fast_when_pool_exhausted() {
         midtrans_server_key: None,
         midtrans_sandbox: false,
         midtrans_qris_acquirer: None,
+        stripe_pro_price_ids: Vec::new(),
     };
     let app = build_router(
         state,
@@ -1339,12 +1581,14 @@ async fn request_id_middleware_preserves_incoming_id() {
 
 // ── RLS boot gate policy (report_rls_posture's decision, pure) ──────
 //
-// Production must have positive RLS evidence; missing evidence and any
-// non-enforced posture are fatal unless the explicit emergency override is set.
+// ADR-83 D2: the PostgreSQL tenant-isolation posture is mandatory in EVERY
+// environment, not only under OZ_PRODUCTION=1. Missing evidence and any
+// non-enforced posture are fatal unless OZ_ALLOW_RLS_UNENFORCED=1 (legacy
+// alias OZ_ALLOW_INERT_RLS=1) was resolved once by config loading.
 
 use crate::db::RlsPosture;
 
-/// Every posture that does not prove production tenant isolation is enforced.
+/// Every posture that does not prove tenant isolation is enforced.
 const NON_ENFORCED: [RlsPosture; 6] = [
     RlsPosture::NoProtectedTables,
     RlsPosture::BypassedBySuperuser { tables: 29 },
@@ -1361,33 +1605,25 @@ const NON_ENFORCED: [RlsPosture; 6] = [
     },
 ];
 
+/// Without the waiver, every non-enforced posture refuses the boot — this is
+/// the ADR-83 change: it used to take OZ_PRODUCTION=1 to gate at all, and the
+/// shipped service never set that variable.
 #[test]
-fn every_non_enforced_posture_is_fatal_in_production() {
+fn every_non_enforced_posture_refuses_the_boot() {
     for posture in NON_ENFORCED {
         assert!(
-            rls_verdict_is_fatal(posture, true, false),
-            "{posture:?} must refuse a production boot"
+            rls_verdict_is_fatal(posture, false),
+            "{posture:?} must refuse the boot"
         );
     }
 }
 
 #[test]
-fn a_non_enforced_posture_never_blocks_a_non_production_boot() {
-    // Dev and test runs can use incomplete local schemas; they still warn at boot.
+fn the_rls_waiver_softens_any_non_enforced_posture() {
     for posture in NON_ENFORCED {
         assert!(
-            !rls_verdict_is_fatal(posture, false, false),
-            "{posture:?} must not block a non-production start"
-        );
-    }
-}
-
-#[test]
-fn the_escape_hatch_softens_any_non_enforced_posture() {
-    for posture in NON_ENFORCED {
-        assert!(
-            !rls_verdict_is_fatal(posture, true, true),
-            "OZ_ALLOW_INERT_RLS=1 must let {posture:?} start"
+            !rls_verdict_is_fatal(posture, true),
+            "OZ_ALLOW_RLS_UNENFORCED=1 must let {posture:?} start"
         );
     }
 }
@@ -1396,36 +1632,26 @@ fn the_escape_hatch_softens_any_non_enforced_posture() {
 fn enforced_is_never_fatal() {
     assert!(!rls_verdict_is_fatal(
         RlsPosture::Enforced { tables: 29 },
-        true,
-        false
-    ));
-}
-
-#[test]
-fn missing_catalog_evidence_is_fatal_in_production_unless_overridden() {
-    assert!(rls_evidence_is_fatal(false, true, false));
-    assert!(!rls_evidence_is_fatal(false, true, true));
-    assert!(!rls_evidence_is_fatal(false, false, false));
-    assert!(!rls_evidence_is_fatal(true, true, false));
-}
-
-#[test]
-fn empty_expected_policy_set_is_not_accepted_for_production() {
-    assert!(rls_verdict_is_fatal(
-        RlsPosture::NoProtectedTables,
-        true,
         false
     ));
     assert!(!rls_verdict_is_fatal(
-        RlsPosture::NoProtectedTables,
-        true,
+        RlsPosture::Enforced { tables: 29 },
         true
     ));
-    assert!(!rls_verdict_is_fatal(
-        RlsPosture::NoProtectedTables,
-        false,
-        false
-    ));
+}
+
+#[test]
+fn missing_catalog_evidence_is_fatal_unless_waived() {
+    assert!(rls_evidence_is_fatal(false, false));
+    assert!(!rls_evidence_is_fatal(false, true));
+    assert!(!rls_evidence_is_fatal(true, false));
+    assert!(!rls_evidence_is_fatal(true, true));
+}
+
+#[test]
+fn empty_expected_policy_set_is_not_accepted() {
+    assert!(rls_verdict_is_fatal(RlsPosture::NoProtectedTables, false));
+    assert!(!rls_verdict_is_fatal(RlsPosture::NoProtectedTables, true));
 }
 
 #[test]
@@ -1435,24 +1661,23 @@ fn the_deployed_posture_would_be_refused() {
     // This is the regression: without the gate, that state starts and serves.
     assert!(rls_verdict_is_fatal(
         RlsPosture::BypassedByOwnerRole { total: 29 },
-        true,
         false
     ));
 }
 
-/// The escape hatch must be read in EXACTLY ONE place, and that place is total.
+/// The waiver is a single boolean argument resolved once by config loading.
 ///
-/// This guards a real defect shipped and caught on review 2026-10-06:
-/// `report_rls_posture` called `allow_inert_rls()` inside `rls_verdict_is_fatal`
-/// AND again on its own error path, so the second read sat behind an early
-/// return that the first read had already made unconditional. The hatch still
-/// worked (it did not refuse the boot) but its "starting anyway" ERROR was
-/// unreachable — the operator got silence where the whole point is a record.
+/// This guards a real defect shipped and caught on review 2026-10-06: the gate
+/// read the environment twice (`allow_inert_rls()` inside the predicate AND on
+/// its own error path), so the second read sat behind an early return and the
+/// "starting anyway" ERROR was unreachable — the operator got silence where the
+/// whole purpose is a record. ADR-83 removed the second read: the flag is
+/// resolved in config loading and passed in.
 ///
-/// The pure predicate cannot see control flow, so it cannot catch that on its
-/// own. What it CAN pin is the property the double-call violated: the decision
-/// is a TOTAL function of its three arguments, defined for every combination,
-/// with no branch that a caller could reach twice to different effect.
+/// The pure predicate cannot see control flow, so what it CAN pin is the
+/// property the double read violated: the decision is a TOTAL function of its
+/// two arguments, stable under repetition, and the waiver may only ever
+/// soften.
 #[test]
 fn the_decision_matrix_is_total_and_self_consistent() {
     let postures = [
@@ -1472,40 +1697,34 @@ fn the_decision_matrix_is_total_and_self_consistent() {
         },
     ];
     for posture in postures {
-        for production in [false, true] {
-            for allow_inert in [false, true] {
-                // Calling it repeatedly must never disagree with itself — the
-                // property a second env read on a later branch would break if
-                // the environment could change mid-call.
-                let first = rls_verdict_is_fatal(posture, production, allow_inert);
-                let again = rls_verdict_is_fatal(posture, production, allow_inert);
-                assert_eq!(
-                    first, again,
-                    "{posture:?} prod={production} hatch={allow_inert} must be stable"
-                );
+        for waived in [false, true] {
+            // Calling it repeatedly must never disagree with itself — the
+            // property a second env read on a later branch would break if the
+            // environment could change mid-call.
+            let first = rls_verdict_is_fatal(posture, waived);
+            let again = rls_verdict_is_fatal(posture, waived);
+            assert_eq!(first, again, "{posture:?} waived={waived} must be stable");
 
-                // And the hatch may only ever SOFTEN: turning it on can never
-                // make a non-fatal verdict fatal.
-                if first {
-                    assert!(
-                        !rls_verdict_is_fatal(posture, production, true),
-                        "{posture:?} prod={production}: the hatch must only soften, never harden"
-                    );
-                }
+            // And the waiver may only ever SOFTEN: turning it on can never
+            // make a non-fatal verdict fatal.
+            if first {
+                assert!(
+                    !rls_verdict_is_fatal(posture, true),
+                    "{posture:?} waived={waived}: the waiver must only soften, never harden"
+                );
             }
         }
     }
 }
 
-/// Only `Enforced` is acceptable in production; all non-enforced postures are gateable.
+/// Only `Enforced` is acceptable; every non-enforced posture is gateable.
 #[test]
-fn only_non_enforced_postures_are_gateable_in_production() {
+fn only_enforced_postures_are_accepted() {
     assert!(!rls_verdict_is_fatal(
         RlsPosture::Enforced { tables: 29 },
-        true,
         false
     ));
     for posture in NON_ENFORCED {
-        assert!(rls_verdict_is_fatal(posture, true, false), "{posture:?}");
+        assert!(rls_verdict_is_fatal(posture, false), "{posture:?}");
     }
 }

@@ -67,7 +67,7 @@ fn sign_binding(
 // ── DTOs ──────────────────────────────────────────────────────────────
 
 /// Terminal DTO for the front-end.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct TerminalDto {
     /// Unique identifier.
@@ -108,7 +108,7 @@ impl From<Terminal> for TerminalDto {
 }
 
 /// Arguments for registering a new terminal.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct RegisterTerminalArgs {
     /// Display name.
@@ -122,7 +122,7 @@ pub struct RegisterTerminalArgs {
 }
 
 /// Result of registering a new terminal.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct RegisterTerminalResult {
     /// Unique identifier.
@@ -130,7 +130,7 @@ pub struct RegisterTerminalResult {
 }
 
 /// Arguments for updating a terminal.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdateTerminalArgs {
     /// Unique identifier.
@@ -148,7 +148,7 @@ pub struct UpdateTerminalArgs {
 }
 
 /// Result of updating a terminal.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdateTerminalResult {
     /// Unique identifier.
@@ -165,7 +165,7 @@ pub struct UpdateTerminalResult {
 // keyring secret) fails verification and falls back to the primary store.
 
 /// Arguments for setting a terminal's device binding.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct SetDeviceBindingArgs {
     /// ID of the terminal to bind.
@@ -192,6 +192,7 @@ pub struct SetDeviceBindingArgs {
 /// `TERMINALS_READ`, F-017) and the desktop command is a five-line delegate to it,
 /// so this is the same delegate rather than a second implementation.
 #[command]
+#[specta::specta]
 pub async fn get_device_binding_scoped(
     session_token: String,
     terminal_id: String,
@@ -210,6 +211,7 @@ pub async fn get_device_binding_scoped(
 /// a device from the tablet failed with `command not found` after the operator had
 /// already confirmed the destructive action.
 #[command]
+#[specta::specta]
 pub async fn clear_device_binding_scoped(
     session_token: String,
     terminal_id: String,
@@ -225,6 +227,7 @@ pub async fn clear_device_binding_scoped(
 /// identity DB where the tablet's `resolve_boot_store` reads it.
 #[allow(clippy::needless_borrow, dropping_references)]
 #[command]
+#[specta::specta]
 pub async fn set_device_binding_scoped(
     session_token: String,
     args: SetDeviceBindingArgs,
@@ -368,6 +371,7 @@ fn run_list_terminals(conn: &rusqlite::Connection) -> Result<Vec<TerminalDto>, A
 /// registration ledger the whole time.
 #[allow(clippy::needless_borrow, dropping_references)]
 #[command]
+#[specta::specta]
 pub async fn list_terminals_scoped(
     session_token: String,
     state: State<'_, AppState>,
@@ -390,6 +394,7 @@ pub async fn list_terminals_scoped(
 /// which error a caller with both a bad id and no permission sees.
 #[allow(clippy::needless_borrow, dropping_references)]
 #[command]
+#[specta::specta]
 pub async fn get_terminal_scoped(
     session_token: String,
     id: String,
@@ -408,7 +413,7 @@ pub async fn get_terminal_scoped(
     let terminal = store.get_terminal(&id)?;
     // Propagates, for the same reason as `run_list_terminals` above.
     let code = store.get_terminal_code(&id)?;
-    drop(db_guard);
+    drop(db_guard); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     Ok(terminal.map(|t| {
         let mut dto = TerminalDto::from(t);
@@ -420,6 +425,7 @@ pub async fn get_terminal_scoped(
 /// Register a new terminal resolved from a session token. ADR #7.
 #[allow(clippy::needless_borrow, dropping_references)]
 #[command]
+#[specta::specta]
 pub async fn register_terminal_scoped(
     session_token: String,
     args: RegisterTerminalArgs,
@@ -464,7 +470,7 @@ pub async fn register_terminal_scoped(
         &Entitlements::from_subscription(&sub, UsageCounts::default()).tier,
     )?;
     store.create_terminal(&terminal)?;
-    drop(db_guard);
+    drop(db_guard); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     tracing::info!(id = %terminal.id, name = %terminal.name, "terminal registered");
     Ok(RegisterTerminalResult { id: terminal.id })
@@ -473,6 +479,7 @@ pub async fn register_terminal_scoped(
 /// Update an existing terminal resolved from a session token. ADR #7.
 #[allow(clippy::needless_borrow, dropping_references)]
 #[command]
+#[specta::specta]
 pub async fn update_terminal_scoped(
     session_token: String,
     args: UpdateTerminalArgs,
@@ -519,7 +526,7 @@ pub async fn update_terminal_scoped(
     }
 
     store.update_terminal(&terminal)?;
-    drop(db_guard);
+    drop(db_guard); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     tracing::info!(id = %terminal.id, "terminal updated");
     Ok(UpdateTerminalResult { id: terminal.id })
@@ -528,6 +535,7 @@ pub async fn update_terminal_scoped(
 /// Update a terminal's last_seen_at timestamp (heartbeat) resolved from a session token. ADR #7.
 #[allow(clippy::needless_borrow, dropping_references)]
 #[command]
+#[specta::specta]
 pub async fn ping_terminal_scoped(
     session_token: String,
     id: String,
@@ -546,7 +554,7 @@ pub async fn ping_terminal_scoped(
     let db = &*db_guard;
     let store = Store::new(&db);
     store.ping_terminal(&id)?;
-    drop(db_guard);
+    drop(db_guard); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     tracing::debug!(id, "terminal pinged");
     Ok(())
@@ -555,6 +563,7 @@ pub async fn ping_terminal_scoped(
 /// Delete a terminal by id resolved from a session token. ADR #7.
 #[allow(clippy::needless_borrow, dropping_references)]
 #[command]
+#[specta::specta]
 pub async fn delete_terminal_scoped(
     session_token: String,
     id: String,
@@ -577,7 +586,7 @@ pub async fn delete_terminal_scoped(
     let db = &*db_guard;
     let store = Store::new(&db);
     store.delete_terminal(&id)?;
-    drop(db_guard);
+    drop(db_guard); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     tracing::info!(id, "terminal deleted");
     Ok(())
@@ -586,6 +595,7 @@ pub async fn delete_terminal_scoped(
 /// List all feature overrides for a terminal resolved from a session token. ADR #7.
 #[allow(clippy::needless_borrow, dropping_references)]
 #[command]
+#[specta::specta]
 pub async fn list_terminal_overrides_scoped(
     session_token: String,
     terminal_id: String,
@@ -604,7 +614,7 @@ pub async fn list_terminal_overrides_scoped(
     let db = &*db_guard;
     let store = Store::new(&db);
     let overrides = store.list_terminal_overrides(&terminal_id)?;
-    drop(db_guard);
+    drop(db_guard); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     Ok(overrides)
 }
@@ -612,6 +622,7 @@ pub async fn list_terminal_overrides_scoped(
 /// Set (upsert) a feature override for a terminal resolved from a session token. ADR #7.
 #[allow(clippy::needless_borrow, dropping_references)]
 #[command]
+#[specta::specta]
 pub async fn set_terminal_override_scoped(
     session_token: String,
     terminal_id: String,
@@ -636,7 +647,7 @@ pub async fn set_terminal_override_scoped(
     let db = &*db_guard;
     let store = Store::new(&db);
     store.set_terminal_override(&terminal_id, &feature, enabled)?;
-    drop(db_guard);
+    drop(db_guard); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     tracing::info!(
         terminal_id,
@@ -650,6 +661,7 @@ pub async fn set_terminal_override_scoped(
 /// Delete a single feature override for a terminal resolved from a session token. ADR #7.
 #[allow(clippy::needless_borrow, dropping_references)]
 #[command]
+#[specta::specta]
 pub async fn delete_terminal_override_scoped(
     session_token: String,
     terminal_id: String,
@@ -670,7 +682,7 @@ pub async fn delete_terminal_override_scoped(
     let db = &*db_guard;
     let store = Store::new(&db);
     store.delete_terminal_override(&terminal_id, &feature)?;
-    drop(db_guard);
+    drop(db_guard); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     tracing::info!(terminal_id, feature, "terminal feature override deleted");
     Ok(())

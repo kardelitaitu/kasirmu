@@ -54,6 +54,7 @@ fn remediation_target(
 /// `StoreDatabaseManager` so this read cannot accidentally query the
 /// global identity database or another store's connection.
 #[tauri::command]
+#[specta::specta]
 pub async fn list_workspaces(
     state: State<'_, AppState>,
     ticket: String,
@@ -69,6 +70,7 @@ pub async fn list_workspaces(
 /// selection. The store ID is explicit so the read is routed to the correct
 /// store database.
 #[tauri::command]
+#[specta::specta]
 pub async fn list_workspace_screens(
     state: State<'_, AppState>,
     ticket: String,
@@ -85,6 +87,7 @@ pub async fn list_workspace_screens(
 ///
 /// ADR #5: Filters results by subscription tier entitlement.
 #[tauri::command]
+#[specta::specta]
 pub async fn list_workspaces_scoped(
     session_token: String,
     state: State<'_, AppState>,
@@ -97,6 +100,7 @@ pub async fn list_workspaces_scoped(
 
 /// Get a single workspace instance. `is_default` reflects the session user. ADR #7.
 #[tauri::command]
+#[specta::specta]
 pub async fn get_workspace_instance_scoped(
     session_token: String,
     instance_id: String,
@@ -112,6 +116,7 @@ pub async fn get_workspace_instance_scoped(
 ///
 /// ADR #5: Enforces subscription tier quota before creating.
 #[tauri::command]
+#[specta::specta]
 pub async fn create_workspace_instance_scoped(
     session_token: String,
     req: CreateInstanceRequest,
@@ -129,6 +134,7 @@ pub async fn create_workspace_instance_scoped(
 /// The `type_key` and `store_id` are immutable and cannot be changed.
 /// Requires `STAFF_UPDATE` permission from the session user.
 #[tauri::command]
+#[specta::specta]
 pub async fn update_workspace_instance_scoped(
     session_token: String,
     instance_id: String,
@@ -155,6 +161,7 @@ pub async fn update_workspace_instance_scoped(
 /// Sets the instance status to `archived`, preserving referential
 /// integrity with historical sales. Requires `STAFF_UPDATE` permission.
 #[tauri::command]
+#[specta::specta]
 pub async fn archive_workspace_instance_scoped(
     session_token: String,
     instance_id: String,
@@ -171,6 +178,7 @@ pub async fn archive_workspace_instance_scoped(
 /// Iterates the target store's database, restores suspended instances up to
 /// the tier's per-store register limit, and returns the count of restored instances.
 #[tauri::command]
+#[specta::specta]
 pub async fn recover_workspace_instances_scoped(
     session_token: String,
     store_id: Option<String>,
@@ -188,6 +196,7 @@ pub async fn recover_workspace_instances_scoped(
 /// least-recently-used instances are transitioned to `QuotaSuspended`.
 /// Returns the count of suspended instances.
 #[tauri::command]
+#[specta::specta]
 pub async fn suspend_surplus_workspace_instances_scoped(
     session_token: String,
     store_id: Option<String>,
@@ -205,6 +214,7 @@ pub async fn suspend_surplus_workspace_instances_scoped(
 
 /// List screens for a workspace type from the store-scoped database. ADR #7.
 #[tauri::command]
+#[specta::specta]
 pub async fn list_workspace_screens_scoped(
     session_token: String,
     type_key: String,
@@ -218,6 +228,7 @@ pub async fn list_workspace_screens_scoped(
 
 /// Replace all instance assignments for a user. Caller permission from session. ADR #7.
 #[tauri::command]
+#[specta::specta]
 pub async fn set_user_workspace_instances_scoped(
     session_token: String,
     user_id: String,
@@ -239,6 +250,7 @@ pub async fn set_user_workspace_instances_scoped(
 
 /// Get instance IDs assigned to a user. Permission check from session. ADR #7.
 #[tauri::command]
+#[specta::specta]
 pub async fn get_user_workspace_instances_scoped(
     session_token: String,
     user_id: String,
@@ -258,6 +270,7 @@ pub async fn get_user_workspace_instances_scoped(
 /// `StoreDatabaseManager` and `list_workspaces` still enforces the caller's
 /// store access, so a session can only enumerate stores it may see.
 #[tauri::command]
+#[specta::specta]
 pub async fn list_workspaces_for_store_scoped(
     session_token: String,
     store_id: String,
@@ -271,6 +284,7 @@ pub async fn list_workspaces_for_store_scoped(
 
 /// List all workspace types resolved from a session token. ADR #7.
 #[tauri::command]
+#[specta::specta]
 pub async fn list_all_workspaces_scoped(
     session_token: String,
     state: State<'_, AppState>,
@@ -322,6 +336,7 @@ pub async fn get_user_workspace_instances(
 /// This is called once at boot time (before authentication). It does not use
 /// a session token because no user is logged in yet.
 #[tauri::command]
+#[specta::specta]
 pub async fn resolve_boot_store(
     state: State<'_, AppState>,
     device_id: Option<String>,

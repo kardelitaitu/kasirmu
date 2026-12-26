@@ -12,9 +12,9 @@
 // ── RECEIPT_ELEMENT_CODES parity (Rust ↔ TS) ───────────────────────
 //
 // The closed receipt-element enum is defined TWICE:
-//   • Rust: crates/kasirmu-core/src/db/receipt_formats.rs
+//   • Rust: foundation/src/receipt_format.rs
 //     (`pub const RECEIPT_ELEMENT_CODES`) — the validated source of truth;
-//       `validate_content` rejects any write carrying a code not in this list.
+//       `validate_content` there rejects any write carrying a code not in this list.
 //   • TS:   ui/src/features/settings/screens/ReceiptFormatSettingsCard.tsx
 //     (`const RECEIPT_ELEMENT_CODES`) — the checkboxes the card renders.
 //
@@ -30,7 +30,7 @@ import path from 'path';
 
 const repoRoot = path.resolve(process.cwd(), '..');
 
-const RUST_PATH = path.join(repoRoot, 'crates/kasirmu-core/src/db/receipt_formats.rs');
+const RUST_PATH = path.join(repoRoot, 'foundation/src/receipt_format.rs');
 const TS_PATH = path.join(repoRoot, 'ui/src/features/settings/screens/ReceiptFormatSettingsCard.tsx');
 
 /** Extract the quoted string literals of a `const NAME ... = [ ... ]` block. */

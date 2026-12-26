@@ -276,12 +276,27 @@ function baseFormFor(member: StaffMemberDto | null): FormData {
     // STAFF-09: preserve the member's current active state so a profile
     // edit never silently reactivates a deactivated account.
     isActive: member.is_active,
-    scopeMode: member.assignment.scope_mode,
+    // Wire scope_mode is a plain string: the backend also emits the
+    // "unreadable" sentinel for corrupt scope columns, which the gates
+    // refuse. Anything but an explicit "global" seeds as scoped (lists
+    // preserved, empty lists deny) so opening the drawer can never
+    // widen a member the backend grants nothing.
+    scopeMode: member.assignment.scope_mode === 'global' ? 'global' : 'scoped',
     branchesAll: member.assignment.branches_all,
     branchIds: member.assignment.branch_ids,
     workspacesAll: member.assignment.workspaces_all,
     workspaceKeys: member.assignment.workspace_keys,
-    resourceScope: member.assignment.scope_type ?? 'organization',
+    // Same fail-closed narrowing on the resource axis: an unreadable
+    // scope_type seeds as legal_entity with no id, which blocks Save
+    // until an admin picks a real scope, instead of silently widening
+    // to organization.
+    resourceScope:
+      member.assignment.scope_type === 'location' ||
+      member.assignment.scope_type === 'legal_entity'
+        ? member.assignment.scope_type
+        : member.assignment.scope_type === 'organization'
+          ? 'organization'
+          : 'legal_entity',
     resourceId: member.assignment.scope_id ?? '',
   };
 }

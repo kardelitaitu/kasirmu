@@ -119,7 +119,7 @@ fn in_memory_empty_name_roundtrip() {
 fn in_memory_empty_value_is_valid() {
     let k = InMemoryKeyring::new();
     k.set_secret("flag", "").unwrap();
-    assert_eq!(k.get_secret("flag").unwrap(), Some(String::new()));
+    assert_eq!(k.get_secret("flag").unwrap(), Some(String::default()));
 }
 
 /// Secret names containing path separators, slashes, dots, and
@@ -396,4 +396,313 @@ fn rotate_failure_preserves_current_and_archive() {
 
     // The fresh key is parked in staging for a later retry.
     assert!(k.get_secret("enc-key-staging").unwrap().is_some());
+}
+
+// ── Trait defaults, staged-rotation success, poisoned lock ──────────
+
+/// The trait defaults are the production behaviour for every platform
+/// backend that does not override them (macOS included): `is_durable`
+/// must fail CLOSED so a future backend cannot claim durability by
+/// omission (C1 hazard H3 — a generated key in a non-durable store is
+/// gone at the next boot), and `key_created_at` must read the
+/// `{name}-created-at` companion entry, not the key itself.
+#[test]
+fn trait_defaults_are_fail_closed_and_created_at_delegates() {
+    let k = PromoteFailsKeyring {
+        inner: InMemoryKeyring::new(),
+        target: "never-written",
+    };
+
+    assert!(
+        !k.is_durable(),
+        "a backend that does not opt in must not be trusted with a generated key"
+    );
+    assert_eq!(k.key_created_at("enc-key").unwrap(), None);
+
+    // The key alone is not a timestamp: only the companion entry counts.
+    k.inner.set_secret("enc-key", "some-key").unwrap();
+    assert_eq!(k.key_created_at("enc-key").unwrap(), None);
+
+    k.inner
+        .set_secret("enc-key-created-at", "2026-01-01T00:00:00Z")
+        .unwrap();
+    assert_eq!(
+        k.key_created_at("enc-key").unwrap(),
+        Some("2026-01-01T00:00:00Z".into())
+    );
+}
+
+/// The SEC-4 staged rotation's SUCCESS path through the trait default
+/// (the only rotation the platform backends have): the fresh key is
+/// promoted, the outgoing key replaces the older archive, the
+/// timestamp is recorded, and both staging slots are cleaned up. The
+/// macOS fake-backend test pins the same path over that seam; this
+/// pins the generic contract plus the two branches it does not reach —
+/// replacing an existing archive, and a first rotation with nothing
+/// to archive.
+#[test]
+fn trait_rotate_key_success_archives_promotes_and_cleans_staging() {
+    let k = PromoteFailsKeyring {
+        inner: InMemoryKeyring::new(),
+        target: "never-written",
+    };
+    k.inner.set_secret("enc-key", "original-current").unwrap();
+    k.inner.set_secret("enc-key-prev", "older-archive").unwrap();
+
+    let info = k.rotate_key("enc-key").unwrap();
+    assert_eq!(info.key_name, "enc-key");
+    assert_eq!(info.key_bytes, 32);
+
+    let current = k.get_secret("enc-key").unwrap().unwrap();
+    assert_eq!(current.len(), 64, "32 bytes as hex");
+    assert!(current.chars().all(|c| c.is_ascii_hexdigit()));
+    assert_ne!(current, "original-current");
+    assert_eq!(
+        k.get_secret("enc-key-prev").unwrap(),
+        Some("original-current".into()),
+        "the outgoing key replaces the older archive"
+    );
+    assert_eq!(
+        k.get_secret("enc-key-staging").unwrap(),
+        None,
+        "staging must not linger after a successful promote"
+    );
+    assert_eq!(
+        k.get_secret("enc-key-staging-created-at").unwrap(),
+        None,
+        "the staging timestamp must not linger either"
+    );
+    assert_eq!(
+        k.key_created_at("enc-key").unwrap(),
+        Some(info.created_at.clone()),
+        "the recorded timestamp is the one reported to the caller"
+    );
+
+    // A first rotation with nothing to archive fabricates no prev entry.
+    let fresh = k.rotate_key("fresh-key").unwrap();
+    assert_eq!(fresh.key_name, "fresh-key");
+    assert_eq!(k.get_secret("fresh-key-prev").unwrap(), None);
+    assert!(k.get_secret("fresh-key").unwrap().is_some());
+}
+
+/// A keyring whose deletes always fail, to drive the rotation cleanup
+/// step's best-effort contract.
+struct DeleteFailsKeyring {
+    inner: InMemoryKeyring,
+}
+
+impl Keyring for DeleteFailsKeyring {
+    fn get_secret(&self, name: &str) -> Result<Option<String>, SecurityError> {
+        self.inner.get_secret(name)
+    }
+    fn set_secret(&self, name: &str, value: &str) -> Result<(), SecurityError> {
+        self.inner.set_secret(name, value)
+    }
+    fn delete_secret(&self, _name: &str) -> Result<bool, SecurityError> {
+        Err(SecurityError::KeyUnavailable(
+            "simulated delete failure".into(),
+        ))
+    }
+}
+
+/// Cleanup runs AFTER the promote, so a cleanup failure must not report
+/// the rotation as failed: the new key is already current, and a caller
+/// told "rotation failed" would retry against a state it misreads. The
+/// leftover staging slot is harmless — the next rotation overwrites it.
+#[test]
+fn trait_rotate_key_cleanup_failure_does_not_unrotate() {
+    let k = DeleteFailsKeyring {
+        inner: InMemoryKeyring::new(),
+    };
+    k.inner.set_secret("enc-key", "original-current").unwrap();
+
+    let info = k
+        .rotate_key("enc-key")
+        .expect("a cleanup failure after promote is not a rotation failure");
+    assert_eq!(info.key_name, "enc-key");
+    let current = k.get_secret("enc-key").unwrap().unwrap();
+    assert_ne!(current, "original-current", "the promote really happened");
+    assert_eq!(
+        k.get_secret("enc-key-prev").unwrap(),
+        Some("original-current".into())
+    );
+    assert!(
+        k.get_secret("enc-key-staging").unwrap().is_some(),
+        "the staging slot is left behind, to be overwritten by the next rotation"
+    );
+}
+
+/// Failures BEFORE the promote (parking the fresh key, archiving the
+/// current one) must leave both the current key and the previous
+/// archive exactly as they were — that is the whole point of staging.
+#[test]
+fn trait_rotate_key_early_write_failure_preserves_current_and_archive() {
+    for target in [
+        "enc-key-staging",
+        "enc-key-staging-created-at",
+        "enc-key-prev",
+    ] {
+        let k = PromoteFailsKeyring {
+            inner: InMemoryKeyring::new(),
+            target,
+        };
+        k.inner.set_secret("enc-key", "original-current").unwrap();
+        k.inner.set_secret("enc-key-prev", "older-archive").unwrap();
+
+        let err = k
+            .rotate_key("enc-key")
+            .expect_err("the targeted write is wired to fail");
+        assert!(
+            err.to_string().contains("simulated promote failure"),
+            "target {target}: {err}"
+        );
+        assert_eq!(
+            k.get_secret("enc-key").unwrap(),
+            Some("original-current".into()),
+            "target {target}: the current key must survive"
+        );
+        assert_eq!(
+            k.get_secret("enc-key-prev").unwrap(),
+            Some("older-archive".into()),
+            "target {target}: the archive must not be clobbered before the promote"
+        );
+    }
+}
+
+/// A poisoned in-memory lock means a thread panicked mid-mutation, so
+/// the map's state is unknown. Every operation must REFUSE with
+/// `KeyUnavailable` rather than panic (crashing a boot path) or recover
+/// the guard and serve possibly half-written secrets.
+#[test]
+fn poisoned_in_memory_lock_refuses_every_operation() {
+    let k = std::sync::Arc::new(InMemoryKeyring::new());
+    k.set_secret("enc-key", "value").unwrap();
+
+    let poisoner = std::sync::Arc::clone(&k);
+    let joined = std::thread::spawn(move || {
+        let _guard = poisoner.secrets.lock().unwrap();
+        panic!("poison the lock");
+    })
+    .join();
+    assert!(joined.is_err(), "the poisoning thread must have panicked");
+
+    let results: [Result<(), SecurityError>; 5] = [
+        k.get_secret("enc-key").map(|_| ()),
+        k.set_secret("enc-key", "other"),
+        k.delete_secret("enc-key").map(|_| ()),
+        k.rotate_key("enc-key").map(|_| ()),
+        k.key_created_at("enc-key").map(|_| ()),
+    ];
+    for result in results {
+        assert!(
+            matches!(
+                result,
+                Err(SecurityError::KeyUnavailable(ref message))
+                    if message.contains("lock poisoned")
+            ),
+            "a poisoned lock must refuse, got {result:?}"
+        );
+    }
+}
+
+/// A keyring whose read of the CURRENT key fails, to drive the archive
+/// step's read. Other reads (assertions included) go through.
+struct ArchiveReadFailsKeyring {
+    inner: InMemoryKeyring,
+}
+
+impl Keyring for ArchiveReadFailsKeyring {
+    fn get_secret(&self, name: &str) -> Result<Option<String>, SecurityError> {
+        if name == "enc-key" {
+            return Err(SecurityError::KeyUnavailable(
+                "simulated archive read failure".into(),
+            ));
+        }
+        self.inner.get_secret(name)
+    }
+    fn set_secret(&self, name: &str, value: &str) -> Result<(), SecurityError> {
+        self.inner.set_secret(name, value)
+    }
+    fn delete_secret(&self, name: &str) -> Result<bool, SecurityError> {
+        self.inner.delete_secret(name)
+    }
+}
+
+/// If the current key cannot be READ for archiving, the rotation must
+/// refuse before the promote: promoting anyway would replace the only
+/// copy of a key that may still decrypt rows, with nothing archived.
+/// The fresh key stays parked in staging for a later retry.
+#[test]
+fn trait_rotate_key_archive_read_failure_refuses_promote() {
+    let k = ArchiveReadFailsKeyring {
+        inner: InMemoryKeyring::new(),
+    };
+    k.inner.set_secret("enc-key", "original-current").unwrap();
+    k.inner.set_secret("enc-key-prev", "older-archive").unwrap();
+
+    let err = k
+        .rotate_key("enc-key")
+        .expect_err("an unreadable current key must refuse the rotation");
+    assert!(
+        err.to_string().contains("simulated archive read failure"),
+        "{err}"
+    );
+    assert_eq!(
+        k.inner.get_secret("enc-key").unwrap(),
+        Some("original-current".into()),
+        "the current key must survive a refused rotation"
+    );
+    assert_eq!(
+        k.inner.get_secret("enc-key-prev").unwrap(),
+        Some("older-archive".into()),
+        "the archive must not be clobbered when the current key is unreadable"
+    );
+    assert!(
+        k.inner.get_secret("enc-key-staging").unwrap().is_some(),
+        "the fresh key stays parked in staging for a retry"
+    );
+}
+
+/// The timestamp write runs AFTER the promote, so its failure is the
+/// one rotation error that arrives with the new key already current.
+/// Pin that contract: the error surfaces (a stale timestamp must not
+/// pass silently), the outgoing key is archived, and the staging slot
+/// is left for the next rotation to overwrite — a caller retrying on
+/// the error rotates again from a known state, it does not lose a key.
+#[test]
+fn trait_rotate_key_created_at_failure_surfaces_after_promote() {
+    let k = PromoteFailsKeyring {
+        inner: InMemoryKeyring::new(),
+        target: "enc-key-created-at",
+    };
+    k.inner.set_secret("enc-key", "original-current").unwrap();
+
+    let err = k
+        .rotate_key("enc-key")
+        .expect_err("the timestamp write is wired to fail");
+    assert!(
+        err.to_string().contains("simulated promote failure"),
+        "{err}"
+    );
+
+    let current = k.get_secret("enc-key").unwrap().unwrap();
+    assert_ne!(
+        current, "original-current",
+        "the promote already happened when the timestamp write failed"
+    );
+    assert_eq!(current.len(), 64, "32 bytes as hex");
+    assert_eq!(
+        k.get_secret("enc-key-prev").unwrap(),
+        Some("original-current".into()),
+        "the outgoing key was archived before the promote"
+    );
+    assert_eq!(
+        k.key_created_at("enc-key").unwrap(),
+        None,
+        "no timestamp was recorded for the promoted key"
+    );
+    assert!(
+        k.get_secret("enc-key-staging").unwrap().is_some(),
+        "cleanup never ran, so staging is left for the next rotation"
+    );
 }

@@ -37,7 +37,7 @@ async fn sync_run_scoped_pushes_critical_before_an_earlier_low_item() {
     let server_url = format!("http://{}", listener.local_addr().unwrap());
     let server = tokio::spawn(async move {
         let Ok((mut socket, _)) = listener.accept().await else {
-            return String::new();
+            return String::default();
         };
         let mut buffer = vec![0_u8; 64 * 1024];
         let read = socket.read(&mut buffer).await.unwrap_or(0);
@@ -259,7 +259,7 @@ fn sync_probe_falls_back_to_cloud_url_when_unconfigured() {
     let resolved = resolve_sync_probe_url(None, None, true);
     assert_eq!(resolved.as_deref(), Some("https://license.kasir.mu"));
     assert_eq!(
-        resolve_sync_probe_url(None, Some(String::new()), true).as_deref(),
+        resolve_sync_probe_url(None, Some(String::default()), true).as_deref(),
         Some("https://license.kasir.mu")
     );
     // Explicit allow_local_fallback = false still returns None (production).
@@ -282,7 +282,7 @@ fn sync_probe_does_not_fall_back_to_cloud_url_in_release() {
         "release must not probe a URL the operator did not configure"
     );
     assert_eq!(
-        resolve_sync_probe_url(None, Some(String::new()), true),
+        resolve_sync_probe_url(None, Some(String::default()), true),
         None,
         "an empty saved URL is unconfigured, not a fallback trigger"
     );
@@ -710,9 +710,25 @@ fn update_pg_sync_settings_data_none_clears_optional_fields() {
     assert!(dto.port.is_none());
     assert!(dto.dbname.is_none());
     assert!(dto.user.is_none());
-    // require_tls is written on every update; the second save's None
-    // defaults to false.
-    assert!(!dto.require_tls);
+    // An absent require_tls is not an explicit false: a partial update
+    // must preserve the stored TLS requirement, never silently strip it.
+    assert!(dto.require_tls);
+
+    // An explicit false is still honoured.
+    update_pg_sync_settings_data(
+        &conn,
+        &UpdatePgSyncSettingsArgs {
+            enabled: false,
+            host: None,
+            port: None,
+            dbname: None,
+            user: None,
+            password: None,
+            require_tls: Some(false),
+        },
+    )
+    .unwrap();
+    assert!(!run_get_pg_sync_settings(&conn).unwrap().require_tls);
 }
 
 #[test]
@@ -1295,5 +1311,1574 @@ fn a_padded_pg_target_is_stored_trimmed() {
     assert_eq!(
         Settings::get_pg_sync_password(&conn).unwrap().as_deref(),
         Some("secret")
+    );
+}
+
+// ── Slice 11: scoped sync doors (refusal / CRUD / conflicts) ────────
+
+#[tokio::test]
+async fn slice11_sync_scoped_doors_refuse_invalid_session() {
+    let bridge = crate::testing::TestBridge::new();
+    let ctx = bridge.ctx();
+    let bad = "slice11-bogus-token";
+
+    assert!(matches!(
+        get_sync_settings_scoped(&ctx, bad).await,
+        Err(BridgeError::InvalidSession)
+    ));
+    assert!(matches!(
+        update_sync_settings_scoped(
+            &ctx,
+            bad,
+            UpdateSyncSettingsArgs {
+                server_url: Some("https://sync.example.com".into()),
+                api_key: None,
+                enabled: true,
+            },
+        )
+        .await,
+        Err(BridgeError::InvalidSession)
+    ));
+    assert!(matches!(
+        get_pg_sync_settings_scoped(&ctx, bad).await,
+        Err(BridgeError::InvalidSession)
+    ));
+    assert!(matches!(
+        update_pg_sync_settings_scoped(
+            &ctx,
+            bad,
+            UpdatePgSyncSettingsArgs {
+                enabled: false,
+                host: None,
+                port: None,
+                dbname: None,
+                user: None,
+                password: None,
+                require_tls: None,
+            },
+        )
+        .await,
+        Err(BridgeError::InvalidSession)
+    ));
+    assert!(matches!(
+        request_sync_token_scoped(&ctx, bad).await,
+        Err(BridgeError::InvalidSession)
+    ));
+    assert!(matches!(
+        get_sync_plan_scoped(&ctx, bad).await,
+        Err(BridgeError::InvalidSession)
+    ));
+    assert!(matches!(
+        test_sync_connection_scoped(&ctx, bad).await,
+        Err(BridgeError::InvalidSession)
+    ));
+    assert!(matches!(
+        sync_run_scoped(&ctx, bad).await,
+        Err(BridgeError::InvalidSession)
+    ));
+    assert!(matches!(
+        sync_pull_scoped(
+            &ctx,
+            bad,
+            SyncPullArgs {
+                confirm_destructive: true
+            },
+            Path::new("/fixtures/slice11-main.db"),
+        )
+        .await,
+        Err(BridgeError::InvalidSession)
+    ));
+    assert!(matches!(
+        settings_changed_sink_scoped(&ctx, bad, "sync.enabled", Some("true".into())).await,
+        Err(BridgeError::InvalidSession)
+    ));
+    assert!(matches!(
+        list_sync_conflicts_scoped(&ctx, bad, ListSyncConflictsArgs::default()).await,
+        Err(BridgeError::InvalidSession)
+    ));
+    assert!(matches!(
+        resolve_sync_conflict_scoped(
+            &ctx,
+            bad,
+            ResolveSyncConflictArgs {
+                id: "conf-1".into(),
+                resolution: "local".into(),
+            },
+        )
+        .await,
+        Err(BridgeError::InvalidSession)
+    ));
+}
+
+#[tokio::test]
+async fn slice11_sync_manage_gate_is_exact_and_unconfigured_doors_answer() {
+    let bridge = crate::testing::TestBridge::new();
+    let manage = bridge.token_granting(permissions::SYNC_MANAGE).await;
+    // A real grant of a DIFFERENT permission: if any door below swapped
+    // its gate to products:read (or dropped it), this token would pass.
+    let other = bridge.token_granting(permissions::PRODUCTS_READ).await;
+    let ctx = bridge.ctx();
+
+    // Unconfigured answers come first, before any URL is saved: token
+    // and plan must report not-configured, never mint or fetch.
+    let token = request_sync_token_scoped(&ctx, &manage).await.unwrap();
+    assert!(!token.ok);
+    assert!(token.token.is_none());
+    assert!(token.status.contains("No server URL"), "{}", token.status);
+    let plan = get_sync_plan_scoped(&ctx, &manage).await.unwrap();
+    assert!(!plan.ok);
+    assert!(plan.plan.is_none());
+    assert!(plan.status.contains("not configured"), "{}", plan.status);
+    let run = sync_run_scoped(&ctx, &manage).await.unwrap();
+    assert_eq!((run.synced, run.failed, run.plan_required), (0, 0, false));
+    assert!(
+        run.error
+            .as_deref()
+            .is_some_and(|e| e.contains("not configured")),
+        "{run:?}"
+    );
+    let pull = sync_pull_scoped(
+        &ctx,
+        &manage,
+        SyncPullArgs {
+            confirm_destructive: true,
+        },
+        Path::new("/fixtures/slice11-main.db"),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        (
+            pull.products_pulled,
+            pull.tax_rates_pulled,
+            pull.users_pulled
+        ),
+        (0, 0, 0)
+    );
+    assert!(
+        pull.error
+            .as_deref()
+            .is_some_and(|e| e.contains("not configured")),
+        "{pull:?}"
+    );
+    // No server configured in the global DB: conflict doors answer
+    // empty / not-resolved rather than erroring.
+    assert!(
+        list_sync_conflicts_scoped(&ctx, &manage, ListSyncConflictsArgs::default())
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        !resolve_sync_conflict_scoped(
+            &ctx,
+            &manage,
+            ResolveSyncConflictArgs {
+                id: "conf-1".into(),
+                resolution: "local".into(),
+            },
+        )
+        .await
+        .unwrap()
+    );
+
+    // Point the scoped probe at a closed loopback port so the manage
+    // token exercises the probe without leaving the machine; sync
+    // stays disabled, so run/pull/plan above keep their shape.
+    {
+        let conn = bridge.db_manager().open_store("store-pin").unwrap();
+        let db = conn.lock().unwrap();
+        update_sync_settings_data(
+            &db,
+            &UpdateSyncSettingsArgs {
+                server_url: Some("http://127.0.0.1:1".into()),
+                api_key: None,
+                enabled: false,
+            },
+        )
+        .unwrap();
+    }
+    let probe = test_sync_connection_scoped(&ctx, &manage).await.unwrap();
+    assert!(
+        !probe.ok,
+        "closed loopback port must not probe ok: {probe:?}"
+    );
+    assert!(probe.auth.is_none(), "no stored key, no auth verdict");
+
+    // The other-permission token is denied at every gated door.
+    assert!(matches!(
+        update_sync_settings_scoped(
+            &ctx,
+            &other,
+            UpdateSyncSettingsArgs {
+                server_url: Some("https://sync.example.com".into()),
+                api_key: None,
+                enabled: true,
+            },
+        )
+        .await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+    assert!(matches!(
+        update_pg_sync_settings_scoped(
+            &ctx,
+            &other,
+            UpdatePgSyncSettingsArgs {
+                enabled: false,
+                host: None,
+                port: None,
+                dbname: None,
+                user: None,
+                password: None,
+                require_tls: None,
+            },
+        )
+        .await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+    assert!(matches!(
+        request_sync_token_scoped(&ctx, &other).await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+    assert!(matches!(
+        get_sync_plan_scoped(&ctx, &other).await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+    assert!(matches!(
+        test_sync_connection_scoped(&ctx, &other).await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+    assert!(matches!(
+        sync_run_scoped(&ctx, &other).await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+    assert!(matches!(
+        sync_pull_scoped(
+            &ctx,
+            &other,
+            SyncPullArgs {
+                confirm_destructive: true
+            },
+            Path::new("/fixtures/slice11-main.db"),
+        )
+        .await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+    assert!(matches!(
+        list_sync_conflicts_scoped(&ctx, &other, ListSyncConflictsArgs::default()).await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+    assert!(matches!(
+        resolve_sync_conflict_scoped(
+            &ctx,
+            &other,
+            ResolveSyncConflictArgs {
+                id: "conf-1".into(),
+                resolution: "local".into(),
+            },
+        )
+        .await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+}
+
+#[tokio::test]
+async fn slice11_sync_settings_scoped_crud_and_validation_refusals() {
+    let bridge = crate::testing::TestBridge::new();
+    let manage = bridge.token_granting(permissions::SYNC_MANAGE).await;
+    let other = bridge.token_granting(permissions::PRODUCTS_READ).await;
+    let ctx = bridge.ctx();
+
+    let initial = get_sync_settings_scoped(&ctx, &manage).await.unwrap();
+    assert!(initial.server_url.is_none());
+    assert!(!initial.has_api_key);
+    assert!(!initial.enabled);
+    assert!(!initial.resolved_origin.is_empty());
+    assert!(!initial.resolved_origin_source.is_empty());
+    // The two settings reads are deliberately ungated (key/password
+    // reduced to presence bools): a non-manage session still reads.
+    assert!(get_sync_settings_scoped(&ctx, &other).await.is_ok());
+    assert!(get_pg_sync_settings_scoped(&ctx, &other).await.is_ok());
+    // The settings-changed sink authenticates, then no-ops.
+    settings_changed_sink_scoped(&ctx, &other, "anything", None)
+        .await
+        .unwrap();
+
+    update_sync_settings_scoped(
+        &ctx,
+        &manage,
+        UpdateSyncSettingsArgs {
+            server_url: Some(" https://sync.example.com ".into()),
+            api_key: Some("key-1".into()),
+            enabled: true,
+        },
+    )
+    .await
+    .unwrap();
+    let saved = get_sync_settings_scoped(&ctx, &manage).await.unwrap();
+    assert_eq!(
+        saved.server_url.as_deref(),
+        Some("https://sync.example.com")
+    );
+    assert!(saved.has_api_key);
+    assert!(saved.enabled);
+
+    // Enabling with no URL through the scoped door refuses and the
+    // previously saved target survives untouched.
+    let err = update_sync_settings_scoped(
+        &ctx,
+        &manage,
+        UpdateSyncSettingsArgs {
+            server_url: None,
+            api_key: None,
+            enabled: true,
+        },
+    )
+    .await
+    .expect_err("enabled without URL must refuse");
+    assert!(matches!(err, BridgeError::Invalid(_)), "{err:?}");
+    let after = get_sync_settings_scoped(&ctx, &manage).await.unwrap();
+    assert_eq!(
+        after.server_url.as_deref(),
+        Some("https://sync.example.com")
+    );
+    assert!(after.enabled);
+
+    // PG settings round-trip through the scoped doors.
+    update_pg_sync_settings_scoped(
+        &ctx,
+        &manage,
+        UpdatePgSyncSettingsArgs {
+            enabled: true,
+            host: Some("db.example.com".into()),
+            port: Some("5433".into()),
+            dbname: Some("kasirmu".into()),
+            user: Some("sync_user".into()),
+            password: Some("secret".into()),
+            require_tls: Some(true),
+        },
+    )
+    .await
+    .unwrap();
+    let pg = get_pg_sync_settings_scoped(&ctx, &manage).await.unwrap();
+    assert!(pg.enabled);
+    assert_eq!(pg.host.as_deref(), Some("db.example.com"));
+    assert_eq!(pg.port.as_deref(), Some("5433"));
+    assert!(pg.has_password);
+    assert!(pg.require_tls);
+
+    // A bad port refuses at the scoped door and changes nothing.
+    let err = update_pg_sync_settings_scoped(
+        &ctx,
+        &manage,
+        UpdatePgSyncSettingsArgs {
+            enabled: true,
+            host: Some("other.example.com".into()),
+            port: Some("70000".into()),
+            dbname: Some("kasirmu".into()),
+            user: Some("sync_user".into()),
+            password: None,
+            require_tls: None,
+        },
+    )
+    .await
+    .expect_err("out-of-range PG port must refuse");
+    assert!(matches!(err, BridgeError::Invalid(_)), "{err:?}");
+    let pg = get_pg_sync_settings_scoped(&ctx, &manage).await.unwrap();
+    assert_eq!(pg.host.as_deref(), Some("db.example.com"));
+    assert_eq!(pg.port.as_deref(), Some("5433"));
+    assert!(
+        pg.require_tls,
+        "absent require_tls preserves the stored flag"
+    );
+
+    // The unscoped global writer shares the same validation.
+    update_sync_settings(
+        &ctx,
+        UpdateSyncSettingsArgs {
+            server_url: Some("https://global.example.com".into()),
+            api_key: None,
+            enabled: true,
+        },
+    )
+    .await
+    .unwrap();
+    let err = update_sync_settings(
+        &ctx,
+        UpdateSyncSettingsArgs {
+            server_url: Some("ftp://global.example.com".into()),
+            api_key: None,
+            enabled: true,
+        },
+    )
+    .await
+    .expect_err("non-http global target must refuse");
+    assert!(matches!(err, BridgeError::Invalid(_)), "{err:?}");
+    let global = ctx.lock_global().await;
+    assert_eq!(
+        Settings::get_sync_server_url(&global).unwrap().as_deref(),
+        Some("https://global.example.com")
+    );
+}
+
+#[tokio::test]
+async fn slice11_sync_pull_consent_gate_order() {
+    let bridge = crate::testing::TestBridge::new();
+    let manage = bridge.token_granting(permissions::SYNC_MANAGE).await;
+    let other = bridge.token_granting(permissions::PRODUCTS_READ).await;
+    let ctx = bridge.ctx();
+
+    // Consent is checked before the unconfigured answer: a manage
+    // caller without consent gets the Invalid refusal, not a pull
+    // result that looks like a completed no-op.
+    let err = sync_pull_scoped(
+        &ctx,
+        &manage,
+        SyncPullArgs {
+            confirm_destructive: false,
+        },
+        Path::new("/fixtures/slice11-main.db"),
+    )
+    .await
+    .expect_err("pull without consent must refuse");
+    assert!(
+        matches!(&err, BridgeError::Invalid(msg) if msg.contains("confirm_destructive")),
+        "{err:?}"
+    );
+    // Permission precedes consent: the denied caller learns nothing
+    // about the consent shape.
+    assert!(matches!(
+        sync_pull_scoped(
+            &ctx,
+            &other,
+            SyncPullArgs {
+                confirm_destructive: false
+            },
+            Path::new("/fixtures/slice11-main.db"),
+        )
+        .await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+}
+
+#[test]
+fn slice11_sync_conflict_outcome_mapping_refusals() {
+    use reqwest::StatusCode;
+
+    assert!(conflict_list_http_outcome(StatusCode::OK, "{}").is_ok());
+    assert!(conflict_list_http_outcome(StatusCode::NO_CONTENT, "").is_ok());
+    // Only a 403 carrying plan_required is the subscription refusal.
+    let err = conflict_list_http_outcome(StatusCode::FORBIDDEN, r#"{"error":"plan_required"}"#)
+        .expect_err("plan gate must refuse");
+    assert!(
+        matches!(&err, BridgeError::Core { message, .. } if message.contains("paid plan")),
+        "{err:?}"
+    );
+    for (status, body) in [
+        (StatusCode::FORBIDDEN, r#"{"error":"forbidden"}"#),
+        (StatusCode::INTERNAL_SERVER_ERROR, "plan_required"),
+        (StatusCode::UNAUTHORIZED, ""),
+    ] {
+        let err = conflict_list_http_outcome(status, body).expect_err("refusal must surface");
+        assert!(
+            matches!(&err, BridgeError::Internal(msg) if msg.contains(&status.as_u16().to_string())),
+            "{status}: {err:?}"
+        );
+    }
+
+    assert!(conflict_resolve_outcome(StatusCode::OK).unwrap());
+    assert!(conflict_resolve_outcome(StatusCode::NO_CONTENT).unwrap());
+    assert!(!conflict_resolve_outcome(StatusCode::NOT_FOUND).unwrap());
+    for status in [StatusCode::FORBIDDEN, StatusCode::INTERNAL_SERVER_ERROR] {
+        let err = conflict_resolve_outcome(status).expect_err("refusal must surface");
+        assert!(matches!(err, BridgeError::Internal(_)), "{status}: {err:?}");
+    }
+
+    // Wire shapes: omitted filters mean every status/severity; a
+    // resolve without its decision does not deserialize.
+    let args: ListSyncConflictsArgs = serde_json::from_str("{}").unwrap();
+    assert!(args.status.is_none() && args.severity.is_none());
+    let args: ListSyncConflictsArgs =
+        serde_json::from_str(r#"{"status":"open","severity":"high"}"#).unwrap();
+    assert_eq!(args.status.as_deref(), Some("open"));
+    assert_eq!(args.severity.as_deref(), Some("high"));
+    assert!(
+        serde_json::from_str::<ResolveSyncConflictArgs>(r#"{"id":"conf-1"}"#).is_err(),
+        "resolution is required"
+    );
+}
+
+#[tokio::test]
+async fn slice11_sync_conflicts_loopback_list_resolve_and_refusals() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    // Four sequential answers: list ok, resolve ok, list plan-gated,
+    // resolve unknown. Captures each request for path/auth/body pins.
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let server_url = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        let responses: [(u16, &str, String); 4] = [
+            (
+                200,
+                "OK",
+                r#"{"conflicts":[{"id":"conf-1","entity_type":"stock.adjusted","entity_id":"p1","local_terminal_id":"term-a","local_vector":"{}","remote_vector":"{}","local_payload":"{\"qty\":1}","remote_payload":"{\"qty\":2}","severity":"high","status":"open","resolution":null,"resolved_by":null,"resolved_at":null,"created_at":"2026-01-01T00:00:00Z"}]}"#
+                    .to_string(),
+            ),
+            (200, "OK", "{}".to_string()),
+            (403, "Forbidden", r#"{"error":"plan_required"}"#.to_string()),
+            (404, "Not Found", "{}".to_string()),
+        ];
+        let mut requests = Vec::new();
+        for (code, reason, body) in responses {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                break;
+            };
+            let mut raw = Vec::new();
+            let mut buf = vec![0_u8; 8192];
+            loop {
+                let n = socket.read(&mut buf).await.unwrap_or(0);
+                if n == 0 {
+                    break;
+                }
+                raw.extend_from_slice(&buf[..n]);
+                let text = String::from_utf8_lossy(&raw);
+                if let Some(split) = text.find("\r\n\r\n") {
+                    let content_length = text[..split]
+                        .lines()
+                        .find_map(|line| {
+                            let (name, value) = line.split_once(':')?;
+                            name.eq_ignore_ascii_case("content-length")
+                                .then(|| value.trim().parse::<usize>().unwrap_or(0))
+                        })
+                        .unwrap_or(0);
+                    if text.len() >= split + 4 + content_length {
+                        break;
+                    }
+                }
+            }
+            requests.push(String::from_utf8_lossy(&raw).into_owned());
+            let response = format!(
+                "HTTP/1.1 {code} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = socket.write_all(response.as_bytes()).await;
+        }
+        requests
+    });
+
+    let bridge = crate::testing::TestBridge::new();
+    let manage = bridge.token_granting(permissions::SYNC_MANAGE).await;
+    let ctx = bridge.ctx();
+    {
+        // Conflict credentials come from the global DB on this ctx.
+        let global = ctx.lock_global().await;
+        Settings::set_sync_server_url(&global, &server_url).unwrap();
+        Settings::set_sync_api_key(&global, "conflict-key").unwrap();
+    }
+
+    let conflicts = list_sync_conflicts_scoped(
+        &ctx,
+        &manage,
+        ListSyncConflictsArgs {
+            status: Some("open".into()),
+            severity: Some("high".into()),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(conflicts.len(), 1);
+    assert_eq!(conflicts[0].id, "conf-1");
+    assert_eq!(conflicts[0].entity_type, "stock.adjusted");
+    assert_eq!(conflicts[0].severity, "high");
+    assert!(conflicts[0].resolution.is_none());
+
+    assert!(
+        resolve_sync_conflict_scoped(
+            &ctx,
+            &manage,
+            ResolveSyncConflictArgs {
+                id: "conf-1".into(),
+                resolution: "local".into(),
+            },
+        )
+        .await
+        .unwrap()
+    );
+
+    let err = list_sync_conflicts_scoped(&ctx, &manage, ListSyncConflictsArgs::default())
+        .await
+        .expect_err("plan-gated list must refuse as subscription");
+    assert!(matches!(err, BridgeError::Core { .. }), "{err:?}");
+
+    assert!(
+        !resolve_sync_conflict_scoped(
+            &ctx,
+            &manage,
+            ResolveSyncConflictArgs {
+                id: "conf-gone".into(),
+                resolution: "remote".into(),
+            },
+        )
+        .await
+        .unwrap(),
+        "404 is not-resolved, not an error"
+    );
+
+    let requests = server.await.unwrap();
+    assert_eq!(requests.len(), 4);
+    assert!(
+        requests[0].starts_with("GET /api/sync/conflicts?status=open&severity=high "),
+        "{}",
+        requests[0]
+    );
+    assert!(
+        requests[0]
+            .to_ascii_lowercase()
+            .contains("authorization: bearer conflict-key"),
+        "{}",
+        requests[0]
+    );
+    assert!(
+        requests[1].starts_with("POST /api/sync/conflicts/conf-1/resolve "),
+        "{}",
+        requests[1]
+    );
+    assert!(
+        requests[1].contains(r#""resolution":"local""#),
+        "{}",
+        requests[1]
+    );
+}
+
+#[test]
+fn slice11_sync_probe_and_target_validation_edges() {
+    // Candidate wins over saved; a blank candidate falls through to
+    // the saved URL; both blank with no fallback resolves to nothing.
+    assert_eq!(
+        resolve_sync_probe_url(
+            Some("https://candidate.example.com".into()),
+            Some("https://saved.example.com".into()),
+            false,
+        )
+        .as_deref(),
+        Some("https://candidate.example.com")
+    );
+    assert_eq!(
+        resolve_sync_probe_url(
+            Some("   ".into()),
+            Some("https://saved.example.com".into()),
+            false,
+        )
+        .as_deref(),
+        Some("https://saved.example.com")
+    );
+    assert_eq!(
+        resolve_sync_probe_url(Some(String::default()), Some("  ".into()), false),
+        None
+    );
+
+    // Disabled saves anything (operator mid-edit); enabled requires
+    // an absolute http(s) URL with something after the scheme.
+    assert!(validate_sync_target(None, false).is_ok());
+    assert!(validate_sync_target(Some("not a url"), false).is_ok());
+    assert!(validate_sync_target(Some("http://host"), true).is_ok());
+    assert!(validate_sync_target(Some(" https://host "), true).is_ok());
+    for bad in [
+        None,
+        Some(""),
+        Some("   "),
+        Some("http://"),
+        Some("https://"),
+        Some("ftp://host"),
+    ] {
+        let err = validate_sync_target(bad, true).expect_err("unusable enabled target");
+        assert!(matches!(err, BridgeError::Invalid(_)), "{bad:?}: {err:?}");
+    }
+
+    // PG target: a single missing field names itself; whitespace is
+    // missing, not a host.
+    let conn = crate::testing::temp_conn();
+    for (host, dbname, user) in [
+        (Some("  "), Some("kasirmu"), Some("sync_user")),
+        (Some("db.example.com"), None, Some("sync_user")),
+        (Some("db.example.com"), Some("kasirmu"), Some("")),
+    ] {
+        let err = update_pg_sync_settings_data(
+            &conn,
+            &UpdatePgSyncSettingsArgs {
+                enabled: true,
+                host: host.map(str::to_string),
+                port: None,
+                dbname: dbname.map(str::to_string),
+                user: user.map(str::to_string),
+                password: None,
+                require_tls: None,
+            },
+        )
+        .expect_err("incomplete PG target must refuse");
+        assert!(matches!(err, BridgeError::Invalid(_)), "{err:?}");
+    }
+    assert!(!run_get_pg_sync_settings(&conn).unwrap().enabled);
+}
+
+#[tokio::test]
+async fn slice11_store_linked_terminal_issued_without_halves_refuses() {
+    let bridge = crate::testing::TestBridge::new();
+    let ctx = bridge.ctx();
+    for cred in [
+        kasirmu_core::desktop_link::TerminalCredential {
+            issued: true,
+            terminal_id: Some("term-1".into()),
+            device_secret: None,
+            reason: None,
+        },
+        kasirmu_core::desktop_link::TerminalCredential {
+            issued: true,
+            terminal_id: None,
+            device_secret: Some("secret".into()),
+            reason: None,
+        },
+    ] {
+        let err = store_linked_terminal(&ctx, Some(&cred))
+            .await
+            .expect_err("issued credential missing a half must refuse");
+        assert!(matches!(err, BridgeError::Internal(_)), "{err:?}");
+    }
+    let global = ctx.lock_global().await;
+    assert!(
+        !Settings::is_sync_enabled(&global).unwrap(),
+        "a refused credential must not enable sync"
+    );
+}
+
+// ── Slice 17a: sync doors — refresh retry, pull lifecycle, wire arms ──
+//
+// Slice 11 pinned the gates and the unconfigured answers. What it could
+// not reach is everything that only happens once a server actually
+// answers: the AuthExpired refresh-and-retry in both directions, the
+// plan/transport/rejected push arms, the configured pull (apply +
+// backup disposal), the scoped-store conflict credential source, and
+// the configured token/plan/probe doors. A scripted loopback server
+// answers each request in order and captures it, so the assertions pin
+// paths, bearer keys and bodies — not just result shapes.
+
+/// Scripted loopback server: answers `responses` in order, captures
+/// each raw request. Returns the base URL and the capture handle.
+async fn s17_server(
+    responses: Vec<(u16, String)>,
+) -> (String, tokio::task::JoinHandle<Vec<String>>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let handle = tokio::spawn(async move {
+        let mut requests = Vec::new();
+        for (code, body) in responses {
+            let accepted =
+                tokio::time::timeout(std::time::Duration::from_secs(10), listener.accept()).await;
+            let Ok(Ok((mut socket, _))) = accepted else {
+                break;
+            };
+            let mut raw = Vec::new();
+            let mut buf = vec![0_u8; 8192];
+            loop {
+                let n = socket.read(&mut buf).await.unwrap_or(0);
+                if n == 0 {
+                    break;
+                }
+                raw.extend_from_slice(&buf[..n]);
+                let text = String::from_utf8_lossy(&raw);
+                if let Some(split) = text.find("\r\n\r\n") {
+                    let content_length = text[..split]
+                        .lines()
+                        .find_map(|line| {
+                            let (name, value) = line.split_once(':')?;
+                            name.eq_ignore_ascii_case("content-length")
+                                .then(|| value.trim().parse::<usize>().unwrap_or(0))
+                        })
+                        .unwrap_or(0);
+                    if raw.len() >= split + 4 + content_length {
+                        break;
+                    }
+                }
+            }
+            requests.push(String::from_utf8_lossy(&raw).into_owned());
+            let reason = match code {
+                200 => "OK",
+                401 => "Unauthorized",
+                403 => "Forbidden",
+                404 => "Not Found",
+                _ => "Internal Server Error",
+            };
+            let response = format!(
+                "HTTP/1.1 {code} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = socket.write_all(response.as_bytes()).await;
+        }
+        requests
+    });
+    (url, handle)
+}
+
+/// Configure the session store (`store-pin`, where `token_granting`
+/// registers) for sync against `url`, optionally enqueueing one item.
+fn s17_configure(
+    bridge: &crate::testing::TestBridge,
+    url: &str,
+    api_key: Option<&str>,
+    enqueue: bool,
+) {
+    let conn = bridge.db_manager().open_store("store-pin").unwrap();
+    let db = conn.lock().unwrap();
+    update_sync_settings_data(
+        &db,
+        &UpdateSyncSettingsArgs {
+            server_url: Some(url.to_string()),
+            api_key: api_key.map(str::to_string),
+            enabled: true,
+        },
+    )
+    .unwrap();
+    if enqueue {
+        Store::new(&db)
+            .enqueue_offline_priority(
+                "s17-action",
+                r#"{"n":1}"#,
+                kasirmu_core::offline::SyncPriority::Normal,
+            )
+            .unwrap();
+    }
+}
+
+fn s17_pending(bridge: &crate::testing::TestBridge) -> usize {
+    let conn = bridge.db_manager().open_store("store-pin").unwrap();
+    let db = conn.lock().unwrap();
+    Store::new(&db).list_pending_offline().unwrap().len()
+}
+
+fn s17_stored_key(bridge: &crate::testing::TestBridge) -> Option<String> {
+    let conn = bridge.db_manager().open_store("store-pin").unwrap();
+    let db = conn.lock().unwrap();
+    Settings::get_sync_api_key(&db).unwrap()
+}
+
+fn s17_backup_count(bridge: &crate::testing::TestBridge) -> usize {
+    let store_db = bridge
+        .db_manager()
+        .checked_store_db_path("store-pin")
+        .unwrap();
+    let dir = store_db.parent().unwrap();
+    std::fs::read_dir(dir)
+        .unwrap()
+        .filter_map(Result::ok)
+        .filter(|entry| is_pre_pull_backup(&store_db, &entry.path()))
+        .count()
+}
+
+#[tokio::test]
+async fn s17_sync_run_refreshes_expired_token_and_retries_once() {
+    let (url, server) = s17_server(vec![
+        (401, r#"{"error":"token_expired"}"#.to_string()),
+        (200, r#"{"token":{"token":"fresh-key"}}"#.to_string()),
+        (200, r#"{"results":[{"outcome":"accepted"}]}"#.to_string()),
+    ])
+    .await;
+    let bridge = crate::testing::TestBridge::new();
+    let manage = bridge.token_granting(permissions::SYNC_MANAGE).await;
+    s17_configure(&bridge, &url, Some("stale-key"), true);
+    {
+        // Terminal client credentials: the refresh must present these,
+        // not fall back to an open/admin mint.
+        let conn = bridge.db_manager().open_store("store-pin").unwrap();
+        let db = conn.lock().unwrap();
+        Settings::set_sync_terminal_id(&db, "term-s17").unwrap();
+        Settings::set_sync_terminal_secret(&db, "secret-s17").unwrap();
+    }
+
+    let ctx = bridge.ctx();
+    let result = sync_run_scoped(&ctx, &manage).await.unwrap();
+    assert_eq!((result.synced, result.failed), (1, 0), "{result:?}");
+    assert!(result.error.is_none() && !result.plan_required);
+    assert_eq!(s17_pending(&bridge), 0, "accepted item leaves the queue");
+    assert_eq!(
+        s17_stored_key(&bridge).as_deref(),
+        Some("fresh-key"),
+        "the refreshed key is persisted for the next cycle"
+    );
+
+    let requests = server.await.unwrap();
+    assert_eq!(requests.len(), 3, "{requests:?}");
+    assert!(
+        requests[0].starts_with("POST /api/sync/push ")
+            && requests[0]
+                .to_ascii_lowercase()
+                .contains("authorization: bearer stale-key"),
+        "{}",
+        requests[0]
+    );
+    assert!(
+        requests[1].starts_with("POST /api/v1/tokens ")
+            && requests[1].contains(r#""client_id":"term-s17""#),
+        "{}",
+        requests[1]
+    );
+    assert!(
+        requests[2].starts_with("POST /api/sync/push ")
+            && requests[2]
+                .to_ascii_lowercase()
+                .contains("authorization: bearer fresh-key"),
+        "the retry must carry the fresh key, not the stale one: {}",
+        requests[2]
+    );
+}
+
+#[tokio::test]
+async fn s17_sync_run_refresh_refusal_leaves_queue_pending() {
+    // Expired token, and the mint refuses: no retry is possible, so
+    // the batch is undelivered — reported, and still queued. Marking
+    // it failed would be terminal and lose the sale.
+    let (url, server) = s17_server(vec![
+        (401, r#"{"error":"token_expired"}"#.to_string()),
+        (500, r#"{"error":"mint down"}"#.to_string()),
+    ])
+    .await;
+    let bridge = crate::testing::TestBridge::new();
+    let manage = bridge.token_granting(permissions::SYNC_MANAGE).await;
+    // No terminal credentials stored: refresh falls back to the
+    // label-only mint, which this server refuses.
+    s17_configure(&bridge, &url, Some("stale-key"), true);
+
+    let ctx = bridge.ctx();
+    let result = sync_run_scoped(&ctx, &manage).await.unwrap();
+    assert_eq!((result.synced, result.failed), (0, 0), "{result:?}");
+    assert!(!result.plan_required);
+    assert!(
+        result
+            .error
+            .as_deref()
+            .is_some_and(|e| e.contains("token expired")),
+        "{result:?}"
+    );
+    assert_eq!(s17_pending(&bridge), 1, "undelivered item stays pending");
+    assert_eq!(s17_stored_key(&bridge).as_deref(), Some("stale-key"));
+
+    let requests = server.await.unwrap();
+    assert_eq!(requests.len(), 2, "push + mint, no retry: {requests:?}");
+    assert!(requests[1].starts_with("POST /api/v1/tokens "));
+    assert!(
+        !requests[1].contains("client_id"),
+        "no stored credentials means no client-credentials body: {}",
+        requests[1]
+    );
+}
+
+#[tokio::test]
+async fn s17_sync_run_plan_required_and_transport_failure_leave_queue_pending() {
+    for (code, body, plan_required, needle) in [
+        (403_u16, r#"{"error":"plan_required"}"#, true, "paid plan"),
+        (500, r#"{"error":"boom"}"#, false, "500"),
+    ] {
+        let (url, server) = s17_server(vec![(code, body.to_string())]).await;
+        let bridge = crate::testing::TestBridge::new();
+        let manage = bridge.token_granting(permissions::SYNC_MANAGE).await;
+        s17_configure(&bridge, &url, Some("key-1"), true);
+
+        let ctx = bridge.ctx();
+        let result = sync_run_scoped(&ctx, &manage).await.unwrap();
+        assert_eq!((result.synced, result.failed), (0, 0), "{code}: {result:?}");
+        assert_eq!(result.plan_required, plan_required, "{code}: {result:?}");
+        assert!(
+            result.error.as_deref().is_some_and(|e| e.contains(needle)),
+            "{code}: {result:?}"
+        );
+        assert_eq!(
+            s17_pending(&bridge),
+            1,
+            "{code}: a gated/undelivered batch is not a per-item verdict"
+        );
+        assert_eq!(server.await.unwrap().len(), 1);
+    }
+}
+
+#[tokio::test]
+async fn s17_sync_run_rejected_outcome_reports_failed_and_empty_queue_is_noop() {
+    // A per-item rejection IS a verdict: failed, error surfaced, and
+    // the item leaves the pending queue (terminal by design).
+    let (url, server) = s17_server(vec![(
+        200,
+        r#"{"results":[{"outcome":"rejected","reason":"unknown sku"}]}"#.to_string(),
+    )])
+    .await;
+    let bridge = crate::testing::TestBridge::new();
+    let manage = bridge.token_granting(permissions::SYNC_MANAGE).await;
+    s17_configure(&bridge, &url, Some("key-1"), true);
+    let ctx = bridge.ctx();
+    let result = sync_run_scoped(&ctx, &manage).await.unwrap();
+    assert_eq!((result.synced, result.failed), (0, 1), "{result:?}");
+    assert!(
+        result
+            .error
+            .as_deref()
+            .is_some_and(|e| e.contains("unknown sku")),
+        "{result:?}"
+    );
+    assert_eq!(s17_pending(&bridge), 0);
+    assert_eq!(server.await.unwrap().len(), 1);
+
+    // Configured but nothing queued: a clean no-op that never touches
+    // the network (the URL is a closed port; any request would error
+    // the result instead of answering synced 0 / no error).
+    let bridge = crate::testing::TestBridge::new();
+    let manage = bridge.token_granting(permissions::SYNC_MANAGE).await;
+    s17_configure(&bridge, "http://127.0.0.1:1", Some("key-1"), false);
+    let ctx = bridge.ctx();
+    let result = sync_run_scoped(&ctx, &manage).await.unwrap();
+    assert_eq!((result.synced, result.failed), (0, 0), "{result:?}");
+    assert!(result.error.is_none() && !result.plan_required);
+}
+
+#[tokio::test]
+async fn s17_sync_pull_applies_snapshot_and_removes_backup() {
+    let snapshot = r#"{"version":1,"products":[{"id":null,"sku":"S17-1","name":"Pulled Widget","price_minor":15000,"currency":"IDR","category_id":null,"barcode":null,"created_at":null,"updated_at":null,"price_updated_at":null}],"tax_rates":[{"id":"tax-s17","name":"VAT","rate_bps":1100,"is_default":false,"is_inclusive":true,"created_at":null,"updated_at":null}],"users":[]}"#;
+    let (url, server) = s17_server(vec![(200, snapshot.to_string())]).await;
+    let bridge = crate::testing::TestBridge::new();
+    let manage = bridge.token_granting(permissions::SYNC_MANAGE).await;
+    s17_configure(&bridge, &url, Some("key-1"), false);
+
+    let ctx = bridge.ctx();
+    let main_db = bridge
+        .db_manager()
+        .checked_store_db_path("store-pin")
+        .unwrap()
+        .with_file_name("main.db");
+    let result = sync_pull_scoped(
+        &ctx,
+        &manage,
+        SyncPullArgs {
+            confirm_destructive: true,
+        },
+        &main_db,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        (
+            result.products_pulled,
+            result.tax_rates_pulled,
+            result.users_pulled
+        ),
+        (1, 1, 0),
+        "{result:?}"
+    );
+    assert!(result.error.is_none(), "{result:?}");
+    assert_eq!(
+        s17_backup_count(&bridge),
+        0,
+        "a successful pull removes its pre-pull backup"
+    );
+    {
+        let conn = bridge.db_manager().open_store("store-pin").unwrap();
+        let db = conn.lock().unwrap();
+        let name: String = db
+            .query_row("SELECT name FROM products WHERE sku = 'S17-1'", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(name, "Pulled Widget");
+    }
+    let requests = server.await.unwrap();
+    assert_eq!(requests.len(), 1);
+    assert!(
+        requests[0].starts_with("GET /api/sync/snapshot ")
+            && requests[0]
+                .to_ascii_lowercase()
+                .contains("authorization: bearer key-1"),
+        "{}",
+        requests[0]
+    );
+}
+
+#[tokio::test]
+async fn s17_sync_pull_fetch_and_apply_failure_backup_disposal() {
+    let (url, server) = s17_server(vec![(500, r#"{"error":"boom"}"#.to_string())]).await;
+    let bridge = crate::testing::TestBridge::new();
+    let manage = bridge.token_granting(permissions::SYNC_MANAGE).await;
+    s17_configure(&bridge, &url, Some("key-1"), false);
+
+    let ctx = bridge.ctx();
+    let main_db = bridge
+        .db_manager()
+        .checked_store_db_path("store-pin")
+        .unwrap()
+        .with_file_name("main.db");
+    let result = sync_pull_scoped(
+        &ctx,
+        &manage,
+        SyncPullArgs {
+            confirm_destructive: true,
+        },
+        &main_db,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        (
+            result.products_pulled,
+            result.tax_rates_pulled,
+            result.users_pulled
+        ),
+        (0, 0, 0),
+        "{result:?}"
+    );
+    assert!(
+        result.error.as_deref().is_some_and(|e| e.contains("500")),
+        "a failed fetch is an Ok result carrying the error: {result:?}"
+    );
+    // The fetch failed before anything was applied, so there is
+    // nothing to recover: the backup is removed, not retained.
+    // Retention is for an apply failure (next scenario).
+    assert_eq!(s17_backup_count(&bridge), 0);
+    assert_eq!(server.await.unwrap().len(), 1);
+
+    // A snapshot this build cannot apply (newer schema version)
+    // fails Phase 4: the error propagates as an Err, and exactly
+    // one recovery backup is retained beside the store DB.
+    let (url, server) = s17_server(vec![(
+        200,
+        r#"{"version":99,"products":[],"tax_rates":[],"users":[]}"#.to_string(),
+    )])
+    .await;
+    let bridge = crate::testing::TestBridge::new();
+    let manage = bridge.token_granting(permissions::SYNC_MANAGE).await;
+    s17_configure(&bridge, &url, Some("key-1"), false);
+    let ctx = bridge.ctx();
+    let main_db = bridge
+        .db_manager()
+        .checked_store_db_path("store-pin")
+        .unwrap()
+        .with_file_name("main.db");
+    let err = sync_pull_scoped(
+        &ctx,
+        &manage,
+        SyncPullArgs {
+            confirm_destructive: true,
+        },
+        &main_db,
+    )
+    .await
+    .expect_err("a newer snapshot must refuse, not half-apply");
+    assert!(format!("{err:?}").contains("newer"), "{err:?}");
+    assert_eq!(
+        s17_backup_count(&bridge),
+        1,
+        "an apply failure retains exactly one recovery backup"
+    );
+    assert_eq!(server.await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn s17_sync_pull_refreshes_expired_token_and_retries() {
+    let (url, server) = s17_server(vec![
+        (401, r#"{"error":"token_expired"}"#.to_string()),
+        (200, r#"{"token":{"token":"fresh-pull-key"}}"#.to_string()),
+        (
+            200,
+            r#"{"version":1,"products":[],"tax_rates":[],"users":[]}"#.to_string(),
+        ),
+    ])
+    .await;
+    let bridge = crate::testing::TestBridge::new();
+    let manage = bridge.token_granting(permissions::SYNC_MANAGE).await;
+    s17_configure(&bridge, &url, Some("stale-key"), false);
+    {
+        let conn = bridge.db_manager().open_store("store-pin").unwrap();
+        let db = conn.lock().unwrap();
+        Settings::set_sync_terminal_id(&db, "term-s17").unwrap();
+        Settings::set_sync_terminal_secret(&db, "secret-s17").unwrap();
+    }
+
+    let ctx = bridge.ctx();
+    let main_db = bridge
+        .db_manager()
+        .checked_store_db_path("store-pin")
+        .unwrap()
+        .with_file_name("main.db");
+    let result = sync_pull_scoped(
+        &ctx,
+        &manage,
+        SyncPullArgs {
+            confirm_destructive: true,
+        },
+        &main_db,
+    )
+    .await
+    .unwrap();
+    assert!(result.error.is_none(), "{result:?}");
+    assert_eq!(s17_stored_key(&bridge).as_deref(), Some("fresh-pull-key"));
+    assert_eq!(s17_backup_count(&bridge), 0);
+
+    let requests = server.await.unwrap();
+    assert_eq!(requests.len(), 3, "{requests:?}");
+    assert!(
+        requests[2].starts_with("GET /api/sync/snapshot ")
+            && requests[2]
+                .to_ascii_lowercase()
+                .contains("authorization: bearer fresh-pull-key"),
+        "{}",
+        requests[2]
+    );
+
+    // Refresh refused: the original expiry is the reported error;
+    // no snapshot was applied.
+    let (url, server) = s17_server(vec![
+        (401, r#"{"error":"token_expired"}"#.to_string()),
+        (500, r#"{"error":"mint down"}"#.to_string()),
+    ])
+    .await;
+    let bridge = crate::testing::TestBridge::new();
+    let manage = bridge.token_granting(permissions::SYNC_MANAGE).await;
+    s17_configure(&bridge, &url, Some("stale-key"), false);
+    let ctx = bridge.ctx();
+    let main_db = bridge
+        .db_manager()
+        .checked_store_db_path("store-pin")
+        .unwrap()
+        .with_file_name("main.db");
+    let result = sync_pull_scoped(
+        &ctx,
+        &manage,
+        SyncPullArgs {
+            confirm_destructive: true,
+        },
+        &main_db,
+    )
+    .await
+    .unwrap();
+    assert!(
+        result
+            .error
+            .as_deref()
+            .is_some_and(|e| e.contains("token expired")),
+        "{result:?}"
+    );
+    // Nothing was applied, so no backup is retained (see the
+    // fetch-failure scenario above).
+    assert_eq!(s17_backup_count(&bridge), 0);
+    assert_eq!(server.await.unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn s17_conflicts_scoped_store_credentials_are_the_source() {
+    let (url, server) = s17_server(vec![
+        (200, r#"{"conflicts":[]}"#.to_string()),
+        (200, "{}".to_string()),
+    ])
+    .await;
+    let bridge = crate::testing::TestBridge::new();
+    let manage = bridge.token_granting(permissions::SYNC_MANAGE).await;
+    let mut ctx = bridge.ctx();
+    ctx.sync_conflict_credentials = crate::ctx::SyncConflictCredentials::ScopedStore;
+    {
+        // The global DB points at a closed port with a key: under the
+        // scoped-store policy none of that may be consulted.
+        let global = ctx.lock_global().await;
+        Settings::set_sync_server_url(&global, "http://127.0.0.1:1").unwrap();
+        Settings::set_sync_api_key(&global, "global-key").unwrap();
+    }
+    // Store unconfigured: empty / not-resolved, despite the global URL.
+    assert!(
+        list_sync_conflicts_scoped(&ctx, &manage, ListSyncConflictsArgs::default())
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        !resolve_sync_conflict_scoped(
+            &ctx,
+            &manage,
+            ResolveSyncConflictArgs {
+                id: "conf-1".into(),
+                resolution: "local".into(),
+            },
+        )
+        .await
+        .unwrap()
+    );
+
+    // Configure only the store, with a trailing slash and no key.
+    s17_configure(&bridge, &format!("{url}/"), None, false);
+    assert!(
+        list_sync_conflicts_scoped(&ctx, &manage, ListSyncConflictsArgs::default())
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        resolve_sync_conflict_scoped(
+            &ctx,
+            &manage,
+            ResolveSyncConflictArgs {
+                id: "conf-9".into(),
+                resolution: "remote".into(),
+            },
+        )
+        .await
+        .unwrap()
+    );
+
+    let requests = server.await.unwrap();
+    assert_eq!(requests.len(), 2, "{requests:?}");
+    assert!(
+        requests[0].starts_with("GET /api/sync/conflicts "),
+        "trailing slash must not double: {}",
+        requests[0]
+    );
+    assert!(
+        !requests[0].to_ascii_lowercase().contains("authorization:"),
+        "no stored key means no bearer header: {}",
+        requests[0]
+    );
+    assert!(
+        requests[1].starts_with("POST /api/sync/conflicts/conf-9/resolve ")
+            && !requests[1].to_ascii_lowercase().contains("authorization:"),
+        "{}",
+        requests[1]
+    );
+}
+
+#[tokio::test]
+async fn s17_conflicts_transport_and_decode_failures_surface() {
+    let bridge = crate::testing::TestBridge::new();
+    let manage = bridge.token_granting(permissions::SYNC_MANAGE).await;
+    let ctx = bridge.ctx();
+    {
+        let global = ctx.lock_global().await;
+        Settings::set_sync_server_url(&global, "http://127.0.0.1:1").unwrap();
+    }
+    let err = list_sync_conflicts_scoped(&ctx, &manage, ListSyncConflictsArgs::default())
+        .await
+        .expect_err("closed port must surface, not read as no conflicts");
+    assert!(
+        matches!(&err, BridgeError::Internal(msg) if msg.contains("conflict list request failed")),
+        "{err:?}"
+    );
+    let err = resolve_sync_conflict_scoped(
+        &ctx,
+        &manage,
+        ResolveSyncConflictArgs {
+            id: "conf-1".into(),
+            resolution: "local".into(),
+        },
+    )
+    .await
+    .expect_err("closed port must surface, not read as not-resolved");
+    assert!(
+        matches!(&err, BridgeError::Internal(msg) if msg.contains("conflict resolve request failed")),
+        "{err:?}"
+    );
+
+    // A 200 whose body is not the conflict envelope is a decode
+    // failure, never an empty queue; a 500 resolve is a refusal.
+    let (url, server) = s17_server(vec![
+        (200, "not json".to_string()),
+        (500, r#"{"error":"boom"}"#.to_string()),
+    ])
+    .await;
+    {
+        let global = ctx.lock_global().await;
+        Settings::set_sync_server_url(&global, &url).unwrap();
+    }
+    let err = list_sync_conflicts_scoped(&ctx, &manage, ListSyncConflictsArgs::default())
+        .await
+        .expect_err("undecodable list body must refuse");
+    assert!(
+        matches!(&err, BridgeError::Internal(msg) if msg.contains("conflict list decode failed")),
+        "{err:?}"
+    );
+    let err = resolve_sync_conflict_scoped(
+        &ctx,
+        &manage,
+        ResolveSyncConflictArgs {
+            id: "conf-1".into(),
+            resolution: "local".into(),
+        },
+    )
+    .await
+    .expect_err("500 resolve must refuse");
+    assert!(
+        matches!(&err, BridgeError::Internal(msg) if msg.contains("500")),
+        "{err:?}"
+    );
+    assert_eq!(server.await.unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn s17_token_and_plan_doors_use_configured_server() {
+    let (url, server) = s17_server(vec![
+        (200, r#"{"plan":"pro"}"#.to_string()),
+        (200, r#"{"token":{"token":"minted-key"}}"#.to_string()),
+    ])
+    .await;
+    let bridge = crate::testing::TestBridge::new();
+    let manage = bridge.token_granting(permissions::SYNC_MANAGE).await;
+    // URL configured and enabled, but no key yet: the plan door
+    // answers not-configured without asking the server.
+    s17_configure(&bridge, &url, None, false);
+    let ctx = bridge.ctx();
+    let plan = get_sync_plan_scoped(&ctx, &manage).await.unwrap();
+    assert!(!plan.ok && plan.plan.is_none(), "{plan:?}");
+    assert!(plan.status.contains("not configured"), "{plan:?}");
+
+    s17_configure(&bridge, &url, Some("plan-key"), false);
+    let plan = get_sync_plan_scoped(&ctx, &manage).await.unwrap();
+    assert!(plan.ok, "{plan:?}");
+    assert_eq!(plan.plan.as_deref(), Some("pro"));
+
+    let token = request_sync_token_scoped(&ctx, &manage).await.unwrap();
+    assert!(token.ok, "{token:?}");
+    assert_eq!(token.token.as_deref(), Some("minted-key"));
+
+    let requests = server.await.unwrap();
+    assert_eq!(requests.len(), 2, "{requests:?}");
+    assert!(
+        requests[0].starts_with("GET /api/v1/tenants/me/plan ")
+            && requests[0]
+                .to_ascii_lowercase()
+                .contains("authorization: bearer plan-key"),
+        "{}",
+        requests[0]
+    );
+    assert!(requests[1].starts_with("POST /api/v1/tokens "));
+}
+
+#[tokio::test]
+async fn s17_unscoped_probe_reports_reachability_and_auth() {
+    // /health answers reachability; the plan read answers whether
+    // the stored credential is accepted. Both halves must ride the
+    // one unscoped (pre-session) probe answer.
+    let (url, server) = s17_server(vec![
+        (200, r#"{"status":"ok"}"#.to_string()),
+        (200, r#"{"plan":"pro"}"#.to_string()),
+    ])
+    .await;
+    let bridge = crate::testing::TestBridge::new();
+    let ctx = bridge.ctx();
+    {
+        let global = ctx.lock_global().await;
+        Settings::set_sync_server_url(&global, &url).unwrap();
+        Settings::set_sync_api_key(&global, "probe-key").unwrap();
+    }
+    let probe = test_sync_connection(&ctx).await.unwrap();
+    assert!(probe.ok, "{probe:?}");
+    assert!(probe.latency_ms.is_some(), "{probe:?}");
+    assert_eq!(
+        probe.auth,
+        Some(kasirmu_core::sync_client::SyncAuthHealth::Authorized),
+        "{probe:?}"
+    );
+    let requests = server.await.unwrap();
+    assert_eq!(requests.len(), 2, "{requests:?}");
+    assert!(requests[0].starts_with("GET /health "), "{}", requests[0]);
+    assert!(
+        requests[1].starts_with("GET /api/v1/tenants/me/plan "),
+        "{}",
+        requests[1]
+    );
+}
+
+#[tokio::test]
+async fn s17_store_linked_terminal_mint_refusal_preserves_existing_key() {
+    let (url, server) = s17_server(vec![(500, r#"{"error":"mint down"}"#.to_string())]).await;
+    let bridge = crate::testing::TestBridge::new();
+    let ctx = bridge.ctx();
+    {
+        let global = ctx.lock_global().await;
+        Settings::set_sync_server_url(&global, &url).unwrap();
+        Settings::set_sync_api_key(&global, "existing-key").unwrap();
+    }
+    let cred = kasirmu_core::desktop_link::TerminalCredential {
+        issued: true,
+        terminal_id: Some("term-s17".into()),
+        device_secret: Some("secret-s17".into()),
+        reason: None,
+    };
+    // The credential itself stored fine; only the opportunistic mint
+    // failed, so the call succeeds and the old key survives.
+    assert!(store_linked_terminal(&ctx, Some(&cred)).await.unwrap());
+    let global = ctx.lock_global().await;
+    assert!(Settings::is_sync_enabled(&global).unwrap());
+    assert_eq!(
+        Settings::get_sync_api_key(&global).unwrap().as_deref(),
+        Some("existing-key")
+    );
+    assert_eq!(server.await.unwrap().len(), 1);
+}
+
+#[test]
+fn s17_empty_settings_read_as_unconfigured_and_pg_port_zero_refused() {
+    let conn = crate::testing::temp_conn();
+    // Empty-string rows are the cleared state: every optional reads
+    // back as absent, and an empty password is no password.
+    update_pg_sync_settings_data(
+        &conn,
+        &UpdatePgSyncSettingsArgs {
+            enabled: false,
+            host: Some(String::default()),
+            port: Some(String::default()),
+            dbname: Some(String::default()),
+            user: Some(String::default()),
+            password: Some(String::default()),
+            require_tls: Some(false),
+        },
+    )
+    .unwrap();
+    let pg = run_get_pg_sync_settings(&conn).unwrap();
+    assert!(!pg.enabled && !pg.has_password && !pg.require_tls);
+    assert!(pg.host.is_none() && pg.port.is_none());
+    assert!(pg.dbname.is_none() && pg.user.is_none());
+
+    // Port 0 parses as a u16 but is not a port; a non-numeric port
+    // refuses the same way. Disabled saves skip the check entirely
+    // (operator mid-edit), and an enabled save missing everything
+    // names all three required fields at once.
+    for port in ["0", "not-a-port"] {
+        let err = update_pg_sync_settings_data(
+            &conn,
+            &UpdatePgSyncSettingsArgs {
+                enabled: true,
+                host: Some("db.example.com".into()),
+                port: Some(port.into()),
+                dbname: Some("kasirmu".into()),
+                user: Some("sync_user".into()),
+                password: None,
+                require_tls: None,
+            },
+        )
+        .expect_err("unusable PG port must refuse");
+        assert!(
+            matches!(&err, BridgeError::Invalid(msg) if msg.contains("1-65535")),
+            "{port}: {err:?}"
+        );
+    }
+    let err = update_pg_sync_settings_data(
+        &conn,
+        &UpdatePgSyncSettingsArgs {
+            enabled: true,
+            host: None,
+            port: None,
+            dbname: None,
+            user: None,
+            password: None,
+            require_tls: None,
+        },
+    )
+    .expect_err("enabled PG sync with no target must refuse");
+    assert!(
+        matches!(&err, BridgeError::Invalid(msg)
+            if msg.contains("host") && msg.contains("database name") && msg.contains("user")),
+        "{err:?}"
     );
 }

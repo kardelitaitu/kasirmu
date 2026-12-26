@@ -182,3 +182,192 @@ fn a_creation_audits_the_row_it_created() {
         AuditMsg::Flush(_) => panic!("expected a row, got a flush"),
     }
 }
+
+// ── Refusal / failure-counting pins (headroom slice) ─────────────────────
+//
+// Every loss path in this sink must be COUNTED, never silent: a sink that
+// cannot open its connection, a shared connection whose insert fails, a
+// writer that never spawned, a panicking target, a closed queue, and a
+// flush whose writer is gone. Each test below drives one such door and
+// asserts the counter (or the returned error) tells the truth.
+
+fn write_event(
+    path: &str,
+    status: u16,
+    label: Option<&str>,
+) -> kasirmu_api::api_audit::ApiWriteEvent {
+    kasirmu_api::api_audit::ApiWriteEvent {
+        method: "POST".to_string(),
+        path: path.to_string(),
+        status,
+        token_label: label.map(str::to_string),
+        terminal_id: None,
+        resource_id: None,
+    }
+}
+
+/// A store file whose directory vanished after the handler connection
+/// opened: the second (audit) connection cannot open, so the sink must
+/// degrade to the counted-failure `Unavailable` target — not refuse to
+/// exist, and not silently drop rows.
+#[tokio::test]
+async fn a_sink_whose_file_vanished_counts_every_row_as_failed() {
+    let scratch = kasirmu_test_support::ScratchDir::new("kasirmu-local-api-audit-vanished");
+    let db_path = scratch.path().join("store.sqlite");
+    let conn = rusqlite::Connection::open(&db_path).expect("open handler connection");
+    std::fs::remove_dir_all(scratch.path()).expect("vanish the store directory");
+
+    let sink = StoreAuditSink::new(
+        Arc::new(tokio::sync::Mutex::new(conn)),
+        "store-vanished".to_string(),
+    );
+    assert_eq!(
+        sink.writers_spawned(),
+        1,
+        "the sink still spawns its writer"
+    );
+    sink.record(&write_event("/api/v1/sales", 201, Some("script")));
+    sink.flush().await;
+    assert_eq!(
+        sink.failure_count(),
+        1,
+        "a row the unavailable target refused must be counted, not dropped silently"
+    );
+    // The writer drained and exited on the flush barrier, so a second
+    // flush is honestly already-durable — distinct from a writer that
+    // vanished with rows still queued.
+    assert!(
+        sink.flush_inner().await.is_ok(),
+        "flush after a drained writer exited must stay Ok"
+    );
+}
+
+/// `StoreAuditSink::open` on a path no connection can take (a directory)
+/// refuses with an error instead of building a sink on nothing.
+#[test]
+fn open_refuses_a_path_that_is_not_a_database_file() {
+    let scratch = kasirmu_test_support::ScratchDir::new("kasirmu-local-api-audit-open-dir");
+    let result = StoreAuditSink::open(scratch.path(), "store-x".to_string());
+    assert!(result.is_err(), "opening a directory as SQLite must refuse");
+}
+
+/// A bare in-memory handler connection has no file a second connection
+/// could reach: `new` falls back to the shared connection, and an insert
+/// failure there (no `audit_log` table) is counted like any other.
+#[tokio::test]
+async fn an_in_memory_store_falls_back_to_the_shared_connection_and_counts_failures() {
+    let conn = rusqlite::Connection::open_in_memory().expect("in-memory connection");
+    let sink = StoreAuditSink::new(
+        Arc::new(tokio::sync::Mutex::new(conn)),
+        "store-memory".to_string(),
+    );
+    sink.record(&write_event("/api/v1/products/42", 200, None));
+    sink.flush().await;
+    assert_eq!(
+        sink.failure_count(),
+        1,
+        "the shared-connection insert failure must be counted"
+    );
+}
+
+/// `start_writer` outside any runtime: `tokio::spawn` panics, the panic is
+/// caught, and the sink reports zero writers and one counted failure
+/// instead of panicking into the caller (`record`'s never-panic contract).
+#[test]
+fn start_writer_without_a_runtime_counts_instead_of_panicking() {
+    let sink = StoreAuditSink::start_writer(AlwaysFails, "store-no-runtime".to_string());
+    assert_eq!(sink.writers_spawned(), 0, "no runtime means no writer");
+    assert_eq!(
+        sink.failure_count(),
+        1,
+        "the unspawnable writer is a counted failure"
+    );
+}
+
+/// A target whose insert panics must not kill the writer silently: the
+/// `spawn_blocking` join error is counted.
+#[tokio::test]
+async fn a_panicking_audit_target_is_counted_not_fatal() {
+    struct Panics;
+    impl AuditTarget for Panics {
+        fn insert(&self, _entry: &kasirmu_core::AuditEntry) -> Result<(), String> {
+            panic!("synthetic audit target panic");
+        }
+    }
+    let sink = StoreAuditSink::start_writer(Panics, "store-panic".to_string());
+    sink.record(&write_event("/api/v1/sales", 500, Some("script")));
+    sink.flush().await;
+    assert_eq!(
+        sink.failure_count(),
+        1,
+        "a panicking insert is a counted failure"
+    );
+}
+
+/// Recording into a queue whose writer is already gone counts the loss.
+/// The event also pins the no-label / no-target row shape: `user_id`
+/// falls back to `"api"` and a bare `/api/v1/` path names no target.
+#[test]
+fn record_into_a_closed_queue_counts_the_loss() {
+    let (sink, rx) = sink_with_held_receiver("store-closed");
+    drop(rx); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    sink.record(&write_event("/api/v1/", 503, None));
+    assert_eq!(
+        sink.failure_count(),
+        1,
+        "a closed audit queue must count the row it could not take"
+    );
+}
+
+/// Flush with a queued row and a dead writer: `flush_inner` hands the
+/// failure back, and `flush` (the log-only door) returns instead of
+/// hanging or panicking.
+#[tokio::test]
+async fn flush_reports_a_dead_writer_instead_of_hanging() {
+    let (tx, rx) = mpsc::channel::<AuditMsg>(1);
+    tx.try_send(AuditMsg::Row(AuditRow(entry_tagged("FLUSH-DEAD"))))
+        .expect("queue one row");
+    let sink = StoreAuditSink {
+        tx,
+        store_id: "store-flush-dead".to_string(),
+        failures: Arc::new(AtomicU64::new(0)),
+        reports: Arc::new(AtomicU64::new(0)),
+        writers_spawned: Arc::new(AtomicU64::new(0)),
+        shutdown: None,
+    };
+    drop(rx); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    let result = sink.flush_inner().await;
+    assert!(
+        result.is_err(),
+        "flush to a dead writer must report, got {result:?}"
+    );
+    sink.flush().await;
+}
+
+/// Flush whose barrier is taken but whose reply is dropped without an
+/// answer: the caller is told, not left waiting for the full window.
+#[tokio::test]
+async fn flush_reports_a_dropped_reply() {
+    let (tx, mut rx) = mpsc::channel::<AuditMsg>(2);
+    tx.try_send(AuditMsg::Row(AuditRow(entry_tagged("FLUSH-DROPPED"))))
+        .expect("queue one row so the sink is not idle");
+    let sink = StoreAuditSink {
+        tx,
+        store_id: "store-flush-dropped".to_string(),
+        failures: Arc::new(AtomicU64::new(0)),
+        reports: Arc::new(AtomicU64::new(0)),
+        writers_spawned: Arc::new(AtomicU64::new(0)),
+        shutdown: None,
+    };
+    let taker = tokio::spawn(async move {
+        // Take the row, then the flush barrier, and drop its reply.
+        let _row = rx.recv().await;
+        let _barrier = rx.recv().await;
+    });
+    let result = sink.flush_inner().await;
+    taker.await.expect("reply taker task");
+    assert!(
+        result.is_err(),
+        "a dropped flush reply must report, got {result:?}"
+    );
+}

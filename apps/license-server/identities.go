@@ -299,11 +299,8 @@ func resolveIdentityOutcome(app core.App, provider, subject, email string, email
 	// (6) Web flow: the verified email identifies the account, so a second door
 	// always lands in the same account as the first.
 	if tenant, lookupErr := app.FindFirstRecordByData("tenants", "email", email); lookupErr == nil && tenant != nil {
-		if !tenant.GetBool("email_verified") {
-			tenant.Set("email_verified", true)
-			if saveErr := app.Save(tenant); saveErr != nil {
-				return nil, "", fmt.Errorf("failed to mark %q verified: %w", email, saveErr)
-			}
+		if saveErr := markEmailVerified(app, tenant); saveErr != nil {
+			return nil, "", fmt.Errorf("failed to mark %q verified: %w", email, saveErr)
 		}
 		if _, err := linkIdentity(app, tenant.Id, provider, subject, email); err != nil {
 			return nil, "", err

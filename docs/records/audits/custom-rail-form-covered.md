@@ -58,4 +58,6 @@ Recorded rather than glossed: those are a deliberate deferral, not a gap this ro
 | eslint | 0 |
 | Full UI suite | 12,703 passed |
 
-> last audited 14-10-26 by docs-auditor
+> last audited 25-12-26 by docs-auditor
+
+> **Re-audit 2026-12-25:** Verified: spec exists; "2 of 32" denominator dated, retired. Dated body and pins left as written.

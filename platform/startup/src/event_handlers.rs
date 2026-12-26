@@ -218,10 +218,17 @@ impl EventHandler<ProductDeleted> for InventorySyncEnqueuer {
         let store = Store::new(&conn);
 
         // SYNC-DELETE-NEVER-PROPAGATES-01: nothing produced a delete action, so a
-        // product deleted on one terminal stayed sellable on every other. The SKU
-        // is the whole payload — the receiver resolves its own id, and a receiver
-        // that never had the row treats the delete as already satisfied.
-        let payload = serde_json::json!({ "sku": event.sku }).to_string();
+        // product deleted on one terminal stayed sellable on every other. The
+        // receiver resolves its own id from the SKU, and a receiver that never
+        // had the row treats the delete as already satisfied. The version
+        // (deleted row + 1) rides along when captured so conflict resolution
+        // ranks the delete above the update it supersedes.
+        let payload = match event.version {
+            Some(version) => {
+                serde_json::json!({ "sku": event.sku, "version": version }).to_string()
+            }
+            None => serde_json::json!({ "sku": event.sku }).to_string(),
+        };
 
         store
             .enqueue_offline("product.deleted", &payload)

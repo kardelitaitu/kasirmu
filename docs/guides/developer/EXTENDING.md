@@ -33,7 +33,7 @@ status of each (what is live today vs. wired-but-not-started).
 |---|---|---|
 | **Cloud server** (`kasirmu-cloud`, the unified deployment) | The full surface: `kasirmu-api` router + sync + webhooks + docs + metrics | `apps/cloud-server/src/main.rs` `build_router()` merges `kasirmu_api::router(...)` with `sync_router`, `webhooks_router`, `docs_router` |
 | **Desktop app** (`kasirmu-app`) | The `kasirmu-api` router **only**, bound to `127.0.0.1` (default port 3099), **off by default** — enable in Settings → Local API. Tokens are minted in that panel; the server signs with a per-install secret generated on first enable | `crates/kasirmu-local-api/src/lib.rs` — the server lives in its own crate so a headless binary can start it without the Tauri shell (it embeds `kasirmu_api::router()`; it never calls `serve()`, which binds 0.0.0.0). `apps/desktop-tauri/src/local_api.rs` is now a 10-line re-export shim (`pub use kasirmu_local_api::*;`) |
-| **Tablet app** | Nothing yet — no `local_api` module | grep `local_api` → no module outside `apps/desktop-tauri`; the only tablet hits are the `local_api.*` settings-key names (`apps/mobile-tauri/src/commands/settings.rs:311`) |
+| **Tablet app** | Nothing yet — no `local_api` module | grep `local_api` → no module outside `apps/desktop-tauri`; the only tablet hits are the `local_api.*` settings-key names in its settings tests (`apps/mobile-tauri/src/commands/settings_tests.rs:606`) |
 
 Production cloud origin: **`https://license.kasir.mu`** — the canonical name of the
 unified auth+sync service (spec 0049). `https://license.ozpos.my.id` is an alias for the
@@ -53,7 +53,7 @@ deployment, by design:
 - it serves **one store's database at a time** — by default the
   **primary store**, the same `store-{id}.sqlite` file the register
   reads (resolved via `locations.is_primary` in the **global** DB — `primary_store_id()`
-  (`primary_store_id` at `crates/kasirmu-local-api/src/lib.rs:133`; the query is at `:136`) runs
+  (`primary_store_id` at `crates/kasirmu-local-api/src/lib.rs:154`; the query is at `:157`) runs
   `SELECT id FROM locations WHERE is_primary = 1 LIMIT 1`); multi-store
   installs can switch the served store in the same Settings panel
   (restarts the server against the new file). Scripts see exactly what

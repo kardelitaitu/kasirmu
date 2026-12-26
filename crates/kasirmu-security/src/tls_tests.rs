@@ -40,14 +40,14 @@ fn tls_config_builder_with_paths() {
 fn tls_config_validates_both_or_neither() {
     // Only cert, no key — should fail.
     let err = TlsConfig::builder()
-        .cert_path("/tmp/cert.pem")
+        .cert_path("/fixtures/cert.pem")
         .build()
         .unwrap_err();
     assert!(matches!(err, SecurityError::KeyUnavailable(_)));
 
     // Only key, no cert — should fail.
     let err = TlsConfig::builder()
-        .key_path("/tmp/key.pem")
+        .key_path("/fixtures/key.pem")
         .build()
         .unwrap_err();
     assert!(matches!(err, SecurityError::KeyUnavailable(_)));
@@ -56,8 +56,8 @@ fn tls_config_validates_both_or_neither() {
 #[test]
 fn tls_config_validates_file_exists() {
     let err = TlsConfig::builder()
-        .cert_path("/tmp/nonexistent-cert.pem")
-        .key_path("/tmp/nonexistent-key.pem")
+        .cert_path("/fixtures/nonexistent-cert.pem")
+        .key_path("/fixtures/nonexistent-key.pem")
         .build()
         .unwrap_err();
     assert!(matches!(err, SecurityError::KeyUnavailable(_)));
@@ -277,7 +277,7 @@ fn tls_config_json_default_resolution() {
 /// cannot bypass the cert/key coupling guard.
 #[test]
 fn tls_config_json_cert_without_key_fails_validate() {
-    let json = r#"{"cert_path": "/tmp/cert.pem"}"#;
+    let json = r#"{"cert_path": "/fixtures/cert.pem"}"#;
     let config: TlsConfig = serde_json::from_str(json).unwrap();
     let err = config.validate().unwrap_err();
     assert!(matches!(err, SecurityError::KeyUnavailable(_)));
@@ -312,5 +312,67 @@ fn insecure_skip_verify_is_inert_configuration_not_a_live_bypass() {
     assert!(
         permissive.validate().is_ok(),
         "the flag must not alter validation — it has no effect"
+    );
+}
+
+/// The TOCTOU refusal must hold for the key and the CA bundle too, not
+/// just the cert: a load that silently returned `Ok(None)` for a
+/// vanished key would downgrade mutual TLS to anonymous, and for a
+/// vanished CA bundle would fall back to whatever roots the connector
+/// defaults to. The error must also name WHICH file failed, or the
+/// operator is sent to the wrong path.
+#[test]
+fn tls_config_load_key_and_ca_fail_loudly_when_deleted_after_validate() {
+    let scratch = kasirmu_test_support::ScratchDir::new("oz-tls-toctou-key-ca");
+    let dir = scratch.path().to_path_buf();
+    let cert_path = dir.join("cert.pem");
+    let key_path = dir.join("key.pem");
+    let ca_path = dir.join("ca.pem");
+    fs::write(&cert_path, b"cert-bytes").unwrap();
+    fs::write(&key_path, b"key-bytes").unwrap();
+    fs::write(&ca_path, b"ca-bytes").unwrap();
+
+    let config = TlsConfig::builder()
+        .cert_path(&cert_path)
+        .key_path(&key_path)
+        .ca_path(&ca_path)
+        .build()
+        .unwrap();
+
+    fs::remove_file(&key_path).unwrap();
+    fs::remove_file(&ca_path).unwrap();
+
+    let err = config.load_key().unwrap_err();
+    assert!(matches!(err, SecurityError::KeyUnavailable(_)));
+    assert!(
+        err.to_string().contains("reading key"),
+        "the failure names the key file: {err}"
+    );
+
+    let err = config.load_ca().unwrap_err();
+    assert!(matches!(err, SecurityError::KeyUnavailable(_)));
+    assert!(
+        err.to_string().contains("reading CA"),
+        "the failure names the CA file: {err}"
+    );
+
+    // The cert that still exists still loads: the refusal is per-file,
+    // not a blanket failure once any path is gone.
+    assert_eq!(config.load_cert().unwrap(), Some(b"cert-bytes".to_vec()));
+}
+
+/// A CA-only config whose bundle does not exist must fail validation.
+/// Accepting it would defer the failure to connect time — or worse,
+/// to a silent fallback to default roots the operator never chose.
+#[test]
+fn tls_config_validates_ca_path_exists() {
+    let scratch = kasirmu_test_support::ScratchDir::new("oz-tls-ca-missing");
+    let missing = scratch.path().join("missing-ca.pem");
+
+    let err = TlsConfig::builder().ca_path(&missing).build().unwrap_err();
+    assert!(matches!(err, SecurityError::KeyUnavailable(_)));
+    assert!(
+        err.to_string().contains("missing-ca.pem"),
+        "the refusal names the missing bundle: {err}"
     );
 }

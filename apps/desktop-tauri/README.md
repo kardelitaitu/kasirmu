@@ -45,7 +45,7 @@ apps/desktop-tauri/
 ├── icons/                  # Full platform icon set (generated via cargo tauri icon)
 └── src/
     ├── main.rs             # Binary entry; calls lib::run()
-    ├── lib.rs              # Builder, invoke_handler! (src/lib.rs:1360-…, re-measured 2026-10-11; the 845-1340 range was correct on 2026-09-14 and the file has grown since), run() — 426 commands as measured 08-09-26; 453 paths as measured 2026-09-14; **500 registered `commands::` entries as measured 2026-10-11** by `sed -n '/tauri::generate_handler!\[/,/^        \])/p' src/lib.rs | grep -cE '^[[:space:]]*commands::'` — re-measure, this number moves with every commit that touches the handler list (see docs/guides/developer/api-reference.md for the per-command list)
+    ├── lib.rs              # Thin entry; handler now in src/app_builder.rs:55 (`tauri::generate_handler![`, 512 `commands::` entries re-measured 2026-12-26). Dated notes above citing src/lib.rs:845-1340 / :1360 and 500 commands are superseded readings, kept verbatim.
     ├── error.rs            # AppError (typed, non_exhaustive)
     ├── email_scheduler.rs  # background report-email scheduler
     ├── image_push.rs       # image_push_queue drainer → cloud batch endpoint

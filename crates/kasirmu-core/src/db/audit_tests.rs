@@ -332,7 +332,7 @@ fn audit_log_unicode_in_details() {
     let entries = s.list_audit_entries(10, 0).unwrap();
     assert_eq!(entries.len(), 1);
     assert!(
-        entries[0].details.contains("🌏"),
+        entries[0].details.contains('🌏'),
         "emoji should survive round-trip"
     );
     assert!(
@@ -521,7 +521,7 @@ fn filtered_entries_limit_clamped_to_200() {
     assert_eq!(items.len(), 4);
     assert_eq!(total, 4);
     // 0 clamps to 1 and still returns a row.
-    let (items, _, _) = store(&conn)
+    let (items, ..) = store(&conn)
         .list_audit_entries_filtered(None, None, None, None, 0)
         .unwrap();
     assert_eq!(items.len(), 1);
@@ -1504,7 +1504,7 @@ fn log_audit_inside_open_tx_does_not_error() {
     );
     // The row is visible INSIDE the transaction, from the same connection.
     assert_eq!(audit_count(&tx), 1, "the row joins the open transaction");
-    drop(tx); // rollback
+    drop(tx); // skipcq: RS-E1011 -- rollback
     assert_eq!(
         audit_count(&conn),
         0,
@@ -1638,9 +1638,10 @@ fn audit_rate_limit_drops_writes_when_threshold_exceeded() {
     // log_audit returns Ok(()) to avoid disrupting business logic
     s.log_audit(&entry).unwrap();
 
-    // But the row was NOT written to the database
+    // The row was NOT written; a single audit.gap marker records the drop.
     let entries = s.list_audit_entries(10, 0).unwrap();
-    assert_eq!(entries.len(), 0);
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].action, "audit.gap");
 
     reset_audit_rate_limit_for_test(&conn);
 }
@@ -1718,7 +1719,8 @@ fn log_audit_in_tx_drops_writes_when_rate_limited() {
     tx.commit().unwrap();
 
     let entries = store(&conn).list_audit_entries(10, 0).unwrap();
-    assert_eq!(entries.len(), 0);
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].action, "audit.gap");
 
     reset_audit_rate_limit_for_test(&conn);
 }
@@ -1966,7 +1968,7 @@ fn log_audit_in_tx_rolls_back_sync_item_atomically() {
         let tx = conn.unchecked_transaction().unwrap();
         Store::log_audit_in_tx(&tx, &entry).unwrap();
         // Rollback transaction
-        drop(tx);
+        drop(tx); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     }
 
     let pending = s.list_pending_offline().unwrap();
@@ -2075,4 +2077,308 @@ fn list_audit_entries_window_filters_by_time_actor_outcome_and_query() {
         vec!["aud-2", "aud-1"],
         "offset resumes the newest-first page"
     );
+}
+
+// ── Wave 2 audit integrity: checkpoint / truncation / empty-hash ──
+
+fn log_three_chained(conn: &Connection) -> Vec<String> {
+    let s = store(conn);
+    reset_audit_rate_limit_for_test(conn);
+    let mut ids = Vec::new();
+    for (i, created_at) in [
+        "2099-01-01T00:00:00.000Z",
+        "2099-01-02T00:00:00.000Z",
+        "2099-01-03T00:00:00.000Z",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let mut entry = AuditEntry::new(
+            "user-1",
+            "sale.create",
+            Some("sale"),
+            Some(format!("sale-{i}")),
+            Some("{}"),
+            "success",
+        );
+        entry.created_at = created_at.to_string();
+        s.log_audit(&entry).unwrap();
+        ids.push(entry.id);
+    }
+    ids
+}
+
+#[test]
+fn audit_chain_tail_truncation_is_detected() {
+    let conn = fresh();
+    let ids = log_three_chained(&conn);
+    assert!(store(&conn).verify_audit_chain().unwrap().is_valid);
+    conn.execute_batch(&format!(
+        "DROP TRIGGER audit_log_immutable_delete;
+         DELETE FROM audit_log WHERE id = '{}';",
+        ids[2]
+    ))
+    .unwrap();
+    let res = store(&conn).verify_audit_chain().unwrap();
+    assert!(
+        !res.is_valid,
+        "deleting the newest chained row (tail truncation) must fail verification"
+    );
+}
+
+#[test]
+fn audit_chain_whole_chain_recompute_is_detected_by_checkpoint() {
+    let conn = fresh();
+    let ids = log_three_chained(&conn);
+    // Attacker edits the first row and recomputes every hash so the
+    // unkeyed chain is internally consistent again.
+    conn.execute_batch("DROP TRIGGER audit_log_immutable_update;")
+        .unwrap();
+    conn.execute(
+        "UPDATE audit_log SET details = '{\"total\":1}' WHERE id = ?1",
+        rusqlite::params![ids[0]],
+    )
+    .unwrap();
+    // (id, user_id, action, target_type, target_id, details, outcome, created_at)
+    type ChainedAuditRow = (
+        String,
+        String,
+        String,
+        Option<String>,
+        Option<String>,
+        String,
+        String,
+        String,
+    );
+    let rows: Vec<ChainedAuditRow> = {
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, user_id, action, target_type, target_id, details, outcome, created_at \
+                     FROM audit_log ORDER BY created_at ASC, id ASC",
+            )
+            .unwrap();
+        let mapped = stmt
+            .query_map([], |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                    row.get(5)?,
+                    row.get(6)?,
+                    row.get(7)?,
+                ))
+            })
+            .unwrap();
+        mapped.collect::<Result<_, _>>().unwrap()
+    };
+    let mut prev: Option<String> = None;
+    for (id, user_id, action, tt, ti, details, outcome, created_at) in rows {
+        let hash = compute_audit_entry_hash(
+            prev.as_deref(),
+            &id,
+            &user_id,
+            &action,
+            tt.as_deref(),
+            ti.as_deref(),
+            &details,
+            &outcome,
+            &created_at,
+        );
+        conn.execute(
+            "UPDATE audit_log SET previous_hash = ?1, hash = ?2 WHERE id = ?3",
+            rusqlite::params![prev, hash, id],
+        )
+        .unwrap();
+        prev = Some(hash);
+    }
+    let res = store(&conn).verify_audit_chain().unwrap();
+    assert!(
+        !res.is_valid,
+        "a fully recomputed chain must fail against the signed head checkpoint"
+    );
+}
+
+#[test]
+fn audit_chain_empty_hash_after_genesis_is_detected() {
+    let conn = fresh();
+    log_three_chained(&conn);
+    conn.execute(
+        "INSERT INTO audit_log (id, user_id, action, target_type, target_id, details, outcome, created_at, previous_hash, hash) \
+         VALUES ('planted-1', 'user-9', 'sale.void', 'sale', 'sale-0', '{}', 'success', '2099-01-04T00:00:00.000Z', NULL, '')",
+        [],
+    )
+    .unwrap();
+    let res = store(&conn).verify_audit_chain().unwrap();
+    assert!(
+        !res.is_valid,
+        "an unhashed row planted after the chained genesis must fail verification"
+    );
+    assert_eq!(res.broken_at_id.as_deref(), Some("planted-1"));
+}
+
+#[test]
+fn audit_chain_legacy_empty_hash_prefix_still_verifies() {
+    let conn = fresh();
+    seed_audit_entries(&conn);
+    let s = store(&conn);
+    reset_audit_rate_limit_for_test(&conn);
+    let mut entry = AuditEntry::new(
+        "user-1",
+        "sale.create",
+        Some("sale"),
+        Some("sale-new"),
+        Some("{}"),
+        "success",
+    );
+    entry.created_at = "2099-01-01T00:00:00.000Z".to_string();
+    s.log_audit(&entry).unwrap();
+    let res = s.verify_audit_chain().unwrap();
+    assert!(
+        res.is_valid,
+        "grandfathered pre-chain rows before genesis stay valid; broken at {:?}",
+        res.broken_at_id
+    );
+}
+
+#[test]
+fn audit_rate_limit_never_drops_security_events() {
+    let conn = fresh();
+    let s = store(&conn);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    set_audit_rate_limit_for_test(&conn, AUDIT_RATE_LIMIT, now);
+    // Flood-then-act: budget exhausted by noise, then a security event.
+    let entry = AuditEntry::new(
+        "user-1",
+        "login.failed",
+        Some("user"),
+        Some("user-1"),
+        Some("{}"),
+        "failure",
+    );
+    s.log_audit(&entry).unwrap();
+    let entries = s.list_audit_entries(10, 0).unwrap();
+    assert_eq!(entries.len(), 1, "security event must survive rate limit");
+    assert_eq!(entries[0].action, "login.failed");
+    reset_audit_rate_limit_for_test(&conn);
+}
+
+#[test]
+fn audit_rate_limit_overflow_writes_gap_marker_and_counter() {
+    let conn = fresh();
+    let s = store(&conn);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    set_audit_rate_limit_for_test(&conn, AUDIT_RATE_LIMIT, now);
+    for i in 0..3 {
+        let entry = AuditEntry::new(
+            "user-1",
+            "sale.create",
+            Some("sale"),
+            Some(format!("sale-{i}")),
+            Some("{}"),
+            "success",
+        );
+        s.log_audit(&entry).unwrap();
+    }
+    let entries = s.list_audit_entries(10, 0).unwrap();
+    assert_eq!(entries.len(), 1, "exactly one gap marker per window");
+    assert_eq!(entries[0].action, "audit.gap");
+    let dropped: String = conn
+        .query_row(
+            "SELECT value FROM settings WHERE key = 'audit.rate_limit.dropped_total'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(dropped, "3");
+    assert!(s.verify_audit_chain().unwrap().is_valid);
+    reset_audit_rate_limit_for_test(&conn);
+}
+
+#[test]
+fn audit_ship_uses_licensed_tenant_id() {
+    let conn = fresh();
+    let s = store(&conn);
+    reset_audit_rate_limit_for_test(&conn);
+    conn.execute(
+        "INSERT INTO settings (key, value) VALUES ('license.tenant_id', 'tenant-licensed')",
+        [],
+    )
+    .unwrap();
+    let entry = AuditEntry::new(
+        "user-1",
+        "sale.create",
+        Some("sale"),
+        Some("sale-tenant"),
+        Some("{}"),
+        "success",
+    );
+    s.log_audit(&entry).unwrap();
+    let pending = s.list_pending_offline().unwrap();
+    let ship = pending
+        .iter()
+        .find(|item| item.action == AUDIT_SHIP_ACTION)
+        .expect("audit.ship item");
+    assert_eq!(ship.tenant_id, "tenant-licensed");
+}
+
+#[test]
+fn audit_retention_sweep_deletes_ship_copies() {
+    let conn = fresh();
+    let s = store(&conn);
+    reset_audit_rate_limit_for_test(&conn);
+    let mut old = AuditEntry::new(
+        "user-1",
+        "sale.create",
+        Some("sale"),
+        Some("sale-old"),
+        Some("{}"),
+        "success",
+    );
+    old.created_at = "2099-01-01T00:00:00.000Z".to_string();
+    s.log_audit(&old).unwrap();
+    let mut kept = AuditEntry::new(
+        "user-1",
+        "sale.create",
+        Some("sale"),
+        Some("sale-kept"),
+        Some("{}"),
+        "success",
+    );
+    kept.created_at = "2099-12-30T00:00:00.000Z".to_string();
+    s.log_audit(&kept).unwrap();
+    assert_eq!(
+        s.sweep_audit_retention(&SubscriptionTier::Plus, "2100-01-01T00:00:00.000Z")
+            .unwrap(),
+        1
+    );
+    let ship_count: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM offline_queue WHERE action = 'audit.ship'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        ship_count, 1,
+        "swept entry's ship copy must not survive retention"
+    );
+    // Free purge removes every ship copy too.
+    s.sweep_audit_retention(&SubscriptionTier::Free, "2100-01-01T00:00:00.000Z")
+        .unwrap();
+    let ship_count: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM offline_queue WHERE action = 'audit.ship'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(ship_count, 0);
 }

@@ -574,3 +574,480 @@ async fn owner_customer_split_empty() {
     let result = get_customer_split_scoped(&state.ctx(), "tok", "2026-01-01", "2026-01-31").await;
     assert!(result.is_ok(), "owner should access customer split");
 }
+
+// ── Slice 6: DTO validation sweep through the scoped commands ───────
+
+#[tokio::test]
+async fn slice6_scoped_report_commands_refuse_negative_and_overflow_bounds() {
+    // Validation precedes session resolution on these doors, so a bogus
+    // token still gets the Invalid bound refusal — pinning both the
+    // refusal and the gate order.
+    let state = TestBridge::new();
+    let ctx = state.ctx();
+
+    for limit in [0, -1, i64::MIN, MAX_TOP_PRODUCTS + 1, i64::MAX] {
+        let err = get_top_products_scoped(
+            &ctx,
+            "bogus-token",
+            "2026-07-01",
+            "2026-07-31",
+            limit,
+            "revenue",
+        )
+        .await
+        .expect_err("out-of-bound limit must be refused");
+        assert!(
+            matches!(&err, BridgeError::Invalid(msg) if msg.contains("top product limit")),
+            "limit {limit} got {err:?}"
+        );
+    }
+    for order in ["", " ", "quantity", "REVENUE"] {
+        let err =
+            get_top_products_scoped(&ctx, "bogus-token", "2026-07-01", "2026-07-31", 10, order)
+                .await
+                .expect_err("unknown order must be refused");
+        assert!(
+            matches!(&err, BridgeError::Invalid(msg) if msg.contains("top product order")),
+            "order {order:?} got {err:?}"
+        );
+    }
+    for top in [0, -1, i64::MIN, MAX_CATEGORY_TOP + 1] {
+        let err = get_category_popularity_scoped(&ctx, "bogus-token", top)
+            .await
+            .expect_err("out-of-bound category top must be refused");
+        assert!(
+            matches!(err, BridgeError::Invalid(_)),
+            "top {top} got {err:?}"
+        );
+    }
+    for (granularity, top) in [
+        ("", 5),
+        ("hourly", 5),
+        ("daily", 0),
+        ("daily", -1),
+        ("weekly", i64::MAX),
+    ] {
+        let err = get_category_popularity_trend_scoped(
+            &ctx,
+            "bogus-token",
+            "2026-07-01",
+            "2026-07-31",
+            granularity,
+            top,
+        )
+        .await
+        .expect_err("invalid trend args must be refused");
+        assert!(
+            matches!(err, BridgeError::Invalid(_)),
+            "granularity {granularity:?} top {top} got {err:?}"
+        );
+    }
+}
+
+// ── Slice 11: remaining scoped report doors ─────────────────────────
+
+fn slice11_custom_request() -> kasirmu_core::export::CustomReportRequest {
+    kasirmu_core::export::CustomReportRequest {
+        dataset: "sales".into(),
+        columns: vec!["id".into(), "total_minor".into()],
+        start_date: Some("2026-01-01".into()),
+        end_date: Some("2026-01-31".into()),
+        limit: Some(10),
+        offset: None,
+    }
+}
+
+#[tokio::test]
+async fn slice11_remaining_scoped_report_doors_refuse_invalid_session() {
+    let state = TestBridge::new();
+    let ctx = state.ctx();
+    let bad = "slice11-bogus-token";
+    let (start, end) = ("2026-01-01", "2026-01-31");
+
+    assert!(matches!(
+        get_menu_engineering_scoped(&ctx, bad, start, end).await,
+        Err(BridgeError::InvalidSession)
+    ));
+    assert!(matches!(
+        get_sale_line_margins_scoped(&ctx, bad, "sale-1").await,
+        Err(BridgeError::InvalidSession)
+    ));
+    assert!(matches!(
+        get_category_popularity_scoped(&ctx, bad, 3).await,
+        Err(BridgeError::InvalidSession)
+    ));
+    assert!(matches!(
+        get_category_popularity_trend_scoped(&ctx, bad, start, end, "daily", 3).await,
+        Err(BridgeError::InvalidSession)
+    ));
+    assert!(matches!(
+        get_category_forecast_scoped(&ctx, bad, start, end, "daily", 3).await,
+        Err(BridgeError::InvalidSession)
+    ));
+    assert!(matches!(
+        get_hourly_heatmap_scoped(&ctx, bad, start, end).await,
+        Err(BridgeError::InvalidSession)
+    ));
+    assert!(matches!(
+        get_voided_items_scoped(&ctx, bad, start, end, 10).await,
+        Err(BridgeError::InvalidSession)
+    ));
+    assert!(matches!(
+        get_basket_size_trend_scoped(&ctx, bad, start, end).await,
+        Err(BridgeError::InvalidSession)
+    ));
+    assert!(matches!(
+        get_inventory_trend_scoped(&ctx, bad, start, end).await,
+        Err(BridgeError::InvalidSession)
+    ));
+    assert!(matches!(
+        get_hourly_occupancy_scoped(&ctx, bad, start, end).await,
+        Err(BridgeError::InvalidSession)
+    ));
+    assert!(matches!(
+        build_custom_report_scoped(&ctx, bad, slice11_custom_request()).await,
+        Err(BridgeError::InvalidSession)
+    ));
+}
+
+#[tokio::test]
+async fn slice11_remaining_scoped_report_doors_require_reports_view_exactly() {
+    let state = TestBridge::new();
+    let view = state.token_granting(permissions::REPORTS_VIEW).await;
+    // Export-only is the gate-swap control: if a view door swapped
+    // to reports:export, this token would pass and the view token
+    // would start refusing.
+    let export = state.token_granting(permissions::REPORTS_EXPORT).await;
+    let ctx = state.ctx();
+    let (start, end) = ("2026-01-01", "2026-01-31");
+
+    // Denied without reports:view.
+    assert!(matches!(
+        get_menu_engineering_scoped(&ctx, &export, start, end).await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+    assert!(matches!(
+        get_sale_line_margins_scoped(&ctx, &export, "sale-1").await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+    assert!(matches!(
+        get_category_popularity_scoped(&ctx, &export, 3).await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+    assert!(matches!(
+        get_category_popularity_trend_scoped(&ctx, &export, start, end, "daily", 3).await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+    assert!(matches!(
+        get_category_forecast_scoped(&ctx, &export, start, end, "daily", 3).await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+    assert!(matches!(
+        get_hourly_heatmap_scoped(&ctx, &export, start, end).await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+    assert!(matches!(
+        get_voided_items_scoped(&ctx, &export, start, end, 10).await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+    assert!(matches!(
+        get_basket_size_trend_scoped(&ctx, &export, start, end).await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+    assert!(matches!(
+        get_inventory_trend_scoped(&ctx, &export, start, end).await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+    assert!(matches!(
+        get_hourly_occupancy_scoped(&ctx, &export, start, end).await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+
+    // The same doors answer (empty store) with reports:view.
+    assert!(
+        get_menu_engineering_scoped(&ctx, &view, start, end)
+            .await
+            .is_ok()
+    );
+    assert!(
+        get_sale_line_margins_scoped(&ctx, &view, "sale-ghost")
+            .await
+            .unwrap()
+            .is_empty(),
+        "margins for an unknown sale are empty, not an error"
+    );
+    assert!(
+        get_category_popularity_scoped(&ctx, &view, 3)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        get_category_popularity_trend_scoped(&ctx, &view, start, end, "weekly", 3)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        get_category_forecast_scoped(&ctx, &view, start, end, "monthly", 3)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        get_hourly_heatmap_scoped(&ctx, &view, start, end)
+            .await
+            .is_ok()
+    );
+    assert!(
+        get_voided_items_scoped(&ctx, &view, start, end, 10)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        get_basket_size_trend_scoped(&ctx, &view, start, end)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        get_inventory_trend_scoped(&ctx, &view, start, end)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        get_hourly_occupancy_scoped(&ctx, &view, start, end)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn slice11_custom_report_requires_export_not_view_and_validates() {
+    let state = TestBridge::new();
+    let view = state.token_granting(permissions::REPORTS_VIEW).await;
+    let export = state.token_granting(permissions::REPORTS_EXPORT).await;
+    let ctx = state.ctx();
+
+    // The custom builder exposes customer/staff datasets, so view
+    // alone refuses even for a well-formed request.
+    assert!(matches!(
+        build_custom_report_scoped(&ctx, &view, slice11_custom_request()).await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+
+    let report = build_custom_report_scoped(&ctx, &export, slice11_custom_request())
+        .await
+        .unwrap();
+    assert_eq!(report.columns, vec!["id", "total_minor"]);
+    assert!(report.rows.is_empty(), "fresh store has no sales");
+    assert!(!report.truncated);
+
+    // Duplicate columns collapse; no columns is an empty grid.
+    let mut dup = slice11_custom_request();
+    dup.columns = vec!["id".into(), "id".into()];
+    let report = build_custom_report_scoped(&ctx, &export, dup)
+        .await
+        .unwrap();
+    assert_eq!(report.columns, vec!["id"]);
+    let mut none = slice11_custom_request();
+    none.columns = vec![];
+    let report = build_custom_report_scoped(&ctx, &export, none)
+        .await
+        .unwrap();
+    assert!(report.columns.is_empty() && report.rows.is_empty());
+
+    // Validation refusals past the gate: unknown dataset, unknown
+    // column (never silently dropped), malformed date bound.
+    let mut bad_dataset = slice11_custom_request();
+    bad_dataset.dataset = "secrets".into();
+    let mut bad_column = slice11_custom_request();
+    bad_column.columns = vec!["id".into(), "pin_hash".into()];
+    let mut bad_date = slice11_custom_request();
+    bad_date.start_date = Some("2026-13-01".into());
+    for (label, request) in [
+        ("unknown dataset", bad_dataset),
+        ("unknown column", bad_column),
+        ("bad date", bad_date),
+    ] {
+        let err = build_custom_report_scoped(&ctx, &export, request)
+            .await
+            .expect_err("invalid custom report must refuse");
+        assert!(
+            !matches!(
+                err,
+                BridgeError::PermissionDenied(_) | BridgeError::InvalidSession
+            ),
+            "{label} must refuse on validation, got {err:?}"
+        );
+    }
+    // Gate precedes validation: view + garbage is still a denial.
+    let mut garbage = slice11_custom_request();
+    garbage.dataset = "secrets".into();
+    assert!(matches!(
+        build_custom_report_scoped(&ctx, &view, garbage).await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+}
+
+#[tokio::test]
+async fn slice11_forecast_validation_precedes_session() {
+    let state = TestBridge::new();
+    let ctx = state.ctx();
+
+    // Like the trend door (slice 6), forecast bounds are checked
+    // before the session, so a bogus token still gets Invalid.
+    for (granularity, top) in [
+        ("", 3),
+        ("hourly", 3),
+        ("DAILY", 3),
+        ("daily", 0),
+        ("daily", -1),
+        ("weekly", MAX_TREND_CATEGORIES + 1),
+        ("monthly", i64::MAX),
+    ] {
+        let err = get_category_forecast_scoped(
+            &ctx,
+            "bogus-token",
+            "2026-01-01",
+            "2026-01-31",
+            granularity,
+            top,
+        )
+        .await
+        .expect_err("invalid forecast args must refuse");
+        assert!(
+            matches!(err, BridgeError::Invalid(_)),
+            "granularity {granularity:?} top {top} got {err:?}"
+        );
+    }
+    // Valid bounds reach the session gate.
+    assert!(matches!(
+        get_category_forecast_scoped(&ctx, "bogus-token", "2026-01-01", "2026-01-31", "daily", 3)
+            .await,
+        Err(BridgeError::InvalidSession)
+    ));
+    assert!(matches!(
+        get_category_popularity_scoped(&ctx, "bogus-token", MAX_CATEGORY_TOP).await,
+        Err(BridgeError::InvalidSession)
+    ));
+}
+
+#[tokio::test]
+async fn slice11_scoped_reports_refuse_malformed_date_bounds_after_gate() {
+    let state = TestBridge::new();
+    let view = state.token_granting(permissions::REPORTS_VIEW).await;
+    let export = state.token_granting(permissions::REPORTS_EXPORT).await;
+    let ctx = state.ctx();
+
+    // A malformed bound must refuse, not silently match nothing and
+    // report an empty period as fact.
+    for bad in ["2026-13-01", "2026-01-32", "2026-1-01", "not-a-date", ""] {
+        let err = get_daily_revenue_scoped(&ctx, &view, bad, "2026-01-31")
+            .await
+            .expect_err("malformed start date must refuse");
+        assert!(
+            !matches!(
+                err,
+                BridgeError::PermissionDenied(_) | BridgeError::InvalidSession
+            ),
+            "start {bad:?} got {err:?}"
+        );
+        let err = get_daily_revenue_scoped(&ctx, &view, "2026-01-01", bad)
+            .await
+            .expect_err("malformed end date must refuse");
+        assert!(
+            !matches!(
+                err,
+                BridgeError::PermissionDenied(_) | BridgeError::InvalidSession
+            ),
+            "end {bad:?} got {err:?}"
+        );
+    }
+    // Other date-bounded doors share the refusal.
+    assert!(
+        get_basket_size_trend_scoped(&ctx, &view, "2026-02-32", "2026-03-01")
+            .await
+            .is_err()
+    );
+    assert!(
+        get_inventory_trend_scoped(&ctx, &view, "2026-01-01", "31-01-2026")
+            .await
+            .is_err()
+    );
+    // Gate precedes the date check.
+    assert!(matches!(
+        get_daily_revenue_scoped(&ctx, &export, "not-a-date", "2026-01-31").await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+    // Control: the same door answers for a well-formed range.
+    assert!(
+        get_daily_revenue_scoped(&ctx, &view, "2026-01-01", "2026-01-31")
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn slice11_global_report_doors_empty_and_validation() {
+    let state = TestBridge::new();
+    let ctx = state.ctx();
+    let (start, end) = ("2026-01-01", "2026-01-31");
+
+    // The deprecated global-DB variants still answer on an empty DB.
+    assert!(get_menu_engineering(&ctx, start, end).await.is_ok());
+    assert!(
+        get_daily_revenue(&ctx, start, end)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        get_weekly_revenue(&ctx, start, end)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        get_monthly_revenue(&ctx, start, "2026-12-31")
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        get_top_products(&ctx, start, end, 10, "revenue")
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        get_top_products(&ctx, start, end, 10, "profit")
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(get_hourly_heatmap(&ctx, start, end).await.is_ok());
+    assert!(get_low_stock_alerts(&ctx, 5).await.unwrap().is_empty());
+    assert!(
+        get_category_breakdown(&ctx, start, end)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    // The global top-products door validates the ranking key (but,
+    // unlike the scoped door, carries no limit bound of its own).
+    for order in ["", "quantity", "REVENUE", "revenue DESC"] {
+        let err = get_top_products(&ctx, start, end, 10, order)
+            .await
+            .expect_err("unknown order must refuse");
+        assert!(
+            matches!(&err, BridgeError::Invalid(msg) if msg.contains("top product order")),
+            "order {order:?} got {err:?}"
+        );
+    }
+}

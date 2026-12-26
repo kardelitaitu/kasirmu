@@ -473,7 +473,9 @@ pub(crate) fn currency_to_utf8(product: &kasirmu_core::Product) -> Result<String
 
 mod import;
 
+#[cfg(test)]
 pub(crate) use import::run_import_kasirpkg;
+pub(crate) use import::run_import_kasirpkg_with_owner_flag;
 
 #[cfg(test)]
 #[path = "kasirpkg_tests.rs"]

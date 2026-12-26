@@ -30,7 +30,7 @@
   - recipe depletion feeding auto-86: `in_stock` (`crates/kasirmu-core/src/db/products.rs:83-84`)
   - supervisor override for 86'd items: `isManager` (`ui/src/features/sales/hooks/usePosCartActions.ts:74`)
   - the 60-second tab lease: `TAB_LEASE_DURATION_MS` (`ui/src/features/sales/hooks/useTabLeases.ts:23`)
-  - durability: `journal_mode` (`crates/kasirmu-core/src/migrations.rs:604`). -->
+  - durability: `journal_mode` (`crates/kasirmu-core/src/migrations.rs:613`). -->
 
 > Operational manual for the 10–20 pilot merchant onboarding campaign in Indonesia (Retail & F&B / Restaurant Dining).
 
@@ -48,7 +48,7 @@ The Pilot Merchant program prepares kasir.mu for live production deployment acro
 [ Step 1: Device Link ] ──→ [ Step 2: Store Profile ] ──→ [ Step 3: Tax Preset ] ──→ [ Step 4: Hardware Check ] ──→ [ Step 5: First Sale ]
 ```
 
-**Install (ADR-79 D-PLATFORM, canonical):** Pilot-promised platforms are Windows 10/11 desktop (production-ready), macOS desktop (signed+notarized; signing is a pilot-entry gate, G7.2) and Android tablet (signed APK via sideload or closed track, G7.3 — not Play Store, not phone-first). Linux builds exist for developers/operators and are **not** pilot installs — do not onboard a merchant on Linux. No iOS/iPad build exists for the pilot (G7.1); do not promise one. The `kasir` CLI is internal-only (D-CLI) and is never a merchant download.
+**Install (ADR-79 D-PLATFORM target shape; v0.0.43 published state):** v0.0.43 publishes only an unsigned, not-notarized macOS arm64 DMG (+checksum) — Gatekeeper will warn; signing/notarization (G7.2) is a future pilot-entry gate, not met by this release. No Windows installer and no Android APK are attached to v0.0.43; do not promise those downloads until signed builds are published. Android remains sideload/closed-track only (G7.3 — not Play Store, not phone-first). Linux builds exist for developers/operators and are **not** pilot installs — do not onboard a merchant on Linux. No iOS/iPad build exists for the pilot (G7.1); do not promise one. The `kasir` CLI is internal-only (D-CLI) and is never a merchant download.
 
 ### Step 1: Device Authentication & Provisioning
 - **Desktop (Windows / macOS / Linux):** One-click Google Authentication via browser handshake (`ProvisioningFlow.tsx`).

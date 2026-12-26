@@ -197,6 +197,16 @@ Reversals against a `revenue_events` row — refunds and chargebacks kept in the
 | `currency` | Select | **Mandatory** | `USD` or `IDR`. |
 | `notes` | Text | *Optional* | Free-form operator note. |
 
+## 11. `trial_fraud_hashes`
+
+Created programmatically at boot (`ensureTrialFraudHashes`, `trial_fraud.go`), not in `pb_schema.json`. Fraud-prevention retention across tenant erasure: salted HMAC-SHA-256 hashes of an erased tenant's email, claimed device fingerprints, and pairs, so erasure cannot reset the one-trial-per-device lock. No readable PII. Superuser-only rules.
+
+| Field Name | Type | Requirement | Description |
+|---|---|---|---|
+| `hash` | Text | **Mandatory** | 64-char hex HMAC (unique index); the `kind=salt` row holds the per-install salt. |
+| `kind` | Select | **Mandatory** | `salt`, `email`, `device`, or `pair`. |
+| `retained_at` | Date | **Mandatory** | When the hash was retained (or the salt created). |
+
 ---
 
 > [!NOTE]

@@ -9,6 +9,8 @@
 //! tenant records NOTHING here even in a debug build. That is the per-client
 //! invariant from dfbc41b2, pinned from the write side.
 
+use kasirmu_core::db::Store;
+
 use super::*;
 use kasirmu_test_support::tempdir;
 
@@ -178,12 +180,9 @@ async fn update_staff_scoped_records_two_events_when_the_pin_rotates() {
 
     let rows = audit_rows(&app).await;
     assert_eq!(rows.len(), 2, "profile + rotation, got {rows:?}");
-    assert!(rows.iter().all(|(_, a, _, _, _)| a == "user.update"));
-    assert!(rows.iter().any(|(_, _, _, _, d)| d.contains("pin_rotated")));
-    assert!(
-        rows.iter()
-            .any(|(_, _, _, _, d)| d.contains("profile_changed"))
-    );
+    assert!(rows.iter().all(|(_, a, ..)| a == "user.update"));
+    assert!(rows.iter().any(|(.., d)| d.contains("pin_rotated")));
+    assert!(rows.iter().any(|(.., d)| d.contains("profile_changed")));
 }
 
 #[tokio::test]

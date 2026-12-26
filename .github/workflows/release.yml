@@ -94,7 +94,23 @@ jobs:
     name: Validate (tag ↔ version)
     runs-on: ubuntu-latest
     steps:
+      # fetch-depth 0: the ancestry check below needs origin/main and the
+      # history connecting it to the tagged commit.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      # A v* tag is the signing trigger and no tag ruleset restricts
+      # where it points, so prove the tagged commit reached main through
+      # the merge gate before any signing secret is spent on it. Tagging
+      # an unmerged commit must fail here, not sign.
+      - name: Verify tag commit is on main
+        run: |
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "::error::tag ${GITHUB_REF_NAME} points at ${GITHUB_SHA}, which is not an ancestor of origin/main -- refusing to sign unmerged code. Merge to main first, then tag the merge commit."
+            exit 1
+          fi
+          echo "Tag commit ${GITHUB_SHA} is on origin/main"
       - name: Validate tag vs app versions + changelog heading
         run: node scripts/checks/check-release-version.mjs "${{ github.ref_name }}"
       - name: Self-test version gate
@@ -194,11 +210,10 @@ jobs:
     permissions:
       contents: read
       actions: read
-    env:
-      # Job-level so both step `if:` conditions and the build steps see it.
-      # A step's own `env:` is visible to its `if:` on current runners, but
-      # GitHub disallows referencing secrets directly in `if:` — job-level is the pattern.
-      SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+    # No job-level secret env (Wave 2): SIGNPATH_API_TOKEN used to be
+    # ambient for every step in this job so `if:` conditions could see it.
+    # Presence is now a check-step output; the token itself is scoped to
+    # the SignPath step's api-token input.
     strategy:
       fail-fast: false
       matrix:
@@ -252,6 +267,10 @@ jobs:
               target/universal-apple-darwin/release/bundle/macos/*.app.tar.gz.sig
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Signing secrets live in this job; the checkout token must not
+          # persist in .git/config for build/test steps to read.
+          persist-credentials: false
       # The Python floor: AGENTS.md section 5 pins the gate scripts at >= 3.12, and the
       # three local runners already resolve it - scripts/python-env.sh for the check.sh
       # matrix, .githooks/pre-commit for the hook, scripts/python-interpreter.mjs for the
@@ -308,57 +327,24 @@ jobs:
 
       - name: Install Tauri CLI (pinned)
         if: matrix.tauri
-        run: cargo install tauri-cli --version "^2" --locked
+        run: cargo install tauri-cli --version =2.13.1 --locked
 
       - name: Install UI dependencies
         if: matrix.tauri
         run: cd ui && npm ci --no-audit --no-fund --ignore-scripts
-
-      # The updater signing key reaches the BUILD, not just the publish job:
-      # with `bundle.createUpdaterArtifacts: true` committed in tauri.conf.json,
-      # tauri-bundler emits the updater payload AND signs it during the build, and
-      # it hard-fails when TAURI_SIGNING_PRIVATE_KEY is absent rather than quietly
-      # producing an unsigned payload. The secret holds the raw Ed25519 seed, so
-      # it is wrapped into the rsign secret-key box tauri expects here (the other
-      # accepted spelling, a PATH to the key file, is broken in this tauri-cli:
-      # measured 2026-12-14, it base64-decodes the path string and dies with
-      # "failed to decode base64 key: Invalid symbol 46, offset 22").
-      - name: Build Tauri updater signing key from the seed
-        if: matrix.tauri
-        shell: bash
-        env:
-          UPDATER_PRIVATE_KEY: ${{ secrets.UPDATER_PRIVATE_KEY }}
-        run: |
-          set -euo pipefail
-          if [ -z "$UPDATER_PRIVATE_KEY" ]; then
-            echo "::error::UPDATER_PRIVATE_KEY secret is not set — cannot sign the updater payload"
-            exit 1
-          fi
-          KEY_FILE="$RUNNER_TEMP/tauri-updater.key"
-          python scripts/release/updater-key-from-seed.py \
-            --pubkey-file kasirmu-updater.key.pub \
-            --out "$KEY_FILE"
-          # Written through GITHUB_ENV rather than a step output: the value is a
-          # multi-kilobyte base64 blob and belongs in no log line or annotation.
-          {
-            echo "TAURI_SIGNING_PRIVATE_KEY<<__UPDATER_KEY_EOF__"
-            cat "$KEY_FILE"
-            echo
-            echo "__UPDATER_KEY_EOF__"
-          } >> "$GITHUB_ENV"
-          echo "TAURI_SIGNING_PRIVATE_KEY_PASSWORD=" >> "$GITHUB_ENV"
-          rm -f "$KEY_FILE"
 
       # macOS code signing + notarization (Developer ID). The G7.2 gate in
       # release-validate (which release-build needs) has already refused the
       # tag when these secrets or a notarization route are absent, so the
       # no-secrets warning branch below is unreachable on a tag; it is kept
       # only so this step, read alone, still cannot half-configure signing.
-      # The secrets
-      # are read HERE and exported to later steps through GITHUB_ENV, not set as
-      # step env on the build: Tauri's bundler tests `var_os("APPLE_CERTIFICATE")`,
-      # which is Some("") for an empty GitHub Actions secret, and would then try
-      # to import an empty certificate and fail the build. Partial configuration
+      # This step only VALIDATES the secrets and materialises the .p8 file;
+      # the secrets themselves are step env on the build step (Wave 2 --
+      # they used to be exported job-wide through GITHUB_ENV). The build
+      # unsets empty APPLE_* values first: Tauri's bundler tests
+      # `var_os("APPLE_CERTIFICATE")`, which is Some("") for an empty
+      # GitHub Actions secret, and would then try to import an empty
+      # certificate and fail the build. Partial configuration
       # fails closed: signing with no notarization credentials would ship a
       # signed-but-ticketless app that Gatekeeper still refuses.
       - name: Configure macOS code signing
@@ -384,19 +370,6 @@ jobs:
             echo "::error::APPLE_SIGNING_IDENTITY and APPLE_CERTIFICATE must be set together for a Developer ID build"
             exit 1
           fi
-          # Export into GITHUB_ENV with a delimiter: the p12 base64 can be large
-          # and must never appear in a log line.
-          {
-            echo "APPLE_SIGNING_IDENTITY<<__APPLE_EOF__"
-            printf '%s\n' "$APPLE_SIGNING_IDENTITY"
-            echo "__APPLE_EOF__"
-            echo "APPLE_CERTIFICATE<<__APPLE_EOF__"
-            printf '%s\n' "$APPLE_CERTIFICATE"
-            echo "__APPLE_EOF__"
-            echo "APPLE_CERTIFICATE_PASSWORD<<__APPLE_EOF__"
-            printf '%s\n' "${APPLE_CERTIFICATE_PASSWORD:-}"
-            echo "__APPLE_EOF__"
-          } >> "$GITHUB_ENV"
           # Notarization credentials: an App Store Connect API key
           # (APPLE_API_KEY + APPLE_API_ISSUER + the .p8 content in
           # APPLE_API_KEY_CONTENT, raw PEM or base64) or the Apple ID
@@ -416,27 +389,14 @@ jobs:
               printf '%s' "$APPLE_API_KEY_CONTENT" | base64 -d > "$KEY_PATH"
             fi
             chmod 600 "$KEY_PATH"
-            {
-              echo "APPLE_API_KEY=$APPLE_API_KEY"
-              echo "APPLE_API_ISSUER=$APPLE_API_ISSUER"
-              echo "APPLE_API_KEY_PATH=$KEY_PATH"
-            } >> "$GITHUB_ENV"
+            # Only the .p8 PATH crosses steps (not a secret); the key id
+            # and issuer are build-step env.
+            echo "APPLE_API_KEY_PATH=$KEY_PATH" >> "$GITHUB_ENV"
           elif [ -n "${APPLE_ID:-}" ] || [ -n "${APPLE_PASSWORD:-}" ] || [ -n "${APPLE_TEAM_ID:-}" ]; then
             if [ -z "${APPLE_ID:-}" ] || [ -z "${APPLE_PASSWORD:-}" ] || [ -z "${APPLE_TEAM_ID:-}" ]; then
               echo "::error::APPLE_ID, APPLE_PASSWORD and APPLE_TEAM_ID must all be set"
               exit 1
             fi
-            {
-              echo "APPLE_ID<<__APPLE_EOF__"
-              printf '%s\n' "$APPLE_ID"
-              echo "__APPLE_EOF__"
-              echo "APPLE_PASSWORD<<__APPLE_EOF__"
-              printf '%s\n' "$APPLE_PASSWORD"
-              echo "__APPLE_EOF__"
-              echo "APPLE_TEAM_ID<<__APPLE_EOF__"
-              printf '%s\n' "$APPLE_TEAM_ID"
-              echo "__APPLE_EOF__"
-            } >> "$GITHUB_ENV"
           else
             echo "::error::macOS signing is configured but no notarization credentials were given — set APPLE_API_KEY + APPLE_API_ISSUER + APPLE_API_KEY_CONTENT, or APPLE_ID + APPLE_PASSWORD + APPLE_TEAM_ID"
             exit 1
@@ -447,12 +407,46 @@ jobs:
       - name: Build desktop installers (Linux/macOS)
         if: matrix.tauri && runner.os != 'Windows'
         env:
+          UPDATER_PRIVATE_KEY: ${{ secrets.UPDATER_PRIVATE_KEY }}
+          # macOS signing/notarization, scoped to this step (Wave 2; was
+          # exported job-wide through GITHUB_ENV). Empty values are unset
+          # in the run script: Tauri's bundler tests var_os, and Some("")
+          # would make it import an empty certificate.
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
           # macOS builds a universal binary; both slices must be present or lipo
           # fails. Resolving the target here keeps the matrix row declarative and
           # keeps the Linux/Windows rows on their default host target.
           MACOS_TARGET: ${{ matrix.target == 'desktop-macos' && 'universal-apple-darwin' || '' }}
         run: |
           set -euo pipefail
+          # Updater signing key, derived in-step (Wave 2): the seed secret
+          # is step env, the derived key never transits GITHUB_ENV where
+          # every later step could read it. tauri-bundler hard-fails when
+          # TAURI_SIGNING_PRIVATE_KEY is absent; the raw Ed25519 seed is
+          # wrapped into the rsign secret-key box tauri expects (the PATH
+          # spelling is broken in this tauri-cli, measured 2026-12-14).
+          if [ -z "${UPDATER_PRIVATE_KEY:-}" ]; then
+            echo "::error::UPDATER_PRIVATE_KEY secret is not set -- cannot sign the updater payload"
+            exit 1
+          fi
+          KEY_FILE="$RUNNER_TEMP/tauri-updater.key"
+          python scripts/release/updater-key-from-seed.py \
+            --pubkey-file kasirmu-updater.key.pub \
+            --out "$KEY_FILE"
+          TAURI_SIGNING_PRIVATE_KEY="$(cat "$KEY_FILE")"
+          export TAURI_SIGNING_PRIVATE_KEY
+          export TAURI_SIGNING_PRIVATE_KEY_PASSWORD=""
+          rm -f "$KEY_FILE"
+          for v in APPLE_SIGNING_IDENTITY APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID APPLE_API_KEY APPLE_API_ISSUER; do
+            if [ -z "${!v:-}" ]; then unset "$v"; fi
+          done
           cd apps/desktop-tauri
           if [ -n "$MACOS_TARGET" ]; then
             rustup target add aarch64-apple-darwin x86_64-apple-darwin
@@ -519,12 +513,32 @@ jobs:
         if: matrix.tauri && runner.os == 'Windows'
         shell: bash
         env:
+          UPDATER_PRIVATE_KEY: ${{ secrets.UPDATER_PRIVATE_KEY }}
           UPDATER_CERT: ${{ secrets.UPDATER_CERT }}
           # Written to $GITHUB_ENV by the import step; declared here so the
           # dependency is visible at the point of use rather than implied by
           # a variable another step happens to export.
           UPDATER_CERT_THUMBPRINT: ${{ env.UPDATER_CERT_THUMBPRINT }}
         run: |
+          set -euo pipefail
+          # Updater signing key, derived in-step (Wave 2): the seed secret
+          # is step env, the derived key never transits GITHUB_ENV where
+          # every later step could read it. tauri-bundler hard-fails when
+          # TAURI_SIGNING_PRIVATE_KEY is absent; the raw Ed25519 seed is
+          # wrapped into the rsign secret-key box tauri expects (the PATH
+          # spelling is broken in this tauri-cli, measured 2026-12-14).
+          if [ -z "${UPDATER_PRIVATE_KEY:-}" ]; then
+            echo "::error::UPDATER_PRIVATE_KEY secret is not set -- cannot sign the updater payload"
+            exit 1
+          fi
+          KEY_FILE="$RUNNER_TEMP/tauri-updater.key"
+          python scripts/release/updater-key-from-seed.py \
+            --pubkey-file kasirmu-updater.key.pub \
+            --out "$KEY_FILE"
+          TAURI_SIGNING_PRIVATE_KEY="$(cat "$KEY_FILE")"
+          export TAURI_SIGNING_PRIVATE_KEY
+          export TAURI_SIGNING_PRIVATE_KEY_PASSWORD=""
+          rm -f "$KEY_FILE"
           cd apps/desktop-tauri
           if [ -n "$UPDATER_CERT" ]; then
             # Name the certificate Tauri must sign with, instead of relying
@@ -602,8 +616,21 @@ jobs:
       # nothing. Stage just the installers flat, and leave the .sig files behind
       # -- they are signatures over the UNSIGNED bytes and are regenerated after
       # SignPath anyway, so sending them would put stale files in the output.
+      - name: Check SignPath credentials present
+        if: matrix.target == 'desktop-windows'
+        id: signpath-creds
+        shell: bash
+        env:
+          SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+        run: |
+          if [ -n "${SIGNPATH_API_TOKEN:-}" ]; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "present=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Stage unsigned installers for SignPath
-        if: matrix.target == 'desktop-windows' && env.SIGNPATH_API_TOKEN != ''
+        if: matrix.target == 'desktop-windows' && steps.signpath-creds.outputs.present == 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -616,7 +643,7 @@ jobs:
         # this artifact is a duplicate of the fallback upload below, and the
         # publish job would download both copies -- find would then be free to
         # pick the unsigned installer (or its stale .sig) for the release.
-        if: matrix.target == 'desktop-windows' && env.SIGNPATH_API_TOKEN != ''
+        if: matrix.target == 'desktop-windows' && steps.signpath-creds.outputs.present == 'true'
         id: upload-unsigned
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -628,7 +655,7 @@ jobs:
       - name: Sign installers with SignPath (free public trust)
         # Gated on the JOB-level env var defined above (secrets cannot go in
         # `if:`; step-level env is not needed here).
-        if: matrix.target == 'desktop-windows' && env.SIGNPATH_API_TOKEN != ''
+        if: matrix.target == 'desktop-windows' && steps.signpath-creds.outputs.present == 'true'
         id: signpath
         # Continue on error so the NEXT step can decide: with UPDATER_CERT
         # also configured, a SignPath failure degrades to that signed
@@ -674,8 +701,28 @@ jobs:
       - name: Re-sign updater payloads after SignPath
         if: matrix.target == 'desktop-windows' && steps.signpath.outcome == 'success'
         shell: bash
+        env:
+          UPDATER_PRIVATE_KEY: ${{ secrets.UPDATER_PRIVATE_KEY }}
         run: |
           set -euo pipefail
+          # Updater signing key, derived in-step (Wave 2): the seed secret
+          # is step env, the derived key never transits GITHUB_ENV where
+          # every later step could read it. tauri-bundler hard-fails when
+          # TAURI_SIGNING_PRIVATE_KEY is absent; the raw Ed25519 seed is
+          # wrapped into the rsign secret-key box tauri expects (the PATH
+          # spelling is broken in this tauri-cli, measured 2026-12-14).
+          if [ -z "${UPDATER_PRIVATE_KEY:-}" ]; then
+            echo "::error::UPDATER_PRIVATE_KEY secret is not set -- cannot sign the updater payload"
+            exit 1
+          fi
+          KEY_FILE="$RUNNER_TEMP/tauri-updater.key"
+          python scripts/release/updater-key-from-seed.py \
+            --pubkey-file kasirmu-updater.key.pub \
+            --out "$KEY_FILE"
+          TAURI_SIGNING_PRIVATE_KEY="$(cat "$KEY_FILE")"
+          export TAURI_SIGNING_PRIVATE_KEY
+          export TAURI_SIGNING_PRIVATE_KEY_PASSWORD=""
+          rm -f "$KEY_FILE"
           VERSION="${GITHUB_REF_NAME#v}"
           shopt -s nullglob
           # Any .sig that survived SignPath's ZIP is the one tauri made for the

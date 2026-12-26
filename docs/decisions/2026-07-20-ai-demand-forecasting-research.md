@@ -188,14 +188,14 @@ When implemented:
 
 ## Related
 
-- P15-4: Analytics export module (`crates/kasirmu-core/src/export/mod.rs`) — path corrected from the pre-rebrand `crates/oz-core/...`
+- P15-4: Analytics export module (`crates/kasirmu-export/src/lib.rs`) — path corrected from the pre-rebrand `crates/oz-core/...`
 - P17: Plugin marketplace & DX (model updates via plugin system)
 - `docs/decisions/2026-07-10-crdt-delta-ledger-offline-sync.md`
 - `crates/kasirmu-core/src/db/reports.rs` (data sources) — path corrected from the pre-rebrand `crates/oz-core/...`
 
 > **Path note (2026-10-11).** The two `crates/oz-core/...` citations above were the pre-rebrand
 > crate name; the crate is `kasirmu-core`. Both targets exist at the corrected paths
-> (`crates/kasirmu-core/src/export/mod.rs`, `crates/kasirmu-core/src/db/reports.rs`). Also worth
+> (`crates/kasirmu-core/src/export.rs`, `crates/kasirmu-core/src/db/reports.rs`). Also worth
 > knowing for anyone reading this as live intent: the deferred model itself is still deferred, but
 > a narrow prototype shipped — `Store::category_forecast` (ADR #37,
 > `docs/decisions/2026-08-11-adr37-product-popularity-index.md`), a linear least-squares fit with

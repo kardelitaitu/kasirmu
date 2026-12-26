@@ -80,4 +80,6 @@ is the next thing to probe. That is one focused step, not a rewrite of this roun
 Worth adding to `helpers.ts` as `openRestaurantShift(page)` once it works, since any future spec
 touching tabs or held carts will need the same precondition.
 
-> last audited 14-10-26 by docs-auditor
+> last audited 25-12-26 by docs-auditor
+
+> **Re-audit 2026-12-25:** SUPERSEDED by active-tab-banner-correction.md (round 214 corrected round 213). Read that first. Dated body and pins left as written.

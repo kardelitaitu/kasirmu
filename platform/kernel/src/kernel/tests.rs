@@ -1115,3 +1115,337 @@ fn load_all_tolerates_a_dependency_declared_twice() {
         "the dependent must actually reach Loaded, not be silently dropped"
     );
 }
+
+// ── Refusal / fallback pins (headroom slice) ─────────────────────────────
+//
+// The doors a boot or shutdown must refuse through: a manifest that does
+// not name the module it registers, a namespace grant with no dependency
+// basis, missing/circular dependencies, a shutdown whose dependency
+// resolution itself fails, a service that fails to stop, and a gated
+// subscription without the grant. Each asserts the error variant and
+// that the rest of the lifecycle still completed.
+
+#[derive(Debug)]
+struct DepModule {
+    id: &'static str,
+    deps: &'static [&'static str],
+    grants: &'static [&'static str],
+    fail_stop: bool,
+    stop_called: std::sync::Arc<AtomicBool>,
+}
+
+impl DepModule {
+    fn new(id: &'static str, deps: &'static [&'static str]) -> Self {
+        Self {
+            id,
+            deps,
+            grants: &[],
+            fail_stop: false,
+            stop_called: std::sync::Arc::new(AtomicBool::new(false)),
+        }
+    }
+}
+
+impl Module for DepModule {
+    fn id(&self) -> &'static str {
+        self.id
+    }
+
+    fn dependencies(&self) -> &'static [&'static str] {
+        self.deps
+    }
+
+    fn namespace_grants(&self) -> &'static [&'static str] {
+        self.grants
+    }
+
+    fn on_stop(&mut self) -> ModuleResult {
+        self.stop_called.store(true, Ordering::SeqCst);
+        if self.fail_stop {
+            return Err(anyhow::anyhow!("stop failed"));
+        }
+        Ok(())
+    }
+}
+
+fn manifest_for(id: &str) -> crate::manifest::ModuleManifest {
+    crate::manifest::ModuleManifest {
+        id: id.to_string(),
+        name: "Test".to_string(),
+        version: "1.0.0".to_string(),
+        description: String::default(),
+        author: String::default(),
+        dependencies: vec![],
+        permissions: vec![],
+        capabilities: vec![],
+        database_namespace: String::default(),
+    }
+}
+
+#[test]
+fn register_with_manifest_accepts_a_matching_manifest() {
+    let mut kernel = Kernel::new();
+    kernel
+        .register_with_manifest(Box::new(TestModule::new("sales")), &manifest_for("sales"))
+        .expect("matching manifest registers");
+    assert!(kernel.is_registered("sales"));
+}
+
+#[test]
+fn register_with_manifest_refuses_an_id_mismatch_and_registers_nothing() {
+    let mut kernel = Kernel::new();
+    let err = kernel
+        .register_with_manifest(
+            Box::new(TestModule::new("sales")),
+            &manifest_for("inventory"),
+        )
+        .expect_err("a manifest naming another module must refuse");
+    match err {
+        KernelError::ManifestParseError { module, .. } => assert_eq!(module, "sales"),
+        other => panic!("expected ManifestParseError, got {other:?}"),
+    }
+    assert!(
+        !kernel.is_registered("sales"),
+        "a refused registration must leave nothing behind"
+    );
+}
+
+#[test]
+fn register_with_manifest_refuses_an_invalid_manifest() {
+    let mut kernel = Kernel::new();
+    let mut manifest = manifest_for("sales");
+    manifest.name = String::default();
+    let err = kernel
+        .register_with_manifest(Box::new(TestModule::new("sales")), &manifest)
+        .expect_err("an invalid manifest must refuse");
+    assert!(matches!(err, KernelError::ManifestParseError { .. }));
+    assert!(!kernel.is_registered("sales"));
+}
+
+#[test]
+fn a_namespace_grant_without_a_dependency_fails_verification() {
+    let mut kernel = Kernel::new();
+    let mut module = DepModule::new("sales", &[]);
+    module.grants = &["inventory"];
+    kernel.register(Box::new(module)).unwrap();
+    kernel
+        .register(Box::new(DepModule::new("inventory", &[])))
+        .unwrap();
+    let err = kernel
+        .verify_capabilities()
+        .expect_err("a grant with no dependency basis must fail boot verification");
+    match err {
+        KernelError::UndeclaredNamespaceGrant { module, granted } => {
+            assert_eq!(module, "sales");
+            assert_eq!(granted, "inventory");
+        }
+        other => panic!("expected UndeclaredNamespaceGrant, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_namespace_grant_backed_by_a_dependency_verifies() {
+    let mut kernel = Kernel::new();
+    let mut module = DepModule::new("sales", &["inventory"]);
+    module.grants = &["inventory"];
+    kernel.register(Box::new(module)).unwrap();
+    kernel
+        .register(Box::new(DepModule::new("inventory", &[])))
+        .unwrap();
+    kernel
+        .verify_capabilities()
+        .expect("a grant naming a declared dependency is the sanctioned shape");
+}
+
+#[test]
+fn resolve_dependencies_on_an_empty_kernel_is_empty_not_an_error() {
+    let kernel = Kernel::new();
+    assert_eq!(
+        kernel.resolve_dependencies().expect("empty resolves"),
+        Vec::<&'static str>::new()
+    );
+}
+
+#[test]
+fn resolve_dependencies_refuses_a_missing_dependency() {
+    let mut kernel = Kernel::new();
+    kernel
+        .register(Box::new(DepModule::new("sales", &["inventory"])))
+        .unwrap();
+    let err = kernel
+        .resolve_dependencies()
+        .expect_err("an unregistered dependency must refuse");
+    match err {
+        KernelError::MissingDependency { module, dep } => {
+            assert_eq!(module, "sales");
+            assert_eq!(dep, "inventory");
+        }
+        other => panic!("expected MissingDependency, got {other:?}"),
+    }
+}
+
+#[test]
+fn resolve_dependencies_refuses_a_cycle() {
+    let mut kernel = Kernel::new();
+    kernel
+        .register(Box::new(DepModule::new("sales", &["inventory"])))
+        .unwrap();
+    kernel
+        .register(Box::new(DepModule::new("inventory", &["sales"])))
+        .unwrap();
+    let err = kernel
+        .resolve_dependencies()
+        .expect_err("a dependency cycle must refuse");
+    assert!(
+        matches!(err, KernelError::CircularDependency(_)),
+        "expected CircularDependency, got {err:?}"
+    );
+}
+
+/// Shutdown must not silently skip modules just because dependency
+/// resolution fails at stop time: every module still gets `on_stop`
+/// (fallback order), a failing `on_stop` does not stop the rest, and the
+/// resolution error is surfaced.
+#[test]
+fn stop_all_falls_back_to_stopping_every_module_when_resolution_fails() {
+    let mut kernel = Kernel::new();
+    let mut sales = DepModule::new("sales", &["inventory"]);
+    sales.fail_stop = true;
+    let sales_stopped = std::sync::Arc::clone(&sales.stop_called);
+    let inventory = DepModule::new("inventory", &["sales"]);
+    let inventory_stopped = std::sync::Arc::clone(&inventory.stop_called);
+    kernel.register(Box::new(sales)).unwrap();
+    kernel.register(Box::new(inventory)).unwrap();
+
+    let err = kernel
+        .stop_all()
+        .expect_err("the resolution failure must surface from stop_all");
+    assert!(
+        matches!(err, KernelError::CircularDependency(_)),
+        "expected the resolution error, got {err:?}"
+    );
+    assert!(
+        sales_stopped.load(Ordering::SeqCst),
+        "fallback shutdown must still stop sales"
+    );
+    assert!(
+        inventory_stopped.load(Ordering::SeqCst),
+        "one module's failing on_stop must not skip the rest"
+    );
+}
+
+/// A service whose `stop()` fails surfaces as `ServiceError` but modules
+/// are still stopped and marked Stopped — first-error-continue.
+#[test]
+fn stop_all_surfaces_a_service_stop_failure_and_still_stops_modules() {
+    let mut kernel = Kernel::new();
+    kernel.register(Box::new(TestModule::new("sales"))).unwrap();
+    let mut service = TestService::new("sync");
+    service.fail_stop = true;
+    kernel.register_service(Box::new(service));
+    kernel.start_all().expect("start succeeds");
+
+    let err = kernel
+        .stop_all()
+        .expect_err("a failing service stop must surface");
+    match err {
+        KernelError::ServiceError {
+            service, operation, ..
+        } => {
+            assert_eq!(service, "sync");
+            assert_eq!(operation, "stop");
+        }
+        other => panic!("expected ServiceError, got {other:?}"),
+    }
+    assert_eq!(
+        kernel.module_status("sales"),
+        Some(ModuleStatus::Stopped),
+        "modules stop even when a service stop fails"
+    );
+}
+
+#[derive(Debug, Clone)]
+struct GatedEvent;
+impl foundation::contracts::DomainEvent for GatedEvent {
+    fn event_name(&self) -> &'static str {
+        "test.gated"
+    }
+}
+
+struct CountingHandler(std::sync::Arc<std::sync::atomic::AtomicUsize>);
+impl foundation::contracts::EventHandler<GatedEvent> for CountingHandler {
+    fn handle(&self, _event: &GatedEvent) -> ModuleResult {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    }
+}
+
+#[test]
+fn subscribe_gated_allows_a_legacy_module_with_no_declaration() {
+    let kernel = Kernel::new();
+    let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    kernel
+        .subscribe_gated(
+            "legacy",
+            "test.gated",
+            "read:sales",
+            Box::new(CountingHandler(std::sync::Arc::clone(&calls))),
+        )
+        .expect("no declaration at all is the legacy shape, allowed during migration");
+    kernel.event_bus().publish(&GatedEvent).unwrap();
+    assert_eq!(calls.load(Ordering::SeqCst), 1, "the handler is live");
+}
+
+#[test]
+fn subscribe_gated_refuses_a_declared_module_without_the_grant() {
+    let mut kernel = Kernel::new();
+    kernel.declare_capabilities(
+        "sales",
+        crate::capability::ModuleCapabilities::none().grant(
+            crate::capability::Capability::parse("read:inventory").expect("valid capability"),
+        ),
+    );
+    let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let err = kernel
+        .subscribe_gated(
+            "sales",
+            "test.gated",
+            "read:sales",
+            Box::new(CountingHandler(std::sync::Arc::clone(&calls))),
+        )
+        .expect_err("declared-but-ungranted must refuse");
+    match err {
+        KernelError::MissingCapability { module, missing } => {
+            assert_eq!(module, "sales");
+            assert_eq!(missing, "read:sales");
+        }
+        other => panic!("expected MissingCapability, got {other:?}"),
+    }
+    kernel.event_bus().publish(&GatedEvent).unwrap();
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        0,
+        "a refused subscription must not be registered"
+    );
+}
+
+#[test]
+fn subscribe_gated_allows_a_granted_module() {
+    let mut kernel = Kernel::new();
+    kernel.declare_capabilities(
+        "sales",
+        crate::capability::ModuleCapabilities::none()
+            .grant(crate::capability::Capability::parse("read:sales").expect("valid capability")),
+    );
+    let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    kernel
+        .subscribe_gated(
+            "sales",
+            "test.gated",
+            "read:sales",
+            Box::new(CountingHandler(std::sync::Arc::clone(&calls))),
+        )
+        .expect("the granted capability subscribes");
+    kernel.event_bus().publish(&GatedEvent).unwrap();
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+}

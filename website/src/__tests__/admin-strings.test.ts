@@ -18,7 +18,10 @@ function extractKeys(src: string): string[] {
   // the B2 comment "every t('…') label below threw TypeError"), which is
   // not a real i18n call and must not count as a missing key.
   const code = src.replace(/\/\/[^\n]*/g, '');
-  const re = /t\(\s*(['"])([^'"]+)\1\s*\)/g;
+  // \b anchors t as a whole identifier: without it the regex also matches
+  // the trailing t of get('Retry-After'), format('…'), set('…') etc. and
+  // reports their arguments as missing STRINGS keys.
+  const re = /\bt\(\s*(['"])([^'"]+)\1\s*\)/g;
   let m: RegExpExecArray | null;
   while ((m = re.exec(code)) !== null) keys.add(m[2]);
   return [...keys];
@@ -30,6 +33,26 @@ const UTILS_JS = readFileSync(join('public/admin', 'admin-utils.js'), 'utf8');
 const ADMIN_KEYS = extractKeys(ADMIN_JS);
 const LOGIN_KEYS = extractKeys(LOGIN_JS);
 const UTILS_KEYS = extractKeys(UTILS_JS);
+
+describe('extractKeys', () => {
+  it('ignores calls whose name merely ends in t, keeps real t() keys', () => {
+    const src = [
+      "res.headers.get('Retry-After')",
+      "format('not.a.key')",
+      "el.closest('.card')",
+      "s.split(',')",
+      "t('real.key')",
+      't("other.key")',
+      "STRINGS.t('member.key')",
+    ].join('\n');
+    expect(extractKeys(src)).toEqual(['real.key', 'other.key', 'member.key']);
+  });
+
+  it('still surfaces a real t() key missing from STRINGS', () => {
+    const missing = extractKeys("t('no.such.key')").filter((k) => !STRING_KEYS.has(k));
+    expect(missing).toEqual(['no.such.key']);
+  });
+});
 
 describe('admin.js STRINGS coverage', () => {
   it('every t(\'key\') call in admin.js exists in STRINGS', () => {

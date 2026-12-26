@@ -74,4 +74,9 @@ handler, guarded at the button with a backend that refuses duplicates, or an ide
   this triage.
 - `void-double-fire-refused-server-side.md` (59) — the create-vs-set rule.
 
-> last audited 11-10-26 by docs-auditor
+
+## Re-audit 2026-12-26
+
+WITHDRAWN as current claim: 24 production onSubmit sites now exist in ui/src vs 9 at record time, including unlisted forms. Class needs hand re-triage; do not read as closed. Dated body/pins above stay as written.
+
+> last audited 26-12-26 by docs-auditor

@@ -76,16 +76,22 @@ const mockSale = {
   lineCount: 2,
   // Always on the wire; see completedSale.test.ts for why the type is now required.
   discountPercent: 0,
+  discountLabel: null,
   tipMinor: 0,
   serviceChargeMinor: 0,
+  displayCode: null,
+  taxEstimateNote: null,
+  fakturPajak: null,
+  statutoryNumber: null,
+  refundedQtyByLine: {},
   status: 'completed',
   paymentMethod: 'CASH',
   tenderedMinor: 50000,
   userId: 'user-1',
   createdAt: '2026-07-05T10:00:00.000Z',
   lines: [
-    { id: 'line-1', sku: 'SKU-001', name: 'Indomie Goreng', qty: 2, unit_price: { minor_units: 3500, currency: 'IDR' }, total_minor: 7000, tax_amount: null, tax_rate_id: null },
-    { id: 'line-2', sku: 'SKU-002', name: 'Teh Botol', qty: 1, unit_price: { minor_units: 5000, currency: 'IDR' }, total_minor: 5000, tax_amount: null, tax_rate_id: null },
+    { id: 'line-1', sale_id: 'sale-abc123456789', sku: 'SKU-001', qty: 2, unit_price: { minor_units: 3500, currency: 'IDR' }, line_total: { minor_units: 7000, currency: 'IDR' }, line_position: 1, tax_amount: { minor_units: 0, currency: 'IDR' }, tax_rate_id: null, tax_breakdown_json: null, serial_number: null, course: null, modifiers_json: null },
+    { id: 'line-2', sale_id: 'sale-abc123456789', sku: 'SKU-002', qty: 1, unit_price: { minor_units: 5000, currency: 'IDR' }, line_total: { minor_units: 5000, currency: 'IDR' }, line_position: 2, tax_amount: { minor_units: 0, currency: 'IDR' }, tax_rate_id: null, tax_breakdown_json: null, serial_number: null, course: null, modifiers_json: null },
   ],
 };
 
@@ -188,12 +194,10 @@ describe('RefundModal', () => {
     expect(screen.getByText('Select Items to Refund')).toBeInTheDocument();
   });
 
-  it('shows sale line items with SKU and name', () => {
+  it('shows sale line items by SKU (the SaleLine wire carries no name)', () => {
     renderWithFluentSync(<RefundModal {...defaultProps} />, salesFtl, refundFtl);
     expect(screen.getByText('SKU-001')).toBeInTheDocument();
-    expect(screen.getByText('Indomie Goreng')).toBeInTheDocument();
     expect(screen.getByText('SKU-002')).toBeInTheDocument();
-    expect(screen.getByText('Teh Botol')).toBeInTheDocument();
   });
 
   it('renders refund details fields', () => {
@@ -268,13 +272,18 @@ describe('RefundModal', () => {
       lines: [
         {
           id: 'line-1',
+          sale_id: 'sale-abc',
           sku: 'SKU-001',
-          name: 'Indomie Goreng',
           qty: 5,
           unit_price: { minor_units: 3500, currency: 'IDR' },
-          total_minor: 17500,
-          tax_amount: null,
+          line_total: { minor_units: 17500, currency: 'IDR' },
+          line_position: 1,
+          tax_amount: { minor_units: 0, currency: 'IDR' },
           tax_rate_id: null,
+          tax_breakdown_json: null,
+          serial_number: null,
+          course: null,
+          modifiers_json: null,
         },
       ],
     } as unknown as typeof mockSale;
@@ -434,7 +443,7 @@ describe('RefundModal', () => {
     // which is MORE than the line was originally worth.
     const sale = {
       ...mockSale,
-      lines: [{ id: 'line-x', sku: 'SKU-X', name: 'Bulk', qty: 7, unit_price: { minor_units: 143, currency: 'IDR' }, total_minor: 999, tax_amount: null, tax_rate_id: null }],
+      lines: [{ id: 'line-x', sale_id: 'sale-abc123456789', sku: 'SKU-X', qty: 7, unit_price: { minor_units: 143, currency: 'IDR' }, line_total: { minor_units: 999, currency: 'IDR' }, line_position: 1, tax_amount: { minor_units: 0, currency: 'IDR' }, tax_rate_id: null, tax_breakdown_json: null, serial_number: null, course: null, modifiers_json: null }],
     };
     renderWithFluentSync(<RefundModal {...defaultProps} sale={sale} />, salesFtl, refundFtl);
     fillReason('defective goods');
@@ -453,7 +462,7 @@ describe('RefundModal', () => {
     // total and the submitted amount must both be 429.
     const sale = {
       ...mockSale,
-      lines: [{ id: 'line-y', sku: 'SKU-Y', name: 'Bulk', qty: 7, unit_price: { minor_units: 143, currency: 'IDR' }, total_minor: 1000, tax_amount: null, tax_rate_id: null }],
+      lines: [{ id: 'line-y', sale_id: 'sale-abc123456789', sku: 'SKU-Y', qty: 7, unit_price: { minor_units: 143, currency: 'IDR' }, line_total: { minor_units: 1000, currency: 'IDR' }, line_position: 1, tax_amount: { minor_units: 0, currency: 'IDR' }, tax_rate_id: null, tax_breakdown_json: null, serial_number: null, course: null, modifiers_json: null }],
     };
     renderWithFluentSync(<RefundModal {...defaultProps} sale={sale} />, salesFtl, refundFtl);
     fillReason('defective goods');

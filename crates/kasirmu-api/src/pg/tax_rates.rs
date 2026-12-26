@@ -50,7 +50,7 @@ impl TaxRateWrite {
         Self {
             scope: TaxRateScope::Global,
             window: TaxRateWindow::default(),
-            rounding_mode: String::new(),
+            rounding_mode: String::default(),
         }
     }
 }
@@ -85,14 +85,19 @@ async fn scope_target_exists(
     tenant_id: &str,
     scope: &TaxRateScope,
 ) -> Result<bool, PgError> {
-    let (table, column, target) = match scope {
+    let (table, target) = match scope {
         TaxRateScope::Global => return Ok(true),
-        TaxRateScope::LegalEntity(id) => ("legal_entities", "legal_entity_id", id.as_str()),
-        TaxRateScope::Location(id) => ("locations", "location_id", id.as_str()),
+        TaxRateScope::LegalEntity(id) => ("legal_entities", id.as_str()),
+        TaxRateScope::Location(id) => ("locations", id.as_str()),
     };
-    // Table and column come from the match arms, never from the request.
-    let sql =
-        format!("SELECT EXISTS(SELECT 1 FROM {table} WHERE {column} = $1 AND tenant_id = $2)");
+    // The table comes from the match arms, never from the request. The key
+    // column is `id` on BOTH tables: `legal_entity_id` / `location_id` are
+    // the tax_rates columns (and the request fields `unknown_scope_target`
+    // names), not columns of the target tables. Interpolating those names
+    // here made every scoped create/update fail with 42703 (undefined
+    // column) on Postgres while the SQLite twin, which probes `WHERE id`,
+    // worked -- the hub scoped-authoring door was shut entirely.
+    let sql = format!("SELECT EXISTS(SELECT 1 FROM {table} WHERE id = $1 AND tenant_id = $2)");
     let exists: bool = tx
         .query_one(&sql, &[&target, &tenant_id])
         .await
@@ -169,7 +174,7 @@ pub fn validate_tax_rate_write(
     // (migration 20260929). '' and None both mean "store preference
     // applies"; anything else is a clean 400, never a silent ''.
     let rounding = match rounding_mode {
-        None | Some("") => String::new(),
+        None | Some("") => String::default(),
         Some(m @ ("half_up" | "truncate")) => m.to_owned(),
         Some(other) => {
             return Err(PgError::Validation(format!(

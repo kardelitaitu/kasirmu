@@ -13,6 +13,7 @@ package main
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"log"
 	"net/http"
 	"time"
@@ -68,7 +69,9 @@ func buildCrlPayload(app core.App) (*CrlPayload, error) {
 		nil,
 	)
 	if err != nil {
-		log.Printf("crl: query license_keys error: %v", err)
+		// Fail closed: signing a list built from a failed query would
+		// silently un-revoke everyone until the next fetch.
+		return nil, fmt.Errorf("crl: query license_keys: %w", err)
 	}
 
 	entries := make([]CrlEntry, 0, len(keyRecords))
@@ -101,7 +104,9 @@ func buildCrlPayload(app core.App) (*CrlPayload, error) {
 		nil,
 	)
 	if err != nil {
-		log.Printf("crl: query tenants error: %v", err)
+		// Fail closed: signing a list built from a failed query would
+		// silently un-revoke everyone until the next fetch.
+		return nil, fmt.Errorf("crl: query tenants: %w", err)
 	}
 
 	revokedTenants := make([]string, 0, len(tenantRecords))
@@ -119,7 +124,9 @@ func buildCrlPayload(app core.App) (*CrlPayload, error) {
 		nil,
 	)
 	if err != nil {
-		log.Printf("crl: query tenant_machines error: %v", err)
+		// Fail closed: signing a list built from a failed query would
+		// silently un-revoke everyone until the next fetch.
+		return nil, fmt.Errorf("crl: query tenant_machines: %w", err)
 	}
 
 	revokedDevices := make([]string, 0, len(machineRecords))

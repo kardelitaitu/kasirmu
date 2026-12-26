@@ -1,71 +1,65 @@
 // ── Shift Management API ────────────────────────────────────────────
+//
+// Specta (2026-12-26): DTO types and command functions are generated
+// from Rust (ui/src/api/generated/tablet.ts — both shells register the
+// same eight shift commands with identical signatures). Generated
+// calls route through loggedInvoke. Do not hand-mirror these DTOs
+// here. The shift report now actually carries the core-computed
+// cogs/gross-profit/margin fields the hand interface always claimed
+// and the bridge DTO used to drop; `grossMarginPercent` generates as
+// `number | null` (float wire shape).
 
-import { loggedInvoke } from '@/utils/logged-invoke';
-
-// ── DTOs ────────────────────────────────────────────────────────────
+import { commands } from './generated/tablet';
+import type {
+  CashPayoutDto as GeneratedCashPayoutDto,
+  ShiftDto_Serialize,
+  ShiftExpectedCashDto as GeneratedShiftExpectedCashDto,
+  ShiftPaymentBreakdownDto as GeneratedShiftPaymentBreakdownDto,
+  ShiftReportDto_Serialize,
+  ShiftSalesByHourDto as GeneratedShiftSalesByHourDto,
+} from './generated/tablet';
 
 /** A cashier shift record with opening/closing balances and sales totals. */
-export interface ShiftDto {
-  id: string;
-  userId: string;
-  terminalId: string | null;
-  openedAt: string;
-  closedAt: string | null;
-  openingBalanceMinor: number;
-  closingBalanceMinor: number | null;
-  expectedCashMinor: number | null;
-  cashDifferenceMinor: number | null;
-  totalSalesMinor: number;
-  totalCashMinor: number;
-  totalCardMinor: number;
-  totalOtherMinor: number;
-  totalVoidsMinor: number;
-  totalRefundsMinor: number;
-  totalPayoutsMinor: number;
-  notes: string;
-  status: string;
-  createdAt: string;
-  updatedAt: string;
-}
-
-// ── Commands ────────────────────────────────────────────────────────
+export type ShiftDto = ShiftDto_Serialize;
+/** A cash payout (safe drop) recorded against a shift. */
+export type CashPayoutDto = GeneratedCashPayoutDto;
+/** Comprehensive report for a single shift. */
+export type ShiftReportDto = ShiftReportDto_Serialize;
+/** Payment method totals within a shift. */
+export type ShiftPaymentBreakdownDto = GeneratedShiftPaymentBreakdownDto;
+/** Hourly sales totals within a shift. */
+export type ShiftSalesByHourDto = GeneratedShiftSalesByHourDto;
+/** The drawer expectation a close would store, without closing anything. */
+export type ShiftExpectedCashDto = GeneratedShiftExpectedCashDto;
 
 /** Open a shift (scoped — ADR #7). */
-export const openShiftScoped = (sessionToken: string, openingBalanceMinor: number, terminalId?: string | null): Promise<ShiftDto> =>
-  loggedInvoke<ShiftDto>('open_shift_scoped', {
-    sessionToken,
-    args: { terminalId: terminalId ?? null, openingBalanceMinor },
-  });
+export const openShiftScoped = (
+  sessionToken: string,
+  openingBalanceMinor: number,
+  terminalId?: string | null,
+): Promise<ShiftDto> =>
+  commands.openShiftScoped(sessionToken, { terminalId: terminalId ?? null, openingBalanceMinor });
 
 /** Close a shift (scoped — ADR #7). */
-export const closeShiftScoped = (sessionToken: string, id: string, closingBalanceMinor: number, notes?: string | null): Promise<ShiftDto> =>
-  loggedInvoke<ShiftDto>('close_shift_scoped', {
-    sessionToken,
-    args: { id, closingBalanceMinor, notes: notes ?? null },
-  });
+export const closeShiftScoped = (
+  sessionToken: string,
+  id: string,
+  closingBalanceMinor: number,
+  notes?: string | null,
+): Promise<ShiftDto> =>
+  commands.closeShiftScoped(sessionToken, { id, closingBalanceMinor, notes: notes ?? null });
 
 /** Get the active shift for the session user (scoped — ADR #7). */
 export const getActiveShiftScoped = (sessionToken: string): Promise<ShiftDto | null> =>
-  loggedInvoke<ShiftDto | null>('get_active_shift_scoped', { sessionToken });
+  commands.getActiveShiftScoped(sessionToken);
 
 /** List all shifts for the store resolved from a session token. ADR #7. */
 export const listShiftsScoped = (sessionToken: string): Promise<ShiftDto[]> =>
-  loggedInvoke<ShiftDto[]>('list_shifts_scoped', { sessionToken });
+  commands.listShiftsScoped(sessionToken);
 
 /** Get a single shift in the store resolved from a session token. ADR #7. */
 export const getShiftScoped = (sessionToken: string, id: string): Promise<ShiftDto | null> =>
-  loggedInvoke<ShiftDto | null>('get_shift_scoped', { sessionToken, id });
-
-// ── Cash Payouts ──────────────────────────────────────────────────────
-
-/** A cash payout (safe drop) recorded against a shift. */
-export interface CashPayoutDto {
-  id: string;
-  shiftId: string;
-  amountMinor: number;
-  reason: string;
-  createdAt: string;
-}
+  commands.getShiftScoped(id, sessionToken);
 
 /** Record a cash payout (safe drop) against the session's open shift. ADR #7. */
 export const createCashPayoutScoped = (
@@ -74,70 +68,17 @@ export const createCashPayoutScoped = (
   amountMinor: number,
   reason: string,
 ): Promise<CashPayoutDto> =>
-  loggedInvoke<CashPayoutDto>('create_cash_payout_scoped', {
-    sessionToken,
-    args: { shiftId, amountMinor, reason },
-  });
-
-// ── Shift Report ─────────────────────────────────────────────────────
-
-/** Comprehensive report for a single shift. */
-export interface ShiftReportDto {
-  shift: ShiftDto;
-  paymentBreakdown: ShiftPaymentBreakdownDto[];
-  hourlyBreakdown: ShiftSalesByHourDto[];
-  cashPayouts: CashPayoutDto[];
-  saleCount: number;
-  voidCount: number;
-  refundCount: number;
-  /** Cost of goods sold in minor units (HPP × qty over completed lines). */
-  cogsMinor: number;
-  /** Gross profit in minor units: completed-sale revenue − COGS. */
-  grossProfitMinor: number;
-  /** Gross margin as a percentage of revenue. */
-  grossMarginPercent: number;
-}
-
-/** Payment method totals within a shift. */
-export interface ShiftPaymentBreakdownDto {
-  method: string;
-  count: number;
-  totalMinor: number;
-}
-
-/** Hourly sales totals within a shift. */
-export interface ShiftSalesByHourDto {
-  hour: number;
-  totalMinor: number;
-  saleCount: number;
-}
-
-// ── Drawer expectation ───────────────────────────────────────────────
+  commands.createCashPayoutScoped({ shiftId, amountMinor, reason }, sessionToken);
 
 /**
- * The five terms a close will use for `expected_cash_minor`, and the total they
- * produce — the same code path the close itself runs, so a screen can show the
- * figure that is about to be recorded without re-deriving it.
+ * The drawer expectation a close WOULD store, without closing anything.
+ * Refused once the shift is closed: its `expectedCashMinor` is final then.
  */
-export interface ShiftExpectedCashDto {
-  openingBalanceMinor: number;
-  totalCashMinor: number;
-  /** Cash collected against customer receivables (kasbon / piutang) this shift. */
-  receivableCashMinor: number;
-  /** Refunds of cash sales processed by this cashier — money that left the drawer. */
-  cashRefundsMinor: number;
-  totalPayoutsMinor: number;
-  expectedCashMinor: number;
-}
-
-/**
- * The drawer expectation a close WOULD store, without closing anything. ADR #7.
- *
- * Refused once the shift is closed: its `expectedCashMinor` is final at that point.
- */
-export const getShiftExpectedCashScoped = (sessionToken: string, id: string): Promise<ShiftExpectedCashDto> =>
-  loggedInvoke<ShiftExpectedCashDto>('get_shift_expected_cash_scoped', { sessionToken, args: { id } });
+export const getShiftExpectedCashScoped = (
+  sessionToken: string,
+  id: string,
+): Promise<ShiftExpectedCashDto> => commands.getShiftExpectedCashScoped(sessionToken, { id });
 
 /** Get a comprehensive report for the session's shift. ADR #7. */
 export const getShiftReportScoped = (sessionToken: string, shiftId: string): Promise<ShiftReportDto> =>
-  loggedInvoke<ShiftReportDto>('get_shift_report_scoped', { sessionToken, shiftId });
+  commands.getShiftReportScoped(shiftId, sessionToken);

@@ -15,7 +15,8 @@ import type { Region } from './region';
  * amount path).
  *
  * Outcome events: a tiny typed ring buffer in localStorage recording
- * pricing_view / bundle_toggle / checkout_click so the experiment has an
+ * pricing_view / bundle_toggle / checkout_click / download_click /
+ * notify_click / pricing_cta_click so the funnel has an
  * outcome record before any analytics vendor exists.
  *
  * Privacy contract — what IS recorded: event type, timestamp, the A/B
@@ -82,9 +83,13 @@ export function resolveAbAssignment(search: string): AbAssignment | null {
   return getStoredAbAssignment();
 }
 
+export type FunnelPlatform = 'macos' | 'windows' | 'linux' | 'android';
 export type PricingEvent =
   | { type: 'pricing_view'; variant: AbAssignment | null; region: Region; locale: string; ts: number }
   | { type: 'bundle_toggle'; bundle: string; selected: boolean; variant: AbAssignment | null; ts: number }
+  | { type: 'download_click'; platform: FunnelPlatform; locale: string; variant: null; ts: number }
+  | { type: 'notify_click'; platform: FunnelPlatform; locale: string; variant: null; ts: number }
+  | { type: 'pricing_cta_click'; tier: string; destination: 'download' | 'contact'; variant: AbAssignment | null; ts: number }
   | {
       type: 'checkout_click';
       tier: string;
@@ -96,10 +101,7 @@ export type PricingEvent =
     };
 
 /** Event as callers supply it; the timestamp is stamped here. */
-export type PricingEventInput =
-  | Omit<Extract<PricingEvent, { type: 'pricing_view' }>, 'ts'>
-  | Omit<Extract<PricingEvent, { type: 'bundle_toggle' }>, 'ts'>
-  | Omit<Extract<PricingEvent, { type: 'checkout_click' }>, 'ts'>;
+export type PricingEventInput = PricingEvent extends infer E ? (E extends PricingEvent ? Omit<E, 'ts'> : never) : never;
 
 function isVariantField(value: unknown): value is AbAssignment | null {
   return value === null || isAbAssignment(value);
@@ -115,6 +117,12 @@ function isPricingEvent(value: unknown): value is PricingEvent {
       return (e.region === 'global' || e.region === 'id') && typeof e.locale === 'string';
     case 'bundle_toggle':
       return typeof e.bundle === 'string' && typeof e.selected === 'boolean';
+    case 'download_click':
+    case 'notify_click':
+      return e.variant === null && typeof e.locale === 'string' &&
+        (e.platform === 'macos' || e.platform === 'windows' || e.platform === 'linux' || e.platform === 'android');
+    case 'pricing_cta_click':
+      return typeof e.tier === 'string' && (e.destination === 'download' || e.destination === 'contact');
     case 'checkout_click':
       return (
         typeof e.tier === 'string' &&
@@ -195,6 +203,9 @@ export interface PricingVariantSummary {
 
 export interface PricingEventSummary {
   totalEvents: number;
+  downloadClicks: number;
+  notifyClicks: number;
+  pricingCtaClicks: number;
   firstTs: number | null;
   lastTs: number | null;
   /** Always all three buckets, in pro_price/control/unassigned order. */
@@ -222,6 +233,7 @@ export function summarizePricingEvents(events: readonly PricingEvent[]): Pricing
     control: emptyVariantSummary('control'),
     unassigned: emptyVariantSummary('unassigned'),
   };
+  let downloadClicks = 0, notifyClicks = 0, pricingCtaClicks = 0;
   let firstTs: number | null = null;
   let lastTs: number | null = null;
   for (const event of events) {
@@ -237,6 +249,9 @@ export function summarizePricingEvents(events: readonly PricingEvent[]): Pricing
         if (event.selected) bucket.bundleSelected += 1;
         else bucket.bundleDeselected += 1;
         break;
+      case 'download_click': downloadClicks += 1; break;
+      case 'notify_click': notifyClicks += 1; break;
+      case 'pricing_cta_click': pricingCtaClicks += 1; break;
       case 'checkout_click':
         bucket.checkoutClicks += 1;
         bucket.clicksByPeriod[event.period] += 1;
@@ -248,7 +263,7 @@ export function summarizePricingEvents(events: readonly PricingEvent[]): Pricing
   for (const bucket of byVariant) {
     bucket.clickThroughRate = bucket.views > 0 ? bucket.checkoutClicks / bucket.views : null;
   }
-  return { totalEvents: events.length, firstTs, lastTs, byVariant, caveats: PRICING_READOUT_CAVEATS };
+  return { totalEvents: events.length, downloadClicks, notifyClicks, pricingCtaClicks, firstTs, lastTs, byVariant, caveats: PRICING_READOUT_CAVEATS };
 }
 
 function csvCell(value: string | number | boolean | null | undefined): string {
@@ -263,7 +278,7 @@ function csvRow(cells: readonly (string | number | boolean | null | undefined)[]
 
 /** Raw event export: exactly the recorded fields, nothing widened. */
 export function pricingEventsToCsv(events: readonly PricingEvent[]): string {
-  const rows = [csvRow(['type', 'ts', 'variant', 'region', 'locale', 'tier', 'provider', 'period', 'bundle', 'selected'])];
+  const rows = [csvRow(['type', 'ts', 'variant', 'region', 'locale', 'tier', 'provider', 'period', 'bundle', 'selected', 'platform', 'destination'])];
   for (const event of events) {
     rows.push(
       csvRow([
@@ -271,12 +286,14 @@ export function pricingEventsToCsv(events: readonly PricingEvent[]): string {
         event.ts,
         event.variant,
         event.type === 'pricing_view' ? event.region : null,
-        event.type === 'pricing_view' ? event.locale : null,
-        event.type === 'checkout_click' ? event.tier : null,
+        event.type === 'pricing_view' || event.type === 'download_click' || event.type === 'notify_click' ? event.locale : null,
+        event.type === 'checkout_click' || event.type === 'pricing_cta_click' ? event.tier : null,
         event.type === 'checkout_click' ? event.provider : null,
         event.type === 'checkout_click' ? event.period : null,
         event.type === 'bundle_toggle' ? event.bundle : event.type === 'checkout_click' ? (event.bundle ?? null) : null,
         event.type === 'bundle_toggle' ? event.selected : null,
+        event.type === 'download_click' || event.type === 'notify_click' ? event.platform : null,
+        event.type === 'pricing_cta_click' ? event.destination : null,
       ]),
     );
   }

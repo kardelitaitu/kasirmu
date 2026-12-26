@@ -120,10 +120,24 @@ static PINNED_DESKTOP: &[(&str, usize, &[&str])] = &[
     // observable at runtime — removing it still denies a session without the
     // permission, via the bridge. THIS ROW is what makes the wrapper gate
     // load-bearing: drop it and the count falls to 9 and this pin goes red.
+    //
+    // Keys gain STAFF_MANAGE_ROLES, count stays 10 (re-measured 2026-12-26:
+    // 3 shell calls in commands/data.rs + 7 bridge calls, data.rs 6 and
+    // data/restore.rs 1). The import role-escalation check
+    // (IMPORT-ROLE-ESCALATION-01) reads the importer's authority through
+    // `store.require_permission(importer_user_id, permissions::STAFF_MANAGE_ROLES)`
+    // in kasirmu-bridge/src/data.rs -- a real permission check the census
+    // key collector sees, in a call form (bare user id, `.is_ok()`) its
+    // gate counter deliberately does not count.
     (
         "data",
         10,
-        &["DATA_EXPORT", "SETTINGS_EDIT", "SETTINGS_READ"],
+        &[
+            "DATA_EXPORT",
+            "SETTINGS_EDIT",
+            "SETTINGS_READ",
+            "STAFF_MANAGE_ROLES",
+        ],
     ),
     // 2026-09-29: the multi-terminal CRUD commands landed in
     // crates/kasirmu-bridge/src/edc.rs (8d3222d37) and the e-faktur stamping
@@ -170,7 +184,13 @@ static PINNED_DESKTOP: &[(&str, usize, &[&str])] = &[
         8,
         &["GIFTCARDS_ISSUE", "GIFTCARDS_MANAGE", "GIFTCARDS_REDEEM"],
     ),
-    ("hardware", 2, &["PAYMENTS_CASH", "RECEIVABLES_VIEW"]),
+    // 2 -> 3, re-measured 2026-12-26: bridge hardware.rs carries three
+    // require_session_permission calls -- the cash-drawer pulse check inside
+    // print_sales_receipt_scoped (PAYMENTS_CASH, `.is_ok()` so printing is
+    // not blocked), open_cash_drawer_scoped (PAYMENTS_CASH), and
+    // print_kasbon_settlement_slip_scoped (RECEIVABLES_VIEW). Key set
+    // unchanged; the desktop shell shim gates nothing.
+    ("hardware", 3, &["PAYMENTS_CASH", "RECEIVABLES_VIEW"]),
     ("health", 0, &[]),
     // 2026-09-29: re-measured alongside the edc row. history.rs carries 7 gate
     // calls now (:73,:187,:262,:281,:303,:324,:382) — the two SALES_PROCESS
@@ -261,8 +281,13 @@ static PINNED_DESKTOP: &[(&str, usize, &[&str])] = &[
         // the shared `validate_plugin_order` plus the two preview plugin gates —
         // and the row was never moved. The three constants were already pinned,
         // so only the count changes.
+        //
+        // 21 -> 23, re-measured 2026-12-26 from source: bridge pos/ carries
+        // 23 require_session_permission calls (preview.rs 3, cart.rs 9,
+        // hold_orders.rs 5, checkout.rs 6); bridge pos.rs and the shell shim
+        // gate nothing. Key set unchanged.
         "pos",
-        21,
+        23,
         &["SALES_DISCOUNT", "SALES_OVERRIDE_PRICE", "SALES_PROCESS"],
     ),
     (
@@ -320,10 +345,9 @@ static PINNED_DESKTOP: &[(&str, usize, &[&str])] = &[
     // 4 -> 5 in d635b58f0 "feat(regional): register get_active_market_profile_scoped
     // Tauri command" -- the command the subject names, gated on the existing pair.
     ("regional", 5, &["SETTINGS_EDIT", "SETTINGS_READ"]),
-    // The measured debt ledger is a .rs under src/commands, so the census walks it. It
-    // names no gate and no permission (6c574ee07 landed it): that is a row to record,
-    // not a file to skip - adding the stem to `skip` would stop ever looking at it.
-    ("registration_gate_debt.generated", 0, &[]),
+    // No `registration_gate_debt.generated` row: 45f7e498c moved the ledger
+    // to src/commands/tests/registration_gate_debt.generated.rs, so the
+    // census now walks it under the `tests` stem -- see that row below.
     ("reports", 1, &["REPORTS_EXPORT", "REPORTS_VIEW"]),
     ("scale", 0, &[]),
     ("security", 2, &["SECURITY_MANAGE"]),
@@ -332,7 +356,12 @@ static PINNED_DESKTOP: &[(&str, usize, &[&str])] = &[
         15,
         &["SALES_VIEW", "SETTINGS_EDIT", "SETTINGS_READ"],
     ),
-    ("setup", 1, &["STAFF_MANAGE_ROLES"]),
+    // 1 -> 2, re-measured 2026-12-26: bridge setup.rs gates twice on
+    // STAFF_MANAGE_ROLES -- provision_device (require_permission_for_user,
+    // on a populated non-replay install) and seed_default_roles_scoped
+    // (require_session_permission). Key set unchanged; the shell shim
+    // gates nothing.
+    ("setup", 2, &["STAFF_MANAGE_ROLES"]),
     // 6 -> 7: `get_shift_expected_cash_scoped` (SHIFT-EXPECTED-CASH-MISSING-TERMS-01)
     // — the close screen's drawer expectation, gated on SHIFTS_CLOSE, which was
     // already a key on this row. The count moved; the key set did not.
@@ -421,6 +450,15 @@ static PINNED_DESKTOP: &[(&str, usize, &[&str])] = &[
             "TERMINALS_REGISTER",
         ],
     ),
+    // The registration-gate debt ledger is the only file in
+    // src/commands/tests/ (moved there in 45f7e498c), and the census
+    // aggregates a subdirectory under its directory name, so this stem is
+    // the ledger. It names no gate and no permission -- its one
+    // `permissions::` mention is doc prose the census skips -- so the
+    // measured row is (0, &[]): recorded, not skipped, because adding
+    // `tests` to `skip` would stop ever looking at it. The tablet census
+    // keeps its own top-level `registration_gate_debt.generated` row.
+    ("tests", 0, &[]),
     ("topology", 6, &["AUDIT_VIEW", "TOPOLOGY_WRITE"]),
     ("void", 1, &["SALES_VOID"]),
     (
@@ -436,7 +474,14 @@ static PINNED_DESKTOP: &[(&str, usize, &[&str])] = &[
 static PINNED_TABLET: &[(&str, usize, &[&str])] = &[
     ("analytics", 0, &[]),
     ("audit", 0, &[]),
-    ("auth", 1, &["OPERATOR_IMPERSONATE"]),
+    // auth/pos/settings/staff/sync below re-measured 2026-12-26 at
+    // (0, &[]): the tablet modules are generated shims delegating verbatim
+    // to kasirmu-bridge (specta migration), so this census's ONE root sees
+    // no gate calls. The gates still run and are pinned under
+    // PINNED_DESKTOP, whose second root is crates/kasirmu-bridge/src
+    // (auth 1 OPERATOR_IMPERSONATE, pos 23, settings 15, staff 16,
+    // sync 11) — the same arrangement as currencies/fiscal below.
+    ("auth", 0, &[]),
     ("avatars", 0, &[]),
     ("branding", 0, &[]),
     // ADR #36/#37/#38 opener browser plugin: no permission-gated commands.
@@ -527,14 +572,9 @@ static PINNED_TABLET: &[(&str, usize, &[&str])] = &[
     // 22 -> 20 in 636935f4f "refactor(pos): retire uncalled
     // get_active_cart_scoped and list_active_carts_scoped" -- two gated commands
     // with no callers retired together.
-    (
-        // 20 -> 21 on 2026-12-24: `add_line_scoped` grew the catalog-price
-        // override gate (MOBILE-ADD-LINE-SKIPS-PRICE-OVERRIDE-01); the constant
-        // was already in this list, so only the count moves.
-        "pos",
-        21,
-        &["SALES_DISCOUNT", "SALES_OVERRIDE_PRICE", "SALES_PROCESS"],
-    ),
+    // 21 -> 0: tablet fork deleted, generated shim over the bridge
+    // (see the auth row above); the 23 gates are the desktop pin's.
+    ("pos", 0, &[]),
     (
         "product_variants",
         2,
@@ -567,23 +607,21 @@ static PINNED_TABLET: &[(&str, usize, &[&str])] = &[
     ("refunds", 3, &["SALES_PROCESS", "SALES_REFUND"]),
     // 2 -> 3 by the same d635b58f0 as the desktop row.
     ("regional", 3, &["SETTINGS_EDIT", "SETTINGS_READ"]),
-    // Same as the desktop leg: the tablet ledger landed in 3c793f8e3 and the census
-    // walks every non-skipped .rs in the commands dir. Pinned at its measured
+    // The tablet ledger landed in 3c793f8e3 and still sits at the top of
+    // src/commands (the desktop copy moved under tests/ -- see the desktop
+    // `tests` row), and the census walks every non-skipped .rs in the
+    // commands dir. Pinned at its measured
     // (0 calls, no keys) rather than skipped out of existence.
     ("registration_gate_debt.generated", 0, &[]),
     ("reports", 0, &[]),
     ("scale", 0, &[]),
-    (
-        "settings",
-        15,
-        &["SALES_VIEW", "SETTINGS_EDIT", "SETTINGS_READ"],
-    ),
+    // 15 -> 0: generated shim over the bridge (see the auth row above).
+    ("settings", 0, &[]),
     ("setup", 0, &[]),
     ("shifts", 0, &[]),
-    // STAFF_READ_IDENTITY joined this row at 22-09-26: the tablet's shim measures it
-    // without the count moving, because the census counts CALLS and the key set is
-    // collected per call. Pinned at the measured pair rather than trimmed.
-    ("staff", 1, &["STAFF_READ_IDENTITY", "STAFF_UPDATE"]),
+    // 1 -> 0: generated shim over the bridge (see the auth row above);
+    // STAFF_READ_IDENTITY/STAFF_UPDATE are measured on the desktop pin.
+    ("staff", 0, &[]),
     ("stock_transfers", 0, &[]),
     (
         "subscription",
@@ -601,9 +639,8 @@ static PINNED_TABLET: &[(&str, usize, &[&str])] = &[
             "TOPOLOGY_WRITE",
         ],
     ),
-    // 9 -> 8 by the same b15cf5fd7 as the desktop row: the tablet parity module
-    // carried the same gated duplicate.
-    ("sync", 8, &["SYNC_MANAGE"]),
+    // 8 -> 0: generated shim over the bridge (see the auth row above).
+    ("sync", 0, &[]),
     (
         // 6 -> 8: `5406870f7` registered the tablet's cross-terminal tab lease
         // doors, which carry a TABLES_EDIT gate each, and the pin was left at 6
@@ -623,7 +660,10 @@ static PINNED_TABLET: &[(&str, usize, &[&str])] = &[
     // (:96,:346,:372,:446 SETTINGS_READ and :141,:230,:314,:412 SETTINGS_EDIT);
     // the count was pinned at 1, which matched neither the reads nor the writes.
     ("tax", 8, &["SETTINGS_EDIT", "SETTINGS_READ"]),
-    ("testing", 0, &[]),
+    // No `testing` row: testing.rs was renamed to testing_tests.rs
+    // (cfg(test)-only vocabulary for the tablet fixtures), and the census
+    // skips every `*_tests` stem — a pin row for it would name a module
+    // that is no longer on disk.
     // 3 gate calls with settings keys, absent from the pin. A REAL unpinned gate:
     // unlike the zero-call rows above, this module enforces permissions no pin row
     // reviews.
@@ -646,7 +686,7 @@ static PINNED_TABLET: &[(&str, usize, &[&str])] = &[
 /// appears (some modules interleave production commands after their tests).
 fn strip_test_blocks(src: &str) -> String {
     const MARKER: &str = "#[cfg(test)]";
-    let mut out = String::new();
+    let mut out = String::default();
     let mut rest = src;
     while let Some(idx) = rest.find(MARKER) {
         out.push_str(&rest[..idx]);
@@ -954,7 +994,7 @@ fn diff_rows(
         }
     }
     for stem in actual.keys() {
-        if !pinned.iter().any(|(s, _, _)| s == stem) {
+        if !pinned.iter().any(|(s, ..)| s == stem) {
             let (calls, keys) = &actual[stem];
             // TWO DIFFERENT FACTS, and the earlier single wording was false for one
             // of them. A module with gate calls is real debt: it enforces
@@ -1169,7 +1209,7 @@ fn permission_value(name: &str) -> &'static str {
 /// including the `*` owner, silently breaking the command.
 #[test]
 fn all_gated_permission_keys_are_registered() {
-    for (_, _, keys) in PINNED_DESKTOP.iter().chain(PINNED_TABLET) {
+    for (.., keys) in PINNED_DESKTOP.iter().chain(PINNED_TABLET) {
         for key in *keys {
             let value = permission_value(key);
             assert!(
@@ -1747,7 +1787,7 @@ fn expected_permission_value(name: &str) -> String {
 #[test]
 fn permission_value_resolves_each_key_to_its_own_constant() {
     let mut checked = 0usize;
-    for (_, _, keys) in PINNED_DESKTOP.iter().chain(PINNED_TABLET) {
+    for (.., keys) in PINNED_DESKTOP.iter().chain(PINNED_TABLET) {
         for key in *keys {
             let got = permission_value(key);
             let want = expected_permission_value(key);

@@ -42,12 +42,40 @@ succeeds, `"degraded"` otherwise:
 polling `/health` (see §5). The field that tells you which backend the server is on
 (`sqlite` during the cutover window, `postgres` after) is **`db`** — *not* `db_kind`,
 which this page named until 2026-10-11 and which no response carries. The struct
-field is `db` (`apps/cloud-server/src/main.rs:621`, the `uptime_seconds` sibling); the two are easy to conflate
-because the *local variable* that feeds it is called `db_kind` (`:693`), and the
+field is `db` (`apps/cloud-server/src/main.rs:647`, the `uptime_seconds` sibling); the two are easy to conflate
+because the *local variable* that feeds it is called `db_kind` (`:807`), and the
 variable name is not the wire name. `rls_posture` and `db_connected` ride in the
 same response and are the fields to read for isolation and reachability.
 
-### `GET /metrics` (Prometheus text)
+`master_key_posture` is the boot-resolved state of `KASIRMU_MASTER_KEY` (legacy
+alias `OZ_MASTER_KEY`): `"valid"`, `"absent"`, or `"malformed"`. A malformed key
+refuses the boot and clears `posture_ok` (ADR-83) — the distinction
+`portable_derivation_uses_master_key` cannot make, since it is false for both.
+
+### `GET /metrics` (Prometheus text, admin-key gated)
+
+Since the M4 hardening (`eabf2e6e3`) an open scrape is no longer possible: the
+request must send the server's admin key as `X-Admin-Key`, and an unauthenticated
+request gets `401` with an empty body — missing and wrong credentials are
+deliberately indistinguishable. With no admin key configured the endpoint fails
+closed; the `OZ_ALLOW_OPEN_MINT` dev waiver does **not** publish it. The metrics
+are host-wide and carry no tenant label.
+
+The credential belongs in the **external Prometheus scrape configuration**, not
+in this repository: `apps/unified/Caddyfile`'s `handle /metrics` only
+reverse-proxies to `localhost:3099` and adds no auth of its own. Whatever
+scrapes the deployment must attach the header there:
+
+```yaml
+# Prometheus 3.x — the scrape config is not tracked in this repo.
+scrape_configs:
+  - job_name: kasirmu-cloud
+    metrics_path: /metrics
+    static_configs: [{ targets: ["https://<deployment-host>"] }]
+    http_headers:
+      X-Admin-Key:
+        values: ["<OZ_ADMIN_KEY>"]
+```
 
 All counters below are rendered here. `GET /api/sync/status` (JWT-authed) is
 the per-tenant view: health, version, the tenant's pending queue depth, and
@@ -267,16 +295,34 @@ ownership before exec'ing supervisord. The container healthcheck
 
 ### 6.2 Startup secrets (fail closed)
 
-In production, `OZ_PRODUCTION=1` must be set. It makes the server **refuse to
-start** if `OZ_API_SECRET` or `OZ_ADMIN_KEY` is unset (no dev-secret
-fallback, no open token mint) and implies `OZ_DB_REQUIRE_TLS=1` (startup
-fails if `DATABASE_URL` lacks `sslmode=require`). Keep all three in the
-Northflank secret store, never in the image.
+The posture is mandatory in **every** environment (ADR-83), not only under
+`OZ_PRODUCTION=1`: the server **refuses to start** when
 
-The `ops/docker/docker-compose.yml` full-stack path enforces this even earlier: both
-`OZ_API_SECRET` and `OZ_ADMIN_KEY` use the `:?` required interpolation, so
-`docker compose up` fails at parse time when either is unset — regardless of
-`OZ_PRODUCTION` (DOCKER-04). Generate both with `openssl rand -hex 32`.
+- `OZ_ADMIN_KEY` is unset — otherwise `POST /api/v1/tokens` mints for any
+  caller, and admin settings, plan changes and the outbound webhook registry
+  are open; or
+- the live PostgreSQL tenant-isolation posture does not read `enforced` — see
+  §6.3 and `docs/operations/rls-cutover.md` §5.
+
+Those two gates are the guarantees. `OZ_PRODUCTION=1` still means what it
+always meant *in addition*: `OZ_API_SECRET` and `OZ_ADMIN_KEY` must both be
+set, and it implies `OZ_DB_REQUIRE_TLS=1` (startup fails if `DATABASE_URL`
+lacks `sslmode=require`). Keep all of it in the Northflank secret store, never
+in the image.
+
+The only escapes are loud and named: `OZ_ALLOW_OPEN_MINT=1` accepts an open
+token mint, `OZ_ALLOW_RLS_UNENFORCED=1` accepts tenant isolation that is not
+proven (`OZ_ALLOW_INERT_RLS=1` is its legacy alias). Each waiver is echoed at
+ERROR on every boot and reported on `/health` — `"posture_ok":false` plus
+`"open_mint_waived"` / `"rls_unenforced_waived"` — so a relaxed deployment can
+be spotted after the fact. They exist for local development and the RLS cutover
+window; `0`/`false`/empty do **not** waive.
+
+The `ops/docker/docker-compose.yml` full-stack path enforces the admin-key half
+even earlier: both `OZ_API_SECRET` and `OZ_ADMIN_KEY` use the `:?` required
+interpolation, so `docker compose up` fails at parse time when either is unset
+— regardless of `OZ_PRODUCTION` (DOCKER-04). Generate both with
+`openssl rand -hex 32`.
 
 The license server has its own fail-fast boot gates (Midtrans server key + price
 tiers unconditional; Paddle webhook secret + price tiers only when Paddle is
@@ -449,12 +495,14 @@ longer exists — migrating that data requires a PocketBase backup → restore
 |----------|----------------|-------|
 | `OZ_LICENSE_PRIVATE_KEY` | RSA PEM | required — Go license server exits without it (`OZ_LICENSE_KEY` is the legacy alias) |
 | `OZ_API_SECRET` | `openssl rand -hex 32` | required when `OZ_PRODUCTION=1` |
-| `OZ_ADMIN_KEY` | `openssl rand -hex 32` | required — `ops/docker/docker-compose.yml` fails at parse time when unset; with `OZ_PRODUCTION=1` the server also refuses to start; gates token mint |
+| `OZ_ADMIN_KEY` | `openssl rand -hex 32` | **required in every environment** (ADR-83) — the server refuses to start without it, `OZ_PRODUCTION` or not; `ops/docker/docker-compose.yml` also fails at parse time when unset. Gates token mint, admin settings, plan changes, the webhook registry |
 | `OZ_ADMIN_EMAIL` | the admin tenant's email | web-dashboard admin identity — the gate compares this to the signed-in tenant's email, and falls back to a compiled-in inbox when unset. **Set it before the admin-identity repair ships — see directly below the table** |
-| `OZ_PRODUCTION` | `1` | fail-closed boot: refuses to start if either secret is unset; implies `OZ_DB_REQUIRE_TLS=1` |
+| `OZ_PRODUCTION` | `1` | environment shaping only: additional requirement that both secrets are set, implies `OZ_DB_REQUIRE_TLS=1`, JSON logs. The posture gates of §6.2 hold with or without it (ADR-83) |
+| `OZ_ALLOW_OPEN_MINT` | unset | `1`/`true`/`on` waives the mandatory `OZ_ADMIN_KEY` — open token mint. Local development only; logged at ERROR every boot, `/health` reports `posture_ok:false` |
+| `OZ_ALLOW_RLS_UNENFORCED` | unset | `1`/`true`/`on` waives the mandatory RLS posture (`OZ_ALLOW_INERT_RLS` is the legacy alias). Cutover window / local development only; logged at ERROR, reported on `/health` |
 | `OZ_ENFORCE_PLANS` | `1` | reject free-plan sync (403 plan_required) |
 | `OZ_CORS_ORIGINS` | optional | extra origins beyond the default allowlist |
-| `OZ_DB_POOL_SIZE` | `8` | Postgres pool size (ignored for SQLite). The code default is **8** — `env_usize_via(&lookup, "OZ_DB_POOL_SIZE", 8)` at `apps/cloud-server/src/config.rs:242`. This row said `20` until 2026-10-11; 20 was documented in six places against a code default of 8. |
+| `OZ_DB_POOL_SIZE` | `8` | Postgres pool size (ignored for SQLite). The code default is **8** — `env_usize_via(&lookup, "OZ_DB_POOL_SIZE", 8)` at `apps/cloud-server/src/config.rs:478`. This row said `20` until 2026-10-11; 20 was documented in six places against a code default of 8. |
 | `DATABASE_URL` | `postgres://user:pass@host:5432/db?sslmode=require` | optional — switch from SQLite to the managed PostgreSQL addon (free on Northflank). Requires `sslmode=require` (fail-fast at boot). See `docs/records/audits/2026-08/2026-08-15-unify-auth-and-sync.md` §Phase 3.5 for the full cutover. The image defaults to `/data/kasir.db` (SQLite); this variable overrides the connection string. |
 | `OZ_LOG_FORMAT` | `json` or unset | log output format (plain unless `json`) |
 | `OZ_APPLY_SCHEMA` | `0` post-cutover | default applies full DDL at startup; set `0` once the schema exists and the app runs as the restricted `oz_app` role (§6.3) |
@@ -469,17 +517,22 @@ longer exists — migrating that data requires a PocketBase backup → restore
 | `PADDLE_WEBHOOK_MAX_AGE` | `5m` | webhook timestamp replay window |
 | `OZ_SMTP_HOST` / `OZ_SMTP_PORT` / `OZ_SMTP_USER` / `OZ_SMTP_PASSWORD` / `OZ_SMTP_FROM` | Brevo relay creds | OTP + license-key receipt emails. Port 465 = implicit TLS, anything else = STARTTLS. `OZ_SMTP_FROM` required at boot once `OZ_SMTP_HOST` is set (sender must be verified with the relay) |
 | `OZ_WEB_ALLOWED_ORIGINS` | optional | unset = defaults already include the deployed site + localhost |
-| `OZ_WEB_SESSION_TTL` | `24h` | web session lifetime (Go duration) |
+| `OZ_WEB_SESSION_TTL` | `24h` | web session lifetime (Go duration); must be positive and within the 30-day absolute cap — invalid values fail boot in production, and sliding refresh never extends a session past 30 days from issuance |
+| `STRIPE_PRO_PRICE_IDS` | unset = fail-closed | comma-separated Stripe `price_...` ids that entitle cloud sync Pro; empty/unset grants nothing on subscription events (downgrades still apply), and `checkout.session.completed` alone never grants |
 | `OZ_DISCORD_WEBHOOK` | optional | support-contact target for `/api/v1/web/contact`; unset → 503 + mailto fallback |
 | `OZ_HEALTH_SMTP_MAX_FAILS` | `3` | container healthcheck (unified image): fail after N consecutive `smtp.verified:false` probes |
 | `OZ_HEALTH_PADDLE_MAX_FAILS` | `3` | container healthcheck (unified image): fail after N consecutive `paddle.secret_configured:false` probes; skipped entirely when `paddle.enabled:false` (declared disabled mode) |
 
-> ⚠️ **Do not set `OZ_PRODUCTION=1` unless both `OZ_API_SECRET` and
-> `OZ_ADMIN_KEY` are set** — startup fails fast by design (no dev-secret
-> fallback, no open token mint). Without `OZ_PRODUCTION`, the service runs
-> in dev mode: `/api/v1/tokens` mints freely. Compose deployments never reach
-> that dev mode — the compose file itself fails at parse time unless both
-> secrets are set (§6.2).
+> ⚠️ **`OZ_ADMIN_KEY` is required whether or not `OZ_PRODUCTION=1` is set**
+> (ADR-83). Startup fails fast without it — there is no dev default for an
+> open token mint any more. `OZ_PRODUCTION=1` additionally requires
+> `OZ_API_SECRET`. The only way to run without the key is to say
+> `OZ_ALLOW_OPEN_MINT=1` out loud, which logs an ERROR banner on every boot
+> and reports `"posture_ok":false` on `/health`; never set it on Northflank.
+> Compose deployments fail even earlier — the compose file refuses to parse
+> unless both secrets are set (§6.2). Verify the live posture after any deploy
+> with `curl -s <service>/api/v1/health | jq '.posture_ok, .open_mint_waived,
+> .rls_unenforced_waived'`.
 
 ### Precondition: `OZ_ADMIN_EMAIL` before the admin-identity repair ships
 
@@ -490,7 +543,23 @@ Web admin access is an email match against this variable (`admin_dashboard.go:87
 3. Confirm `OZ_ADMIN_KEY` is present — it is break-glass for the **API only** (`admin_dashboard.go:65`, `addon_admin.go:263` authenticate by key), and `website/public/admin/login.js` is session-only, so key-only recovery does not restore the dashboard.
 4. Treat `OZ_ADMIN_EMAIL` as write-once: it must never change after first boot, because a mid-session env change silently re-scopes who is admin.
 
-Sessions are in-memory (`web_otp.go:13-19`), so a restart drops admin sessions: a session-path lockout self-heals on restart, and equally a revoked admin session cannot be killed without one. A restart is not a way to remove an attacker who has the mailbox — they just request another OTP.
+Sessions are in-memory and per-process (`web_otp.go:13-19`), so a restart drops admin sessions: a session-path lockout self-heals on restart, and equally a revoked admin session cannot be killed without one. A restart is not a way to remove an attacker who has the mailbox — they just request another OTP. Credential rotation does revoke: set-password drops every other web session for the tenant (keeping the rotating one) and reset-password drops all prior sessions before issuing the fresh one (`c77266a4d`); sliding refresh is capped at 30 days from issuance and exchange successors inherit the original deadline (`22ea742f0`), with the 30-second exchange code itself the remaining bearer residual. Password login refuses while `email_verified=false` and first inbox proof clears any pre-verification hash (`89f2ec4bd`), so a planted pre-hijack password never works.
+
+> **PocketBase generic API is superuser-only (2026-12-26, `c2b0d20a9`).**
+> A boot sweep normalizes every non-system collection to nil API rules
+> and deletes the default `users` auth collection when empty (kept,
+> locked, with a warning when it holds records). The old
+> `@request.auth.id != ""` rules admitted any authenticated PocketBase
+> identity, not just admins. Operator consequence: generic
+> `/api/collections/...` access needs superuser credentials; the Go
+> handlers are unaffected. **The admin surface is also not
+> publicly routable (2026-12-26, `ab3fddd26`):** `/_`, `/_/*` and the twelve
+> `/api/{collections,backups,settings,logs,files,realtime,batch,sql,crons,admins}*`
+> prefixes answer 404 before the `/api/*` default, so `curl "$BASE/_/"` returning
+> 404 is CORRECT, not a regression. Reach the admin UI by exec'ing into the
+> container (`http://127.0.0.1:8080/_/` on the container's own loopback, which
+> is the only published bind) or by SSH-tunnelling that port — never by
+> re-opening a public path.
 
 > **Scaling beyond the free tier:** the unified image defaults to SQLite
 > (sync `/data/kasir.db` + PocketBase `/data/pb_data/`), which is fine for
@@ -532,7 +601,7 @@ current, not the 2026-09-20 `predated ADR #54` reading this section used to carr
 **Two probe paths that produce 404 by design — do not read them as a stale deploy.**
 `/api/v1/desktop/link/` and `/api/v1/desktop/link/start` **do not exist in the source**; the
 registered paths are `google/start`, `google/callback`, `consume`, `email/request` and
-`email/consume` (`apps/license-server/main.go:338-343`, beside the `handleStatus` registration at `:343`). A 404 there is correct behaviour. On a
+`email/consume` (`apps/license-server/main.go:410-415`). A 404 there is correct behaviour. On a
 tablet the sign-in path is the emailed code and the link response is what carries the sync
 credential, so a genuine gap in *that* surface presents as "the app cannot reach auth or sync",
 and the client gets blamed — which is why the check to trust is the script's route list, not a
@@ -555,7 +624,7 @@ curl -s "$BASE/health"                                  # sync pill → 200 ok
 curl -s "$BASE/api/health"                              # auth pill → 200
 curl -s -X POST "$BASE/api/v1/license/activate" \
   -H 'Content-Type: application/json' -d '{}'           # PocketBase 400 (not 404)
-curl -s -o /dev/null -w '%{http_code}' "$BASE/_/"       # admin UI → 200
+curl -s -o /dev/null -w '%{http_code}' "$BASE/_/"       # admin UI → 404 (denied publicly; see below)
 curl -s -o /dev/null -w '%{http_code}' -X POST \
   "$BASE/api/v1/paddle/webhook"                          # 503 paddle is disabled in declared disabled mode; 401 when enabled (not 404)
 
@@ -643,8 +712,10 @@ inside the running app; there is no Settings repair path. Recovery means re-runn
 fresh install. The wizard's failure copy says "continue without linking" rather than promising a
 later path, because there is none.
 
-Also: create the PocketBase superuser via the `/_/` first-boot installer
-link (or shell: `pocketbase superuser upsert EMAIL PASS`).
+Also: create the PocketBase superuser from INSIDE the container —
+`pocketbase superuser upsert EMAIL PASS` (exec or `docker exec`). The `/_/`
+first-boot installer link is not reachable publicly since `ab3fddd26`; use it
+through a port-forward to the container's loopback if you prefer the UI.
 
 ### App-side URL references (ADR #55 — one compiled list, not five hardcoded spots)
 
@@ -1162,37 +1233,36 @@ not before.
 
 **Which of those saves is wired today, measured at HEAD, because three are and two
 are not.** `set_sync_api_key` is called from command lanes both shells reach
-(`crates/kasirmu-bridge/src/sync.rs:79` and `apps/mobile-tauri/src/commands/sync.rs:98`, both `Settings::set_sync_api_key`), from
-the sync daemon (`platform/sync/src/daemon.rs:461`, the `unwrap_or(false)` fallback), from terminal auth
-(`crates/kasirmu-core/src/sync_auth.rs:472`) and from desktop auto-provisioning <!-- dead-ref: ok: verified 2026-10-19; :472 IS Settings::set_sync_api_key -->
+(`crates/kasirmu-bridge/src/sync.rs:79` and `crates/kasirmu-bridge/src/sync.rs:174`, both `Settings::set_sync_api_key`; the tablet shell reaches the second through its `update_sync_settings_data` adapter at `apps/mobile-tauri/src/commands/sync.rs:50`), from
+the sync daemon (`platform/sync/src/daemon.rs:464`, the `unwrap_or(false)` fallback), from terminal auth
+(`crates/kasirmu-core/src/sync_auth.rs:476`) and from desktop auto-provisioning <!-- dead-ref: ok: verified 2026-10-19; :472 IS Settings::set_sync_api_key -->
 (`apps/desktop-tauri/src/sync_bootstrap.rs:93`); `set_sync_terminal_secret` from the <!-- dead-ref: ok: verified 2026-10-19; cites Settings::set_sync_api_key at :93 exactly; set_sync_terminal_secret is the NEXT item of the sentence -->
 pairing path at `apps/desktop-tauri/src/sync_bootstrap.rs:377`; `set_pg_sync_password` from <!-- dead-ref: ok: verified 2026-10-19; cites the set_sync_terminal_secret call at :377; the anchor word on that line belongs to the previous clause -->
-`crates/kasirmu-bridge/src/sync.rs:223`. Those three keys have a walkable ladder.
-`set_rate_sync_api_key` (`platform/core/src/settings/typed.rs:671`) and
-`set_lan_server_psk` (`platform/core/src/settings/typed.rs:781`) have **no production
+`crates/kasirmu-bridge/src/sync.rs:315`. Those three keys have a walkable ladder.
+`set_rate_sync_api_key` (`platform/core/src/settings/typed.rs:702`) and
+`set_lan_server_psk` (`platform/core/src/settings/typed.rs:818`) have **no production
 caller at all** — the only hits are their own definitions, the never-invoked
-`crates/kasirmu-core/src/settings.rs:570` facade wrapper, tests and comments, and <!-- dead-ref: ok: verified 2026-10-19; :570 IS the set_rate_sync_api_key facade wrapper the sentence calls never-invoked -->
-`crates/kasirmu-core/tests/integration/credential_storage_form.rs:258` already records one of them in <!-- dead-ref: ok: verified 2026-10-19; :258 is inside the test that records the claim; the literal `rate_sync.api_key` is at :270 -->
+`crates/kasirmu-core/src/settings.rs:989` facade wrapper, tests and comments, and
+`crates/kasirmu-core/tests/integration/credential_storage_form.rs:272` already records one of them in
 those terms. So the only production write of `rate_sync.api_key` and `lan_server.psk`
-is `platform/core/src/settings/typed.rs:595` and <!-- dead-ref: ok: verified 2026-10-19; :595 IS the Self::set write inside set_rate_sync_api_key -->
-`platform/core/src/settings/typed.rs:687`, inside setters nobody invokes, while both
+is `platform/core/src/settings/typed.rs:693` <!-- dead-ref: ok: verified 2026-12-26; :693 IS the Self::set write inside set_rate_sync_api_key; the anchor literal rate_sync.api_key lives in keys.rs --> and
+`platform/core/src/settings/typed.rs:803`, inside setters nobody invokes, while both
 keys are refused by the generic funnel as manager-owned. For those two rows this step
 is a shape to copy, not a lane to walk: there is no in-app re-save to perform, so
 rotate at whoever holds the value and let the lane that owns it write it. Re-run step 1
 after anything in this section — it is the only evidence either way.
 
-> **Line numbers re-derived 2026-10-19.** Every coordinate in the two paragraphs above
-> was stale — `set_sync_api_key` in `bridge/sync.rs` was cited at `:76` and is at `:79`,
-> the daemon at `:170` and is at `:403`, `set_pg_sync_password` at `:161` and is at `:223`,
-> `set_sync_terminal_secret` at `:248` and is at `:377`, and both typed setters were off by
-> 35–41 lines. Re-derive with `grep -n '\bfn <name>\b' <file>`; these move whenever the file is
+> **Line numbers re-derived 2026-12-26.** The tablet sync/settings bodies delegated to the
+> bridge, so the `set_sync_api_key` saves above are both bridge call sites reached through
+> shell adapters, and every coordinate in the two paragraphs above was re-derived against
+> its symbol. Re-derive with `grep -n '\bfn <name>\b' <file>`; these move whenever the file is
 > edited above them, which is the general hazard this whole section describes.
 
 `smtp_config` is in step 1's list and is **not** written by any of those setters, so
 here is the chain instead of a sentence of prose to trust:
 `ui/src/features/settings/EmailReportSettings.tsx:17` (`setSettingScoped`) →
-`run_set_setting` in `crates/kasirmu-bridge/src/settings.rs:167` (tablet
-`apps/mobile-tauri/src/commands/settings.rs:423`) → `Store::merged_smtp_password_json`
+`run_set_setting` in `crates/kasirmu-bridge/src/settings/core.rs:148` (tablet
+`run_set_setting` at `apps/mobile-tauri/src/commands/settings.rs:102`) → `Store::merged_smtp_password_json`
 (`crates/kasirmu-core/src/export/email_report.rs:316`) → `crate::crypto::encrypt_smtp_at_rest` <!-- dead-ref: ok: verified 2026-10-19; cites merged_smtp_password_json at :316; encrypt_smtp_at_rest (:207) is the NEXT step of the same chain -->
 at `:207` of that file. Note what that chain does and does not seal: it replaces the
 `password` **field of a JSON blob**, and only when a password was supplied
@@ -1456,7 +1526,7 @@ a fresh-install-only path:
 
 That is survivable for most of the registry and **not** survivable for four entries, which are
 nailed by the dropped/renamed source each one reads — verified in the migration SQL itself, and
-incident-documented for the first of them at `init_script_re_applies_after_a_later_migration_replaces_its_seed_column` (`crates/kasirmu-core/src/migrations_tests.rs:512`, with the incident narrative at `:493-511`):
+incident-documented for the first of them at `init_script_re_applies_after_a_later_migration_replaces_its_seed_column` (`crates/kasirmu-core/src/migrations_tests.rs:540`, with the incident narrative at `:519-538`):
 
 | Migration | Why re-running it is impossible by construction |
 |---|---|
@@ -1553,11 +1623,15 @@ The request is a file beside the live database:
   `apps/mobile-tauri/src/recovery.rs:38`. The suffix exists as two copies on purpose (the
   bridge's is private) and is pinned against the **consumer's own literal** by a bridge test
   (`crates/kasirmu-bridge/src/data_tests.rs:995-1002`). <!-- dead-ref: ok: verified 2026-10-19; :995-1002 is the assertion block naming Kopi Senja -->
-- **Shape** — five keys (`crates/kasirmu-bridge/src/data/restore.rs:228-235`): `candidate_path`, <!-- dead-ref: ok: verified 2026-10-19; cites an Ok(space) probe inside the fn, not the fn signature -->
-  `requested_at`, `verdict`, `candidate_schema`, `confirmed_store_name`. The boot path
-  deserializes **only** `candidate_path` and re-validates everything itself, so a verdict
-  written by an earlier process is never trusted
-  (`RestoreRequest` at `apps/desktop-tauri/src/recovery.rs:67-69`).
+- **Shape** — six keys: `candidate_path`, `requested_at`, `verdict`,
+  `candidate_schema`, `confirmed_store_name`, `candidate_sha256`. The
+  boot path re-validates everything itself, so a verdict written by an
+  earlier process is never trusted — but the desktop boot path now
+  **requires** the `candidate_sha256` pin: a request with no pin, or a
+  candidate whose bytes changed since the restore was prepared, is
+  refused rather than promoted. The mobile boot path verifies the
+  same pin since `1851df0bb`, so an unpinned request is refused on
+  both shells.
 
 ### 11.2 How a restore is requested
 
@@ -1753,7 +1827,7 @@ compose: the file §10 protects is a legal restore candidate under §11.
   restore — it holds the database that was replaced. It is one file, replaced in place on each
   restore, not a rotation.
 - **`<db>.restore-boot.lock`** — the single-consumer claim:
-  `apps/desktop-tauri/src/recovery.rs:36` and the tablet twin
+  `apps/desktop-tauri/src/recovery.rs:38` and the tablet twin
   `RESTORE_BOOT_LOCK_SUFFIX` at `apps/mobile-tauri/src/recovery.rs:41`.
 
 > ⚠️ **The lock is `<db>.restore-boot.lock`, not `<db>.restore.lock`.** The design note in
@@ -1763,16 +1837,16 @@ compose: the file §10 protects is a legal restore candidate under §11.
 
 The claim is an exclusive OS advisory lock held on the open lock file
 (`try_lock_exclusive`, `platform/instance-guard/src/file_lock.rs:54`), taken by
-`BootLock::acquire` (`apps/desktop-tauri/src/recovery.rs:226`; tablet twin
-`apps/mobile-tauri/src/recovery.rs:231`). The lock lives as long as the boot's open handle:
+`BootLock::acquire` (`apps/desktop-tauri/src/recovery.rs:290`; tablet twin
+`apps/mobile-tauri/src/recovery.rs:295`). The lock lives as long as the boot's open handle:
 it is released on **every** exit path, success or refusal, and by the kernel if the process
 dies. The lock file itself stays on disk on purpose; its mere existence never blocks a later
 boot. Pinned on both shells by `refuses_a_double_boot_holding_the_lock`
-(`apps/desktop-tauri/src/recovery_tests.rs:237-261`) and
-`a_leftover_lock_file_from_a_crashed_boot_does_not_block` (`:266-280`).
+(`apps/desktop-tauri/src/recovery_tests.rs:247-271`) and
+`a_leftover_lock_file_from_a_crashed_boot_does_not_block` (`:276-290`).
 The request file is re-checked *under* the claim, so a request consumed between the existence
-check and the lock is not consumed twice (`:113-118`). After a successful swap the request is
-archived as **`<db>.restore-request.json.done`** (`:199-204`).
+check and the lock is not consumed twice (`apps/desktop-tauri/src/recovery.rs:123-127`). After a successful swap the request is
+archived as **`<db>.restore-request.json.done`** (`apps/desktop-tauri/src/recovery.rs:263-268`).
 
 ### 11.6 The one behavioural consequence: a restore is REFUSED, not queued
 
@@ -1786,9 +1860,9 @@ cases, and they are not the same:
 - **Another process holds the database itself** (the app is still running, a `sqlite3` shell has
   it open, a backup tool is mid-copy). `restore_from` deletes the `-wal`/`-shm` sidecars,
   stages a copy beside the live file and renames over it
-  (`restore_from` at `crates/kasirmu-core/src/db/recovery.rs:542-690`). Those are plain filesystem operations with
+  (`restore_from` at `crates/kasirmu-core/src/db/recovery.rs:668-816`). Those are plain filesystem operations with
   **no retry and no wait**: any failure — an open handle, a read-only directory, a permissions
-  problem — rolls the swap back from `<db>.pre-restore.db` and returns an error (`:629-688`),
+  problem — rolls the swap back from `<db>.pre-restore.db` and returns an error (`:757-816`),
   which the boot path reports as `Outcome::Refused`. **The restore does not wait for the other
   process to finish and does not run later.** It fails, the live database is left as it was, and
   the request stays on disk for the next boot.
@@ -1798,7 +1872,7 @@ cases, and they are not the same:
 A refusal changes **not one byte** of the live database or its sidecars — the module's stated
 invariant (the `//!` module header at `crates/kasirmu-core/src/db/recovery.rs:20-21` <!-- dead-ref: ok: the invariant is prose in a module doc; no symbol lives there -->), pinned on both shells
 (`consumes_a_request_and_restores_the_candidate` at `apps/desktop-tauri/src/recovery_tests.rs:108-146`,
-`apps/mobile-tauri/src/recovery_tests.rs:79-121`).
+`apps/mobile-tauri/src/recovery_tests.rs:89-134`).
 
 1. **Read the request** — plain JSON beside the database, naming what was asked for and under
    which verdict:
@@ -1817,7 +1891,7 @@ invariant (the `//!` module header at `crates/kasirmu-core/src/db/recovery.rs:20
      newer build, or restore an older generation.
    - "the restore request names the relative path …" or "… a path containing '..'" — the request
      file was hand-edited or written by something else; the boot path treats it as untrusted
-     input (`read_candidate_path` at `apps/desktop-tauri/src/recovery.rs:161-192`).
+     input (`read_request` at `apps/desktop-tauri/src/recovery.rs:178-209`; the tablet twin is `read_request` at `apps/mobile-tauri/src/recovery.rs:183`).
    - "cannot open lock file …" or "cannot lock …" — the lock file could not be opened or its
      advisory lock taken (permissions, read-only volume). The request was not attempted.
 4. **Abandon the request** if you are not going to retry — delete it. Nothing has happened yet,
@@ -1898,36 +1972,28 @@ the swap directly, which is why the app must be closed.
 > in the tracked tree; they are coordinates of an uncommitted split and were removed on
 > 2026-12-10 for that reason.
 
-### 12.1 Re-verification, 2026-12-09 — scope, and one enumeration repaired
+## 12. Re-verification, 2026-12-09 — scope, and one enumeration repaired
 
-A full re-derivation of 1,868 lines in one pass is not what this was. The sections that decide
-whether an operator acts correctly during an incident were re-derived from source; the rest was
-read, not re-measured. What that means concretely:
+Scope: incident-deciding sections were re-derived from source; the rest was read, not re-measured.
 
-- **Repaired, §10.2.** The four one-shot migrations were described by a sentence that miscounted
-  two of them. "`20260906` renames six tables" — the migration renames **two** tables
-  (`ALTER TABLE store_profiles RENAME TO locations` and `user_store_access` →
-  `user_location_access`) and **four** columns; six *renames*, not six tables.
-- **Repaired, §10.2.** "`20260911`/`20260913` drop and recreate `memos`/`memo_recipients`" paired
-  each file with one table and got the second pair backwards. `20260911` rebuilds **both**
-  `memos` and `memo_recipients`; `20260913` rebuilds `memos` again, and the definition it writes
-  carries no `location_id` — which is the "successor drops it" the table row asserts.
-- **Verified true, §1–§2.** All thirteen metric names exist in the server's source;
-  `rate_limit.rs:17-20` matches the four documented buckets; `/health`, `/api/health` and
-  `/api/v1/health` are all routed, and it is `/api/v1/health` the compose healthcheck curls.
-- **Verified true, §7.** `RETENTION_DAYS` is 90 (`apps/cloud-server/src/prune.rs:20`); the compose
-  service is `pos-cloud-server` with **no** `container_name`; the log cap is `max-size: "10m"` ×
-  `max-file: "5"` per service, i.e. the 50 MB the §7 heading claims.
-- **Spot-checked, §8.** The env table's compose claim holds — `OZ_ADMIN_KEY` and `OZ_API_SECRET`
-  are `${VAR:?…}` in the compose file, so it does fail at parse time; `OZ_DB_POOL_SIZE` really
-  defaults to 8; `OZ_HEALTH_*_MAX_FAILS` are read by the healthcheck script, not the Go service,
-  exactly as the "do not set" note says.
-- **Verified true, §11.4.** `CandidateVerdict` still has those four variants, and the wire names
-  are still spelled out rather than derived from `Debug`.
-- **NOT re-measured:** §3–§6, the live Northflank environment behind §8.5–§8.8, the Cloudflare
-  token state behind §9, and §10.1/§10.3/§10.4 and §11.1–§11.3/§11.5–§11.9, which were read for
-  internal consistency only. A green citation check is a floor: this file grades 63/63 with 28
-  explicit `dead-ref: ok:` suppressions, and none of that catches a wrong NUMBER, which is how
-  both §10.2 defects survived four prior stamps.
+- **Repaired, §10.2.** "`20260906` renames six tables" miscounted: two tables
+  (`store_profiles` → `locations`, `user_store_access` → `user_location_access`) and four
+  columns; six *renames*, not six tables. "`20260911`/`20260913` drop and recreate
+  `memos`/`memo_recipients`" paired each file with one table and got the second pair
+  backwards: `20260911` rebuilds **both** tables; `20260913` rebuilds `memos` again,
+  without `location_id` — the "successor drops it" the table row asserts.
+- **Verified true, §1–§2, §7, §11.4.** All thirteen metric names exist in source;
+  `rate_limit.rs:17-20` matches the four buckets; `/health`, `/api/health` and
+  `/api/v1/health` are routed (compose curls the last).
+  `RETENTION_DAYS` is 90 (`apps/cloud-server/src/prune.rs:20`); compose service
+  `pos-cloud-server` has **no** `container_name`; log cap `max-size: "10m"` × `max-file: "5"` is §7's 50 MB.
+  `CandidateVerdict` still has those four variants, wire names spelled out.
+- **Spot-checked, §8.** `OZ_ADMIN_KEY`/`OZ_API_SECRET` are `${VAR:?…}` in compose (parse-time failure);
+  `OZ_DB_POOL_SIZE` defaults to 8; `OZ_HEALTH_*_MAX_FAILS` are read by the healthcheck script,
+  not the Go service — the "do not set" note is right.
+- **NOT re-measured:** §3–§6, the live Northflank environment (§8.5–§8.8), the Cloudflare
+  token state (§9), §10.1/§10.3/§10.4, §11.1–§11.3/§11.5–§11.9 — read for internal
+  consistency only. A green citation check is a floor: it catches no wrong NUMBER, which
+  is how both §10.2 defects survived four prior stamps.
 
 > last audited 17-12-26 by docs-auditor

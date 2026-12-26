@@ -1,187 +1,201 @@
 // ── Terminal Management ───────────────────────────────────────────
+//
+// Specta migration: DTOs are generated from Rust. The twelve shared
+// doors are registered on both shells (generated/tablet.ts); the
+// terminal-profile doors are desktop-only (generated/desktop.ts), so
+// they reject on tablet exactly as the hand-invoked calls did.
+//
+// Wire truth the hand mirrors got wrong: `TerminalFeatureOverride`
+// is snake_case (`terminal_id`/`created_at`/`updated_at`, no serde
+// rename in kasirmu-core), not camelCase; `UpdateTerminalArgs`
+// fields are all optional-nullable and it carries `terminalSecret`.
 
-import { loggedInvoke } from '@/utils/logged-invoke';
+import { commands } from './generated/tablet';
+import { commands as desktopCommands } from './generated/desktop';
+import type {
+  DeviceBindingDto_Serialize,
+  RegisterTerminalArgs_Deserialize,
+  RegisterTerminalResult as GeneratedRegisterTerminalResult,
+  TerminalDto_Serialize,
+  TerminalFeatureOverride as GeneratedTerminalFeatureOverride,
+  UpdateTerminalArgs_Deserialize,
+  UpdateTerminalResult as GeneratedUpdateTerminalResult,
+} from './generated/tablet';
+import type { TerminalProfileDto_Serialize } from './generated/desktop';
 
-/** A registered POS terminal. */
-export interface TerminalDto {
-  id: string;
-  /** Base62 dynamic terminal code (e.g. "01", "02"). */
-  code?: string;
-  name: string;
-  deviceId: string;
-  isActive: boolean;
-  lastSeenAt: string | null;
-  metadata: string | null;
-  createdAt: string;
-  updatedAt: string;
-}
+/** A registered POS terminal (generated). */
+export type TerminalDto = TerminalDto_Serialize;
 
-/** Arguments for registering a new POS terminal. */
-export interface RegisterTerminalArgs {
-  name: string;
-  deviceId: string;
-  terminalSecret?: string | null;
-  metadata?: string | null;
-}
+/** Arguments for registering a new POS terminal (generated). */
+export type RegisterTerminalArgs = RegisterTerminalArgs_Deserialize;
 
-/** Arguments for updating an existing terminal. */
-export interface UpdateTerminalArgs {
-  id: string;
-  name: string;
-  deviceId: string;
-  isActive: boolean;
-  metadata?: string | null;
-}
+/** Result of registering a terminal (generated). */
+export type RegisterTerminalResult = GeneratedRegisterTerminalResult;
+
+/** Arguments for updating an existing terminal (generated). */
+export type UpdateTerminalArgs = UpdateTerminalArgs_Deserialize;
+
+/** Result of updating a terminal (generated). */
+export type UpdateTerminalResult = GeneratedUpdateTerminalResult;
 
 /** List all registered terminals (session-scoped — ADR #7). */
 export const listTerminals = (sessionToken: string): Promise<TerminalDto[]> =>
-  loggedInvoke<TerminalDto[]>('list_terminals_scoped', { sessionToken });
+  commands.listTerminalsScoped(sessionToken);
 
 /** List terminals (scoped — ADR #7). */
 export const listTerminalsScoped = (sessionToken: string): Promise<TerminalDto[]> =>
-  loggedInvoke<TerminalDto[]>('list_terminals_scoped', { sessionToken });
+  commands.listTerminalsScoped(sessionToken);
 
 /** Get a single terminal by its identifier (session-scoped — ADR #7). */
 export const getTerminal = (sessionToken: string, id: string): Promise<TerminalDto | null> =>
-  loggedInvoke<TerminalDto | null>('get_terminal_scoped', { sessionToken, id });
+  commands.getTerminalScoped(sessionToken, id);
 
 /** Get a terminal (scoped — ADR #7). */
 export const getTerminalScoped = (sessionToken: string, id: string): Promise<TerminalDto | null> =>
-  loggedInvoke<TerminalDto | null>('get_terminal_scoped', { sessionToken, id });
+  commands.getTerminalScoped(sessionToken, id);
 
 /** Register a new POS terminal (session-scoped — ADR #7). */
-export const registerTerminal = (sessionToken: string, args: RegisterTerminalArgs): Promise<{ id: string }> =>
-  loggedInvoke<{ id: string }>('register_terminal_scoped', { sessionToken, args });
+export const registerTerminal = (
+  sessionToken: string,
+  args: RegisterTerminalArgs,
+): Promise<RegisterTerminalResult> => commands.registerTerminalScoped(sessionToken, args);
 
 /** Register a terminal (scoped — ADR #7). */
-export const registerTerminalScoped = (sessionToken: string, args: RegisterTerminalArgs): Promise<{ id: string }> =>
-  loggedInvoke<{ id: string }>('register_terminal_scoped', { sessionToken, args });
+export const registerTerminalScoped = (
+  sessionToken: string,
+  args: RegisterTerminalArgs,
+): Promise<RegisterTerminalResult> => commands.registerTerminalScoped(sessionToken, args);
 
 /** Update an existing terminal's details (session-scoped — ADR #7). */
-export const updateTerminal = (sessionToken: string, args: UpdateTerminalArgs): Promise<{ id: string }> =>
-  loggedInvoke<{ id: string }>('update_terminal_scoped', { sessionToken, args });
+export const updateTerminal = (
+  sessionToken: string,
+  args: UpdateTerminalArgs,
+): Promise<UpdateTerminalResult> => commands.updateTerminalScoped(sessionToken, args);
 
 /** Update a terminal (scoped — ADR #7). */
-export const updateTerminalScoped = (sessionToken: string, args: UpdateTerminalArgs): Promise<{ id: string }> =>
-  loggedInvoke<{ id: string }>('update_terminal_scoped', { sessionToken, args });
+export const updateTerminalScoped = (
+  sessionToken: string,
+  args: UpdateTerminalArgs,
+): Promise<UpdateTerminalResult> => commands.updateTerminalScoped(sessionToken, args);
 
 /** Ping a terminal to check it is reachable (session-scoped — ADR #7). */
-export const pingTerminal = (sessionToken: string, id: string): Promise<void> =>
-  loggedInvoke<void>('ping_terminal_scoped', { sessionToken, id });
+export const pingTerminal = async (sessionToken: string, id: string): Promise<void> => {
+  await commands.pingTerminalScoped(sessionToken, id);
+};
 
 /** Ping a terminal (scoped — ADR #7). */
-export const pingTerminalScoped = (sessionToken: string, id: string): Promise<void> =>
-  loggedInvoke<void>('ping_terminal_scoped', { sessionToken, id });
+export const pingTerminalScoped = async (sessionToken: string, id: string): Promise<void> => {
+  await commands.pingTerminalScoped(sessionToken, id);
+};
 
 /** Delete a terminal registration (session-scoped — ADR #7). */
-export const deleteTerminal = (sessionToken: string, id: string): Promise<void> =>
-  loggedInvoke<void>('delete_terminal_scoped', { sessionToken, id });
+export const deleteTerminal = async (sessionToken: string, id: string): Promise<void> => {
+  await commands.deleteTerminalScoped(sessionToken, id);
+};
 
 /** Delete a terminal (scoped — ADR #7). */
-export const deleteTerminalScoped = (sessionToken: string, id: string): Promise<void> =>
-  loggedInvoke<void>('delete_terminal_scoped', { sessionToken, id });
+export const deleteTerminalScoped = async (sessionToken: string, id: string): Promise<void> => {
+  await commands.deleteTerminalScoped(sessionToken, id);
+};
 
 // ── Feature Overrides ──────────────────────────────────────────────
 
-/** A feature override applied to a specific terminal. */
-export interface TerminalFeatureOverride {
-  terminalId: string;
-  feature: string;
-  enabled: boolean;
-  createdAt: string;
-  updatedAt: string;
-}
+/** A feature override applied to a specific terminal (generated, snake_case wire). */
+export type TerminalFeatureOverride = GeneratedTerminalFeatureOverride;
 
 /** List terminal overrides (scoped — ADR #7). */
-export const listTerminalOverridesScoped = (sessionToken: string, terminalId: string): Promise<TerminalFeatureOverride[]> =>
-  loggedInvoke<TerminalFeatureOverride[]>('list_terminal_overrides_scoped', { sessionToken, terminalId });
+export const listTerminalOverridesScoped = (
+  sessionToken: string,
+  terminalId: string,
+): Promise<TerminalFeatureOverride[]> =>
+  commands.listTerminalOverridesScoped(sessionToken, terminalId);
 
 /** Set terminal override (scoped — ADR #7). */
-export const setTerminalOverrideScoped = (
+export const setTerminalOverrideScoped = async (
   sessionToken: string,
   terminalId: string,
   feature: string,
   enabled: boolean,
-): Promise<void> =>
-  loggedInvoke<void>('set_terminal_override_scoped', { sessionToken, terminalId, feature, enabled });
+): Promise<void> => {
+  await commands.setTerminalOverrideScoped(sessionToken, terminalId, feature, enabled);
+};
 
 /** Delete terminal override (scoped — ADR #7). */
-export const deleteTerminalOverrideScoped = (
+export const deleteTerminalOverrideScoped = async (
   sessionToken: string,
   terminalId: string,
   feature: string,
-): Promise<void> =>
-  loggedInvoke<void>('delete_terminal_override_scoped', { sessionToken, terminalId, feature });
+): Promise<void> => {
+  await commands.deleteTerminalOverrideScoped(sessionToken, terminalId, feature);
+};
 
-// ── Terminal Profiles ───────────────────────────────────────────────
+// ── Terminal Profiles (desktop-only doors) ─────────────────────────
 
-/** A terminal profile defining its locked screen and profile type. */
-export interface TerminalProfileDto {
-  terminalId: string;
-  profileType: string;
-  lockedScreen: string | null;
-  updatedAt: string;
-}
+/** A terminal profile defining its locked screen and profile type (generated). */
+export type TerminalProfileDto = TerminalProfileDto_Serialize;
 
-/** Get terminal profile (scoped — ADR #7). */
+/** Get terminal profile (scoped — ADR #7). Desktop-only. */
 export const getTerminalProfileScoped = (
   sessionToken: string,
   terminalId: string,
 ): Promise<TerminalProfileDto | null> =>
-  loggedInvoke<TerminalProfileDto | null>('get_terminal_profile_scoped', { sessionToken, terminalId });
+  desktopCommands.getTerminalProfileScoped(sessionToken, terminalId);
 
-/** Set terminal profile (scoped — ADR #7). */
-export const setTerminalProfileScoped = (
+/** Set terminal profile (scoped — ADR #7). Desktop-only. */
+export const setTerminalProfileScoped = async (
   sessionToken: string,
   terminalId: string,
   profileType: string,
   lockedScreen: string | null,
-): Promise<void> =>
-  loggedInvoke<void>('set_terminal_profile_scoped', {
-    sessionToken,
-    args: { terminalId, profileType, lockedScreen },
+): Promise<void> => {
+  await desktopCommands.setTerminalProfileScoped(sessionToken, {
+    terminalId,
+    profileType,
+    lockedScreen,
   });
+};
 
-/** List terminal profiles (scoped — ADR #7). */
+/** List terminal profiles (scoped — ADR #7). Desktop-only. */
 export const listTerminalProfilesScoped = (sessionToken: string): Promise<TerminalProfileDto[]> =>
-  loggedInvoke<TerminalProfileDto[]>('list_terminal_profiles_scoped', { sessionToken });
+  desktopCommands.listTerminalProfilesScoped(sessionToken);
 
-/** Delete terminal profile (scoped — ADR #7). */
-export const deleteTerminalProfileScoped = (
+/** Delete terminal profile (scoped — ADR #7). Desktop-only. */
+export const deleteTerminalProfileScoped = async (
   sessionToken: string,
   terminalId: string,
-): Promise<void> =>
-  loggedInvoke<void>('delete_terminal_profile_scoped', { sessionToken, terminalId });
+): Promise<void> => {
+  await desktopCommands.deleteTerminalProfileScoped(sessionToken, terminalId);
+};
 
 // ── Device Binding (ADR #4 Phase 3) ────────────────────────────────
 
-/** Device binding status with HMAC signature validation result. */
-export interface DeviceBindingDto {
-  bounded: boolean;
-  boundStoreId: string | null;
-  boundInstanceId: string | null;
-  signatureValid: boolean;
-}
+/** Device binding status with HMAC signature validation result (generated). */
+export type DeviceBindingDto = DeviceBindingDto_Serialize;
 
 /** Get device binding (scoped — ADR #7). */
-export const getDeviceBindingScoped = (sessionToken: string, terminalId: string): Promise<DeviceBindingDto> =>
-  loggedInvoke<DeviceBindingDto>('get_device_binding_scoped', { sessionToken, terminalId });
+export const getDeviceBindingScoped = (
+  sessionToken: string,
+  terminalId: string,
+): Promise<DeviceBindingDto> => commands.getDeviceBindingScoped(sessionToken, terminalId);
 
 /** Set device binding (scoped — ADR #7). */
-export const setDeviceBindingScoped = (
+export const setDeviceBindingScoped = async (
   sessionToken: string,
   terminalId: string,
   boundStoreId: string,
   boundInstanceId: string,
-): Promise<void> =>
-  loggedInvoke<void>('set_device_binding_scoped', {
-    sessionToken,
-    args: { terminalId, boundStoreId, boundInstanceId },
+): Promise<void> => {
+  await commands.setDeviceBindingScoped(sessionToken, {
+    terminalId,
+    boundStoreId,
+    boundInstanceId,
   });
+};
 
 /** Clear device binding (scoped — ADR #7). */
-export const clearDeviceBindingScoped = (
+export const clearDeviceBindingScoped = async (
   sessionToken: string,
   terminalId: string,
-): Promise<void> =>
-  loggedInvoke<void>('clear_device_binding_scoped', { sessionToken, terminalId });
+): Promise<void> => {
+  await commands.clearDeviceBindingScoped(sessionToken, terminalId);
+};

@@ -82,7 +82,7 @@ fn create_tax_rate_args_debug() {
         effective_to: None,
     };
     let d = format!("{args:?}");
-    assert!(d.contains("T"));
+    assert!(d.contains('T'));
 }
 
 // ── UpdateTaxRateArgs ───────────────────────────────────────────────
@@ -111,7 +111,7 @@ fn update_tax_rate_args_debug() {
         effective_to: None,
     };
     let d = format!("{args:?}");
-    assert!(d.contains("N"));
+    assert!(d.contains('N'));
 }
 
 // ── SetCategoryTaxRatesArgs ─────────────────────────────────────────
@@ -138,7 +138,7 @@ fn set_category_tax_rates_args_debug() {
         tax_rate_ids: vec!["t1".into()],
     };
     let d = format!("{args:?}");
-    assert!(d.contains("c"));
+    assert!(d.contains('c'));
 }
 
 // ── CategoryTaxRateRow ──────────────────────────────────────────────
@@ -713,4 +713,380 @@ fn tax_rate_dependency_counts_wire_is_the_key_the_delete_guard_reads() {
         value.get("saleLines").is_none(),
         "the camelCase alias nobody reads must not be emitted"
     );
+}
+
+// ── Slice 13: scoped tax doors (exact gates + refusal + CRUD) ───────
+
+fn slice13_create_args(name: &str, rate_bps: i64) -> CreateTaxRateArgs {
+    CreateTaxRateArgs {
+        name: name.into(),
+        rate_bps,
+        is_default: false,
+        is_inclusive: false,
+        legal_entity_id: None,
+        location_id: None,
+        effective_from: None,
+        effective_to: None,
+    }
+}
+
+fn slice13_update_args(id: &str, name: &str, rate_bps: i64) -> UpdateTaxRateArgs {
+    UpdateTaxRateArgs {
+        id: id.into(),
+        name: name.into(),
+        rate_bps,
+        is_default: false,
+        is_inclusive: false,
+        legal_entity_id: None,
+        location_id: None,
+        effective_from: None,
+        effective_to: None,
+    }
+}
+
+#[tokio::test]
+async fn slice13_tax_invalid_session_refuses_every_door() {
+    let bridge = TestBridge::new();
+    let ctx = bridge.ctx();
+    for token in ["bogus", ""] {
+        let doors: Vec<Result<(), BridgeError>> = vec![
+            list_rates_scoped(&ctx, token).await.map(|_| ()),
+            create_rate_scoped(&ctx, token, &slice13_create_args("VAT", 1100))
+                .await
+                .map(|_| ()),
+            update_rate_scoped(&ctx, token, &slice13_update_args("x", "VAT", 1100))
+                .await
+                .map(|_| ()),
+            delete_rate_scoped(&ctx, token, "x").await,
+            dependency_counts_scoped(&ctx, token, "x").await.map(|_| ()),
+            list_category_rates_scoped(&ctx, token).await.map(|_| ()),
+            set_category_rates_scoped(
+                &ctx,
+                token,
+                &SetCategoryTaxRatesArgs {
+                    category_id: "cat".into(),
+                    tax_rate_ids: vec![],
+                },
+            )
+            .await,
+            rounding_modes_scoped(&ctx, token, &["x".to_string()])
+                .await
+                .map(|_| ()),
+        ];
+        for (i, door) in doors.into_iter().enumerate() {
+            assert!(
+                matches!(door, Err(BridgeError::InvalidSession)),
+                "door {i} token {token:?}: {door:?}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn slice13_tax_exact_permission_gates() {
+    let bridge = TestBridge::new();
+    let read = bridge
+        .token_granting(kasirmu_core::permissions::SETTINGS_READ)
+        .await;
+    let edit = bridge
+        .token_granting(kasirmu_core::permissions::SETTINGS_EDIT)
+        .await;
+    let ctx = bridge.ctx();
+
+    // READ-only: every read door answers, every write door denies.
+    assert!(list_rates_scoped(&ctx, &read).await.unwrap().is_empty());
+    let counts = dependency_counts_scoped(&ctx, &read, "ghost")
+        .await
+        .unwrap();
+    assert_eq!(
+        (counts.products, counts.categories, counts.sale_lines),
+        (0, 0, 0)
+    );
+    assert!(
+        list_category_rates_scoped(&ctx, &read)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        rounding_modes_scoped(&ctx, &read, &["ghost".to_string()])
+            .await
+            .unwrap()
+            .get("ghost"),
+        Some(&None)
+    );
+    for door in [
+        create_rate_scoped(&ctx, &read, &slice13_create_args("Nope", 100))
+            .await
+            .map(|_| ()),
+        update_rate_scoped(&ctx, &read, &slice13_update_args("x", "Nope", 100))
+            .await
+            .map(|_| ()),
+        delete_rate_scoped(&ctx, &read, "x").await,
+        set_category_rates_scoped(
+            &ctx,
+            &read,
+            &SetCategoryTaxRatesArgs {
+                category_id: "cat".into(),
+                tax_rate_ids: vec![],
+            },
+        )
+        .await,
+    ] {
+        assert!(
+            matches!(door, Err(BridgeError::PermissionDenied(_))),
+            "read token write door: {door:?}"
+        );
+    }
+    assert!(
+        list_rates_scoped(&ctx, &read).await.unwrap().is_empty(),
+        "denied writes must not create state"
+    );
+
+    // EDIT-only: the write door answers, every read door denies — the
+    // gates are exact, not a read/write hierarchy.
+    let made = create_rate_scoped(&ctx, &edit, &slice13_create_args("Edit VAT", 1100))
+        .await
+        .unwrap();
+    assert_eq!(made.name, "Edit VAT");
+    for door in [
+        list_rates_scoped(&ctx, &edit).await.map(|_| ()),
+        dependency_counts_scoped(&ctx, &edit, &made.id)
+            .await
+            .map(|_| ()),
+        list_category_rates_scoped(&ctx, &edit).await.map(|_| ()),
+        rounding_modes_scoped(&ctx, &edit, std::slice::from_ref(&made.id))
+            .await
+            .map(|_| ()),
+    ] {
+        assert!(
+            matches!(door, Err(BridgeError::PermissionDenied(_))),
+            "edit token read door: {door:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn slice13_tax_crud_round_trip_and_category_assignment() {
+    let bridge = TestBridge::new();
+    let read = bridge
+        .token_granting(kasirmu_core::permissions::SETTINGS_READ)
+        .await;
+    let edit = bridge
+        .token_granting(kasirmu_core::permissions::SETTINGS_EDIT)
+        .await;
+    let ctx = bridge.ctx();
+
+    let mut a_args = slice13_create_args("Alpha", 1100);
+    a_args.is_default = true;
+    let a = create_rate_scoped(&ctx, &edit, &a_args).await.unwrap();
+    let b = create_rate_scoped(&ctx, &edit, &slice13_create_args("Beta", 500))
+        .await
+        .unwrap();
+    assert_eq!(list_rates_scoped(&ctx, &read).await.unwrap().len(), 2);
+
+    let mut upd = slice13_update_args(&a.id, "Alpha Renamed", 1200);
+    upd.is_inclusive = true;
+    let updated = update_rate_scoped(&ctx, &edit, &upd).await.unwrap();
+    assert_eq!(
+        (
+            updated.name.as_str(),
+            updated.rate_bps,
+            updated.is_inclusive
+        ),
+        ("Alpha Renamed", 1200, true)
+    );
+
+    // Category assignment round-trip (category seeded in the session store).
+    {
+        let conn = bridge.db_manager().open_store("store-pin").unwrap();
+        let db = conn.lock().unwrap();
+        Store::new(&db)
+            .create_category("cat-s13", "Slice13", "#000000", "tag")
+            .unwrap();
+        db.execute(
+            "UPDATE tax_rates SET rounding_mode = 'truncate' WHERE id = ?1",
+            [&a.id],
+        )
+        .unwrap();
+    }
+    set_category_rates_scoped(
+        &ctx,
+        &edit,
+        &SetCategoryTaxRatesArgs {
+            category_id: "cat-s13".into(),
+            tax_rate_ids: vec![a.id.clone(), b.id.clone()],
+        },
+    )
+    .await
+    .unwrap();
+    let rows = list_category_rates_scoped(&ctx, &read).await.unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].category_id, "cat-s13");
+    let mut assigned = rows[0].tax_rate_ids.clone();
+    assigned.sort();
+    let mut want = vec![a.id.clone(), b.id.clone()];
+    want.sort();
+    assert_eq!(assigned, want);
+    let counts = dependency_counts_scoped(&ctx, &read, &a.id).await.unwrap();
+    assert_eq!(
+        (counts.products, counts.categories, counts.sale_lines),
+        (0, 1, 0)
+    );
+
+    // Replace semantics: assigning only B detaches A.
+    set_category_rates_scoped(
+        &ctx,
+        &edit,
+        &SetCategoryTaxRatesArgs {
+            category_id: "cat-s13".into(),
+            tax_rate_ids: vec![b.id.clone()],
+        },
+    )
+    .await
+    .unwrap();
+    let rows = list_category_rates_scoped(&ctx, &read).await.unwrap();
+    assert_eq!(rows[0].tax_rate_ids, vec![b.id.clone()]);
+
+    let modes = rounding_modes_scoped(
+        &ctx,
+        &read,
+        &[a.id.clone(), "ghost".to_string(), String::default()],
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        modes.get(&a.id),
+        Some(&Some(kasirmu_core::tax_rate::RoundingMode::Truncate))
+    );
+    assert_eq!(modes.get("ghost"), Some(&None));
+    assert_eq!(modes.get(""), Some(&None));
+
+    // Delete archives: gone from list, junction cleaned, second delete and
+    // update of the archived row refuse like an unknown id.
+    delete_rate_scoped(&ctx, &edit, &b.id).await.unwrap();
+    let left = list_rates_scoped(&ctx, &read).await.unwrap();
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0].id, a.id);
+    assert!(
+        list_category_rates_scoped(&ctx, &read)
+            .await
+            .unwrap()
+            .is_empty(),
+        "archiving detaches category assignments"
+    );
+    assert!(delete_rate_scoped(&ctx, &edit, &b.id).await.is_err());
+    assert!(
+        update_rate_scoped(&ctx, &edit, &slice13_update_args(&b.id, "Zombie", 1))
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn slice13_tax_validation_refusals_preserve_state() {
+    let bridge = TestBridge::new();
+    let read = bridge
+        .token_granting(kasirmu_core::permissions::SETTINGS_READ)
+        .await;
+    let edit = bridge
+        .token_granting(kasirmu_core::permissions::SETTINGS_EDIT)
+        .await;
+    let ctx = bridge.ctx();
+    let seed = create_rate_scoped(&ctx, &edit, &slice13_create_args("Seed", 1100))
+        .await
+        .unwrap();
+    {
+        let conn = bridge.db_manager().open_store("store-pin").unwrap();
+        let db = conn.lock().unwrap();
+        Store::new(&db)
+            .create_category("cat-s13", "Slice13", "#000000", "tag")
+            .unwrap();
+    }
+    set_category_rates_scoped(
+        &ctx,
+        &edit,
+        &SetCategoryTaxRatesArgs {
+            category_id: "cat-s13".into(),
+            tax_rate_ids: vec![seed.id.clone()],
+        },
+    )
+    .await
+    .unwrap();
+
+    let mut both_scopes = slice13_create_args("Both", 100);
+    both_scopes.legal_entity_id = Some("ent".into());
+    both_scopes.location_id = Some("default".into());
+    let mut ghost_location = slice13_create_args("GhostLoc", 100);
+    ghost_location.location_id = Some("ghost-location".into());
+    let mut bad_window = slice13_create_args("Window", 100);
+    bad_window.effective_from = Some("2026-12-31".into());
+    bad_window.effective_to = Some("2026-01-01".into());
+    let mut malformed_window = slice13_create_args("Window2", 100);
+    malformed_window.effective_from = Some("31-12-2026".into());
+    for args in [
+        slice13_create_args("", 100),
+        slice13_create_args("   ", 100),
+        slice13_create_args("Neg", -1),
+        slice13_create_args("Huge", 1_000_001),
+        both_scopes,
+        ghost_location,
+        bad_window,
+        malformed_window,
+    ] {
+        assert!(
+            create_rate_scoped(&ctx, &edit, &args).await.is_err(),
+            "invalid create must refuse: {args:?}"
+        );
+    }
+
+    for args in [
+        slice13_update_args(&seed.id, "", 100),
+        slice13_update_args(&seed.id, "Seed", -5),
+        slice13_update_args(&seed.id, "Seed", 1_000_001),
+        slice13_update_args("ghost", "Seed", 100),
+        slice13_update_args("", "Seed", 100),
+        slice13_update_args("  ", "Seed", 100),
+    ] {
+        assert!(
+            update_rate_scoped(&ctx, &edit, &args).await.is_err(),
+            "invalid update must refuse: {args:?}"
+        );
+    }
+    for id in ["ghost", "", "  "] {
+        assert!(delete_rate_scoped(&ctx, &edit, id).await.is_err());
+        // Dependency counts are a read miss (zeros), never an error.
+        let counts = dependency_counts_scoped(&ctx, &read, id).await.unwrap();
+        assert_eq!(
+            (counts.products, counts.categories, counts.sale_lines),
+            (0, 0, 0)
+        );
+    }
+    for ids in [
+        vec!["ghost".to_string()],
+        vec![String::default()],
+        vec![seed.id.clone(), "ghost".to_string()],
+    ] {
+        assert!(
+            set_category_rates_scoped(
+                &ctx,
+                &edit,
+                &SetCategoryTaxRatesArgs {
+                    category_id: "cat-s13".into(),
+                    tax_rate_ids: ids,
+                },
+            )
+            .await
+            .is_err(),
+            "unknown/blank rate id must refuse the whole assignment"
+        );
+    }
+
+    // Nothing moved: one seed row, original fields, original assignment.
+    let rows = list_rates_scoped(&ctx, &read).await.unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!((rows[0].name.as_str(), rows[0].rate_bps), ("Seed", 1100));
+    let cat_rows = list_category_rates_scoped(&ctx, &read).await.unwrap();
+    assert_eq!(cat_rows.len(), 1);
+    assert_eq!(cat_rows[0].tax_rate_ids, vec![seed.id.clone()]);
 }

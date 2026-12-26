@@ -132,7 +132,9 @@ pub use terminals::{register_terminal, verify_terminal_credentials};
 mod products;
 pub use products::{
     DEFAULT_PRODUCT_PAGE_LIMIT, MAX_PRODUCT_PAGE_LIMIT, ProductPage, adjust_stock, create_product,
-    get_product, list_missing_hashes, list_products, list_products_page,
+    gc_images, get_product, image_bytes_used, image_hash_still_referenced, image_ref_exists,
+    image_ref_tenants, image_refs_present, list_missing_hashes, list_products, list_products_page,
+    ref_image,
 };
 
 // ── Sales ─────────────────────────────────────────────────────────────
@@ -154,4 +156,7 @@ pub use exchange_rates::{
 
 #[cfg(test)]
 #[path = "pg_tests.rs"]
-mod tests;
+// `pub(crate)` so the settings route tests reuse the throwaway-database
+// harness instead of applying PG_INIT to the shared base DB (see
+// `throwaway_test_pool`). Test-build only; nothing ships.
+pub(crate) mod tests;

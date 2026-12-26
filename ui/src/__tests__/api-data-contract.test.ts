@@ -1,8 +1,9 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { trimTrailingUndefinedOptions } from '@/__tests__/test-utils/loggedInvokeMock';
 
 const mockInvoke = vi.fn();
 vi.mock('@/utils/logged-invoke', () => ({
-  loggedInvoke: (...args: unknown[]) => mockInvoke(...args),
+  loggedInvoke: (...args: unknown[]) => mockInvoke(...trimTrailingUndefinedOptions(args)),
 }));
 
 import {
@@ -32,7 +33,7 @@ describe('data.ts API contract', () => {
   // compliance claim on the Data screen. These cases pin the real keys.
   it('get_backup_status returns snake_case keys and the hook maps them', async () => {
     mockInvoke.mockResolvedValue({ last_backup: '2026-07-13 14:30:00', last_backup_size: '12.0 MB' });
-    const status = await getBackupStatus();
+    const status = await getBackupStatus('tok');
     // The DTO must keep the wire's spelling — renaming it here is the bug.
     expect(status.last_backup).toBe('2026-07-13 14:30:00');
     expect(status.last_backup_size).toBe('12.0 MB');
@@ -41,7 +42,7 @@ describe('data.ts API contract', () => {
 
   it('create_backup returns size_bytes, not sizeBytes', async () => {
     mockInvoke.mockResolvedValue({ path: '/backups/db.db', size_bytes: 1024 });
-    const result = await createBackup();
+    const result = await createBackup('tok');
     expect(result.size_bytes).toBe(1024);
     expect(result).not.toHaveProperty('sizeBytes');
   });
@@ -58,12 +59,38 @@ describe('data.ts API contract', () => {
       customer_count: null,
       user_count: null,
       setting_count: null,
+      header_authenticated: true,
     });
     const preview = await importPreview('tok', '/path/to/file.kasirpkg', 'pass');
     expect(preview.store_name).toBe('Test Store');
     expect(preview.product_count).toBe(120);
     expect(preview).not.toHaveProperty('storeName');
     expect(preview).not.toHaveProperty('productCount');
+  });
+
+  // M10b: the bridge's ImportPreviewResult carries `header_authenticated`
+  // (crates/kasirmu-bridge/src/data/dto.rs:109) and derives Serialize with NO
+  // rename_all, so the key is snake_case like every other one here. A v1
+  // .kasirpkg answers `false`; reading it as `headerAuthenticated` would be
+  // undefined, which the wizard resolves to "unverified" — so a camelCase slip
+  // would warn on EVERY package, v2 included, instead of only the legacy ones.
+  it('import_preview carries header_authenticated as a snake_case boolean', async () => {
+    mockInvoke.mockResolvedValue({
+      store_name: 'Test Store',
+      app_version: '0.0.40',
+      created_at: '2026-07-13T00:00:00Z',
+      types: ['products'],
+      product_count: 1,
+      category_count: 1,
+      sale_count: null,
+      customer_count: null,
+      user_count: null,
+      setting_count: null,
+      header_authenticated: false,
+    });
+    const preview = await importPreview('tok', '/path/to/v1.kasirpkg', 'pass');
+    expect(preview.header_authenticated).toBe(false);
+    expect(preview).not.toHaveProperty('headerAuthenticated');
   });
 
   // The two cases below pin the GATED names. get_backup_status_scoped and
@@ -91,21 +118,23 @@ describe('data.ts API contract', () => {
   // features/settings/DataManagementScreen.tsx whenever sessionToken is the empty
   // string, and from app/UpdateBanner.tsx, which has no token at all.
   // Deleting these two cases would hide that, not fix it.
-  it('getBackupStatus still calls the UNGATED command (known bypass, see report)', async () => {
+  // BR-S1 inverted the former known-bypass pins: the plain wrappers now
+  // call the gated commands with the token; the ungated names are gone.
+  it('getBackupStatus calls the GATED command with the token', async () => {
     mockInvoke.mockResolvedValue({ last_backup: null });
-    await getBackupStatus();
-    expect(mockInvoke).toHaveBeenCalledWith('get_backup_status');
+    await getBackupStatus('tok');
+    expect(mockInvoke).toHaveBeenCalledWith('get_backup_status_scoped', { sessionToken: 'tok' });
   });
 
-  it('createBackup still calls the UNGATED command (known bypass, see report)', async () => {
+  it('createBackup calls the GATED command with the token', async () => {
     mockInvoke.mockResolvedValue({ path: '/backups/db.db' });
-    const result = await createBackup();
-    expect(mockInvoke).toHaveBeenCalledWith('create_backup');
+    const result = await createBackup('tok');
+    expect(mockInvoke).toHaveBeenCalledWith('create_backup_scoped', { sessionToken: 'tok' });
     expect(result.path).toBe('/backups/db.db');
   });
 
   it('exportData calls correct command', async () => {
-    const args = { types: ['products'], password: 'secret', outputPath: '/tmp/export.csv' };
+    const args = { types: ['products'], password: 'secret', output_path: '/tmp/export.csv' };
     mockInvoke.mockResolvedValue({ rows: 10 });
     await exportData('tok', args);
     expect(mockInvoke).toHaveBeenCalledWith('export_data', { sessionToken: 'tok', args });
@@ -125,6 +154,6 @@ describe('data.ts API contract', () => {
 
   it('propagates errors', async () => {
     mockInvoke.mockRejectedValue(new Error('backup failed'));
-    await expect(createBackup()).rejects.toThrow('backup failed');
+    await expect(createBackup('tok')).rejects.toThrow('backup failed');
   });
 });

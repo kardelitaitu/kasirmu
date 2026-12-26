@@ -239,3 +239,127 @@ async fn mock_refuses_what_the_real_client_refuses() {
     );
     assert_eq!(mock.sent_count(), 0);
 }
+
+#[tokio::test]
+async fn mock_config_failure_surfaces_as_config_error() {
+    // Config is the failure a handler must NOT retry; it has to reach
+    // the caller as the Config variant with its message intact, on
+    // both send paths, recording nothing.
+    let client = MockNotificationClient::new();
+    client.set_failure(MockFailure::Config("WHATSAPP_ACCESS_TOKEN not set".into()));
+    let err = client
+        .send_template("+6281234567890", "order_confirmed", &[], None)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&err, NotificationError::Config(msg) if msg == "WHATSAPP_ACCESS_TOKEN not set"),
+        "{err:?}"
+    );
+    let err = client
+        .send_text("+6281234567890", "Your order is ready!")
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&err, NotificationError::Config(msg) if msg == "WHATSAPP_ACCESS_TOKEN not set"),
+        "{err:?}"
+    );
+    assert_eq!(client.sent_count(), 0);
+}
+
+#[tokio::test]
+async fn mock_default_is_a_succeeding_empty_client() {
+    // Default must mean the same as new(): no recorded messages and
+    // no configured failure. A Default that pre-armed a failure (or
+    // shared state) would break every handler test using it.
+    let client = MockNotificationClient::default();
+    assert_eq!(client.sent_count(), 0);
+    let status = client
+        .send_text("+6281234567890", "Your order is ready!")
+        .await
+        .unwrap();
+    assert!(status.accepted);
+    assert_eq!(client.sent_count(), 1);
+}
+
+#[tokio::test]
+async fn mock_set_fail_message_updates_live_api_but_not_other_failures() {
+    let client = MockNotificationClient::new();
+    // Live update: an already-armed Api failure takes the new message.
+    client.set_failure(MockFailure::Api("old message".into()));
+    client.set_fail_message("new live message");
+    let err = client
+        .send_text("+6281234567890", "Your order is ready!")
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&err, NotificationError::Api(msg) if msg == "new live message"),
+        "{err:?}"
+    );
+    // A non-Api failure is NOT converted by set_fail_message, but the
+    // stored message still updates for the next should_fail arming.
+    client.set_failure(MockFailure::RateLimited {
+        retry_after_seconds: 7,
+    });
+    client.set_fail_message("stored for later");
+    let err = client
+        .send_template("+6281234567890", "order_confirmed", &[], None)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(
+            err,
+            NotificationError::RateLimited {
+                retry_after_seconds: 7,
+                ..
+            }
+        ),
+        "{err:?}"
+    );
+    client.set_should_fail(true);
+    let err = client
+        .send_text("+6281234567890", "Your order is ready!")
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&err, NotificationError::Api(msg) if msg == "stored for later"),
+        "{err:?}"
+    );
+    assert_eq!(client.sent_count(), 0);
+}
+
+#[tokio::test]
+async fn mock_validation_refuses_before_the_configured_failure() {
+    // Ordering pin: local validation runs before the configured
+    // failure is consulted, exactly like the real client refusing
+    // before the network. If the failure won, handler tests could
+    // not distinguish "bad request" from "provider down".
+    let client = MockNotificationClient::new();
+    client.set_failure(MockFailure::Config("must not surface".into()));
+    let err = client
+        .send_template("+62", "order_confirmed", &[], None)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, NotificationError::InvalidPhoneNumber(_)),
+        "{err:?}"
+    );
+    let err = client
+        .send_template("+6281234567890", "Order Confirmed", &[], None)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, NotificationError::InvalidRequest(_)),
+        "{err:?}"
+    );
+    let err = client.send_text("+62", "hello").await.unwrap_err();
+    assert!(
+        matches!(err, NotificationError::InvalidPhoneNumber(_)),
+        "{err:?}"
+    );
+    let err = client.send_text("+6281234567890", "  ").await.unwrap_err();
+    assert!(
+        matches!(err, NotificationError::InvalidRequest(_)),
+        "{err:?}"
+    );
+    assert_eq!(client.sent_count(), 0);
+}

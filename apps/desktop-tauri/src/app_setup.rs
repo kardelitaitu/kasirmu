@@ -15,6 +15,29 @@ use crate::{setup_cloud, setup_daemons, setup_lan, setup_local_api};
 use tauri::{Emitter, Manager};
 
 pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
+    init_logging_and_panic_hook(app);
+    handle_pending_restore(app);
+    install_at_rest_key_logged();
+    build_and_manage_state(app)?;
+    spawn_topology_recovery(app);
+    spawn_hardware_bootstrap(app);
+
+    // ── Show the main window after state restore ────────────
+    // The window starts with visible:false to prevent initial
+    // position flash while window-state restores its position/size.
+    // After setup completes we explicitly show it. If the window
+    // is not found (e.g. headless/CI), this is a no-op.
+    bring_main_window_to_front(app.handle());
+
+    setup_cloud::configure(app)?;
+    setup_daemons::configure(app)?;
+    setup_lan::configure(app)?;
+    setup_local_api::configure(app)?;
+
+    Ok(())
+}
+
+fn init_logging_and_panic_hook(app: &tauri::App) {
     // ── Structured logging: file sink first, stdout fallback ──────
     // Wiring landed 2026-09-29. `try_init_with_file_or_stdout` runs
     // the LOG-2 directory pre-flight and keeps the first working sink:
@@ -43,7 +66,9 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
 
     // ── Crash telemetry panic hook (Phase 2.2) ────────────────────
     kasirmu_bridge::diagnostics::install_panic_hook(log_dir.clone());
+}
 
+fn handle_pending_restore(app: &tauri::App) {
     // ── Pending restore request (C8, slice S4a) ───────────────────
     // Consumed BEFORE `AppState::new` below, which opens the database
     // and runs migrations. This is the only moment the swap is safe:
@@ -90,7 +115,9 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
             );
         }
     }
+}
 
+fn install_at_rest_key_logged() {
     // ── Per-install at-rest key (C1, slice S2b-2b) ────────────────
     // Installed BEFORE `AppState::new` below, which opens the database
     // and is followed by the daemons that decrypt portable credentials
@@ -123,17 +150,17 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
             // cannot hold a key across a restart, so generating one
             // would orphan every row written under it — including two
             // families that have no production setter to re-enter.
-            tracing::warn!(
+            tracing::error!(
                 "the OS keychain is not durable on this machine, so no \
                          per-install at-rest key was created; at-rest values keep \
                          using the previous derivation"
             );
         }
         kasirmu_bridge::security::InstallKeyOutcome::Unavailable(reason) => {
-            tracing::warn!(
+            tracing::error!(
                 reason = %reason,
                 "could not reach the OS keychain for the per-install at-rest \
-                 key; at-rest values keep using the previous derivation"
+                 key; at-rest values keep using the previous derivation for READS; new credential writes are REFUSED until the keychain works"
             );
         }
         // `InstallKeyOutcome` is `#[non_exhaustive]`, so a future variant
@@ -148,7 +175,9 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
             );
         }
     }
+}
 
+fn build_and_manage_state(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let state =
         AppState::new(app.handle()).map_err(|e| Box::new(e) as Box<dyn std::error::Error>)?;
 
@@ -180,7 +209,10 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
     }));
 
     app.manage(state);
+    Ok(())
+}
 
+fn spawn_topology_recovery(app: &tauri::App) {
     // Recover a journaled cross-database topology Apply at startup,
     // before the user can issue another mutation. The Apply mutex
     // also serializes this recovery with any early UI request.
@@ -193,7 +225,9 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
             tracing::error!(error = %error, "topology recovery failed; Apply remains blocked until recovery succeeds");
         }
     });
+}
 
+fn spawn_hardware_bootstrap(app: &tauri::App) {
     // ── Hardware registry bootstrap ───────────────────────────
     // AppState builds an empty DriverRegistry; until this ran,
     // nothing ever registered into it, so receipt printing, KDS,
@@ -213,7 +247,7 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
         let base_dir = state
             .db_path
             .parent()
-            .unwrap_or(std::path::Path::new("."))
+            .unwrap_or_else(|| std::path::Path::new("."))
             .to_path_buf();
         // Same resolution the settings screen uses, so the profile
         // this reads is the one the operator edits.
@@ -266,20 +300,6 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
             );
         }
     });
-
-    // ── Show the main window after state restore ────────────
-    // The window starts with visible:false to prevent initial
-    // position flash while window-state restores its position/size.
-    // After setup completes we explicitly show it. If the window
-    // is not found (e.g. headless/CI), this is a no-op.
-    bring_main_window_to_front(app.handle());
-
-    setup_cloud::configure(app)?;
-    setup_daemons::configure(app)?;
-    setup_lan::configure(app)?;
-    setup_local_api::configure(app)?;
-
-    Ok(())
 }
 
 /// Shows the main window and brings it to the front.

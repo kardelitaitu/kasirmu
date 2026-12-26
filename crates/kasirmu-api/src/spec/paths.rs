@@ -25,7 +25,7 @@ pub(super) fn build_base_paths() -> Value {
             "post": {
                 "tags": ["Auth"],
                 "summary": "Create a new API token",
-                "description": "Generates a signed JWT (HS256, default expiry 24 h, clamped to at most 8760 h, no revocation list — keep `expiry_hours` short; the server enforces the ceiling rather than trusting the caller). Two mint paths: (1) **admin-key path** — requires the `X-Admin-Key` header when the server has an admin key configured (open in dev mode); optionally narrows reads via `read_preset`/`read_permissions`. (2) **terminal client-credentials path** — `client_id` + `client_secret` from a registered terminal (ADR sync-auth-hardening P3); no admin key, tenant taken from the registration, reads bound to the `terminal` preset server-side (spec 0047).",
+                "description": "Generates a signed JWT (HS256, default expiry 24 h). The server enforces the lifetime ceiling per token class rather than trusting the caller: a web token is clamped to 24 h, a terminal (client-credentials) token to 168 h (7 days, enough for an offline-first tablet to survive a weekend; this REPLACED a one-year bound). Every token can be ended early through the revocation endpoints below — the server checks the revocation record on every authenticated request, so there is now a revocation path, not just an expiry. Two mint paths: (1) **admin-key path** — requires the `X-Admin-Key` header when the server has an admin key configured (open in dev mode); optionally narrows reads via `read_preset`/`read_permissions`. (2) **terminal client-credentials path** — `client_id` + `client_secret` from a registered terminal (ADR sync-auth-hardening P3); no admin key, tenant taken from the registration, reads bound to the `terminal` preset server-side (spec 0047).",
                 "operationId": "createToken",
                 "requestBody": {
                     "required": true,
@@ -58,6 +58,58 @@ pub(super) fn build_base_paths() -> Value {
                     "400": { "description": "Blank terminal_id", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } } },
                     "401": { "description": "Admin key configured but missing/mismatched (`invalid_admin_key`)", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } } },
                     "500": { "description": "Registration persistence failed", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } } }
+                }
+            }
+        },
+
+        // ── Revocation (M3) ────────────────────────────────────────
+        "/api/v1/tokens/revoke": {
+            "post": {
+                "tags": ["Auth"],
+                "summary": "Revoke one API token",
+                "description": "Denies exactly one token id (`jti`). Takes effect on that token's NEXT authenticated request — the server reads the revocation record at validation time, so a valid signature and a live `exp` are not enough. Idempotent. `exp` (optional, Unix epoch seconds) is only the pruning horizon: the denial is kept until then and forgotten afterwards; omitting it keeps the denial for the longest lifetime the server can mint. Admin-key gated like minting (`X-Admin-Key` header). The operator procedure is in the `revocation` module docs.",
+                "operationId": "revokeToken",
+                "requestBody": {
+                    "required": true,
+                    "content": { "application/json": { "schema": { "type": "object", "required": ["jti"], "properties": { "jti": { "type": "string", "description": "Token id (`token_id` from the mint response, the JWT `jti` claim)" }, "exp": { "type": "integer", "format": "int64", "description": "Token expiry, Unix epoch seconds (pruning horizon)" } } } } }
+                },
+                "responses": {
+                    "200": { "description": "Revocation recorded", "content": { "application/json": { "schema": { "type": "object", "properties": { "revoked": { "type": "string" }, "cutoff": { "type": "integer" }, "terminal_id": { "type": ["string", "null"] }, "jti": { "type": ["string", "null"] } } } } } },
+                    "400": { "description": "Blank or over-long `jti` (`invalid_jti`)", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } } },
+                    "401": { "description": "Admin key configured but missing/mismatched (`invalid_admin_key`)", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } } },
+                    "500": { "description": "The record could not be persisted (`revocation_failed`) — the token is still live", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } } }
+                }
+            }
+        },
+
+        "/api/v1/tokens/revoke-all": {
+            "post": {
+                "tags": ["Auth"],
+                "summary": "Revoke every outstanding API token",
+                "description": "Stamps a server-wide cutoff: every token minted up to now (web and terminal alike) is refused from its next authenticated request, while a token minted one second later keeps working. This is the signing-secret-compromised path — rotate `OZ_API_SECRET` as well, since a stolen secret can mint fresh tokens past any cutoff. Idempotent (a second call only moves the cutoff). Admin-key gated (`X-Admin-Key` header).",
+                "operationId": "revokeAllTokens",
+                "responses": {
+                    "200": { "description": "Global revocation recorded", "content": { "application/json": { "schema": { "type": "object", "properties": { "revoked": { "type": "string" }, "cutoff": { "type": "integer" } } } } } },
+                    "401": { "description": "Admin key configured but missing/mismatched (`invalid_admin_key`)", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } } },
+                    "500": { "description": "The record could not be persisted (`revocation_failed`)", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } } }
+                }
+            }
+        },
+
+        "/api/v1/terminals/{terminal_id}/revoke": {
+            "post": {
+                "tags": ["Terminals"],
+                "summary": "Revoke one terminal's tokens",
+                "description": "Revokes every token minted for one device, leaving every other device untouched. Outstanding tokens die at their next authenticated request. To stop the device's own `device_secret` from minting fresh tokens past the cutoff, re-register the terminal afterwards (`POST /api/v1/terminals` rotates the secret) — the revoke ends issued tokens, the rotation removes the ability to obtain more. Idempotent. Admin-key gated (`X-Admin-Key` header).",
+                "operationId": "revokeTerminal",
+                "parameters": [
+                    { "name": "terminal_id", "in": "path", "required": true, "schema": { "type": "string" }, "description": "Terminal id (1-64 chars, `[A-Za-z0-9_-]`)" }
+                ],
+                "responses": {
+                    "200": { "description": "Terminal revocation recorded", "content": { "application/json": { "schema": { "type": "object", "properties": { "revoked": { "type": "string" }, "terminal_id": { "type": "string" }, "cutoff": { "type": "integer" } } } } } },
+                    "400": { "description": "Invalid terminal id (`invalid_terminal_id`)", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } } },
+                    "401": { "description": "Admin key configured but missing/mismatched (`invalid_admin_key`)", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } } },
+                    "500": { "description": "The record could not be persisted (`revocation_failed`)", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } } }
                 }
             }
         },

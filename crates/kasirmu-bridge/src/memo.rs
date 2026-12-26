@@ -47,7 +47,7 @@ use crate::error::BridgeError;
 pub const DEFAULT_TENANT_ID: &str = "default";
 
 /// JSON representation of a memo returned to the front-end.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct MemoDto {
     /// Stable memo identifier.
@@ -101,7 +101,7 @@ impl From<Memo> for MemoDto {
 }
 
 /// A memo plus this terminal's delivery state.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ActiveMemoDto {
     /// The memo.
@@ -154,7 +154,7 @@ impl From<ActiveMemoCloud> for ActiveMemoDto {
 /// source of truth for the notification intervals — the UI schedules its polls
 /// from these values and never duplicates the literals (the spec's "coded as
 /// 2× the shared base interval" lives in `kasirmu_core::memo`, not in TypeScript).
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct MemoCadenceDto {
     /// Base notification interval in seconds (all non-KDS surfaces).
@@ -165,7 +165,7 @@ pub struct MemoCadenceDto {
 
 /// Response envelope for the memo display read: the memos this terminal
 /// should display plus the cadence to poll them on.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct MemoDisplayDto {
     /// Memos this terminal should display (Location stacked above Organization).
@@ -175,7 +175,7 @@ pub struct MemoDisplayDto {
 }
 
 /// Arguments for creating a memo draft.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct CreateMemoArgs {
     /// Targeted location ids; empty/omitted ⇒ Organization Memo (the empty
@@ -195,7 +195,7 @@ pub struct CreateMemoArgs {
 }
 
 /// Arguments for revising a published memo.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ReviseMemoArgs {
     /// Corrected title (optional in the display contract; a correction may

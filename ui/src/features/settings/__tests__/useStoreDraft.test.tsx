@@ -73,6 +73,7 @@ const SEEDED: StoreSettingsDto = {
   taxId: 'TAX-001',
   currency: 'IDR',
   branch: 'A-1',
+  logo: '',
 };
 
 const USD: CurrencyDto = { code: 'USD', name: 'US Dollar', minor_exponent: 2, symbol: '$' };

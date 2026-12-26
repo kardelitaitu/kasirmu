@@ -66,9 +66,18 @@ pub const SETTINGS_SECRET: &str = "local_api.secret";
 pub const SETTINGS_STORE: &str = "local_api.store_id";
 /// Default listen port — matches `OZ_API_PORT` in the standalone crate.
 pub const DEFAULT_PORT: u16 = 3099;
-/// Default token lifetime for UI-minted keys (30 days).
-pub const DEFAULT_TOKEN_HOURS: i64 = 720;
-/// Upper bound for UI-minted token lifetime (1 year).
+/// Default token lifetime for UI-minted keys (24 hours).
+///
+/// M3, 2026-12-26: this was 720 (30 days). A local-API script key is an
+/// ordinary (non-device) credential to the authoritative funnel in
+/// `kasirmu_api::auth`, which now clamps that class to 24 h — so a 30-day
+/// default would have been silently shortened to a day while this constant
+/// still advertised a month. Pinning the default to the ceiling means
+/// `mint_token` never promises a lifetime the mint will not honour. A device
+/// that genuinely needs a longer credential registers a terminal and gets a
+/// 7-day device token; a script key is re-minted daily.
+pub const DEFAULT_TOKEN_HOURS: i64 = 24;
+/// Upper bound for UI-minted token lifetime — the api funnel's own ceiling.
 ///
 /// THE SAME NUMBER EXISTS IN TWO CRATES, deliberately, and they answer different
 /// questions. `kasirmu_api::auth::MAX_TOKEN_HOURS` is the authoritative CEILING: it is
@@ -79,13 +88,22 @@ pub const DEFAULT_TOKEN_HOURS: i64 = 720;
 /// floor there "would break the legitimate use of this primitive to mint an ALREADY-EXPIRED
 /// token". So neither copy can simply become the other.
 ///
-/// They are kept in step by construction rather than by a constant reference:
-/// `mint_token` clamps to this value and then delegates to `kasirmu_api::auth::create_token_full`,
-/// which re-clamps to its own. The effective bound is therefore `min` of the two, and
-/// `mint_token_roundtrip_and_clamp` asserts the minted lifetime equals THIS constant --
-/// which fails if either copy moves in either direction. Verified by lowering the api copy
-/// to 24: the test fails, so the coupling is real.
-pub const MAX_TOKEN_HOURS: i64 = 8760;
+/// M3, 2026-12-26 — WHY THIS IS NOW A REFERENCE AND NOT A SECOND LITERAL.
+/// The copies used to be kept "in step by construction": `mint_token` clamped
+/// to this value and then delegated to `create_token_full`, which re-clamped to
+/// its own, so the effective bound was the `min` of two numbers a human had to
+/// keep equal. That construction broke as soon as the api copy dropped to 24 h
+/// to bound a leaked credential: the local clamp would still allow a year, the
+/// funnel would answer 24 h, and `mint_token_roundtrip_and_clamp` would assert
+/// this constant against a token living a day — a test that only passes while
+/// both copies agree, i.e. exactly the drift it was supposed to catch. One
+/// source of truth cannot drift.
+///
+/// The OPERATOR DOOR still clamps to `1..=MAX_TOKEN_HOURS`: a floor as well as a
+/// ceiling, because the IPC mint must refuse a zero-length token. The api funnel
+/// enforces the ceiling only and documents why (minting an already-expired token
+/// is a legitimate use of that primitive).
+pub const MAX_TOKEN_HOURS: i64 = kasirmu_api::auth::MAX_TOKEN_HOURS;
 
 /// A running local API server and the means to stop it.
 pub struct LocalApiHandle {
@@ -307,6 +325,133 @@ async fn mark_single_tenant(
     req.extensions_mut()
         .insert(kasirmu_api::routes::tokens::SingleTenantSurface);
     next.run(req).await
+}
+
+/// The host names this loopback surface answers to.
+///
+/// THE HAZARD is DNS rebinding, and the loopback BIND does not stop it. Binding
+/// `127.0.0.1` keeps a remote machine out, but not a browser on this machine: a
+/// page served from `attacker.example` whose A record is re-pointed at
+/// 127.0.0.1 can then fetch `http://attacker.example:3099/...`, the packet
+/// arrives here with `Host: attacker.example`, and the browser treats the
+/// answer as same-origin with the attacker's page. Validating the Host against
+/// the names this service is FOR is what separates the two.
+///
+/// The list is exact: the two literal loopback addresses and the conventional
+/// name. A LAN address, `0.0.0.0`, a trailing attacker domain, or any name that
+/// merely contains one of these is not a match.
+///
+/// There is deliberately NO escape hatch. `start_with_audit` binds
+/// 127.0.0.1 unconditionally, so a non-loopback dev bind would need its own
+/// listener anyway, and an env flag here could only weaken a check the product
+/// never needs to relax.
+const LOOPBACK_HOSTS: [&str; 3] = ["127.0.0.1", "localhost", "[::1]"];
+
+/// Split an HTTP `Host` value into its name and optional port.
+///
+/// Returns `None` for a value that is not a well-formed host (a bare
+/// unbracketed IPv6 literal, an unterminated bracket, or trailing garbage after
+/// the closing bracket), so the caller's allow-list decision stays fail-closed.
+fn split_host_port(value: &str) -> Option<(&str, Option<&str>)> {
+    let value = value.trim();
+    if value.is_empty() {
+        return None;
+    }
+    if value.starts_with('[') {
+        let close = value.find(']')?;
+        let name = &value[..=close];
+        return match &value[close + 1..] {
+            "" => Some((name, None)),
+            rest => Some((name, Some(rest.strip_prefix(':')?))),
+        };
+    }
+    match value.matches(':').count() {
+        0 => Some((value, None)),
+        1 => {
+            let (name, port) = value.split_once(':')?;
+            Some((name, Some(port)))
+        }
+        // RFC 3986 requires brackets around an IPv6 literal in a Host header.
+        _ => None,
+    }
+}
+
+/// True when `value` names this service: a loopback host, optionally with a
+/// port, compared case-insensitively.
+///
+/// A single trailing dot (`localhost.`) is the absolute-DNS spelling of the
+/// same name and is accepted; matching stays exact, so
+/// `localhost.evil.example` does not.
+fn is_loopback_host(value: &str) -> bool {
+    let Some((name, port)) = split_host_port(value) else {
+        return false;
+    };
+    if port.is_some_and(|p| p.is_empty() || !p.bytes().all(|b| b.is_ascii_digit())) {
+        return false;
+    }
+    let lowered = name.to_ascii_lowercase();
+    let name = lowered.strip_suffix('.').unwrap_or(&lowered);
+    LOOPBACK_HOSTS.contains(&name)
+}
+
+/// Refuse any request whose Host (or HTTP/2 `:authority`) is not one of
+/// [`LOOPBACK_HOSTS`].
+///
+/// Layered OUTSIDE the router, so it runs before routing: an unrouteable path is
+/// refused by the same rule, and nothing downstream (auth, CORS, handlers) ever
+/// sees a request carrying an attacker's name.
+///
+/// MISSING HOST is refused too. HTTP/1.1 requires the header; HTTP/2 carries the
+/// same value as `:authority`, which hyper exposes on the request URI rather
+/// than as a header, so that is read as a fallback before answering. A request
+/// with neither cannot be attributed to any name and is refused with its own
+/// error, so an operator can tell the two refusals apart.
+async fn reject_non_loopback_host(
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    use axum::response::IntoResponse;
+
+    let header_host = req
+        .headers()
+        .get(axum::http::header::HOST)
+        .and_then(|v| v.to_str().ok());
+    let host = header_host.or_else(|| req.uri().authority().map(|a| a.as_str()));
+
+    match host {
+        Some(host) if is_loopback_host(host) => next.run(req).await,
+        Some(host) => {
+            tracing::warn!(
+                host = %host,
+                method = %req.method(),
+                path = %req.uri().path(),
+                "local API: refused a request whose Host is not a loopback name - a browser on this machine can be steered at this socket by DNS rebinding, so only the names the service is for are accepted"
+            );
+            (
+                axum::http::StatusCode::BAD_REQUEST,
+                axum::Json(serde_json::json!({
+                    "error": "invalid_host",
+                    "message": "this API only answers to the loopback names 127.0.0.1, localhost and [::1]",
+                })),
+            )
+                .into_response()
+        }
+        None => {
+            tracing::warn!(
+                method = %req.method(),
+                path = %req.uri().path(),
+                "local API: refused a request with no Host header and no :authority - it cannot be attributed to a loopback name"
+            );
+            (
+                axum::http::StatusCode::BAD_REQUEST,
+                axum::Json(serde_json::json!({
+                    "error": "missing_host",
+                    "message": "this API requires a Host header naming a loopback address",
+                })),
+            )
+                .into_response()
+        }
+    }
 }
 
 /// Read `local_api.enabled` from the settings table.
@@ -568,6 +713,11 @@ pub async fn start_with_audit(
     // public middleware here - rather than copying its header list - keeps one
     // definition of what those headers are; the insert is idempotent for every
     // response that already passed through the inner copy.
+    // L2: refuse a request that reached this socket under a name the service is
+    // not for (DNS rebinding). Layered OUTSIDE the router, so it runs before
+    // routing; placed INSIDE the security-headers layer below so a refusal still
+    // carries the same headers as every other response.
+    .layer(axum::middleware::from_fn(reject_non_loopback_host))
     .layer(axum::middleware::from_fn(
         kasirmu_api::security_headers_middleware,
     ));
@@ -594,7 +744,7 @@ pub async fn start_with_audit(
 
 /// Wire status for the Settings UI — never carries the secret itself.
 /// IPC DTO convention: camelCase on the wire (see `OfflineQueueSummaryDto`).
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct LocalApiStatus {
     /// Whether the setting is on (persisted intent).

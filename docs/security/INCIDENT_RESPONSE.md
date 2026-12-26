@@ -98,7 +98,7 @@ Incidents are classified by severity level. The classification determines the re
 | **Internal Slack** | `#security-incidents` channel | All incidents |
 
 > **Domain note.** These addresses were `@ozpos.my.id` until 2026-10-11. That domain survives
-> only as a *server origin* (`crates/kasirmu-core/src/server_origin.rs:36`) and the app-link
+> only as a *server origin* (`crates/kasirmu-license/src/server_origin.rs:36`) and the app-link
 > origin (`ui/src/api/browser.ts:18`); no `@ozpos.my.id` mailbox is used by the product. The
 > shipped customer-facing addresses are `@kasir.mu` (see `website/src/layouts/Base.astro:109`).
 > The PagerDuty/Slack identities above remain unverified placeholders.
@@ -177,7 +177,7 @@ Conduct a post-mortem meeting within 5 business days of closure. See §9 for the
 | 5 | Drive the API-key rotation: the tenant requests a code with `POST /api/v1/license/recover`, then re-runs activation with that `recovery_code`, which mints and returns the new key | Security Lead |
 
 Both step-1 routes need the admin credential — `Authorization: Bearer <OZ_ADMIN_KEY>`, or an
-admin web session (`adminAuth`, `apps/license-server/admin_dashboard.go:64`). They are registered
+admin web session (`adminAuth`, `apps/license-server/admin_dashboard.go:106`). They are registered
 with the rest of the admin surface in `apps/license-server/main.go`.
 
 > ⚠️ **Do not use `POST /api/v1/license/status` with `revoke: true` for this — a trap this table
@@ -193,7 +193,7 @@ with the rest of the admin surface in `apps/license-server/main.go`.
 > **Step 5 has no admin equivalent, and that is deliberate.** The stored key is a bcrypt hash
 > (`verifyAPIKey`, `apps/license-server/api_key.go:51`) and the plaintext exists only in the
 > activation response at mint time, so nobody — including an admin — can re-emit a tenant's key.
-> Rotation runs through the tenant's recovery code (`rotateAPIKey`, `apps/license-server/activate.go:337`),
+> Rotation runs through the tenant's recovery code (`rotateAPIKey`, `apps/license-server/activate.go:361`),
 > is throttled to one rotation per tenant per 24 hours (`apiRotationLimiter`), and emails the owner
 > afterwards. A responder cannot shortcut this step; they can start it and confirm the notice.
 

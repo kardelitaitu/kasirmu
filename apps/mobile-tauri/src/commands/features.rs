@@ -28,6 +28,7 @@ pub use kasirmu_bridge::features::{
 ///
 /// The front-end renders this into the Feature Toggle screen.
 #[command]
+#[specta::specta]
 pub async fn list_all_features(
     state: State<'_, AppState>,
 ) -> Result<ListAllFeaturesResult, AppError> {
@@ -45,6 +46,7 @@ pub async fn list_all_features(
 /// module-backed features that need start/stop), and does NOT cascade
 /// auto-enable dependencies.
 #[command]
+#[specta::specta]
 pub async fn set_features_bulk(
     session_token: String,
     args: SetFeaturesBulkArgs,
@@ -65,6 +67,7 @@ pub async fn set_features_bulk(
 /// (disable); module lifecycle failures are logged but do not prevent the
 /// toggle from persisting.
 #[command]
+#[specta::specta]
 pub async fn set_feature(
     session_token: String,
     args: SetFeatureArgs,
@@ -78,6 +81,7 @@ pub async fn set_feature(
 
 /// Session-scoped variant of [`list_all_features`].
 #[command]
+#[specta::specta]
 pub async fn list_all_features_scoped(
     session_token: String,
     state: State<'_, AppState>,

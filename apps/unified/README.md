@@ -22,13 +22,22 @@ Supervisord itself runs as root only to let Caddy bind `:80`.
 The first matching `handle` in the `Caddyfile` wins, so the most specific paths
 come first.
 
-- PocketBase: `/_/*` (admin SPA), `/api/v1/{license,web,admin,paddle,desktop,pairing,midtrans}/*`, then bare `/api/*` by default.
+- **Denied (404) before anything else:** `/_`, `/_/*` (the admin SPA) and the
+  twelve PocketBase admin prefixes `/api/{collections,backups,settings,logs,files,realtime,batch,sql,crons,admins}*`.
+  These answer 404 on purpose and are NOT routed to PocketBase; reach the admin
+  UI through the container's own loopback (`http://127.0.0.1:8080/_/`) via
+  exec or a port-forward. Verified by `scripts/checks/check-unified-routes.mjs`
+  (with a self-test and a red-proof against the pre-fix Caddyfile).
+- PocketBase: `/api/v1/{license,web,admin,paddle,desktop,pairing,midtrans}/*`, then bare `/api/*` by default.
 - Sync server: `/api/v1/*` (REST), `/api/sync/*`, `/api/webhooks/*`, `/api/openapi.json`, `/api/health`, `/metrics`.
 
 One stored trap, from the file itself: PocketBase serves its admin API under bare
 `/api/<route>` **with no trailing slash**. A matcher written as
-`/api/collections/*` misses every call. For that reason the default `/api/*` route
-goes to PocketBase and the sync server's own paths are carved out.
+`/api/collections/*` misses every call — which is why the deny list spells the
+prefixes WITHOUT a trailing slash (`/api/collections*`) as well as with one.
+The default `/api/*` route still goes to PocketBase and the sync server's own
+paths are carved out; the deny handles sit first so the file, not caddy's
+specificity sort, guarantees the refusal.
 
 ## Configuration
 

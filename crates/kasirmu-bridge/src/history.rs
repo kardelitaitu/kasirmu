@@ -20,7 +20,7 @@ use crate::error::BridgeError;
 
 // ── Sale list / detail ───────────────────────────────────────────────
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 /// Salelistitem.
 pub struct SaleListItem {
@@ -50,7 +50,7 @@ pub struct SaleListItem {
 }
 
 /// Response for the sale-list commands (C1.2).
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 /// The sales plus whether the tier's history window was applied.
 pub struct SaleListResponse {
@@ -111,7 +111,7 @@ pub async fn list_sales_scoped_bounded(
         store.sale_display_codes(&ids)?.into_iter().collect();
     // Phase 6: batch read of 17-digit DJP e-Faktur string for approved sales.
     let fp_map = store.get_faktur_pajak_map(&ids)?;
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     Ok(SaleListResponse {
         sales: sales
             .into_iter()
@@ -144,7 +144,7 @@ fn map_sale_to_item(
     }
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 /// Saledetail.
 pub struct SaleDetail {
@@ -252,7 +252,7 @@ pub async fn get_sale_scoped(
         Some(s) => store.refunded_qty_by_sale_line(&s.id)?,
         None => std::collections::BTreeMap::new(),
     };
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     Ok(sale.map(|s| {
         map_sale_to_detail(
             s,
@@ -301,7 +301,7 @@ fn map_sale_to_detail(
 // ── e-Faktur Compliance (DJP Coretax / PER-11/PJ/2025) ────────────────
 
 /// Arguments for stamping an approved DJP e-Faktur NSFP onto a completed sale.
-#[derive(Debug, serde::Deserialize)]
+#[derive(Debug, serde::Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct StampFakturPajakArgs {
     /// ID of the sale to stamp.
@@ -368,7 +368,7 @@ pub async fn export_daily_summary_scoped(
         .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
     let store = Store::new(&db);
     let rows = store.export_daily_summary()?;
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     Ok(rows)
 }
 
@@ -389,13 +389,13 @@ pub async fn export_sales_by_hour_scoped(
         .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
     let store = Store::new(&db);
     let rows = store.export_sales_by_hour()?;
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     Ok(rows)
 }
 
 // ── EOD (End-of-Day) Report ──────────────────────────────────────
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 /// Eodreport.
 pub struct EodReport {
     /// Total Sales.
@@ -444,7 +444,7 @@ pub struct EodReport {
     pub mixed_currency: bool,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, specta::Type)]
 /// One currency's slice of an end-of-day report.
 pub struct EodCurrencyTotal {
     /// ISO-4217 currency code.
@@ -465,7 +465,7 @@ pub struct EodCurrencyTotal {
     pub void_total_minor: i64,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 /// Paymentbreakdown.
 pub struct PaymentBreakdown {
     /// Method.

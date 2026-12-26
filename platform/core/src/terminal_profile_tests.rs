@@ -196,3 +196,146 @@ fn multiple_terminals_have_separate_profiles() {
     assert_eq!(loaded_a.printer_connection, "usb");
     assert_eq!(loaded_b.printer_connection, "network");
 }
+
+// ── PC4 pins: corrupt/unreadable profiles and serde edges ────────
+
+#[test]
+fn pc4_load_corrupt_json_is_err_not_none() {
+    // Missing is Ok(None) (caller uses defaults); present-but-corrupt
+    // is Err, so a damaged profile is never silently replaced by
+    // defaults at load time.
+    let dir = temp_dir();
+    let path = TerminalProfile::profile_path(dir.path(), "corrupt");
+    assert!(TerminalProfile::load(&path).unwrap().is_none());
+
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    for corrupt in [
+        "{ not json",
+        "",
+        "null",
+        "[]",
+        "\"profile\"",
+        "{\"printer_connection\":",
+    ] {
+        std::fs::write(&path, corrupt).unwrap();
+        assert!(
+            TerminalProfile::load(&path).is_err(),
+            "corrupt profile {corrupt:?} must be Err, not None/default"
+        );
+    }
+}
+
+#[test]
+fn pc4_load_directory_is_err_and_ensure_default_leaves_it() {
+    let dir = temp_dir();
+    let path = TerminalProfile::profile_path(dir.path(), "dir-term");
+    std::fs::create_dir_all(&path).unwrap();
+    // A directory is not NotFound and not parseable: Err.
+    assert!(TerminalProfile::load(&path).is_err());
+    // ensure_default sees an existing path and must not clobber it.
+    assert!(!TerminalProfile::ensure_default(dir.path(), "dir-term").unwrap());
+    assert!(path.is_dir());
+}
+
+#[test]
+fn pc4_save_under_a_file_parent_is_err() {
+    // The parent chain runs through a regular file, so the profile
+    // directory cannot be created: save must report Err (never a
+    // silent Ok) and leave the blocking file untouched.
+    let dir = temp_dir();
+    let blocker = dir.path().join("blocker");
+    std::fs::write(&blocker, b"not a directory").unwrap();
+    let path = blocker.join("sub").join("term.json");
+    assert!(TerminalProfile::default().save(&path).is_err());
+    assert_eq!(std::fs::read(&blocker).unwrap(), b"not a directory");
+    assert!(!path.exists());
+}
+
+#[test]
+fn pc4_ensure_default_leaves_corrupt_profile_untouched() {
+    // An existing corrupt profile is still an existing profile:
+    // ensure_default reports false and the bytes survive verbatim for
+    // diagnosis/repair instead of being overwritten with defaults.
+    let dir = temp_dir();
+    let path = TerminalProfile::profile_path(dir.path(), "broken");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, b"{ corrupt bytes").unwrap();
+    assert!(!TerminalProfile::ensure_default(dir.path(), "broken").unwrap());
+    assert_eq!(std::fs::read(&path).unwrap(), b"{ corrupt bytes");
+}
+
+#[test]
+fn pc4_load_ignores_unknown_fields_and_drops_them_on_save() {
+    // Forward compatibility: fields this build does not know are
+    // ignored on load (known fields still land), and are not
+    // preserved across a save.
+    let dir = temp_dir();
+    let path = TerminalProfile::profile_path(dir.path(), "future");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(
+        &path,
+        r#"{"printer_connection":"usb","future_field":{"nested":true},"sound_volume":42}"#,
+    )
+    .unwrap();
+    let loaded = TerminalProfile::load(&path).unwrap().unwrap();
+    assert_eq!(loaded.printer_connection, "usb");
+    assert_eq!(loaded.sound_volume, 42);
+    assert_eq!(loaded.printer_paper_size, "80");
+
+    loaded.save(&path).unwrap();
+    let saved = std::fs::read_to_string(&path).unwrap();
+    assert!(
+        !saved.contains("future_field"),
+        "unknown field must drop: {saved}"
+    );
+    assert_eq!(TerminalProfile::load(&path).unwrap().unwrap(), loaded);
+}
+
+#[test]
+fn pc4_load_wrong_field_types_is_err() {
+    // A known field with the wrong JSON type is corruption, not a
+    // default: each must be Err rather than a partially-defaulted
+    // profile.
+    let dir = temp_dir();
+    let path = TerminalProfile::profile_path(dir.path(), "typed");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    for wrong in [
+        r#"{"sound_volume":"loud"}"#,
+        r#"{"dark_mode":"yes"}"#,
+        r#"{"scale_baud_rate":-1}"#,
+        r#"{"printer_connection":42}"#,
+        r#"{"schema_version":1.5}"#,
+    ] {
+        std::fs::write(&path, wrong).unwrap();
+        assert!(
+            TerminalProfile::load(&path).is_err(),
+            "wrong-typed profile {wrong} must be Err"
+        );
+    }
+}
+
+#[test]
+fn pc4_sound_volume_above_100_is_not_clamped() {
+    // Pin current behaviour: the field documents 0-100, but this
+    // layer applies no clamp on load or save, so an out-of-range
+    // value round-trips verbatim. Adding a clamp later must be a
+    // deliberate change to this pin, not a silent side effect.
+    let dir = temp_dir();
+    let path = TerminalProfile::profile_path(dir.path(), "loud");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, r#"{"sound_volume":250}"#).unwrap();
+    assert_eq!(
+        TerminalProfile::load(&path).unwrap().unwrap().sound_volume,
+        250
+    );
+
+    let profile = TerminalProfile {
+        sound_volume: 1000,
+        ..Default::default()
+    };
+    profile.save(&path).unwrap();
+    assert_eq!(
+        TerminalProfile::load(&path).unwrap().unwrap().sound_volume,
+        1000
+    );
+}

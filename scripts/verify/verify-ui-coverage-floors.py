@@ -55,9 +55,12 @@ choice.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import io
 import json
+import shutil
 import sys
+import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -76,6 +79,32 @@ def fixture_root() -> str | None:
     """The temp root this file's fixtures are written under (None = system default)."""
     import os
     return next((os.environ[k] for k in TMP_ENV if os.environ.get(k)), None)
+
+
+class _FixtureDir:
+    """A self-deleting temp directory that also works on Python 3.9.
+
+    `tempfile.TemporaryDirectory(ignore_cleanup_errors=True)` is 3.10+, and a
+    bare `python3` on this host is 3.9.6 -- so a direct self-test run died with
+    `TypeError: __init__() got an unexpected keyword argument
+    'ignore_cleanup_errors'` before grading a single case (measured 2026-12-26).
+    mkdtemp plus an ignore-errors rmtree is the same behaviour with no version
+    floor, and it is the substitution check-docs-budget.py and
+    verify-component-docs.py already made.
+    """
+
+    def __init__(self, parent_dir: str | None = None) -> None:
+        self._parent = parent_dir
+        self._path: str | None = None
+
+    def __enter__(self) -> str:
+        self._path = tempfile.mkdtemp(dir=self._parent)
+        return self._path
+
+    def __exit__(self, *exc_info: object) -> bool:
+        if self._path is not None:
+            shutil.rmtree(self._path, ignore_errors=True)
+        return False
 
 
 def load_floors(path: Path) -> dict[str, float]:
@@ -153,10 +182,7 @@ def self_test() -> int:
     # load_floors() -- the only function that touches disk, and it had no case: every
     # grade() case above builds its floors inline, so the sabotage sweep found it SURVIVED
     # on 2026-11-06. A body of `return {}` would have passed every metric vacuously.
-    import tempfile
-
-    with tempfile.TemporaryDirectory(dir=fixture_root(),
-                                     ignore_cleanup_errors=True) as tmp:
+    with _FixtureDir(parent_dir=fixture_root()) as tmp:
         good = Path(tmp) / "floors.json"
         good.write_text(json.dumps({"ui_floors": {"lines": 85.7, "branches": 76}}), encoding="utf-8")
         if load_floors(good) != {"lines": 85.7, "branches": 76.0}:
@@ -184,20 +210,16 @@ def self_test() -> int:
     # carrying BOTH inputs, the r166..r183 pattern. The missing-summary case
     # is the redirect kill: a main that ignored root would grade the REAL
     # summary (which exists) and return 0 where the fixture demands 2.
-    import contextlib as _ctx
-    import io as _io
-    import tempfile as _tempfile
     shell = 0
     def _shell(files, argv=None):
-        with _tempfile.TemporaryDirectory(dir=fixture_root(),
-                                           ignore_cleanup_errors=True) as td:
+        with _FixtureDir(parent_dir=fixture_root()) as td:
             base = Path(td)
             for rel, content in files.items():
                 dst = base / rel
                 dst.parent.mkdir(parents=True, exist_ok=True)
                 dst.write_text(content, encoding="utf-8")
-            out, err = _io.StringIO(), _io.StringIO()
-            with _ctx.redirect_stdout(out), _ctx.redirect_stderr(err):
+            out, err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
                 rc = main(argv=[] if argv is None else argv, root=base)
             return rc, out.getvalue() + err.getvalue()
     FL = json.dumps({"ui_floors": {"lines": 50, "statements": 50,
@@ -266,9 +288,6 @@ def _shell_ladder_body() -> int:
     Rungs also pin what an EXPLICIT --summary/--floors does under a root, the
     override the docstring promises but no case reached before this round.
     """
-    import contextlib
-    import tempfile
-
     def run(root_dir, *argv):
         buf = io.StringIO()
         try:
@@ -284,7 +303,10 @@ def _shell_ladder_body() -> int:
         for rel, text in files.items():
             p = base / rel
             p.parent.mkdir(parents=True, exist_ok=True)
-            p.write_text(text, encoding="utf-8", newline="\n")
+            # io.open, not Path.write_text: its `newline` kwarg is 3.10+, and the
+            # unversioned python3 here is 3.9.6 (same floor as _FixtureDir above).
+            with io.open(p, "w", encoding="utf-8", newline="\n") as fh:
+                fh.write(text)
         return base
 
     FLOORS = json.dumps({"ui_floors": {"lines": 50, "statements": 50,
@@ -294,8 +316,7 @@ def _shell_ladder_body() -> int:
                                    for m in METRICS}})
 
     shell = 0
-    with tempfile.TemporaryDirectory(dir=fixture_root(),
-                                     ignore_cleanup_errors=True) as tmp:
+    with _FixtureDir(parent_dir=fixture_root()) as tmp:
         # rung 1 -- the killing rung: no summary under the fixture root must
         # REFUSE, which a root-ignoring main cannot do (the real one exists).
         root = build(tmp, {"scripts/coverage-floors.json": FLOORS})

@@ -146,7 +146,7 @@ fn fresh_install_and_upgrade_path_produce_identical_schema() {
             .unwrap()
             .map(|r| r.unwrap())
             .collect();
-        drop(stmt);
+        drop(stmt); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
         for name in names {
             let mut cols: Vec<String> = Vec::new();
             let mut cstmt = conn
@@ -237,7 +237,21 @@ fn cosmetic_edit_to_any_migration_re_applies_cleanly() {
     const NOT_REAPPLIABLE: &[&str] = &[
         "20260831_loyalty_multiplier_fixedpoint.sql",
         "20260906_rename_store_to_location.sql",
+        // DB-03, exact-shape class (restored 2026-12-26). The four ids below are one
+        // class, split only by registry order: each is a constraint-bearing
+        // `ALTER TABLE ... ADD COLUMN` (REFERENCES or CHECK). `pragma_table_info`
+        // records type, nullability and default but NOT a constraint, so since
+        // c0908fb96 (exact-shape skip proofs) the proof refuses them outright and the
+        // duplicate column stays fatal. The effect IS in the final schema; the proof
+        // is what cannot certify it, and a proof that cannot certify must not skip.
+        // c0908fb96 wrote these entries and a wtree-guard incident in that batch
+        // reverted the file (JOURNAL-part-12, 2026-12-25 platform-core+media lane),
+        // which left kasirmu-core's own suite red until this restore.
+        "20260908_legal_entities.sql",
         "20260913_memo_locations.sql",
+        "20260916_role_assignment_scopes.sql",
+        "20260921_tax_rate_scoping.sql",
+        "20260929_tax_rate_rounding_mode.sql",
         // DB-03 one-shot: SQLite has no `DROP COLUMN IF EXISTS`, so re-applying
         // this against a schema where the columns are already gone fails with
         // "no such column". Forward-only by construction; a drifted database
@@ -419,8 +433,22 @@ fn every_migration_re_applies_against_the_final_schema() {
     const NOT_REAPPLIABLE_AGAINST_FINAL_SCHEMA: &[&str] = &[
         "20260831_loyalty_multiplier_fixedpoint.sql",
         "20260906_rename_store_to_location.sql",
+        // DB-03, exact-shape class (restored 2026-12-26). The four ids below are one
+        // class, split only by registry order: each is a constraint-bearing
+        // `ALTER TABLE ... ADD COLUMN` (REFERENCES or CHECK). `pragma_table_info`
+        // records type, nullability and default but NOT a constraint, so since
+        // c0908fb96 (exact-shape skip proofs) the proof refuses them outright and the
+        // duplicate column stays fatal. The effect IS in the final schema; the proof
+        // is what cannot certify it, and a proof that cannot certify must not skip.
+        // c0908fb96 wrote these entries and a wtree-guard incident in that batch
+        // reverted the file (JOURNAL-part-12, 2026-12-25 platform-core+media lane),
+        // which left kasirmu-core's own suite red until this restore.
+        "20260908_legal_entities.sql",
         "20260911_memo_fk_restrict.sql",
         "20260913_memo_locations.sql",
+        "20260916_role_assignment_scopes.sql",
+        "20260921_tax_rate_scoping.sql",
+        "20260929_tax_rate_rounding_mode.sql",
         // Same DB-03 reason as the list above: a column drop cannot be
         // re-applied once the column is gone, and SQLite offers no
         // `IF EXISTS` form to make it idempotent.
@@ -4394,7 +4422,7 @@ fn fresh_db_cache_holds_no_business_rows() {
     // was dead.
     conn.query_row("SELECT COUNT(*) FROM settings", [], |r| r.get::<_, i64>(0))
         .unwrap();
-    drop(conn);
+    drop(conn); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     let path = crate::migrations::test_db_snapshot::snapshot_cache_path();
     assert!(
@@ -4593,7 +4621,7 @@ fn pg_index_definition(name: &str) -> String {
         .iter()
         .position(|l| l.contains("UNIQUE INDEX") && l.contains(name))
         .unwrap_or_else(|| panic!("{name} is absent from the generated PG schema"));
-    let mut def = String::new();
+    let mut def = String::default();
     for line in &lines[start..] {
         def.push_str(line);
         if line.trim_end().ends_with(';') {

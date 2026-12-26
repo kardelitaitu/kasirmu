@@ -1,12 +1,5 @@
 import { useState, useEffect } from 'react';
-import { getGatewayStatus } from '@/api/gateway';
-
-/** Describes a payment gateway's connection state. */
-export interface GatewayStatus {
-  name: string;
-  configured: boolean;
-  online: boolean;
-}
+import { getGatewayStatus, type GatewayStatus } from '@/api/gateway';
 
 /** The one gateway this probe reports. */
 const GATEWAY_NAME = 'Stripe';

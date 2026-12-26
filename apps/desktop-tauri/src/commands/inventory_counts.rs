@@ -39,6 +39,7 @@ fn validate_quantity(field: &'static str, quantity: i64) -> Result<(), AppError>
 
 /// Create a stock count in the session's store and attribute it to the session user.
 #[tauri::command]
+#[specta::specta]
 pub async fn create_stock_count_scoped(
     session_token: String,
     args: CreateStockCountArgs,
@@ -52,6 +53,7 @@ pub async fn create_stock_count_scoped(
 
 /// Fetch one stock count from the session's store.
 #[tauri::command]
+#[specta::specta]
 pub async fn get_stock_count_scoped(
     session_token: String,
     id: String,
@@ -65,6 +67,7 @@ pub async fn get_stock_count_scoped(
 
 /// List stock counts from the session's store.
 #[tauri::command]
+#[specta::specta]
 pub async fn list_stock_counts_scoped(
     session_token: String,
     state: State<'_, AppState>,
@@ -77,6 +80,7 @@ pub async fn list_stock_counts_scoped(
 
 /// Fetch lines from a count in the session's store.
 #[tauri::command]
+#[specta::specta]
 pub async fn get_count_lines_scoped(
     session_token: String,
     count_id: String,
@@ -90,6 +94,7 @@ pub async fn get_count_lines_scoped(
 
 /// Add a line to an editable count in the session's store.
 #[tauri::command]
+#[specta::specta]
 pub async fn add_count_line_scoped(
     session_token: String,
     args: AddCountLineArgs,
@@ -103,6 +108,7 @@ pub async fn add_count_line_scoped(
 
 /// Update a line belonging to an editable count in the session's store.
 #[tauri::command]
+#[specta::specta]
 pub async fn update_count_line_scoped(
     session_token: String,
     args: UpdateCountLineArgs,
@@ -116,6 +122,7 @@ pub async fn update_count_line_scoped(
 
 /// Remove a line belonging to an editable count in the session's store.
 #[tauri::command]
+#[specta::specta]
 pub async fn remove_count_line_scoped(
     session_token: String,
     args: RemoveCountLineArgs,
@@ -129,6 +136,7 @@ pub async fn remove_count_line_scoped(
 
 /// Complete a count and attribute generated adjustments to the session user.
 #[tauri::command]
+#[specta::specta]
 pub async fn complete_stock_count_scoped(
     session_token: String,
     args: CompleteStockCountArgs,
@@ -142,6 +150,7 @@ pub async fn complete_stock_count_scoped(
 
 /// Move an editable count to `in_progress` or `cancelled`.
 #[tauri::command]
+#[specta::specta]
 pub async fn update_stock_count_status_scoped(
     session_token: String,
     id: String,
@@ -161,6 +170,7 @@ pub async fn update_stock_count_status_scoped(
 
 /// List adjustments from the session's store.
 #[tauri::command]
+#[specta::specta]
 pub async fn list_stock_adjustments_scoped(
     session_token: String,
     state: State<'_, AppState>,

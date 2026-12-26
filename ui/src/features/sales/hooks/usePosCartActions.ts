@@ -6,12 +6,10 @@ import { requiredLocalized } from '@/components';
 import { plainErrorMessage } from '@/utils/app-error';
 import { triggerInteraction } from '@/utils/interaction';
 import { devLog } from '@/utils/devLog';
-import { isTabletShell } from '@/utils/shellKind';
 import { useAnimatedUndoStack } from '@/hooks/useAnimatedUndoStack';
 import type { Promotion } from '@/api/promotions';
 import {
   startSaleScoped,
-  getCartDeductionLocation,
   getCartDeductionLocationScoped,
   overrideCartDeductionLocation,
   overrideLinePriceScoped,
@@ -117,24 +115,16 @@ export function usePosCartActions({
       setCartId(newCartId);
       deductionLocationIdRef.current = locId ?? null;
       if (locId) {
-        // Fetch the real location name from the backend. Scoped per ADR #7: the ambient
-        // get_cart_deduction_location is registered by tablet only, so on desktop this call threw
-        // "command not found" -- and the outer catch then reported it as a cart-creation failure
-        // even though startSaleScoped had already succeeded and setCartId had already run.
+        // Fetch the real location name from the backend (scoped, ADR #7).
         //
         // So the lookup now has its own guard. It resolves display metadata only; the fallback at
         // `?? locId` below is the degradation this code always intended, and it can only happen if
         // the name was never fetched. A cart that exists must be returned as existing.
         try {
-          // The ambient name is TABLET-only; desktop registers only the scoped twin.
-          // `sessionToken` is an empty string when there is no session, so a bare
-          // truthiness test sent the desktop down the ambient branch and the invoke was
-          // rejected as an unknown command. Gate on the shell as well. Same defect and
-          // same fix as PosScreen.tsx:910 -- found by scripts/verify/verify-ipc-parity.py.
-          const info =
-            sessionToken || !isTabletShell()
-              ? await getCartDeductionLocationScoped(sessionToken, newCartId)
-              : await getCartDeductionLocation(newCartId);
+          // Scoped on both shells: the ambient tablet-only twin is
+          // retired, so a missing token fails here and the catch below
+          // renders the raw location id instead of a name.
+          const info = await getCartDeductionLocationScoped(sessionToken, newCartId);
           setDeductionLocationName(info?.locationName ?? locId);
           if (info?.overriddenAt) setDeductionOverridden(true);
         } catch {

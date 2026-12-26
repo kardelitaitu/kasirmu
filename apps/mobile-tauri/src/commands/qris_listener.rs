@@ -4,6 +4,7 @@ use tauri::State;
 
 use kasirmu_bridge::qris_listener::{
     QrisListenerStatusDto, QrisRecentPaymentDto, SimulateQrisNotificationArgs,
+    ensure_simulation_allowed,
 };
 use kasirmu_core::permissions;
 
@@ -13,6 +14,7 @@ use crate::state::AppState;
 
 /// Query status of the QRIS notification listener on Android.
 #[tauri::command]
+#[specta::specta]
 pub async fn get_qris_listener_status_scoped(
     session_token: String,
     state: State<'_, AppState>,
@@ -30,6 +32,7 @@ pub async fn get_qris_listener_status_scoped(
 
 /// Open Android Notification Listener system settings.
 #[tauri::command]
+#[specta::specta]
 pub async fn open_qris_listener_settings_scoped(
     session_token: String,
     state: State<'_, AppState>,
@@ -42,6 +45,7 @@ pub async fn open_qris_listener_settings_scoped(
 
 /// Simulate an incoming bank push notification for test / development.
 #[tauri::command]
+#[specta::specta]
 pub async fn simulate_qris_notification_scoped(
     session_token: String,
     args: SimulateQrisNotificationArgs,
@@ -49,6 +53,11 @@ pub async fn simulate_qris_notification_scoped(
 ) -> Result<Option<QrisRecentPaymentDto>, AppError> {
     let session = state.resolve_session(&session_token)?;
     require_permission_for_session(&state, &session, permissions::SALES_PROCESS).await?;
+    // Same release refusal as the bridge body: this shell duplicates the
+    // simulate logic to emit the payment event, so it must not keep a
+    // fake-payment door the bridge closed.
+    ensure_simulation_allowed(cfg!(debug_assertions))
+        .map_err(|e| AppError::Invalid(e.to_string()))?;
 
     let pkg = args.package_name.as_deref().unwrap_or("com.bca");
     let now = args.timestamp_ms.unwrap_or_else(|| {

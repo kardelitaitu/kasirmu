@@ -166,3 +166,906 @@ fn csv_cell_escaping() {
     assert_eq!(csv_cell("hello, world"), "\"hello, world\"");
     assert_eq!(csv_cell("say \"hi\""), "\"say \"\"hi\"\"\"");
 }
+
+// ── CSV escaping: formula injection + bare CR ──────────────────
+//
+// CLI-EXPORT-CSV-FORMULA-01 neutralised OWASP CSV formula injection in
+// the CLI writer and the UI escapers (a cell starting with `=`, `+`,
+// `-`, `@`, TAB or CR gets a leading `'`). The bundle writer below is
+// the third CSV surface and wrote user-controlled names/SKUs raw, so a
+// package-imported product named `=HYPERLINK(...)` evaluated as a
+// formula when the bundle was opened in a spreadsheet. A bare CR
+// mid-cell was also written unquoted, which record-splitting parsers
+// read as a row break.
+
+#[test]
+fn csv_cell_neutralises_formula_leading_cells() {
+    assert_eq!(csv_cell("=HYPERLINK(\"x\")"), "\"'=HYPERLINK(\"\"x\"\")\"");
+    assert_eq!(csv_cell("+1"), "'+1");
+    assert_eq!(csv_cell("-2"), "'-2");
+    assert_eq!(csv_cell("@SUM(A1)"), "'@SUM(A1)");
+    assert_eq!(csv_cell("\tfoo"), "'\tfoo");
+    assert_eq!(csv_cell("plain"), "plain");
+    assert_eq!(csv_cell(""), "");
+}
+
+#[test]
+fn csv_cell_quotes_bare_carriage_return() {
+    // Mid-cell CR: quoting is what keeps it inside the field.
+    assert_eq!(csv_cell("a\rb"), "\"a\rb\"");
+    // Leading CR is both neutralised and quoted.
+    assert_eq!(csv_cell("\rfoo"), "\"'\rfoo\"");
+    assert_eq!(csv_cell("a\nb"), "\"a\nb\"");
+}
+
+#[test]
+fn csv_row_joins_escaped_cells() {
+    let row = csv_row(["plain".to_string(), "a,b".to_string(), "=x".to_string()].into_iter());
+    assert_eq!(row, "plain,\"a,b\",'=x");
+    assert_eq!(csv_row(std::iter::empty::<String>()), "");
+}
+
+#[test]
+fn write_csv_cell_matches_csv_cell() {
+    for value in [
+        "plain",
+        "a,b",
+        "say \"hi\"",
+        "a\nb",
+        "a\rb",
+        "=formula",
+        "-5",
+        "",
+    ] {
+        let mut buf: Vec<u8> = Vec::new();
+        write_csv_cell(&mut buf, value).unwrap();
+        assert_eq!(
+            String::from_utf8(buf).unwrap(),
+            csv_cell(value),
+            "streaming and string escapers must agree on {value:?}"
+        );
+    }
+}
+
+#[test]
+fn bundle_csv_neutralises_formula_product_name_end_to_end() {
+    let mut bundle = empty_bundle();
+    bundle.top_products.push(TopProductRow {
+        currency: "IDR".to_string(),
+        product_id: "p1".to_string(),
+        sku: "=cmd".to_string(),
+        name: "=HYPERLINK(\"https://example.invalid\")".to_string(),
+        total_qty: 1,
+        total_minor: -500,
+        cogs_minor: 0,
+        gross_profit_minor: -500,
+        gross_margin_percent: 0.0,
+    });
+    let scratch = kasirmu_test_support::ScratchDir::new("export-lib-formula");
+    let files = write_analytics_bundle_csv(&bundle, scratch.path().to_str().unwrap()).unwrap();
+    let path = files
+        .iter()
+        .find(|f| f.ends_with("top_products.csv"))
+        .unwrap();
+    let contents = std::fs::read_to_string(path).unwrap();
+    assert!(
+        contents.contains("'=cmd"),
+        "formula SKU must carry the neutralising prefix:\n{contents}"
+    );
+    assert!(
+        contents.contains("\"'=HYPERLINK"),
+        "formula name must be neutralised then quoted:\n{contents}"
+    );
+    // Negative totals take the same prefix the CLI/UI rule applies, so
+    // the three CSV surfaces cannot disagree about a cell.
+    assert!(
+        contents.contains(",'-500\n"),
+        "negative total must be neutralised like the CLI writer:\n{contents}"
+    );
+}
+
+/// A bundle with metadata only — every report section empty.
+fn empty_bundle() -> AnalyticsBundle {
+    AnalyticsBundle {
+        metadata: ExportMetadata {
+            exported_at: "2026-01-01T00:00:00Z".to_string(),
+            tenant_id: "t1".to_string(),
+            store_name: "S1".to_string(),
+            version: "test".to_string(),
+        },
+        daily_revenue: Vec::new(),
+        weekly_revenue: Vec::new(),
+        monthly_revenue: Vec::new(),
+        top_products: Vec::new(),
+        hourly_heatmap: Vec::new(),
+        category_breakdown: Vec::new(),
+        low_stock_alerts: Vec::new(),
+        active_stock_alerts: Vec::new(),
+        category_popularity: Vec::new(),
+        category_forecast: Vec::new(),
+    }
+}
+
+// ── Bundle CSV: every section, empty bundle, writer errors ─────
+
+fn full_bundle() -> AnalyticsBundle {
+    let mut bundle = empty_bundle();
+    bundle.daily_revenue.push(DailyRevenueRow {
+        date: "2026-01-02".to_string(),
+        total_minor: 15000,
+        currency: "IDR".to_string(),
+        sale_count: 3,
+        cogs_minor: 9000,
+        gross_profit_minor: 6000,
+        gross_margin_percent: 40.0,
+        refund_minor: 0,
+        net_revenue_minor: 15000,
+    });
+    bundle.weekly_revenue.push(WeeklyRevenueRow {
+        week_start: "2025-12-29".to_string(),
+        total_minor: 70000,
+        currency: "IDR".to_string(),
+        sale_count: 14,
+        cogs_minor: 0,
+        gross_profit_minor: 70000,
+        gross_margin_percent: 100.0,
+        refund_minor: 0,
+        net_revenue_minor: 70000,
+    });
+    bundle.monthly_revenue.push(MonthlyRevenueRow {
+        month: "2026-01".to_string(),
+        total_minor: 300000,
+        currency: "IDR".to_string(),
+        sale_count: 60,
+        cogs_minor: 0,
+        gross_profit_minor: 300000,
+        gross_margin_percent: 100.0,
+        refund_minor: 0,
+        net_revenue_minor: 300000,
+    });
+    bundle.top_products.push(TopProductRow {
+        currency: "IDR".to_string(),
+        product_id: "p1".to_string(),
+        sku: "KOPI-01".to_string(),
+        name: "Kopi, Tubruk".to_string(),
+        total_qty: 10,
+        total_minor: 50000,
+        cogs_minor: 30000,
+        gross_profit_minor: 20000,
+        gross_margin_percent: 40.0,
+    });
+    bundle.hourly_heatmap.push(HourlyHeatmapRow {
+        currency: "IDR".to_string(),
+        day_of_week: 5,
+        hour: 9,
+        total_minor: 20000,
+        sale_count: 4,
+    });
+    bundle.category_breakdown.push(CategoryBreakdownRow {
+        currency: "IDR".to_string(),
+        category_id: Some("c1".to_string()),
+        category_name: "Minuman \"Segar\"".to_string(),
+        total_minor: 50000,
+        sale_count: 10,
+        percentage: 33.333,
+    });
+    bundle.low_stock_alerts.push(LowStockAlert {
+        product_id: "p2".to_string(),
+        sku: "SUSU-01".to_string(),
+        name: "Susu".to_string(),
+        current_qty: 2,
+        threshold: 10,
+        currency: "IDR".to_string(),
+        price_minor: 8000,
+        cost_minor: 5000,
+    });
+    bundle.active_stock_alerts.push(StockAlertEvent {
+        id: "ev1".to_string(),
+        threshold_id: "th1".to_string(),
+        product_id: "p2".to_string(),
+        location_id: "loc1".to_string(),
+        current_qty: 2,
+        threshold: 10,
+        status: "active".to_string(),
+        triggered_at: "2026-01-02T01:00:00Z".to_string(),
+        acknowledged_at: None,
+        resolved_at: None,
+        acknowledged_by: None,
+        product_sku: "SUSU-01".to_string(),
+        product_name: "Susu".to_string(),
+    });
+    bundle.category_popularity.push(CategoryPopularityRow {
+        category_id: "c1".to_string(),
+        category_name: Some("Minuman".to_string()),
+        product_count: 4,
+        mean_score: 0.5,
+        catalog_ratio: 1.25,
+        top_products: vec![
+            CategoryTopProduct {
+                sku: "KOPI-01".to_string(),
+                name: "Kopi".to_string(),
+                popularity_score: 0.9,
+                rank: 1,
+                percentile: 1.0,
+            },
+            CategoryTopProduct {
+                sku: "TEH-01".to_string(),
+                name: "Teh".to_string(),
+                popularity_score: 0.1,
+                rank: 2,
+                percentile: 0.0,
+            },
+        ],
+    });
+    // Uncategorized row: no name, and no top products — the category
+    // contributes no data rows but must not break the section.
+    bundle.category_popularity.push(CategoryPopularityRow {
+        category_id: String::default(),
+        category_name: None,
+        product_count: 1,
+        mean_score: 0.0,
+        catalog_ratio: 0.0,
+        top_products: Vec::new(),
+    });
+    bundle.category_forecast.push(CategoryForecastRow {
+        category_id: "c1".to_string(),
+        category_name: Some("Minuman".to_string()),
+        forecast_units: 42,
+        trend_per_period: -1.5,
+        recent_avg_units: 40.25,
+    });
+    bundle.category_forecast.push(CategoryForecastRow {
+        category_id: String::default(),
+        category_name: None,
+        forecast_units: 0,
+        trend_per_period: 0.0,
+        recent_avg_units: 0.0,
+    });
+    bundle
+}
+
+fn read_exported(files: &[String], name: &str) -> String {
+    let path = files
+        .iter()
+        .find(|f| f.ends_with(name))
+        .unwrap_or_else(|| panic!("{name} must be written, got {files:?}"));
+    std::fs::read_to_string(path).unwrap()
+}
+
+#[test]
+fn bundle_csv_writes_every_section_exactly() {
+    let scratch = kasirmu_test_support::ScratchDir::new("export-lib-full");
+    let files =
+        write_analytics_bundle_csv(&full_bundle(), scratch.path().to_str().unwrap()).unwrap();
+    assert_eq!(files.len(), 11, "metadata + 10 sections: {files:?}");
+
+    let metadata = read_exported(&files, "metadata.json");
+    let parsed: serde_json::Value = serde_json::from_str(&metadata).unwrap();
+    assert_eq!(parsed["tenant_id"], "t1");
+    assert_eq!(parsed["store_name"], "S1");
+    assert_eq!(parsed["version"], "test");
+    assert_eq!(parsed["exported_at"], "2026-01-01T00:00:00Z");
+
+    assert_eq!(
+        read_exported(&files, "daily_revenue.csv"),
+        "date,total_minor,currency,sale_count\n2026-01-02,15000,IDR,3\n"
+    );
+    assert_eq!(
+        read_exported(&files, "weekly_revenue.csv"),
+        "week_start,total_minor,currency,sale_count\n2025-12-29,70000,IDR,14\n"
+    );
+    assert_eq!(
+        read_exported(&files, "monthly_revenue.csv"),
+        "month,total_minor,currency,sale_count\n2026-01,300000,IDR,60\n"
+    );
+    assert_eq!(
+        read_exported(&files, "top_products.csv"),
+        "currency,sku,name,total_qty,total_minor\nIDR,KOPI-01,\"Kopi, Tubruk\",10,50000\n"
+    );
+    assert_eq!(
+        read_exported(&files, "hourly_heatmap.csv"),
+        "currency,day_of_week,hour,total_minor,sale_count\nIDR,5,9,20000,4\n"
+    );
+    assert_eq!(
+        read_exported(&files, "category_breakdown.csv"),
+        "currency,category_name,total_minor,sale_count,percentage\n\
+         IDR,\"Minuman \"\"Segar\"\"\",50000,10,33.3\n"
+    );
+    assert_eq!(
+        read_exported(&files, "low_stock_alerts.csv"),
+        "product_id,sku,name,current_qty,threshold\np2,SUSU-01,Susu,2,10\n"
+    );
+    assert_eq!(
+        read_exported(&files, "active_stock_alerts.csv"),
+        "id,threshold_id,product_id,location_id,current_qty,threshold,status,\
+         triggered_at,product_sku,product_name\n\
+         ev1,th1,p2,loc1,2,10,active,2026-01-02T01:00:00Z,SUSU-01,Susu\n"
+    );
+    assert_eq!(
+        read_exported(&files, "category_popularity.csv"),
+        "category_id,category_name,product_count,mean_score,catalog_ratio,rank,sku,\
+         product_name,popularity_score,percentile\n\
+         c1,Minuman,4,0.5000,1.2500,1,KOPI-01,Kopi,0.9000,1.0000\n\
+         c1,Minuman,4,0.5000,1.2500,2,TEH-01,Teh,0.1000,0.0000\n"
+    );
+    assert_eq!(
+        read_exported(&files, "category_forecast.csv"),
+        "category_id,category_name,forecast_units,trend_per_period,recent_avg_units\n\
+         c1,Minuman,42,'-1.50,40.25\n,,0,0.00,0.00\n"
+    );
+}
+
+#[test]
+fn bundle_csv_empty_bundle_writes_metadata_only() {
+    let scratch = kasirmu_test_support::ScratchDir::new("export-lib-empty");
+    let files =
+        write_analytics_bundle_csv(&empty_bundle(), scratch.path().to_str().unwrap()).unwrap();
+    assert_eq!(files.len(), 1);
+    assert!(files[0].ends_with("metadata.json"));
+    // No section files are created for empty sections.
+    let entries: Vec<_> = std::fs::read_dir(scratch.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().to_string())
+        .collect();
+    assert_eq!(entries, vec!["metadata.json".to_string()]);
+}
+
+#[test]
+fn bundle_csv_creates_nested_directory_and_overwrites() {
+    let scratch = kasirmu_test_support::ScratchDir::new("export-lib-nested");
+    let nested = scratch.path().join("a/b/c");
+    let files = write_analytics_bundle_csv(&full_bundle(), nested.to_str().unwrap()).unwrap();
+    assert_eq!(files.len(), 11);
+    // Second write into the same directory overwrites in place.
+    let again = write_analytics_bundle_csv(&empty_bundle(), nested.to_str().unwrap()).unwrap();
+    assert_eq!(again.len(), 1);
+    assert!(nested.join("metadata.json").exists());
+}
+
+#[test]
+fn bundle_csv_refuses_when_dir_path_is_a_file() {
+    let scratch = kasirmu_test_support::ScratchDir::new("export-lib-dirfile");
+    let file_path = scratch.path().join("not-a-dir");
+    std::fs::write(&file_path, b"x").unwrap();
+    let err = write_analytics_bundle_csv(&full_bundle(), file_path.to_str().unwrap())
+        .expect_err("a file where the export directory belongs must refuse");
+    assert!(
+        matches!(err, ExportError::Internal(_)),
+        "expected Internal, got {err:?}"
+    );
+}
+
+#[test]
+fn bundle_csv_refuses_when_metadata_path_is_a_directory() {
+    let scratch = kasirmu_test_support::ScratchDir::new("export-lib-metadir");
+    std::fs::create_dir(scratch.path().join("metadata.json")).unwrap();
+    let err = write_analytics_bundle_csv(&full_bundle(), scratch.path().to_str().unwrap())
+        .expect_err("an unwritable metadata.json must refuse, not skip");
+    assert!(
+        matches!(err, ExportError::Internal(_)),
+        "expected Internal, got {err:?}"
+    );
+}
+
+#[test]
+fn bundle_csv_refuses_when_section_path_is_a_directory() {
+    let scratch = kasirmu_test_support::ScratchDir::new("export-lib-secdir");
+    std::fs::create_dir(scratch.path().join("daily_revenue.csv")).unwrap();
+    let err = write_analytics_bundle_csv(&full_bundle(), scratch.path().to_str().unwrap())
+        .expect_err("an unwritable section file must refuse, not skip the section");
+    assert!(
+        matches!(err, ExportError::Internal(_)),
+        "expected Internal, got {err:?}"
+    );
+    // Metadata was already written before the refusal.
+    assert!(scratch.path().join("metadata.json").exists());
+}
+
+// ── Custom report builder ──────────────────────────────────────
+
+/// Recording [`CustomReportStore`] double: captures the constructed
+/// SQL/params and the date-bound checks, serves canned rows, and can
+/// be told to refuse a date bound or fail the query.
+#[derive(Default)]
+struct FakeReportStore {
+    rows: std::cell::RefCell<Vec<Vec<String>>>,
+    queries: std::cell::RefCell<Vec<(String, Vec<String>)>>,
+    date_checks: std::cell::RefCell<Vec<(&'static str, String)>>,
+    refuse_dates: bool,
+    fail_query: bool,
+}
+
+impl CustomReportStore for FakeReportStore {
+    type Error = ExportError;
+
+    fn tz_modifier(&self) -> String {
+        "+07:00".to_string()
+    }
+
+    fn check_date_bound(&self, field: &'static str, value: &str) -> Result<(), ExportError> {
+        self.date_checks
+            .borrow_mut()
+            .push((field, value.to_string()));
+        if self.refuse_dates {
+            return Err(ExportError::Validation {
+                field,
+                message: "not a YYYY-MM-DD date".to_string(),
+            });
+        }
+        Ok(())
+    }
+
+    fn query_custom_report(
+        &self,
+        sql: &str,
+        params: &[String],
+    ) -> Result<Vec<Vec<String>>, ExportError> {
+        self.queries
+            .borrow_mut()
+            .push((sql.to_string(), params.to_vec()));
+        if self.fail_query {
+            return Err(ExportError::Internal("database unavailable".to_string()));
+        }
+        Ok(self.rows.borrow().clone())
+    }
+}
+
+fn report_req(dataset: &str, columns: &[&str]) -> CustomReportRequest {
+    CustomReportRequest {
+        dataset: dataset.to_string(),
+        columns: columns.iter().map(|c| c.to_string()).collect(),
+        start_date: None,
+        end_date: None,
+        limit: None,
+        offset: None,
+    }
+}
+
+#[test]
+fn custom_report_every_dataset_accepts_its_full_whitelist() {
+    // (dataset, table, every whitelisted column, date column if any)
+    let cases: &[(&str, &str, &[&str], Option<&str>)] = &[
+        (
+            "sales",
+            "sales",
+            &["id", "total_minor", "created_at", "status", "customer_id"],
+            Some("created_at"),
+        ),
+        (
+            "inventory",
+            "products",
+            &[
+                "sku",
+                "name",
+                "price_minor",
+                "category_id",
+                "barcode",
+                "product_type",
+            ],
+            None,
+        ),
+        (
+            "customers",
+            "customers",
+            &[
+                "id",
+                "name",
+                "email",
+                "phone",
+                "loyalty_points",
+                "total_spent_minor",
+                "created_at",
+            ],
+            Some("created_at"),
+        ),
+        (
+            "staff",
+            "users",
+            &["id", "username", "display_name", "is_active", "created_at"],
+            None,
+        ),
+        (
+            "tax_rates",
+            "tax_rates",
+            &["id", "name", "rate_bps", "is_default", "created_at"],
+            None,
+        ),
+        (
+            "shifts",
+            "shifts",
+            &[
+                "id",
+                "user_id",
+                "opened_at",
+                "closed_at",
+                "status",
+                "total_sales_minor",
+                "opening_balance_minor",
+                "closing_balance_minor",
+            ],
+            Some("opened_at"),
+        ),
+    ];
+    for (dataset, table, columns, date_col) in cases {
+        let store = FakeReportStore::default();
+        let resp = build_custom_report(&store, report_req(dataset, columns)).unwrap();
+        assert_eq!(resp.columns, *columns, "{dataset} columns echo");
+        assert!(resp.rows.is_empty() && !resp.truncated);
+        let queries = store.queries.borrow();
+        assert_eq!(queries.len(), 1, "{dataset} runs exactly one query");
+        let (sql, params) = &queries[0];
+        assert!(
+            sql.starts_with(&format!("SELECT {} FROM {table}", columns.join(", "))),
+            "{dataset} sql: {sql}"
+        );
+        assert!(
+            sql.ends_with("ORDER BY id LIMIT 1001 OFFSET 0"),
+            "{dataset} total order + default page: {sql}"
+        );
+        match date_col {
+            Some(col) => {
+                assert!(
+                    sql.contains(&format!("WHERE DATE({col}, ?1) BETWEEN ?2 AND ?3")),
+                    "{dataset} store-local date filter: {sql}"
+                );
+                assert_eq!(
+                    params,
+                    &vec![
+                        "+07:00".to_string(),
+                        "0000-01-01".to_string(),
+                        "9999-12-31".to_string()
+                    ],
+                    "{dataset} open-ended defaults travel as params"
+                );
+            }
+            None => {
+                assert!(!sql.contains("WHERE"), "{dataset} has no filter: {sql}");
+                assert!(params.is_empty(), "{dataset} binds nothing");
+            }
+        }
+    }
+}
+
+#[test]
+fn custom_report_refuses_unknown_dataset() {
+    for key in ["orders", "Sales", "SALES", "", "sales; DROP TABLE sales"] {
+        let store = FakeReportStore::default();
+        let err = build_custom_report(&store, report_req(key, &["id"]))
+            .expect_err("unknown dataset must refuse");
+        assert!(
+            matches!(
+                err,
+                ExportError::Validation {
+                    field: "dataset",
+                    ..
+                }
+            ),
+            "{key:?}: expected dataset validation, got {err:?}"
+        );
+        assert!(store.queries.borrow().is_empty(), "{key:?} must not query");
+    }
+}
+
+#[test]
+fn custom_report_refuses_unknown_columns_by_name() {
+    let store = FakeReportStore::default();
+    // `currency` exists in the data but not on this dataset — the
+    // silent-drop shape COLUMN-WHITELIST-SILENT-DROP-01 removed.
+    let err = build_custom_report(&store, report_req("sales", &["id", "currency", "nope"]))
+        .expect_err("unknown columns must refuse, not vanish");
+    match err {
+        ExportError::Validation { field, message } => {
+            assert_eq!(field, "columns");
+            assert!(message.contains("currency"), "{message}");
+            assert!(message.contains("nope"), "{message}");
+            assert!(message.contains("total_minor"), "supported list: {message}");
+        }
+        other => panic!("expected columns validation, got {other:?}"),
+    }
+    assert!(store.queries.borrow().is_empty());
+}
+
+#[test]
+fn custom_report_column_order_and_dedup() {
+    let store = FakeReportStore::default();
+    let resp = build_custom_report(
+        &store,
+        report_req("sales", &["status", "id", "status", "total_minor", "id"]),
+    )
+    .unwrap();
+    assert_eq!(resp.columns, vec!["status", "id", "total_minor"]);
+    let queries = store.queries.borrow();
+    assert!(
+        queries[0]
+            .0
+            .starts_with("SELECT status, id, total_minor FROM sales"),
+        "{}",
+        queries[0].0
+    );
+}
+
+#[test]
+fn custom_report_empty_columns_short_circuits() {
+    let store = FakeReportStore {
+        refuse_dates: true,
+        ..Default::default()
+    };
+    let mut req = report_req("sales", &[]);
+    req.start_date = Some("not-a-date".to_string());
+    let resp = build_custom_report(&store, req).unwrap();
+    assert!(resp.columns.is_empty() && resp.rows.is_empty() && !resp.truncated);
+    assert!(store.queries.borrow().is_empty(), "no query for no columns");
+    assert!(
+        store.date_checks.borrow().is_empty(),
+        "the empty-columns return precedes date validation"
+    );
+}
+
+#[test]
+fn custom_report_date_bounds_are_checked_and_bound() {
+    let store = FakeReportStore::default();
+    let mut req = report_req("shifts", &["id"]);
+    req.start_date = Some("2026-01-01".to_string());
+    req.end_date = Some("2026-01-31".to_string());
+    build_custom_report(&store, req).unwrap();
+    assert_eq!(
+        *store.date_checks.borrow(),
+        vec![
+            ("start_date", "2026-01-01".to_string()),
+            ("end_date", "2026-01-31".to_string())
+        ]
+    );
+    let queries = store.queries.borrow();
+    assert!(
+        queries[0].0.contains("DATE(opened_at, ?1)"),
+        "{}",
+        queries[0].0
+    );
+    assert_eq!(
+        queries[0].1,
+        vec![
+            "+07:00".to_string(),
+            "2026-01-01".to_string(),
+            "2026-01-31".to_string()
+        ]
+    );
+}
+
+#[test]
+fn custom_report_one_sided_date_bound_widens_the_other_end() {
+    for (start, end, expected) in [
+        (
+            Some("2026-02-01"),
+            None,
+            ["+07:00", "2026-02-01", "9999-12-31"],
+        ),
+        (
+            None,
+            Some("2026-02-28"),
+            ["+07:00", "0000-01-01", "2026-02-28"],
+        ),
+    ] {
+        let store = FakeReportStore::default();
+        let mut req = report_req("customers", &["id"]);
+        req.start_date = start.map(str::to_string);
+        req.end_date = end.map(str::to_string);
+        build_custom_report(&store, req).unwrap();
+        assert_eq!(
+            store.date_checks.borrow().len(),
+            1,
+            "only the given bound is checked"
+        );
+        assert_eq!(
+            store.queries.borrow()[0].1,
+            expected.map(str::to_string).to_vec()
+        );
+    }
+}
+
+#[test]
+fn custom_report_date_refusal_propagates_without_querying() {
+    let store = FakeReportStore {
+        refuse_dates: true,
+        ..Default::default()
+    };
+    let mut req = report_req("sales", &["id"]);
+    req.start_date = Some("2026-13-40".to_string());
+    let err = build_custom_report(&store, req).expect_err("bad bound must refuse at the door");
+    assert!(
+        matches!(
+            err,
+            ExportError::Validation {
+                field: "start_date",
+                ..
+            }
+        ),
+        "got {err:?}"
+    );
+    assert!(store.queries.borrow().is_empty());
+}
+
+#[test]
+fn custom_report_non_date_dataset_ignores_date_bounds() {
+    // Pinned current behaviour: inventory/staff/tax_rates have no date
+    // filter, so supplied bounds are neither checked nor applied.
+    let store = FakeReportStore {
+        refuse_dates: true,
+        ..Default::default()
+    };
+    let mut req = report_req("inventory", &["sku"]);
+    req.start_date = Some("not-a-date".to_string());
+    req.end_date = Some("also-not".to_string());
+    build_custom_report(&store, req).unwrap();
+    assert!(store.date_checks.borrow().is_empty());
+    let queries = store.queries.borrow();
+    assert!(!queries[0].0.contains("WHERE"), "{}", queries[0].0);
+    assert!(queries[0].1.is_empty());
+}
+
+#[test]
+fn custom_report_limit_clamp_offset_and_truncation() {
+    // Limit above the cap clamps to 1000 (fetching one extra row).
+    let store = FakeReportStore::default();
+    let mut req = report_req("inventory", &["sku"]);
+    req.limit = Some(u32::MAX);
+    req.offset = Some(40);
+    build_custom_report(&store, req).unwrap();
+    assert!(
+        store.queries.borrow()[0]
+            .0
+            .ends_with("ORDER BY id LIMIT 1001 OFFSET 40"),
+        "{}",
+        store.queries.borrow()[0].0
+    );
+
+    // Exactly `limit` rows back: nothing withheld, not truncated.
+    let store = FakeReportStore::default();
+    *store.rows.borrow_mut() = vec![vec!["a".into()], vec!["b".into()]];
+    let mut req = report_req("inventory", &["sku"]);
+    req.limit = Some(2);
+    let resp = build_custom_report(&store, req).unwrap();
+    assert_eq!(resp.rows.len(), 2);
+    assert!(!resp.truncated);
+    assert!(store.queries.borrow()[0].0.ends_with("LIMIT 3 OFFSET 0"));
+
+    // The extra probe row answers the flag and is trimmed from the page.
+    let store = FakeReportStore::default();
+    *store.rows.borrow_mut() = vec![vec!["a".into()], vec!["b".into()], vec!["c".into()]];
+    let mut req = report_req("inventory", &["sku"]);
+    req.limit = Some(2);
+    let resp = build_custom_report(&store, req).unwrap();
+    assert_eq!(
+        resp.rows,
+        vec![vec!["a".to_string()], vec!["b".to_string()]]
+    );
+    assert!(resp.truncated);
+
+    // Limit zero: an empty page that still reports withheld rows.
+    let store = FakeReportStore::default();
+    *store.rows.borrow_mut() = vec![vec!["a".into()]];
+    let mut req = report_req("inventory", &["sku"]);
+    req.limit = Some(0);
+    let resp = build_custom_report(&store, req).unwrap();
+    assert!(resp.rows.is_empty());
+    assert!(resp.truncated);
+    assert!(store.queries.borrow()[0].0.ends_with("LIMIT 1 OFFSET 0"));
+}
+
+#[test]
+fn custom_report_query_failure_propagates() {
+    let store = FakeReportStore {
+        fail_query: true,
+        ..Default::default()
+    };
+    let err = build_custom_report(&store, report_req("sales", &["id"]))
+        .expect_err("a store failure must surface, not read as an empty report");
+    assert!(matches!(err, ExportError::Internal(_)), "got {err:?}");
+}
+
+// ── Report schedule: corrupt stored value + store failures ─────
+
+/// Settings store whose every operation fails, for propagation pins.
+struct FailingSettings;
+
+impl SettingsStore for FailingSettings {
+    type Error = ExportError;
+
+    fn get_setting(&self, _key: &str) -> Result<Option<String>, ExportError> {
+        Err(ExportError::Internal("settings unavailable".to_string()))
+    }
+
+    fn set_setting(&self, _key: &str, _value: &str) -> Result<(), ExportError> {
+        Err(ExportError::Internal("settings unavailable".to_string()))
+    }
+
+    fn delete_settings_with_prefix_except(
+        &self,
+        _prefix: &str,
+        _keep_prefix: &str,
+    ) -> Result<usize, ExportError> {
+        Err(ExportError::Internal("settings unavailable".to_string()))
+    }
+}
+
+#[test]
+fn schedule_corrupt_stored_value_refuses_instead_of_defaulting() {
+    // A stored-but-unreadable schedule must surface as an error: reading
+    // it as "no schedule" would silently stop scheduled delivery, and
+    // reading it as the default would send on a cadence nobody chose.
+    for raw in [
+        "",
+        "not json",
+        "[]",
+        "\"daily\"",
+        "null",
+        "{\"enabled\":true}",
+        "{\"enabled\":\"yes\",\"cadence\":\"daily\",\"report_types\":[],\
+         \"recipients\":[],\"send_at_time\":\"08:00\",\"timezone\":\"UTC\",\
+         \"lookback_days\":1}",
+        "{\"enabled\":true,\"cadence\":\"daily\",\"report_types\":[],\
+         \"recipients\":[],\"send_at_time\":\"08:00\",\"timezone\":\"UTC\",\
+         \"lookback_days\":-1}",
+    ] {
+        let s = FakeSettings::default();
+        s.set_setting(REPORT_SCHEDULE_SETTINGS_KEY, raw).unwrap();
+        let err = get_report_schedule(&s).expect_err("corrupt stored schedule must refuse");
+        assert!(
+            matches!(err, ExportError::Internal(_)),
+            "{raw:?}: expected Internal, got {err:?}"
+        );
+    }
+}
+
+#[test]
+fn schedule_stored_value_tolerates_unknown_fields() {
+    // Forward compatibility: a newer writer's extra field must not make
+    // the schedule unreadable to this build.
+    let s = FakeSettings::default();
+    s.set_setting(
+        REPORT_SCHEDULE_SETTINGS_KEY,
+        "{\"enabled\":true,\"cadence\":\"weekly\",\"report_types\":[\"daily_revenue\"],\
+         \"recipients\":[\"a@b.com\"],\"send_at_time\":\"06:30\",\
+         \"timezone\":\"Asia/Jakarta\",\"lookback_days\":7,\"future_field\":42}",
+    )
+    .unwrap();
+    let loaded = get_report_schedule(&s).unwrap().unwrap();
+    assert!(loaded.enabled);
+    assert_eq!(loaded.cadence, "weekly");
+    assert_eq!(loaded.lookback_days, 7);
+}
+
+#[test]
+fn schedule_save_writes_the_well_known_key_and_overwrites() {
+    let s = FakeSettings::default();
+    save_report_schedule(&s, &ReportScheduleConfig::default()).unwrap();
+    assert_eq!(s.keys(), vec![REPORT_SCHEDULE_SETTINGS_KEY.to_string()]);
+    let raw = s
+        .get_setting(REPORT_SCHEDULE_SETTINGS_KEY)
+        .unwrap()
+        .unwrap();
+    let parsed: serde_json::Value = serde_json::from_str(&raw).unwrap();
+    assert_eq!(parsed["enabled"], false);
+    assert_eq!(parsed["cadence"], "daily");
+    assert_eq!(parsed["timezone"], "UTC");
+
+    let updated = ReportScheduleConfig {
+        enabled: true,
+        cadence: "monthly".to_string(),
+        ..Default::default()
+    };
+    save_report_schedule(&s, &updated).unwrap();
+    assert_eq!(s.keys().len(), 1, "overwrite, not a second key");
+    let loaded = get_report_schedule(&s).unwrap().unwrap();
+    assert!(loaded.enabled);
+    assert_eq!(loaded.cadence, "monthly");
+}
+
+#[test]
+fn schedule_store_failures_propagate() {
+    let err = save_report_schedule(&FailingSettings, &ReportScheduleConfig::default())
+        .expect_err("a failed write must surface");
+    assert!(matches!(err, ExportError::Internal(_)), "got {err:?}");
+    let err = get_report_schedule(&FailingSettings)
+        .expect_err("a failed read must surface, not read as no schedule");
+    assert!(matches!(err, ExportError::Internal(_)), "got {err:?}");
+}

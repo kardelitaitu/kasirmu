@@ -13,7 +13,7 @@
 
 use chrono::Utc;
 use kasirmu_core::receivable::{NewReceivable, Receivable, ReceivableStatus};
-use kasirmu_core::{Store, permissions};
+use kasirmu_core::{Currency, Money, Store, permissions};
 use serde::{Deserialize, Serialize};
 
 use crate::ctx::BridgeCtx;
@@ -24,7 +24,7 @@ const DEFAULT_TENANT_ID: &str = "default";
 pub use crate::money::MoneyDto;
 
 /// JSON representation of a receivable returned to the front-end.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ReceivableDto {
     /// Stable receivable identifier.
@@ -95,8 +95,27 @@ impl ReceivableDto {
     }
 }
 
+/// The debt amount on the wire.
+///
+/// `currency` is OPTIONAL on purpose (M9): the row's denomination is derived by
+/// core from authoritative state — the referenced sale's currency, else the
+/// store's configured one — and a value supplied here is only a cross-check that
+/// core refuses on mismatch. Omitting it asks core to derive, which is what a
+/// caller that does not know the store's money context should do; sending one
+/// anyway is still safe because core never trusts it.
+#[derive(Debug, Deserialize, specta::Type)]
+pub struct ReceivableAmountDto {
+    /// Amount in minor units.
+    #[serde(alias = "minorUnits")]
+    pub minor_units: i64,
+    /// Declared ISO-4217 code. Cross-checked against the derived currency,
+    /// never the authority.
+    #[serde(default)]
+    pub currency: Option<String>,
+}
+
 /// Arguments for creating a receivable.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct CreateReceivableArgs {
     /// Customer who owes the debt (must exist).
@@ -110,8 +129,8 @@ pub struct CreateReceivableArgs {
     /// Receipt / invoice reference.
     #[serde(default)]
     pub reference: Option<String>,
-    /// Debt amount (minor units + currency).
-    pub amount: MoneyDto,
+    /// Debt amount (minor units, plus an optional currency cross-check).
+    pub amount: ReceivableAmountDto,
     /// ISO `YYYY-MM-DD` due date.
     #[serde(default)]
     pub due_date: Option<String>,
@@ -121,7 +140,7 @@ pub struct CreateReceivableArgs {
 }
 
 /// Arguments for recording a payment against a receivable.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct RecordReceivablePaymentArgs {
     /// The receivable being settled.
@@ -136,7 +155,7 @@ pub struct RecordReceivablePaymentArgs {
 }
 
 /// Summary of a customer's total kasbon / receivable balance.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct CustomerReceivablesSummaryDto {
     /// Customer id.
@@ -280,18 +299,39 @@ pub async fn create_receivable_scoped(
     let session = ctx.resolve_session(session_token)?;
     ctx.require_session_permission(&session, permissions::RECEIVABLES_CREATE)
         .await?;
+    let conn = ctx.lock_global().await;
+    let store = Store::new(&conn);
+    // M9 / RECEIVABLE-CURRENCY-FROM-CALLER-01: the sale row, else the store's
+    // configured currency, names the denomination. A code in the request is
+    // parsed here only so a malformed one stays the typed `Invalid` the front
+    // end already handles; an omitted one is filled from core's derivation. The
+    // gate itself is core's: it re-derives and cross-checks before writing, so a
+    // bridge that trusted its own input could not weaken it.
+    let declared: Currency = match args
+        .amount
+        .currency
+        .as_deref()
+        .map(str::trim)
+        .filter(|code| !code.is_empty())
+    {
+        Some(code) => code
+            .parse()
+            .map_err(|_| BridgeError::Invalid(format!("invalid currency code '{code}'")))?,
+        None => store.receivable_currency(args.sale_id.as_deref())?,
+    };
     let input = NewReceivable {
         tenant_id: DEFAULT_TENANT_ID.into(),
         customer_id: args.customer_id,
         sale_id: args.sale_id,
         source: args.source.unwrap_or_else(|| "pos".into()),
         reference: args.reference.unwrap_or_default(),
-        amount: args.amount.to_money()?,
+        amount: Money {
+            minor_units: args.amount.minor_units,
+            currency: declared,
+        },
         due_date: args.due_date,
         note: args.note.unwrap_or_default(),
     };
-    let conn = ctx.lock_global().await;
-    let store = Store::new(&conn);
     Ok(ReceivableDto::from_receivable(
         store.create_receivable(&input)?,
     ))

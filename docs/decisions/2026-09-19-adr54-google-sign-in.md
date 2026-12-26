@@ -41,6 +41,27 @@ Sessions live in memory — `webOtpStore` (`web_otp.go:84`), 24 h default
 survive a deployment. That is survivable for a browser tab and is one of the reasons this
 ADR mints no desktop session (§2.4).
 
+**Amendment 2026-12-26 — pre-hijack closure and session revocation/cap.**
+Account pre-hijack is closed (`89f2ec4bd`): password login generic-401s
+while `email_verified=false` (after bcrypt, timing-uniform), and
+`markEmailVerified` clears any pre-verification password hash on first
+inbox proof across OTP, provider identity, and desktop email link, so a
+hash planted by register-first signup on someone else's address never
+becomes a working credential; the account holder sets a fresh password
+from the verified session. Sessions are revoked on credential rotation
+(`c77266a4d`): set-password drops every other web session for the
+tenant, keeping only the rotating session; reset-password drops all
+prior sessions before issuing the fresh post-reset session. Sliding
+refresh is capped at a 30-day absolute lifetime from issuance
+(`22ea742f0`); exchange successor tokens inherit the original deadline
+instead of laundering a fresh window, and `OZ_WEB_SESSION_TTL` must be
+positive and within the cap (invalid values fail boot in production).
+Residuals, stated plainly: the exchange code itself remains a 30-second
+bearer artefact (`exchangeTTL` in `web_exchange.go`), and the session
+store is per-process in memory, so revocation and the cap bind only the
+process that holds the session — a restart drops sessions rather than
+reviving them.
+
 ### 1.2 Email is already the account root, not merely one method
 
 `tenants` **is** the account record (`pb_schema.json:306`): `email` (unique —

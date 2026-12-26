@@ -32,6 +32,7 @@ pub use kasirmu_bridge::features::{
 ///
 /// The front-end renders this into the Feature Toggle screen.
 #[tauri::command]
+#[specta::specta]
 pub async fn list_all_features(
     state: State<'_, AppState>,
 ) -> Result<ListAllFeaturesResult, AppError> {
@@ -56,6 +57,7 @@ pub async fn list_all_features(
 /// This is intended for bulk group toggles in the Feature Toggle screen
 /// (e.g. "Enable all Hardware", "Disable all Advanced").
 #[tauri::command]
+#[specta::specta]
 pub async fn set_features_bulk(
     session_token: String,
     args: SetFeaturesBulkArgs,
@@ -79,6 +81,7 @@ pub async fn set_features_bulk(
 /// failures are logged but do not prevent the feature toggle from
 /// succeeding — the feature registry is persisted regardless.
 #[tauri::command]
+#[specta::specta]
 pub async fn set_feature(
     session_token: String,
     args: SetFeatureArgs,
@@ -92,6 +95,7 @@ pub async fn set_feature(
 
 /// Session-scoped variant of [`list_all_features`].
 #[tauri::command]
+#[specta::specta]
 pub async fn list_all_features_scoped(
     session_token: String,
     state: State<'_, AppState>,

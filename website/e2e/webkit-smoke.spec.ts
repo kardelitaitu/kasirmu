@@ -115,6 +115,12 @@ test.describe('webkit interactions', () => {
     await page.waitForURL((url) => url.pathname !== '/en/docs/');
     await expect(page.locator('h1')).toBeVisible();
 
+    // Quick search is a docs-surface feature: the payload (and so the
+    // Cmd-K handler) only ships on docs pages, and the top 'printer'
+    // hit is now a guide, where Cmd-K is a deliberate no-op. Reopen
+    // from the docs hub to grade Esc-closes, instead of assuming the
+    // search result lands back on a docs page.
+    await page.goto('/en/docs/');
     await page.keyboard.press('ControlOrMeta+k');
     await expect(dialog).toBeVisible();
     await page.keyboard.press('Escape');

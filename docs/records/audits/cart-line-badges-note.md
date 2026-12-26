@@ -66,4 +66,6 @@ to a product claim instead of a matcher.
 | eslint | 0 |
 | Full UI suite | 12,707 passed |
 
-> last audited 14-10-26 by docs-auditor
+> last audited 25-12-26 by docs-auditor
+
+> **Re-audit 2026-12-25:** Verified: spec exists (3 tests), badge/note testids present. Dated body and pins left as written.

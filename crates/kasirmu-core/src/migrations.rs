@@ -578,6 +578,15 @@ pub const ALL: &[Migration] = &[
         id: "20261225_settings_origin_stamp.sql",
         sql: include_str!("../migrations/20261225_settings_origin_stamp.sql"),
     },
+    // Wave 3 customer erasure: `customers.erased_at`, the tombstone stamp
+    // for a transacted customer anonymised in place (the staff-trash purge
+    // shape). One nullable column, no index, table or trigger — the schema
+    // surface pins are unchanged. Appended at the registry tail so no
+    // earlier migration reorders.
+    Migration {
+        id: "20261226_customer_erasure.sql",
+        sql: include_str!("../migrations/20261226_customer_erasure.sql"),
+    },
 ];
 
 /// Postgres DDL for the full schema, parallel to the SQLite `init.sql`.
@@ -880,7 +889,7 @@ pub fn fresh_db() -> rusqlite::Connection {
                 .run_to_completion(100, std::time::Duration::from_millis(0), None)
                 .expect("page copy from the in-memory snapshot cannot fail");
         }
-        drop(snapshot);
+        drop(snapshot); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
         // Write the file for the next process. Best-effort: a read-only scratch
         // root costs speed, never correctness, and the next caller retries.

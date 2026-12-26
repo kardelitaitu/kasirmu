@@ -94,7 +94,10 @@ tauri = { version = "2", features = [] }
 tauri-build = { version = "2", features = [] }
 # Specta IPC pilot (2026-12-25, plan-specta-ipc-pilot): RC pins are exact by
 # design; do not loosen without regenerating ui/src/api/generated/*.
-specta = { version = "=2.0.0-rc.28", features = ["derive", "function"] }
+# "serde_json" (2026-12-26, topology slice): the topology commands carry
+# opaque serde_json::Value diagram/template payloads; the feature supplies
+# the specta::Type impl (SerdeValue) those signatures need.
+specta = { version = "=2.0.0-rc.28", features = ["derive", "function", "serde_json"] }
 specta-typescript = "0.0.15"
 tauri-specta = { version = "=2.0.0-rc.29", features = ["derive", "typescript"] }
 # ── Build-graph feature fix, not a runtime dependency ─────────────────

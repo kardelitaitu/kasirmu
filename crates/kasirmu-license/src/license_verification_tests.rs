@@ -3,6 +3,10 @@ use rsa::PrivateKey;
 use rsa::pkcs8::{DecodePublicKey, EncodePublicKey};
 use rsa::signature::SignatureEncoding;
 
+/// Env var names as consts: DeepSource RS-W1015 flags string literals
+/// passed directly to `env` functions.
+const KASIRMU_LICENSE_CHILD_ENV: &str = "KASIRMU_LICENSE_CHILD";
+
 /// Generate a test RSA key pair and return (private, public_pem).
 fn generate_test_keypair() -> (PrivateKey, String) {
     let mut rng = rand::rng();
@@ -437,5 +441,407 @@ fn serialized_forms_match_pre_extraction_wire() {
     assert_eq!(
         serde_json::to_string(&crl).unwrap(),
         r#"{"payload":"{}","signature":"c2ln"}"#
+    );
+}
+
+// ── HTTP doors against a loopback stub ──────────────────────────────
+//
+// The stub runs as a task on the test's own tokio runtime (never a
+// dropped runtime beside a std listener — see attestation_tests.rs for
+// the Windows hang that pattern caused). Each queued response answers
+// one request; captured requests let tests pin where credentials travel.
+
+struct StubServer {
+    base: String,
+    requests: tokio::sync::mpsc::UnboundedReceiver<String>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+async fn stub_server(responses: Vec<(u16, String)>) -> StubServer {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let (tx, requests) = tokio::sync::mpsc::unbounded_channel();
+    let task = tokio::spawn(async move {
+        for (status, body) in responses {
+            let Ok((mut sock, _)) = listener.accept().await else {
+                return;
+            };
+            let mut buf = Vec::new();
+            let mut chunk = [0_u8; 4096];
+            loop {
+                match sock.read(&mut chunk).await {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        buf.extend_from_slice(&chunk[..n]);
+                        let text = String::from_utf8_lossy(&buf);
+                        if let Some(head_end) = text.find("\r\n\r\n") {
+                            let len: usize = text[..head_end]
+                                .lines()
+                                .find_map(|l| {
+                                    l.to_ascii_lowercase()
+                                        .strip_prefix("content-length:")
+                                        .and_then(|v| v.trim().parse().ok())
+                                })
+                                .unwrap_or(0);
+                            if buf.len() >= head_end + 4 + len {
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            let _ = tx.send(String::from_utf8_lossy(&buf).into_owned());
+            let reason = if status < 300 { "OK" } else { "ERR" };
+            let resp = format!(
+                "HTTP/1.1 {status} {reason}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = sock.write_all(resp.as_bytes()).await;
+            let _ = sock.shutdown().await;
+        }
+    });
+    StubServer {
+        base,
+        requests,
+        task,
+    }
+}
+
+async fn dead_base() -> String {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    drop(listener); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    format!("http://{addr}")
+}
+
+#[tokio::test]
+async fn ping_reports_operational_degraded_and_unavailable() {
+    use crate::service_health::HealthState;
+    let mut stub = stub_server(vec![
+        (200, r#"{"status":"ok","db_connected":true}"#.into()),
+        (503, r#"{"status":"degraded","db_connected":false}"#.into()),
+        (500, "not json".into()),
+    ])
+    .await;
+    let ok = ping_license_server_at(&stub.base).await;
+    assert!(ok.ok && ok.state == HealthState::Operational && ok.latency_ms.is_some());
+    assert!(ok.status.starts_with("Connected"), "{}", ok.status);
+    let degraded = ping_license_server_at(&stub.base).await;
+    assert!(
+        !degraded.ok && degraded.state == HealthState::Degraded,
+        "{degraded:?}"
+    );
+    assert!(
+        degraded.status.starts_with("Degraded"),
+        "{}",
+        degraded.status
+    );
+    let broken = ping_license_server_at(&stub.base).await;
+    assert!(
+        !broken.ok && broken.state != HealthState::Operational,
+        "{broken:?}"
+    );
+    let req = stub.requests.recv().await.unwrap();
+    assert!(req.starts_with("GET /api/health"), "{req}");
+    stub.task.abort();
+
+    let dead = ping_license_server_at(&dead_base().await).await;
+    assert!(!dead.ok && dead.state == HealthState::Unavailable && dead.latency_ms.is_none());
+}
+
+fn activate_req(api_key: Option<&str>) -> ActivateLicenseRequest {
+    ActivateLicenseRequest {
+        key: "KEY-1".into(),
+        machine_id: "machine-1".into(),
+        email: "a@example.com".into(),
+        phone: "+62000".into(),
+        trial_vertical: None,
+        bundle_id: None,
+        hardware_fingerprint: None,
+        api_key: api_key.map(str::to_string),
+    }
+}
+
+#[cfg(debug_assertions)]
+#[tokio::test]
+async fn activate_success_sends_key_in_header_never_body() {
+    let mut stub = stub_server(vec![(
+        200,
+        r#"{"signed_payload":"{}","signature":"BOOTSTRAP_FREE","tenant_id":"t1","api_key":"ak1"}"#
+            .into(),
+    )])
+    .await;
+    let resp = activate_license_at(&stub.base, &activate_req(Some("secret-key")))
+        .await
+        .unwrap();
+    assert_eq!(resp.tenant_id, "t1");
+    assert_eq!(resp.api_key, "ak1");
+    let req = stub.requests.recv().await.unwrap();
+    let (head, body) = req.split_once("\r\n\r\n").unwrap();
+    assert!(head.starts_with("POST /api/v1/license/activate"), "{head}");
+    assert!(
+        head.to_ascii_lowercase()
+            .contains("authorization: bearer secret-key"),
+        "{head}"
+    );
+    assert!(
+        !body.contains("secret-key"),
+        "credential leaked into body: {body}"
+    );
+    stub.task.abort();
+}
+
+#[tokio::test]
+async fn activate_refuses_error_status_bad_json_and_bad_signature() {
+    let stub = stub_server(vec![
+        (403, r#"{"error":"Wrong email or phone number"}"#.into()),
+        (200, "not json".into()),
+        (
+            200,
+            r#"{"signed_payload":"{}","signature":"TAMPERED","tenant_id":"t","api_key":"k"}"#
+                .into(),
+        ),
+    ])
+    .await;
+    let err = activate_license_at(&stub.base, &activate_req(None))
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("Wrong email"), "{err}");
+    assert!(
+        activate_license_at(&stub.base, &activate_req(None))
+            .await
+            .is_err()
+    );
+    let err = activate_license_at(&stub.base, &activate_req(None))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, LicenseError::InvalidSubscriptionSignature(_)),
+        "{err:?}"
+    );
+    stub.task.abort();
+    assert!(
+        activate_license_at(&dead_base().await, &activate_req(None))
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn renew_status_pause_resume_doors() {
+    let mut stub = stub_server(vec![
+        (
+            200,
+            r#"{"signed_payload":"{}","signature":"BOOTSTRAP_FREE"}"#.into(),
+        ),
+        (400, r#"{"error":"bad key"}"#.into()),
+        (
+            200,
+            r#"{"tenant_id":"t1","status":"active","tier":"pro","active":true,"device_revoked":true,"max_locations":3,"max_stores":3}"#
+                .into(),
+        ),
+        (401, "unauthorized".into()),
+        (
+            200,
+            r#"{"status":"paused","tier_key":"pro","paused_at":"2026-01-01T00:00:00Z","paused_until":"2026-03-01T00:00:00Z"}"#
+                .into(),
+        ),
+        (200, r#"{"status":"active","tier_key":"pro"}"#.into()),
+        (409, r#"{"error":"not paused"}"#.into()),
+    ])
+    .await;
+    let renew = RenewLicenseRequest {
+        tenant_id: "t1".into(),
+        api_key: "ak1".into(),
+        key: "KEY-2".into(),
+        machine_id: "machine-1".into(),
+    };
+    #[cfg(debug_assertions)]
+    assert!(renew_license_at(&stub.base, &renew).await.is_ok());
+    #[cfg(not(debug_assertions))]
+    assert!(renew_license_at(&stub.base, &renew).await.is_err());
+    let req = stub.requests.recv().await.unwrap();
+    let (head, body) = req.split_once("\r\n\r\n").unwrap();
+    assert!(head.starts_with("POST /api/v1/license/renew"), "{head}");
+    assert!(!body.contains("ak1"), "credential leaked into body: {body}");
+    assert!(renew_license_at(&stub.base, &renew).await.is_err());
+    let _ = stub.requests.recv().await.unwrap();
+
+    let status = check_license_status_at(
+        &stub.base,
+        "ak1",
+        "machine-1",
+        Some("fp"),
+        Some("hw"),
+        Some("tok"),
+    )
+    .await
+    .unwrap();
+    assert!(status.active && status.device_revoked);
+    assert_eq!(status.effective_max_locations(), 3);
+    let req = stub.requests.recv().await.unwrap();
+    assert!(
+        req.contains("build_fingerprint") && req.contains("hardware_token"),
+        "{req}"
+    );
+    assert!(
+        check_license_status_at(&stub.base, "ak1", "", None, None, None)
+            .await
+            .is_err()
+    );
+
+    let paused = pause_subscription_at(&stub.base, "ak1", 2).await.unwrap();
+    assert_eq!(paused.status, "paused");
+    assert!(paused.paused_until.is_some());
+    let resumed = resume_subscription_at(&stub.base, "ak1").await.unwrap();
+    assert_eq!(resumed.status, "active");
+    assert!(resume_subscription_at(&stub.base, "ak1").await.is_err());
+    stub.task.abort();
+
+    let dead = dead_base().await;
+    assert!(renew_license_at(&dead, &renew).await.is_err());
+    assert!(
+        check_license_status_at(&dead, "ak1", "m", None, None, None)
+            .await
+            .is_err()
+    );
+    assert!(pause_subscription_at(&dead, "ak1", 1).await.is_err());
+    assert!(resume_subscription_at(&dead, "ak1").await.is_err());
+}
+
+#[test]
+fn extract_server_error_and_quota_resolution() {
+    assert_eq!(extract_server_error(r#"{"error":"nope"}"#), "nope");
+    assert_eq!(extract_server_error("plain failure"), "plain failure");
+    assert_eq!(extract_server_error(r#"{"other":1}"#), r#"{"other":1}"#);
+    assert_eq!(extract_server_error(r#"{"error":42}"#), r#"{"error":42}"#);
+
+    let payload: SignedSubscriptionPayload = serde_json::from_str(
+        r#"{"tenant_id":"t","tier_key":"pro","status":"active","max_stores":5,"starts_at":"a","expires_at":"b","grace_until":"c","issued_at":"d"}"#,
+    )
+    .unwrap();
+    assert_eq!(payload.effective_max_locations(), 5);
+    let payload: SignedSubscriptionPayload = serde_json::from_str(
+        r#"{"tenant_id":"t","tier_key":"free","status":"active","starts_at":"a","expires_at":"b","grace_until":"c","issued_at":"d"}"#,
+    )
+    .unwrap();
+    assert_eq!(payload.effective_max_locations(), 0);
+    assert!(!payload.is_trial && payload.features.is_empty());
+}
+
+#[tokio::test]
+async fn every_door_refuses_malformed_success_bodies() {
+    let stub = stub_server(vec![
+        (200, "not json".into()),
+        (
+            200,
+            r#"{"signed_payload":"{}","signature":"TAMPERED"}"#.into(),
+        ),
+        (200, "not json".into()),
+        (403, r#"{"error":"pause not allowed"}"#.into()),
+        (200, "not json".into()),
+        (200, "not json".into()),
+    ])
+    .await;
+    let renew = RenewLicenseRequest {
+        tenant_id: "t1".into(),
+        api_key: "ak1".into(),
+        key: "KEY-2".into(),
+        machine_id: "machine-1".into(),
+    };
+    assert!(renew_license_at(&stub.base, &renew).await.is_err());
+    let err = renew_license_at(&stub.base, &renew).await.unwrap_err();
+    assert!(
+        matches!(err, LicenseError::InvalidSubscriptionSignature(_)),
+        "{err:?}"
+    );
+    assert!(
+        check_license_status_at(&stub.base, "ak1", "m", None, None, None)
+            .await
+            .is_err()
+    );
+    let err = pause_subscription_at(&stub.base, "ak1", 1)
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("pause not allowed"), "{err}");
+    assert!(pause_subscription_at(&stub.base, "ak1", 1).await.is_err());
+    assert!(resume_subscription_at(&stub.base, "ak1").await.is_err());
+    stub.task.abort();
+}
+
+/// The public doors resolve the origin from the environment override.
+/// Exercised in a child process so no test mutates process-global env
+/// beside its neighbours: the parent serves the stub and re-executes
+/// this test binary with the override pointed at it; the child (marker
+/// env set) drives every public door against it.
+#[tokio::test]
+async fn public_doors_honour_env_override_in_child_process() {
+    if std::env::var_os(KASIRMU_LICENSE_CHILD_ENV).is_some() {
+        let ping = ping_license_server().await;
+        assert!(ping.ok, "{ping:?}");
+        #[cfg(debug_assertions)]
+        assert!(activate_license(&activate_req(None)).await.is_ok());
+        #[cfg(not(debug_assertions))]
+        assert!(activate_license(&activate_req(None)).await.is_err());
+        let renew = RenewLicenseRequest {
+            tenant_id: "t1".into(),
+            api_key: "ak1".into(),
+            key: "KEY-2".into(),
+            machine_id: "machine-1".into(),
+        };
+        #[cfg(debug_assertions)]
+        assert!(renew_license(&renew).await.is_ok());
+        #[cfg(not(debug_assertions))]
+        assert!(renew_license(&renew).await.is_err());
+        assert!(
+            check_license_status("ak1", "machine-1", None, None, None)
+                .await
+                .is_ok()
+        );
+        assert!(pause_subscription("ak1", 1).await.is_ok());
+        assert!(resume_subscription("ak1").await.is_ok());
+        return;
+    }
+    let stub = stub_server(vec![
+        (200, r#"{"status":"ok","db_connected":true}"#.into()),
+        (
+            200,
+            r#"{"signed_payload":"{}","signature":"BOOTSTRAP_FREE","tenant_id":"t1","api_key":"ak1"}"#
+                .into(),
+        ),
+        (
+            200,
+            r#"{"signed_payload":"{}","signature":"BOOTSTRAP_FREE"}"#.into(),
+        ),
+        (
+            200,
+            r#"{"tenant_id":"t1","status":"active","tier":"pro","active":true}"#.into(),
+        ),
+        (200, r#"{"status":"paused","tier_key":"pro"}"#.into()),
+        (200, r#"{"status":"active","tier_key":"pro"}"#.into()),
+    ])
+    .await;
+    let exe = std::env::current_exe().unwrap();
+    let base = stub.base.clone();
+    let output = tokio::task::spawn_blocking(move || {
+        std::process::Command::new(exe)
+            .args([
+                "--exact",
+                "tests::public_doors_honour_env_override_in_child_process",
+                "--nocapture",
+            ])
+            .env(KASIRMU_LICENSE_CHILD_ENV, "1")
+            .env(crate::server_origin::ORIGIN_ENV_OVERRIDE, &base)
+            .output()
+            .unwrap()
+    })
+    .await
+    .unwrap();
+    stub.task.abort();
+    assert!(
+        output.status.success(),
+        "child failed: {}",
+        String::from_utf8_lossy(&output.stderr)
     );
 }

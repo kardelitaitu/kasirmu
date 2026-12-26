@@ -170,18 +170,25 @@ pub mod table_sync;
 use replay::{OfflineReplayBuffer, ReplayKey};
 
 pub(crate) use noise::{
-    NOISE_MAGIC_BYTE, PeerTx, noise_handshake_responder, read_frame, write_frame,
+    PeerTx, PskVersion, negotiate_version, noise_handshake_responder, noise_handshake_responder_v2,
+    read_frame, write_frame,
 };
 // Re-exported only for the reference noise initiator sequence in
 // `lib_tests.rs` (the module doc points at it).
 #[cfg(test)]
-pub(crate) use noise::{NOISE_MAX_FRAME, NOISE_PATTERN, noise_psk_bytes, noise_static_secret};
+pub(crate) use noise::{
+    NOISE_MAGIC_BYTE, NOISE_MAX_FRAME, NOISE_PATTERN, noise_psk_bytes, noise_static_secret,
+};
 
 // Re-exported for the accept loop in `run()` and for the reference peer
 // sequences in `lib_tests.rs`, which reach it through `use super::*`.
+#[cfg(test)]
 pub(crate) use peer::handle_peer;
+pub(crate) use peer::handle_peer_with_auth;
 
 pub use client::{LanClientConfig, LanClientHandle, LanEvent, start_lan_client};
+// noise-psk-v2 material: the Argon2id PSK for this store plus this device's
+// own static key. Public so the desktop shell can load/persist it.
 pub use crdt_sync::{
     CRDT_EVENT_TAG_PREFIX, CrdtDeltaBroadcast, CrdtSyncEvent, CrdtSyncHandler,
     EVENT_CRDT_DELTA_BROADCAST,
@@ -193,6 +200,7 @@ pub use kds_sync::{
     KdsQueueProvider, KdsQueueSnapshot, KdsQueueTicket, KdsSyncEvent, KdsSyncHandler,
     PeerSubscription, TableLeaseProvider, TableStateProvider, event_station_scope, should_deliver,
 };
+pub use noise::{PskV2Config, PskV2Error};
 pub use table_sync::{
     EVENT_TABLE_CLAIM_REQUESTED, EVENT_TABLE_LOCK_ACQUIRED, EVENT_TABLE_LOCK_RELEASED,
     EVENT_TABLE_STATUS_CHANGED, TABLE_EVENT_TAG_PREFIX, TableClaimRequested, TableLease,
@@ -329,6 +337,11 @@ pub struct LanEventForwarder {
     /// is dropped; the legacy cleartext JSON hello is refused (G2).
     /// The PSK never crosses the wire.
     psk: Option<Arc<String>>,
+    /// Optional noise-psk-v2 material: the Argon2id key (derived once from the
+    /// passphrase and the store's persisted salt) plus this device's own
+    /// static key. When Some, a peer may negotiate v2 with the 0x02 selector;
+    /// v1 stays available read-only for one release.
+    psk_v2: Option<Arc<PskV2Config>>,
     /// Discovery payload returned when a peer sends `{"op":"discover"}`.
     /// Set at construction time; `None` disables discovery responses.
     discovery_payload: Option<Arc<String>>,
@@ -366,6 +379,7 @@ impl LanEventForwarder {
             offline_buffer: OfflineReplayBuffer::new(),
             bind_addr,
             psk: psk.map(Arc::new),
+            psk_v2: None,
             discovery_payload: None,
             kds_queue: None,
             table_provider: None,
@@ -431,6 +445,18 @@ impl LanEventForwarder {
         self
     }
 
+    /// Attach noise-psk-v2 material (Argon2id PSK from the store's salt plus
+    /// this device's own static key).
+    ///
+    /// Adds the v2 selector (0x02) to what phase 0 accepts. v1 peers keep
+    /// working read-only for one release and are logged as deprecated. The
+    /// config is derived once by the caller and shared behind an Arc, so the
+    /// Argon2id key is never re-derived per handshake or per packet.
+    pub fn with_psk_v2(mut self, config: PskV2Config) -> Self {
+        self.psk_v2 = Some(Arc::new(config));
+        self
+    }
+
     /// Return a handle for registering event bus subscribers.
     pub fn handle(&self) -> LanForwarderHandle {
         LanForwarderHandle {
@@ -480,6 +506,7 @@ impl LanEventForwarder {
         };
 
         let psk = self.psk.clone();
+        let psk_v2 = self.psk_v2.clone();
         let kds_queue = self.kds_queue.clone();
         let table_provider = self.table_provider.clone();
         let lease_provider = self.lease_provider.clone();
@@ -511,6 +538,7 @@ impl LanEventForwarder {
                     let rx = self.tx.subscribe();
                     let buffer = self.offline_buffer.clone();
                     let psk_clone = psk.clone();
+                    let psk_v2_clone = psk_v2.clone();
                     let discovery = self.discovery_payload.clone();
                     let kds_queue_clone = kds_queue.clone();
                     let table_provider_clone = table_provider.clone();
@@ -519,12 +547,13 @@ impl LanEventForwarder {
                     tokio::spawn(async move {
                         // Released when the peer task ends.
                         let _slot = slot;
-                        handle_peer(
+                        handle_peer_with_auth(
                             stream,
                             addr,
                             rx,
                             buffer,
                             psk_clone,
+                            psk_v2_clone,
                             discovery,
                             kds_queue_clone,
                             table_provider_clone,

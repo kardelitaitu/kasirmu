@@ -14,7 +14,7 @@ use platform_core::terminal_profile::TerminalProfile;
 
 /// All receipt display options in one shot - the UI loads these on
 /// mount and sends the whole struct back on save.
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ReceiptSettingsDto {
     /// Show currency symbol prefix on amounts.
@@ -49,7 +49,7 @@ pub struct ReceiptSettingsDto {
 }
 
 /// Store name, address, tax ID, currency, branch, and logo - shown on printed receipts.
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct StoreSettingsDto {
     /// Display name.
@@ -76,7 +76,7 @@ pub struct StoreSettingsDto {
     pub thousands_separator: Option<String>,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 /// Creditsettingsdto.
 pub struct CreditSettingsDto {
@@ -95,7 +95,7 @@ pub struct CreditSettingsDto {
 /// emitted `sale_id` / `customer_name` / `total_minor` / `created_at` /
 /// `settled_at` / `cashier_name` while its only consumer — the retail credit
 /// list — reads the camelCase names its interface declares
-/// (`ui/src/api/settings.ts:74`; read at the retail credit modals and filtered
+/// (`ui/src/api/settings.ts:79`; read at the retail credit modals and filtered
 /// in the retail POS screen). Every field but `currency` was
 /// therefore `undefined` against a real backend: em-dash customer, NaN amount,
 /// "Invalid Date", a Settle button that sent `sale_id: undefined`, and — the
@@ -110,7 +110,7 @@ pub struct CreditSettingsDto {
 /// Outbound is the direction that crosses the boundary, so camelCase is the
 /// only form accepted; there was no inbound snake_case caller to keep an alias
 /// for.
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct CreditSaleDto {
     /// ID of the associated sale.
@@ -130,7 +130,7 @@ pub struct CreditSaleDto {
 }
 
 /// One key-value pair within a user's preferences.
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize, specta::Type)]
 pub struct UserPrefEntry {
     /// Key.
     pub key: String,
@@ -139,7 +139,7 @@ pub struct UserPrefEntry {
 }
 
 /// Status entry for one payment gateway.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 pub struct GatewayStatusEntry {
     /// Display name of the gateway.
     pub name: String,
@@ -152,7 +152,7 @@ pub struct GatewayStatusEntry {
 }
 
 /// Full terminal hardware and local-preference configuration.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct HardwareSettingsDto {
     /// Printer Connection.
@@ -273,7 +273,7 @@ impl From<HardwareSettingsDto> for TerminalProfile {
 /// (category 2, per scripts/verify/verify-scoped-coverage.sh, alongside
 /// get_over_quota_report). It is still gated on settings:read inline so only
 /// roles that can already read store/system settings see it.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct DeploymentInfo {
     /// The running build version (CARGO_PKG_VERSION, locked to the release

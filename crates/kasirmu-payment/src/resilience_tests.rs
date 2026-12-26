@@ -1219,3 +1219,45 @@ async fn a_keyed_sale_retries_when_the_driver_declares_the_sale_is_keyed() {
         "both attempts must carry the caller's key"
     );
 }
+
+#[tokio::test]
+async fn decorator_forwards_refund_void_receipt_and_identity() {
+    // The decorator must be transparent for the doors the retry tests do
+    // not exercise: refund (keyed), void (single-shot), receipt (read),
+    // device identity, and the inner/breaker accessors.
+    let inner = Arc::new(FlakyMockProcessor::new(
+        0,
+        PaymentError::Network("unused".into()),
+    ));
+    let inner_dyn: Arc<dyn PaymentProcessor> = inner.clone();
+    let proc = ResilientProcessor::new(inner_dyn.clone());
+    assert!(Arc::ptr_eq(proc.inner(), &inner_dyn));
+    assert_eq!(
+        proc.breaker().state().await,
+        crate::resilience::CircuitState::Closed
+    );
+
+    let refund = proc
+        .refund(
+            "tx_123",
+            Some(Money::from_major(10, FlakyMockProcessor::usd()).unwrap()),
+            Some("refund-key-1"),
+        )
+        .await
+        .expect("refund forwards");
+    assert!(refund.success);
+    assert_eq!(refund.transaction_id.as_deref(), Some("tx_ref"));
+
+    let void = proc.void("tx_123").await.expect("void forwards");
+    assert!(void.success);
+    assert_eq!(inner.voids(), 1);
+
+    // Receipt is a read: the inner refusal surfaces unchanged, not retried
+    // into a fabricated receipt.
+    assert!(matches!(
+        proc.receipt("tx_123").await,
+        Err(PaymentError::Unsupported(_))
+    ));
+    assert_eq!(proc.device_info().vendor, "Mock");
+    assert!(!proc.sale_is_keyed());
+}

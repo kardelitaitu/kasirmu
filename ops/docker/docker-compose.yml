@@ -30,8 +30,24 @@
 #   OZ_LICENSE_PRIVATE_KEY — PEM-encoded license signing private key
 #                            (from `scripts/release/generate-license-keys.ps1/.sh`)
 #
+# Security posture (ADR-83): the server itself refuses to boot without
+# OZ_ADMIN_KEY and without a positively enforced PostgreSQL tenant-isolation
+# posture, in EVERY environment. Those guarantees do NOT depend on
+# OZ_PRODUCTION, which only shapes the environment (TLS requirement, JSON
+# logs, API-secret requirement, plan-gating warning). The :? interpolations
+# below make the admin-key half fail at parse time, before the image runs.
+# The only escapes are the two loud waivers listed under "Environment
+# overrides"; never set either in a production stack.
+#
 # Environment overrides:
 #   RUST_LOG             — log level (default: info)
+#   OZ_PRODUCTION        — passthrough; only the environment-shaped extras
+#                          (TLS requirement, JSON logs, API-secret
+#                          requirement). NOT a posture switch any more.
+#   OZ_ALLOW_OPEN_MINT   — `1` waives the mandatory OZ_ADMIN_KEY (open token
+#                          mint). LOCAL DEVELOPMENT ONLY.
+#   OZ_ALLOW_RLS_UNENFORCED — `1` waives the mandatory PostgreSQL RLS posture
+#                          (cutover window / local development).
 #   PG_USER / PG_PASSWORD / PG_DATABASE — PostgreSQL credentials (docker-compose.pg.yml)
 #   REDIS_URL            — Redis connection string (default: redis://redis:6379)
 
@@ -73,6 +89,20 @@ services:
       # Plan gating (ADR sync-plan-gating): "1"/"true"/"on" rejects sync
       # from free tenants with 403 plan_required. Unset = off (dev mode).
       OZ_ENFORCE_PLANS: "${OZ_ENFORCE_PLANS:-}"
+
+      # ── Security posture waivers (ADR-83) ────────────────────────────
+      # The admin key above and the PostgreSQL tenant-isolation posture are
+      # mandatory in every environment; these two flags are the ONLY escapes.
+      # Each one is echoed at ERROR on every boot and reported on /health
+      # (posture_ok flips to false), so a relaxed stack is never silent.
+      # Local development and the RLS cutover window only — never in prod.
+      OZ_ALLOW_OPEN_MINT: "${OZ_ALLOW_OPEN_MINT:-}"
+      OZ_ALLOW_RLS_UNENFORCED: "${OZ_ALLOW_RLS_UNENFORCED:-}"
+
+      # OZ_PRODUCTION is a passthrough: it adds the environment-shaped extras
+      # (TLS requirement on DATABASE_URL, JSON logs via OZ_LOG_FORMAT, the
+      # API-secret requirement) but the guarantees above hold without it.
+      OZ_PRODUCTION: "${OZ_PRODUCTION:-}"
     volumes:
       - oz_cloud_data:/data
     restart: unless-stopped

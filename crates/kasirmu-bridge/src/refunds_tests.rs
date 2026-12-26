@@ -335,3 +335,156 @@ fn process_refund_result_serializes_frontend_camelcase() {
         "snake_case keys leaked: {json}"
     );
 }
+
+// ── Slice 10: unchecked arithmetic refusals + scoped doors ─────────
+
+fn slice10_line(currency: &str, total: i64) -> RefundLineArg {
+    RefundLineArg {
+        sale_line_id: "sl-1".into(),
+        sku: "COFFEE".into(),
+        qty: 1,
+        unit_price_minor: total,
+        currency: currency.into(),
+        line_total_minor: total,
+    }
+}
+
+#[test]
+fn process_refund_unchecked_happy_and_arithmetic_refusals() {
+    let conn = fresh_conn();
+    seed_completed_sale(&conn);
+
+    let ok = process_refund_unchecked(
+        &conn,
+        "sale-1",
+        "changed mind",
+        Some("note"),
+        "user-1",
+        &[slice10_line("USD", 350)],
+    )
+    .expect("happy refund");
+    assert_eq!(ok.total_minor, 350);
+    assert!(!ok.refund_id.is_empty());
+    assert_eq!(
+        Store::new(&conn)
+            .list_refunds_for_sale("sale-1")
+            .unwrap()
+            .len(),
+        1
+    );
+
+    // Unknown sale names itself.
+    let err = process_refund_unchecked(&conn, "ghost", "r", None, "u", &[slice10_line("USD", 1)])
+        .expect_err("ghost sale");
+    assert!(err.to_string().contains("not found"), "got {err}");
+
+    // Invalid currency code refuses instead of falling back to sale currency.
+    let err = process_refund_unchecked(&conn, "sale-1", "r", None, "u", &[slice10_line("USDD", 1)])
+        .expect_err("bad currency");
+    assert!(err.to_string().contains("invalid currency"), "got {err}");
+
+    // Line currency differing from the sale currency refuses at the total fold.
+    let err = process_refund_unchecked(&conn, "sale-1", "r", None, "u", &[slice10_line("IDR", 1)])
+        .expect_err("currency mismatch");
+    assert!(err.to_string().contains("mismatch"), "got {err}");
+
+    // Overflow of the running total refuses rather than wrapping.
+    let err = process_refund_unchecked(
+        &conn,
+        "sale-1",
+        "r",
+        None,
+        "u",
+        &[slice10_line("USD", i64::MAX), slice10_line("USD", 1)],
+    )
+    .expect_err("overflow");
+    assert!(err.to_string().contains("overflow"), "got {err}");
+
+    // Only the happy refund was written.
+    assert_eq!(
+        Store::new(&conn)
+            .list_refunds_for_sale("sale-1")
+            .unwrap()
+            .len(),
+        1,
+        "refused refunds must not persist"
+    );
+}
+
+#[tokio::test]
+async fn refund_scoped_doors_process_list_lookup_and_gates() {
+    use kasirmu_core::permissions;
+
+    let bridge = TestBridge::new();
+    let refund_token = bridge.token_granting(permissions::SALES_REFUND).await;
+    let process_token = bridge.token_granting(permissions::SALES_PROCESS).await;
+    {
+        let conn = bridge.db_manager().open_store("store-pin").unwrap();
+        let guard = conn.lock().unwrap();
+        seed_completed_sale(&guard);
+        Store::new(&guard)
+            .save_receipt_barcode("sale-1", "BC-SLICE10")
+            .expect("seed barcode");
+    }
+    let ctx = bridge.ctx();
+    let args = ProcessRefundScopedArgs {
+        sale_id: "sale-1".into(),
+        reason: "scoped".into(),
+        note: None,
+        lines: vec![RefundLineArg {
+            qty: 2,
+            ..slice10_line("USD", 700)
+        }],
+    };
+
+    // SALES_PROCESS alone cannot refund; SALES_REFUND alone cannot list/lookup.
+    assert!(matches!(
+        process_refund_scoped(&ctx, &process_token, &args).await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+    assert!(matches!(
+        list_refunds_scoped(&ctx, &refund_token, "sale-1").await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+    assert!(matches!(
+        lookup_sale_by_receipt_barcode_scoped(&ctx, &refund_token, "BC-SLICE10").await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+    assert!(matches!(
+        process_refund_scoped(&ctx, "bogus", &args).await,
+        Err(BridgeError::InvalidSession)
+    ));
+    assert!(matches!(
+        list_refunds_scoped(&ctx, "bogus", "sale-1").await,
+        Err(BridgeError::InvalidSession)
+    ));
+
+    let done = process_refund_scoped(&ctx, &refund_token, &args)
+        .await
+        .expect("scoped refund");
+    assert_eq!(done.total_minor, 700);
+
+    let listed = list_refunds_scoped(&ctx, &process_token, "sale-1")
+        .await
+        .expect("list refunds");
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].total.minor_units, 700);
+    assert!(
+        list_refunds_scoped(&ctx, &process_token, "ghost-sale")
+            .await
+            .expect("list ghost")
+            .is_empty()
+    );
+
+    let found = lookup_sale_by_receipt_barcode_scoped(&ctx, &process_token, "BC-SLICE10")
+        .await
+        .expect("lookup")
+        .expect("sale present");
+    assert_eq!(found.id, "sale-1");
+    assert!(
+        lookup_sale_by_receipt_barcode_scoped(&ctx, &process_token, "BC-GHOST")
+            .await
+            .expect("lookup ghost")
+            .is_none()
+    );
+}

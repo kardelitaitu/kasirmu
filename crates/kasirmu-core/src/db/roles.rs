@@ -40,6 +40,8 @@ use super::staff::{TRASH_RETENTION_DAYS, TrashedRole};
 use crate::error::CoreError;
 use crate::{Role, Store};
 
+pub use foundation::staff_dto::RoleHolder;
+
 /// Per-role reference counts: table name to the number of live rows pointing at the role.
 pub type RoleReferenceCounts = std::collections::HashMap<String, Vec<(&'static str, i64)>>;
 
@@ -138,46 +140,6 @@ pub const ROLE_HOLDERS_MAX: i64 = 50;
 /// [`Store::role_holders`] for why neither simpler form is correct.
 const HOLDERS_FROM_WHERE: &str = " FROM users u LEFT JOIN assignments a ON a.user_id = u.id
                                   WHERE COALESCE(a.role_id, u.role_id) = ?1";
-
-/// One account that resolves to a role, as reported by
-/// [`Store::role_holders`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RoleHolder {
-    /// The account id.
-    pub user_id: String,
-    /// Login name.
-    pub username: String,
-    /// Display name.
-    pub display_name: String,
-    /// Whether the account is active. A deactivated holder still holds the
-    /// role and still blocks deleting it, so this is shown, never filtered.
-    pub is_active: bool,
-    /// `false` when the account has no `assignments` row at all and resolves
-    /// through `users.role_id` — the legacy arm of the resolver. Every scope
-    /// field below is then `None`, which is NOT the same fact as "scoped to
-    /// nothing".
-    pub has_assignment: bool,
-    /// `global` or `scoped` (the 0048 branch/workspace dimension).
-    pub scope_mode: Option<String>,
-    /// The ADR #47 resource axis: `organization` / `legal_entity` /
-    /// `location`.
-    pub scope_type: Option<String>,
-    /// The resource the assignment is bound to; `None` exactly when
-    /// `scope_type` is `organization`.
-    pub scope_id: Option<String>,
-    /// `all` or `list` — which dimension the branch count describes. Read
-    /// this BEFORE `branch_count`: a scoped assignment with `all` covers
-    /// every branch, so its count of explicit list rows being zero means
-    /// "unrestricted", not "nothing". Reporting only the count would render
-    /// an all-branches manager as having no branches at all.
-    pub branch_scope: Option<String>,
-    /// `all` or `list`, for `workspace_count` — same caveat.
-    pub workspace_scope: Option<String>,
-    /// Branch ids in scope; `None` when there is no assignment row.
-    pub branch_count: Option<i64>,
-    /// Workspace keys in scope; `None` when there is no assignment row.
-    pub workspace_count: Option<i64>,
-}
 
 /// What [`Store::resolve_import_role`] decided for one package role id.
 ///
@@ -342,7 +304,7 @@ impl Store<'_> {
         for (table, live) in ROLE_REFERRERS {
             // The predicate comes from the table literal above, never from a
             // caller, so the interpolation adds no injection surface.
-            let filter = live.map_or(String::new(), |p| format!(" AND {p}"));
+            let filter = live.map_or(String::default(), |p| format!(" AND {p}"));
             let count: i64 = conn.query_row(
                 &format!("SELECT COUNT(*) FROM {table} WHERE role_id = ?1{filter}"),
                 params![id],
@@ -364,7 +326,7 @@ impl Store<'_> {
             std::collections::HashMap::new();
 
         for (table, live) in ROLE_REFERRERS {
-            let filter = live.map_or(String::new(), |p| format!(" WHERE {p}"));
+            let filter = live.map_or(String::default(), |p| format!(" WHERE {p}"));
             let query = format!("SELECT role_id, COUNT(*) FROM {table}{filter} GROUP BY role_id");
             let mut stmt = self.conn.prepare(&query)?;
             let rows = stmt.query_map([], |row| {
@@ -741,9 +703,9 @@ impl Store<'_> {
     /// `TRASH_RETENTION_DAYS`, the same strict-before comparison — so a role is
     /// restorable precisely when the sweep has not yet claimed it. Without the
     /// predicate the window held only as a side effect of the purge having
-    /// run: the sweep rides the trash read, so a list taken inside the window
-    /// and a restore clicked after it would resurrect a row the window had
-    /// closed. See [`Store::restore_user`](crate::db::staff) for the same
+    /// run: between the last daemon sweep (or a list taken inside the window)
+    /// and a restore clicked after it, the row would resurrect past a window
+    /// that had closed. See [`Store::restore_user`](crate::db::staff) for the same
     /// reasoning on the staff half.
     ///
     /// # Errors

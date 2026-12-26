@@ -318,6 +318,9 @@ func registerTestRoutes(t *testing.T, app *tests.TestApp) {
 		if err := ensureTrialClaims(app); err != nil {
 			return err
 		}
+		if err := ensureTrialFraudHashes(app); err != nil {
+			return err
+		}
 		// C4.2: enterprise self-serve trial approval codes
 		if err := ensureEnterpriseApprovals(app); err != nil {
 			return err
@@ -352,6 +355,7 @@ func registerTestRoutes(t *testing.T, app *tests.TestApp) {
 		se.Router.POST("/api/v1/web/request-password-reset", handleRequestPasswordReset(app))
 		se.Router.POST("/api/v1/web/reset-password", handleResetPassword(app))
 		se.Router.GET("/api/v1/web/me", handleMe(app))
+		se.Router.GET("/api/v1/web/session", handleWebSession(app))
 		se.Router.POST("/api/v1/web/logout", handleLogout(app))
 		se.Router.POST("/api/v1/web/exchange-issue", handleExchangeIssue(app))
 		se.Router.POST("/api/v1/web/exchange-consume", handleExchangeConsume(app))
@@ -641,6 +645,7 @@ func setupDirectAppWithoutCollection(t *testing.T, skip map[string]bool) (*tests
 		se.Router.POST("/api/v1/web/request-password-reset", handleRequestPasswordReset(app))
 		se.Router.POST("/api/v1/web/reset-password", handleResetPassword(app))
 		se.Router.GET("/api/v1/web/me", handleMe(app))
+		se.Router.GET("/api/v1/web/session", handleWebSession(app))
 		se.Router.POST("/api/v1/web/logout", handleLogout(app))
 		se.Router.POST(paddleWebhookPath, handlePaddleWebhook(app))
 		return se.Next()
@@ -1280,6 +1285,10 @@ func resetRateLimiters() {
 	webPauseLimiter.mu.Lock()
 	webPauseLimiter.entries = make(map[string]*windowEntry)
 	webPauseLimiter.mu.Unlock()
+
+	adminAuthFailureLimiter.mu.Lock()
+	adminAuthFailureLimiter.entries = make(map[string]*windowEntry)
+	adminAuthFailureLimiter.mu.Unlock()
 
 	oauthStartLimiter.mu.Lock()
 	oauthStartLimiter.entries = make(map[string]*windowEntry)

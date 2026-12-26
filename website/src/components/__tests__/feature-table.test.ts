@@ -9,7 +9,7 @@ import { join } from 'node:path';
  * site has no Astro container harness, so what is asserted is the contract the
  * markup has to keep, not a render. What it CANNOT see, named so a green run is
  * not read as more than it is: whether the tinted cell actually paints (that is
- * `--color-plan-tint` in global.css and the built page), whether the sticky
+ * `--color-table-tint` in global.css and the built page), whether the sticky
  * offsets sit right under the site header, how the panel scrolls, and every
  * layout regression.
  *
@@ -45,16 +45,15 @@ describe('plan comparison table — featured column', () => {
     // the header cell (which falls back to the surface) and the two body sites
     // (row cells, then the price row). Asserted per class rather than by counting
     // the token in the file, because the component's own comment names it too.
-    const tintSites = SRC.match(/c\.highlight \? 'bg-plan-tint'/g) ?? [];
+    const tintSites = SRC.match(/c\.highlight \? 'oz-table-highlight'/g) ?? [];
     expect(tintSites).toHaveLength(3);
-    expect(SRC).toMatch(/c\.highlight \? 'bg-plan-tint' : 'bg-surface'/);
-    expect(SRC.match(/c\.highlight \? 'bg-plan-tint' : ''/g)).toHaveLength(2);
+    expect(SRC.match(/c\.highlight \? 'oz-table-highlight' : ''/g)).toHaveLength(3);
   });
 
   it('reads the tint from a theme token, never from a colour literal', () => {
     // Light @theme + the dark override; anything else is a raw hex in a component.
-    expect(GLOBAL_CSS).toMatch(/@theme\s*\{[\s\S]*?--color-plan-tint:/);
-    expect(GLOBAL_CSS).toMatch(/:root\[data-theme="dark"\]\s*\{[\s\S]*?--color-plan-tint:/);
+    expect(GLOBAL_CSS).toMatch(/@theme\s*\{[\s\S]*?--color-table-tint:/);
+    expect(GLOBAL_CSS).toMatch(/:root\[data-theme="dark"\]\s*\{[\s\S]*?--color-table-tint:/);
     expect(SRC).not.toMatch(/#[0-9a-fA-F]{3,8}\b/);
   });
 

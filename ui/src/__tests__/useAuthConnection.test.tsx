@@ -56,7 +56,7 @@ describe('useAuthConnection', () => {
   // ── Connected path ────────────────────────────────────────────
 
   it('becomes connected with latency when the ping succeeds', async () => {
-    vi.mocked(testAuthConnection).mockResolvedValue({ ok: true, status: 'healthy', latencyMs: 42 });
+    vi.mocked(testAuthConnection).mockResolvedValue({ ok: true, status: 'healthy', latencyMs: 42, state: 'operational', cause: null });
 
     const { result } = renderHook(() => useAuthConnection());
     await flush();
@@ -68,7 +68,7 @@ describe('useAuthConnection', () => {
   // ── Disconnected paths ────────────────────────────────────────
 
   it('becomes disconnected when the ping returns ok:false', async () => {
-    vi.mocked(testAuthConnection).mockResolvedValue({ ok: false, status: 'error', latencyMs: null });
+    vi.mocked(testAuthConnection).mockResolvedValue({ ok: false, status: 'error', latencyMs: null, state: 'unavailable', cause: null });
 
     const { result } = renderHook(() => useAuthConnection());
     await flush();
@@ -155,7 +155,7 @@ describe('useAuthConnection', () => {
         state: 'degraded',
         cause: 'database',
       })
-      .mockResolvedValue({ ok: true, status: 'healthy', latencyMs: 9, state: 'operational' });
+      .mockResolvedValue({ ok: true, status: 'healthy', latencyMs: 9, state: 'operational', cause: null });
 
     const { result } = renderHook(() => useAuthConnection());
     await flush();
@@ -167,11 +167,13 @@ describe('useAuthConnection', () => {
     expect(result.current.cause).toBeNull();
   });
 
-  it('leaves cause null when the payload carries none', async () => {
+  it('leaves cause null when the payload carries a null cause', async () => {
     vi.mocked(testAuthConnection).mockResolvedValue({
       ok: true,
       status: 'healthy',
       latencyMs: 9,
+      state: 'operational',
+      cause: null,
     });
     const { result } = renderHook(() => useAuthConnection());
     await flush();
@@ -181,7 +183,7 @@ describe('useAuthConnection', () => {
   // ── Polling cadence ───────────────────────────────────────────
 
   it('re-polls after 60 s while connected', async () => {
-    vi.mocked(testAuthConnection).mockResolvedValue({ ok: true, status: 'healthy', latencyMs: 10 });
+    vi.mocked(testAuthConnection).mockResolvedValue({ ok: true, status: 'healthy', latencyMs: 10, state: 'operational', cause: null });
     renderHook(() => useAuthConnection());
     await flush();
     expect(testAuthConnection).toHaveBeenCalledTimes(1);
@@ -211,7 +213,7 @@ describe('useAuthConnection', () => {
   it('recovers to connected when a retry succeeds', async () => {
     vi.mocked(testAuthConnection)
       .mockRejectedValueOnce(new Error('down'))
-      .mockResolvedValue({ ok: true, status: 'healthy', latencyMs: 33 });
+      .mockResolvedValue({ ok: true, status: 'healthy', latencyMs: 33, state: 'operational', cause: null });
 
     const { result } = renderHook(() => useAuthConnection());
     await flush();
@@ -227,7 +229,7 @@ describe('useAuthConnection', () => {
   // ── Unmount ───────────────────────────────────────────────────
 
   it('stops polling after unmount', async () => {
-    vi.mocked(testAuthConnection).mockResolvedValue({ ok: true, status: 'healthy', latencyMs: 10 });
+    vi.mocked(testAuthConnection).mockResolvedValue({ ok: true, status: 'healthy', latencyMs: 10, state: 'operational', cause: null });
     const { unmount } = renderHook(() => useAuthConnection());
     await flush();
     expect(testAuthConnection).toHaveBeenCalledTimes(1);
@@ -245,7 +247,7 @@ describe('useAuthConnection', () => {
     unmount();
 
     // Resolve the pending ping after unmount — must not setState.
-    vi.mocked(testAuthConnection).mockResolvedValue({ ok: true, status: 'healthy', latencyMs: 10 });
+    vi.mocked(testAuthConnection).mockResolvedValue({ ok: true, status: 'healthy', latencyMs: 10, state: 'operational', cause: null });
     await flush();
 
     expect(result.current.state).toBe('checking');
@@ -333,7 +335,7 @@ describe('useAuthConnection - an unaskable probe is unknown, not offline', () =>
     // `unavailable`). Red is correct here, and so is hammering - the server
     // may come back. This is the case the fix above must not cost us.
     vi.mocked(testAuthConnection).mockResolvedValue({
-      ok: false, status: 'error', latencyMs: null, state: 'unavailable',
+      ok: false, status: 'error', latencyMs: null, state: 'unavailable', cause: null,
     });
 
     const { result } = renderHook(() => useAuthConnection());

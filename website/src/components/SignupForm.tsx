@@ -7,33 +7,28 @@ import PasswordStrength, { PASSWORD_STRENGTH_LABELS } from './PasswordStrength';
 import OtpInput, { OTP_LABELS } from './OtpInput';
 import { licenseApiUrl } from '../lib/runtime-config';
 import { useRuntimeConfigArrival } from '../lib/use-runtime-config';
-import { EMAIL_STORAGE_KEY, SESSION_STORAGE_KEY } from '../lib/session';
-import { AUTH_FLOW_LABELS, authFetch, authQuerySuffix, authReturnTarget, googleStartHref, isServiceFaultStatus, localizedNetworkError, localizedServerError } from '../lib/auth-flow';
+import { bffFetch, invalidateSessionCache } from '../lib/session';
+import { AUTH_FLOW_LABELS, authQuerySuffix, authReturnTarget, googleStartHref, isServiceFaultStatus, localizedNetworkError, localizedServerError } from '../lib/auth-flow';
 import { useResendCooldown } from '../lib/use-resend-cooldown';
 
 /**
- * Signup form (website-plan.md §5) — the password-first registration path
- * on /signup, distinct from the login page's OTP self-signup:
- *
- *   register (email + password) → confirmation code email →
- *   verify-otp → session token (+ cached email)
- *
- * The server creates the tenant with email_verified=false and emails a
- * 6-digit code; verify-otp proves inbox ownership, flips the flag, and
- * issues the session. Registration rejects existing accounts (409), which
- * is why this page exists separately from request-otp's register-or-login
- * semantics. The password strength meter mirrors the server policy (≥8
- * chars, ≥3 of 4 classes) and gates the submit button. After verify the
- * user is sent to ?next= or the account dashboard. Degrades to a "not
- * configured" notice when PUBLIC_LICENSE_API_URL is unset.
+ * Signup form (website-plan.md §5): password-first registration on /signup,
+ * distinct from login's OTP self-signup — register → emailed 6-digit code →
+ * verify-otp (BFF mint sets the httpOnly cookie) → set-password. First inbox
+ * proof clears any pre-verification password hash (pre-hijack defence), so
+ * the chosen password only becomes a credential when set again from the
+ * verified session — automatically here (same session proved both), with an
+ * explicit retry/skip step only on failure. Existing accounts are rejected
+ * (409), unlike request-otp's
+ * register-or-login. The strength meter mirrors the server policy (≥8 chars,
+ * ≥3 of 4 classes) and gates submit. After verify: ?next= or the dashboard.
+ * Degrades to "not configured" when PUBLIC_LICENSE_API_URL is unset.
  */
 
 /**
- * Strings this island reads — itself, `PasswordField` and `PasswordStrength`.
- * `signup.astro` turns the list into the `labels` prop with `labelMap`, so the
- * browser gets these strings in the document instead of both locale dictionaries
- * in the JS bundle; `src/__tests__/island-label-coverage.test.ts` keeps the list
- * honest.
+ * Strings this island reads (itself, `PasswordField`, `PasswordStrength`);
+ * `signup.astro` maps them to the `labels` prop via `labelMap`, keeping both
+ * locale dictionaries out of the bundle. island-label-coverage.test.ts pins it.
  */
 export const SIGNUP_FORM_LABELS = [
   'legal.privacyTitle',
@@ -80,6 +75,10 @@ export const SIGNUP_FORM_LABELS = [
   'signup.regionExplainerIndonesia',
   'signup.stepDetails',
   'signup.stepVerify',
+  'signup.passwordStepFailed',
+  'signup.passwordStepHint',
+  'signup.passwordRetry',
+  'signup.passwordSkip',
   'signup.regionIndonesia',
   'signup.signInLink',
   'signup.title',
@@ -92,7 +91,7 @@ interface Props {
   labels: Labels;
 }
 
-type Step = 'form' | 'code';
+type Step = 'form' | 'code' | 'password';
 
 const INPUT_CLASS =
   'min-h-11 w-full rounded-md border border-ink/10 bg-surface px-3 py-2 text-base text-ink transition sm:text-sm';
@@ -113,7 +112,8 @@ function SignupProgress({ labels, step }: { labels: Labels; step: Step }) {
     { id: 'form', labelKey: 'signup.stepDetails' },
     { id: 'code', labelKey: 'signup.stepVerify' },
   ];
-  const current = steps.findIndex((s) => s.id === step);
+  // The password-retry step sits after both progress steps: both complete.
+  const current = step === 'password' ? steps.length : steps.findIndex((s) => s.id === step);
   return (
     <ol aria-label={t(labels, 'signup.progressLabel')} className="mb-5 flex items-center gap-2">
       {steps.map((s, i) => (
@@ -153,10 +153,9 @@ export default function SignupForm({ locale, labels }: Props) {
   // Default follows the page locale like pricing display (id -> Indonesia);
   // a stored region still wins via the effect below.
   const [region, setRegionState] = useState<Region>(locale === 'id' ? 'id' : 'global');
-  // Read the persisted choice after hydration to avoid SSR/client mismatch.
-  // Through the region owner rather than localStorage directly: `oz_region` is
-  // spelled in lib/region.ts and nowhere else, so this read cannot name a
-  // different key than setRegion writes.
+  // Persisted choice, read after hydration (SSR/client mismatch) via the
+  // region owner: `oz_region` is spelled only in lib/region.ts, so this read
+  // cannot name a different key than setRegion writes.
   useEffect(() => {
     const saved = getExplicitRegion();
     if (saved && saved !== region) setRegionState(saved);
@@ -238,12 +237,10 @@ export default function SignupForm({ locale, labels }: Props) {
   }
 
   const redirectAfterAuth = () => {
-    // Honor ?next= (e.g. back to pricing after the sign-up gate) but
-    // only for same-site paths — sameOriginPath rejects protocol-relative
-    // URLs and the backslash/tab shapes the URL parser normalizes into
-    // them (open-redirect guard; see lib/safe-next.ts).
-    const target = authReturnTarget(locale, window.location.search);
-    window.location.href = target;
+    // Same-site ?next= only (open-redirect guard). The BFF mint already
+    // overwrote the cookie with this identity — no exchange round-trip.
+    invalidateSessionCache();
+    window.location.href = authReturnTarget(locale, window.location.search);
   };
 
   const register = async (e: { preventDefault(): void }) => {
@@ -251,7 +248,7 @@ export default function SignupForm({ locale, labels }: Props) {
     setError(''); setServiceFault(false);
     setLoading(true);
     try {
-      const res = await authFetch(`${API}/api/v1/web/register`, {
+      const res = await bffFetch('/__oz/auth/register', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email: email.trim().toLowerCase(), password, password_confirm: confirm }),
@@ -276,12 +273,42 @@ export default function SignupForm({ locale, labels }: Props) {
     }
   };
 
+  // False on any failure: caller surfaces retry/skip (see header). The
+  // cookie from the verify-otp mint authed this server-side via the BFF.
+  const setPasswordFromVerifiedSession = async (): Promise<boolean> => {
+    try {
+      const res = await bffFetch('/__oz/api/web/set-password', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ password, password_confirm: confirm }),
+      });
+      return res.ok;
+    } catch {
+      return false;
+    }
+  };
+
+  const retrySetPassword = async () => {
+    setError(''); setServiceFault(false);
+    setLoading(true);
+    try {
+      if (await setPasswordFromVerifiedSession()) {
+        redirectAfterAuth();
+        return;
+      }
+      setServiceFault(true);
+      setError(localizedNetworkError(labels));
+    } finally {
+      setLoading(false);
+    }
+  };
+
   const verify = async (e: { preventDefault(): void }) => {
     e.preventDefault();
     setError(''); setServiceFault(false);
     setLoading(true);
     try {
-      const res = await authFetch(`${API}/api/v1/web/verify-otp`, {
+      const res = await bffFetch('/__oz/auth/verify-otp', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email: email.trim().toLowerCase(), code }),
@@ -293,15 +320,15 @@ export default function SignupForm({ locale, labels }: Props) {
         if (!isServiceFaultStatus(res.status)) refocusOtpAfterFailure.current = true;
         return;
       }
-      const data = (await res.json()) as { token?: string };
-      if (!data.token) throw new Error('no token');
-      sessionStorage.setItem(SESSION_STORAGE_KEY, data.token);
-      // Cache the verified email so checkout can prefill it without a
-      // round-trip to /me (see paddle.getSessionEmail).
-      sessionStorage.setItem(EMAIL_STORAGE_KEY, email.trim().toLowerCase());
+      // Mint success means the Worker set the httpOnly cookie.
       // Persist region for pricing and checkout routing.
       setRegion(region);
-      redirectAfterAuth();
+      // Proof cleared the registered password; set it before leaving.
+      if (await setPasswordFromVerifiedSession()) {
+        redirectAfterAuth();
+      } else {
+        setStep('password');
+      }
     } catch {
       setServiceFault(true);
       setError(localizedNetworkError(labels));
@@ -326,6 +353,34 @@ export default function SignupForm({ locale, labels }: Props) {
   ) : null;
 
   const inputClass = INPUT_CLASS;
+
+  if (step === 'password') {
+    return (
+      <div className="mx-auto w-full max-w-sm rounded-xl border border-ink/10 bg-surface/40 p-6">
+        <SignupProgress labels={labels} step={step} />
+        <p className="mb-2 text-sm text-ink" role="alert">{t(labels, 'signup.passwordStepFailed')}</p>
+        <p className="mb-4 text-sm text-muted">{t(labels, 'signup.passwordStepHint')}</p>
+        {errorAlert}
+        <button
+          type="button"
+          disabled={loading}
+          aria-busy={loading}
+          onClick={() => void retrySetPassword()}
+          className="w-full rounded-md bg-primary px-4 py-2.5 text-sm font-semibold text-on-primary transition hover:bg-primary-hover disabled:opacity-60"
+        >
+          {loading ? t(labels, 'login.loading') : t(labels, 'signup.passwordRetry')}
+        </button>
+        <button
+          type="button"
+          disabled={loading}
+          onClick={redirectAfterAuth}
+          className="mt-2 flex min-h-11 w-full items-center justify-center text-center text-xs text-link transition hover:underline disabled:opacity-60"
+        >
+          {t(labels, 'signup.passwordSkip')}
+        </button>
+      </div>
+    );
+  }
 
   if (step === 'code') {
     return (
@@ -373,7 +428,7 @@ export default function SignupForm({ locale, labels }: Props) {
                   setError(''); setServiceFault(false);
                   setLoading(true);
                   try {
-                    const res = await authFetch(`${API}/api/v1/web/request-otp`, {
+                    const res = await bffFetch('/__oz/auth/request-otp', {
                       method: 'POST',
                       headers: { 'Content-Type': 'application/json' },
                       body: JSON.stringify({ email: email.trim().toLowerCase() }),

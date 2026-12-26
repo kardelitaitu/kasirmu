@@ -51,6 +51,14 @@ pub enum FileLockError {
 /// Returns [`FileLockError::Held`] when another handle holds the lock and
 /// [`FileLockError::Unusable`] for any other failure. The path is opened
 /// read-write because Windows refuses a lock on a file opened only for append.
+///
+/// The opened handle must be a REGULAR file, checked explicitly rather than
+/// left to the lock call: whether `flock` accepts a non-regular file is
+/// platform-dependent — macOS refuses a FIFO with `ENOTSUP`, Linux happily
+/// locks one — so without this check the same broken lock location would be
+/// `Unusable` on one platform and silently acquired on another. A FIFO (or
+/// device, or socket) where the lock file belongs is a broken installation,
+/// never a lock this process may claim.
 pub fn try_lock_exclusive(path: &Path) -> Result<ExclusiveFileLock, FileLockError> {
     let file = OpenOptions::new()
         .read(true)
@@ -65,7 +73,39 @@ pub fn try_lock_exclusive(path: &Path) -> Result<ExclusiveFileLock, FileLockErro
             ))
         })?;
 
-    match try_lock_handle(&file) {
+    // `metadata` on the OPEN handle (fstat), not the path, so the check
+    // describes the inode actually opened and cannot be raced by swapping
+    // the path between a stat and the open.
+    let metadata = file.metadata().map_err(|error| {
+        FileLockError::Unusable(format!("cannot lock '{}': {error}", path.display()))
+    })?;
+    if !metadata.is_file() {
+        return Err(FileLockError::Unusable(format!(
+            "cannot lock '{}': not a regular file",
+            path.display()
+        )));
+    }
+
+    let attempt = try_lock_handle(&file);
+    finish_lock(path, file, attempt)
+}
+
+/// Map a finished lock attempt onto the caller's verdict.
+///
+/// Split from [`try_lock_exclusive`] so the error arm is testable: since the
+/// regular-file check above, no path a test can create reaches it
+/// deterministically (a FIFO, the one shape `flock` refused on macOS, is now
+/// refused earlier and on every platform), yet the arm is real -- `flock` can
+/// still fail with `ENOLCK` or `EIO` on a regular file. The distinction it
+/// pins is the caller's whole decision: `Held` means another process owns
+/// the claim and this one must stand down, while an OS failure is `Unusable`
+/// and must surface, never masquerade as a competing process.
+fn finish_lock(
+    path: &Path,
+    file: File,
+    attempt: std::io::Result<bool>,
+) -> Result<ExclusiveFileLock, FileLockError> {
+    match attempt {
         Ok(true) => Ok(ExclusiveFileLock { _file: file }),
         Ok(false) => Err(FileLockError::Held),
         Err(error) => Err(FileLockError::Unusable(format!(
@@ -86,11 +126,21 @@ fn try_lock_handle(file: &File) -> std::io::Result<bool> {
     // SAFETY: the descriptor comes from a live `File` that outlives this call,
     // and `flock` takes only the descriptor, the flag bits and no pointers.
     let result = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+    flock_outcome(result, std::io::Error::last_os_error())
+}
+
+/// Classify a `flock` return value: success owns the lock, `EWOULDBLOCK`
+/// means another handle holds it, and every other error is a failure the
+/// caller must see. Split from the call so the classification is testable
+/// without a descriptor `flock` refuses -- the regular-file check in
+/// [`try_lock_exclusive`] means a test can no longer produce one through
+/// the public path. `error` is read by the caller immediately after the
+/// `flock` call and ignored when `result` is success, when it may be stale.
+#[cfg(unix)]
+fn flock_outcome(result: libc::c_int, error: std::io::Error) -> std::io::Result<bool> {
     if result == 0 {
-        return Ok(true);
-    }
-    let error = std::io::Error::last_os_error();
-    if error.kind() == std::io::ErrorKind::WouldBlock {
+        Ok(true)
+    } else if error.kind() == std::io::ErrorKind::WouldBlock {
         Ok(false)
     } else {
         Err(error)

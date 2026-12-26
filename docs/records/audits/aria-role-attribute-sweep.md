@@ -48,4 +48,6 @@ rather than sweeping the whole surface.
 | Scanner false positives | 2, both identified and excluded |
 | Tree | no source changed this round |
 
-> last audited 14-10-26 by docs-auditor
+> last audited 25-12-26 by docs-auditor
+
+> **Re-audit 2026-12-25:** Count dated: 44 `role="switch"` greps now vs thirteen then; conclusion holds via shared SwitchToggle (`aria-checked` set centrally). Dated body and pins left as written.

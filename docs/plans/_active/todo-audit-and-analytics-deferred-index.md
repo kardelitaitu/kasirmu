@@ -1731,6 +1731,8 @@ Seven decisions a docs session parked rather than took. Each is three lines: the
 
 - **RE-COUNTED 2026-11-09 -- the set is SIX, with one new rostered gate lacking CI coverage.** `scripts/checks/check-font-claims.mjs` reported `observed 6 / expected 5`. The addition is `flake-receipt-junit` (joined at `0ffeb554fb` *fix(gates): see indented check.sh steps and classify the deliberate exceptions*). The six are `docker-dry-run`, `migration`, `e2e`, `checker-selftest-companions`, `local-matrix-unlisted-gates`, `flake-receipt-junit`. Local-runner-only by design: the cargo-test fallback emits no JUnit report, so the step cannot run there; the checker's own proof is the pg-receipt-selftest row.
 
+- **RE-MEASURED 2026-12-26 (PR #159 round 3), same command, exit 0: FIVE rows.** `opener-scope` joined at `45f7e498c`, rostered `status: required` with `check.sh` as its only runner and deliberately no `ci` block -- its own `scripts/gates.json` note says no workflow step runs it yet, so naming one would claim CI enforcement that does not exist. The five are `docker-dry-run`, `e2e`, `opener-scope`, `checker-selftest-companions`, `local-matrix-unlisted-gates`. The manifest now holds **183 rows -- 155 required / 12 advisory / 16 retired**. `scripts/checks/check-font-claims.mjs` pinned 4 (while its expected text still led with a stale 6) and reported `observed 5`; the literal, the expected text and this bullet move to 5 together.
+
 ## 40. The data `## 10` turns on, computed unit-aware: 134 unitless literals in 8 distinct values, of which ZERO already equal a token number -- so adopting the scale is a visual change, and one figure in this packet is a retraction of my own
 
 - **THE PARTITION, and it closes exactly.** A comment-blanked walk of `ui/src/**/*.css` (139 sheets) finds **217** `line-height` declarations: **75** cite a token, **134** are unitless numbers, **6** carry a unit, **2** are `inherit`. `75 + 134 + 6 + 2 = 217`. This matches the count `## 10`'s own thread has been carrying, and the raw re-derive is one line: `git grep -hoE 'line-height:[[:space:]]*[^;}]+' -- 'ui/src/**/*.css' | sed -E 's/line-height:[[:space:]]*//' | sort | uniq -c | sort -rn` (executed here through Git Bash; it counts text as written and includes comment prose, which is why its total reads 218 where the blanked walk reads 217).
@@ -1873,3 +1875,63 @@ not rulings, remain there.
 ## 47. Specta scope after H1/H2 (2026-12-25) — correction forward; §46 stands as the 14:27 record
 
 - Audit `0f6f20499`, customers `ecd8f0bee`, shared MoneyDto `91124d75a`, products `9d5de6665` landed after §46; registry is 42 desktop / 41 tablet commands across currency, categories, audit, customers, products. Hand interfaces deleted in `ui/src/api/{audit,customers,products}.ts`; product images hand-mirrored pending their domain. ts-rs not adopted; WO1 still not approved, `scripts/verify-dto-parity.py` absent. Read §25 R3/R7, the §41 summary, and §46 as dated dispositions; R3 = NO (Slint) stands, R7 superseded for migrated domains only.
+
+## 48. Specta registry after analytics/inventory/reports (2026-12-25) — correction forward; §47 stands as the earlier record
+
+- Analytics, inventory and reports domains landed after §47; registry is
+  93 desktop / 92 tablet commands (reports `af8693dd7`, band shims
+  `819916370`), plus finalize_sale/void_pending_sale. Read §46/§47 counts
+  as dated. Criterion-7 acceptance pass for the pilot plan still owed.
+
+## 49. Specta criterion-7 acceptance (2026-12-25) — correction forward; §48 stands as the 93/92 record
+
+- edc/qris/local-payment landed after §48 (`996428604`); registry is
+  **115 desktop / 113 tablet**. Criterion-7 acceptance pass run and green
+  (bindings/drift/parity/registration/invoke/typecheck/tests/cargo check;
+  22 shell-size lines attributed not offset) — evidence in
+  `plan-specta-ipc-pilot.md` acceptance addendum. Archive-as-earned awaits
+  maintainer ratification of the expanded scope or a successor plan.
+
+## 50. Coverage floors decision brief (2026-12-26, doc-audit)
+
+State: 34 target-tier crates, 13 floored, 21 unfloored
+(`scripts/coverage-floors.json`, graded by CI workspace nextest;
+policy floor = measured - 2). Phantom-loose floors: platform-sync
+56.6 vs 89.73 measured, kasirmu-payment 57.9 vs 88.03, qris-core
+68.3 vs 83.85 — the gate cannot fire on real regressions there.
+Above-target unfloored with numbers: platform-startup 96.34,
+modules-settings 90.57, kasirmu-hal 90.22, instance-guard 88.46,
+kasirmu-lan 87.90, kasirmu-logging 80.81. Bridge 63.5 at 65.58
+measured. Every figure predates the latest test landings.
+
+Options: A ratchet now from journal numbers (fast, bakes in stale
+per-crate-method numbers; a CI red on method delta forces a recorded
+lowering). B one canonical re-measure batch (quiet window, clean,
+twice-identical, per-crate plus workspace run matching the CI
+grader), then one recorded floor commit incl. CRATE_PREFIXES and
+superseded markers. C tier-by-tier.
+
+Recommendation: B executed in C's order — Critical phantom-loose
+ratchets plus the six above-target floors in one measured commit;
+kernel/local-api/modules/media/export/security/api stay unfloored
+until the same batch gives them numbers. Do not ratchet inventory
+or foundation on per-crate diagnostics. Ruling and measurement are
+the coverage lane's; this brief only records the decision shape.
+Gates manifest re-count 2026-12-26: 182 rows (section 39 said 179).
+
+## 51. Specta registry + coverage floors after 2026-12-26 landings — correction forward; §49/§50 stand as dated records
+
+- Specta migrations landed through 2026-12-26 (pos, receivables, fiscal,
+  auth/staff, gift-cards, tables/kds/offline, health/data/memo, and more);
+  the §49 registry (115 desktop / 113 tablet) is superseded. The count
+  moves hourly — re-derive from `PILOT_COMMANDS` in
+  `apps/<shell>-tauri/src/ipc_specta.rs` rather than quoting one here.
+  `docs/guides/developer/api-reference.md`'s live line was corrected the
+  same way in this sweep. Pilot-plan archive-as-earned still awaits
+  maintainer ratification of the expanded scope or a successor plan.
+- Coverage: §50's brief (13 floored / 21 unfloored, bridge floor 63.5) is
+  overtaken — `scripts/coverage-floors.json` now carries 36 floor entries
+  including kasirmu-bridge at 83.1, kasirmu-cloud at 76.3 and
+  kasirmu-security at 90.0, with kasirmu-test-support exempt by tier
+  ruling and apps/cloud-server critical-tier pending canonical
+  measurement. Read §50 as the decision brief it was, not current state.

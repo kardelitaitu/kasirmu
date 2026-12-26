@@ -34,6 +34,7 @@ pub use kasirmu_bridge::void::{VoidSaleArgs, VoidSaleScopedArgs};
 /// The `user_id` for permission checks and audit logging is read from
 /// the resolved session context.
 #[command]
+#[specta::specta]
 pub async fn void_sale_scoped(
     session_token: String,
     args: VoidSaleScopedArgs,
@@ -47,7 +48,7 @@ pub async fn void_sale_scoped(
     require_permission_for_user(&store, &session.user_id, permissions::SALES_VOID)?;
 
     let sale = store.void_sale(&args.sale_id, &session.user_id, &args.reason)?;
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     tracing::info!(sale_id = %args.sale_id, reason = %args.reason, "sale voided (scoped)");
     Ok(sale)

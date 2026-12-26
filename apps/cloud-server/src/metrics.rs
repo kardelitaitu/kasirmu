@@ -178,17 +178,20 @@ pub static SYNC_ANCHOR_CHECK_SKIPPED_TOTAL: LazyLock<Counter> = LazyLock::new(||
 
 // ── Image storage (spec 0046b §3.4/§3.7) ──────────────────────────────
 
-/// Total bytes currently stored for the tenant's active image refs
-/// (refcount > 0). Set by the GC cycle via [`set_image_bytes_gauge`].
-/// Alerts key off the 4 GB soft limit (§3.7) — a tenant approaching it
-/// should be audited for large catalogs or leaked bytes.
-pub static IMAGE_BYTES_USED: LazyLock<prometheus::GaugeVec> = LazyLock::new(|| {
-    let g = prometheus::GaugeVec::new(
-        Opts::new(
-            "oz_image_bytes_used",
-            "Total bytes stored for active image refs, by tenant",
-        ),
-        &["tenant"],
+/// Total bytes currently stored for active image refs across ALL tenants
+/// (refcount > 0). Set once per GC cycle via [`set_image_bytes_gauge`].
+/// Alerts key off the 4 GB soft limit (§3.7).
+///
+/// M4: this used to be a `GaugeVec` labelled by tenant, which let anyone who
+/// could scrape the port enumerate tenant ids and read each store's storage
+/// volume. The name and metric type (gauge) are unchanged so existing
+/// dashboards keep resolving; the only change is that the value is now the
+/// process-wide total. A per-tenant figure is deliberately NOT recoverable
+/// here — no hash, no per-process secret, just aggregation.
+pub static IMAGE_BYTES_USED: LazyLock<IntGauge> = LazyLock::new(|| {
+    let g = IntGauge::new(
+        "oz_image_bytes_used",
+        "Total bytes stored for active image refs, all tenants",
     )
     .unwrap(); // SAFETY: static metric name/opts are compile-time constants; construction cannot fail
     REGISTRY.register(Box::new(g.clone())).unwrap(); // SAFETY: static registration of a freshly-constructed metric cannot fail
@@ -209,13 +212,13 @@ pub static IMAGE_GC_DELETED_TOTAL: LazyLock<Counter> = LazyLock::new(|| {
     c
 });
 
-/// Set the per-tenant image bytes gauge. Callers should pass the result
-/// of `Store::image_bytes_used(tenant_id)` (0 when the query fails — the
-/// gauge is best-effort observability, not a hard contract).
-pub fn set_image_bytes_gauge(tenant_id: &str, bytes: i64) {
-    IMAGE_BYTES_USED
-        .with_label_values(&[tenant_id])
-        .set(bytes.max(0) as f64);
+/// Set the aggregate image bytes gauge. The caller sums
+/// `Store::image_bytes_used(tenant_id)` over every tenant it swept (0 when a
+/// query fails — the gauge is best-effort observability, not a hard
+/// contract). M4: no tenant argument, so a tenant id cannot reach the
+/// exposition even by accident.
+pub fn set_image_bytes_gauge(bytes: i64) {
+    IMAGE_BYTES_USED.set(bytes.max(0));
 }
 
 // ── Histograms ────────────────────────────────────────────────────────

@@ -252,11 +252,14 @@ const KNOWN_DEAD: Record<string, string[]> = {
  * remembers to remove it.
  */
 const KNOWN_GAPS: Record<string, string[]> = {
-  // 3 names.
+  // 2 names.
+  // 2026-12-26 (coverage lane, phase A): 'getShiftScoped' LEFT this list the
+  // deletion direction the assertion forces -- the close screen's scoped read is a
+  // real call, so the factory now resolves null for it, the same answer as getShift.
   '@/api/shifts   <- createShiftsApiMock': [
-    'createCashPayoutScoped', 'getShiftReportScoped', 'getShiftScoped',
+    'createCashPayoutScoped', 'getShiftReportScoped',
   ],
-  // 6 names. `completeSaleWithResolvedShortfalls` is the one the retail cart calls
+  // 5 names. `completeSaleWithResolvedShortfalls` is the one the retail cart calls
   // on a shortfall, so a suite routing through this factory cannot exercise it.
   //
   // 2026-09-29: `stampFakturPajakScoped` and `createFakturPenggantiScoped` LEFT
@@ -272,10 +275,14 @@ const KNOWN_GAPS: Record<string, string[]> = {
   // its baseline was transcribed when the map was written, not regenerated. The
   // factory now defines it. The lesson is the one already at :228: the baseline
   // has to be GENERATED, because a hand-kept list only rots where someone looks.
+  // 2026-12-26 (coverage lane, phase A): 'previewPromotedTotalScoped' LEFT the same
+  // way. CartPanel's promotion chip calls it, so every suite routing through this
+  // factory reached the proxy-less undefined at the chip's read and the fallback
+  // showed an undiscounted total; the factory now resolves the unarranged preview.
   '@/api/sales    <- createSalesApiMock': [
     'completeSaleWithResolvedShortfalls', 'lookupSaleByReceiptBarcodeScoped',
     'overrideCartDeductionLocation', 'overrideLinePriceScoped',
-    'previewPromotedTotalFromLinesScoped', 'previewPromotedTotalScoped',
+    'previewPromotedTotalFromLinesScoped',
   ],
   // 9 names. This is the family that broke today: the scoped setters/getter exist in
   // the module and not in the factory, so PosScreen's new read threw. `getSettingScoped`
@@ -294,10 +301,15 @@ const KNOWN_GAPS: Record<string, string[]> = {
   // still does not mock it) but left the REACHABLE map below after the gift-card
   // span: every production call site migrated to setSettingScoped/setSettingsScoped,
   // so the plain name is now an unreachable gap -- coverage debt, not a live call.
+  // `seedDefaultRolesScoped` left 2026-12-26: its Specta wrapper
+  // (`commands.seedDefaultRolesScoped(...)` in api/settings.ts) reads to the
+  // productionCallers scan as a call site, flipping it REACHABLE below; the
+  // factory now mocks it (resolving 0 roles created) rather than recording a
+  // reachable gap that is a scanner artefact — the getProductTrackSerialScoped
+  // precedent under products below.
   '@/api/settings <- createSettingsApiMock': [
     'getDeploymentInfo', 'getHardwareSettingsScoped',
-    'getSetting', 'onSettingsUpdated', 'seedDefaultRolesScoped',
-    'setSetting', 'setSettingsScoped',
+    'getSetting', 'onSettingsUpdated', 'setSettingsScoped',
   ],
   // 8 names. `getProductTrackSerialScoped` LEFT this list 2026-12-25: Specta H2
   // rewrote its wrapper as `commands.getProductTrackSerialScoped(...)`, which the
@@ -313,14 +325,15 @@ const KNOWN_GAPS: Record<string, string[]> = {
     'productsClearImageScoped', 'productsListImagesScoped', 'productsSetImageScoped',
     'recordProductSearchScoped', 'updateCategoryScoped',
   ],
-  // 14 names, including `publishCourseFiredScoped` -- the publish half of today's
+  // 9 names, including `publishCourseFiredScoped` -- the publish half of today's
   // coursing feature is also unmocked here, so only the read half was caught.
+  // Five device/ack/target names left 2026-12-26 the same way
+  // `seedDefaultRolesScoped` left settings above: their Specta wrappers in
+  // api/kds.ts flipped them REACHABLE, so the factory now mocks them.
   '@/api/kds      <- createKdsApiMock': [
-    'ackKdsOrderScoped', 'deactivateKdsDeviceScoped', 'getKdsDeviceScoped',
     'getKdsOrderLinesScoped', 'getKdsRoutingRulesScoped', 'listKdsDevicesScoped',
     'printKdsChitScoped', 'publishCourseFiredScoped', 'registerKdsDeviceScoped',
-    'resolveKdsTargetsScoped', 'saveKdsRoutingRulesScoped',
-    'updateKdsDeviceStatusScoped', 'updateKdsLineItemStatusScoped',
+    'saveKdsRoutingRulesScoped', 'updateKdsLineItemStatusScoped',
     'updateKdsOrderItemsScoped',
   ],
   // 15 names. Every report reader in this repo mocks a module whose reports surface
@@ -351,7 +364,7 @@ const KNOWN_GAPS: Record<string, string[]> = {
     'ScannerError', 'discoverHardwareScoped', 'displayClearScoped',
     'displayShowScoped', 'listDisplaysScoped', 'listScannersScoped',
     'openCashDrawerScoped', 'printEdcSettlementSlipScoped', 'printKasbonSettlementSlipScoped', 'printReceiptScoped',
-    'printSalesReceiptScoped', 'readScaleWeight', 'readScaleWeightScoped',
+    'printSalesReceiptScoped', 'readScaleWeightScoped',
     'startScannerScoped', 'stopScannerScoped',
   ],
   // 7 names. `createCategoryScoped` was on this list until the retail category-persistence

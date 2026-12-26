@@ -5,9 +5,7 @@ import worker from '../../worker';
 /** The inline pre-paint script's side of the hint-cookie contract. */
 const HEADER_SRC = readFileSync(new URL('../components/Header.astro', import.meta.url), 'utf-8');
 
-// Split out of worker.test.ts for the file-size ratchet: the session-
-// validation, signed-in hint, hardening and re-audit describes, moved
-// verbatim with the same mockEnv / restoreAllMocks setup they had there.
+// Split from worker.test.ts for the size ratchet.
 describe('Cloudflare Worker — session & hardening', () => {
   const mockEnv = {
     ASSETS: {
@@ -21,14 +19,8 @@ describe('Cloudflare Worker — session & hardening', () => {
     vi.restoreAllMocks();
   });
 
-  // ── WEB-COOKIEAUTH-01: a cookie that merely EXISTS is not a session ──
-  //
-  // These routes relay a Worker secret (NF_API_KEY / CF_API_KEY) or probe the
-  // internet from the edge. The measured defect (live, 2026-12-10) was that
-  // each one guarded on `if (!sessionCookie)` alone, so any request carrying
-  // `Cookie: kasirmu_session=<anything>` reached Northflank/Cloudflare with
-  // the Worker's own key. Presence is not authentication: the token must be
-  // validated against the license server that minted it.
+  // WEB-COOKIEAUTH-01: cookie existence is not a session;
+  // secret-relaying routes validate at licence (2026-12-10).
 
   describe('session validation on the privileged /__oz routes', () => {
     const SECRET_RELAY_PATHS = [
@@ -46,8 +38,7 @@ describe('Cloudflare Worker — session & hardening', () => {
 
     it('rejects a fabricated cookie on every secret-relaying route without touching upstream', async () => {
       for (const path of SECRET_RELAY_PATHS) {
-        // The license server says no; the upstream providers would say yes if
-        // they were ever called (they are mocked 200 below).
+        // Licence says no; upstream would say yes if called.
         const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
           const url = String(input);
           if (url === 'https://license.test.kasir.mu/api/v1/admin/tenants?perPage=1') {
@@ -136,13 +127,9 @@ describe('Cloudflare Worker — session & hardening', () => {
     });
   });
 
-  // ── Signed-in hint cookie ─────────────────────────────────────────
-  //
-  // The session cookie is httpOnly, so the page cannot read it and the header
-  // shipped the signed-out label until a round trip corrected it (measured
-  // 2026-10-11: ~150-200ms on the first view of a session). The Worker
-  // maintains a JS-readable boolean — no token — that an inline script in
-  // Header.astro reads before the first paint.
+  // Signed-in hint: session cookie httpOnly, Worker maintains
+  // JS-readable boolean (no token) read pre-paint; else signed-out
+  // label ~150-200ms (measured 2026-10-11).
 
   describe('signed-in hint cookie', () => {
     const hintName = /const SIGNED_IN_COOKIE = '([^']+)'/.exec(
@@ -150,20 +137,20 @@ describe('Cloudflare Worker — session & hardening', () => {
     )?.[1];
 
     it('is named in worker.ts and spelled identically in Header.astro', () => {
-      // Two spellings are unavoidable — an is:inline script cannot import —
-      // so they are pinned to each other instead of banned.
+      // is:inline cannot import; spellings pinned together.
       expect(hintName).toBeTruthy();
       expect(HEADER_SRC).toContain(hintName as string);
     });
 
     it('is set to 1 by /__oz/session when a session cookie is present', async () => {
+      global.fetch = vi.fn(async () => new Response(JSON.stringify({ email: 'a@b.co', expires_at: 'x', absolute_expires_at: 'y' }), { status: 200 })) as never;
       const req = new Request('https://kasir.mu/__oz/session', {
         headers: { Cookie: 'kasirmu_session=abc123' },
       });
       const res = await worker.fetch(req, mockEnv);
 
       expect(res.status).toBe(200);
-      expect(JSON.parse(await res.text())).toEqual({ token: 'abc123' });
+      expect(JSON.parse(await res.text())).toEqual({ signedIn: true, email: 'a@b.co', token: 'abc123' });
       const cookies = res.headers.get('Set-Cookie') ?? '';
       expect(cookies).toContain(`${hintName}=1`);
       expect(cookies).not.toContain('HttpOnly');
@@ -172,16 +159,15 @@ describe('Cloudflare Worker — session & hardening', () => {
     it('is expired by /__oz/session when there is no session', async () => {
       const res = await worker.fetch(new Request('https://kasir.mu/__oz/session'), mockEnv);
 
-      expect(JSON.parse(await res.text())).toEqual({ token: null });
+      expect(JSON.parse(await res.text())).toEqual({ signedIn: false, email: null, token: null });
       const cookies = res.headers.get('Set-Cookie') ?? '';
       expect(cookies).toContain(`${hintName}=;`);
       expect(cookies).toContain('Max-Age=0');
     });
 
     it('is refreshed on every session probe, so existing sessions pick it up', async () => {
-      // The point of setting it here rather than only at login: a visitor who
-      // signed in before this shipped gets the flag on their next page view
-      // instead of at their next login.
+      // Set here too: pre-existing sessions get flag next view.
+      global.fetch = vi.fn(async () => new Response(JSON.stringify({ email: 'a@b.co', expires_at: 'x', absolute_expires_at: 'y' }), { status: 200 })) as never;
       const legacy = new Request('https://kasir.mu/__oz/session', {
         headers: { Cookie: 'oz_session=legacy-token' },
       });
@@ -190,7 +176,7 @@ describe('Cloudflare Worker — session & hardening', () => {
     });
 
     it('is cleared by /__oz/logout alongside the session cookie', async () => {
-      const res = await worker.fetch(new Request('https://kasir.mu/__oz/logout'), mockEnv);
+      const res = await worker.fetch(new Request('https://kasir.mu/__oz/logout', { method: 'POST' }), mockEnv);
 
       const cookies = res.headers.get('Set-Cookie') ?? '';
       expect(cookies).toContain('kasirmu_session=;');
@@ -199,13 +185,10 @@ describe('Cloudflare Worker — session & hardening', () => {
     });
 
     it('clears both cookie scopes the marketing host ever wrote (WEB-COOKIESCOPE-01)', async () => {
-      // Deployments before the fix minted the marketing session with
-      // `Domain=kasir.mu`, and an apex-scoped cookie is ALSO sent to
-      // admin.kasir.mu. The mint is now host-only, but a visitor who
-      // logged in before the deploy and never logs out again keeps the
-      // wide cookie for up to 30 days, so one logout must expire both.
+      // Legacy Domain=kasir.mu cookie also reached admin; mint now
+      // host-only, wide cookies persist 30d — logout expires both.
       const res = await worker.fetch(
-        new Request('https://kasir.mu/__oz/logout'),
+        new Request('https://kasir.mu/__oz/logout', { method: 'POST' }),
         mockEnv
       );
 
@@ -214,13 +197,13 @@ describe('Cloudflare Worker — session & hardening', () => {
         .split(', ')
         .filter((c) => c.startsWith('kasirmu_session='));
       expect(scopes.length).toBe(2);
-      // One host-only clear (the scope minted now) and one apex-scoped
-      // clear (the legacy scope the fix retired).
+      // Host-only clear + legacy apex-scoped clear.
       expect(scopes.filter((c) => !c.includes('Domain=')).length).toBe(1);
       expect(scopes.filter((c) => c.includes('Domain=kasir.mu')).length).toBe(1);
       for (const c of scopes) expect(c).toContain('Max-Age=0');
     });
     it('carries no token — only the boolean', async () => {
+      global.fetch = vi.fn(async () => new Response(JSON.stringify({ email: 'a@b.co', expires_at: 'x', absolute_expires_at: 'y' }), { status: 200 })) as never;
       const req = new Request('https://kasir.mu/__oz/session', {
         headers: { Cookie: 'kasirmu_session=SUPER-SECRET-TOKEN' },
       });
@@ -249,7 +232,10 @@ describe('Cloudflare Worker — session & hardening', () => {
         return new Response(JSON.stringify({ ok: true }), { status: 200 });
       }) as typeof fetch;
 
-      await worker.fetch(new Request('https://admin.kasir.mu/api/v1/web/me'), mockEnv);
+      // Admin BFF: no cookie = 401 in-worker, no fetch; carry one
+      // for proxy timeout. Login mints via /__oz/auth/*.
+      await worker.fetch(new Request('https://admin.kasir.mu/api/v1/admin/tenants',
+        { headers: { Cookie: 'kasirmu_session=t.jwt' } }), mockEnv);
       await worker.fetch(new Request('https://admin.kasir.mu/settings?code=abc'), mockEnv);
       await worker.fetch(
         new Request(`https://kasir.mu/en/account/?code=${'a'.repeat(48)}`),
@@ -353,6 +339,7 @@ describe('Cloudflare Worker — session & hardening', () => {
     });
 
     it('session/logout semantics stay host-specific after dedupe', async () => {
+      global.fetch = vi.fn(async () => new Response(JSON.stringify({ email: 'a@b.co', expires_at: 'x', absolute_expires_at: 'y' }), { status: 200 })) as never;
       const adminSession = await worker.fetch(
         new Request('https://admin.kasir.mu/__oz/session', {
           headers: { Cookie: 'kasirmu_session=t.jwt' },
@@ -363,7 +350,7 @@ describe('Cloudflare Worker — session & hardening', () => {
       expect(adminSession.headers.get('Set-Cookie')).toBeNull();
 
       const adminLogout = await worker.fetch(
-        new Request('https://admin.kasir.mu/__oz/logout'),
+        new Request('https://admin.kasir.mu/__oz/logout', { method: 'POST' }),
         mockEnv,
       );
       const clears = (adminLogout.headers.get('Set-Cookie') ?? '')
@@ -388,6 +375,96 @@ describe('Cloudflare Worker — session & hardening', () => {
     });
   });
 
+  describe('CSRF: exchange and logout', () => {
+    const code = 'a'.repeat(48);
+    const stubConsume = () => {
+      const f = vi.fn(async () => new Response(JSON.stringify({ token: 't.jwt' }), { status: 200 }));
+      vi.stubGlobal('fetch', f); return f;
+    };
+    afterEach(() => vi.unstubAllGlobals());
+
+    it('cross-site exchange navigation does not consume the code or set a session (login CSRF)', async () => {
+      const f = stubConsume();
+      for (const u of [`https://kasir.mu/en/account/?code=${code}`, `https://admin.kasir.mu/?code=${code}`]) {
+        const res = await worker.fetch(new Request(u, { headers: { 'sec-fetch-site': 'cross-site' } }), mockEnv);
+        expect(res.status).toBe(302);
+        expect(res.headers.get('Set-Cookie') ?? '').not.toContain('kasirmu_session=t.jwt');
+      }
+      expect(f).not.toHaveBeenCalled();
+    });
+
+    it('same-site exchange (marketing login -> admin) still consumes', async () => {
+      const f = stubConsume();
+      const res = await worker.fetch(new Request(`https://admin.kasir.mu/?code=${code}`, { headers: { 'sec-fetch-site': 'same-site' } }), mockEnv);
+      expect(f).toHaveBeenCalledTimes(1);
+      expect(res.headers.get('Set-Cookie') ?? '').toContain('kasirmu_session=t.jwt');
+    });
+
+    it('non-GET exchange does not consume', async () => {
+      const f = stubConsume();
+      const res = await worker.fetch(new Request(`https://kasir.mu/en/account/?code=${code}`, { method: 'POST' }), mockEnv);
+      expect(res.headers.get('Set-Cookie') ?? '').not.toContain('kasirmu_session=t.jwt');
+      expect(f).not.toHaveBeenCalled();
+    });
+
+    it('GET logout is 405 and clears nothing (logout CSRF)', async () => {
+      for (const u of ['https://kasir.mu/__oz/logout', 'https://admin.kasir.mu/__oz/logout']) {
+        const res = await worker.fetch(new Request(u, { headers: { 'sec-fetch-site': 'cross-site' } }), mockEnv);
+        expect(res.status).toBe(405);
+        expect(res.headers.get('Set-Cookie')).toBeNull();
+      }
+    });
+
+    it('cross-site / foreign-Origin POST logout is 403 and clears nothing', async () => {
+      for (const headers of [{ 'sec-fetch-site': 'cross-site' }, { 'sec-fetch-site': 'same-site' }, { Origin: 'https://evil.example' }] as Array<Record<string, string>>) {
+        const res = await worker.fetch(new Request('https://kasir.mu/__oz/logout', { method: 'POST', headers }), mockEnv);
+        expect(res.status).toBe(403);
+        expect(res.headers.get('Set-Cookie')).toBeNull();
+      }
+    });
+
+    it('same-origin POST logout clears and redirects', async () => {
+      const res = await worker.fetch(new Request('https://kasir.mu/__oz/logout', { method: 'POST', headers: { 'sec-fetch-site': 'same-origin', Origin: 'https://kasir.mu' } }), mockEnv);
+      expect(res.status).toBe(302);
+      expect(res.headers.get('Set-Cookie') ?? '').toContain('kasirmu_session=;');
+    });
+  });
+
+  describe('security mediums: HSTS, contact Origin, exact connect-src', () => {
+    it('rejects contact POST/OPTIONS without exact same Origin, no webhook', async () => {
+      global.fetch = vi.fn();
+      const body = JSON.stringify({ name: 'Bob', email: 'bob@example.com', message: 'Hello!' });
+      const post = (headers: Record<string, string>) => new Request('https://kasir.mu/api/contact',
+        { method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body });
+      for (const req of [post({}), post({ Origin: 'https://evil.example' }),
+        post({ Origin: 'https://kasir.mu', 'sec-fetch-site': 'cross-site' }),
+        new Request('https://kasir.mu/api/contact', { method: 'OPTIONS', headers: { Origin: 'https://evil.example' } }),
+        new Request('https://kasir.mu/api/contact', { method: 'OPTIONS' })]) {
+        const res = await worker.fetch(req, mockEnv);
+        expect(res.status).toBe(403);
+        expect(res.headers.get('Access-Control-Allow-Origin')).toBeNull();
+      }
+      expect(global.fetch).not.toHaveBeenCalled();
+    });
+    it('HSTS marketing+admin; exact connect-src, no wildcards', async () => {
+      const hsts = 'max-age=31536000; includeSubDomains';
+      const mkt = await worker.fetch(new Request('https://kasir.mu/en/'), mockEnv);
+      expect(mkt.headers.get('Strict-Transport-Security')).toBe(hsts);
+      const adm = await worker.fetch(new Request('https://admin.kasir.mu/',
+        { headers: { Cookie: 'kasirmu_session=t.jwt' } }), mockEnv);
+      expect(adm.headers.get('Strict-Transport-Security')).toBe(hsts);
+      const connect = (adm.headers.get('Content-Security-Policy') ?? '').split(';')
+        .map((d) => d.trim()).find((d) => d.startsWith('connect-src'));
+      expect(connect).toBe("connect-src 'self' https://kasir.mu https://dashboard.kasir.mu https://open.er-api.com");
+      const h = readFileSync(new URL('../../public/_headers', import.meta.url), 'utf-8');
+      expect(h).toContain(`Strict-Transport-Security: ${hsts}`);
+      for (const line of h.split('\n').filter((l) => l.includes('Content-Security-Policy'))) {
+        const c = line.split(';').map((d) => d.trim()).find((d) => d.startsWith('connect-src')) ?? '';
+        expect(c).not.toContain('*'); expect(c).not.toContain('license.kasir.mu');
+      }
+    });
+  });
+
   describe('worker re-audit H5 (mentions, forwarding headers, error caching)', () => {
     it('contact webhook payload cannot ping @everyone', async () => {
       let sent = '';
@@ -399,7 +476,9 @@ describe('Cloudflare Worker — session & hardening', () => {
     it('api proxy does not forward spoofed forwarding headers', async () => {
       let hdrs: Headers | undefined;
       global.fetch = vi.fn(async (_i: string, init?: RequestInit) => { hdrs = new Headers(init?.headers); return new Response('{}'); }) as typeof fetch;
-      await worker.fetch(new Request('https://admin.kasir.mu/api/v1/web/login', { method: 'POST', headers: { 'X-Forwarded-For': '1.2.3.4', 'X-Real-IP': '1.2.3.4', Forwarded: 'for=1.2.3.4', 'CF-Connecting-IP': '5.6.7.8' }, body: '{}' }), mockEnv);
+      // Login mints via /__oz/auth/*; admin proxy is remaining
+      // forwarding surface: spoofed dropped, XFF from CF IP only.
+      await worker.fetch(new Request('https://admin.kasir.mu/api/v1/admin/tenants', { headers: { Cookie: 'kasirmu_session=t.jwt', 'X-Forwarded-For': '1.2.3.4', 'X-Real-IP': '1.2.3.4', Forwarded: 'for=1.2.3.4', 'CF-Connecting-IP': '5.6.7.8' } }), mockEnv);
       expect(hdrs?.get('X-Forwarded-For')).toBe('5.6.7.8');
       expect(hdrs?.get('X-Real-IP')).toBeNull();
       expect(hdrs?.get('Forwarded')).toBeNull();

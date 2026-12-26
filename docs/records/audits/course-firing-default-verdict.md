@@ -58,4 +58,6 @@ unreachable, and a reader comparing the two comments could reasonably conclude o
 A repair has to satisfy all three: seed the cart (not scan), and set
 `restaurant.course_firing` to `'true'` in the mock. The third was the missing piece.
 
-> last audited 14-10-26 by docs-auditor
+> last audited 25-12-26 by docs-auditor
+
+> **Re-audit 2026-12-25:** Verdict holds: `courseFiring: false` default stands; CartPanel/PosScreen pins drifted. Dated body and pins left as written.

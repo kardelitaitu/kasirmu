@@ -82,7 +82,7 @@ fn validate_parameters_bag(raw: &str) -> Result<(), CoreError> {
 }
 
 /// One effective payment rail for a location, with its provenance.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct EffectivePaymentRail {
     /// Stable rail code (e.g. `qris`, `va-bca`, `ewallet-ovo`).

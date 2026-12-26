@@ -482,3 +482,57 @@ fn deduped_callback_removed_by_off_for_and_can_reregister() {
     bridge.remove_owner("plug");
     assert_eq!(bridge.callback_count(), 0);
 }
+
+#[test]
+fn partial_callback_failure_still_ok_and_success_runs() {
+    let lua = make_lua();
+    lua.globals().set("fire_count", 0i64).unwrap();
+    let mut bridge = LuaEventBridge::new();
+    let bad = lua
+        .load("return function() error('boom') end")
+        .eval::<Function>()
+        .unwrap();
+    let good = counting_callback(&lua);
+    bridge.register(&lua, "evt".into(), bad).unwrap();
+    bridge.register(&lua, "evt".into(), good).unwrap();
+    bridge.fire(&lua, "evt", Value::Nil).unwrap();
+    assert_eq!(fire_count(&lua), 1);
+}
+
+#[test]
+fn empty_owner_removal_never_clears_system_callbacks() {
+    let lua = make_lua();
+    lua.globals().set("fire_count", 0i64).unwrap();
+    let mut bridge = LuaEventBridge::new();
+    let f = counting_callback(&lua);
+    bridge.register(&lua, "evt".into(), f).unwrap();
+    bridge.remove_owner("");
+    bridge.off_for("", "evt");
+    assert_eq!(bridge.callback_count(), 1);
+    bridge.fire(&lua, "evt", Value::Nil).unwrap();
+    assert_eq!(fire_count(&lua), 1);
+}
+
+#[test]
+fn snapshot_dispatch_ignores_mid_dispatch_register_and_remove() {
+    // Snapshot semantics backing the unlocked dispatch in the plugin
+    // manager: the snapshot is the dispatch list, so removing a callback
+    // after snapshotting does not stop it firing this event, and a
+    // callback registered after snapshotting applies next event.
+    let lua = make_lua();
+    lua.globals().set("fire_count", 0i64).unwrap();
+    let mut bridge = LuaEventBridge::new();
+    let first = counting_callback(&lua);
+    bridge.register(&lua, "evt".into(), first).unwrap();
+
+    let snapshot = bridge.snapshot_callbacks(&lua, "evt");
+    bridge.off("evt");
+    let second = counting_callback(&lua);
+    bridge.register(&lua, "evt".into(), second).unwrap();
+
+    LuaEventBridge::fire_snapshot(&lua, "evt", snapshot, Value::Nil).unwrap();
+    assert_eq!(fire_count(&lua), 1, "only the snapshotted callback fires");
+
+    bridge.fire(&lua, "evt", Value::Nil).unwrap();
+    assert_eq!(fire_count(&lua), 2, "new registration fires next event");
+}

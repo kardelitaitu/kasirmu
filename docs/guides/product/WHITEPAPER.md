@@ -125,7 +125,12 @@ These choices balance performance, reliability, and scalability across small bou
 
 ## Benefits
 - **Deterministic Performance:** Sub-millisecond latency for barcode scans and payment authorisations.
-- **Security:** Memory safety and minimal attack surface; optional secure enclave support for cryptographic operations.
+- **Security:** Memory safety and minimal attack surface. Secrets are
+  sealed with AES-256-GCM under per-install keys held in the OS
+  keychain / Android Keystore (`b925cc673`); the SQLite database file
+  itself is plaintext (no SQLCipher), protected by owner-only file
+  permissions (`bfaa9f7f9`) rather than whole-file encryption. There
+  is no secure-enclave integration.
 - **Extensibility:** Plug-and-play drivers and Lua scripts enable rapid feature addition.
 - **Cross-Platform Reach:** Same core binary runs on Windows, Linux, and Android tablets. iPad/iOS is **not** built today: there is no `apps/*/gen/apple/` scaffold and no live iOS workflow.
 - **Feature-Toggle Architecture:** Every feature is off by default. Merchants activate only what they need via the Setup Wizard — keeping the UI clean and the system lean.

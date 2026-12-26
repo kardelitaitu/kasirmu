@@ -391,31 +391,29 @@ impl KasirpkArchive {
         self.lookup_filename(last_component(filename))
     }
 
-    /// Resolve a last-path-component name through `filename_index`, or scan
-    /// `entry_contents` if the index does not cover the archive.
+    /// Resolve a last-path-component name through `filename_index`.
     ///
-    /// The scan is the pre-index linear fallback (first match in `entry_contents`
-    /// iteration order), kept for archives whose index is empty or short — a
-    /// `KasirpkArchive` assembled by any path other than `from_reader`
-    /// (`filename_index` is private, so none exists in this crate today; the
-    /// scan costs nothing here and keeps such a value answerable rather than
-    /// silently unfindable). Every archive `from_reader` returns has one index
-    /// entry per content and never reaches the scan.
+    /// The index is built for every archive `from_reader` returns and records
+    /// the FIRST entry per filename, so this lookup is deterministic. (An
+    /// earlier length check fell back to a HashMap scan whenever the index was
+    /// shorter than the content map — which is exactly the duplicate-filename
+    /// case, so the documented first-wins rule was decided by hash order.)
     fn lookup_filename(&self, target: &str) -> Option<&[u8]> {
-        if self.filename_index.len() == self.entry_contents.len() {
+        if self.filename_index.is_empty() {
+            // No index at all (an archive assembled by a path other than
+            // from_reader): fall back to the pre-index scan so such a value
+            // stays answerable. A non-empty index is authoritative even when
+            // shorter than the content map — that is the duplicate case.
             return self
-                .filename_index
-                .get(target)
-                .and_then(|stored| self.entry_contents.get(stored))
-                .map(Vec::as_slice);
+                .entry_contents
+                .iter()
+                .find(|(stored, _)| stored.rsplit(['/', '\\']).next() == Some(target))
+                .map(|(_, data)| data.as_slice());
         }
-        // Stored names carry no backslash (see `from_reader`), so splitting on
-        // either separator here matches the old scan's `replace` + `rsplit('/')`
-        // without allocating per entry.
-        self.entry_contents
-            .iter()
-            .find(|(stored, _)| stored.rsplit(['/', '\\']).next() == Some(target))
-            .map(|(_, data)| data.as_slice())
+        self.filename_index
+            .get(target)
+            .and_then(|stored| self.entry_contents.get(stored))
+            .map(Vec::as_slice)
     }
 
     /// Read the raw bytes of an entry by its exact path inside the archive.

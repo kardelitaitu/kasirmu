@@ -110,6 +110,19 @@ describe('design-system CSS invariants', () => {
     expect(CSS).toMatch(/\.copy-code-btn\s*\{[^}]*position:\s*absolute/);
   });
 
+  it('metric-matched Inter fallback keeps font-swap CLS under the pin', () => {
+    // Slow-4G lab 2026-12-26: swap reflow CLS 0.0225 pricing / 0.0219
+    // download at 390px before, <=0.0009 everywhere after. The
+    // unthrottled cls.spec cannot see this (font lands pre-paint
+    // locally), so the face + stack position are pinned here.
+    const face = block("@font-face {\n  font-family: 'Inter Fallback';");
+    expect(face).toContain("local('Arial')");
+    expect(face).toContain('size-adjust: 107.4%');
+    expect(face).toContain('ascent-override: 90.49%');
+    expect(face).toContain('descent-override: 22.56%');
+    expect(CSS).toContain("--font: 'Inter Variable', 'Inter Fallback',");
+  });
+
   it('Base.astro ships no dead scroll-reveal observer', () => {
     expect(BASE_SRC).not.toContain('initScrollReveal');
     expect(BASE_SRC).not.toContain('IntersectionObserver');

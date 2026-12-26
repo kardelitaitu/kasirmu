@@ -74,7 +74,7 @@ fn seed_kds_order(s: &Store, sale_id: &str) -> String {
         items_summary: "Burger x1".to_string(),
         item_count: 1,
         kitchen_zone: Some("grill".to_string()),
-        notes: String::new(),
+        notes: String::default(),
         table_number: None,
         priority: false,
     };
@@ -156,8 +156,8 @@ fn create_kds_line_items_creates_items_with_correct_fields() {
     assert_eq!(item.qty, 2);
     assert_eq!(item.course, Some("main".to_string()));
     assert_eq!(item.item_status, "pending");
-    assert!(!item.id.is_empty());
-    assert!(!item.created_at.is_empty());
+    assert_ne!(item.id, "");
+    assert_ne!(item.created_at, "");
 }
 
 #[test]
@@ -461,4 +461,170 @@ fn product_kitchen_zone_by_sku_returns_none_for_null_zone() {
 
     let zone = s.product_kitchen_zone_by_sku("SNACK").unwrap();
     assert_eq!(zone, None);
+}
+
+// ── Fanout refusals, notes, line cancellation/replay, atomic create ─────
+
+/// A missing sale is `NotFound`, never the empty vec that means "this
+/// sale has no kitchen items" — conflating them would silently drop a
+/// paid order's tickets on a mistyped or unreplicated sale id.
+#[test]
+fn complete_sale_to_kds_for_a_missing_sale_is_not_found_not_empty() {
+    let conn = fresh();
+    let s = store(&conn);
+
+    let err = s.complete_sale_to_kds("no-such-sale", None).unwrap_err();
+    assert!(
+        matches!(err, CoreError::NotFound { entity, .. } if entity == "sale"),
+        "got {err:?}"
+    );
+    let err = s
+        .complete_sale_to_kds_fanout("no-such-sale", Some("store-1"), &["kds-main".to_owned()])
+        .unwrap_err();
+    assert!(matches!(err, CoreError::NotFound { entity, .. } if entity == "sale"));
+    assert!(s.list_kds_orders(None).unwrap().is_empty());
+}
+
+/// The Indonesian note modifier (`catatan`, any case) carries into the
+/// ticket notes exactly like `note`; ordinary modifiers stay on the line
+/// and out of the notes.
+#[test]
+fn complete_sale_to_kds_carries_catatan_notes_and_only_notes() {
+    let conn = fresh();
+    let s = store(&conn);
+    seed_product(&conn, "BURGER", "Burger");
+
+    let mut cart = Cart::new(usd());
+    let mut line = CartLine::new(Sku::new("BURGER"), 1, price(500));
+    let mods = vec![
+        KdsModifier {
+            name: "Catatan".into(),
+            choice: "tidak pedas".into(),
+            price_minor: 0,
+        },
+        KdsModifier {
+            name: "Spice".into(),
+            choice: "extra hot".into(),
+            price_minor: 0,
+        },
+    ];
+    line.set_modifiers(Some(serde_json::to_string(&mods).unwrap()));
+    cart.add_line(line).unwrap();
+    let sale = Sale::from_cart(&cart).unwrap();
+    s.create_sale(&sale).unwrap();
+
+    let orders = s.complete_sale_to_kds(&sale.id, None).unwrap();
+    assert_eq!(orders.len(), 1);
+    assert_eq!(orders[0].notes, "Burger: tidak pedas");
+    let lines = s.get_kds_order_lines(&orders[0].id).unwrap();
+    assert_eq!(
+        lines[0].modifiers.len(),
+        2,
+        "both modifiers stay on the line"
+    );
+}
+
+/// Line cancellation is allowed from active states, is terminal, and a
+/// same-state replay never re-stamps the workflow timestamps the prep
+/// timer reads.
+#[test]
+fn kds_line_cancellation_is_terminal_and_replay_preserves_timestamps() {
+    let conn = fresh();
+    let s = store(&conn);
+    let (order_id, line_ids) = seed_kds_order_with_lines(&s);
+    let _ = order_id;
+
+    // Pending -> cancelled stamps no workflow timestamp.
+    let cancelled = s
+        .update_kds_line_item_status(&line_ids[0], "cancelled")
+        .unwrap();
+    assert_eq!(cancelled.item_status, "cancelled");
+    assert_eq!(cancelled.started_at, None);
+    assert_eq!(cancelled.served_at, None);
+
+    // Cancelled is terminal for forward moves...
+    let err = s
+        .update_kds_line_item_status(&line_ids[0], "preparing")
+        .unwrap_err();
+    assert!(matches!(err, CoreError::Validation { field, .. } if field == "item_status"));
+    // ...but replaying the same state is an idempotent no-op.
+    let replayed = s
+        .update_kds_line_item_status(&line_ids[0], "cancelled")
+        .unwrap();
+    assert_eq!(replayed.item_status, "cancelled");
+
+    // A preparing replay must not restart the prep timer: pin started_at
+    // to a known past stamp and replay the same status.
+    s.update_kds_line_item_status(&line_ids[1], "preparing")
+        .unwrap();
+    conn.execute(
+        "UPDATE kds_line_items SET started_at = '2026-01-01T00:00:00.000Z' WHERE id = ?1",
+        params![line_ids[1]],
+    )
+    .unwrap();
+    let replayed = s
+        .update_kds_line_item_status(&line_ids[1], "preparing")
+        .unwrap();
+    assert_eq!(
+        replayed.started_at.as_deref(),
+        Some("2026-01-01T00:00:00.000Z"),
+        "same-state replay must preserve the original started_at"
+    );
+
+    // Served is terminal too: it cannot be cancelled after the fact.
+    s.update_kds_line_item_status(&line_ids[1], "ready")
+        .unwrap();
+    s.update_kds_line_item_status(&line_ids[1], "served")
+        .unwrap();
+    let err = s
+        .update_kds_line_item_status(&line_ids[1], "cancelled")
+        .unwrap_err();
+    assert!(matches!(err, CoreError::Validation { field, .. } if field == "item_status"));
+
+    // A missing line is NotFound, distinct from a refused transition.
+    let err = s
+        .update_kds_line_item_status("no-such-line", "preparing")
+        .unwrap_err();
+    assert!(
+        matches!(err, CoreError::NotFound { entity, .. } if entity == "kds_line_item"),
+        "got {err:?}"
+    );
+}
+
+/// Creating lines is atomic: a refused line late in the batch must not
+/// leave the earlier lines on the ticket as a partial set.
+#[test]
+fn create_kds_line_items_rolls_back_the_whole_batch_on_failure() {
+    let conn = fresh();
+    let s = store(&conn);
+    seed_product(&conn, "BURGER", "Burger");
+    let sale_id = seed_sale(&s);
+    let order_id = seed_kds_order(&s, &sale_id);
+
+    let err = s
+        .create_kds_line_items(
+            &order_id,
+            &[
+                CreateKdsLineItemInput {
+                    sku: "BURGER".into(),
+                    display_name: "Burger".into(),
+                    qty: 1,
+                    course: Some("main".into()),
+                    modifiers: vec![],
+                },
+                CreateKdsLineItemInput {
+                    sku: "FRIES".into(),
+                    display_name: "Fries".into(),
+                    qty: 0,
+                    course: Some("side".into()),
+                    modifiers: vec![],
+                },
+            ],
+        )
+        .unwrap_err();
+    assert!(matches!(err, CoreError::Db(_)), "got {err:?}");
+    assert!(
+        s.get_kds_order_lines(&order_id).unwrap().is_empty(),
+        "no partial line set may survive a refused batch"
+    );
 }

@@ -8,14 +8,7 @@ import { RUNTIME_CONFIG_EVENT } from '../../lib/runtime-config';
 // React 19 requires the act environment flag for async act() to work.
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
-/**
- * AuthForm tests — covers the OTP login flow, resend cooldown with i18n keys,
- * password login, forgot-password flow, open-redirect guard, session storage
- * handling, and the not-configured state.
- *
- * The component calls licenseApiUrl() at the top of the function body (moved
- * from module scope in 6c6a2737 for hydration correctness).
- */
+/** AuthForm tests: OTP/password/reset, redirect guard, session handling. */
 
 function mockFetch(handler: (url: string, init?: RequestInit) => { ok: boolean; status: number; json: () => Promise<unknown> }): void {
   vi.stubGlobal('fetch', vi.fn().mockImplementation(async (url: string, init?: RequestInit) => handler(url, init)));
@@ -41,6 +34,15 @@ async function renderAuthForm(locale: string, oauthReason?: string) {
     await new Promise((r) => setTimeout(r, 10));
   });
   return { container, root };
+}
+
+/** jsdom location stub (its href setter is inert); returns the live holder. */
+function stubLocation(search = '', href = '', origin?: string, pathname = '/en/login') {
+  const loc: { href: string; search: string; pathname: string; origin?: string } =
+    { href, search, pathname };
+  if (origin) loc.origin = origin;
+  Object.defineProperty(window, 'location', { value: loc, writable: true });
+  return loc;
 }
 
 function setText(container: HTMLElement, testId: string, value: string): void {
@@ -123,9 +125,16 @@ afterEach(() => {
   document.body.innerHTML = '';
 });
 
-// ── OTP login flow ────────────────────────────────────────────────────
+// ── OTP login flow ─
 
 describe('AuthForm — OTP login flow', () => {
+  it('shows OAuth failure reason from the URL, not a build-time prop', async () => {
+    stubLocation('?oauth=state');
+    const { container, root } = await renderAuthForm('en');
+    try { expect(container.querySelector('[role="alert"]')?.textContent).toBeTruthy(); }
+    finally { act(() => root.unmount()); container.remove(); stubLocation(); }
+  });
+
   it('sends OTP on email submit and advances to code step', async () => {
     const { container, root } = await renderAuthForm('en');
     try {
@@ -146,7 +155,8 @@ describe('AuthForm — OTP login flow', () => {
     }
   });
 
-  it('stores session and cached email after OTP verify', async () => {
+  it('verifies via BFF mint and stores nothing after OTP verify', async () => {
+    const calls: Array<[string, RequestInit | undefined]> = [];
     const { container, root } = await renderAuthForm('en');
     try {
       setEmail(container, 'alice@example.com');
@@ -154,18 +164,20 @@ describe('AuthForm — OTP login flow', () => {
       await act(async () => {
         await new Promise((r) => setTimeout(r, 10));
       });
-      // Switch fetch mock to return a token on verify-otp.
-      mockFetch((url) => {
-        if (url.includes('verify-otp')) return okJson({ token: 'tok-otp-001' });
-        return okJson({ ok: true });
+      // Mint response carries no token — the Worker set the cookie.
+      mockFetch((url, init) => {
+        calls.push([url, init]);
+        return okJson({});
       });
       setCode(container, '123456');
       clickSubmit(container);
       await act(async () => {
         await new Promise((r) => setTimeout(r, 10));
       });
-      expect(sessionStorage.getItem('oz_session')).toBe('tok-otp-001');
-      expect(sessionStorage.getItem('oz_email')).toBe('alice@example.com');
+      expect(calls.map(([u]) => u)).toEqual(['/__oz/auth/verify-otp']);
+      expect(new Headers(calls[0][1]?.headers).get('x-oz-bff')).toBe('1');
+      expect(sessionStorage.getItem('oz_session')).toBeNull();
+      expect(sessionStorage.getItem('oz_email')).toBeNull();
     } finally {
       act(() => root.unmount());
       container.remove();
@@ -247,7 +259,7 @@ describe('AuthForm — OTP login flow', () => {
   });
 });
 
-// ── Resend OTP cooldown ───────────────────────────────────────────────
+// ── Resend OTP cooldown ─
 
 describe('AuthForm — resend OTP cooldown', () => {
   it('shows countdown after OTP is sent and hides resend button', async () => {
@@ -325,13 +337,14 @@ describe('AuthForm — resend OTP cooldown', () => {
   });
 });
 
-// ── Password login ────────────────────────────────────────────────────
+// ── Password login ─
 
 describe('AuthForm — password login', () => {
-  it('logs in via password tab and sets session', async () => {
+  it('logs in via password tab through the BFF mint', async () => {
+    const calls: string[] = [];
     mockFetch((url) => {
-      if (url.includes('login')) return okJson({ token: 'tok-pw-001' });
-      return okJson({ ok: true });
+      calls.push(url);
+      return okJson({});
     });
     const { container, root } = await renderAuthForm('en');
     try {
@@ -343,8 +356,9 @@ describe('AuthForm — password login', () => {
       await act(async () => {
         await new Promise((r) => setTimeout(r, 10));
       });
-      expect(sessionStorage.getItem('oz_session')).toBe('tok-pw-001');
-      expect(sessionStorage.getItem('oz_email')).toBe('bob@example.com');
+      expect(calls).toEqual(['/__oz/auth/login']);
+      expect(sessionStorage.getItem('oz_session')).toBeNull();
+      expect(sessionStorage.getItem('oz_email')).toBeNull();
     } finally {
       act(() => root.unmount());
       container.remove();
@@ -368,9 +382,32 @@ describe('AuthForm — password login', () => {
       container.remove();
     }
   });
+
+  // Pre-hijack contract: password login is refused while unverified with a
+  // generic 401. Even if a server string ever named the unverified state,
+  // the UI must not leak it — same generic sentence as a wrong password.
+  it('never leaks unverified state on password login failure', async () => {
+    mockFetch(() => ({ ok: false, status: 401, json: async () => ({ error: 'email not verified' }) }));
+    const { container, root } = await renderAuthForm('en');
+    try {
+      clickButton(container, 'Password');
+      setEmail(container, 'bob@example.com');
+      setPassword(container, 'Str0ngP@ss');
+      clickSubmit(container);
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 10));
+      });
+      assertText(container, 'Invalid email or password.');
+      expect(container.textContent?.toLowerCase()).not.toContain('not verified');
+      expect(container.textContent?.toLowerCase()).not.toContain('unverified');
+    } finally {
+      act(() => root.unmount());
+      container.remove();
+    }
+  });
 });
 
-// ── Forgot password flow ──────────────────────────────────────────────
+// ── Forgot password flow ─
 
 describe('AuthForm — forgot password flow', () => {
   it('opens reset view on forgot password click', async () => {
@@ -410,10 +447,11 @@ describe('AuthForm — forgot password flow', () => {
     }
   });
 
-  it('submits reset password and sets session', async () => {
+  it('submits reset password through the BFF mint', async () => {
+    const calls: string[] = [];
     mockFetch((url) => {
-      if (url.includes('reset-password')) return okJson({ token: 'tok-reset-001' });
-      return okJson({ ok: true });
+      calls.push(url);
+      return okJson({});
     });
     const { container, root } = await renderAuthForm('en');
     try {
@@ -441,8 +479,9 @@ describe('AuthForm — forgot password flow', () => {
       await act(async () => {
         await new Promise((r) => setTimeout(r, 10));
       });
-      expect(sessionStorage.getItem('oz_session')).toBe('tok-reset-001');
-      expect(sessionStorage.getItem('oz_email')).toBe('reset@example.com');
+      expect(calls).toEqual(['/__oz/auth/request-password-reset', '/__oz/auth/reset-password']);
+      expect(sessionStorage.getItem('oz_session')).toBeNull();
+      expect(sessionStorage.getItem('oz_email')).toBeNull();
     } finally {
       act(() => root.unmount());
       container.remove();
@@ -450,7 +489,7 @@ describe('AuthForm — forgot password flow', () => {
   });
 });
 
-// ── Open redirect guard ───────────────────────────────────────────────
+// ── Open redirect guard ─
 
 describe('AuthForm — Google failure reasons', () => {
   it('shows the sentence that matches the reason the server sent', async () => {
@@ -494,21 +533,11 @@ describe('AuthForm — Google sign-in entry', () => {
 describe('AuthForm — open redirect guard', () => {
   it('blocks external URLs in ?next= and defaults to account page', async () => {
     mockFetch((url) => {
-      if (url.includes('verify-otp')) return okJson({ token: 'tok-redirect-001' });
+      if (url.includes('verify-otp')) return okJson({});
       return okJson({ ok: true });
     });
     const originalHref = window.location.href;
-    // jsdom's location.href setter doesn't work; we need to define it.
-    let capturedHref = originalHref;
-    Object.defineProperty(window, 'location', {
-      value: {
-        get href() { return capturedHref; },
-        set href(v: string) { capturedHref = v; },
-        search: '?next=https://evil.com/steal',
-        pathname: '/en/login',
-      },
-      writable: true,
-    });
+    const loc = stubLocation('?next=https://evil.com/steal', originalHref);
     const { container, root } = await renderAuthForm('en');
     try {
       setEmail(container, 'alice@example.com');
@@ -522,29 +551,20 @@ describe('AuthForm — open redirect guard', () => {
         await new Promise((r) => setTimeout(r, 10));
       });
       // Should redirect to /en/account, not the external URL.
-      expect(capturedHref).toBe('/en/account');
+      expect(loc.href).toBe('/en/account');
     } finally {
       act(() => root.unmount());
       container.remove();
-      Object.defineProperty(window, 'location', { value: { href: originalHref, search: '', pathname: '/en/login' }, writable: true });
+      stubLocation('', originalHref);
     }
   });
 
   it('allows same-site paths in ?next=', async () => {
     mockFetch((url) => {
-      if (url.includes('verify-otp')) return okJson({ token: 'tok-next-002' });
+      if (url.includes('verify-otp')) return okJson({});
       return okJson({ ok: true });
     });
-    let capturedHref = '';
-    Object.defineProperty(window, 'location', {
-      value: {
-        get href() { return capturedHref; },
-        set href(v: string) { capturedHref = v; },
-        search: '?next=/en/pricing',
-        pathname: '/en/login',
-      },
-      writable: true,
-    });
+    const loc = stubLocation('?next=/en/pricing');
     const { container, root } = await renderAuthForm('en');
     try {
       setEmail(container, 'alice@example.com');
@@ -557,11 +577,11 @@ describe('AuthForm — open redirect guard', () => {
       await act(async () => {
         await new Promise((r) => setTimeout(r, 10));
       });
-      expect(capturedHref).toBe('/en/pricing');
+      expect(loc.href).toBe('/en/pricing');
     } finally {
       act(() => root.unmount());
       container.remove();
-      Object.defineProperty(window, 'location', { value: { href: '', search: '', pathname: '/en/login' }, writable: true });
+      stubLocation();
     }
   });
 
@@ -569,26 +589,15 @@ describe('AuthForm — open redirect guard', () => {
     // Hardening F1 dashboard gate: after auth, ?redirect=https://dashboard…
     // must exchange the JWT for a short-lived code via /exchange-issue and
     // redirect with ?code= — the real token never appears in the URL.
-    let exchangeCalled = false;
+    let exchangeInit: RequestInit | undefined;
     mockFetch((url, init) => {
-      if (url.includes('verify-otp')) return okJson({ token: 'tok-dash-001' });
-      if (url.includes('exchange-issue')) {
-        exchangeCalled = true;
-        expect(init?.headers).toBeDefined();
+      if (url === '/__oz/auth/exchange-issue') {
+        exchangeInit = init;
         return okJson({ code: 'one-time-code-123' });
       }
-      return okJson({ ok: true });
+      return okJson({});
     });
-    let capturedHref = '';
-    Object.defineProperty(window, 'location', {
-      value: {
-        get href() { return capturedHref; },
-        set href(v: string) { capturedHref = v; },
-        search: '?redirect=https://dashboard.kasir.mu/settings',
-        pathname: '/en/login',
-      },
-      writable: true,
-    });
+    const loc = stubLocation('?redirect=https://dashboard.kasir.mu/settings');
     const { container, root } = await renderAuthForm('en');
     try {
       setEmail(container, 'alice@example.com');
@@ -601,46 +610,29 @@ describe('AuthForm — open redirect guard', () => {
       await act(async () => {
         await new Promise((r) => setTimeout(r, 30));
       });
-      expect(exchangeCalled).toBe(true);
-      expect(capturedHref).toContain('https://dashboard.kasir.mu/settings');
-      expect(capturedHref).toContain('code=one-time-code-123');
-      expect(capturedHref).not.toContain('token=');
+      expect(exchangeInit?.method).toBe('POST');
+      expect(new Headers(exchangeInit?.headers).get('x-oz-bff')).toBe('1');
+      expect(new Headers(exchangeInit?.headers).get('authorization')).toBeNull();
+      expect(loc.href).toContain('https://dashboard.kasir.mu/settings');
+      expect(loc.href).toContain('code=one-time-code-123');
+      expect(loc.href).not.toContain('token=');
     } finally {
       act(() => root.unmount());
       container.remove();
-      Object.defineProperty(window, 'location', { value: { href: '', search: '', pathname: '/en/login' }, writable: true });
+      stubLocation();
     }
   });
 
-  it('uses the token this login just minted, not a cookie token (why the local read is exempt)', async () => {
-    // AuthForm keeps its own sessionStorage read rather than routing through the
-    // cookie-first owner (src/lib/session.ts). This test pins the reason: the
-    // read is not "is the user signed in?" but "hand the dashboard the identity
-    // I just authenticated". A stale cookie for a DIFFERENT account must not win
-    // — cookie-first resolution here would send the dashboard a session for the
-    // previous user. If this fails because the read was rerouted through
-    // getSessionToken(), fix the routing, not the assertion.
-    const authHeaders: string[] = [];
+  it('dashboard handoff exchanges the fresh cookie identity, no token in JS', async () => {
+    // BFF mint overwrote the cookie with the just-authenticated identity,
+    // so exchange-issue needs no credential from page JS at all.
+    const calls: Array<[string, RequestInit | undefined]> = [];
     mockFetch((url, init) => {
-      if (url.includes('verify-otp')) return okJson({ token: 'tok-fresh-identity' });
-      // An older, different identity still sitting in the httpOnly cookie.
-      if (url.includes('/__oz/session')) return okJson({ token: 'cookie-old-identity' });
-      if (url.includes('exchange-issue')) {
-        authHeaders.push(String((init?.headers as Record<string, string>)?.Authorization ?? ''));
-        return okJson({ code: 'code-fresh' });
-      }
-      return okJson({ ok: true });
+      calls.push([url, init]);
+      if (url === '/__oz/auth/exchange-issue') return okJson({ code: 'code-fresh' });
+      return okJson({});
     });
-    let capturedHref = '';
-    Object.defineProperty(window, 'location', {
-      value: {
-        get href() { return capturedHref; },
-        set href(v: string) { capturedHref = v; },
-        search: '?redirect=https://dashboard.kasir.mu/settings',
-        pathname: '/en/login',
-      },
-      writable: true,
-    });
+    const loc = stubLocation('?redirect=https://dashboard.kasir.mu/settings');
     const { container, root } = await renderAuthForm('en');
     try {
       setEmail(container, 'alice@example.com');
@@ -653,38 +645,77 @@ describe('AuthForm — open redirect guard', () => {
       await act(async () => {
         await new Promise((r) => setTimeout(r, 30));
       });
-      expect(sessionStorage.getItem('oz_session')).toBe('tok-fresh-identity');
-      expect(authHeaders).toEqual(['Bearer tok-fresh-identity']);
-      expect(capturedHref).toContain('code=code-fresh');
+      expect(sessionStorage.getItem('oz_session')).toBeNull();
+      expect(calls.map(([u]) => u)).toEqual([
+        '/__oz/auth/request-otp', '/__oz/auth/verify-otp', '/__oz/auth/exchange-issue',
+      ]);
+      for (const [, init] of calls) {
+        expect(new Headers(init?.headers).get('authorization')).toBeNull();
+      }
+      expect(loc.href).toContain('code=code-fresh');
     } finally {
       act(() => root.unmount());
       container.remove();
-      Object.defineProperty(window, 'location', { value: { href: '', search: '', pathname: '/en/login' }, writable: true });
+      stubLocation();
     }
+  });
+
+  it('same-origin target redirects plainly — no exchange, no logout', async () => {
+    // Mint overwrote any stale cookie; exchanging or expiring it here
+    // would undo the sign-in that just happened.
+    const calls: string[] = [];
+    mockFetch((url, init) => {
+      calls.push(`${init?.method ?? 'GET'} ${url}`);
+      return okJson({});
+    });
+    const loc = stubLocation('', '', 'https://kasir.mu');
+    const { container, root } = await renderAuthForm('en');
+    try {
+      setEmail(container, 'b@example.com'); clickSubmit(container);
+      await act(async () => { await new Promise((r) => setTimeout(r, 10)); });
+      setCode(container, '123456'); clickSubmit(container);
+      await act(async () => { await new Promise((r) => setTimeout(r, 30)); });
+      expect(calls).toEqual(['POST /__oz/auth/request-otp', 'POST /__oz/auth/verify-otp']);
+      expect(sessionStorage.getItem('oz_session')).toBeNull();
+      expect(loc.href).toBe('/en/account');
+    } finally { act(() => root.unmount()); container.remove(); stubLocation(); }
+  });
+
+  it('keeps the form disabled while the dashboard exchange is pending', async () => {
+    // redirectAfterAuth awaits the bounded exchange-issue call. If loading
+    // cleared first, the form re-enabled mid-exchange and a second submit
+    // could race a different identity against the first handoff.
+    let releaseExchange: (() => void) | undefined;
+    mockFetch((url) => {
+      if (url.includes('verify-otp')) return okJson({});
+      if (url.includes('exchange-issue')) {
+        return new Promise((resolve) => {
+          releaseExchange = () => resolve(okJson({ code: 'code-b' }));
+        }) as never;
+      }
+      return okJson({ ok: true });
+    });
+    const loc = stubLocation('?redirect=https://dashboard.kasir.mu/settings', '', 'https://kasir.mu');
+    const { container, root } = await renderAuthForm('en');
+    try {
+      setEmail(container, 'b@example.com'); clickSubmit(container);
+      await act(async () => { await new Promise((r) => setTimeout(r, 10)); });
+      setCode(container, '123456'); clickSubmit(container);
+      await act(async () => { await new Promise((r) => setTimeout(r, 30)); });
+      const submit = container.querySelector('button[type="submit"]') as HTMLButtonElement;
+      expect(submit.disabled).toBe(true);
+      await act(async () => { releaseExchange?.(); await new Promise((r) => setTimeout(r, 10)); });
+      expect(loc.href).toContain('https://dashboard.kasir.mu/settings?code=code-b');
+    } finally { act(() => root.unmount()); container.remove(); stubLocation(); }
   });
 
   it('lands on the clean dashboard URL when the exchange fails (no token in URL)', async () => {
-    // WEB-1: if /exchange-issue errors (or returns no code), the user is
-    // never stranded, but the removed `?token=` fallback must not come
-    // back — the Worker no longer consumes `?token=`, so putting the JWT
-    // in the URL would only leak it into browser history and Referer.
-    // The clean URL makes the Worker's no-cookie gate send the user to
-    // the subdomain login page instead.
     mockFetch((url) => {
-      if (url.includes('verify-otp')) return okJson({ token: 'tok-dash-002' });
+      if (url.includes('verify-otp')) return okJson({});
       if (url.includes('exchange-issue')) return badRequest(500);
       return okJson({ ok: true });
     });
-    let capturedHref = '';
-    Object.defineProperty(window, 'location', {
-      value: {
-        get href() { return capturedHref; },
-        set href(v: string) { capturedHref = v; },
-        search: '?redirect=https://dashboard.kasir.mu/',
-        pathname: '/en/login',
-      },
-      writable: true,
-    });
+    const loc = stubLocation('?redirect=https://dashboard.kasir.mu/');
     const { container, root } = await renderAuthForm('en');
     try {
       setEmail(container, 'alice@example.com');
@@ -697,39 +728,24 @@ describe('AuthForm — open redirect guard', () => {
       await act(async () => {
         await new Promise((r) => setTimeout(r, 30));
       });
-      expect(capturedHref).toContain('https://dashboard.kasir.mu/');
-      expect(capturedHref).not.toContain('token=');
-      expect(capturedHref).not.toContain('code=');
+      expect(loc.href).toContain('https://dashboard.kasir.mu/');
+      expect(loc.href).not.toContain('token=');
+      expect(loc.href).not.toContain('code=');
     } finally {
       act(() => root.unmount());
       container.remove();
-      Object.defineProperty(window, 'location', { value: { href: '', search: '', pathname: '/en/login' }, writable: true });
+      stubLocation();
     }
   });
 
   it('blocks ?redirect= to a non-dashboard host (host allowlist)', async () => {
-    // The hostname allowlist (dashboard/admin.kasir.mu) is the
-    // open-redirect guard for the dashboard gate — an external host must
-    // fall through to the plain next/account handling. R1 (httpOnly cookie
-    // migration): the account-portal target still exchanges the token for a
-    // one-time code so the Worker can set the session cookie — but the
-    // redirect must NEVER leave the same origin.
     let exchangeCalled = false;
     mockFetch((url) => {
-      if (url.includes('verify-otp')) return okJson({ token: 'tok-dash-003' });
+      if (url.includes('verify-otp')) return okJson({});
       if (url.includes('exchange-issue')) { exchangeCalled = true; return okJson({ code: 'x' }); }
       return okJson({ ok: true });
     });
-    let capturedHref = '';
-    Object.defineProperty(window, 'location', {
-      value: {
-        get href() { return capturedHref; },
-        set href(v: string) { capturedHref = v; },
-        search: '?redirect=https://evil.example.com/steal',
-        pathname: '/en/login',
-      },
-      writable: true,
-    });
+    const loc = stubLocation('?redirect=https://evil.example.com/steal');
     const { container, root } = await renderAuthForm('en');
     try {
       setEmail(container, 'alice@example.com');
@@ -743,20 +759,20 @@ describe('AuthForm — open redirect guard', () => {
         await new Promise((r) => setTimeout(r, 30));
       });
       // The open-redirect guard holds: never redirected to the evil host.
-      expect(capturedHref).not.toContain('evil.example.com');
-      expect(capturedHref.startsWith('/')).toBe(true);
-      // R1: the account-portal exchange now runs (so the Worker can set the
-      // httpOnly cookie) — the target is same-origin, never the evil host.
-      expect(exchangeCalled).toBe(true);
+      expect(loc.href).not.toContain('evil.example.com');
+      expect(loc.href.startsWith('/')).toBe(true);
+      // The mint already set the cookie; an invalid redirect target gets
+      // the plain same-origin landing and no exchange call at all.
+      expect(exchangeCalled).toBe(false);
     } finally {
       act(() => root.unmount());
       container.remove();
-      Object.defineProperty(window, 'location', { value: { href: '', search: '', pathname: '/en/login' }, writable: true });
+      stubLocation();
     }
   });
 });
 
-// ── Not-configured state ──────────────────────────────────────────────
+// ── Not-configured state ─
 
 describe('AuthForm — service-fault resilience', () => {
   it('network failure on password login never blames the credentials', async () => {
@@ -840,7 +856,7 @@ describe('AuthForm — not-configured state', () => {
   });
 });
 
-// ── Regression: input background colour ──────────────────────────────
+// ── Regression: input background colour ─
 // Ensures inputs never use bg-primary (brand blue) as their background.
 // Root cause: AuthForm.tsx inputClass had bg-primary instead of bg-surface,
 // turning every text input into a solid blue box (fixed in dda27e89).
@@ -881,10 +897,7 @@ describe('AuthForm — input field styling regression', () => {
 describe('AuthForm — funnel leftovers (server errors, Google next, loading)', () => {
   it('Google entry preserves validated ?next= and tier', async () => {
     const original = window.location.href;
-    Object.defineProperty(window, 'location', {
-      value: { href: original, search: '?next=/id/pricing&tier=pro&bundle=restaurant_starter', pathname: '/id/login', origin: 'https://kasir.mu' },
-      writable: true,
-    });
+    stubLocation('?next=/id/pricing&tier=pro&bundle=restaurant_starter', original, 'https://kasir.mu', '/id/login');
     try {
       const { container, root } = await renderAuthForm('id');
       const link = container.querySelector('a[href*="/api/v1/web/oauth/google/start"]');
@@ -894,7 +907,7 @@ describe('AuthForm — funnel leftovers (server errors, Google next, loading)', 
       act(() => root.unmount());
       container.remove();
     } finally {
-      Object.defineProperty(window, 'location', { value: { href: original, search: '', pathname: '/en/login' }, writable: true });
+      stubLocation('', original);
     }
   });
 

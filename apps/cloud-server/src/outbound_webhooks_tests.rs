@@ -148,8 +148,8 @@ fn row(events: &[&str], active: bool) -> EndpointRow {
         secret: "s".into(),
         events: events.iter().map(|s| s.to_string()).collect(),
         active,
-        created_at: String::new(),
-        updated_at: String::new(),
+        created_at: String::default(),
+        updated_at: String::default(),
     }
 }
 
@@ -294,7 +294,7 @@ fn verify_signature_roundtrip_and_tamper() {
 #[derive(Clone, Default)]
 struct Received(std::sync::Arc<Mutex<Vec<(serde_json::Value, String, String)>>>);
 
-async fn spawn_receiver(status: u16) -> (String, Received) {
+async fn spawn_receiver(status: u16) -> (u16, Received) {
     let state = Received::default();
     let code = StatusCode::from_u16(status).unwrap();
     let app = Router::new()
@@ -324,13 +324,49 @@ async fn spawn_receiver(status: u16) -> (String, Received) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    (format!("http://127.0.0.1:{port}/hook"), state)
+    (port, state)
 }
 
-#[tokio::test]
-async fn deliver_webhook_posts_signed_self_contained_body() {
-    let (url, received) = spawn_receiver(200).await;
-    let payload = serde_json::json!({
+/// Request counter for servers whose answer is the point, not the payload.
+#[derive(Clone, Default)]
+struct Hits(std::sync::Arc<std::sync::atomic::AtomicUsize>);
+
+/// A local server answering every request with (status, optional Location) and
+/// counting the arrivals.
+async fn spawn_answering(status: u16, location: Option<String>) -> (u16, Hits) {
+    let hits = Hits::default();
+    let app =
+        Router::new()
+            .route(
+                "/hook",
+                axum::routing::any(
+                    move |axum::extract::State(state): axum::extract::State<(
+                        Hits,
+                        Option<String>,
+                    )>| async move {
+                        let (hits, location) = state;
+                        hits.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        let mut resp = StatusCode::from_u16(status).unwrap().into_response();
+                        if let Some(loc) = location {
+                            resp.headers_mut().insert(
+                                axum::http::header::LOCATION,
+                                axum::http::HeaderValue::from_str(&loc).unwrap(),
+                            );
+                        }
+                        resp
+                    },
+                ),
+            )
+            .with_state((hits.clone(), location));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (port, hits)
+}
+
+/// A self-contained outbox payload pointing at url.
+fn webhook_payload(url: &str) -> String {
+    serde_json::json!({
         "url": url,
         "secret": "topsecret",
         "event": "complete_sale",
@@ -340,8 +376,66 @@ async fn deliver_webhook_posts_signed_self_contained_body() {
         "tenant_id": "default",
         "data": {"id": "s1", "status": "completed"},
     })
-    .to_string();
-    deliver_webhook(&payload).await.unwrap();
+    .to_string()
+}
+
+/// A vetted destination for a local receiver. The URL host stays a name, so the
+/// client can only reach the receiver through the pin — which is exactly the
+/// mechanism under test. This is the wire path; validate_destination is tested
+/// separately and never consults it.
+fn pinned_local(host: &str, port: u16) -> Destination {
+    Destination {
+        host: host.to_owned(),
+        addrs: vec![SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port)],
+    }
+}
+
+fn ip(s: &str) -> IpAddr {
+    s.parse().unwrap_or_else(|_| panic!("bad test address {s}"))
+}
+
+/// DNS seam stub: answers only for the hosts it was given, never touches the
+/// network.
+fn fake_resolver(answers: Vec<(&'static str, Vec<IpAddr>)>) -> impl Fn(&str, u16) -> ResolveFuture {
+    let answers: Vec<(String, Vec<IpAddr>)> = answers
+        .into_iter()
+        .map(|(h, ips)| (h.to_owned(), ips))
+        .collect();
+    move |host: &str, _port: u16| {
+        let found = answers
+            .iter()
+            .find(|(h, _)| h == host)
+            .map(|(_, ips)| ips.clone());
+        Box::pin(async move {
+            found.ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "no fake answer"))
+        })
+    }
+}
+
+/// DNS seam stub that fails the test by being consulted at all: a literal host
+/// must never reach DNS.
+fn resolver_that_must_not_run() -> impl Fn(&str, u16) -> ResolveFuture {
+    |host: &str, _port: u16| {
+        let host = host.to_owned();
+        Box::pin(async move {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                format!("unexpected DNS lookup for {host}"),
+            ))
+        })
+    }
+}
+
+#[tokio::test]
+async fn deliver_webhook_posts_signed_self_contained_body() {
+    let (port, received) = spawn_receiver(200).await;
+    let payload = webhook_payload(&format!("http://hook.test:{port}/hook"));
+    // hook.test does not resolve: the request reaches the receiver only because
+    // the vetted address is pinned into the client, so this also proves the pin.
+    let plan = plan_delivery(&payload).unwrap();
+    send_pinned(&plan, &pinned_local("hook.test", port))
+        .await
+        .unwrap();
 
     let got = received.0.lock().await;
     let (body, sig, event) = &got[0];
@@ -360,25 +454,26 @@ async fn deliver_webhook_posts_signed_self_contained_body() {
 
 #[tokio::test]
 async fn deliver_webhook_non_2xx_is_error_for_retry() {
-    let (url, _r) = spawn_receiver(500).await;
-    let payload = serde_json::json!({
-        "url": url, "secret": "s", "event": "void_sale", "event_id": "e",
-        "item_id": "i", "occurred_at": "t", "tenant_id": "default", "data": {},
-    })
-    .to_string();
-    let err = deliver_webhook(&payload).await.unwrap_err();
+    let (port, _r) = spawn_receiver(500).await;
+    let payload = webhook_payload(&format!("http://hook.test:{port}/hook"));
+    let plan = plan_delivery(&payload).unwrap();
+    let err = send_pinned(&plan, &pinned_local("hook.test", port))
+        .await
+        .unwrap_err();
     assert!(err.contains("500"), "{err}");
 }
 
 #[tokio::test]
 async fn deliver_webhook_unreachable_is_error() {
-    // Port 1 is reserved and nothing listens there.
-    let payload = serde_json::json!({
-        "url": "http://127.0.0.1:1/hook", "secret": "s", "event": "void_sale",
-        "event_id": "e", "item_id": "i", "occurred_at": "t", "tenant_id": "default", "data": {},
-    })
-    .to_string();
-    assert!(deliver_webhook(&payload).await.is_err());
+    // Port 1 is reserved and nothing listens there. The pinned address is the
+    // vetted loopback, so this exercises the connect-error path rather than the
+    // destination policy.
+    let plan = plan_delivery(&webhook_payload("http://hook.test:1/hook")).unwrap();
+    assert!(
+        send_pinned(&plan, &pinned_local("hook.test", 1))
+            .await
+            .is_err()
+    );
 }
 
 #[tokio::test]
@@ -509,4 +604,397 @@ async fn admin_api_rejects_bad_bodies() {
         .await
         .unwrap();
     assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+}
+
+// ── Destination policy (SSRF) ───────────────────────────────────────
+
+#[test]
+fn address_classifier_refuses_every_reserved_range() {
+    let refused = [
+        // 0.0.0.0/8 "this network"
+        "0.0.0.0",
+        "0.1.2.3",
+        // 10.0.0.0/8
+        "10.0.0.1",
+        "10.255.255.254",
+        // 100.64.0.0/10 CGNAT
+        "100.64.0.1",
+        "100.127.255.254",
+        // 127.0.0.0/8 loopback
+        "127.0.0.1",
+        "127.255.255.254",
+        // 169.254.0.0/16 link-local, incl. the cloud metadata address
+        "169.254.169.254",
+        "169.254.0.1",
+        // 172.16.0.0/12
+        "172.16.0.1",
+        "172.31.255.254",
+        // 192.0.0.0/24, 192.0.2.0/24, 192.168.0.0/16
+        "192.0.0.1",
+        "192.0.2.1",
+        "192.168.1.1",
+        // 198.18.0.0/15, 198.51.100.0/24, 203.0.113.0/24
+        "198.18.0.1",
+        "198.19.255.254",
+        "198.51.100.1",
+        "203.0.113.1",
+        // 224.0.0.0/4 multicast, 240.0.0.0/4 reserved, broadcast
+        "224.0.0.1",
+        "239.255.255.255",
+        "240.0.0.1",
+        "255.255.255.255",
+        // IPv6: loopback, unspecified, ULA, link-local, multicast, docs
+        "::1",
+        "::",
+        "fc00::1",
+        "fd12:3456::1",
+        "fe80::1",
+        "ff02::1",
+        "2001:db8::1",
+        // IPv4-mapped IPv6 is judged as the embedded IPv4
+        "::ffff:127.0.0.1",
+        "::ffff:10.0.0.1",
+        "::ffff:169.254.169.254",
+    ];
+    for s in refused {
+        assert!(
+            !is_public_unicast(ip(s)),
+            "{s} must be refused as a webhook destination"
+        );
+    }
+}
+
+#[test]
+fn address_classifier_accepts_public_unicast_and_range_boundaries() {
+    let accepted = [
+        "8.8.8.8",
+        "1.1.1.1",
+        "93.184.216.34",
+        "11.0.0.1",
+        // 172.15/16 and 172.32/16 sit on either side of 172.16.0.0/12
+        "172.15.0.1",
+        "172.32.0.1",
+        // 100.63/16 and 100.128/16 sit on either side of 100.64.0.0/10
+        "100.63.255.255",
+        "100.128.0.1",
+        // Neighbours of the /24 and /15 documentation/benchmark blocks and
+        // of the 224.0.0.0/3 multicast+reserved block stay public.
+        "192.0.1.1",
+        "192.0.3.1",
+        "198.20.0.1",
+        "223.255.255.254",
+        "169.253.0.1",
+        "126.0.0.1",
+        "128.0.0.1",
+        "2001:4860:4860::8888",
+        "2606:4700:4700::1111",
+        "::ffff:8.8.8.8",
+    ];
+    for s in accepted {
+        assert!(
+            is_public_unicast(ip(s)),
+            "{s} is public unicast and must not be refused"
+        );
+    }
+}
+
+#[tokio::test]
+async fn destination_shape_refusals_are_typed() {
+    // None of these need a DNS answer, so the stub must not be consulted.
+    let cases: [(&str, BlockedDestination); 6] = [
+        ("ftp://example.com/hook", BlockedDestination::Scheme),
+        (
+            "https://user:pw@example.com/hook",
+            BlockedDestination::UserInfo,
+        ),
+        (
+            "https://user@example.com/hook",
+            BlockedDestination::UserInfo,
+        ),
+        ("not a url", BlockedDestination::UnparseableUrl),
+        ("http://0.0.0.0/hook", BlockedDestination::NonPublicAddress),
+        ("http://[::1]/hook", BlockedDestination::NonPublicAddress),
+    ];
+    for (url, want) in cases {
+        let got = validate_destination(url, resolver_that_must_not_run()).await;
+        assert_eq!(got.unwrap_err(), want, "{url}");
+    }
+}
+
+#[tokio::test]
+async fn a_url_without_a_usable_host_is_refused() {
+    // Degenerate authorities differ in which refusal they take (parse error,
+    // missing host, unresolvable); what must hold is that no send is attempted.
+    for url in ["https:///nohost", "http://", "http:"] {
+        let got = validate_destination(url, resolver_that_must_not_run()).await;
+        assert!(got.is_err(), "{url} must be refused");
+    }
+}
+
+#[tokio::test]
+async fn private_literal_destination_is_refused_before_any_request() {
+    let (port, received) = spawn_receiver(200).await;
+
+    let payload = webhook_payload(&format!("http://127.0.0.1:{port}/hook"));
+    let err = deliver_webhook(&payload).await.unwrap_err();
+    assert!(
+        err.contains("blocked") && err.contains("non_public_address"),
+        "{err}"
+    );
+    assert!(
+        !err.contains(&format!("127.0.0.1:{port}")),
+        "a blocked error must not echo the target address: {err}"
+    );
+
+    // A literal host must not even be looked up.
+    let err = deliver_webhook_with(&payload, resolver_that_must_not_run())
+        .await
+        .unwrap_err();
+    assert!(err.contains("non_public_address"), "{err}");
+
+    // Same target, other spellings: IPv6 loopback, IPv4-mapped IPv6, and the
+    // numeric IPv4 form the URL parser normalises to 127.0.0.1.
+    for host in [
+        "[::1]",
+        "[::ffff:127.0.0.1]",
+        "[::ffff:10.0.0.1]",
+        "2130706433",
+    ] {
+        let payload = webhook_payload(&format!("http://{host}:{port}/hook"));
+        let err = deliver_webhook(&payload).await.unwrap_err();
+        assert!(
+            err.contains("non_public_address"),
+            "{host} must be refused: {err}"
+        );
+    }
+
+    assert_eq!(
+        received.0.lock().await.len(),
+        0,
+        "no request may be made to a private destination"
+    );
+}
+
+#[tokio::test]
+async fn public_host_resolving_to_a_private_address_is_refused() {
+    let public = fake_resolver(vec![("harmless.example", vec![ip("93.184.216.34")])]);
+    let ok = validate_destination("https://harmless.example/hook", &public)
+        .await
+        .unwrap();
+    assert_eq!(ok.host, "harmless.example");
+    assert_eq!(
+        ok.addrs,
+        vec![SocketAddr::new(ip("93.184.216.34"), 443)],
+        "the vetted address, with the URL's default port, must be what gets pinned"
+    );
+
+    let private = fake_resolver(vec![("harmless.example", vec![ip("10.0.0.5")])]);
+    assert_eq!(
+        validate_destination("https://harmless.example/hook", &private)
+            .await
+            .unwrap_err(),
+        BlockedDestination::NonPublicAddress
+    );
+
+    // ANY non-public answer fails the send — a mixed set is the rebind shape.
+    let mixed = fake_resolver(vec![(
+        "harmless.example",
+        vec![ip("93.184.216.34"), ip("169.254.169.254")],
+    )]);
+    assert_eq!(
+        validate_destination("https://harmless.example/hook", &mixed)
+            .await
+            .unwrap_err(),
+        BlockedDestination::NonPublicAddress
+    );
+
+    // End to end: typed, loud, and free of the resolved address.
+    let payload = webhook_payload("https://harmless.example/hook");
+    let err = deliver_webhook_with(
+        &payload,
+        fake_resolver(vec![("harmless.example", vec![ip("10.0.0.5")])]),
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        err.contains("blocked") && err.contains("non_public_address"),
+        "{err}"
+    );
+    assert!(!err.contains("10.0.0.5"), "{err}");
+
+    // An unresolvable host is a refusal, not a panic.
+    let empty = fake_resolver(vec![]);
+    assert_eq!(
+        validate_destination("https://nowhere.example/hook", &empty)
+            .await
+            .unwrap_err(),
+        BlockedDestination::Unresolvable
+    );
+}
+
+#[tokio::test]
+async fn redirect_to_loopback_is_not_followed() {
+    let (victim_port, victim_hits) = spawn_answering(200, None).await;
+    let (bait_port, bait_hits) =
+        spawn_answering(302, Some(format!("http://127.0.0.1:{victim_port}/hook"))).await;
+
+    let plan = plan_delivery(&webhook_payload(&format!(
+        "http://hook.test:{bait_port}/hook"
+    )))
+    .unwrap();
+    let err = send_pinned(&plan, &pinned_local("hook.test", bait_port))
+        .await
+        .unwrap_err();
+    assert!(
+        err.contains("302") && err.contains("redirect"),
+        "a 3xx must be a delivery failure, got: {err}"
+    );
+
+    // The redirect is followed synchronously inside send(), so by now any hop
+    // would have landed. Give it a beat anyway and assert nobody arrived.
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    assert_eq!(
+        bait_hits.0.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "the bait server must be reached exactly once (via the pinned address)"
+    );
+    assert_eq!(
+        victim_hits.0.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "the redirect target must never be contacted"
+    );
+}
+
+// ── Failure arms: a broken registry must refuse, never answer empty ──
+
+#[test]
+fn sqlite_registry_doors_refuse_when_the_table_is_gone() {
+    // A missing table is a deployment fault, not "no endpoints": every
+    // door must surface Err so callers retry/alert instead of silently
+    // dropping deliveries or reporting an empty registry.
+    let db = fresh_db();
+    db.execute("DROP TABLE webhook_endpoints", []).unwrap();
+    assert!(create_endpoint_sqlite(&db, "t", "https://e.com/h", &["*".into()]).is_err());
+    assert!(list_endpoints_sqlite(&db, "t").is_err());
+    assert!(delete_endpoint_sqlite(&db, "t", "ep-1").is_err());
+    assert!(active_endpoints_sqlite(&db, "t").is_err());
+}
+
+#[tokio::test]
+async fn fanout_refuses_when_the_registry_cannot_be_read() {
+    let conn = Arc::new(Mutex::new(fresh_db()));
+    conn.lock()
+        .await
+        .execute("DROP TABLE webhook_endpoints", [])
+        .unwrap();
+    let items = [AcceptedItem {
+        item_id: "i1",
+        action: "complete_sale",
+        payload: "{}",
+        created_at: "2026-09-03T00:00:00Z",
+    }];
+    assert!(
+        fanout(&conn, &None, "default", &items).await.is_err(),
+        "fan-out must not report 0 enqueued when it never read the registry"
+    );
+    // Empty input short-circuits before touching the registry.
+    assert_eq!(fanout(&conn, &None, "default", &[]).await.unwrap(), 0);
+}
+
+#[tokio::test]
+async fn admin_api_store_failure_is_500_not_an_empty_registry() {
+    let db = shared_conn_for_test();
+    db.lock()
+        .await
+        .execute("DROP TABLE webhook_endpoints", [])
+        .unwrap();
+    let app = outbound_router(OutboundState {
+        db,
+        pg: None,
+        admin_key: None,
+    });
+    for (method, uri) in [("GET", "/api/webhooks"), ("DELETE", "/api/webhooks/ep-1")] {
+        let resp = app
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .method(method)
+                    .uri(uri)
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            resp.status(),
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "{method} {uri} on a broken store must be 500"
+        );
+    }
+}
+
+fn queue_item(id: &str, action: &str) -> kasirmu_core::offline::OfflineQueueItem {
+    kasirmu_core::offline::OfflineQueueItem {
+        id: id.into(),
+        action: action.into(),
+        payload: "{}".into(),
+        status: kasirmu_core::offline::OfflineQueueStatus::Synced,
+        retry_count: 0,
+        last_error: None,
+        tenant_id: "default".into(),
+        created_at: "2026-09-03T00:00:00Z".into(),
+        synced_at: None,
+        priority: kasirmu_core::SyncPriority::Normal,
+        origin_terminal_id: None,
+        sale_id: None,
+        v: 1,
+    }
+}
+
+#[tokio::test]
+async fn fanout_from_outcomes_only_accepted_event_actions_enqueue() {
+    let conn = Arc::new(Mutex::new(fresh_db()));
+    {
+        let db = conn.lock().await;
+        create_endpoint_sqlite(&db, "default", "https://e.com/all", &["*".into()]).unwrap();
+    }
+    let items = vec![
+        queue_item("i1", "complete_sale"),
+        queue_item("i2", "complete_sale"),
+        queue_item("i3", "settings.changed"),
+    ];
+    let outcomes = vec![
+        platform_sync::transport::PushOutcome::Accepted,
+        platform_sync::transport::PushOutcome::Rejected {
+            reason: "nope".into(),
+        },
+        platform_sync::transport::PushOutcome::Accepted,
+    ];
+    fanout_from_outcomes(&conn, &None, "default", &items, &outcomes).await;
+    let db = conn.lock().await;
+    let count: i64 = db
+        .query_row(
+            "SELECT COUNT(*) FROM outbox WHERE topic = 'webhook'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(count, 1, "only the accepted event action fans out");
+}
+
+#[tokio::test]
+async fn fanout_from_outcomes_swallows_store_failure() {
+    // A webhook failure must never turn a successful push into a 500:
+    // the wrapper logs and returns even when the registry is gone.
+    let conn = Arc::new(Mutex::new(fresh_db()));
+    conn.lock()
+        .await
+        .execute("DROP TABLE webhook_endpoints", [])
+        .unwrap();
+    let items = vec![queue_item("i1", "complete_sale")];
+    let outcomes = vec![platform_sync::transport::PushOutcome::Accepted];
+    fanout_from_outcomes(&conn, &None, "default", &items, &outcomes).await;
+    // No accepted event actions: also a quiet no-op.
+    let items = vec![queue_item("i2", "settings.changed")];
+    fanout_from_outcomes(&conn, &None, "default", &items, &outcomes).await;
 }

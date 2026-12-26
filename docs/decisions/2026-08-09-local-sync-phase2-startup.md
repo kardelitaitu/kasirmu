@@ -3,7 +3,7 @@
 # Phase 2 — Deterministic Local Sync Startup
 
 **Date:** 2026-08-09
-**Scope:** `scripts/start-local-sync.bat` and local Docker Compose startup
+**Scope:** `scripts/dev/start-local-sync.bat` and local Docker Compose startup
 **Status:** Implemented
 
 ## Problem

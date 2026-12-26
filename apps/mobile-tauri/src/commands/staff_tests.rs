@@ -1,3 +1,15 @@
+use kasirmu_core::db::Store;
+
+/// Business logic for `bootstrap_owner`, driven directly by the tests below.
+/// The body lives once in `kasirmu_bridge::staff::run_bootstrap_owner`; this
+/// adapter keeps the shell `AppError` shape the assertions read.
+fn run_bootstrap_owner(
+    conn: &rusqlite::Connection,
+    args: &BootstrapOwnerArgs,
+) -> Result<BootstrapOwnerResult, AppError> {
+    Ok(kasirmu_bridge::staff::run_bootstrap_owner(conn, args)?)
+}
+
 use super::*;
 use kasirmu_test_support::tempdir;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -81,7 +93,7 @@ fn role_dto_serialize() {
     let dto = RoleDto {
         id: "r2".into(),
         name: "Viewer".into(),
-        description: String::new(),
+        description: String::default(),
         permissions: vec![],
         deleted_at: None,
         is_builtin: false,
@@ -149,7 +161,7 @@ fn bootstrap_owner_result_debug() {
             role_id: "role-owner".into(),
             permissions: vec![],
         },
-        picker_ticket: String::new(),
+        picker_ticket: String::default(),
     };
     let d = format!("{result:?}");
     assert!(d.contains("Boss"));
@@ -751,11 +763,9 @@ async fn scoped_update_staff_rolls_back_user_and_assignment_on_late_failure() {
 
 // ── C1.1: the staff cap's REACTIVATION door (tablet copy) ───────────
 //
-// The tablet's `update_staff_scoped` is a FORK, not a delegate (see the
-// command's own doc: the desktop's recorder passes `debug_upgrade = true` and
-// the tablet's passes `false`), so the bridge's reactivation gate does not
-// reach this shell. These fixtures pin the tablet's own copy — a bridge test
-// cannot, because the tablet never calls that function.
+// The tablet's `update_staff_scoped` delegates to the bridge with
+// `debug_upgrade = false` on its ctx (desktop injects `true`), so these
+// fixtures pin the reactivation gate as reached through the tablet door.
 
 /// A second staff member, inactive, so a reactivation has a target while the
 /// cap is already full.

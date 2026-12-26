@@ -14,15 +14,35 @@
 //! - `GET /api/v1/images:pack?hashes=...` — up to 64 files / 2 MB for cold
 //!   start (length-prefixed frames).
 //!
+//! # Backend
+//!
+//! Every read and write of the `image_refs` spine goes through the backend
+//! the deployment actually uses: `AppState::pg` when it is set (the cloud
+//! server), the local `kasirmu_core::Store` otherwise. The SQLite handle in a
+//! Postgres deployment is an empty in-memory fixture, so reading it answered
+//! `404` for every stored image and left the GC nothing to sweep (M8). The
+//! dispatch is the four `spine_*` helpers below, and nothing in these
+//! handlers touches `state.db` directly.
+//!
 //! # Auth model
 //!
 //! PUT endpoints accept any valid tenant JWT (the tablet image-push
 //! scheduler uploads with a sync/JWT token, not an admin key — so these
-//! are intentionally NOT operator/admin-gated). No per-tenant byte quota
-//! or rate limit exists: an authenticated tenant can fill the volume by
-//! repeatedly hitting the 32 KB / 512 KB caps. Accepted abuse surface for
-//! a device cohort holding valid creds; add a quota/rate limit if that
-//! changes.
+//! are intentionally NOT operator/admin-gated). The quota does not weaken
+//! that: an upload is still only accepted from a caller entitled to the
+//! tenant whose spine it charges, and a fetch still requires an active
+//! `image_refs` row for the CALLER's tenant.
+//!
+//! # Quota
+//!
+//! `PUT /api/v1/images` charges the tenant's live bytes (the same
+//! `SUM(bytes) WHERE refcount > 0` accounting `image_bytes_used` uses) and
+//! refuses an upload that would cross `OZ_IMAGE_QUOTA_BYTES` — default
+//! 256 MiB, see [`DEFAULT_IMAGE_QUOTA_BYTES`] — with a typed `413` naming the
+//! cap, BEFORE any byte is written. The batch endpoint reports the refused
+//! frame as `rejected` (its documented `stored|duplicate|rejected`
+//! vocabulary) and logs the refusal; a client that wants the typed error
+//! uses the single upload.
 
 use axum::{
     Json,
@@ -33,6 +53,7 @@ use axum::{
 };
 use serde::{Deserialize, Serialize};
 use std::path::{Path as FsPath, PathBuf};
+use std::sync::OnceLock;
 
 use kasirmu_core::db::Store;
 
@@ -51,6 +72,76 @@ pub const PACK_MAX_FILES: usize = 64;
 pub const PACK_MAX_BYTES: usize = 2 * 1024 * 1024;
 /// WebP RIFF magic prefix.
 const WEBP_MAGIC: &[u8] = b"RIFF";
+
+// ── Per-tenant storage quota ───────────────────────────────────────────
+
+/// Environment variable that overrides [`DEFAULT_IMAGE_QUOTA_BYTES`].
+pub const IMAGE_QUOTA_ENV_VAR: &str = "OZ_IMAGE_QUOTA_BYTES";
+
+/// Default cap on the LIVE image bytes one tenant may hold: **256 MiB**.
+///
+/// The per-image caps above bound a single request, not a tenant: one
+/// authenticated tenant could upload 32 KB images forever and fill the
+/// volume. 256 MiB is ~8 000 full-size (32 KB) images — well above a real
+/// catalogue's thumbnail set, and small enough that the number of tenants a
+/// volume can hold is bounded. Override with `OZ_IMAGE_QUOTA_BYTES` (bytes).
+pub const DEFAULT_IMAGE_QUOTA_BYTES: u64 = 256 * 1024 * 1024;
+
+/// The process-wide quota, resolved exactly once.
+static IMAGE_QUOTA_BYTES: OnceLock<u64> = OnceLock::new();
+
+/// Parse an `OZ_IMAGE_QUOTA_BYTES` value into a byte cap.
+///
+/// - absent or blank → [`DEFAULT_IMAGE_QUOTA_BYTES`]
+/// - a byte count → that count; `0` refuses EVERY upload (fail closed)
+/// - anything else → the default, with a warning naming the bad value
+///
+/// Pure, so the mapping is testable without mutating process env (which
+/// races parallel tests).
+pub fn parse_image_quota(env: Option<&str>) -> u64 {
+    let Some(raw) = env else {
+        return DEFAULT_IMAGE_QUOTA_BYTES;
+    };
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return DEFAULT_IMAGE_QUOTA_BYTES;
+    }
+    match trimmed.parse::<u64>() {
+        Ok(bytes) => bytes,
+        Err(_) => {
+            tracing::warn!(
+                value = trimmed,
+                default_bytes = DEFAULT_IMAGE_QUOTA_BYTES,
+                "OZ_IMAGE_QUOTA_BYTES is not a byte count; using the default cap"
+            );
+            DEFAULT_IMAGE_QUOTA_BYTES
+        }
+    }
+}
+
+/// Resolve the quota from `OZ_IMAGE_QUOTA_BYTES` (see [`parse_image_quota`]).
+pub fn image_quota_from_env() -> u64 {
+    parse_image_quota(std::env::var(IMAGE_QUOTA_ENV_VAR).ok().as_deref())
+}
+
+/// The process-wide quota, read once and cached for the life of the process.
+///
+/// "Once" is the point: a per-request `std::env::var` would let a mid-flight
+/// env change move the cap under a running upload. The cloud server calls
+/// [`init_image_quota_from_env`] at boot, next to the GC loop it starts, so
+/// its value is fixed before the first request; any other mount resolves the
+/// cap on first upload instead — still once per process.
+pub fn image_quota_bytes() -> u64 {
+    *IMAGE_QUOTA_BYTES.get_or_init(image_quota_from_env)
+}
+
+/// Resolve the quota from the environment NOW (startup) and return it.
+///
+/// Idempotent: later calls return the value the first one fixed, so a second
+/// startup path can never move the cap after the fact.
+pub fn init_image_quota_from_env() -> u64 {
+    image_quota_bytes()
+}
 
 // ── Hash helpers ───────────────────────────────────────────────────────
 
@@ -131,16 +222,110 @@ enum ImageOutcome {
     Stored(String),
     Duplicate(String),
     Rejected,
+    /// The body was storable but would push the tenant past the cap, so
+    /// nothing was written and no refcount moved.
+    QuotaExceeded {
+        /// The tenant's live image bytes at decision time.
+        used: u64,
+        /// The cap those bytes were compared against.
+        quota: u64,
+    },
     StorageError(String),
 }
 
-/// Validate + store one image body, maintaining the refcount.
+// ── Backend dispatch (SQLite ⇄ Postgres) ───────────────────────────────
+//
+// The image spine is the only record of which hashes a tenant may fetch, so
+// it has to be read from the backend that actually owns the rows. In a
+// Postgres deployment `state.db` is an empty in-memory SQLite fixture:
+// reading it answered 404 for every stored image and left the GC with
+// nothing to sweep (M8). These helpers are the single dispatch point —
+// `Some(pool)` → `crate::pg`, `None` → the local `Store` — and no handler
+// below locks `state.db` itself any more.
+
+/// Whether the deployment's backend records an ACTIVE reference for
+/// `(tenant_id, hash)`.
+async fn spine_ref_exists(state: &AppState, tenant_id: &str, hash: &str) -> Result<bool, String> {
+    if let Some(pool) = &state.pg {
+        return crate::pg::image_ref_exists(pool, tenant_id, hash)
+            .await
+            .map_err(|e| e.to_string());
+    }
+    let db = state.db.lock().await;
+    Store::new(&db)
+        .image_ref_exists(tenant_id, hash)
+        .map_err(|e| e.to_string())
+}
+
+/// The tenant's live image bytes from the deployment's backend — the same
+/// `SUM(bytes) WHERE refcount > 0` accounting on both sides.
+async fn spine_bytes_used(state: &AppState, tenant_id: &str) -> Result<i64, String> {
+    if let Some(pool) = &state.pg {
+        return crate::pg::image_bytes_used(pool, tenant_id)
+            .await
+            .map_err(|e| e.to_string());
+    }
+    let db = state.db.lock().await;
+    Store::new(&db)
+        .image_bytes_used(tenant_id)
+        .map_err(|e| e.to_string())
+}
+
+/// Increment the tenant's refcount for `hash` on the deployment's backend.
+async fn spine_ref_image(
+    state: &AppState,
+    tenant_id: &str,
+    hash: &str,
+    bytes: i64,
+) -> Result<(), String> {
+    if let Some(pool) = &state.pg {
+        return crate::pg::ref_image(pool, tenant_id, hash, bytes)
+            .await
+            .map_err(|e| e.to_string());
+    }
+    let db = state.db.lock().await;
+    Store::new(&db)
+        .ref_image(tenant_id, hash, bytes)
+        .map_err(|e| e.to_string())
+}
+
+/// Which of `hashes` the tenant holds an ACTIVE reference for, in request
+/// order — one batched lookup per backend, never one query per hash.
+async fn spine_refs_present(
+    state: &AppState,
+    tenant_id: &str,
+    hashes: &[&str],
+) -> Result<Vec<bool>, String> {
+    if let Some(pool) = &state.pg {
+        return crate::pg::image_refs_present(pool, tenant_id, hashes)
+            .await
+            .map_err(|e| e.to_string());
+    }
+    let db = state.db.lock().await;
+    Store::new(&db)
+        .image_refs_present(tenant_id, hashes)
+        .map_err(|e| e.to_string())
+}
+
+/// Validate + store one image body under an explicit byte cap.
 ///
-/// Returns `(hash16, outcome)`; `Rejected` carries no hash. The refcount
-/// is always incremented — even on a duplicate upload (a no-op that skips
-/// the refcount would let GC eat a file another product just started
-/// referencing — spec 0046b §3.4 audit fix).
-async fn process_image(state: &AppState, claims: &ApiTokenClaims, bytes: &[u8]) -> ImageOutcome {
+/// The cap is a parameter rather than a read of [`image_quota_bytes`] so a test
+/// can exercise the boundary without mutating process-global state; the
+/// handlers resolve the process-wide value once and pass it in.
+///
+/// The quota is decided BEFORE any byte is written: a refused upload leaves
+/// the volume and the spine exactly as it found them, which is what makes
+/// "stored bytes unchanged" true rather than merely likely.
+///
+/// The refcount is always incremented — even on a duplicate upload (a no-op
+/// that skips the refcount would let GC eat a file another product just
+/// started referencing — spec 0046b §3.4 audit fix).
+async fn process_image_with_quota(
+    state: &AppState,
+    claims: &ApiTokenClaims,
+    bytes: &[u8],
+    quota: u64,
+) -> ImageOutcome {
     if bytes.is_empty() || bytes.len() > MAX_IMAGE_BYTES {
         return ImageOutcome::Rejected;
     }
@@ -148,6 +333,45 @@ async fn process_image(state: &AppState, claims: &ApiTokenClaims, bytes: &[u8]) 
         return ImageOutcome::Rejected;
     }
     let hash16 = sha256_hex16(bytes);
+    let tenant_id = claims.tenant_id.as_deref().unwrap_or("default");
+
+    // A re-upload of a hash this tenant already references is already counted
+    // in `used` (same content ⇒ same `bytes` row), so charging it again would
+    // refuse an idempotent re-push. Everything else must fit: used + incoming
+    // ≤ quota. Fail CLOSED when the spine cannot answer — an unreadable usage
+    // figure must not read as "0 bytes used".
+    match spine_ref_exists(state, tenant_id, &hash16).await {
+        Ok(true) => {}
+        Ok(false) => match spine_bytes_used(state, tenant_id).await {
+            Ok(used) => {
+                // A negative sum can only come from hand-edited rows; clamp it
+                // rather than let it wrap through `as u64`.
+                let used = used.max(0) as u64;
+                let incoming = bytes.len() as u64;
+                if used.saturating_add(incoming) > quota {
+                    tracing::warn!(
+                        tenant_id,
+                        used_bytes = used,
+                        incoming_bytes = incoming,
+                        quota_bytes = quota,
+                        quota_env = IMAGE_QUOTA_ENV_VAR,
+                        hash = %hash16,
+                        "image upload refused: tenant image quota exceeded"
+                    );
+                    return ImageOutcome::QuotaExceeded { used, quota };
+                }
+            }
+            Err(e) => {
+                tracing::error!(tenant_id, error = %e, "image quota lookup failed");
+                return ImageOutcome::StorageError(format!("image spine lookup failed: {e}"));
+            }
+        },
+        Err(e) => {
+            tracing::error!(tenant_id, error = %e, "image spine lookup failed");
+            return ImageOutcome::StorageError(format!("image spine lookup failed: {e}"));
+        }
+    }
+
     // Atomic write; `duplicate` = the file already existed.
     let duplicate = match store_image_atomic(&state.image_dir, &hash16, bytes).await {
         Ok(d) => d,
@@ -156,19 +380,37 @@ async fn process_image(state: &AppState, claims: &ApiTokenClaims, bytes: &[u8]) 
             return ImageOutcome::StorageError(format!("image storage failed: {e}"));
         }
     };
-    let tenant_id = claims.tenant_id.as_deref().unwrap_or("default");
-    let db = state.db.lock().await;
-    let store = Store::new(&db);
-    if let Err(e) = store.ref_image(tenant_id, &hash16, bytes.len() as i64) {
+    if let Err(e) = spine_ref_image(state, tenant_id, &hash16, bytes.len() as i64).await {
         tracing::error!(tenant_id, hash = %hash16, error = %e, "image refcount write failed");
+        // The refcount row is what makes the bytes fetchable and countable
+        // against the quota. A file nobody references is an orphan the GC can
+        // only reclaim after the grace window — remove the one WE created.
+        if !duplicate {
+            let _ = tokio::fs::remove_file(image_path(&state.image_dir, &hash16)).await;
+        }
         return ImageOutcome::StorageError(format!("image refcount write failed: {e}"));
     }
-    drop(db);
     if duplicate {
         ImageOutcome::Duplicate(hash16)
     } else {
         ImageOutcome::Stored(hash16)
     }
+}
+
+/// The typed refusal for an over-quota upload: `413` carrying the cap, the
+/// tenant's usage and the env knob that sets it, so a client can tell "over
+/// quota" from "malformed" without guessing at prose.
+fn quota_exceeded_response(used: u64, quota: u64) -> Response {
+    (
+        StatusCode::PAYLOAD_TOO_LARGE,
+        Json(serde_json::json!({
+            "error": "tenant image quota exceeded",
+            "quota_bytes": quota,
+            "used_bytes": used,
+            "quota_env": IMAGE_QUOTA_ENV_VAR,
+        })),
+    )
+        .into_response()
 }
 
 // ── Request / response types ───────────────────────────────────────────
@@ -232,6 +474,18 @@ pub async fn put_image(
     Query(query): Query<PutImageQuery>,
     body: Bytes,
 ) -> Response {
+    put_image_with_quota(state, claims, query, body, image_quota_bytes()).await
+}
+
+/// [`put_image`] with an explicit cap — the handler body, so the quota can be
+/// exercised end-to-end without mutating the process-wide value.
+async fn put_image_with_quota(
+    state: AppState,
+    claims: ApiTokenClaims,
+    query: PutImageQuery,
+    body: Bytes,
+    quota: u64,
+) -> Response {
     // Mirror `process_image`'s deterministic rejection (empty / oversize /
     // non-WebP) so a malformed payload still gets a 400, not a 409, and so
     // the client-hash handshake below only ever applies to a storable body.
@@ -257,11 +511,12 @@ pub async fn put_image(
         )
             .into_response();
     }
-    let outcome = process_image(&state, &claims, &body).await;
+    let outcome = process_image_with_quota(&state, &claims, &body, quota).await;
     match outcome {
         ImageOutcome::Stored(_) | ImageOutcome::Duplicate(_) => {
             (StatusCode::CREATED, Json(PutImageResponse { hash16 })).into_response()
         }
+        ImageOutcome::QuotaExceeded { used, quota } => quota_exceeded_response(used, quota),
         ImageOutcome::Rejected => (
             StatusCode::BAD_REQUEST,
             Json(serde_json::json!({"error": "image rejected: must be a WebP ≤ 32 KB"})),
@@ -292,6 +547,9 @@ pub async fn put_image_batch(
         )
             .into_response();
     }
+    // Resolved once per request, not per frame: the cap cannot move between
+    // two frames of the same batch.
+    let quota = image_quota_bytes();
     let mut results: Vec<BatchImageResult> = Vec::new();
     let mut offset = 0usize;
     while offset + 4 <= body.len() && results.len() < BATCH_MAX_IMAGES {
@@ -309,7 +567,7 @@ pub async fn put_image_batch(
         }
         let frame = &body[offset..offset + frame_len];
         offset += frame_len;
-        match process_image(&state, &claims, frame).await {
+        match process_image_with_quota(&state, &claims, frame, quota).await {
             ImageOutcome::Stored(h) => results.push(BatchImageResult {
                 hash: Some(h),
                 status: "stored",
@@ -318,12 +576,17 @@ pub async fn put_image_batch(
                 hash: Some(h),
                 status: "duplicate",
             }),
-            ImageOutcome::Rejected | ImageOutcome::StorageError(_) => {
-                results.push(BatchImageResult {
-                    hash: None,
-                    status: "rejected",
-                })
-            }
+            // The documented batch vocabulary is exactly
+            // `stored|duplicate|rejected` (spec/schemas.rs), so an over-quota
+            // frame is reported as `rejected` — the same word a malformed frame
+            // gets. `process_image_with_quota` already logged the cap and the
+            // usage; a client that needs the typed 413 uses the single upload.
+            ImageOutcome::Rejected
+            | ImageOutcome::QuotaExceeded { .. }
+            | ImageOutcome::StorageError(_) => results.push(BatchImageResult {
+                hash: None,
+                status: "rejected",
+            }),
         }
     }
     (StatusCode::CREATED, Json(BatchPutResponse { results })).into_response()
@@ -349,28 +612,31 @@ pub async fn get_image(
             .into_response();
     }
     let tenant_id = claims.tenant_id.as_deref().unwrap_or("default");
-    // Existence check on the content spine — one indexed lookup.
-    {
-        let db = state.db.lock().await;
-        let store = Store::new(&db);
-        match store.image_ref_exists(tenant_id, &hash16) {
-            Ok(true) => {}
-            Ok(false) => {
-                drop(db);
-                return (
-                    StatusCode::NOT_FOUND,
-                    Json(serde_json::json!({"error": "not found"})),
-                )
-                    .into_response();
-            }
-            Err(_) => {
-                drop(db);
-                return (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(serde_json::json!({"error": "internal error"})),
-                )
-                    .into_response();
-            }
+    // Existence check on the content spine — one indexed lookup, against the
+    // backend that actually owns the rows (M8: the SQLite fixture in a PG
+    // deployment has no rows at all, so this used to 404 every image).
+    match spine_ref_exists(&state, tenant_id, &hash16).await {
+        Ok(true) => {}
+        Ok(false) => {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(serde_json::json!({"error": "not found"})),
+            )
+                .into_response();
+        }
+        Err(e) => {
+            tracing::error!(
+                tenant_id,
+                hash = %hash16,
+                operation = "spine_ref_exists",
+                error = %e,
+                "image fetch: spine lookup failed"
+            );
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({"error": "internal error"})),
+            )
+                .into_response();
         }
     }
     let path = image_path(&state.image_dir, &hash16);
@@ -439,13 +705,12 @@ pub async fn get_image_pack(
             .into_response();
     }
 
-    // Content-spine gate for the WHOLE request: ONE lock acquisition and ONE
-    // batched statement over the hash set (chunked inside the Store), not one
-    // lock and one query per hash. Debt O-M24: `AppState.db` is a single
-    // process-wide `Arc<Mutex<Connection>>`, so the old per-hash loop acquired
-    // the same global mutex up to 64 times per pack and ran 64 separate
-    // statements — every one of them a chance to queue behind, and block, every
-    // other writer in the server.
+    // Content-spine gate for the WHOLE request: ONE batched statement over the
+    // hash set on the deployment's backend (chunked inside the Store, or inside
+    // `crate::pg` for Postgres), not one query per hash. Debt O-M24: the old
+    // per-hash loop ran 64 separate statements — every one of them a chance to
+    // queue behind, and block, every other writer in the server (and on SQLite
+    // it also took the process-wide `AppState.db` mutex 64 times).
     //
     // Fail-CLOSED by decision, not by accident: this is the content-spine
     // tenancy gate, so an error must read as "referenced by nobody" and skip
@@ -456,25 +721,18 @@ pub async fn get_image_pack(
     // instead of only the hash whose individual query failed. That is the same
     // fail direction, and a database that cannot answer one chunked lookup
     // cannot answer the other 63 either.
-    let referenced: Vec<bool> = {
-        let db = state.db.lock().await;
-        let store = Store::new(&db);
-        match store.image_refs_present(tenant_id, &hashes) {
-            Ok(flags) => flags,
-            Err(e) => {
-                tracing::warn!(
-                    tenant_id,
-                    hashes = hashes.len(),
-                    operation = "Store::image_refs_present",
-                    error = %e,
-                    "images:pack spine lookup failed, treating every hash as unreferenced (fail-closed, all frames skipped)"
-                );
-                vec![false; hashes.len()]
-            }
+    let referenced: Vec<bool> = match spine_refs_present(&state, tenant_id, &hashes).await {
+        Ok(flags) => flags,
+        Err(e) => {
+            tracing::warn!(
+                tenant_id,
+                hashes = hashes.len(),
+                operation = "spine_refs_present",
+                error = %e,
+                "images:pack spine lookup failed, treating every hash as unreferenced (fail-closed, all frames skipped)"
+            );
+            vec![false; hashes.len()]
         }
-        // The lock is held for exactly this lookup and released before the first
-        // file is opened — the same discipline the per-hash version claimed by
-        // construction.
     };
     let mut out: Vec<u8> = Vec::with_capacity(PACK_MAX_BYTES.min(1024));
     for (h, &is_referenced) in hashes.iter().zip(&referenced) {

@@ -50,6 +50,7 @@ pub use kasirmu_bridge::local_payment::LocalPaymentRailArgs;
 /// sides, so the move is ledger-neutral. Argument order follows the twin:
 /// `location_id` first, `session_token` last.
 #[tauri::command]
+#[specta::specta]
 pub async fn get_local_payment_methods_scoped(
     location_id: String,
     session_token: String,
@@ -85,6 +86,7 @@ pub async fn get_local_payment_methods_scoped(
 /// behaviour. Adopting it is a gating change and must land in its own commit —
 /// not inside an extraction.
 #[tauri::command]
+#[specta::specta]
 pub async fn set_local_payment_methods_scoped(
     location_id: String,
     rails: Vec<LocalPaymentRailArgs>,
@@ -116,6 +118,7 @@ pub use kasirmu_bridge::local_payment::{PaymentGatewayConfig, SetPaymentGatewayA
 
 /// Read a single payment gateway configuration for the session's store.
 #[tauri::command]
+#[specta::specta]
 pub async fn get_payment_gateway_config_scoped(
     gateway_name: String,
     session_token: String,
@@ -133,6 +136,7 @@ pub async fn get_payment_gateway_config_scoped(
 
 /// List all payment gateway configurations for the session's store.
 #[tauri::command]
+#[specta::specta]
 pub async fn list_payment_gateways_scoped(
     session_token: String,
     state: State<'_, AppState>,
@@ -145,6 +149,7 @@ pub async fn list_payment_gateways_scoped(
 
 /// Upsert a payment gateway configuration for the session's store.
 #[tauri::command]
+#[specta::specta]
 pub async fn set_payment_gateway_config_scoped(
     args: SetPaymentGatewayArgs,
     session_token: String,
@@ -158,6 +163,7 @@ pub async fn set_payment_gateway_config_scoped(
 
 /// Delete a payment gateway configuration for the session's store.
 #[tauri::command]
+#[specta::specta]
 pub async fn delete_payment_gateway_scoped(
     gateway_name: String,
     session_token: String,

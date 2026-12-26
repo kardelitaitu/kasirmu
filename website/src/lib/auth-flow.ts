@@ -1,5 +1,7 @@
 import { t, type Labels } from '../i18n/labels';
 import { sameOriginPath } from './safe-next';
+import { timedFetch } from './timed-fetch';
+import { clearSession } from './session';
 
 /**
  * Shared funnel plumbing for the auth islands: localized server errors and
@@ -87,15 +89,28 @@ export function localizedNetworkError(labels: Labels): string {
 }
 
 /**
- * Auth requests time out instead of spinning forever on a hung connection;
- * the abort lands in the caller's catch as a service fault. 15s is generous
- * for an OTP round-trip on a slow mobile link.
+ * Timed fetch for non-BFF auth-adjacent calls. BFF routes (/__oz/auth/*,
+ * /__oz/api/*) go through session.ts `bffFetch`, which adds the X-Oz-Bff
+ * header and same-origin credentials on top of the same 15s bound.
  */
-export function authFetch(url: string, init: RequestInit): Promise<Response> {
-  const signal = typeof AbortSignal !== 'undefined' && 'timeout' in AbortSignal
-    ? AbortSignal.timeout(15_000)
-    : undefined;
-  return fetch(url, { ...init, signal });
+export function authFetch(url: string, init: RequestInit, timeoutMs = 15_000): Promise<Response> {
+  return timedFetch(url, init, timeoutMs);
+}
+
+/**
+ * A server-confirmed dead session (401): expire the cookie identity at the
+ * Worker and drop local hints (clearSession). Clearing hints alone would
+ * leave the dead cookie to resurrect on the next identity probe — header
+ * said signed-in while the account page said anon, looping through the
+ * same 401. Bounded tighter than a user-pressed sign-out: the caller is
+ * already rendering the signed-out state.
+ *
+ * (The fresh-identity exchange this file used to own is gone: BFF mint
+ * routes overwrite the cookie with the just-authenticated identity, so a
+ * stale cookie can no longer shadow a fresh sign-in.)
+ */
+export async function expireDeadSession(): Promise<void> {
+  await clearSession(1_000);
 }
 
 /** Tier/bundle hints the pricing gate carries; shape-checked, never trusted raw. */
@@ -125,6 +140,20 @@ export function authReturnTarget(locale: string, search: string): string {
   if (!hints.length) return target;
   const sep = target.includes('?') ? '&' : '?';
   return target + sep + hints.map(([k, v]) => `${k}=${encodeURIComponent(v)}`).join('&');
+}
+
+/**
+ * Dashboard-gate ?redirect= target: https on the two auth subdomains
+ * only. Hostname alone would let http://admin... carry the one-time
+ * exchange code over plaintext (canonical redirect preserves query).
+ */
+export function dashboardRedirectUrl(raw: string | null): URL | null {
+  if (!raw) return null;
+  try {
+    const u = new URL(raw);
+    const hostOk = u.hostname === 'dashboard.kasir.mu' || u.hostname === 'admin.kasir.mu';
+    return u.protocol === 'https:' && !u.port && hostOk ? u : null;
+  } catch { return null; }
 }
 
 /** Google start URL carrying the return target through the OAuth round-trip. */

@@ -184,7 +184,7 @@ function completeSaleArgs(): CompleteSaleScopedArgs[] {
     .filter((c) => c[0] === 'complete_sale_scoped')
     .map((c) => c[1]!.args as CompleteSaleScopedArgs);
 }
-function splitSum(splits: PaymentSplitArg[] | undefined): number {
+function splitSum(splits: PaymentSplitArg[] | null | undefined): number {
   return (splits ?? []).reduce((acc, s) => acc + s.amountMinor, 0);
 }
 

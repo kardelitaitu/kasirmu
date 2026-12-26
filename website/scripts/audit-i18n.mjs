@@ -24,12 +24,9 @@ const root = join(websiteRoot, 'src');
 
 // --- Allowlists: intentional divergences, recorded exactly -----------------
 
-// ID support FAQ carries one extra entry (brand-spelling FAQ: kasir.mu vs
-// kasirmu) appended after the shared nine; EN has no twin because the
-// confusion is Indonesian-search-specific. Measured 2026-12-25: en 9, id 10.
-export const ARRAY_LENGTH_ALLOWLIST = [
-  { key: 'support.faq', en: 9, id: 10, reason: 'ID-only brand-spelling FAQ appended after the shared entries' },
-];
+// Empty since the support FAQ reached 10/10 parity (2026-12-25): the old
+// en=9/id=10 entry would have masked a future regression back to that shape.
+export const ARRAY_LENGTH_ALLOWLIST = [];
 
 // EN ordinal "3rd-Party (3PL)" carries the digit twice; ID "Pihak Ketiga
 // (3PL)" spells the ordinal out. Tokens recorded exactly so a price/count
@@ -100,6 +97,47 @@ export function arrayLengthProblems(en, id, allowlist = ARRAY_LENGTH_ALLOWLIST) 
     } else if (isPlainObject(a) && isPlainObject(b)) {
       for (const k of Object.keys(a)) {
         if (k in b) walk(a[k], b[k], path ? `${path}.${k}` : k);
+      }
+    }
+  };
+  walk(en, id, '');
+  return problems;
+}
+
+/** Value category for shape parity; null is its own shape, not object. */
+function shapeOf(v) {
+  if (v === null) return 'null';
+  if (Array.isArray(v)) return 'array';
+  return typeof v;
+}
+
+/**
+ * Type-shape parity at every aligned path. Flat-key parity cannot see
+ * en a="x" vs id a=123/true/null, nor array elements changing from
+ * objects to strings at the same length — both render wrong (or crash
+ * a .map over objects) while keys and lengths agree.
+ */
+export function typeShapeProblems(en, id) {
+  const problems = [];
+  const walk = (a, b, path) => {
+    const [sa, sb] = [shapeOf(a), shapeOf(b)];
+    if (sa !== sb) {
+      problems.push(`TYPE SHAPE: ${path || '(root)'} en=${sa} id=${sb}`);
+      return;
+    }
+    if (Array.isArray(a)) {
+      for (let i = 0; i < Math.min(a.length, b.length); i++) walk(a[i], b[i], `${path}[${i}]`);
+    } else if (isPlainObject(a)) {
+      // Key-set parity too: flat-key parity treats arrays as leaves, so
+      // en [{q,r}] vs id [{q,s}] agreed on keys, lengths and shapes while
+      // one locale rendered undefined for the renamed field.
+      for (const k of Object.keys(a)) {
+        const child = path ? `${path}.${k}` : k;
+        if (k in b) walk(a[k], b[k], child);
+        else problems.push(`TYPE SHAPE: ${child} en-only`);
+      }
+      for (const k of Object.keys(b)) {
+        if (!(k in a)) problems.push(`TYPE SHAPE: ${path ? `${path}.${k}` : k} id-only`);
       }
     }
   };
@@ -186,6 +224,33 @@ export function claimProblems(files, allowlist = CLAIM_ALLOWLIST) {
   return problems;
 }
 
+/** Every dictionary key a source file references, however it is spelled:
+ * t(locale,'k'), t('en','k'), t(labels,'k') (island label maps — 332 call
+ * sites the locale-only patterns never saw, so their keys counted as
+ * unused and a missing one passed this gate), ternary literals inside a
+ * t(locale, ...) call, and template-literal prefixes. Pure for self-test. */
+export function extractReferencedKeys(text) {
+  const referenced = new Set();
+  const tplPrefixes = new Set();
+  for (const m of text.matchAll(/\bt\(\s*(?:locale|labels)\s*,\s*(['"])([^'"]+)\1\s*\)/g)) referenced.add(m[2]);
+  for (const m of text.matchAll(/\bt\(\s*(['"])([^'"]+)\1\s*,\s*(['"])([^'"]+)\3\s*\)/g)) referenced.add(m[4]);
+  for (const m of text.matchAll(/\bt\(\s*(?:locale|labels)\s*,\s*([^)]*)\)/g)) {
+    for (const q of m[1].matchAll(/(['"])([a-zA-Z0-9]+\.[a-zA-Z0-9_.]+)\1/g)) referenced.add(q[2]);
+  }
+  for (const m of text.matchAll(/\bt\(\s*(?:locale|labels)\s*,\s*`([^`${]+)\$\{/g)) {
+    tplPrefixes.add(m[1].replace(/\.$/, ''));
+  }
+  return { referenced, tplPrefixes };
+}
+
+/** dict(locale).a.b.c chains — the FULL chain must resolve, not just the
+ * top section (the old check let dict(locale).features.typo pass). */
+export function dictChains(text) {
+  return [...text.matchAll(/\bdict\(locale\)\.([A-Za-z0-9_.]+)/g)].map((m) =>
+    m[1].split('.').filter(Boolean),
+  );
+}
+
 // --- CLI ---------------------------------------------------------------------
 
 function flatKeys(obj, prefix = '') {
@@ -220,29 +285,14 @@ function main() {
   const idKeys = new Set(flatKeys(id));
 
   const src = collect(root, ['.astro', '.ts', '.tsx']);
-  // Direct form: t(locale, 'key') or t('en','key').
-  const reT = /t\(\s*locale\s*,\s*(['"])([^'"]+)\1\s*\)/g;
-  const reT2 = /t\(\s*(['"])([^'"]+)\1\s*,\s*(['"])([^'"]+)\3\s*\)/g; // t('en','key') literal-locale form
-  // Ternary / variable forms: t(locale, cond ? 'keyA' : 'keyB') — grab every
-  // quoted dotted literal inside the call so conditional keys can't slip through.
-  const reT3 = /t\(\s*locale\s*,\s*([^)]*)\)/g;
-  const reQuoted = /(['"])([a-zA-Z0-9]+\.[a-zA-Z0-9_.]+)\1/g;
-  // Template-literal prefixes: t(locale, `docs.categories.${group.category}`)
-  // — the static prefix before ${ must resolve to a section in both dicts.
-  const reTpl = /t\(\s*locale\s*,\s*`([^`${]+)\$\{/g;
-
   const referenced = new Set();
   const tplPrefixes = new Set();
   const problems = [];
 
   for (const file of src) {
-    const text = readFileSync(file, 'utf8');
-    for (const m of text.matchAll(reT)) referenced.add(m[2]);
-    for (const m of text.matchAll(reT2)) referenced.add(m[4]);
-    for (const m of text.matchAll(reT3)) {
-      for (const q of m[1].matchAll(reQuoted)) referenced.add(q[2]);
-    }
-    for (const m of text.matchAll(reTpl)) tplPrefixes.add(m[1].replace(/\.$/, ''));
+    const got = extractReferencedKeys(readFileSync(file, 'utf8'));
+    for (const k of got.referenced) referenced.add(k);
+    for (const k of got.tplPrefixes) tplPrefixes.add(k);
   }
 
   for (const key of [...referenced].sort()) {
@@ -250,28 +300,30 @@ function main() {
     if (!idKeys.has(key)) problems.push(`MISSING in id.json: ${key}`);
   }
 
-  // Template-literal prefixes must resolve to a (non-leaf) section in both dicts.
+  // Template-literal prefixes must resolve in both dicts: either a section
+  // (docs.categories.${x}) or a leaf-key stem (account.pauseDuration${m}
+  // -> pauseDuration1/2/3). A prefix matching neither is a typo'd key family.
   for (const prefix of [...tplPrefixes].sort()) {
     const parts = prefix.split('.');
-    for (const [label, dict] of [['en.json', en], ['id.json', id]]) {
+    for (const [label, dict, keys] of [['en.json', en, enKeys], ['id.json', id, idKeys]]) {
       const val = resolveChain(dict, parts);
-      if (typeof val !== 'object' || val === null) {
-        problems.push(`TEMPLATE PREFIX missing or not a section in ${label}: ${prefix}`);
+      const isSection = typeof val === 'object' && val !== null;
+      const isStem = [...keys].some((k) => k.startsWith(prefix) && k !== prefix);
+      if (!isSection && !isStem) {
+        problems.push(`TEMPLATE PREFIX missing in ${label}: ${prefix}`);
       }
     }
   }
 
-  // Also find dict(locale).x.y access chains (structured data)
-  const reDict = /dict\(locale\)\.([A-Za-z0-9_.]+)/g;
+  // dict(locale).x.y chains must resolve in full in both dicts.
   for (const file of src) {
     const text = readFileSync(file, 'utf8');
-    for (const m of text.matchAll(reDict)) {
-      const chain = m[1].split('.').filter(Boolean);
-      const key = chain.join('.');
-      // check the top-level section exists in both
-      if (!(chain[0] in en)) problems.push(`dict section missing in en.json: ${chain[0]}`);
-      if (!(chain[0] in id)) problems.push(`dict section missing in id.json: ${chain[0]}`);
-      void key;
+    for (const chain of dictChains(text)) {
+      for (const [label, dict] of [['en.json', en], ['id.json', id]]) {
+        if (resolveChain(dict, chain) === undefined) {
+          problems.push(`dict chain missing in ${label}: ${chain.join('.')}`);
+        }
+      }
     }
   }
 
@@ -280,6 +332,7 @@ function main() {
   for (const k of idKeys) if (!enKeys.has(k)) problems.push(`PARITY: id-only key: ${k}`);
 
   // Claim-guard foundation: array lengths, numeric tokens, wider claim scan.
+  problems.push(...typeShapeProblems(en, id));
   problems.push(...arrayLengthProblems(en, id));
   problems.push(...numericParityProblems(en, id));
   const claimFiles = [

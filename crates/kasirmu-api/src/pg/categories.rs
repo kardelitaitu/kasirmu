@@ -38,3 +38,7 @@ pub async fn list_categories(pool: &Pool) -> Result<Vec<Category>, PgError> {
         })
         .collect()
 }
+
+#[cfg(test)]
+#[path = "categories_tests.rs"]
+mod tests;

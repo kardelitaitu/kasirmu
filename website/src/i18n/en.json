@@ -1,6 +1,6 @@
 {
   "meta": {
-    "description": "The lightweight, easy, free POS app for cafes, restaurants, and retail. Runs on Windows today, Android coming soon — keeps selling with no internet."
+    "description": "Lightweight, easy, free POS for cafes, restaurants, and retail. Runs on macOS (Apple Silicon) today, Windows and Android coming soon — sells offline."
   },
   "nav": {
     "home": "Home",
@@ -39,20 +39,30 @@
   },
   "pageDesc": {
     "features": "Point of sale that keeps working without internet: sales, shifts, and stock stay usable with zero connectivity.",
-    "pricing": "Five plans — Free forever, Plus, Pro, Premium, and Enterprise. Yearly = 2 months free.",
-    "download": "Download the free POS app for Windows — lightweight and easy to install. Android and tablets are coming soon.",
-    "support": "Get help with kasir.mu — email support and answers to the most common questions.",
+    "pricing": "kasir.mu POS pricing: Free forever for one store, then Plus, Pro, Premium and Enterprise as you grow. Yearly billing gives two months free.",
+    "download": "Download the free POS app for macOS (Apple Silicon) — an unsigned pilot; Intel Macs not supported yet. Windows, Linux and Android are coming soon.",
+    "support": "Get help with kasir.mu: answers to common questions on offline selling, QRIS, licences and devices, plus email support answered in order of arrival.",
     "cara": "Step-by-step kasir.mu how-to guides: install, first sale, QRIS, stock, and selling offline.",
     "perbandingan": "Honest kasir.mu vs other POS apps comparison: Moka, Majoo, Olsera, Qasir, and Pawoon — price, features, and offline.",
     "about": "Why kasir.mu is a native app: offline by design, direct hardware access, and a footprint that keeps working on the hardware you already own.",
     "mediaKit": "kasir.mu brand assets: how to write the name, logos and social cards to download, brand colours, and typography.",
-    "contact": "Contact kasir.mu — support, sales, and the community chat, with the email address for each.",
+    "contact": "Contact kasir.mu for support, sales or the community chat — the right email address for each, and a form a person reads and replies to.",
     "login": "Sign in to your kasir.mu account with just your email — no password needed. Manage licences, subscriptions, and billing for your POS.",
     "account": "Your kasir.mu license, subscription, and billing information.",
     "privacy": "How kasir.mu collects, uses, and protects your data: account details, payment processors, retention, and your rights as a kasir.mu customer.",
     "terms": "The terms that govern your use of kasir.mu: plans, payment processors, refunds, licence activation, and acceptable use of the POS service.",
     "signup": "Create your kasir.mu account — set a password and verify your email.",
-    "pair": "Pair a tablet POS terminal to your kasir.mu account so it can join your store, sync sales, and work offline at the register."
+    "pair": "Pair a tablet POS terminal to your kasir.mu account so it can join your store, sync sales, and work offline at the register.",
+    "docs": "kasir.mu documentation: install the POS, make your first sale, set up QRIS payments, stock, shifts and offline selling, step by step.",
+    "warung": "POS for warung and kiosks: accept QRIS payments, see a daily sales dashboard, and keep selling offline — free to start, no credit card."
+  },
+  "pageTitle": {
+    "pricing": "POS Pricing — Free Forever Plan, No Hidden Fees | kasir.mu",
+    "features": "Offline POS Features — Sales, Stock & Shifts | kasir.mu",
+    "download": "Download kasir.mu for macOS (Apple Silicon) — Free POS",
+    "support": "kasir.mu Support — Help, FAQ & Email Support",
+    "contact": "Contact kasir.mu — Support, Sales & Community",
+    "about": "About kasir.mu — Why We Built a Native Offline POS"
   },
   "support": {
     "title": "Support",
@@ -96,7 +106,7 @@
       },
       {
         "q": "Does kasir.mu run on cheap Android tablets or phones?",
-        "a": "Not yet — the native Android app is coming soon. Today kasir.mu runs on Windows, including low-spec PCs, and the interface is already touch-friendly for tablets."
+        "a": "Not yet — the native Android app is coming soon. Today kasir.mu runs on macOS (Apple Silicon), with Windows coming soon, and the interface is already touch-friendly for tablets."
       },
       {
         "q": "Is this POS app easy for non-technical staff?",
@@ -104,7 +114,7 @@
       },
       {
         "q": "Is there a free POS app that works offline?",
-        "a": "Yes. The free kasir.mu plan runs 100% offline on your device. Cloud sync is a paid-plan feature, so Free data stays on that device."
+        "a": "Yes. The free kasir.mu plan sells offline on your device, with a periodic licence check inside its 7-day offline grace window. Cloud sync is a paid-plan feature, so Free data stays on that device."
       },
       {
         "q": "Does kasir.mu accept QRIS?",
@@ -114,7 +124,9 @@
         "q": "Is kasir.mu the same as kasirmu or kasir mu?",
         "a": "Yes, the same. kasir.mu is also often written kasirmu or kasir mu — all names for this POS app."
       }
-    ]
+    ],
+    "pilotPlatform": "macOS pilot feedback",
+    "pilotMessage": "I tried the kasir.mu macOS pilot. What happened: "
   },
   "docs": {
     "title": "Documentation",
@@ -184,11 +196,11 @@
   "hero": {
     "badge": "Not backed by Y Combinator",
     "title": "The Lightweight, Easy, Free POS",
-    "subtitle": "Corporate-grade POS that stays cheap: runs on Windows and old PCs today (Android coming soon), stays fast, and keeps selling without internet — with no hidden add-on fees.",
+    "subtitle": "Corporate-grade POS that stays cheap: runs on macOS (Apple Silicon) today (Windows and Android coming soon), stays fast, and keeps selling without internet — with no hidden add-on fees.",
     "ctaPrimary": "Download free",
     "ctaSecondary": "See Pricing",
     "carousel": {
-      "label": "kasir.mu app screenshots",
+      "label": "kasir.mu app previews",
       "restaurant": "Restaurant",
       "retail": "Retail",
       "kitchen": "Kitchen",
@@ -206,7 +218,7 @@
   },
   "features": {
     "title": "Lightweight, Easy POS Features, Regular Subscription",
-    "subtitle": "Core capabilities engineered for zero-latency operations, uninterrupted offline uptime, and resilient business scale.",
+    "subtitle": "Core capabilities engineered for zero-latency operations, offline selling within each plan's grace window, and resilient business scale.",
     "items": [
       {
         "title": "Works Offline",
@@ -214,7 +226,7 @@
       },
       {
         "title": "No Hardware Barrier",
-        "description": "Built on a state-of-the-art tech stack (lean Rust & embedded SQLite) for extreme efficiency. Runs blazing fast on budget tablets, laptops, and legacy POS hardware."
+        "description": "Built on a state-of-the-art tech stack (lean Rust & embedded SQLite) for extreme efficiency. Runs blazing fast on Apple Silicon Macs today; Windows and Android tablets are coming soon."
       },
       {
         "title": "Multi-Store & Multi-Terminal",
@@ -234,7 +246,7 @@
       },
       {
         "title": "Whitelabel",
-        "description": "Full branding control over receipts, business logos, and print layouts on Enterprise."
+        "description": "Set your primary colour, store logo, and store name for receipts and print layouts."
       },
       {
         "title": "Lua Scripting",
@@ -253,7 +265,7 @@
     "comparisonRows": [
       {
         "feature": "Offline Outage Resilience",
-        "kasirMu": "100% Full Functionality (Local SQLite on each device)",
+        "kasirMu": "Full selling functionality offline within the plan grace window (local SQLite on each device)",
         "others": "Freezes / Failed transactions during outages",
         "highlight": true
       },
@@ -344,7 +356,7 @@
       },
       {
         "q": "What are the Free plan limits?",
-        "a": "Free is free forever for one location and one register, fully offline, with 3-month sales history and dynamic QRIS. Cloud sync and multi-register or multi-location setups need a paid plan."
+        "a": "Free is free forever for one location and one register, offline within its 7-day grace window, with 3-month sales history and dynamic QRIS when connected (static QRIS works offline). Cloud sync and multi-register or multi-location setups need a paid plan."
       },
       {
         "q": "Can I switch plans later?",
@@ -352,7 +364,11 @@
       },
       {
         "q": "Can I get an invoice or receipt?",
-        "a": "Yes. Transaction receipts are available from your account's Billing & Receipts section. For a formal corporate tax invoice, contact sales@kasir.mu with your company NPWP/VAT details."
+        "a": "Email sales@kasir.mu for receipts and invoices, including a formal corporate tax invoice with your company NPWP/VAT details."
+      },
+      {
+        "q": "What support does each plan include?",
+        "a": "Every plan gets the same email support at support@kasir.mu, in Indonesian and English. We answer messages in the order they arrive, seven days a week, and usually within one business day — no plan jumps the queue."
       }
     ]
   },
@@ -363,8 +379,8 @@
     "platformsTitle": "Choose your platform",
     "requirementsTitle": "System requirements",
     "requirements": [
-      "Windows 10 / 11 (64-bit) — available now",
-      "macOS 12+ — coming soon",
+      "macOS 12+ (Apple Silicon) — available now",
+      "Windows 10 / 11 (64-bit) — coming soon",
       "Linux (x86_64, glibc 2.31+) — coming soon",
       "Android 8.0 Oreo or newer — coming soon",
       "4 GB RAM · 1 GB free disk"
@@ -377,7 +393,7 @@
     "steps": [
       {
         "title": "Download & Install",
-        "body": "Download the installer tailored for your store or cashier terminal OS."
+        "body": "Download the macOS (Apple Silicon) disk image, drag kasir.mu to Applications, then approve the first launch in System Settings → Privacy & Security with Open Anyway."
       },
       {
         "title": "Start free, no registration",
@@ -388,9 +404,14 @@
         "body": "Keep selling instantly — everything is saved on your own device, so a dropped connection never stops a sale."
       }
     ],
-    "trialCallout": "You came from a restaurant/cafe page — your trial key unlocks a 14-day Pro trial.",
+    "trialCallout": "You came from a restaurant/cafe page — download for macOS and start free; choose your plan in the app.",
     "trialCalloutEnterprise": "Referral — your trial key unlocks a 30-day Pro trial.",
-    "notifyMe": "ask us"
+    "notifyMe": "ask us",
+    "macosUnsigned": "The macOS build is an unsigned pilot and is not yet notarized. On first launch macOS will block it: click Done, then open System Settings → Privacy & Security and choose Open Anyway (on macOS 14 or earlier, right-click kasir.mu in Applications and choose Open). Intel Macs are not supported yet. Verify the download against the .sha256 checksum file.",
+    "checksumLink": "Download the SHA-256 checksum (.sha256)",
+    "pilotFeedbackTitle": "Trying the macOS pilot?",
+    "pilotFeedbackBody": "Stuck on the first-launch approval, or something broke? Tell us what happened — pilot reports shape the signed release.",
+    "pilotFeedbackCta": "Send pilot feedback"
   },
   "login": {
     "title": "Sign in to your account",
@@ -457,7 +478,6 @@
     "status": "Status",
     "expires": "Expires",
     "logout": "Sign out",
-    "notConfigured": "The license API is not configured on this deployment.",
     "noSubscription": "You don't have an active subscription yet. Choose a plan to get started.",
     "checkoutUnavailable": "Online checkout isn't available yet — contact sales@kasir.mu to subscribe.",
     "subscribe": "Subscribe",
@@ -516,6 +536,9 @@
     "devicesLoading": "Loading terminals…",
     "devicesLoadError": "Could not load your terminals.",
     "devicesRetry": "Try again",
+    "retry": "Try again",
+    "signInMethodsLoading": "Loading sign-in methods…",
+    "signInMethodsLoadError": "Could not load your sign-in methods.",
     "signInMethods": "Sign-in methods",
     "signInMethodsHint": "Ways you can sign in to this account.",
     "signInMethodsEmpty": "No linked sign-in methods yet. Use Continue with Google on the sign-in page to add one.",
@@ -575,7 +598,8 @@
     "title": "How to Use kasir.mu: Step-by-Step Guides"
   },
   "perbandingan": {
-    "title": "kasir.mu vs Other POS Apps Compared"
+    "title": "kasir.mu vs Other POS Apps Compared",
+    "relatedTitle": "Explore kasir.mu"
   },
   "footer": {
     "tagline": "The lightweight, easy, free POS for cafes, restaurants, and retail — keeps selling offline.",
@@ -626,7 +650,7 @@
       },
       {
         "label": "Runs on",
-        "value": "Windows today; Android, macOS, and Linux coming soon"
+        "value": "macOS (Apple Silicon) today; Windows, Android, and Linux coming soon"
       },
       {
         "label": "Pricing",
@@ -672,7 +696,7 @@
       {
         "title": "Light footprint",
         "body": "The client is a small native application rather than a bundled browser, and memory use is measured in tens of megabytes instead of hundreds.",
-        "value": "Keep the register hardware you already own — a low-spec PC, a cheap tablet, a fanless mini PC."
+        "value": "Keep the register hardware you already own — today that means an Apple Silicon Mac, with Windows and Android coming soon."
       },
       {
         "title": "Predictable performance at peak",
@@ -691,7 +715,7 @@
       },
       {
         "feature": "Embedded database with peer-to-peer sync",
-        "value": "The store never stops selling, even if the internet is down all day."
+        "value": "The store keeps selling through an internet outage, within its plan's offline grace window."
       },
       {
         "feature": "Direct printer, scanner, and drawer control",
@@ -699,7 +723,7 @@
       },
       {
         "feature": "Small native client",
-        "value": "Runs on the cheap or existing POS hardware you already have."
+        "value": "Runs on an Apple Silicon Mac today, with Windows and Android coming soon."
       },
       {
         "feature": "Efficient server, no container sprawl",
@@ -722,7 +746,7 @@
       },
       {
         "title": "You keep your hardware",
-        "body": "A low-spec PC, a tablet you already own, or a fanless mini PC is enough. A working register will never be made obsolete by us."
+        "body": "An Apple Silicon Mac is enough today, with Windows and Android coming soon. A working register will never be made obsolete by us."
       },
       {
         "title": "No hidden per-feature fees",
@@ -747,7 +771,7 @@
     "boilerplateShortTitle": "One line",
     "boilerplateShort": "kasir.mu is a lightweight point-of-sale application for Indonesian cafes, restaurants, and retail that keeps selling without an internet connection.",
     "boilerplateLongTitle": "Short paragraph",
-    "boilerplateLong": "kasir.mu is a native point-of-sale and inventory application for Indonesian retail and hospitality. It runs on the register itself, so sales, shifts, and stock keep working when the internet does not, and it syncs across registers, branches, and the cloud once a connection returns. It runs on Windows today, including low-spec hardware, with Android coming soon.",
+    "boilerplateLong": "kasir.mu is a native point-of-sale and inventory application for Indonesian retail and hospitality. It runs on the register itself, so sales, shifts, and stock keep working when the internet does not, and it syncs across registers, branches, and the cloud once a connection returns. It runs on macOS (Apple Silicon) today, with Windows and Android coming soon.",
     "assetsTitle": "Logos and images",
     "assetsIntro": "Download the assets this site serves. For the full vector logo set and the app icon exports, ask us and we will send them.",
     "assetMark": "Brand mark (SVG)",
@@ -867,6 +891,10 @@
     "progressLabel": "Sign-up progress",
     "stepDetails": "Account details",
     "stepVerify": "Verify email",
+    "passwordStepFailed": "Your email is verified, but we couldn't set your password.",
+    "passwordStepHint": "Try again now, or continue and sign in with an email code — you can set a password later in your account.",
+    "passwordRetry": "Try again",
+    "passwordSkip": "Continue without a password",
     "regionExplainerIndonesia": "Prices in rupiah (Rp), paid via Midtrans.",
     "regionExplainerGlobal": "Prices in US dollars (USD). Online checkout via Paddle isn't available yet."
   },
@@ -925,12 +953,12 @@
       "lede": "Start selling today without paying a cent. The kasir.mu Free plan gives you a lightweight, easy POS app that keeps selling without internet — one store, one register, 3-month history.",
       "points": [
         "Rp0 forever — no credit card, no trial that suddenly ends",
-        "Lightweight: runs smoothly on phones, tablets, and old PCs",
+        "Lightweight: runs smoothly on Apple Silicon Macs today; Windows, phones and tablets are coming soon",
         "Easy: cashiers can sell in 3 steps with no training",
         "Works offline: keeps selling when the internet dies"
       ],
       "limitsTitle": "Free plan limits",
-      "limits": "One store, one register, 3-month history. Need more — multi-terminal, warehouses, scheduled reports? See Plus, Pro, and Premium.",
+      "limits": "One store, one register, 3-month history. Need more — multi-terminal or warehouses? See Plus and Pro; scheduled report emails are on Premium and Enterprise.",
       "ctaPricing": "Compare all plans",
       "ctaDownload": "Download free",
       "faq": [
@@ -940,11 +968,11 @@
         },
         {
           "q": "Does the free POS work without internet?",
-          "a": "Yes. Every kasir.mu plan, including Free, keeps selling 100% offline. Cloud sync starts on paid plans; Free data stays on the device."
+          "a": "Yes. Every kasir.mu plan, including Free, keeps selling offline; each plan has an offline grace window (7-60 days by plan) for its periodic licence check. Cloud sync starts on paid plans; Free data stays on the device."
         },
         {
           "q": "What happens after the 3-month history?",
-          "a": "Older data is archived; upgrade to a paid plan for longer history and scheduled reports."
+          "a": "Free shows the last 3 months of sales history; older sales fall outside that view. Paid plans widen the window — Plus 1 year, Pro 5 years, Premium and Enterprise unlimited."
         },
         {
           "q": "Does the free plan need an account or a card?",
@@ -957,7 +985,7 @@
       ],
       "howTitle": "Get selling in three steps",
       "how": [
-        "Download the Windows installer and run it — it installs for your own user account, so it needs no administrator rights.",
+        "Download the macOS disk image and drag kasir.mu to Applications — on first launch, approve it in System Settings → Privacy & Security with Open Anyway.",
         "Open the app and set your business name and default currency; both can be changed later in settings.",
         "Ring up a sale straight away: the free plan starts on first launch — one store, one register, and 3 months of sales history."
       ]
@@ -1011,9 +1039,9 @@
     },
     "android": {
       "title": "Android & Tablet POS App: Lightweight for Cheap Phones",
-      "description": "kasir.mu is coming to Android and tablets: a lightweight, easy POS app for cheap phones that keeps selling offline. Download the Windows version today.",
+      "description": "kasir.mu is coming to Android and tablets: a lightweight, easy POS app for cheap phones that keeps selling offline. Download the macOS version today.",
       "h1": "Android & Tablet POS, Coming Soon",
-      "lede": "Today kasir.mu runs on Windows; the native Android and tablet app is on the way. The good news: the interface is already touch-friendly — big targets, stacked portrait layouts — so your team is ready before the APK lands.",
+      "lede": "Today kasir.mu runs on macOS (Apple Silicon); Windows and the native Android and tablet app are on the way. The good news: the interface is already touch-friendly — big targets, stacked portrait layouts — so your team is ready before the APK lands.",
       "points": [
         "Lightweight: built for cheap Android phones and tablets with little RAM",
         "Easy: big buttons, 3-step flow, no special training",
@@ -1021,17 +1049,17 @@
         "Tablet-optimized: responsive layout from desktop to portrait"
       ],
       "statusTitle": "Status today",
-      "status": "Windows is available now. Android 8.0+ is coming soon — download the Windows version to try the flow, or contact us for Android release news.",
-      "ctaDownload": "Download the Windows version",
+      "status": "macOS (Apple Silicon) is available now. Android 8.0+ is coming soon — download the macOS version to try the flow, or contact us for Android release news.",
+      "ctaDownload": "Download the macOS version",
       "ctaSupport": "Ask about Android",
       "faq": [
         {
           "q": "When does the Android POS app ship?",
-          "a": "Coming soon — minimum Android 8.0 Oreo. The Windows version is available today with the same flow."
+          "a": "Coming soon — minimum Android 8.0 Oreo. The macOS (Apple Silicon) version is available today with the same flow."
         },
         {
           "q": "Does it run on cheap tablets?",
-          "a": "Yes — kasir.mu is built lightweight for cheap Android tablets and phones, and keeps selling offline."
+          "a": "That is the target — the Android app is coming soon, built lightweight for cheap tablets and phones so it keeps selling offline. Today kasir.mu runs on macOS (Apple Silicon)."
         },
         {
           "q": "Can it be used on touchscreen cashier phones?",
@@ -1039,7 +1067,7 @@
         },
         {
           "q": "Will the Android app work offline too?",
-          "a": "Yes. The same core runs on every platform, so a tablet or phone keeps selling when the connection drops and catches up when it returns."
+          "a": "Yes, when it ships. The same core will run on Android, so a tablet or phone keeps selling when the connection drops and catches up when it returns."
         },
         {
           "q": "What will the tablet need?",
@@ -1065,11 +1093,11 @@
     "kafe": {
       "label": "Coffee shops",
       "title": "Cafe POS App: Orders, Kitchen & QRIS in Flow",
-      "tagline": "KDS, peak-hour analytics, and multi-terminal for your cafe — working fully offline.",
+      "tagline": "KDS, peak-hour analytics, and multi-terminal for your cafe — working offline within your plan grace window.",
       "tierAnchor": "pro",
       "ctaPrimary": "See the Pro plan",
       "leadWithTrial": true,
-      "trialCta": "Start your 14-day Pro trial",
+      "trialCta": "Download free for macOS",
       "features": [
         {
           "title": "Kitchen display (KDS)",
@@ -1110,7 +1138,7 @@
         },
         {
           "q": "Can I try the paid features first?",
-          "a": "Yes — coming from this page to the download page hands you a trial key that unlocks 14 days of Pro."
+          "a": "Download the macOS app from this page and start free; paid plans unlock higher capacity and advanced features."
         },
         {
           "q": "How do I see which hours are busiest?",
@@ -1210,11 +1238,11 @@
       "faq": [
         {
           "q": "What happens when the internet drops?",
-          "a": "Nothing stops. Every sale, shift event and stock change is written to the device first. While offline they wait in a queue that flows to the cloud in order once the connection returns, and each item is tracked as pending, synced or failed — nothing is lost silently."
+          "a": "An outage does not stop selling. Every sale, shift event and stock change is written to the device first. While offline they wait in a queue that flows to the cloud in order once the connection returns, and each item is tracked as pending, synced or failed — nothing is lost silently."
         },
         {
           "q": "Do I need a barcode scanner or a special cash register?",
-          "a": "No. kasir.mu runs on the Windows PC or tablet you already have, and receipt printers are ordinary 58/80mm ESC/POS models. A barcode scanner and an RJ-11 cash drawer work too, if you have them."
+          "a": "No. kasir.mu runs on the Apple Silicon Mac you already have, and receipt printers are ordinary 58/80mm ESC/POS models. A barcode scanner and an RJ-11 cash drawer work too, if you have them."
         },
         {
           "q": "Can my customers pay with QRIS?",
@@ -1255,7 +1283,7 @@
         },
         {
           "title": "Multi-outlet",
-          "description": "Run multiple outlets with unlimited stores and terminals — menus, prices, and stock stay in sync across branches."
+          "description": "Run multiple outlets — up to 5 stores on Premium, unlimited on Enterprise, with unlimited terminals — menus, prices, and stock stay in sync across branches."
         }
       ],
       "benefits": [
@@ -1381,7 +1409,8 @@
     "errorUsed": "This pairing code has already been used.",
     "errorInvalid": "Invalid pairing code. Please check the code on your tablet.",
     "errorNetwork": "Could not reach the server. Please check your connection and try again.",
-    "noCode": "No pairing code found. Open this page by scanning the QR code on your tablet.",
-    "notConfigured": "Pairing service is currently unavailable."
+    "errorSessionExpired": "Your session has expired. Sign in again to pair this device.",
+    "errorRateLimit": "Too many attempts. Please wait a moment and try again.",
+    "noCode": "No pairing code found. Open this page by scanning the QR code on your tablet."
   }
 }

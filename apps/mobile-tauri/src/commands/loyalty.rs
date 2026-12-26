@@ -15,6 +15,7 @@ pub use kasirmu_bridge::loyalty::RedeemResult;
 
 /// Retrieves a loyalty account from the store resolved by the active session.
 #[tauri::command]
+#[specta::specta]
 pub async fn get_loyalty_account_scoped(
     session_token: String,
     customer_id: String,
@@ -28,6 +29,7 @@ pub async fn get_loyalty_account_scoped(
 
 /// Lists loyalty accounts from the store resolved by the active session.
 #[tauri::command]
+#[specta::specta]
 pub async fn list_loyalty_accounts_scoped(
     session_token: String,
     state: State<'_, AppState>,
@@ -40,6 +42,7 @@ pub async fn list_loyalty_accounts_scoped(
 
 /// Awards loyalty points in the store resolved by the active session.
 #[tauri::command]
+#[specta::specta]
 pub async fn earn_loyalty_points_scoped(
     session_token: String,
     customer_id: String,
@@ -61,6 +64,7 @@ pub async fn earn_loyalty_points_scoped(
 
 /// Redeems loyalty points in the store resolved by the active session.
 #[tauri::command]
+#[specta::specta]
 pub async fn redeem_loyalty_points_scoped(
     session_token: String,
     customer_id: String,
@@ -82,6 +86,7 @@ pub async fn redeem_loyalty_points_scoped(
 
 /// Lists loyalty tiers from the store resolved by the active session.
 #[tauri::command]
+#[specta::specta]
 pub async fn list_loyalty_tiers_scoped(
     session_token: String,
     state: State<'_, AppState>,
@@ -94,6 +99,7 @@ pub async fn list_loyalty_tiers_scoped(
 
 /// Updates a loyalty tier in the store resolved by the active session.
 #[tauri::command]
+#[specta::specta]
 pub async fn update_loyalty_tier_scoped(
     session_token: String,
     tier: LoyaltyTier,
@@ -107,6 +113,7 @@ pub async fn update_loyalty_tier_scoped(
 
 /// Converts loyalty points into minor currency units in the active store.
 #[tauri::command]
+#[specta::specta]
 pub async fn get_points_value_scoped(
     session_token: String,
     points: i64,
@@ -120,6 +127,7 @@ pub async fn get_points_value_scoped(
 
 /// Retrieves or creates a loyalty account in the active store.
 #[tauri::command]
+#[specta::specta]
 pub async fn get_or_create_loyalty_account_scoped(
     session_token: String,
     customer_id: String,

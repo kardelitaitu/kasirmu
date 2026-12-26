@@ -1,19 +1,29 @@
 import { expect, test, type Page, type Route } from 'playwright/test';
+import {
+  bffRequestHeaders,
+  expectBffMutations,
+  expectNoSessionTokenStorage,
+  stubSessionIdentity,
+  type BffRequestHeaders,
+} from './helpers';
 
 /**
- * Money-flow e2e: the browser-level paths where a stubbed licence API
+ * Money-flow e2e: the browser-level paths where a stubbed Worker BFF
  * and a stubbed Midtrans Snap.js meet real hydration — Snap outcome
  * landings on pricing, paused-subscription resume and terminal revoke
  * on the account page, and the signup details -> OTP -> session flow.
  *
  * Unit tests pin these components in jsdom; they cannot prove the
- * built artefact wires session storage, runtime config, deferred
+ * built artefact wires the identity probe, runtime config, deferred
  * account sections, focus management, and provider callbacks together
  * in a real browser. Everything external is stubbed or aborted, so
  * the suite grades dist/ only and never touches a live API or a real
- * payment overlay. Stub shapes copy a11y.spec.ts (runtime-config,
- * /me, devices, identities in their real forms); they are local to
- * this file on purpose while helpers.ts has no stub factory.
+ * payment overlay. The session cookie is httpOnly, so specs stub
+ * /__oz/session identity and the /__oz/auth/* + /__oz/api/* routes —
+ * mint responses carry no token, and no spec seeds sessionStorage.
+ * Account read shapes stay local to this file (mutable subscription /
+ * device state); identity and the no-token-storage assertion come
+ * from helpers.ts.
  */
 
 type SnapOutcome = 'success' | 'pending' | 'error' | 'closed';
@@ -26,10 +36,11 @@ const json = (body: unknown, status = 200) => ({
 
 /**
  * Abort anything that is not the local preview, then serve the
- * Worker's runtime-config shape pointing at a reserved-invalid API
- * host whose endpoints each test stubs explicitly. Route handlers
- * run in reverse registration order, so the catch-all registered
- * first is the fallback and later, specific stubs win.
+ * Worker's runtime-config shape (its licence host stays reserved-
+ * invalid; BFF endpoints are same-origin and stubbed explicitly)
+ * and the signed-out identity shape. Route handlers run in reverse
+ * registration order, so the catch-all registered first is the
+ * fallback and later, specific stubs win.
  */
 async function stubRuntime(page: Page): Promise<void> {
   await page.route('**/*', (route) => {
@@ -48,14 +59,22 @@ async function stubRuntime(page: Page): Promise<void> {
         "window.dispatchEvent(new Event('oz:runtime-config'));",
     }),
   );
+  await stubSessionIdentity(page, { signedIn: false });
 }
 
-/** Seed a signed-in session + Indonesia region before page scripts run. */
-async function seedSession(page: Page): Promise<void> {
+/**
+ * Signed-in identity + Indonesia region. The identity stub is
+ * registered after stubRuntime's signed-out default, so it wins;
+ * only the region is seeded in storage, as a returning visitor's
+ * would be — the session itself lives in the httpOnly cookie.
+ */
+async function stubSignedInSession(page: Page): Promise<void> {
   await page.addInitScript(() => {
-    sessionStorage.setItem('oz_session', 'e2e-stub-token');
-    sessionStorage.setItem('oz_email', 'owner@example.com');
     localStorage.setItem('oz_region', 'id');
+  });
+  await stubSessionIdentity(page, {
+    signedIn: true,
+    email: 'owner@example.com',
   });
 }
 
@@ -107,17 +126,19 @@ async function stubAccount(
     devices: initial.devices,
     resumePosts: 0,
     revokePosts: [] as string[],
+    mutationHeaders: [] as BffRequestHeaders[],
   };
-  await page.route('**/api/v1/web/me', (route) =>
+  await page.route('**/__oz/api/web/me', (route) =>
     route.fulfill(json(meBody(state.subscription))),
   );
-  await page.route('**/api/v1/web/devices', (route) =>
+  await page.route('**/__oz/api/web/devices', (route) =>
     route.fulfill(json({ devices: state.devices })),
   );
-  await page.route('**/api/v1/web/identities', (route) =>
+  await page.route('**/__oz/api/web/identities', (route) =>
     route.fulfill(json({ identities: [] })),
   );
-  await page.route('**/api/v1/web/subscription/resume', (route) => {
+  await page.route('**/__oz/api/web/subscription/resume', (route) => {
+    state.mutationHeaders.push(bffRequestHeaders(route.request().headers()));
     state.resumePosts += 1;
     state.subscription = { ...ACTIVE_SUBSCRIPTION };
     return route.fulfill(
@@ -133,7 +154,8 @@ async function stubAccount(
       }),
     );
   });
-  await page.route(/\/api\/v1\/web\/devices\/[^/]+\/revoke$/, (route) => {
+  await page.route(/\/__oz\/api\/web\/devices\/[^/]+\/revoke$/, (route) => {
+    state.mutationHeaders.push(bffRequestHeaders(route.request().headers()));
     const id = decodeURIComponent(
       new URL(route.request().url()).pathname.split('/').at(-2) ?? '',
     );
@@ -180,13 +202,20 @@ test.describe('Midtrans Snap landings', () => {
   for (const { outcome, landing, role, accountLink } of cases) {
     test(`snap ${outcome} landing on pricing`, async ({ page }) => {
       await stubRuntime(page);
-      await seedSession(page);
+      await stubSignedInSession(page);
 
-      const snapRequests: Array<Record<string, unknown>> = [];
-      await page.route('**/api/v1/midtrans/snap', (route: Route) => {
-        snapRequests.push(
-          JSON.parse(route.request().postData() ?? '{}') as Record<string, unknown>,
-        );
+      const snapRequests: Array<{
+        body: Record<string, unknown>;
+        headers: BffRequestHeaders;
+      }> = [];
+      await page.route('**/__oz/api/midtrans/snap', (route: Route) => {
+        snapRequests.push({
+          body: JSON.parse(route.request().postData() ?? '{}') as Record<
+            string,
+            unknown
+          >,
+          headers: bffRequestHeaders(route.request().headers()),
+        });
         return route.fulfill(json({ token: 'snap-stub-token' }));
       });
       // Stub Snap.js itself: pay() records the token, fires the
@@ -237,7 +266,9 @@ test.describe('Midtrans Snap landings', () => {
       // busy state after the overlay closes strands the buyer.
       await expect(cta).toBeEnabled();
       expect(snapRequests).toHaveLength(1);
-      expect(snapRequests[0]).toMatchObject({ tier_key: 'plus' });
+      expect(snapRequests[0].body).toMatchObject({ tier_key: 'plus' });
+      expectBffMutations(snapRequests.map((request) => request.headers));
+      await expectNoSessionTokenStorage(page);
       await expect
         .poll(() =>
           page.evaluate(
@@ -252,10 +283,12 @@ test.describe('Midtrans Snap landings', () => {
   test('snap pending landing is visible at 390px', async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 });
     await stubRuntime(page);
-    await seedSession(page);
-    await page.route('**/api/v1/midtrans/snap', (route) =>
-      route.fulfill(json({ token: 'snap-stub-token' })),
-    );
+    await stubSignedInSession(page);
+    const snapHeaders: BffRequestHeaders[] = [];
+    await page.route('**/__oz/api/midtrans/snap', (route) => {
+      snapHeaders.push(bffRequestHeaders(route.request().headers()));
+      return route.fulfill(json({ token: 'snap-stub-token' }));
+    });
     await page.route('**/snap/snap.js', (route) =>
       route.fulfill({
         contentType: 'text/javascript',
@@ -280,6 +313,8 @@ test.describe('Midtrans Snap landings', () => {
     await expect(status).toBeVisible();
     await expect(status).toHaveText(/Pembayaran Anda tertunda/);
     await expect(checkout.getByRole('link', { name: 'Akun' })).toBeVisible();
+    expectBffMutations(snapHeaders);
+    await expectNoSessionTokenStorage(page);
   });
 });
 
@@ -289,7 +324,7 @@ test.describe('account money actions', () => {
   }) => {
     await page.setViewportSize({ width: 390, height: 844 });
     await stubRuntime(page);
-    await seedSession(page);
+    await stubSignedInSession(page);
     const state = await stubAccount(page, {
       subscription: {
         tierKey: 'pro',
@@ -334,13 +369,15 @@ test.describe('account money actions', () => {
     await expect(page.getByText('Active', { exact: true }).first()).toBeVisible();
     await expect(page.getByRole('button', { name: 'Resume now' })).toHaveCount(0);
     expect(state.resumePosts).toBe(1);
+    expectBffMutations(state.mutationHeaders);
+    await expectNoSessionTokenStorage(page);
   });
 
   test('revoke terminal: Esc cancels with focus return, confirm revokes with announcement', async ({
     page,
   }) => {
     await stubRuntime(page);
-    await seedSession(page);
+    await stubSignedInSession(page);
     const state = await stubAccount(page, {
       subscription: { ...ACTIVE_SUBSCRIPTION },
       devices: [
@@ -401,6 +438,8 @@ test.describe('account money actions', () => {
       page.getByRole('button', { name: 'Revoke', exact: true }),
     ).toBeFocused();
     expect(state.revokePosts).toEqual(['d1']);
+    expectBffMutations(state.mutationHeaders);
+    await expectNoSessionTokenStorage(page);
   });
 });
 
@@ -413,21 +452,65 @@ test.describe('signup OTP flow', () => {
 
     const registerBodies: Array<Record<string, unknown>> = [];
     const verifyCodes: string[] = [];
-    await page.route('**/api/v1/web/register', (route) => {
+    const authHeaders: BffRequestHeaders[] = [];
+    // Stateful identity: signed out until the verify-otp mint, then
+    // signed in — the Worker sets the httpOnly cookie on the mint
+    // response, so the probe flips without page JS seeing a token.
+    // Registered after stubRuntime's signed-out default, so it wins.
+    let identity: { signedIn: boolean; email: string | null } = {
+      signedIn: false,
+      email: null,
+    };
+    await page.route('**/__oz/session', (route) =>
+      route.fulfill(json(identity)),
+    );
+    await page.route('**/__oz/auth/register', (route) => {
+      authHeaders.push(bffRequestHeaders(route.request().headers()));
       registerBodies.push(
         JSON.parse(route.request().postData() ?? '{}') as Record<string, unknown>,
       );
       return route.fulfill(json({ ok: true }));
     });
-    await page.route('**/api/v1/web/verify-otp', (route) => {
+    await page.route('**/__oz/auth/verify-otp', (route) => {
+      authHeaders.push(bffRequestHeaders(route.request().headers()));
       const body = JSON.parse(route.request().postData() ?? '{}') as {
         code?: string;
       };
       verifyCodes.push(body.code ?? '');
       if (body.code === '123456') {
-        return route.fulfill(json({ token: 'e2e-signup-token' }));
+        identity = { signedIn: true, email: 'owner@example.com' };
+        // Mint shape after the Worker strips the token and sets the
+        // cookie: the remaining licence body, no token field.
+        return route.fulfill(
+          json({
+            expires_at: '2026-12-27T00:00:00Z',
+            tenant: {
+              email: 'owner@example.com',
+              emailVerified: true,
+              status: 'active',
+            },
+            license: {
+              key: 'OZ-E2E-STUB',
+              tierKey: 'pro',
+              status: 'activated',
+              expiresAt: '2027-01-01T00:00:00Z',
+            },
+            subscription: { ...ACTIVE_SUBSCRIPTION },
+          }),
+        );
       }
       return route.fulfill(json({ error: 'invalid or expired code' }, 400));
+    });
+    // Verify success chains into set-password (the mint cookie
+    // authed it server-side) before redirecting; stub that authed
+    // BFF call or the flow parks on the password-retry step.
+    const setPasswordBodies: Array<Record<string, unknown>> = [];
+    await page.route('**/__oz/api/web/set-password', (route) => {
+      authHeaders.push(bffRequestHeaders(route.request().headers()));
+      setPasswordBodies.push(
+        JSON.parse(route.request().postData() ?? '{}') as Record<string, unknown>,
+      );
+      return route.fulfill(json({ ok: true }));
     });
     // The post-verify redirect lands on /en/account/; stub its reads
     // so the landing grades the flow, not an aborted-API error state.
@@ -487,9 +570,14 @@ test.describe('signup OTP flow', () => {
     // the account page load event, which grades preview speed, not
     // the redirect this flow owns.
     await expect(page).toHaveURL(/\/en\/account\/?$/);
-    await expect
-      .poll(() => page.evaluate(() => sessionStorage.getItem('oz_session')))
-      .toBe('e2e-signup-token');
+    await expect(page.getByText('owner@example.com').first()).toBeVisible();
+    // The mint set a cookie the page cannot read; nothing token-like
+    // may land in sessionStorage on the way through.
+    await expectNoSessionTokenStorage(page);
+    expectBffMutations(authHeaders);
+    expect(setPasswordBodies).toEqual([
+      { password: 'Str0ng!pass', password_confirm: 'Str0ng!pass' },
+    ]);
     expect(verifyCodes).toEqual(['000000', '123456']);
   });
 });

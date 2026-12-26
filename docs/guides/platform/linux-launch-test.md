@@ -216,7 +216,7 @@ cargo tauri dev
 | 2.1 | Enter staff PIN on numpad | Each digit highlights on press | ☐ |
 | 2.2 | Submit PIN (press enter or OK) | Loading spinner appears briefly | ☐ |
 | 2.3 | Successful login | Workspace picker screen appears with store cards | ☐ |
-| 2.4 | Try wrong PIN | An attempts counter (`staff-login-attempts-remaining` = "(N attempt(s) remaining)", `shared-ui/locales/staff.ftl:151`). After 3 failed attempts in 60 s the account is **locked out for a timed backoff that self-expires** (`staff-login-lockout` = "Locked out. Try again in {seconds}s", `staff.ftl:152`; cap 1 h, `crates/kasirmu-bridge/src/auth.rs:400-407`). There is no "Invalid PIN. 3 attempts remaining." string. | ☐ |
+| 2.4 | Try wrong PIN | An attempts counter (`staff-login-attempts-remaining` = "(N attempt(s) remaining)", `shared-ui/locales/staff.ftl:151`). After 3 failed attempts in 60 s the account is **locked out for a timed backoff that self-expires** (`staff-login-lockout` = "Locked out. Try again in {seconds}s", `staff.ftl:152`; cap 1 h, `crates/kasirmu-bridge/src/auth.rs:441-447`). There is no "Invalid PIN. 3 attempts remaining." string. | ☐ |
 | 2.5 | Try empty PIN | The PIN **auto-submits on the 4th digit** (`StaffLoginScreen.tsx:472`); digits 1–3 issue no request and there is no submit button and no "Please enter a PIN." string. | ☐ |
 
 **Pass criteria:** Login accepts valid PIN, rejects invalid PIN with user-friendly message, and navigates to workspace picker.
@@ -346,7 +346,7 @@ cargo tauri dev
 **The app writes a log FILE; it does not rely on stderr.** Since 2026-09-29 the desktop shell
 initialises `try_init_with_file_or_stdout` from its `setup` closure
 (`apps/desktop-tauri/src/app_setup.rs:32`) and writes a rolling file sink at the path that
-`app_log_dir` resolves (`apps/desktop-tauri/src/app_setup.rs:25`).
+`app_log_dir` resolves (`apps/desktop-tauri/src/app_setup.rs:48`).
 
 On Linux that is **`~/.local/share/mu.kasir.app/logs/`** — the XDG local data dir plus the
 bundle identifier `mu.kasir.app` (`apps/desktop-tauri/tauri.conf.json:5`). The same directory

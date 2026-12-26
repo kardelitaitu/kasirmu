@@ -30,10 +30,16 @@ fn test_sanitize_log_text_redacts_tokens_and_passwords() {
 
 #[test]
 fn test_validate_output_path_rejects_traversal() {
-    assert!(validate_output_path("../escape.zip").is_err());
-    assert!(validate_output_path("backups/../../escape.zip").is_err());
-    assert!(validate_output_path("normal_export.zip").is_ok());
-    assert!(validate_output_path("/var/log/diagnostics.zip").is_ok());
+    // BR-S1: diagnostics shares the export output policy — traversal,
+    // existing files and protected database paths are refused.
+    let validate = |path: &str| crate::data::helpers::validate_new_output_path(path, &[]);
+    assert!(validate("../escape.zip").is_err());
+    assert!(validate("backups/../../escape.zip").is_err());
+    let scratch = kasirmu_test_support::ScratchDir::new("kasirmu-bridge-diag-path");
+    let fresh = scratch.path().join("diagnostics.zip");
+    assert!(validate(&fresh.to_string_lossy()).is_ok());
+    std::fs::write(&fresh, b"taken").unwrap();
+    assert!(validate(&fresh.to_string_lossy()).is_err());
 }
 
 #[test]
@@ -430,4 +436,545 @@ async fn export_diagnostics_fails_when_the_audit_read_fails() {
         text.contains("audit_log"),
         "the error must name the failed table, got: {text}"
     );
+}
+
+// ── Slice 13b: sanitize edges, export contents, crash paths ─────────
+//
+// Above: the gate matrix, fail-open reads, and one happy sanitize.
+// Below: the sanitizer's edge cases, what the archive actually
+// contains (system/sync/audit JSON, newest-three logs, crash-log
+// dedup), the output-path refusals through the export door itself,
+// and crash-report append/fallback paths. No panic hook is installed:
+// `install_panic_hook` is process-global and deliberately untouched.
+
+#[test]
+fn sanitize_log_text_edge_cases() {
+    // Empty and newline handling: lines are re-terminated, CRLF folds.
+    assert_eq!(sanitize_log_text(""), "");
+    assert_eq!(sanitize_log_text("plain"), "plain\n");
+    assert_eq!(sanitize_log_text("a\r\nb\r\n"), "a\nb\n");
+    assert_eq!(sanitize_log_text("a\n\nb\n"), "a\n\nb\n");
+
+    // Bearer: case-insensitive key, quote-terminated token, token at
+    // end of line, and a bare word with nothing after it.
+    assert_eq!(
+        sanitize_log_text("BEARER abc123 rest"),
+        "BEARER [REDACTED] rest\n"
+    );
+    assert_eq!(
+        sanitize_log_text("auth=\"Bearer abc123\" next"),
+        "auth=\"Bearer [REDACTED]\" next\n"
+    );
+    assert_eq!(
+        sanitize_log_text("auth='Bearer abc123' next"),
+        "auth='Bearer [REDACTED]' next\n"
+    );
+    assert_eq!(sanitize_log_text("Bearer abc123"), "Bearer [REDACTED]\n");
+    assert_eq!(sanitize_log_text("Bearer "), "Bearer [REDACTED]\n");
+    assert_eq!(sanitize_log_text("Bearer"), "Bearer\n");
+    // Non-ASCII text before the secret keeps offsets intact.
+    assert_eq!(
+        sanitize_log_text("café Bearer abc123 ok"),
+        "café Bearer [REDACTED] ok\n"
+    );
+
+    // JSON keys: camelCase session token, tight and loose spacing,
+    // upper-case key, empty value, value containing spaces.
+    assert_eq!(
+        sanitize_log_text(r#"{"sessionToken":"abc"}"#),
+        "{\"sessionToken\":\"[REDACTED]\"}\n"
+    );
+    assert_eq!(
+        sanitize_log_text(r#"{"pin":    "1234"}"#),
+        "{\"pin\":    \"[REDACTED]\"}\n"
+    );
+    assert_eq!(
+        sanitize_log_text(r#"{"PIN": "1234"}"#),
+        "{\"PIN\": \"[REDACTED]\"}\n"
+    );
+    assert_eq!(
+        sanitize_log_text(r#"{"password": ""}"#),
+        "{\"password\": \"[REDACTED]\"}\n"
+    );
+    assert_eq!(
+        sanitize_log_text(r#"{"password": "two words", "user": "u1"}"#),
+        "{\"password\": \"[REDACTED]\", \"user\": \"u1\"}\n"
+    );
+    // Lookalike keys are not secrets and pass through untouched.
+    assert_eq!(
+        sanitize_log_text(r#"{"pin_code": "1234", "password_hint": "pet"}"#),
+        "{\"pin_code\": \"1234\", \"password_hint\": \"pet\"}\n"
+    );
+    // Every line is sanitized, not just the first.
+    let multi = sanitize_log_text("Bearer aaa\nBearer bbb\n{\"pin\": \"1111\"}");
+    assert!(!multi.contains("aaa") && !multi.contains("bbb") && !multi.contains("1111"));
+    assert_eq!(multi.matches("[REDACTED]").count(), 3);
+}
+
+#[test]
+fn sanitize_log_text_redacts_every_secret_on_a_line() {
+    // Every occurrence on the line, not just the first of each kind:
+    // a retry log line can carry the old and the new credential.
+    assert_eq!(
+        sanitize_log_text("Bearer first-secret Bearer second-secret BEARER third-secret"),
+        "Bearer [REDACTED] Bearer [REDACTED] BEARER [REDACTED]\n"
+    );
+    assert_eq!(
+        sanitize_log_text(r#"auth="Bearer first-secret" auth="Bearer second-secret""#),
+        "auth=\"Bearer [REDACTED]\" auth=\"Bearer [REDACTED]\"\n"
+    );
+    assert_eq!(
+        sanitize_log_text(
+            r#"{"pin": "1111", "pin": "2222", "password": "pw-one", "password": "pw-two", "session_token": "tok-one", "sessionToken": "tok-two", "session_token": "tok-three"}"#
+        ),
+        "{\"pin\": \"[REDACTED]\", \"pin\": \"[REDACTED]\", \"password\": \"[REDACTED]\", \"password\": \"[REDACTED]\", \"session_token\": \"[REDACTED]\", \"sessionToken\": \"[REDACTED]\", \"session_token\": \"[REDACTED]\"}\n"
+    );
+}
+
+#[test]
+fn sanitize_log_text_offsets_survive_length_changing_lowercase() {
+    // Offsets must be measured on the original line. Lowercasing is not
+    // length-preserving: 'İ' (2 bytes) lowercases to 'i' plus a combining
+    // dot above (3 bytes), and 'K' (3 bytes) lowercases to 'k' (1 byte).
+    // Reusing an offset from a lowercased copy shifts the redaction window
+    // off the secret (leaking it, in whole or in part) or into the middle
+    // of a character (panicking on the slice).
+    assert_eq!(
+        sanitize_log_text("İ Bearer expanding-secret ok"),
+        "İ Bearer [REDACTED] ok\n"
+    );
+    assert_eq!(
+        sanitize_log_text("K Bearer shrinking-secret ok"),
+        "K Bearer [REDACTED] ok\n"
+    );
+    assert_eq!(
+        sanitize_log_text("K{\"pin\": \"1234\", \"password\": \"hunter2\"}"),
+        "K{\"pin\": \"[REDACTED]\", \"password\": \"[REDACTED]\"}\n"
+    );
+    assert_eq!(
+        sanitize_log_text("İ Bearer first-secret K Bearer second-secret"),
+        "İ Bearer [REDACTED] K Bearer [REDACTED]\n"
+    );
+}
+
+async fn export_to(
+    bridge: &TestBridge,
+    token: &str,
+    out: &std::path::Path,
+    db_path: &std::path::Path,
+    log_dir: Option<&std::path::Path>,
+) -> Result<DiagnosticExportResult, BridgeError> {
+    let ctx = bridge.ctx();
+    export_diagnostics(
+        &ctx,
+        token,
+        out.to_str().unwrap(),
+        db_path,
+        log_dir,
+        "kasirmu-app",
+        "0.0.43",
+        "1.80",
+        "x86_64",
+    )
+    .await
+}
+
+fn read_zip(path: &std::path::Path) -> Vec<(String, String)> {
+    use std::io::Read as _;
+    let file = std::fs::File::open(path).unwrap();
+    let mut archive = zip::ZipArchive::new(file).unwrap();
+    let mut entries = Vec::new();
+    for i in 0..archive.len() {
+        let mut entry = archive.by_index(i).unwrap();
+        let name = entry.name().to_string();
+        let mut body = String::default();
+        entry.read_to_string(&mut body).unwrap();
+        entries.push((name, body));
+    }
+    entries
+}
+
+fn zip_json(entries: &[(String, String)], name: &str) -> serde_json::Value {
+    let body = entries
+        .iter()
+        .find(|(n, _)| n == name)
+        .unwrap_or_else(|| panic!("archive must contain {name}; has {entries:?}"))
+        .1
+        .clone();
+    serde_json::from_str(&body).unwrap()
+}
+
+/// Path validation precedes session resolution: an existing output is
+/// refused (and left byte-identical) even for a dead token, and a
+/// traversal path never reaches the gate either.
+#[tokio::test]
+async fn export_refuses_existing_and_traversal_outputs_before_the_gate() {
+    let bridge = diagnostics_state();
+    let scratch = kasirmu_test_support::ScratchDir::new("kasirmu-bridge-diag-exists");
+    let out = scratch.path().join("diagnostics.zip");
+    std::fs::write(&out, b"previous archive").unwrap();
+
+    let result = export_to(&bridge, "no-such-token", &out, scratch.path(), None).await;
+    match result {
+        Err(BridgeError::Invalid(msg)) => {
+            assert!(msg.contains("already exists"), "got: {msg}")
+        }
+        other => panic!("existing output must be refused as Invalid, got {other:?}"),
+    }
+    assert_eq!(std::fs::read(&out).unwrap(), b"previous archive");
+
+    let token = mint(&bridge, "user-owner", "role-owner");
+    let traversal = scratch.path().join("../escape.zip");
+    let result = export_to(&bridge, &token, &traversal, scratch.path(), None).await;
+    // Traversal is the one refusal this door reports as Internal
+    // (validate_contained_path), unlike the Invalid already-exists /
+    // protected-path refusals above; pin the actual variant.
+    match result {
+        Err(BridgeError::Internal(msg)) => {
+            assert!(msg.contains("path traversal rejected"), "got: {msg}")
+        }
+        other => panic!("traversal output must be refused, got {other:?}"),
+    }
+}
+
+/// The database file and its sidecars are protected outputs even when
+/// they do not exist yet (so the refusal is the protection, not the
+/// already-exists rule).
+#[tokio::test]
+async fn export_refuses_protected_database_paths() {
+    let bridge = diagnostics_state();
+    let token = mint(&bridge, "user-owner", "role-owner");
+    let scratch = kasirmu_test_support::ScratchDir::new("kasirmu-bridge-diag-protected");
+    let db_path = scratch.path().join("kasirmu.db");
+    for out in [
+        db_path.clone(),
+        scratch.path().join("kasirmu.db-wal"),
+        scratch.path().join("kasirmu.db-journal"),
+        scratch.path().join("kasirmu.backup.db"),
+    ] {
+        let result = export_to(&bridge, &token, &out, &db_path, None).await;
+        match result {
+            Err(BridgeError::Invalid(msg)) => {
+                assert!(msg.contains("protected database file"), "got: {msg}")
+            }
+            other => panic!("{out:?} must be refused as protected, got {other:?}"),
+        }
+        assert!(!out.exists(), "refused export must not create {out:?}");
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn export_refuses_a_symlink_output() {
+    let bridge = diagnostics_state();
+    let token = mint(&bridge, "user-owner", "role-owner");
+    let scratch = kasirmu_test_support::ScratchDir::new("kasirmu-bridge-diag-symlink");
+    let out = scratch.path().join("diagnostics.zip");
+    std::os::unix::fs::symlink(scratch.path().join("elsewhere.zip"), &out).unwrap();
+    let result = export_to(&bridge, &token, &out, scratch.path(), None).await;
+    assert!(
+        matches!(result, Err(BridgeError::Invalid(_))),
+        "symlink output must be refused, got {result:?}"
+    );
+    assert!(!scratch.path().join("elsewhere.zip").exists());
+}
+
+/// A successful export creates missing parent directories, reports
+/// its size/path honestly, and packs exactly the three JSON reports
+/// when there is no log directory.
+#[tokio::test]
+async fn export_creates_parents_and_packs_the_three_reports() {
+    let bridge = diagnostics_state();
+    let token = mint(&bridge, "user-owner", "role-owner");
+    let scratch = kasirmu_test_support::ScratchDir::new("kasirmu-bridge-diag-pack");
+    let out = scratch.path().join("nested/deeper/diagnostics.zip");
+
+    let result = export_to(&bridge, &token, &out, scratch.path(), None)
+        .await
+        .unwrap();
+    assert_eq!(result.path, out.to_str().unwrap());
+    assert_eq!(
+        result.files_included,
+        vec![
+            "system_info.json",
+            "sync_diagnostics.json",
+            "audit_summary.json"
+        ]
+    );
+    assert_eq!(result.size_bytes, std::fs::metadata(&out).unwrap().len());
+    assert!(result.size_bytes > 0);
+
+    let entries = read_zip(&out);
+    let names: Vec<&str> = entries.iter().map(|(n, _)| n.as_str()).collect();
+    assert_eq!(
+        names,
+        vec![
+            "system_info.json",
+            "sync_diagnostics.json",
+            "audit_summary.json"
+        ]
+    );
+    let sys = zip_json(&entries, "system_info.json");
+    assert_eq!(sys["appName"], "kasirmu-app");
+    assert_eq!(sys["appVersion"], "0.0.43");
+    assert_eq!(sys["rustVersion"], "1.80");
+    assert_eq!(sys["target"], "x86_64");
+    assert!(sys["exportedAt"].as_str().is_some_and(|s| !s.is_empty()));
+    assert!(sys.get("terminalId").is_some());
+    assert!(sys["storageAvailableBytes"].is_u64());
+    assert!(sys["storageTotalBytes"].is_u64());
+    assert!(sys["isLowSpace"].is_boolean());
+
+    // Empty queue / audit tables report honest zeroes.
+    let sync = zip_json(&entries, "sync_diagnostics.json");
+    assert_eq!(sync["pendingCount"], 0);
+    assert_eq!(sync["syncedCount"], 0);
+    assert_eq!(sync["failedCount"], 0);
+    assert_eq!(sync["recentFailures"].as_array().unwrap().len(), 0);
+    let audit = zip_json(&entries, "audit_summary.json");
+    assert_eq!(audit["totalEvents"], 0);
+    assert!(audit["lastEventAt"].is_null());
+}
+
+/// Seeded queue/audit rows land in the archive with exact counts;
+/// unknown queue statuses count nowhere, and recent failures are
+/// newest-first with their retry counts.
+#[tokio::test]
+async fn export_reports_seeded_sync_and_audit_rows() {
+    let bridge = diagnostics_state();
+    let token = mint(&bridge, "user-owner", "role-owner");
+    {
+        let ctx = bridge.ctx();
+        let db = ctx.lock_global().await;
+        db.execute_batch(
+            "INSERT INTO offline_queue (id, action, payload, status, retry_count, created_at) VALUES
+                ('q1', 'complete_sale', '{}', 'pending', 0, '2026-01-01T00:00:00Z'),
+                ('q2', 'complete_sale', '{}', 'pending', 1, '2026-01-02T00:00:00Z'),
+                ('q3', 'void_sale',     '{}', 'synced',  0, '2026-01-03T00:00:00Z'),
+                ('q4', 'complete_sale', '{}', 'failed',  3, '2026-01-04T00:00:00Z'),
+                ('q5', 'refund_sale',   '{}', 'failed',  7, '2026-01-05T00:00:00Z'),
+                ('q6', 'complete_sale', '{}', 'archived', 0, '2026-01-06T00:00:00Z');
+             INSERT INTO audit_log (id, user_id, action, created_at) VALUES
+                ('a1', 'user-owner', 'login', '2026-01-01T00:00:00Z'),
+                ('a2', 'user-owner', 'export', '2026-01-07T00:00:00Z');",
+        )
+        .unwrap();
+    }
+    let scratch = kasirmu_test_support::ScratchDir::new("kasirmu-bridge-diag-seeded");
+    let out = scratch.path().join("diagnostics.zip");
+    export_to(&bridge, &token, &out, scratch.path(), None)
+        .await
+        .unwrap();
+
+    let entries = read_zip(&out);
+    let sync = zip_json(&entries, "sync_diagnostics.json");
+    assert_eq!(sync["pendingCount"], 2);
+    assert_eq!(sync["syncedCount"], 1);
+    assert_eq!(sync["failedCount"], 2);
+    let failures = sync["recentFailures"].as_array().unwrap();
+    assert_eq!(failures.len(), 2);
+    assert_eq!(failures[0]["id"], "q5", "newest failure first");
+    assert_eq!(failures[0]["action"], "refund_sale");
+    assert_eq!(failures[0]["retryCount"], 7);
+    assert_eq!(failures[0]["createdAt"], "2026-01-05T00:00:00Z");
+    assert_eq!(failures[1]["id"], "q4");
+
+    let audit = zip_json(&entries, "audit_summary.json");
+    assert_eq!(audit["totalEvents"], 2);
+    assert_eq!(audit["lastEventAt"], "2026-01-07T00:00:00Z");
+}
+
+fn write_log(dir: &std::path::Path, name: &str, body: &str, age_secs: u64) {
+    let path = dir.join(name);
+    std::fs::write(&path, body).unwrap();
+    let when = std::time::SystemTime::now() - std::time::Duration::from_secs(age_secs);
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(when)
+        .unwrap();
+}
+
+/// Only the three newest `.log` files are packed, sanitized; an older
+/// crash log is still appended after them, and non-log entries and
+/// log-named directories are ignored.
+#[tokio::test]
+async fn export_packs_newest_three_logs_plus_older_crash_log() {
+    let bridge = diagnostics_state();
+    let token = mint(&bridge, "user-owner", "role-owner");
+    let scratch = kasirmu_test_support::ScratchDir::new("kasirmu-bridge-diag-logs");
+    let logs = scratch.path().join("logs");
+    std::fs::create_dir_all(logs.join("nested.log")).unwrap();
+    write_log(&logs, "app-1.log", "newest Bearer topsecret1", 10);
+    write_log(&logs, "app-2.log", "second", 20);
+    write_log(&logs, "app-3.log", "third", 30);
+    write_log(&logs, "app-4.log", "oldest app log", 40);
+    write_log(
+        &logs,
+        "crash_telemetry.log",
+        "crash {\"pin\": \"4321\"}",
+        50,
+    );
+    write_log(&logs, "notes.txt", "not a log", 5);
+
+    let out = scratch.path().join("diagnostics.zip");
+    let result = export_to(&bridge, &token, &out, scratch.path(), Some(&logs))
+        .await
+        .unwrap();
+    assert_eq!(
+        result.files_included,
+        vec![
+            "system_info.json",
+            "sync_diagnostics.json",
+            "audit_summary.json",
+            "logs/app-1.log",
+            "logs/app-2.log",
+            "logs/app-3.log",
+            "logs/crash_telemetry.log",
+        ]
+    );
+
+    let entries = read_zip(&out);
+    let newest = &entries
+        .iter()
+        .find(|(n, _)| n == "logs/app-1.log")
+        .unwrap()
+        .1;
+    assert!(
+        !newest.contains("topsecret1"),
+        "log secret leaked: {newest}"
+    );
+    assert!(newest.contains("Bearer [REDACTED]"));
+    let crash = &entries
+        .iter()
+        .find(|(n, _)| n == "logs/crash_telemetry.log")
+        .unwrap()
+        .1;
+    assert!(!crash.contains("4321"), "crash pin leaked: {crash}");
+}
+
+/// A crash log already among the three newest is packed once, not
+/// duplicated by the always-include step.
+#[tokio::test]
+async fn export_does_not_duplicate_a_recent_crash_log() {
+    let bridge = diagnostics_state();
+    let token = mint(&bridge, "user-owner", "role-owner");
+    let scratch = kasirmu_test_support::ScratchDir::new("kasirmu-bridge-diag-crashdup");
+    let logs = scratch.path().join("logs");
+    std::fs::create_dir_all(&logs).unwrap();
+    write_log(&logs, "crash_telemetry.log", "crash", 10);
+    write_log(&logs, "app-1.log", "one", 20);
+    write_log(&logs, "app-2.log", "two", 30);
+    write_log(&logs, "app-3.log", "three", 40);
+
+    let out = scratch.path().join("diagnostics.zip");
+    let result = export_to(&bridge, &token, &out, scratch.path(), Some(&logs))
+        .await
+        .unwrap();
+    assert_eq!(
+        result
+            .files_included
+            .iter()
+            .filter(|n| n.as_str() == "logs/crash_telemetry.log")
+            .count(),
+        1
+    );
+    assert_eq!(result.files_included.len(), 6, "3 reports + 3 logs");
+    // ZipArchive would also reject a duplicate entry name on write;
+    // reading it back proves the archive is well-formed.
+    assert_eq!(read_zip(&out).len(), 6);
+}
+
+/// A log directory that is missing or is a plain file degrades to
+/// "no logs", never to a failed export.
+#[tokio::test]
+async fn export_tolerates_missing_or_file_log_dir() {
+    let bridge = diagnostics_state();
+    let token = mint(&bridge, "user-owner", "role-owner");
+    let scratch = kasirmu_test_support::ScratchDir::new("kasirmu-bridge-diag-nologs");
+
+    let missing = scratch.path().join("no-such-dir");
+    let out = scratch.path().join("a.zip");
+    let result = export_to(&bridge, &token, &out, scratch.path(), Some(&missing))
+        .await
+        .unwrap();
+    assert_eq!(result.files_included.len(), 3);
+
+    let file_dir = scratch.path().join("a-file");
+    std::fs::write(&file_dir, b"not a directory").unwrap();
+    let out = scratch.path().join("b.zip");
+    let result = export_to(&bridge, &token, &out, scratch.path(), Some(&file_dir))
+        .await
+        .unwrap();
+    assert_eq!(result.files_included.len(), 3);
+}
+
+/// Crash entries append (never truncate), create nested log dirs,
+/// sanitize every line of multiline fields, and preserve absent
+/// optional fields as null.
+#[test]
+fn crash_report_appends_and_creates_nested_dirs() {
+    let scratch = kasirmu_test_support::ScratchDir::new("kasirmu-bridge-crash-append");
+    let dir = scratch.path().join("deep/logs");
+    let mut report = report_with_secrets();
+    report.message = "line one Bearer aaa\nline two Bearer bbb".into();
+    report.stack = None;
+    report.component_stack = None;
+    report.location = None;
+    report.app_version = None;
+    report.shell = None;
+
+    write_crash_report_entry(Some(&dir), &report).unwrap();
+    write_crash_report_entry(Some(&dir), &report).unwrap();
+
+    let content = std::fs::read_to_string(dir.join("crash_telemetry.log")).unwrap();
+    let lines: Vec<&str> = content.lines().collect();
+    assert_eq!(lines.len(), 2, "second report must append: {content}");
+    assert!(!content.contains("aaa") && !content.contains("bbb"));
+    let decoded: CrashReport = serde_json::from_str(lines[0]).unwrap();
+    assert_eq!(
+        decoded.message,
+        "line one Bearer [REDACTED]\nline two Bearer [REDACTED]"
+    );
+    assert!(decoded.stack.is_none() && decoded.location.is_none());
+    assert!(lines[0].contains("\"stack\":null"));
+}
+
+/// A log dir path occupied by a file cannot be created or opened;
+/// the crash door still returns Ok (telemetry must not crash the
+/// crash reporter).
+#[test]
+fn crash_report_tolerates_unwritable_log_dir() {
+    let scratch = kasirmu_test_support::ScratchDir::new("kasirmu-bridge-crash-blocked");
+    let file_dir = scratch.path().join("blocked");
+    std::fs::write(&file_dir, b"occupied").unwrap();
+    let result = write_crash_report_entry(Some(&file_dir), &report_with_secrets());
+    assert!(result.is_ok(), "got {result:?}");
+    assert_eq!(std::fs::read(&file_dir).unwrap(), b"occupied");
+}
+
+/// Wire shapes: optional crash fields default when absent, and the
+/// export result serializes camelCase.
+#[test]
+fn crash_report_and_export_result_wire_shapes() {
+    let minimal: CrashReport =
+        serde_json::from_str(r#"{"timestamp":"t","kind":"panic","message":"m"}"#).unwrap();
+    assert!(minimal.stack.is_none());
+    assert!(minimal.component_stack.is_none());
+    assert!(minimal.location.is_none());
+    assert!(minimal.app_version.is_none());
+    assert!(minimal.shell.is_none());
+
+    let result = DiagnosticExportResult {
+        path: "/fixtures/d.zip".into(),
+        size_bytes: 42,
+        files_included: vec!["system_info.json".into()],
+    };
+    let json = serde_json::to_value(&result).unwrap();
+    assert_eq!(json["path"], "/fixtures/d.zip");
+    assert_eq!(json["sizeBytes"], 42);
+    assert_eq!(json["filesIncluded"][0], "system_info.json");
+    let back: DiagnosticExportResult = serde_json::from_value(json).unwrap();
+    assert_eq!(back.size_bytes, 42);
 }

@@ -1,0 +1,28 @@
+# CODEOWNERS -- review routing for the paths where a silent change spends
+# credentials, signs artifacts, or weakens a security gate.
+#
+# Added 2026-12-26 (Wave 2). There was no CODEOWNERS and the branch
+# ruleset requires 0 approvals, so workflow/signing/licence changes could
+# merge with no owner review requested at all. This file only REQUESTS
+# review; making it blocking is a ruleset change (require code-owner
+# review) for the repository owner to flip in GitHub settings.
+# Owner handle verified from the origin remote (github.com/kardelitaitu).
+
+# CI/CD definitions: triggers, gates, deploy and signing jobs.
+.github/ @kardelitaitu
+
+# Release/signing toolchain and updater key handling.
+scripts/release/ @kardelitaitu
+scripts/security/ @kardelitaitu
+
+# Licence server: auth, payments, entitlement signing.
+apps/license-server/ @kardelitaitu
+
+# Security policy, audit records, and scanner exception lists. An edit
+# here can allowlist a vulnerability or a secret -- always owner-reviewed.
+SECURITY.md @kardelitaitu
+docs/records/audits/security/ @kardelitaitu
+.gitleaks.toml @kardelitaitu
+.trivyignore @kardelitaitu
+deny.toml @kardelitaitu
+.cargo/audit.toml @kardelitaitu

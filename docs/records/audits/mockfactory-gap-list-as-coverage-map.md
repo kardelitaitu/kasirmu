@@ -85,4 +85,9 @@ kill-test left no residue.
 - **`usePosCartActions.ensureCart`** — its inner catch has a deliberate, documented fallback
   (:102-119); the outer catch reports. Both correct.
 
-> last audited 11-10-26 by docs-auditor
+
+## Re-audit 2026-12-26
+
+KNOWN_GAPS map present mockFactorySurface.test.ts:294-501; count is parameterized — do not restate without running. Dated body/pins above stay as written.
+
+> last audited 26-12-26 by docs-auditor

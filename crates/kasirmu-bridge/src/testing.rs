@@ -123,7 +123,7 @@ pub fn temp_conn() -> Connection {
 /// `verify_license_signature` (`crates/kasirmu-license/src/crl.rs:170`)
 /// takes only `(payload, signature_base64)`: no key parameter, and it reads the
 /// key from the build-time `include_str!` of `crates/kasirmu-license/oz-license.key.pub`
-/// (`:53`) through `load_public_key()` (`crates/kasirmu-license/src/crl.rs:237`) and the
+/// (`:53`) through `load_public_key()` (`crates/kasirmu-license/src/crl.rs:274`) and the
 /// RSA verify at `crates/kasirmu-license/src/crl.rs:170`. That is the PUBLIC half of a keypair whose PRIVATE half is not
 /// in this checkout — `*.key` is git-ignored (`.gitignore:69`) and
 /// `crates/kasirmu-core/oz-license.key` is absent from disk — so nothing a test
@@ -131,7 +131,7 @@ pub fn temp_conn() -> Connection {
 /// accepts. Nor is there a seam to inject one: no parameter, no trait, no
 /// thread-local, no injected verifier, and all FOUR call sites reach it
 /// directly: `crates/kasirmu-core/src/subscription.rs:294` (`TenantSubscription::verify_signature`),
-/// `license.rs:676` (the stored settings pair), and
+/// `license.rs:732` (the stored settings pair), and
 /// `crates/kasirmu-license/src/lib.rs:485` and `:530` — the two server-response
 /// verifications on activate and refresh. Four, not two: a lane that greps four
 /// callers against a block that names two concludes this proof is STALE and
@@ -219,7 +219,7 @@ pub fn temp_conn() -> Connection {
 /// 2. `TenantSubscription::load` returning `Err` — a missing or mis-shaped table
 ///    is indistinguishable from an empty one here (`subscription.rs:438-473`);
 /// 3. `load_public_key()` failing before the signature is ever looked at
-///    (`crates/kasirmu-license/src/crl.rs:237` → the RSA verify at `:170`);
+///    (`crates/kasirmu-license/src/crl.rs:274` → the RSA verify at `:170`);
 /// 4. the base64 decode rejecting the 14 sentinel bytes — the ONE cause this
 ///    fixture vocabulary is actually about (`:398-404`);
 /// 5. a genuine RSA mismatch against the embedded key (`:406-418`).
@@ -286,7 +286,7 @@ pub fn seeded_row_loads() -> bool {
 ///
 /// # There is a twin, and this copy is the authority
 ///
-/// `apps/mobile-tauri/src/commands/testing.rs` restates this predicate and the
+/// `apps/mobile-tauri/src/commands/testing_tests.rs` restates this predicate and the
 /// refusal guards built on it. It cannot import them: this module is a private
 /// `mod testing;` and the tablet has no test-support crate to share, while
 /// promoting them into `kasirmu-core` would add a `test-utils` feature and
@@ -356,7 +356,7 @@ pub const FAIL_CLOSED_GATES_LOCKED: bool = false;
 /// `free`-stamped row.
 ///
 /// A command that propagates the seeded subscription row (`sub.verify_signature()?` -
-/// `staff.rs:656`, `auth.rs:617`, `terminals.rs:432`, `workspaces.rs:232`,
+/// `staff.rs:1198`, `auth.rs:1018`, `terminals.rs:482`, `workspaces.rs:415`,
 /// `inventory` create-location and the profile-scoped location commands) returns an
 /// ERROR when the row it reads does not verify. Since 19-09-26 that is NOT the release
 /// profile: `verify_signature` honours the bootstrap sentinel whenever `tier_key()` is
@@ -369,7 +369,7 @@ pub const FAIL_CLOSED_GATES_LOCKED: bool = false;
 /// When it does run, the command has no result to project: no DTO, no id, no written
 /// row - which is why `FAIL_CLOSED_*` never appears as anything but an
 /// `assert_eq!` right-hand side, and why no row-counting fixture may use this helper
-/// at all (release writes skip only `loaded: true`, `audit_security.rs:389`).
+/// at all (release writes skip only `loaded: true`, `crates/kasirmu-core/src/db/audit_security.rs:82-84`).
 ///
 /// Existence is pinned FIRST: `seeded_row_loads() == false` collapses five distinct
 /// causes (`:196-209` above - no default row, a load `Err`, a public-key failure, the
@@ -413,7 +413,7 @@ pub async fn assert_refused_by_the_seeded_row<T>(
         seeded_row_verdict_for_tier(stamped_tier),
         "the row this fixture drives must be the row the fork predicate is about"
     );
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     let err = match settled {
         Err(err) => err,
         Ok(_) => panic!(
@@ -447,7 +447,7 @@ pub struct TestBridge {
     /// Per-store SQLite file manager (unique temp dir per instance).
     db_manager: StoreDatabaseManager,
     /// Token -> SessionContext map (shared Arc; tests mutate it directly).
-    sessions: Arc<RwLock<HashMap<String, SessionContext>>>,
+    sessions: Arc<RwLock<HashMap<String, SessionContext>>>, // skipcq -- RwLock<HashMap> deliberate: test twin of the production session store type; must match BridgeCtx exactly so prune/LRU whole-map semantics are exercised as shipped
     /// Session TTL seconds.
     session_ttl_seconds: i64,
     /// Cache layer for `Store::with_cache` (no-op unless Redis is reachable).
@@ -672,6 +672,7 @@ impl TestBridge {
     }
 
     pub fn sessions(&self) -> Arc<RwLock<HashMap<String, SessionContext>>> {
+        // skipcq -- RwLock<HashMap> deliberate: accessor for the test twin of the production session store type; must match BridgeCtx exactly
         Arc::clone(&self.sessions)
     }
 
@@ -798,6 +799,9 @@ impl TestBridge {
             emitter: self.emitter.clone(),
             scanner_cancel: &self.scanner_cancel,
             topology_apply_lock: &self.topology_apply_lock,
+            debug_upgrade: true,
+            settings_enqueue: crate::ctx::SettingsEnqueueTarget::GlobalQueue,
+            sync_conflict_credentials: crate::ctx::SyncConflictCredentials::GlobalDb,
         }
     }
 }

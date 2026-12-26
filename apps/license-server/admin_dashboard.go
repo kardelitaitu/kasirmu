@@ -39,6 +39,48 @@ import (
 // scripts/release/bump-version.mjs updates this line as part of a bump.
 const adminDashboardVersion = "0.0.43"
 
+const (
+	// adminAuthFailureMax / adminAuthFailureWindow bound admin credential
+	// guessing per IP: only failures consume the budget, so legitimate
+	// dashboard/API traffic is never throttled, but an IP that has failed
+	// this many times is refused (429) before any credential is checked.
+	adminAuthFailureMax    = 10
+	adminAuthFailureWindow = 15 * time.Minute
+	// adminKeyMinLength is the production floor for OZ_ADMIN_KEY.
+	adminKeyMinLength = 32
+	// adminKeyMinDistinct rejects long-but-trivial keys ("aaaa…", "abab…")
+	// while still accepting generated hex/base64 secrets.
+	adminKeyMinDistinct = 12
+)
+
+var adminAuthFailureLimiter = &windowLimiter{
+	entries: make(map[string]*windowEntry),
+	limit:   adminAuthFailureMax,
+	window:  adminAuthFailureWindow,
+}
+
+// verifyAdminKeyConfig is the boot-time admin-key gate: in production the
+// key must exist and be strong, because it is a full admin credential
+// with no session or MFA behind it. Outside production boot stays
+// forgiving and the admin surface simply 401s without a key.
+func verifyAdminKeyConfig() error {
+	if !productionMode() {
+		return nil
+	}
+	key := strings.TrimSpace(os.Getenv("OZ_ADMIN_KEY"))
+	if len(key) < adminKeyMinLength {
+		return fmt.Errorf("OZ_ADMIN_KEY must be at least %d characters in production (got %d); generate a random secret, e.g. openssl rand -hex 32", adminKeyMinLength, len(key))
+	}
+	distinct := make(map[rune]bool)
+	for _, r := range key {
+		distinct[r] = true
+	}
+	if len(distinct) < adminKeyMinDistinct {
+		return fmt.Errorf("OZ_ADMIN_KEY has too little variety (%d distinct characters, need at least %d); generate a random secret, e.g. openssl rand -hex 32", len(distinct), adminKeyMinDistinct)
+	}
+	return nil
+}
+
 // adminKeyOK validates the Authorization: Bearer <admin_key> header.
 // Reads the key from OZ_ADMIN_KEY env; a missing env or wrong key is 401.
 // LSE-8: the comparison is constant-time — every other secret comparison
@@ -62,27 +104,33 @@ func adminKeyOK(e *core.RequestEvent) bool {
 // tenant (OZ_ADMIN_EMAIL). The admin dashboard uses the browser session;
 // scripts and the cloud server use the admin key.
 func adminAuth(app core.App, e *core.RequestEvent) bool {
+	ip := e.RealIP()
+	if adminAuthFailureLimiter.exhausted(ip) {
+		e.JSON(http.StatusTooManyRequests, map[string]any{
+			"error": "rate limit exceeded, try again later",
+		})
+		return false
+	}
 	if adminKeyOK(e) {
 		return true
 	}
 	// Fall back to a web session owned by the admin tenant.
+	fail := func(status int, msg string) bool {
+		adminAuthFailureLimiter.allow(ip)
+		e.JSON(status, map[string]any{"error": msg})
+		return false
+	}
 	token, err := extractBearerToken(e)
 	if err != nil {
-		e.JSON(http.StatusUnauthorized, map[string]any{
-			"error": "Authorization: Bearer <admin_key> header required",
-		})
-		return false
+		return fail(http.StatusUnauthorized, "Authorization: Bearer <admin_key> header required")
 	}
 	tenantID := webOtpStore.getSession(hashWebToken(token))
 	if tenantID == "" {
-		e.JSON(http.StatusUnauthorized, map[string]any{
-			"error": "Authorization: Bearer <admin_key> header required",
-		})
-		return false
+		return fail(http.StatusUnauthorized, "Authorization: Bearer <admin_key> header required")
 	}
 	tenant, err := app.FindRecordById("tenants", tenantID)
 	if err != nil {
-		return false
+		return fail(http.StatusUnauthorized, "Authorization: Bearer <admin_key> header required")
 	}
 	adminEmail := strings.TrimSpace(os.Getenv("OZ_ADMIN_EMAIL"))
 	if adminEmail == "" {
@@ -91,10 +139,7 @@ func adminAuth(app core.App, e *core.RequestEvent) bool {
 	if strings.EqualFold(tenant.GetString("email"), adminEmail) {
 		return true
 	}
-	e.JSON(http.StatusForbidden, map[string]any{
-		"error": "account is not an admin",
-	})
-	return false
+	return fail(http.StatusForbidden, "account is not an admin")
 }
 
 // ── GET /api/v1/admin/tenants ─────────────────────────────────────

@@ -236,3 +236,47 @@ fn the_product_gate_resolves_the_tier_from_the_ledger() {
         "the wall-clock reader still grants Premium — the divergence this gate must not use"
     );
 }
+
+/// A broken products table is a 500 — never an empty catalogue, a
+/// null product, or a stock answer invented from nothing.
+#[tokio::test]
+async fn product_db_failure_is_500_not_empty() {
+    let state = AppState::test(kasirmu_core::migrations::fresh_db());
+    {
+        let db = state.db.lock().await;
+        db.execute_batch("PRAGMA foreign_keys=OFF; DROP TABLE products")
+            .unwrap();
+    }
+    let claims = || {
+        Extension(ApiTokenClaims {
+            sub: "test".into(),
+            jti: "jti-1".into(),
+            exp: 9_999_999_999,
+            iat: 1_000_000_000,
+            tenant_id: Some("tenant-a".into()),
+            terminal_id: None,
+            permissions: None,
+        })
+    };
+
+    let resp = list_products(
+        State(state.clone()),
+        claims(),
+        Query(ListProductsQuery::default()),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+
+    let resp = get_product(State(state.clone()), claims(), Path("SKU-1".to_string())).await;
+    assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+
+    let resp = patch_stock(
+        State(state),
+        HeaderMap::new(),
+        claims(),
+        Path("SKU-1".to_string()),
+        Json(PatchStockRequest { delta: 1 }),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+}

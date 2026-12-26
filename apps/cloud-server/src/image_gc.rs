@@ -3,12 +3,23 @@
 //! Sweeps `image_refs` rows where `refcount = 0` and `updated_at` is older than
 //! the grace period (24 hours), then deletes the corresponding files from the
 //! image volume.  Runs on an hourly interval.
+//!
+//! **Two backends, one algorithm (M8).** The sweep reads the spine from the
+//! backend the deployment actually uses: [`start_image_gc_loop`] for the SQLite
+//! branch, [`start_image_gc_loop_pg`] for Postgres. The Postgres branch used to
+//! be missing entirely, so a PG deployment collected nothing — rows and files
+//! alike accumulated until the volume filled. Both cycles share
+//! [`delete_image_file`] and the IMG-01 cross-tenant guard, which must stay
+//! intact: the file store is content-addressed in one directory while refcounts
+//! are per tenant, so one tenant's zero-refcount row says nothing about whether
+//! the FILE is still needed.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
 use crate::metrics;
+use deadpool_postgres::Pool;
 use kasirmu_core::db::Store;
 use rusqlite::Connection;
 use tokio::sync::Mutex;
@@ -20,6 +31,27 @@ const GC_GRACE_SECS: i64 = 86400; // 24 hours
 
 /// How often the GC sweep runs.
 const GC_INTERVAL_SECS: u64 = 3600; // 1 hour
+
+/// Delete one image file from the volume, returning the bytes it freed.
+///
+/// Read the size BEFORE deletion — once the row is swept from `image_refs` the
+/// file size is the only bytes signal left. `None` means nothing was freed:
+/// the file was already gone (not an error) or the delete failed (warned).
+fn delete_image_file(hash: &str, image_dir: &Path) -> Option<i64> {
+    let path = image_dir.join(format!("{hash}.webp"));
+    let size = std::fs::metadata(&path).map_or(0, |m| m.len() as i64);
+    match std::fs::remove_file(&path) {
+        Ok(()) => Some(size),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            // File already gone — not an error.
+            None
+        }
+        Err(e) => {
+            warn!(hash, error = %e, "image GC: failed to delete file");
+            None
+        }
+    }
+}
 
 /// Start the background image GC loop on a shared SQLite connection.
 ///
@@ -45,8 +77,29 @@ pub fn start_image_gc_loop(db: Arc<Mutex<Connection>>, image_dir: PathBuf) {
     });
 }
 
+/// Start the background image GC loop against Postgres.
+///
+/// Same interval, grace period and IMG-01 guard as the SQLite loop; only the
+/// spine reads differ. This is the arm a PG deployment runs (see `main`), so
+/// orphaned images are actually collected there.
+pub fn start_image_gc_loop_pg(pool: Pool, image_dir: PathBuf) {
+    tokio::spawn(async move {
+        info!("image GC loop started on PostgreSQL (interval = 1 hour, grace = 24 hours)");
+
+        run_image_gc_cycle_pg(&pool, &image_dir).await;
+
+        let mut interval = tokio::time::interval(Duration::from_secs(GC_INTERVAL_SECS));
+        interval.tick().await; // skip the immediate first tick
+
+        loop {
+            interval.tick().await;
+            run_image_gc_cycle_pg(&pool, &image_dir).await;
+        }
+    });
+}
+
 /// Execute a single GC cycle.
-async fn run_image_gc_cycle(db: &Arc<Mutex<Connection>>, image_dir: &std::path::Path) {
+async fn run_image_gc_cycle(db: &Arc<Mutex<Connection>>, image_dir: &Path) {
     let result = tokio::task::spawn_blocking({
         let db = db.clone();
         let image_dir = image_dir.to_path_buf();
@@ -70,11 +123,16 @@ async fn run_image_gc_cycle(db: &Arc<Mutex<Connection>>, image_dir: &std::path::
 
             let mut total_freed_bytes: i64 = 0;
             let mut total_count: usize = 0;
+            // M4: the bytes gauge is aggregate (no tenant label), so every
+            // tenant's usage is folded in — not only the ones that happened
+            // to have rows to sweep.
+            let mut total_used_bytes: i64 = 0;
 
             for tenant_id in &tenants {
                 match store.gc_images(tenant_id, GC_GRACE_SECS) {
                     Ok(hashes) => {
                         let count = hashes.len();
+                        total_used_bytes += store.image_bytes_used(tenant_id).unwrap_or(0);
                         if count == 0 {
                             continue;
                         }
@@ -108,24 +166,9 @@ async fn run_image_gc_cycle(db: &Arc<Mutex<Connection>>, image_dir: &std::path::
                                     continue;
                                 }
                             }
-                            let path = image_dir.join(format!("{hash}.webp"));
-                            // Read the size BEFORE deletion — the row is
-                            // gone from image_refs afterwards, so the file
-                            // size is the only bytes signal we have.
-                            let size = std::fs::metadata(&path)
-                                .map(|m| m.len() as i64)
-                                .unwrap_or(0);
-                            match std::fs::remove_file(&path) {
-                                Ok(()) => {
-                                    deleted += 1;
-                                    freed_bytes += size;
-                                }
-                                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                                    // File already gone — not an error.
-                                }
-                                Err(e) => {
-                                    warn!(hash, error = %e, "image GC: failed to delete file");
-                                }
+                            if let Some(size) = delete_image_file(hash, &image_dir) {
+                                deleted += 1;
+                                freed_bytes += size;
                             }
                         }
                         // `deleted`, not `count`: a hash whose file another tenant
@@ -135,11 +178,10 @@ async fn run_image_gc_cycle(db: &Arc<Mutex<Connection>>, image_dir: &std::path::
                         total_count += deleted;
                         total_freed_bytes += freed_bytes;
                         // Observability (spec 0046b §3.7): a rising GC counter
-                        // confirms the sweep is reclaiming space; the bytes
-                        // gauge feeds the 4 GB soft-alert per tenant.
+                        // confirms the sweep is reclaiming space. The bytes
+                        // gauge is aggregate and is set once per cycle, after
+                        // this loop.
                         metrics::IMAGE_GC_DELETED_TOTAL.inc_by(deleted as f64);
-                        let used = store.image_bytes_used(tenant_id).unwrap_or(0);
-                        metrics::set_image_bytes_gauge(tenant_id, used);
                         info!(
                             tenant = %tenant_id,
                             swept = count,
@@ -153,6 +195,11 @@ async fn run_image_gc_cycle(db: &Arc<Mutex<Connection>>, image_dir: &std::path::
                 }
             }
 
+            // M4: one process-wide value, no tenant label — the per-tenant
+            // figure this used to publish was the leak the metrics auth fix
+            // closed.
+            metrics::set_image_bytes_gauge(total_used_bytes);
+
             if total_count > 0 {
                 info!(
                     tenants = tenants.len(),
@@ -164,6 +211,91 @@ async fn run_image_gc_cycle(db: &Arc<Mutex<Connection>>, image_dir: &std::path::
 
     if let Err(e) = result.await {
         error!(error = %e, "image GC: spawn_blocking panicked");
+    }
+}
+
+/// Execute a single GC cycle against Postgres.
+///
+/// Mirrors [`run_image_gc_cycle`] statement for statement: same tenant list
+/// (across all tenants — the GC is the one reader that is deliberately not
+/// tenant-scoped), same 24-hour grace, same IMG-01 file guard, same metrics.
+async fn run_image_gc_cycle_pg(pool: &Pool, image_dir: &Path) {
+    let tenants = match kasirmu_api::pg::image_ref_tenants(pool).await {
+        Ok(t) => t,
+        Err(e) => {
+            error!(error = %e, "image GC (Postgres): failed to query tenants");
+            return;
+        }
+    };
+
+    let mut total_freed_bytes: i64 = 0;
+    let mut total_count: usize = 0;
+    let mut total_used_bytes: i64 = 0;
+
+    for tenant_id in &tenants {
+        let hashes = match kasirmu_api::pg::gc_images(pool, tenant_id, GC_GRACE_SECS).await {
+            Ok(h) => h,
+            Err(e) => {
+                error!(tenant = %tenant_id, error = %e, "image GC (Postgres): gc_images failed");
+                continue;
+            }
+        };
+        let count = hashes.len();
+        total_used_bytes += kasirmu_api::pg::image_bytes_used(pool, tenant_id)
+            .await
+            .unwrap_or(0);
+        if count == 0 {
+            continue;
+        }
+        let mut freed_bytes: i64 = 0;
+        let mut deleted: usize = 0;
+        for hash in &hashes {
+            // **IMG-01** — the same cross-tenant guard as the SQLite cycle.
+            // NOTE `image_hash_still_referenced` is intentionally NOT
+            // tenant-scoped: after this tenant's row was deleted it answers
+            // "does ANY tenant still reference this hash".
+            match kasirmu_api::pg::image_hash_still_referenced(pool, hash).await {
+                Ok(true) => {
+                    tracing::debug!(
+                        hash,
+                        tenant = %tenant_id,
+                        "image GC (Postgres): file is still referenced by another tenant — keeping it"
+                    );
+                    continue;
+                }
+                Ok(false) => {}
+                Err(e) => {
+                    warn!(
+                        hash,
+                        error = %e,
+                        "image GC (Postgres): could not tell whether another tenant needs the file — keeping it"
+                    );
+                    continue;
+                }
+            }
+            if let Some(size) = delete_image_file(hash, image_dir) {
+                deleted += 1;
+                freed_bytes += size;
+            }
+        }
+        total_count += deleted;
+        total_freed_bytes += freed_bytes;
+        metrics::IMAGE_GC_DELETED_TOTAL.inc_by(deleted as f64);
+        info!(
+            tenant = %tenant_id,
+            swept = count,
+            deleted,
+            "image GC (Postgres): swept {count} orphaned hashes for tenant {tenant_id}, deleted {deleted} files"
+        );
+    }
+
+    metrics::set_image_bytes_gauge(total_used_bytes);
+
+    if total_count > 0 {
+        info!(
+            tenants = tenants.len(),
+            total_count, total_freed_bytes, "image GC (Postgres) cycle complete"
+        );
     }
 }
 

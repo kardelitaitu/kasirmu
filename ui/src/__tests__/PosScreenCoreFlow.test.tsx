@@ -462,7 +462,7 @@ async function renderPosScreenWithShift(openedAt?: Date) {
     cartId: 'test-cart-1' as CartId,
     deductionLocationId: 'loc-store-inventory',
   });
-  vi.mocked(salesApi.getCartDeductionLocation).mockResolvedValue({
+  vi.mocked(salesApi.getCartDeductionLocationScoped).mockResolvedValue({
     locationId: 'loc-store-inventory',
     locationName: 'Store Inventory',
   });
@@ -474,8 +474,8 @@ async function renderPosScreenWithShift(openedAt?: Date) {
   });
   // Mock finalizeSale
   vi.mocked(salesApi.finalizeSale).mockResolvedValue(undefined);
-  // Mock getSale for receipt
-  vi.mocked(salesApi.getSale).mockResolvedValue({
+  // Mock getSaleScoped for receipt
+  vi.mocked(salesApi.getSaleScoped).mockResolvedValue({
     id: 'sale-1',
     subtotal: { minor_units: 700, currency: 'USD' },
     total: { minor_units: 1000, currency: 'USD' },
@@ -483,21 +483,32 @@ async function renderPosScreenWithShift(openedAt?: Date) {
     lineCount: 1,
     // Always on the wire; see completedSale.test.ts for why the type is now required.
     discountPercent: 0,
+    discountLabel: null,
     tipMinor: 0,
     serviceChargeMinor: 0,
+    displayCode: null,
+    taxEstimateNote: null,
+    fakturPajak: null,
+    statutoryNumber: null,
+    refundedQtyByLine: {},
     status: 'completed',
     paymentMethod: 'cash',
     tenderedMinor: 1000,
     userId: null,
     lines: [{
       id: 'line-1',
+      sale_id: 'sale-1',
       sku: 'ITEM-001',
-      name: 'Test Item',
       qty: 1,
       unit_price: { minor_units: 700, currency: 'USD' },
-      total_minor: 700,
+      line_total: { minor_units: 700, currency: 'USD' },
+      line_position: 1,
       tax_amount: { minor_units: 0, currency: 'USD' },
       tax_rate_id: null,
+      tax_breakdown_json: null,
+      serial_number: null,
+      course: null,
+      modifiers_json: null,
     }],
     createdAt: new Date().toISOString(),
   });
@@ -2634,7 +2645,7 @@ describe('PosScreen — Core Sale Flow (TDD)', () => {
       cartId: 'test-cart-1' as CartId,
       deductionLocationId: 'loc-store-inventory',
     });
-    vi.mocked(salesApi.getCartDeductionLocation).mockResolvedValue({
+    vi.mocked(salesApi.getCartDeductionLocationScoped).mockResolvedValue({
       locationId: 'loc-store-inventory',
       locationName: 'Store Inventory',
     });

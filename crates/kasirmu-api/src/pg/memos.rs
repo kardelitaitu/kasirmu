@@ -343,6 +343,11 @@ pub async fn ack_memo(
         .await
         .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
     // RLS: scope to the tenant (LOCAL setting — auto-resets on commit).
+    // The statements below ALSO filter `tenant_id` in code, like
+    // `list_active_memos_for_terminal`: RLS does not bind the table owner
+    // (or a superuser pool), so without the explicit filter a terminal
+    // token minted under another tenant could ack this tenant's
+    // recipient row by naming its memo + terminal ids.
     tx.execute("SELECT set_config('oz.tenant_id', $1, true)", &[&tenant_id])
         .await
         .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
@@ -355,9 +360,9 @@ pub async fn ack_memo(
                  delivered_at = COALESCE(delivered_at, $3),
                  acknowledged_at = $3,
                  acknowledged_by = COALESCE($4, acknowledged_by)
-             WHERE memo_id = $1 AND terminal_id = $2
+             WHERE memo_id = $1 AND terminal_id = $2 AND tenant_id = $5
                AND delivery_status IN ('pending', 'delivered')",
-            &[&memo_id, &terminal_id, &now, &acknowledged_by],
+            &[&memo_id, &terminal_id, &now, &acknowledged_by, &tenant_id],
         )
         .await
         .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
@@ -375,8 +380,8 @@ pub async fn ack_memo(
         let existing: Option<String> = match tx
             .query_one(
                 "SELECT delivery_status FROM memo_recipients
-                 WHERE memo_id = $1 AND terminal_id = $2",
-                &[&memo_id, &terminal_id],
+                 WHERE memo_id = $1 AND terminal_id = $2 AND tenant_id = $3",
+                &[&memo_id, &terminal_id, &tenant_id],
             )
             .await
         {
@@ -398,8 +403,8 @@ pub async fn ack_memo(
                 let acknowledged_at: String = tx
                     .query_one(
                         "SELECT COALESCE(acknowledged_at, $3) FROM memo_recipients
-                         WHERE memo_id = $1 AND terminal_id = $2",
-                        &[&memo_id, &terminal_id, &now],
+                         WHERE memo_id = $1 AND terminal_id = $2 AND tenant_id = $4",
+                        &[&memo_id, &terminal_id, &now, &tenant_id],
                     )
                     .await
                     .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?

@@ -147,6 +147,7 @@ function SettingsPageContent() {
     taxId: '',
     currency: 'IDR',
     branch: '',
+    logo: '',
   });
 
   const { currency: ctxCurrency, setCurrency: setCtxCurrency, loading: currencyLoading } = useCurrency();

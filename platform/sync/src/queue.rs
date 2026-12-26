@@ -209,7 +209,7 @@ impl SyncQueue {
                 return Ok(None);
             }
         }
-        drop(stmt);
+        drop(stmt); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
         store
             .enqueue_offline_with_tenant(action, &canonical, tenant_id)
             .map(Some)
@@ -639,7 +639,7 @@ impl SyncQueue {
         let effect_still_owed = match refuse_conflicting_redelivery(&tx, item, already) {
             Ok(owed) => owed,
             Err(error) => {
-                drop(tx);
+                drop(tx); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
                 let max_attempts = if error.is_permanent() { 1 } else { 3 };
                 store.record_remote_failure(
                     &item.id,
@@ -679,7 +679,7 @@ impl SyncQueue {
                 })
             }
             Err(error) => {
-                drop(tx);
+                drop(tx); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
                 // A permanent failure (a malformed payload, a missing
                 // referenced row, an id/conflict, a denied permission) will
                 // never succeed on replay, so it is quarantined on its FIRST
@@ -782,6 +782,27 @@ impl SyncQueue {
                     })?;
                 let sku = product_delete_sku(&payload)?;
                 if let Err(error) = Store::new(tx).delete_product_in_tx(tx, sku)
+                    && !matches!(error, CoreError::NotFound { .. })
+                {
+                    return Err(error);
+                }
+                return Ok(());
+            }
+            "customer.erased" => {
+                // Wave 3 erasure tombstone: a customer anonymised on
+                // another terminal is anonymised here too, in this
+                // transaction and WITHOUT re-enqueueing (no echo loop).
+                // Absent locally means the erasure is already
+                // satisfied — customers otherwise never sync, so a
+                // terminal that never had the row must not dead-letter
+                // the pull for that reason (the product.deleted shape).
+                let payload: Value =
+                    serde_json::from_str(&item.payload).map_err(|e| CoreError::Validation {
+                        field: "payload",
+                        message: format!("invalid pull payload: {e}"),
+                    })?;
+                let (customer_id, erased_at) = customer_erasure_identity(&payload, item)?;
+                if let Err(error) = Store::erase_customer_in_tx(tx, customer_id, erased_at)
                     && !matches!(error, CoreError::NotFound { .. })
                 {
                     return Err(error);
@@ -1142,7 +1163,7 @@ fn settings_stamp_for(item: &OfflineQueueItem, key: &str) -> Result<String, Core
     if remote_sync_admits(key) {
         normalised_stamp(&item.created_at)
     } else {
-        Ok(String::new())
+        Ok(String::default())
     }
 }
 
@@ -1194,6 +1215,46 @@ fn product_delete_sku(payload: &Value) -> Result<&str, CoreError> {
             message: "invalid pull payload: product.deleted requires a non-empty sku".to_string(),
         }),
     }
+}
+
+/// The identity a `customer.erased` payload names, or a refusal.
+///
+/// The producer always sends `customer_id` and its `erased_at` stamp,
+/// so a missing/empty/non-string id is payload drift, not an erasure
+/// that is already satisfied — refusing (permanent `Validation`)
+/// keeps the item visible instead of receipting a tombstone that
+/// scrubbed nothing. A missing stamp falls back to the item's own
+/// `created_at` (the enqueue instant, milliseconds after the scrub);
+/// a present-but-unreadable stamp refuses for the same reason the id
+/// does. An id naming a customer this terminal never had is still a
+/// benign no-op at the call sites.
+fn customer_erasure_identity<'a>(
+    payload: &'a Value,
+    item: &'a OfflineQueueItem,
+) -> Result<(&'a str, &'a str), CoreError> {
+    let customer_id = match payload["customer_id"].as_str() {
+        Some(id) if !id.trim().is_empty() => id,
+        _ => {
+            return Err(CoreError::Validation {
+                field: "payload",
+                message: "invalid pull payload: customer.erased requires a non-empty customer_id"
+                    .to_string(),
+            });
+        }
+    };
+    let erased_at = match payload.get("erased_at") {
+        None | Some(Value::Null) => item.created_at.as_str(),
+        Some(Value::String(stamp)) if !stamp.trim().is_empty() => stamp.as_str(),
+        Some(_) => {
+            return Err(CoreError::Validation {
+                field: "payload",
+                message:
+                    "invalid pull payload: customer.erased erased_at must be a non-empty string"
+                        .to_string(),
+            });
+        }
+    };
+    Ok((customer_id, erased_at))
 }
 
 /// An optional string field of a `product.created` payload, or a refusal.

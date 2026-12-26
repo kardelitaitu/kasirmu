@@ -91,6 +91,11 @@ pub(crate) use db_open::open_store_connection;
 #[cfg(test)]
 pub(crate) use db_open::sqlite_header_uses_wal;
 
+/// Env var names as consts: DeepSource RS-W1015 flags string literals
+/// passed directly to `env` functions.
+const COMPUTERNAME_ENV: &str = "COMPUTERNAME";
+const HOSTNAME_ENV: &str = "HOSTNAME";
+
 /// Shared application state.
 pub struct AppState {
     /// SQLite connection for the local store. Wrapped in `Arc<Mutex<..>>` so
@@ -170,7 +175,7 @@ pub struct AppState {
     ///
     /// Tokens are randomly-generated UUIDs created during login/session
     /// resolution. Commands look up their context via [`AppState::resolve_session`].
-    pub session_store: Arc<RwLock<HashMap<String, SessionContext>>>,
+    pub session_store: Arc<RwLock<HashMap<String, SessionContext>>>, // skipcq -- RwLock<HashMap> deliberate: session mint prunes expired entries (retain) and LRU-evicts by scanning created_at under one write lock; a sharded map cannot do whole-map prune/evict atomically
 
     /// Session TTL in seconds. Read from `session.ttl_seconds` setting
     /// at startup; defaults to 86400 (24 hours). Set to 0 to disable
@@ -395,8 +400,8 @@ impl AppState {
         let terminal_id: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
         let reg = kasirmu_core::Settings::load_features(&conn).unwrap_or_default();
         if reg.is_enabled(kasirmu_core::Feature::MultiTerminal) {
-            let device_id = std::env::var("COMPUTERNAME")
-                .or_else(|_| std::env::var("HOSTNAME"))
+            let device_id = std::env::var(COMPUTERNAME_ENV)
+                .or_else(|_| std::env::var(HOSTNAME_ENV))
                 .unwrap_or_default();
             if !device_id.is_empty() {
                 let store = kasirmu_core::db::Store::new(&conn);
@@ -432,16 +437,15 @@ impl AppState {
 
         // Load plugins from <app_data_dir>/plugins/.
         let plugins_dir = app.path().app_data_dir().ok().map(|d| d.join("plugins"));
-        let plugins: Arc<Mutex<Option<PluginManager>>> =
-            Arc::new(Mutex::new(plugins_dir.as_ref().and_then(
-                |dir| match PluginManager::new(dir) {
-                    Ok(pm) => Some(pm),
-                    Err(e) => {
-                        tracing::warn!(error = %e, "initialising plugin manager");
-                        None
-                    }
-                },
-            )));
+        // A failed plugin load yields a degraded manager, not None:
+        // None means "no plugins", and mapping a broken set to it let
+        // checkout proceed unvalidated. The degraded manager fails
+        // validate_order closed and keeps the error visible.
+        let plugins: Arc<Mutex<Option<PluginManager>>> = Arc::new(Mutex::new(
+            plugins_dir
+                .as_ref()
+                .map(|dir| PluginManager::load_or_degraded(dir)),
+        ));
 
         // Start the plugin change watcher (C2). It refuses rather than reloads:
         // a changed plugin set is never swapped into the live runtime.
@@ -894,18 +898,22 @@ pub(crate) fn resolve_db_path(app: &AppHandle) -> Result<PathBuf, AppError> {
     // ── Data-dir migration ─────────────────────────────────────────────
     // Before the bundle identifier change (com.ozpos.app → mu.kasir.app),
     // the DB lived at <base>/com.ozpos.app/oz-pos.db. After the change,
-    // app_data_dir() returns the new path. Copy (not move) the old DB to
-    // the new location so existing installs keep their data.
+    // app_data_dir() returns the new path. Migrate the old DB so existing
+    // installs keep their data; the copy is verified, hardened, and the
+    // legacy plaintext copy secure-deleted (it used to survive forever
+    // as a second unprotected copy of the whole database).
     if let Some(base) = dir.parent() {
         let old_db = base.join("com.ozpos.app").join("oz-pos.db");
         let new_db = dir.join("kasir.db");
-        if old_db.exists() && !new_db.exists() {
-            std::fs::create_dir_all(&dir)
-                .map_err(|e| AppError::Internal(format!("creating app data dir {dir:?}: {e}")))?;
-            std::fs::copy(&old_db, &new_db).map_err(|e| {
-                AppError::Internal(format!("migrating db from {old_db:?} to {new_db:?}: {e}"))
-            })?;
-        }
+        platform_core::file_hardening::migrate_legacy_db(&old_db, &new_db).map_err(|e| {
+            AppError::Internal(format!("migrating db from {old_db:?} to {new_db:?}: {e}"))
+        })?;
+    }
+    // Owner-only data dir, repaired every boot.
+    if dir.exists()
+        && let Err(e) = platform_core::file_hardening::harden_dir(&dir)
+    {
+        tracing::warn!(path = %dir.display(), error = %e, "could not harden app data dir");
     }
 
     Ok(dir.join("kasir.db"))

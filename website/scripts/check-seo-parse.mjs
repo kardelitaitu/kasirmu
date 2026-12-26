@@ -10,7 +10,12 @@ import { fileURLToPath } from 'node:url';
 import { invokedAsMain } from '../../scripts/lib/entry-point.mjs';
 
 // ── Head parsing ────────────────────────────────────────────────────────────
-export const attr = (tag, name) => tag.match(new RegExp(`${name}="([^"]*)"`))?.[1];
+// Attribute reader: double- OR single-quoted values, and the name must not
+// be the tail of a longer attribute (data-href must not answer for href).
+// The old double-quote-only, unanchored form made a single-quoted canonical
+// invisible and let data-* attributes shadow the real one.
+export const attr = (tag, name) =>
+  tag.match(new RegExp(`(?<![-\\w])${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`, 'i'))?.slice(1).find((v) => v !== undefined);
 export const all = (html, re) => [...html.matchAll(re)].map((m) => m[0]);
 
 export const decode = (text) =>
@@ -25,24 +30,33 @@ export const collapse = (text) => text.replace(/\s+/g, ' ').trim();
 export function createParsePage({ builtUrl, dirUrl, classify, renderedHeadings, readFileSync }) {
   return function parsePage(file) {
   const html = readFileSync(file, 'utf8');
+  // Rendered markup only: a commented-out canonical/description/title
+  // satisfied the head checks while the served page had none. Headings
+  // and the raw `html` field keep the original (their rules strip
+  // comments themselves); every extraction below reads `rendered`.
+  const rendered = html.replace(/<!--[\s\S]*?(?:-->|$)/g, '');
   const url = builtUrl(file);
   const rec = classify(url);
   // The directory form is what the head checks compare against; carrying it on
   // the record keeps every check agreeing on "this page's own URL".
   if (rec) rec.path = dirUrl(url);
-  const links = all(html, /<link\b[^>]*>/g);
-  const metas = all(html, /<meta\b[^>]*>/g);
-  const canonical = links.filter((t) => attr(t, 'rel') === 'canonical').map((t) => attr(t, 'href'));
-  const ogUrl = metas.filter((t) => attr(t, 'property') === 'og:url').map((t) => attr(t, 'content'));
+  const links = all(rendered, /<link\b[^>]*>/gi);
+  const metas = all(rendered, /<meta\b[^>]*>/gi);
+  const relHas = (t, tok) => (attr(t, 'rel') ?? '').toLowerCase().split(/\s+/).includes(tok);
+  const canonical = links.filter((t) => relHas(t, 'canonical')).map((t) => attr(t, 'href'));
+  const ogUrl = metas.filter((t) => (attr(t, 'property') ?? '').toLowerCase() === 'og:url').map((t) => attr(t, 'content'));
   const alternates = links
-    .filter((t) => attr(t, 'rel') === 'alternate')
-    .map((t) => ({ lang: attr(t, 'hreflang'), href: attr(t, 'href') }));
-  const robots = attr(metas.find((t) => attr(t, 'name') === 'robots') ?? '', 'content') ?? '';
+    .filter((t) => relHas(t, 'alternate'))
+    .map((t) => ({ lang: attr(t, 'hreflang')?.toLowerCase(), href: attr(t, 'href') }));
+  const metaValues = (name) => metas.filter((t) => (attr(t, 'name') ?? '').toLowerCase() === name).map((t) => attr(t, 'content') ?? '');
+  const robotsTags = metaValues('robots');
+  const descriptions = metaValues('description');
+  const robots = robotsTags[0] ?? '';
   // The body as a crawler's structured-data validator would read it: no scripts,
   // no tags, whitespace collapsed — used to prove structured data describes
   // content that is actually on the page.
   const body = collapse(
-    decode(html.replace(/<script[\s\S]*?<\/script>/g, '').replace(/<[^>]+>/g, ' ')),
+    decode(rendered.replace(/<script[\s\S]*?<\/script>/gi, '').replace(/<[^>]+>/g, ' ')),
   );
   // `<main>` only, for check 11. The body also carries the header nav and the
   // footer sitemap — about 130 words that are on every page — so measuring
@@ -53,9 +67,9 @@ export function createParsePage({ builtUrl, dirUrl, classify, renderedHeadings, 
   // HTML before this script ever sees a build, and because a heading inside
   // `<noscript>`, `<template>` or a comment is what the extractor has to strip.
   const headings = renderedHeadings(html);
-  const mainHtml = /<main[^>]*>([\s\S]*?)<\/main>/.exec(html)?.[1] ?? html;
+  const mainHtml = /<main[^>]*>([\s\S]*?)<\/main>/i.exec(rendered)?.[1] ?? rendered;
   const main = collapse(
-    decode(mainHtml.replace(/<script[\s\S]*?<\/script>/g, '').replace(/<[^>]+>/g, ' ')),
+    decode(mainHtml.replace(/<script[\s\S]*?<\/script>/gi, '').replace(/<[^>]+>/g, ' ')),
   );
   return {
     file,
@@ -73,28 +87,32 @@ export function createParsePage({ builtUrl, dirUrl, classify, renderedHeadings, 
     ogUrl,
     alternates,
     robots,
+    robotsTags,
+    descriptions,
     // Every <title> in the document, not just the first. The old form used
     // `.match(...)` WITHOUT /g, so a second <title> was invisible to this gate --
     // planted and measured 2026-10-24: a page carrying two titles still reported
     // "SEO/HEAD OK" at exit 0, while this file's own header claims titles are
     // "unique site-wide". A non-global match cannot see a duplicate, and a gate whose
     // header claims an invariant it cannot observe is worse than one that omits it.
-    title: html.match(/<title>([^<]*)<\/title>/)?.[1] ?? '',
-    titles: [...html.matchAll(/<title>([^<]*)<\/title>/g)].map((m) => decode(m[1])),
-    description: attr(metas.find((t) => attr(t, 'name') === 'description') ?? '', 'content') ?? '',
-    ld: [...html.matchAll(/<script type="application\/ld\+json"[^>]*>([\s\S]*?)<\/script>/g)].map(
-      (m) => m[1],
-    ),
-    faqItems: (html.match(/class="faq-item/g) ?? []).length,
+    title: rendered.match(/<title[^>]*>([^<]*)<\/title>/i)?.[1] ?? '',
+    titles: [...rendered.matchAll(/<title[^>]*>([^<]*)<\/title>/gi)].map((m) => decode(m[1])),
+    description: descriptions[0] ?? '',
+    // Any attribute order/quoting: a script whose type is ld+json, however
+    // the tag is written — the old prefix form missed id-before-type.
+    ld: [...rendered.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)]
+      .filter((m) => (attr(`<script${m[1]}>`, 'type') ?? '').trim().toLowerCase() === 'application/ld+json')
+      .map((m) => m[2]),
+    faqItems: (rendered.match(/class="faq-item/g) ?? []).length,
     headings,
     body,
     // Footer markup only, for check 8. Everything before the first `<footer` is
     // the page proper, which has no locale-copy invariant of its own here.
-    footer: html.slice(html.indexOf('<footer')),
+    footer: rendered.slice(Math.max(0, rendered.search(/<footer/i))),
     // The docs article proper, for check 9 — the shared docs layout wraps the
     // rendered markdown in <article>, so this is the reader's body text and not
     // the sidebar, header or footer that surround it.
-    articleHtml: html.slice(html.indexOf('<article'), html.indexOf('</article>') + 1),
+    articleHtml: rendered.slice(Math.max(0, rendered.search(/<article/i)), rendered.search(/<\/article>/i) + 1),
   };
   };
 }
@@ -152,6 +170,8 @@ function selfTest() {
 
   want('attr reads a quoted value', attr('<meta property="og:title" content="A &amp; B">', 'content'), 'A &amp; B');
   want('attr on a missing name is undefined', attr('<meta name="x">', 'property'), undefined);
+  want('attr reads single-quoted values', attr("<link rel='canonical' href='/x/'>", 'href'), '/x/');
+  want('attr is not shadowed by data-* tail', attr('<link data-href="/wrong/" href="/right/">', 'href'), '/right/');
   want('all keeps whole matches', all('<a id="1"></a><a id="2"></a>', /<a\b[^>]*>/g), ['<a id="1">', '<a id="2">']);
   want('decode unescapes the four entities', decode('&amp;&lt;&gt;&quot;'), '&<>"');
   want('collapse flattens runs of whitespace', collapse('  a \n  b\t c '), 'a b c');
@@ -180,7 +200,7 @@ function selfTest() {
     [['x-content-type-options', 'nosniff']]);
 
   const page = createParsePage({
-    builtUrl: (file) => '/index.html',
+    builtUrl: () => '/index.html',
     dirUrl: (url) => url,
     classify: () => ({ kind: 'home' }),
     renderedHeadings: () => [],
@@ -189,6 +209,42 @@ function selfTest() {
   })('/tmp/fake.html');
   want('parsePage carries the classified kind', page.rec && page.rec.kind, 'home');
   want('parsePage exposes the body text', page.body, 'Hi');
+  const page2 = createParsePage({
+    builtUrl: () => '/index.html', dirUrl: (url) => url,
+    classify: () => ({ kind: 'home' }), renderedHeadings: () => [],
+    readFileSync: () =>
+      "<html><head><title lang='en'>T</title><link rel='canonical' href='/y/'>" +
+      '<script id="ld" type=\'application/ld+json\'>{"@type":"Thing"}</script></head><body>x</body></html>',
+  })('/tmp/fake2.html');
+  want('single-quoted canonical is seen', page2.canonical, ['/y/']);
+  want('title with attributes is seen', page2.titles, ['T']);
+  want('ld+json with id before type is seen', page2.ld, ['{"@type":"Thing"}']);
+
+  const page3 = createParsePage({
+    builtUrl: () => '/index.html', dirUrl: (url) => url,
+    classify: () => ({ kind: 'home' }), renderedHeadings: () => [],
+    readFileSync: () =>
+      '<HTML><HEAD><TITLE>Up</TITLE><LINK REL="Alternate Canonical" HREF="/z/">' +
+      '<META NAME="Description" CONTENT="one"><meta name="description" content="two">' +
+      '<META NAME="ROBOTS" CONTENT="noindex"><meta name="robots" content="index">' +
+      '<link rel="ALTERNATE" hreflang="EN" href="/en/">' +
+      '<SCRIPT TYPE="Application/LD+JSON">{"@type":"Thing"}</SCRIPT></HEAD><body>x</body></HTML>',
+  })('/tmp/fake3.html');
+  want('uppercase title/canonical seen', [page3.titles, page3.canonical], [['Up'], ['/z/']]);
+  want('duplicate descriptions exposed', page3.descriptions, ['one', 'two']);
+  want('duplicate robots exposed', page3.robotsTags, ['noindex', 'index']);
+  want('hreflang case normalised', page3.alternates.map((a) => a.lang), [undefined, 'en']);
+  want('uppercase ld+json seen', page3.ld, ['{"@type":"Thing"}']);
+
+  const page4 = createParsePage({
+    builtUrl: () => '/index.html', dirUrl: (url) => url,
+    classify: () => ({ kind: 'home' }), renderedHeadings: () => [],
+    readFileSync: () =>
+      '<!-- <link rel="canonical" href="https://kasir.mu/ghost/"> -->' +
+      '<!-- <meta name="description" content="ghost"> -->' +
+      '<!-- <title>Ghost</title> --><title>Real</title><body>x</body>',
+  })('/tmp/fake4.html');
+  want('commented canonical/description/title are not head tags', [page4.canonical, page4.descriptions, page4.titles], [[], [], ['Real']]);
 
   for (const r of rows) console.log(`  ${r.ok ? 'ok  ' : 'FAIL'} ${r.name}${r.ok ? '' : ` — ${r.detail}`}`);
   const failed = rows.filter((r) => !r.ok).length;

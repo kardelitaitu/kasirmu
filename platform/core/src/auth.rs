@@ -61,7 +61,7 @@ pub fn verify_pin(pin: &str, hash: &str) -> Result<bool, PlatformError> {
 }
 
 /// Result of a successful staff login.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, specta::Type)]
 pub struct LoginSession {
     /// The logged-in user's id.
     pub user_id: String,

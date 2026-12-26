@@ -35,6 +35,8 @@ Exit 0 every reference resolves, 1 at least one does not, 2 no references found.
 from __future__ import annotations
 
 import argparse
+import contextlib
+import io
 import re
 import shutil
 import sys
@@ -66,19 +68,8 @@ def fixture_root():
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 # The live-workflow rule is shared; see scripts/_live_workflows.py. Only the WORKFLOWS
-# entry below is covered by it -- the other two are files, not a directory, and keep
-# their own handling.
-RUNNERS = (
-    ROOT / ".github" / "workflows",
-    ROOT / "scripts" / "check.sh",
-    ROOT / "scripts" / "check.ps1",
-    # The pre-commit hook too, and not because it invokes checkers: it does not. It
-    # carries a user-facing error string telling a developer to run
-    # "python3 scripts/db/generate-pg-migration.py", and that guidance goes stale on a
-    # rename exactly like a step does. A runner list is a list of places a reader is
-    # told to run something, not a list of places a program is executed.
-    ROOT / ".githooks" / "pre-commit",
-)
+# entry in REL_RUNNERS below is covered by it -- the other three are files, not a
+# directory, and keep their own handling.
 # The interpreter token varies by runner: literal python3/node/bash in the shell and
 # the workflows, $pythonCommand/$npmCommand in the PowerShell twin.
 #
@@ -98,20 +89,27 @@ COMMAND_RE = re.compile(
 )
 
 
-#: The same four runners, relative -- r191: the contract root re-derives the
-#: runner set from these instead of the module-constant absolute paths.
+#: The four runners, relative -- r191: the contract root re-derives the
+#: runner set from these, so there is no module-global absolute list for a
+#: self-test to repoint (and forget to restore). The pre-commit hook is in
+#: the set too, and not because it invokes checkers: it does not. It carries
+#: a user-facing error string telling a developer to run
+#: "python3 scripts/db/generate-pg-migration.py", and that guidance goes
+#: stale on a rename exactly like a step does. A runner list is a list of
+#: places a reader is told to run something, not a list of places a program
+#: is executed.
 REL_RUNNERS = (".github/workflows", "scripts/check.sh", "scripts/check.ps1",
                ".githooks/pre-commit")
 
 
-def live_runner_files(root=None) -> list[Path]:
+def live_runner_files(root=None, runners=None) -> list[Path]:
     """r191: all four runners re-derived together from the contract root --
     never half (a root redirecting the workflows but not the hook would grade
-    a tree that exists nowhere)."""
-    if root is None:
-        runners = RUNNERS
-    else:
-        base_root = Path(root).resolve()
+    a tree that exists nowhere). `runners` is the explicit override the
+    self-test hands its scratch tree through, instead of repointing a
+    module global."""
+    if runners is None:
+        base_root = ROOT if root is None else Path(root).resolve()
         runners = tuple(base_root / rel for rel in REL_RUNNERS)
     out: list[Path] = []
     for r in runners:
@@ -142,10 +140,59 @@ def _in_shell_comment(text: str, pos: int) -> bool:
     return bool(SHELL_COMMENT_RE.search(text[line_start:pos]))
 
 
+#: A shell `cd <dir>` at a command position (start of line, or after && / ; / ( ).
+#: The website steps `cd website` and then name `scripts/check-links.mjs`, which
+#: resolves under website/ -- grading it against the repo root reported a live
+#: checker as missing. A cd target carrying a variable or quote is unknowable
+#: statically; it resets to the runner root (check.sh's opening
+#: `cd "$SCRIPT_DIR/.."` is exactly that: the root).
+CD_RE = re.compile(r"(?:^|&&|;|\(|run:)\s*cd\s+([^\s;&|]+)")
+#: A workflow step boundary: each step starts a fresh shell at the repo root,
+#: so a cd in one step must not leak into the next step's references.
+STEP_RE = re.compile(r"^\s*-\s+(?:name|uses):")
+
+
+def _resolve(cwd: str, ref: str) -> str:
+    if cwd in ("", "."):
+        return ref
+    parts: list[str] = []
+    for part in (cwd + "/" + ref).split("/"):
+        if part in ("", "."):
+            continue
+        if part == "..":
+            if parts:
+                parts.pop()
+        else:
+            parts.append(part)
+    return "/".join(parts)
+
+
 def references(text: str) -> list[str]:
-    """Every scripts/... path a runner names IN A COMMAND, in order, repeats kept."""
-    return [m.group(1) for m in COMMAND_RE.finditer(text)
-            if not _in_shell_comment(text, m.start())]
+    """Every scripts/... path a runner names IN A COMMAND, in order, repeats kept.
+
+    Paths resolve against the shell cwd the runner has cd-ed into at that
+    point (reset at each workflow step boundary), so `cd website && node
+    scripts/check-links.mjs` names website/scripts/check-links.mjs."""
+    out = []
+    cwd = "."
+    for line in text.splitlines():
+        if STEP_RE.match(line):
+            cwd = "."
+        # A cd inside a comment is documentation, same rule as commands.
+        code = line.split("#", 1)[0] if line.lstrip().startswith("#") else line
+        events = [(m.start(), "cd", m.group(1)) for m in CD_RE.finditer(code)]
+        events += [(m.start(), "cmd", m.group(1)) for m in COMMAND_RE.finditer(code)
+                   if not _in_shell_comment(line, m.start())]
+        for _, kind, value in sorted(events):
+            if kind == "cd":
+                target = value.strip("\"'")
+                if "$" in target or "`" in target or target.startswith("/"):
+                    cwd = "."
+                else:
+                    cwd = _resolve(cwd, target) or "."
+            else:
+                out.append(_resolve(cwd, value))
+    return out
 
 
 def dangling(files: list[Path], base=None) -> tuple[list[tuple[str, str]], int]:
@@ -166,13 +213,7 @@ def dangling(files: list[Path], base=None) -> tuple[list[tuple[str, str]], int]:
     return bad, seen
 
 
-def self_test() -> int:
-    """Synthetic runner text, plus two live_runner_files() cases over a scratch tree
-    (created under tempfile.mkdtemp, removed in a finally; RUNNERS is repointed for
-    them and restored). Nothing in the checkout is read or written."""
-    global RUNNERS
-    bad: list[str] = []
-
+def _reference_cases(bad: list[str]) -> None:
     # The POSIX spelling used by check.sh and the workflows.
     want = ["scripts/a.py"]
     got = references("      run: python3 scripts/a.py")
@@ -205,6 +246,31 @@ def self_test() -> int:
     if references("      node scripts/check-links.mjs --self-test") != ["scripts/check-links.mjs"]:
         bad.append("a real step must still be parsed as a reference")
 
+    # cd resolution: the website steps cd into website/ and name scripts/...
+    # relative to it. Same-line and earlier-line forms both resolve there...
+    if references("run: cd website && node scripts/check-links.mjs --self-test") != ["website/scripts/check-links.mjs"]:
+        bad.append("a same-line cd must resolve the reference under the cd target")
+    block = ("      - name: Website checker self-tests\n"
+             "        run: |\n"
+             "          cd website && npm run check:i18n:self-test\n"
+             "          node scripts/verify-deploy.mjs --self-test\n")
+    if references(block) != ["website/scripts/verify-deploy.mjs"]:
+        bad.append("a cd earlier in the run block must resolve later references under it")
+    # ...but the cd must not leak into the next step (fresh shell at root),
+    # and cd .. must restore the root.
+    leak = block + ("      - name: Next\n"
+                    "        run: python3 scripts/verify/verify-x.py\n")
+    if references(leak) != ["website/scripts/verify-deploy.mjs", "scripts/verify/verify-x.py"]:
+        bad.append("a cd must not leak across a workflow step boundary")
+    if references("cd website\nnode scripts/a.mjs\ncd ..\nnode scripts/b.mjs\n") != ["website/scripts/a.mjs", "scripts/b.mjs"]:
+        bad.append("cd .. must restore root resolution")
+    # A variable cd target is unknowable; it resets to the runner root rather
+    # than resolving every later reference under a literal $VAR path.
+    if references('cd "$SCRIPT_DIR/.."\npython3 scripts/a.py\n') != ["scripts/a.py"]:
+        bad.append("a variable cd target must reset to the runner root")
+
+
+def _live_runner_cases(bad: list[str]) -> None:
     # Two local assertion helpers, matching this file's inline bad.append style.
     def ok(name, cond):
         if not cond:
@@ -220,8 +286,7 @@ def self_test() -> int:
     # loudly; the quiet mutations are scope ones -- the attic skip (a retired runner
     # rejoining the corpus makes false findings), the plain-file branch (the hook files
     # are runners too, not just the workflow directory), and the yaml extension. Graded
-    # against a scratch tree; RUNNERS is a module global, repointed here and restored in
-    # a finally.
+    # against a scratch tree, handed in through the `runners` parameter.
     scratch = Path(tempfile.mkdtemp(prefix="runnerfiles-"))
     try:
         wf = scratch / "workflows"
@@ -236,31 +301,25 @@ def self_test() -> int:
         (nested / "c.yml").write_text("run: bash scripts/c.sh\n", encoding="utf-8")
         pre = scratch / "pre-commit"
         pre.write_text("python3 scripts/d.py\n", encoding="utf-8")
-        real_runners = RUNNERS
-        try:
-            RUNNERS = (wf, pre)
-            got = live_runner_files()
-            ok("live_runner_files returns a list of runner paths", isinstance(got, list))
-            case("it reads recursive yml+yaml, skips Attic, and takes a plain file runner",
-                 sorted(p.name for p in got),
-                 ["a.yml", "b.yaml", "c.yml", "pre-commit"])
-        finally:
-            RUNNERS = real_runners
+        got = live_runner_files(runners=(wf, pre))
+        ok("live_runner_files returns a list of runner paths", isinstance(got, list))
+        case("it reads recursive yml+yaml, skips Attic, and takes a plain file runner",
+             sorted(p.name for p in got),
+             ["a.yml", "b.yaml", "c.yml", "pre-commit"])
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
 
+
+def _shell_cases() -> tuple[int, int]:
     # r191: main()'s shell -- argv and root graded against a tempdir fixture,
     # the r166..r190 pattern. No git repository needed: the runner set is
     # globbed and the resolution is an exists() check. The refusal and the
     # dangling case both kill a root-dropping main: the real tree has runners
     # with 504 resolving references, so the refusal case grades them (rc 0)
     # and the dangling case never sees the fixture's missing file (rc 0).
-    import contextlib as _ctx
-    import io as _io
     shell = 0
     def _fixture(files):
-        import tempfile as _tempfile
-        with _tempfile.TemporaryDirectory(dir=fixture_root(),
+        with tempfile.TemporaryDirectory(dir=fixture_root(),
                                            ignore_cleanup_errors=True) as td:
             base = Path(td)
             for rel, content in files.items():
@@ -268,8 +327,8 @@ def self_test() -> int:
                 dst.parent.mkdir(parents=True, exist_ok=True)
                 dst.write_text(content, encoding="utf-8")
             (base / "scripts").mkdir(exist_ok=True)
-            out, err = _io.StringIO(), _io.StringIO()
-            with _ctx.redirect_stdout(out), _ctx.redirect_stderr(err):
+            out, err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
                 rc = main(argv=[], root=base)
             return rc, out.getvalue() + err.getvalue()
     shell += 1
@@ -278,19 +337,19 @@ def self_test() -> int:
     if rc != 0 or "1 script reference(s) across 1 runner file(s)" not in text:
         print("  x a resolving reference must read OK with the census (rc=%r text=%r)"
               % (rc, text[-90:]), file=sys.stderr)
-        return 1
+        return shell, 1
     shell += 1
     rc, text = _fixture({".github/workflows/a.yml": "run: python3 scripts/gone.py\n"})
     if rc != 1 or "a.yml names scripts/gone.py" not in text:
         print("  x a dangling reference must fail naming runner and path (rc=%r text=%r)"
               % (rc, text[-90:]), file=sys.stderr)
-        return 1
+        return shell, 1
     shell += 1
     rc, text = _fixture({".github/workflows/a.yml": "run: echo hi\n"})
     if rc != 2 or "found NO script references" not in text:
         print("  x a runner corpus without commands must refuse rc 2 (rc=%r text=%r)"
               % (rc, text[-90:]), file=sys.stderr)
-        return 1
+        return shell, 1
     shell += 1
     # a command quoted in a comment is documentation; the real step still counts
     rc, text = _fixture({
@@ -301,11 +360,24 @@ def self_test() -> int:
     if rc != 0 or "1 script reference(s) across 2 runner file(s)" not in text:
         print("  x a comment-only runner adds no reference (rc=%r text=%r)"
               % (rc, text[-90:]), file=sys.stderr)
-        return 1
+        return shell, 1
+    return shell, 0
+
+
+def self_test() -> int:
+    """Synthetic runner text, plus live_runner_files() cases over a scratch tree
+    (created under tempfile.mkdtemp, removed in a finally, handed in through
+    the `runners` parameter). Nothing in the checkout is read or written."""
+    bad: list[str] = []
+    _reference_cases(bad)
+    _live_runner_cases(bad)
+    shell, shell_rc = _shell_cases()
+    if shell_rc:
+        return shell_rc
     if bad:
         print("SELF-TEST WRONG: " + "; ".join(bad), file=sys.stderr)
         return 2
-    print("SELF-TEST OK (9 cases + %d shell cases, one scratch tree removed)" % shell)
+    print("SELF-TEST OK (14 cases + %d shell cases, one scratch tree removed)" % shell)
     return shell_ladder()
 
 
@@ -352,10 +424,6 @@ def _shell_ladder_body() -> int:
     clean it did not earn. A root-blind main reaches the real tree (508
     references) and prints OK instead.
     """
-    import contextlib
-    import io
-    import tempfile
-
     def run(root_dir, *argv):
         buf = io.StringIO()
         try:

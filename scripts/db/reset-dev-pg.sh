@@ -44,19 +44,25 @@ if ! docker exec oz-pg-test-15432 psql -U postgres -d postgres -c "SELECT 1" &>/
     exit 1
 fi
 
-# ── Drop and recreate the public schema ─────────────────────────────
-echo "🧹 Dropping and recreating public schema..."
-docker exec oz-pg-test-15432 psql -U postgres -d postgres -c "DROP SCHEMA IF EXISTS public CASCADE; CREATE SCHEMA public;" 2>&1
-
-# ── Apply the committed PG_INIT ─────────────────────────────────────
+# ── Resolve PG_INIT BEFORE dropping anything ────────────────────────
+# A missing schema file must bail with the dev DB still intact, not after
+# the public schema has been dropped.
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-PG_INIT_PATH="${SCRIPT_DIR}/../crates/kasirmu-core/migrations/20260813_init.pg.sql"
+# scripts/db/ -> repo root is two levels up (the one-level form pointed
+# at scripts/crates/..., which never exists, so the reset always bailed
+# after dropping the schema — measured 2026-12-26).
+PG_INIT_PATH="${SCRIPT_DIR}/../../crates/kasirmu-core/migrations/20260813_init.pg.sql"
 
 if [ ! -f "$PG_INIT_PATH" ]; then
     echo "❌ PG_INIT file not found at $PG_INIT_PATH"
     exit 1
 fi
 
+# ── Drop and recreate the public schema ─────────────────────────────
+echo "🧹 Dropping and recreating public schema..."
+docker exec oz-pg-test-15432 psql -U postgres -d postgres -c "DROP SCHEMA IF EXISTS public CASCADE; CREATE SCHEMA public;" 2>&1
+
+# ── Apply the committed PG_INIT ─────────────────────────────────────
 echo "📄 Applying PG_INIT (${PG_INIT_PATH})..."
 # Pipe the schema through stdin instead of `docker cp` + `psql -f /tmp/...`:
 # Git Bash (MSYS) rewrites POSIX-looking paths in arguments of native

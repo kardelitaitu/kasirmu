@@ -46,15 +46,15 @@ import type { UpdateCheckResult, PrepareUpdateResult } from '@/api/updater';
 const LICENSE: LicenseStatusDto = { isActive: false, status: 'missing', tier: null, payload: null, message: null };
 const SERVER_LICENSE: ServerLicenseStatus = {
   tenantId: '', status: '', tier: '', active: false, deviceRevoked: false,
-  expiresAt: null, graceUntil: null, maxLocations: 0,
+  hardwareVerified: false, expiresAt: null, graceUntil: null, maxLocations: 0,
 };
 const USERS: HasUsersResult = { has_users: false };
 const PROVISION: ProvisionDeviceResult = {
   terminal_id: '', location_id: '', owner_user_id: '', created: false, mode: 'local', home_region: '',
 };
-const LINKED: LinkedAccountDto = { tenantId: '', provider: '', email: '' };
+const LINKED: LinkedAccountDto = { tenantId: '', provider: '', email: '', terminal: null };
 const FEATURES: EnabledFeaturesResult = { features: [] };
-const VERIFIED: VerifiedAccountDto = { tenantId: '', email: '', verified: true };
+const VERIFIED: VerifiedAccountDto = { tenantId: '', email: '', verified: true, terminal: null };
 // Typed as the DTO on purpose: the shell serialises this struct with
 // `#[serde(rename_all = "camelCase")]`, so these keys ARE the wire. The mock
 // answered snake_case for a year and this file did not cover it — the tablet
@@ -114,14 +114,15 @@ describe('dev-mock DTO conformance (setup + auth)', () => {
     expect(have, `${command} must match ${dto}`).toEqual(want);
   });
 
-  it('poll_device_pairing carries the one required field of PairingPollResponse', async () => {
-    // `PairingPollResponse` is partial BY DESIGN — `tenant_id`, `email` and `terminal`
-    // are optional because a pending poll has none of them. Key equality would be the
-    // wrong assertion here; the required field is `status`, and its absence would make
-    // every poll look like a failure rather than a pending claim.
+  it('poll_device_pairing carries every PairingPollResponse field', async () => {
+    // `tenant_id`, `email` and `terminal` are required-nullable on the
+    // wire (serde defaults, no skip_serializing_if; generated
+    // PairingPollResponse_Serialize pins them), so a pending poll
+    // carries them as null rather than omitting them.
     const poll = (await invoke('poll_device_pairing', {})) as Record<string, unknown>;
     expect(poll).not.toBeNull();
     expect(['pending', 'claimed']).toContain(poll['status']);
+    expect(Object.keys(poll).sort()).toEqual(['email', 'status', 'tenant_id', 'terminal']);
   });
 
   it('start_device_pairing answers the Rust PairingSessionStart fields', async () => {

@@ -132,7 +132,7 @@ fn verify_binding(
 // ── DTOs ──────────────────────────────────────────────────────────────
 
 /// Terminal DTO for the front-end.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct TerminalDto {
     /// Unique identifier.
@@ -182,7 +182,7 @@ pub fn to_terminal_dto(store: &Store<'_>, terminal: Terminal) -> Result<Terminal
 }
 
 /// Arguments for registering a new terminal.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct RegisterTerminalArgs {
     /// Display name.
@@ -196,7 +196,7 @@ pub struct RegisterTerminalArgs {
 }
 
 /// Result of registering a new terminal.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct RegisterTerminalResult {
     /// Unique identifier.
@@ -204,7 +204,7 @@ pub struct RegisterTerminalResult {
 }
 
 /// Arguments for updating a terminal.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdateTerminalArgs {
     /// Unique identifier.
@@ -222,7 +222,7 @@ pub struct UpdateTerminalArgs {
 }
 
 /// Result of updating a terminal.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdateTerminalResult {
     /// Unique identifier.
@@ -654,7 +654,7 @@ pub async fn delete_terminal_override_scoped(
 // ── Terminal Profile Commands ──────────────────────────────────────
 
 /// Terminal profile DTO for the front-end.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct TerminalProfileDto {
     /// ID of the associated terminal.
@@ -679,7 +679,7 @@ impl From<TerminalProfile> for TerminalProfileDto {
 }
 
 /// Arguments for `set_terminal_profile`.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct SetTerminalProfileArgs {
     /// ID of the associated terminal.
@@ -842,7 +842,7 @@ fn resolve_global_terminal(
 }
 
 /// Arguments for setting a device binding.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct SetDeviceBindingArgs {
     /// ID of the associated terminal.
@@ -910,7 +910,7 @@ pub async fn set_device_binding_scoped(
 }
 
 /// DTO for device binding info.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct DeviceBindingDto {
     /// Bounded.

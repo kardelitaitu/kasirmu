@@ -156,7 +156,7 @@ export default function RefundModal({ open, sale, onClose, onRefunded }: RefundM
     .filter((s) => s.qty > 0)
     .map((s) => ({
       ...s,
-      grossShare: lineShare(s.line.total_minor ?? 0, s.line.qty ?? 1, s.qty),
+      grossShare: lineShare(s.line.line_total.minor_units, s.line.qty ?? 1, s.qty),
     }));
   const paidTotalMinor = sale.total.minor_units;
   const subtotalMinor = sale.subtotal?.minor_units ?? paidTotalMinor;
@@ -212,7 +212,7 @@ export default function RefundModal({ open, sale, onClose, onRefunded }: RefundM
         .filter((l) => (selectedLines[l.id] ?? 0) > 0)
         .map((l) => {
           const qty = selectedLines[l.id]!;
-          return { line: l, qty, grossShare: lineShare(l.total_minor ?? 0, l.qty ?? 1, qty) };
+          return { line: l, qty, grossShare: lineShare(l.line_total.minor_units, l.qty ?? 1, qty) };
         });
       const refundClaims = prorateRefundClaims(
         selected.map((s) => s.grossShare),
@@ -384,7 +384,6 @@ export default function RefundModal({ open, sale, onClose, onRefunded }: RefundM
                           />
                         </Localized>
                       <span className="refund-line-sku">{line.sku}</span>
-                      <span className="refund-line-name">{line.name ?? line.sku}</span>
                       </label>
                     {selectedQty > 0 && (
                       <div className="refund-line-qty">
@@ -409,7 +408,7 @@ export default function RefundModal({ open, sale, onClose, onRefunded }: RefundM
                         </Localized>
                         <span className="refund-line-total">
                           {formatMoney({
-                            minor_units: Math.round((line.total_minor ?? 0) * selectedQty / (line.qty ?? 1)),
+                            minor_units: Math.round(line.line_total.minor_units * selectedQty / (line.qty ?? 1)),
                             currency: sale.total.currency,
                           } as Money)}
                         </span>

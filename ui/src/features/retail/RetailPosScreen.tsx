@@ -237,7 +237,36 @@ export default function RetailPosScreen({ onNavigate }: RetailPosScreenProps) {
     try {
       const sale = await lookupSaleByReceiptBarcodeScoped(sessionToken, barcode);
       if (sale) {
-        setQuickReturnSale(sale);
+        // The barcode door returns the foundation `Sale` (snake_case),
+        // not `SaleDetail` — the hand type claimed the detail shape, so
+        // the refund modal read `createdAt`/`refundedQtyByLine` off a
+        // payload that carries `created_at` and no refunded-qty map.
+        // Map the wire fields the modal consumes; the detail-only
+        // fields the Sale does not carry stay null/empty (the modal's
+        // per-line cap then falls back to the sold quantity, as it
+        // did when the map was silently undefined).
+        setQuickReturnSale({
+          id: sale.id,
+          total: sale.total,
+          subtotal: sale.subtotal,
+          taxTotal: sale.tax_total,
+          lineCount: sale.line_count,
+          status: sale.status,
+          paymentMethod: sale.payment_method,
+          tenderedMinor: sale.tendered_minor,
+          userId: sale.user_id,
+          createdAt: sale.created_at,
+          lines: sale.lines,
+          displayCode: null,
+          taxEstimateNote: null,
+          fakturPajak: null,
+          statutoryNumber: null,
+          discountPercent: sale.discount_percent,
+          discountLabel: sale.discount_label,
+          tipMinor: sale.tip_minor,
+          serviceChargeMinor: sale.service_charge_minor,
+          refundedQtyByLine: {},
+        });
         setShowQuickReturn(false);
         setShowQuickReturnRefund(true);
         setQuickReturnBarcode('');
@@ -1353,7 +1382,7 @@ export default function RetailPosScreen({ onNavigate }: RetailPosScreenProps) {
     // DOMAIN LIMIT, verified end to end so it is not re-derived: the discount is
     // a WHOLE percent everywhere -- `Percentage(u8)` at
     // foundation/src/percentage.rs:38, `discount_percent: i64` narrowed by
-    // checkout_discount_percent at crates/kasirmu-bridge/src/pos/preview.rs:176,
+    // checkout_discount_percent at crates/kasirmu-bridge/src/pos/preview.rs:275,
     // and Math.round in setDiscount at usePosState.ts:287. Only 5058 of
     // 14955150 (subtotal, amount) pairs up to 50000/300 map to a whole percent,
     // so nearly every typed Rp amount is rounded on the way in, and 8829054 of
@@ -2047,7 +2076,7 @@ export default function RetailPosScreen({ onNavigate }: RetailPosScreenProps) {
   if (showPayment && total) {
     return (
       // Crash isolation (F9) on the money dialog — see the twin in
-      // PosScreen.tsx:2234 for the boundary and :2230-2233 for the reasoning. `onReset` closes the dialog and
+      // PosScreen.tsx:2636 for the boundary and :2625-2635 for the reasoning. `onReset` closes the dialog and
       // returns to the cart instead of letting AppProviders' full-page boundary
       // reload the app, which would log the cashier out mid-transaction.
       <LocalizedErrorBoundary onReset={() => setShowPayment(false)}>

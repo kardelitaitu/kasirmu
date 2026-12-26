@@ -40,8 +40,8 @@ const { invokeMock, reportHandler } = vi.hoisted(() => {
     if (handler) return handler(cmd, args);
     if (cmd === 'get_over_quota_report_scoped') {
       return Promise.resolve({
-        tierKey: 'premium',
-        tierName: 'Premium',
+        tier_key: 'premium',
+        tier_name: 'Premium',
         usages: [
           { dimension: 'locations', limit: null, current: 1 },
           { dimension: 'pos_registers', limit: null, current: 1 },
@@ -106,7 +106,7 @@ vi.mocked(useWorkspace).mockReturnValue({
 });
 
 /** One usage row as the Rust QuotaUsage serialises it. */
-const row = (dimension: string, limit: number | null, current: number): QuotaUsageRow => ({
+const row = (dimension: QuotaUsageRow['dimension'], limit: number | null, current: number): QuotaUsageRow => ({
   dimension,
   limit,
   current,
@@ -114,7 +114,7 @@ const row = (dimension: string, limit: number | null, current: number): QuotaUsa
 
 /** A report carrying exactly these rows. */
 function reportWith(usages: QuotaUsageRow[], markers: OverQuotaMarkerRow[] = []) {
-  return { tierKey: 'premium', tierName: 'Premium', usages, markers };
+  return { tier_key: 'premium', tier_name: 'Premium', usages, markers };
 }
 
 function renderWithRows(usages: QuotaUsageRow[]) {
@@ -242,12 +242,12 @@ describe('OverQuotaCard', () => {
     // payload carrying markers must render exactly as one without them.
     reportHandler.set(() =>
       Promise.resolve({
-        tierKey: 'premium',
-        tierName: 'Premium',
+        tier_key: 'premium',
+        tier_name: 'Premium',
         usages: [row('locations', 5, 7), row('staff', 10, 12)],
         markers: [
-          { resourceId: 'default', resourceType: 'locations', dimension: 'locations', severity: 'over' as const, limit: 5, current: 7, markedAt: '2026-09-22T00:00:00.000Z' },
-          { resourceId: 'default', resourceType: 'staff', dimension: 'staff', severity: 'over' as const, limit: 10, current: 12, markedAt: '2026-09-22T00:00:00.000Z' },
+          { resource_id: 'default', resource_type: 'locations', dimension: 'locations', severity: 'over' as const, limit: 5, current: 7, marked_at: '2026-09-22T00:00:00.000Z' },
+          { resource_id: 'default', resource_type: 'staff', dimension: 'staff', severity: 'over' as const, limit: 10, current: 12, marked_at: '2026-09-22T00:00:00.000Z' },
         ],
       }),
     );
@@ -378,25 +378,25 @@ describe('OverQuotaCard', () => {
     // about another, which is the exact class of wrong-target bug B1's validator
     // exists to prevent.
     const other: OverQuotaMarkerRow = {
-      resourceId: 'store-7',
-      resourceType: 'kds_screen',
+      resource_id: 'store-7',
+      resource_type: 'kds_screen',
       dimension: 'kds_screens',
       severity: 'over',
       limit: 2,
       current: 4,
-      markedAt: '2026-09-09T00:00:00.000Z',
+      marked_at: '2026-09-09T00:00:00.000Z',
     };
     // Marker S4: the third per-location kind. The label lookup used to be a
     // two-way ternary whose else branch was the WAREHOUSES label, so this row
     // would have rendered mislabeled; the map lookup must name it its own key.
     const aggregate: OverQuotaMarkerRow = {
-      resourceId: 'store-7',
-      resourceType: 'topology_node',
+      resource_id: 'store-7',
+      resource_type: 'topology_node',
       dimension: 'topology_nodes',
       severity: 'over',
       limit: 5,
       current: 9,
-      markedAt: '2026-09-10T00:00:00.000Z',
+      marked_at: '2026-09-10T00:00:00.000Z',
     };
     const sent: unknown[] = [];
     reportHandler.set((cmd, args) => {
@@ -439,13 +439,13 @@ describe('OverQuotaCard', () => {
     // reason instead of collapsing it into a generic failure — a hidden no-op is
     // the failure shape this whole slice is built to avoid.
     const ghost: OverQuotaMarkerRow = {
-      resourceId: 'store-gone',
-      resourceType: 'warehouse',
+      resource_id: 'store-gone',
+      resource_type: 'warehouse',
       dimension: 'warehouses',
       severity: 'at',
       limit: 1,
       current: 1,
-      markedAt: '2026-09-09T00:00:00.000Z',
+      marked_at: '2026-09-09T00:00:00.000Z',
     };
     reportHandler.set((cmd) => {
       if (cmd === 'suspend_surplus_workspace_instances_scoped') {
@@ -494,13 +494,13 @@ describe('OverQuotaCard', () => {
     });
 
     const ghostMarker: OverQuotaMarkerRow = {
-      resourceId: 'store-7',
-      resourceType: 'warehouse',
+      resource_id: 'store-7',
+      resource_type: 'warehouse',
       dimension: 'warehouses',
       severity: 'at',
       limit: 1,
       current: 1,
-      markedAt: '2026-09-09T00:00:00.000Z',
+      marked_at: '2026-09-09T00:00:00.000Z',
     };
 
     function renderRemediable() {

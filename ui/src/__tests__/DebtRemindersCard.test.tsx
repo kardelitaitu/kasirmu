@@ -182,8 +182,8 @@ describe('DebtRemindersCard', () => {
       {
         id: 'pay-1',
         status: 'open',
-        is_overdue: true,
-        due_date: '2026-01-01',
+        isOverdue: true,
+        dueDate: '2026-01-01',
         balance: { minor_units: 200000, currency: 'IDR' },
       },
     ];
@@ -448,7 +448,7 @@ describe('DebtRemindersCard', () => {
     shell.tablet = true;
     mockListReceivablesScoped.mockResolvedValue([]);
     mockListPayablesScoped.mockResolvedValue([
-      { id: 'pay-1', status: 'open', is_overdue: true, due_date: '2026-01-01', balance: { minor_units: 200000, currency: 'IDR' } },
+      { id: 'pay-1', status: 'open', isOverdue: true, dueDate: '2026-01-01', balance: { minor_units: 200000, currency: 'IDR' } },
     ] as Partial<PayableDto>[]);
 
     renderCard();

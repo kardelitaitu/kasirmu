@@ -76,3 +76,5 @@ Dua angka yang paling sering ditebak toko adalah pendapatan dan HPP. Di kasir.mu
 Beban operasional adalah batas yang jujur: sewa, gaji, dan tagihan listrik hidup di luar kasir, jadi simpan dalam daftar sederhana atau spreadsheet lalu bawa totalnya ke laporan. Laporan laba rugi dari data penjualan yang persis ditambah daftar beban yang lengkap bisa dipercaya; yang kehilangan salah satu separuhnya hanya hiasan.
 
 Tutup laporan pada tanggal yang sama setiap bulan, hitung stok sebelum menulis HPP, dan simpan halaman setiap bulan. Dua belas halaman setahun adalah perbedaan antara menjalankan toko dan menebak-nebak. Lihat [harga](/id/pricing/) untuk pilihan paket, atau mulai dari kebiasaan harian di [panduan laba harian](/id/panduan/cara-hitung-omzet-laba-harian/).
+
+Konfigurasi pajak yang rapi menjaga baris pajak tetap jujur — lihat [panduan atur pajak kasir](/id/panduan/cara-atur-pajak-kasir/) kami.

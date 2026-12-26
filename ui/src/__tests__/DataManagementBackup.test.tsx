@@ -342,8 +342,8 @@ describe('DataManagement — Backup', () => {
  * refusal. A flipped test keeps recording the decision; a deleted one leaves the
  * fix as unobserved as the hole was.
  */
-describe('DataManagement — Backup with NO session token (known hazard, not a goal)', () => {
-  it('calls the UNGATED backup pair when no session token exists', async () => {
+describe('DataManagement — Backup with NO session token (BR-S1: refused, not ungated)', () => {
+  it('calls NO backup command when no session token exists', async () => {
     const user = userEvent.setup();
     // Nothing else in this file ever reaches the unscoped mocks, so this is the
     // first test whose call counts could be polluted in either direction.
@@ -360,27 +360,16 @@ describe('DataManagement — Backup with NO session token (known hazard, not a g
       // Mount path: the else branch of the ternary in DataManagementScreen.tsx.
       // Messages name the command, so a red run says which door was used instead
       // of saying "a spy was not called".
-      expect(
-        mockGetBackupStatus,
-        "expected the UNGATED get_backup_status (checks no permission) to be the command called",
-      ).toHaveBeenCalled();
-      expect(
-        mockGetBackupStatusScoped,
-        "expected get_backup_status_scoped NOT to run; a call there means DATA_EXPORT was checked",
-      ).not.toHaveBeenCalled();
+      expect(mockGetBackupStatus).not.toHaveBeenCalled();
+      expect(mockGetBackupStatusScoped).not.toHaveBeenCalled();
 
       await clickTab('Backup');
       await waitFor(() => expect(screen.getByText('Create backup now')).toBeInTheDocument());
       await user.click(screen.getByText('Create backup now'));
-      await waitFor(() => expect(mockCreateBackup).toHaveBeenCalled());
-      expect(
-        mockCreateBackup,
-        "expected the UNGATED create_backup (writes a full db copy, checks nothing) to be the command called",
-      ).toHaveBeenCalled();
-      expect(
-        mockCreateBackupScoped,
-        "expected create_backup_scoped NOT to run; a call there means DATA_EXPORT was checked",
-      ).not.toHaveBeenCalled();
+      // Give the handler its tick, then assert neither door was used.
+      await waitFor(() => expect(screen.getByText('Create backup now')).toBeInTheDocument());
+      expect(mockCreateBackup).not.toHaveBeenCalled();
+      expect(mockCreateBackupScoped).not.toHaveBeenCalled();
     } finally {
       vi.mocked(useWorkspace).mockReturnValue(harnessWorkspace);
     }

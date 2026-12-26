@@ -28,6 +28,9 @@ const fn = (name) => {
 const arrayLengthProblems = fn('arrayLengthProblems');
 const numericParityProblems = fn('numericParityProblems');
 const claimProblems = fn('claimProblems');
+const extractReferencedKeys = fn('extractReferencedKeys');
+const dictChains = fn('dictChains');
+const typeShapeProblems = fn('typeShapeProblems');
 
 // --- Array-length parity -------------------------------------------------
 want('equal arrays pass', arrayLengthProblems({ a: [1, 2] }, { a: ['x', 'y'] }, []), []);
@@ -60,6 +63,17 @@ want(
   mentions(arrayLengthProblems({ a: [{ b: [1] }] }, { a: [{ b: [1, 2] }] }, []), 'a[0].b'),
   true,
 );
+
+// --- Type-shape parity -------------------------------------------------------
+want('same shapes pass', typeShapeProblems({ a: 'x', b: [1, { c: true }] }, { a: 'y', b: [2, { c: false }] }), []);
+want('string vs number leaf named', mentions(typeShapeProblems({ a: '1' }, { a: 1 }), 'a en=string id=number'), true);
+want('string vs boolean/null named', mentions(typeShapeProblems({ a: 'x', b: 'y' }, { a: true, b: null }), 'TYPE SHAPE'), true);
+want('array element object vs string named', mentions(typeShapeProblems({ a: [{ q: 'x' }] }, { a: ['x'] }), 'a[0] en=object id=string'), true);
+want('object vs array named', mentions(typeShapeProblems({ a: { b: 'x' } }, { a: ['x'] }), 'a en=object id=array'), true);
+
+want('array-object key drift named both ways', mentions(typeShapeProblems({ a: [{ q: 'x', r: 'y' }] }, { a: [{ q: 'x', s: 'y' }] }), 'a[0].r en-only'), true);
+want('array-object extra id key named', mentions(typeShapeProblems({ a: [{ q: 'x' }] }, { a: [{ q: 'x', s: 'y' }] }), 'a[0].s id-only'), true);
+want('nested object key drift named', mentions(typeShapeProblems({ a: { b: 'x' } }, { a: { c: 'x' } }), 'a.b en-only'), true);
 
 // --- Numeric-token parity --------------------------------------------------
 want('identical numbers pass', numericParityProblems({ a: '14 days' }, { a: '14 hari' }, []), []);
@@ -162,6 +176,13 @@ want(
   ), 'sinkronisasi instan'),
   true,
 );
+
+// --- Referenced-key extraction ------------------------------------------------
+want('t(locale) key extracted', [...extractReferencedKeys("t(locale, 'a.b')").referenced], ['a.b']);
+want('t(labels) island key extracted', [...extractReferencedKeys("t(labels, 'account.devices')").referenced], ['account.devices']);
+want('ternary keys extracted', [...extractReferencedKeys("t(locale, c ? 'a.b' : 'c.d')").referenced].sort(), ['a.b', 'c.d']);
+want('template prefix extracted', [...extractReferencedKeys('t(locale, `docs.categories.${x}`)').tplPrefixes], ['docs.categories']);
+want('dict chain kept whole', dictChains('dict(locale).features.items'), [['features', 'items']]);
 
 for (const r of rows) console.log(`  ${r.ok ? 'ok  ' : 'FAIL'} ${r.name}${r.ok ? '' : ` — ${r.detail}`}`);
 const failed = rows.filter((r) => !r.ok).length;

@@ -18,6 +18,7 @@ pub use kasirmu_bridge::stock_transfers::{ReceivedLineInput, TransferWithLines};
 
 /// Create a stock transfer in the store resolved from the session token.
 #[tauri::command]
+#[specta::specta]
 #[allow(clippy::too_many_arguments)]
 pub async fn create_stock_transfer_scoped(
     session_token: String,
@@ -46,6 +47,7 @@ pub async fn create_stock_transfer_scoped(
 
 /// Get a stock transfer from the session-scoped store.
 #[tauri::command]
+#[specta::specta]
 pub async fn get_stock_transfer_scoped(
     session_token: String,
     id: String,
@@ -59,6 +61,7 @@ pub async fn get_stock_transfer_scoped(
 
 /// List stock transfers from the session-scoped store.
 #[tauri::command]
+#[specta::specta]
 pub async fn list_stock_transfers_scoped(
     session_token: String,
     state: State<'_, AppState>,
@@ -79,6 +82,7 @@ pub async fn list_stock_transfers_scoped(
 /// legacy screen's behavior, and partially-received transfers (`received_partial`)
 /// continue to be received on the StockTransfersScreen, not the transit audit.
 #[tauri::command]
+#[specta::specta]
 pub async fn list_in_transit_transfers_scoped(
     session_token: String,
     state: State<'_, AppState>,
@@ -91,6 +95,7 @@ pub async fn list_in_transit_transfers_scoped(
 
 /// Get transfer lines from the session-scoped store.
 #[tauri::command]
+#[specta::specta]
 pub async fn get_stock_transfer_lines_scoped(
     session_token: String,
     transfer_id: String,
@@ -108,6 +113,7 @@ pub async fn get_stock_transfer_lines_scoped(
 
 /// Add a transfer line in the session-scoped store.
 #[tauri::command]
+#[specta::specta]
 pub async fn add_stock_transfer_line_scoped(
     session_token: String,
     transfer_id: String,
@@ -131,6 +137,7 @@ pub async fn add_stock_transfer_line_scoped(
 
 /// Remove a transfer line in the session-scoped store.
 #[tauri::command]
+#[specta::specta]
 pub async fn remove_stock_transfer_line_scoped(
     session_token: String,
     line_id: String,
@@ -148,6 +155,7 @@ pub async fn remove_stock_transfer_line_scoped(
 
 /// Send a transfer in the session-scoped store.
 #[tauri::command]
+#[specta::specta]
 pub async fn send_stock_transfer_scoped(
     session_token: String,
     id: String,
@@ -161,6 +169,7 @@ pub async fn send_stock_transfer_scoped(
 
 /// Receive a transfer, attributing the actor to the authenticated session.
 #[tauri::command]
+#[specta::specta]
 pub async fn receive_stock_transfer_scoped(
     session_token: String,
     id: String,
@@ -180,6 +189,7 @@ pub async fn receive_stock_transfer_scoped(
 
 /// Cancel a transfer in the session-scoped store.
 #[tauri::command]
+#[specta::specta]
 pub async fn cancel_stock_transfer_scoped(
     session_token: String,
     id: String,

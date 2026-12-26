@@ -106,7 +106,7 @@ Tujuan: Menghindari sanksi pemblokiran Kominfo dan mengaktifkan QRIS/Virtual Acc
   - [ ] Masukkan URL domain `kasir.mu` dan deskripsi sistem cloud POS.
   - [ ] Unduh **Tanda Daftar Penyelenggara Sistem Elektronik (TDPSE)** resmi Kominfo.
 - [ ] **Onboarding Mitra Payment Gateway**:
-  - [ ] Daftarkan akun korporat PT pada platform aggregator pembayaran (Midtrans / Xendit).
+  - [ ] Daftarkan akun korporat PT pada Midtrans (langganan Rupiah dan QRIS Dinamis merchant); daftarkan Paddle apabila pembayaran kartu internasional diaktifkan.
   - [ ] Unggah NIB, NPWP Badan, Suket PP 55, KTP Direktur, dan rekening giro PT.
   - [ ] Konfigurasi skema penerimaan pembayaran langganan SaaS dan fitur QRIS Dinamis merchant.
 

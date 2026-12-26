@@ -17,13 +17,20 @@ use crate::error::AppError;
 pub use kasirmu_bridge::diagnostics::{CrashReport, DiagnosticExportResult};
 pub use kasirmu_bridge::health::VersionInfo;
 
+/// Env var names as consts: DeepSource RS-W1015 flags string literals
+/// passed directly to `env` functions.
+const COMPUTERNAME_ENV: &str = "COMPUTERNAME";
+const HOSTNAME_ENV: &str = "HOSTNAME";
+
 /// Liveness probe. Returns `Ok("pong")` if the Tauri runtime is alive.
 #[command]
+#[specta::specta]
 pub async fn ping() -> Result<String, AppError> {
     kasirmu_bridge::health::ping().await.map_err(Into::into)
 }
 
 #[command]
+#[specta::specta]
 /// Version.
 pub async fn version() -> Result<VersionInfo, AppError> {
     kasirmu_bridge::health::version(
@@ -45,6 +52,7 @@ pub async fn version() -> Result<VersionInfo, AppError> {
 /// The body matches the bridge twin: resolve the session, then report the
 /// same compile-time version.
 #[command]
+#[specta::specta]
 pub async fn version_scoped(
     session_token: String,
     state: tauri::State<'_, crate::state::AppState>,
@@ -70,6 +78,7 @@ pub async fn version_scoped(
 /// it adopts that row so existing installs do not re-onboard on update.
 /// On desktop/host builds, falls back to `COMPUTERNAME` / `HOSTNAME` or persistent ID.
 #[command]
+#[specta::specta]
 pub async fn get_device_id(
     state: tauri::State<'_, crate::state::AppState>,
 ) -> Result<String, AppError> {
@@ -100,7 +109,7 @@ pub(crate) fn resolve_persistent_device_id(
     is_android: bool,
 ) -> Result<String, AppError> {
     if !is_android
-        && let Ok(id) = std::env::var("COMPUTERNAME").or_else(|_| std::env::var("HOSTNAME"))
+        && let Ok(id) = std::env::var(COMPUTERNAME_ENV).or_else(|_| std::env::var(HOSTNAME_ENV))
         && !id.trim().is_empty()
     {
         return Ok(id);
@@ -142,6 +151,7 @@ pub(crate) fn resolve_persistent_device_id(
 
 /// Get the local IP address of the machine.
 #[command]
+#[specta::specta]
 pub async fn get_local_ip() -> Result<String, AppError> {
     kasirmu_bridge::health::get_local_ip()
         .await
@@ -170,6 +180,7 @@ pub async fn get_local_ip() -> Result<String, AppError> {
 /// the fail-open direction ADR #57 §2.2 requires, since an absent value
 /// classifies as `unknown` and never as a mismatch.
 #[command]
+#[specta::specta]
 pub async fn get_build_fingerprint() -> Result<Option<String>, AppError> {
     // `spawn_blocking`: the read performs JNI calls, and the Bluetooth transport
     // documents why that must never run on a runtime worker or the main thread.
@@ -179,7 +190,7 @@ pub async fn get_build_fingerprint() -> Result<Option<String>, AppError> {
 }
 
 /// Storage health status and capacity info.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct StorageHealthResult {
     /// Available bytes on the database volume.
@@ -193,6 +204,7 @@ pub struct StorageHealthResult {
 }
 
 #[command]
+#[specta::specta]
 /// Check storage capacity and low space warning on mobile.
 pub async fn get_storage_health(
     state: tauri::State<'_, crate::state::AppState>,
@@ -210,6 +222,7 @@ pub async fn get_storage_health(
 }
 
 #[command]
+#[specta::specta]
 /// Export comprehensive diagnostic archive (.zip) containing system telemetry,
 /// sync status, and sanitized logs on mobile.
 pub async fn export_diagnostics(
@@ -238,6 +251,7 @@ pub async fn export_diagnostics(
 }
 
 #[command]
+#[specta::specta]
 /// Record fatal frontend or runtime crash telemetry report without sensitive PII.
 pub async fn record_crash_report(
     report: CrashReport,
@@ -254,6 +268,7 @@ pub async fn record_crash_report(
 ///
 /// Levels >= 10 (`TRIM_MEMORY_RUNNING_LOW` or higher) cause background sync
 /// to back off, conserving process memory and thread pool resources for cashier checkout.
+#[specta::specta]
 pub async fn notify_memory_pressure(
     level: u8,
     state: tauri::State<'_, crate::state::AppState>,

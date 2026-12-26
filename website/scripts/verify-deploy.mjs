@@ -1,50 +1,24 @@
 #!/usr/bin/env node
 /**
- * Post-deploy reachability guard for the kasir.mu Worker.
+ * Post-deploy guard for the kasir.mu Worker. Exists because
+ * `wrangler deploy` replaces the zone route set with wrangler.toml's
+ * `routes`: a missing apex route answered 522 while subdomains kept
+ * 200 (2026-09-23) and the deploy reported success.
  *
- * WHY THIS EXISTS — measured 2026-09-23: `wrangler deploy` replaces the zone's
- * entire route set with the `routes` array in wrangler.toml. When that array
- * named only the two subdomains, the marketing host's own route (which lived in
- * the Cloudflare dashboard) was deleted, every kasir.mu URL fell through to the
- * origin behind the DNS record, and the site answered 522 after ~19.5s — while
- * admin.kasir.mu and dashboard.kasir.mu kept answering 200 from the same
- * Worker. A healthy Worker with a missing route is invisible from the dashboard,
- * so the deploy itself reported success.
- *
- * WHAT IT DOES — derives one origin per route in wrangler.toml (`host/*` ->
- * `https://host/`), fetches each, and fails when a route answers 5xx or does not
- * answer at all. Any extra origins on the command line are checked too, which is
- * how a route can be tested before it is added to the config. A 200 HTML answer
- * must also carry the security headers public/_headers declares for /* —
- * Content-Security-Policy, X-Content-Type-Options: nosniff, Referrer-Policy,
- * plus the CSP report-only trial pair (Content-Security-Policy-Report-Only +
- * Reporting-Endpoints, with the build-generated sha256 hash sources
- * scripts/csp-hashes.mjs injects at postbuild; CSP_PROMOTE=1 makes
- * the enforcing check mode-aware — see _headers runbook) so a stripped/renamed
- * trial header — or a deploy that skipped postbuild — is noticed —
- * because the 2026-12-25 audit found those lines at path-level indentation in
- * _headers with no gate able to tell whether the live response carried them
- * (it did; this assertion is what keeps that true observably). Cache-Control
- * is deliberately not asserted: /admin/* legitimately answers no-store where
- * /* says must-revalidate, so one rule cannot grade every HTML origin.
- *
- * WHAT IT DELIBERATELY DOES NOT DO — it asserts reachability and those three
- * headers, not content: a 200 from an origin that is serving the wrong build
- * is not this guard's job (the asset-hash comparison used in the audits covers
- * that), and a 3xx is a pass because dashboard.kasir.mu answers 302 by design.
- *
- * Exit codes: 0 all origins reachable · 1 at least one unreachable · 2 self-test failed.
- *
- * SELF-TEST — `--self-test` grades the decisions above on fixtures, in both
- * directions, so the guard is proven able to redden without a deploy: the
- * config parse, the retry, the tally, and — through the real main() with fs and
- * fetch stubbed — the wiring between them. No case touches the network.
+ * Derives one origin per route, expands known hosts to the route
+ * matrix (verify-deploy-headers.mjs), retries propagation, and fails
+ * on wrong status shape, weakened headers, or a dead contact form.
+ * CSP mode comes from the durable scripts/csp-mode.json marker.
+ * Cache-Control is not asserted (admin legitimately no-store).
+ * Exit: 0 reachable · 1 failed · 2 self-test failed.
+ * `--self-test` grades all decisions on fixtures, no network.
  */
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { invokedAsMain } from '../../scripts/lib/entry-point.mjs';
-import { cspPromoteWiringCase, headerProblems } from './verify-deploy-headers.mjs';
+import { cspPromoteWiringCase, headerProblems, kindHeaderProblems, probePlanFor, runtimeConfigProblems, routeMatrixCases, statusProblem } from './verify-deploy-headers.mjs';
+import { cspPromote } from './csp-mode.mjs';
 
 export { headerProblems };
 
@@ -54,7 +28,9 @@ const WRANGLER_TOML = path.join(HERE, '..', 'wrangler.toml');
 const RETRIES = Number(process.env.VERIFY_RETRIES ?? '6');
 const TIMEOUT_MS = Number(process.env.VERIFY_TIMEOUT_MS ?? '20000');
 const DELAY_MS = Number(process.env.VERIFY_DELAY_MS ?? '5000');
-const CSP_PROMOTE = process.env.CSP_PROMOTE === '1';
+// Durable marker (scripts/csp-mode.json) is the mode source of truth;
+// CSP_PROMOTE env must agree with it or this throws (see csp-mode.mjs).
+const CSP_PROMOTE = cspPromote();
 
 /**
  * The route patterns declared in wrangler.toml's `routes` array.
@@ -142,7 +118,7 @@ export function originsFor(patterns) {
  *
  * A duplicate extra origin is an error, not a second check. Appending blind
  * meant the same URL was fetched twice and — when it answered — counted twice
- * in the "N origin(s) reachable" the run prints, so the total overstated the
+ * in the "N probe(s) reachable" the run prints, so the total overstated the
  * number of routes actually covered.
  */
 export function planOrigins(declared, extra = []) {
@@ -160,21 +136,26 @@ export function planOrigins(declared, extra = []) {
   return { declared, extras, origins: [...declared, ...extras], errors };
 }
 
-async function probeOf(origin) {
+async function probeOf(origin, probe = {}) {
   try {
     const res = await fetch(origin, {
+      method: probe.method ?? 'GET',
+      headers: probe.method === 'POST' ? { 'Content-Type': 'application/json' } : undefined,
+      body: probe.method === 'POST' ? '{}' : undefined,
       redirect: 'manual',
       signal: AbortSignal.timeout(TIMEOUT_MS),
     });
-    return { status: res.status, headers: Object.fromEntries(res.headers.entries()) };
+    const out = { status: res.status, headers: Object.fromEntries(res.headers.entries()) };
+    // Runtime-config + BFF probes are graded on body shape too.
+    if (probe.kind === 'runtime-config' || String(probe.kind ?? '').startsWith('bff-')) out.body = await res.text();
+    return out;
   } catch (error) {
     return error instanceof Error ? `error: ${error.name}` : 'error';
   }
 }
 
-// headerProblems lives in ./verify-deploy-headers.mjs (split out for the
-// file-size ratchet, see that file's header); imported and re-exported
-// above so this module's surface and verdict() are unchanged.
+// headerProblems: ./verify-deploy-headers.mjs (size-ratchet split),
+// re-exported above so this module's surface is unchanged.
 
 /** Reachable means "answers without a 5xx"; a 3xx is a pass (see the header). */
 export function reachable(status) {
@@ -186,28 +167,41 @@ export function reachable(status) {
  * in order; the last entry is what the origin finally answered. An empty list
  * is zero attempts — NOT reachable, because nothing was checked.
  */
-export function verdict(attemptStatuses, { promote = CSP_PROMOTE } = {}) {
+// Status shape for a bare probe (no header/body evidence to grade).
+function bareStatusProblem(kind, status) {
+  if (typeof status !== 'number') return null;
+  if (kind === 'marketing' || kind === 'admin') return status === 200 ? null : `expected 200, got ${status}`;
+  if (kind === 'redirect') return status >= 300 && status < 400 ? null : `expected 3xx redirect to apex, got ${status}`;
+  return statusProblem(kind, status, {});
+}
+
+function evidenceProblems(kind, status, probe, promote) {
+  return [...headerProblems(status, probe.headers, { promote, kind }),
+    ...kindHeaderProblems(kind, status, probe.headers, { promote }),
+    ...runtimeConfigProblems(kind, status, probe.body, probe.headers)];
+}
+
+export function verdict(attemptStatuses, { promote = CSP_PROMOTE, kind = 'generic' } = {}) {
   const attempts = attemptStatuses.length;
   const last = attempts > 0 ? attemptStatuses[attempts - 1] : undefined;
-  // An attempt is a probe object { status, headers }, or — from the older
-  // fakes in the self-test — a bare status / error string, which carries no
-  // header evidence and so raises no header problems.
-  const status = last !== null && typeof last === 'object' ? last.status : last;
-  const problems = last !== null && typeof last === 'object' ? headerProblems(status, last.headers, { promote }) : [];
+  // An attempt is a probe object, or (older fakes) a bare status/error.
+  const isProbe = last !== null && typeof last === 'object';
+  const status = isProbe ? last.status : last;
+  const shape = isProbe ? statusProblem(kind, status, last.headers) : bareStatusProblem(kind, status);
+  const problems = [...(shape ? [shape] : []), ...(isProbe ? evidenceProblems(kind, status, last, promote) : [])];
   return { ok: reachable(status) && problems.length === 0, attempts, status, headerProblems: problems };
 }
 
-async function verify(origin, { retries = RETRIES, delayMs = DELAY_MS, fetchStatus = probeOf, promote = CSP_PROMOTE } = {}) {
+async function verify(origin, { retries = RETRIES, delayMs = DELAY_MS, fetchStatus = probeOf, promote = CSP_PROMOTE, kind = 'generic', probe } = {}) {
   const tried = [];
   for (let attempt = 1; attempt <= retries; attempt += 1) {
-    tried.push(await fetchStatus(origin));
-    // A reachable answer missing its security headers retries like a 5xx: a
-    // deploy still propagating can serve the previous build's headers briefly.
-    if (verdict(tried, { promote }).ok) return verdict(tried, { promote });
+    tried.push(await fetchStatus(origin, probe));
+    // Missing headers retry like a 5xx (propagation can serve the old build).
+    if (verdict(tried, { promote, kind }).ok) return verdict(tried, { promote, kind });
     // A fresh deploy can still be propagating; retry before calling it dead.
     if (attempt < retries) await new Promise((r) => setTimeout(r, delayMs));
   }
-  return verdict(tried, { promote });
+  return verdict(tried, { promote, kind });
 }
 
 /**
@@ -233,7 +227,7 @@ export function report(results, { declared = [] } = {}) {
     }
     failed += 1;
     const extra = declared.includes(r.origin) ? '' : ' (extra origin)';
-    const headers = r.headerProblems?.length ? ` (security headers: ${r.headerProblems.join('; ')})` : '';
+    const headers = r.headerProblems?.length ? ` (problems: ${r.headerProblems.join('; ')})` : '';
     lines.push({ stream: 'stderr', text: `  FAIL ${label}${extra}${missing}${headers}` });
   }
 
@@ -257,22 +251,22 @@ export function report(results, { declared = [] } = {}) {
       ? 'A 5xx here after a deploy usually means the route is missing: `wrangler deploy`\n' +
         "replaces the zone route set with wrangler.toml's `routes` array, so a route\n" +
         'that lives only in the Cloudflare dashboard is deleted by the next deploy.'
-      : 'Every origin answered; the failures above are security headers the /* rule\n' +
-        'in website/public/_headers declares but the live HTML response did not carry.';
+      : 'Every origin answered; the failures above are header/contact problems\n' +
+        'the live responses did not satisfy (see each FAIL line).';
     return {
       exit: 1,
       lines: [
         ...lines,
         {
           stream: 'stderr',
-          text: `\nverify-deploy: ${failed} of ${results.length} origin(s) failed verification.\n${guidance}`,
+          text: `\nverify-deploy: ${failed} of ${results.length} probe(s) failed verification.\n${guidance}`,
         },
       ],
     };
   }
   return {
     exit: 0,
-    lines: [...lines, { stream: 'stdout', text: `verify-deploy: ${results.length} origin(s) reachable` }],
+    lines: [...lines, { stream: 'stdout', text: `verify-deploy: ${results.length} probe(s) reachable` }],
   };
 }
 
@@ -313,7 +307,11 @@ async function main(extra = process.argv.slice(2), deps = {}) {
 
   const results = [];
   for (const origin of plan.origins) {
-    results.push({ origin, ...(await verify(origin, { ...io, fetchStatus: io.fetchStatus, promote: io.promote })) });
+    // Known hosts expand to the route matrix (marketing paths, admin
+    // stricter policy, redirect hosts); extras probe root generic.
+    for (const probe of probePlanFor(origin)) {
+      results.push({ origin: probe.url, ...(await verify(probe.url, { ...io, fetchStatus: io.fetchStatus, promote: io.promote, kind: probe.kind, probe })) });
+    }
   }
 
   const outcome = report(results, plan);
@@ -389,6 +387,9 @@ async function runMain({ toml, extra = [], fetchStatus, promote = false }) {
   }
 }
 
+const bareStatus = (o) => o.endsWith('/dev/') ? 404 : o.includes('www.') || o.includes('dashboard.') ? 302
+  : o.endsWith('/__oz/api/web/me') || o.endsWith('/api/v1/admin/tenants') ? 401
+  : o.endsWith('/__oz/auth/login') || o.endsWith('/__oz/enterprise-trial') ? 403 : 200;
 const CASES = [
   // The invocation guard: it compared process.argv[1] with import.meta.url as raw
   // strings, and import.meta.url resolves a symlinked invocation to the REAL path
@@ -512,6 +513,9 @@ const CASES = [
       assert(verdict([200, 503]).ok === false, 'a trailing 503 was forgiven');
       assert(verdict([200, 200]).ok === true, 'two 200s read as failed');
       assert(verdict([]).ok === false, 'zero attempts read as reachable');
+      assert(verdict([404], { kind: 'marketing' }).ok === false, 'bare marketing 404 passed');
+      assert(verdict([200], { kind: 'redirect' }).ok === false, 'bare redirect 200 passed');
+      assert(verdict([404], { kind: 'admin' }).ok === false, 'bare admin 404 passed');
     },
   },
 
@@ -566,8 +570,8 @@ const CASES = [
       const outcome = report(results, { declared: origins });
       assert(outcome.exit === 1, `exit ${outcome.exit}`);
       const text = outcome.lines.map((l) => l.text).join('\n');
-      assert(/1 of 4 origin\(s\) failed verification/.test(text), text);
-      assert(!/origin\(s\) reachable/.test(text), `clean sentence printed: ${text}`);
+      assert(/1 of 4 probe\(s\) failed verification/.test(text), text);
+      assert(!/probe\(s\) reachable/.test(text), `clean sentence printed: ${text}`);
     },
   },
   {
@@ -580,7 +584,7 @@ const CASES = [
       ];
       const outcome = report(results, { declared: origins });
       assert(outcome.exit === 1, `exit ${outcome.exit} for a skipped origin`);
-      assert(/1 of 2 origin\(s\) failed verification/.test(outcome.lines.map((l) => l.text).join('\n')), 'no failing count');
+      assert(/1 of 2 probe\(s\) failed verification/.test(outcome.lines.map((l) => l.text).join('\n')), 'no failing count');
     },
   },
   {
@@ -590,7 +594,7 @@ const CASES = [
       const text = outcome.lines.map((l) => l.text).join('\n');
       assert(outcome.exit === 1, `empty run exited ${outcome.exit}`);
       assert(/nothing was checked/.test(text), text);
-      assert(!/origin\(s\) reachable/.test(text), `clean sentence printed: ${text}`);
+      assert(!/probe\(s\) reachable/.test(text), `clean sentence printed: ${text}`);
     },
   },
   {
@@ -602,7 +606,7 @@ const CASES = [
       assert(outcome.exit === 0, `exit ${outcome.exit}`);
       const texts = outcome.lines.map((l) => l.text);
       assert(texts.length === 5, `lines: ${texts.join(' | ')}`);
-      assert(/^verify-deploy: 4 origin\(s\) reachable$/.test(texts[4]), texts[4]);
+      assert(/^verify-deploy: 4 probe\(s\) reachable$/.test(texts[4]), texts[4]);
     },
   },
   {
@@ -648,22 +652,19 @@ const CASES = [
 
   // ── wiring: the real main(), with fs and fetch injected ───────────
   {
-    name: 'WIRING: main() on the real config probes each origin once and exits 0 when all answer',
+    name: 'WIRING: main() on the real config probes the route matrix and exits 0 when all answer',
     run: async () => {
       const seen = [];
       const r = await runMain({
         toml: TOML_REAL,
         fetchStatus: async (origin) => {
           seen.push(origin);
-          return origin === 'https://dashboard.kasir.mu/' ? 302 : 200;
+          return bareStatus(origin);
         },
       });
       assert(r.exit === 0, `exit ${r.exit}, stderr: ${r.stderr}`);
-      assert(/^verify-deploy: 4 origin\(s\) reachable$/m.test(r.stdout), r.stdout);
-      assert(
-        JSON.stringify(seen) === JSON.stringify(originsFor(routePatterns(TOML_REAL))),
-        `fetched ${JSON.stringify(seen)}`,
-      );
+      assert(/^verify-deploy: 16 probe\(s\) reachable$/m.test(r.stdout), r.stdout);
+      assert(seen.length === 16 && seen.includes('https://kasir.mu/__oz/api/web/me'), `fetched ${JSON.stringify(seen)}`);
     },
   },
   {
@@ -671,11 +672,11 @@ const CASES = [
     run: async () => {
       const r = await runMain({
         toml: TOML_REAL,
-        fetchStatus: async (origin) => (origin === 'https://kasir.mu/' ? 522 : 200),
+        fetchStatus: async (origin) => (origin === 'https://kasir.mu/' ? 522 : bareStatus(origin)),
       });
       assert(r.exit === 1, `exit ${r.exit}`);
-      assert(/verify-deploy: 1 of 4 origin\(s\) failed verification/.test(r.stderr), r.stderr);
-      assert(!/origin\(s\) reachable/.test(r.stdout), `clean sentence printed: ${r.stdout}`);
+      assert(/verify-deploy: 1 of 16 probe\(s\) failed verification/.test(r.stderr), r.stderr);
+      assert(!/probe\(s\) reachable/.test(r.stdout), `clean sentence printed: ${r.stdout}`);
     },
   },
   {
@@ -684,7 +685,7 @@ const CASES = [
       const r = await runMain({
         toml: TOML_REAL,
         // The seam returns what probeOf() returns on a throw: an 'error: <name>' string.
-        fetchStatus: async (origin) => (origin === 'https://www.kasir.mu/' ? 'error: TimeoutError' : 200),
+        fetchStatus: async (origin) => (origin === 'https://www.kasir.mu/' ? 'error: TimeoutError' : bareStatus(origin)),
       });
       assert(r.exit === 1, `exit ${r.exit}`);
       assert(/never answered/.test(r.stderr), r.stderr);
@@ -834,6 +835,7 @@ const CASES = [
     },
   },
   cspPromoteWiringCase(runMain, tomlWith, assert),
+  ...routeMatrixCases(runMain, tomlWith, assert),
   {
     name: 'WIRING: main() refuses a config probing zero origins even with no fetch (vacuous)',
     run: async () => {

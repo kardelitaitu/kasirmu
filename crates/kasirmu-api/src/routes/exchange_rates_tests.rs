@@ -12,7 +12,7 @@ fn state() -> AppState {
         db: Arc::new(Mutex::new(kasirmu_core::migrations::fresh_db())),
         pg: None,
         admin_key: None,
-        api_secret: String::new(),
+        api_secret: String::default(),
         allow_terminal_credentials: true,
         multi_tenant: false,
         db_path: ":memory:".into(),
@@ -267,7 +267,7 @@ async fn create_rejects_malformed_effective_date() {
 #[tokio::test]
 async fn create_defaults_effective_date_to_today_and_source_to_manual() {
     let mut req = create("USD", "IDR", 149_000_000, None);
-    req.source = String::new();
+    req.source = String::default();
     let resp = create_rate(State(state()), empty_headers(), admin_claims(), Json(req))
         .await
         .into_response();
@@ -326,4 +326,53 @@ fn create_request_minimal_json_parses() {
     assert_eq!(req.rate_millionths, 16_000_000);
     assert!(req.source.is_empty());
     assert!(req.effective_date.is_none());
+}
+
+/// A broken exchange_rates table is a 500 on every verb — never an
+/// empty history, a 404 pair, or a 201 for a rate that did not land.
+/// Create additionally exercises the duplicate-lookup failure
+/// fall-through: the lookup fails, the INSERT is the backstop, and
+/// its failure is the answer.
+#[tokio::test]
+async fn exchange_db_failure_is_500_on_every_verb() {
+    let s = state();
+    {
+        let db = s.db.lock().await;
+        db.execute_batch("PRAGMA foreign_keys=OFF; DROP TABLE exchange_rates")
+            .unwrap();
+    }
+
+    let resp = list_rates(State(s.clone())).await.into_response();
+    assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+
+    let resp = list_latest_rates(State(s.clone())).await.into_response();
+    assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+
+    let resp = latest_rate(
+        State(s.clone()),
+        Path(("USD".to_string(), "IDR".to_string())),
+    )
+    .await
+    .into_response();
+    assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+
+    let resp = create_rate(
+        State(s.clone()),
+        empty_headers(),
+        admin_claims(),
+        Json(create("USD", "IDR", 16_000_000, Some("2026-08-01"))),
+    )
+    .await
+    .into_response();
+    assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+
+    let resp = delete_rate(
+        State(s),
+        empty_headers(),
+        admin_claims(),
+        Path("some-id".to_string()),
+    )
+    .await
+    .into_response();
+    assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
 }

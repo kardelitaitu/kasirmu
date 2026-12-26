@@ -60,3 +60,7 @@ fn decode_luma(img: image::GrayImage) -> Result<String, QrisError> {
         "QR code grid(s) found but none could be decoded".to_string(),
     ))
 }
+
+#[cfg(test)]
+#[path = "decode_tests.rs"]
+mod tests;

@@ -454,10 +454,15 @@ fn recovery_midshift_backup_restore_rehearsal_asserts_ledger_equality() {
 
         // (c) Record a sale: 2 bags @ $15.00 = $30.00 (3,000 minor units)
         // Tender: Cash $40.00 (4,000 minor units, $10.00 change)
+        //
+        // The row stays OPEN ('pending'): the gift-card redemption below is a
+        // settlement step under ADR-82, and settlement only runs against an
+        // open sale whose due it can re-derive. The ledger assertions do not
+        // read the status, so the rehearsal still compares the same rows.
         let sale_id = "sale-rehearsal-001";
         let sale = Sale {
             id: sale_id.to_string(),
-            status: SaleStatus::Completed,
+            status: SaleStatus::Pending,
             total: Money {
                 minor_units: 3000,
                 currency: usd,
@@ -524,9 +529,24 @@ fn recovery_midshift_backup_restore_rehearsal_asserts_ledger_equality() {
         })
         .unwrap();
 
-        // Redeem $15.00 (1,500 minor units) from the gift card
-        s.redeem_gift_card("GC-REHEARSE-777", 1500, sale_id, Some("USD"))
+        // Redeem $15.00 (1,500 minor units) from the gift card, INSIDE the
+        // sale's settlement transaction: ADR-82 makes that debit a step of
+        // settlement, so the standalone door refuses and the debit runs here
+        // against the open sale it pays for.
+        {
+            let tx = conn.unchecked_transaction().unwrap();
+            Store::redeem_gift_card_in_tx(
+                &tx,
+                "GC-REHEARSE-777",
+                1500,
+                sale_id,
+                Some("USD"),
+                None,
+                "u-cashier-1",
+            )
             .unwrap();
+            tx.commit().unwrap();
+        }
 
         // (e) Log audit events to create a chained audit log
         let audit1 = AuditEntry::new(
@@ -813,4 +833,150 @@ fn recovery_successful_restore_leaves_no_staged_or_snapshot_sidecars() {
         "a successful restore must leave no staged-file debris behind: {leftovers:?}"
     );
     assert!(pre_restore_snapshot_path(&live).is_file());
+}
+
+// ── Restore atomicity at the edges ───────────────────────────────
+
+#[test]
+fn recovery_restore_onto_an_absent_live_path_creates_it_without_a_snapshot() {
+    let scratch = Scratch::new("absent_live");
+    let live = scratch.join("live.db");
+    let candidate = scratch.join("candidate.db");
+    live_db(&candidate, "candidate");
+
+    let outcome = restore_from(&candidate, &live).unwrap();
+    assert!(outcome.verdict.is_restorable());
+    assert_eq!(marker(&live), "candidate");
+    assert!(
+        !pre_restore_snapshot_path(&live).exists(),
+        "no live database existed, so no pre-restore snapshot may be invented"
+    );
+}
+
+#[test]
+fn recovery_restore_into_a_missing_directory_rolls_back_to_absent() {
+    let scratch = Scratch::new("missing_parent");
+    let candidate = scratch.join("candidate.db");
+    live_db(&candidate, "candidate");
+    let live = scratch.join("no-such-dir/live.db");
+
+    let err = restore_from(&candidate, &live).unwrap_err();
+    let msg = err.to_string();
+    assert!(
+        msg.contains("removed as it was before"),
+        "the rollback outcome must be reported honestly: {msg}"
+    );
+    assert!(!live.exists(), "nothing may be left at the destination");
+    assert!(
+        !scratch.join("no-such-dir").exists(),
+        "a failed restore must not create directories"
+    );
+}
+
+#[test]
+fn recovery_snapshot_path_that_is_a_directory_refuses_before_touching_live() {
+    let scratch = Scratch::new("snapshot_is_dir");
+    let live = scratch.join("live.db");
+    let candidate = scratch.join("candidate.db");
+    live_db(&live, "live");
+    live_db(&candidate, "candidate");
+    hot_sidecars(&live);
+    let before = sha256(&live);
+    std::fs::create_dir(pre_restore_snapshot_path(&live)).unwrap();
+
+    let err = restore_from(&candidate, &live).unwrap_err();
+    assert!(
+        err.to_string().contains("pre-restore snapshot"),
+        "the error must name the snapshot path: {err}"
+    );
+    assert_eq!(sha256(&live), before, "the live database must be untouched");
+    assert!(
+        sidecar_path(&live, "-wal").exists() && sidecar_path(&live, "-shm").exists(),
+        "sidecars are deleted only after a snapshot exists"
+    );
+    assert_eq!(marker(&live), "live");
+}
+
+#[test]
+fn recovery_live_database_target_recognises_sidecar_aliases_only() {
+    let scratch = Scratch::new("target_alias");
+    let live = scratch.join("live.db");
+    live_db(&live, "live");
+
+    assert!(path_targets_live_database(&live, &live));
+    assert!(path_targets_live_database(
+        &live,
+        &scratch.join("./live.db-wal")
+    ));
+    assert!(path_targets_live_database(
+        &live,
+        &scratch.join("./live.db-shm")
+    ));
+    assert!(!path_targets_live_database(
+        &live,
+        &scratch.join("backup.db")
+    ));
+    assert!(!path_targets_live_database(
+        &live,
+        &scratch.join("live.db.pre-restore.db")
+    ));
+}
+
+#[test]
+fn recovery_restore_over_a_not_a_database_live_file_preserves_its_bytes() {
+    // The corrupt live database is usually WHY someone is restoring:
+    // refusing because the snapshot cannot go through the WAL would
+    // strand exactly that merchant. The snapshot degrades to a byte
+    // copy and the restore proceeds.
+    let scratch = Scratch::new("corrupt_live");
+    let live = scratch.join("live.db");
+    let candidate = scratch.join("candidate.db");
+    live_db(&candidate, "candidate");
+    let garbage = b"this live file is not a sqlite database at all".to_vec();
+    std::fs::write(&live, &garbage).unwrap();
+
+    let outcome = restore_from(&candidate, &live).unwrap();
+
+    assert!(outcome.verdict.is_restorable());
+    assert_eq!(
+        marker(&live),
+        "candidate",
+        "the candidate replaced the unreadable live file"
+    );
+    assert_eq!(
+        std::fs::read(pre_restore_snapshot_path(&live)).unwrap(),
+        garbage,
+        "the pre-restore snapshot preserves the corrupt bytes exactly"
+    );
+}
+
+#[test]
+fn recovery_blocked_wal_sidecar_aborts_before_the_swap() {
+    // A -wal path SQLite cannot read (here: a directory wearing the
+    // -wal name) is NOT the not-a-database degradation above: the live
+    // file itself is a readable database whose newest commits may sit
+    // in that WAL, so snapshotting around it could silently omit them.
+    // The restore must refuse at the snapshot step, before the swap,
+    // with the live database byte-identical.
+    let scratch = Scratch::new("wal_blocked");
+    let live = scratch.join("live.db");
+    let candidate = scratch.join("candidate.db");
+    live_db(&live, "live");
+    live_db(&candidate, "candidate");
+    let before = sha256(&live);
+    std::fs::create_dir(sidecar_path(&live, "-wal")).unwrap();
+
+    let err = restore_from(&candidate, &live).unwrap_err().to_string();
+
+    assert!(
+        err.contains("failed to snapshot the live database"),
+        "the error must name the refused snapshot: {err}"
+    );
+    assert_eq!(
+        sha256(&live),
+        before,
+        "an aborted restore leaves the live database byte-identical"
+    );
+    std::fs::remove_dir(sidecar_path(&live, "-wal")).unwrap();
+    assert_eq!(marker(&live), "live");
 }

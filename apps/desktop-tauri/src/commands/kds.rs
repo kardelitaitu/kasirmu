@@ -172,6 +172,7 @@ async fn refresh_kds_queue_cache(
 
 /// List KDS orders for the store resolved from a session token. ADR #7.
 #[tauri::command]
+#[specta::specta]
 pub async fn list_kds_orders_scoped(
     session_token: String,
     status: Option<String>,
@@ -185,6 +186,7 @@ pub async fn list_kds_orders_scoped(
 
 /// Get the kitchen queue for the store resolved from a session token. ADR #7.
 #[tauri::command]
+#[specta::specta]
 pub async fn get_kds_queue_scoped(
     session_token: String,
     kds_zone: Option<String>,
@@ -198,6 +200,7 @@ pub async fn get_kds_queue_scoped(
 
 /// Update the items on a KDS order in the store resolved from a session token. ADR #7.
 #[tauri::command]
+#[specta::specta]
 pub async fn update_kds_order_items_scoped(
     session_token: String,
     args: kasirmu_core::UpdateKdsOrderItemsInput,
@@ -217,6 +220,7 @@ pub async fn update_kds_order_items_scoped(
 /// the event). Every other status change is silent but still refreshes
 /// the queue cache, since served/cancelled tickets leave the snapshot.
 #[tauri::command]
+#[specta::specta]
 pub async fn update_kds_status_scoped(
     session_token: String,
     id: String,
@@ -273,6 +277,7 @@ pub async fn update_kds_status_scoped(
 /// line items re-read so peers get the structured rows), then the queue
 /// cache is refreshed once for the whole batch.
 #[tauri::command]
+#[specta::specta]
 pub async fn create_kds_order_from_sale_scoped(
     session_token: String,
     sale_id: String,
@@ -315,6 +320,7 @@ pub async fn create_kds_order_from_sale_scoped(
 
 /// Get a KDS order from the store resolved from a session token. ADR #7.
 #[tauri::command]
+#[specta::specta]
 pub async fn get_kds_order_scoped(
     session_token: String,
     id: String,
@@ -348,6 +354,7 @@ pub async fn print_kds_chit_for_order(
 /// or damaged. Returns`true` if the chit was printed, `false` if the
 /// order was not found or no printer was available.
 #[tauri::command]
+#[specta::specta]
 pub async fn print_kds_chit_scoped(
     session_token: String,
     order_id: String,
@@ -366,6 +373,7 @@ pub async fn print_kds_chit_scoped(
 /// Returns structured line items with course and modifier data,
 /// ordered by course priority then line position.
 #[tauri::command]
+#[specta::specta]
 pub async fn get_kds_order_lines_scoped(
     session_token: String,
     order_id: String,
@@ -388,6 +396,7 @@ pub async fn get_kds_order_lines_scoped(
 /// (never emit a bump the peers cannot attribute) — the cache refresh
 /// still runs, and the command itself always reports the update.
 #[tauri::command]
+#[specta::specta]
 pub async fn update_kds_line_item_status_scoped(
     session_token: String,
     item_id: String,

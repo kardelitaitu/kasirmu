@@ -23,6 +23,129 @@ pub enum LogFormat {
     Json,
 }
 
+/// Which at-rest master-key state the boot resolved (ADR-83, H1 follow-up).
+///
+/// The state comes from `KASIRMU_MASTER_KEY` (legacy alias `OZ_MASTER_KEY`)
+/// through [`kasirmu_core::crypto::master_key_from_env_checked`], so the parse
+/// rule — exactly 64 hexadecimal characters after trimming whitespace, or
+/// "absent" — is the crypto crate's, never a second copy here.
+///
+/// [`MasterKeyPosture::Malformed`] is the posture failure ADR-83 refuses: this
+/// server does not boot with it, so a RUNNING process can only report the first
+/// two variants. The variant exists so `/health` can name the state that
+/// stopped the boot instead of folding it into "no key configured" — the
+/// conflation H1 left behind, where `portable_derivation_uses_master_key:false`
+/// read the same for an absent key and an unusable one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MasterKeyPosture {
+    /// Neither variable is set, or the preferred one holds only whitespace:
+    /// the legacy derivation is the writer, the documented dev default.
+    Absent,
+    /// A well-formed 64-hex-character key: the master-key derivation is the
+    /// writer.
+    Valid,
+    /// Present, non-empty and not 64 hex characters. Sealing writes refuse in
+    /// this state, and since ADR-83 the boot refuses with it.
+    Malformed,
+}
+
+impl MasterKeyPosture {
+    /// The wire spelling `GET /health` publishes for this state.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Absent => "absent",
+            Self::Valid => "valid",
+            Self::Malformed => "malformed",
+        }
+    }
+}
+
+/// Resolved security posture (ADR-83): which mandatory controls this
+/// process booted with, and which explicit escape hatch waived one.
+///
+/// Config loading refuses a boot that leaves a mandatory control unenforced
+/// without its waiver, and the RLS half is refused against the live catalog in
+/// `main::report_rls_posture`. So a running process always satisfies one of:
+/// the admin key is configured, or [`Posture::open_mint_waived`]; the
+/// PostgreSQL posture is `enforced`, or [`Posture::rls_unenforced_waived`];
+/// the at-rest master key is absent or well formed (a malformed one refuses the
+/// boot, so only a hand-built configuration can carry it).
+/// The struct exists so `/health` can answer "is this process at the full
+/// posture?" from the same values the boot decision used, instead of
+/// re-reading the environment and possibly disagreeing with it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Posture {
+    /// `OZ_ADMIN_KEY` is configured, so token minting and the admin surface
+    /// are gated.
+    pub admin_key_configured: bool,
+    /// `OZ_ALLOW_OPEN_MINT=1` waived the mandatory admin key.
+    pub open_mint_waived: bool,
+    /// `OZ_ALLOW_RLS_UNENFORCED=1` (or the legacy `OZ_ALLOW_INERT_RLS=1`)
+    /// waived the mandatory PostgreSQL tenant-isolation posture.
+    pub rls_unenforced_waived: bool,
+    /// Which at-rest master-key state the boot resolved, reported on
+    /// `/health` as `master_key_posture`. `Malformed` is fatal in config
+    /// loading, so it is `false` posture only for a hand-built (test)
+    /// configuration — but `ok()` still refuses it, so a caller can never read
+    /// a malformed key as the full posture.
+    pub master_key_posture: MasterKeyPosture,
+}
+
+impl Posture {
+    /// Whether every mandatory control booted at full strength.
+    ///
+    /// This is the `posture_ok` field on `/health`. It aggregates the
+    /// WAIVERS and the boot-resolved master-key state, not the database's live
+    /// verdict: a process without an admin key and without the waiver cannot
+    /// exist (config loading refuses it), a malformed master key cannot exist
+    /// either (same gate), and whether RLS is actually enforced is reported
+    /// separately by `rls_posture` from the same endpoint. `Malformed` is
+    /// still refused here rather than assumed impossible: `posture_ok` must
+    /// never be true for a state whose writes fail.
+    pub fn ok(self) -> bool {
+        !self.open_mint_waived
+            && !self.rls_unenforced_waived
+            && self.master_key_posture != MasterKeyPosture::Malformed
+    }
+
+    /// The ERROR-level boot banner for the open-mint waiver, when enabled.
+    ///
+    /// A pure string so a test can pin its content; [`Posture::report`] only
+    /// emits it. It names the weakened control AND the flag that waived it, so
+    /// a reader of the log can act without consulting the source.
+    pub fn open_mint_banner(self) -> Option<&'static str> {
+        self.open_mint_waived.then_some(
+            "SECURITY POSTURE WEAKENED: OZ_ALLOW_OPEN_MINT=1 waives the mandatory \
+             OZ_ADMIN_KEY. Token minting, admin settings (including the decrypted SMTP \
+             password), plan changes and the outbound webhook registry are OPEN to any \
+             caller. Local development only: set OZ_ADMIN_KEY (openssl rand -hex 32) and \
+             unset OZ_ALLOW_OPEN_MINT before shipping.",
+        )
+    }
+
+    /// The ERROR-level boot banner for the RLS waiver, when enabled.
+    pub fn rls_unenforced_banner(self) -> Option<&'static str> {
+        self.rls_unenforced_waived.then_some(
+            "SECURITY POSTURE WEAKENED: OZ_ALLOW_RLS_UNENFORCED=1 waives the mandatory \
+             PostgreSQL tenant-isolation (RLS) posture. If the live posture is not \
+             'enforced', one tenant can read and write another tenant's rows. Cutover \
+             window or local development only: finish docs/operations/rls-cutover.md and \
+             unset the flag.",
+        )
+    }
+
+    /// One ERROR line per waived control (ADR-83 D4). Silence means the full
+    /// posture, so every weakened boot is visible in the startup log.
+    pub fn report(self) {
+        if let Some(banner) = self.open_mint_banner() {
+            tracing::error!("{banner}");
+        }
+        if let Some(banner) = self.rls_unenforced_banner() {
+            tracing::error!("{banner}");
+        }
+    }
+}
+
 /// Centralised configuration for the kasir.mu cloud sync server.
 ///
 /// Construct with [`CloudServerConfig::from_env`]; pass by reference to
@@ -62,9 +185,47 @@ pub struct CloudServerConfig {
     pub port: u16,
 
     /// Admin key for token minting and plan management.
-    /// When `None` (default), token and plan endpoints are open (dev mode).
-    /// When set, callers must pass the matching `X-Admin-Key` header.
+    ///
+    /// Mandatory since ADR-83, in every environment: when `None` the token
+    /// mint, admin settings (including the decrypted SMTP password), plan
+    /// changes and the outbound webhook registry are open to any caller, so
+    /// `from_lookup` refuses the boot unless
+    /// [`CloudServerConfig::allow_open_mint`] waives it. When set, callers
+    /// must pass the matching `X-Admin-Key` header.
     pub admin_key: Option<String>,
+
+    /// `OZ_ALLOW_OPEN_MINT=1`: explicit, loud waiver of the mandatory
+    /// [`CloudServerConfig::admin_key`] (ADR-83 D1).
+    ///
+    /// Local development only. A boot that takes it logs an ERROR banner
+    /// naming the weakened control and this flag ([see `Posture::report`]),
+    /// and `/health` reports `posture_ok: false`. `env_bool` semantics: only
+    /// `1`/`true`/`on` enable it, so `0`/`false`/empty do not.
+    pub allow_open_mint: bool,
+
+    /// `OZ_ALLOW_RLS_UNENFORCED=1` (legacy alias `OZ_ALLOW_INERT_RLS=1`):
+    /// explicit, loud waiver of the mandatory PostgreSQL tenant-isolation
+    /// posture (ADR-83 D2).
+    ///
+    /// Cutover window (`docs/operations/rls-cutover.md`) and local
+    /// development only. The RLS half of the posture is decided against the
+    /// live catalog in `main::report_rls_posture`, which refuses any
+    /// non-enforced verdict unless this is set; the boot logs an ERROR banner
+    /// either way.
+    pub allow_rls_unenforced: bool,
+
+    /// Which at-rest master-key state the boot resolved: `KASIRMU_MASTER_KEY`
+    /// (legacy alias `OZ_MASTER_KEY`) judged by
+    /// [`kasirmu_core::crypto::master_key_from_env_checked`].
+    ///
+    /// A MALFORMED value is fatal — [`validate_master_key_posture`] refuses the
+    /// boot exactly like a missing `OZ_ADMIN_KEY` — because the variable is
+    /// present and unusable, so every write that seals a credential would fail
+    /// from the first one. An ABSENT key is the documented legacy default and
+    /// stays non-fatal. The resolved state rides into `/health` as
+    /// `master_key_posture` so an operator can tell "no key configured" from
+    /// "the configured key is broken" — what H1's boolean could not express.
+    pub master_key_posture: MasterKeyPosture,
 
     /// When `true`, sync requests from tenants on the `free` plan are
     /// rejected with `403 plan_required`.
@@ -80,6 +241,13 @@ pub struct CloudServerConfig {
     /// When `true` (`OZ_PRODUCTION=1`), startup fails unless `OZ_API_SECRET`
     /// and `OZ_ADMIN_KEY` are both set — no dev-secret JWT fallback and no
     /// open token mint in production. Also implies [`CloudServerConfig::require_tls`].
+    ///
+    /// ADR-83: this flag shapes the ENVIRONMENT, not the guarantees. The admin
+    /// key and the RLS posture are mandatory regardless of it (see
+    /// [`CloudServerConfig::allow_open_mint`],
+    /// [`CloudServerConfig::allow_rls_unenforced`]); `OZ_PRODUCTION=1` keeps
+    /// only the extra requirements above, the TLS implication, and the
+    /// plan-gating warning.
     pub production: bool,
 
     /// Log output format.
@@ -96,6 +264,14 @@ pub struct CloudServerConfig {
     /// Stripe webhook signing secret (`whsec_...`).
     /// Required for `POST /api/webhooks/stripe` signature verification.
     pub stripe_webhook_secret: Option<String>,
+
+    /// Stripe price ids that entitle a tenant to the Pro sync plan
+    /// (`STRIPE_PRO_PRICE_IDS`, comma-separated `price_...` ids).
+    /// Empty (unset, the default) is fail-closed: subscription webhooks
+    /// still downgrade on cancellation, but nothing grants Pro — a signed
+    /// event for any other price in the same Stripe account (cheap/free
+    /// product, one-off checkout) must never mint entitlement.
+    pub stripe_pro_price_ids: Vec<String>,
 
     /// Square webhook signature key.
     /// Required for `POST /api/webhooks/square` signature verification.
@@ -182,9 +358,20 @@ impl CloudServerConfig {
     /// * `OZ_REDIRECT_ONLY=true` requires `OZ_SYNC_REDIRECT_URL` to be set.
     /// * `OZ_API_PORT` must parse as a valid `u16`.
     /// * `OZ_ADMIN_KEY` is treated as unset when empty (Docker passes `""`
-    ///   for absent host variables).
-    /// * `OZ_PRODUCTION=1` requires `OZ_API_SECRET` and `OZ_ADMIN_KEY` to be
-    ///   set (no dev-secret fallback / open token mint).
+    ///   for absent host variables). It is REQUIRED in every environment
+    ///   (ADR-83 D1): a boot without it fails unless `OZ_ALLOW_OPEN_MINT=1`
+    ///   waives it, and the waiver is echoed at ERROR.
+    /// * `OZ_PRODUCTION=1` additionally requires `OZ_API_SECRET` to be set
+    ///   (no dev-secret fallback) and implies `require_tls`.
+    /// * A malformed at-rest master key (`KASIRMU_MASTER_KEY`, legacy alias
+    ///   `OZ_MASTER_KEY`) is FATAL, exactly like a missing `OZ_ADMIN_KEY`
+    ///   (ADR-83): the variable is present but unusable, so every sealing write
+    ///   would fail. An ABSENT key is not an error — it is the documented dev
+    ///   default and stays non-fatal.
+    /// * The PostgreSQL RLS posture is validated against the live catalog at
+    ///   startup (`main::report_rls_posture`), independent of
+    ///   `OZ_PRODUCTION`; `OZ_ALLOW_RLS_UNENFORCED=1` is its documented
+    ///   waiver.
     ///
     /// `MIDTRANS_QRIS_ACQUIRER` is never refused: `warn_qris_acquirer_pitfalls`
     /// can raise two startup warnings about it, both diagnostics and neither a
@@ -195,7 +382,14 @@ impl CloudServerConfig {
     /// Returns `Err(message)` when validation fails so the caller can log
     /// and exit cleanly instead of panicking.
     pub fn from_env() -> Result<Self, String> {
-        Self::from_lookup(|name| std::env::var(name).ok())
+        // One resolution, from the crypto crate's checked reader: the parse
+        // rule (exactly 64 hex characters after trimming, or "absent") lives
+        // there and must not be copied here. `Ok(false)` is the documented
+        // absence, `Err` is present-but-unusable.
+        Self::from_lookup_with_master_key(
+            |name| std::env::var(name).ok(),
+            kasirmu_core::crypto::master_key_from_env_checked(),
+        )
     }
 
     /// Build configuration from an injectable variable lookup — the whole of
@@ -213,6 +407,29 @@ impl CloudServerConfig {
     /// value, `None` is an unset one. Production never calls this directly;
     /// it calls `from_env`.
     pub fn from_lookup(lookup: impl Fn(&str) -> Option<String>) -> Result<Self, String> {
+        // The pure constructor replaces the process environment with `lookup`
+        // wholesale, master key included: nothing here can see
+        // `KASIRMU_MASTER_KEY`, so the answer is the documented absence. A
+        // caller that needs another answer calls
+        // `from_lookup_with_master_key`.
+        Self::from_lookup_with_master_key(lookup, Ok(false))
+    }
+
+    /// [`from_lookup`](Self::from_lookup) with the master-key answer injected — the whole of
+    /// [`from_env`](Self::from_env) with both the environment and the crypto crate's
+    /// resolution replaced by local values.
+    ///
+    /// The seam exists because the crypto crate resolves the key ONCE per
+    /// process behind a `OnceLock`, so a test cannot vary `KASIRMU_MASTER_KEY`
+    /// per case: a `set_var` would race that read rather than steer it, and
+    /// the first read in the binary freezes the answer for every other test.
+    /// Injecting the `Result` keeps the gate testable — including the `Err`
+    /// arm, whose message is the crypto crate's, never a second parser —
+    /// without a process-wide environment write.
+    fn from_lookup_with_master_key(
+        lookup: impl Fn(&str) -> Option<String>,
+        master_key: Result<bool, kasirmu_core::crypto::MasterKeyError>,
+    ) -> Result<Self, String> {
         let redirect_only = env_bool_via(&lookup, "OZ_REDIRECT_ONLY");
         let sync_redirect_url = lookup("OZ_SYNC_REDIRECT_URL");
 
@@ -232,6 +449,17 @@ impl CloudServerConfig {
         let enforce_plans = env_bool_via(&lookup, "OZ_ENFORCE_PLANS");
         let sync_min_app_version = parse_sync_min_app_version(lookup("OZ_SYNC_MIN_APP_VERSION"))?;
         let production = env_bool_via(&lookup, "OZ_PRODUCTION");
+
+        // ADR-83 escape hatches. Each permits exactly one weakened control,
+        // is echoed at ERROR on every boot by `Posture::report`, and uses
+        // plain `env_bool` semantics — only `1`/`true`/`on` enable a
+        // waiver, so `0`/`false`/empty do not, and nothing is enabled by
+        // default. `OZ_ALLOW_INERT_RLS` is the pre-ADR-83 spelling of the RLS
+        // waiver; it stays readable so a service mid-cutover keeps booting
+        // through the upgrade.
+        let allow_open_mint = env_bool_via(&lookup, "OZ_ALLOW_OPEN_MINT");
+        let allow_rls_unenforced = env_bool_via(&lookup, "OZ_ALLOW_RLS_UNENFORCED")
+            || env_bool_via(&lookup, "OZ_ALLOW_INERT_RLS");
 
         // An empty string must not enable key gating: `docker compose`
         // passes `OZ_ADMIN_KEY` through as `""` when the host variable
@@ -260,6 +488,15 @@ impl CloudServerConfig {
         );
 
         validate_production(production, api_secret.as_deref(), admin_key.as_deref())?;
+        // ADR-83: the admin key is mandatory independent of OZ_PRODUCTION.
+        // After `validate_production` so a production boot keeps its
+        // established, more specific API_SECRET/ADMIN_KEY error messages.
+        validate_posture(admin_key.as_deref(), allow_open_mint)?;
+        // ADR-83 (H1 follow-up): a malformed at-rest master key is a posture
+        // failure, not a warning. Runs after the admin-key gate so a boot that
+        // is missing both reports the admin key first — the established,
+        // more specific message.
+        let master_key_posture = validate_master_key_posture(master_key)?;
         warn_plan_gating_disabled(production, enforce_plans);
 
         // Read the acquirer *after* the production flag exists locally, so the
@@ -297,12 +534,16 @@ impl CloudServerConfig {
             apply_schema,
             port,
             admin_key,
+            allow_open_mint,
+            allow_rls_unenforced,
+            master_key_posture,
             enforce_plans,
             sync_min_app_version,
             log_format,
             redirect_only,
             sync_redirect_url,
             stripe_webhook_secret: lookup("STRIPE_WEBHOOK_SECRET"),
+            stripe_pro_price_ids: parse_price_id_list(lookup("STRIPE_PRO_PRICE_IDS")),
             square_webhook_signature_key: lookup("SQUARE_WEBHOOK_SIGNATURE_KEY"),
             square_webhook_url: lookup("SQUARE_WEBHOOK_URL"),
             midtrans_server_key: lookup("MIDTRANS_SERVER_KEY").filter(|k| !k.is_empty()),
@@ -318,6 +559,19 @@ impl CloudServerConfig {
             smtp_password,
             smtp_from,
         })
+    }
+
+    /// The resolved security posture this configuration booted with (ADR-83).
+    ///
+    /// Derived from the values the boot decision already used, so `/health`
+    /// cannot report a posture the process did not actually accept.
+    pub fn posture(&self) -> Posture {
+        Posture {
+            admin_key_configured: self.admin_key.is_some(),
+            open_mint_waived: self.allow_open_mint,
+            rls_unenforced_waived: self.allow_rls_unenforced,
+            master_key_posture: self.master_key_posture,
+        }
     }
 
     /// Return an `SmtpConfig` if `smtp_host` is configured.
@@ -381,6 +635,19 @@ fn env_bool_via(lookup: &impl Fn(&str) -> Option<String>, name: &str) -> bool {
 ///
 /// Split out from `from_env` so the semantics are unit-testable without
 /// mutating process env.
+/// Parse a comma-separated Stripe price-id allowlist
+/// (`STRIPE_PRO_PRICE_IDS`). Blank/unset yields an empty list, which the
+/// webhook handler treats as fail-closed (no Pro grants).
+fn parse_price_id_list(raw: Option<String>) -> Vec<String> {
+    raw.as_deref()
+        .unwrap_or_default()
+        .split(',')
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
 fn parse_qris_acquirer(raw: Option<String>) -> Option<String> {
     raw.map(|v| v.trim().to_owned()).filter(|v| !v.is_empty())
 }
@@ -520,6 +787,68 @@ fn validate_production(
         return Err("OZ_PRODUCTION=1 requires OZ_ADMIN_KEY to be set (no open token mint)".into());
     }
     Ok(())
+}
+
+/// Validate the at-rest master-key half of the boot posture (ADR-83).
+///
+/// `KASIRMU_MASTER_KEY` (legacy alias `OZ_MASTER_KEY`) is judged once, by
+/// [`kasirmu_core::crypto::master_key_from_env_checked`]:
+///
+/// * `Ok(true)` — a well-formed 64-hex key: the master-key derivation is the
+///   writer ([`MasterKeyPosture::Valid`]).
+/// * `Ok(false)` — absent or blank: the documented legacy default
+///   ([`MasterKeyPosture::Absent`]), deliberately NON-fatal. Refusing it would
+///   break every local boot and every install that never configured a key.
+/// * `Err` — present and unusable. FATAL, exactly like a missing
+///   `OZ_ADMIN_KEY`: the process would otherwise report `posture_ok:true` and
+///   `portable_derivation_uses_master_key:false` — indistinguishable from "no
+///   key configured" — while every sealing write fails. The crypto crate's
+///   error already names the variable and the expected format without echoing
+///   the value; this function adds only the decision.
+///
+/// There is no waiver. A malformed key is a typo, not an operating mode: the
+/// fix is to correct the variable or unset it, and both are available before
+/// the process starts.
+fn validate_master_key_posture(
+    checked: Result<bool, kasirmu_core::crypto::MasterKeyError>,
+) -> Result<MasterKeyPosture, String> {
+    match checked {
+        Ok(true) => Ok(MasterKeyPosture::Valid),
+        Ok(false) => Ok(MasterKeyPosture::Absent),
+        // The error names the variable (preferred or legacy spelling) and the
+        // expected format without echoing the value, so this wrapper adds the
+        // *decision* — refusing the boot — and never a second parse.
+        Err(err) => Err(format!(
+            "refusing to boot: {err} A malformed at-rest master key is a posture \
+             failure (ADR-83): the process would come up looking healthy while \
+             every write that seals a credential fails."
+        )),
+    }
+}
+
+/// Validate the mandatory boot posture (ADR-83), independent of
+/// `OZ_PRODUCTION`.
+///
+/// The admin key gates token minting and the admin surface. Its absence is an
+/// open door in EVERY environment, not only under `OZ_PRODUCTION=1` — the
+/// audit found the variable in no deployment artifact, so the guarantee it
+/// used to carry did not exist on the shipped service. The boot is therefore
+/// refused unless `OZ_ALLOW_OPEN_MINT=1` says so out loud; that waiver is
+/// echoed at ERROR by [`Posture::report`] and reported on `/health`.
+///
+/// The RLS half of the posture is decided later, against the live catalog, in
+/// `main::report_rls_posture` — config parsing must not touch the database.
+fn validate_posture(admin_key: Option<&str>, allow_open_mint: bool) -> Result<(), String> {
+    if admin_key.is_some() || allow_open_mint {
+        return Ok(());
+    }
+    Err(
+        "OZ_ADMIN_KEY is required: without it token minting, admin settings, plan changes \
+         and the outbound webhook registry are open to any caller. Set OZ_ADMIN_KEY \
+         (openssl rand -hex 32), or OZ_ALLOW_OPEN_MINT=1 to accept an open mint for LOCAL \
+         DEVELOPMENT ONLY (the waiver is logged at ERROR on every boot)."
+            .into(),
+    )
 }
 
 /// Resolve whether the Postgres connection must use TLS.

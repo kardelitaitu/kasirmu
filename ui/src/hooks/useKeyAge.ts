@@ -24,11 +24,11 @@ export async function getKeyAgeDays(): Promise<number | null> {
   try {
     const status = await getKeyRotationInfo();
     // Sync localStorage cache from authoritative backend value
-    if (status.createdAt) {
-      setLocalCreatedAt(status.createdAt);
+    if (status.created_at) {
+      setLocalCreatedAt(status.created_at);
     }
-    if (status.ageDays !== null) {
-      return status.ageDays;
+    if (status.age_days !== null) {
+      return status.age_days;
     }
   } catch {
     // Backend unavailable — fall through to localStorage

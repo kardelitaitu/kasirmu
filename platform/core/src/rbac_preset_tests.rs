@@ -388,3 +388,94 @@ fn memo_stop_follows_the_a2_ruling_owner_admin_only() {
         );
     }
 }
+
+// ── PC4 pins: exact-match role-id predicates ─────────────────────
+
+#[test]
+fn pc4_is_builtin_role_id_is_exact_match_only() {
+    // Every preset id is builtin, including role-custom: "custom" in the
+    // name does not make the seeded placeholder an authored role.
+    for preset in ROLE_PRESETS {
+        assert!(
+            is_builtin_role_id(preset.id),
+            "{} must be builtin",
+            preset.id
+        );
+    }
+    for id in [
+        builtin_roles::OWNER,
+        builtin_roles::MANAGER,
+        builtin_roles::ADMIN,
+        builtin_roles::AUDITOR,
+        builtin_roles::STAFF,
+        builtin_roles::CUSTOM,
+    ] {
+        assert!(is_builtin_role_id(id), "{id} must be builtin");
+    }
+    // No trimming, no case folding, no bare names, no near misses: an
+    // authored role that merely resembles a preset id is authored, so
+    // seeding must never be able to claim it (or vice versa).
+    for id in [
+        "",
+        " ",
+        " role-owner",
+        "role-owner ",
+        "role-owner\n",
+        "\trole-staff",
+        "ROLE-OWNER",
+        "Role-Owner",
+        "owner",
+        "admin",
+        "manager",
+        "auditor",
+        "staff",
+        "custom",
+        "role-owner2",
+        "role-owne",
+        "role--owner",
+        "role_owner",
+        "role-barista",
+        "my-role",
+    ] {
+        assert!(!is_builtin_role_id(id), "{id:?} must not be builtin");
+    }
+}
+
+#[test]
+fn pc4_role_bypasses_workspace_assignment_exact_set() {
+    for id in [
+        builtin_roles::OWNER,
+        builtin_roles::ADMIN,
+        builtin_roles::MANAGER,
+        builtin_roles::AUDITOR,
+    ] {
+        assert!(
+            role_bypasses_workspace_assignment(id),
+            "{id} must bypass workspace assignment"
+        );
+    }
+    // Staff resolves through explicit assignment; the builtin custom
+    // placeholder gets no blanket bypass either, despite being builtin.
+    assert!(is_builtin_role_id(builtin_roles::CUSTOM));
+    for id in [
+        builtin_roles::STAFF,
+        builtin_roles::CUSTOM,
+        "",
+        " ",
+        " role-owner",
+        "role-owner ",
+        "ROLE-OWNER",
+        "Role-Admin",
+        "owner",
+        "admin",
+        "manager",
+        "auditor",
+        "role-owner2",
+        "role-barista",
+    ] {
+        assert!(
+            !role_bypasses_workspace_assignment(id),
+            "{id:?} must not bypass workspace assignment"
+        );
+    }
+}

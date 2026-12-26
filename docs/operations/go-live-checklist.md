@@ -111,7 +111,8 @@ OZ_SMTP_FROM=<verified-sender-address>   # must be verified in Brevo Sender Iden
 # ── Optional (defaults are fine) ─────────────────────────────────────
 # OZ_DISCORD_WEBHOOK=            # support-contact target (Discord channel webhook); unset → /contact 503s
 # OZ_WEB_ALLOWED_ORIGINS=        # unset = defaults already include the deployed site origin
-# OZ_WEB_SESSION_TTL=24h         # web session lifetime (Go duration)
+# OZ_WEB_SESSION_TTL=24h         # web session lifetime (Go duration); must be positive and within the 30-day absolute cap — invalid fails boot in production, sliding refresh never extends past 30 days from issuance
+# STRIPE_PRO_PRICE_IDS=price_…   # cloud sync Pro grant allowlist (comma-separated price_ ids); empty/unset = fail-closed, Stripe subscription events grant nothing (downgrades still apply); checkout alone never grants
 # PADDLE_WEBHOOK_MAX_AGE=5m      # replay window for webhook ts
 # OZ_HEALTH_SMTP_MAX_FAILS=3     # container healthcheck: fail after N consecutive smtp.verified:false
 # OZ_HEALTH_PADDLE_MAX_FAILS=3   # container healthcheck: fail after N consecutive paddle.secret_configured:false

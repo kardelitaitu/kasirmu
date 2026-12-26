@@ -116,7 +116,7 @@ The `AnalyticsBundle` JSON format already maps cleanly to BigQuery's `NEWLINE_DE
 ---
 
 ## References
-- `crates/kasirmu-core/src/export/mod.rs` — AnalyticsBundle, ExportConfig, ReportScheduleConfig (path corrected from the pre-rebrand `crates/oz-core/...`; all three structs verified present at `mod.rs:104/133/223`)
+- `crates/kasirmu-core/src/export.rs` — AnalyticsBundle, ExportConfig, ReportScheduleConfig (path corrected from the pre-rebrand spelling and the former `export/mod.rs`; struct pins to be re-derived in `export.rs`, not carried)
 - `docs/decisions/archived/2026-07-10-subscription-tier-entitlement.md` — Feature gating for premium add-ons (still resolves)
 - `ops/docker/docker-compose.yml` — Redis job queue for async export tasks (corrected: there is no repo-root `docker-compose.yml`; the compose files live under `ops/docker/`)
 

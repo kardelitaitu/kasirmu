@@ -314,6 +314,16 @@ fn hardware_settings_dto_serialize() {
         printer_paper_size: "80mm".into(),
         scanner_device_id: "scanner-01".into(),
         scanner_input_mode: "keyboard".into(),
+        scale_connection: "none".into(),
+        scale_device_path: "".into(),
+        scale_baud_rate: 9600,
+        scale_zero_on_boot: false,
+        sound_volume: 80,
+        dark_mode: false,
+        kitchen_printer_connection: "disabled".into(),
+        kitchen_printer_device_path: "".into(),
+        schema_version: 1,
+        scale_auto_zero: false,
     };
     let json = serde_json::to_value(&dto).unwrap();
     assert_eq!(json["printerConnection"], "usb");
@@ -409,6 +419,16 @@ fn hardware_settings_dto_serde_roundtrip() {
         printer_paper_size: "58mm".into(),
         scanner_device_id: "scanner-2".into(),
         scanner_input_mode: "serial".into(),
+        scale_connection: "serial".into(),
+        scale_device_path: "/dev/ttyS1".into(),
+        scale_baud_rate: 9600,
+        scale_zero_on_boot: true,
+        sound_volume: 55,
+        dark_mode: true,
+        kitchen_printer_connection: "network".into(),
+        kitchen_printer_device_path: "192.168.1.50".into(),
+        schema_version: 1,
+        scale_auto_zero: true,
     };
     let json = serde_json::to_value(&dto).unwrap();
     let back: HardwareSettingsDto = serde_json::from_value(json).unwrap();
@@ -652,18 +672,19 @@ fn tablet_manager_refusal_sentence_drift_pin() {
     // `platform/core/src/settings/raw.rs` — and the manager door in
     // `run_set_setting` runs BEFORE the credential door, so this probe value is
     // refused by the door under test whichever way the predicates are ordered.
-    // This lane has no manager-name lookup, so it passes `None` and the producer
-    // substitutes its generic label. `\u{2014}` is the em dash inside that
+    // The bridge funnel owns the manager-name lookup, so the refusal names
+    // the owner (Local API / LAN server) rather than the generic label the
+    // tablet copy produced. `\u{2014}` is the em dash inside that
     // sentence, spelled as an escape exactly as the bridge's byte-identical
     // literals at `crates/kasirmu-bridge/src/settings_tests.rs` spell theirs.
     for (key, expected) in [
         (
             "local_api.enabled",
-            "local_api.enabled is managed by the dedicated controls \u{2014} use those",
+            "local_api.enabled is managed by the Local API controls \u{2014} use those",
         ),
         (
             "lan_server.bind",
-            "lan_server.bind is managed by the dedicated controls \u{2014} use those",
+            "lan_server.bind is managed by the LAN server controls \u{2014} use those",
         ),
     ] {
         let err = run_set_setting(&conn, key, "not-a-value-just-a-probe", "term-1").unwrap_err();
@@ -1143,7 +1164,7 @@ fn swept_literals(source: &str) -> Vec<String> {
         }
         if c == '"' {
             i += 1;
-            let mut lit = String::new();
+            let mut lit = String::default();
             while i < chars.len() && chars[i] != '"' {
                 if chars[i] == '\\' && i + 1 < chars.len() {
                     lit.push(chars[i + 1]);
@@ -1270,8 +1291,21 @@ fn both_shell_lanes_take_the_manager_refusal_from_its_one_producer() {
         ),
     ] {
         let literals = swept_literals(source);
+        // The tablet shell file is pure bridge shims since the 2026-12-26
+        // delegation of its last native doors, so it carries only four
+        // string literals; its identity is proved by the delegation
+        // marker instead of a literal count it can no longer meet.
+        let floor = if label.starts_with("apps/mobile-tauri") {
+            assert!(
+                source.contains("kasirmu_bridge::settings::"),
+                "the sweep read {label} but it delegates nowhere: the include_str path moved"
+            );
+            1
+        } else {
+            5
+        };
         assert!(
-            literals.len() >= 5,
+            literals.len() >= floor,
             "the sweep read only {} string literals out of {label}: the include_str path moved, so this leg finds nothing rather than finding agreement",
             literals.len()
         );
@@ -1306,7 +1340,9 @@ fn both_shell_lanes_take_the_manager_refusal_from_its_one_producer() {
 
     // (C) Each lane asks the producer and wraps the answer in its own
     // Invalid. Counts are what the files hold: bridge at two doors,
-    // tablet at one, platform-core defining it once.
+    // platform-core defining it once, and the tablet at ZERO — its
+    // settings doors delegate to the bridge funnel, so a tablet-side
+    // ask reappearing here is a second lane being born.
     for (label, source, wrap, asks) in [
         (
             "platform/core/src/settings/raw.rs",
@@ -1324,7 +1360,7 @@ fn both_shell_lanes_take_the_manager_refusal_from_its_one_producer() {
             "apps/mobile-tauri/src/commands/settings.rs",
             TABLET_SETTINGS_RS,
             "AppError::Invalid(refusal)",
-            1usize,
+            0usize,
         ),
     ] {
         let lines = swept_code_lines(source);
@@ -1367,7 +1403,7 @@ fn both_shell_lanes_take_the_manager_refusal_from_its_one_producer() {
     };
     assert_eq!(
         message,
-        &ManagerProducer::manager_owned_key_refusal("lan_server.bind", None)
+        &ManagerProducer::manager_owned_key_refusal("lan_server.bind", Some("LAN server"))
             .expect("the producer refuses lan_server.bind"),
         "the tablet lane did not pass the producer sentence through unchanged: {message:?}"
     );
@@ -1399,7 +1435,7 @@ fn read_door_body(src: &str, signature: &str) -> String {
     let rest = &src[start..];
     let open = rest.find('{').expect("a function body opens with a brace");
     let mut depth = 0usize;
-    let mut body = String::new();
+    let mut body = String::default();
     for ch in rest[open..].chars() {
         body.push(ch);
         match ch {
@@ -1504,8 +1540,13 @@ fn decision_pin_both_read_doors_on_both_shells_reach_the_refused_function() {
             // spelling would satisfy the unscoped case, because
             // `kasirmu_bridge::settings::get_setting_scoped(` contains
             // `kasirmu_bridge::settings::get_setting` as a prefix.
+            // The scoped tablet door delegates to the bridge's scoped
+            // door, whose own body is swept in this same loop and must
+            // reach `run_get_setting`; naming either bridge door is the
+            // checked hop, reading the table is not.
             let reaches_the_refusal = body.contains("run_get_setting")
-                || body.contains("kasirmu_bridge::settings::get_setting(");
+                || body.contains("kasirmu_bridge::settings::get_setting(")
+                || body.contains("kasirmu_bridge::settings::get_setting_scoped(");
             assert!(
                 reaches_the_refusal,
                 "{label}: `{signature}` no longer reaches the refused door —                  it either reads the table itself or the door was renamed. Body: {body}"
@@ -1536,7 +1577,7 @@ fn decision_pin_both_read_doors_on_both_shells_reach_the_refused_function() {
 //
 #[test]
 fn wire_pin_credit_sale_carries_every_key_the_renderer_declares() {
-    // ui/src/api/settings.ts:74 — CreditSaleDto. The renderer reads it as
+    // ui/src/api/settings.ts:79 — CreditSaleDto. The renderer reads it as
     // camelCase in three places: features/retail/RetailModals.tsx:375-389
     // (`c.saleId` as the row key and again for Settle, `c.customerName`,
     // `c.totalMinor`, `c.createdAt`) and features/retail/RetailPosScreen.tsx:1274
@@ -1815,18 +1856,20 @@ fn batch(entries: &[(&str, &str)]) -> HashMap<String, String> {
 }
 
 /// Both halves that are easy to get wrong, pinned together: every entry lands
-/// on the SESSION's store database, and the sync items are enqueued on that
-/// same store queue.
+/// on the SESSION's store database, and the sync items are enqueued on the
+/// GLOBAL queue under the session's store id as tenant.
 ///
-/// The queue half is the one worth the ink. The desktop twin enqueues on the
-/// global connection because the desktop daemon watches the global queue; this
-/// shell's daemon drains the store queue, and `sync.rs:437-447` records that
-/// writing these marks to the global connection instead stranded the store rows
-/// as `pending` forever. So mirroring the bridge here would have produced a
-/// silently unsynced settings save — the failure this assertion exists to
-/// catch.
+/// The queue half is the one worth the ink. The tablet's background sync
+/// daemon (`setup_daemons.rs`, spawned at startup, 30s tick plus wakeup
+/// nudge) drains the global queue — it reads `state.db` and pushes
+/// `list_pending_offline_bounded` from there. The manual `sync_run_scoped`
+/// cycle drains the store queue instead, which is why this shell used to
+/// enqueue there; but a settings save that only the manual cycle can push
+/// sits `pending` until someone runs it, while the daemon ticks past it.
+/// So the ctx passes `GlobalQueue` like the desktop shell, and this
+/// assertion exists to catch a regression to the store queue.
 #[tokio::test]
-async fn set_settings_scoped_writes_every_entry_and_queues_on_the_session_store() {
+async fn set_settings_scoped_writes_every_entry_and_queues_on_the_global_queue() {
     let conn = migrations::fresh_db();
     seed_owner_user(&conn);
     let app = owner_app(store_state(conn));
@@ -1869,45 +1912,44 @@ async fn set_settings_scoped_writes_every_entry_and_queues_on_the_session_store(
             Some("1"),
         );
 
-        // …and both were offered to the network from the STORE queue.
-        let pending = Store::new(&db).list_pending_offline().unwrap();
-        let mut queued: Vec<String> = pending
-            .iter()
+        // The complement, so "the global queue has them" cannot be
+        // satisfied by writing to BOTH: the store queue must be untouched.
+        let store_settings_items = Store::new(&db)
+            .list_pending_offline()
+            .unwrap()
+            .into_iter()
             .filter(|i| i.action == "settings.update")
-            .filter_map(|i| {
-                serde_json::from_str::<serde_json::Value>(&i.payload)
-                    .ok()?
-                    .get("key")?
-                    .as_str()
-                    .map(str::to_string)
-            })
-            .collect();
-        queued.sort();
+            .count();
         assert_eq!(
-            queued,
-            vec![
-                "kds.auto_accept".to_string(),
-                "restaurant.course_firing".to_string()
-            ],
-            "both entries must be offered to the network from the store queue the \
-             tablet's daemon drains (sync_run_scoped), not the global one",
+            store_settings_items, 0,
+            "the settings sync items must not be enqueued on the store              queue: the tablet's background daemon drains the global              queue, so a store item waits for a manual sync cycle",
         );
     }
 
-    // The complement, so "the store queue has them" cannot be satisfied by
-    // writing to BOTH: the global queue must be untouched. Mirroring the
-    // bridge's `ctx.db` enqueue here is exactly what this half catches.
+    // Both entries were offered to the network from the GLOBAL queue,
+    // tenant = the session's store id.
     let global = state.db.lock().await;
-    let global_settings_items = Store::new(&global)
-        .list_pending_offline()
-        .unwrap()
-        .into_iter()
+    let pending = Store::new(&global).list_pending_offline().unwrap();
+    let mut queued: Vec<String> = pending
+        .iter()
         .filter(|i| i.action == "settings.update")
-        .count();
+        .inspect(|i| assert_eq!(i.tenant_id, "store-a"))
+        .filter_map(|i| {
+            serde_json::from_str::<serde_json::Value>(&i.payload)
+                .ok()?
+                .get("key")?
+                .as_str()
+                .map(str::to_string)
+        })
+        .collect();
+    queued.sort();
     assert_eq!(
-        global_settings_items, 0,
-        "the settings sync items must not be enqueued on the global connection: \
-         the tablet's daemon drains the store queue, so a global item is never sent",
+        queued,
+        vec![
+            "kds.auto_accept".to_string(),
+            "restaurant.course_firing".to_string()
+        ],
+        "both entries must be offered to the network from the global          queue the tablet's background sync daemon drains",
     );
 }
 
@@ -2260,35 +2302,73 @@ async fn scoped_settings_reads_reach_their_bodies_for_an_owner() {
 // The read-back goes through `get_setting`, the same layer the write targets, so
 // this does not encode any assumption about table or column names.
 
-#[tokio::test]
-async fn set_setting_refuses_the_hard_coded_updater_actor_and_writes_nothing() {
-    let conn = migrations::fresh_db();
-    {
-        Store::new(&conn).seed_default_roles().unwrap();
-    }
-    let state = store_state(conn);
-    let app = tauri::test::mock_builder()
-        .manage(state)
-        .build(tauri::test::mock_context(tauri::test::noop_assets()))
-        .unwrap();
+// ── Divergence pins before settings deletion ─────────────────────────────
+// Each asserts the bridge behaviour the tablet fork lacks; written against
+// the tablet-native bodies first, where they fail.
 
-    let result = set_setting(
-        "updater.dismissed_version".into(),
-        "0.0.39".into(),
-        "system_updater".into(),
+#[test]
+fn pin_hardware_settings_dto_carries_every_renderer_key() {
+    // ui/src/api/settings.ts HardwareSettingsDto declares fifteen keys; the
+    // tablet DTO carried five, so a save silently dropped scale, kitchen
+    // printer, sound and dark-mode values the card sent.
+    let payload = serde_json::json!({
+        "printerConnection": "usb",
+        "printerDevicePath": "/dev/usb/lp0",
+        "printerPaperSize": "80mm",
+        "scannerDeviceId": "scanner-01",
+        "scannerInputMode": "keyboard",
+        "scaleConnection": "serial",
+        "scaleDevicePath": "/dev/ttyS1",
+        "scaleBaudRate": 9600,
+        "scaleZeroOnBoot": true,
+        "kitchenPrinterConnection": "network",
+        "kitchenPrinterDevicePath": "192.168.1.50",
+        "schemaVersion": 1,
+        "soundVolume": 55,
+        "darkMode": true,
+        "scaleAutoZero": true
+    });
+    let dto: HardwareSettingsDto = serde_json::from_value(payload).unwrap();
+    let back = serde_json::to_value(&dto).unwrap();
+    assert_eq!(back["scaleConnection"], "serial");
+    assert_eq!(back["kitchenPrinterDevicePath"], "192.168.1.50");
+    assert_eq!(back["soundVolume"], 55);
+    assert_eq!(back["darkMode"], true);
+    assert_eq!(back["scaleAutoZero"], true);
+}
+
+#[tokio::test]
+async fn pin_set_credit_settings_scoped_refuses_a_negative_ceiling() {
+    // CREDIT-CEILING-NEGATIVE-01: checkout enforces the ceiling only when
+    // max_limit_minor > 0, so a negative value disables the control while
+    // the screen shows it as a saved limit. The bridge door refuses it.
+    let conn = migrations::fresh_db();
+    seed_owner_user(&conn);
+    let app = owner_app(store_state(conn));
+    let err = set_credit_settings_scoped(
+        "owner-token".into(),
+        CreditSettingsDto {
+            enabled: true,
+            reminder_interval_hours: 24,
+            max_limit_minor: -1,
+        },
         app.state(),
     )
-    .await;
+    .await
+    .unwrap_err();
     assert!(
-        result.is_err(),
-        "a hard-coded actor that names no user must not be able to write settings; got {result:?}",
+        matches!(err, AppError::Invalid(_)),
+        "negative ceiling refused as Invalid, got {err:?}"
     );
+}
 
-    let read_back = get_setting("updater.dismissed_version".into(), app.state())
-        .await
-        .expect("get_setting must answer on a fresh store");
+/// Security pin: the caller-named-user set_setting door must not be
+/// registered; set_setting_scoped derives the actor from the session.
+#[test]
+fn unscoped_set_setting_is_not_registered() {
+    let builder = include_str!("../app_builder.rs");
     assert!(
-        read_back.is_none(),
-        "the write was reported refused yet landed in settings: {read_back:?}"
+        !builder.contains("commands::settings::set_setting,"),
+        "set_setting trusts a caller-supplied user_id; use set_setting_scoped"
     );
 }

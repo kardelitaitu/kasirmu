@@ -183,9 +183,11 @@ pub mod workspaces;
 
 // ── Re-exports ──────────────────────────────────────────────────────
 
+pub use customers::{CustomerDeletion, CustomerErasure};
 pub use products::{CreateProductAttributes, ProductWithDetails, UpdateProductAttributes};
 pub use recovery::{
-    CandidateReport, CandidateVerdict, pre_restore_snapshot_path, restore_from, validate_candidate,
+    CandidateReport, CandidateVerdict, candidate_sha256, pre_restore_snapshot_path, restore_from,
+    validate_candidate,
 };
 pub use reports::{
     CategoryBreakdownRow, DailyRevenueRow, HourlyHeatmapRow, LowStockAlert, MonthlyRevenueRow,
@@ -320,6 +322,14 @@ impl Store<'_> {
             });
         }
         let snapshot = self.write_verified_snapshot(destination)?;
+        // Owner-only before promotion: the rename preserves the mode, so
+        // the destination is never briefly world-readable.
+        if let Err(e) = platform_core::file_hardening::harden_file(&snapshot) {
+            let _ = std::fs::remove_file(&snapshot);
+            return Err(CoreError::Internal(format!(
+                "failed to harden backup snapshot permissions: {e}"
+            )));
+        }
         // The verified snapshot exists, so the old destination can be moved out
         // of the way. A rotation failure discards the new snapshot and leaves
         // the previous one exactly where it was.
@@ -335,7 +345,15 @@ impl Store<'_> {
             CoreError::Internal(format!(
                 "failed to move the verified backup into place at '{output_path}': {e}"
             ))
-        })
+        })?;
+        // Repair rotated generations created before hardening existed.
+        for generation in 1..BACKUP_GENERATIONS {
+            let _ = platform_core::file_hardening::harden_file(&Self::backup_generation_path(
+                destination,
+                generation,
+            ));
+        }
+        Ok(())
     }
 
     /// Whether `destination` names the database file this connection reads.
@@ -409,7 +427,7 @@ impl Store<'_> {
                 .map_err(|e| {
                     CoreError::Internal(format!("online backup to '{dest_str}' failed: {e}"))
                 })?;
-            drop(backup);
+            drop(backup); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
             // Verify the SNAPSHOT, not the live database: a copy that came out
             // truncated must never be promoted over a good generation.
@@ -426,7 +444,7 @@ impl Store<'_> {
             }
             // Close the temporary connection before the rename — Windows keeps
             // an open handle on the file until the connection drops.
-            drop(dst);
+            drop(dst); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
             Ok(())
         })();
 

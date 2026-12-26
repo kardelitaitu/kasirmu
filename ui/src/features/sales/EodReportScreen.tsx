@@ -1,6 +1,5 @@
 import { useState, useCallback, useEffect, useRef } from 'react';
 import {
-  exportEodReport,
   exportEodReportScoped,
   type EodReport,
   type SalesByHourRow,
@@ -499,10 +498,11 @@ export default function EodReportScreen() {
     setError(null);
     try {
       const [data, shiftData] = await Promise.all([
-        // ADR #7, matching the listShiftsScoped call beside it. desktop-client registers no
-        // export_eod_report command, so the ambient call rejected and the screen fell into its
-        // error state on every desktop visit.
-        sessionToken ? exportEodReportScoped(sessionToken) : exportEodReport(),
+        // ADR #7, matching the listShiftsScoped call beside it. The unscoped
+        // export_eod_report door was deleted with its wrapper (92240ba7e);
+        // with no session the token is '' and the scoped call rejects into
+        // the catch below, exactly like listShiftsScoped('') beside it.
+        exportEodReportScoped(sessionToken),
         listShiftsScoped(sessionToken),
       ]);
       setReport(data);

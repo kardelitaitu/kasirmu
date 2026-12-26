@@ -189,6 +189,16 @@ describe('search index — ranking', () => {
     const keyword = scoreItem({ ...base, title: 'Something Else', keywords: 'terminals here' }, 'terminals');
     expect(exact).toBeGreaterThan(substring);
     expect(substring).toBeGreaterThan(keyword);
+    // Curated doc synonym ("stock" → inventory doc) sits between a real
+    // title-word match and an incidental substring ("reSTOCK" guide title).
+    const curated = scoreItem(
+      { ...base, title: 'Inventory & Warehouses', curatedKeywords: 'stock items' },
+      'stock',
+    );
+    const titleWord = scoreItem({ ...base, title: 'Stock Opname Guide' }, 'stock');
+    const incidental = scoreItem({ ...base, title: 'Restock From Suppliers' }, 'stock');
+    expect(titleWord).toBeGreaterThan(curated);
+    expect(curated).toBeGreaterThan(incidental);
     expect(keyword).toBeGreaterThan(0);
   });
 });

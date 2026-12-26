@@ -268,7 +268,7 @@ jobs:
         run: cd website && npm run build
       - name: Internal link check
         run: cd website && npm run check:links
-      # The three self-tests the census requires beside the helpers they grade: the
+      # The self-tests the census requires beside the helpers they grade: the
       # budgets checker grades dist/, the sizes checker is the file-size ratchet,
       # and the SEO parser's cases need no build at all.
       - name: Website checker self-tests
@@ -276,6 +276,17 @@ jobs:
           node website/scripts/check-budgets.mjs --self-test
           node website/scripts/check-file-sizes.mjs --self-test
           node website/scripts/check-seo-parse.mjs --self-test
+          # The rest of the website checker self-tests (2026-12-25): each
+          # existed and passed locally but no CI step invoked it, so a
+          # checker regression could merge green. Explicit lines, not the
+          # check:self-tests aggregate, so the wiring census sees each one.
+          cd website && npm run check:i18n:self-test
+          npm run check:strings:self-test
+          npm run check:seo:self-test
+          node scripts/check-links.mjs --self-test
+          npm run check:csp-hashes:self-test
+          npm run check:strip-dev:self-test
+          node scripts/verify-deploy.mjs --self-test
       # The rendered <head> is the one thing a crawler actually reads, and the
       # only surface the unit suite cannot check: `npm test` runs BEFORE
       # `npm run build` in this job, so a test that read dist/** would fail on a
@@ -786,20 +797,18 @@ jobs:
       # the lines they would have covered are missing, which would quietly
       # depress the numbers instead of failing them.
       #
-      # kasirmu-bridge is excluded for the reason this job's own header gives
-      # (:470-475): llvm-cov ABORTS on any failing test, and the crash it is
-      # guarding against was a bridge test. None of the four floored crates is
-      # bridge, and bridge carries no PG-gated case (0 files under
-      # crates/kasirmu-bridge reference OZ_TEST_PG_URL), so excluding it costs
-      # this job no coverage it grades. This matches the command recorded in
-      # scripts/coverage-floors.json under _measured -- which this step was
-      # NOT matching, while the gate's own error hint printed the two-exclude
-      # form and so taught the next reader the same wrong command.
+      # kasirmu-bridge was excluded from 2026-09-27 because llvm-cov ABORTS
+      # on any failing test and one in-flight bridge test failure cost the
+      # whole report. The bridge suite is green and bridge now carries a
+      # floor (63.5, measured 65.58 twice identical 2026-12-25 -- see
+      # _measured_bridge_2026_12_25 in scripts/coverage-floors.json), so the
+      # exclusion is removed: excluding a floored crate would grade nothing.
+      # Bridge carries no PG-gated case (0 files under crates/kasirmu-bridge
+      # reference OZ_TEST_PG_URL), so including it needs no service change.
       - name: Coverage report
         run: |
           cargo llvm-cov nextest --workspace --all-features \
             --exclude kasirmu-app --exclude kasirmu-mobile \
-            --exclude kasirmu-bridge \
             --json --output-path coverage-probe.json
       - name: Grade against the floors
         run: python3 scripts/verify/verify-coverage-floors.py
@@ -1547,6 +1556,19 @@ jobs:
       - name: Install PyYAML (workflow validators)
         run: python3 -m pip install pyyaml==6.0.3
 
+      # Secret scanning of the working tree (Wave 2, 2026-12-26). GitHub
+      # secret scanning + push protection cover history/push; this covers
+      # the PR tree with the repo config, which until now parsed as
+      # invalid TOML and ran nowhere. Version-pinned go install (sumdb
+      # verified); blocking -- a leak fails Static Gates.
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: apps/license-server/go.mod
+      - name: Gitleaks secret scan (blocking)
+        run: |
+          go install github.com/zricethezav/gitleaks/v8@v8.30.1
+          "$(go env GOPATH)/bin/gitleaks" dir . --config .gitleaks.toml --redact --exit-code 1 --no-banner
+
       # Gate: scripts/gates.json -> "page-headings". axe cannot grade this under
       # jsdom: page-has-heading-one aborts with error-occurred on every page in
       # every suite, so a screen with no <h1> shipped green FOUR times (WorkspaceHome,
@@ -1808,20 +1830,20 @@ jobs:
       # against scripts/raw-key-assertions-baseline.json. Gates.json: raw-key-assertions.
       - name: Raw-key assertion scan
         run: python3 scripts/checks/check-raw-key-assertions.py
-      # The COR-7 per-attempt idempotency rules exist TWICE -- the implementation
-      # in kasirmu-bridge and a fork in the tablet shell -- and the fork drifted
-      # into a security defect: only the bridge refused a colon in the attempt id,
-      # which is what stops a crafted id forging another attempt's re-key LOOKUP
-      # key (fixed 1596631d2). A rule added to one fork without a cross-shell pin
-      # drifts silently; this pins the control set on both sides.
+      # The COR-7 per-attempt idempotency rules once existed TWICE -- bridge
+      # implementation and a tablet fork -- and the fork drifted into a security
+      # defect: only the bridge refused a colon in the attempt id, which stops a
+      # crafted id forging another attempt's re-key LOOKUP key (1596631d2). The
+      # fork is deleted; tablet POS shims delegate both checkout doors to the
+      # bridge. This pins that state so the fork cannot regrow silently.
       - name: Replay fork control set
         run: python3 scripts/checks/check-replay-fork.py
       # Its own cases, beside the gate it proves, per the convention at "Docs dead
       # references self-test". `check-replay-fork.py` has NO `--self-test` flag -- its
-      # 12 cases live in `scripts/tests/test-replay-fork.py`, which scripts/check.sh runs and
-      # CI did not. That mattered here more than usual: those cases are what prove the
-      # CONTROLS markers key on the DEFINITION (`fn NAME(`) rather than the bare name,
-      # so a renamed control cannot survive as a substring inside its own new name.
+      # 20 cases live in `scripts/tests/test-replay-fork.py`, which scripts/check.sh runs and
+      # CI did not. That mattered here more than usual: those cases prove the
+      # markers key on definition/call sites, not bare names, so a renamed
+      # control or delegation cannot survive as a substring in its new name.
       # A bare run of the gate cannot see that distinction at all -- it prints the same
       # clean line either way.
       - name: Replay fork self-test
@@ -2577,71 +2599,143 @@ jobs:
         run: node scripts/checks/check-updater-compat.mjs
 
   # ── 9. Deploy: Northflank (push to main/release or manual dispatch) ──
-  # ── Dependency Audit (advisory) ──────────────────────────────────────
-  # Added 2026-12-25 (CI gap 2): no live workflow audited dependencies --
-  # cargo-deny ran only as a non-blocking check.sh leg, npm audit was
-  # suppressed by --no-audit, govulncheck ran nowhere. This job runs all
-  # three ADVISORY: every leg is continue-on-error with findings in the
-  # log and step summary, and the job is deliberately NOT in the branch
-  # ruleset, so known findings cannot block merges on day one.
-  # PROMOTION CRITERIA (advisory -> required): two consecutive weeks with
-  # zero high/critical findings across all legs on main, Dependabot PRs
-  # flowing for cargo/npm/gomod/docker, and any remaining findings
-  # allowlisted with dated reasons in deny.toml / audit config. Then drop
-  # continue-on-error, add "Dependency Audit" to the ruleset, and flip
+  # ── Dependency Audit (blocking legs, not yet a required context) ───
+  # Added 2026-12-25 advisory; legs went BLOCKING 2026-12-26 (Wave 2).
+  # The promotion criteria below were NOT met (job landed 2026-12-25;
+  # high/critical findings exist today), so instead of advisory-forever
+  # or blocking-and-red, pre-existing findings are dated in
+  # scripts/security/audit-allowlist.json (expiry 2027-01-25) and
+  # .trivyignore, and every leg fails on anything new or expired.
+  # The job name keeps "(advisory)" only because job names are ruleset
+  # surface and this job is deliberately NOT in the branch ruleset yet.
+  # PROMOTION CRITERIA (blocking legs -> required context): two
+  # consecutive weeks with zero high/critical findings across all legs
+  # on main, Dependabot PRs flowing for cargo/npm/gomod/docker, and the
+  # allowlist empty. Then add "Dependency Audit" to the ruleset and flip
   # gates.json audit status to required -- in one commit.
+  # verify-workflow-syntax.py scanning_problems pins this shape.
   dependency-audit:
     name: Dependency Audit (advisory)
     runs-on: ubuntu-latest
-    continue-on-error: true
-    timeout-minutes: 30
+    timeout-minutes: 45
     needs: changes
     if: >-
       needs.changes.outputs.rust == 'true' ||
       needs.changes.outputs.ui == 'true' ||
       needs.changes.outputs.website == 'true' ||
-      needs.changes.outputs.go == 'true'
+      needs.changes.outputs.go == 'true' ||
+      needs.changes.outputs.ops == 'true'
+    permissions:
+      contents: read
+      security-events: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
+      # `.cargo/config.toml` sets rustc-wrapper = "sccache" for the whole
+      # workspace, so cargo deny's `cargo metadata` dies without the wrapper
+      # on PATH ("could not execute process `sccache ...`", measured on this
+      # job's first run with the Trivy steps restored: cargo-deny failed,
+      # every later scan step skipped, and the if: always() SARIF upload
+      # then failed on the missing reports).
+      - uses: mozilla/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
       - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2
         with:
           tool: cargo-deny
-      - name: cargo-deny check (advisory)
-        continue-on-error: true
+      - name: cargo-deny check (blocking)
         run: |
           set -o pipefail
           cargo deny check 2>&1 | tee /tmp/cargo-deny.log || {
-            echo "::warning::cargo-deny reported findings (advisory, non-blocking)"
-            { echo "## cargo-deny findings (advisory)"; echo '```'; tail -50 /tmp/cargo-deny.log; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+            echo "::error::cargo-deny reported findings (blocking)"
+            { echo "## cargo-deny findings"; echo '```'; tail -50 /tmp/cargo-deny.log; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
             exit 1
           }
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '26'
-      - name: npm audit website + ui (advisory)
-        continue-on-error: true
-        run: |
-          status=0
-          for dir in website ui; do
-            echo "== npm audit $dir =="
-            (cd "$dir" && npm audit --package-lock-only --audit-level=high) || status=1
-          done
-          if [ "$status" -ne 0 ]; then
-            echo "::warning::npm audit reported high/critical findings (advisory, non-blocking)"
-          fi
-          exit "$status"
+      # Same Python floor as static-gates: the audit-allowlist checker is a
+      # gate script (>= 3.12), and this job ran it on the runner image's
+      # unpinned python3.
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Audit allowlist self-test
+        run: python3 scripts/security/check-audit-allowlist.py --self-test
+      - name: npm audit website + ui (blocking)
+        run: python3 scripts/security/check-audit-allowlist.py npm website ui
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: apps/license-server/go.mod
-      - name: govulncheck license-server (advisory)
-        continue-on-error: true
+      - name: govulncheck license-server (blocking)
         run: |
-          go install golang.org/x/vuln/cmd/govulncheck@latest
-          cd apps/license-server && "$(go env GOPATH)/bin/govulncheck" ./... || {
-            echo "::warning::govulncheck reported findings (advisory, non-blocking)"
-            exit 1
-          }
+          go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
+          python3 scripts/security/check-audit-allowlist.py govulncheck --bin "$(go env GOPATH)/bin/govulncheck"
+      # Trivy on BOTH application images, blocking CRITICAL/HIGH with
+      # .trivyignore as the dated exception list. Restored 2026-12-26
+      # from the retired security.yml shape: the ignorefile had been
+      # read by nothing since that workflow was retired. Scan steps
+      # continue-on-error ONLY so both SARIFs upload; the count gate
+      # after them is the failure (checker-pinned exception).
+      - name: Build cloud image for Trivy
+        run: docker build -f ops/docker/Dockerfile.server -t oz-pos-cloud:scan .
+      - name: Build license image for Trivy
+        run: docker build -f apps/license-server/Dockerfile -t oz-pos-license:scan apps/license-server
+      - name: Trivy scan cloud image (blocking)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        continue-on-error: true
+        with:
+          image-ref: oz-pos-cloud:scan
+          format: sarif
+          exit-code: 1
+          severity: CRITICAL,HIGH
+          limit-severities-for-sarif: true
+          trivyignores: .trivyignore
+          output: trivy-cloud.sarif
+      - name: Trivy scan license image (blocking)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        continue-on-error: true
+        with:
+          image-ref: oz-pos-license:scan
+          format: sarif
+          exit-code: 1
+          severity: CRITICAL,HIGH
+          limit-severities-for-sarif: true
+          trivyignores: .trivyignore
+          output: trivy-license.sarif
+      - name: Upload Trivy SARIF (cloud)
+        if: always()
+        uses: github/codeql-action/upload-sarif@cdf488f595d80d6e07e03d4674febd5ab45fa938 # v4
+        with:
+          sarif_file: trivy-cloud.sarif
+          category: trivy-cloud
+      - name: Upload Trivy SARIF (license)
+        if: always()
+        uses: github/codeql-action/upload-sarif@cdf488f595d80d6e07e03d4674febd5ab45fa938 # v4
+        with:
+          sarif_file: trivy-license.sarif
+          category: trivy-license
+      - name: Fail if Trivy found CRITICAL/HIGH findings
+        if: always()
+        shell: bash
+        run: |
+          FAILED=0
+          for f in trivy-cloud.sarif trivy-license.sarif; do
+            if [ ! -f "$f" ]; then
+              echo "::error::Missing SARIF file $f -- scan produced no report"
+              FAILED=1
+              continue
+            fi
+            count=$(jq '[.runs[]?.results[]?] | length' "$f")
+            if [ "$count" -gt 0 ]; then
+              echo "::error::Trivy found $count CRITICAL/HIGH finding(s) in $f"
+              jq -r '.runs[]?.results[]? | "\(.ruleId): \(.message.text // .message // "")"' "$f" | head -n 30 || true
+              FAILED=1
+            else
+              echo "OK: no CRITICAL/HIGH findings in $f"
+            fi
+          done
+          exit $FAILED
 
   # ── Ops Validate: compose + installer shell ──────────────────────────
   # Added 2026-12-25 (CI gap 6): ops/, apps/unified/ and assets/ routed
@@ -2786,6 +2880,8 @@ jobs:
       NF_SERVICE_ID: ${{ vars.NORTHFLANK_SERVICE_ID || 'cloud' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Check Northflank credentials
         id: check_creds
         env:

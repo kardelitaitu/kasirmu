@@ -142,8 +142,8 @@ async fn audit_rows(bridge: &TestBridge) -> Vec<(String, String, String, String,
 ///
 /// The refusal this produces is a PERMISSION one, and the choice is load
 /// bearing: see the comment on `a_rejected_create_records_no_security_event`.
-/// `create_staff_scoped` gates on `staff:create` at `staff.rs:656` and only
-/// reaches `sub.verify_signature()` at `:1080`, so a permission refusal is the
+/// `create_staff_scoped` gates on `staff:create` at `staff.rs:1187` and only
+/// reaches `sub.verify_signature()` at `:1198`, so a permission refusal is the
 /// one kind of refusal on that path that is live in BOTH profiles.
 fn lite_app(tier_key: &str) -> TestBridge {
     let conn = seeded_conn(tier_key);
@@ -240,9 +240,9 @@ async fn a_rejected_create_records_no_security_event() {
     // to be a duplicate username; that case is now
     // `a_duplicate_username_create_records_no_security_event`, forked, because
     // it cannot be made honest in the release profile. `create_staff_scoped`
-    // gates on `staff:create` at staff.rs:656 and only reaches
-    // `sub.verify_signature()` at :1080 — a duplicate-username setup needs the
-    // FIRST create to succeed, and in release that create dies at :1080 on the
+    // gates on `staff:create` at staff.rs:1187 and only reaches
+    // `sub.verify_signature()` at :1198 — a duplicate-username setup needs the
+    // FIRST create to succeed, and in release that create dies at :1198 on the
     // BOOTSTRAP_FREE sentinel. No fixture in this crate can mint a verifying
     // signature (testing.rs:105-162 — the licence private key is not in this
     // checkout), so no seeded row lets it through: `before` was 0, the
@@ -384,10 +384,10 @@ async fn update_staff_scoped_records_two_events_when_the_pin_rotates() {
 
     let rows = audit_rows(&bridge).await;
     assert_eq!(rows.len(), 2, "profile + rotation, got {rows:?}");
-    assert!(rows.iter().all(|(_, a, _, _, _)| a == "user.update"));
+    assert!(rows.iter().all(|(_, a, ..)| a == "user.update"));
     let reasons: Vec<&str> = rows
         .iter()
-        .map(|(_, _, _, _, d)| {
+        .map(|(.., d)| {
             if d.contains("pin_rotated") {
                 "pin_rotated"
             } else {
@@ -400,7 +400,7 @@ async fn update_staff_scoped_records_two_events_when_the_pin_rotates() {
     // The rotation is separable WITHOUT inventing an uncatalogued action.
     assert_eq!(
         rows.iter()
-            .filter(|(_, a, _, _, _)| a == "user.pin_change")
+            .filter(|(_, a, ..)| a == "user.pin_change")
             .count(),
         0,
         "no uncatalogued action string may be emitted"

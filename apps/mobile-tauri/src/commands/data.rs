@@ -69,6 +69,7 @@ pub use kasirmu_bridge::data::{
 /// a path inside the app cache and moves the bytes to the operator's chosen URI
 /// once this returns; the Rust side never sees the URI.
 #[command]
+#[specta::specta]
 pub async fn export_data(
     session_token: String,
     args: ExportDataArgs,
@@ -87,6 +88,7 @@ pub async fn export_data(
 /// The wizard shows this before it asks the operator to confirm, which is why it
 /// is a separate door from [`import_data`] rather than a flag on it.
 #[command]
+#[specta::specta]
 pub async fn import_preview(
     session_token: String,
     args: ImportPreviewArgs,
@@ -106,6 +108,7 @@ pub async fn import_preview(
 /// cache copy made when it was picked, which is why nothing here removes it —
 /// see the note in `ui/src/api/data.ts`.
 #[command]
+#[specta::specta]
 pub async fn import_data(
     session_token: String,
     args: ImportDataArgs,
@@ -136,6 +139,7 @@ pub async fn import_data(
 /// so it reads `Gated` and adds no debt row — ledger-neutral, like
 /// `create_backup_scoped`.
 #[command]
+#[specta::specta]
 pub async fn create_backup_to(
     session_token: String,
     target_path: String,
@@ -159,6 +163,7 @@ pub async fn create_backup_to(
 /// ADR #49 applies verbatim. This shim adds one `no_session_resolution` row to the
 /// registration-gate ledger — a published ceiling, not a silent exception.
 #[command]
+#[specta::specta]
 pub async fn export_data_without_session(
     args: ExportDataArgs,
     state: State<'_, AppState>,

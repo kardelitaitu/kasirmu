@@ -634,10 +634,146 @@ type deleteTenantRequest struct {
 	Reason       string `json:"reason"`
 }
 
-// handleAdminDeleteTenant removes a tenant and everything attached to it:
-// tenant_machines and subscriptions are deleted, license_keys keep their
-// rows (financial audit trail) but lose the activated_by link, web
-// sessions for the tenant are swept, then the tenant record goes.
+// tenantErasureCounts tallies every row class the cascade touches, so the
+// response and the log line can report counts without naming the tenant.
+type tenantErasureCounts struct {
+	machines, subscriptions, keysUnlinked           int
+	identities, identityEvents                      int
+	trialRegistrations, trialClaims, trialEmailLogs int
+	enterpriseApprovals, checkoutIntents            int
+	regionEvents                                    int
+	buildIntegrityReports, buildIntegrityAlerts     int
+	revenueEventsAnonymized                         int
+	revenueAdjustmentsAnonymized                    int
+	trialFraudHashesRetained                        int
+}
+
+// erasureCollectionExists reports whether a collection is provisioned. A
+// missing collection holds no rows, so there is nothing to erase from it
+// (trial_email_log's ensure step only logs a warning at boot, so a
+// deployment can legitimately lack it); any other lookup error aborts.
+func erasureCollectionExists(app core.App, name string) (bool, error) {
+	if _, err := app.FindCollectionByNameOrId(name); err != nil {
+		if isNoRowsError(err) {
+			return false, nil
+		}
+		return false, fmt.Errorf("looking up %s collection: %w", name, err)
+	}
+	return true, nil
+}
+
+// deleteErasureRows deletes every row of collection matching filter and
+// returns the count. Read and delete errors abort the caller's
+// transaction — a failed read must never look like "no rows".
+func deleteErasureRows(app core.App, collection, filter string, params map[string]any) (int, error) {
+	exists, err := erasureCollectionExists(app, collection)
+	if err != nil {
+		return 0, err
+	}
+	if !exists {
+		return 0, nil
+	}
+	rows, err := app.FindRecordsByFilter(collection, filter, "", 0, 0, params)
+	if err != nil {
+		return 0, fmt.Errorf("reading %s: %w", collection, err)
+	}
+	for _, row := range rows {
+		if err := app.Delete(row); err != nil {
+			return 0, fmt.Errorf("deleting %s row %s: %w", collection, row.Id, err)
+		}
+	}
+	return len(rows), nil
+}
+
+// scrubIdentifyingNotes drops a retained row's free-text notes when they
+// name the erased tenant (enterprise-trial keys embed "tenant <id>", and
+// webhook notes can carry the payer email). Notes that identify nobody
+// are financial metadata and stay.
+func scrubIdentifyingNotes(notes, tenantID, email string) string {
+	lower := strings.ToLower(notes)
+	if (tenantID != "" && strings.Contains(notes, tenantID)) ||
+		(email != "" && strings.Contains(lower, email)) {
+		return ""
+	}
+	return notes
+}
+
+// purgeTenantMemoryState drops the in-memory state bound to the tenant or
+// its email: web sessions, pending OTP codes, one-time exchange codes,
+// pairing sessions, the login-lockout entry, and the email/tenant-keyed
+// window-limiter entries. It runs only after the database transaction
+// commits, so a rolled-back delete leaves logins untouched. The persisted
+// lockout row is deleted inside the transaction (see the handler); this
+// clears the in-memory mirror. Returns the web sessions dropped.
+func purgeTenantMemoryState(tenantID, email string) int {
+	sessionsDropped := webOtpStore.deleteSessionsForTenant(tenantID)
+	webOtpStore.deleteCode(email)
+
+	webExchangeStore.mu.Lock()
+	for code, entry := range webExchangeStore.entries {
+		if entry.tenantID == tenantID {
+			delete(webExchangeStore.entries, code)
+		}
+	}
+	webExchangeStore.mu.Unlock()
+
+	globalPairingStore.mu.Lock()
+	for code, sess := range globalPairingStore.byCode {
+		if sess.TenantID == tenantID || normalizeEmail(sess.Email) == email {
+			delete(globalPairingStore.byCode, code)
+			delete(globalPairingStore.byToken, sess.PollToken)
+		}
+	}
+	globalPairingStore.mu.Unlock()
+
+	loginLockoutTrackerInst.mu.Lock()
+	delete(loginLockoutTrackerInst.entries, loginLockoutKey(email))
+	loginLockoutTrackerInst.mu.Unlock()
+
+	for _, limiter := range []*windowLimiter{
+		otpRequestLimiter, otpVerifyLimiter,
+		webLoginLimiter, webRegisterLimiter,
+		webResetRequestLimiter, webResetVerifyLimiter,
+		recoverLimiter,
+	} {
+		limiter.mu.Lock()
+		delete(limiter.entries, email)
+		limiter.mu.Unlock()
+	}
+	for _, limiter := range []*windowLimiter{webPauseLimiter, webResumeLimiter, apiRotationLimiter} {
+		limiter.mu.Lock()
+		delete(limiter.entries, tenantID)
+		limiter.mu.Unlock()
+	}
+	return sessionsDropped
+}
+
+// handleAdminDeleteTenant erases a tenant and everything attached to it.
+//
+// Deleted: tenant_machines, subscriptions, tenant_identities,
+// identity_events (by tenant, by provider email, and by the subjects the
+// identity rows carried — a refusal row may name the email or the subject
+// without ever linking a tenant), trial_registrations, trial_claims (by
+// tenant or email), trial_email_log rows for the tenant's subscriptions,
+// enterprise_approvals issued to the email, midtrans_checkout_intents,
+// tenant_region_events, build_integrity_reports,
+// build_integrity_alert_state, the persisted login-lockout row, and the
+// tenant record itself. In-memory sessions/OTP/exchange/pairing/lockout/
+// limiter state is dropped after the transaction commits.
+//
+// Retained as salted hashes only: trial_fraud_hashes rows (email/device/
+// pair HMACs, no readable PII) so erasure cannot reset the trial lock.
+// Retained but anonymized, per the retention policy
+// (docs/security/data-residency-and-retention.md §4; website privacy §7
+// legal-obligation retention): license_keys keep their rows as the
+// financial audit trail for real payments, losing the activated_by link
+// and any identifying notes; revenue_events and revenue_adjustments keep
+// provider/amount/tier for tax and audit, losing the tenant linkage, the
+// provider subscription id, and any identifying notes. The Postgres sync
+// DB is NOT reachable from this process (no PG driver or credentials);
+// its per-tenant purge is the operator procedure in DEPLOY.md
+// ("Tenant erasure: Postgres sync-DB purge").
+//
 // The admin tenant itself is undeletable.
 func handleAdminDeleteTenant(app core.App) func(e *core.RequestEvent) error {
 	return func(e *core.RequestEvent) error {
@@ -658,6 +794,7 @@ func handleAdminDeleteTenant(app core.App) func(e *core.RequestEvent) error {
 		if isAdminTenantRecord(tenant) {
 			return e.JSON(http.StatusForbidden, map[string]any{"error": "the admin tenant cannot be deleted"})
 		}
+		email := normalizeEmail(tenant.GetString("email"))
 
 		// The whole cascade runs in ONE transaction, and every read and write
 		// error aborts it. Before this, three FindRecordsByFilter errors were
@@ -667,47 +804,208 @@ func handleAdminDeleteTenant(app core.App) func(e *core.RequestEvent) error {
 		// sets cascadeDelete:false on all three), and the response still said
 		// deleted. Rolling the transaction back leaves the tenant and its
 		// rows consistent, and the operator can retry.
-		var machinesDeleted, subsDeleted, keysUnlinked int
+		var counts tenantErasureCounts
 		txErr := app.RunInTransaction(func(txApp core.App) error {
-			// 1. Devices.
-			machines, err := txApp.FindRecordsByFilter("tenant_machines", "tenant_id = {:tid}", "", 0, 0,
-				map[string]any{"tid": tenant.Id})
-			if err != nil {
-				return fmt.Errorf("reading tenant_machines: %w", err)
-			}
-			for _, m := range machines {
-				if err := txApp.Delete(m); err != nil {
-					return fmt.Errorf("deleting device %s: %w", m.GetString("machine_id"), err)
+			byTenant := map[string]any{"tid": tenant.Id}
+			byTenantOrEmail := map[string]any{"tid": tenant.Id, "email": email}
+
+			// Identity subjects first: identity_events rows can name the
+			// subject (or the provider email) without a tenant link, so the
+			// subjects must be captured before the identity rows go.
+			var identitySubjects [][2]string
+			if exists, err := erasureCollectionExists(txApp, identityCollection); err != nil {
+				return err
+			} else if exists {
+				identities, err := txApp.FindRecordsByFilter(identityCollection, "tenant = {:tid}", "", 0, 0, byTenant)
+				if err != nil {
+					return fmt.Errorf("reading %s: %w", identityCollection, err)
 				}
-				machinesDeleted++
+				for _, identity := range identities {
+					identitySubjects = append(identitySubjects,
+						[2]string{identity.GetString("provider"), identity.GetString("subject")})
+					if err := txApp.Delete(identity); err != nil {
+						return fmt.Errorf("deleting %s row %s: %w", identityCollection, identity.Id, err)
+					}
+					counts.identities++
+				}
 			}
-			// 2. Subscriptions (signed payloads die with the tenant).
-			subs, err := txApp.FindRecordsByFilter("subscriptions", "tenant_id = {:tid}", "", 0, 0,
-				map[string]any{"tid": tenant.Id})
+			eventFilter := "tenant = {:tid} || email_at_provider = {:email}"
+			eventParams := map[string]any{"tid": tenant.Id, "email": email}
+			for i, pair := range identitySubjects {
+				eventFilter += fmt.Sprintf(" || (provider = {:p%d} && subject = {:s%d})", i, i)
+				eventParams[fmt.Sprintf("p%d", i)] = pair[0]
+				eventParams[fmt.Sprintf("s%d", i)] = pair[1]
+			}
+			if counts.identityEvents, err = deleteErasureRows(txApp, identityEventCollection, eventFilter, eventParams); err != nil {
+				return err
+			}
+
+			// Subscriptions before their trial-email log rows (the log keys
+			// on the subscription id as plain text, so the ids are captured
+			// before the rows go). Signed payloads die with the tenant.
+			subs, err := txApp.FindRecordsByFilter("subscriptions", "tenant_id = {:tid}", "", 0, 0, byTenant)
 			if err != nil {
 				return fmt.Errorf("reading subscriptions: %w", err)
 			}
-			for _, s := range subs {
-				if err := txApp.Delete(s); err != nil {
-					return fmt.Errorf("deleting subscription %s: %w", s.Id, err)
+			for _, sub := range subs {
+				n, err := deleteErasureRows(txApp, "trial_email_log", "subscription = {:sid}",
+					map[string]any{"sid": sub.Id})
+				if err != nil {
+					return err
 				}
-				subsDeleted++
+				counts.trialEmailLogs += n
+				if err := txApp.Delete(sub); err != nil {
+					return fmt.Errorf("deleting subscription %s: %w", sub.Id, err)
+				}
+				counts.subscriptions++
 			}
-			// 3. License keys: clear the relation, KEEP the rows — minted keys
-			// are the financial audit trail for real payments.
-			keys, err := txApp.FindRecordsByFilter("license_keys", "activated_by = {:tid}", "", 0, 0,
-				map[string]any{"tid": tenant.Id})
+
+			// Trial-abuse retention (owner ruling 2026-12-26): capture
+			// the claimed device fingerprints and retain salted
+			// email/device/pair hashes BEFORE the trial rows below are
+			// deleted, so erasure cannot reset the trial lock. No
+			// readable PII is retained (trial_fraud.go).
+			var trialDevices []string
+			if exists, err := erasureCollectionExists(txApp, "trial_registrations"); err != nil {
+				return err
+			} else if exists {
+				regs, err := txApp.FindRecordsByFilter("trial_registrations", "tenant_id = {:tid}", "", 0, 0, byTenant)
+				if err != nil {
+					return fmt.Errorf("reading trial_registrations: %w", err)
+				}
+				for _, reg := range regs {
+					trialDevices = append(trialDevices, reg.GetString("hardware_fingerprint"))
+				}
+			}
+			if exists, err := erasureCollectionExists(txApp, "trial_claims"); err != nil {
+				return err
+			} else if exists {
+				claims, err := txApp.FindRecordsByFilter("trial_claims", "tenant_id = {:tid} || email = {:email}", "", 0, 0, byTenantOrEmail)
+				if err != nil {
+					return fmt.Errorf("reading trial_claims: %w", err)
+				}
+				for _, claim := range claims {
+					trialDevices = append(trialDevices, claim.GetString("device_id"))
+				}
+			}
+			if counts.trialFraudHashesRetained, err = retainTrialFraudHashes(txApp, email, trialDevices); err != nil {
+				return err
+			}
+
+			// Every remaining tenant/email-referencing collection.
+			for _, step := range []struct {
+				collection, filter string
+				params             map[string]any
+				count              *int
+			}{
+				{"tenant_machines", "tenant_id = {:tid}", byTenant, &counts.machines},
+				{"trial_registrations", "tenant_id = {:tid}", byTenant, &counts.trialRegistrations},
+				{"trial_claims", "tenant_id = {:tid} || email = {:email}", byTenantOrEmail, &counts.trialClaims},
+				{"enterprise_approvals", "email = {:email}", map[string]any{"email": email}, &counts.enterpriseApprovals},
+				{midtransCheckoutIntentCollection, "tenant_id = {:tid}", byTenant, &counts.checkoutIntents},
+				{tenantRegionEventsCollection, "tenant_id = {:tid}", byTenant, &counts.regionEvents},
+				{buildIntegrityCollection, "tenant_id = {:tid}", byTenant, &counts.buildIntegrityReports},
+				{buildIntegrityAlertStateCollection, "tenant_id = {:tid}", byTenant, &counts.buildIntegrityAlerts},
+			} {
+				n, err := deleteErasureRows(txApp, step.collection, step.filter, step.params)
+				if err != nil {
+					return err
+				}
+				*step.count = n
+			}
+
+			// License keys: clear the relation, KEEP the rows — minted keys
+			// are the financial audit trail for real payments. Identifying
+			// notes (enterprise keys embed the tenant id) are scrubbed.
+			keys, err := txApp.FindRecordsByFilter("license_keys", "activated_by = {:tid}", "", 0, 0, byTenant)
 			if err != nil {
 				return fmt.Errorf("reading license_keys: %w", err)
 			}
 			for _, k := range keys {
 				k.Set("activated_by", "")
+				k.Set("notes", scrubIdentifyingNotes(k.GetString("notes"), tenant.Id, email))
 				if err := txApp.Save(k); err != nil {
 					return fmt.Errorf("unlinking license key %s: %w", k.Id, err)
 				}
-				keysUnlinked++
+				counts.keysUnlinked++
 			}
-			// 4. The tenant record itself.
+
+			// Revenue events: retained for tax/audit, anonymized. The
+			// tenant_id relation is Required, so clearing it through
+			// txApp.Save would fail validation; the raw UPDATE inside the
+			// same transaction is the anonymization, and it must land
+			// before the tenant delete or PocketBase's required-reference
+			// guard refuses the delete outright.
+			if exists, err := erasureCollectionExists(txApp, "revenue_events"); err != nil {
+				return err
+			} else if exists {
+				events, err := txApp.FindRecordsByFilter("revenue_events", "tenant_id = {:tid}", "", 0, 0, byTenant)
+				if err != nil {
+					return fmt.Errorf("reading revenue_events: %w", err)
+				}
+				if len(events) > 0 {
+					if _, err := txApp.DB().NewQuery(
+						`UPDATE revenue_events
+						 SET tenant_id = '', subscription_id = '',
+						     notes = CASE WHEN instr(notes, {:tid}) > 0
+						                   OR instr(lower(notes), {:email}) > 0
+						                  THEN '' ELSE notes END
+						 WHERE tenant_id = {:tid}`,
+					).Bind(map[string]any{"tid": tenant.Id, "email": email}).Execute(); err != nil {
+						return fmt.Errorf("anonymizing revenue_events: %w", err)
+					}
+				}
+				counts.revenueEventsAnonymized = len(events)
+			}
+			// Revenue adjustments: same retention, but tenant_id is
+			// optional there, so the ordinary Save path clears it.
+			if exists, err := erasureCollectionExists(txApp, "revenue_adjustments"); err != nil {
+				return err
+			} else if exists {
+				adjustments, err := txApp.FindRecordsByFilter("revenue_adjustments", "tenant_id = {:tid}", "", 0, 0, byTenant)
+				if err != nil {
+					return fmt.Errorf("reading revenue_adjustments: %w", err)
+				}
+				for _, adj := range adjustments {
+					adj.Set("tenant_id", "")
+					adj.Set("notes", scrubIdentifyingNotes(adj.GetString("notes"), tenant.Id, email))
+					if err := txApp.Save(adj); err != nil {
+						return fmt.Errorf("anonymizing revenue adjustment %s: %w", adj.Id, err)
+					}
+					counts.revenueAdjustmentsAnonymized++
+				}
+			}
+
+			// Persisted login-lockout row for the email (raw table created
+			// by login_lockout.go, not a collection; absent until the
+			// tracker attaches, hence the existence probe).
+			lockoutRows, err := txApp.DB().NewQuery(
+				`SELECT COUNT(*) FROM sqlite_master
+				 WHERE type = 'table' AND name = 'rate_limit_login_lockouts'`,
+			).Rows()
+			if err != nil {
+				return fmt.Errorf("probing login-lockout table: %w", err)
+			}
+			lockoutTable := 0
+			if lockoutRows.Next() {
+				if err := lockoutRows.Scan(&lockoutTable); err != nil {
+					_ = lockoutRows.Close()
+					return fmt.Errorf("probing login-lockout table: %w", err)
+				}
+			}
+			if err := lockoutRows.Close(); err != nil {
+				return fmt.Errorf("probing login-lockout table: %w", err)
+			}
+			if lockoutTable > 0 {
+				if _, err := txApp.DB().NewQuery(
+					`DELETE FROM rate_limit_login_lockouts WHERE key = {:key}`,
+				).Bind(map[string]any{"key": loginLockoutKey(email)}).Execute(); err != nil {
+					return fmt.Errorf("deleting login-lockout row: %w", err)
+				}
+			}
+
+			// The tenant record itself, last: every required reference to
+			// it has been deleted or anonymized above.
 			if err := txApp.Delete(tenant); err != nil {
 				return fmt.Errorf("deleting tenant: %w", err)
 			}
@@ -717,17 +1015,37 @@ func handleAdminDeleteTenant(app core.App) func(e *core.RequestEvent) error {
 			log.Printf("/admin/tenants/%s (delete): cascade rolled back: %v", tenant.Id, txErr)
 			return e.JSON(http.StatusInternalServerError, map[string]any{"error": "delete failed"})
 		}
-		// 5. Web sessions (the tenant's dashboard logins die immediately).
-		// In-memory, so it runs only after the transaction committed.
-		sessionsDropped := webOtpStore.deleteSessionsForTenant(tenant.Id)
-		log.Printf("/admin/tenants/%s (delete): tenant %q deleted by admin — machines=%d subs=%d keys_unlinked=%d sessions=%d (reason: %q)",
-			tenant.Id, tenant.GetString("email"), machinesDeleted, subsDeleted, keysUnlinked, sessionsDropped, safePrefix(req.Reason, 200))
+		// In-memory state (the tenant's logins die immediately). Runs only
+		// after the transaction committed.
+		sessionsDropped := purgeTenantMemoryState(tenant.Id, email)
+		// Counts only: the email and the operator's free-text reason are
+		// personal data and stay out of the log.
+		log.Printf("/admin/tenants/%s (delete): tenant erased by admin — machines=%d subs=%d keys_unlinked=%d identities=%d identity_events=%d trial_registrations=%d trial_claims=%d trial_email_logs=%d enterprise_approvals=%d checkout_intents=%d region_events=%d build_integrity_reports=%d build_integrity_alerts=%d revenue_events_anonymized=%d revenue_adjustments_anonymized=%d trial_fraud_hashes_retained=%d sessions=%d",
+			tenant.Id, counts.machines, counts.subscriptions, counts.keysUnlinked,
+			counts.identities, counts.identityEvents, counts.trialRegistrations,
+			counts.trialClaims, counts.trialEmailLogs, counts.enterpriseApprovals,
+			counts.checkoutIntents, counts.regionEvents, counts.buildIntegrityReports,
+			counts.buildIntegrityAlerts, counts.revenueEventsAnonymized,
+			counts.revenueAdjustmentsAnonymized, counts.trialFraudHashesRetained, sessionsDropped)
 		return e.JSON(http.StatusOK, map[string]any{
-			"deleted":          true,
-			"machines":         machinesDeleted,
-			"subscriptions":    subsDeleted,
-			"keys_unlinked":    keysUnlinked,
-			"sessions_dropped": sessionsDropped,
+			"deleted":                        true,
+			"machines":                       counts.machines,
+			"subscriptions":                  counts.subscriptions,
+			"keys_unlinked":                  counts.keysUnlinked,
+			"sessions_dropped":               sessionsDropped,
+			"identities":                     counts.identities,
+			"identity_events":                counts.identityEvents,
+			"trial_registrations":            counts.trialRegistrations,
+			"trial_claims":                   counts.trialClaims,
+			"trial_email_logs":               counts.trialEmailLogs,
+			"enterprise_approvals":           counts.enterpriseApprovals,
+			"checkout_intents":               counts.checkoutIntents,
+			"region_events":                  counts.regionEvents,
+			"build_integrity_reports":        counts.buildIntegrityReports,
+			"build_integrity_alerts":         counts.buildIntegrityAlerts,
+			"revenue_events_anonymized":      counts.revenueEventsAnonymized,
+			"revenue_adjustments_anonymized": counts.revenueAdjustmentsAnonymized,
+			"trial_fraud_hashes_retained":    counts.trialFraudHashesRetained,
 		})
 	}
 }

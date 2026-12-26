@@ -14,8 +14,18 @@
 #   OZ_API_PORT  — HTTP listen port (default: 3099)
 #   RUST_LOG     — log level filter (default: info)
 #   OZ_API_SECRET— JWT signing secret (REQUIRED in production)
-#   OZ_ADMIN_KEY — admin key gating token mint + plan endpoint (REQUIRED;
-#                  docker-compose.yml fails closed at parse time when unset)
+#   OZ_ADMIN_KEY — admin key gating token mint + plan endpoint (REQUIRED in
+#                  EVERY environment, ADR-83: the binary refuses to start
+#                  without it; docker-compose.yml also fails closed at parse
+#                  time when unset)
+#   OZ_PRODUCTION— environment shaping only (TLS requirement, JSON logs,
+#                  API-secret requirement); the posture gates hold without it
+#   OZ_ALLOW_OPEN_MINT       — 1 waives the mandatory OZ_ADMIN_KEY (open token
+#                              mint). Local development only; ERROR-logged on
+#                              every boot.
+#   OZ_ALLOW_RLS_UNENFORCED  — 1 waives the mandatory PostgreSQL RLS posture
+#                              (cutover window). ERROR-logged, reported on
+#                              /health.
 
 # ── Stage 1: Builder ─────────────────────────────────────────────────
 # DOCKER-02: base images pinned to immutable digests (refreshed 2026-08-03).

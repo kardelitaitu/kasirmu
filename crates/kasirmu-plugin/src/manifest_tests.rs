@@ -423,3 +423,29 @@ fn manifest_debug_output() {
     let debug = format!("{manifest:?}");
     assert!(debug.contains("debug-manifest"));
 }
+
+#[test]
+fn single_string_permission_form_loads_and_unknown_refuses() {
+    // deserialize_permissions supports a bare string as well as an array;
+    // an unknown bare string refuses with the recognised list.
+    let dir = kasirmu_test_support::tempdir();
+    let path = dir.path().join("plugin.toml");
+    std::fs::write(
+        &path,
+        "[plugin]\nname = \"single-perm\"\nversion = \"1.0.0\"\n\n[permissions]\nrequired_permissions = \"cart:read\"\n",
+    )
+    .unwrap();
+    let manifest = PluginManifest::load(&path).unwrap();
+    assert_eq!(
+        manifest.permissions.required_permissions,
+        vec![Permission::CartRead]
+    );
+
+    std::fs::write(
+        &path,
+        "[plugin]\nname = \"single-perm\"\nversion = \"1.0.0\"\n\n[permissions]\nrequired_permissions = \"cart:everything\"\n",
+    )
+    .unwrap();
+    let err = PluginManifest::load(&path).unwrap_err().to_string();
+    assert!(err.contains("unknown permission"), "got: {err}");
+}

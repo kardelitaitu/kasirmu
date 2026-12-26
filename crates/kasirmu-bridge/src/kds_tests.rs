@@ -30,14 +30,14 @@ fn test_kds_order(id: &str) -> KdsOrder {
         items_summary: "Burger".into(),
         item_count: 1,
         display_number: Some(1),
-        ticket_prefix: String::new(),
+        ticket_prefix: String::default(),
         received_at: "2026-08-09T12:00:00.000Z".into(),
         started_at: None,
         ready_at: None,
         served_at: None,
         prep_time_seconds: 0,
         kitchen_zone: None,
-        notes: String::new(),
+        notes: String::default(),
         table_number: None,
         priority: false,
     }
@@ -684,14 +684,14 @@ async fn integration_enrollment_full_lifecycle() {
             items_summary: "Burger x2".into(),
             item_count: 2,
             display_number: None,
-            ticket_prefix: String::new(),
+            ticket_prefix: String::default(),
             received_at: "2026-08-21T10:00:00.000Z".into(),
             started_at: None,
             ready_at: None,
             served_at: None,
             prep_time_seconds: 0,
             kitchen_zone: Some("grill".into()),
-            notes: String::new(),
+            notes: String::default(),
             table_number: None,
             priority: false,
         },
@@ -795,14 +795,14 @@ async fn integration_broadcast_device_receives_all_orders() {
             items_summary: "Mixed items".into(),
             item_count: 3,
             display_number: None,
-            ticket_prefix: String::new(),
+            ticket_prefix: String::default(),
             received_at: "2026-08-21T10:00:00.000Z".into(),
             started_at: None,
             ready_at: None,
             served_at: None,
             prep_time_seconds: 0,
             kitchen_zone: Some("grill".into()),
-            notes: String::new(),
+            notes: String::default(),
             table_number: None,
             priority: false,
         },
@@ -869,14 +869,14 @@ async fn integration_inactive_device_excluded_from_routing() {
             items_summary: "Fries".into(),
             item_count: 1,
             display_number: None,
-            ticket_prefix: String::new(),
+            ticket_prefix: String::default(),
             received_at: "2026-08-21T10:00:00.000Z".into(),
             started_at: None,
             ready_at: None,
             served_at: None,
             prep_time_seconds: 0,
             kitchen_zone: None,
-            notes: String::new(),
+            notes: String::default(),
             table_number: None,
             priority: false,
         },
@@ -983,14 +983,14 @@ async fn integration_concurrent_ack_only_first_wins() {
             items_summary: "Pizza".into(),
             item_count: 1,
             display_number: None,
-            ticket_prefix: String::new(),
+            ticket_prefix: String::default(),
             received_at: "2026-08-21T10:00:00.000Z".into(),
             started_at: None,
             ready_at: None,
             served_at: None,
             prep_time_seconds: 0,
             kitchen_zone: None,
-            notes: String::new(),
+            notes: String::default(),
             table_number: None,
             priority: false,
         },
@@ -1393,7 +1393,7 @@ async fn scoped_update_order_items_rejects_invalid_token() {
         "bad-token",
         kasirmu_core::UpdateKdsOrderItemsInput {
             id: "order-1".into(),
-            items_summary: String::new(),
+            items_summary: String::default(),
             item_count: 0,
             line_items: None,
         },
@@ -1478,7 +1478,7 @@ fn seed_zoned_ticket(app: &TestBridge) -> KdsOrder {
             items_summary: "Burger, Fries".into(),
             item_count: 2,
             kitchen_zone: Some("grill".into()),
-            notes: String::new(),
+            notes: String::default(),
             table_number: None,
             priority: false,
         })
@@ -1632,7 +1632,7 @@ async fn routing_restaurant_pos_session_falls_back_to_terminal_id() {
             items_summary: "Burger".into(),
             item_count: 1,
             kitchen_zone: Some("grill".into()),
-            notes: String::new(),
+            notes: String::default(),
             table_number: None,
             priority: false,
         })
@@ -1687,4 +1687,462 @@ fn kds_course_fired_tolerates_missing_and_extra_fields() {
             display_number: None
         }
     );
+}
+
+// ── Slice 12c: print-chit door + remaining refusal/CRUD pins ──────
+//
+// `print_kds_chit_scoped` and its two print helpers had zero bridge
+// coverage; the device doors had no invalid-token pins except
+// register/ack, and no door had a permission-denied pin in this file.
+
+#[tokio::test]
+async fn slice12c_print_chit_scoped_rejects_invalid_token_and_unknown_is_false() {
+    let conn = crate::testing::temp_conn();
+    seed_owner(&conn);
+    let app = scoped_state(conn, "tok", "user-owner", "role-owner", "s1", "kds-main");
+
+    assert!(matches!(
+        print_kds_chit_scoped(&app.ctx(), "bad-token", "order-1").await,
+        Err(BridgeError::InvalidSession)
+    ));
+    // Unknown order is an honest `false`, not an error: the manual
+    // re-print button races ticket cleanup.
+    assert!(
+        !print_kds_chit_scoped(&app.ctx(), "tok", "no-such-order")
+            .await
+            .unwrap()
+    );
+
+    // An order routed to another instance is invisible here, so it
+    // also prints nothing even with a kitchen printer registered.
+    let mut other = test_kds_order("o-other");
+    other.target_instance_id = Some("kds-expediter".into());
+    let created = create_kds_order_in_store(&app, &other);
+    let kitchen = Arc::new(kasirmu_hal::drivers::mock::MockReceiptPrinter::new());
+    app.registry()
+        .register_printer("kitchen", kitchen.clone())
+        .await;
+    assert!(
+        !print_kds_chit_scoped(&app.ctx(), "tok", &created.id)
+            .await
+            .unwrap()
+    );
+    assert!(kitchen.printed_raw.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn slice12c_print_chit_scoped_no_printer_false_then_kitchen_prints() {
+    let conn = crate::testing::temp_conn();
+    seed_owner(&conn);
+    let app = scoped_state(conn, "tok", "user-owner", "role-owner", "s1", "kds-main");
+    let created = create_kds_order_in_store(&app, &test_kds_order("o1"));
+
+    // No runtime plan and no printer: skipped, reported as false.
+    assert!(
+        !print_kds_chit_scoped(&app.ctx(), "tok", &created.id)
+            .await
+            .unwrap()
+    );
+
+    let kitchen = Arc::new(kasirmu_hal::drivers::mock::MockReceiptPrinter::new());
+    app.registry()
+        .register_printer("kitchen", kitchen.clone())
+        .await;
+    assert!(
+        print_kds_chit_scoped(&app.ctx(), "tok", &created.id)
+            .await
+            .unwrap()
+    );
+    assert_eq!(kitchen.printed_raw.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn slice12c_print_chit_scoped_runtime_plan_routes_only_to_selected_hardware() {
+    let conn = crate::testing::temp_conn();
+    seed_owner(&conn);
+    let plan = serde_json::json!({
+        "routes": [{
+            "source_instance_id": "kds-main",
+            "target_instance_id": "printer-grill",
+            "from_port_id": "ticket-out",
+            "to_port_id": "ticket-in",
+            "relationship_type": "ticket-routing"
+        }]
+    });
+    kasirmu_core::Settings::set(
+        &conn,
+        &format!("{TOPOLOGY_RUNTIME_SETTING_KEY}/s1"),
+        &plan.to_string(),
+    )
+    .unwrap();
+    let app = scoped_state(conn, "tok", "user-owner", "role-owner", "s1", "kds-main");
+    let created = create_kds_order_in_store(&app, &test_kds_order("o1"));
+
+    // Topology selected printer-grill (registered under its
+    // `printer:<id>` alias); the kitchen fallback must stay silent.
+    let kitchen = Arc::new(kasirmu_hal::drivers::mock::MockReceiptPrinter::new());
+    let grill = Arc::new(kasirmu_hal::drivers::mock::MockReceiptPrinter::new());
+    app.registry()
+        .register_printer("kitchen", kitchen.clone())
+        .await;
+    app.registry()
+        .register_printer("printer:printer-grill", grill.clone())
+        .await;
+
+    assert!(
+        print_kds_chit_scoped(&app.ctx(), "tok", &created.id)
+            .await
+            .unwrap()
+    );
+    assert_eq!(grill.printed_raw.lock().unwrap().len(), 1);
+    assert!(
+        kitchen.printed_raw.lock().unwrap().is_empty(),
+        "a routed job never falls back to another device"
+    );
+}
+
+#[tokio::test]
+async fn slice12c_print_chit_scoped_plan_without_jobs_falls_back_to_kitchen() {
+    let conn = crate::testing::temp_conn();
+    seed_owner(&conn);
+    kasirmu_core::Settings::set(
+        &conn,
+        &format!("{TOPOLOGY_RUNTIME_SETTING_KEY}/s1"),
+        r#"{"routes":[]}"#,
+    )
+    .unwrap();
+    let app = scoped_state(conn, "tok", "user-owner", "role-owner", "s1", "kds-main");
+    let created = create_kds_order_in_store(&app, &test_kds_order("o1"));
+    let kitchen = Arc::new(kasirmu_hal::drivers::mock::MockReceiptPrinter::new());
+    app.registry()
+        .register_printer("kitchen", kitchen.clone())
+        .await;
+
+    assert!(
+        print_kds_chit_scoped(&app.ctx(), "tok", &created.id)
+            .await
+            .unwrap()
+    );
+    assert_eq!(kitchen.printed_raw.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn slice12c_print_chit_scoped_corrupt_runtime_plan_is_internal() {
+    let conn = crate::testing::temp_conn();
+    seed_owner(&conn);
+    kasirmu_core::Settings::set(
+        &conn,
+        &format!("{TOPOLOGY_RUNTIME_SETTING_KEY}/s1"),
+        "{not json",
+    )
+    .unwrap();
+    let app = scoped_state(conn, "tok", "user-owner", "role-owner", "s1", "kds-main");
+    let created = create_kds_order_in_store(&app, &test_kds_order("o1"));
+
+    // The unknown-order `false` is answered before the plan is read.
+    assert!(
+        !print_kds_chit_scoped(&app.ctx(), "tok", "no-such-order")
+            .await
+            .unwrap()
+    );
+    assert!(matches!(
+        print_kds_chit_scoped(&app.ctx(), "tok", &created.id).await,
+        Err(BridgeError::Internal(_))
+    ));
+}
+
+/// Recording sink for the `kds:chit-printed` push.
+#[derive(Default)]
+struct Slice12cSink {
+    events: std::sync::Mutex<Vec<(&'static str, Value)>>,
+}
+
+impl EventSink for Slice12cSink {
+    fn emit(&self, event: &'static str, payload: Value) {
+        self.events.lock().unwrap().push((event, payload));
+    }
+}
+
+#[tokio::test]
+async fn slice12c_print_for_order_prefers_kitchen_then_default_and_emits() {
+    let order = test_kds_order("o1");
+
+    // Neither printer: honest skip.
+    let empty = kasirmu_hal::DriverRegistry::default();
+    assert!(!print_kds_chit_for_order(&order, &empty, None).await);
+
+    // Default only: prints there (narrow 58mm model included) and
+    // pushes the chit-printed event with a null target instance.
+    let registry = kasirmu_hal::DriverRegistry::default();
+    let default_printer = Arc::new(kasirmu_hal::drivers::mock::MockReceiptPrinter::with_info(
+        kasirmu_hal::DeviceInfo::new("mock", "Thermal 58mm", "0001"),
+    ));
+    registry
+        .register_printer("default", default_printer.clone())
+        .await;
+    let sink = Arc::new(Slice12cSink::default());
+    let sink_dyn: Arc<dyn EventSink> = sink.clone();
+    assert!(print_kds_chit_for_order(&order, &registry, Some(&sink_dyn)).await);
+    assert_eq!(default_printer.printed_raw.lock().unwrap().len(), 1);
+    {
+        let events = sink.events.lock().unwrap();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].0, "kds:chit-printed");
+        assert_eq!(events[0].1["orderId"], "o1");
+        assert!(events[0].1["targetInstanceId"].is_null());
+    }
+
+    // Kitchen wins over default when both are registered.
+    let kitchen = Arc::new(kasirmu_hal::drivers::mock::MockReceiptPrinter::new());
+    registry.register_printer("kitchen", kitchen.clone()).await;
+    assert!(print_kds_chit_for_order(&order, &registry, None).await);
+    assert_eq!(kitchen.printed_raw.lock().unwrap().len(), 1);
+    assert_eq!(default_printer.printed_raw.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn slice12c_print_for_order_failing_kitchen_does_not_fall_back() {
+    let order = test_kds_order("o1");
+    let registry = kasirmu_hal::DriverRegistry::default();
+    let kitchen = Arc::new(kasirmu_hal::drivers::mock::MockReceiptPrinter::new());
+    kitchen.set_next_error(kasirmu_hal::HalError::Disconnected);
+    let default_printer = Arc::new(kasirmu_hal::drivers::mock::MockReceiptPrinter::new());
+    registry.register_printer("kitchen", kitchen).await;
+    registry
+        .register_printer("default", default_printer.clone())
+        .await;
+
+    // The fallback is for a MISSING kitchen printer, not a failing
+    // one: a failed print reports false and stays off the default.
+    assert!(!print_kds_chit_for_order(&order, &registry, None).await);
+    assert!(default_printer.printed_raw.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn slice12c_try_auto_print_chits_is_best_effort_per_order() {
+    let registry = kasirmu_hal::DriverRegistry::default();
+    let kitchen = Arc::new(kasirmu_hal::drivers::mock::MockReceiptPrinter::new());
+    kitchen.set_next_error(kasirmu_hal::HalError::Disconnected);
+    registry.register_printer("kitchen", kitchen.clone()).await;
+
+    // Empty batch is a no-op; the first chit fails, the second still
+    // prints (best effort, no error surface).
+    try_auto_print_kds_chits(&[], &registry, None).await;
+    let orders = vec![test_kds_order("o1"), test_kds_order("o2")];
+    try_auto_print_kds_chits(&orders, &registry, None).await;
+    assert_eq!(kitchen.printed_raw.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn slice12c_device_and_status_doors_reject_invalid_token() {
+    let conn = crate::testing::temp_conn();
+    let app = scoped_state(conn, "tok", "u1", "r1", "s1", "kds-main");
+    let ctx = app.ctx();
+
+    assert!(matches!(
+        crate::kds_device::list_kds_devices(&ctx, "bad-token").await,
+        Err(BridgeError::InvalidSession)
+    ));
+    assert!(matches!(
+        crate::kds_device::get_kds_device(&ctx, "bad-token", "dev-1").await,
+        Err(BridgeError::InvalidSession)
+    ));
+    assert!(matches!(
+        crate::kds_device::update_kds_device_status(
+            &ctx,
+            "bad-token",
+            "dev-1",
+            kasirmu_core::kds::KdsConnectionStatus::Connected,
+        )
+        .await,
+        Err(BridgeError::InvalidSession)
+    ));
+    assert!(matches!(
+        crate::kds_device::deactivate_kds_device(&ctx, "bad-token", "dev-1").await,
+        Err(BridgeError::InvalidSession)
+    ));
+    assert!(matches!(
+        update_kds_status_scoped(&ctx, "bad-token", "order-1", "ready").await,
+        Err(BridgeError::InvalidSession)
+    ));
+}
+
+#[tokio::test]
+async fn slice12c_device_unknown_ids_are_honest() {
+    let conn = crate::testing::temp_conn();
+    seed_owner(&conn);
+    let app = scoped_state(conn, "tok", "user-owner", "role-owner", "s1", "kds-main");
+    let ctx = app.ctx();
+
+    // Read of a missing device is `None`; the two writers refuse
+    // with the core NotFound sub-kind instead of pretending success.
+    assert!(
+        crate::kds_device::get_kds_device(&ctx, "tok", "no-such-device")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(matches!(
+        crate::kds_device::update_kds_device_status(
+            &ctx,
+            "tok",
+            "no-such-device",
+            kasirmu_core::kds::KdsConnectionStatus::Connected,
+        )
+        .await,
+        Err(BridgeError::Core {
+            sub_kind: kasirmu_core::CoreErrorKind::NotFound,
+            ..
+        })
+    ));
+    assert!(matches!(
+        crate::kds_device::deactivate_kds_device(&ctx, "tok", "no-such-device").await,
+        Err(BridgeError::Core {
+            sub_kind: kasirmu_core::CoreErrorKind::NotFound,
+            ..
+        })
+    ));
+    // Acking a missing order loses the optimistic-lock race: false.
+    assert!(
+        !crate::kds_device::ack_kds_order(&ctx, "tok", "no-such-order", "dev-1")
+            .await
+            .unwrap()
+    );
+}
+
+#[tokio::test]
+async fn slice12c_kds_doors_denied_without_kds_permissions() {
+    let conn = crate::testing::temp_conn();
+    seed_owner(&conn);
+    let app = scoped_state(conn, "tok", "user-owner", "role-owner", "s1", "kds-main");
+    // A session carrying only sales:view passes neither kds gate.
+    let lite = app.token_granting("sales:view").await;
+    let ctx = app.ctx();
+
+    assert!(matches!(
+        list_kds_orders_scoped(&ctx, &lite, None).await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+    assert!(matches!(
+        get_kds_queue_scoped(&ctx, &lite, None).await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+    assert!(matches!(
+        update_kds_status_scoped(&ctx, &lite, "order-1", "ready").await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+    assert!(matches!(
+        print_kds_chit_scoped(&ctx, &lite, "order-1").await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+    assert!(matches!(
+        crate::kds_device::list_kds_devices(&ctx, &lite).await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+    assert!(matches!(
+        crate::kds_device::deactivate_kds_device(&ctx, &lite, "dev-1").await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+}
+
+#[tokio::test]
+async fn slice12c_queue_zone_filter_scopes_to_the_zone() {
+    let conn = crate::testing::temp_conn();
+    seed_owner(&conn);
+    let app = scoped_state(conn, "tok", "user-owner", "role-owner", "s1", "kds-main");
+
+    let mut grill = test_kds_order("o-grill");
+    grill.kitchen_zone = Some("grill".into());
+    let created = create_kds_order_in_store(&app, &grill);
+    create_kds_order_in_store(&app, &test_kds_order("o-unzoned"));
+
+    let grill_queue = get_kds_queue_scoped(&app.ctx(), "tok", Some("grill".into()))
+        .await
+        .unwrap();
+    assert_eq!(grill_queue.len(), 1);
+    assert_eq!(grill_queue[0].id, created.id);
+
+    let bar_queue = get_kds_queue_scoped(&app.ctx(), "tok", Some("bar".into()))
+        .await
+        .unwrap();
+    assert!(bar_queue.is_empty(), "no bar ticket was seeded");
+}
+
+#[test]
+fn slice12c_runtime_plan_malformed_routes_are_skipped() {
+    // No routes array at all, and a routes value of the wrong shape.
+    assert!(runtime_kds_target_instances(&serde_json::json!({}), "pos-main").is_empty());
+    assert!(
+        runtime_kds_target_instances(&serde_json::json!({"routes": "nope"}), "pos-main").is_empty()
+    );
+    assert!(runtime_kds_hardware_targets(&serde_json::json!({}), &["kds-main".into()]).is_empty());
+
+    // Every route below is defective in exactly one field (wrong
+    // port, wrong relationship, missing/non-string target, missing
+    // source); none may select a target or panic.
+    let plan = serde_json::json!({
+        "routes": [
+            {"source_instance_id": "pos-main", "target_instance_id": "kds-a",
+             "from_port_id": "wrong-out", "to_port_id": "operation-in",
+             "relationship_type": "generic"},
+            {"source_instance_id": "pos-main", "target_instance_id": "kds-b",
+             "from_port_id": "operation-out", "to_port_id": "operation-in",
+             "relationship_type": "ticket-routing"},
+            {"source_instance_id": "pos-main",
+             "from_port_id": "operation-out", "to_port_id": "operation-in",
+             "relationship_type": "generic"},
+            {"source_instance_id": "pos-main", "target_instance_id": 42,
+             "from_port_id": "operation-out", "to_port_id": "operation-in",
+             "relationship_type": "generic"},
+            {"target_instance_id": "kds-c",
+             "from_port_id": "operation-out", "to_port_id": "operation-in",
+             "relationship_type": "generic"}
+        ]
+    });
+    assert!(runtime_kds_target_instances(&plan, "pos-main").is_empty());
+
+    // Hardware side: a ticket route from an unselected KDS instance
+    // and one missing its hardware target both drop out.
+    let hw_plan = serde_json::json!({
+        "routes": [
+            {"source_instance_id": "kds-other", "target_instance_id": "printer-1",
+             "from_port_id": "ticket-out", "to_port_id": "ticket-in",
+             "relationship_type": "ticket-routing"},
+            {"source_instance_id": "kds-main",
+             "from_port_id": "ticket-out", "to_port_id": "ticket-in",
+             "relationship_type": "ticket-routing"}
+        ]
+    });
+    assert!(runtime_kds_hardware_targets(&hw_plan, &["kds-main".into()]).is_empty());
+
+    // Duplicate orders cross the same route only once.
+    let dup_plan = serde_json::json!({
+        "routes": [{
+            "source_instance_id": "kds-main", "target_instance_id": "printer-1",
+            "from_port_id": "ticket-out", "to_port_id": "ticket-in",
+            "relationship_type": "ticket-routing"
+        }]
+    });
+    let order = test_kds_order("o1");
+    let jobs = build_kds_chit_jobs(&[order.clone(), order], &["kds-main".into()], &dup_plan);
+    assert_eq!(jobs.len(), 1, "same order + route dedupes to one job");
+}
+
+#[test]
+fn slice12c_resolve_runtime_plan_missing_is_none_corrupt_is_internal() {
+    let conn = crate::testing::temp_conn();
+    assert_eq!(resolve_runtime_kds_plan(&conn, "store-1").unwrap(), None);
+
+    kasirmu_core::Settings::set(
+        &conn,
+        &format!("{TOPOLOGY_RUNTIME_SETTING_KEY}/store-1"),
+        "{not json",
+    )
+    .unwrap();
+    assert!(matches!(
+        resolve_runtime_kds_plan(&conn, "store-1"),
+        Err(BridgeError::Internal(_))
+    ));
+    // Another store's plan is a different key: still the legacy None.
+    assert_eq!(resolve_runtime_kds_plan(&conn, "store-2").unwrap(), None);
 }

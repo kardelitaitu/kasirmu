@@ -971,7 +971,9 @@ async fn sync_pull_applies_the_snapshot_to_the_store_not_the_global_db() {
 /// timeout", which is a property of the source.
 #[test]
 fn sync_conflict_commands_use_a_bounded_client() {
-    let src = include_str!("sync.rs");
+    // The conflict bodies live in the bridge since the sync deletion;
+    // the bounded-client property is a property of that source now.
+    let src = include_str!("../../../../crates/kasirmu-bridge/src/sync.rs");
     assert!(
         src.contains("bounded_conflict_client()"),
         "both conflict commands must build their client through the bounded helper",
@@ -1065,4 +1067,55 @@ fn conflict_list_reports_a_refusal_by_status_not_as_a_decode_failure() {
             "the error must name the HTTP status, got: {rendered}",
         );
     }
+}
+
+// ── Divergence pins before sync deletion ─────────────────────────────────
+// Each asserts the bridge behaviour the tablet fork lacks; written against
+// the tablet-native bodies first, where they fail.
+
+#[test]
+fn pin_update_sync_settings_data_trims_a_padded_server_url() {
+    // Round 63: the validator trims before checking, so a pasted
+    // " https://host " passed and was then stored verbatim by the
+    // tablet copy; the daemon builds "{base}/api/sync/push" and
+    // reqwest refuses a padded base. The bridge stores it trimmed.
+    let conn = kasirmu_core::migrations::fresh_db();
+    update_sync_settings_data(
+        &conn,
+        &UpdateSyncSettingsArgs {
+            server_url: Some(" https://sync.example.com ".into()),
+            api_key: None,
+            enabled: true,
+        },
+    )
+    .unwrap();
+    let stored = kasirmu_core::settings::Settings::get_sync_server_url(&conn)
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored, "https://sync.example.com");
+}
+
+#[tokio::test]
+async fn pin_sync_pull_scoped_refuses_the_session_before_consent() {
+    // The tablet copy validated destructive consent before resolving
+    // the session, so an unauthenticated caller learned the consent
+    // contract. The bridge gates first.
+    use tauri::Manager as _;
+    let app = tauri::test::mock_builder()
+        .manage(AppState::for_test())
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .unwrap();
+    let err = sync_pull_scoped(
+        "never-issued".into(),
+        SyncPullArgs {
+            confirm_destructive: false,
+        },
+        app.state(),
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        matches!(err, AppError::InvalidSession),
+        "unknown token refused as InvalidSession before consent, got {err:?}"
+    );
 }

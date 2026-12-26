@@ -1,127 +1,79 @@
 // ── Offline Queue & Cloud Sync ────────────────────────────────────
 
 import { loggedInvoke } from '@/utils/logged-invoke';
+import { commands } from './generated/tablet';
+import type {
+  EnqueueOfflineArgs_Deserialize,
+  OfflineQueueItemDto_Serialize,
+  OfflineQueueSummaryDto_Serialize,
+  RemoteSyncFailureDto as GeneratedRemoteSyncFailureDto,
+  SyncResult_Serialize,
+} from './generated/tablet';
 import type { SyncWireAuth } from '@/hooks/connectionHealth';
 
 // ── Offline Queue ────────────────────────────────────────────────
+//
+// Specta migration: the queue DTOs are generated from Rust
+// (generated/tablet.ts; both shells register the same nine doors).
+// Response shapes re-export the generated `_Serialize` type; the
+// enqueue argument is the `_Deserialize` type with the priority
+// narrowing kept as a documented UI-side intersection. Generated
+// calls route through loggedInvoke; wrapper signatures are preserved.
+// Wire truth the hand mirror got wrong: SyncResult.planRequired is
+// always present, not optional. The enqueue/list-pending doors have
+// no UI wrapper (registry-only, as before).
 
-/** An item in the offline action queue. */
-export interface OfflineQueueItemDto {
-  id: string;
-  action: string;
-  /**
-   * JSON-serialized action payload (SYNC-11: present in the Rust
-   * `OfflineQueueItemDto` serializer — must not be dropped here).
-   */
-  payload: string;
-  status: string;
-  retryCount: number;
-  lastError: string | null;
-  createdAt: string;
-  syncedAt: string | null;
-  /** Tenant / store ID for multi-store isolation (OFF-09). */
-  tenantId: string;
-  /** Sync priority tier: "critical" | "normal" | "low" (OFF-09). */
-  priority: string;
-}
+/** An item in the offline action queue (generated). */
+export type OfflineQueueItemDto = OfflineQueueItemDto_Serialize;
 
-/** Arguments for enqueuing an offline action. */
-export interface EnqueueOfflineArgs {
-  action: string;
-  payload: string;
-  /** Optional tenant / store ID (OFF-09). Defaults to "default". */
-  tenantId?: string;
-  /** Optional sync priority tier (OFF-09): "critical" | "normal" | "low". */
-  priority?: 'critical' | 'normal' | 'low';
-}
+/** Arguments for enqueuing an offline action (generated, priority narrowed). */
+export type EnqueueOfflineArgs = Omit<EnqueueOfflineArgs_Deserialize, 'priority'> & {
+  priority?: 'critical' | 'normal' | 'low' | null;
+};
 
-/**
- * Result of a manual retry of the pending offline queue.
- *
- * SYNC-04 / SYNC-11: matches the Rust `SyncResult` DTO exactly
- * (camelCase `syncedCount` / `failedCount` / `totalCount`).
- */
-export interface SyncResult {
-  /** Number of items successfully synced. */
-  syncedCount: number;
-  /** Number of items that failed to sync. */
-  failedCount: number;
-  /** Total number of items that were attempted. */
-  totalCount: number;
-  /** The server rejected the attempt because this tenant is on the free
-   *  plan (ADR sync-plan-gating) — show an upgrade prompt. */
-  planRequired?: boolean;
-}
+/** Result of a manual retry of the pending offline queue (generated). */
+export type SyncResult = SyncResult_Serialize;
 
-/** Summary of offline queue status (P1-6 sync observability). */
-export interface OfflineQueueSummaryDto {
-  pendingCount: number;
-  syncedCount: number;
-  failedCount: number;
-  /** Number of items resolved via conflict during sync (P1-3). */
-  conflictCount: number;
-  lastSyncedAt: string | null;
-  oldestPendingAt: string | null;
-}
+/** Summary of offline queue status (P1-6 sync observability) (generated). */
+export type OfflineQueueSummaryDto = OfflineQueueSummaryDto_Serialize;
 
 /** Get offline queue status summary (scoped — ADR #7). */
-export const getOfflineQueueStatusSummaryScoped = (sessionToken: string): Promise<OfflineQueueSummaryDto> =>
-  loggedInvoke<OfflineQueueSummaryDto>('offline_queue_status_summary_scoped', { sessionToken });
-
-// ── Offline queue operations (scoped — ADR #7) ──────────────────────
+export const getOfflineQueueStatusSummaryScoped = (
+  sessionToken: string,
+): Promise<OfflineQueueSummaryDto> => commands.offlineQueueStatusSummaryScoped(sessionToken);
 
 /** List all offline actions (scoped — ADR #7). */
 export const listAllOfflineScoped = (sessionToken: string): Promise<OfflineQueueItemDto[]> =>
-  loggedInvoke<OfflineQueueItemDto[]>('list_all_offline_scoped', { sessionToken });
+  commands.listAllOfflineScoped(sessionToken);
 
 /** Get the count of pending offline actions (scoped — ADR #7). */
 export const pendingOfflineCountScoped = (sessionToken: string): Promise<number> =>
-  loggedInvoke<number>('pending_offline_count_scoped', { sessionToken });
+  commands.pendingOfflineCountScoped(sessionToken);
 
 /** Retry syncing all pending offline actions (scoped — ADR #7). */
 export const retryOfflineSyncScoped = (sessionToken: string): Promise<SyncResult> =>
-  loggedInvoke<SyncResult>('retry_offline_sync_scoped', { sessionToken });
+  commands.retryOfflineSyncScoped(sessionToken);
 
 /** Delete an offline queue item (scoped). */
 export const deleteOfflineItemScoped = (sessionToken: string, id: string): Promise<void> =>
-// Both shells declare this command with a TOP-LEVEL `id` (`delete_offline_item_scoped` in
-// each shell’s commands/offline.rs), and Tauri matches command arguments at the top
-  // level of the payload object -- so the `{ sessionToken, args: { id } }` shape this line used to
-  // build was rejected by the IPC layer in either shell before any Rust body ran. The dev-mock
-  // answers the name, which is why no screen ever showed it.
-  loggedInvoke('delete_offline_item_scoped', { sessionToken, id });
+  commands.deleteOfflineItemScoped(sessionToken, id).then(() => undefined);
 
 // ── Remote Dead-Letter (quarantined pulls) ────────────────────────
 
 /**
  * A remote sync item that repeatedly failed to apply during a pull and
- * was quarantined in `sync_remote_failures` (SYNC-09 / SYNC-11).
- *
- * Matches the Rust `RemoteSyncFailureDto` serializer exactly
- * (camelCase `itemId` / `deadLettered`).
+ * was quarantined in `sync_remote_failures` (SYNC-09 / SYNC-11) (generated).
  */
-export interface RemoteSyncFailureDto {
-  /** Remote item identifier. */
-  itemId: string;
-  /** Remote action name. */
-  action: string;
-  /** Original payload retained for operator inspection. */
-  payload: string;
-  /** Number of failed application attempts. */
-  attempts: number;
-  /** Most recent application error. */
-  lastError: string;
-  /** Whether retry is exhausted and the item is quarantined. */
-  deadLettered: boolean;
-}
+export type RemoteSyncFailureDto = GeneratedRemoteSyncFailureDto;
 
 /** List remote failures (scoped — ADR #7). */
-export const listRemoteFailuresScoped = (sessionToken: string): Promise<RemoteSyncFailureDto[]> =>
-  loggedInvoke<RemoteSyncFailureDto[]>('list_remote_failures_scoped', { sessionToken });
+export const listRemoteFailuresScoped = (
+  sessionToken: string,
+): Promise<RemoteSyncFailureDto[]> => commands.listRemoteFailuresScoped(sessionToken);
 
 /** Requeue a dead-lettered remote item (scoped). */
 export const requeueRemoteFailureScoped = (sessionToken: string, itemId: string): Promise<void> =>
-  loggedInvoke('requeue_remote_failure_scoped', { sessionToken, args: { itemId } });
+  commands.requeueRemoteFailureScoped(sessionToken, { itemId }).then(() => undefined);
 
 // ── Cloud Sync Settings ──────────────────────────────────────────
 

@@ -193,7 +193,7 @@ export default function OverQuotaCard() {
     >
       <div className="settings-form" data-testid="over-quota-card">
         <p className="settings-hint">
-          <Localized id="settings-license-quota-intro" vars={{ tier: report?.tierName ?? '' }}>
+          <Localized id="settings-license-quota-intro" vars={{ tier: report?.tier_name ?? '' }}>
             <span>{'Resources measured against the { $tier } tier quotas — the same numbers the creation gates enforce.'}</span>
           </Localized>
         </p>
@@ -373,19 +373,19 @@ export default function OverQuotaCard() {
             <ul className="settings-license-quota-list">
               {perLocationRows.map((row) => (
                 <li
-                  key={row.resourceType + ':' + row.resourceId}
+                  key={row.resource_type + ':' + row.resource_id}
                   className="settings-license-quota-row"
                   data-testid="over-quota-location-row"
                 >
-                  <span className="settings-license-quota-dim">{row.resourceId}</span>
+                  <span className="settings-license-quota-dim">{row.resource_id}</span>
                   <span className="settings-license-quota-dim">
                     <Localized
                       id={
-                        PER_LOCATION_LABEL_IDS[row.resourceType] ??
+                        PER_LOCATION_LABEL_IDS[row.resource_type] ??
                         'settings-license-quota-dim-locations'
                       }
                     >
-                      <span>{row.resourceType}</span>
+                      <span>{row.resource_type}</span>
                     </Localized>
                   </span>
                   <span className="settings-license-quota-detail">
@@ -403,9 +403,9 @@ export default function OverQuotaCard() {
                   {actionsAvailable && (
                     <Button
                       variant="secondary"
-                      loading={remedyBusy?.action === 'suspend' && remedyBusy.store === row.resourceId}
+                      loading={remedyBusy?.action === 'suspend' && remedyBusy.store === row.resource_id}
                       disabled={remedyBusy !== null}
-                      onClick={() => void remediate('suspend', row.resourceId)}
+                      onClick={() => void remediate('suspend', row.resource_id)}
                     >
                       <Localized id="settings-license-quota-remedy-suspend">
                         <span>Suspend surplus</span>
@@ -415,9 +415,9 @@ export default function OverQuotaCard() {
                   {actionsAvailable && (
                     <Button
                       variant="secondary"
-                      loading={remedyBusy?.action === 'recover' && remedyBusy.store === row.resourceId}
+                      loading={remedyBusy?.action === 'recover' && remedyBusy.store === row.resource_id}
                       disabled={remedyBusy !== null}
-                      onClick={() => void remediate('recover', row.resourceId)}
+                      onClick={() => void remediate('recover', row.resource_id)}
                     >
                       <Localized id="settings-license-quota-remedy-recover">
                         <span>Restore suspended</span>

@@ -4,8 +4,16 @@ use crate::money::Currency;
 use crate::receivable::{NewReceivable, ReceivableStatus};
 use rusqlite::Connection;
 
+/// A migrated store whose configured currency is rupiah.
+///
+/// M9: a receivable's denomination is derived from the store's configured
+/// currency, so the fixture must actually trade one. `migrations::fresh_db()`
+/// on its own sets no `currency.default` — the "no configured currency" test
+/// below uses it directly to pin that case.
 fn fresh() -> Connection {
-    migrations::fresh_db()
+    let conn = migrations::fresh_db();
+    crate::Settings::set_default_currency(&conn, "IDR").expect("store default currency");
+    conn
 }
 
 fn store(conn: &Connection) -> Store<'_> {
@@ -37,7 +45,7 @@ fn nr(customer: &str, amount: i64, due: Option<&str>) -> NewReceivable {
         reference: "INV-1".into(),
         amount: money("IDR", amount),
         due_date: due.map(str::to_string),
-        note: String::new(),
+        note: String::default(),
     }
 }
 
@@ -285,9 +293,21 @@ fn ar_aging_keeps_currencies_apart() {
     seed_customer(&conn, "cust-1");
     let s = store(&conn);
 
+    // The USD debt is raised against a USD sale: since M9 a receivable is
+    // denominated in the sale's currency (or the store's default), so a manual
+    // USD row in an IDR store would now be refused — the store cannot owe
+    // dollars it never took.
+    conn.execute(
+        "INSERT INTO sales (id, total_minor, currency, line_count, status, created_at, updated_at)
+         VALUES ('sale-usd-aging', 5000, 'USD', 1, 'completed',
+                 '2026-10-01T00:00:00.000Z', '2026-10-01T00:00:00.000Z')",
+        [],
+    )
+    .unwrap();
     let idr = nr("cust-1", 100_000, None);
     let mut usd = nr("cust-1", 5_000, None);
     usd.amount = money("USD", 5_000);
+    usd.sale_id = Some("sale-usd-aging".into());
     let _ = s.create_receivable(&idr).unwrap();
     let _ = s.create_receivable(&usd).unwrap();
 
@@ -494,6 +514,8 @@ fn concurrent_payments_never_over_collect() {
         {
             let mut conn = Connection::open(&path).unwrap();
             migrations::run(&mut conn).unwrap();
+            // M9: a receivable needs a denomination to derive from.
+            crate::Settings::set_default_currency(&conn, "IDR").expect("store default");
             seed_customer(&conn, "cust-1");
             store(&conn)
                 .create_receivable(&nr("cust-1", 500, Some("2026-12-31")))
@@ -743,7 +765,7 @@ fn a_sale_raises_exactly_one_receivable_however_often_it_is_asked() {
             currency: "IDR".parse().unwrap(),
         },
         due_date: None,
-        note: String::new(),
+        note: String::default(),
     };
     let first = s.create_receivable(&input).unwrap();
     let second = s.create_receivable(&input).unwrap();
@@ -756,4 +778,185 @@ fn a_sale_raises_exactly_one_receivable_however_often_it_is_asked() {
         )
         .unwrap();
     assert_eq!(rows, 1);
+}
+// ── M9: the currency is derived, never supplied ─────────────────────────────
+//
+// RECEIVABLE-CURRENCY-FROM-CALLER-01. `create_receivable_in_tx` used to store
+// `input.amount.currency` verbatim, so a caller denominated a debt in any
+// currency it liked: one the store does not trade, or one that differs from the
+// sale the debt cites. Downstream the credit ceiling, the settlement and the AR
+// aging then compared — and the old summary summed — amounts that are not
+// commensurable. The row is now denominated in the sale's currency (when one is
+// cited) or the store's configured currency, and the caller's value is only a
+// cross-check.
+
+/// Insert a minimal sale row so a receivable can cite one.
+fn seed_sale(conn: &Connection, id: &str, currency: &str, total_minor: i64) {
+    conn.execute(
+        "INSERT INTO sales (id, total_minor, currency, line_count, status, created_at, updated_at)
+         VALUES (?1, ?2, ?3, 1, 'completed', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')",
+        params![id, total_minor, currency],
+    )
+    .unwrap();
+}
+
+#[test]
+fn a_declared_currency_that_differs_from_the_stores_is_refused() {
+    let conn = fresh(); // store currency: IDR
+    seed_customer(&conn, "cust-1");
+    let s = store(&conn);
+
+    let mut input = nr("cust-1", 1_000, None);
+    input.amount = money("USD", 1_000);
+    match s.create_receivable(&input) {
+        Err(CoreError::Validation { field, message }) => {
+            assert_eq!(field, "currency", "the refusal must name the field");
+            assert!(
+                message.contains("store's configured currency"),
+                "the refusal must say which authority the currency came from, got: {message}"
+            );
+        }
+        other => panic!("a caller-chosen currency must be refused, got {other:?}"),
+    }
+    let rows: i64 = conn
+        .query_row("SELECT COUNT(*) FROM receivables", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(rows, 0, "a refused create writes no row");
+}
+
+#[test]
+fn the_receivable_is_denominated_in_the_store_currency_and_normalised() {
+    let conn = fresh();
+    seed_customer(&conn, "cust-1");
+    // Lowercase on purpose: the row stores the canonical uppercase code, which is
+    // what every downstream comparison (payments, aging, credit) reads.
+    crate::Settings::set_default_currency(&conn, "eur").expect("store default");
+    let s = store(&conn);
+
+    let mut input = nr("cust-1", 1_000, None);
+    input.amount = money("EUR", 1_000);
+    let r = s.create_receivable(&input).unwrap();
+    assert_eq!(r.amount.currency.to_string(), "EUR");
+    assert_eq!(r.paid.currency, r.amount.currency);
+
+    let stored: String = conn
+        .query_row(
+            "SELECT currency FROM receivables WHERE id = ?1",
+            params![r.id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(stored, "EUR", "the row carries the store's currency");
+}
+
+#[test]
+fn a_store_without_a_configured_currency_refuses_rather_than_taking_the_callers() {
+    // No store currency is configured here (fresh_db() alone seeds none), so
+    // there is no authority to derive from. Falling back to the caller's code is
+    // exactly the defect; the create is refused, naming the field.
+    let conn = migrations::fresh_db();
+    seed_customer(&conn, "cust-1");
+    let s = store(&conn);
+
+    match s.create_receivable(&nr("cust-1", 1_000, None)) {
+        Err(CoreError::Validation { field, .. }) => assert_eq!(field, "currency"),
+        other => panic!("an unconfigured store currency must refuse, got {other:?}"),
+    }
+    let rows: i64 = conn
+        .query_row("SELECT COUNT(*) FROM receivables", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(rows, 0);
+}
+
+#[test]
+fn a_sale_linked_receivable_must_match_the_sales_currency() {
+    let conn = fresh(); // store default: IDR
+    seed_customer(&conn, "cust-usd");
+    seed_sale(&conn, "sale-usd", "USD", 5_000);
+    let s = store(&conn);
+
+    // The sale row is the authority: 5 000 of a USD sale is 5 000 USD, whatever
+    // the request says. A mislabelled row would make the debt 100x the takings.
+    let mut mismatched = nr("cust-usd", 5_000, None);
+    mismatched.sale_id = Some("sale-usd".into());
+    match s.create_receivable(&mismatched) {
+        Err(CoreError::Validation { field, message }) => {
+            assert_eq!(field, "currency");
+            assert!(
+                message.contains("sale's currency"),
+                "the refusal must name the sale as the authority, got: {message}"
+            );
+        }
+        other => panic!(
+            "a receivable in a different currency from its sale must be refused, got {other:?}"
+        ),
+    }
+
+    // The same request with the sale's own currency is the valid path.
+    let mut agreed = mismatched.clone();
+    agreed.amount = money("USD", 5_000);
+    let r = s.create_receivable(&agreed).unwrap();
+    assert_eq!(r.amount.currency.to_string(), "USD");
+    assert_eq!(r.sale_id.as_deref(), Some("sale-usd"));
+}
+
+#[test]
+fn a_multi_currency_store_accepts_each_currency_it_trades_and_refuses_one_it_does_not() {
+    let conn = fresh();
+    seed_customer(&conn, "cust-multi");
+    crate::Settings::set_default_currency(&conn, "USD").expect("store default");
+    seed_sale(&conn, "sale-idr", "IDR", 40_000);
+    let s = store(&conn);
+
+    // USD: the store's configured currency.
+    let mut usd_input = nr("cust-multi", 1_000, None);
+    usd_input.amount = money("USD", 1_000);
+    let usd = s.create_receivable(&usd_input).unwrap();
+    assert_eq!(usd.amount.currency.to_string(), "USD");
+
+    // IDR: the currency of the sale the debt belongs to, so the store does take
+    // rupiah — the debt follows its sale.
+    let mut linked = nr("cust-multi", 40_000, None);
+    linked.sale_id = Some("sale-idr".into());
+    let idr = s.create_receivable(&linked).unwrap();
+    assert_eq!(idr.amount.currency.to_string(), "IDR");
+    assert_eq!(idr.amount.minor_units, 40_000);
+
+    // EUR: this store is neither configured in it nor holding a sale in it.
+    let mut eur = nr("cust-multi", 1_000, None);
+    eur.amount = money("EUR", 1_000);
+    assert!(
+        matches!(
+            s.create_receivable(&eur),
+            Err(CoreError::Validation {
+                field: "currency",
+                ..
+            })
+        ),
+        "a currency the store does not trade must be refused"
+    );
+
+    // Both denominations coexist in the book, each in its own bucket.
+    let totals = s
+        .customer_outstanding_totals_by_currency("default", "cust-multi")
+        .unwrap();
+    assert_eq!(totals.get("USD"), Some(&1_000));
+    assert_eq!(totals.get("IDR"), Some(&40_000));
+}
+
+#[test]
+fn a_receivable_cannot_cite_a_sale_that_does_not_exist() {
+    let conn = fresh();
+    seed_customer(&conn, "cust-1");
+    let s = store(&conn);
+
+    let mut input = nr("cust-1", 1_000, None);
+    input.sale_id = Some("sale-that-never-happened".into());
+    match s.create_receivable(&input) {
+        Err(CoreError::NotFound { entity, id }) => {
+            assert_eq!(entity, "sale");
+            assert_eq!(id, "sale-that-never-happened");
+        }
+        other => panic!("a debt citing a missing sale must be refused, got {other:?}"),
+    }
 }

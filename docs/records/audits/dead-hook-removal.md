@@ -68,4 +68,6 @@ Two of three exports here were masking. The cheap screen is one `grep` for the m
 name outside `__tests__`; the expensive part is that the remedy is NOT deletion — it is
 porting each named behaviour to the live code first, which is why rounds 107-110 existed.
 
-> last audited 14-10-26 by docs-auditor
+> last audited 25-12-26 by docs-auditor
+
+> **Re-audit 2026-12-25:** Verified: posScreenHooks.ts absent, only historical references remain. Dated body and pins left as written.

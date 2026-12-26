@@ -213,12 +213,60 @@ pub async fn delete_customer_scoped(
     // `PermissionDenied`. Matches `kasirmu_bridge::customers::*` gate-first order.
     let session = state.resolve_session(&session_token)?;
     require_customer_permission(&state, &session.user_id, permissions::CUSTOMERS_DELETE).await?;
+    // Owner-only erasure (ruling 2026-12-26), tablet parity with the
+    // bridge door: plain delete stays `customers:delete`, erasing a
+    // transacted customer requires the Owner role. Resolved on the
+    // global identity DB before the store opens (lock order).
+    let is_owner = {
+        let db = state.db.lock().await;
+        let store = Store::new(&db);
+        store
+            .is_active_owner(&session.user_id)
+            .map_err(|e| AppError::PermissionDenied(e.to_string()))?
+    };
     let conn = state.resolve_store(&session_token)?;
     let db = conn
         .lock()
         .map_err(|e| AppError::Internal(format!("store db lock: {e}")))?;
     let store = Store::new(&db);
-    store.delete_customer(&id)?;
+    if store.customer_erasure_required(&id)? && !is_owner {
+        return Err(AppError::PermissionDenied(
+            "erasing a customer with transaction history is owner-only".into(),
+        ));
+    }
+    let outcome = store.delete_customer(&id)?;
+    // Audit parity with the bridge door (this body is not delegated,
+    // ADR #49 §4): a hard delete records `customer.deleted`, the
+    // anonymised tombstone `customer.erased`, an idempotent repeat
+    // nothing. Details carry no identity — an audit row repeating the
+    // name would defeat the erasure it records. A failed INSERT is
+    // swallowed: the delete has committed either way.
+    {
+        use kasirmu_core::db::CustomerDeletion;
+        let action = match outcome {
+            CustomerDeletion::Deleted => Some("customer.deleted"),
+            CustomerDeletion::Erased => Some("customer.erased"),
+            CustomerDeletion::AlreadyErased => None,
+        };
+        if let Some(action) = action {
+            let entry = kasirmu_core::AuditEntry::new(
+                session.user_id.clone(),
+                action,
+                Some("customer"),
+                Some(id.clone()),
+                Some("{}".to_string()),
+                "success",
+            );
+            if let Err(e) = store.log_audit(&entry) {
+                tracing::warn!(
+                    error = %e,
+                    action,
+                    customer_id = %id,
+                    "customer deletion audit write failed — the deletion stands"
+                );
+            }
+        }
+    }
     Ok(())
 }
 

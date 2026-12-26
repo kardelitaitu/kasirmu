@@ -8,13 +8,421 @@
 >
 > Fully-remediated sectors (✅ in the registry) are **not** repeated here —
 > their findings are closed by the commits recorded in the deleted reports.
-> Only sectors with open or partially-remediated findings survive here. Heading census (checker-derived, check-register-hygiene.py): 15 open + 13 partial H2, 2 open + 8 partial H3; 5 H2 / 38 H3 grandfathered unmarked. Headings are not findings — containers hold several, so this counts headings, not open defects. New headings carry a caps status token (OPEN/PARTIAL/FIXED/CLOSED/OBSERVATION/…). <!-- register-census: h2-open=15 h2-partial=13 h2-closed=513 h2-other=36 h2-unmarked=5 h3-open=2 h3-partial=8 h3-closed=70 h3-other=6 h3-unmarked=38 -->
+> Only sectors with open or partially-remediated findings survive here. Heading census (checker-derived, check-register-hygiene.py): 14 open + 22 partial H2, 4 open + 20 partial H3; 0 H2 / 8 H3 grandfathered unmarked. Headings are not findings — containers hold several, so this counts headings, not open defects. New headings carry a caps status token (OPEN/PARTIAL/FIXED/CLOSED/OBSERVATION/…). <!-- register-census: h2-open=14 h2-partial=22 h2-closed=549 h2-other=36 h2-unmarked=0 h3-open=4 h3-partial=20 h3-closed=81 h3-other=11 h3-unmarked=8 -->
 
 ---
 
 - **Moved to [audit-closed-findings.md](./audit-closed-findings.md):** CRM-01–CRM-11 (`01-crm-module.md` — PARTIALLY REMEDIATED) — all closed 2026-08-31 (`7967cc2d`, `23b78594`, `841448ca`); the residual it names was found and fixed the same day.
 
 ---
+
+## `RESTORE-CANDIDATE-SCHEMA-AUDIT-01` — CLOSED (2026-12-26)
+
+- **CLOSED 2026-12-26** (`03b727087`): restore candidate validation
+  audits the candidate schema and refuses planted triggers/views, so a
+  crafted backup cannot smuggle executable schema objects into the
+  promoted store. Sibling of `RESTORE-EMPTY-CANDIDATE-01` below.
+
+## `RESTORE-CANDIDATE-SHA-PIN-01` — CLOSED (2026-12-26, mobile twin landed same day)
+
+- **CLOSED 2026-12-26** (`5429f7083` desktop, `1851df0bb` mobile): the
+  restore request pins the candidate hash and store name from prepare
+  to boot, and both boot paths refuse an unpinned or changed candidate
+  — a hand-written request carrying `candidate_path` alone is refused
+  on both shells. Recorded PARTIAL earlier the same day while the
+  mobile twin was in flight; it landed before this register entry was
+  graded, so the entry closes rather than carrying a stale open half.
+
+## `LUA-INVOCATION-BUDGET-01` — CLOSED (2026-12-26)
+
+- **CLOSED 2026-12-26** (`c6c6d892f`): every Lua invocation runs under a
+  per-invocation budget (100 000 instructions and 250 ms per hook, 2 s
+  per script load) whose abort is uncatchable — a `pcall` retry loop
+  cannot reset it, the VM stays poisoned until the outermost invocation
+  unwinds, and nested invocations share the outermost counter and the
+  tightest deadline.
+
+## `PLUGIN-TAX-WRITE-GATE-01` — CLOSED (2026-12-26)
+
+- **CLOSED 2026-12-26** (`e14989ae7`): legacy hooks are
+  permission-gated — `validate_order` on `cart:read`, `apply_discount`
+  on `cart:write`, and `calc_line_tax` on the new `tax:write`
+  permission (`tax:read` does not arm rate override). A log-only plugin
+  can no longer block sales, discount 100%, or zero tax by defining
+  globals. Existing tax plugins must declare and be granted
+  `tax:write`.
+
+## `AUDIT-KEYED-CHAIN-01` — CLOSED (2026-12-26, tablet startup twin landed same day)
+
+- **CLOSED 2026-12-26** (`8897ce15b`, tablet startup `d6762f57e`): the audit chain is keyed —
+  HMAC `h1` hashes under the install key when installed, legacy
+  SHA-256 degraded mode documented without one — with a signed
+  `count|head` checkpoint in settings refreshed in the insert/sweep
+  transactions, so tail truncation and whole-chain recompute fail
+  verification; post-genesis empty-hash rows are detected;
+  security/failure events are never rate-limit dropped (`audit.gap`
+  marker plus dropped counter); both shells verify the chain at
+  startup. Recorded PARTIAL earlier the same day while the tablet
+  twin was in flight; it landed before grading, so the entry closes.
+
+## `SETTINGS-ROW-CAPS-01` — CLOSED (2026-12-26)
+
+- **CLOSED 2026-12-26** (`30cb1371c`): settings rows are bounded at the
+  shared funnels — key 128 B charset, value 64 KiB (`store.logo`
+  2 MiB), 8192 keys, 2048 per namespace, 16 MiB total, growth-only
+  refusal so existing rows can shrink. `PortablePackage` refuses
+  destination-bearing keys like `RemoteSync`; typed local setters via
+  `Settings::set` are exempt by design (no untrusted lane reaches that
+  door). Recorded in ADR-51/ADR-52 amendments of the same date.
+
+## `SET-SETTING-DOOR-01` — CLOSED (2026-12-26, bridge-body residue)
+
+- **CLOSED 2026-12-26** (`1244da16d`): the caller-named `set_setting`
+  IPC door was deleted; settings writes go through scoped/typed doors.
+  Residue, named not hidden: the bridge body `set_setting` remains in
+  `crates/kasirmu-bridge/src/settings.rs` with no IPC registration
+  reaching it. See also the BR-S6 annotation below.
+
+## `POCKETBASE-GENERIC-API-01` — CLOSED (2026-12-26)
+
+- **CLOSED 2026-12-26** (`c2b0d20a9`): the PocketBase generic
+  collection API is superuser-only — a boot sweep normalizes every
+  non-system collection to nil rules and deletes the default `users`
+  auth collection when empty (kept, locked, with a warning when it
+  holds records). The prior `@request.auth.id != ""` rules admitted
+  any authenticated identity, not admins. Recorded as Deviation 3 in
+  the 2026-07-10 license-server ADR.
+
+## `ACCOUNT-PRE-HIJACK-01` — CLOSED (2026-12-26)
+
+- **CLOSED 2026-12-26** (`89f2ec4bd`): password login generic-401s
+  while `email_verified=false` (after bcrypt, timing-uniform), and
+  first inbox proof clears any pre-verification password hash across
+  OTP, provider identity, and desktop email link, so a hash planted by
+  register-first signup on another address never becomes a working
+  credential.
+
+## `STRIPE-PRO-GRANT-ALLOWLIST-01` — CLOSED (2026-12-26)
+
+- **CLOSED 2026-12-26** (`4b3db6681`): Stripe Pro grants bind to a
+  paid, allowlisted price — `checkout.session.completed` alone never
+  grants, a grant requires a price id from `STRIPE_PRO_PRICE_IDS`
+  (empty is fail-closed), `trialing`/`past_due` grant only with an
+  allowlisted price, and `invoice.paid` additionally requires paid
+  status, `amount_paid > 0`, and a subscription link. Downgrades
+  still apply regardless of price.
+
+## `WEB-SESSION-REVOCATION-CAP-01` — CLOSED (2026-12-26, residuals named)
+
+- **CLOSED 2026-12-26** (`c77266a4d`, `22ea742f0`): set-password drops
+  every other web session for the tenant, reset-password drops all
+  prior sessions, and sliding refresh is capped at a 30-day absolute
+  lifetime with exchange successors inheriting the original deadline;
+  `OZ_WEB_SESSION_TTL` must be positive and within the cap.
+  Residuals: the 30-second exchange code remains a bearer artefact,
+  and the session store is per-process in memory.
+
+## `DEPENDENCY-SCANNING-BLOCKING-01` — PARTIAL (2026-12-26, ruleset promotion pending)
+
+- **PARTIAL 2026-12-26** (`d58d1d0ac`): dependency scanning legs are
+  blocking — cargo-deny, npm audit, govulncheck and Trivy in the
+  path-gated `dependency-audit` job, gitleaks in `static-gates` —
+  with pre-existing findings dated in an expiring allowlist (valid
+  through 2027-01-25); anything new or expired fails. Open half: the
+  job is not yet a required ruleset context, so a red leg blocks the
+  job, not yet the merge, and the allowlist must empty before expiry.
+
+## `CI-TRIGGER-GATES-01` — CLOSED (2026-12-26, High)
+
+- **CLOSED 2026-12-26** (`5315b27f2`, `2b4d86760`, `45f66e21b`,
+  `689c73f74`): credentialed `workflow_dispatch` jobs are pinned to
+  `main` or `v*` tags (checker-enforced), signing workflows refuse a
+  tag whose commit is not on `main` before any signing secret is
+  touched, checkouts in secret-holding jobs do not persist
+  credentials, signing secrets left `GITHUB_ENV` for step env,
+  floating tool installs are pinned, website deploy uses
+  `npm ci --ignore-scripts`, and CODEOWNERS covers credentialed
+  paths. Settings-side residue (tag ruleset, release-environment
+  approvers) is `OPERATOR-LIVE-CHECKS-01` below.
+
+## `SIMULATOR-DOORS-01` — CLOSED (2026-12-26, High)
+
+- **CLOSED 2026-12-26** (`d565cc1f9`, `1ae207d91`): the loopback EDC
+  simulator terminal and QRIS notification simulation refuse in
+  release builds on both shells; a simulator row can still be
+  created but never registers, so card tender fails closed as
+  unconfigured.
+
+## `CLOUD-WEBHOOK-FINALIZE-01` — CLOSED (2026-12-26, High)
+
+- **CLOSED 2026-12-26** (`a87fb4127`, `19275f8dd`, `2e87cd638`):
+  Stripe/Square finalize only on allowlisted paid/completed events
+  with status, amount and currency cross-checked (Square verifier
+  now implements the documented scheme); cloud Midtrans reads the
+  real `status_code` field and settlement requires signed `200`
+  plus fraud accept, so a mutated unsigned status cannot settle.
+
+## `STAFF-ROLE-SUBSET-01` — CLOSED (2026-12-26, High, residuals below)
+
+- **CLOSED 2026-12-26** (`4dd3beeee`, `3c7aaddfb`): assigning or
+  editing a role whose grants exceed the caller's requires
+  `staff:manage_roles` (Manager-to-Admin and PIN-reset arms), and
+  `.kasirpkg` existing-account role changes require manage_roles
+  plus target grants within the importer's (Manager-to-Owner arm).
+  Residuals: `IMPORT-NEW-USER-OWNER-01` and
+  `ASSIGNMENT-SCOPE-SUBSET-01` below; whether Admin may assign
+  Owner via staff doors remains an owner policy ruling.
+
+## `SHORTFALL-PRICE-DISCOUNT-01` — CLOSED (2026-12-26, High)
+
+- **CLOSED 2026-12-26** (`673d23ab5` bridge, `f66c4935a` tablet):
+  shortfall-retry checkout gates off-catalog caller prices on
+  `SALES_OVERRIDE_PRICE` and any discount on `SALES_DISCOUNT`, on
+  both doors; a process-only cashier can no longer settle at one
+  minor unit or 100% discount.
+
+## `DRAWER-PULSE-GATE-01` — CLOSED (2026-12-26, High)
+
+- **CLOSED 2026-12-26** (`b72944dcb`): receipt printing pulses the
+  cash drawer only with `PAYMENTS_CASH`; fabricated cash payments
+  in a session-only print no longer open it. Mobile inherits via
+  bridge delegation.
+
+## `SYNC-MIGRATION-CAPTURE-01` — CLOSED (2026-12-26, High)
+
+- **CLOSED 2026-12-26** (`d9b9bd013`): `server_migrated` is honoured
+  only on 421, only to a same-domain https target, never as an
+  https-to-http downgrade; cross-domain moves are refused (manual
+  repoint) and both paths are audit-logged. Bearer and
+  terminal-secret refresh can no longer be redirected by an error
+  body.
+
+## `REMOTE-SETTINGS-HAZARD-01` — CLOSED (2026-12-26, High)
+
+- **CLOSED 2026-12-26** (`b78f1c4f9`, `6979cdf3c`, `67ab65e6a`):
+  RemoteSync ingest refuses peer-named hazard families (`pg_sync.*`,
+  `device.*`, `crl.*`, `machine.*`, `hardware.*`, `media.*`,
+  `printer.*`, `credit.*`, `report_delivery:*`, `report_schedule`,
+  `cloud_export_config`), so a peer cannot clear revocation,
+  redirect report email, or weaken TLS; `pg_sync.require_tls` is
+  tri-state (garbage refuses the cycle) and bridge partial updates
+  preserve it.
+
+## `PROVISION-SECOND-OWNER-01` — CLOSED (2026-12-26, High)
+
+- **CLOSED 2026-12-26** (`9d1c2ce3b`): provisioning a new terminal
+  against an install that already has users requires a live Owner
+  session with `staff:manage_roles`; first-run and replay stay
+  session-free. Adding a terminal to a populated shared-DB install
+  is API-only until a settings-side flow passes the token.
+
+## `CRL-FAIL-CLOSED-01` — CLOSED (2026-12-26, High)
+
+- **CLOSED 2026-12-26** (`f72ab0a40`, peer-write arm `b78f1c4f9`):
+  CRL build errors return 5xx and sign nothing instead of signing
+  an empty CRL that un-revokes everyone; `crl.*` keys are refused
+  on peer ingest.
+
+## `LICENCE-MIDTRANS-REPLAY-01` — CLOSED (2026-12-26, High, refund residue below)
+
+- **CLOSED 2026-12-26** (`1023a5d53`): persisted replay dedup by
+  order id (restart/TTL-proof); cancel/expire/deny require a
+  non-200 signed `status_code`, so a captured settlement cannot be
+  mutated into a downgrade. Residue:
+  `MIDTRANS-REFUND-MUTATION-01` below.
+
+## `TABLET-UNSCOPED-TWINS-01` — CLOSED (2026-12-26, High)
+
+- **CLOSED 2026-12-26** (`92240ba7e`, `bd9dfee4a`, desktop
+  `1244da16d`): the five unscoped tablet history doors and the
+  caller-named `set_setting` doors are deleted on both shells;
+  scoped session-derived twins remain. Raw `get_setting` secret
+  exposure was already closed and pinned via
+  `is_secret_setting_key`.
+
+## `ADMIN-KEY-AND-SESSION-PROBE-01` — CLOSED (2026-12-26, Medium)
+
+- **CLOSED 2026-12-26** (`03708e8fd`, `ac0ac2725`, `fa30c677d`):
+  admin auth failures are rate-limited per IP and production boot
+  refuses a weak `OZ_ADMIN_KEY`; `GET /web/session` resolves
+  identity without sliding TTL and returns no token material;
+  client-IP attribution through Worker egress is pinned
+  (`LICENSE_TRUSTED_HOPS=3` if the downstream appends).
+
+## `PLUGIN-LOAD-FAIL-CLOSED-01` — CLOSED (2026-12-26, High)
+
+- **CLOSED 2026-12-26** (`34c1e61f5`, mobile wiring `29686b8ad`,
+  `59d9415e0`): a failed plugin load is operator-visible and
+  `validate_order` refuses checkout instead of silently disabling
+  all plugins; queued discounts and sale tables are scoped per
+  plugin/sale with callback/log caps.
+
+## `LOCAL-FILE-HARDENING-01` — CLOSED (2026-12-26, tablet mirror landed same day)
+
+- **CLOSED 2026-12-26** (`2b7657b3c`, `bfaa9f7f9`, tablet mirror
+  `83ad839e0`): data dir 0700 and DB/sidecar/snapshot files 0600
+  repaired on open, backups hardened before promotion, legacy
+  bundle-id DB verified-copied then secure-deleted on desktop,
+  and the tablet `state.rs` mirror landed (`harden_dir` every
+  boot, `migrate_legacy_db` secure-delete). Recorded PARTIAL
+  earlier the same day while the mirror was blocked by unrelated
+  compile breakage. The DB itself remains plaintext at rest;
+  that is a recorded design boundary, not claimed fixed.
+
+## `ANDROID-KEYSTORE-01` — PARTIAL (2026-12-26, High, native proof pending)
+
+- **PARTIAL 2026-12-26** (`98bfe7cc3`, `b925cc673`, `482564ce9`,
+  `cdc0ae6c7`, `29d43ab04`, `e55a35a3c`): AndroidKeyStore-backed
+  non-exportable wrap key with Rust JNI backend, confidential-write
+  refusal under the public-constant legacy derivation when the
+  keyring fails, loud boot logs, opportunistic legacy rewrap.
+  Open half: Kotlin/JNI runtime is unverified (no Android SDK
+  platforms on the dev Mac) — first Android CI/device build is the
+  proof point, and JSON-blob credential families still rely on
+  `kasir rekey`. Trigger: before any Android pilot build ships.
+
+## `WEBSITE-HEADER-CONTACT-01` — CLOSED (2026-12-26, Medium, BFF residue below)
+
+- **CLOSED 2026-12-26** (`8dab4026a`, `e3b84b537`, `8da77ea7c`):
+  HSTS and narrowed CSP `connect-src` on both hosts, `/api/contact`
+  Origin/rate controls, `/dev` strip asserted by the deploy gate,
+  admin logout revokes server-side. Residue was
+  `WEB-BFF-TOKEN-01`, closed below the same day.
+
+## `PADDLE-CLOUD-ABSENCE-01` — CLOSED (2026-12-26, pin)
+
+- **CLOSED 2026-12-26** (`6b65a1481`): cloud-server has no Paddle
+  webhook route; Paddle-shaped payloads 404 and cannot move a
+  tenant plan. Adding one must be a conscious change with
+  signature verification and downgrade lifecycle — see
+  `PADDLE-LICENCE-DOWNGRADE-01`.
+
+## `PG-RLS-OWNER-BYPASS-01` — OPEN (2026-12-26, High, live-confirmed)
+
+- **OPEN 2026-12-26** (Wave 0 live check): the deployed licence
+  health endpoint reports `rls_posture: bypassed_by_owner_role`,
+  31 protected tables, 0 forced — the app connects as table owner,
+  so RLS policies do not constrain it and tenant isolation rests
+  on code predicates/GUC discipline. Fix: non-owner app role
+  and/or `FORCE ROW LEVEL SECURITY`, gated by the RLS Cutover
+  Acceptance job. Trigger: before relying on RLS for any
+  multi-tenant PG surface; direct-PG tenant is client-asserted
+  until then.
+
+## `IMPORT-NEW-USER-OWNER-01` — CLOSED (2026-12-26, Medium)
+
+- **CLOSED 2026-12-26** (`6bf6f0479`, CLI twin `b7886331b`):
+  import refuses to create an Owner account without Owner
+  authority, closing the inactive PIN-less `role-owner` chain
+  under `SETTINGS_EDIT`; the CLI default import door is
+  cfg-gated to tests. Recorded OPEN earlier the same day.
+
+## `ASSIGNMENT-SCOPE-SUBSET-01` — CLOSED (2026-12-26, Medium)
+
+- **CLOSED 2026-12-26** (`9d8d258f8`, `ba159f485`): trash doors are
+  scope-checked, role-restore grants subset-checked, staff reads
+  (roster, trash list, profile, role holders) are scope-filtered to
+  the caller's reach with no existence oracle, and `delete_role`
+  carries the same grant ceiling as role authoring (Owner exempt,
+  unreadable grants refuse). The legacy no-assignment caller stays
+  unrestricted per spec 0048 ruling 5, kept by owner ruling
+  2026-12-26. Recorded OPEN, then PARTIAL, earlier the same day.
+
+## `PADDLE-LICENCE-DOWNGRADE-01` — CLOSED (2026-12-26, Medium, go-live gate cleared)
+
+- **CLOSED 2026-12-26** (`d334da20c`): licence-server Paddle
+  past_due/refund events downgrade entitlement to grace.
+  Recorded OPEN earlier the same day as a go-live gate; Paddle
+  remains disabled for the Indonesia beta, so the path is inert
+  until enabled, but the gate is cleared.
+
+## `MIDTRANS-REFUND-MUTATION-01` — CLOSED (2026-12-26, Medium)
+
+- **CLOSED 2026-12-26** (`1c88c4ba0`): Midtrans clawbacks are
+  confirmed via the status API before any entitlement mutation,
+  so a genuine settlement mutated to refund/partial_refund no
+  longer downgrades on the unsigned fields alone. Recorded OPEN
+  earlier the same day.
+
+## `AUDIT-ALLOWLIST-EXPIRY-01` — OPEN (2026-12-26, dated trigger 2027-01-25, burn-down in progress)
+
+- **OPEN 2026-12-26, burn-down same day** (`39b5cd147`,
+  `dd0434401`, `5cac4a43b`): the dependency-scanning allowlist
+  (`DEPENDENCY-SCANNING-BLOCKING-01`) is down from 31 to 16
+  entries and trivyignore from 17 to 10; the 5 symbol-called Go
+  findings are cleared. Remaining: 6 website domutils entries
+  with no fix available and 10 ui entries fixed in #154, to be
+  removed on merge. Expiry 2027-01-25 stands; the gate fails on
+  expiry by design. Trigger: burn down or re-justify each
+  remaining entry before 2027-01-25, and promote
+  `dependency-audit` to a required ruleset context once clean.
+
+## `WEB-BFF-TOKEN-01` — CLOSED (2026-12-26, High, deploy-A residue)
+
+- **CLOSED 2026-12-26** (`ebeb18c26`, `9d4afed1f`, licence-side
+  `ac0ac2725`/`fa30c677d`): the admin client runs on the BFF —
+  the Worker injects the httpOnly-cookie bearer server-side,
+  inbound `Authorization`/`Cookie` are stripped, CSRF is checked,
+  logout revokes server-side (strict: revocation failure keeps
+  the cookie for retry), admin JS calls relative API paths, and
+  `exchangeForCode` is deleted; no token is stored in or read by
+  admin JS (`sessionStorage` asserted empty in tests). Recorded
+  OPEN earlier the same day before the website lane landed.
+  Residue, not claimed fixed: `/__oz/session` still returns the
+  legacy token field (deploy A) and the marketing enforcing CSP
+  still allows script `'unsafe-inline'` (hash policy
+  report-only). The deploy-A cutover that removes the token
+  field is gated on the live two-IP client-IP attribution proof;
+  CSP enforcement follows it. Trigger: complete the cutover
+  before public beta traffic.
+
+## `ERASURE-PURGE-01` — PARTIAL (2026-12-26, High, policy ruled; operator/website residue)
+
+- **PARTIAL 2026-12-26** (staff schedule `947244113`, customer
+  anonymisation + sync `3ed8d69d0`/`9a1d9179e`/`3b24ec179`,
+  licence cascade `4fc6116ec`): staff/role trash purge runs on
+  the daemon schedule (startup + hourly), not only on trash-list
+  open; transacted customers are erased in place (PII scrubbed,
+  `erased_at` tombstone, ledger preserved) and the tombstone
+  propagates over sync for receivers to anonymise; licence
+  tenant delete cascades in one transaction (machines,
+  subscriptions, identities, trial rows, sessions dropped) with
+  revenue/license-key rows retained-but-anonymized per retention
+  policy, and `DEPLOY.md` carries the PG sync-DB purge
+  procedure. Recorded OPEN earlier the same day. Policy half
+  resolved by owner rulings 2026-12-26, all nine questions
+  decided and implemented: transacted-customer erasure is
+  Owner-only (plain delete stays `customers:delete`), loyalty
+  points balance forfeited in the erasure transaction and on
+  sync receivers (lifetime/total-spent kept as ledger),
+  `held_carts.customer_name` scrubbed, erased tombstone
+  hard-deletable once references vanish, delete-confirm copy
+  (EN/ID) states erase-personal-data/keep-history
+  (`3f0ffa336`); trial-abuse email/device hashes retained
+  across tenant erasure so erasure cannot reset trial
+  eligibility (`87c65b17b`); retention rulings recorded —
+  PG `audit_log` retained append-only, provider-id split on
+  retained rows, identity audit rows deleted, prior
+  backups/exports accepted as time-bounded disclosed copies
+  (`7f998d141`). Remaining residue, not mechanism: privacy
+  mailbox provisioning (operator), website privacy-policy
+  disclosure of the retained-hash/retention terms (handed to
+  the website lane), and the held-cart scrub matching by
+  customer name, so a held cart under a variant spelling can
+  survive. Trigger: residue cleared before privacy copy
+  promises erasure to real customers.
+
+## `OPERATOR-LIVE-CHECKS-01` — OPEN (2026-12-26, operator checklist)
+
+- **OPEN 2026-12-26** (Wave 0): items no repo change can close —
+  PocketBase superuser strength/MFA and unknown auth rows;
+  unverified tenants holding password hashes (audit SQL in licence
+  `DEPLOY.md`); Stripe/Square dashboard event subscriptions;
+  GitHub tag ruleset and release-environment approvers (none
+  exist; 0 required approvals); Cloudflare WAF/HSTS zone settings
+  and CSP report delivery; deployed `OZ_ADMIN_KEY` strength,
+  `OZ_PRODUCTION`, `STRIPE_PRO_PRICE_IDS` before next deploy.
+  Trigger: each item gates its named deploy/release step.
 
 ## `LOCATIONS-QUOTA-AXIS-INERT-01` — CLOSED (2026-12-25, transferred 2026-12-25, manager D10-A discharged)
 
@@ -415,6 +823,8 @@ reports. Pins `an_over_long_lease_ttl_is_clamped_and_still_expires` and
 
 ### `LAN-PEER-NOT-AUTHENTICATED-01` — PARTIAL 2026-12-25 (`be49e7ad3` binds uplink identity to discover-bound device_id, fail-closed unbound; identity still self-declared inside trusted-PSK boundary, LAN-STATIC-KEY untouched)
 
+**Re-verified OPEN/PARTIAL 2026-12-26** (full security audit): identity still self-declared inside the trusted-PSK/trusted-shop boundary; trigger is any deployment where shop LAN trust cannot be assumed.
+
 Any line carrying one of the uplink namespaces — `kds_sync` / `table_sync` / `crdt_sync`
 event tags — is dispatched verbatim: `is_uplink_line` (`crates/kasirmu-lan/src/peer.rs:138-142`)
 is the sole gate on the two dispatch points `:353-355` and `:431-433`, and neither looks at the
@@ -475,6 +885,8 @@ transition still wins; mutation `if false && remote > horizon` fails with
 `got 9999-01-01T00:00:00.000Z`).
 
 ### `LAN-STATIC-KEY-DERIVED-FROM-PSK-01` — OPEN (design)
+
+**Re-verified OPEN 2026-12-26** (full security audit): all PSK holders still share one Noise static identity; per-device keypairs remain a provisioning change, trigger as above.
 
 The Noise static key is `Sha256("oz-pos-lan-static|{psk}")` (`crates/kasirmu-lan/src/noise.rs:98-100`,
 `noise_static_secret`),
@@ -747,7 +1159,7 @@ router is ever mounted elsewhere.
 
 ---
 
-## E2E acceptance (freeze window, 2026-12-23 → 12-24)
+## E2E acceptance (freeze window, 2026-12-23 → 12-24) — CLOSED
 
 ### `KDS-FETCH-RACE-01` — FIXED 2026-12-23 (`5b1e9a826`)
 
@@ -784,7 +1196,7 @@ KDS unit suites 875 passed (71 files) after the change.
   wait strict, which turned 32 tests red for stale markers (`.warehouse` never
   renders) and was corrected to the tolerant wait the file had.
 
-### Acceptance
+### Acceptance — VERIFIED
 
 `cd ui && npm run e2e -- --build` (run-e2e.mjs, `VITE_DEV_TOOLBAR=0`) →
 **612 passed, 0 failed, exit 0** on 2026-12-24. The 2-worker default remains
@@ -1013,10 +1425,14 @@ glob is at `:272`, not `:277`). Two more corrections land in the ADR rather than
 Legend: **[PBD]** = preserved by design (ADR #49). Cites are `path:line` at this HEAD; a
 sibling lane may shift them, so re-grep the symbol before trusting a number.
 
-### Security / authz-shaped
+### Security / authz-shaped — PARTIAL
 
-- **BR-S1** — **[PBD]** the ungated backup pair takes no session at all and writes a
-  `.backup.db` beside the live db: `apps/desktop-tauri/src/commands/data.rs:33`
+- ~~**BR-S1** — **[PBD]** the ungated backup pair takes no session at all and writes a
+  `.backup.db` beside the live db~~ — **CLOSED 2026-12-26.** The ungated
+  backup pair was deleted outright (`bda0832be`), the session-free export
+  twin now requires persisted revoked-state proof (`f8ae3371a`), and
+  export refuses to write onto an existing file or a database file
+  (`769b968e9`). Original row, kept as history: `apps/desktop-tauri/src/commands/data.rs:33`
   (`get_backup_status`), `:42` (`create_backup`) → `crates/kasirmu-bridge/src/data.rs:274` /
   `:294`, target derived at `crates/kasirmu-bridge/src/data.rs:148` (`set_extension("backup.db")`);
   `DATA_EXPORT` is held only by the twins `crates/kasirmu-bridge/src/data.rs:712` and `:725`.
@@ -1062,6 +1478,10 @@ sibling lane may shift them, so re-grep the symbol before trusting a number.
   (T11b option iii), resolving silent failures on rollback detection. Pinned by
   `set_setting_refuses_spoofed_identity_without_active_session` and
   `set_setting_accepts_user_with_active_session_and_permission` in `settings_tests.rs`.
+  **Annotation 2026-12-26:** the caller-named `set_setting` IPC door itself
+  was deleted (`1244da16d`); the bridge body `set_setting` in
+  `crates/kasirmu-bridge/src/settings.rs` remains as residue with no IPC
+  registration reaching it — closed at the door, residue named, not hidden.
 - ~~**BR-S7** — `resolve_report_scope` authorises against global db without re-check of store binding~~ —
   **CLOSED 2026-11-07** (`fix(reports): enforce scope-aware session permission and store binding in resolve_report_scope (BR-S7)`).
   `resolve_report_scope` in `crates/kasirmu-bridge/src/reports.rs:63-74` upgraded to call
@@ -1282,7 +1702,7 @@ data::` -> **50 passed, 0 failed**.
   `model_tests.rs` is mounted internally as a sibling module. Pinned by `cargo test -p kasirmu-bridge --lib topology`
   (333 passed, 0 failed).
 
-### Tooling gaps found while building the gates
+### Tooling gaps found while building the gates — PARTIAL
 
 - ~~**BR-T1** — `scripts/verify-ipc-parity.py` gate-balance scan non-recursive glob~~ —
   **CLOSED 2026-11-06** (`scripts/verify-ipc-parity.py:2639`). The scanner now uses `cmd_dir.rglob("*.rs")`,
@@ -1419,7 +1839,7 @@ continuously.
   written record of the deletion sat in a file the same command deletes. `git grep -n "xdf"` over
   tracked files returns nothing (exit 1, 11:15 +07), which is why it is filed here.
 
-## Six gate-integrity findings this lane measured and cannot repair (`GI-1`–`GI-6`, added 2026-09-13 11:55 +07, tip `335dcc306`)
+## Six gate-integrity findings this lane measured — PARTIAL (GI-1/GI-3 closed, GI-2 mitigated, GI-5/GI-6 repaired; heading formerly read "cannot repair") (`GI-1`–`GI-6`, added 2026-09-13 11:55 +07, tip `335dcc306`)
 
 **Live status (re-read 2026-12-22 round 74):** `GI-1` CLOSED (gates.json notes carry their dated
 correction and the `ci` keys agree — see its bullet); `GI-3` CLOSED in rounds 13–14. `GI-2` MITIGATED
@@ -1716,7 +2136,7 @@ must run the filter**, not a function that happens to read the same data. One ad
   different tips inside twenty minutes because the tree is shared and moving, so cite it only with its
   minute and its tip. This belongs to `apps/mobile-tauri`, not to this lane.
 
-### Dated correction (2026-09-20, 13:53 +07) — GI-1's note half is closed, and the `ci` keys were the true half
+### Dated correction (2026-09-20, 13:53 +07) — GI-1's note half is closed, and the `ci` keys were the true half — PARTIAL
 
 **The finding reproduced exactly, a week after it was filed.** Re-ran GI-1's pattern
 (`local[- ]only|no ci key` matched against `_note`, restricted to records that also carry a `ci` key)
@@ -1746,7 +2166,7 @@ was corrected here". GI-1's note half is therefore 3 defects → 0.
 repair (13:52 +07), because it tests that a `_note` exists rather than that its content matches the
 tree. That is GI-2's point and this correction does not touch it.
 
-### Dated refresh (2026-11-06, 19:45 +07) — GI-1, GI-2, GI-3, GI-5, GI-6 live status census
+### Dated refresh (2026-11-06, 19:45 +07) — GI-1, GI-2, GI-3, GI-5, GI-6 live status census — PARTIAL
 
 Re-measured each finding against the current tree (tip `0b11d9246`, 149 gates in `scripts/gates.json`,
 51 tracked `scripts/verify-*` checkers, live runners `.github/workflows/dev-ci.yml`,
@@ -1801,7 +2221,7 @@ Re-measured each finding against the current tree (tip `0b11d9246`, 149 gates in
   Self-test case 10 in `verify-ipc-parity.py` guards this invariant, asserting that unsuffixed entries are
   dropped while all 24 allowlisted entries match the collector filter. The invariant remains unbroken.
 
-### Dated correction (2026-10-27) — GI-7's F-TWO is closed; the empty-corpus green now refuses
+### Dated correction (2026-10-27) — GI-7's F-TWO is closed; the empty-corpus green now refuses — PARTIAL
 
 **Re-measured by reproducing it, not by reading the code.** A throwaway root was built from
 HEAD blobs — `scripts/verify-scoped-reads.py`, `scripts/ipc-parity-allowlist.json` and the
@@ -1840,7 +2260,7 @@ therefore **one open, four closed**, not the two-of-five this entry last recorde
 No workflow and no `scripts/check.sh` line was edited by this pass; nothing
 outside this file was edited.
 
-### Dated addition (2026-12-22, 20:40 +07) — GI-5's mechanism is now checked, not just its one instance
+### Dated addition (2026-12-22, 20:40 +07) — GI-5's mechanism is now checked, not just its one instance — PARTIAL
 
 The 2026-11-06 census repaired the `doc-uniqueness` INSTANCE by adding the steps to
 `dev-ci.yml#static-gates` (the wiring commit is `9b0fed0c6`, which is why
@@ -1924,7 +2344,7 @@ number that changes visibly when a record gains or loses its claim.
 `dev-ci.yml:332, 339`). GI-5 stays OPEN; this note records that its most checkable leg can no
 longer lie silently.
 
-## Bug-hunt round 1 — full-repo sweep, areas 2–10 (added 2026-12-10, from `JOURNAL-part-9.md`, the sweep's section — appended there because part 8 passed the 2,000-line cap while a concurrent lane was splitting part 9)
+## Bug-hunt round 1 — PARTIAL — full-repo sweep, areas 2–10 (added 2026-12-10, from `JOURNAL-part-9.md`, the sweep's section — appended there because part 8 passed the 2,000-line cap while a concurrent lane was splitting part 9)
 
 Status: **harvest + triage only.** The sweep charter (`docs/plans/_active/todo-bug-hunting-procedure.md` §10) forbids this round from repairing what it finds, so every entry below is OPEN or RE-CONFIRMED, and its fix is the owning round's work. The one Red-proved defect (KIOSK-IDLE-01) has its failing test committed with this section so the evidence lives in the tree; a concurrent lane picked up the repair the same day and has it in flight uncommitted, so that suite is currently **green** — the registered Red is there to fail again if the guard is ever reverted, and this entry does not close until the repair is committed. One row, SC-1, did not survive its own day: a concurrent lane independently found the same seeder defect, Red-proved and fixed it (`7332cd220`).
 
@@ -1987,7 +2407,7 @@ Settled this round (register notes now stale against the code, recorded so the n
   under `GH-CLEAN-01`) — both other subjects. So the scope half is measured and the numeric half
   stays unconfirmed, and that is how it is filed above.
 
-## A gate that read nothing reports clean: the empty-corpus green, plus four siblings (`GI-7`, — OPEN
+## A gate that read nothing reports clean: the empty-corpus green, plus four siblings (`GI-7`, — PARTIAL
   OPEN, added 2026-09-13 13:14 +07, tip `c5a42a33a`)
 
 **Status:** ONE OPEN finding — handed over as "F TWO" with "F ONE" attached, reproduced here
@@ -2109,7 +2529,7 @@ mechanism note, not a defect, and is unchanged.
 
 ---
 
-### Dated correction (2026-09-13, 14:18) — the three-command-line table above is now history, not a standing defect
+### Dated correction (2026-09-13, 14:18) — the three-command-line table above is now history, not a standing defect — CLOSED
 
 The row that said strict unknown-argument handling was "being added right now, outcome
 deliberately not recorded" can be closed against measured exits: `7b4c2bc5a` and
@@ -2139,7 +2559,7 @@ both outside this session’s authority, recorded here rather than done.
 and emits a 62-byte line identical to a real run — index-bound, a different class).
 
 
-### Dated correction (2026-09-13, 14:47) — F-2 and its wrong-shape sibling are closed in `verify-scoped-reads.py`
+### Dated correction (2026-09-13, 14:47) — F-2 and its wrong-shape sibling are closed in `verify-scoped-reads.py` — CLOSED
 
 `4d103182c` (158/3, one file, `973 → 1125` lines) put a `require_allowlist_shape()` guard between
 reading the parsed JSON and any `.get` on it, refusing when the object it wanted — a JSON object
@@ -2163,7 +2583,7 @@ commit); and `--shell ''`, which exits 0 printing `clean for .` because with no 
 there is no key to require. The last is the same class one level further in: a refusal needs a
 named section before the shape question exists.
 
-### Dated correction (2026-09-13, 15:00) — the UTF-16 cell above is closed, and my own count corrected
+### Dated correction (2026-09-13, 15:00) — the UTF-16 cell above is closed, and my own count corrected — CLOSED
 
 `dd4888194` (58/2, one file) added `AllowlistUndecodable` as a subclass of the existing
 `AllowlistUnreadable` with one `except UnicodeDecodeError` arm placed *after* `JSONDecodeError`
@@ -2196,7 +2616,7 @@ received ""…` line and no `clean` anywhere in the output where HEAD exited **0
 `568 production file(s) graded`, `--shell desktop` exit 0 and `--shell desktop --shell tablet`
 exit 1 on the pre-existing tablet violations, so neither path regressed.
 
-### Dated correction (2026-09-13, 16:15) — `coverage_top.py` is closed, and the worker corrected *my* diagnosis of it
+### Dated correction (2026-09-13, 16:15) — `coverage_top.py` is closed, and the worker corrected *my* diagnosis of it — CLOSED
 
 `dfb3e10e9` (36/2, one file) names `encoding="utf-8"` at the open and refuses with one `UNREADABLE:`
 line. Director-measured on the committed blob at 16:12: a real UTF-16 JSON file now exits **1** with
@@ -2254,7 +2674,7 @@ forcing the race (hold the file open, or point the parser at a path that denies 
 than by an absence of crashes in a quiet tree. A green here proves nothing; mechanism 9 with the
 receipt inverted.
 
-### New finding (2026-09-13, 20:47) — the census step is labelled informational and is not
+### New finding (2026-09-13, 20:47) — the census step is labelled informational and is not — OPEN
 
 `.github/workflows/dev-ci.yml:338-339` (read at 20:46):
 
@@ -2282,7 +2702,7 @@ Any of the three is consistent; a blocking step called informational is the only
 `AllowlistUndecodable` case closed in `verify-scoped-reads.py` by `dd4888194` is open here. Recorded
 as left-on-purpose: a committed defect is a different animal from a transient race.
 
-### Dated correction (2026-09-14, 00:53) — the guard classifier errs in BOTH directions, and I briefed the wrong one
+### Dated correction (2026-09-14, 00:53) — the guard classifier errs in BOTH directions, and I briefed the wrong one — CLOSED
 
 A researcher I had to interrupt at 30 minutes came back in 12 with the load-bearing measurement, and my framing was inverted. I had
 briefed the `??` bug as producing FALSE POSITIVES: `sessionToken ?? null` read as a token test, so guarded-looking code gets cleared...
@@ -2316,7 +2736,7 @@ satisfy a classifier that accepts a nullish default as a token check is complian
 all night, not new damage. Filed as the fourteenth item; the 17 are queued behind it as product work, in `ui/`, where a lane must prove
 the finding still exists before it "fixes" it.
 
-### Dated correction (2026-09-14, 00:16) — gate thirteen: the pattern was the whole gap, and 17 real findings were hiding behind it
+### Dated correction (2026-09-14, 00:16) — gate thirteen: the pattern was the whole gap, and 17 real findings were hiding behind it — PARTIAL
 
 `73afbf0b65` (163/8), `scripts/verify-scoped-reads.py`, verified by me at 00:15: default now prints
 `27 of 27`, CI form `180 of 181` with **`FAIL: 129 unguarded`**, self-test 37 cases exit 0, mirrors 0,
@@ -2355,7 +2775,7 @@ each would silently drop the ratio again and every command it loses becomes unfi
 
 now the canary; it is informational by contract, so a human has to read line 2.
 
-### Dated correction (2026-09-14, 02:23) — the 105 are a shell gap
+### Dated correction (2026-09-14, 02:23) — the 105 are a shell gap — OPEN
 
 **The premise under the entry above is false, and two lanes disproved it.** That entry counted `17`
 newly-visible sites, and the 00:53 entry queued them as product work in `ui/`, both on the reading that
@@ -2453,7 +2873,7 @@ with per-name lines naming
 component tickets would double-book 64 gaps that are already known, against an owner that is not the
 reporting component — and the 00:53 entry's queue of 17 pointed "in `ui/`" is aimed at the wrong tree.
 
-### Dated corrections (2026-09-14, 00:10) — gates ten, eleven and twelve, and a premise of mine corrected by the lane holding the fence
+### Dated corrections (2026-09-14, 00:10) — gates ten, eleven and twelve, and a premise of mine corrected by the lane holding the fence — PARTIAL
 
 **Gate 10, `a6998faef0`** (316/4), `scripts/verify-migration-column-types.py`. Verified by me 23:57: a typo
 in a bare positional root, `crates/oz-core/migratios`, went exit 0 printing a clean full scan of 59
@@ -2527,7 +2947,7 @@ since the flag is today an inert alias.
 **Standing rule, restated where it will hurt:** before asserting a file contains a value, grep the file
 in the same breath as writing the sentence. Two of my four retracted numbers tonight were about
 *structure* I had looked at and *values* I had not.
-### Dated correction (2026-09-13, 22:55) — the ninth gate: an api layer that resolves to nothing no longer grades clean
+### Dated correction (2026-09-13, 22:55) — the ninth gate: an api layer that resolves to nothing no longer grades clean — CLOSED
 
 `2fabafb78b` (252/9), `scripts/verify-scoped-reads.py` only — the residual the eighth gate named, closed
 in the same fence. Verified by me at 22:52: numstat **one file**; allowlist still `e5663346ef`; default
@@ -2559,7 +2979,7 @@ non-empty, so a real command resolving to nothing still grades clean (the lane\x
 reproduction). Closing it needs a threshold — per shell? per name? which names must have wrappers at all?
 — and that is the allowlist contract owner\x27s policy, not a number to guess. Recorded as **PARKED** below.
 
-### Dated correction (2026-09-13, 22:35) — a number I invented, and an inference of mine that was a harness artifact
+### Dated correction (2026-09-13, 22:35) — a number I invented, and an inference of mine that was a harness artifact — OBSERVATION
 
 Two of my own errors, both surfaced by a worker *measuring* rather than by me checking. Written here because
 they are the kind that survive into other documents if only the fix is recorded.
@@ -2607,7 +3027,7 @@ code looked like success. An exit 2 that names nothing is no evidence at all; I 
 reading the `error:` text instead of the status. A refusal must be identified by the sentence it
 prints, not by the code it returns.
 
-### Dated correction (2026-09-13, 22:05) — the seventh gate, and a residual that turned out smaller than reported
+### Dated correction (2026-09-13, 22:05) — the seventh gate, and a residual that turned out smaller than reported — PARTIAL
 
 `551f2a38eb` (111/29), `scripts/verify-scoped-reads.py` only — the *other* reader of the same shared
 `scripts/ipc-parity-allowlist.json`, which the `e931220d9a` guard did not cover. Verified by me at
@@ -2639,7 +3059,7 @@ refuses unless all four are stated lists — so a `{desktop, tablet}` file is *g
 *refused* by the other. Honest per role, but nothing outside either file polices that they keep
 agreeing; the next edit to that allowlist format needs both gates open in front of whoever makes it.
 
-### Dated correction (2026-09-13, 21:35) — the sixth gate: ipc-parity refused a malformed allowlist, and did not rewrite it
+### Dated correction (2026-09-13, 21:35) — the sixth gate: ipc-parity refused a malformed allowlist, and did not rewrite it — PARTIAL
 
 `e931220d9a` (253/18) + `21da42e70f` (8/0), `scripts/verify-ipc-parity.py` only, both one file. This was
 the highest-blast file left because it *writes* `scripts/ipc-parity-allowlist.json`: an unreadable or
@@ -2678,7 +3098,7 @@ a busy-rename lock collision, the exact case the ftl file says must never leave 
 so a hole in the walked corpus is a shorter walk, not a refusal. Each is real; (1) is the cheapest to
 follow next because it is a small file that already has an `AllowlistUndecodable` precedent.
 
-### Dated corrections (2026-09-13, 20:30) — the live-writer race, and the same class in a fifth gate
+### Dated corrections (2026-09-13, 20:30) — the live-writer race, and the same class in a fifth gate — CLOSED
 
 **The 19:45 finding is closed by `4d1a85b15`** (20:28, `scripts/verify-ftl-orphans.py`, 186/7 — one
 file). A locale file that cannot be *read* is now routed instead of crashing: `PermissionError`
@@ -2712,7 +3132,7 @@ verdict to stdout *before* its own honest exit-1 refusal — print ordering, and
 change healthy-path output. And an unreadable `.githooks/commit-msg` is still a `FileNotFoundError`
 traceback rather than a refusal: same family, different read.
 
-### Dated correction (2026-10-26, 13:05) — the 34 lingering ` M` entries are STALE INDEX STAT, not CRLF
+### Dated correction (2026-10-26, 13:05) — the 34 lingering ` M` entries are STALE INDEX STAT, not CRLF — OBSERVATION
 
 **The misdiagnosis being corrected, and it lasted sixteen rounds.** `git status --porcelain`
 in this checkout has read "34 modified" for most of a working session. The standing explanation
@@ -2760,7 +3180,7 @@ mutation: reverting `l10nErrorMessage(e, l10n, 'sync-conflicts-load-failed')` to
 reddens exactly one test (the load-path case) and the file was restored byte-identically
 (`3e9d5e7e5e` before and after).
 
-### Dated correction (2026-09-13, 19:28) — the hollow-root census finding is closed by `ef2058f28`
+### Dated correction (2026-09-13, 19:28) — the hollow-root census finding is closed by `ef2058f28` — CLOSED
 
 `ef2058f28` (38/1, one file) adds a `hollow_root_reason()` gate on the `LOCALES` surface. Proven by
 me on the committed tree, not on the report: run from outside any repository `--census` now exits
@@ -4164,6 +4584,8 @@ cargo test -p kasirmu-cli --lib -- commands::rekey
 **Follow-up:** (1) an install that already ran a pre-fix `oz rekey` has its cloud-export credentials and payment-gateway configs sealed under a DELETED key — they fail to decrypt (`CoreError::Internal("failed to decrypt payment gateway config for …")`, and `unseal_cloud_export_credentials` errors) and there is no repair command; the values must be re-entered. (2) `crates/kasirmu-crypto/src/lib_tests.rs:806` still asserted `seen.len() == 8` and should be raised to the ten families the enum now has — **closed 2026-12-22** (the family tests now cover all ten variants, `seen.len() == 10`). (3) The two machine-bound families named in `OUT_OF_SCOPE_NOTE` are still out of scope by design.
 ## TOP-PIN-01 — The topology step-up PIN is checked for non-blankness, so any bearer token can publish a signed revision (`PARTIAL` 2026-12-25 — ADR-75 enforcement half closed; blankness-only step_up_pin check still inert, filed 2026-12-10 round 26)
 
+**Re-verified PARTIAL 2026-12-26** (full security audit): blankness-only step-up check still inert, reachability narrowed by ADR-75; owner ruling 2026-12-22 (enforce against `users.pin_hash`) stands, post-freeze trigger.
+
 **Was:** `POST /api/v1/topology/publish` accepts `step_up_pin` in the body or `X-Step-Up-PIN` in the header, and the entire validation is a blankness test — `crates/kasirmu-api/src/routes/topology.rs:636-652`:
 
 ```rust
@@ -4581,6 +5003,8 @@ cargo test -p kasirmu-mobile --lib -- only_a_missing_row
 
 ## TENANT-UNIQUE-01 — The hub's barcode and staff-identity uniqueness rules are cross-tenant (`OPEN 2026-12-10`, filed 2026-12-10 round 28)
 
+**Re-verified OPEN 2026-12-26** (full security audit, Wave 0): cross-tenant unique indexes unchanged; ruled post-freeze migration, freeze recorded to 2026-12-31 — trigger is the January window. Live RLS posture makes the oracle worse: see `PG-RLS-OWNER-BYPASS-01`.
+
 **Was:** the cloud hub keeps every tenant in ONE Postgres table, scoped by `tenant_id` and protected by RLS (`scripts/rls-cutover.sql:82-85` lists `products` and `users`). Four of its unique indexes carry no tenant column, so they are cross-tenant rules wearing a per-tenant name:
 
 ```sql
@@ -4624,7 +5048,7 @@ residue. A PG test must put two tenants on the same barcode/email and observe bo
 `migrations_tests.rs:1841` EXISTS-only shape is the test gap this ruling closes). This is a schema migration,
 so freeze §4 keeps it out of the 0.0.42 window; the entry stays OPEN until the migration lands.
 
-## How to close these
+## How to close these — OBSERVATION
 
 Each finding's original remediation guidance lives in git history under
 `audit/<NN>-<slug>.md` (the file was consolidated into this document; the
@@ -4654,7 +5078,7 @@ it, then flip its status in this file.
 > (`ded4686776`, `ded468677`) — both verified again here.
 
 
-### Dated correction (2026-12-08) — GI-2's census re-measured, and the `shell-registration` note has rotted a second time
+### Dated correction (2026-12-08) — GI-2's census re-measured, and the `shell-registration` note has rotted a second time — CLOSED
 
 GI-2 is the finding that prose numbers rot. It is also, unavoidably, a finding about itself: every
 census in this register is prose with a number in it. So this entry does what the 2026-11-06 refresh
@@ -4725,7 +5149,7 @@ are byte-identical slices and the map at the foot of this file is what makes the
 > New rounds still append HERE as '### Dated correction'; a later retention sweep (P3) moves
 > accumulated rounds into a new part. The stream files carry no added bytes, so any
 > audit-open-findings.md:NNNN citation at or above the stream start resolves through this map.
-### Dated correction (2026-12-09) — four code drifts the documentation audit could not repair from the docs side
+### Dated correction (2026-12-09) — four code drifts the documentation audit could not repair from the docs side — PARTIAL
 
 The 2026-12-08/09 documentation pass repaired the DOCUMENTS and left the CODE alone, per the
 docs-auditor rule that code is the source of truth for a doc claim. Four of its findings are
@@ -5381,7 +5805,7 @@ deferral, and the entry above carries the shape of the fix for whoever takes it.
 
 **Follow-up, same day**: the deferral is now recorded where the plan's own §6.1 requires it — the docs-budget plan's 2026-12-10 log entry, `docs/plans/_active/plan-docs-system-and-budget.md` (commit `c99cbe7a6`). That plan's §7 acceptance comment was corrected in the same commit: the raw find sees 4 oversized files and all four are allowlisted, so the expected line reads 0 non-allowlisted + 0 un-allowlisted, not 3 + 0.
 
-## 2026-12-10 — SPLIT-LIBRS-01: three desktop tests still read the registry and the window setup from lib.rs
+## 2026-12-10 — SPLIT-LIBRS-01 — PARTIAL (named finding repaired; appended findings below remain open): three desktop tests still read the registry and the window setup from lib.rs
 
 The 2026-12-10 shell split moves the Tauri command registry out of `apps/desktop-tauri/src/lib.rs` and `apps/mobile-tauri/src/lib.rs` into sibling modules, and nothing on the test side was moved with it. Measured against the split lane's working tree at 11:18 (its `src/` is dirty, so these are the shapes the committing lane will land, not HEAD):
 
@@ -5397,7 +5821,7 @@ Not repaired in this entry, by design: all three files, and the module layout th
 
 The docs-auditor half of this class is already repaired: `check-api-surface.py` read only `src/lib.rs` and reported `registered desktop=0 tablet=0` with 527 discrepancies; it now walks the tree and refuses (exit 2) when no file holds the macro — commit `44eece7b5`. Re-derive the remaining set with `grep -rn 'src/lib.rs' apps/desktop-tauri/tests/ apps/mobile-tauri/tests/`.
 
-### 2026-12-10 (later) — TEST HALF REPAIRED, uncommitted in the working tree
+### 2026-12-10 (later) — TEST HALF REPAIRED, uncommitted in the working tree — PARTIAL
 
 **State: repaired and verified, NOT committed** — the ledger was clean and the three test files were
 unowned, so the repair landed in the working tree without racing the split lane; it must travel in the
@@ -6132,9 +6556,9 @@ pre-existing ones, bounded in the round-16 entry above.
 
 `SettingsRepository::set` (`modules/settings/src/repository.rs:105-113` at filing) ran its `INSERT … ON CONFLICT … DO UPDATE` in autocommit, outside any rusqlite transaction, and read no rows-affected count. It was the second and last write door in `modules/` that was not transaction-scoped.
 
-**CLOSED 2026-12-12 in `a0d7b3e84`** — `fix(modules-settings): write the settings upsert inside a rusqlite transaction`, 2 files, +88/-1. `set` now opens `let tx = self.ns.conn().unchecked_transaction()?;`, rebuilds `NamespacedStore` over `Store::new(&tx)` with this module's own manifest grants, executes the UPSERT against `ns.own()`, treats `rows == 0` as a rolled-back `SettingsError::validation` ("the settings write matched no row"), and commits with `tx.commit()?;`. A source pin `set_writes_inside_a_transaction` (`modules/settings/src/repository_tests.rs:174-196`) refuses the two regressions — dropping the transaction, or dropping the commit (which would silently roll the write back on drop). Verified at the repair: `cargo test -p modules-settings` 23 passed / 0 failed + 1 doctest, and again on 2026-12-17 round: same green. **Two things stay open and are deliberately not closed by this repair:** the MSL-5 hazard that this door writes a deny-listed credential in cleartext (`known_hazard_set_writes_a_deny_listed_credential_in_cleartext` still pins it), and zero production callers of `SettingsRepository`/`SettingsService` — the door is still dormant. The historical body below is preserved as filed.
+**CLOSED 2026-12-12 in `a0d7b3e84`** — `fix(modules-settings): write the settings upsert inside a rusqlite transaction`, 2 files, +88/-1. `set` now opens `let tx = self.ns.conn().unchecked_transaction()?;`, rebuilds `NamespacedStore` over `Store::new(&tx)` with this module's own manifest grants, executes the UPSERT against `ns.own()`, treats `rows == 0` as a rolled-back `SettingsError::validation` ("the settings write matched no row"), and commits with `tx.commit()?;`. A source pin `set_writes_inside_a_transaction` (`modules/settings/src/repository_tests.rs:174-196`) refuses the two regressions — dropping the transaction, or dropping the commit (which would silently roll the write back on drop). Verified at the repair: `cargo test -p modules-settings` 23 passed / 0 failed + 1 doctest, and again on 2026-12-17 round: same green. **Two things stay open and are deliberately not closed by this repair:** the MSL-5 hazard that this door writes a deny-listed credential in cleartext (**correction 2026-12-26: credential arm closed** in `2da4bc17f`/`2196da8a2`/`1a7d15e2f` — credential keys refused on get/set, empty/padded keys refused, Debug redacted; permission/ingest/delta arms remain dormant with zero production callers), and zero production callers of `SettingsRepository`/`SettingsService` — the door is still dormant. The historical body below is preserved as filed.
 
-### Original body (filed 2026-12-10 round 16)
+### Original body (filed 2026-12-10 round 16) — OBSERVATION
 
 `SettingsRepository::set` (`modules/settings/src/repository.rs:105-113` at filing) runs its `INSERT … ON CONFLICT … DO UPDATE` in autocommit, outside any rusqlite transaction, and reads no rows-affected count. It is the second and last write door in `modules/` that is not transaction-scoped.
 
@@ -6201,6 +6625,14 @@ Round 16 closed the modules census alongside the sales fix, so the sweep's area 
 **Fixture note worth not repeating:** the seeded chain row's `created_at` must precede the publish's real clock, because the walk is `ORDER BY created_at ASC, id ASC`. The first version of the pin seeded `2099-01-01` and failed on `is_valid` for a reason that had nothing to do with the defect — the publish legitimately chain-started the table and the seeded row then looked like a second, unrelated root.
 
 ## AUDIT-RATELIMIT-01 — the audit limiter's swallowed counter write is a documented guard rail, not a defect (`OBSERVATION`, verified 2026-12-10 round 17)
+
+**Annotation 2026-12-26:** the drop-on-limit behaviour described below
+no longer applies to security/failure events: since `8897ce15b` those
+are never rate-limit dropped — overflow writes an `audit.gap` marker
+row plus a dropped counter — and the chain they land in is keyed
+(HMAC `h1` under the install key, signed `count|head` checkpoint).
+The observation stands for ordinary events; see `AUDIT-KEYED-CHAIN-01`
+at the head of this register.
 
 The same grep that found `TOPOLOGY-AUDIT-01` surfaced one further candidate, and it is recorded here precisely so a future lane does not spend a round "repairing" it: `check_audit_rate_limit` (`crates/kasirmu-core/src/db/audit.rs:343`) throws away the `Result` of its counter write at `:358` (`let _ = conn.execute(...)` inside the `write_u64` closure, which upserts `audit.rate_limit.count` / `audit.rate_limit.window_start` into the `settings` table — schema at `crates/kasirmu-core/migrations/20260813_init.sql:633-637`, `key TEXT PRIMARY KEY, value TEXT NOT NULL DEFAULT ''`, no CHECK constraints and no triggers on the table, so neither key can trip a constraint).
 
@@ -6544,7 +6976,7 @@ counts as declaring also matches the sweep's `DECLARES_RE` (measured, the skew s
 
 **Reachability, stated honestly:** the guard is deliberately NOT wired into `.githooks/pre-commit` (`scripts/wtree-guard.sh:35-39`, because the claim file is per-repository, not per-agent) and no CI job runs it, so it is agent discipline only — which is exactly why its exit-0-on-empty was cheap to ship and expensive to trust: the only reader of a green `check` is the agent who skipped the step that would have made it mean anything. The census row's "a gate with no off-machine backstop" wording is now true of this one. `scripts/check.sh` is the named place for the new self-test to be wired.
 
-### Area 8's harvest, with the suspects this round did not take.
+### Area 8's harvest, with the suspects this round did not take. — OBSERVATION
 
 The `harvest-tooling` subagent's area-8 corpus is recorded here as the census in the shape MISC-AREASWEEP-CENSUS asked for: **gate → the one thing it proves**. Hooks: `.githooks/pre-commit` (8 steps, counted by `grep -c '^# ── '`, names read by `verify-agents-mirrors.py` rule 1b), `.githooks/commit-msg` (subject format over the 11 documented types), `.githooks/post-commit` (records, never enforces), `.githooks/pre-push` + `scripts/run-pre-push.py` (routes the push's diff to area gates and names each drop). Local: `scripts/check.sh` (201 steps), `scripts/release.sh`. Truthfulness: `verify-agents-mirrors.py`, `verify-ci-docs-drift.py` + `gates.json` (154 gates), `check-gate-runners.py`, `census-checker-contracts.py` (self-declared a census, not a gate, `:14-19`). i18n: `lint-i18n.sh`, `verify-bundle-parity.py`, `dedupe-ftl.py`, `verify-ftl-orphans.py`, `test-lint-i18n.sh`. Rust/signing: `verify-ipc-parity.py`, `verify-shell-registration.py`, `verify-pg-tests-ran.py`, `verify-coverage-floors.py`, `verify-architecture-boundaries.py`, `verify-quota-coverage.sh`, `scan-unwrap-panic.py`, `check-rust-doc-paths.py`, `verify-debt-markers.py`, and the four updater-signing `.mjs` files. Web: `verify-website-assets.py`, `check-seo.mjs`, `check-orphan-prototype-files.py`.
 
@@ -7431,7 +7863,7 @@ This is the exact failure D64 binding condition (a) was written to prevent, in t
 
 **Remaining risk.** The client still *forbids* nothing about a payload that omits `rounding_mode`, and the PG projection's key set is only pinned transitively (same author, same commit, no test). Extending the guard to `pg_snapshot_tax_rates` needs a PG connection, so it belongs with the PG integration lane rather than here.
 
-### Envelope-wide coverage (round 80, `461ec7af2` + `1b796ddea`)
+### Envelope-wide coverage (round 80, `461ec7af2` + `1b796ddea`) — CLOSED
 
 Round 79 fixed the instance; round 80 made the class mechanical. All three snapshot sections are now pinned to the wire contract: `sqlite_product_projection_carries_every_contract_field`, `sqlite_user_projection_carries_every_contract_field`, and the round-79 tax guard refactored onto the same helpers (`keys_of`, `assert_key_sets_match`). Each derives the expected key set by serializing `platform_sync::transport::*` rather than by typing names out, so a contract field with no producer fails the test.
 
@@ -7536,7 +7968,7 @@ let psk = platform_core::settings::Settings::get_lan_server_psk(&db)
 
 **Remaining risk — OBS-LAN-PSK-WHITESPACE-01.** The desktop side reads the same setting as `.filter(|s| !s.is_empty())` — **no trim**. A whitespace-only key is therefore "configured" to the server (the external-bind guard passes, `bind = 0.0.0.0` stays) and "unset" to the client (which now trims). The two readers disagree about the same bytes, and the server ends up protected by a blank key. Fixing it needs one shared classifier plus a pin on both readers; recorded here rather than half-fixed.
 
-## OBS-LAN-PSK-WHITESPACE-01 — the desktop's PSK guard has no trim, so a blank key counts as protection (`OBSERVATION 2026-12-22`, added 2026-12-22 round 82)
+## OBS-LAN-PSK-WHITESPACE-01 — CLOSED (2026-12-22, `220c2698a`; second layer `d825d0c03`) — the desktop's PSK guard had no trim, so a blank key counted as protection (added 2026-12-22 round 82)
 
 `apps/desktop-tauri/src/setup_lan.rs:47` filters the typed getter's value with `!s.is_empty()`, while the tablet's classifier (round 82) filters with `!s.trim().is_empty()`. For a stored value of `"   "` the server treats the LAN as keyed and keeps an external bind, and the client treats it as unkeyed and dials cleartext. Neither side is obviously right about a blank password, but they cannot both be; the safe reading is the client's (a blank key is no key), which makes the desktop's guard the one to change. Not started because it needs a shared helper and a pin on both readers — a one-line trim without a test would be an unverified change in a credential path.
 
@@ -9851,7 +10283,7 @@ the only match in the slice was prose.
 **Fix.** Comments are stripped from the slice before the probe. Proven by the suite going green with no change to the
 renderer, and by the pre-existing `:661` scoping rule (which already had to distinguish two formatters).
 
-## Restaurant receipt preview — findings recorded by the round-124 audit (OPEN, 2026-12-23)
+## Restaurant receipt preview — findings recorded by the round-124 audit (PARTIAL, 2026-12-23; 3/4 fixed, item 1 awaiting product ruling)
 
 Source: the read-only subagent audit of `RestaurantReceiptsScreen` + `receiptLogic.ts`, verified against
 `kasirmu-hal/src/drivers/receipt.rs` and `kasirmu-core/src/db/sales_tax.rs`. Ranked as the audit ranked them.
@@ -10930,7 +11362,7 @@ generated debt ledger lost their rows: 91 → 87 rows, `DEBT_CEILING` 97 → 93,
 This is the ratchet working in the paying direction — the names left the ledger because they
 stopped being debt, not because the ledger was edited by hand.
 
-### Remaining work
+### Remaining work — CLOSED
 
 None for this entry. The census command above should now print nothing for these four; re-run it
 after any new command port.
@@ -12466,7 +12898,14 @@ selling ANY bundle. Options, in the decision queue (#11):
   `product_bundles.bundle_price_minor` and expands in the bridge, after which `add_line_scoped` can
   demand the catalog price with no exception.
 
-## `ADD-LINE-PRICE-BYPASSES-OVERRIDE-01` — OPEN, needs an owner decision (design-level)
+## `ADD-LINE-PRICE-BYPASSES-OVERRIDE-01` — CLOSED as duplicate (2026-12-26; gate landed `0630cd906`, interim Staff grant until bundle command 9C-B)
+**Correction 2026-12-26:** this entry is stale as filed — the
+catalog-price guard it asked for landed in `0630cd906`
+(`add_line_scoped` demands `SALES_OVERRIDE_PRICE` off-catalog);
+the live residue is the bundle-expansion cost tracked in
+`BUNDLE-CHECKOUT-REFUSED-BY-PRICE-GUARD-01` above (interim Staff
+grant, server-side bundle command 9C-B is the endgame trigger).
+
 
 `add_line_scoped` (`crates/kasirmu-bridge/src/pos/cart.rs:265`) takes `unit_price_minor` from the
 caller and gates on `SALES_PROCESS` only, while `override_line_price_scoped` (`:349`) requires
@@ -12498,7 +12937,7 @@ corrupt stored default still falls back so a shift can always be closed).
 Red: `an_edc_settlement_slip_uses_the_store_currency` — absent currency resolved to `IDR` on a USD
 store. Green: USD, with the malformed case refused. Verified: bridge **1658**. Commit `857922da4`.
 
-## Recorded OPEN (design-level, from the local-API audit `m08907`): the HTTP sale route bypasses checkout
+## Recorded PARTIAL (design-level, from the local-API audit `m08907`): the HTTP sale route bypasses checkout
 
 `crates/kasirmu-local-api` is a thin forwarder over `kasirmu_api::router_with_openapi`
 (`lib.rs:504-508`), so the money surface is the SHARED router. Ranked findings, each with a
@@ -15431,6 +15870,13 @@ RetailCartPanel / CartFooterTotals; `npm run typecheck` clean; eslint clean;
 starts SENDING it must send this subtraction, not `floor(s * p / 100)`.
 
 ## RESTORE-EMPTY-CANDIDATE-01 — a zero-byte restore candidate replaced a live store with an empty database and exited 0 (FIXED 2026-12-24 round 52)
+
+**Annotation 2026-12-26:** the candidate gate this entry hardened now
+also audits candidate schema and refuses planted triggers/views
+(`03b727087`), and both boot paths require the
+`candidate_sha256` pin recorded at prepare time (`5429f7083`
+desktop, `1851df0bb` mobile) — see
+`RESTORE-CANDIDATE-SHA-PIN-01` at the head of this register.
 
 **Defect.** `kasirmu_core::db::validate_candidate` treats a candidate with no
 `schema_migrations` table as the oldest restorable state ("the oldest state,

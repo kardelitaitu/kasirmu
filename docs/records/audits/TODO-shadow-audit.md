@@ -66,5 +66,10 @@ For each file:
 ## Verified working state (current commit)
 - `9a5696b` — Base shadow tokens + ADR
 
-> last audited 11-10-26 by docs-auditor
+
+## Re-audit 2026-12-26
+
+Selectors live, block moved: .card::after components.css:343, .modal-panel::after:344, .staff-login-card::after:350, .noise-dither::after:354. Dated body/pins above stay as written.
+
+> last audited 26-12-26 by docs-auditor
 

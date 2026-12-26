@@ -100,7 +100,7 @@ impl ThousandSeparator {
     /// Parse the stored `currency.thousands_separator` vocabulary.
     ///
     /// The setting's own values are `"comma"` | `"dot"` | `"space"` | `"none"`
-    /// (`platform/core/src/settings/typed.rs:656`). Anything unrecognised is
+    /// (`platform/core/src/settings/typed.rs:766`). Anything unrecognised is
     /// treated as `None` rather than guessed at, so a hand-edited value can only
     /// ever lose grouping — never invent it.
     #[must_use]
@@ -562,7 +562,7 @@ fn truncate(s: &str, max: usize) -> String {
 fn wrap_text(s: &str, width: usize) -> Vec<String> {
     let width = width.max(1);
     let mut lines: Vec<String> = Vec::new();
-    let mut current = String::new();
+    let mut current = String::default();
     for word in s.split_whitespace() {
         loop {
             let candidate_len = if current.is_empty() {

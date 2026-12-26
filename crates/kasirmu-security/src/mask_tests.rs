@@ -476,3 +476,63 @@ fn mask_pan_short_branch_never_leaks_the_masked_prefix() {
         );
     }
 }
+
+// ── sanitize_log_text ────────────────────────────────────────────────
+//
+// Bridge tests exercise this through diagnostics; these pin it in the
+// crate that owns it, so a per-crate run measures the redaction logic
+// rather than reporting it uncovered.
+
+#[test]
+fn sanitize_redacts_every_bearer_token_on_a_line() {
+    assert_eq!(
+        sanitize_log_text("Bearer aaa111 retry BEARER bbb222 done"),
+        "Bearer [REDACTED] retry BEARER [REDACTED] done\n"
+    );
+    assert_eq!(
+        sanitize_log_text("auth=\"Bearer ccc333\" next"),
+        "auth=\"Bearer [REDACTED]\" next\n"
+    );
+}
+
+#[test]
+fn sanitize_redacts_json_secret_values_case_insensitively() {
+    assert_eq!(
+        sanitize_log_text(r#"{"pin": "1234", "Password": "hunter2", "sessionToken": "abc"}"#),
+        "{\"pin\": \"[REDACTED]\", \"Password\": \"[REDACTED]\", \"sessionToken\": \"[REDACTED]\"}\n"
+    );
+}
+
+#[test]
+fn sanitize_malformed_json_does_not_shield_a_later_secret() {
+    // The first "pin" has no string value; the well-formed second one
+    // must still be redacted.
+    assert_eq!(
+        sanitize_log_text(r#"{"pin": 1234, "pin": "9876"}"#),
+        "{\"pin\": 1234, \"pin\": \"[REDACTED]\"}\n"
+    );
+    assert_eq!(
+        sanitize_log_text(r#"{"password": "unterminated"#),
+        "{\"password\": \"unterminated\n"
+    );
+}
+
+#[test]
+fn sanitize_offsets_survive_length_changing_lowercase() {
+    // 'İ' lowercases to two chars / three bytes; an offset measured on a
+    // lowercased copy would shift the redaction window off the secret.
+    assert_eq!(
+        sanitize_log_text("İ Bearer secret123 ok"),
+        "İ Bearer [REDACTED] ok\n"
+    );
+}
+
+#[test]
+fn sanitize_preserves_plain_and_multiline_text() {
+    assert_eq!(sanitize_log_text(""), "");
+    assert_eq!(sanitize_log_text("plain line"), "plain line\n");
+    assert_eq!(
+        sanitize_log_text("one\nBearer tok123\nthree"),
+        "one\nBearer [REDACTED]\nthree\n"
+    );
+}

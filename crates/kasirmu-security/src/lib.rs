@@ -66,6 +66,7 @@ already 6 low before this change.
 
 #![deny(unsafe_code)]
 
+pub mod android;
 pub mod error;
 pub mod install_key;
 // Deliberately NOT platform-gated: the macOS backend that consumes this is
@@ -74,9 +75,18 @@ pub mod install_key;
 pub mod keychain_status;
 #[cfg(target_os = "linux")]
 pub mod linux;
-#[cfg(target_os = "macos")]
+pub mod machine_id;
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 pub mod macos;
 pub mod mask;
+// Deliberately NOT platform-gated: the Linux backend that consumes this is
+// compiled only on Linux, so orchestration living beside it would be
+// untested on every other host and unmeasured where the service is absent.
+// See the module docs.
+// Only the Linux adapter consumes it in production; on other hosts the
+// module is exercised by its tests alone, hence the scoped allow.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(crate) mod secret_service;
 #[cfg(test)]
 pub mod test_helpers;
 pub mod tls;
@@ -96,7 +106,7 @@ pub use error::SecurityError;
 /// Returned by [`Keyring::rotate_key`] so callers can display the
 /// new key's creation date, update their local cache, or log the
 /// rotation event.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 pub struct RotationInfo {
     /// The name of the key that was rotated (e.g. `"oz-pos/encryption-key"`).
     pub key_name: String,
@@ -235,7 +245,8 @@ pub trait Keyring {
 ///
 /// - Windows → `WindowsCredentialManager`
 /// - Linux → `LibSecretKeyring`
-/// - macOS → `MacOsKeychain`
+/// - macOS/iOS → `MacOsKeychain` (generic-password Keychain API)
+/// - Android → `AndroidKeyring` (Keystore-wrapped, app-private blobs)
 /// - Other → `InMemoryKeyring` (dev fallback)
 pub fn default_keyring() -> Result<Box<dyn Keyring>, SecurityError> {
     #[cfg(target_os = "windows")]
@@ -246,11 +257,21 @@ pub fn default_keyring() -> Result<Box<dyn Keyring>, SecurityError> {
     {
         Ok(Box::new(linux::LibSecretKeyring::new()?))
     }
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
     {
         Ok(Box::new(macos::MacOsKeychain::new()?))
     }
-    #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
+    #[cfg(target_os = "android")]
+    {
+        Ok(Box::new(android::AndroidKeyring::new()?))
+    }
+    #[cfg(not(any(
+        target_os = "windows",
+        target_os = "linux",
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "android"
+    )))]
     {
         Ok(Box::<InMemoryKeyring>::default())
     }

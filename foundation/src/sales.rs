@@ -17,7 +17,7 @@ pub fn default_version() -> i64 {
 }
 
 /// A single line item within a sale.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 pub struct SaleLine {
     /// Internal row id (UUID v4).
     pub id: String,
@@ -74,7 +74,7 @@ pub struct SaleLine {
 }
 
 /// A point-of-sale transaction with line items and a state machine.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 pub struct Sale {
     /// Internal row id (UUID v4).
     pub id: String,
@@ -356,7 +356,7 @@ impl Sale {
 }
 
 /// A refund against a completed sale.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
 pub struct Refund {
     /// Internal row id (UUID v4).
     pub id: String,
@@ -377,7 +377,7 @@ pub struct Refund {
 }
 
 /// A single line item within a refund.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
 pub struct RefundLine {
     /// Internal row id (UUID v4).
     pub id: String,
@@ -409,7 +409,7 @@ impl RefundLine {
         let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
         Self {
             id: uuid::Uuid::now_v7().to_string(),
-            refund_id: String::new(),
+            refund_id: String::default(),
             sale_line_id: sale_line_id.into(),
             sku: sku.into(),
             qty,

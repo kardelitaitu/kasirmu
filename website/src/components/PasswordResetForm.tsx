@@ -4,8 +4,8 @@ import { isStrongPassword, passwordsMatch } from '../lib/passwordPolicy';
 import PasswordField from './PasswordField';
 import PasswordStrength from './PasswordStrength';
 import OtpInput from './OtpInput';
-import { EMAIL_STORAGE_KEY, SESSION_STORAGE_KEY } from '../lib/session';
-import { authFetch, isServiceFaultStatus, localizedNetworkError, localizedServerError } from '../lib/auth-flow';
+import { bffFetch } from '../lib/session';
+import { isServiceFaultStatus, localizedNetworkError, localizedServerError } from '../lib/auth-flow';
 
 /**
  * Forgot-password flow (request-password-reset → reset-password), extracted
@@ -20,13 +20,11 @@ import { authFetch, isServiceFaultStatus, localizedNetworkError, localizedServer
 interface Props {
   locale: string;
   labels: Labels;
-  /** Licence API base URL, resolved by AuthForm's runtime-config read. */
-  api: string | undefined;
   /** Prefill: the sign-in email, or the last reset email when reopening. */
   initialEmail: string;
   onBack: () => void;
   /** Called after the reset issues a session; AuthForm redirects. */
-  onAuthenticated: () => void;
+  onAuthenticated: () => Promise<void> | void;
   /** Keeps AuthForm's remembered reset email current for a reopen. */
   onEmailChange: (email: string) => void;
 }
@@ -39,7 +37,6 @@ const INPUT_CLASS =
 export default function PasswordResetForm({
   locale,
   labels,
-  api,
   initialEmail,
   onBack,
   onAuthenticated,
@@ -75,7 +72,7 @@ export default function PasswordResetForm({
     setCooldownUntil('');
     setLoading(true);
     try {
-      const res = await authFetch(`${api}/api/v1/web/request-password-reset`, {
+      const res = await bffFetch('/__oz/auth/request-password-reset', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email }),
@@ -108,7 +105,7 @@ export default function PasswordResetForm({
     setError(''); setServiceFault(false);
     setLoading(true);
     try {
-      const res = await authFetch(`${api}/api/v1/web/reset-password`, {
+      const res = await bffFetch('/__oz/auth/reset-password', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email, code, password, password_confirm: confirm }),
@@ -120,15 +117,8 @@ export default function PasswordResetForm({
         if (!isServiceFaultStatus(res.status)) refocusAfterFailure.current = true;
         return;
       }
-      const data: unknown = await res.json();
-      const token =
-        data !== null && typeof data === 'object'
-          ? (data as { token?: unknown }).token
-          : undefined;
-      if (typeof token !== 'string' || !token) throw new Error('no token');
-      sessionStorage.setItem(SESSION_STORAGE_KEY, token);
-      sessionStorage.setItem(EMAIL_STORAGE_KEY, email);
-      onAuthenticated();
+      // Mint success means the Worker set the httpOnly cookie.
+      await onAuthenticated();
     } catch {
       setServiceFault(true);
       setError(localizedNetworkError(labels));

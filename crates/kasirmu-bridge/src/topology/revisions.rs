@@ -186,7 +186,7 @@ pub fn normalize_topology_revision_limit(raw: Option<u32>) -> u32 {
 /// The envelope is deliberately absent: 200 rows of ~5 KB diagram is a
 /// megabyte-scale payload for a panel that renders one line per revision.
 /// `restorable` tells the browser whether asking for the graph can succeed.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 // camelCase, matching the 93 other tauri DTOs in commands/ — and matching
 // `TopologyRevisionGraphResult`, which the browser consumes alongside this
 // one. Two shapes in one feature is how drift starts.
@@ -563,7 +563,7 @@ pub fn load_topology_revision_row(
 pub const TOPOLOGY_REVISION_RESTORABLE_KEEP: usize = 20;
 
 /// Outcome of a pin/unpin request (ADR #46 §4).
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct TopologyRevisionPinResult {
     /// `"updated"` | `"not-found"`.
@@ -869,8 +869,8 @@ pub fn insert_topology_revision_scoped(
             ctx.workspace_archives as i64,
             graph.node_count as i64,
             graph.wire_count as i64,
-            // The CONTRACT axis, not the envelope axis — model.rs:273-285 is
-            // explicit that the two must never be conflated, and ADR #46 §7's
+            // The CONTRACT axis, not the envelope axis — foundation/src/topology_model.rs:273-285
+            // is explicit that the two must never be conflated, and ADR #46 §7's
             // "can this still be restored?" question is answered by this one.
             kasirmu_core::topology::TOPOLOGY_CONTRACT_SCHEMA_VERSION as i64,
             published_at,

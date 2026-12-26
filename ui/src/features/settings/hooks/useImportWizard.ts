@@ -85,6 +85,10 @@ export function useImportWizard({ sessionToken, triggerFlash }: UseImportWizardP
           version: preview.app_version,
           types: preview.types,
           created: preview.created_at,
+          // M10b: `false` for a v1 package, whose header nobody signed. The
+          // bridge DTO documents a MISSING key as the safe reading of
+          // "unverified", so only a literal `true` clears the warning.
+          headerAuthenticated: preview.header_authenticated === true,
         },
         // What the package CARRIES. The preview cannot say how many of these rows
         // the store already has, so the screen no longer claims an added/updated

@@ -70,6 +70,7 @@ Previously (under ADR-22 and ADR-46), topology was authored exclusively on a sin
 
 ### D5 — Step-Up Authentication & Blast-Radius Preview
 * **Decision:** Publishing a topology revision from the web dashboard requires **PIN step-up authentication** by an authorized tenant manager or administrator.
+* **Deviation (recorded 2026-12-26, TOP-PIN-01):** not yet enforced — the publish route checks the step-up PIN for non-blankness only and verifies it against no credential. Owner ruling 2026-12-22: keep D5, carry the real `users.id` on the dashboard session and verify against `users.pin_hash`; implementation is post-freeze. Until then D5 is a stated requirement, not a control.
 * **Requirements:**
   1. **Blast-Radius Preview:** Before confirmation, the UI displays the diff: added/removed terminals, re-routed printers, and affected active terminals.
   2. **Audit Logging:** Every published revision records an immutable audit trail entry (`audit_log` table) capturing `actor_id`, `tenant_id`, `branch_id`, `from_revision`, `to_revision`, and `client_ip`.

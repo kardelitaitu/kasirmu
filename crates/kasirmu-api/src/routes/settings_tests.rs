@@ -10,12 +10,16 @@ use std::sync::Arc;
 use tokio::sync::Mutex;
 use tower::ServiceExt;
 
+/// Env var names as consts: DeepSource RS-W1015 flags string literals
+/// passed directly to `env` functions.
+const OZ_TEST_PG_URL_ENV: &str = "OZ_TEST_PG_URL";
+
 fn state_with(admin_key: Option<&str>) -> AppState {
     AppState {
         db: Arc::new(Mutex::new(kasirmu_core::migrations::fresh_db())),
         pg: None,
         admin_key: admin_key.map(|s| s.to_owned()),
-        api_secret: String::new(),
+        api_secret: String::default(),
         allow_terminal_credentials: true,
         multi_tenant: false,
         db_path: ":memory:".into(),
@@ -275,7 +279,7 @@ async fn scoped_key_falls_back_to_bare() {
         db: Arc::new(Mutex::new(conn)),
         pg: None,
         admin_key: None,
-        api_secret: String::new(),
+        api_secret: String::default(),
         allow_terminal_credentials: true,
         multi_tenant: false,
         db_path: ":memory:".into(),
@@ -628,35 +632,26 @@ async fn put_rejects_invalid_tenant() {
 
 // ── Postgres integration ──────────────────────────────────────
 
-/// Build a deadpool pool from `OZ_TEST_PG_URL` (falling back to the
-/// local dev container) and apply the schema. `None` when unreachable.
-async fn test_pool() -> Option<deadpool_postgres::Pool> {
-    use deadpool_postgres::Manager;
-    use std::str::FromStr;
-    let url = std::env::var("OZ_TEST_PG_URL")
+/// Build a pool on a THROWAWAY database (full PG_INIT schema applied
+/// there) via the pg suite's harness. `None` when no throwaway database
+/// could be created; the caller names that stage, not a guessed cause.
+///
+/// This used to apply PG_INIT to the SHARED base DB. That fails whenever
+/// another suite has left a drifted schema there — measured 2026-12-26:
+/// platform-sync's BOOLEAN tax_rates fixture in the base DB made PG_INIT
+/// die on `boolean = integer` at the partial-index DDL, so every settings
+/// PG case either panicked as "unreachable" or silently passed. A fresh
+/// database per test is the established idiom (pg_tests, cloud-server
+/// materialize) and removes the shared-schema dependency entirely.
+/// `prefix` must be unique per test: the harness sweeps stale databases
+/// by prefix, so a shared prefix would let parallel cases drop each
+/// other's database.
+async fn test_pool(
+    prefix: &str,
+) -> Option<(deadpool_postgres::Pool, String, deadpool_postgres::Pool)> {
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
-    let config = tokio_postgres::Config::from_str(&url).expect("valid postgres URL");
-    let manager = Manager::new(config, tokio_postgres::NoTls);
-    let pool = deadpool_postgres::Pool::builder(manager)
-        .max_size(5)
-        .build()
-        .expect("pool build");
-    match pool.get().await {
-        Ok(client) => {
-            if let Err(e) = client
-                .batch_execute(kasirmu_core::migrations::PG_INIT)
-                .await
-            {
-                eprintln!("PG settings integration: schema apply failed: {e:?}");
-                return None;
-            }
-            Some(pool)
-        }
-        Err(e) => {
-            eprintln!("PG settings integration: pool get failed: {e}");
-            None
-        }
-    }
+    crate::pg::tests::throwaway_test_pool(&url, prefix).await
 }
 
 /// PG round-trip: PUT writes `{base}:{tenant}` keys that the cloud
@@ -665,8 +660,8 @@ async fn test_pool() -> Option<deadpool_postgres::Pool> {
 #[cfg_attr(not(feature = "pg-tests"), ignore)]
 #[tokio::test]
 async fn pg_integration_settings_provision_per_tenant() {
-    let Some(pool) = test_pool().await else {
-        eprintln!("PG settings integration test skipped: no Postgres");
+    let Some((pool, db_name, admin_pool)) = test_pool("oz_settings_tenant").await else {
+        eprintln!("PG settings integration test skipped: throwaway_test_pool returned None");
         #[cfg(not(feature = "pg-tests"))]
         return;
         #[cfg(feature = "pg-tests")]
@@ -690,7 +685,7 @@ async fn pg_integration_settings_provision_per_tenant() {
         db: Arc::new(Mutex::new(kasirmu_core::migrations::fresh_db())),
         pg: Some(pool),
         admin_key: Some("sekret".into()),
-        api_secret: String::new(),
+        api_secret: String::default(),
         allow_terminal_credentials: true,
         multi_tenant: false,
         db_path: ":memory:".into(),
@@ -764,6 +759,8 @@ async fn pg_integration_settings_provision_per_tenant() {
     let json = body_json(resp).await;
     assert_eq!(json["store_name"], "B Cloud Store");
     assert_eq!(json["smtp_config"]["host"], "smtp.example.com");
+    drop(query_pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    crate::pg::tests::drop_throwaway_db(&admin_pool, &db_name).await;
 }
 
 // ── Shape guard: the scoped key space vs the credential deny list ──────────
@@ -828,7 +825,7 @@ fn scoped_setting_key_cannot_spell_a_deny_listed_credential() {
             let spelled = if is_secret_setting_key(tenant) {
                 format!(" and IS the deny-listed key {tenant}")
             } else {
-                String::new()
+                String::default()
             };
             offenders.push(format!(
                 "fixture {tenant:?} carries the `.` namespace separator{spelled}"
@@ -1029,7 +1026,7 @@ async fn a_failing_second_op_rolls_back_the_first() {
             Op::Leave,
             Op::Leave,
         );
-        drop(tx); // no commit: rusqlite rolls back
+        drop(tx); // skipcq: RS-E1011 -- no commit: rusqlite rolls back
         let store = Store::new(&db);
         let name = store
             .get_setting(&scoped_key(STORE_NAME_SETTINGS_KEY, tenant))
@@ -1125,13 +1122,15 @@ async fn pg_raw(pool: &deadpool_postgres::Pool, key: &str) -> Option<String> {
 #[cfg_attr(not(feature = "pg-tests"), ignore)]
 #[tokio::test]
 async fn pg_a_failing_second_op_rolls_back_the_first() {
-    let Some(pool) = test_pool().await else {
-        #[cfg(not(feature = "pg-tests"))]
+    let Some((pool, db_name, admin_pool)) = test_pool("oz_settings_o27_fail").await else {
         eprintln!(
-            "skipping pg_a_failing_second_op_rolls_back_the_first: PG unreachable \
-             (set OZ_TEST_PG_URL, or start one on localhost:15432 and use pg-tests)"
+            "skipping pg_a_failing_second_op_rolls_back_the_first: throwaway_test_pool \
+             returned None (set OZ_TEST_PG_URL, or start one on localhost:15432 and use pg-tests)"
         );
+        #[cfg(not(feature = "pg-tests"))]
         return;
+        #[cfg(feature = "pg-tests")]
+        panic!("PG test enabled but the resource is unreachable - see the skip message above");
     };
     let ns = uuid::Uuid::now_v7().simple().to_string();
     let tenant = format!("pg-o27-{ns}");
@@ -1156,7 +1155,7 @@ async fn pg_a_failing_second_op_rolls_back_the_first() {
         ))
         .await
         .expect("drop leftover trigger objects");
-    drop(setup);
+    drop(setup); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     // Seed the first op with a known previous value, so the rollback has
     // something to restore and "it never wrote" is distinguishable from
@@ -1165,7 +1164,7 @@ async fn pg_a_failing_second_op_rolls_back_the_first() {
         db: Arc::new(Mutex::new(kasirmu_core::migrations::fresh_db())),
         pg: Some(pool.clone()),
         admin_key: Some("sekret".into()),
-        api_secret: String::new(),
+        api_secret: String::default(),
         allow_terminal_credentials: true,
         multi_tenant: false,
         db_path: ":memory:".into(),
@@ -1250,7 +1249,7 @@ async fn pg_a_failing_second_op_rolls_back_the_first() {
             Op::Leave,
         )
         .await;
-        drop(tx); // no commit: Postgres rolls back
+        drop(tx); // skipcq: RS-E1011 -- no commit: Postgres rolls back
     }
     assert_eq!(
         pg_raw(&pool, &store_key).await.as_deref(),
@@ -1286,7 +1285,10 @@ async fn pg_a_failing_second_op_rolls_back_the_first() {
         None,
         "{schedule_key} must not exist"
     );
-    drop(teardown);
+    drop(teardown); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    drop(state); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    crate::pg::tests::drop_throwaway_db(&admin_pool, &db_name).await;
 }
 
 /// The Postgres twin of `a_saving_call_writes_all_three_keys`: a clean save
@@ -1295,13 +1297,15 @@ async fn pg_a_failing_second_op_rolls_back_the_first() {
 #[cfg_attr(not(feature = "pg-tests"), ignore)]
 #[tokio::test]
 async fn pg_a_saving_call_writes_all_three_keys() {
-    let Some(pool) = test_pool().await else {
-        #[cfg(not(feature = "pg-tests"))]
+    let Some((pool, db_name, admin_pool)) = test_pool("oz_settings_o27_save").await else {
         eprintln!(
-            "skipping pg_a_saving_call_writes_all_three_keys: PG unreachable \
-             (set OZ_TEST_PG_URL, or start one on localhost:15432 and use pg-tests)"
+            "skipping pg_a_saving_call_writes_all_three_keys: throwaway_test_pool \
+             returned None (set OZ_TEST_PG_URL, or start one on localhost:15432 and use pg-tests)"
         );
+        #[cfg(not(feature = "pg-tests"))]
         return;
+        #[cfg(feature = "pg-tests")]
+        panic!("PG test enabled but the resource is unreachable - see the skip message above");
     };
     let ns = uuid::Uuid::now_v7().simple().to_string();
     let tenant = format!("pg-o27-{ns}");
@@ -1310,7 +1314,7 @@ async fn pg_a_saving_call_writes_all_three_keys() {
         db: Arc::new(Mutex::new(kasirmu_core::migrations::fresh_db())),
         pg: Some(pool.clone()),
         admin_key: Some("sekret".into()),
-        api_secret: String::new(),
+        api_secret: String::default(),
         allow_terminal_credentials: true,
         multi_tenant: false,
         db_path: ":memory:".into(),
@@ -1345,7 +1349,10 @@ async fn pg_a_saving_call_writes_all_three_keys() {
         .batch_execute("DELETE FROM settings WHERE key LIKE 'pg-o27-%'")
         .await
         .ok();
-    drop(cleanup);
+    drop(cleanup); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    drop(state); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    crate::pg::tests::drop_throwaway_db(&admin_pool, &db_name).await;
 }
 
 // ── O-M27: ONE statement resolves all four values, precedence intact ────────
@@ -1639,7 +1646,7 @@ async fn batched_read_resolves_each_base_independently() {
     let (store_name, smtp_raw, schedule_raw, last_sent) = {
         let db = state.db.lock().await;
         let rows = get_settings_batch_sqlite(&db, &keys).unwrap();
-        drop(db);
+        drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
         resolve_settings_from_map(&rows, PRECEDENCE_TENANT)
     };
 
@@ -1684,4 +1691,135 @@ fn resolution_is_independent_of_row_order() {
             "scoped wins regardless of fetch order (scoped inserted first:              {scoped_inserted_first})"
         );
     }
+}
+
+// ── Failure arms: storage gone, malformed rows ─────────────────
+
+/// The settings table is gone (broken migration, wrong database):
+/// reads and writes are 500s naming the failed phase — never a 200
+/// empty view that would tell the admin the tenant has no config, and
+/// never a 400 blaming the request.
+#[tokio::test]
+async fn settings_db_failure_is_500_with_phase_named() {
+    let state = state_with(Some("sekret"));
+    {
+        let db = state.db.lock().await;
+        db.execute_batch("DROP TABLE settings").unwrap();
+    }
+    let app = router(state);
+
+    let resp = app
+        .clone()
+        .oneshot(get_settings(Some("tenant-a"), Some("sekret")))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(body_json(resp).await["error"], "settings_read_failed");
+
+    let resp = app
+        .clone()
+        .oneshot(put_settings(
+            r#"{"tenant":"tenant-a","store_name":"Store"}"#,
+            Some("sekret"),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(body_json(resp).await["error"], "settings_write_failed");
+
+    // The SMTP lane reads the stored blob first (keep-on-blank merge);
+    // that read failing is also a write-phase 500, before any write.
+    let body = format!(r#"{{"tenant":"tenant-a","smtp_config":{}}}"#, smtp_json());
+    let resp = app
+        .oneshot(put_settings(&body, Some("sekret")))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(body_json(resp).await["error"], "settings_write_failed");
+}
+
+/// Malformed stored rows degrade per-field to null: a corrupt
+/// smtp_config or report_schedule must not fail the whole read or hide
+/// the fields that did parse (the report loop tolerates per-tenant
+/// parse failures the same way).
+#[tokio::test]
+async fn malformed_stored_rows_degrade_to_null_per_field() {
+    let state = state_with(Some("sekret"));
+    {
+        let db = state.db.lock().await;
+        db.execute_batch(
+            "INSERT INTO settings (key, value) VALUES
+                ('store.name:tenant-a', 'Good Store'),
+                ('smtp_config:tenant-a', 'not json at all'),
+                ('report_schedule:tenant-a', '{\"enabled\":\"yes\"}'),
+                ('report_last_sent_at:tenant-a', '2026-01-01T08:00:00Z')",
+        )
+        .unwrap();
+    }
+    let resp = router(state)
+        .oneshot(get_settings(Some("tenant-a"), Some("sekret")))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let json = body_json(resp).await;
+    assert_eq!(json["store_name"], "Good Store");
+    assert!(
+        json["smtp_config"].is_null(),
+        "malformed smtp -> null: {json}"
+    );
+    assert!(
+        json["report_schedule"].is_null(),
+        "malformed schedule -> null: {json}"
+    );
+}
+
+/// A stored SMTP password that is well-formed ciphertext shape but
+/// fails authentication (tampered / wrong key) must fail closed to a
+/// null config — never echo the ciphertext as if it were the secret.
+#[tokio::test]
+async fn tampered_smtp_ciphertext_fails_closed_to_null() {
+    let state = state_with(Some("sekret"));
+    // Provision a real config first so the stored password is genuine
+    // at-rest ciphertext, then flip characters in it.
+    let app = router(state.clone());
+    let body = format!(r#"{{"tenant":"tenant-a","smtp_config":{}}}"#, smtp_json());
+    let resp = app
+        .clone()
+        .oneshot(put_settings(&body, Some("sekret")))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    {
+        let db = state.db.lock().await;
+        let raw: String = db
+            .query_row(
+                "SELECT value FROM settings WHERE key = 'smtp_config:tenant-a'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let mut value: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        let pwd = value["password"].as_str().unwrap().to_owned();
+        assert_ne!(pwd, "secret", "stored password must be ciphertext");
+        let mut chars: Vec<char> = pwd.chars().collect();
+        // Flip a character well inside the payload, keeping the shape.
+        let mid = chars.len() / 2;
+        chars[mid] = if chars[mid] == 'A' { 'B' } else { 'A' };
+        value["password"] = serde_json::Value::String(chars.into_iter().collect());
+        db.execute(
+            "UPDATE settings SET value = ?1 WHERE key = 'smtp_config:tenant-a'",
+            rusqlite::params![value.to_string()],
+        )
+        .unwrap();
+    }
+    let resp = app
+        .oneshot(get_settings(Some("tenant-a"), Some("sekret")))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let json = body_json(resp).await;
+    assert!(
+        json["smtp_config"].is_null(),
+        "tampered ciphertext must not surface: {json}"
+    );
 }

@@ -100,3 +100,5 @@ Scanning only works when every product carries a code — see [barcode labels fo
 Stock split across sites needs its own discipline — see [running a multi-branch shop](/en/guides/multi-branch-pos-operations/) for per-location stock and recorded transfers.
 
 > last audited 08-12-26 by docs-auditor
+
+Ordering from suppliers? See our [purchase orders guide](/en/guides/purchase-orders-supplier-restocking/).

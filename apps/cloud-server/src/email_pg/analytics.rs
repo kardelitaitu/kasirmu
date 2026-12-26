@@ -30,7 +30,7 @@ pub async fn generate_filtered_report_email_pg(
 ) -> Result<kasirmu_core::export::email_report::ReportEmail, String> {
     let lookback_start = Utc::now()
         .checked_sub_signed(chrono::Duration::days(schedule.lookback_days as i64))
-        .unwrap_or(Utc::now())
+        .unwrap_or_else(Utc::now)
         .format("%Y-%m-%d")
         .to_string();
     let end = Utc::now().format("%Y-%m-%d").to_string();
@@ -145,19 +145,45 @@ fn revenue_profit_fields(
     // net of the returned goods' cost, so profit must be measured against
     // revenue net of the refunds. Using the gross total would add the refund
     // back exactly once and overstate profit on any day containing a refund.
-    let net_revenue_minor = total_minor - refund_minor;
-    let gross_profit_minor = net_revenue_minor - cogs_minor;
-    let gross_margin_percent = if net_revenue_minor > 0 {
-        gross_profit_minor as f64 / net_revenue_minor as f64 * 100.0
-    } else {
-        0.0
-    };
+    // Saturating: aggregates arrive as PG bigint sums, so a corrupt or
+    // extreme row must saturate rather than panic (debug) or wrap
+    // (release) into a plausible-looking profit.
+    let net_revenue_minor = total_minor.saturating_sub(refund_minor);
+    let gross_profit_minor = net_revenue_minor.saturating_sub(cogs_minor);
+    let gross_margin_percent = margin_percent(gross_profit_minor, net_revenue_minor);
     (
         total_minor,
         cogs_minor,
         gross_profit_minor,
         gross_margin_percent,
     )
+}
+
+/// Gross margin as a percentage of `base_minor`; a non-positive base
+/// (refund-only or empty bucket) reports 0 rather than dividing by it.
+fn margin_percent(profit_minor: i64, base_minor: i64) -> f64 {
+    if base_minor > 0 {
+        profit_minor as f64 / base_minor as f64 * 100.0
+    } else {
+        0.0
+    }
+}
+
+/// Normalise category percentages within each currency bucket, so minor
+/// units are never summed across currencies. A bucket whose total is
+/// non-positive leaves every percentage at 0.
+fn normalise_category_percentages(out: &mut [CategoryBreakdownRow]) {
+    let mut currency_totals: std::collections::HashMap<String, f64> =
+        std::collections::HashMap::new();
+    for row in out.iter() {
+        *currency_totals.entry(row.currency.clone()).or_insert(0.0) += row.total_minor as f64;
+    }
+    for row in out.iter_mut() {
+        let grand_total = currency_totals.get(&row.currency).copied().unwrap_or(0.0);
+        if grand_total > 0.0 {
+            row.percentage = (row.total_minor as f64 / grand_total) * 100.0;
+        }
+    }
 }
 
 /// Daily revenue for a date range (Postgres mirror of
@@ -522,11 +548,7 @@ async fn top_products_pg(
             total_minor,
             cogs_minor,
             gross_profit_minor,
-            gross_margin_percent: if total_minor > 0 {
-                (gross_profit_minor as f64 / total_minor as f64) * 100.0
-            } else {
-                0.0
-            },
+            gross_margin_percent: margin_percent(gross_profit_minor, total_minor),
             currency: row.get(7),
         });
     }
@@ -631,19 +653,7 @@ async fn category_breakdown_pg(
         });
     }
 
-    // Percentage is normalised within each currency bucket.
-    // Group by currency and compute grand total per currency.
-    let mut currency_totals: std::collections::HashMap<String, f64> =
-        std::collections::HashMap::new();
-    for row in &out {
-        *currency_totals.entry(row.currency.clone()).or_insert(0.0) += row.total_minor as f64;
-    }
-    for row in &mut out {
-        let grand_total = currency_totals.get(&row.currency).copied().unwrap_or(0.0);
-        if grand_total > 0.0 {
-            row.percentage = (row.total_minor as f64 / grand_total) * 100.0;
-        }
-    }
+    normalise_category_percentages(&mut out);
 
     Ok(out)
 }
@@ -768,3 +778,7 @@ async fn active_stock_alerts_pg(
     }
     Ok(out)
 }
+
+#[cfg(test)]
+#[path = "analytics_tests.rs"]
+mod tests;

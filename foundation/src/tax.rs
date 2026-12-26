@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 /// result like `333.5` must be reduced to a whole minor unit. The legacy
 /// behavior silently truncated toward zero (understating tax); [`HalfUp`](Self::HalfUp)
 /// is the recommended, jurisdiction-defensible default.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "snake_case")]
 pub enum RoundingMode {
     /// Truncate toward zero — legacy behavior, kept for backward
@@ -104,8 +104,8 @@ impl TaxRate {
             rate_bps,
             is_default: false,
             is_inclusive: false,
-            created_at: String::new(),
-            updated_at: String::new(),
+            created_at: String::default(),
+            updated_at: String::default(),
         }
     }
 

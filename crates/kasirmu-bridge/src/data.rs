@@ -27,11 +27,13 @@ use kasirmu_core::db::{Store, validate_candidate};
 // `data_tests.rs` names `BACKUP_GENERATIONS` through `use super::*`; the
 // production reader of it moved to `data/restore.rs`, so an unconditional
 // import here would be unused in the lib build.
+use kasirmu_core::Settings;
 #[cfg(test)]
 use kasirmu_core::db::BACKUP_GENERATIONS;
-use kasirmu_core::kasirpkg::{KasirpkgPayload, export_kasirpkg, import_kasirpkg};
+use kasirmu_core::kasirpkg::{KasirpkgHeader, KasirpkgPayload, export_kasirpkg, import_kasirpkg};
 use kasirmu_core::permissions;
 use kasirmu_core::settings::{IngestPolicy, IngestPolicyKind};
+use kasirmu_core::subscription::{SubscriptionLifecycleState, TenantSubscription};
 
 use crate::ctx::BridgeCtx;
 use crate::error::BridgeError;
@@ -57,38 +59,16 @@ pub use helpers::{exportable_settings_rows, gate_import_product_batch, gate_impo
 // so the command bodies below import them rather than re-exporting.
 use helpers::{
     EXPORT_ARMS, created_at_in_window, default_backup_path, export_date_window, human_size,
-    resolve_export_types, validate_contained_path,
+    protected_db_paths, resolve_export_types, validate_contained_path, validate_new_output_path,
+    validate_overwrite_output_path, write_new_file,
 };
 
 // ── Commands ──────────────────────────────────────────────────────
 
-/// Get backup status — UNGATED entry point.
+/// The body of the scoped backup-status read., without the warning.
 ///
-/// The shell passes the live database path; the backup target is derived here.
-///
-/// This command takes no session token, so there is no identity to check and
-/// permissions::DATA_EXPORT is not enforced here at all. That is a live path, not
-/// a theoretical one: see the reachability note in
-/// the data-management screen. One structured event is
-/// emitted per ungated call, so a bypass that cannot be closed quietly is at least
-/// visible to whoever reads a log. The event carries the operation name and nothing
-/// else: no value, no backup path, no token.
-pub async fn get_backup_status(db_path: &Path) -> Result<BackupStatus, BridgeError> {
-    tracing::warn!(
-        event = "backup_ungated_no_session",
-        operation = "get_backup_status",
-        skipped_permission = permissions::DATA_EXPORT,
-        "served backup status with no session identity presented: this command takes no token, so the permission was not checked"
-    );
-    backup_status_direct(db_path).await
-}
-
-/// The body of get_backup_status, without the warning.
-///
-/// Private on purpose, and this is what makes the event count trustworthy:
-/// get_backup_status_scoped calls THIS helper, so a call that did present a
-/// session and did enforce the permission never emits backup_ungated_no_session.
-/// Nothing outside this file can reach the un-warned path.
+/// Private on purpose: only the DATA_EXPORT-gated scoped twin reaches it
+/// (BR-S1 removed the ungated entry point).
 async fn backup_status_direct(db_path: &Path) -> Result<BackupStatus, BridgeError> {
     let backup_path = default_backup_path(db_path);
     let (last_backup, last_backup_size) = match std::fs::metadata(&backup_path) {
@@ -108,28 +88,7 @@ async fn backup_status_direct(db_path: &Path) -> Result<BackupStatus, BridgeErro
     })
 }
 
-/// Create backup — UNGATED entry point.
-///
-/// Writes a full copy of the database to disk and, unlike
-/// create_backup_scoped, checks no permission whatsoever: no token is presented,
-/// so there is no identity to authorize. Reachable today from the Data screen
-/// with no workspace session; see the note in
-/// the data-management screen. One event per ungated call,
-/// carrying the operation name only and never the backup path.
-pub async fn create_backup(
-    ctx: &BridgeCtx<'_>,
-    db_path: &Path,
-) -> Result<BackupResult, BridgeError> {
-    tracing::warn!(
-        event = "backup_ungated_no_session",
-        operation = "create_backup",
-        skipped_permission = permissions::DATA_EXPORT,
-        "ran a full database backup with no session identity presented: this command takes no token, so the permission was not checked"
-    );
-    create_backup_direct(ctx, db_path).await
-}
-
-/// The body of create_backup, without the warning. Private for the same reason as
+/// The body of the scoped backup create., without the warning. Private for the same reason as
 /// backup_status_direct: only the gated twin can reach it without emitting the
 /// event.
 async fn create_backup_direct(
@@ -181,8 +140,7 @@ async fn create_backup_direct(
 ///
 /// # Why it does not reuse `restore_prepare`
 ///
-/// That function requires a session and `SETTINGS_EDIT`, and the pre-update path runs
-/// before login -- the same reason `create_backup` is its own ungated entry point. The
+/// That function requires a session and `SETTINGS_EDIT`. The
 /// difference in authority is deliberate and narrow: `restore_prepare` lets an operator
 /// choose ANY candidate, so it demands a typed store-name confirmation; this may only
 /// queue the backup the update just wrote, so there is no choice to confirm. It is not
@@ -238,6 +196,7 @@ pub async fn queue_pre_update_restore_candidate(
         verdict: verdict_name(report.verdict).to_string(),
         candidate_schema: report.candidate_schema.clone(),
         confirmed_store_name: store_name,
+        candidate_sha256: kasirmu_core::db::candidate_sha256(candidate)?,
     };
     let request_path = restore_request_path(db_path);
     let bytes = serde_json::to_vec_pretty(&request)
@@ -279,7 +238,9 @@ pub async fn export_data(
     export_data_direct(ctx, args).await
 }
 
-/// A read-only, local-only export twin that takes NO session (ADR #58 §4a Q-A option 3).
+/// A read-only, local-only export twin that takes NO session (ADR #58 §4a Q-A option 3),
+/// gated on persisted revoked state (BR-S1): without a revoked tenant/device
+/// verdict stored locally it refuses, so it is not a general unauthenticated door.
 ///
 /// **Why this exists, and why it cannot be a later follow-up.** ADR #58 §2.5 refuses new
 /// sessions on a revoked tenant and invalidates live ones. Every export command resolves a
@@ -308,13 +269,49 @@ pub async fn export_data_without_session(
     ctx: &BridgeCtx<'_>,
     args: ExportDataArgs,
 ) -> Result<ExportDataResult, BridgeError> {
+    // BR-S1: the twin exists ONLY for the revoked state ADR #58 creates.
+    // Before this gate the justification was UI-only: any renderer code on
+    // a healthy install could export the full store with no session. The
+    // proof is the same persisted state the auth path refuses sessions on
+    // (auth.rs): the cached device verdict (section 2.4a.2) or a tenant
+    // subscription whose lifecycle is Revoked (section 2.5). No proof, no
+    // export; the session-gated `export_data` remains the healthy path.
+    let proof = revoked_state_proof(ctx).await?;
+    let Some(proof) = proof else {
+        return Err(BridgeError::Invalid(
+            "session-free export is only available on a revoked tenant or device;              sign in and use the session-gated export"
+                .into(),
+        ));
+    };
     tracing::warn!(
         event = "export_ungated_no_session",
         operation = "export_data_without_session",
         skipped_permission = permissions::SETTINGS_EDIT,
-        "ran a data export with no session identity presented: this command takes no token, so the permission was not checked"
+        revoked_proof = proof,
+        "ran a data export with no session identity presented on a revoked install: this command takes no token, so the permission was not checked"
     );
     export_data_direct(ctx, args).await
+}
+
+/// The persisted revoked-state proof for the session-free export twin:
+/// `Some("device")` / `Some("tenant")` when the corresponding ADR #58
+/// verdict is stored locally, `None` on a healthy install. A subscription
+/// row that fails to load proves nothing and reads as not revoked, so the
+/// twin fails closed exactly where sessions would fail open into grace.
+async fn revoked_state_proof(ctx: &BridgeCtx<'_>) -> Result<Option<&'static str>, BridgeError> {
+    let conn = ctx.lock_global().await;
+    let device_revoked = Settings::get(&conn, platform_core::settings::keys::DEVICE_REVOKED)?
+        .map(|v| v.eq_ignore_ascii_case("true"))
+        .unwrap_or(false);
+    if device_revoked {
+        return Ok(Some("device"));
+    }
+    if let Ok(Some(sub)) = TenantSubscription::load(&conn, "default")
+        && sub.lifecycle_state() == SubscriptionLifecycleState::Revoked
+    {
+        return Ok(Some("tenant"));
+    }
+    Ok(None)
 }
 
 /// The body of `export_data`, without the gate. Private for the same reason as
@@ -324,11 +321,25 @@ async fn export_data_direct(
     ctx: &BridgeCtx<'_>,
     args: ExportDataArgs,
 ) -> Result<ExportDataResult, BridgeError> {
-    // C-1: Contain output path — reject path traversal.
-    validate_contained_path(&args.output_path)?;
     use kasirmu_core::kasirpkg::KasirpkgPayload;
 
     let conn = ctx.lock_global().await;
+    // BR-S1: the output must be a new file and never a database file.
+    // The live database paths come from SQLite itself (every attached
+    // file), so the protected set cannot drift from what is open.
+    {
+        let mut protected = Vec::new();
+        if let Ok(mut stmt) = conn.prepare("PRAGMA database_list")
+            && let Ok(rows) = stmt.query_map([], |row| row.get::<_, String>(2))
+        {
+            for file in rows.flatten() {
+                if !file.is_empty() {
+                    protected.extend(protected_db_paths(Path::new(&file)));
+                }
+            }
+        }
+        validate_new_output_path(&args.output_path, &protected)?;
+    }
     let store = Store::new(&conn);
 
     // BRIDGE-EXPORT-TYPES-UNKNOWN-01: `types` used to be matched arm-by-arm with a bare
@@ -509,8 +520,7 @@ async fn export_data_direct(
             .map_err(|e| BridgeError::Internal(format!("creating directory: {e}")))?;
     }
 
-    std::fs::write(&args.output_path, &kasirpkg_bytes)
-        .map_err(|e| BridgeError::Internal(format!("writing export file: {e}")))?;
+    write_new_file(&args.output_path, &kasirpkg_bytes)?;
 
     let size_bytes = kasirpkg_bytes.len() as u64;
     Ok(ExportDataResult {
@@ -518,6 +528,44 @@ async fn export_data_direct(
         size_bytes,
         types: data_types_for_result,
     })
+}
+
+/// Read a `.kasirpkg` file, refusing it on its metadata size BEFORE the
+/// bytes are pulled into memory (H4).
+///
+/// `check_package_size` is the parser's own bound, applied here to the
+/// file length: the parser can only refuse a buffer it has already been
+/// given, so this stat is what keeps a crafted multi-gigabyte package
+/// from being read at all. Both import doors (preview and import) go
+/// through this one helper so they cannot drift apart.
+fn read_package_file(path: &str) -> Result<Vec<u8>, BridgeError> {
+    let size = std::fs::metadata(path)
+        .map_err(|e| BridgeError::Internal(format!("reading file metadata: {e}")))?
+        .len();
+    kasirmu_core::kasirpkg::check_package_size(size)?;
+    std::fs::read(path).map_err(|e| BridgeError::Internal(format!("reading file: {e}")))
+}
+
+/// M10b: report a package whose plaintext header is NOT authenticated.
+///
+/// A v1 `.kasirpkg` binds nothing but the payload into its AES-GCM tag, so
+/// the header — store name, app version, creation timestamp, data types — is
+/// merely readable, and anyone holding the file could have rewritten it
+/// before the import opened it. Decryption succeeding afterwards proves the
+/// PAYLOAD is intact; it proves nothing about the header, so this is never
+/// upgraded to "trusted" once the package opens. Both import doors call this
+/// helper so neither can go quiet about it.
+fn warn_if_header_unauthenticated(file_path: &str, header: &KasirpkgHeader) {
+    if header.header_authenticated {
+        return;
+    }
+    tracing::warn!(
+        file_path = %file_path,
+        format_version = header.version,
+        "importing a v1 .kasirpkg whose plaintext header is UNAUTHENTICATED: the store \
+         name, app version, creation time and data-type list may have been altered, and \
+         nothing in the file can tell"
+    );
 }
 
 /// Import preview.
@@ -531,16 +579,20 @@ pub async fn import_preview(
         .await?;
     // C-1: Contain input path — reject path traversal.
     validate_contained_path(&args.file_path)?;
-    let data = std::fs::read(&args.file_path)
-        .map_err(|e| BridgeError::Internal(format!("reading file: {e}")))?;
+    // H4: bounded before the read, not after it — an oversized package is
+    // refused on its metadata and never enters memory.
+    let data = read_package_file(&args.file_path)?;
     let (header, payload) = import_kasirpkg(&data, &args.password)?;
+    // M10b: a v1 header is not authenticated, and the preview is the screen
+    // that shows those fields. Warn here, and carry the verdict to the caller.
+    warn_if_header_unauthenticated(&args.file_path, &header);
 
     // Same gates, same order, same messages as `import_data` — the preview's
     // whole job is to predict that call.
     {
         let conn = ctx.lock_global().await;
         let store = Store::new(&conn);
-        preflight_import_package(&store, &payload)?;
+        preflight_import_package(&store, &session.user_id, &payload)?;
     }
 
     Ok(ImportPreviewResult {
@@ -554,6 +606,7 @@ pub async fn import_preview(
         customer_count: payload.customers.as_ref().map(|c| c.len()),
         user_count: payload.users.as_ref().map(|u| u.len()),
         setting_count: payload.settings.as_ref().map(|s| s.len()),
+        header_authenticated: header.header_authenticated,
     })
 }
 
@@ -605,6 +658,155 @@ fn check_imported_product_money(
     Ok(())
 }
 
+/// The importing account's role authority, snapshotted before the users
+/// arm writes anything (IMPORT-ROLE-ESCALATION-01).
+///
+/// `import_data` gates on `SETTINGS_EDIT`, which the Manager preset holds,
+/// while its users arm rewrote `users.role_id` and the assignment for any
+/// existing id to any live role the package named — so a manager could
+/// hand-edit a package, assign `role-owner` to their own account, and hold
+/// the global wildcard after one import. Changing an existing account's
+/// role is a staff-role decision, and the staff surface already prices it:
+/// `staff:manage_roles` (which Manager lacks) and, for the Owner role,
+/// that same key. The import now applies that authority, plus the bound
+/// the staff surface gets from its role picker: no target role stronger
+/// than the importer's own grants, so an Admin (who holds
+/// `staff:manage_roles` but not `*`) cannot mint an Owner either.
+///
+/// The snapshot is taken once, before any package row lands, so a package
+/// cannot chain rows — first moving the importer, then spending authority
+/// the importer did not hold when the import started. Grants resolve the
+/// way `authorize_with` resolves them: assignment first, `users.role_id`
+/// for a legacy account with no assignment row.
+struct ImportRoleAuthority {
+    /// Whether the importer is an active Owner (assignment-first).
+    is_owner: bool,
+    /// Whether the importer held `staff:manage_roles` at snapshot time,
+    /// through the same registry-aware gate every command uses — a corrupt
+    /// assignment denies here exactly as it denies there.
+    can_manage_roles: bool,
+    /// The importer's effective role grants, verbatim.
+    grants: Vec<String>,
+}
+
+fn import_role_authority(
+    store: &Store<'_>,
+    importer_user_id: &str,
+) -> Result<ImportRoleAuthority, BridgeError> {
+    let can_manage_roles = store
+        .require_permission(importer_user_id, permissions::STAFF_MANAGE_ROLES)
+        .is_ok();
+    let grants = match store.get_user(importer_user_id)? {
+        Some(importer) => {
+            let role_id = store
+                .assignment_for_user(importer_user_id)?
+                .map_or(importer.role_id, |assignment| assignment.role_id);
+            store
+                .get_role(&role_id)?
+                .map_or_else(Vec::new, |role| role.permission_keys())
+        }
+        // The session gate already resolved this account, so a miss here is
+        // a row deleted under the import; fail closed with no grants.
+        None => Vec::new(),
+    };
+    let is_owner = store.is_active_owner(importer_user_id).unwrap_or(false);
+    Ok(ImportRoleAuthority {
+        is_owner,
+        can_manage_roles,
+        grants,
+    })
+}
+
+/// Whether one importer grant set covers one target-role grant.
+///
+/// The global wildcard covers everything and is covered only by itself.
+/// A domain wildcard (`sales:*`) is covered only by the identical domain
+/// wildcard (or `*`, above): holding some `sales:` actions is not holding
+/// the family. An exact grant is covered by whatever
+/// [`kasirmu_core::has_permission`] would authorize, so the subset test
+/// speaks the same wildcard language as the gate it protects.
+fn import_grant_covers(importer_grants: &[String], target_grant: &str) -> bool {
+    if importer_grants.iter().any(|grant| grant == "*") {
+        return true;
+    }
+    if target_grant == "*" || target_grant.ends_with(":*") {
+        return importer_grants.iter().any(|grant| grant == target_grant);
+    }
+    kasirmu_core::has_permission(importer_grants, target_grant)
+}
+
+/// Refuse a package row that would change an EXISTING account's role past
+/// the importer's authority (IMPORT-ROLE-ESCALATION-01).
+///
+/// Rows passing untouched: a new non-owner account (inactive, PIN-less;
+/// a new owner-equivalent account needs an Owner importer), and an existing
+/// account whose displayed role and assignment already name the resolved
+/// role (a routine re-import/restore changes no authority, whoever runs
+/// it). Every other existing-account row is a role change and needs both
+/// `staff:manage_roles` and a target role whose grants are a subset of
+/// the importer's. The whole import refuses — a package that promotes
+/// past its importer is not partially applied.
+fn check_import_role_change(
+    store: &Store<'_>,
+    authority: &ImportRoleAuthority,
+    user_id: &str,
+    resolved_role_id: &str,
+) -> Result<(), BridgeError> {
+    let Some(existing) = store.get_user(user_id)? else {
+        // IMPORT-NEW-OWNER-01: a new account lands inactive and PIN-less,
+        // but an Owner-role row is a planted privilege: whoever later
+        // activates it and sets a PIN mints a full Owner the importer had
+        // no authority to create. Only an Owner importer may create an
+        // owner-equivalent (global-wildcard) account, in any state.
+        if !authority.is_owner {
+            let owner_equivalent = store
+                .get_role(resolved_role_id)?
+                .is_some_and(|role| role.permission_keys().iter().any(|grant| grant == "*"));
+            if owner_equivalent {
+                return Err(BridgeError::PermissionDenied(format!(
+                    "import would create new user {user_id} with the owner-equivalent role {resolved_role_id}; only an Owner may import a new Owner account"
+                )));
+            }
+        }
+        return Ok(());
+    };
+    let assigned_role = store
+        .assignment_for_user(user_id)?
+        .map(|assignment| assignment.role_id);
+    if existing.role_id == resolved_role_id
+        && assigned_role
+            .as_deref()
+            .is_none_or(|role_id| role_id == resolved_role_id)
+    {
+        return Ok(());
+    }
+    if !authority.can_manage_roles {
+        return Err(BridgeError::PermissionDenied(format!(
+            "import would change the role of existing user {user_id} to {resolved_role_id}; \
+             changing an existing user's role requires {}",
+            permissions::STAFF_MANAGE_ROLES
+        )));
+    }
+    let target_role = store.get_role(resolved_role_id)?.ok_or_else(|| {
+        BridgeError::PermissionDenied(format!(
+            "import would change the role of existing user {user_id} to {resolved_role_id}, \
+             which this install does not have; refusing the role change"
+        ))
+    })?;
+    if let Some(uncovered) = target_role
+        .permission_keys()
+        .iter()
+        .find(|grant| !import_grant_covers(&authority.grants, grant))
+    {
+        return Err(BridgeError::PermissionDenied(format!(
+            "import would grant existing user {user_id} the role {resolved_role_id} \
+             with permission {uncovered}, which the importing account does not hold; \
+             an import may not grant a role stronger than the importer's own"
+        )));
+    }
+    Ok(())
+}
+
 /// Run every gate the import applies to a package, before anything is written
 /// or reported.
 ///
@@ -620,6 +822,7 @@ fn check_imported_product_money(
 /// counted such a row as fine would be the same lie one step earlier.
 fn preflight_import_package(
     store: &Store<'_>,
+    importer_user_id: &str,
     payload: &KasirpkgPayload,
 ) -> Result<(), BridgeError> {
     gate_import_product_batch(store, &payload.products)?;
@@ -631,6 +834,20 @@ fn preflight_import_package(
             product.price.minor_units,
             product.cost_minor,
         )?;
+    }
+    // IMPORT-ROLE-ESCALATION-01: the role-authority refusal is a gate like
+    // the others, so the preview reports it instead of previewing clean a
+    // package the import would refuse. The users arm re-checks inside the
+    // transaction against the state each row actually lands on (a package
+    // may carry the same id twice); this pass is what makes the preview
+    // honest and refuses before anything is written.
+    if let Some(users) = payload.users.as_deref() {
+        let authority = import_role_authority(store, importer_user_id)?;
+        for (row, val) in users.iter().enumerate() {
+            let user: kasirmu_core::User = decode_import_row(val.clone(), "users", row + 1)?;
+            let role = store.resolve_import_role(&user.role_id)?;
+            check_import_role_change(store, &authority, &user.id, &role.role_id)?;
+        }
     }
     Ok(())
 }
@@ -646,9 +863,14 @@ pub async fn import_data(
         .await?;
     // C-1: Contain input path — reject path traversal.
     validate_contained_path(&args.file_path)?;
-    let data = std::fs::read(&args.file_path)
-        .map_err(|e| BridgeError::Internal(format!("reading file: {e}")))?;
-    let (_header, payload) = import_kasirpkg(&data, &args.password)?;
+    // H4: bounded before the read, not after it — the preview door and
+    // this one must refuse the same file for the same reason.
+    let data = read_package_file(&args.file_path)?;
+    let (header, payload) = import_kasirpkg(&data, &args.password)?;
+    // M10b: a v1 header is unauthenticated. The import still runs — the ruled
+    // scope is flag-and-warn, not a format rewrite — but the caller's log must
+    // say the metadata that just landed cannot be trusted.
+    warn_if_header_unauthenticated(&args.file_path, &header);
 
     let conn = ctx.lock_global().await;
     let store = Store::new(&conn);
@@ -666,7 +888,7 @@ pub async fn import_data(
     //
     // IMPORT-PREVIEW-SKIPS-IMPORT-GATES-01: the same function the preview runs,
     // so a package cannot be reported clean by one door and refused by the other.
-    preflight_import_package(&store, &payload)?;
+    preflight_import_package(&store, &session.user_id, &payload)?;
 
     // Use a transaction for atomic import
     let tx = conn
@@ -1015,6 +1237,13 @@ pub async fn import_data(
     // the built-in zero-grant `role-custom` preset; reported after commit.
     let mut roles_substituted: Vec<(String, String)> = Vec::new();
     if let Some(users) = payload.users {
+        // IMPORT-ROLE-ESCALATION-01: snapshot the importer's authority
+        // before the first package row lands, then re-check every row
+        // against the transaction state it lands on. The preflight already
+        // refused the plain case; this is the arm that also catches a
+        // package carrying the same id twice, where the second row is an
+        // existing-account role change the preflight saw as a new account.
+        let authority = import_role_authority(&Store::new(&tx), &session.user_id)?;
         let mut existing_users = std::collections::HashSet::new();
         {
             let mut stmt = tx
@@ -1038,6 +1267,7 @@ pub async fn import_data(
             // key and abort the WHOLE restore. Resolve against this install's
             // live roles and fall back to the zero-grant built-in `role-custom`.
             let role = Store::new(&tx).resolve_import_role(&user.role_id)?;
+            check_import_role_change(&Store::new(&tx), &authority, &user.id, &role.role_id)?;
             if let Some(original) = role.fallback.as_deref() {
                 roles_substituted.push((original.to_owned(), role.role_id.clone()));
             }
@@ -1174,7 +1404,7 @@ pub async fn import_data(
     })
 }
 
-/// Session-scoped variant of [`get_backup_status`].
+/// Session-scoped variant of `get_backup_status`.
 pub async fn get_backup_status_scoped(
     ctx: &BridgeCtx<'_>,
     session_token: &str,
@@ -1189,7 +1419,7 @@ pub async fn get_backup_status_scoped(
     backup_status_direct(db_path).await
 }
 
-/// Session-scoped variant of [`create_backup`].
+/// Session-scoped variant of `create_backup`.
 pub async fn create_backup_scoped(
     ctx: &BridgeCtx<'_>,
     session_token: &str,
@@ -1199,7 +1429,20 @@ pub async fn create_backup_scoped(
     let session = ctx.resolve_session(session_token)?;
     ctx.require_session_permission(&session, permissions::DATA_EXPORT)
         .await?;
-    create_backup_direct(ctx, db_path).await
+    let result = create_backup_direct(ctx, db_path).await?;
+    // L4: a full plaintext copy of the database is exfiltration-shaped even when
+    // it is legitimate, so a successful gated call records WHO took it. The actor
+    // is the resolved session's own id - never a caller-supplied name - and the
+    // path is deliberately absent so the event stays safe to paste into a ticket
+    // (`default_backup_path` already derives that name).
+    tracing::info!(
+        event = "backup_created",
+        actor = %session.user_id,
+        permission = permissions::DATA_EXPORT,
+        size_bytes = result.size_bytes,
+        "a gated backup completed"
+    );
+    Ok(result)
 }
 
 /// Backup to an operator-chosen destination (tablet variant).
@@ -1223,10 +1466,11 @@ pub async fn create_backup_to(
     let session = ctx.resolve_session(session_token)?;
     ctx.require_session_permission(&session, permissions::DATA_EXPORT)
         .await?;
-    // C-1: Contain output path — reject path traversal. The desktop path the
-    // operator chose is benign, but a bridged cache path is constructed by JS
-    // and must not escape the app cache via `..`.
-    validate_contained_path(target_path)?;
+    // C-1 + BR-S1: reject `..` traversal and symlink targets. The bridged
+    // cache path is constructed by JS and must not escape the app cache or
+    // be redirected through a link onto another file; an existing regular
+    // cache file may be replaced (leftover from a failed copy-out).
+    validate_overwrite_output_path(target_path)?;
     let target = Path::new(target_path);
     // Preflight disk space before creating backup snapshot (Phase 3 data layer).
     //
@@ -1265,6 +1509,15 @@ pub async fn create_backup_to(
         store.backup(target_path)?;
     }
     let size_bytes = std::fs::metadata(target_path).map(|m| m.len()).unwrap_or(0);
+    // L4, tablet twin: the same full-database snapshot, so the same record of
+    // WHO took it. See `create_backup_scoped` for why the path is not logged.
+    tracing::info!(
+        event = "backup_created",
+        actor = %session.user_id,
+        permission = permissions::DATA_EXPORT,
+        size_bytes,
+        "a gated backup completed to an operator-chosen destination"
+    );
     Ok(BackupResult {
         path: target_path.to_string(),
         size_bytes,

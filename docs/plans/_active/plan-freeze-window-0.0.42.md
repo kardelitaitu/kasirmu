@@ -1,5 +1,10 @@
 # Freeze-Window Plan — v0.0.42 · 2026-12-15 → 2026-12-31
 
+> **SUPERSEDED 2026-12-26** by maintainer ruling: the freeze is declared over ahead of
+> its nominal close. Successor: 
+> (PP 33/2026 first, then Wave 3, then ARCH-01). This file stays in  until
+> its close criteria are recorded or dropped by name, per successor §6.
+
 > Successor to `docs/plans/_done/done-plan-next-30-days.md` (archived 2026-12-08 after its
 > own acceptance command ran and passed). That plan ended 2026-12-09; this one covers the
 > window the freeze declaration actually names.
@@ -675,3 +680,72 @@ committing the three stale UI test edits the currency-door round had left dirty
 change. This is the item round 154 recorded as "NOT met"; it is met now, on today's tree, and the only
 item still uncertified is the full `scripts/check.sh` at a quiet tree (other lanes were dirty again
 when this run started).
+
+## Freeze-successor decision brief (2026-12-26, doc auditor)
+
+Decision needed before 2026-12-31: what governs the tree from 2027-01-01,
+and retroactively what governed 2026-12-25→31 given v0.0.43 merged inside
+the v0.0.42 freeze window. This is distinct from the ADR-79 G6.1 pilot
+cloud-schema freeze, which does not expire on Dec 31.
+
+Options: A. Successor freeze declaration for v0.0.43 to pilot entry
+(recommended, with correction-forward note recording the 0.0.42
+declaration superseded in fact on 2026-12-25, five invariants and P0–P3
+triage carried unchanged, evidence re-baselined at 0.0.43, G6.1 stated
+unaffected, parked items O-M68/O-M69/§11CR and the unmet quiet-tree
+check.sh criterion dispositioned explicitly). B. Extend/relabel existing
+window correction-forward (cheapest, rewrites a declared record).
+C. Close at Dec 31 with window-close report, govern January by beta plan
+alone. D. Let it lapse undocumented — rejected.
+
+Doc-ready successor header: "This declaration succeeds
+docs/operations/freeze-declaration-0.0.42.md. That declaration froze
+feature development and scope additions for v0.0.42 over 2026-12-15 →
+2026-12-31; it was superseded in fact when v0.0.43 merged on 2026-12-25,
+inside its own window. The maintainer therefore re-declares the freeze
+against v0.0.43 from the date of this document until pilot entry, on the
+same five invariants (schema, money, database writes, IPC parity,
+contract ladder) and the same P0–P3 triage matrix. Evidence figures are
+measured against v0.0.43 and do not inherit the v0.0.42 readings. The
+pilot cloud PostgreSQL schema remains frozen under ADR-79 G6.1 until the
+incremental migration series exists; this declaration neither lifts nor
+extends that freeze. Items parked past 2026-12-31 under the prior
+declaration remain parked until separately ruled on."
+
+Ruling owed by the maintainer; this brief frames it, it does not decide.
+
+## Brief finalisation 2026-12-26 (doc-audit, for the ruling)
+
+Gaps in the brief above, closed here so the ruling can be taken on a
+complete text; the ruling itself remains the maintainer's, before
+2026-12-31.
+
+- **Interim disposition:** Option A should state explicitly what governed
+  2026-12-25 (v0.0.43 merge) to signing: recommended wording is that the
+  0.0.42 declaration's invariants and P0-P3 triage are deemed to have
+  continued in force over the merged tree for that interval, correction-
+  forward, with G6.1 schema freeze unaffected throughout.
+- **Branch/commit pin:** the successor declaration must name the branch
+  and a baseline commit at signing (version alone does not freeze a
+  moving tree; the 0.0.43 branch was dozens of commits ahead of origin
+  when this was written).
+- **Pilot entry defined:** recommended criterion is the first pilot
+  merchant install on a signed build, with a review/sunset date named in
+  the declaration and an explicit UTC effective timestamp (the 0.0.42
+  window end 2026-12-31T23:59:59Z is 2027-01-01 06:59 WIB).
+- **Dispositions named, not generic:** O-M68, O-M69 and section 11CR stay
+  parked with owners named; the quiet-tree check.sh criterion (not met
+  at window close) is either carried as an explicit successor criterion
+  or formally dropped; declaration section 4 exceptions (E2E tablet
+  hand-step, toolchain prerequisites, Windows artifacts) are restated or
+  retired one by one. ARCH-01 was since ruled in ADR-79.
+- **Invariant text corrected:** invariant 4's command is
+  `scripts/verify/verify-ipc-parity.py` (the path in the 0.0.42
+  declaration does not exist); permitted-work scope, invariant
+  definitions and P0-P3 SLAs must be restated, not carried by label.
+- **Evidence table owed at signing:** fresh figures with commands
+  (matrix steps, E2E, IPC parity, census, version parity, deployment,
+  coverage, website), not promised figures.
+- **Sign-off apparatus:** declared date, DECLARED status, 0.0.42
+  declaration marked HISTORICAL (0.0.41 precedent), audit stamp, and a
+  successor plan or an explicit statement that this plan closes.

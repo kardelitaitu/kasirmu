@@ -847,3 +847,74 @@ func TestMidtransAmountForTier_FailsSafeOnStaleEnvAmounts(t *testing.T) {
 		t.Errorf("corrected plus:year = (%q, %v), want (490000, true)", amt, ok)
 	}
 }
+
+// TestMidtransWebhook_ReplayAfterRestartDoesNotExtend: dedup is in-memory,
+// so a replayed settlement after a restart (dedup forgotten) must still be
+// a no-op via persisted order state — otherwise each replay extends the
+// expiry by a full period from processing time.
+func TestMidtransWebhook_ReplayAfterRestartDoesNotExtend(t *testing.T) {
+	resetMidtransDedup()
+	resetRateLimiters()
+	setMidtransEnv(t)
+	app, se := setupDirectApp(t)
+	defer app.Cleanup()
+
+	seedMidtransCheckoutIntent(t, app, "OZ-PLUS-1755-RPL", "plus", "year", "", "1490000", "replay@example.com")
+	body := midtransSignedBody("test-midtrans-server-key", "txn_mt_rpl01", "OZ-PLUS-1755-RPL",
+		"sub_mt_rpl01", "settlement", "200", "1490000", "plus", "replay@example.com")
+	if rec := serveMidtrans(t, se, body); rec.Code != http.StatusOK {
+		t.Fatalf("first delivery: %d %s", rec.Code, rec.Body.String())
+	}
+	keyRec, err := app.FindFirstRecordByData("license_keys", "midtrans_sub_id", "sub_mt_rpl01")
+	if err != nil {
+		t.Fatalf("key not minted: %v", err)
+	}
+	expiry1 := keyRec.GetDateTime("expires_at").Time()
+
+	// Simulate restart: in-memory dedup forgotten, replay arrives later.
+	resetMidtransDedup()
+	time.Sleep(1100 * time.Millisecond)
+	rec := serveMidtrans(t, se, body)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "duplicate") {
+		t.Fatalf("replay after restart: expected 200 duplicate, got %d %s", rec.Code, rec.Body.String())
+	}
+	keyRec2, err := app.FindFirstRecordByData("license_keys", "midtrans_sub_id", "sub_mt_rpl01")
+	if err != nil {
+		t.Fatalf("key lookup: %v", err)
+	}
+	if expiry2 := keyRec2.GetDateTime("expires_at").Time(); !expiry2.Equal(expiry1) {
+		t.Errorf("replay extended expiry %v -> %v", expiry1, expiry2)
+	}
+}
+
+// TestMidtransWebhook_MutatedSettlementCannotDowngrade: transaction_status
+// is not covered by the signature (order_id+status_code+gross_amount), so
+// a captured settlement (status_code 200, valid signature) with the status
+// mutated to cancel must not move the subscription to grace. Genuine
+// cancel/expire/deny notifications carry non-200 status codes.
+func TestMidtransWebhook_MutatedSettlementCannotDowngrade(t *testing.T) {
+	resetMidtransDedup()
+	resetRateLimiters()
+	setMidtransEnv(t)
+	app, se := setupDirectApp(t)
+	defer app.Cleanup()
+
+	seedMidtransCheckoutIntent(t, app, "OZ-PLUS-1755-MUT", "plus", "year", "", "1490000", "mutate@example.com")
+	if rec := serveMidtrans(t, se, midtransSignedBody("test-midtrans-server-key", "txn_mt_mut01",
+		"OZ-PLUS-1755-MUT", "sub_mt_mut01", "settlement", "200", "1490000", "plus", "mutate@example.com")); rec.Code != http.StatusOK {
+		t.Fatalf("settlement: %d %s", rec.Code, rec.Body.String())
+	}
+	// Same signed triple, unsigned status mutated to cancel.
+	rec := serveMidtrans(t, se, midtransSignedBody("test-midtrans-server-key", "txn_mt_mut01",
+		"OZ-PLUS-1755-MUT", "sub_mt_mut01", "cancel", "200", "1490000", "plus", "mutate@example.com"))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("mutated cancel: expected 200 ack, got %d %s", rec.Code, rec.Body.String())
+	}
+	subRec, err := app.FindFirstRecordByData("subscriptions", "midtrans_sub_id", "sub_mt_mut01")
+	if err != nil {
+		t.Fatalf("subscription not found: %v", err)
+	}
+	if subRec.GetString("status") != "active" {
+		t.Errorf("mutated settlement downgraded subscription to %q, want active", subRec.GetString("status"))
+	}
+}

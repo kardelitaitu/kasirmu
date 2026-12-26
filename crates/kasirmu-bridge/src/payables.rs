@@ -27,7 +27,7 @@ const DEFAULT_TENANT_ID: &str = "default";
 pub use crate::money::MoneyDto;
 
 /// JSON representation of a payable returned to the front-end.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct PayableDto {
     /// Stable payable identifier.
@@ -101,7 +101,7 @@ impl PayableDto {
 }
 
 /// Arguments for raising a payable.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct CreatePayableArgs {
     /// Supplier owed (must exist).
@@ -126,7 +126,7 @@ pub struct CreatePayableArgs {
 }
 
 /// Arguments for recording a payment against a payable.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct RecordPayablePaymentArgs {
     /// The payable being settled.

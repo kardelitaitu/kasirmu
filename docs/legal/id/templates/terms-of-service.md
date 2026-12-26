@@ -42,12 +42,14 @@ Dengan mendaftar, mengakses, mengunduh, atau menggunakan aplikasi kasir (desktop
 ### 4. BIAYA LANGGANAN & PEMBAYARAN
 1. Layanan komputasi awan Kasir.mu disediakan dengan skema berlangganan (bulanan atau tahunan) sesuai paket harga yang dipilih Merchant.
 2. Pembayaran biaya langganan dilakukan di muka (*prepaid*) melalui kanal pembayaran resmi yang disediakan di platform.
-3. Seluruh pembayaran biaya langganan bersifat final dan **tidak dapat dikembalikan (*non-refundable*)**.
+3. **Pengembalian dana (*refund*).** (a) Merchant dapat meminta pengembalian dana penuh atas **pembayaran pertama** untuk suatu paket langganan dalam waktu **14 (empat belas) hari kalender sejak tanggal pembayaran pertama tersebut**, tanpa perlu memberikan alasan. (b) Di luar ketentuan (a), seluruh pembayaran biaya langganan — termasuk pembayaran perpanjangan (*renewal*), pembayaran periode berikutnya, dan pembayaran atas paket yang sama setelah jendela 14 hari berakhir — bersifat final dan **tidak dapat dikembalikan (*non-refundable*)**, kecuali pengembalian diwajibkan oleh peraturan perundang-undangan yang berlaku atau oleh ketentuan penyedia pembayaran yang memproses pembayaran tersebut (termasuk pembatalan atas transaksi ganda atau kesalahan penagihan yang terbukti). (c) Pengembalian dana yang disetujui diproses melalui mekanisme pengembalian dana penyedia pembayaran asal ke metode pembayaran asal, tunduk pada proses, jangka waktu, dan ketentuan penyedia tersebut; Kasir.mu tidak menjamin tanggal dana diterima kembali oleh Merchant. (d) Pembatalan langganan menghentikan perpanjangan berikutnya dan tidak dengan sendirinya menimbulkan hak atas pengembalian dana untuk periode yang telah dibayar, kecuali sebagaimana diatur dalam ayat ini.
+
+   *[RESERVED — COUNSEL/OPERATIONS, do not publish until decided: (i) whether a refund under (a) terminates access immediately or at period end, and license-key revocation on refund; (ii) whether upgrade/downgrade payments and a first payment after a prior refunded subscription count as a new "pembayaran pertama"; (iii) tax-invoice (faktur) correction handling on refunded IDR payments; (iv) whether processor fees are deducted where the processor does not return them.]*
 
 ---
 
 ### 5. INTEGRASI PEMBAYARAN DIGITAL (DISCLAIMER PIHAK KETIGA)
-1. Kasir.mu menyediakan antarmuka teknis (*technical integration*) yang menghubungkan aplikasi kasir dengan mitra Penyelenggara Jasa Pembayaran (PJP) berizin Bank Indonesia (seperti QRIS Dinamis, Midtrans, Xendit, atau EDC bank mitra).
+1. Kasir.mu menyediakan antarmuka teknis (*technical integration*) yang menghubungkan aplikasi kasir dengan mitra Penyelenggara Jasa Pembayaran (PJP) berizin Bank Indonesia (QRIS Dinamis melalui Midtrans, atau EDC bank mitra). Pembayaran biaya langganan diproses melalui Midtrans untuk pembayaran Rupiah dan, apabila diaktifkan, Paddle untuk pembayaran kartu internasional.
 2. **Kasir.mu bukan merupakan bank atau lembaga keuangan penampung dana**. Kasir.mu tidak pernah mengendapkan atau menampung dana hasil transaksi penjualan Merchant.
 3. Seluruh proses penagihan, *settlement* pencairan dana ke rekening bank toko Merchant, perselisihan transaksi (*chargeback*), atau gangguan jaringan perbankan tunduk sepenuhnya pada syarat dan perjanjian antara Merchant dengan mitra PJP terkait.
 

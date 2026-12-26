@@ -120,9 +120,7 @@ describe('tier shape invariants', () => {
   });
 
   it('no checkout id anywhere is a product id or a made-up price id', () => {
-    // Every priceId/variantPriceId/bundle id is either a placeholder or a
-    // real-format Paddle price id — never pro_… (product) or an invented
-    // pri_… string checkout would reject.
+    // Every id: placeholder or real-format `pri_…` — never `pro_…`/invented.
     for (const pricing of [enPricing, idPricing]) {
       for (const tier of pricing) {
         const slots = [tier.prices.monthly, tier.prices.yearly,
@@ -155,19 +153,11 @@ describe('tier shape invariants', () => {
   });
 
   it('free plan advertises dynamic QRIS and keeps data local (card and table agree)', () => {
-    // The home page Free card and the full pricing comparison table must
-    // agree. Two claims are pinned, one per surface: the card carries the
-    // dynamic-QRIS bullet, the table carries the gates, and cloud sync is the
-    // paid-tier differentiator on both. Drift between the tier.features list and
-    // featureRows previously showed ✓ on the home card while the table said ✗
-    // (and vice versa), contradicting itself.
-    //
-    // WHAT IS NO LONGER HERE: the card used to be pinned as listing static
-    // (printed) QRIS at the counter. That bullet was removed — it spent a row on
-    // something every plan includes, and the dynamic-QRIS bullet below carries
-    // the payment story. Static QRIS stays ungated (asserted at the end of this
-    // test), so its absence from the CARD is a presentation choice now, not an
-    // entitlement claim, and the one-directional assertion is the honest one.
+    // Home Free card and comparison table must agree: card carries the
+    // dynamic-QRIS bullet, table carries the gates, cloud sync is the paid
+    // differentiator on both (tier.features/featureRows drift contradicted
+    // itself before). Static QRIS is ungated (asserted below); its absence
+    // from the card is presentation, not an entitlement claim.
     for (const locale of LOCALES) {
       const pricing = locale === 'en' ? enPricing : idPricing;
       const rows = featureRowsFor(locale);
@@ -191,20 +181,12 @@ describe('tier shape invariants', () => {
   });
 
   it('payment rails open where the recorded product decision says', () => {
-    // Authority, in order: subscription-tiers.md §3 "Payments" (the published
-    // matrix) and SubscriptionTier::supports_qris / supports_stripe in
-    // crates/kasirmu-core/src/subscription/tier.rs (what the app enforces).
-    // supports_stripe() is Pro+; the Midtrans wallet/card gateway row is
-    // Plus+ in the matrix (intended gate, WIP/unenforced — D1 2026-12-25).
-    //
-    // Dynamic amount QRIS is the recorded EXCEPTION to the usual paid-rail
-    // pattern. The owner ruled it available on Free on 2026-09-29, which is
-    // what the QRIS landing page ("Both ship on every plan, including Free")
-    // and the docs' licensing matrix ("QRIS: ✓ (static + dynamic)" on the
-    // Free column) already said — the pricing table was the outlier. The
-    // entitlement layer now agrees (`supports_qris()` is true on every
-    // tier), and pricing-tier-parity.test.ts pins this row to that accessor.
-    // A silent revert in either direction is a product change, not a cleanup.
+    // Authority: subscription-tiers.md §3 "Payments", then supports_qris/
+    // supports_stripe in tier.rs. Stripe Pro+; Midtrans gateway Plus+
+    // (intended, unenforced — D1 2026-12-25). Dynamic QRIS is the exception:
+    // owner ruled it Free 2026-09-29 (landing/docs already said so;
+    // supports_qris() true on every tier, parity-pinned). Revert = product
+    // change, not cleanup.
     const RAILS: Record<(typeof LOCALES)[number], { label: string; from: TierKey }[]> = {
       en: [
         { label: 'Dynamic amount QRIS*', from: 'free' },
@@ -253,9 +235,7 @@ describe('tier shape invariants', () => {
     expect(idLabels.some((label) => /\btoko\b/i.test(label))).toBe(false);
     expect(enLabels).toContain('1 location');
     expect(enLabels).toContain('Locations');
-    // The warehouse noun lives on the comparison row only now: the cards stopped
-    // listing a warehouse bullet when the feature moved to Premium (2026-09-29),
-    // so there is no "1 warehouse workspace" card label left to pin.
+    // Warehouse noun is row-only since the Premium move (2026-09-29).
     expect(enLabels).toContain('Warehouse workspaces');
     expect(idLabels).toContain('1 lokasi');
     expect(idLabels).toContain('Lokasi');
@@ -304,29 +284,16 @@ describe('tier shape invariants', () => {
   });
 
   it('spells e-wallet the hyphenated way on every surface, both locales', () => {
-    // Same rule as whitelabel above, opposite winner, wider net: the pricing
-    // table glossed the Midtrans row as "eWallet" while the plan cards, both
-    // dictionaries' prose and the in-app docs all wrote "e-wallet". One token,
-    // one spelling — the hyphenated form wins because it is the one readers meet
-    // everywhere else; the table was the only holdout. The row label is also the
-    // `*` legend's subject, so it is quoted word-for-word in the payment-rails
-    // test above and in the note under the table: all three move together.
-    //
-    // What "surface" means: every plan-card bullet and comparison-row label in
-    // BOTH locales, plus every string leaf of both dictionaries — prose, FAQ
-    // answers and headings alike, so a heading's "E-Wallets" counts as the same
-    // spelling (the match is case-insensitive). OUT OF SCOPE on purpose:
-    // src/lib/search-index.ts carries "ewallet" as a query keyword rather than a
-    // shipping label, and the admin bundle under public/ is a separate build.
+    // "e-wallet" not "eWallet" (label quoted in rails test/note — move
+    // together). Surface = bullets + row labels + dictionary leaves.
+    // Out of scope: search keywords, admin bundle.
     const surfaces = [
       ...[...enPricing, ...idPricing].flatMap((tier) => tier.features.map((feature) => feature.label)),
       ...[...featureRowsFor('en'), ...featureRowsFor('id')].map((row) => row.label),
       ...stringLeaves(DICTS.en),
       ...stringLeaves(DICTS.id),
     ];
-    // Guard against a scan that quietly matches nothing (the whitelabel test's
-    // shape): if the token leaves the site altogether, this pin is dead and
-    // should be deleted rather than left green.
+    // Dead-pin guard: token gone site-wide ⇒ delete pin, don't leave green.
     const mentions = surfaces.filter((surface) => /e-?wallet/i.test(surface));
     expect(mentions.length).toBeGreaterThan(0);
     for (const mention of mentions) {
@@ -335,10 +302,7 @@ describe('tier shape invariants', () => {
   });
 
   it('Memo is Pro+ (card and comparison table agree, both locales)', () => {
-    // todo-global-saas.md §14: Memo authoring is Pro+. Free/Plus must not
-    // advertise it on any surface, the Pro card must list it, and the table
-    // row must open exactly at Pro. Same card-vs-table agreement rule as the
-    // QRIS invariant above.
+    // Memo authoring Pro+ (todo-global-saas.md §14): card/table agreement.
     for (const locale of LOCALES) {
       const pricing = locale === 'en' ? enPricing : idPricing;
       const rows = featureRowsFor(locale);
@@ -368,9 +332,7 @@ describe('tier shape invariants', () => {
 
 describe('marketing claim invariants', () => {
   it('no absolute data-loss or instant-sync claims in either dictionary', () => {
-    // Offline-first sync is eventual: sales record locally and sync when a
-    // connection returns. "Never lose data" / "instant sync" overpromise
-    // what the architecture guarantees, so the copy must not say it.
+    // Sync is eventual: no "never lose data"/"instant sync" overpromises.
     const BANNED = [
       'tidak pernah hilang',
       'never lose a sale',
@@ -389,17 +351,22 @@ describe('marketing claim invariants', () => {
     }
   });
 
-  it('whitelabel is Enterprise-only on the features grid too', () => {
-    // R36-14: whitelabel branding is Enterprise-only. The pricing cards and
-    // matrix already say so; the dictionary features grid must not sell it
-    // as a Premium feature.
+  it('whitelabel features-grid card is scope-accurate, no tier claim', () => {
+    // The matrix keeps whitelabel Enterprise-only, but that gate is not
+    // enforced in code, so the features card deliberately dropped the
+    // unenforced Enterprise/full-branding claim. It now describes only
+    // the shipped scope (colour, logo, store name on receipts/print)
+    // and must not re-acquire a tier or full-control claim.
     for (const locale of LOCALES) {
       const item = DICTS[locale].features.items.find((entry: { title: string }) =>
         /whitelabel/i.test(entry.title),
       );
       expect(item, `${locale} features grid has a whitelabel item`).toBeDefined();
-      expect(item.description, `${locale} whitelabel tier`).toContain('Enterprise');
+      expect(item.description, `${locale} whitelabel scope`).toMatch(/logo/i);
+      expect(item.description, `${locale} whitelabel scope`).toMatch(/receipt|struk/i);
+      expect(item.description, `${locale} whitelabel tier`).not.toContain('Enterprise');
       expect(item.description, `${locale} whitelabel tier`).not.toContain('Premium');
+      expect(item.description, `${locale} whitelabel scope`).not.toMatch(/\bfull\b|penuh/i);
     }
   });
 
@@ -424,9 +391,12 @@ describe('marketing claim invariants', () => {
   });
 
   it('hero and meta do not claim Android is available today', () => {
-    // Windows is the available platform; Android is coming soon (download
-    // and Android pages say so). Hero/meta copy must agree.
+    // macOS (Apple Silicon) is the available platform; Windows and
+    // Android are coming soon (download and Android pages say so).
+    // Hero/meta copy must agree.
+    expect(DICTS.en.hero.subtitle).toContain('macOS (Apple Silicon) today');
     expect(DICTS.en.hero.subtitle).toContain('Android coming soon');
+    expect(DICTS.id.hero.subtitle).toContain('macOS (Apple Silicon)');
     expect(DICTS.id.hero.subtitle).toContain('Android segera hadir');
   });
 });
@@ -515,28 +485,13 @@ describe('yearly saving copy (subscription-tiers.md §2)', () => {
 });
 
 describe('numeric quota matrix (Phase 1 §E verification anchor)', () => {
-  // Canonical values, in enforcement order:
-  // - locations: tierQuotas() in apps/license-server/paddle_webhook.go
-  //   (free 1, plus 1, pro 2, premium 5, enterprise 0=unlimited) mirrored by
-  //   SubscriptionTier::max_locations() in
-  //   crates/kasirmu-core/src/subscription/tier.rs.
-  // - terminals/location: tierQuotas max_pos_instances ↔ max_pos_instances().
-  // - warehouse workspaces: max_warehouses() is 0 below Premium and
-  //   allows_workspace_type("warehouse") denies the type there (owner ruling
-  //   2026-09-29); the Go tierQuotas `allowed_types` list and the doc matrices
-  //   carry the same zeros. pricing-tier-parity.test.ts re-derives this row from
-  //   the Rust accessors, so it cannot drift from them again.
-  // - KDS screens: max_kds_screens() + the kds branch of
-  //   enforce_instance_quota (Pro capped at 2; a C3.2 bundle-widened kds
-  //   gets the same 2-screen budget); type-gating via allows_workspace_type.
-  // - products: max_products() + enforce_product_quota, wired into both
-  //   shells' create-product commands and the REST create_product.
-  // - staff: max_staff_users() + enforce_staff_quota.
-  // - sales history: sales_history_days(), enforced in both shells' history.rs.
-  // - grace: todo-global-saas-1.md §B (Free/OneTime 7, Plus 14, Pro 14,
-  //   Premium 30, Enterprise 60 standard with signed contract overrides).
-  // - audit retention: todo-global-saas-2.md audit baseline (Free none,
-  //   Plus 90d, Pro 180d, Premium 1y, Enterprise 3y).
+  // Canonical values (enforcement): locations tierQuotas() paddle_webhook.go
+  // (1/1/2/5/0=unlimited) ↔ max_locations(); terminals max_pos_instances();
+  // warehouses 0 below Premium (ruling 2026-09-29, parity re-derives row);
+  // KDS max_kds_screens()+enforce_instance_quota (Pro 2, bundle same);
+  // products/staff/history via max_*()+enforce_* in shells/REST;
+  // grace todo-global-saas-1.md §B (7/14/14/30/60); audit retention
+  // todo-global-saas-2.md (none/90d/180d/1y/3y).
   const TIERS: TierKey[] = ['free', 'plus', 'pro', 'premium', 'enterprise'];
   const MATRIX_EN: { label: string; values: Record<TierKey, string | number> }[] = [
     { label: 'Locations', values: { free: 1, plus: 1, pro: 2, premium: 5, enterprise: 'Unlimited' } },
@@ -595,5 +550,36 @@ describe('numeric quota matrix (Phase 1 §E verification anchor)', () => {
       const tableRow = rows.find((r) => r.label === q.row)!;
       expect(tableRow.values[q.tier], `table "${q.row}" free = 1`).toBe(1);
     }
+  });
+});
+describe('support claim honesty', () => {
+  // Priority support removed until staffed (owner ruling 2026-12-26):
+  // no surface may promise it; FAQ states the one-queue truth.
+  it('promises no priority support anywhere, and states the one-queue truth', () => {
+    const surfaces = [
+      ...[...enPricing, ...idPricing].flatMap((tier) => tier.features.map((f) => f.label)),
+      ...[...featureRowsFor('en'), ...featureRowsFor('id')].map((row) => row.label),
+      ...stringLeaves(DICTS.en),
+      ...stringLeaves(DICTS.id),
+    ];
+    for (const surface of surfaces) {
+      expect(surface, `"${surface.slice(0, 60)}" promises priority support`).not.toMatch(
+        /priority support|dukungan prioritas/i,
+      );
+    }
+    const faqEn = (DICTS.en.pricingPage.faq as { q: string; a: string }[]).find((entry) =>
+      entry.q.toLowerCase().includes('support'),
+    );
+    expect(faqEn, 'en pricing FAQ states what support includes').toBeDefined();
+    expect(faqEn!.a).toContain('same email support');
+    expect(faqEn!.a).toContain('in the order they arrive');
+    expect(faqEn!.a).toContain('support@kasir.mu');
+    const faqId = (DICTS.id.pricingPage.faq as { q: string; a: string }[]).find((entry) =>
+      entry.q.toLowerCase().includes('dukungan'),
+    );
+    expect(faqId, 'id pricing FAQ states what support includes').toBeDefined();
+    expect(faqId!.a).toContain('dukungan email yang sama');
+    expect(faqId!.a).toContain('berurutan sesuai kedatangan');
+    expect(faqId!.a).toContain('support@kasir.mu');
   });
 });

@@ -32,8 +32,14 @@ credited where the reporter wishes.
 
 ## Scope notes
 
-- Payment card numbers are masked at the edge and never stored in
-  plaintext; a report showing otherwise is treated as critical.
+- Payment card numbers are never stored or displayed; card payments
+  run through the terminal/gateway and no PAN reaches the database
+  (the `mask_pan` helper has no production caller). A report showing
+  otherwise is treated as critical.
+- Session-free data export exists for one case only: a tenant/device
+  whose persisted state proves revocation (ADR-58), so a revoked
+  merchant can still retrieve their data (`f8ae3371a`). Without that
+  proof the door refuses; a bypass is in scope.
 - Exported data packages (`.kasirpkg`) are encrypted with Argon2id key
   derivation and AES-256-GCM; weaknesses in that construction are in scope.
 - Findings that require physical access to an unlocked terminal already

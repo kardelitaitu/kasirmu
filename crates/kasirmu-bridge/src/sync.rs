@@ -26,7 +26,7 @@ use kasirmu_core::permissions;
 use kasirmu_core::settings::Settings;
 use kasirmu_core::sync_client::{self, PullResult, SyncAttemptResult, SyncConfig};
 
-use crate::ctx::BridgeCtx;
+use crate::ctx::{BridgeCtx, SyncConflictCredentials};
 use crate::error::BridgeError;
 
 /// Stores the sync credential a completed device link earned (ADR #54 §2.5 step 7).
@@ -234,7 +234,9 @@ pub struct UpdatePgSyncSettingsArgs {
     /// HTTP sync API-key handling).
     pub password: Option<String>,
     /// Whether the transport requires a TLS connection to PostgreSQL.
-    /// Written on every update (defaults to `false` when absent).
+    /// Written only when present, so a partial update that omits the
+    /// field preserves the stored requirement instead of silently
+    /// stripping TLS (mirror of the password handling above).
     pub require_tls: Option<bool>,
 }
 
@@ -312,8 +314,12 @@ pub fn update_pg_sync_settings_data(
     if let Some(ref password) = args.password {
         Settings::set_pg_sync_password(&tx, password)?;
     }
-    // Write require_tls on every update (defaults to false when absent).
-    Settings::set_pg_sync_require_tls(&tx, args.require_tls.unwrap_or(false))?;
+    // Absent require_tls preserves the stored value: defaulting it to
+    // false wrote an explicit 0 on any unrelated PG settings save and
+    // silently stripped the TLS requirement.
+    if let Some(require_tls) = args.require_tls {
+        Settings::set_pg_sync_require_tls(&tx, require_tls)?;
+    }
     tx.commit()?;
     Ok(())
 }
@@ -403,7 +409,7 @@ pub async fn get_sync_settings_scoped(
     let server_url = Settings::get_sync_server_url(&db)?.filter(|s| !s.is_empty());
     let api_key = Settings::get_sync_api_key(&db)?.filter(|k| !k.is_empty());
     let enabled = Settings::is_sync_enabled(&db)?;
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     let resolved = kasirmu_core::attestation::resolved_origin();
     Ok(SyncSettingsDto {
         server_url,
@@ -421,7 +427,7 @@ pub async fn update_sync_settings(
 ) -> Result<(), BridgeError> {
     let db = ctx.lock_global().await;
     update_sync_settings_data(&db, &args)?;
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     Ok(())
 }
 
@@ -443,7 +449,7 @@ pub async fn update_sync_settings_scoped(
         .lock()
         .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
     update_sync_settings_data(&db, &args)?;
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     Ok(())
 }
 
@@ -482,7 +488,7 @@ pub async fn update_pg_sync_settings_scoped(
         .lock()
         .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
     update_pg_sync_settings_data(&db, &args)?;
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     Ok(())
 }
 
@@ -992,6 +998,253 @@ pub async fn settings_changed_sink_scoped(
     // ungated-ok: deliberate no-op - authenticates, then takes no action
     ctx.resolve_scope(session_token)?;
     Ok(())
+}
+
+// ── Sync conflict review (scoped) ────────────────────────────────────────
+//
+// Thin, read-mostly client for the cloud conflict endpoints. Conflicts are
+// recorded server-side (table `sync_conflicts`), so neither shell has a
+// local copy to read — these commands exist only so the UI never holds a
+// server URL or an API key of its own. Both commands gate on
+// `permissions::SYNC_MANAGE` — the read because the queue is a management
+// surface, the resolve because it decides which version of the data is
+// true. Money is never merged here and never summed: a conflict is
+// surfaced for a manager to decide, and this layer only transports that
+// decision.
+//
+// The credential source is the per-client policy on the context
+// (`SyncConflictCredentials`): desktop reads the global connection, the
+// tablet reads the session's scoped store. Preserved, not collapsed.
+
+/// Filters accepted by [`list_sync_conflicts_scoped`].
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct ListSyncConflictsArgs {
+    /// `open` | `resolved` | `dismissed`; omitted means every status.
+    pub status: Option<String>,
+    /// `high` | `medium` | `low`; omitted means every severity.
+    pub severity: Option<String>,
+}
+
+/// Arguments for [`resolve_sync_conflict_scoped`].
+#[derive(Debug, Clone, Deserialize)]
+pub struct ResolveSyncConflictArgs {
+    /// Row to resolve.
+    pub id: String,
+    /// The chosen side or a custom merge, stored verbatim on the row.
+    pub resolution: String,
+}
+
+/// One flagged divergence, as returned by the cloud.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SyncConflictDto {
+    /// Row id.
+    pub id: String,
+    /// Entity type, e.g. `stock.adjusted`.
+    pub entity_type: String,
+    /// Entity the two mutations disagree about.
+    pub entity_id: String,
+    /// Terminal that produced the stored side.
+    pub local_terminal_id: String,
+    /// JSON version vector of the stored side. Never parsed client-side.
+    pub local_vector: String,
+    /// JSON version vector of the incoming side. Never parsed client-side.
+    pub remote_vector: String,
+    /// JSON body of the stored side.
+    pub local_payload: String,
+    /// JSON body of the incoming side.
+    pub remote_payload: String,
+    /// `high` | `medium` | `low`.
+    pub severity: String,
+    /// `open` | `resolved` | `dismissed`.
+    pub status: String,
+    /// Chosen side, once resolved.
+    pub resolution: Option<String>,
+    /// Who resolved it.
+    pub resolved_by: Option<String>,
+    /// When it was resolved.
+    pub resolved_at: Option<String>,
+    /// When the row was created.
+    pub created_at: String,
+}
+
+/// COR-31: a bounded client for the conflict list/resolve commands.
+///
+/// Both commands used a bare `reqwest::Client::new()`, which has no
+/// timeout at all. They are user-initiated UI calls, so an unbounded
+/// hang pins the command forever and the spinner never clears. 10s
+/// connect / 30s total matches the other bounded non-bulk JSON calls.
+/// O-M32: one shared client, reused across calls.
+fn bounded_conflict_client() -> reqwest::Client {
+    static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+    CLIENT
+        .get_or_init(|| {
+            reqwest::Client::builder()
+                .connect_timeout(std::time::Duration::from_secs(10))
+                .timeout(std::time::Duration::from_secs(30))
+                .build()
+                .unwrap_or_else(|e| {
+                    tracing::error!(
+                        error = %e,
+                        "could not build bounded HTTP client for sync conflicts; falling back to an unbounded client"
+                    );
+                    reqwest::Client::new()
+                })
+        })
+        .clone()
+}
+
+/// The configured sync server URL and API key, from the database the
+/// client's credential policy names. `None` when no server is
+/// configured — callers treat that as "no conflicts" / not resolved.
+async fn sync_server_credentials(
+    ctx: &BridgeCtx<'_>,
+    session_token: &str,
+) -> Result<Option<(String, Option<String>)>, BridgeError> {
+    let (url, key) = match ctx.sync_conflict_credentials {
+        SyncConflictCredentials::GlobalDb => {
+            let db = ctx.lock_global().await;
+            let url = Settings::get_sync_server_url(&db)
+                .map_err(|e| BridgeError::Internal(e.to_string()))?;
+            let key = Settings::get_sync_api_key(&db)
+                .map_err(|e| BridgeError::Internal(e.to_string()))?;
+            (url, key)
+        }
+        SyncConflictCredentials::ScopedStore => {
+            let (_session, conn_arc) = ctx.resolve_scope(session_token)?;
+            let db_guard = conn_arc
+                .lock()
+                .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+            let url = Settings::get_sync_server_url(&db_guard)?;
+            let key = Settings::get_sync_api_key(&db_guard)?;
+            (url, key)
+        }
+    };
+    let url = url.unwrap_or_default().trim_end_matches('/').to_string();
+    if url.is_empty() {
+        Ok(None)
+    } else {
+        Ok(Some((url, key)))
+    }
+}
+
+/// List conflicts flagged for manager review (scoped).
+pub async fn list_sync_conflicts_scoped(
+    ctx: &BridgeCtx<'_>,
+    session_token: &str,
+    args: ListSyncConflictsArgs,
+) -> Result<Vec<SyncConflictDto>, BridgeError> {
+    // The conflict queue is a management surface: it carries both sides
+    // of a divergence the store has not yet accepted, so the read is
+    // gated like the resolve beside it.
+    let session = ctx.resolve_session(session_token)?;
+    ctx.require_session_permission(&session, permissions::SYNC_MANAGE)
+        .await?;
+
+    let Some((base, key)) = sync_server_credentials(ctx, session_token).await? else {
+        return Ok(Vec::new());
+    };
+
+    let mut request = bounded_conflict_client().get(format!("{base}/api/sync/conflicts"));
+    if let Some(status) = &args.status {
+        request = request.query(&[("status", status)]);
+    }
+    if let Some(severity) = &args.severity {
+        request = request.query(&[("severity", severity)]);
+    }
+    if let Some(key) = key {
+        request = request.bearer_auth(key);
+    }
+
+    let response = request
+        .send()
+        .await
+        .map_err(|e| BridgeError::Internal(format!("conflict list request failed: {e}")))?;
+
+    #[derive(Deserialize)]
+    struct Body {
+        conflicts: Vec<SyncConflictDto>,
+    }
+
+    let status = response.status();
+    let text = response
+        .text()
+        .await
+        .map_err(|e| BridgeError::Internal(format!("conflict list read failed: {e}")))?;
+    conflict_list_http_outcome(status, &text)?;
+    let body: Body = serde_json::from_str(&text)
+        .map_err(|e| BridgeError::Internal(format!("conflict list decode failed: {e}")))?;
+    Ok(body.conflicts)
+}
+
+/// Check the conflict-list HTTP status before decoding.
+///
+/// `CONFLICT-LIST-STATUS`: the list used to decode the body without
+/// looking at the status, so a `403 plan_required` surfaced as a
+/// decode failure instead of the subscription copy. 2xx proceeds; a
+/// plan gate is the typed subscription error; every other refusal
+/// names the HTTP status.
+pub fn conflict_list_http_outcome(
+    status: reqwest::StatusCode,
+    body: &str,
+) -> Result<(), BridgeError> {
+    if status.is_success() {
+        return Ok(());
+    }
+    if status == reqwest::StatusCode::FORBIDDEN && body.contains("plan_required") {
+        return Err(kasirmu_core::CoreError::SubscriptionUpgradeRequired(
+            "cloud sync requires a paid plan".into(),
+        )
+        .into());
+    }
+    Err(BridgeError::Internal(format!(
+        "the sync server refused the conflict list (HTTP {status})"
+    )))
+}
+
+/// Map the sync server's answer to a conflict resolution to the
+/// command's answer. `2xx` recorded; `404` unknown/foreign/already
+/// closed (`Ok(false)`); anything else is a real failure
+/// (`CONFLICT-RESOLVE-STATUS`).
+pub fn conflict_resolve_outcome(status: reqwest::StatusCode) -> Result<bool, BridgeError> {
+    if status.is_success() {
+        return Ok(true);
+    }
+    if status == reqwest::StatusCode::NOT_FOUND {
+        return Ok(false);
+    }
+    Err(BridgeError::Internal(format!(
+        "the sync server refused the conflict resolution (HTTP {status})"
+    )))
+}
+
+/// Record a manager's decision on a conflict (scoped). Returns
+/// `false` when the row was not open; every other refusal is an `Err`.
+pub async fn resolve_sync_conflict_scoped(
+    ctx: &BridgeCtx<'_>,
+    session_token: &str,
+    args: ResolveSyncConflictArgs,
+) -> Result<bool, BridgeError> {
+    let session = ctx.resolve_session(session_token)?;
+    ctx.require_session_permission(&session, permissions::SYNC_MANAGE)
+        .await?;
+
+    let Some((base, key)) = sync_server_credentials(ctx, session_token).await? else {
+        return Ok(false);
+    };
+
+    let mut request = bounded_conflict_client()
+        .post(format!("{base}/api/sync/conflicts/{}/resolve", args.id))
+        .json(&serde_json::json!({ "resolution": args.resolution }));
+    if let Some(key) = key {
+        request = request.bearer_auth(key);
+    }
+
+    let response = request
+        .send()
+        .await
+        .map_err(|e| BridgeError::Internal(format!("conflict resolve request failed: {e}")))?;
+
+    conflict_resolve_outcome(response.status())
 }
 
 #[cfg(test)]

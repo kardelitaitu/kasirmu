@@ -131,9 +131,9 @@ fn verify_bootstrap_signature_passes() {
         max_pos_instances: 1,
         allowed_types_json: "[]".into(),
         signature: "BOOTSTRAP_FREE".into(),
-        signed_payload: String::new(),
-        api_key: String::new(),
-        updated_at: String::new(),
+        signed_payload: String::default(),
+        api_key: String::default(),
+        updated_at: String::default(),
     };
     assert!(sub.verify_signature().is_ok());
 }
@@ -149,9 +149,9 @@ fn verify_non_bootstrap_signature_rejected() {
         max_pos_instances: 1,
         allowed_types_json: "[]".into(),
         signature: "TAMPERED_SIGNATURE".into(),
-        signed_payload: String::new(),
-        api_key: String::new(),
-        updated_at: String::new(),
+        signed_payload: String::default(),
+        api_key: String::default(),
+        updated_at: String::default(),
     };
     assert!(sub.verify_signature().is_err());
 }
@@ -168,9 +168,9 @@ fn seeded_bootstrap_free_row() -> TenantSubscription {
         max_pos_instances: 1,
         allowed_types_json: r#"["store-pos", "restaurant-pos", "admin"]"#.into(),
         signature: BOOTSTRAP_FREE_SIGNATURE.into(),
-        signed_payload: String::new(),
-        api_key: String::new(),
-        updated_at: String::new(),
+        signed_payload: String::default(),
+        api_key: String::default(),
+        updated_at: String::default(),
     }
 }
 
@@ -349,9 +349,9 @@ fn free_tier_always_within_grace() {
         max_pos_instances: 1,
         allowed_types_json: "[]".into(),
         signature: "BOOTSTRAP_FREE".into(),
-        signed_payload: String::new(),
-        api_key: String::new(),
-        updated_at: String::new(),
+        signed_payload: String::default(),
+        api_key: String::default(),
+        updated_at: String::default(),
     };
     assert!(sub.is_within_grace_period());
     assert_eq!(sub.effective_tier(), SubscriptionTier::Free);
@@ -368,9 +368,9 @@ fn paid_tier_with_no_expiry_within_grace() {
         max_pos_instances: 3,
         allowed_types_json: "[]".into(),
         signature: "BOOTSTRAP_FREE".into(),
-        signed_payload: String::new(),
-        api_key: String::new(),
-        updated_at: String::new(),
+        signed_payload: String::default(),
+        api_key: String::default(),
+        updated_at: String::default(),
     };
     assert!(sub.is_within_grace_period());
     assert_eq!(sub.effective_tier(), SubscriptionTier::Pro);
@@ -389,9 +389,9 @@ fn paid_tier_within_14_day_grace() {
         max_pos_instances: 10,
         allowed_types_json: "[]".into(),
         signature: "BOOTSTRAP_FREE".into(),
-        signed_payload: String::new(),
-        api_key: String::new(),
-        updated_at: String::new(),
+        signed_payload: String::default(),
+        api_key: String::default(),
+        updated_at: String::default(),
     };
     assert!(sub.is_within_grace_period());
     assert_eq!(sub.effective_tier(), SubscriptionTier::Premium);
@@ -410,9 +410,9 @@ fn paid_tier_outside_grace_downgrades_to_free() {
         max_pos_instances: 10,
         allowed_types_json: "[]".into(),
         signature: "BOOTSTRAP_FREE".into(),
-        signed_payload: String::new(),
-        api_key: String::new(),
-        updated_at: String::new(),
+        signed_payload: String::default(),
+        api_key: String::default(),
+        updated_at: String::default(),
     };
     assert!(!sub.is_within_grace_period());
     assert_eq!(sub.effective_tier(), SubscriptionTier::Free);
@@ -429,9 +429,9 @@ fn enterprise_lifetime_never_downgrades() {
         max_pos_instances: 0,
         allowed_types_json: "[]".into(),
         signature: "BOOTSTRAP_FREE".into(),
-        signed_payload: String::new(),
-        api_key: String::new(),
-        updated_at: String::new(),
+        signed_payload: String::default(),
+        api_key: String::default(),
+        updated_at: String::default(),
     };
     assert!(sub.is_within_grace_period());
     assert_eq!(sub.effective_tier(), SubscriptionTier::Enterprise);
@@ -455,9 +455,9 @@ fn state_sub(
         max_pos_instances: 1,
         allowed_types_json: "[]".into(),
         signature: "BOOTSTRAP_FREE".into(),
-        signed_payload: String::new(),
-        api_key: String::new(),
-        updated_at: String::new(),
+        signed_payload: String::default(),
+        api_key: String::default(),
+        updated_at: String::default(),
     }
 }
 
@@ -626,9 +626,9 @@ fn allows_workspace_type_bundle_payload_unlocks_kds_on_plus() {
         max_pos_instances: 2,
         allowed_types_json: r#"["store-pos","restaurant-pos","admin","inventory","kds"]"#.into(),
         signature: "BOOTSTRAP_FREE".into(),
-        signed_payload: String::new(),
-        api_key: String::new(),
-        updated_at: String::new(),
+        signed_payload: String::default(),
+        api_key: String::default(),
+        updated_at: String::default(),
     };
     assert!(sub.allows_workspace_type("kds"));
     assert!(sub.allows_workspace_type("store-pos"));
@@ -648,9 +648,9 @@ fn allows_workspace_type_empty_payload_falls_back_to_tier_defaults() {
         max_pos_instances: 2,
         allowed_types_json: "[]".into(),
         signature: "BOOTSTRAP_FREE".into(),
-        signed_payload: String::new(),
-        api_key: String::new(),
-        updated_at: String::new(),
+        signed_payload: String::default(),
+        api_key: String::default(),
+        updated_at: String::default(),
     };
     assert!(!sub.allows_workspace_type("kds"));
     assert!(!sub.allows_workspace_type("warehouse"));
@@ -670,9 +670,9 @@ fn allows_workspace_type_payload_is_authoritative_not_union() {
         max_pos_instances: 5,
         allowed_types_json: r#"["store-pos","restaurant-pos","admin"]"#.into(),
         signature: "BOOTSTRAP_FREE".into(),
-        signed_payload: String::new(),
-        api_key: String::new(),
-        updated_at: String::new(),
+        signed_payload: String::default(),
+        api_key: String::default(),
+        updated_at: String::default(),
     };
     // Pro's static defaults would allow kds/warehouse, but the payload
     // does not list them.
@@ -695,9 +695,9 @@ fn allows_workspace_type_grace_expired_ignores_stored_list() {
         max_pos_instances: 2,
         allowed_types_json: r#"["store-pos","restaurant-pos","admin","inventory","kds"]"#.into(),
         signature: "BOOTSTRAP_FREE".into(),
-        signed_payload: String::new(),
-        api_key: String::new(),
-        updated_at: String::new(),
+        signed_payload: String::default(),
+        api_key: String::default(),
+        updated_at: String::default(),
     };
     assert!(!sub.is_within_grace_period());
     assert!(!sub.allows_workspace_type("kds"));
@@ -724,9 +724,9 @@ fn canceled_subscription_not_within_grace() {
         max_pos_instances: 3,
         allowed_types_json: "[]".into(),
         signature: "BOOTSTRAP_FREE".into(),
-        signed_payload: String::new(),
-        api_key: String::new(),
-        updated_at: String::new(),
+        signed_payload: String::default(),
+        api_key: String::default(),
+        updated_at: String::default(),
     };
     assert!(!sub.is_within_grace_period());
     assert_eq!(sub.effective_tier(), SubscriptionTier::Free);
@@ -750,9 +750,9 @@ fn test_is_within_grace_period_with_ledger_evaluates_against_ledger_time() {
         max_pos_instances: 2,
         allowed_types_json: "[]".into(),
         signature: "BOOTSTRAP_FREE".into(),
-        signed_payload: String::new(),
-        api_key: String::new(),
-        updated_at: String::new(),
+        signed_payload: String::default(),
+        api_key: String::default(),
+        updated_at: String::default(),
     };
 
     // Case 1: If ledger timestamp is 10 days past expiry, it is within the 14-day grace window.
@@ -786,9 +786,9 @@ fn test_lifecycle_state_with_ledger_evaluates_against_ledger_time() {
         max_pos_instances: 2,
         allowed_types_json: "[]".into(),
         signature: "BOOTSTRAP_FREE".into(),
-        signed_payload: String::new(),
-        api_key: String::new(),
-        updated_at: String::new(),
+        signed_payload: String::default(),
+        api_key: String::default(),
+        updated_at: String::default(),
     };
 
     // Before expiry -> Active
@@ -825,9 +825,9 @@ fn test_effective_tier_with_ledger_timestamp() {
         max_pos_instances: 2,
         allowed_types_json: "[]".into(),
         signature: "BOOTSTRAP_FREE".into(),
-        signed_payload: String::new(),
-        api_key: String::new(),
-        updated_at: String::new(),
+        signed_payload: String::default(),
+        api_key: String::default(),
+        updated_at: String::default(),
     };
 
     let in_grace = (expiry + chrono::Duration::days(5)).to_rfc3339();
@@ -855,9 +855,9 @@ fn test_pos_read_only_with_ledger_timestamp() {
         max_pos_instances: 2,
         allowed_types_json: "[]".into(),
         signature: "BOOTSTRAP_FREE".into(),
-        signed_payload: String::new(),
-        api_key: String::new(),
-        updated_at: String::new(),
+        signed_payload: String::default(),
+        api_key: String::default(),
+        updated_at: String::default(),
     };
 
     let in_grace = (expiry + chrono::Duration::days(5)).to_rfc3339();
@@ -883,9 +883,9 @@ fn test_connection_aware_grace_and_pos_read_only() {
         max_pos_instances: 2,
         allowed_types_json: "[]".into(),
         signature: "BOOTSTRAP_FREE".into(),
-        signed_payload: String::new(),
-        api_key: String::new(),
-        updated_at: String::new(),
+        signed_payload: String::default(),
+        api_key: String::default(),
+        updated_at: String::default(),
     };
 
     // Case 1: Empty tables. Monotonic ledger defaults to Utc::now() (20 days past expiry).
@@ -1244,8 +1244,8 @@ fn sub_with_payload(payload: &str) -> TenantSubscription {
         allowed_types_json: "[]".into(),
         signature: "BOOTSTRAP_FREE".into(),
         signed_payload: payload.into(),
-        api_key: String::new(),
-        updated_at: String::new(),
+        api_key: String::default(),
+        updated_at: String::default(),
     }
 }
 
@@ -1409,9 +1409,9 @@ fn grace_period_unparseable_expiry_returns_false() {
         max_pos_instances: 2,
         allowed_types_json: "[]".into(),
         signature: "BOOTSTRAP_FREE".into(),
-        signed_payload: String::new(),
-        api_key: String::new(),
-        updated_at: String::new(),
+        signed_payload: String::default(),
+        api_key: String::default(),
+        updated_at: String::default(),
     };
     // Unparseable expiry → assume expired.
     assert!(!sub.is_within_grace_period());
@@ -1431,9 +1431,9 @@ fn grace_period_premium_20_days_after_expiry_still_in_grace() {
         max_pos_instances: 10,
         allowed_types_json: "[]".into(),
         signature: "BOOTSTRAP_FREE".into(),
-        signed_payload: String::new(),
-        api_key: String::new(),
-        updated_at: String::new(),
+        signed_payload: String::default(),
+        api_key: String::default(),
+        updated_at: String::default(),
     };
     assert!(sub.is_within_grace_period());
     assert_eq!(sub.effective_tier(), SubscriptionTier::Premium);
@@ -1452,9 +1452,9 @@ fn grace_period_pro_20_days_after_expiry_outside_grace() {
         max_pos_instances: 5,
         allowed_types_json: "[]".into(),
         signature: "BOOTSTRAP_FREE".into(),
-        signed_payload: String::new(),
-        api_key: String::new(),
-        updated_at: String::new(),
+        signed_payload: String::default(),
+        api_key: String::default(),
+        updated_at: String::default(),
     };
     assert!(!sub.is_within_grace_period());
     assert_eq!(sub.effective_tier(), SubscriptionTier::Free);
@@ -1476,9 +1476,9 @@ fn grace_period_plus_13_days_still_in_grace() {
         max_pos_instances: 2,
         allowed_types_json: "[]".into(),
         signature: "BOOTSTRAP_FREE".into(),
-        signed_payload: String::new(),
-        api_key: String::new(),
-        updated_at: String::new(),
+        signed_payload: String::default(),
+        api_key: String::default(),
+        updated_at: String::default(),
     };
     assert!(sub.is_within_grace_period());
 }
@@ -1496,9 +1496,9 @@ fn grace_period_plus_15_days_just_outside() {
         max_pos_instances: 2,
         allowed_types_json: "[]".into(),
         signature: "BOOTSTRAP_FREE".into(),
-        signed_payload: String::new(),
-        api_key: String::new(),
-        updated_at: String::new(),
+        signed_payload: String::default(),
+        api_key: String::default(),
+        updated_at: String::default(),
     };
     assert!(!sub.is_within_grace_period());
     assert_eq!(sub.effective_tier(), SubscriptionTier::Free);
@@ -1517,9 +1517,9 @@ fn grace_period_future_expiry_always_valid() {
         max_pos_instances: 5,
         allowed_types_json: "[]".into(),
         signature: "BOOTSTRAP_FREE".into(),
-        signed_payload: String::new(),
-        api_key: String::new(),
-        updated_at: String::new(),
+        signed_payload: String::default(),
+        api_key: String::default(),
+        updated_at: String::default(),
     };
     assert!(sub.is_within_grace_period());
     assert_eq!(sub.effective_tier(), SubscriptionTier::Pro);
@@ -1646,9 +1646,9 @@ fn effective_tier_canceled_with_future_expiry() {
         max_pos_instances: 10,
         allowed_types_json: "[]".into(),
         signature: "BOOTSTRAP_FREE".into(),
-        signed_payload: String::new(),
-        api_key: String::new(),
-        updated_at: String::new(),
+        signed_payload: String::default(),
+        api_key: String::default(),
+        updated_at: String::default(),
     };
     assert!(!sub.is_within_grace_period());
     assert_eq!(sub.effective_tier(), SubscriptionTier::Free);
@@ -1665,9 +1665,9 @@ fn effective_tier_enterprise_active() {
         max_pos_instances: 0,
         allowed_types_json: "[]".into(),
         signature: "BOOTSTRAP_FREE".into(),
-        signed_payload: String::new(),
-        api_key: String::new(),
-        updated_at: String::new(),
+        signed_payload: String::default(),
+        api_key: String::default(),
+        updated_at: String::default(),
     };
     assert!(sub.is_within_grace_period());
     assert_eq!(sub.effective_tier(), SubscriptionTier::Enterprise);
@@ -1685,9 +1685,9 @@ fn effective_tier_plus_within_grace() {
         max_pos_instances: 2,
         allowed_types_json: "[]".into(),
         signature: "BOOTSTRAP_FREE".into(),
-        signed_payload: String::new(),
-        api_key: String::new(),
-        updated_at: String::new(),
+        signed_payload: String::default(),
+        api_key: String::default(),
+        updated_at: String::default(),
     };
     assert!(sub.is_within_grace_period());
     assert_eq!(sub.effective_tier(), SubscriptionTier::Plus);
@@ -1709,9 +1709,9 @@ fn workspace_type_grace_expired_plus_reverts_to_free_defaults() {
         // Even though kds is in the payload, grace expiry reverts to Free.
         allowed_types_json: r#"["store-pos","restaurant-pos","admin","inventory","kds"]"#.into(),
         signature: "BOOTSTRAP_FREE".into(),
-        signed_payload: String::new(),
-        api_key: String::new(),
-        updated_at: String::new(),
+        signed_payload: String::default(),
+        api_key: String::default(),
+        updated_at: String::default(),
     };
     // Grace expired → Free defaults.
     assert!(!sub.allows_workspace_type("kds"));
@@ -1733,9 +1733,9 @@ fn workspace_type_grace_expired_pro_reverts_to_free_defaults() {
         max_pos_instances: 5,
         allowed_types_json: "[]".into(),
         signature: "BOOTSTRAP_FREE".into(),
-        signed_payload: String::new(),
-        api_key: String::new(),
-        updated_at: String::new(),
+        signed_payload: String::default(),
+        api_key: String::default(),
+        updated_at: String::default(),
     };
     assert!(!sub.allows_workspace_type("kds"));
     assert!(!sub.allows_workspace_type("warehouse"));
@@ -2112,18 +2112,18 @@ fn debug_redacts_credential_fields_but_keeps_the_row_readable() {
 }
 // -- The two date engines: what they really promise ---------------------
 //
-// `lifecycle_state_at` (subscription.rs:785) and `is_within_grace_period_at`
-// (:682) are PARALLEL implementations over the same fields, and the module
-// doc at :964 claims the second one mirrors the first exactly so the reported
-// state can never disagree with `effective_tier`.
+// `lifecycle_state_at` (subscription.rs:1011) and `is_within_grace_period_at`
+// (:670) are PARALLEL implementations over the same fields, and the doc
+// paragraph at :982 records that it used to claim the two can never disagree
+// with `effective_tier`.
 //
 // **That claim is false.** The two ask different questions and deliberately
 // answer two statuses differently:
 //
 //   - `is_within_grace_period_at` asks: does the paid grant still stand?
-//     `canceled` and `revoked` return false at :694.
+//     `canceled` and `revoked` return false in the `matches!` at :698.
 //   - `lifecycle_state_at` asks: what state is this row in? `canceled` and
-//     `paused` are their own states (:1001-1003), because callers must tell a
+//     `paused` are their own states (:1027-1029), because callers must tell a
 //     billing outcome from an abuse verdict (ADR #58 section 2.1).
 //
 // This test pins the honest contract: the grace engine and `effective_tier`
@@ -2175,10 +2175,10 @@ fn lifecycle_state_and_grace_period_agree_except_for_the_documented_carve_outs()
                     max_locations: 1,
                     max_pos_instances: 1,
                     allowed_types_json: "[]".into(),
-                    signature: String::new(),
-                    signed_payload: String::new(),
-                    api_key: String::new(),
-                    updated_at: String::new(),
+                    signature: String::default(),
+                    signed_payload: String::default(),
+                    api_key: String::default(),
+                    updated_at: String::default(),
                 };
                 let state = sub.lifecycle_state_at(now);
                 let within_grace = sub.is_within_grace_period_at(now);
@@ -2255,9 +2255,9 @@ fn server_expired_status_does_not_keep_the_paid_tier() {
         max_locations: 99,
         max_pos_instances: 99,
         allowed_types_json: "[]".into(),
-        signature: String::new(),
-        signed_payload: String::new(),
-        api_key: String::new(),
+        signature: String::default(),
+        signed_payload: String::default(),
+        api_key: String::default(),
         updated_at: now,
     };
     assert_eq!(
@@ -2379,5 +2379,234 @@ fn a_broken_ledger_read_is_not_reported_as_an_empty_ledger() {
     assert!(
         TenantSubscription::validate_clock_rollback(&conn).is_err(),
         "the rollback guard must not pass when the ledger cannot be read"
+    );
+}
+
+// -- ADR-81: entitlement comes from the verified payload ------------------
+
+/// A throwaway signing key and its public PEM.
+///
+/// The production key's private half is not in the repo, so a test that wants
+/// a VERIFYING row has to mint its own and pass the PEM to
+/// [`TenantSubscription::load_with_public_key`].
+fn adr81_keypair() -> (rsa::PrivateKey, String) {
+    use rsa::pkcs8::EncodePublicKey;
+
+    let private = rsa::PrivateKey::new(&mut rand::rng(), 2048).expect("generate test RSA key");
+    let public_pem = private
+        .to_public_key()
+        .to_public_key_pem(rsa::pkcs8::LineEnding::LF)
+        .expect("export public key PEM");
+    (private, public_pem)
+}
+
+fn adr81_sign(key: &rsa::PrivateKey, payload: &str) -> String {
+    use base64::Engine;
+    use rsa::pkcs1v15::SigningKey;
+    use rsa::signature::{SignatureEncoding, Signer};
+
+    let signing_key = SigningKey::<sha2::Sha256>::new(key.clone());
+    base64::engine::general_purpose::STANDARD
+        .encode(signing_key.sign(payload.as_bytes()).to_bytes())
+}
+
+fn adr81_payload(tier: &str, expires_at: &str) -> String {
+    format!(
+        r#"{{"tenant_id":"default","tier_key":"{tier}","status":"active",
+            "max_locations":5,"max_pos_instances":7,"allowed_types":["store-pos"],
+            "starts_at":"2026-01-01T00:00:00Z","expires_at":"{expires_at}",
+            "grace_until":"2027-01-15T00:00:00Z","issued_at":"2026-01-01T00:00:00Z"}}"#
+    )
+}
+
+/// Replace the seeded bootstrap row with one whose columns and payload are
+/// supplied independently, so a test can make them disagree.
+fn adr81_insert_row(
+    conn: &rusqlite::Connection,
+    column_tier: &str,
+    column_expires: &str,
+    column_max_locations: i64,
+    signature: &str,
+    payload: &str,
+) {
+    conn.execute(
+        "INSERT OR REPLACE INTO tenant_subscription
+         (tenant_id, tier_key, status, expires_at, max_locations, max_pos_instances,
+          allowed_types_json, signature, signed_payload, updated_at)
+         VALUES ('default', ?1, 'active', ?2, ?3, 3, '[]', ?4, ?5, '2026-01-01T00:00:00Z')",
+        rusqlite::params![
+            column_tier,
+            column_expires,
+            column_max_locations,
+            signature,
+            payload
+        ],
+    )
+    .expect("seed tenant_subscription row");
+}
+
+/// A validly signed licence yields the tier it names.
+#[test]
+fn a_valid_signed_licence_yields_its_tier() {
+    let conn = crate::migrations::fresh_db();
+    let (key, public_pem) = adr81_keypair();
+    let payload = adr81_payload("pro", "2027-01-01T00:00:00Z");
+    let signature = adr81_sign(&key, &payload);
+    adr81_insert_row(
+        &conn,
+        "pro",
+        "2027-01-01T00:00:00Z",
+        5,
+        &signature,
+        &payload,
+    );
+
+    let row = TenantSubscription::load_with_public_key(&conn, "default", Some(&public_pem))
+        .expect("load")
+        .expect("row must exist");
+    assert_eq!(row.tier, SubscriptionTier::Pro);
+    assert_eq!(row.expires_at.as_deref(), Some("2027-01-01T00:00:00Z"));
+    assert_eq!(row.max_locations, 5);
+    assert_eq!(row.max_pos_instances, 7);
+
+    let claims = row
+        .verified_claims_with_key(Some(&public_pem))
+        .expect("claims")
+        .expect("a signed row has claims");
+    assert_eq!(claims.tier(), SubscriptionTier::Pro);
+}
+
+/// Tampering with the tier COLUMN while the payload is intact yields the
+/// payload's tier: the column never gates a feature again (ADR-81 D1/D2).
+#[test]
+fn tampering_with_the_tier_column_yields_the_payloads_tier() {
+    let conn = crate::migrations::fresh_db();
+    let (key, public_pem) = adr81_keypair();
+    let payload = adr81_payload("pro", "2027-01-01T00:00:00Z");
+    let signature = adr81_sign(&key, &payload);
+    // Every entitlement column is rewritten to a higher tier / longer lease.
+    adr81_insert_row(
+        &conn,
+        "premium",
+        "2035-01-01T00:00:00Z",
+        99,
+        &signature,
+        &payload,
+    );
+
+    let row = TenantSubscription::load_with_public_key(&conn, "default", Some(&public_pem))
+        .expect("load")
+        .expect("row must exist");
+    assert_eq!(
+        row.tier,
+        SubscriptionTier::Pro,
+        "the signed payload wins over a tampered tier_key column"
+    );
+    assert_eq!(row.expires_at.as_deref(), Some("2027-01-01T00:00:00Z"));
+    assert_eq!(row.max_locations, 5, "the signed quota wins, not the 99");
+}
+
+/// One flipped byte inside the signed payload yields FREE and does not panic,
+/// even when the columns still claim a paid tier.
+#[test]
+fn a_single_tampered_payload_byte_yields_free_without_panicking() {
+    let conn = crate::migrations::fresh_db();
+    let (key, public_pem) = adr81_keypair();
+    let payload = adr81_payload("pro", "2027-01-01T00:00:00Z");
+    let signature = adr81_sign(&key, &payload);
+    let tampered = payload.replacen("\"pro\"", "\"prx\"", 1);
+    assert_ne!(tampered, payload, "the tamper must actually change a byte");
+    adr81_insert_row(
+        &conn,
+        "pro",
+        "2027-01-01T00:00:00Z",
+        5,
+        &signature,
+        &tampered,
+    );
+
+    let row = TenantSubscription::load_with_public_key(&conn, "default", Some(&public_pem))
+        .expect("load")
+        .expect("row must exist");
+    assert_eq!(row.tier, SubscriptionTier::Free);
+    assert_eq!(row.max_locations, 1);
+    // The payload is kept, so the row stays visibly unverifiable instead of
+    // looking like a fresh activation.
+    assert_eq!(row.signed_payload, tampered);
+
+    // The production key path agrees, and does not panic either.
+    let embedded = TenantSubscription::load(&conn, "default")
+        .expect("load")
+        .expect("row must exist");
+    assert_eq!(embedded.tier, SubscriptionTier::Free);
+}
+
+/// An expired licence yields FREE at the entitlement level (the POS gate keeps
+/// its existing read-only bite for a VERIFIED out-of-grace row).
+#[test]
+fn an_expired_licence_yields_free() {
+    let conn = crate::migrations::fresh_db();
+    let (key, public_pem) = adr81_keypair();
+    let payload = adr81_payload("pro", "2020-01-01T00:00:00Z");
+    let signature = adr81_sign(&key, &payload);
+    adr81_insert_row(
+        &conn,
+        "pro",
+        "2020-01-01T00:00:00Z",
+        5,
+        &signature,
+        &payload,
+    );
+
+    let row = TenantSubscription::load_with_public_key(&conn, "default", Some(&public_pem))
+        .expect("load")
+        .expect("row must exist");
+    assert_eq!(
+        row.tier,
+        SubscriptionTier::Pro,
+        "the payload still names pro"
+    );
+    assert_eq!(
+        row.effective_tier(),
+        SubscriptionTier::Free,
+        "an expired licence must resolve to the free entitlement"
+    );
+}
+
+/// A missing or garbage licence yields a USABLE free entitlement: the POS
+/// keeps selling instead of returning an error (ADR-81 D3).
+#[test]
+fn a_missing_or_garbage_licence_keeps_the_pos_sellable() {
+    use crate::migrations;
+
+    let conn = migrations::fresh_db();
+
+    // Missing row: exactly what the loader hands the gate.
+    let missing = TenantSubscription::pos_entitlement_or_free(None);
+    assert_eq!(missing.tier, SubscriptionTier::Free);
+    assert!(
+        missing.enforce_pos_writable().is_ok(),
+        "a missing licence must not block selling"
+    );
+
+    // Garbage row: paid columns, unparseable payload, junk signature.
+    adr81_insert_row(
+        &conn,
+        "enterprise",
+        "2035-01-01T00:00:00Z",
+        99,
+        "!!not-base64!!",
+        "not json",
+    );
+    let row = TenantSubscription::load(&conn, "default")
+        .expect("load")
+        .expect("row must exist");
+    assert_eq!(row.tier, SubscriptionTier::Free);
+
+    let gated = TenantSubscription::pos_entitlement_or_free(Some(row));
+    assert_eq!(gated.tier, SubscriptionTier::Free);
+    assert!(
+        gated.enforce_pos_writable().is_ok(),
+        "an unverifiable licence must not block selling"
     );
 }

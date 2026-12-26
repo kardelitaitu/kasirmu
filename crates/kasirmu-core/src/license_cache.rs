@@ -25,7 +25,8 @@ use crate::error::CoreError;
 /// The effects, in this order and deliberately:
 ///
 /// 1. Refresh the local `tenant_subscription` row's server-authoritative
-///    `status`/`expires_at` (`refresh_subscription_status_from_server`).
+///    `status` (`refresh_subscription_status_from_server`); the signed
+///    `expires_at` is re-written only when the payload already binds it.
 /// 2. Cache the per-device verdict in `keys::DEVICE_REVOKED`, so the session
 ///    gate can enforce it without a network call (ADR #58 §2.4a.2, §2.7).
 /// 3. Return whether the **tenant** verdict is `revoked`, so the caller can
@@ -167,13 +168,27 @@ pub fn store_subscription(
 
 /// Refresh the local cache from a successful `/api/v1/license/status` response.
 ///
-/// The status endpoint returns authoritative `status` and `expires_at` data
-/// but does NOT re-issue a signed payload. We apply a partial UPDATE to the
-/// local `tenant_subscription` row so that the next call to
-/// `get_subscription_capabilities` reads up-to-date lifecycle information
-/// without requiring a full re-activation. The signed payload and signature
-/// remain unchanged (they carry quota data that only changes on
-/// activation/renewal); only the server-authoritative fields are refreshed.
+/// ADR-81 D4: `status` is the server's lifecycle verdict and may be written
+/// without a signature; `expires_at` is a SIGNATURE-COVERED claim and may not.
+/// The status endpoint does not re-issue a payload, so the expiry is written
+/// only when the row's verified payload already names exactly that expiry (a
+/// no-op then); a different one is IGNORED - never written - because a real
+/// extension arrives as a freshly signed payload through
+/// [`store_subscription`] - the re-sign path - and reaches the row that way.
+///
+/// The two writes are deliberately DECOUPLED: an unbound expiry must not
+/// take the status down with it. This call used to refuse totally, and the
+/// status response always carries an expiry, so any verdict whose expiry
+/// the stored payload did not bind - a renewal not yet re-signed locally,
+/// an unverifiable legacy row - was discarded whole: a `revoked` tenant
+/// verdict never reached the cached row and the till kept selling on the
+/// stale `active`. D4 permits the status write precisely so the lifecycle
+/// verdict lands; only the expiry claim needs the signature.
+///
+/// An `expires_at` of `None` leaves the column untouched. It used to CLEAR
+/// it, which turned any status response that omitted an expiry into a
+/// perpetual licence - an unsigned grant, and precisely the defect ADR-81
+/// closes.
 ///
 /// Runs inside a transaction per the DB-write policy. A missing row is a
 /// no-op (the caller already handled the no-license-activated path before
@@ -190,14 +205,50 @@ pub fn refresh_subscription_status_from_server(
     status: &str,
     expires_at: Option<&str>,
 ) -> Result<(), CoreError> {
+    // ADR-81 D4: write an expiry only when the verified payload binds it.
+    // A row carrying no signed claim - or one whose payload does not verify,
+    // which is the same thing for this purpose: nothing signed to bind to -
+    // binds nothing, so the offered expiry is dropped and the stored one
+    // stands. The status write below is NOT conditional on any of this.
+    let expiry_to_write = match expires_at {
+        None => None,
+        Some(requested) => {
+            let signed_expiry = match crate::subscription::TenantSubscription::load(
+                conn, tenant_id,
+            )? {
+                Some(row) => match row.verified_claims() {
+                    Ok(Some(claims)) => Some(claims.expires_at),
+                    Ok(None) => None,
+                    Err(e) => {
+                        tracing::warn!(
+                            tenant_id,
+                            "stored licence payload does not verify; no signed expiry binds the response: {e}"
+                        );
+                        None
+                    }
+                },
+                None => None,
+            };
+            if signed_expiry.as_deref() == Some(requested) {
+                Some(requested)
+            } else {
+                tracing::warn!(
+                    tenant_id,
+                    "ignoring unsigned licence-expiry write (ADR-81 D4); status verdict still lands"
+                );
+                None
+            }
+        }
+    };
+
     let tx = conn.unchecked_transaction()?;
     tx.execute(
         "UPDATE tenant_subscription
          SET status = ?1,
-             expires_at = ?2,
+             expires_at = COALESCE(?2, expires_at),
              updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
          WHERE tenant_id = ?3",
-        rusqlite::params![status, expires_at, tenant_id],
+        rusqlite::params![status, expiry_to_write, tenant_id],
     )?;
     tx.commit()?;
     Ok(())

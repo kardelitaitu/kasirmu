@@ -105,7 +105,7 @@ describe('RevokedScreen — the revoked merchant can still get their data out', 
     expect(mockExport).toHaveBeenCalledWith({
       types: ['sales', 'products', 'customers', 'settings'],
       password: '',
-      outputPath: '/tmp/merchant-export.kasirpkg',
+      output_path: '/tmp/merchant-export.kasirpkg',
     });
 
     // Detector for the same drift in either direction: every token this screen

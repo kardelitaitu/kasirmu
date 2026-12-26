@@ -327,3 +327,84 @@ async fn get_promotion_returns_none_for_unknown() {
         .unwrap();
     assert!(result.is_none());
 }
+
+// ── Slice 14 doors ──────────────────────────────────────────────────
+
+#[tokio::test]
+async fn slice14_promotions_invalid_session_and_ghost_doors() {
+    let conn = crate::testing::temp_conn();
+    seed_owner(&conn);
+    let bridge = scoped_state(conn, "tok", "user-owner", "role-owner", "s1");
+    let ctx = bridge.ctx();
+    assert!(matches!(
+        get_promotion_scoped(&ctx, "bad", "x").await,
+        Err(BridgeError::InvalidSession)
+    ));
+    assert!(matches!(
+        get_sale_promotions_scoped(&ctx, "bad", "sale").await,
+        Err(BridgeError::InvalidSession)
+    ));
+    assert!(matches!(
+        create_promotion_scoped(&ctx, "bad", &make_promo_args("X")).await,
+        Err(BridgeError::InvalidSession)
+    ));
+    assert!(matches!(
+        delete_promotion_scoped(&ctx, "bad", "x").await,
+        Err(BridgeError::InvalidSession)
+    ));
+    assert!(matches!(
+        apply_promotion_scoped(&ctx, "bad", "sale", "promo").await,
+        Err(BridgeError::InvalidSession)
+    ));
+    let created = create_promotion_scoped(&ctx, "tok", &make_promo_args("Slice14"))
+        .await
+        .unwrap();
+    assert!(
+        get_sale_promotions_scoped(&ctx, "tok", "ghost-sale")
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        apply_promotion_scoped(&ctx, "tok", "ghost-sale", &created.id)
+            .await
+            .is_err()
+    );
+    assert!(
+        apply_promotion_scoped(&ctx, "tok", "ghost-sale", "ghost-promo")
+            .await
+            .is_err()
+    );
+    let mut ghost = created.clone();
+    ghost.id = "ghost-promo".into();
+    assert!(update_promotion_scoped(&ctx, "tok", ghost).await.is_err());
+    assert!(
+        delete_promotion_scoped(&ctx, "tok", "ghost-promo")
+            .await
+            .is_err()
+    );
+    let mut renamed = created.clone();
+    renamed.name = "Slice14 Renamed".into();
+    let updated = update_promotion_scoped(&ctx, "tok", renamed).await.unwrap();
+    assert_eq!(updated.name, "Slice14 Renamed");
+}
+
+#[tokio::test]
+async fn slice14_promotions_staff_write_doors_refuse() {
+    let conn = crate::testing::temp_conn();
+    seed_staff(&conn);
+    let bridge = scoped_state(conn, "tok", "user-staff", "role-staff", "s1");
+    let ctx = bridge.ctx();
+    assert!(matches!(
+        create_promotion_scoped(&ctx, "tok", &make_promo_args("X")).await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+    assert!(matches!(
+        delete_promotion_scoped(&ctx, "tok", "x").await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+    assert!(matches!(
+        apply_promotion_scoped(&ctx, "tok", "sale", "promo").await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+}

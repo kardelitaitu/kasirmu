@@ -241,14 +241,14 @@ func TestOAuthCallbackHappyPathMintsASingleUseCode(t *testing.T) {
 				t.Fatalf("Location = %q, want the marketing host carrying a code", location)
 			}
 			code := location[strings.Index(location, "code=")+len("code="):]
-			tenantID := webExchangeStore.consume(code)
-			if tenantID == "" {
+			entry := webExchangeStore.consume(code)
+			if entry == nil {
 				t.Fatal("the minted code must be consumable once")
 			}
-			if webExchangeStore.consume(code) != "" {
+			if webExchangeStore.consume(code) != nil {
 				t.Error("the code must be single-use")
 			}
-			rec, err := app.FindRecordById("tenants", tenantID)
+			rec, err := app.FindRecordById("tenants", entry.tenantID)
 			if err != nil {
 				t.Fatalf("the code must name a real tenant: %v", err)
 			}

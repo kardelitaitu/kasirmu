@@ -114,4 +114,6 @@ themselves stack up in our
 
 Opening a second site changes the cost picture again — [multi-branch operations](/en/guides/multi-branch-pos-operations/) covers location quotas and what to check before signing a lease.
 
+
+Discounts are a cost line too — [running promotions without giving away margin](/en/guides/promotions-discounts-small-shop/) prices the give-back before you publish.
 > last audited 08-12-26 by docs-auditor

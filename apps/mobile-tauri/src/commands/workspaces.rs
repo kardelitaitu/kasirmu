@@ -34,6 +34,7 @@ pub use kasirmu_bridge::workspaces::{WorkspaceScreenDto, WorkspaceTypeDto};
 /// `StoreDatabaseManager` so this read cannot accidentally query the
 /// global identity database or another store's connection.
 #[tauri::command]
+#[specta::specta]
 pub async fn list_workspaces(
     state: State<'_, AppState>,
     ticket: String,
@@ -66,6 +67,7 @@ pub async fn list_workspaces(
 /// proves the caller completed a real login before this bootstrap read can
 /// touch any store database.
 #[tauri::command]
+#[specta::specta]
 pub async fn list_workspace_screens(
     state: State<'_, AppState>,
     ticket: String,
@@ -88,6 +90,7 @@ pub async fn list_workspace_screens(
 
 /// List all workspace types resolved from a session token. ADR #7.
 #[tauri::command]
+#[specta::specta]
 pub async fn list_all_workspaces_scoped(
     session_token: String,
     state: State<'_, AppState>,
@@ -99,7 +102,7 @@ pub async fn list_all_workspaces_scoped(
 }
 
 /// DTO returned by `resolve_boot_store`.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct BootResolution {
     /// Whether this is bound.
@@ -146,6 +149,7 @@ fn verify_binding_hmac(
 /// all fall back to the primary store profile — a boot can never fail
 /// because of a stale binding.
 #[tauri::command]
+#[specta::specta]
 pub async fn resolve_boot_store(
     state: State<'_, AppState>,
     device_id: Option<String>,

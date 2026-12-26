@@ -73,4 +73,6 @@ evidence that no shift was open, when it actually meant one was open and the row
 *Close*. A probe that searches for the text of an action will find its opposite too, and reading
 `CLOSE_SHIFT=1` beside it is what settles the question.
 
-> last audited 14-10-26 by docs-auditor
+> last audited 25-12-26 by docs-auditor
+
+> **Re-audit 2026-12-25:** Pins drifted; no e2e/unit reference to `pos-cart-active-tab-banner` exists — banner spec still unwritten, conclusion stands. Dated body and pins left as written.

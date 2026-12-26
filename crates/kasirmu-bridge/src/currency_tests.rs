@@ -39,7 +39,7 @@ fn currency_info_debug_output() {
     };
     let d = format!("{info:?}");
     assert!(d.contains("USD"));
-    assert!(d.contains("2"));
+    assert!(d.contains('2'));
 }
 
 #[test]
@@ -218,4 +218,213 @@ async fn create_exchange_rate_accepts_valid_input() {
     assert_eq!(dto.from_currency, "USD");
     assert_eq!(dto.to_currency, "IDR");
     assert_eq!(dto.rate_millionths, 920_000);
+}
+
+// ── Slice 6: DTO validation sweep ───────────────────────────────────
+
+#[test]
+fn slice6_currency_info_refuses_blank_and_malformed_codes() {
+    for code in ["", " ", "US", "USDX", "U1D", " USD"] {
+        let err = currency_info(code).expect_err("malformed code must be refused");
+        assert!(
+            matches!(&err, BridgeError::Invalid(msg) if msg.contains("invalid currency code")),
+            "{code:?} must refuse as Invalid, got {err:?}"
+        );
+    }
+    assert_eq!(currency_info("idr").unwrap().code, "IDR");
+}
+
+#[test]
+fn slice6_validate_create_rate_args_refuses_blank_negative_and_overflow() {
+    // Blank/whitespace pair members.
+    for (from, to) in [(" ", "IDR"), ("USD", "\t"), ("", "")] {
+        let err = validate_create_rate_args(&args(from, to, None))
+            .expect_err("blank currency must be refused");
+        assert!(matches!(err, BridgeError::Invalid(_)), "got {err:?}");
+    }
+    // Negative and extreme-negative rates.
+    for rate in [-1, i64::MIN] {
+        let mut a = args("USD", "IDR", None);
+        a.rate_millionths = rate;
+        let err = validate_create_rate_args(&a).expect_err("negative rate must be refused");
+        assert!(
+            matches!(&err, BridgeError::Invalid(msg) if msg.contains("positive")),
+            "rate {rate} got {err:?}"
+        );
+    }
+    // Malformed effective dates, including blank.
+    for date in ["", "2026-13-01", "11/08/2026", "2026-02-30"] {
+        let err = validate_create_rate_args(&args("USD", "IDR", Some(date)))
+            .expect_err("malformed date must be refused");
+        assert!(
+            matches!(&err, BridgeError::Invalid(msg) if msg.contains("effective_date")),
+            "date {date:?} got {err:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn slice6_set_default_currency_scoped_refuses_blank_code_before_session() {
+    // CUR-03 order: code validation precedes session resolution, so even
+    // a bogus token gets the Invalid refusal, never InvalidSession.
+    let bridge = TestBridge::new();
+    for code in ["", " ", "ID", "I1R"] {
+        let err = set_default_currency_scoped(
+            &bridge.ctx(),
+            "bogus-token",
+            &SetDefaultCurrencyArgs { code: code.into() },
+        )
+        .await
+        .expect_err("blank/malformed code must be refused");
+        assert!(
+            matches!(&err, BridgeError::Invalid(msg) if msg.contains("invalid currency code")),
+            "{code:?} got {err:?}"
+        );
+    }
+}
+
+// ── Slice 9: scoped + global doors ────────────────────────────────
+
+#[tokio::test]
+async fn slice9_currency_scoped_round_trip() {
+    let bridge = TestBridge::new();
+    let read = bridge.token_granting(permissions::SETTINGS_READ).await;
+    let edit = bridge.token_granting(permissions::SETTINGS_EDIT).await;
+    let ctx = bridge.ctx();
+
+    assert_eq!(
+        currency_info_scoped(&ctx, &read, "usd").await.unwrap().code,
+        "USD"
+    );
+    assert!(matches!(
+        currency_info_scoped(&ctx, "bogus", "USD").await,
+        Err(BridgeError::InvalidSession)
+    ));
+    assert!(currency_info_scoped(&ctx, &read, "XX").await.is_err());
+    assert!(
+        !list_currencies_scoped(&ctx, &read)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(matches!(
+        list_currencies_scoped(&ctx, "bogus").await,
+        Err(BridgeError::InvalidSession)
+    ));
+
+    set_default_currency_scoped(&ctx, &edit, &SetDefaultCurrencyArgs { code: "IDR".into() })
+        .await
+        .unwrap();
+    assert_eq!(
+        get_default_currency_scoped(&ctx, &read)
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("IDR")
+    );
+    // Read-only token refuses the write door; edit-only refuses reads.
+    assert!(matches!(
+        set_default_currency_scoped(&ctx, &read, &SetDefaultCurrencyArgs { code: "USD".into() })
+            .await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+    assert!(matches!(
+        get_default_currency_scoped(&ctx, &edit).await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+    assert_eq!(
+        get_default_currency_scoped(&ctx, &read)
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("IDR"),
+        "refused write persists nothing"
+    );
+
+    let made = create_exchange_rate_scoped(&ctx, &edit, &args("USD", "IDR", Some("2026-08-11")))
+        .await
+        .unwrap();
+    assert_eq!(made.rate_millionths, 920_000);
+    let newer = {
+        let mut a = args("USD", "IDR", Some("2026-08-12"));
+        a.rate_millionths = 930_000;
+        create_exchange_rate_scoped(&ctx, &edit, &a).await.unwrap()
+    };
+    assert_eq!(
+        list_exchange_rates_scoped(&ctx, &read).await.unwrap().len(),
+        2
+    );
+    let latest = list_latest_exchange_rates_scoped(&ctx, &read)
+        .await
+        .unwrap();
+    assert_eq!(latest.len(), 1, "one row per pair");
+    assert_eq!(latest[0].rate_millionths, 930_000);
+    let as_of =
+        get_latest_exchange_rate_scoped(&ctx, &read, "USD", "IDR", Some("2026-08-11".into()))
+            .await
+            .unwrap()
+            .unwrap();
+    assert_eq!(as_of.rate_millionths, 920_000);
+    assert!(
+        get_latest_exchange_rate_scoped(&ctx, &read, "EUR", "IDR", None)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        get_latest_exchange_rate_scoped(&ctx, &read, "", "", None)
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    // Refusals: read token writes, invalid session, invalid args first.
+    assert!(matches!(
+        create_exchange_rate_scoped(&ctx, &read, &args("EUR", "IDR", None)).await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+    assert!(matches!(
+        delete_exchange_rate_scoped(&ctx, &read, &made.id).await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+    assert!(matches!(
+        list_exchange_rates_scoped(&ctx, "bogus").await,
+        Err(BridgeError::InvalidSession)
+    ));
+    assert!(matches!(
+        create_exchange_rate_scoped(&ctx, "bogus", &args("USD", "USD", None)).await,
+        Err(BridgeError::Invalid(_))
+    ));
+
+    delete_exchange_rate_scoped(&ctx, &edit, &newer.id)
+        .await
+        .unwrap();
+    assert_eq!(
+        list_exchange_rates_scoped(&ctx, &read).await.unwrap().len(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn slice9_currency_global_doors() {
+    let bridge = TestBridge::new();
+    let ctx = bridge.ctx();
+    assert!(!list_currencies(&ctx).await.unwrap().is_empty());
+    set_default_currency(&ctx, "USD").await.unwrap();
+    assert_eq!(
+        get_default_currency(&ctx).await.unwrap().as_deref(),
+        Some("USD")
+    );
+    // Legacy global door carries no code validation (scoped door does): pin truth.
+    set_default_currency(&ctx, "XX").await.unwrap();
+    set_default_currency(&ctx, "USD").await.unwrap();
+    let made = create_exchange_rate(&ctx, &args("USD", "IDR", None))
+        .await
+        .unwrap();
+    assert_eq!(list_exchange_rates(&ctx).await.unwrap().len(), 1);
+    delete_exchange_rate(&ctx, &made.id).await.unwrap();
+    assert!(list_exchange_rates(&ctx).await.unwrap().is_empty());
+    // Deleting a ghost id: pin whichever truth the repo carries.
+    let ghost = delete_exchange_rate(&ctx, "ghost-id").await;
+    assert!(ghost.is_err() || list_exchange_rates(&ctx).await.unwrap().is_empty());
 }

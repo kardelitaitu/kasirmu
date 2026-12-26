@@ -20,6 +20,15 @@ use crate::sku::{LineId, Sku};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct CartId(pub Uuid);
 
+/// Specta shape for `CartId`: serde writes the UUID string; `Uuid` has
+/// no specta impl, so delegate to `String` rather than enabling a
+/// feature flag for one newtype.
+impl specta::Type for CartId {
+    fn definition(types: &mut specta::Types) -> specta::datatype::DataType {
+        String::definition(types)
+    }
+}
+
 impl CartId {
     /// Create a new cart identifier backed by a UUID v7.
     #[must_use]

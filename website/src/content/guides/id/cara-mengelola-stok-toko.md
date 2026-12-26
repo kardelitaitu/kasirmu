@@ -92,3 +92,5 @@ Pemindaian hanya bekerja bila setiap produk punya kode — lihat [label barcode 
 Stok yang terbagi ke beberapa lokasi butuh disiplinnya sendiri — lihat [mengelola kasir multi-cabang](/id/panduan/cara-kelola-kasir-multi-cabang/) untuk stok per lokasi dan transfer yang tercatat.
 
 > last audited 08-12-26 by docs-auditor
+
+Memesan dari supplier? Lihat [panduan purchase order](/id/panduan/cara-buat-purchase-order-supplier/).

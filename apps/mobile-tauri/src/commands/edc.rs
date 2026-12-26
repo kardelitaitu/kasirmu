@@ -14,6 +14,7 @@ pub use kasirmu_bridge::edc::{
 
 /// Query the EDC terminal's current status (scoped).
 #[tauri::command]
+#[specta::specta]
 pub async fn edc_terminal_status_scoped(
     session_token: String,
     state: State<'_, AppState>,
@@ -27,6 +28,7 @@ pub async fn edc_terminal_status_scoped(
 
 /// Process a card-present sale (authorize + capture in one call).
 #[tauri::command]
+#[specta::specta]
 pub async fn edc_sale(
     session_token: String,
     state: State<'_, AppState>,
@@ -50,6 +52,7 @@ pub async fn edc_sale(
 
 /// Refund a previous card-present transaction.
 #[tauri::command]
+#[specta::specta]
 pub async fn edc_refund(
     session_token: String,
     state: State<'_, AppState>,
@@ -73,6 +76,7 @@ pub async fn edc_refund(
 
 /// Void an unsettled card-present transaction.
 #[tauri::command]
+#[specta::specta]
 pub async fn edc_void(
     session_token: String,
     state: State<'_, AppState>,
@@ -92,6 +96,7 @@ pub async fn edc_void(
 
 /// Perform batch settlement on the EDC terminal.
 #[tauri::command]
+#[specta::specta]
 pub async fn edc_settle(
     session_token: String,
     state: State<'_, AppState>,
@@ -105,6 +110,7 @@ pub async fn edc_settle(
 
 /// Query or reconcile transaction status by invoice reference.
 #[tauri::command]
+#[specta::specta]
 pub async fn edc_inquiry(
     session_token: String,
     state: State<'_, AppState>,
@@ -119,6 +125,7 @@ pub async fn edc_inquiry(
 
 /// List all EDC terminals for the active store (scoped - ADR #7).
 #[tauri::command]
+#[specta::specta]
 pub async fn list_edc_terminals_scoped(
     session_token: String,
     state: State<'_, AppState>,
@@ -131,6 +138,7 @@ pub async fn list_edc_terminals_scoped(
 
 /// Register a new EDC terminal for the active store (scoped - ADR #7).
 #[tauri::command]
+#[specta::specta]
 pub async fn create_edc_terminal_scoped(
     session_token: String,
     args: CreateEdcTerminalArgs,
@@ -144,6 +152,7 @@ pub async fn create_edc_terminal_scoped(
 
 /// Update an existing EDC terminal configuration (scoped - ADR #7).
 #[tauri::command]
+#[specta::specta]
 pub async fn update_edc_terminal_scoped(
     session_token: String,
     args: UpdateEdcTerminalArgs,
@@ -157,6 +166,7 @@ pub async fn update_edc_terminal_scoped(
 
 /// Soft-delete (deactivate) an EDC terminal (scoped - ADR #7).
 #[tauri::command]
+#[specta::specta]
 pub async fn delete_edc_terminal_scoped(
     session_token: String,
     id: String,

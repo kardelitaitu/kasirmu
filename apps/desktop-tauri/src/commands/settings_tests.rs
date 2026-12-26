@@ -42,7 +42,7 @@ fn fn_body(src: &str, signature: &str) -> String {
     let rest = &src[start..];
     let open = rest.find('{').expect("function body opens with a brace");
     let mut depth = 0usize;
-    let mut body = String::new();
+    let mut body = String::default();
     for ch in rest[open..].chars() {
         body.push(ch);
         match ch {
@@ -160,4 +160,15 @@ fn decision_pin_desktop_shims_reach_the_one_refused_door() {
             "`{signature}` grew its own read of the settings table — the              credential refusal lives in `run_get_setting`, so a local read              bypasses it"
         );
     }
+}
+
+/// Security pin: the caller-named-user `set_setting` door must not be
+/// registered; `set_setting_scoped` derives the actor from the session.
+#[test]
+fn unscoped_set_setting_is_not_registered() {
+    let builder = include_str!("../app_builder.rs");
+    assert!(
+        !builder.contains("commands::settings::set_setting,"),
+        "set_setting trusts a caller-supplied user_id; use set_setting_scoped"
+    );
 }

@@ -24,6 +24,13 @@ use image::imageops::FilterType;
 
 use crate::{ImageDimensions, MediaError};
 
+/// Largest thumbnail bounding-box side accepted, in pixels.
+///
+/// Matches the pipeline's default `MediaLimits::max_side` (8192): a
+/// box past it would upscale even a 1px source into a multi-gigabyte
+/// frame, so it is refused before any resize allocation happens.
+const MAX_THUMBNAIL_SIDE: u32 = 8192;
+
 /// Generate a thumbnail of `image_data` fitting within `max_dimensions`.
 ///
 /// # Arguments
@@ -41,7 +48,8 @@ use crate::{ImageDimensions, MediaError};
 ///
 /// [`MediaError::InvalidImage`] if the input cannot be decoded, or
 /// [`MediaError::InvalidDimensions`] if the source is degenerate
-/// (zero width or height).
+/// (zero width or height) or `max_dimensions` is zero or exceeds
+/// the 8192px side cap.
 pub fn generate_thumbnail(
     image_data: &[u8],
     max_dimensions: ImageDimensions,
@@ -69,7 +77,8 @@ pub fn generate_thumbnail(
 /// # Errors
 ///
 /// [`MediaError::InvalidDimensions`] if `max_dimensions` or the source is
-/// degenerate (zero width or height).
+/// degenerate (zero width or height), or `max_dimensions` exceeds
+/// the 8192px side cap.
 pub fn thumbnail_img(
     img: &image::DynamicImage,
     max_dimensions: ImageDimensions,
@@ -77,6 +86,11 @@ pub fn thumbnail_img(
     if max_dimensions.width == 0 || max_dimensions.height == 0 {
         return Err(MediaError::InvalidDimensions(
             "max dimensions must be positive".into(),
+        ));
+    }
+    if max_dimensions.width > MAX_THUMBNAIL_SIDE || max_dimensions.height > MAX_THUMBNAIL_SIDE {
+        return Err(MediaError::InvalidDimensions(
+            "max dimensions exceed the 8192px side cap".into(),
         ));
     }
 

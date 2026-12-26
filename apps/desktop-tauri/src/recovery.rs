@@ -21,7 +21,9 @@
 
 use std::path::{Component, Path, PathBuf};
 
-use kasirmu_core::db::{pre_restore_snapshot_path, restore_from, validate_candidate};
+use kasirmu_core::db::{
+    candidate_sha256, pre_restore_snapshot_path, restore_from, validate_candidate,
+};
 use platform_instance_guard::{FileLockError, try_lock_exclusive};
 use serde::Deserialize;
 
@@ -57,15 +59,22 @@ pub enum Outcome {
     },
 }
 
-/// The one field of the on-disk request the boot path acts on.
+/// The fields of the on-disk request the boot path acts on.
 ///
-/// The writer also records `requested_at`, `verdict`, `candidate_schema` and
-/// `confirmed_store_name`; serde ignores them here on purpose. The boot path re-validates
-/// the candidate itself rather than trusting a verdict written by an earlier process, and a
-/// field added to the writer must never break a boot.
+/// The writer also records `requested_at`, `verdict` and `candidate_schema`;
+/// serde ignores them here on purpose. The boot path re-validates the
+/// candidate itself rather than trusting a verdict written by an earlier
+/// process, and a field added to the writer must never break a boot. The
+/// hash and confirmed store name ARE acted on: they pin the exact database
+/// the operator confirmed, so a file swapped in between prepare and boot
+/// refuses instead of promoting (prepare/boot TOCTOU).
 #[derive(Debug, Deserialize)]
 struct RestoreRequest {
     candidate_path: String,
+    #[serde(default)]
+    candidate_sha256: Option<String>,
+    #[serde(default)]
+    confirmed_store_name: Option<String>,
 }
 
 /// Path of the restore request file for a live database.
@@ -117,10 +126,18 @@ pub fn consume_pending_restore(db_path: &Path) -> Outcome {
         return Outcome::NothingPending;
     }
 
-    let candidate = match read_candidate_path(&request_path) {
-        Ok(candidate) => candidate,
+    let (candidate, request) = match read_request(&request_path) {
+        Ok(pair) => pair,
         Err(reason) => return Outcome::Refused { reason },
     };
+
+    // Pin check, before validation: the file at the candidate path must be
+    // byte-identical to the one confirmed at prepare time, and still carry
+    // the confirmed store name. A request with no hash pin (written by an
+    // older build) refuses — the operator re-prepares under this build.
+    if let Err(reason) = verify_candidate_pin(&candidate, &request) {
+        return Outcome::Refused { reason };
+    }
 
     // Re-validate. The verdict in the request was written by an earlier process, against a
     // file that may have been replaced, truncated or removed since; a candidate that no
@@ -158,7 +175,7 @@ pub fn consume_pending_restore(db_path: &Path) -> Outcome {
 /// can name a candidate. A relative path would resolve against the working directory and a
 /// `..` segment would escape the database directory, so both are refused before the path
 /// reaches the validator.
-fn read_candidate_path(request_path: &Path) -> Result<PathBuf, String> {
+fn read_request(request_path: &Path) -> Result<(PathBuf, RestoreRequest), String> {
     let bytes = std::fs::read(request_path).map_err(|e| {
         format!(
             "reading the restore request '{}': {e}",
@@ -188,7 +205,54 @@ fn read_candidate_path(request_path: &Path) -> Result<PathBuf, String> {
             candidate.display()
         ));
     }
-    Ok(candidate)
+    Ok((candidate, request))
+}
+
+/// Verify the candidate is the exact database the request pinned.
+fn verify_candidate_pin(candidate: &Path, request: &RestoreRequest) -> Result<(), String> {
+    let pinned = request
+        .candidate_sha256
+        .as_deref()
+        .map(str::trim)
+        .filter(|hash| !hash.is_empty())
+        .ok_or_else(|| {
+            "the restore request carries no candidate hash pin; refusing to promote an unpinned candidate (re-prepare the restore)".to_string()
+        })?;
+    let actual = candidate_sha256(candidate).map_err(|e| e.to_string())?;
+    if !actual.eq_ignore_ascii_case(pinned) {
+        return Err(format!(
+            "candidate {} changed since the restore was prepared (hash mismatch); refusing to promote a database nobody confirmed",
+            candidate.display()
+        ));
+    }
+    if let Some(confirmed) = request
+        .confirmed_store_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+    {
+        let conn = rusqlite::Connection::open_with_flags(
+            candidate,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .map_err(|e| {
+            format!(
+                "cannot open candidate {} read-only: {e}",
+                candidate.display()
+            )
+        })?;
+        let _ = conn.execute_batch("PRAGMA trusted_schema = OFF;");
+        let carried = kasirmu_core::Store::new(&conn)
+            .get_store_name()
+            .map_err(|e| e.to_string())?;
+        if carried.as_deref() != Some(confirmed) {
+            return Err(format!(
+                "candidate {} no longer carries the confirmed store name; refusing to promote it",
+                candidate.display()
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Move the consumed request aside so no later boot consumes it again.

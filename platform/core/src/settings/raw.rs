@@ -21,6 +21,59 @@ use super::Settings;
 use crate::error::PlatformError;
 use rusqlite::{Connection, params};
 
+/// Settings bounds (Wave 2): the namespace stays open, the rows do not.
+/// Caps sit at the shared funnels — [`Settings::validated_value`] for
+/// key/value shape (IPC tracked doors + sync receiving door) and the
+/// policy/tracked writers for count/total — so IPC, `.kasirpkg`
+/// import, and `RemoteSync` ingest all answer the same. Survey basis:
+/// longest declared key is 30 bytes, ordinary config JSON is far under
+/// 64 KiB, and the one legitimately large value is the base64
+/// `store.logo` (200 KB pinned in tests), which keeps a 2 MiB
+/// allowance. Typed local setters writing code-named keys through
+/// `Settings::set` are not capped: internal rows (CRL cache, licence
+/// payloads) may legitimately exceed the generic value cap, and no
+/// untrusted lane reaches that door.
+pub const MAX_SETTINGS_KEY_BYTES: usize = 128;
+pub const MAX_SETTINGS_VALUE_BYTES: usize = 64 * 1024;
+pub const MAX_SETTINGS_LOGO_BYTES: usize = 2 * 1024 * 1024;
+pub const MAX_SETTINGS_KEYS: usize = 8192;
+pub const MAX_SETTINGS_NAMESPACE_KEYS: usize = 2048;
+pub const MAX_SETTINGS_TOTAL_BYTES: usize = 16 * 1024 * 1024;
+
+/// Key/value shape refusal as a QUESTION: `Some(message)` naming the
+/// key (never the value) when the row is out of bounds.
+pub fn settings_bounds_refusal(key: &str, value: &str) -> Option<String> {
+    if key.len() > MAX_SETTINGS_KEY_BYTES
+        || !key
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'-'))
+    {
+        return Some(format!(
+            "settings key {key:?} is out of bounds (max {MAX_SETTINGS_KEY_BYTES} bytes, [A-Za-z0-9._:-])"
+        ));
+    }
+    let cap = if key == crate::settings::keys::STORE_LOGO {
+        MAX_SETTINGS_LOGO_BYTES
+    } else {
+        MAX_SETTINGS_VALUE_BYTES
+    };
+    if value.len() > cap {
+        return Some(format!(
+            "settings {key} value is {} bytes, over the {cap}-byte cap",
+            value.len()
+        ));
+    }
+    None
+}
+
+/// Namespace of a key: the segment before the first `.` or `:`.
+fn settings_namespace(key: &str) -> &str {
+    match key.find(['.', ':']) {
+        Some(i) => &key[..i],
+        None => key,
+    }
+}
+
 impl Settings {
     /// Read a single setting by key. Returns `None` if the key doesn't exist.
     pub fn get(conn: &Connection, key: &str) -> Result<Option<String>, PlatformError> {
@@ -39,12 +92,17 @@ impl Settings {
     /// `(now, sync_terminal_id)` as its winning origin stamp, so a
     /// remote write older than this edit cannot overwrite it on
     /// arrival. An unpaired terminal stamps an empty terminal id,
-    /// which sorts before any paired id at the same instant.
+    /// which sorts before any paired id at the same instant. The
+    /// stored id is trimmed to the identity `get_sync_terminal_id`
+    /// reads: a whitespace-only row stamps as unpaired and a padded
+    /// id stamps the id it names, never a pseudo-terminal no reader
+    /// recognises.
     pub fn set(conn: &Connection, key: &str, value: &str) -> Result<(), PlatformError> {
         match conn.execute(
             "INSERT INTO settings (key, value, origin_created_at, origin_terminal_id)
              VALUES (?1, ?2, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'),
-                     COALESCE((SELECT value FROM settings WHERE key = 'sync_terminal_id'), ''))
+                     TRIM(COALESCE((SELECT value FROM settings WHERE key = 'sync_terminal_id'), ''),
+                          char(9, 10, 11, 12, 13, 32)))
              ON CONFLICT(key) DO UPDATE SET value = excluded.value,
                                             updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'),
                                             origin_created_at = excluded.origin_created_at,
@@ -56,7 +114,10 @@ impl Settings {
             // build the pre-G3.3 table shape) has no stamp columns;
             // degrade to the unstamped write there. A migrated
             // database never takes this arm.
-            Err(e) if e.to_string().contains("no column") => {
+            Err(e)
+                if (e.to_string().contains("no column")
+                    || e.to_string().contains("no such column")) =>
+            {
                 conn.execute(
                     "INSERT INTO settings (key, value) VALUES (?1, ?2)
                      ON CONFLICT(key) DO UPDATE SET value = excluded.value,
@@ -80,7 +141,12 @@ impl Settings {
             .prepare("SELECT origin_created_at, origin_terminal_id FROM settings WHERE key = ?1")
         {
             Ok(stmt) => stmt,
-            Err(e) if e.to_string().contains("no column") => return Ok(None),
+            Err(e)
+                if (e.to_string().contains("no column")
+                    || e.to_string().contains("no such column")) =>
+            {
+                return Ok(None);
+            }
             Err(e) => return Err(e.into()),
         };
         let mut rows = stmt.query_map(params![key], |row| {
@@ -129,6 +195,24 @@ impl Settings {
             );
             return Ok(false);
         }
+        if !policy.is_trusted_local() {
+            if let Some(message) = settings_bounds_refusal(key, value) {
+                tracing::warn!(
+                    key,
+                    policy = policy.label(),
+                    "{message} (skipped, batch continues)"
+                );
+                return Ok(false);
+            }
+            if let Some(message) = Self::settings_capacity_refusal(conn, key, value)? {
+                tracing::warn!(
+                    key,
+                    policy = policy.label(),
+                    "{message} (skipped, batch continues)"
+                );
+                return Ok(false);
+            }
+        }
         match conn.execute(
             "INSERT INTO settings (key, value, origin_created_at, origin_terminal_id)
              VALUES (?1, ?2, ?3, ?4)
@@ -147,7 +231,10 @@ impl Settings {
             Ok(changed) => Ok(changed > 0),
             // Unmigrated fixture database: no stamp columns, degrade
             // to the unstamped policy write (see `set`).
-            Err(e) if e.to_string().contains("no column") => {
+            Err(e)
+                if (e.to_string().contains("no column")
+                    || e.to_string().contains("no such column")) =>
+            {
                 Self::set_with_policy(conn, key, value, policy)
             }
             Err(e) => Err(e.into()),
@@ -218,6 +305,24 @@ impl Settings {
                 "settings key refused by ingest policy (skipped, batch continues)"
             );
             return Ok(false);
+        }
+        if !policy.is_trusted_local() {
+            if let Some(message) = settings_bounds_refusal(key, value) {
+                tracing::warn!(
+                    key,
+                    policy = policy.label(),
+                    "{message} (skipped, batch continues)"
+                );
+                return Ok(false);
+            }
+            if let Some(message) = Self::settings_capacity_refusal(conn, key, value)? {
+                tracing::warn!(
+                    key,
+                    policy = policy.label(),
+                    "{message} (skipped, batch continues)"
+                );
+                return Ok(false);
+            }
         }
         Self::set(conn, key, value)?;
         Ok(true)
@@ -513,6 +618,55 @@ impl Settings {
         ))
     }
 
+    /// Count/total caps against the live table: `Some(message)` when
+    /// writing `key`=`value` would grow the table past a cap. Updates
+    /// to existing keys and shrinking writes are always admitted, so
+    /// an already-over-cap table (legacy rows, internal writers) can
+    /// still be edited back down; only growth is refused.
+    pub fn settings_capacity_refusal(
+        conn: &Connection,
+        key: &str,
+        value: &str,
+    ) -> Result<Option<String>, PlatformError> {
+        let mut stmt = conn.prepare("SELECT key, LENGTH(value) FROM settings")?;
+        let rows = stmt.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+        })?;
+        let namespace = settings_namespace(key);
+        let (mut total_keys, mut namespace_keys, mut total_bytes, mut existing) =
+            (0usize, 0usize, 0usize, None::<usize>);
+        for row in rows {
+            let (k, vlen) = row?;
+            total_keys += 1;
+            total_bytes += k.len() + vlen.max(0) as usize;
+            if settings_namespace(&k) == namespace {
+                namespace_keys += 1;
+            }
+            if k == key {
+                existing = Some(k.len() + vlen.max(0) as usize);
+            }
+        }
+        if existing.is_none() {
+            if total_keys >= MAX_SETTINGS_KEYS {
+                return Ok(Some(format!(
+                    "settings {key} refused: table already holds {total_keys} keys (cap {MAX_SETTINGS_KEYS})"
+                )));
+            }
+            if namespace_keys >= MAX_SETTINGS_NAMESPACE_KEYS {
+                return Ok(Some(format!(
+                    "settings {key} refused: namespace {namespace} already holds {namespace_keys} keys (cap {MAX_SETTINGS_NAMESPACE_KEYS})"
+                )));
+            }
+        }
+        let projected = total_bytes - existing.unwrap_or(0) + key.len() + value.len();
+        if projected > MAX_SETTINGS_TOTAL_BYTES && projected > total_bytes {
+            return Ok(Some(format!(
+                "settings {key} refused: table would grow to {projected} bytes (cap {MAX_SETTINGS_TOTAL_BYTES})"
+            )));
+        }
+        Ok(None)
+    }
+
     /// The typed-value gate as a QUESTION, returning the value to store
     /// (canonicalised where the typed reader re-parses it).
     ///
@@ -545,10 +699,9 @@ impl Settings {
     /// lower-case currency, padded integer) canonicalise rather than
     /// refuse, through the same `foundation::Currency` parser.
     ///
-    /// Unknown keys and free-text values pass through verbatim: the
-    /// namespace is deliberately open (exclusion policy), and values
-    /// like `store.logo` are legitimately large, so no size cap is
-    /// invented. Hazard keys are NOT decided here — the credential
+    /// Unknown keys and free-text values pass through verbatim within
+    /// the settings bounds above: the namespace is deliberately open
+    /// (exclusion policy), and `store.logo` keeps its larger cap. Hazard keys are NOT decided here — the credential
     /// refusal in the funnel and the ingest policy at the receiving
     /// door keep their established semantics and ordering; callers
     /// ask those first.
@@ -573,6 +726,12 @@ impl Settings {
             return Err(PlatformError::Validation {
                 field: "terminal_id",
                 message: "terminal_id must not be empty".to_string(),
+            });
+        }
+        if let Some(message) = settings_bounds_refusal(key, value) {
+            return Err(PlatformError::Validation {
+                field: "value",
+                message,
             });
         }
         let invalid = |what: &str| PlatformError::Validation {
@@ -694,7 +853,10 @@ impl Settings {
         // inside its own transaction gets the validation refusal, not
         // the nested-BEGIN error. The canonical body asks again.
         Self::validated_value(key, value, terminal_id)?;
-        let tx = conn.unchecked_transaction()?;
+        // IMMEDIATE: the capacity scan reads before the write, and a
+        // deferred read->write upgrade deadlocks concurrent writers.
+        let tx =
+            rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
         let written = Self::set_tracked_in_tx(&tx, key, value, terminal_id)?;
         tx.commit()?;
         Ok(written)
@@ -741,6 +903,12 @@ impl Settings {
         // the row AND the delta, and what the caller gets back as the
         // value-as-written for audit/replication.
         let value = Self::validated_value(key, value, terminal_id)?;
+        if let Some(message) = Self::settings_capacity_refusal(tx, key, &value)? {
+            return Err(PlatformError::Validation {
+                field: "value",
+                message,
+            });
+        }
         Self::set(tx, key, &value)?;
         // Inline delta write within the caller's transaction: no nested BEGIN
         // (SQLite does not support nested transactions).
@@ -793,7 +961,8 @@ impl Settings {
         for (key, value) in rows {
             Self::validated_value(key, value, terminal_id)?;
         }
-        let tx = conn.unchecked_transaction()?;
+        let tx =
+            rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
         for (key, value) in rows {
             // The SAME canonical body `set_tracked` delegates to — refusal,
             // value write, non-fatal delta write — run inside this
@@ -874,6 +1043,11 @@ pub enum IngestPolicy {
 pub trait IngestPolicyKind: sealed::Sealed {
     /// True when `key` may travel under this policy.
     fn admits(&self, key: &str) -> bool;
+    /// True only for the local lane that owns the database; bounds
+    /// enforcement skips it (internal rows may exceed generic caps).
+    fn is_trusted_local(&self) -> bool {
+        false
+    }
     /// Static name for log lines. Never carries a value.
     fn label(&self) -> &'static str;
 }
@@ -891,7 +1065,13 @@ impl IngestPolicyKind for IngestPolicy {
             // exactly what it always refused and nothing else.
             IngestPolicy::PortablePackage => {
                 !(crate::settings::keys::is_non_exportable_setting_key(key)
-                    || is_manager_owned_key(key))
+                    || is_manager_owned_key(key)
+                    // Destination-bearing rows do not travel in a
+                    // package either (Wave 2): a carried package must
+                    // not repoint report email / cloud export on the
+                    // receiving install. Transport hazard keys still
+                    // travel — a restore legitimately carries them.
+                    || crate::settings::keys::is_destination_bearing_key(key))
             }
             // Remote sync is the same refusals PLUS the hazard set, and this is
             // the one deliberate asymmetry between the two untrusted lanes.
@@ -917,6 +1097,10 @@ impl IngestPolicyKind for IngestPolicy {
                     || crate::settings::keys::is_peer_named_hazard_key(key))
             }
         }
+    }
+
+    fn is_trusted_local(&self) -> bool {
+        matches!(self, IngestPolicy::TrustedLocal)
     }
 
     fn label(&self) -> &'static str {

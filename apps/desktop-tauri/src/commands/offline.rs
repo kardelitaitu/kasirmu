@@ -25,6 +25,7 @@ pub use kasirmu_bridge::offline::{
 
 /// Enqueue a transaction for later sync (scoped).
 #[tauri::command]
+#[specta::specta]
 pub async fn enqueue_offline_scoped(
     args: EnqueueOfflineArgs,
     session_token: String,
@@ -38,6 +39,7 @@ pub async fn enqueue_offline_scoped(
 
 /// List all pending (unsynced) offline queue items (scoped).
 #[tauri::command]
+#[specta::specta]
 pub async fn list_pending_offline_scoped(
     session_token: String,
     state: State<'_, AppState>,
@@ -50,6 +52,7 @@ pub async fn list_pending_offline_scoped(
 
 /// List all offline queue items (scoped).
 #[tauri::command]
+#[specta::specta]
 pub async fn list_all_offline_scoped(
     session_token: String,
     state: State<'_, AppState>,
@@ -62,6 +65,7 @@ pub async fn list_all_offline_scoped(
 
 /// Get a summary of the offline queue status (scoped).
 #[tauri::command]
+#[specta::specta]
 pub async fn offline_queue_status_summary_scoped(
     session_token: String,
     state: State<'_, AppState>,
@@ -74,6 +78,7 @@ pub async fn offline_queue_status_summary_scoped(
 
 /// Get the count of pending offline items (scoped).
 #[tauri::command]
+#[specta::specta]
 pub async fn pending_offline_count_scoped(
     session_token: String,
     state: State<'_, AppState>,
@@ -86,6 +91,7 @@ pub async fn pending_offline_count_scoped(
 
 /// Attempt to sync all pending offline items (scoped).
 #[tauri::command]
+#[specta::specta]
 pub async fn retry_offline_sync_scoped(
     session_token: String,
     state: State<'_, AppState>,
@@ -98,6 +104,7 @@ pub async fn retry_offline_sync_scoped(
 
 /// Delete a processed offline queue item (scoped).
 #[tauri::command]
+#[specta::specta]
 pub async fn delete_offline_item_scoped(
     id: String,
     session_token: String,
@@ -111,6 +118,7 @@ pub async fn delete_offline_item_scoped(
 
 /// Requeue a dead-lettered remote item (scoped).
 #[tauri::command]
+#[specta::specta]
 pub async fn requeue_remote_failure_scoped(
     args: RequeueRemoteFailureArgs,
     session_token: String,
@@ -128,6 +136,7 @@ pub async fn requeue_remote_failure_scoped(
 /// (`ungated-ok: documented split`), so the gate is enforced here rather than
 /// via delegation.
 #[tauri::command]
+#[specta::specta]
 pub async fn list_remote_failures_scoped(
     session_token: String,
     state: State<'_, AppState>,

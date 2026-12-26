@@ -86,7 +86,7 @@ describe('Cloudflare Worker — worker.ts', () => {
   it('returns 400 when required contact fields are missing', async () => {
     const req = new Request('https://kasir.mu/api/contact', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', Origin: 'https://kasir.mu' },
       body: JSON.stringify({ name: 'Alice' }),
     });
     const res = await worker.fetch(req, mockEnv);
@@ -104,7 +104,7 @@ describe('Cloudflare Worker — worker.ts', () => {
 
     const req = new Request('https://kasir.mu/api/contact', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', Origin: 'https://kasir.mu' },
       body: JSON.stringify({
         name: 'Bob',
         email: 'bob@example.com',
@@ -267,6 +267,7 @@ describe('Cloudflare Worker — worker.ts', () => {
 
   it('clears the httpOnly cookie on /__oz/logout and redirects to login', async () => {
     const req = new Request('https://admin.kasir.mu/__oz/logout', {
+      method: 'POST',
       headers: { Cookie: 'oz_session=stale.jwt.token' },
     });
     const res = await worker.fetch(req, mockEnv);
@@ -304,6 +305,7 @@ describe('Cloudflare Worker — worker.ts', () => {
   });
 
   it('returns token from /__oz/session when cookie present', async () => {
+    global.fetch = vi.fn(async () => new Response(JSON.stringify({ email: 'a@b.co', expires_at: 'x', absolute_expires_at: 'y' }), { status: 200 })) as never;
     const req = new Request('https://admin.kasir.mu/__oz/session', {
       headers: { Cookie: 'oz_session=my.jwt.token' },
     });
@@ -514,6 +516,7 @@ describe('Cloudflare Worker — worker.ts', () => {
   // ── R1: account-portal httpOnly cookie on the marketing host ────────
 
   it('R1: serves /__oz/session on the marketing host from the cookie', async () => {
+    global.fetch = vi.fn(async () => new Response(JSON.stringify({ email: 'a@b.co', expires_at: 'x', absolute_expires_at: 'y' }), { status: 200 })) as never;
     const req = new Request('https://kasir.mu/__oz/session', {
       headers: { Cookie: 'oz_session=cookie.jwt.token' },
     });
@@ -534,8 +537,26 @@ describe('Cloudflare Worker — worker.ts', () => {
     expect(body.token).toBeNull();
   });
 
+  it('session: rejects non-GET and cross-site fetch metadata', async () => {
+    for (const req of [
+      new Request('https://kasir.mu/__oz/session', { method: 'POST', headers: { Cookie: 'oz_session=t' } }),
+      new Request('https://kasir.mu/__oz/session', { headers: { Cookie: 'oz_session=t', 'Sec-Fetch-Site': 'cross-site' } }),
+      new Request('https://admin.kasir.mu/__oz/session', { headers: { Cookie: 'oz_session=t', 'Sec-Fetch-Site': 'same-site' } }),
+    ]) {
+      const res = await worker.fetch(req, mockEnv);
+      expect(res.status).toBe(403);
+      expect(await res.text()).not.toContain('"t"');
+    }
+    global.fetch = vi.fn(async () => new Response(JSON.stringify({ email: 'a@b.co', expires_at: 'x', absolute_expires_at: 'y' }), { status: 200 })) as never;
+    const ok = await worker.fetch(new Request('https://kasir.mu/__oz/session', {
+      headers: { Cookie: 'oz_session=t', 'Sec-Fetch-Site': 'same-origin' },
+    }), mockEnv);
+    expect(ok.status).toBe(200);
+  });
+
   it('R1: /__oz/logout clears the cookie and redirects to marketing login', async () => {
     const req = new Request('https://kasir.mu/__oz/logout', {
+      method: 'POST',
       headers: { Cookie: 'oz_session=stale.jwt.token' },
     });
     const res = await worker.fetch(req, mockEnv);
@@ -578,12 +599,12 @@ describe('Cloudflare Worker — worker.ts', () => {
   //
   // The admin host's Step 2 gate reads whatever cookie arrives under
   // `kasirmu_session` and hands out the admin SPA shell on presence alone
-  // (worker.ts:864); /__oz/session echoes that same token to the SPA
-  // (worker.ts:542-546). Only the marketing mint can put a CUSTOMER's token
+  // (worker.ts:1181, Step 3); /__oz/session echoes that same token to the SPA
+  // (worker.ts:351-356). Only the marketing mint can put a CUSTOMER's token
   // into the admin host's cookie jar — and it did: `setCookieHeader` stamped
   // `Domain=kasir.mu`, and an apex Domain cookie is sent to every subdomain,
   // admin.kasir.mu included. The H4 comment on `setCookieHeader`
-  // (worker.ts:267-275) claims the opposite ("never sent to the marketing
+  // (worker.ts:266-269) claims the opposite ("never sent to the marketing
   // site or other subdomains"). The license server's own 403 is the only
   // thing that turns the crossed token into a refusal, so the isolation the
   // comment promises does not exist. Bug-hunt round 7 (area 9 follow-up d).
@@ -728,5 +749,87 @@ describe('CSP report-only collection', () => {
     expect(h).toContain('Reporting-Endpoints: csp-endpoint="https://kasir.mu/__oz/csp-report"');
     const enforcing = h.split('\n').find((l) => /^\s+Content-Security-Policy:/.test(l)) ?? '';
     expect(enforcing).toContain("'unsafe-inline'");
+  });
+
+  // ── Admin /api/v1/ proxy: proof matrix ──────────────────────────
+  // The proxy is the admin SPA's same-origin API path. It must only carry
+  // the paths that SPA uses, and a browser Origin outside the allowlist
+  // must never be laundered into the trusted marketing origin upstream
+  // (the licence server's webOriginAllowed is the enforcement layer).
+  describe('admin api proxy', () => {
+    const upstream = () => {
+      const fn = vi.fn(async (_url: string, _init?: RequestInit) =>
+        new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+      global.fetch = fn as never;
+      return fn;
+    };
+    const call = (path: string, headers: Record<string, string> = {}, method = 'GET') =>
+      worker.fetch(new Request('https://admin.kasir.mu' + path, {
+        method, headers,
+        body: method === 'GET' ? undefined : '{}',
+      }), mockEnv);
+
+    it('proxies admin paths injecting cookie Bearer, inbound auth/cookie stripped', async () => {
+      const fn = upstream();
+      const res = await call('/api/v1/admin/tenants?perPage=1', {
+        Authorization: 'Bearer evil', Cookie: 'kasirmu_session=admintok', Origin: 'https://admin.kasir.mu',
+      });
+      expect(res.status).toBe(200);
+      expect(fn).toHaveBeenCalledTimes(1);
+      const [url, init] = fn.mock.calls[0];
+      expect(url).toBe('https://license.test.kasir.mu/api/v1/admin/tenants?perPage=1');
+      const h = new Headers(init?.headers);
+      expect(h.get('Authorization')).toBe('Bearer admintok');
+      expect(h.get('Cookie')).toBeNull();
+    });
+
+    it('login paths left the proxy (BFF /__oz/auth owns them, no token mint in JS)', async () => {
+      const fn = upstream();
+      for (const p of ['request-otp', 'verify-otp', 'login', 'exchange-issue']) {
+        const res = await call('/api/v1/web/' + p, { Origin: 'https://admin.kasir.mu', 'Content-Type': 'application/json' }, 'POST');
+        expect(res.status, p).toBe(404);
+      }
+      expect(fn).not.toHaveBeenCalled();
+    });
+
+    it('refuses non-SPA api paths without calling upstream', async () => {
+      const fn = upstream();
+      for (const p of ['/api/v1/web/me', '/api/v1/web/subscription/pause', '/api/v1/license/pause', '/api/v1/webhooks/paddle']) {
+        const res = await call(p, { Origin: 'https://admin.kasir.mu' }, 'POST');
+        expect(res.status, p).toBe(404);
+      }
+      expect(fn).not.toHaveBeenCalled();
+    });
+
+    it('refuses encoded path segments that could decode past the allowlist upstream', async () => {
+      const fn = upstream();
+      for (const p of ['/api/v1/admin/..%2fweb/me', '/api/v1/admin/%2e%2e%2fweb/me', '/api/v1/web/login%2f..%2fme', '/api/v1/admin/%5c..%5cweb/me']) {
+        const res = await call(p, { Origin: 'https://admin.kasir.mu' }, 'POST');
+        expect(res.status, p).toBe(404);
+      }
+      expect(fn).not.toHaveBeenCalled();
+    });
+
+    it('refuses a browser Origin outside the allowlist, no upstream call', async () => {
+      const fn = upstream();
+      const res = await call('/api/v1/admin/tenants', { Origin: 'https://evil.example', Cookie: 'kasirmu_session=t' }, 'POST');
+      expect(res.status).toBe(403);
+      expect(res.headers.get('Access-Control-Allow-Origin')).not.toBe('https://evil.example');
+      expect(fn).not.toHaveBeenCalled();
+    });
+
+    it('no cookie is 401 in-worker; mutations need CSRF layers', async () => {
+      const fn = upstream();
+      expect((await call('/api/v1/admin/stats')).status).toBe(401);
+      const base = { Cookie: 'kasirmu_session=admintok', 'Content-Type': 'application/json' };
+      // Missing custom header / foreign Origin / cross-site metadata: 403.
+      expect((await call('/api/v1/admin/tenants/x', { ...base, Origin: 'https://admin.kasir.mu', 'Sec-Fetch-Site': 'same-origin' }, 'PATCH')).status).toBe(403);
+      expect((await call('/api/v1/admin/tenants/x', { ...base, Origin: 'https://evil.example', 'X-Oz-Bff': '1' }, 'PATCH')).status).toBe(403);
+      expect((await call('/api/v1/admin/tenants/x', { ...base, Origin: 'https://admin.kasir.mu', 'Sec-Fetch-Site': 'cross-site', 'X-Oz-Bff': '1' }, 'PATCH')).status).toBe(403);
+      expect(fn).not.toHaveBeenCalled();
+      const ok = await call('/api/v1/admin/tenants/x', { ...base, Origin: 'https://admin.kasir.mu', 'Sec-Fetch-Site': 'same-origin', 'X-Oz-Bff': '1' }, 'PATCH');
+      expect(ok.status).toBe(200);
+      expect(new Headers(fn.mock.calls[0][1]?.headers).get('Authorization')).toBe('Bearer admintok');
+    });
   });
 });

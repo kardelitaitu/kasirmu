@@ -49,7 +49,7 @@ export GRADLE_USER_HOME="/Volumes/External/cache/gradle"
 > Measured sizes: SDK 3.1 GiB (NDK 30.0.14904198 is ~2.6 GiB of it), Gradle cache empty
 > until the first build (~2 GB of distribution + AGP dependencies).
 
-> ⚠️ **The NDK version is `30.0.14904198`, matching `.github/workflows/android.yml:176-179`.**
+> ⚠️ **The NDK version is `30.0.14904198`, matching `.github/workflows/android.yml:195-198`.**
 > `kasirmu-mac-patch/README-MAC-SETUP.md` step 1 installs `ndk;30.0.16248370` — a
 > *different* revision. Follow this file, not the setup kit, or a local build stops
 > matching what CI produces. Note `sdkmanager` reports 14904198 as r30-beta1; that is
@@ -412,8 +412,8 @@ file for agreement the root file does not give: `dev-ci.yml:3-8` declares
 there IS a push trigger, a push to `main` does run CI, and per the comment at
 `dev-ci.yml:39-42` such a push also deploys: the `if:` condition on
 `northflank-deploy` matches `github.event_name` equal to `push` on
-`refs/heads/main` (**re-measured 2026-12-25**: the job is at `dev-ci.yml:2677` and its
-`if:` at `:2767`; the 2026-09-16 note's `:662-663`/`:695` were correct then and the
+`refs/heads/main` (**re-measured 2026-12-25**: the job is at `dev-ci.yml:2698` and its
+`if:` at `:2788`; the 2026-09-16 note's `:662-663`/`:695` were correct then and the
 workflow has grown since, as were the 2026-10-11 figures of 1582/1672). Re-derive with
 `sed -n 3,8p` for the triggers and
 `awk '/^  northflank-deploy:/{f=1} f && /if:/{print NR": "$0; exit}'` for the deploy gate. What a PR gates is the merge, not the validation.

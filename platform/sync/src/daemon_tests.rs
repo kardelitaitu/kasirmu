@@ -369,7 +369,7 @@ use crate::test_helpers::spawn_redirect_server;
 
 #[tokio::test]
 async fn daemon_auto_updates_url_on_server_migration() {
-    let new_url = "https://new-server.example.com";
+    let new_url = "https://localhost:8443";
     let old_url = spawn_redirect_server(new_url).await;
     let db = setup_db();
 
@@ -413,7 +413,7 @@ async fn daemon_pull_phase_detects_server_migration() {
     // No pending items — push is skipped, only pull runs.
     // The pull hits the redirect server and should still auto-update
     // the URL. This exercises the pull-phase ServerMigrated handler.
-    let new_url = "https://pull-migrated.example.com";
+    let new_url = "https://localhost:8444";
     let old_url = spawn_redirect_server(new_url).await;
     let db = setup_db();
 
@@ -632,7 +632,7 @@ async fn daemon_surfaces_plan_required_without_retry_or_quarantine() {
     }
 
     // The item stays pending — no quarantine, no mark_all_failed.
-    let (_, pending, _) = tokio::task::spawn_blocking({
+    let (_, pending, ..) = tokio::task::spawn_blocking({
         let db = db.clone();
         move || {
             let conn = db.blocking_lock();
@@ -1840,52 +1840,22 @@ async fn daemon_publishes_settings_updated_for_remote_settings_change() {
     );
 }
 
-// ── ADR #11 redirect: status-blindness and unvalidated new_url — KNOWN HAZARD PINS ──
+// ── ADR #11 redirect guards — FLIPPED 2026-12-26 ──
 //
-// THESE THREE TESTS PIN AUTO-UPDATE BEHAVIOUR, NOT A DESIGN GUARANTEE. A green run
-// below is evidence of what the daemon DOES, not of what it was meant to do: nothing
-// in transport.rs or daemon_tick.rs says "redirect on any non-2xx" or "accept any
-// string as a host". Both are consequences of an ABSENT check, and an absent check is
-// not a contract. Each test is written to go RED when the guard lands, and that red is
-// the deliverable.
-//
-// The emitter side is narrow, which is what makes the fix cheap:
-// redirect_middleware (apps/cloud-server/src/redirect.rs) answers a migration with
-// StatusCode::MISDIRECTED_REQUEST (421) and nothing else, so a client-side 421 gate
-// costs a real deployment nothing. And 421 appears nowhere in this crate — measured at
-// HEAD: grep -c '421' platform/sync/src/transport.rs -> 2: the "ISO-4217 currency
-// code." doc comment at :96 and the blank-`new_url` guard at :665.
+// These tests used to pin the hazard: any non-2xx carrying a
+// server_migrated body redirected, plain-http and cross-domain targets
+// included, persisted unaudited. The guards now landed: transport
+// honours the body ONLY on 421 (the emitter's status), and
+// persist_migration_url validates the move against the configured URL
+// (same registrable domain, no https downgrade, http only
+// loopback-to-loopback) and audit-logs accept/refuse with both URLs.
+// The pins below assert the refusals; the positive controls above
+// (same-host https) assert legitimate migration still works.
 
-/// PIN OF A KNOWN HAZARD, NOT AN ENDORSEMENT. FLIP THIS ASSERTION, DO NOT DELETE IT.
-///
-/// The three migration arms — push (transport.rs:455), pull (:525) and snapshot
-/// (:609) — sit inside `if !resp.status().is_success()`. That is the whole finding: ANY
-/// non-2xx whose body parses as {"error":"server_migrated","new_url":...} redirects, so
-/// a 500 from a crashing proxy, a 502 from an intermediary or a 503 maintenance page all
-/// repoint the sync target of a running install. `parse_server_migrated` (:660-:674)
-/// reads exactly two JSON fields and never looks at the status. The 421 test above
-/// (`daemon_auto_updates_url_on_server_migration`) is this test's positive control — it
-/// varies nothing but the status code.
-///
-/// Two properties this CANNOT pin, named so nobody reads the set as complete:
-///
-/// * The write is UNTRACKED. `persist_migration_url` (daemon_tick.rs:284-:300) calls
-///   `Settings::set_sync_server_url`, which is the bare `Self::set`
-///   (platform/core/src/settings/typed.rs:406 -> raw.rs:37), NOT `set_with_policy`
-///   (raw.rs:208). The row therefore changes with no delta-ledger entry and no audit
-///   row — and no assertion can read a missing record, which is why this is a
-///   comment and not a fourth test.
-/// * The escalation is worse than the write. The next tick rebuilds the transport with
-///   `Authorization: Bearer <api key>` installed as a DEFAULT header
-///   (transport.rs:337-:343); if that new host answers 401,
-///   `push_retry_after_auth_refresh` (daemon_tick.rs:240) calls
-///   `refresh_persisted_api_key(db, &cfg.server_url)`, which POSTS
-///   `request_token_client_credentials(server_url, terminal_id, terminal_secret)`
-///   (daemon.rs:374) — the device identity plus the whole pending batch, to the host
-///   the response named. Not pinned: that needs a listener answering 421 once and
-///   401 after, which is a fixture, not a test.
+/// Only a 421 may redirect: a 500 carrying a server_migrated body keeps
+/// the configured server.
 #[tokio::test]
-async fn daemon_migration_redirect_is_obeyed_on_server_error_pin() {
+async fn daemon_migration_redirect_is_refused_on_server_error() {
     use crate::test_helpers::spawn_status_migration_server;
 
     let new_url = "https://status-blind.example.com";
@@ -1917,28 +1887,19 @@ async fn daemon_migration_redirect_is_obeyed_on_server_error_pin() {
 
     assert_eq!(
         updated_url.as_deref(),
-        Some(new_url),
-        "GREEN TODAY AND THAT IS THE FINDING: a plain 500 rewrote the sync target. Flip the expected value to Some(old_url) when the 421 gate lands; do not delete this test."
+        Some(old_url.as_str()),
+        "only a 421 may redirect: a plain 500 carrying a server_migrated body must keep the configured server"
     );
 
     daemon.stop().await;
     wait_for_stopped(&daemon).await;
 }
 
-/// PIN OF A KNOWN HAZARD, NOT AN ENDORSEMENT. FLIP THIS ASSERTION, DO NOT DELETE IT.
-///
-/// No TLS floor. A 421 naming an `http://` host is obeyed exactly like one naming an
-/// `https://` host, so after one cycle the api key and every queued item go in
-/// cleartext to whatever answers that port. Nothing between `parse_server_migrated`
-/// (transport.rs:660-:671) and `persist_migration_url` (daemon_tick.rs:284-:300) inspects
-/// the scheme, and the setter is the bare `Self::set`, so no policy door sees it either.
-///
-/// Status is deliberately left at the real 421 here, using the existing
-/// `spawn_redirect_server`: the server in this test is telling the truth about the
-/// migration, and the client is STILL downgraded. That separates this finding from the
-/// status-blindness one above — a 421 gate alone would not close it.
+/// No TLS floor, closed: a correct 421 naming a plain-http
+/// non-loopback host is refused at persistence, so the api key never
+/// moves onto cleartext on a server response's say-so.
 #[tokio::test]
-async fn daemon_migration_redirect_accepts_plain_http_target_pin() {
+async fn daemon_migration_redirect_refuses_plain_http_target() {
     let new_url = "http://downgraded.example.com:8080";
     let old_url = spawn_redirect_server(new_url).await;
     let db = setup_db();
@@ -1968,8 +1929,53 @@ async fn daemon_migration_redirect_accepts_plain_http_target_pin() {
 
     assert_eq!(
         updated_url.as_deref(),
-        Some(new_url),
-        "GREEN TODAY AND THAT IS THE FINDING: a correct 421 still moved this install onto plain http. Flip to Some(old_url) when new_url is required to be https; do not delete this test."
+        Some(old_url.as_str()),
+        "a correct 421 naming a plain-http non-loopback host must keep the configured server"
+    );
+
+    daemon.stop().await;
+    wait_for_stopped(&daemon).await;
+}
+
+/// A 421 naming a DIFFERENT registrable domain is refused: there is no
+/// operator-confirmation mechanism, so a cross-domain move — the shape
+/// a compromised or misconfigured server would use to capture the
+/// bearer key and terminal-secret refresh — keeps the configured
+/// server and is audit-logged as a refusal. Same-domain https moves
+/// (the positive controls above) still work.
+#[tokio::test]
+async fn daemon_migration_redirect_refuses_cross_domain_target() {
+    let new_url = "https://captured.example.com";
+    let old_url = spawn_redirect_server(new_url).await;
+    let db = setup_db();
+
+    let db_clone = db.clone();
+    let old = old_url.clone();
+    tokio::task::spawn_blocking(move || {
+        let conn = db_clone.blocking_lock();
+        let store = Store::new(&conn);
+        Settings::set_sync_enabled(&conn, true).unwrap();
+        Settings::set_sync_server_url(&conn, &old).unwrap();
+        store.enqueue_offline("test", r#"{}"#).unwrap();
+    })
+    .await
+    .unwrap();
+
+    let daemon = SyncDaemon::with_interval(Duration::from_millis(100));
+    daemon.start(db.clone()).await;
+    wait_for_first_cycle(&daemon).await;
+
+    let updated_url = tokio::task::spawn_blocking(move || {
+        let conn = db.blocking_lock();
+        Settings::get_sync_server_url(&conn).unwrap()
+    })
+    .await
+    .unwrap();
+
+    assert_eq!(
+        updated_url.as_deref(),
+        Some(old_url.as_str()),
+        "a cross-domain migration target must not overwrite the configured server"
     );
 
     daemon.stop().await;

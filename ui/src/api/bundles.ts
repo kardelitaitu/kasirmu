@@ -1,63 +1,54 @@
-import { loggedInvoke } from '@/utils/logged-invoke';
+// ── Product bundles ────────────────────────────────────────────────
+//
+// Specta (2026-12-26): DTO types and command functions are generated
+// from Rust (generated/tablet.ts — both shells register the same six
+// scoped doors; the tablet parameter order, session token first, is
+// the one these wrappers have always used). Generated calls route
+// through loggedInvoke. Do not hand-mirror these DTOs here. Response
+// DTOs re-export the generated `_Serialize` shape (money fields are
+// always present as `number | null`); the create arguments re-export
+// `_Deserialize`, whose optional fields also admit explicit null.
+
+import { commands } from './generated/tablet';
+import type {
+  BundleItem_Serialize,
+  BundleWithItems_Serialize,
+  CreateBundleArgs_Deserialize,
+  ProductBundle_Serialize,
+} from './generated/tablet';
 
 /** A product bundle definition. */
-export interface ProductBundle {
-  id: string;
-  bundle_sku: string;
-  name: string;
-  description: string;
-  bundle_price_minor: number | null;
-  currency: string;
-  active: boolean;
-  created_at: string;
-  updated_at: string;
-}
+export type ProductBundle = ProductBundle_Serialize;
 
 /** An item (product) within a bundle. */
-export interface BundleItem {
-  id: string;
-  bundle_id: string;
-  sku: string;
-  qty: number;
-  unit_price_minor: number | null;
-}
+export type BundleItem = BundleItem_Serialize;
 
 /** A bundle with its resolved items. */
-export interface BundleWithItems {
-  bundle: ProductBundle;
-  items: BundleItem[];
-}
+export type BundleWithItems = BundleWithItems_Serialize;
 
 /** Arguments for creating a new bundle. */
-export interface CreateBundleArgs {
-  bundle_sku: string;
-  name: string;
-  description?: string;
-  bundle_price_minor?: number | null;
-  currency?: string;
-  items: { sku: string; qty: number; unit_price_minor?: number | null }[];
-}
+export type CreateBundleArgs = CreateBundleArgs_Deserialize;
 
 /** List all product bundles (session-scoped). */
 export const listBundles = (sessionToken: string): Promise<BundleWithItems[]> =>
-  loggedInvoke<BundleWithItems[]>('list_bundles_scoped', { sessionToken });
+  commands.listBundlesScoped(sessionToken);
 
 /** Get a single bundle by its identifier (session-scoped). */
 export const getBundle = (sessionToken: string, id: string): Promise<BundleWithItems | null> =>
-  loggedInvoke<BundleWithItems | null>('get_bundle_scoped', { sessionToken, id });
+  commands.getBundleScoped(sessionToken, id);
 
 /** Create a new product bundle (session-scoped). */
 export const createBundle = (sessionToken: string, args: CreateBundleArgs): Promise<BundleWithItems> =>
-  loggedInvoke<BundleWithItems>('create_bundle_scoped', { sessionToken, args });
+  commands.createBundleScoped(sessionToken, args);
 
 /** Update an existing product bundle (session-scoped). */
 export const updateBundle = (sessionToken: string, bundle: BundleWithItems): Promise<BundleWithItems> =>
-  loggedInvoke<BundleWithItems>('update_bundle_scoped', { sessionToken, bundle });
+  commands.updateBundleScoped(sessionToken, bundle);
 
 /** Delete a product bundle by its identifier (session-scoped). */
 export const deleteBundle = (sessionToken: string, id: string): Promise<void> =>
-  loggedInvoke<void>('delete_bundle_scoped', { sessionToken, id });
+  commands.deleteBundleScoped(sessionToken, id).then(() => undefined);
 
 /** Look up a bundle by its SKU (session-scoped). */
 export const lookupBundleBySku = (sessionToken: string, sku: string): Promise<BundleWithItems | null> =>
-  loggedInvoke<BundleWithItems | null>('lookup_bundle_by_sku_scoped', { sessionToken, sku });
+  commands.lookupBundleBySkuScoped(sessionToken, sku);

@@ -27,7 +27,7 @@ use foundation::SaleStatus;
 ///
 /// Sent by the front-end Stock Shortfall dialog after the cashier picks
 /// alternative locations or enters split-fulfillment quantities.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ResolvedShortfall {
     /// SKU that was short (must match a Shortfall from PartialStockResult).
@@ -38,7 +38,7 @@ pub struct ResolvedShortfall {
 }
 
 /// A per-location quantity allocation chosen by the cashier for split fulfillment.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct LocationAllocation {
     /// Which inventory location to deduct from.
@@ -92,7 +92,7 @@ pub struct Shortfall {
 /// available quantity and any deficit is noted here for the cashier UI.
 ///
 /// Carried in [`CompleteSaleResult::stock_warnings`]. Never blocks a sale.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct StockWarning {
     /// Product SKU that had insufficient stock.

@@ -2,10 +2,12 @@
 //!
 //! All five commands are owner-gated and operate on the global identity DB.
 //!
-//! Invariant: the 90-day retention window has NO scheduler. Each trash read
-//! runs its own purge sweep before it lists, so a window closes the next time
-//! anyone looks - and a row past its deadline can never be read or restored as
-//! if it still had time left. Both clocks read `TRASH_RETENTION_DAYS` in core.
+//! Invariant: the 90-day retention window closes on schedule, not on
+//! inspection. The shells' retention daemon runs
+//! `Store::purge_expired_trash` on startup and then hourly; each trash read
+//! ALSO re-runs its own half before it lists (idempotent), so a row past its
+//! deadline can never be read or restored as if it still had time left even
+//! between daemon ticks. Both clocks read `TRASH_RETENTION_DAYS` in core.
 
 use kasirmu_core::db::Store;
 use kasirmu_core::db::audit_security::{
@@ -19,14 +21,10 @@ use crate::ctx::BridgeCtx;
 use crate::error::BridgeError;
 
 use super::{
-    RoleDto, StaffMemberDto, invalidate_user_sessions_except, require_permission_for_user,
-    role_dto, to_staff_dto,
+    RoleDto, StaffMemberDto, caller_staff_reach, enforce_role_authoring_grants,
+    enforce_staff_scope_policy, invalidate_user_sessions_except, require_permission_for_user,
+    role_dto, staff_within_reach, to_staff_dto,
 };
-
-// The 90-day retention window has no scheduler. Each trash read runs its own
-// purge sweep before it lists, so a window closes the next time anyone looks —
-// and a row past its deadline can never be read or restored as if it still had
-// time left. Both clocks read `TRASH_RETENTION_DAYS` in core.
 
 /// Move a staff member to the trash (the soft delete, 90-day window).
 ///
@@ -59,6 +57,9 @@ pub async fn delete_staff_scoped(
     let db = ctx.lock_global().await;
     let store = Store::new(&db);
     require_permission_for_user(&store, &session.user_id, permissions::STAFF_DELETE)?;
+    // H3 reach: staff:delete via an authored role must not let a
+    // branch-scoped caller trash accounts outside their own scope.
+    enforce_staff_scope_policy(&store, &session.user_id, Some(id), None)?;
     let user = store.soft_delete_user(id)?;
     // Recorded after the row is trashed, exactly as `create_staff_scoped`
     // records its event after the account exists: `soft_delete_user` commits
@@ -73,8 +74,9 @@ pub async fn delete_staff_scoped(
             SECURITY_ACTION_USER_UPDATE,
             SECURITY_REASON_ACCOUNT_DELETED,
         ),
+        ctx.debug_upgrade,
     );
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     // Keep no token: the point of the eviction is that NOBODY stays logged in
     // as the deleted member.
@@ -104,6 +106,8 @@ pub async fn restore_staff_scoped(
     let db = ctx.lock_global().await;
     let store = Store::new(&db);
     require_permission_for_user(&store, &session.user_id, permissions::STAFF_DELETE)?;
+    // H3 reach, same as delete: restoring is a staff write on that account.
+    enforce_staff_scope_policy(&store, &session.user_id, Some(id), None)?;
     let user = store.restore_user(id)?;
     record_security_event(
         &store,
@@ -114,6 +118,7 @@ pub async fn restore_staff_scoped(
             SECURITY_ACTION_USER_UPDATE,
             SECURITY_REASON_ACCOUNT_RESTORED,
         ),
+        ctx.debug_upgrade,
     );
     // Propagates rather than degrading to a blank profile: see the same three
     // reads in `list_staff_scoped` for why (`staff.rs`).
@@ -122,7 +127,7 @@ pub async fn restore_staff_scoped(
     let assignment = store.assignment_for_user(&user.id)?;
     let mut dto = to_staff_dto(&user, &roles, profile.as_ref(), assignment.as_ref());
     dto.staff_code = store.get_staff_code(&user.id)?;
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     Ok(dto)
 }
 
@@ -146,16 +151,21 @@ pub async fn list_staff_trash_scoped(
     let db = ctx.lock_global().await;
     let store = Store::new(&db);
     require_permission_for_user(&store, &session.user_id, permissions::STAFF_DELETE)?;
-    // The retention sweep rides the read: opening the trash is what closes the
-    // windows that have expired, so a stale row is never listed as restorable
-    // after its deadline.
+    // The daemon sweep closes expired windows on schedule; re-running this
+    // half before listing (idempotent) means a stale row is never listed as
+    // restorable after its deadline, even between daemon ticks.
     store.purge_expired_users()?;
     // Same three reads as the roster, and the same rule: a trash entry that
     // cannot be read is an error, not a name with a blank profile.
     let roles = store.list_roles()?;
     let trashed = store.list_trashed_users()?;
+    // Read reach mirrors write reach: scoped callers see only in-reach trash.
+    let reach = caller_staff_reach(&store, &session.user_id)?;
     let mut dtos = Vec::with_capacity(trashed.len());
     for entry in &trashed {
+        if !staff_within_reach(&store, &reach, &entry.user.id)? {
+            continue;
+        }
         let profile = store.get_user_profile(&entry.user.id)?;
         let assignment = store.assignment_for_user(&entry.user.id)?;
         let mut dto = to_staff_dto(&entry.user, &roles, profile.as_ref(), assignment.as_ref());
@@ -163,7 +173,7 @@ pub async fn list_staff_trash_scoped(
         dto.deleted_at = Some(entry.deleted_at.clone());
         dtos.push(dto);
     }
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     Ok(dtos)
 }
 
@@ -185,9 +195,26 @@ pub async fn restore_role_scoped(
         .await?;
     let db = ctx.lock_global().await;
     let store = Store::new(&db);
+    // Restoring resurrects the role grant set wholesale, so it takes the
+    // same ceiling as authoring it: write only what you hold. A missing
+    // trash row falls through to restore_role NotFound unchanged.
+    if let Some(trashed) = store
+        .list_trashed_roles()?
+        .into_iter()
+        .find(|entry| entry.role.id == id)
+    {
+        // An unreadable grant set cannot be proven a subset: refuse.
+        let grants: Vec<String> =
+            serde_json::from_str(&trashed.role.permissions).map_err(|_| {
+                BridgeError::PermissionDenied(
+                    "trashed role grants cannot be read; restore refused".into(),
+                )
+            })?;
+        enforce_role_authoring_grants(&store, &session.user_id, &grants)?;
+    }
     let role = store.restore_role(id)?;
     let dto = role_dto(&store, role)?;
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     Ok(dto)
 }
 
@@ -222,6 +249,6 @@ pub async fn list_role_trash_scoped(
             Ok(dto)
         })
         .collect::<Result<Vec<_>, BridgeError>>()?;
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     Ok(dtos)
 }

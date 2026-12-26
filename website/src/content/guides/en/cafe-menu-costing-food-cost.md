@@ -51,3 +51,5 @@ Ingredient prices move. Re-cost your top sellers whenever a key supplier changes
 A spreadsheet costs a recipe once; it cannot tell you what yesterday's sales actually cost. In kasir.mu, a menu item can carry a recipe (a bill of materials) listing its ingredients and quantities. When the item sells, the recipe cost at that moment is captured with the sale, so margin reporting reflects the prices you actually paid — not today's supplier list applied backwards. Ingredient stock also stays visible alongside the menu items that consume it, which makes the waste allowance in Step 2 measurable instead of guessed.
 
 The manual method still matters: the POS can only cost what you entered. Cost carefully once, keep purchase prices current, and the per-cup numbers stay trustworthy. For the counter side of a busy cafe — open tabs, split bills, and kitchen handoffs — see [cafe order management during rush hours](/en/guides/cafe-order-management-rush-hours/), or explore the [cafe POS page](/en/cafe/).
+
+Bundling is pricing's other lever: our [product bundles guide](/en/guides/product-bundles-small-shop/) prices a set against the same margin table.

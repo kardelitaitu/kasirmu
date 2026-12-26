@@ -86,7 +86,7 @@ export default function ShiftBar({ onShiftChange }: ShiftBarProps) {
   // before it writes, so the End button is live for that whole window; a double tap
   // sent TWO `endInventoryShift` calls. core's `end_inventory_shift` updates
   // `WHERE status = 'active'` and returns NotFound when 0 rows change
-  // (crates/kasirmu-core/src/db/inventory.rs:434), so the shift is not closed twice --
+  // (crates/kasirmu-core/src/db/inventory.rs:536), so the shift is not closed twice --
   // but the replay's rejection lands in this handler's catch and raises an ERROR toast
   // reading as a failed close on an operation that succeeded. The ref makes the guard
   // synchronous (a `useState` flag updates too late), and `endShiftPending` drives the

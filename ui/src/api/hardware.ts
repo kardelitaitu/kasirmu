@@ -2,6 +2,8 @@
 
 import { loggedInvoke } from '@/utils/logged-invoke';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
+import { commands } from './generated/tablet';
+import type { WeightReading as GeneratedWeightReading } from './generated/tablet';
 
 // ── Cash Drawer ──────────────────────────────────────────────────
 
@@ -227,16 +229,22 @@ const displayShowWireArgs = (args: DisplayShowArgs): {
 } => ({ display_id: args.displayId, line1: args.line1, line2: args.line2 });
 
 // ── Weight Scale ────────────────────────────────────────────────────
+//
+// Specta (2026-12-26): the scale doors are generated from Rust
+// (generated/tablet.ts). The unscoped `read_scale_weight` exists only
+// on the tablet shell — the desktop shell never registered it, so
+// this wrapper has only ever worked on tablet; the scoped door is on
+// both shells with an identical signature. `list_scale_devices_scoped`
+// is in the registry with no UI wrapper yet. Wire truth the hand type
+// got wrong: the field is `weight_grams` (snake_case, as Rust
+// serializes it), not `weightGrams`, and specta types the f64 as
+// `number | null`.
 
-/** A weight reading from a connected scale. */
-export interface WeightReading {
-  weightGrams: number;
-  stable: boolean;
-}
+/** A weight reading from a connected scale (generated). */
+export type WeightReading = GeneratedWeightReading;
 
-/** Read the current weight from the registered scale, or null if none is registered. */
-export const readScaleWeight = (): Promise<WeightReading | null> =>
-  loggedInvoke<WeightReading | null>('read_scale_weight');
+/** Read the current weight from the registered scale, or null if none is registered. Tablet-only door. */
+export const readScaleWeight = (): Promise<WeightReading | null> => commands.readScaleWeight();
 
 // ── Device Discovery ──────────────────────────────────────────────────
 
@@ -297,4 +305,4 @@ export const discoverHardwareScoped = (sessionToken: string): Promise<UsbDeviceI
 
 /** Read the current weight from the registered scale (scoped). */
 export const readScaleWeightScoped = (sessionToken: string): Promise<WeightReading | null> =>
-  loggedInvoke<WeightReading | null>('read_scale_weight_scoped', { sessionToken });
+  commands.readScaleWeightScoped(sessionToken);

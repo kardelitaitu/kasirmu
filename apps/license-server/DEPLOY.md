@@ -1,11 +1,11 @@
 <!-- Audit stamp: 2026-12-09 · docs-auditor · status: ACCURATE AFTER REPAIR (3 major, 1 minor) · Supersedes the 2026-10-11 stamp below, kept verbatim. Re-derived against the tree rather than re-read.
-     REPAIRED — §7.1, the Premium row of the Midtrans map: it carried the SUPERSEDED Premium amounts. The canonical IDR prices are Rp 399.000/mo and Rp 3.999.000/yr.
+     REPAIRED — §7.1, the Premium row of the Midtrans map: it carried the SUPERSEDED Premium amounts. The canonical IDR prices are Rp 399.000/mo and Rp 3.990.000/yr.
      REPAIRED — the same two amounts, second and third occurrence: the bundle variant block and the §11 go-live checklist each repeated the stale pair, so the checklist would have certified a wrong map.
      REPAIRED — §7.1, the Restaurant Starter bundle: the monthly amount was Rp 74.000 against a pricing page that ships Rp 75.000, and the Snap charge amount comes FROM this map, so the mismatch would have charged a figure the site does not display.
      REPAIRED — §7.1, the SMTP sender default: it said `no-reply@ozpos.my.id` and that an unset `OZ_SMTP_FROM` fails fast. The default is `no-reply@kasir.mu` (`smtp_mail.go:146`), and an unset value falls back to it and is then PROBED (`verifySMTPConfig`, `smtp_mail.go:162`) — only a permanent relay rejection is fatal.
      REPAIRED — §7.2, the wrangler cite: `LICENSE_API_URL` is bound at `website/wrangler.toml:67`; :31 is inside the routes comment block.
      VERIFIED — the boot gate itself is real: `verifySMTPConfig` is called at boot from `apps/license-server/main.go:102` and never queues a message.
-     VERIFIED — the CORS defaults still list both marketing names, `https://kasir.mu` and `https://ozpos.my.id` (`web_otp.go:436`), so the alias is deliberate and was left alone.
+     VERIFIED — the CORS defaults still list both marketing names, `https://kasir.mu` and `https://ozpos.my.id` (`web_otp.go:583-584`), so the alias is deliberate and was left alone.
      VERIFIED — the healthcheck tuning names this file tells operators NOT to set are read by the shell (`max_smtp_fails="${OZ_HEALTH_SMTP_MAX_FAILS:-3}"` at `apps/unified/healthcheck.sh:62`, and the Paddle counterpart at `:100`), which is why their absence from the Go service is correct and not a gap.
      NOT RE-MEASURED — no licence-server deploy was run, so the map values are checked against the pricing content and the tier table, not against a live Midtrans charge. -->
 
@@ -271,7 +271,7 @@ The license server requires the RSA private key as an environment variable. **Ne
      setting it **replaces** the whole list.
    - **Key:** `OZ_WEB_ALLOWED_ORIGINS` — comma-separated origins allowed to call the web endpoints. **Defaults are already correct** for the current setup (`https://kasir.mu`, `https://ozpos.my.id`, `https://dashboard.kasir.mu`, `https://admin.kasir.mu`, `http://localhost:4321`); only set this if you deploy the website to a different origin. **If you do set it, read §7.2 first** — a stale value silently breaks the whole login surface.
 7. (Optional) Session lifetime override:
-   - **Key:** `OZ_WEB_SESSION_TTL` — Go duration, default `24h` (e.g. `72h` to extend dashboard sessions).
+   - **Key:** `OZ_WEB_SESSION_TTL` — Go duration, default `24h` (e.g. `72h` to extend dashboard sessions). Sliding refresh never extends a session past a 30-day absolute lifetime from issuance. The value must be positive and at most `720h`; with `OZ_PRODUCTION=1` an invalid value fails boot instead of falling back.
 7b. **Google sign-in (ADR #54).** Both keys enable it. With `OZ_GOOGLE_CLIENT_ID` unset
     both endpoints answer `503`, so the deployment is safe — but the sign-in button on the
     login page is gated on the **API URL**, not on this key, so it still renders and the
@@ -370,6 +370,7 @@ The license server requires the RSA private key as an environment variable. **Ne
 
      An unknown bundle id in the map is rejected at boot (loud failure, never a silent no-op). Checkout additionally fails safe: a mapped amount that disagrees with the published price book (yearly = 10× monthly) is refused with 400 rather than charged, so a stale env map cannot bill a different amount than the pricing page shows. Webhook provisioning is not gated this way — historical charges still provision. Both vars are still read per-request, so a redeploy with fixed env recovers without a code change.
    - **Key:** `MIDTRANS_SNAP_URL` (optional) — Snap API base. Defaults to `https://app.midtrans.com` (production). **Sandbox testing:** set `https://app.sandbox.midtrans.com` — otherwise sandbox keys hit the production Snap API and fail token creation. Must match the `MIDTRANS_SERVER_KEY` environment (sandbox key + sandbox URL, production key + production URL).
+   - **Key:** `MIDTRANS_API_URL` (optional) — Core API base for refund/chargeback status confirmation (`GET /v2/{order_id}/status`). Defaults to `https://api.midtrans.com`, or `https://api.sandbox.midtrans.com` when `MIDTRANS_SNAP_URL` points at sandbox. Refund/chargeback notifications mutate only after this API confirms the same status/amount; on API error the webhook answers 500 so Midtrans retries — a wrong-environment URL therefore delays (never forges) clawback handling.
 9. Click **Save**.
 
 ### 7.2 CORS for the website
@@ -453,6 +454,31 @@ Read from `apps/license-server/helpers.go` (client-IP resolution for per-client 
 |---|---|---|
 | `LICENSE_CLIENTIP_MODE` | `xff` | How `normalizeClientIP` resolves the real client IP, case-insensitive (`helpers.go:188`). `off` returns `remoteIP` unchanged (legacy pre-fix behaviour); `xff` (default) takes the hop-correct entry from the LAST `X-Forwarded-For` value; `cf` prefers the single-valued `CF-Connecting-IP` header when it parses as an IP, else falls back to `xff`. Unset or empty → `xff`; any unrecognized value also maps to `xff` (fail-safe, never `off`) so a typo cannot silently collapse every client onto the loopback budget. |
 | `LICENSE_TRUSTED_HOPS` | `2` | How many `X-Forwarded-For` hops to walk back from the right end to reach the real client (`helpers.go:206`). Unset or empty → `2`; a non-integer value → `2`; any value `< 1` is clamped to `1`, so a zero or negative value — which `normalizeClientIP` would otherwise treat as "return `remoteIP`" — still yields a usable hop count rather than silently disabling the fix. |
+
+**Worker BFF egress and rate-limit attribution (cutover gate).** When customer
+auth moves behind the Cloudflare Worker, the browser's `X-Forwarded-For` is
+discarded by the Worker, which sets it to the edge-observed `CF-Connecting-IP`
+(the real client, single entry) before fetching this server — so a spoofed
+browser header cannot choose its limiter bucket. What happens next depends on
+the downstream hops, and the two shapes need different hop counts (pinned in
+`client_ip_worker_test.go`):
+
+- **Pass-through** (the shape measured locally): the single real-client entry
+  arrives unchanged and any hop count clamps to it. Default `hops=2` is correct.
+- **Appending**: the edge appends the Worker egress and Caddy appends the edge,
+  giving `[client, worker, edge]`. The client is then 3 hops from the right;
+  at `hops=2` every BFF client collapses onto the Worker-egress bucket (the
+  one-bucket outage shape). This shape requires `LICENSE_TRUSTED_HOPS=3`.
+
+Do **not** flip `LICENSE_CLIENTIP_MODE=cf` for the BFF: on the
+Worker-to-licence hop `CF-Connecting-IP` names the Worker egress, not the
+browser. Before BFF cutover, prove the shape from the bounded `[client-ip]`
+observer log lines (raw chain + resolved IP, first 50 distinct clients):
+drive two distinct client IPs through the Worker path and confirm the raw
+chain length and that the resolved IPs differ and equal the clients. If the
+chain arrives with three entries, set `LICENSE_TRUSTED_HOPS=3` and restart
+before customer auth joins the Worker path; direct (non-BFF) traffic is
+unaffected because its shorter chain clamps to the oldest entry.
 
 Read from the rate limiter and the Paddle webhook:
 
@@ -562,12 +588,15 @@ curl -s -X POST "$B/api/v1/web/verify-otp"  -H 'Content-Type: application/json' 
  #    three times and then leaves it FATAL, and the container stays up serving the licence
  #    server — so `$BASE/api/health` failing while the container looks healthy is what a missing
  #    key actually looks like there. The split shape (one process per container) does fail the
- #    boot. The licence server itself never reads OZ_PRODUCTION: with no key its admin surface
- #    answers 401 rather than opening, which is closed but silent.
+ #    boot. The licence server also reads OZ_PRODUCTION: with it set, boot fails
+ #    unless OZ_ADMIN_KEY is at least 32 characters with real variety (generate
+ #    one with `openssl rand -hex 32`) and OZ_WEB_SESSION_TTL, if set, is valid.
+ #    Confirm the deployed key meets the floor BEFORE deploying a build with
+ #    this gate, or the service will refuse to start.
 curl -s -o /dev/null -w '%{http_code}\n' "$B/api/v1/admin/enterprise-codes" -H "Authorization: Bearer <token>"
 ```
 
-**Break-glass, and its limit.** `OZ_ADMIN_KEY` authenticates the API with no session (`admin_dashboard.go:65`, `addon_admin.go:263`) but the admin SPA cannot use it — `website/public/admin/login.js` is session-only, so key-only recovery brings back the API, not the dashboard. Sessions are in-memory (`web_otp.go:13-19`), so a restart drops them: a session-path lockout self-heals on restart, and equally a revoked admin session cannot be killed without one. A restart is not a way to remove an attacker who has the mailbox — they just request another OTP.
+**Break-glass, and its limit.** `OZ_ADMIN_KEY` authenticates the API with no session (`admin_dashboard.go:46`, `addon_admin.go:263`) but the admin SPA cannot use it — `website/public/admin/login.js` is session-only, so key-only recovery brings back the API, not the dashboard. Sessions are in-memory (`web_otp.go:13-19`), so a restart drops them: a session-path lockout self-heals on restart, and equally a revoked admin session cannot be killed without one. A restart is not a way to remove an attacker who has the mailbox — they just request another OTP.
 
 ## 8. Import the Collections Schema
 
@@ -950,3 +979,172 @@ Alternatively, export manually from the admin UI (`/_/` → **Settings** → **E
 > 💡 **Tip:** The Dockerfile healthcheck uses the standalone `/pb/healthcheck` Go binary (no curl dependency). It pings `/api/health` which returns `{"status":"ok"}` when PocketBase is healthy. The healthcheck was set up correctly in the Dockerfile.
 
 > last audited 09-12-26 by docs-auditor
+
+---
+
+## Operator audit: possibly pre-hijacked tenants
+
+Accounts registered before the pre-hijack fix may hold a password chosen by
+whoever registered the address, not its owner. Password login is refused
+while `email_verified` is false and first inbox proof clears the hash, so
+these rows are inert — but audit them once after deploying the fix, and
+treat any row the account holder does not recognise as squatted:
+
+```sql
+-- PocketBase SQLite (pb_data/data.db) or the Postgres tenants table.
+SELECT id, email, status, created
+FROM tenants
+WHERE (email_verified = 0 OR email_verified = false)
+  AND password_hash IS NOT NULL AND password_hash != ''
+ORDER BY created;
+```
+
+For each row: if the holder later verifies by OTP/Google, the hash is
+cleared automatically. Rows that never verify can be deleted once the
+operator is satisfied no legitimate signup is pending.
+
+## Tenant erasure: Postgres sync-DB purge (operator procedure)
+
+Deleting a tenant in the admin dashboard (`DELETE /api/v1/admin/tenants/{id}`,
+confirm-email required) erases everything the **license server** holds, in one
+transaction: machines, subscriptions, identity links and identity audit rows,
+trial registrations/claims/email logs, enterprise approval codes, checkout
+intents, region audit rows, build-integrity reports/alerts, the persisted
+login-lockout row, and the tenant record; in-memory sessions, OTP codes,
+exchange codes, pairing sessions, and limiter entries are dropped after the
+transaction commits. Trial-abuse hashes are **retained as salted hashes
+only** (`trial_fraud_hashes`: HMAC-SHA-256 of the email, each claimed device
+fingerprint, and each pair, keyed by a per-install salt; no readable PII),
+so erasure cannot reset the one-trial-per-device lock — a re-claim with the
+same email or device is refused. A tenant who never claimed a trial retains
+no hashes. Two further classes are **retained but anonymized** under the
+retention policy (`docs/security/data-residency-and-retention.md` §4; website
+privacy policy §7): license keys (financial audit trail — `activated_by`
+cleared, identifying notes scrubbed) and revenue events/adjustments
+(provider/amount/tier kept for tax and audit — tenant linkage, provider
+subscription id, and identifying notes cleared). The response body and the
+server log report per-class counts only; neither contains the tenant email.
+
+The license server has **no Postgres access** (no PG driver, no sync-DB
+credentials, and the sync API exposes no tenant-delete route), so the tenant's
+cloud-sync data in Postgres is purged by the operator, every time, as part of
+the same erasure request:
+
+1. **Capture identifiers first.** Before deleting anything, record the tenant
+   id and email from the admin dashboard. The Postgres rows key on the tenant
+   id; once the license-server tenant is gone there is nothing left to look it
+   up from.
+2. **Delete the license-server tenant** (admin dashboard, confirm-email).
+   This kills logins, sessions, machines, and subscription payloads
+   immediately, so no device can re-sync data into Postgres during step 3.
+3. **Purge Postgres** with the script below (`psql "$DATABASE_URL"`, the same
+   connection the runbook's RLS cutover uses). It runs in one transaction
+   and deletes from **every table that carries a `tenant_id`
+   column** — discovered from `information_schema` at run time, so a table
+   added later is covered without editing this procedure — retrying passes
+   until foreign-key ordering settles. If rows remain after the passes (a
+   child table without `tenant_id` is holding a foreign key, e.g.
+   `memo_revisions` → `memos` or `inventory` → `products`), the script aborts
+   and rolls back, naming the blocked table: delete that child table's rows
+   through its parent join (example below) and re-run — the script is
+   idempotent.
+4. **Verify**: re-run the count query at the end of the script; every table
+   must report `0`. Then confirm the tenant no longer appears in the admin
+   dashboard.
+5. **`audit_log` is retained, not purged** (owner ruling 2026-12-26:
+   retained under legal/security obligation for a 2-year policy period,
+   disclosed to the requester). It carries no `tenant_id`, is append-only by
+   trigger, and its rows form an HMAC hash chain: deleting one tenant's rows
+   mid-chain would break chain verification for every remaining tenant. The
+   tier retention sweep (retention policy §3) deletes audit rows past their
+   window and re-anchors the chain; that sweep is the audit erasure path.
+   Immediate audit deletion is not offered; do not improvise a chain
+   re-anchoring procedure at the operator level.
+6. **Residual copies** (state these to the requester; do not claim stronger
+   deletion than exists): database backups/PITR retain the data until their
+   windows elapse (retention policy §4 gap 3); server/PocketBase logs age out
+   on the log-retention window (privacy policy §7, typically 90 days);
+   exports the tenant already downloaded are outside our control and are
+   not recalled; payment providers (Midtrans, and Paddle when enabled) retain their own
+   transaction records under their legal obligations — raise a deletion
+   request with the provider if the erasure request covers it; support-form
+   messages were forwarded to the operator chat channel and are not stored
+   in PocketBase — delete the forwarded message there if one exists.
+
+```sql
+-- Tenant erasure: Postgres sync-DB purge. Set the tenant id, run whole file.
+-- psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f purge-tenant.sql
+\set tenant_id 'REPLACE-WITH-TENANT-ID'
+
+BEGIN;
+SELECT set_config('erasure.tenant_id', :'tenant_id', true);
+
+-- Every tenant_id-bearing table, discovered at run time. Retry passes
+--    absorb FK ordering between tenant tables. If rows remain afterwards
+--    (a child table without tenant_id holds a foreign key), abort and roll
+--    back, naming the blocked tables.
+DO $$
+DECLARE
+  tbl text;
+  pass int;
+  n bigint;
+  progress boolean;
+  blocked text := '';
+BEGIN
+  FOR pass IN 1..10 LOOP
+    progress := false;
+    FOR tbl IN
+      SELECT table_name FROM information_schema.columns
+      WHERE table_schema = 'public' AND column_name = 'tenant_id'
+      ORDER BY table_name
+    LOOP
+      BEGIN
+        EXECUTE format('DELETE FROM %I WHERE tenant_id = $1', tbl)
+          USING current_setting('erasure.tenant_id');
+        GET DIAGNOSTICS n = ROW_COUNT;
+        IF n > 0 THEN progress := true; END IF;
+      EXCEPTION WHEN foreign_key_violation THEN
+        NULL; -- child rows still reference this table; a later pass retries
+      END;
+    END LOOP;
+    EXIT WHEN NOT progress;
+  END LOOP;
+
+  FOR tbl IN
+    SELECT table_name FROM information_schema.columns
+    WHERE table_schema = 'public' AND column_name = 'tenant_id'
+    ORDER BY table_name
+  LOOP
+    EXECUTE format('SELECT COUNT(*) FROM %I WHERE tenant_id = $1', tbl)
+      INTO n USING current_setting('erasure.tenant_id');
+    IF n > 0 THEN
+      blocked := blocked || format(' %s=%s', tbl, n);
+    END IF;
+  END LOOP;
+  IF blocked <> '' THEN
+    RAISE EXCEPTION 'tenant rows remain (child-table FK?):%', blocked;
+  END IF;
+END $$;
+
+COMMIT;
+```
+
+Verify afterwards — the script already aborts if any tenant row remains, so
+a clean `COMMIT` is the verification; for an independent check, every listed
+table must count `0` for the tenant id:
+
+```sql
+SELECT table_name FROM information_schema.columns
+WHERE table_schema = 'public' AND column_name = 'tenant_id' ORDER BY 1;
+-- For each listed table: SELECT COUNT(*) FROM <table> WHERE tenant_id = '<id>';
+```
+
+Child-table example, if the purge aborts on a foreign key from a table
+without `tenant_id`:
+
+```sql
+DELETE FROM memo_revisions
+ WHERE memo_id IN (SELECT id FROM memos WHERE tenant_id = '<id>');
+DELETE FROM inventory
+ WHERE product_id IN (SELECT id FROM products WHERE tenant_id = '<id>');
+```

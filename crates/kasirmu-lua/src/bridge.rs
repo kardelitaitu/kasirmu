@@ -46,6 +46,48 @@ struct CallbackEntry {
     key: RegistryKey,
 }
 
+/// Maximum callbacks one owner may register across all events. The
+/// 10 MiB VM cap does not bound Rust-side registry growth, so
+/// registration itself is capped.
+const MAX_CALLBACKS_PER_OWNER: usize = 128;
+
+/// Deep-copy a Lua value for per-plugin dispatch, so one plugin
+/// mutating its sale/event table cannot change what the next plugin
+/// sees. Tables are copied recursively with depth/node caps (the
+/// copy is Rust-driven allocation the VM cap does not bound);
+/// functions/userdata/threads are shared by reference — they are
+/// capabilities, not data, and copying them is not meaningful.
+pub fn clone_value(lua: &Lua, value: &Value) -> mlua::Result<Value> {
+    fn clone_inner(
+        lua: &Lua,
+        value: &Value,
+        depth: usize,
+        nodes: &mut usize,
+    ) -> mlua::Result<Value> {
+        *nodes += 1;
+        if *nodes > 4096 || depth > 8 {
+            return Err(mlua::Error::RuntimeError(
+                "event table too large to copy per plugin".into(),
+            ));
+        }
+        match value {
+            Value::Table(tbl) => {
+                let copy = lua.create_table()?;
+                for pair in tbl.clone().pairs::<Value, Value>() {
+                    let (k, v) = pair?;
+                    copy.set(
+                        clone_inner(lua, &k, depth + 1, nodes)?,
+                        clone_inner(lua, &v, depth + 1, nodes)?,
+                    )?;
+                }
+                Ok(Value::Table(copy))
+            }
+            other => Ok(other.clone()),
+        }
+    }
+    clone_inner(lua, value, 0, &mut 0)
+}
+
 /// Manages Lua event callbacks registered via `oz.on()`.
 ///
 /// Callbacks are stored as `RegistryKey`s in the Lua registry so they
@@ -105,6 +147,17 @@ impl LuaEventBridge {
                 }
             }
         }
+        let owned = self
+            .callbacks
+            .values()
+            .flat_map(|entries| entries.iter())
+            .filter(|e| e.owner == owner)
+            .count();
+        if owned >= MAX_CALLBACKS_PER_OWNER {
+            return Err(mlua::Error::RuntimeError(format!(
+                "oz.on: callback limit ({MAX_CALLBACKS_PER_OWNER}) reached for this plugin"
+            )));
+        }
         let key = lua.create_registry_value(callback)?;
         self.callbacks
             .entry(event)
@@ -113,33 +166,87 @@ impl LuaEventBridge {
         Ok(())
     }
 
+    /// Snapshot the callbacks registered for `event`, resolved to Lua
+    /// functions, in registration order.
+    ///
+    /// Callers that hold the bridge behind a lock MUST snapshot under the
+    /// lock and dispatch via [`fire_snapshot`](LuaEventBridge::fire_snapshot)
+    /// after dropping it: a callback may itself call `oz.on`/`oz.off`,
+    /// which takes the same lock, so holding it across dispatch deadlocks.
+    /// Retrieval failures are kept as `Err` entries so dispatch preserves
+    /// the partial-failure / all-fail accounting of [`fire`](LuaEventBridge::fire).
+    ///
+    /// Snapshot semantics: dispatch runs exactly this list. A callback
+    /// removed mid-dispatch still fires for the current event (the cloned
+    /// `Function` keeps it alive); one registered mid-dispatch applies
+    /// from the next event.
+    pub fn snapshot_callbacks(&self, lua: &Lua, event: &str) -> Vec<Result<Function, String>> {
+        let Some(entries) = self.callbacks.get(event) else {
+            return Vec::new();
+        };
+        entries
+            .iter()
+            .map(|entry| {
+                lua.registry_value(&entry.key)
+                    .map_err(|e| format!("failed to retrieve callback for '{event}': {e}"))
+            })
+            .collect()
+    }
+
     /// Fire an event: call all registered Lua callbacks with the given args.
     ///
     /// Returns `Ok(())` even if individual callbacks error — errors are
     /// collected and returned as a single joined error string only if ALL
     /// callbacks fail. If at least one succeeds, the result is `Ok(())` and
     /// any partial failures are logged as warnings for observability.
+    ///
+    /// Dispatch uses a snapshot (see
+    /// [`snapshot_callbacks`](LuaEventBridge::snapshot_callbacks)): removals
+    /// mid-dispatch still fire this event, registrations apply next event.
+    /// Callers holding the bridge behind a lock must snapshot under the
+    /// lock and call [`fire_snapshot`](LuaEventBridge::fire_snapshot)
+    /// unlocked instead of calling this with the lock held.
     pub fn fire(&self, lua: &Lua, event: &str, args: Value) -> Result<(), crate::LuaError> {
-        let Some(entries) = self.callbacks.get(event) else {
-            return Ok(());
-        };
-        if entries.is_empty() {
+        Self::fire_snapshot(lua, event, self.snapshot_callbacks(lua, event), args)
+    }
+
+    /// Dispatch a callback snapshot taken by
+    /// [`snapshot_callbacks`](LuaEventBridge::snapshot_callbacks), with the
+    /// same partial-failure / all-fail contract as
+    /// [`fire`](LuaEventBridge::fire).
+    pub fn fire_snapshot(
+        lua: &Lua,
+        event: &str,
+        callbacks: Vec<Result<Function, String>>,
+        args: Value,
+    ) -> Result<(), crate::LuaError> {
+        if callbacks.is_empty() {
             return Ok(());
         }
 
         let mut errors: Vec<String> = Vec::new();
         let mut success_count = 0usize;
 
-        for entry in entries {
-            let callback: Function = match lua.registry_value(&entry.key) {
+        for callback in callbacks {
+            let callback: Function = match callback {
                 Ok(f) => f,
                 Err(e) => {
-                    errors.push(format!("failed to retrieve callback for '{event}': {e}"));
+                    errors.push(e);
                     continue;
                 }
             };
 
-            match callback.call::<()>(args.clone()) {
+            // Each callback gets its own copy of table args: a plugin
+            // mutating its event table must not contaminate the next
+            // plugin's view of the same event.
+            let owned_args = match clone_value(lua, &args) {
+                Ok(v) => v,
+                Err(e) => {
+                    errors.push(format!("callback for '{event}' failed: {e}"));
+                    continue;
+                }
+            };
+            match callback.call::<()>(owned_args) {
                 Ok(()) => success_count += 1,
                 Err(e) => errors.push(format!("callback for '{event}' failed: {e}")),
             }

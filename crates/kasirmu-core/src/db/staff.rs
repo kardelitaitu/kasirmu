@@ -193,9 +193,10 @@ impl Store<'_> {
 /// roles (`purge_expired_roles`). A second constant is how the two halves drift
 /// apart, and "the trash holds things for 90 days" would stop being one promise.
 ///
-/// The clock starts at `deleted_at` and is enforced by the staff read paths,
-/// which run the sweep: there is no scheduler to depend on, so the window closes
-/// the next time anything looks.
+/// The clock starts at `deleted_at`. The shells' retention daemon runs
+/// [`Store::purge_expired_trash`] on startup and then hourly, and each trash
+/// list door re-runs its own half before listing, so the window closes on
+/// schedule and a stale row is never read back as restorable.
 pub const TRASH_RETENTION_DAYS: i64 = 90;
 
 /// A member sitting in the trash, with the moment they entered it.
@@ -218,6 +219,15 @@ pub struct TrashedRole {
     pub role: Role,
     /// When the role entered the trash; the retention clock reads this.
     pub deleted_at: String,
+}
+
+/// What one [`Store::purge_expired_trash`] sweep erased, per trash half.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TrashPurgeCounts {
+    /// Staff members anonymised past the window.
+    pub users: usize,
+    /// Custom roles deleted past the window.
+    pub roles: usize,
 }
 
 // ── User CRUD ───────────────────────────────────────────────────
@@ -297,6 +307,32 @@ impl Store<'_> {
             |row| row.get(0),
         )?;
         Ok(count)
+    }
+
+    /// Whether this user is an active Owner under the same
+    /// assignment-first role resolution every permission gate uses
+    /// (`Self::authorize_with`): an assignment naming another role
+    /// demotes an owner row, and a corrupt assignment fails closed.
+    /// For doors that are owner-only by ruling rather than by a
+    /// grantable permission (transacted-customer erasure).
+    ///
+    /// # Errors
+    ///
+    /// [`CoreError::PermissionDenied`] on a corrupt assignment;
+    /// [`CoreError::Db`] on a failed statement. An unknown or
+    /// inactive user is `Ok(false)`, not an error.
+    pub fn is_active_owner(&self, user_id: &str) -> Result<bool, CoreError> {
+        let Some(user) = self.get_user(user_id)? else {
+            return Ok(false);
+        };
+        if !user.is_active {
+            return Ok(false);
+        }
+        let assignment = self.assignment_for_authorization(user_id)?;
+        let role_id = assignment
+            .as_ref()
+            .map_or(user.role_id.as_str(), |a| a.role_id.as_str());
+        Ok(role_id == crate::builtin_roles::OWNER)
     }
 
     /// Enforce the subscription tier's staff-user limit before creating a
@@ -984,8 +1020,8 @@ impl Store<'_> {
     /// would claim otherwise.
     ///
     /// A row PAST its retention window is not restorable either, and that is a
-    /// predicate here rather than a consequence of the purge having run: the
-    /// sweep rides the trash READS, so between a list taken at day 89 and a
+    /// predicate here rather than a consequence of the purge having run:
+    /// between the last daemon sweep (or a list taken at day 89) and a
     /// restore clicked after the deadline nothing has purged anything, and the
     /// window would otherwise be enforced only for a caller that happened to
     /// list first. The cutoff mirrors `purge_expired_users` exactly — the same
@@ -1122,6 +1158,35 @@ impl Store<'_> {
             params![now, cutoff],
         )?;
         Ok(rows)
+    }
+
+    /// Sweep BOTH trash halves past the retention window in one call:
+    /// expired staff anonymised ([`Self::purge_expired_users`]), expired
+    /// custom roles deleted ([`Self::purge_expired_roles`]).
+    ///
+    /// This is the entry point the shells' retention daemon runs on
+    /// startup and then hourly, so the 90-day promise closes on schedule
+    /// whether or not anyone ever opens a trash list. The trash list
+    /// doors keep running their own half before listing — every sweep
+    /// here is idempotent, so the overlap costs one empty query and a
+    /// stale row is still never listed as restorable after its deadline.
+    ///
+    /// Both halves are attempted even when one fails: a permanently
+    /// failing staff sweep must not block role erasure for ever, or the
+    /// reverse. The first error is returned for the caller to log; the
+    /// half that succeeded stays done and the next tick retries the rest.
+    ///
+    /// # Errors
+    ///
+    /// Returns the first [`CoreError::Db`] either half produced.
+    pub fn purge_expired_trash(&self) -> Result<TrashPurgeCounts, CoreError> {
+        let users = self.purge_expired_users();
+        let roles = self.purge_expired_roles();
+        match (users, roles) {
+            (Ok(users), Ok(roles)) => Ok(TrashPurgeCounts { users, roles }),
+            (Err(e), _) => Err(e),
+            (_, Err(e)) => Err(e),
+        }
     }
 }
 

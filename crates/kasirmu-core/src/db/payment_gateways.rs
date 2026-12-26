@@ -23,7 +23,7 @@ use super::Store;
 use crate::error::CoreError;
 
 /// A payment gateway configuration row (from `payment_gateways`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct PaymentGatewayConfig {
     /// UUID v7.

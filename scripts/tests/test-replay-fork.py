@@ -11,13 +11,19 @@ losing the colon rejection on the attempt id, which was a real security defect
 mutation the FIRST attempt MISSED it -- for a reason worth pinning, because it is the
 same trap that hit the bridge discount test.
 
-THE TRAP THIS RECORDS. The checker asks whether a CONTROL NAME appears in each file,
-which is a substring question. Renaming `normalized_attempt_id` to
-`normalized_attempt_id_renamed` leaves the original as a SUBSTRING, so a bare name
-check reports the control still present and the mutation SURVIVES -- which reads as
+THE TRAP THIS RECORDS. The checker asks whether a marker appears in each file,
+which is a substring question. Renaming `complete_sale_scoped` to
+`complete_sale_scoped_renamed` leaves the original as a SUBSTRING, so a bare name
+check reports the delegation still present and the mutation SURVIVES -- which reads as
 "the gate works" when it does not. The mitigation is not a cleverer matcher: the
-checker must key on the real definition site, and the case below proves the mutation
-that fooled a substring read is caught.
+checker must key on the real definition/call site (`fn NAME(`, fully-qualified
+`kasirmu_bridge::pos::NAME(`), and the cases below prove the mutation that fooled a
+substring read is caught.
+
+The corpus moved when the tablet fork was deleted: the bridge control is still
+defined in `crates/kasirmu-bridge/src/pos/checkout/replay.rs`, and the tablet side
+is now the shim file `apps/mobile-tauri/src/commands/pos.rs`, graded on delegating
+both checkout doors to the bridge and defining no local attempt-id control.
 
 Exit 0 = all cases pass, no files touched.
 """
@@ -25,23 +31,24 @@ Exit 0 = all cases pass, no files touched.
 from __future__ import annotations
 
 import importlib.util
-import shutil
 import subprocess
 import sys
-import tempfile
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
 TARGET = REPO / "scripts/checks/check-replay-fork.py"
 
 BRIDGE = "crates/kasirmu-bridge/src/pos/checkout/replay.rs"
-TABLET = "apps/mobile-tauri/src/commands/pos/checkout.rs"
+TABLET = "apps/mobile-tauri/src/commands/pos.rs"
 
-# A control DEFINITION, not a mention. Keying on the `fn NAME(` form is what stops a
-# rename from masquerading as presence.
-DEFINITION_MARKERS = [
-    "fn validated_attempt_id(",
+BRIDGE_MARKER = "fn validated_attempt_id("
+DELEGATION_MARKERS = [
+    "kasirmu_bridge::pos::complete_sale_scoped(",
+    "kasirmu_bridge::pos::complete_sale_with_resolved_shortfalls_scoped(",
+]
+FORBIDDEN_MARKERS = [
     "fn normalized_attempt_id(",
+    "fn validated_attempt_id(",
 ]
 
 
@@ -52,9 +59,10 @@ def load_checker():
     return mod
 
 
-def has_control(text, marker):
-    # True only when the control is DEFINED. A bare `marker in text` is what the
-    # substring trap defeats: renaming leaves the original inside the new name.
+def has_marker(text, marker):
+    # True only when the definition/call site is present. A bare name check is
+    # what the substring trap defeats: renaming leaves the original inside the
+    # new name.
     return marker in text
 
 
@@ -63,33 +71,40 @@ def _self_test():
     bridge = (REPO / BRIDGE).read_text(encoding="utf-8", errors="replace")
     tablet = (REPO / TABLET).read_text(encoding="utf-8", errors="replace")
 
-    # The live tree carries BOTH controls, after 1596631d2.
+    # The live tree: bridge defines the control, tablet delegates both doors
+    # and defines no local attempt-id control.
     cases.append(("the bridge defines its control",
-                  has_control(bridge, DEFINITION_MARKERS[0]), True))
-    cases.append(("the tablet fork defines its control",
-                  has_control(tablet, DEFINITION_MARKERS[1]), True))
+                  has_marker(bridge, BRIDGE_MARKER), True))
+    cases.append(("the tablet delegates complete_sale_scoped",
+                  has_marker(tablet, DELEGATION_MARKERS[0]), True))
+    cases.append(("the tablet delegates the shortfall door",
+                  has_marker(tablet, DELEGATION_MARKERS[1]), True))
+    cases.append(("the tablet defines no normalized_attempt_id",
+                  has_marker(tablet, FORBIDDEN_MARKERS[0]), False))
+    cases.append(("the tablet defines no validated_attempt_id",
+                  has_marker(tablet, FORBIDDEN_MARKERS[1]), False))
 
-    # THE MUTATION THAT FOOLED A SUBSTRING READ.
-    renamed = tablet.replace("fn normalized_attempt_id(",
-                             "fn normalized_attempt_id_renamed(")
+    # THE MUTATION THAT FOOLED A SUBSTRING READ, on the delegation marker.
+    renamed = tablet.replace(DELEGATION_MARKERS[0],
+                             "kasirmu_bridge::pos::complete_sale_scoped_renamed(")
     cases.append(("a bare name check is fooled by a rename",
-                  "normalized_attempt_id" in renamed, True))
-    cases.append(("...but the DEFINITION check catches it",
-                  has_control(renamed, DEFINITION_MARKERS[1]), False))
-    cases.append(("...while the renamed definition is visible",
-                  renamed.count("fn normalized_attempt_id_renamed("), 1))
+                  "complete_sale_scoped" in renamed, True))
+    cases.append(("...but the call-site check catches it",
+                  has_marker(renamed, DELEGATION_MARKERS[0]), False))
+    cases.append(("...while the renamed call is visible",
+                  renamed.count("complete_sale_scoped_renamed("), 1))
 
-    # A doc comment mentioning the control must not count as a definition.
-    cases.append(("a comment mention is not a definition",
-                  has_control("// normalized_attempt_id is discussed here",
-                             DEFINITION_MARKERS[1]), False))
+    # A doc comment mentioning a door must not count as delegating to it.
+    cases.append(("a comment mention is not a delegation",
+                  has_marker("// kasirmu_bridge::pos::complete_sale_scoped is discussed here",
+                             DELEGATION_MARKERS[0]), False))
     cases.append(("an empty file defines nothing",
-                  has_control("", DEFINITION_MARKERS[1]), False))
+                  has_marker("", BRIDGE_MARKER), False))
 
-    # Every declared marker must be one the two files really use.
-    for marker in DEFINITION_MARKERS:
+    # Every required marker must be one the two files really use.
+    for marker in [BRIDGE_MARKER] + DELEGATION_MARKERS:
         cases.append(("marker %s is real" % marker,
-                      has_control(bridge, marker) or has_control(tablet, marker), True))
+                      has_marker(bridge, marker) or has_marker(tablet, marker), True))
 
     # The checker module itself must expose the entry point it documents.
     try:
@@ -99,32 +114,23 @@ def _self_test():
         print("  import failed: %r" % (exc,))
         cases.append(("the checker imports", False, True))
 
-    # THE VERDICT, not just the entry point. Everything above grades has_control(), a
-    # HELPER -- so gutting the checker's own decision survived: measured 2026-10-24,
-    # changing the finding branch's "return 1" to "return 0" left this suite green at
-    # 10/10 while the gate would have passed a tree with a one-sided control. A test that
-    # only proves a helper works is the shape this project keeps finding.
+    # THE VERDICT, not just the entry point. Everything above grades
+    # has_marker(), a HELPER -- so gutting the checker's own decision would
+    # survive: measured 2026-10-24 on the previous corpus, changing the
+    # finding branch's "return 1" to "return 0" left this suite green while
+    # the gate would have passed a broken tree. A test that only proves a
+    # helper works is the shape this project keeps finding.
     #
-    # main() reads the two real files and compares them, so the case runs it on the live
-    # tree and asserts it APPROVES there; the failure direction is pinned separately by
-    # asserting that a control present on one side only produces exit 1.
-    # main() takes --root, so both directions are driven against a temp fixture rather
-    # than the live tree: the clean direction on a copy, and the FAILING direction on a
-    # copy with one control removed from the fork.
+    # main() takes --root, so both directions are driven against a temp
+    # fixture rather than the live tree: the clean direction on a copy, and
+    # the FAILING directions on copies with a delegation renamed away and
+    # with a local attempt-id control regrown in the tablet shim.
     try:
-        import io
         import contextlib
+        import io
         import shutil
         import tempfile
 
-        # HISTORY OF THIS BLOCK. The in-process form was tried first and returned 0
-        # for a fixture the subprocess correctly fails on: main() parsed sys.argv
-        # itself, so driving it in-process silently re-reads the test runner's own
-        # argv and answers the wrong question (measured 2026-10-24; the same trap
-        # re-derived as the r176 lesson in audit-open-findings.md). Since the
-        # r166..r177 main(argv, root) contract the in-process form is EXACT, and the
-        # cases below drive it directly; the subprocess leg is kept as a belt on the
-        # CLI wiring (--root through a real process), not as a workaround.
         def run_main(root_dir):
             cp = subprocess.run(
                 [sys.executable, str(REPO / "scripts" / "checks" / "check-replay-fork.py"),
@@ -132,51 +138,65 @@ def _self_test():
                 capture_output=True, text=True, cwd=str(REPO), timeout=120)
             return cp.returncode
 
-        with tempfile.TemporaryDirectory() as td:
-            fixture = Path(td)
+        def make_fixture(root_dir):
             for rel in (BRIDGE, TABLET):
-                dest = fixture / rel
+                dest = root_dir / rel
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(REPO / rel, dest)
+
+        with tempfile.TemporaryDirectory() as td:
+            fixture = Path(td)
+            make_fixture(fixture)
             cases.append(("main() approves an unmodified pair", run_main(fixture), 0))
 
-            # The FAILING direction: drop the control DEFINITION from the fork. The
-            # marker is "fn normalized_attempt_id(", so the fixture must remove that
-            # definition site -- replacing the bare call spelling changes call sites and
-            # leaves the definition in place, which the checker (correctly) still finds.
-            fork = fixture / TABLET
-            text = fork.read_text(encoding="utf-8")
-            gone = text.replace("fn normalized_attempt_id(", "fn normalized_attempt_id_x(", 1)
+            # FAILING direction 1: rename one delegation away. The marker is
+            # the fully-qualified call form, so the fixture must break that
+            # call site -- replacing the bare name would also rewrite the
+            # shim's own definition and doc comments.
+            shim = fixture / TABLET
+            text = shim.read_text(encoding="utf-8")
+            gone = text.replace(DELEGATION_MARKERS[0],
+                                "kasirmu_bridge::pos::complete_sale_scoped_x(", 1)
             if gone == text:
                 cases.append(("the fixture could be broken", False, True))
             else:
-                fork.write_text(gone, encoding="utf-8", newline="")
-                cases.append(("main() FAILS when a control is one-sided", run_main(fixture), 1))
+                shim.write_text(gone, encoding="utf-8", newline="")
+                cases.append(("main() FAILS when a door stops delegating",
+                              run_main(fixture), 1))
 
-        # The same two directions, IN-PROCESS, now that main(argv, root) exists.
-        def run_inproc(root_dir, broken=False):
-            if broken:
-                fork = root_dir / TABLET
-                text = fork.read_text(encoding="utf-8")
-                fork.write_text(text.replace("fn normalized_attempt_id(", "fn normalized_attempt_id_x(", 1),
-                                encoding="utf-8", newline="")
+        with tempfile.TemporaryDirectory() as td:
+            fixture = Path(td)
+            make_fixture(fixture)
+            # FAILING direction 2: the fork regrows -- a tablet-local
+            # attempt-id normalizer appears beside the delegations.
+            shim = fixture / TABLET
+            shim.write_text(
+                shim.read_text(encoding="utf-8")
+                + "\nfn normalized_attempt_id(raw: Option<&str>) -> Option<String> { None }\n",
+                encoding="utf-8", newline="")
+            cases.append(("main() FAILS when a local control regrows",
+                          run_main(fixture), 1))
+
+        # The same directions, IN-PROCESS, now that main(argv, root) exists.
+        def run_inproc(root_dir, break_bridge=False):
+            if break_bridge:
+                bridge_file = root_dir / BRIDGE
+                text = bridge_file.read_text(encoding="utf-8")
+                bridge_file.write_text(
+                    text.replace(BRIDGE_MARKER, "fn validated_attempt_id_x(", 1),
+                    encoding="utf-8", newline="")
             with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
                 return mod.main(argv=["--quiet"], root=str(root_dir))
 
         with tempfile.TemporaryDirectory() as td:
             fixture = Path(td)
-            for rel in (BRIDGE, TABLET):
-                dest = fixture / rel
-                dest.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copyfile(REPO / rel, dest)
+            make_fixture(fixture)
             cases.append(("in-process main() approves the pair", run_inproc(fixture), 0))
         with tempfile.TemporaryDirectory() as td2:
             fixture2 = Path(td2)
-            for rel in (BRIDGE, TABLET):
-                dest = fixture2 / rel
-                dest.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copyfile(REPO / rel, dest)
-            cases.append(("in-process main() FAILS one-sided", run_inproc(fixture2, broken=True), 1))
+            make_fixture(fixture2)
+            cases.append(("in-process main() FAILS without the bridge control",
+                          run_inproc(fixture2, break_bridge=True), 1))
         with tempfile.TemporaryDirectory() as td3:
             with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
                 # the harness compares bool(got) == want, so the refusal's exit
@@ -193,7 +213,7 @@ def _self_test():
     for name, got, want in cases:
         ok = bool(got) == want
         bad += 0 if ok else 1
-        print("  %-46s %s" % (name, "ok" if ok else "FAIL (got %r, want %r)" % (got, want)))
+        print("  %-52s %s" % (name, "ok" if ok else "FAIL (got %r, want %r)" % (got, want)))
     print("SELF-TEST %s (%d cases, no files touched)"
           % ("FAILED" if bad else "OK", len(cases)))
     return 1 if bad else 0

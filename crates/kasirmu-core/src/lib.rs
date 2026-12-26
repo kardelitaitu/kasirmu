@@ -105,7 +105,7 @@ pub use kasirmu_license::attestation;
 /// Desktop device-link client (ADR #54 §2.5): PKCE plus the two link calls.
 pub mod desktop_link;
 
-pub mod audit;
+pub use foundation::audit;
 /// Authentication and session management.
 pub mod auth;
 /// Feature-availability verdicts — *why* a feature is unavailable.
@@ -227,6 +227,24 @@ pub mod license_verification {
         Ok(kasirmu_license::verify_license_signature(
             payload,
             signature_base64,
+        )?)
+    }
+
+    /// Verify a licence signature with an explicit PEM (core-error surface).
+    ///
+    /// ADR-81: the production trust anchor is the embedded key, reached via
+    /// [`verify_license_signature`]. This seam lets a caller that holds its own
+    /// public key verify the same way `verify_crl_signature_with_pem` does,
+    /// which is how the entitlement tests sign with a throwaway keypair.
+    pub fn verify_license_signature_with_pem(
+        payload: &str,
+        signature_base64: &str,
+        pem: &str,
+    ) -> Result<(), CoreError> {
+        Ok(kasirmu_license::verify_license_signature_with_pem(
+            payload,
+            signature_base64,
+            pem,
         )?)
     }
 
@@ -356,7 +374,7 @@ pub mod terminal;
 pub mod terminal_override;
 /// Terminal profile configuration.
 pub mod terminal_profile;
-pub mod timezone;
+pub use foundation::timezone;
 /// Semantic validation for the topology graph (ADR #34 contract gates).
 ///
 /// Lives in `foundation` since 2026-12-25 (core-ceiling policy E extraction);

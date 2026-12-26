@@ -51,6 +51,8 @@ const dummy1: Receivable = {
   note: '',
   createdAt: '2026-10-21T00:00:00Z',
   updatedAt: '2026-10-21T00:00:00Z',
+  settledAt: null,
+  writtenOffAt: null,
 };
 
 const dummy2: Receivable = {
@@ -69,6 +71,8 @@ const dummy2: Receivable = {
   note: '',
   createdAt: '2026-10-20T00:00:00Z',
   updatedAt: '2026-10-20T00:00:00Z',
+  settledAt: null,
+  writtenOffAt: null,
 };
 
 const dummyReceivables: Receivable[] = [dummy1, dummy2];

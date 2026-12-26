@@ -21,6 +21,13 @@
 // (Cloudflare) case is special: it exposes the client directly via the
 // single-valued CF-Connecting-IP header, which the "cf" mode prefers.
 //
+// Worker BFF traffic adds one hop in front of that stack: the Worker
+// overwrites X-Forwarded-For with the edge-observed client IP, so the
+// chain is either that single entry (pass-through downstream, clamped
+// correctly at any hop count) or [client, worker, edge] when downstream
+// hops append, which needs LICENSE_TRUSTED_HOPS=3. See DEPLOY.md
+// "Worker BFF egress" and client_ip_worker_test.go.
+//
 // normalizeClientIP resolves the hop-correct entry and the router middleware
 // in main.go collapses the whole chain to that one value, so RealIP() — and
 // therefore every limiter — keys on the real client, never 127.0.0.1.

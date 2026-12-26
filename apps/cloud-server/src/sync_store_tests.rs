@@ -1,6 +1,10 @@
 use super::*;
 use std::str::FromStr;
 
+/// Env var name as a const: DeepSource RS-W1015 flags string literals
+/// passed directly to `env` functions.
+const OZ_TEST_PG_URL_ENV: &str = "OZ_TEST_PG_URL";
+
 fn fresh_db() -> Arc<Mutex<Connection>> {
     Arc::new(Mutex::new(kasirmu_core::migrations::fresh_db()))
 }
@@ -12,7 +16,7 @@ fn fresh_db() -> Arc<Mutex<Connection>> {
 ///
 /// Caller must clean up with `DROP DATABASE {db_name} WITH (FORCE)`.
 async fn throwaway_pool() -> Option<(deadpool_postgres::Pool, String)> {
-    let url = std::env::var("OZ_TEST_PG_URL")
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
     // Every failure below is NAMED rather than reduced to `.ok()?`. That is not
     // style: while this function swallowed its errors, a CI red could only ever
@@ -112,8 +116,8 @@ async fn throwaway_pool() -> Option<(deadpool_postgres::Pool, String)> {
         eprintln!("throwaway_pool: CREATE DATABASE {db_name} failed: {e}");
         return None;
     }
-    drop(admin);
-    drop(admin_pool);
+    drop(admin); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    drop(admin_pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     // Connect to the new DB and apply schema.
     //
@@ -161,7 +165,7 @@ async fn throwaway_pool() -> Option<(deadpool_postgres::Pool, String)> {
         eprintln!("throwaway_pool: applying PG_INIT to {db_name} failed: {e}");
         return None;
     }
-    drop(client);
+    drop(client); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     Some((pool, db_name))
 }
@@ -316,7 +320,7 @@ async fn sqlite_snapshot_carries_tax_rate_scope_and_window() {
     }
 
     let store = SyncStore::sqlite(conn);
-    let (_, tax_rates, _) = store.snapshot_all("tenant-hub").await.unwrap();
+    let (_, tax_rates, ..) = store.snapshot_all("tenant-hub").await.unwrap();
     assert_eq!(tax_rates.len(), 2);
     let rated = tax_rates
         .iter()
@@ -375,7 +379,7 @@ async fn sqlite_tax_rate_projection_carries_every_contract_field() {
     }
 
     let store = SyncStore::sqlite(conn);
-    let (_, tax_rates, _) = store.snapshot_all("tenant-keys").await.unwrap();
+    let (_, tax_rates, ..) = store.snapshot_all("tenant-keys").await.unwrap();
     assert_eq!(tax_rates.len(), 1);
     assert_key_sets_match("tax rate", &tax_rates[0], &contract_keys);
 }
@@ -394,7 +398,7 @@ fn contract_keys_for_tax_rate() -> std::collections::BTreeSet<String> {
         location_id: None,
         effective_from: None,
         effective_to: None,
-        rounding_mode: String::new(),
+        rounding_mode: String::default(),
     };
     keys_of(&serde_json::to_value(&sample).expect("the typed rate serializes"))
 }
@@ -445,7 +449,7 @@ async fn sqlite_product_projection_carries_every_contract_field() {
     }
 
     let store = SyncStore::sqlite(conn);
-    let (products, _, _) = store.snapshot_all("tenant-keys").await.unwrap();
+    let (products, ..) = store.snapshot_all("tenant-keys").await.unwrap();
     assert_eq!(products.len(), 1);
     assert_key_sets_match("product", &products[0], &contract_keys);
 }
@@ -478,7 +482,7 @@ async fn sqlite_user_projection_carries_every_contract_field() {
     }
 
     let store = SyncStore::sqlite(conn);
-    let (_, _, users) = store.snapshot_all("tenant-keys").await.unwrap();
+    let (.., users) = store.snapshot_all("tenant-keys").await.unwrap();
     assert_eq!(users.len(), 1);
     assert_key_sets_match("user", &users[0], &contract_keys);
 }
@@ -754,7 +758,7 @@ async fn pg_integration_push_pull_plan_snapshot_roundtrip() {
     );
 
     let mut item = sample_item(&format!("pg-item-{tenant}"));
-    item.tenant_id = tenant.clone();
+    item.tenant_id.clone_from(&tenant);
     // C3 S2: the Postgres arm must carry the origin through its INSERT, its
     // SELECT list and its row decode, exactly as the SQLite arm does.
     item.origin_terminal_id = Some("pg-terminal-abc".into());
@@ -836,13 +840,13 @@ async fn pg_integration_push_pull_plan_snapshot_roundtrip() {
     // Products: track_serial=1 → true, is_active=1 → true.
     let (products, tax_rates, users) = store.snapshot_all(&tenant).await.unwrap();
     assert_eq!(products.len(), 1);
-    assert_eq!(products[0]["track_serial"], true);
-    assert_eq!(products[0]["is_active"], true);
+    assert!(products[0]["track_serial"] == true);
+    assert!(products[0]["is_active"] == true);
 
     // Tax rates: is_default=0 → false, is_inclusive=0 → false.
     assert_eq!(tax_rates.len(), 1);
-    assert_eq!(tax_rates[0]["is_default"], false);
-    assert_eq!(tax_rates[0]["is_inclusive"], false);
+    assert!(tax_rates[0]["is_default"] == false);
+    assert!(tax_rates[0]["is_inclusive"] == false);
 
     // The scope + window keys must be PRESENT on every snapshot row, including
     // an unscoped one. Their absence is what let a scoped rate reach a branch
@@ -868,7 +872,7 @@ async fn pg_integration_push_pull_plan_snapshot_roundtrip() {
 
     // Users: is_active=0 → false, and pin_hash must not leak (SYNC-06).
     assert_eq!(users.len(), 1);
-    assert_eq!(users[0]["is_active"], false);
+    assert!(users[0]["is_active"] == false);
     assert!(users[0].get("pin_hash").is_none());
 
     // Clean up the rows this test created so a shared dev DB stays tidy.
@@ -889,8 +893,8 @@ async fn pg_integration_push_pull_plan_snapshot_roundtrip() {
             .unwrap();
     }
     // Cleanup: drop the throwaway database.
-    drop(pool);
-    let url = std::env::var("OZ_TEST_PG_URL")
+    drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
     let config = tokio_postgres::Config::from_str(&url).unwrap();
     let mgr = deadpool_postgres::Manager::new(config, tokio_postgres::NoTls);
@@ -936,7 +940,7 @@ async fn pg_integration_push_batch_duplicate_in_middle_survives() {
     let new_a = sample_item(&format!("pg-batch-a-{}", uuid::Uuid::now_v7()));
     let new_b = sample_item(&format!("pg-batch-b-{}", uuid::Uuid::now_v7()));
     let mut dup = existing.clone();
-    dup.id = existing.id.clone(); // same id → UNIQUE conflict
+    dup.id.clone_from(&existing.id); // same id → UNIQUE conflict
     let batch = vec![new_a.clone(), dup, new_b.clone()];
 
     let outcomes = store.push_batch(&batch, &tenant).await.unwrap();
@@ -962,8 +966,8 @@ async fn pg_integration_push_batch_duplicate_in_middle_survives() {
     );
 
     // Cleanup: drop the throwaway database.
-    drop(pool);
-    let url = std::env::var("OZ_TEST_PG_URL")
+    drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
     let config = tokio_postgres::Config::from_str(&url).unwrap();
     let mgr = deadpool_postgres::Manager::new(config, tokio_postgres::NoTls);
@@ -1019,8 +1023,8 @@ async fn pg_integration_push_batch_commit_visible_to_new_connection() {
     );
 
     // Cleanup: drop the throwaway database.
-    drop(pool);
-    let url = std::env::var("OZ_TEST_PG_URL")
+    drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
     let config = tokio_postgres::Config::from_str(&url).unwrap();
     let mgr = deadpool_postgres::Manager::new(config, tokio_postgres::NoTls);
@@ -1079,7 +1083,7 @@ async fn pg_integration_push_batch_data_error_does_not_abort_batch() {
         ))
         .await
         .unwrap();
-    drop(client);
+    drop(client); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     let ok_a = sample_item(&format!("pg-err-a-{}", uuid::Uuid::now_v7()));
     let mut poison = sample_item(&format!("pg-err-b-{}", uuid::Uuid::now_v7()));
@@ -1134,8 +1138,8 @@ async fn pg_integration_push_batch_data_error_does_not_abort_batch() {
     );
 
     // Cleanup: drop the throwaway database.
-    drop(pool);
-    let url = std::env::var("OZ_TEST_PG_URL")
+    drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
     let config = tokio_postgres::Config::from_str(&url).unwrap();
     let mgr = deadpool_postgres::Manager::new(config, tokio_postgres::NoTls);
@@ -1850,8 +1854,8 @@ async fn pg_integration_conflict_detection_end_to_end() {
             .is_empty()
     );
 
-    drop(pool);
-    let url = std::env::var("OZ_TEST_PG_URL")
+    drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
     let config = tokio_postgres::Config::from_str(&url).unwrap();
     let mgr = deadpool_postgres::Manager::new(config, tokio_postgres::NoTls);
@@ -1915,8 +1919,8 @@ async fn pg_integration_causally_ordered_pushes_never_flag() {
             .is_empty()
     );
 
-    drop(pool);
-    let url = std::env::var("OZ_TEST_PG_URL")
+    drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
     let config = tokio_postgres::Config::from_str(&url).unwrap();
     let mgr = deadpool_postgres::Manager::new(config, tokio_postgres::NoTls);
@@ -2037,17 +2041,17 @@ async fn pg_integration_conflict_tables_enforce_tenant_isolation() {
     // Restore the login role before the connection returns to the pool,
     // or the next borrower inherits the restricted role.
     client.batch_execute("RESET ROLE").await.unwrap();
-    drop(client);
+    drop(client); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     let admin = pool.get().await.unwrap();
     admin
         .batch_execute(&format!("DROP OWNED BY {role}; DROP ROLE {role};"))
         .await
         .unwrap();
-    drop(admin);
+    drop(admin); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
-    drop(pool);
-    let url = std::env::var("OZ_TEST_PG_URL")
+    drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
     let config = tokio_postgres::Config::from_str(&url).unwrap();
     let mgr = deadpool_postgres::Manager::new(config, tokio_postgres::NoTls);
@@ -3227,9 +3231,9 @@ async fn pg_integration_batched_detection_flags_and_advances_vectors() {
         "the incoming side was observed: {stored}"
     );
 
-    drop(store);
-    drop(pool);
-    let url = std::env::var("OZ_TEST_PG_URL")
+    drop(store); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
     let config = tokio_postgres::Config::from_str(&url).unwrap();
     let mgr = deadpool_postgres::Manager::new(config, tokio_postgres::NoTls);
@@ -3461,9 +3465,9 @@ async fn pg_integration_anchor_and_high_water_decode_failures_are_errors() {
     assert!(!err.is_empty());
 
     // Cleanup: drop the throwaway database (same pattern as the sibling PG tests).
-    drop(store);
-    drop(pool);
-    let url = std::env::var("OZ_TEST_PG_URL")
+    drop(store); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
     let config = tokio_postgres::Config::from_str(&url).unwrap();
     let mgr = deadpool_postgres::Manager::new(config, tokio_postgres::NoTls);
@@ -3558,8 +3562,8 @@ async fn pg_integration_snapshot_fails_when_an_optional_product_column_cannot_be
         .expect_err("an undecodable optional product column must fail the PG snapshot");
     assert!(!err.is_empty(), "expected a decode error, got empty string");
 
-    drop(pool);
-    let url = std::env::var("OZ_TEST_PG_URL")
+    drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
     let config = tokio_postgres::Config::from_str(&url).unwrap();
     let mgr = deadpool_postgres::Manager::new(config, tokio_postgres::NoTls);
@@ -3665,9 +3669,9 @@ async fn pg_push_stamps_above_a_mark_that_moved_under_the_lock() {
     );
 
     // Cleanup: drop the throwaway database.
-    drop(store);
-    drop(pool);
-    let url = std::env::var("OZ_TEST_PG_URL")
+    drop(store); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
     let config = tokio_postgres::Config::from_str(&url).unwrap();
     let mgr = deadpool_postgres::Manager::new(config, tokio_postgres::NoTls);
@@ -4113,7 +4117,7 @@ async fn pg_integration_location_materialize_quota_axis() {
     assert_eq!(locations.len(), 1, "over cap (2/1, Free) must fire on PG");
     assert_eq!(locations[0].observed_count, 2);
     assert_eq!(locations[0].allowed_cap, 1);
-    drop(client);
+    drop(client); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     // Replay: duplicates, count unchanged.
     let replay = store.push_batch(&batch, &tenant).await.unwrap();
@@ -4151,7 +4155,7 @@ async fn pg_integration_location_materialize_quota_axis() {
         ))
         .await
         .unwrap();
-    drop(client);
+    drop(client); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     let mut poison = sample_item(&format!("pg-loc-poison-{tenant}"));
     poison.payload = r#"{"locpoison":true}"#.to_owned();
     let fallback_batch = vec![
@@ -4189,10 +4193,10 @@ async fn pg_integration_location_materialize_quota_axis() {
         .unwrap()
         .get(0);
     assert_eq!(primary, 0, "cloud copies are never primary");
-    drop(client);
+    drop(client); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
-    drop(pool);
-    let url = std::env::var("OZ_TEST_PG_URL")
+    drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
     let config = tokio_postgres::Config::from_str(&url).unwrap();
     let mgr = deadpool_postgres::Manager::new(config, tokio_postgres::NoTls);

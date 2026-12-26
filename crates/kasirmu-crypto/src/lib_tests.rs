@@ -333,7 +333,7 @@ fn selection_reports_only_usable_master_values() {
         "unset must report the legacy selection"
     );
     assert!(
-        !selection_from_raw(Some(String::new())),
+        !selection_from_raw(Some(String::default())),
         "empty must not count as set"
     );
     assert!(
@@ -503,6 +503,346 @@ fn selection_flag_tracks_the_derived_key() {
         selected != legacy_key,
         "the flag must be true exactly when the derived key is not the legacy one"
     );
+}
+
+// ── H1: a malformed master key fails CLOSED on write, tolerant on read ──
+
+/// The decoded bytes of a VALID resolution.
+fn valid_bytes(state: MasterKeyState) -> [u8; 32] {
+    match state {
+        MasterKeyState::Valid(key) => *key.as_array(),
+        MasterKeyState::Absent => panic!("resolved as absent, expected a valid key"),
+        MasterKeyState::Malformed(err) => {
+            panic!("resolved as malformed, expected a valid key: {err}")
+        }
+    }
+}
+
+/// The variable a MALFORMED resolution names.
+fn malformed_var(state: MasterKeyState) -> &'static str {
+    match state {
+        MasterKeyState::Malformed(MasterKeyError::Malformed { var }) => var,
+        MasterKeyState::Absent => panic!("resolved as absent, expected malformed"),
+        MasterKeyState::Valid(_) => panic!("resolved as valid, expected malformed"),
+    }
+}
+
+/// The whole truth table of the environment read, per the H1 ruling.
+///
+/// Requirement 1 (unset keeps the legacy family) and requirement 3 (a present but
+/// unusable value is an ERROR, never a silent fallback) are the two halves that
+/// used to be the same `None`; this pins them apart. Driven through the pure
+/// resolution, because a `set_var` here would race every other case in this binary.
+#[test]
+fn master_key_state_truth_table() {
+    let valid = "ab".repeat(32);
+    assert_eq!(valid.len(), 64);
+
+    // 1. Exactly 64 hex chars selects the master family. Case is not significant
+    //    and surrounding whitespace is trimmed, exactly as before.
+    assert_eq!(
+        valid_bytes(master_key_state_from(Some(&valid), None)),
+        [0xabu8; 32],
+        "64 hex chars is the master selection"
+    );
+    assert_eq!(
+        valid_bytes(master_key_state_from(Some(&valid.to_uppercase()), None)),
+        [0xabu8; 32],
+        "hex case must stay insignificant"
+    );
+    assert_eq!(
+        valid_bytes(master_key_state_from(Some(&format!("\n {valid} \t")), None)),
+        [0xabu8; 32],
+        "a key pasted with surrounding whitespace trims clean and is VALID"
+    );
+    assert_eq!(
+        valid_bytes(master_key_state_from(None, Some(&valid))),
+        [0xabu8; 32],
+        "the legacy alias is still read"
+    );
+
+    // 2. Absence stays today's behaviour: the legacy family, no key needed.
+    assert!(
+        matches!(master_key_state_from(None, None), MasterKeyState::Absent),
+        "unset must keep the legacy derivation"
+    );
+    assert!(
+        matches!(
+            master_key_state_from(Some(""), None),
+            MasterKeyState::Absent
+        ),
+        "an empty value is the documented absence, not a defect"
+    );
+    assert!(
+        matches!(
+            master_key_state_from(Some("  \t\n "), None),
+            MasterKeyState::Absent
+        ),
+        "whitespace-only trims to empty, which is absence"
+    );
+    // A set-but-EMPTY preferred value does not fall through to a valid alias: the
+    // precedence answer the pre-fix reader gave, preserved deliberately.
+    assert!(
+        matches!(
+            master_key_state_from(Some(""), Some(&valid)),
+            MasterKeyState::Absent
+        ),
+        "the preferred name is judged instead of the alias, as before"
+    );
+
+    // 3. Everything else that is present and non-empty is MALFORMED.
+    let malformed = [
+        (valid[..63].to_string(), "63 hex chars"),
+        (format!("{valid}a"), "65 hex chars"),
+        ("zz".repeat(32), "64 non-hex chars"),
+        (
+            format!("{} {}", &valid[..32], &valid[32..]),
+            "inner whitespace",
+        ),
+        (
+            format!("{}\n{}", &valid[..32], &valid[32..]),
+            "an embedded newline",
+        ),
+        (format!("\"{valid}\""), "a stray quote"),
+    ];
+    for (raw, why) in malformed {
+        assert_eq!(
+            malformed_var(master_key_state_from(Some(&raw), None)),
+            MASTER_KEY_ENV,
+            "{why} must be malformed, not a silent legacy fallback"
+        );
+    }
+    // The alias reports its own name, so the operator is sent to the variable that
+    // actually holds the defect.
+    assert_eq!(
+        malformed_var(master_key_state_from(None, Some("nope"))),
+        MASTER_KEY_ENV_LEGACY
+    );
+}
+
+/// The error must be actionable and must not be a leak: it names the variable and
+/// the expected format, and never echoes the value into a log.
+#[test]
+fn malformed_master_key_names_the_variable_and_format_but_never_the_value() {
+    let raw = format!("{}z", "ab".repeat(31));
+    let MasterKeyState::Malformed(err) = master_key_state_from(Some(&raw), None) else {
+        panic!("a 63-char non-hex value must resolve as malformed");
+    };
+    let msg = err.to_string();
+    assert!(
+        msg.contains(MASTER_KEY_ENV),
+        "the message must name the variable: {msg}"
+    );
+    assert!(
+        msg.contains("64 hexadecimal characters"),
+        "the message must name the expected format: {msg}"
+    );
+    assert!(
+        !msg.contains(&raw) && !msg.contains("abab"),
+        "the message must never echo the value: {msg}"
+    );
+
+    // `CryptoError::MalformedMasterKey` is transparent, so a caller that only sees
+    // the crate's error channel still gets that text.
+    let wrapped = CryptoError::MalformedMasterKey(err);
+    assert_eq!(wrapped.to_string(), msg);
+    assert!(matches!(wrapped, CryptoError::MalformedMasterKey(_)));
+}
+
+/// The ruling's core: a malformed variable must make SEALING fail, and the legacy
+/// derivation must never be consulted as the fallback.
+#[test]
+fn a_checked_write_refuses_to_seal_under_legacy_when_the_key_is_malformed() {
+    let malformed = master_key_state_from(Some("nope"), None);
+    let touched = std::cell::Cell::new(false);
+    let err = portable_key_checked_from(SMTP_AT_REST_DOMAIN, None, &malformed, |d| {
+        touched.set(true);
+        derive_static_key(d)
+    })
+    .expect_err("a malformed master key must refuse the write, not fall back");
+    assert!(
+        !touched.get(),
+        "the legacy derivation must not be consulted at all"
+    );
+    assert!(
+        matches!(err, CryptoError::MalformedMasterKey(_)),
+        "the refusal must be the typed error, not a generic string: {err:?}"
+    );
+    assert!(err.to_string().contains(MASTER_KEY_ENV));
+
+    // Even with an install key available. The install arm is not legacy, so this
+    // is a deliberate choice: a typo must be visible, not masked.
+    let install = [0x07u8; 32];
+    assert!(
+        portable_key_checked_from(
+            SMTP_AT_REST_DOMAIN,
+            Some(&install),
+            &malformed,
+            derive_static_key
+        )
+        .is_err(),
+        "a typo in the variable must not be masked by an install key"
+    );
+
+    // And the same state is INVISIBLE to readers, which is why old rows survive.
+    assert_eq!(
+        master_key_from_state(&malformed),
+        None,
+        "reads treat a malformed value as absent so legacy rows still open"
+    );
+
+    // The PRE-FIX behaviour, still reachable for reads: a malformed value answers
+    // `None`, and the tolerant selector then falls through to the derivation
+    // computed from the public constant. That is the defect, pinned here so the
+    // asymmetry (reads may, writes must not) cannot read as an accident.
+    assert_eq!(
+        portable_key_from(
+            SMTP_AT_REST_DOMAIN,
+            None,
+            master_key_from_state(&malformed).as_ref(),
+            derive_static_key
+        ),
+        derive_static_key(SMTP_AT_REST_DOMAIN),
+        "the tolerant selector still yields the public legacy key in this state,          which is exactly what a WRITE must never inherit"
+    );
+}
+
+/// Confidential-write policy: with no install/master key the legacy arm
+/// refuses; install or master still seal.
+#[test]
+fn confidential_write_policy_refuses_legacy_derivation() {
+    let absent = master_key_state_from(None, None);
+    let err = portable_key_checked_policy_from(
+        SMTP_AT_REST_DOMAIN,
+        None,
+        &absent,
+        true,
+        derive_static_key,
+    )
+    .expect_err("legacy write must refuse under the policy");
+    assert!(matches!(err, CryptoError::LegacyDerivationRefused));
+    let install = [0x07u8; 32];
+    assert!(
+        portable_key_checked_policy_from(
+            SMTP_AT_REST_DOMAIN,
+            Some(&install),
+            &absent,
+            true,
+            derive_static_key
+        )
+        .is_ok(),
+        "install key satisfies the policy"
+    );
+    assert!(
+        portable_key_checked_policy_from(
+            SMTP_AT_REST_DOMAIN,
+            None,
+            &absent,
+            false,
+            derive_static_key
+        )
+        .is_ok(),
+        "policy off keeps documented legacy behaviour"
+    );
+}
+
+/// A valid key keeps selecting the master family on the write path, and the
+/// install key keeps winning over it (D1), unchanged.
+#[test]
+fn a_checked_write_uses_the_master_key_and_still_prefers_an_install_key() {
+    let master = [0x42u8; 32];
+    let state = master_key_state_from(Some(&hex::encode(master)), None);
+    let master_key =
+        portable_key_checked_from(SMTP_AT_REST_DOMAIN, None, &state, derive_static_key)
+            .expect("a valid key must not refuse the write");
+    assert_eq!(
+        master_key,
+        hmac_key(&master, SMTP_AT_REST_DOMAIN),
+        "a valid key must select the master family, as before"
+    );
+    assert_ne!(master_key, derive_static_key(SMTP_AT_REST_DOMAIN));
+
+    let install = [0x07u8; 32];
+    assert_eq!(
+        portable_key_checked_from(
+            SMTP_AT_REST_DOMAIN,
+            Some(&install),
+            &state,
+            derive_static_key
+        )
+        .unwrap(),
+        install_key(SMTP_AT_REST_DOMAIN, &install),
+        "install > master, unchanged"
+    );
+}
+
+/// Requirements 1 and 4 together: with the variable unset a write is still the
+/// legacy derivation, and every row written before this fix still decrypts.
+#[test]
+fn the_legacy_family_still_writes_and_reads_when_no_key_is_set() {
+    let legacy = derive_static_key(SMTP_AT_REST_DOMAIN);
+    let state = master_key_state_from(None, None);
+    let key = portable_key_checked_from(SMTP_AT_REST_DOMAIN, None, &state, derive_static_key)
+        .expect("an unset variable must not refuse the legacy write");
+    assert_eq!(key, legacy, "unset must keep today's behaviour");
+
+    // A row the pre-fix code wrote: the legacy key, no master candidate at all.
+    let legacy_row = encrypt("written-before-the-fix", &legacy).unwrap();
+    let candidates = candidate_keys_from(SMTP_AT_REST_DOMAIN, None, None, None, derive_static_key);
+    assert_eq!(
+        decrypt_smtp_at_rest_under(&legacy_row, &candidates)
+            .expect("the pre-fix row must still open"),
+        "written-before-the-fix"
+    );
+
+    // The frozen pre-v2 fixture, written under the legacy derivation, still reads.
+    assert_eq!(
+        decrypt_smtp_at_rest(V1_SMTP_FIXTURE).expect("frozen v1 row must still read"),
+        "v1-smtp-secret"
+    );
+
+    // And a row this build writes with no key set round-trips through the reader.
+    let fresh = encrypt_smtp_at_rest("fresh-secret").expect("legacy write");
+    assert_eq!(decrypt_smtp_at_rest(&fresh).unwrap(), "fresh-secret");
+}
+
+/// The process-lifetime copy is not a plain array: it is overwritten in place.
+/// Asserted directly, because a dropped value cannot be inspected afterwards.
+#[test]
+fn the_decoded_master_key_is_overwritten_in_place() {
+    let mut key = MasterKeyBytes([0x5au8; 32]);
+    assert!(key.as_array().iter().all(|b| *b == 0x5a));
+    key.zero_in_place();
+    assert_eq!(
+        key.as_array(),
+        &[0u8; 32],
+        "the decoded bytes must be overwritten, not left in memory"
+    );
+}
+
+/// The checked accessor and the tolerant report must agree on the REAL environment;
+/// the checked one is the only place a malformed value becomes an error. No
+/// `set_var` here — it would race every other case in this binary.
+#[test]
+fn the_checked_accessor_agrees_with_the_tolerant_report() {
+    match master_key_from_env_checked() {
+        Ok(active) => assert_eq!(
+            active,
+            master_key_derivation_active(),
+            "Ok(true)/Ok(false) must be the same answer the derivation report gives"
+        ),
+        Err(err) => {
+            assert!(
+                !master_key_derivation_active(),
+                "a malformed key is not an active derivation"
+            );
+            let msg = err.to_string();
+            assert!(
+                msg.contains(MASTER_KEY_ENV) || msg.contains(MASTER_KEY_ENV_LEGACY),
+                "the error must name the offending variable: {msg}"
+            );
+        }
+    }
 }
 
 // ── The static fallback and C1's release clause (review C1, plan §10) ─
@@ -1324,4 +1664,171 @@ fn v2_key_id_separates_families_and_derivations() {
     );
     // A v2 row does not open under a sibling family.
     assert!(decrypt_lan_psk(&sync).is_err());
+}
+
+// ── M3c: the licence api_key family ──────────────────────────────────
+
+/// THE MIGRATION PROOF. A licence key sealed by the M3c writer must NOT open
+/// under the retired machine-id derivation — that derivation is reconstructible
+/// from the host, so a row still sealed by it was reproducible by anyone holding
+/// the database. Proving the negative here is what makes "the family changed" a
+/// measurement rather than a claim.
+#[test]
+fn license_api_key_new_write_is_not_readable_by_the_machine_derivation() {
+    let plaintext = "oz-live-licence-key-m3c";
+    let sealed = encrypt_license_api_key(plaintext).expect("encrypt");
+
+    // The retired derivation: SHA-256(API_KEY_DOMAIN || machine_id), which is
+    // exactly what encrypt_api_key writes and this row must not answer to.
+    let machine_key = derive_key(API_KEY_DOMAIN, "machine-a");
+    assert!(
+        decrypt(&sealed, &machine_key).is_err(),
+        "a post-M3c licence row must not open under the machine-id derivation"
+    );
+
+    // It opens through the licence reader, and stays portable by design: the
+    // machine id is only the legacy candidate, so a sibling machine opens it too.
+    assert_eq!(
+        decrypt_license_api_key(&sealed, "machine-a").expect("reads"),
+        plaintext
+    );
+    assert_eq!(
+        decrypt_license_api_key(&sealed, "machine-b").expect("portable"),
+        plaintext
+    );
+    assert!(has_ciphertext_shape(&sealed), "the row is an envelope");
+    assert!(
+        is_current_license_api_key_seal(&sealed),
+        "a fresh write is current, so a read has nothing to re-seal"
+    );
+}
+
+/// Backward compatibility: a row sealed by the pre-M3c writer still reads, and
+/// stays bound to the machine that wrote it (only the LEGACY arm resolves it).
+#[test]
+fn license_api_key_legacy_machine_row_still_reads() {
+    let legacy = encrypt_api_key("oz-live-legacy-key", "machine-a").expect("encrypt");
+
+    assert_eq!(
+        decrypt_license_api_key(&legacy, "machine-a").expect("legacy row must read"),
+        "oz-live-legacy-key"
+    );
+    // The same public reader the daemon and the bridge always called keeps
+    // working, which is why no read call site has to change for the upgrade.
+    assert_eq!(
+        decrypt_api_key(&legacy, "machine-a").expect("decrypt_api_key delegates"),
+        "oz-live-legacy-key"
+    );
+    assert!(
+        decrypt_license_api_key(&legacy, "machine-b").is_err(),
+        "the legacy row is still machine-bound, so another machine cannot open it"
+    );
+    assert!(
+        !is_current_license_api_key_seal(&legacy),
+        "a legacy row is stale, so a read must re-seal it"
+    );
+}
+
+/// Re-seal on read: the value the bridge writes back is the new form, and the
+/// machine derivation that used to open the row no longer does.
+#[test]
+fn license_api_key_reseal_converts_the_legacy_row_to_the_current_form() {
+    let legacy = encrypt_api_key("oz-live-needs-reseal", "machine-a").expect("encrypt legacy");
+    let plaintext = decrypt_license_api_key(&legacy, "machine-a").expect("open legacy");
+
+    let resealed = encrypt_license_api_key(&plaintext).expect("re-seal");
+    assert_ne!(resealed, legacy, "the stored form must change");
+    assert!(is_current_license_api_key_seal(&resealed));
+    assert!(
+        decrypt(&resealed, &derive_key(API_KEY_DOMAIN, "machine-a")).is_err(),
+        "the re-sealed row must be dead to the machine derivation"
+    );
+    assert_eq!(
+        decrypt_license_api_key(&resealed, "machine-a").expect("reads after re-seal"),
+        plaintext
+    );
+}
+
+/// A master key that is present but malformed must REFUSE the write. This drives
+/// the exact arm encrypt_license_api_key reaches through portable_key_checked: the
+/// injected seam exists because the master-key state is a process-wide cache no
+/// test may mutate without racing its siblings.
+#[test]
+fn license_api_key_writer_refuses_a_malformed_master_key() {
+    let err = portable_key_checked_from(
+        LICENSE_API_KEY_DOMAIN,
+        None,
+        &MasterKeyState::Malformed(MasterKeyError::Malformed {
+            var: MASTER_KEY_ENV,
+        }),
+        |d| derive_key(d, "static"),
+    )
+    .expect_err("a malformed master key must refuse the seal");
+    assert!(
+        matches!(err, CryptoError::MalformedMasterKey(_)),
+        "the refusal must name the master key, got {err:?}"
+    );
+
+    // The same state does NOT stop reads: the licence reader still opens legacy
+    // rows, which is what lets an operator fix the variable and keep trading.
+    let legacy = encrypt_api_key("oz-live-read-through-bad-master", "machine-a").expect("legacy");
+    assert_eq!(
+        decrypt_license_api_key(&legacy, "machine-a").expect("reads stay tolerant"),
+        "oz-live-read-through-bad-master"
+    );
+}
+
+/// The writer's precedence is install > master > the family's legacy closure.
+#[test]
+fn license_api_key_writer_prefers_install_then_master() {
+    let legacy = |d: &[u8]| derive_key(d, "static");
+
+    // 1. install key wins when one is installed in this process.
+    let install = [0x5A; 32];
+    assert_eq!(
+        portable_key_checked_from(
+            LICENSE_API_KEY_DOMAIN,
+            Some(&install),
+            &MasterKeyState::Absent,
+            legacy
+        )
+        .expect("install arm"),
+        hmac_key(&install, LICENSE_API_KEY_DOMAIN)
+    );
+
+    // 2. otherwise a valid master key derives the writer key.
+    let master = [0x11; 32];
+    assert_eq!(
+        portable_key_checked_from(
+            LICENSE_API_KEY_DOMAIN,
+            None,
+            &MasterKeyState::Valid(MasterKeyBytes(master)),
+            legacy
+        )
+        .expect("master arm"),
+        hmac_key(&master, LICENSE_API_KEY_DOMAIN)
+    );
+
+    // 3. with neither, the portable legacy closure — never the machine id.
+    assert_eq!(
+        portable_key_checked_from(
+            LICENSE_API_KEY_DOMAIN,
+            None,
+            &MasterKeyState::Absent,
+            legacy
+        )
+        .expect("legacy arm"),
+        derive_key(LICENSE_API_KEY_DOMAIN, "static")
+    );
+}
+
+#[test]
+fn audit_chain_mac_is_keyed_and_domain_separated() {
+    let secret = [7u8; 32];
+    let other = [8u8; 32];
+    let mac = audit_chain_mac_with_secret(&secret, b"3|headhash");
+    assert_eq!(mac.len(), 64);
+    assert_eq!(mac, audit_chain_mac_with_secret(&secret, b"3|headhash"));
+    assert_ne!(mac, audit_chain_mac_with_secret(&other, b"3|headhash"));
+    assert_ne!(mac, audit_chain_mac_with_secret(&secret, b"2|headhash"));
 }

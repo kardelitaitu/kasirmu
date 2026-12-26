@@ -53,7 +53,7 @@ impl KdsStatus {
 }
 
 /// A KDS order ticket displayed in the kitchen.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 pub struct KdsOrder {
     /// Primary key (UUID v7).
     pub id: String,
@@ -111,7 +111,7 @@ pub struct KdsOrder {
 }
 
 /// A modifier choice attached to a line item.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 pub struct KdsModifier {
     /// Modifier group name (e.g., "Temperature", "Add-ons").
     pub name: String,
@@ -123,7 +123,7 @@ pub struct KdsModifier {
 }
 
 /// A single line item on a KDS order ticket.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 pub struct KdsLineItem {
     /// Primary key (UUIDv7).
     pub id: String,
@@ -177,7 +177,7 @@ pub struct CreateKdsOrderInput {
 }
 
 /// Input for creating a KDS line item.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 pub struct CreateKdsLineItemInput {
     /// Product SKU.
     pub sku: String,
@@ -195,7 +195,7 @@ pub struct CreateKdsLineItemInput {
 ///
 /// Used when FOH adds items to an order mid-preparation, or when
 /// kitchen staff need to correct the items shown on a ticket.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 pub struct UpdateKdsOrderItemsInput {
     /// KDS order ID to update.
     pub id: String,
@@ -219,7 +219,7 @@ pub struct UpdateKdsOrderItemsInput {
 /// `kds_devices` table. The `station_ids` field determines which
 /// topology stations this device is responsible for — an empty vec
 /// means the device receives all orders (broadcast mode).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 pub struct KdsDevice {
     /// Unique device identifier (UUID v7).
     pub id: String,
@@ -243,7 +243,7 @@ pub struct KdsDevice {
 }
 
 /// Connection status of a KDS device.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "snake_case")]
 pub enum KdsConnectionStatus {
     /// Device is actively connected and receiving events.
@@ -276,7 +276,7 @@ impl KdsConnectionStatus {
 }
 
 /// Input for registering a new KDS device.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 pub struct RegisterKdsDeviceInput {
     /// Display name for the device.
     pub name: String,
@@ -367,7 +367,7 @@ where
 /// the line falls through to the next-ranked rule or the zone default.
 /// Wiring it later needs only a tags-by-sku fact source in the caller and
 /// one match arm here — the table CHECK already admits `'tag'`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "snake_case")]
 pub enum KdsRuleMatcher {
     /// Exact match against the line item's product SKU.
@@ -404,7 +404,7 @@ impl KdsRuleMatcher {
 /// default without touching catalog data. Rules COMPOSE with the frozen
 /// 3-phase router — they only change which station a line resolves to;
 /// device matching, broadcast fallback and catch-all stay as they are.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 pub struct KdsRoutingRule {
     /// Primary key (UUID v7).
     pub id: String,
@@ -432,7 +432,7 @@ pub struct KdsRoutingRule {
 ///
 /// The server assigns `id` and both timestamps; the restaurant scope comes
 /// from the session, never from the payload.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 pub struct KdsRoutingRuleInput {
     /// Lower number = higher priority (1 outranks 10).
     pub priority: i64,

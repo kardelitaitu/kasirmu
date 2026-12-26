@@ -29,6 +29,7 @@ use crate::state::AppState;
 /// enrollment token) and its expiry timestamp. The device starts in
 /// `disconnected` status and `is_active = true`.
 #[command]
+#[specta::specta]
 pub async fn register_kds_device_scoped(
     session_token: String,
     input: RegisterKdsDeviceInput,
@@ -45,6 +46,7 @@ pub async fn register_kds_device_scoped(
 /// Rendered by `KdsDeviceStatusIndicator`, which sits in the KDS header — so
 /// this fires on every KDS screen mount on the tablet.
 #[command]
+#[specta::specta]
 pub async fn list_kds_devices_scoped(
     session_token: String,
     state: State<'_, AppState>,

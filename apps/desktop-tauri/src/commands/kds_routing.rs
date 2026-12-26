@@ -27,6 +27,7 @@ use crate::state::AppState;
 /// broadcast fallback, unclaimed-station catch-all); an empty rule set
 /// routes exactly as before.
 #[tauri::command]
+#[specta::specta]
 pub async fn resolve_kds_targets_scoped(
     session_token: String,
     order_id: String,
@@ -41,6 +42,7 @@ pub async fn resolve_kds_targets_scoped(
 /// List the KDS routing rules of the session's restaurant, highest
 /// priority first (lower number = higher priority).
 #[tauri::command]
+#[specta::specta]
 pub async fn get_kds_routing_rules_scoped(
     session_token: String,
     state: State<'_, AppState>,
@@ -56,6 +58,7 @@ pub async fn get_kds_routing_rules_scoped(
 /// The submitted list is the new truth (an empty list clears the scope);
 /// ids and timestamps are server-assigned. Returns the persisted rules.
 #[tauri::command]
+#[specta::specta]
 pub async fn save_kds_routing_rules_scoped(
     session_token: String,
     rules: Vec<KdsRoutingRuleInput>,

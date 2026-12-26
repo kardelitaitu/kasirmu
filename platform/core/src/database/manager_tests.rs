@@ -39,7 +39,7 @@ fn create_store_db(manager: &StoreDatabaseManager, store_id: &str) -> std::path:
         .expect("open_store should create the database");
     // Force the connection out of the cache so a later delete is not testing
     // "the file happened to be closed already".
-    drop(conn);
+    drop(conn); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     manager.close_store(store_id);
     manager.store_db_path(store_id)
 }
@@ -112,7 +112,7 @@ fn a_deleted_store_can_be_recreated_cleanly() {
     assert!(!path.exists());
 
     let again = manager.open_store("store-recreate").unwrap();
-    drop(again);
+    drop(again); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     assert!(
         path.exists(),
         "reopening after a delete must create a fresh file"
@@ -164,7 +164,7 @@ fn an_open_connection_does_not_block_the_delete() {
     let (manager, _dir) = setup();
     let conn = manager.open_store("store-open").unwrap();
     let path = manager.store_db_path("store-open");
-    drop(conn); // release OUR handle; the manager still holds its cached one
+    drop(conn); // skipcq: RS-E1011 -- release OUR handle; the manager still holds its cached one
     assert!(path.exists());
     assert!(
         manager.open_store_ids().contains(&"store-open".to_string()),
@@ -320,7 +320,7 @@ fn migrations_recover_from_partial_failure() {
     let conn = Connection::open(&path).unwrap();
     conn.pragma_update(None, "foreign_keys", "ON").unwrap();
     // Don't run migrations — simulate a crash during creation.
-    drop(conn);
+    drop(conn); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     assert!(path.exists());
 
@@ -462,4 +462,125 @@ fn concurrent_open_store_different_ids_all_succeed() {
         h.join().unwrap();
     }
     assert_eq!(manager.open_store_ids().len(), 8);
+}
+
+// ── PC4 pins: store-id predicate boundaries and lifecycle edges ──
+
+#[test]
+fn pc4_is_safe_store_id_length_and_dot_boundaries() {
+    // Length is 1..=128 inclusive.
+    assert!(StoreDatabaseManager::is_safe_store_id("a"));
+    assert!(StoreDatabaseManager::is_safe_store_id(&"a".repeat(128)));
+    assert!(!StoreDatabaseManager::is_safe_store_id(&"a".repeat(129)));
+    assert!(StoreDatabaseManager::is_safe_store_id(&format!(
+        "{}.",
+        "a".repeat(127)
+    )));
+    assert!(!StoreDatabaseManager::is_safe_store_id(&format!(
+        "{}.",
+        "a".repeat(128)
+    )));
+    assert!(!StoreDatabaseManager::is_safe_store_id(""));
+
+    // Single dots are ordinary filename characters; ".." anywhere is not.
+    for id in [".", ".a", "a.", "a.b", "-", "_", "-_-", "A9-_.z"] {
+        assert!(
+            StoreDatabaseManager::is_safe_store_id(id),
+            "{id:?} must be safe"
+        );
+    }
+    for id in ["..", "...", "a..b", "..a", "a.."] {
+        assert!(
+            !StoreDatabaseManager::is_safe_store_id(id),
+            "{id:?} must be refused"
+        );
+    }
+
+    // The boundary holds at the checked-path door too.
+    let (manager, _dir) = setup();
+    assert!(manager.checked_store_db_path(&"a".repeat(128)).is_ok());
+    assert!(manager.checked_store_db_path(&"a".repeat(129)).is_err());
+    assert!(!manager.store_db_exists(&"a".repeat(129)));
+}
+
+#[test]
+fn pc4_is_safe_store_id_rejects_unicode_nul_and_separators() {
+    // ASCII alphanumeric plus '-', '_' and '.' only: unicode letters
+    // (even alphanumeric ones), NUL, whitespace and separators refuse.
+    for id in [
+        "café",
+        "店-1",
+        "store-😀",
+        "ＡＢ",
+        "a\u{0}b",
+        "\u{0}",
+        "a b",
+        "a\tb",
+        "a\nb",
+        "a/b",
+        "a\\b",
+        "a:b",
+        "a*b",
+    ] {
+        assert!(
+            !StoreDatabaseManager::is_safe_store_id(id),
+            "{id:?} must be refused"
+        );
+    }
+}
+
+#[test]
+fn pc4_delete_store_db_directory_at_db_path_is_err() {
+    // A directory sitting where the database file belongs cannot be
+    // remove_file'd: that is a real failure (not NotFound), so the
+    // delete must report Err and leave the directory in place rather
+    // than claim the store is gone.
+    let (manager, _dir) = setup();
+    let path = manager.store_db_path("dir-store");
+    std::fs::create_dir_all(&path).unwrap();
+    assert!(manager.delete_store_db("dir-store").is_err());
+    assert!(
+        path.is_dir(),
+        "the directory must survive the failed delete"
+    );
+}
+
+#[test]
+fn pc4_close_unknown_store_and_open_store_ids() {
+    let (manager, _dir) = setup();
+    assert!(manager.open_store_ids().is_empty());
+    // Closing a store that was never opened is a no-op, not a panic
+    // and not an eviction of anything else.
+    manager.close_store("never-opened");
+    manager.close_all();
+    assert!(manager.open_store_ids().is_empty());
+
+    drop(manager.open_store("store-one").unwrap()); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    drop(manager.open_store("store-two").unwrap()); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    let mut ids = manager.open_store_ids();
+    ids.sort();
+    assert_eq!(ids, ["store-one", "store-two"]);
+
+    manager.close_store("never-opened");
+    assert_eq!(manager.open_store_ids().len(), 2);
+
+    manager.close_store("store-one");
+    assert_eq!(manager.open_store_ids(), ["store-two"]);
+    // Second close of the same id is the unknown case again.
+    manager.close_store("store-one");
+    assert_eq!(manager.open_store_ids(), ["store-two"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn open_store_hardens_db_file_and_data_dir() {
+    use std::os::unix::fs::PermissionsExt;
+    let (manager, dir) = setup();
+    // Pre-existing world-readable data dir is repaired on open.
+    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let _conn = manager.open_store("hardened").unwrap();
+    let path = manager.store_db_path("hardened");
+    let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode(dir.path()), 0o700);
+    assert_eq!(mode(&path), 0o600);
 }

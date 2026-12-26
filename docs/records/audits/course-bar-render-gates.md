@@ -59,4 +59,6 @@ CartPanel, and with a CartPanel there is still no bar. Any repair must either
 All probes deleted; `git status` on both files clean; the file passes in declaration order
 (30 passed, 1 skipped) and the full suite is green.
 
-> last audited 14-10-26 by docs-auditor
+> last audited 25-12-26 by docs-auditor
+
+> **Re-audit 2026-12-25:** Pins drifted (PosScreen pin now lands on unrelated code); gates need re-derivation before quoting — flagged, not assumed. Dated body and pins left as written.

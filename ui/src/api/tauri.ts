@@ -50,6 +50,20 @@ export { convertFileSrc } from '@tauri-apps/api/core';
 export const IPC_TIMEOUT_MS = 120_000;
 
 /**
+ * Commands whose legitimate wait exceeds the liveness bound, by name.
+ *
+ * `link_device_google` opens the system browser and waits on a
+ * loopback port for the licence server's one-time code; the shell
+ * waits 300s for that round trip, so the UI bound must not cut it
+ * off at 120s. Keyed by command name (not a caller option) so the
+ * generated Specta call, which carries no options, keeps the same
+ * deadline the hand wrapper used to pass explicitly.
+ */
+export const LONG_RUNNING_IPC_TIMEOUTS: Readonly<Record<string, number>> = {
+  link_device_google: 300_000,
+};
+
+/**
  * `invoke`, with a deadline.
  *
  * # Why this exists (C23)
@@ -87,7 +101,7 @@ export function invoke<T>(
   args?: InvokeArgs,
   options?: InvokeCustomOptions,
 ): Promise<T> {
-  const timeoutMs = options?.timeoutMs ?? IPC_TIMEOUT_MS;
+  const timeoutMs = options?.timeoutMs ?? LONG_RUNNING_IPC_TIMEOUTS[cmd] ?? IPC_TIMEOUT_MS;
   return new Promise<T>((resolve, reject) => {
     let settled = false;
     const timer = setTimeout(() => {

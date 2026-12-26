@@ -1,4 +1,5 @@
-import { clearSession, getSessionToken } from '../../lib/session';
+import { bffFetch, clearSession } from '../../lib/session';
+import { expireDeadSession } from '../../lib/auth-flow';
 import type { Device } from './AccountDevices';
 import type { SignInMethod } from './AccountSignInMethods';
 
@@ -7,7 +8,13 @@ import type { SignInMethod } from './AccountSignInMethods';
  * boundary parsers for the account endpoints, the session-authenticated
  * fetchers, and sign-out. Extracted from AccountView.tsx, which keeps the
  * state + render composition; these are plain functions (no React state),
- * so callers thread the current API URL in and own every state update.
+ * and callers own every state update.
+ *
+ * BFF transport: every call is a relative /__oz/api/* path through
+ * bffFetch (lib/session), which adds the CSRF header + credentials. The
+ * Worker holds the session cookie and injects auth server-side, so this
+ * module never sees a credential and needs no licence-origin URL — the
+ * authed surface is not gated on runtime config.
  *
  * Statically imported by AccountView, exactly like accountShared.ts: this
  * code was already in the island's initial closure, and the deferred
@@ -46,8 +53,10 @@ export interface MeResponse {
  * cast straight to their interfaces, so a server-side shape change rendered
  * `undefined` fields or threw inside a section. The parsers keep only the
  * fields the dashboard reads, with the types it reads them as: a malformed
- * section is dropped (the section simply does not render), malformed rows
- * are filtered, and a non-object /me body is an error, not a dashboard.
+ * section is dropped, malformed rows are filtered, and a non-object /me
+ * body — or one without a valid tenant, which the server always sends —
+ * is an error, not a subscription-only dashboard. A malformed list body
+ * is likewise an error (null), never a false empty state.
  * Unknown extra fields are ignored, so additive server changes stay safe.
  */
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -93,11 +102,12 @@ function parseMeResponse(body: unknown): MeResponse {
       };
     }
   }
+  if (!me.tenant) throw new Error('me failed');
   return me;
 }
 
-function parseDevices(body: unknown): Device[] {
-  if (!isRecord(body) || !Array.isArray(body.devices)) return [];
+function parseDevices(body: unknown): Device[] | null {
+  if (!isRecord(body) || !Array.isArray(body.devices)) return null;
   return body.devices.flatMap((row): Device[] => {
     if (!isRecord(row)) return [];
     const machineId = stringField(row, 'machine_id');
@@ -112,8 +122,8 @@ function parseDevices(body: unknown): Device[] {
   });
 }
 
-function parseIdentities(body: unknown): SignInMethod[] {
-  if (!isRecord(body) || !Array.isArray(body.identities)) return [];
+function parseIdentities(body: unknown): SignInMethod[] | null {
+  if (!isRecord(body) || !Array.isArray(body.identities)) return null;
   return body.identities.flatMap((row): SignInMethod[] => {
     if (!isRecord(row)) return [];
     const id = stringField(row, 'id');
@@ -124,26 +134,17 @@ function parseIdentities(body: unknown): SignInMethod[] {
 }
 
 /**
- * Fetch /me once; returns the payload, or null when signed out (token cleared).
+ * Fetch /me once; returns the payload, or null when signed out.
  *
- * `api` is threaded in rather than closed over. `API` comes from
- * `licenseApiUrl()`, which returns whatever is known at call time, and the
- * three callers do not all run under the same render: the mount effect and
- * `pollAfterCheckout` run in the render that produced them, while the revoke
- * and unlink handlers run later. Passing the URL makes each caller use the
- * value of the render it is actually running in, rather than one captured at
- * mount.
+ * A 401 is a dead/absent cookie session: expireDeadSession clears the
+ * local hints and the cookie so the dead identity cannot resurrect on
+ * the next probe, and the caller renders anon. Any other failure throws
+ * so the caller shows its error state instead of a false sign-out.
  */
-export async function fetchMe(api: string | undefined): Promise<MeResponse | null> {
-  const token = await getSessionToken();
-  if (!token || !api) return null;
-  const res = await fetch(`${api}/api/v1/web/me`, {
-    headers: { Authorization: `Bearer ${token}` },
-  });
+export async function fetchMe(): Promise<MeResponse | null> {
+  const res = await bffFetch('/__oz/api/web/me');
   if (res.status === 401) {
-    // Expired/revoked session — clear the stored token AND the cached
-    // email; caller shows anon.
-    clearSession();
+    await expireDeadSession();
     return null;
   }
   if (!res.ok) throw new Error('me failed');
@@ -151,13 +152,9 @@ export async function fetchMe(api: string | undefined): Promise<MeResponse | nul
 }
 
 /** Fetch the tenant's registered devices (best-effort; null on any error). */
-export async function fetchDevices(api: string | undefined): Promise<Device[] | null> {
-  const token = await getSessionToken();
-  if (!token || !api) return null;
+export async function fetchDevices(): Promise<Device[] | null> {
   try {
-    const res = await fetch(`${api}/api/v1/web/devices`, {
-      headers: { Authorization: `Bearer ${token}` },
-    });
+    const res = await bffFetch('/__oz/api/web/devices');
     if (!res.ok) return null;
     return parseDevices(await res.json());
   } catch {
@@ -166,13 +163,9 @@ export async function fetchDevices(api: string | undefined): Promise<Device[] | 
 }
 
 /** Fetch the tenant's linked sign-in methods (best-effort; null on any error). */
-export async function fetchIdentities(api: string | undefined): Promise<SignInMethod[] | null> {
-  const token = await getSessionToken();
-  if (!token || !api) return null;
+export async function fetchIdentities(): Promise<SignInMethod[] | null> {
   try {
-    const res = await fetch(`${api}/api/v1/web/identities`, {
-      headers: { Authorization: `Bearer ${token}` },
-    });
+    const res = await bffFetch('/__oz/api/web/identities');
     if (!res.ok) return null;
     return parseIdentities(await res.json());
   } catch {
@@ -180,27 +173,17 @@ export async function fetchIdentities(api: string | undefined): Promise<SignInMe
   }
 }
 
-/** Sign out: best-effort server logout, clear cookie + local session, redirect. */
-export async function signOut(api: string | undefined, locale: string): Promise<void> {
-  const token = await getSessionToken();
-  if (api && token) {
-    try {
-      await fetch(`${api}/api/v1/web/logout`, {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${token}` },
-      });
-    } catch {
-      // Ignore network errors — logout is idempotent server-side.
-    }
-  }
-  // R1: clear the httpOnly cookie via the Worker (redirect: manual so we
-  // don't follow its 302 to the login page — we redirect ourselves to the
-  // same-origin home). No-op when the Worker is absent (local dev).
+/**
+ * Sign out: the single clearSession call owns the bounded /__oz/logout
+ * POST (Worker revokes + expires the cookie) and the local hint/legacy
+ * cleanup. The redirect happens even if that call rejects — local
+ * sign-out is guaranteed, never gated on the network.
+ */
+export async function signOut(locale: string): Promise<void> {
   try {
-    await fetch('/__oz/logout', { method: 'GET', redirect: 'manual' });
+    await clearSession();
   } catch {
-    // No Worker / network error — sessionStorage clear below still signs out.
+    // Bounded best-effort in clearSession; redirect regardless.
   }
-  clearSession();
   window.location.href = `/${locale}`;
 }

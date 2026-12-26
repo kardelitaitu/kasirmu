@@ -38,6 +38,7 @@ pub use kasirmu_bridge::license::{
 /// back to machine_id when omitted and never gates paid keys, so sending it
 /// is always safe.
 #[tauri::command]
+#[specta::specta]
 #[allow(clippy::too_many_arguments)]
 pub async fn activate_license(
     state: State<'_, AppState>,
@@ -66,6 +67,7 @@ pub async fn activate_license(
 
 /// Retrieves the unique hardware identifier for this installation.
 #[tauri::command]
+#[specta::specta]
 pub async fn get_machine_id(state: State<'_, AppState>) -> Result<String, AppError> {
     let ctx = state.bridge_ctx();
     kasirmu_bridge::license::get_machine_id(&ctx)
@@ -85,6 +87,7 @@ pub async fn get_machine_id(state: State<'_, AppState>) -> Result<String, AppErr
 /// The value is cached in Settings so the underlying process spawns
 /// (wmic/reg) happen once per installation.
 #[tauri::command]
+#[specta::specta]
 pub async fn get_hardware_fingerprint(state: State<'_, AppState>) -> Result<String, AppError> {
     let ctx = state.bridge_ctx();
     kasirmu_bridge::license::get_hardware_fingerprint(&ctx)
@@ -99,6 +102,7 @@ pub async fn get_hardware_fingerprint(state: State<'_, AppState>) -> Result<Stri
 /// both the Settings table and the tenant_subscription table with
 /// the fresh signed_payload from the server.
 #[tauri::command]
+#[specta::specta]
 pub async fn renew_license(state: State<'_, AppState>, new_key: String) -> Result<bool, AppError> {
     let ctx = state.bridge_ctx();
     kasirmu_bridge::license::renew_license(&ctx, new_key)
@@ -116,6 +120,7 @@ pub async fn renew_license(state: State<'_, AppState>, new_key: String) -> Resul
 /// The stored API key is decrypted and sent as a Bearer token for
 /// authentication. Returns the server's response directly.
 #[tauri::command]
+#[specta::specta]
 pub async fn check_license_status(
     state: State<'_, AppState>,
 ) -> Result<ServerLicenseStatusDto, AppError> {
@@ -135,6 +140,7 @@ pub async fn check_license_status(
 /// read from the payload the server sends even with a 503. Collapsing the two
 /// is what used to make "up, database down" render identically to "no server".
 #[tauri::command]
+#[specta::specta]
 pub async fn test_auth_connection() -> Result<AuthPingResult, AppError> {
     kasirmu_bridge::license::test_auth_connection()
         .await
@@ -143,6 +149,7 @@ pub async fn test_auth_connection() -> Result<AuthPingResult, AppError> {
 
 /// Analyzes the local license state and returns a comprehensive status response.
 #[tauri::command]
+#[specta::specta]
 pub async fn get_license_status(state: State<'_, AppState>) -> Result<LicenseStatusDto, AppError> {
     let ctx = state.bridge_ctx();
     kasirmu_bridge::license::get_license_status(&ctx)
@@ -155,6 +162,7 @@ pub async fn get_license_status(state: State<'_, AppState>) -> Result<LicenseSta
 /// Reads the stored API key, calls the license server's pause endpoint,
 /// and returns the new paused status.
 #[tauri::command]
+#[specta::specta]
 pub async fn pause_subscription(
     state: State<'_, AppState>,
     pause_months: u8,
@@ -169,6 +177,7 @@ pub async fn pause_subscription(
 ///
 /// Reads the stored API key and calls the license server's resume endpoint.
 #[tauri::command]
+#[specta::specta]
 pub async fn resume_subscription(state: State<'_, AppState>) -> Result<PauseResumeDto, AppError> {
     let ctx = state.bridge_ctx();
     kasirmu_bridge::license::resume_subscription(&ctx)
@@ -178,6 +187,7 @@ pub async fn resume_subscription(state: State<'_, AppState>) -> Result<PauseResu
 
 /// Session-scoped variant of [`get_machine_id`].
 #[tauri::command]
+#[specta::specta]
 pub async fn get_machine_id_scoped(
     session_token: String,
     state: State<'_, AppState>,
@@ -190,6 +200,7 @@ pub async fn get_machine_id_scoped(
 
 /// Session-scoped variant of [`get_hardware_fingerprint`].
 #[tauri::command]
+#[specta::specta]
 pub async fn get_hardware_fingerprint_scoped(
     session_token: String,
     state: State<'_, AppState>,
@@ -202,6 +213,7 @@ pub async fn get_hardware_fingerprint_scoped(
 
 /// Session-scoped variant of [`renew_license`].
 #[tauri::command]
+#[specta::specta]
 pub async fn renew_license_scoped(
     session_token: String,
     state: State<'_, AppState>,
@@ -215,6 +227,7 @@ pub async fn renew_license_scoped(
 
 /// Session-scoped variant of [`check_license_status`].
 #[tauri::command]
+#[specta::specta]
 pub async fn check_license_status_scoped(
     session_token: String,
     state: State<'_, AppState>,
@@ -227,6 +240,7 @@ pub async fn check_license_status_scoped(
 
 /// Session-scoped variant of [`test_auth_connection`].
 #[tauri::command]
+#[specta::specta]
 pub async fn test_auth_connection_scoped(
     session_token: String,
     state: State<'_, AppState>,
@@ -239,6 +253,7 @@ pub async fn test_auth_connection_scoped(
 
 /// Session-scoped variant of [`get_license_status`].
 #[tauri::command]
+#[specta::specta]
 pub async fn get_license_status_scoped(
     session_token: String,
     state: State<'_, AppState>,
@@ -251,6 +266,7 @@ pub async fn get_license_status_scoped(
 
 /// Session-scoped variant of [`pause_subscription`].
 #[tauri::command]
+#[specta::specta]
 pub async fn pause_subscription_scoped(
     session_token: String,
     state: State<'_, AppState>,
@@ -264,6 +280,7 @@ pub async fn pause_subscription_scoped(
 
 /// Session-scoped variant of [`resume_subscription`].
 #[tauri::command]
+#[specta::specta]
 pub async fn resume_subscription_scoped(
     session_token: String,
     state: State<'_, AppState>,

@@ -22,6 +22,8 @@ use crate::signature::SigningPolicy;
 /// A discount queued by a plugin script for later application.
 #[derive(Debug, Clone)]
 pub struct PendingDiscount {
+    /// Plugin that queued this discount (audit/attribution).
+    pub plugin_id: String,
     /// Discount target — `"cart"` or `"line:<SKU>"`.
     pub target: String,
     /// Discount percentage (0–100).
@@ -176,6 +178,11 @@ pub struct PluginManager {
     content_hash: u64,
     /// Map from plugin id to index in `plugins` for O(1) sandbox lookup (O-L17).
     plugin_index: HashMap<String, usize>,
+    /// Why the plugin set failed to load, when this manager is the
+    /// degraded stand-in built by
+    /// [`PluginManager::load_or_degraded`]. `None` on a healthy load
+    /// (including the empty/missing-dir no-plugin case).
+    load_error: Option<String>,
     /// Shared Lua VM. Declared LAST so it drops AFTER the per-plugin env
     /// `RegistryKey`s above: mlua 0.9's `RegistryKey::drop` touches the Lua
     /// state, so freeing the VM before the keys would be a use-after-free.
@@ -195,12 +202,60 @@ impl PluginManager {
         Permission::CartRead,
         Permission::CartWrite,
         Permission::TaxRead,
+        Permission::TaxWrite,
         Permission::InventoryRead,
         Permission::InventoryWrite,
         Permission::ReportingRead,
         Permission::SystemTime,
         Permission::LogWrite,
     ];
+
+    /// Load plugins, or return a degraded manager recording why the
+    /// load failed.
+    ///
+    /// The shell used to map a load error to `None` — indistinguishable
+    /// from "no plugins installed" — so one broken plugin silently
+    /// disabled every merchant rule and checkout proceeded
+    /// unvalidated. The degraded manager keeps the failure
+    /// operator-visible ([`Self::load_error`], plus an error log) and
+    /// fails [`Self::validate_order`] closed, while pricing hooks
+    /// fail safe to DB rates. An empty or missing `plugins_dir` is a
+    /// healthy no-plugin load, not a failure.
+    pub fn load_or_degraded(plugins_dir: &Path) -> Self {
+        let policy = signing_policy_from_env(std::env::var(DEV_MODE_ENV).ok().as_deref());
+        Self::load_or_degraded_with_signing_policy(plugins_dir, policy)
+    }
+
+    /// [`Self::load_or_degraded`] with an explicit signing policy.
+    pub fn load_or_degraded_with_signing_policy(plugins_dir: &Path, policy: SigningPolicy) -> Self {
+        match Self::new_with_signing_policy(plugins_dir, policy) {
+            Ok(manager) => manager,
+            Err(e) => {
+                tracing::error!(
+                    error = %e,
+                    plugins_dir = %plugins_dir.display(),
+                    "plugin load failed — checkout validation will refuse                      until the plugin set is fixed or removed"
+                );
+                Self {
+                    plugins: Vec::new(),
+                    plugin_index: HashMap::new(),
+                    hook_names: Arc::new(Mutex::new(HashMap::new())),
+                    pending_discounts: Arc::new(Mutex::new(Vec::new())),
+                    bridge: Arc::new(Mutex::new(LuaEventBridge::new())),
+                    content_hash: 0,
+                    load_error: Some(e.to_string()),
+                    // A fresh VM with no plugins loaded; construction
+                    // only fails on VM-init programming errors.
+                    runtime: LuaRuntime::default(),
+                }
+            }
+        }
+    }
+
+    /// Why the plugin set failed to load, if this manager is degraded.
+    pub fn load_error(&self) -> Option<&str> {
+        self.load_error.as_deref()
+    }
 
     /// Id-sort the registry and reject duplicate plugin ids (PLG-04).
     fn sort_and_reject_duplicates(registry: &mut PluginRegistry) -> Result<(), PluginError> {
@@ -408,10 +463,11 @@ impl PluginManager {
     }
 
     /// Shared `oz` binding implementations, cloned into each gated table.
+    /// `apply_discount` is deliberately NOT shared: it is built per plugin
+    /// in [`Self::gated_oz_table`] so queued discounts carry their owner.
     fn shared_oz_bindings(
         lua: &mlua::Lua,
-        pending_discounts: &Arc<Mutex<Vec<PendingDiscount>>>,
-    ) -> Result<(mlua::Function, mlua::Function, mlua::Function), PluginError> {
+    ) -> Result<(mlua::Function, mlua::Function), PluginError> {
         // ── Shared binding implementations (cloned into each gated oz table) ──
         let get_time_fn: mlua::Function = lua
             .create_function(|ctx, ()| {
@@ -432,6 +488,9 @@ impl PluginManager {
             .map_err(|e| PluginError::Lua(e.to_string()))?;
         let log_fn: mlua::Function = lua
             .create_function(|_, (level, message): (String, String)| {
+                // Cap Rust-side log allocation: the VM memory limit
+                // does not bound strings handed to the host.
+                let message: String = message.chars().take(2048).collect();
                 match level.as_str() {
                     "error" => tracing::error!(target: "plugin", "{message}"),
                     "warn" => tracing::warn!(target: "plugin", "{message}"),
@@ -442,35 +501,7 @@ impl PluginManager {
                 Ok(())
             })
             .map_err(|e| PluginError::Lua(e.to_string()))?;
-        let pd = Arc::clone(pending_discounts);
-        let apply_discount_fn: mlua::Function = lua
-    .create_function(move |_, (target, percent): (String, i64)| {
-        // P0 Finding #5: Validate discount percentage is in 0-100 range.
-        // A malicious or buggy plugin could otherwise give 1000% discounts
-        // or negative prices.
-        if !(0..=100).contains(&percent) {
-            return Err(mlua::Error::RuntimeError(format!(
-                "oz.apply_discount: percent must be between 0 and 100, got {percent}"
-            )));
-        }
-        // PLG-QUEUEMONEY-01: the target was never validated, so a typo
-        // queued an opaque token and the checkout — whose only readable
-        // spelling is "cart" — applied it to the whole basket with no
-        // error at any layer. Same shape, same door, same lesson as the
-        // percent check above.
-        if !is_supported_discount_target(&target) {
-            return Err(mlua::Error::RuntimeError(format!(
-                "oz.apply_discount: target must be \"cart\" or \"line:<SKU>\", got {target:?}"
-            )));
-        }
-        if let Ok(mut guard) = pd.lock() {
-            guard.push(PendingDiscount { target, percent });
-        }
-        Ok(())
-    })
-    .map_err(|e| PluginError::Lua(e.to_string()))?;
-
-        Ok((get_time_fn, log_fn, apply_discount_fn))
+        Ok((get_time_fn, log_fn))
     }
 
     /// Capability-gated `oz` table (PLG-03): only granted bindings.
@@ -481,7 +512,7 @@ impl PluginManager {
         perms: &[Permission],
         get_time_fn: &mlua::Function,
         log_fn: &mlua::Function,
-        apply_discount_fn: &mlua::Function,
+        pending_discounts: &Arc<Mutex<Vec<PendingDiscount>>>,
         hook_names: &Arc<Mutex<HashMap<String, Vec<HookRef>>>>,
         bridge: &Arc<Mutex<LuaEventBridge>>,
     ) -> Result<mlua::Table, PluginError> {
@@ -501,7 +532,45 @@ impl PluginManager {
                 .map_err(|e| PluginError::Lua(e.to_string()))?;
         }
         if perms.contains(&Permission::CartWrite) {
-            oz.set("apply_discount", apply_discount_fn.clone())
+            // Per-plugin closure so queued discounts carry their
+            // owner; the queue is capped because the VM memory
+            // limit does not bound Rust-side growth.
+            let pd = Arc::clone(pending_discounts);
+            let owner = plugin_id.to_owned();
+            let apply_discount_fn = lua
+                .create_function(move |_, (target, percent): (String, i64)| {
+                    // P0 Finding #5: Validate discount percentage is in 0-100 range.
+                    // A malicious or buggy plugin could otherwise give 1000% discounts
+                    // or negative prices.
+                    if !(0..=100).contains(&percent) {
+                        return Err(mlua::Error::RuntimeError(format!(
+                            "oz.apply_discount: percent must be between 0 and 100, got {percent}"
+                        )));
+                    }
+                    // PLG-QUEUEMONEY-01: validate the target spelling
+                    // at the binding (see is_supported_discount_target).
+                    if !is_supported_discount_target(&target) {
+                        return Err(mlua::Error::RuntimeError(format!(
+                            "oz.apply_discount: target must be \"cart\" or \"line:<SKU>\", got {target:?}"
+                        )));
+                    }
+                    if let Ok(mut guard) = pd.lock() {
+                        if guard.len() >= 64 {
+                            return Err(mlua::Error::RuntimeError(
+                                "oz.apply_discount: pending discount queue is full"
+                                    .to_string(),
+                            ));
+                        }
+                        guard.push(PendingDiscount {
+                            plugin_id: owner.clone(),
+                            target,
+                            percent,
+                        });
+                    }
+                    Ok(())
+                })
+                .map_err(|e| PluginError::Lua(e.to_string()))?;
+            oz.set("apply_discount", apply_discount_fn)
                 .map_err(|e| PluginError::Lua(e.to_string()))?;
         }
         if perms.contains(&Permission::CartRead) {
@@ -575,7 +644,7 @@ impl PluginManager {
         plugin: &LoadedPlugin,
         get_time_fn: &mlua::Function,
         log_fn: &mlua::Function,
-        apply_discount_fn: &mlua::Function,
+        pending_discounts: &Arc<Mutex<Vec<PendingDiscount>>>,
         hook_names: &Arc<Mutex<HashMap<String, Vec<HookRef>>>>,
         bridge: &Arc<Mutex<LuaEventBridge>>,
     ) -> Result<PluginSandbox, PluginError> {
@@ -609,7 +678,7 @@ impl PluginManager {
             perms,
             get_time_fn,
             log_fn,
-            apply_discount_fn,
+            pending_discounts,
             hook_names,
             bridge,
         )?;
@@ -648,8 +717,7 @@ impl PluginManager {
         bridge: &Arc<Mutex<LuaEventBridge>>,
     ) -> Result<Vec<PluginSandbox>, PluginError> {
         let lua = runtime.inner();
-        let (get_time_fn, log_fn, apply_discount_fn) =
-            Self::shared_oz_bindings(lua, pending_discounts)?;
+        let (get_time_fn, log_fn) = Self::shared_oz_bindings(lua)?;
 
         // ── Load every plugin into its own isolated, gated environment ──
         let mut plugins = Vec::with_capacity(registry.plugins.len());
@@ -660,7 +728,7 @@ impl PluginManager {
                 plugin,
                 &get_time_fn,
                 &log_fn,
-                &apply_discount_fn,
+                pending_discounts,
                 hook_names,
                 bridge,
             )?);
@@ -759,6 +827,7 @@ impl PluginManager {
             pending_discounts,
             bridge,
             content_hash,
+            load_error: None,
             runtime,
         })
     }
@@ -767,16 +836,28 @@ impl PluginManager {
     ///
     /// Each plugin's hook is looked up in that plugin's own environment
     /// (PLG-04); errors from every plugin are aggregated in deterministic
-    /// (id-sorted) order.
+    /// (id-sorted) order. Only plugins granted `cart:read` are consulted:
+    /// the hook receives the cart and can block the sale, so a plugin
+    /// granted only e.g. `log:write` must not arm it by defining the
+    /// global (legacy hooks are capability doors like the `oz`
+    /// bindings).
     pub fn validate_order(
         &self,
         lines: &[CartLineData],
         total_minor: i64,
         currency: &str,
     ) -> Result<Vec<String>, LuaError> {
+        if let Some(error) = &self.load_error {
+            return Err(LuaError::Script(format!(
+                "plugins failed to load, refusing to validate checkout                  without merchant rules: {error}"
+            )));
+        }
         let lua = self.runtime.inner();
         let mut errors = Vec::new();
         for sandbox in &self.plugins {
+            if !sandbox.permissions.contains(&Permission::CartRead) {
+                continue;
+            }
             let Ok(env) = lua.registry_value::<mlua::Table>(&sandbox.env_key) else {
                 continue;
             };
@@ -793,13 +874,25 @@ impl PluginManager {
     /// Apply the first plugin's legacy `apply_discount` hook that returns a result.
     ///
     /// Plugins are consulted in deterministic (id-sorted) order, each within
-    /// its own environment (PLG-04).
+    /// its own environment (PLG-04). Only plugins granted `cart:write`
+    /// are consulted, matching the `oz.apply_discount` binding gate.
     pub fn apply_discount(
         &self,
         lines: &[CartLineData],
     ) -> Result<Option<DiscountResult>, LuaError> {
+        // Open a fresh discount scope for this sale/preview: both
+        // checkout doors and the preview evaluate the legacy hook
+        // before firing sale.before_complete and draining the queue,
+        // so anything queued earlier (load time, a previous sale's
+        // events) is stale and must not leak into this sale.
+        if let Ok(mut guard) = self.pending_discounts.lock() {
+            guard.clear();
+        }
         let lua = self.runtime.inner();
         for sandbox in &self.plugins {
+            if !sandbox.permissions.contains(&Permission::CartWrite) {
+                continue;
+            }
             let Ok(env) = lua.registry_value::<mlua::Table>(&sandbox.env_key) else {
                 continue;
             };
@@ -813,7 +906,9 @@ impl PluginManager {
     /// Apply the first plugin's legacy `calc_line_tax` hook that returns a result.
     ///
     /// Plugins are consulted in deterministic (id-sorted) order, each within
-    /// its own environment (PLG-04).
+    /// its own environment (PLG-04). Only plugins granted `tax:write`
+    /// are consulted: the hook overrides the tax rate, so `tax:read`
+    /// must not arm it.
     pub fn calc_line_tax(
         &self,
         sku: &str,
@@ -823,6 +918,9 @@ impl PluginManager {
     ) -> Result<Option<TaxOverride>, LuaError> {
         let lua = self.runtime.inner();
         for sandbox in &self.plugins {
+            if !sandbox.permissions.contains(&Permission::TaxWrite) {
+                continue;
+            }
             let Ok(env) = lua.registry_value::<mlua::Table>(&sandbox.env_key) else {
                 continue;
             };
@@ -925,11 +1023,18 @@ impl PluginManager {
     /// This calls the `LuaEventBridge` to dispatch the event to all
     /// registered Lua function callbacks.
     pub fn fire_bridge_event(&self, event: &str, args: mlua::Value) -> Result<(), LuaError> {
-        if let Ok(guard) = self.bridge.lock() {
-            guard.fire(self.runtime.inner(), event, args)
-        } else {
-            Err(LuaError::Script("bridge lock poisoned".into()))
-        }
+        let _guard = self.runtime.invocation_guard();
+        // Snapshot the callbacks and drop the bridge lock BEFORE calling
+        // Lua: a callback may itself call oz.on/oz.off, which takes the
+        // same lock, so holding it across dispatch deadlocks the till
+        // (same class as fire_event). Snapshot semantics: a callback
+        // removed mid-dispatch still fires this event; one registered
+        // mid-dispatch applies from the next event.
+        let callbacks = match self.bridge.lock() {
+            Ok(guard) => guard.snapshot_callbacks(self.runtime.inner(), event),
+            Err(_) => return Err(LuaError::Script("bridge lock poisoned".into())),
+        };
+        LuaEventBridge::fire_snapshot(self.runtime.inner(), event, callbacks, args)
     }
 
     /// Fire an event to all registered hook functions, resolved in the
@@ -940,16 +1045,21 @@ impl PluginManager {
     /// no longer loaded, or whose function no longer exists, is skipped with a
     /// warning rather than aborting the event.
     pub fn fire_event(&self, event: &str, args: mlua::Value) -> Result<(), LuaError> {
-        let guard = match self.hook_names.lock() {
-            Ok(g) => g,
+        let _guard = self.runtime.invocation_guard();
+        // Clone the hook list and drop the registry lock BEFORE calling Lua:
+        // a hook may itself call oz.register_hook, which takes the same lock,
+        // so holding it across the call deadlocks the till. Registrations made
+        // during this dispatch apply from the next event, not this one.
+        let hooks = match self.hook_names.lock() {
+            Ok(guard) => match guard.get(event) {
+                Some(hooks) => hooks.clone(),
+                None => return Ok(()),
+            },
             Err(_) => return Ok(()),
-        };
-        let Some(hooks) = guard.get(event) else {
-            return Ok(());
         };
 
         let lua = self.runtime.inner();
-        for hook in hooks {
+        for hook in &hooks {
             let Some(&sandbox_idx) = self.plugin_index.get(&hook.plugin_id) else {
                 tracing::warn!(
                     event,
@@ -967,7 +1077,11 @@ impl PluginManager {
                 );
                 continue;
             };
-            let func: mlua::Function = match env.get(hook.func_name.as_str()) {
+            // Raw lookup: env.get follows __index into shared globals, so a
+            // hook name that only exists globally (a stdlib function, a legacy
+            // global) would resolve and fire for this plugin. Hooks live in
+            // the owner's own environment or not at all.
+            let func: mlua::Function = match env.raw_get(hook.func_name.as_str()) {
                 Ok(f) => f,
                 Err(_) => {
                     tracing::warn!(
@@ -978,7 +1092,16 @@ impl PluginManager {
                     continue;
                 }
             };
-            func.call::<()>(args.clone()).map_err(|e| {
+            // Per-plugin copy of table args (see bridge::clone_value):
+            // mutating the sale table must not contaminate the next
+            // plugin's view.
+            let owned_args = kasirmu_lua::bridge::clone_value(lua, &args).map_err(|e| {
+                LuaError::Script(format!(
+                    "hook {event}/{}/{}: {e}",
+                    hook.plugin_id, hook.func_name
+                ))
+            })?;
+            func.call::<()>(owned_args).map_err(|e| {
                 LuaError::Script(format!(
                     "hook {event}/{}/{}: {e}",
                     hook.plugin_id, hook.func_name

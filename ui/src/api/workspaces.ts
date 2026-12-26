@@ -1,65 +1,45 @@
-import { loggedInvoke } from '@/utils/logged-invoke';
+// Specta migration: DTOs are generated from Rust. The pre-session
+// picker doors, `list_all_workspaces_scoped` and `resolve_boot_store`
+// are registered on both shells (generated/tablet.ts); the remaining
+// scoped instance doors are desktop-only (generated/desktop.ts), so
+// they reject on tablet exactly as the hand-invoked calls did.
+//
+// Wire truth the hand mirror got wrong: `BootResolution` is
+// camelCase with required fields (`isBound`/`storeId`, `instanceId`
+// required-nullable) — the snake_case optional twin shape never
+// arrives from either shell.
+
+import { commands } from './generated/tablet';
+import { commands as desktopCommands } from './generated/desktop';
+import type {
+  BootResolution_Serialize,
+  WorkspaceDto_Serialize,
+  WorkspaceScreenDto as GeneratedWorkspaceScreenDto,
+  WorkspaceTypeDto as GeneratedWorkspaceTypeDto,
+} from './generated/tablet';
+import type { CreateInstanceRequest_Deserialize } from './generated/desktop';
 
 // ── Workspace Instance DTO (ADR #4 Phase 1) ────────────────────────────
 
 /**
- * Full workspace instance DTO returned by the backend.
- * Contains the resolution chain: store → instance → type.
+ * Full workspace instance DTO returned by the backend (generated,
+ * snake_case wire). Contains the resolution chain: store → instance → type.
  */
-export interface WorkspaceDto {
-  instance_id: string;
-  type_key: string;
-  store_id: string;
-  store_name: string;
-  /** Controlled business purpose, independent from type, label, and access policy. */
-  purpose_key: string;
-  name: string;
-  description: string;
-  icon: string;
-  layout_mode: string;
-  colour: string | null;
-  is_default: boolean;
-}
+export type WorkspaceDto = WorkspaceDto_Serialize;
 
-/** Screen (nav item) within a workspace type. */
-export interface WorkspaceScreenDto {
-  screen_key: string;
-  sort_order: number;
-}
+/** Screen (nav item) within a workspace type (generated, snake_case wire). */
+export type WorkspaceScreenDto = GeneratedWorkspaceScreenDto;
 
-/** Request body for creating a workspace instance. */
-export interface CreateInstanceRequest {
-  id: string;
-  type_key: string;
-  store_id: string;
-  name: string;
-  /** Controlled business purpose; omitted by legacy callers and defaults to `general`. */
-  purpose_key?: string;
-  description?: string;
-  colour?: string;
-}
+/** Request body for creating a workspace instance (generated, snake_case wire). */
+export type CreateInstanceRequest = CreateInstanceRequest_Deserialize;
 
-// ── Legacy DTO (deprecated, kept for backward compat) ───────────────────
-
-/** @deprecated Use WorkspaceDto instead (ADR #4). */
-export interface WorkspaceTypeDto {
-  key: string;
-  name: string;
-  description: string;
-  icon: string;
-}
+/** Workspace type row from the scoped listing (generated). */
+export type WorkspaceTypeDto = GeneratedWorkspaceTypeDto;
 
 // ── Boot Resolution (ADR #4 Phase 3) ──────────────────────────────────
 
-/** DTO returned by resolve_boot_store. Supports both camelCase (from Serde) and snake_case. */
-export interface BootResolution {
-  is_bound?: boolean;
-  isBound?: boolean;
-  store_id?: string;
-  storeId?: string;
-  instance_id?: string | null;
-  instanceId?: string | null;
-}
+/** DTO returned by resolve_boot_store (generated, camelCase wire). */
+export type BootResolution = BootResolution_Serialize;
 
 /**
  * Resolve the active store and instance from device binding at boot time.
@@ -77,32 +57,32 @@ export interface BootResolution {
 export async function resolveBootStore(
   deviceId?: string,
 ): Promise<BootResolution> {
-  return loggedInvoke<BootResolution>('resolve_boot_store', { deviceId: deviceId ?? null });
+  return commands.resolveBootStore(deviceId ?? null);
 }
 
-// ── Scoped Commands (ADR #7) ───────────────────────────────────────────
+// ── Scoped Commands (ADR #7, desktop-only unless noted) ───────────────
 
-/** List workspace instances for the session user within their store. ADR #7. */
+/** List workspace instances for the session user within their store. ADR #7. Desktop-only. */
 export async function listWorkspacesScoped(
   sessionToken: string,
 ): Promise<WorkspaceDto[]> {
-  return loggedInvoke<WorkspaceDto[]>('list_workspaces_scoped', { sessionToken });
+  return desktopCommands.listWorkspacesScoped(sessionToken);
 }
 
-/** Get a single workspace instance. `is_default` reflects the session user. ADR #7. */
+/** Get a single workspace instance. `is_default` reflects the session user. ADR #7. Desktop-only. */
 export async function getWorkspaceInstanceScoped(
   sessionToken: string,
   instanceId: string,
 ): Promise<WorkspaceDto> {
-  return loggedInvoke<WorkspaceDto>('get_workspace_instance_scoped', { sessionToken, instanceId });
+  return desktopCommands.getWorkspaceInstanceScoped(sessionToken, instanceId);
 }
 
-/** Create a new workspace instance (admin). Permission from session. ADR #7. */
+/** Create a new workspace instance (admin). Permission from session. ADR #7. Desktop-only. */
 export async function createWorkspaceInstanceScoped(
   sessionToken: string,
   req: CreateInstanceRequest,
 ): Promise<WorkspaceDto> {
-  return loggedInvoke<WorkspaceDto>('create_workspace_instance_scoped', { sessionToken, req });
+  return desktopCommands.createWorkspaceInstanceScoped(sessionToken, req);
 }
 
 /** Editable fields of a workspace instance. `type_key` and `store_id` are immutable. */
@@ -112,58 +92,58 @@ export interface UpdateInstanceFields {
   colour?: string;
 }
 
-/** Update a workspace instance's name/description/colour (admin). ADR #7. */
+/** Update a workspace instance's name/description/colour (admin). ADR #7. Desktop-only. */
 export async function updateWorkspaceInstanceScoped(
   sessionToken: string,
   instanceId: string,
   fields: UpdateInstanceFields,
 ): Promise<void> {
-  return loggedInvoke<void>('update_workspace_instance_scoped', {
+  await desktopCommands.updateWorkspaceInstanceScoped(
     sessionToken,
     instanceId,
-    name: fields.name,
-    description: fields.description ?? null,
-    colour: fields.colour ?? null,
-  });
+    fields.name,
+    fields.description ?? null,
+    fields.colour ?? null,
+  );
 }
 
-/** Archive (soft-delete) a workspace instance (admin). ADR #7. */
+/** Archive (soft-delete) a workspace instance (admin). ADR #7. Desktop-only. */
 export async function archiveWorkspaceInstanceScoped(
   sessionToken: string,
   instanceId: string,
 ): Promise<void> {
-  return loggedInvoke<void>('archive_workspace_instance_scoped', { sessionToken, instanceId });
+  await desktopCommands.archiveWorkspaceInstanceScoped(sessionToken, instanceId);
 }
 
-/** List screens for a workspace type from the store-scoped database. ADR #7. */
+/** List screens for a workspace type from the store-scoped database. ADR #7. Desktop-only. */
 export async function listWorkspaceScreensScoped(
   sessionToken: string,
   typeKey: string,
 ): Promise<WorkspaceScreenDto[]> {
-  return loggedInvoke<WorkspaceScreenDto[]>('list_workspace_screens_scoped', { sessionToken, typeKey });
+  return desktopCommands.listWorkspaceScreensScoped(sessionToken, typeKey);
 }
 
-/** Replace all instance assignments for a user. Caller permission from session. ADR #7. */
+/** Replace all instance assignments for a user. Caller permission from session. ADR #7. Desktop-only. */
 export async function setUserWorkspaceInstancesScoped(
   sessionToken: string,
   userId: string,
   instanceIds: string[],
   defaultInstanceId?: string,
 ): Promise<void> {
-  return loggedInvoke<void>('set_user_workspace_instances_scoped', {
+  await desktopCommands.setUserWorkspaceInstancesScoped(
     sessionToken,
     userId,
     instanceIds,
-    defaultInstanceId: defaultInstanceId ?? null,
-  });
+    defaultInstanceId ?? null,
+  );
 }
 
-/** Get instance IDs assigned to a user. Permission check from session. ADR #7. */
+/** Get instance IDs assigned to a user. Permission check from session. ADR #7. Desktop-only. */
 export async function getUserWorkspaceInstancesScoped(
   sessionToken: string,
   userId: string,
 ): Promise<string[]> {
-  return loggedInvoke<string[]>('get_user_workspace_instances_scoped', { sessionToken, userId });
+  return desktopCommands.getUserWorkspaceInstancesScoped(sessionToken, userId);
 }
 
 // ── Original Commands (deprecated for multi-store — ADR #7) ────────────
@@ -180,25 +160,19 @@ export async function listWorkspaces(
   pickerTicket: string,
   storeId: string,
 ): Promise<WorkspaceDto[]> {
-  return loggedInvoke<WorkspaceDto[]>('list_workspaces', {
-    ticket: pickerTicket,
-    storeId,
-  });
+  return commands.listWorkspaces(pickerTicket, storeId);
 }
 
 /**
  * List workspace instances in an explicitly named store for the session
  * user (audit-open-findings). Authenticated replacement for the terminal-management
- * screen's cross-store instance picker.
+ * screen's cross-store instance picker. Desktop-only.
  */
 export async function listWorkspacesForStoreScoped(
   sessionToken: string,
   storeId: string,
 ): Promise<WorkspaceDto[]> {
-  return loggedInvoke<WorkspaceDto[]>('list_workspaces_for_store_scoped', {
-    sessionToken,
-    storeId,
-  });
+  return desktopCommands.listWorkspacesForStoreScoped(sessionToken, storeId);
 }
 
 /**
@@ -213,14 +187,8 @@ export async function listWorkspaceScreens(
   typeKey: string,
   storeId: string,
 ): Promise<WorkspaceScreenDto[]> {
-  return loggedInvoke<WorkspaceScreenDto[]>('list_workspace_screens', {
-    ticket: pickerTicket,
-    typeKey,
-    storeId,
-  });
+  return commands.listWorkspaceScreens(pickerTicket, typeKey, storeId);
 }
-
-// ── Instance Assignment Commands ────────────────────────────────────────
 
 // ── Legacy Commands (backward compatible, deprecated) ──────────────────
 
@@ -268,7 +236,7 @@ export const DEFAULT_WORKSPACE_TYPES: WorkspaceTypeDto[] = [
 export async function listAllWorkspacesScoped(
   sessionToken: string,
 ): Promise<WorkspaceTypeDto[]> {
-  return loggedInvoke<WorkspaceTypeDto[]>('list_all_workspaces_scoped', { sessionToken }).catch((err) => {
+  return commands.listAllWorkspacesScoped(sessionToken).catch((err) => {
     const msg = typeof err === 'string' ? err : err instanceof Error ? err.message : String(err ?? '');
     if (
       msg.includes('list_all_workspaces_scoped') ||
@@ -303,10 +271,7 @@ export async function suspendSurplusWorkspaceInstancesScoped(
   sessionToken: string,
   storeId?: string,
 ): Promise<number> {
-  return loggedInvoke<number>('suspend_surplus_workspace_instances_scoped', {
-    sessionToken,
-    storeId: storeId ?? null,
-  });
+  return desktopCommands.suspendSurplusWorkspaceInstancesScoped(sessionToken, storeId ?? null);
 }
 
 /**
@@ -321,9 +286,5 @@ export async function recoverWorkspaceInstancesScoped(
   sessionToken: string,
   storeId?: string,
 ): Promise<number> {
-  return loggedInvoke<number>('recover_workspace_instances_scoped', {
-    sessionToken,
-    storeId: storeId ?? null,
-  });
+  return desktopCommands.recoverWorkspaceInstancesScoped(sessionToken, storeId ?? null);
 }
-

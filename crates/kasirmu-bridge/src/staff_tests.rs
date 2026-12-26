@@ -81,7 +81,7 @@ mod desktop_shaped {
         id: String,
         ctx: &BridgeCtx<'_>,
     ) -> Result<(), BridgeError> {
-        crate::staff::delete_role_scoped(ctx, &token, &id).await
+        crate::staff::delete_role_scoped(ctx, &id, &token).await
     }
 
     pub async fn list_role_holders_scoped(
@@ -116,7 +116,8 @@ mod desktop_shaped {
     }
 }
 use desktop_shaped::{
-    create_staff_scoped, list_roles_scoped, list_staff_scoped, update_staff_scoped,
+    create_role_scoped, create_staff_scoped, list_roles_scoped, list_staff_scoped,
+    update_role_scoped, update_staff_scoped,
 };
 
 /// A complete ADR #35 D6 profile for create/update fixtures.
@@ -215,7 +216,7 @@ fn role_dto_serialize() {
     let dto = RoleDto {
         id: "r2".into(),
         name: "Viewer".into(),
-        description: String::new(),
+        description: String::default(),
         permissions: vec![],
         deleted_at: None,
         is_builtin: false,
@@ -253,8 +254,8 @@ fn create_staff_args_debug() {
         caller_user_id: "c".into(),
     };
     let d = format!("{args:?}");
-    assert!(d.contains("u"));
-    assert!(d.contains("r"));
+    assert!(d.contains('u'));
+    assert!(d.contains('r'));
 }
 
 // ── UpdateStaffArgs ─────────────────────────────────────────────────
@@ -278,7 +279,7 @@ fn update_staff_args_debug() {
         caller_user_id: "c".into(),
     };
     let d = format!("{args:?}");
-    assert!(d.contains("z"));
+    assert!(d.contains('z'));
 }
 
 // ── STAFF-01 / STAFF-04 — session-scoped authorization (audit-open-findings) ───
@@ -628,6 +629,231 @@ async fn scoped_update_staff_denies_manager_promoting_to_owner() {
         matches!(result, Err(BridgeError::PermissionDenied(_))),
         "Manager must not promote a user to Owner"
     );
+}
+
+/// Seed a Manager caller plus the extra users/roles a hierarchy test
+/// names, returning the bridge with a manager session installed.
+fn manager_bridge(extra_sql: &str) -> TestBridge {
+    let conn = crate::testing::temp_conn();
+    Store::new(&conn).seed_default_roles().unwrap();
+    // Pro headroom: a create that slips past the hierarchy gate must
+    // reach the write, so the quota cannot mask an escalation as a
+    // subscription refusal.
+    seed_subscription_tier(&conn, "pro");
+    conn.execute_batch(&format!(
+        "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at) VALUES
+            ('user-manager', 'manager', 'hash', 'Manager', 'role-manager', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');
+         {extra_sql}"
+    ))
+    .unwrap();
+    scoped_state_with_token(
+        conn,
+        "manager-token",
+        "user-manager",
+        "role-manager",
+        "store-a",
+    )
+}
+
+#[tokio::test]
+async fn scoped_create_staff_denies_manager_creating_admin() {
+    // Manager holds staff:create but not staff:manage_roles, and the
+    // Admin preset grants keys Manager lacks (manage_roles, impersonate,
+    // topology). Creating that account with a caller-chosen PIN is a
+    // one-step privilege escalation, so the assignment must be refused.
+    let bridge = manager_bridge("");
+    let ctx = bridge.ctx();
+    let result = create_staff_scoped(
+        "manager-token".into(),
+        CreateStaffScopedArgs {
+            username: "newadmin".into(),
+            pin: "1234".into(),
+            display_name: "New Admin".into(),
+            role_id: "role-admin".into(),
+            profile: complete_profile_args(),
+            assignment: None,
+        },
+        &ctx,
+    )
+    .await;
+    assert!(
+        matches!(&result, Err(BridgeError::PermissionDenied(msg)) if msg.contains("staff:manage_roles")),
+        "Manager must not create an Admin account, got ok={}",
+        result.is_ok()
+    );
+}
+
+#[tokio::test]
+async fn scoped_update_staff_denies_manager_resetting_admin_pin() {
+    // The target role is unchanged: the escalation is the PIN reset on
+    // an account whose CURRENT grants exceed the caller's. Editing such
+    // an account at all needs staff:manage_roles.
+    let bridge = manager_bridge(
+        "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at) VALUES
+            ('user-admin', 'admin', 'hash', 'Admin', 'role-admin', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');",
+    );
+    let ctx = bridge.ctx();
+    let result = update_staff_scoped(
+        "manager-token".into(),
+        UpdateStaffScopedArgs {
+            id: "user-admin".into(),
+            username: "admin".into(),
+            display_name: "Admin".into(),
+            role_id: "role-admin".into(),
+            is_active: true,
+            pin: Some("9876".into()),
+            profile: None,
+            assignment: None,
+        },
+        &ctx,
+    )
+    .await;
+    assert!(
+        matches!(&result, Err(BridgeError::PermissionDenied(msg)) if msg.contains("staff:manage_roles")),
+        "Manager must not reset an Admin PIN, got ok={}",
+        result.is_ok()
+    );
+    let db = ctx.lock_global().await;
+    let admin = Store::new(&db).get_user("user-admin").unwrap().unwrap();
+    assert_eq!(
+        admin.pin_hash, "hash",
+        "the refused reset must not move the PIN"
+    );
+}
+
+#[tokio::test]
+async fn scoped_update_staff_denies_manager_promoting_to_admin() {
+    let bridge = manager_bridge(
+        "INSERT INTO roles (id, name, description, permissions, created_at, updated_at) VALUES
+            ('role-lite', 'Lite', 'Limited', '[\"sales:view\"]', '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');
+         INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at) VALUES
+            ('user-cashier', 'cashier', 'hash', 'Cashier', 'role-lite', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');",
+    );
+    let ctx = bridge.ctx();
+    let result = update_staff_scoped(
+        "manager-token".into(),
+        UpdateStaffScopedArgs {
+            id: "user-cashier".into(),
+            username: "cashier".into(),
+            display_name: "Cashier".into(),
+            role_id: "role-admin".into(),
+            is_active: true,
+            pin: None,
+            profile: None,
+            assignment: None,
+        },
+        &ctx,
+    )
+    .await;
+    assert!(
+        matches!(&result, Err(BridgeError::PermissionDenied(msg)) if msg.contains("staff:manage_roles")),
+        "Manager must not promote a confederate to Admin, got ok={}",
+        result.is_ok()
+    );
+}
+
+#[tokio::test]
+async fn scoped_create_staff_denies_manager_assigning_authored_role_above_own_grants() {
+    // Authored roles are judged by their grant set, not their id: a
+    // custom role carrying staff:manage_roles (or a domain wildcard
+    // covering it) is above Manager even though it is not a preset.
+    for (role_id, grants) in [
+        ("role-authored-boss", "[\"staff:manage_roles\"]"),
+        ("role-authored-wild", "[\"staff:*\"]"),
+    ] {
+        let bridge = manager_bridge(&format!(
+            "INSERT INTO roles (id, name, description, permissions, created_at, updated_at) VALUES
+                ('{role_id}', 'Authored', 'Above manager', '{grants}', '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');"
+        ));
+        let ctx = bridge.ctx();
+        let result = create_staff_scoped(
+            "manager-token".into(),
+            CreateStaffScopedArgs {
+                username: "newboss".into(),
+                pin: "1234".into(),
+                display_name: "New Boss".into(),
+                role_id: role_id.into(),
+                profile: complete_profile_args(),
+                assignment: None,
+            },
+            &ctx,
+        )
+        .await;
+        assert!(
+            matches!(&result, Err(BridgeError::PermissionDenied(msg)) if msg.contains("staff:manage_roles")),
+            "Manager must not assign {role_id} ({grants}), got ok={}",
+            result.is_ok()
+        );
+    }
+}
+
+#[tokio::test]
+async fn scoped_update_staff_allows_manager_assigning_authored_subset_role() {
+    // The gate is a subset rule, not a preset allowlist: an authored
+    // role whose grants Manager already holds stays assignable without
+    // staff:manage_roles.
+    let bridge = manager_bridge(
+        "INSERT INTO roles (id, name, description, permissions, created_at, updated_at) VALUES
+            ('role-lite', 'Lite', 'Limited', '[\"sales:view\"]', '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z'),
+            ('role-authored-sub', 'Authored Sub', 'Within manager', '[\"sales:view\",\"staff:read\"]', '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');
+         INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at) VALUES
+            ('user-cashier', 'cashier', 'hash', 'Cashier', 'role-lite', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');",
+    );
+    let ctx = bridge.ctx();
+    let dto = update_staff_scoped(
+        "manager-token".into(),
+        UpdateStaffScopedArgs {
+            id: "user-cashier".into(),
+            username: "cashier".into(),
+            display_name: "Cashier".into(),
+            role_id: "role-authored-sub".into(),
+            is_active: true,
+            pin: None,
+            profile: None,
+            assignment: None,
+        },
+        &ctx,
+    )
+    .await
+    .expect("a subset authored role must stay assignable by Manager");
+    assert_eq!(dto.role_id, "role-authored-sub");
+}
+
+#[tokio::test]
+async fn scoped_update_staff_allows_admin_resetting_admin_pin() {
+    // Legitimate flow the subset rule must not break: Admin editing a
+    // peer Admin (current and target grants equal the caller's).
+    let conn = crate::testing::temp_conn();
+    Store::new(&conn).seed_default_roles().unwrap();
+    conn.execute_batch(
+        "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at) VALUES
+            ('user-admin', 'admin', 'hash', 'Admin', 'role-admin', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z'),
+            ('user-admin2', 'admin2', 'hash', 'Admin Two', 'role-admin', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');",
+    )
+    .unwrap();
+    let bridge =
+        scoped_state_with_token(conn, "admin-token", "user-admin", "role-admin", "store-a");
+    let ctx = bridge.ctx();
+    let dto = update_staff_scoped(
+        "admin-token".into(),
+        UpdateStaffScopedArgs {
+            id: "user-admin2".into(),
+            username: "admin2".into(),
+            display_name: "Admin Two".into(),
+            role_id: "role-admin".into(),
+            is_active: true,
+            pin: Some("9876".into()),
+            profile: None,
+            assignment: None,
+        },
+        &ctx,
+    )
+    .await
+    .expect("Admin must still be able to reset a peer Admin PIN");
+    assert_eq!(dto.role_id, "role-admin");
+    let db = ctx.lock_global().await;
+    let admin2 = Store::new(&db).get_user("user-admin2").unwrap().unwrap();
+    assert_ne!(admin2.pin_hash, "hash");
 }
 
 #[tokio::test]
@@ -1406,7 +1632,7 @@ fn bootstrap_owner_result_serialize() {
             role_id: "role-owner".into(),
             permissions: vec!["*".into()],
         },
-        picker_ticket: String::new(),
+        picker_ticket: String::default(),
     };
     let json = serde_json::to_value(&result).unwrap();
     assert_eq!(json["session"]["user_id"], "u1");
@@ -1424,7 +1650,7 @@ fn bootstrap_owner_result_debug() {
             role_id: "role-owner".into(),
             permissions: vec![],
         },
-        picker_ticket: String::new(),
+        picker_ticket: String::default(),
     };
     let d = format!("{result:?}");
     assert!(d.contains("Alice"));
@@ -1809,7 +2035,7 @@ async fn scoped_update_staff_reactivation_after_restore_is_refused_at_the_cap() 
         .create_user("dana", "hash", "Dana", "role-lite")
         .unwrap();
     assert_eq!(Store::new(&db).count_staff_users().unwrap(), 1);
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     let err = update_staff_scoped(
         "owner-token".into(),
@@ -2074,4 +2300,874 @@ async fn a_failed_roster_read_refuses_instead_of_listing_blanks() {
         matches!(err, BridgeError::Core { .. }),
         "expected the read failure to surface, got {err:?}"
     );
+}
+
+// ── M5 — an authored role may only grant what its author holds ───────
+//
+// The defect: `staff:manage_roles` gates "may author roles", and nothing
+// compared the ROLE'S grants to the AUTHOR'S. A branch manager holding that one
+// key could mint a role carrying `sales:refund` (or `staff:manage_roles`
+// itself) and hand it to an accomplice. `sales:refund` is the registered,
+// sensitive stand-in for the defect's refunds permission: it is in the registry
+// (`platform-core/src/permission_registry.rs`) and refused under a family
+// wildcard, so it must be named exactly.
+
+/// A registered, sensitive permission key the narrow author role below lacks.
+const REFUND_KEY: &str = "sales:refund";
+
+fn role_grant_keys(keys: &[&str]) -> Vec<String> {
+    keys.iter().map(|key| (*key).to_string()).collect()
+}
+
+fn role_create_args(name: &str, keys: &[&str]) -> CreateRoleArgs {
+    CreateRoleArgs {
+        name: name.into(),
+        description: "authored in a test".into(),
+        permissions: role_grant_keys(keys),
+    }
+}
+
+fn role_update_args(id: &str, name: &str, keys: &[&str]) -> UpdateRoleArgs {
+    UpdateRoleArgs {
+        id: id.into(),
+        name: name.into(),
+        description: "authored in a test".into(),
+        permissions: role_grant_keys(keys),
+    }
+}
+
+/// Seed the presets plus a narrow custom authoring role and its user, and
+/// install that user's session.
+///
+/// The caller's grants are EXACTLY `caller_grants`: a preset is too broad for
+/// this (Manager already holds `sales:refund`), and the whole point is a caller
+/// who may author roles but not grant this key.
+fn role_author_bridge(caller_grants: &[&str], extra_sql: &str) -> TestBridge {
+    let conn = crate::testing::temp_conn();
+    Store::new(&conn).seed_default_roles().unwrap();
+    let grants = serde_json::to_string(caller_grants).unwrap();
+    conn.execute(
+        "INSERT INTO roles (id, name, description, permissions, created_at, updated_at)
+         VALUES ('role-author', 'Author', 'Role authoring manager', ?1,
+                 '2026-12-26T00:00:00.000Z', '2026-12-26T00:00:00.000Z')",
+        rusqlite::params![grants],
+    )
+    .unwrap();
+    conn.execute_batch(&format!(
+        "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at) VALUES
+            ('user-author', 'author', 'hash', 'Author', 'role-author', 1, '2026-12-26T00:00:00.000Z', '2026-12-26T00:00:00.000Z');
+         {extra_sql}"
+    ))
+    .unwrap();
+    scoped_state_with_token(
+        conn,
+        "author-token",
+        "user-author",
+        "role-author",
+        "store-a",
+    )
+}
+
+/// The stored grant set of a role, read through the same parser enforcement
+/// uses.
+async fn stored_role_keys(ctx: &crate::ctx::BridgeCtx<'_>, id: &str) -> Vec<String> {
+    let db = ctx.lock_global().await;
+    Store::new(&db)
+        .get_role(id)
+        .unwrap()
+        .expect("role row must exist")
+        .permission_keys()
+}
+
+/// Audit rows matching an action, optionally narrowed to one target id.
+fn audit_rows(conn: &Connection, action: &str, target_id: Option<&str>) -> Vec<AuditEntry> {
+    Store::new(conn)
+        .list_audit_entries(200, 0)
+        .expect("reading the audit log")
+        .into_iter()
+        .filter(|entry| {
+            entry.action == action
+                && target_id.is_none_or(|id| entry.target_id.as_deref() == Some(id))
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn role_create_refuses_a_grant_the_caller_lacks_and_writes_nothing() {
+    let bridge = role_author_bridge(&["staff:read", "staff:manage_roles", "sales:view"], "");
+    let ctx = bridge.ctx();
+    let result = create_role_scoped(
+        "author-token".into(),
+        role_create_args(
+            "Refund approver",
+            &["sales:view", REFUND_KEY, "settings:edit"],
+        ),
+        &ctx,
+    )
+    .await;
+
+    match result {
+        Err(BridgeError::PermissionDenied(msg)) => {
+            assert!(
+                msg.contains(REFUND_KEY),
+                "the refusal must name the key the caller asked for: {msg}"
+            );
+            assert!(
+                !msg.contains("settings:edit"),
+                "the refusal names ONE missing key, not the whole missing set: {msg}"
+            );
+            assert!(
+                !msg.contains("staff:manage_roles"),
+                "the refusal must not enumerate the caller's own grants: {msg}"
+            );
+        }
+        other => panic!("expected the grant-ceiling refusal, got {other:?}"),
+    }
+
+    let db = ctx.lock_global().await;
+    assert!(
+        Store::new(&db)
+            .list_roles()
+            .unwrap()
+            .iter()
+            .all(|role| role.name != "Refund approver"),
+        "a refused authoring must write no role row"
+    );
+    assert!(
+        audit_rows(&db, ROLE_AUDIT_CREATE, None).is_empty(),
+        "a refused authoring must write no audit row"
+    );
+}
+
+#[tokio::test]
+async fn role_create_allows_a_grant_the_caller_holds_and_audits_the_delta() {
+    // The caller holds the very key it asks to grant: allowed, and audited.
+    let bridge = role_author_bridge(
+        &["staff:read", "staff:manage_roles", "sales:view", REFUND_KEY],
+        "",
+    );
+    let ctx = bridge.ctx();
+    let dto = create_role_scoped(
+        "author-token".into(),
+        role_create_args("Refund approver", &["sales:view", REFUND_KEY]),
+        &ctx,
+    )
+    .await
+    .expect("the author holds every requested key");
+
+    let db = ctx.lock_global().await;
+    let rows = audit_rows(&db, ROLE_AUDIT_CREATE, Some(&dto.id));
+    assert_eq!(rows.len(), 1, "exactly one role.create row");
+    let row = &rows[0];
+    assert_eq!(row.user_id, "user-author", "the actor is recorded");
+    assert_eq!(row.target_type.as_deref(), Some("role"));
+    assert_eq!(row.outcome, "success");
+    assert!(
+        row.details.contains(REFUND_KEY),
+        "the delta names the granted key: {}",
+        row.details
+    );
+}
+
+#[tokio::test]
+async fn role_update_refuses_adding_a_grant_the_caller_lacks() {
+    let bridge = role_author_bridge(
+        &["staff:read", "staff:manage_roles", "sales:view"],
+        "INSERT INTO roles (id, name, description, permissions, created_at, updated_at) VALUES
+            ('role-funded', 'Funded', 'Existing role', '[\"sales:view\"]',
+             '2026-12-26T00:00:00.000Z', '2026-12-26T00:00:00.000Z');",
+    );
+    let ctx = bridge.ctx();
+    let result = update_role_scoped(
+        "author-token".into(),
+        role_update_args("role-funded", "Funded", &["sales:view", REFUND_KEY]),
+        &ctx,
+    )
+    .await;
+
+    match result {
+        Err(BridgeError::PermissionDenied(msg)) => assert!(
+            msg.contains(REFUND_KEY),
+            "the refusal must name the key the caller asked to add: {msg}"
+        ),
+        other => panic!("expected the grant-ceiling refusal, got {other:?}"),
+    }
+
+    assert_eq!(
+        stored_role_keys(&ctx, "role-funded").await,
+        role_grant_keys(&["sales:view"]),
+        "the refused update must not reach the role row"
+    );
+    let db = ctx.lock_global().await;
+    assert!(
+        audit_rows(&db, ROLE_AUDIT_UPDATE, Some("role-funded")).is_empty(),
+        "a refused update must write no audit row"
+    );
+}
+
+#[tokio::test]
+async fn role_update_allows_removing_a_grant_the_caller_lacks() {
+    // The comparison is the REQUESTED final set, not the role's current one:
+    // taking away a key the author does not hold shrinks the role and must pass.
+    let bridge = role_author_bridge(
+        &["staff:read", "staff:manage_roles", "sales:view"],
+        "INSERT INTO roles (id, name, description, permissions, created_at, updated_at) VALUES
+            ('role-funded', 'Funded', 'Existing role', '[\"sales:view\",\"sales:refund\"]',
+             '2026-12-26T00:00:00.000Z', '2026-12-26T00:00:00.000Z');",
+    );
+    let ctx = bridge.ctx();
+    update_role_scoped(
+        "author-token".into(),
+        role_update_args("role-funded", "Funded", &["sales:view"]),
+        &ctx,
+    )
+    .await
+    .expect("removing a grant must always be allowed");
+
+    assert_eq!(
+        stored_role_keys(&ctx, "role-funded").await,
+        role_grant_keys(&["sales:view"])
+    );
+    let db = ctx.lock_global().await;
+    let rows = audit_rows(&db, ROLE_AUDIT_UPDATE, Some("role-funded"));
+    assert_eq!(rows.len(), 1, "a successful update is audited once");
+    assert!(
+        rows[0].details.contains(REFUND_KEY),
+        "the delta names the removed key: {}",
+        rows[0].details
+    );
+}
+
+#[tokio::test]
+async fn role_update_allows_adding_a_grant_the_caller_holds() {
+    let bridge = role_author_bridge(
+        &["staff:read", "staff:manage_roles", "sales:view", REFUND_KEY],
+        "INSERT INTO roles (id, name, description, permissions, created_at, updated_at) VALUES
+            ('role-funded', 'Funded', 'Existing role', '[\"sales:view\"]',
+             '2026-12-26T00:00:00.000Z', '2026-12-26T00:00:00.000Z');",
+    );
+    let ctx = bridge.ctx();
+    update_role_scoped(
+        "author-token".into(),
+        role_update_args("role-funded", "Funded", &["sales:view", REFUND_KEY]),
+        &ctx,
+    )
+    .await
+    .expect("the author holds the key it adds");
+
+    assert_eq!(
+        stored_role_keys(&ctx, "role-funded").await,
+        role_grant_keys(&["sales:view", REFUND_KEY])
+    );
+    let db = ctx.lock_global().await;
+    assert_eq!(
+        audit_rows(&db, ROLE_AUDIT_UPDATE, Some("role-funded")).len(),
+        1,
+        "adding a held key is audited"
+    );
+}
+
+#[tokio::test]
+async fn role_create_owner_is_exempt_from_the_grant_ceiling() {
+    let conn = crate::testing::temp_conn();
+    seed_global_users(&conn);
+    let bridge =
+        scoped_state_with_token(conn, "owner-token", "user-owner", "role-owner", "store-a");
+    let ctx = bridge.ctx();
+
+    let dto = create_role_scoped(
+        "owner-token".into(),
+        role_create_args("Refund approver", &[REFUND_KEY]),
+        &ctx,
+    )
+    .await
+    .expect("the builtin Owner authors any registered key");
+
+    assert_eq!(
+        stored_role_keys(&ctx, &dto.id).await,
+        role_grant_keys(&[REFUND_KEY])
+    );
+    let db = ctx.lock_global().await;
+    assert_eq!(
+        audit_rows(&db, ROLE_AUDIT_CREATE, Some(&dto.id)).len(),
+        1,
+        "the Owner's write is audited like any other"
+    );
+}
+
+// ── Slice 16: remaining staff doors (refusal / CRUD / error arms) ────
+//
+// The doors below had adapters or happy paths only: permission keys and
+// the profile read were never called, the async bootstrap wrapper was
+// never driven (only its pure body), and the role/trash doors had no
+// refusal arms at this layer. Each test pins the gate AND that a refusal
+// writes nothing where a write was attempted.
+
+/// Owner + lite-cashier sessions over the seeded global identity DB.
+fn staff_door_bridge() -> TestBridge {
+    let conn = crate::testing::temp_conn();
+    seed_global_users(&conn);
+    let bridge =
+        scoped_state_with_token(conn, "owner-token", "user-owner", "role-owner", "store-a");
+    insert_session(&bridge, "cashier-token", "user-cashier", "role-lite");
+    bridge
+}
+
+#[tokio::test]
+async fn staff_door_permission_keys_owner_lists_registry_others_refused() {
+    let bridge = staff_door_bridge();
+    let ctx = bridge.ctx();
+
+    let keys = desktop_shaped::list_permission_keys_scoped("owner-token".into(), &ctx)
+        .await
+        .expect("owner holds staff:read");
+    let read = keys
+        .iter()
+        .find(|k| k.key == "staff:read")
+        .expect("registry carries staff:read");
+    assert_eq!(read.family, "staff");
+    assert!(!read.sensitive);
+    assert!(!read.description.is_empty());
+    let refund = keys
+        .iter()
+        .find(|k| k.key == REFUND_KEY)
+        .expect("registry carries the refund key");
+    assert!(refund.sensitive, "refund must cross the wire as sensitive");
+    assert!(
+        keys.iter().any(|k| k.key == "staff:manage_roles"),
+        "the authoring vocabulary includes its own gate key"
+    );
+
+    // Knowing the vocabulary is gated on staff:read, not open to any session.
+    let denied = desktop_shaped::list_permission_keys_scoped("cashier-token".into(), &ctx).await;
+    assert!(
+        matches!(denied, Err(BridgeError::PermissionDenied(_))),
+        "lite role must be refused, got {denied:?}"
+    );
+    let unknown = desktop_shaped::list_permission_keys_scoped("missing-token".into(), &ctx).await;
+    assert!(
+        matches!(unknown, Err(BridgeError::InvalidSession)),
+        "unknown session must be refused first, got {unknown:?}"
+    );
+}
+
+#[tokio::test]
+async fn staff_door_profile_read_stamps_user_and_refuses_unknown_and_lite() {
+    let bridge = staff_door_bridge();
+    let ctx = bridge.ctx();
+
+    let view =
+        desktop_shaped::get_staff_profile_scoped("owner-token".into(), "user-cashier".into(), &ctx)
+            .await
+            .expect("owner holds staff:read");
+    assert_eq!(view.user_id, "user-cashier", "dto carries the target id");
+    assert_eq!(view.username, "cashier");
+    assert_eq!(view.display_name, "Cashier");
+    assert_eq!(view.national_id_masked, "****");
+
+    let missing =
+        desktop_shaped::get_staff_profile_scoped("owner-token".into(), "user-ghost".into(), &ctx)
+            .await;
+    assert!(
+        matches!(&missing, Err(BridgeError::Invalid(msg)) if msg.contains("no such user")),
+        "unknown target is Invalid, got {missing:?}"
+    );
+
+    let denied =
+        desktop_shaped::get_staff_profile_scoped("cashier-token".into(), "user-owner".into(), &ctx)
+            .await;
+    assert!(
+        matches!(denied, Err(BridgeError::PermissionDenied(_))),
+        "lite role must not read profiles, got {denied:?}"
+    );
+    let unknown = desktop_shaped::get_staff_profile_scoped(
+        "missing-token".into(),
+        "user-cashier".into(),
+        &ctx,
+    )
+    .await;
+    assert!(matches!(unknown, Err(BridgeError::InvalidSession)));
+}
+
+#[tokio::test]
+async fn staff_door_bootstrap_wrapper_mints_ticket_and_refuses_second_run() {
+    let bridge = TestBridge::new().with_conn(crate::testing::temp_conn());
+    let ctx = bridge.ctx();
+    let args = BootstrapOwnerArgs {
+        username: "FirstOwner".into(),
+        pin: "1234".into(),
+        display_name: "First Owner".into(),
+    };
+    let result = desktop_shaped::bootstrap_owner(
+        BootstrapOwnerArgs {
+            username: args.username.clone(),
+            pin: args.pin.clone(),
+            display_name: args.display_name.clone(),
+        },
+        &ctx,
+    )
+    .await
+    .expect("fresh install bootstraps");
+    assert_eq!(result.session.role_id, "role-owner");
+    assert!(
+        !result.picker_ticket.is_empty(),
+        "the wrapper attaches the picker ticket the pure body leaves blank"
+    );
+
+    let second = desktop_shaped::bootstrap_owner(args, &ctx).await;
+    assert!(
+        matches!(&second, Err(BridgeError::Invalid(msg)) if msg.contains("already exist")),
+        "second bootstrap must refuse, got {second:?}"
+    );
+}
+
+#[test]
+fn staff_door_assignment_spec_accepts_org_default_and_location_pair() {
+    let org = assignment_spec(&AssignmentArgs {
+        scope_mode: "global".into(),
+        branches_all: true,
+        workspaces_all: true,
+        scope_type: Some(String::default()),
+        scope_id: Some("   ".into()),
+        ..Default::default()
+    })
+    .expect("empty scope_type is the org-wide default");
+    assert_eq!(org.scope_mode, ScopeMode::Global);
+    assert_eq!(org.scope_type, ScopeType::Organization);
+    assert_eq!(org.scope_id, None, "a blank scope_id is absent, not an id");
+
+    let location = assignment_spec(&AssignmentArgs {
+        scope_mode: "scoped".into(),
+        branch_ids: vec!["branch-1".into()],
+        workspace_keys: vec!["pos".into()],
+        scope_type: Some("location".into()),
+        scope_id: Some("  loc-1  ".into()),
+        ..Default::default()
+    })
+    .expect("location with an id parses");
+    assert_eq!(location.scope_mode, ScopeMode::Scoped);
+    assert_eq!(location.scope_type, ScopeType::Location);
+    assert_eq!(location.scope_id.as_deref(), Some("loc-1"), "id is trimmed");
+    assert_eq!(location.branches, vec!["branch-1"]);
+    assert_eq!(location.workspaces, vec!["pos"]);
+}
+
+#[test]
+fn staff_door_assignment_spec_refuses_mismatched_scope_pairs() {
+    let cases: Vec<(AssignmentArgs, &str)> = vec![
+        (
+            AssignmentArgs {
+                scope_mode: "global".into(),
+                scope_type: Some("organization".into()),
+                scope_id: Some("loc-1".into()),
+                ..Default::default()
+            },
+            "must not carry a scope_id",
+        ),
+        (
+            AssignmentArgs {
+                scope_mode: "scoped".into(),
+                scope_type: Some("legal_entity".into()),
+                scope_id: None,
+                ..Default::default()
+            },
+            "requires a scope_id",
+        ),
+        (
+            AssignmentArgs {
+                scope_mode: "scoped".into(),
+                scope_type: Some("branch".into()),
+                scope_id: Some("b-1".into()),
+                ..Default::default()
+            },
+            "invalid scope_type",
+        ),
+        (
+            AssignmentArgs {
+                scope_mode: "branch".into(),
+                ..Default::default()
+            },
+            "invalid scope_mode",
+        ),
+    ];
+    for (args, needle) in cases {
+        let err = assignment_spec(&args).expect_err("mismatched pair must refuse");
+        assert!(
+            matches!(&err, BridgeError::Invalid(msg) if msg.contains(needle)),
+            "expected {needle:?}, got {err:?}"
+        );
+    }
+    assert!(matches!(
+        parse_scope_mode("everywhere"),
+        Err(BridgeError::Invalid(_))
+    ));
+    assert_eq!(parse_scope_mode("scoped").unwrap(), ScopeMode::Scoped);
+}
+
+#[test]
+fn staff_door_assignment_and_member_dto_render_scoped_and_unknown_role() {
+    let assignment = Assignment {
+        user_id: "user-cashier".into(),
+        role_id: "role-lite".into(),
+        scope_mode: ScopeMode::Scoped,
+        branches_all: false,
+        branches: vec!["branch-1".into()],
+        workspaces_all: true,
+        workspaces: vec![],
+        scope_type: None,
+        scope_id: None,
+    };
+    let dto = assignment_dto(Some(&assignment));
+    assert_eq!(dto.scope_mode, "scoped");
+    assert_eq!(dto.branch_ids, vec!["branch-1"]);
+    assert!(dto.workspaces_all);
+    assert_eq!(
+        dto.scope_type, "organization",
+        "a legacy row without the resource axis renders org-wide"
+    );
+
+    let conn = crate::testing::temp_conn();
+    seed_global_users(&conn);
+    let mut user = Store::new(&conn)
+        .get_user("user-cashier")
+        .unwrap()
+        .expect("seeded cashier");
+    user.created_at = String::default();
+    // No matching role row and no profile: blanks, never invented values.
+    let member = to_staff_dto(&user, &[], None, Some(&assignment));
+    assert_eq!(member.role_name, "");
+    assert_eq!(member.created_at, None, "empty stamp renders as absent");
+    assert_eq!(member.national_id_masked, "****");
+    assert!(!member.is_profile_complete);
+    assert_eq!(member.avatar, None);
+    assert_eq!(member.deleted_at, None);
+}
+
+#[test]
+fn staff_door_profile_args_into_profile_defaults_text_slots() {
+    let profile = ProfileArgs {
+        phone: Some("+14155550123".into()),
+        email: Some("fixture@example.com".into()),
+        ..Default::default()
+    }
+    .into_profile();
+    assert_eq!(profile.phone.as_deref(), Some("+14155550123"));
+    assert_eq!(profile.email.as_deref(), Some("fixture@example.com"));
+    assert_eq!(profile.job_title, "");
+    assert_eq!(profile.notes, "");
+    assert_eq!(profile.national_id, None);
+}
+
+#[tokio::test]
+async fn staff_door_role_create_refuses_blank_name_lite_and_bad_grants() {
+    let bridge = staff_door_bridge();
+    let ctx = bridge.ctx();
+
+    let blank = create_role_scoped("owner-token".into(), role_create_args("", &[]), &ctx).await;
+    assert!(
+        matches!(blank, Err(BridgeError::Invalid(_))),
+        "empty name is Invalid before any write, got {blank:?}"
+    );
+
+    let denied = create_role_scoped(
+        "cashier-token".into(),
+        role_create_args("Sneaky", &["sales:view"]),
+        &ctx,
+    )
+    .await;
+    assert!(
+        matches!(denied, Err(BridgeError::PermissionDenied(_))),
+        "lite role lacks staff:manage_roles, got {denied:?}"
+    );
+
+    let unknown = create_role_scoped(
+        "missing-token".into(),
+        role_create_args("Sneaky", &[]),
+        &ctx,
+    )
+    .await;
+    assert!(matches!(unknown, Err(BridgeError::InvalidSession)));
+
+    // Unregistered grant: the ceiling passes for the Owner, core refuses.
+    let bad_grant = create_role_scoped(
+        "owner-token".into(),
+        role_create_args("Bogus grants", &["sales:teleport"]),
+        &ctx,
+    )
+    .await;
+    assert!(
+        matches!(bad_grant, Err(BridgeError::Core { .. })),
+        "unregistered key must refuse core-side, got {bad_grant:?}"
+    );
+
+    // Malformed grants JSON parses as an empty request at this layer and
+    // must still refuse at the core validator, never mint a role.
+    let malformed = crate::staff::create_role_scoped(
+        &ctx,
+        "owner-token",
+        &role_create_args("Malformed", &[]),
+        "not json",
+    )
+    .await;
+    assert!(
+        matches!(malformed, Err(BridgeError::Core { .. })),
+        "malformed grants must refuse, got {malformed:?}"
+    );
+
+    let roles = list_roles_scoped("owner-token".into(), &ctx).await.unwrap();
+    assert!(
+        roles
+            .iter()
+            .all(|r| !matches!(r.name.as_str(), "Sneaky" | "Bogus grants" | "Malformed")),
+        "refused creates write no role row"
+    );
+}
+
+#[tokio::test]
+async fn staff_door_role_update_and_delete_refuse_preset_unknown_and_referenced() {
+    let bridge = staff_door_bridge();
+    let ctx = bridge.ctx();
+
+    let preset_update = update_role_scoped(
+        "owner-token".into(),
+        role_update_args("role-owner", "Renamed owner", &["*"]),
+        &ctx,
+    )
+    .await;
+    assert!(
+        matches!(preset_update, Err(BridgeError::Core { .. })),
+        "preset ids are refused core-side, got {preset_update:?}"
+    );
+
+    let unknown_update = update_role_scoped(
+        "owner-token".into(),
+        role_update_args("role-ghost", "Ghost", &["sales:view"]),
+        &ctx,
+    )
+    .await;
+    assert!(
+        matches!(unknown_update, Err(BridgeError::Core { .. })),
+        "unknown role is a core NotFound, got {unknown_update:?}"
+    );
+
+    let lite_update = update_role_scoped(
+        "cashier-token".into(),
+        role_update_args("role-lite", "Lite", &["sales:view"]),
+        &ctx,
+    )
+    .await;
+    assert!(matches!(lite_update, Err(BridgeError::PermissionDenied(_))));
+
+    // Delete arms, driven through the desktop-shaped adapter.
+    let preset_delete =
+        desktop_shaped::delete_role_scoped("owner-token".into(), "role-owner".into(), &ctx).await;
+    assert!(
+        matches!(preset_delete, Err(BridgeError::Core { .. })),
+        "preset delete must refuse, got {preset_delete:?}"
+    );
+    let referenced =
+        desktop_shaped::delete_role_scoped("owner-token".into(), "role-lite".into(), &ctx).await;
+    assert!(
+        matches!(referenced, Err(BridgeError::Core { .. })),
+        "a held role must refuse deletion, got {referenced:?}"
+    );
+    let unknown_delete =
+        desktop_shaped::delete_role_scoped("owner-token".into(), "role-ghost".into(), &ctx).await;
+    assert!(matches!(unknown_delete, Err(BridgeError::Core { .. })));
+    let lite_delete =
+        desktop_shaped::delete_role_scoped("cashier-token".into(), "role-lite".into(), &ctx).await;
+    assert!(matches!(lite_delete, Err(BridgeError::PermissionDenied(_))));
+    let no_session =
+        desktop_shaped::delete_role_scoped("missing-token".into(), "role-lite".into(), &ctx).await;
+    assert!(matches!(no_session, Err(BridgeError::InvalidSession)));
+
+    // Nothing moved: both roles are still live.
+    let roles = list_roles_scoped("owner-token".into(), &ctx).await.unwrap();
+    assert!(roles.iter().any(|r| r.id == "role-owner"));
+    assert!(roles.iter().any(|r| r.id == "role-lite"));
+}
+
+#[tokio::test]
+async fn staff_door_trash_reads_and_restores_refuse_lite_unknown_and_live_rows() {
+    let bridge = staff_door_bridge();
+    let ctx = bridge.ctx();
+
+    // Staff trash is staff:delete-gated, not staff:read.
+    assert!(matches!(
+        list_staff_trash_scoped(&ctx, "cashier-token").await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+    assert!(matches!(
+        list_staff_trash_scoped(&ctx, "missing-token").await,
+        Err(BridgeError::InvalidSession)
+    ));
+    assert!(matches!(
+        restore_staff_scoped(&ctx, "user-cashier", "cashier-token").await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+    // Restoring a member who is not in the trash (or does not exist) is a
+    // core refusal, never a silent success.
+    assert!(matches!(
+        restore_staff_scoped(&ctx, "user-cashier", "owner-token").await,
+        Err(BridgeError::Core { .. })
+    ));
+    assert!(matches!(
+        restore_staff_scoped(&ctx, "user-ghost", "owner-token").await,
+        Err(BridgeError::Core { .. })
+    ));
+    assert!(matches!(
+        delete_staff_scoped(&ctx, "user-ghost", "owner-token").await,
+        Err(BridgeError::Core { .. })
+    ));
+    assert!(matches!(
+        delete_staff_scoped(&ctx, "user-cashier", "missing-token").await,
+        Err(BridgeError::InvalidSession)
+    ));
+
+    // Role trash is staff:manage_roles-gated.
+    assert!(matches!(
+        list_role_trash_scoped(&ctx, "cashier-token").await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+    assert!(matches!(
+        list_role_trash_scoped(&ctx, "missing-token").await,
+        Err(BridgeError::InvalidSession)
+    ));
+    assert!(matches!(
+        restore_role_scoped(&ctx, "role-lite", "cashier-token").await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+    assert!(matches!(
+        restore_role_scoped(&ctx, "role-lite", "owner-token").await,
+        Err(BridgeError::Core { .. })
+    ));
+    assert!(matches!(
+        restore_role_scoped(&ctx, "role-ghost", "owner-token").await,
+        Err(BridgeError::Core { .. })
+    ));
+
+    // The live roster is untouched by every refusal above.
+    let roster = list_staff_scoped("owner-token".into(), &ctx).await.unwrap();
+    assert_eq!(roster.len(), 2);
+}
+
+#[tokio::test]
+async fn staff_door_create_staff_validation_refuses_each_blank_field() {
+    let bridge = staff_door_bridge();
+    let ctx = bridge.ctx();
+    let base =
+        |username: &str, pin: &str, display_name: &str, role_id: &str| CreateStaffScopedArgs {
+            username: username.into(),
+            pin: pin.into(),
+            display_name: display_name.into(),
+            role_id: role_id.into(),
+            profile: complete_profile_args(),
+            assignment: None,
+        };
+    for args in [
+        base("   ", "1234", "New Hire", "role-lite"),
+        base("newhire", "1234", "   ", "role-lite"),
+        base("newhire", "123", "New Hire", "role-lite"),
+        base("newhire", "1234", "New Hire", "  "),
+    ] {
+        let result = create_staff_scoped("owner-token".into(), args, &ctx).await;
+        assert!(
+            matches!(result, Err(BridgeError::Invalid(_))),
+            "blank/short field must be Invalid, got {result:?}"
+        );
+    }
+
+    // An unparsable assignment scope refuses before the quota/write path.
+    let mut bad_scope = base("newhire", "1234", "New Hire", "role-lite");
+    bad_scope.assignment = Some(AssignmentArgs {
+        scope_mode: "branch".into(),
+        ..Default::default()
+    });
+    let result = create_staff_scoped("owner-token".into(), bad_scope, &ctx).await;
+    assert!(
+        matches!(&result, Err(BridgeError::Invalid(msg)) if msg.contains("scope_mode")),
+        "bad scope_mode must be Invalid, got {result:?}"
+    );
+
+    let roster = list_staff_scoped("owner-token".into(), &ctx).await.unwrap();
+    assert!(
+        roster.iter().all(|m| m.username != "newhire"),
+        "refused creates write no member"
+    );
+}
+
+#[tokio::test]
+async fn staff_door_update_staff_refuses_unknown_target_and_bad_scope() {
+    let bridge = staff_door_bridge();
+    let ctx = bridge.ctx();
+    let args = |id: &str, assignment: Option<AssignmentArgs>| UpdateStaffScopedArgs {
+        id: id.into(),
+        username: "cashier".into(),
+        display_name: "Cashier".into(),
+        role_id: "role-lite".into(),
+        is_active: true,
+        pin: None,
+        profile: None,
+        assignment,
+    };
+
+    let unknown = update_staff_scoped("owner-token".into(), args("user-ghost", None), &ctx).await;
+    assert!(
+        matches!(unknown, Err(BridgeError::Core { .. })),
+        "unknown target must refuse core-side, got {unknown:?}"
+    );
+
+    let bad_scope = update_staff_scoped(
+        "owner-token".into(),
+        args(
+            "user-cashier",
+            Some(AssignmentArgs {
+                scope_mode: "scoped".into(),
+                scope_type: Some("organization".into()),
+                scope_id: Some("loc-1".into()),
+                ..Default::default()
+            }),
+        ),
+        &ctx,
+    )
+    .await;
+    assert!(
+        matches!(&bad_scope, Err(BridgeError::Invalid(msg)) if msg.contains("scope_id")),
+        "org scope with an id must be Invalid, got {bad_scope:?}"
+    );
+
+    let no_session =
+        update_staff_scoped("missing-token".into(), args("user-cashier", None), &ctx).await;
+    assert!(matches!(no_session, Err(BridgeError::InvalidSession)));
+}
+
+#[tokio::test]
+async fn staff_door_list_reads_refuse_unknown_session() {
+    let bridge = staff_door_bridge();
+    let ctx = bridge.ctx();
+    assert!(matches!(
+        list_staff_scoped("missing-token".into(), &ctx).await,
+        Err(BridgeError::InvalidSession)
+    ));
+    assert!(matches!(
+        list_roles_scoped("missing-token".into(), &ctx).await,
+        Err(BridgeError::InvalidSession)
+    ));
+}
+
+#[test]
+fn staff_door_authoring_ceiling_refuses_unresolvable_caller() {
+    // A caller with no user row holds nothing: any non-empty grant request
+    // refuses (fail closed), an empty one is not a grant at all.
+    let conn = crate::testing::temp_conn();
+    seed_global_users(&conn);
+    let store = Store::new(&conn);
+    let err = enforce_role_authoring_grants(&store, "user-ghost", &["sales:view".to_string()])
+        .expect_err("unresolvable caller holds no grants");
+    assert!(
+        matches!(&err, BridgeError::PermissionDenied(msg) if msg.contains(ROLE_GRANT_REFUSAL)),
+        "expected the grant-ceiling refusal, got {err:?}"
+    );
+    enforce_role_authoring_grants(&store, "user-ghost", &[])
+        .expect("requesting no grants needs no grants");
 }

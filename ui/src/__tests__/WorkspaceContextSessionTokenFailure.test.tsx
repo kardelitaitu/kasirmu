@@ -135,9 +135,9 @@ async function selectWorkspace(result: HookResult) {
 
 beforeEach(() => {
   mocks.resolveBootStore.mockResolvedValue({
-    is_bound: false,
-    store_id: 'store-1',
-    instance_id: null,
+    isBound: false,
+    storeId: 'store-1',
+    instanceId: null,
   });
   mocks.listWorkspaces.mockResolvedValue([INSTANCE]);
   mocks.listWorkspaceScreens.mockResolvedValue([

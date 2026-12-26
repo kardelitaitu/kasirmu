@@ -59,7 +59,7 @@ fn smtp_config_valid_passes() {
 #[test]
 fn smtp_config_empty_host_fails() {
     let cfg = SmtpConfig {
-        host: String::new(),
+        host: String::default(),
         ..SmtpConfig::default()
     };
     let err = cfg.validate().unwrap_err();
@@ -667,7 +667,7 @@ fn render_text_multibyte_name_truncates_safely() {
     let email = ReportEmailBuilder::build(&bundle, "Store", "today").text_body;
     // COR-36: must not panic — the truncated name ends with `…`.
     assert!(
-        email.contains("…"),
+        email.contains('…'),
         "multi-byte name should be truncated with …"
     );
     // The full name should NOT appear (it's longer than 22 chars).

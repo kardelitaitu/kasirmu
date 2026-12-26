@@ -82,7 +82,13 @@ mockLocalPaymentRails.set(
  *  overriding per rail — including an explicit disable ("not offered at
  *  this site" is a fact). Mirrors the core
  *  `Store::local_payment_methods_for_location`. */
-type MockRailRead = MockRailRow & { scope: 'location' | 'legal_entity' };
+type MockRailRead = {
+  railCode: string;
+  label: string;
+  isEnabled: boolean;
+  scope: 'location' | 'legal_entity';
+  parameters: string;
+};
 
 function getMockLocalPaymentMethods(_unwrapArgs: UnwrapArgs, _args: unknown): MockRailRead[] {
   const location = MOCK_STORE;
@@ -90,15 +96,27 @@ function getMockLocalPaymentMethods(_unwrapArgs: UnwrapArgs, _args: unknown): Mo
     mockLocalPaymentRails.get(mockRailScopeKey('legal_entity', 'default:default-legal-entity')) ?? [];
   const locationRows =
     mockLocalPaymentRails.get(mockRailScopeKey('location', location.id)) ?? [];
-  const byRail = new Map<string, { rail_code: string; label: string; is_enabled: boolean; scope: 'location' | 'legal_entity'; parameters: string }>();
+  const byRail = new Map<string, MockRailRead>();
   for (const row of entityRows) {
-    byRail.set(row.rail_code, { ...row, scope: 'legal_entity' });
+    byRail.set(row.rail_code, {
+      railCode: row.rail_code,
+      label: row.label,
+      isEnabled: row.is_enabled,
+      scope: 'legal_entity',
+      parameters: row.parameters,
+    });
   }
   for (const row of locationRows) {
-    byRail.set(row.rail_code, { ...row, scope: 'location' });
+    byRail.set(row.rail_code, {
+      railCode: row.rail_code,
+      label: row.label,
+      isEnabled: row.is_enabled,
+      scope: 'location',
+      parameters: row.parameters,
+    });
   }
   return [...byRail.values()].sort(
-    (a, b) => a.label.localeCompare(b.label) || a.rail_code.localeCompare(b.rail_code),
+    (a, b) => a.label.localeCompare(b.label) || a.railCode.localeCompare(b.railCode),
   );
 }
 
@@ -108,7 +126,14 @@ function getMockLocalPaymentMethods(_unwrapArgs: UnwrapArgs, _args: unknown): Mo
 function setMockLocalPaymentMethods(unwrapArgs: UnwrapArgs, args: unknown): MockRailRead[] {
   const { rails } = unwrapArgs<{
     locationId?: string;
-    rails?: Array<{ rail_code: string; label: string; is_enabled: boolean; parameters?: string }>;
+    rails?: Array<{
+      rail_code?: string;
+      railCode?: string;
+      label: string;
+      is_enabled?: boolean;
+      isEnabled?: boolean;
+      parameters?: string;
+    }>;
   }>(args);
   const location = MOCK_STORE;
   const key = mockRailScopeKey('location', location.id);
@@ -116,9 +141,9 @@ function setMockLocalPaymentMethods(unwrapArgs: UnwrapArgs, args: unknown): Mock
     mockLocalPaymentRails.set(
       key,
       rails.map((rail) => ({
-        rail_code: rail.rail_code,
+        rail_code: rail.rail_code ?? rail.railCode ?? '',
         label: rail.label,
-        is_enabled: rail.is_enabled,
+        is_enabled: rail.is_enabled ?? rail.isEnabled ?? false,
         parameters: rail.parameters ?? '{}',
       })),
     );
@@ -145,8 +170,8 @@ interface MockEdcTerminalRow {
   connectionType: 'wired' | 'wireless';
   transport: 'serial' | 'usb' | 'bluetooth' | 'tcp';
   address: string;
-  vendor?: string | null;
-  model?: string | null;
+  vendor: string | null;
+  model: string | null;
   isActive: boolean;
   createdAt: string;
   updatedAt: string;
@@ -208,7 +233,7 @@ export function createPaymentHandlers(deps: PaymentDeps): Record<string, MockHan
         address: string;
         vendor?: string | null;
         model?: string | null;
-        isActive?: boolean;
+        isActive?: boolean | null;
       };
     }>(args);
     const now = new Date().toISOString();
@@ -307,8 +332,8 @@ export function createPaymentHandlers(deps: PaymentDeps): Record<string, MockHan
   'edc_settle': () => ({
     success: true,
     batchNumber: '000001',
-    batchCount: 5,
-    totalAmountMinor: 150000,
+    transactionCount: 5,
+    totalAmount: 150000,
     currency: 'IDR',
     message: 'settlement successful',
   }),

@@ -85,6 +85,7 @@ fn to_dto(r: kasirmu_core::tax_rate::TaxRate) -> TaxRateDto {
 // ── Tax Rate CRUD ─────────────────────────────────────────────────────
 
 #[command]
+#[specta::specta]
 /// List tax rates for the store resolved from a session token. ADR #7.
 ///
 /// TAX-01: session-scoped read with `SETTINGS_READ` on the backend.
@@ -132,6 +133,7 @@ fn run_list_tax_rates(conn: &rusqlite::Connection) -> Result<Vec<TaxRateDto>, Ap
 /// TAX-01: resolves the store from the session and enforces
 /// `SETTINGS_EDIT` on the backend.
 #[command]
+#[specta::specta]
 pub async fn create_tax_rate_scoped(
     session_token: String,
     args: CreateTaxRateArgs,
@@ -221,6 +223,7 @@ fn scoped_scope(
 /// TAX-01: resolves the store from the session and enforces
 /// `SETTINGS_EDIT` on the backend.
 #[command]
+#[specta::specta]
 pub async fn update_tax_rate_scoped(
     session_token: String,
     args: UpdateTaxRateArgs,
@@ -305,6 +308,7 @@ fn run_update_tax_rate(
 /// configuration UI — the operator must create the replacement rate BEFORE
 /// the delete can succeed, not just see the refusal.
 #[command]
+#[specta::specta]
 pub async fn delete_tax_rate_scoped(
     session_token: String,
     id: String,
@@ -320,7 +324,7 @@ pub async fn delete_tax_rate_scoped(
     let store = Store::new(&db);
 
     store.delete_tax_rate(&id)?;
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     Ok(())
 }
 
@@ -337,6 +341,7 @@ pub async fn delete_tax_rate_scoped(
 /// rate will detach (product/category assignments) and what blocks it
 /// (historical sale lines).
 #[command]
+#[specta::specta]
 pub async fn get_tax_rate_dependency_counts_scoped(
     session_token: String,
     id: String,
@@ -351,7 +356,7 @@ pub async fn get_tax_rate_dependency_counts_scoped(
         .map_err(|e| AppError::Internal(format!("store db lock: {e}")))?;
     let store = Store::new(&db);
     let counts = store.tax_rate_dependency_counts(&id)?;
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     Ok(TaxRateDependencyCountsDto {
         products: counts.products,
         categories: counts.categories,
@@ -364,6 +369,7 @@ pub async fn get_tax_rate_dependency_counts_scoped(
 /// List category-to-tax-rate assignments for the store resolved from a
 /// session token. ADR #7. TAX-01: session-scoped with `SETTINGS_READ`.
 #[command]
+#[specta::specta]
 pub async fn list_category_tax_rates_scoped(
     session_token: String,
     state: State<'_, AppState>,
@@ -376,7 +382,7 @@ pub async fn list_category_tax_rates_scoped(
         .lock()
         .map_err(|e| AppError::Internal(format!("store db lock: {e}")))?;
     let rows = run_list_category_tax_rates(&db);
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     rows
 }
 
@@ -403,6 +409,7 @@ fn run_list_category_tax_rates(
 /// Set (replace) the tax rates assigned to a category in the store resolved
 /// from a session token. ADR #7. TAX-01: session-scoped with `SETTINGS_EDIT`.
 #[command]
+#[specta::specta]
 pub async fn set_category_tax_rates_scoped(
     session_token: String,
     args: SetCategoryTaxRatesArgs,
@@ -418,7 +425,7 @@ pub async fn set_category_tax_rates_scoped(
     let store = Store::new(&db);
 
     store.set_category_tax_rates(&args.category_id, &args.tax_rate_ids)?;
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     Ok(())
 }
 
@@ -437,6 +444,7 @@ pub async fn set_category_tax_rates_scoped(
 /// fn chunks ids below SQLite's bind limit and refuses out-of-alphabet
 /// values loudly (the CHECK makes them hand-edited data).
 #[command]
+#[specta::specta]
 pub async fn list_tax_rate_rounding_modes_scoped(
     session_token: String,
     rate_ids: Vec<String>,
@@ -451,7 +459,7 @@ pub async fn list_tax_rate_rounding_modes_scoped(
         .map_err(|e| AppError::Internal(format!("store db lock: {e}")))?;
     let refs: Vec<&str> = rate_ids.iter().map(String::as_str).collect();
     let out = Store::new(&db).list_tax_rate_rounding_modes(&refs)?;
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     Ok(out)
 }
 

@@ -101,13 +101,13 @@ All items completed 2026-07-10.
 > site still hold in substance, but one is now **false as a present-tense statement**, and the
 > files have moved. **(a) The tablet does NOT emit `store_id: None`.** Every live emission of
 > `SaleCompleted` today sets `Some(session.store_id.clone())` — the tablet at
-> `apps/mobile-tauri/src/commands/pos.rs:894` and
-> `apps/mobile-tauri/src/commands/pos/checkout.rs:706`, the desktop through the bridge at
-> `crates/kasirmu-bridge/src/pos/checkout.rs:537`. `store_id: None` appears only in test
+> `apps/mobile-tauri/src/commands/pos.rs:988` and
+> `apps/mobile-tauri/src/commands/pos/checkout.rs:756`, the desktop through the bridge at
+> `crates/kasirmu-bridge/src/pos/checkout.rs:745`. `store_id: None` appears only in test
 > constructions (plus the two live-test pins under `apps/desktop-tauri/src/commands/`), so the
 > "tablet uses None" line recorded a 2026-07-10 state that was later normalised to the scoped
 > value. The design intent is unaffected — `None` still means unscoped and the KDS filter is
-> still permissive about it (`ui/src/features/kds/ExpoScreen.tsx:188`,
+> still permissive about it (`ui/src/features/kds/ExpoScreen.tsx:189`,
 > `kdsOrderView.ts:102`: `!order.store_id || order.store_id === activeStoreId`) — but a
 > reader checking "does the tablet send a store?" would get the wrong answer from this list.
 > **(b) The forwarder moved as a whole.** `apps/desktop-client/src/lan_server.rs` is now
@@ -116,8 +116,8 @@ All items completed 2026-07-10.
 > (`crates/kasirmu-lan/src/lib.rs`), so §3–§4's port and statelessness claims hold.
 > **(c) The core-crate path in the checklist is the pre-rebrand spelling** — `crates/oz-core`
 > is `crates/kasirmu-core`, where `CourseFired` (with `store_id`) is still defined
-> (`crates/kasirmu-core/src/events.rs:35`) and `SaleCompleted` (with `store_id`) is re-exported
-> from `foundation/src/events.rs:18`.
+> (`crates/kasirmu-core/src/events.rs:25`) and `SaleCompleted` (with `store_id`) is re-exported
+> from `foundation/src/events.rs:14`.
 
 - [x] Add `store_id: Option<String>` to `SaleCompleted` and `CourseFired` event structs (in `crates/oz-core/src/events.rs`).
 - [x] Update desktop `complete_sale_scoped` to include `store_id: Some(session.store_id.clone())`; deprecated commands get `store_id: None`.

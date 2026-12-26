@@ -650,11 +650,192 @@ fn the_cache_does_not_skip_the_ownership_check_on_a_hit() {
             matches!(err, NamespaceError::Foreign { ref table, .. } if table == "sales"),
             "prepare_cached must refuse a foreign namespace on a warm slot: got {err:?}"
         );
-        drop(_warm);
+        drop(_warm); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
         tx.rollback().unwrap();
     }
 
     // Only the warm-up row exists; the foreign attempts wrote nothing.
     assert_eq!(count_rows(&conn, "sales"), 1);
+    assert_eq!(count_rows(&conn, "sale_lines"), 0);
+}
+
+// ── read/write coherence refusals ─────────────────────────────────────
+
+/// MSL-1 on the read door itself: a stored status the enum cannot parse
+/// (`refunded`, permitted by the schema CHECK but not a `SaleStatus`) is a
+/// Validation refusal, never a sale silently read back as editable Pending.
+/// The update door already pins this; `get_sale` was the unpinned twin.
+#[test]
+fn get_sale_refuses_unreadable_stored_status() {
+    let conn = fresh();
+    seed_sale_with_raw_status(&conn, "refunded");
+
+    let repo = SalesRepository::new(&conn);
+    let err = repo
+        .get_sale("corrupt-status")
+        .expect_err("an unreadable stored status must be refused, not defaulted");
+
+    assert!(
+        matches!(err, SalesError::Validation { field, .. } if field == "status"),
+        "expected a Validation error on `status`, got {err:?}"
+    );
+}
+
+/// A line keyed to a different sale must be refused before anything is
+/// written. Persisting it would strand the line under a foreign (or
+/// nonexistent) header: `load_lines` reads by the header id, so the line
+/// would vanish from its own sale while still occupying `sale_lines`.
+/// Committing the caller's transaction after the refusal must therefore
+/// leave both tables empty — validation precedes the first INSERT.
+#[test]
+fn create_sale_tx_refuses_line_keyed_to_another_sale() {
+    let mut conn = fresh();
+    let mut sale = sample_sale();
+    sale.lines[0].sale_id = "some-other-sale".to_string();
+
+    let tx = conn.transaction().unwrap();
+    let err = SalesRepository::new(&tx)
+        .create_sale_tx(&tx, &sale)
+        .expect_err("a line keyed to another sale must be refused");
+    tx.commit().unwrap();
+
+    assert!(
+        matches!(err, SalesError::Validation { field, .. } if field == "sale_id"),
+        "expected a Validation error on `sale_id`, got {err:?}"
+    );
+    assert_eq!(count_rows(&conn, "sales"), 0);
+    assert_eq!(count_rows(&conn, "sale_lines"), 0);
+}
+
+/// Money in a currency other than the sale's must be refused, wherever it
+/// sits. The header stores only minor units beside `sale.currency`, and
+/// `load_lines` re-denominates every line amount into the header currency,
+/// so a foreign-currency amount would be read back silently converted at
+/// par — a EUR total returning as the same number of USD.
+#[test]
+fn create_sale_tx_refuses_money_in_another_currency() {
+    let eur: Currency = "EUR".parse().unwrap();
+    type SaleMutation = Box<dyn Fn(&mut Sale)>;
+    let mutations: Vec<(&str, SaleMutation)> = vec![
+        (
+            "total",
+            Box::new(move |s: &mut Sale| s.total.currency = eur),
+        ),
+        (
+            "subtotal",
+            Box::new(move |s: &mut Sale| s.subtotal.currency = eur),
+        ),
+        (
+            "tax_total",
+            Box::new(move |s: &mut Sale| s.tax_total.currency = eur),
+        ),
+        (
+            "line unit_price",
+            Box::new(move |s: &mut Sale| s.lines[0].unit_price.currency = eur),
+        ),
+        (
+            "line line_total",
+            Box::new(move |s: &mut Sale| s.lines[0].line_total.currency = eur),
+        ),
+        (
+            "line tax_amount",
+            Box::new(move |s: &mut Sale| s.lines[0].tax_amount.currency = eur),
+        ),
+    ];
+
+    for (seat, mutate) in mutations {
+        let mut conn = fresh();
+        let mut sale = sample_sale();
+        mutate(&mut sale);
+
+        let tx = conn.transaction().unwrap();
+        let err = SalesRepository::new(&tx)
+            .create_sale_tx(&tx, &sale)
+            .expect_err("foreign-currency money must be refused");
+        tx.commit().unwrap();
+
+        assert!(
+            matches!(err, SalesError::Validation { field, .. } if field == "currency"),
+            "{seat}: expected a Validation error on `currency`, got {err:?}"
+        );
+        assert_eq!(count_rows(&conn, "sales"), 0, "{seat}: header written");
+        assert_eq!(count_rows(&conn, "sale_lines"), 0, "{seat}: lines written");
+    }
+}
+
+/// `line_count` is persisted verbatim and read back as the sale's own
+/// count, so a count that disagrees with the lines actually inserted is a
+/// stored lie every later reader trusts. Refuse it before writing.
+#[test]
+fn create_sale_tx_refuses_line_count_that_disagrees_with_lines() {
+    let mut conn = fresh();
+    let mut sale = sample_sale();
+    sale.line_count = 7;
+
+    let tx = conn.transaction().unwrap();
+    let err = SalesRepository::new(&tx)
+        .create_sale_tx(&tx, &sale)
+        .expect_err("a line_count disagreeing with the lines must be refused");
+    tx.commit().unwrap();
+
+    assert!(
+        matches!(err, SalesError::Validation { field, .. } if field == "line_count"),
+        "expected a Validation error on `line_count`, got {err:?}"
+    );
+    assert_eq!(count_rows(&conn, "sales"), 0);
+    assert_eq!(count_rows(&conn, "sale_lines"), 0);
+}
+
+/// Re-creating an existing sale id is a database refusal and leaves the
+/// original header and lines exactly as they were — no partial overwrite,
+/// no duplicated lines.
+#[test]
+fn create_sale_tx_duplicate_sale_id_refuses_and_keeps_original() {
+    let mut conn = fresh();
+    let sale = sample_sale();
+
+    let tx = conn.transaction().unwrap();
+    SalesRepository::new(&tx)
+        .create_sale_tx(&tx, &sale)
+        .unwrap();
+    tx.commit().unwrap();
+
+    let tx = conn.transaction().unwrap();
+    let err = SalesRepository::new(&tx)
+        .create_sale_tx(&tx, &sale)
+        .expect_err("a duplicate sale id must be refused");
+    tx.rollback().unwrap();
+
+    assert!(
+        matches!(
+            err,
+            SalesError::Namespace(kasirmu_core::db::namespaced::NamespaceError::Db(_))
+        ),
+        "expected a namespace Db refusal, got {err:?}"
+    );
+    assert_eq!(count_rows(&conn, "sales"), 1);
+    assert_eq!(count_rows(&conn, "sale_lines"), 2);
+}
+
+/// A line insert that fails mid-sale (duplicate line id) surfaces as an
+/// error and, once the caller rolls the transaction back, leaves no
+/// orphan header behind: header and lines land together or not at all.
+#[test]
+fn create_sale_tx_duplicate_line_id_leaves_no_orphan_header() {
+    let mut conn = fresh();
+    let mut sale = sample_sale();
+    sale.lines[1].id = sale.lines[0].id.clone();
+
+    let tx = conn.transaction().unwrap();
+    let err = SalesRepository::new(&tx)
+        .create_sale_tx(&tx, &sale)
+        .expect_err("a duplicate line id must be refused");
+    tx.rollback().unwrap();
+
+    assert!(
+        matches!(err, SalesError::Db(_)),
+        "expected a Db refusal, got {err:?}"
+    );
+    assert_eq!(count_rows(&conn, "sales"), 0);
     assert_eq!(count_rows(&conn, "sale_lines"), 0);
 }

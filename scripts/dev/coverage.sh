@@ -31,7 +31,12 @@
 # llvm-cov-target contaminates silently under concurrency), clean profraw
 # first, dev profile pinned (never --release), no `llvm-cov report`
 # regeneration as evidence, and run twice requiring identical denominators
-# when the number matters. This script produces a report; it enforces
+# when the number matters. Phantom denominators: profraw-only clean
+# leaves stale objects after splits/renames; a denominator implausible
+# against file size means phantom -- full `cargo llvm-cov clean` in a
+# quiet window, re-measure twice, never lower a floor on a phantom
+# number. See stale_object_phantom in scripts/coverage-floors.json.
+# This script produces a report; it enforces
 # nothing -- scripts/verify/verify-coverage-floors.py is the gate.
 #
 # Why llvm-cov and not tarpaulin:

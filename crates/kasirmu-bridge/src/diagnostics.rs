@@ -22,8 +22,10 @@ use serde::{Deserialize, Serialize};
 use crate::ctx::BridgeCtx;
 use crate::error::BridgeError;
 
+pub use kasirmu_security::mask::sanitize_log_text;
+
 /// Wire payload for diagnostic export result.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct DiagnosticExportResult {
     /// Absolute destination path of the generated `.zip` archive.
@@ -74,68 +76,6 @@ struct SyncFailureItem {
 struct AuditDiagnosticReport {
     pub total_events: u64,
     pub last_event_at: Option<String>,
-}
-
-/// Redact sensitive secrets from log lines before packaging.
-pub fn sanitize_log_text(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    for line in input.lines() {
-        let mut clean = line.to_string();
-
-        // Bearer tokens: "Bearer <token>"
-        if let Some(idx) = clean.to_lowercase().find("bearer ") {
-            let start = idx + 7;
-            let end = clean[start..]
-                .find(|c: char| c.is_whitespace() || c == '"' || c == '\'')
-                .map_or(clean.len(), |offset| start + offset);
-            clean.replace_range(start..end, "[REDACTED]");
-        }
-
-        // JSON string values for sensitive keys: "pin", "password",
-        // "session_token" / "sessionToken".
-        for key in &[
-            "\"pin\"",
-            "\"password\"",
-            "\"session_token\"",
-            "\"sessiontoken\"",
-        ] {
-            redact_json_string_value(&mut clean, key);
-        }
-
-        out.push_str(&clean);
-        out.push('\n');
-    }
-    out
-}
-
-/// Redact the JSON string value of `key` (already quoted, e.g. `"pin"`)
-/// in `clean`, in place. No-op when the key or a quoted value is absent.
-fn redact_json_string_value(clean: &mut String, key: &str) {
-    if let Some(idx) = clean.to_lowercase().find(key)
-        && let Some(colon) = clean[idx..].find(':')
-    {
-        let after_colon = idx + colon + 1;
-        let trimmed = clean[after_colon..].trim_start();
-        let start = after_colon + (clean[after_colon..].len() - trimmed.len());
-        if trimmed.starts_with('"')
-            && let Some(end_quote) = clean[start + 1..].find('"')
-        {
-            clean.replace_range((start + 1)..(start + 1 + end_quote), "[REDACTED]");
-        }
-    }
-}
-
-/// Reject paths with parent directory traversal `..`.
-fn validate_output_path(path: &str) -> Result<(), BridgeError> {
-    let p = Path::new(path);
-    for component in p.components() {
-        if matches!(component, std::path::Component::ParentDir) {
-            return Err(BridgeError::Invalid(format!(
-                "path traversal rejected: '..' not allowed in '{path}'"
-            )));
-        }
-    }
-    Ok(())
 }
 
 /// Serialize `value` as pretty JSON and append it as a zip entry,
@@ -305,7 +245,12 @@ pub async fn export_diagnostics(
     rust_version: &str,
     target: &str,
 ) -> Result<DiagnosticExportResult, BridgeError> {
-    validate_output_path(output_path)?;
+    // BR-S1: a diagnostics zip is a caller-named output like the export
+    // package — new file only, never a database file or symlink target.
+    crate::data::helpers::validate_new_output_path(
+        output_path,
+        &crate::data::helpers::protected_db_paths(db_path),
+    )?;
 
     let session = ctx.resolve_session(session_token)?;
     ctx.require_session_permission(&session, permissions::SETTINGS_READ)
@@ -320,11 +265,15 @@ pub async fn export_diagnostics(
         })?;
     }
 
-    let file = File::create(out_file).map_err(|e| {
-        BridgeError::Internal(format!(
-            "failed to create diagnostic zip file at '{output_path}': {e}"
-        ))
-    })?;
+    let file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(out_file)
+        .map_err(|e| {
+            BridgeError::Internal(format!(
+                "failed to create diagnostic zip file at '{output_path}': {e}"
+            ))
+        })?;
 
     let mut zip = zip::ZipWriter::new(file);
     let options = zip::write::FileOptions::<()>::default()
@@ -410,7 +359,7 @@ pub async fn export_diagnostics(
 }
 
 /// Wire payload for crash telemetry report.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct CrashReport {
     /// UTC timestamp of the crash incident.

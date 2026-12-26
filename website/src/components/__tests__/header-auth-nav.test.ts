@@ -10,9 +10,11 @@ import { invalidateSessionCache } from '../../lib/session';
  * "Account" → /account.
  *
  * The logic lives in src/lib/header-nav.ts and resolves signed-in state
- * cookie-first through src/lib/session.ts (`hasSession`). Reading
- * sessionStorage directly broke for a cookie-only session in a new tab, so
- * these tests pin the shared-helper wiring and the cookie-only case.
+ * through src/lib/session.ts (`hasSession`), which probes BFF identity
+ * ({signedIn, email}) from /__oz/session — page JS never holds a token, and
+ * legacy oz_session/oz_email storage keys are scrubbed, never read. These
+ * tests pin the shared-helper wiring, the cookie-only case, and that legacy
+ * storage alone cannot sign the header in.
  *
  * `initHeaderNav` is the wiring Header.astro loads; `updateAuthNav` is the DOM
  * swap these behavior tests drive directly.
@@ -24,6 +26,18 @@ const NAV_SRC = readFileSync(join(COMPONENTS_DIR, '..', 'lib', 'header-nav.ts'),
 
 /** Let the async hasSession()/updateAuthNav() microtasks settle. */
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+/**
+ * Stub the BFF identity probe. Signed-in state is identity only
+ * ({signedIn, email}); there is no token for page JS to seed or read.
+ */
+function stubIdentity(signedIn: boolean): void {
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+    ok: true,
+    status: 200,
+    json: async () => ({ signedIn, email: signedIn ? 'user@example.com' : null }),
+  }));
+}
 
 function buildHeaderDOM(): HTMLElement {
   const header = document.createElement('header');
@@ -95,7 +109,7 @@ describe('Header source structure', () => {
     expect(NAV_SRC).not.toContain("addEventListener('astro:page-load'");
   });
 
-  it('resolves session state through the shared cookie-first helper', () => {
+  it('resolves session state through the shared BFF identity helper', () => {
     expect(NAV_SRC).toContain("from './session'");
     expect(NAV_SRC).toContain('hasSession');
   });
@@ -115,8 +129,8 @@ describe('Header auth nav behavior', () => {
   beforeEach(() => {
     document.body.innerHTML = '';
     sessionStorage.clear();
-    // Default no-Worker state: the relative /__oz/session fetch rejects, so
-    // hasSession falls back to sessionStorage. Cookie-only tests override.
+    // Default no-Worker state: the /__oz/session identity probe rejects, so
+    // hasSession degrades to signed-out. Signed-in tests stub identity.
     vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('no worker')));
     header = buildHeaderDOM();
     document.body.appendChild(header);
@@ -146,50 +160,53 @@ describe('Header auth nav behavior', () => {
     expect(mobileLink.getAttribute('href')).toBe('/id/login');
   });
 
-  it('shows "Account" when a sessionStorage session exists', async () => {
+  it('ignores and scrubs a legacy sessionStorage session', async () => {
+    // Pre-BFF builds wrote oz_session/oz_email; they are scrubbed, never
+    // read, so storage alone must not flip the header to "Account".
     sessionStorage.setItem('oz_session', 'some-session-id');
+    sessionStorage.setItem('oz_email', 'user@example.com');
     await updateAuthNav();
-    expect(desktopLink.textContent).toBe('Account');
-    expect(desktopLink.getAttribute('href')).toBe('/en/account');
+    expect(desktopLink.textContent).toBe('Sign in');
+    expect(desktopLink.getAttribute('href')).toBe('/en/login');
+    expect(sessionStorage.getItem('oz_session')).toBeNull();
+    expect(sessionStorage.getItem('oz_email')).toBeNull();
   });
 
   it('shows "Account" for a cookie-only session with empty sessionStorage', async () => {
     // The regression: a user signed in via the httpOnly cookie opening the
     // site in a new tab has an empty per-tab sessionStorage but a valid
-    // cookie. The header must read the cookie-first helper, not storage.
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
-      ok: true,
-      status: 200,
-      json: async () => ({ token: 'cookie.token' }),
-    }));
+    // cookie. The identity probe reports signedIn; no token reaches page JS.
+    stubIdentity(true);
     expect(sessionStorage.getItem('oz_session')).toBeNull();
     await updateAuthNav();
     expect(desktopLink.textContent).toBe('Account');
     expect(desktopLink.getAttribute('href')).toBe('/en/account');
     expect(mobileLink.textContent).toBe('Akun');
     expect(mobileLink.getAttribute('href')).toBe('/id/account');
+    expect(sessionStorage.getItem('oz_session')).toBeNull();
   });
 
   it('switches from account to login when the session is cleared', async () => {
-    sessionStorage.setItem('oz_session', 'existing-session');
+    stubIdentity(true);
     await updateAuthNav();
     expect(desktopLink.textContent).toBe('Account');
 
-    sessionStorage.removeItem('oz_session');
+    stubIdentity(false);
     await updateAuthNav();
     expect(desktopLink.textContent).toBe('Sign in');
     expect(desktopLink.getAttribute('href')).toBe('/en/login');
   });
 
-  it('treats an empty session string as unauthenticated', async () => {
+  it('treats an empty legacy session string as unauthenticated', async () => {
     sessionStorage.setItem('oz_session', '');
     await updateAuthNav();
     expect(desktopLink.textContent).toBe('Sign in');
+    expect(sessionStorage.getItem('oz_session')).toBeNull();
   });
 
   it('falls back to "Account" when data-account-text is missing', async () => {
     desktopLink.removeAttribute('data-account-text');
-    sessionStorage.setItem('oz_session', 'session');
+    stubIdentity(true);
     await updateAuthNav();
     expect(desktopLink.textContent).toBe('Account');
   });
@@ -202,20 +219,20 @@ describe('Header auth nav behavior', () => {
 
   it('falls back to "en" locale when data-locale is missing', async () => {
     desktopLink.removeAttribute('data-locale');
-    sessionStorage.setItem('oz_session', 'session');
+    stubIdentity(true);
     await updateAuthNav();
     expect(desktopLink.getAttribute('href')).toBe('/en/account');
   });
 
   it('updates all auth-nav links at once', async () => {
-    sessionStorage.setItem('oz_session', 'session');
+    stubIdentity(true);
     await updateAuthNav();
     expect(desktopLink.textContent).toBe('Account');
     expect(mobileLink.textContent).toBe('Akun');
   });
 
   it('initHeaderNav resolves the nav on load', async () => {
-    sessionStorage.setItem('oz_session', 'session');
+    stubIdentity(true);
     initHeaderNav();
     await flush();
     expect(desktopLink.textContent).toBe('Account');
@@ -297,7 +314,7 @@ describe('Header auth nav — pre-paint swap', () => {
   });
 
   it('paints the cached label synchronously, with no await', async () => {
-    sessionStorage.setItem('oz_session', 'session');
+    stubIdentity(true);
     await updateAuthNav();
     expect(desktopLink.textContent).toBe('Account');
 
@@ -311,7 +328,7 @@ describe('Header auth nav — pre-paint swap', () => {
   });
 
   it('paints the cached label for both locales in one pass', async () => {
-    sessionStorage.setItem('oz_session', 'session');
+    stubIdentity(true);
     await updateAuthNav();
     const fresh = swappedInHeader();
     const mobile = document.querySelectorAll('[data-auth-nav]')[1] as HTMLAnchorElement;
@@ -323,7 +340,7 @@ describe('Header auth nav — pre-paint swap', () => {
   });
 
   it('applies the cached label on astro:after-swap before the next paint', async () => {
-    sessionStorage.setItem('oz_session', 'session');
+    stubIdentity(true);
     await updateAuthNav(); // cache is now "signed in"
 
     const fresh = swappedInHeader();
@@ -336,7 +353,7 @@ describe('Header auth nav — pre-paint swap', () => {
   });
 
   it('does not rewrite the links again when the revalidate agrees', async () => {
-    sessionStorage.setItem('oz_session', 'session');
+    stubIdentity(true);
     await updateAuthNav();
     const fresh = swappedInHeader();
     initHeaderNav();
@@ -352,15 +369,17 @@ describe('Header auth nav — pre-paint swap', () => {
   });
 
   it('still corrects the label when the session changed since the cache', async () => {
-    sessionStorage.setItem('oz_session', 'session');
+    stubIdentity(true);
     await updateAuthNav(); // cache: signed in
 
     const fresh = swappedInHeader();
+    stubIdentity(false); // signed out since the cache resolved
     initHeaderNav();
-    sessionStorage.removeItem('oz_session'); // signed out since
     document.dispatchEvent(new Event('astro:after-swap'));
+    // Painted optimistically from the cache, synchronously...
+    expect(fresh.textContent).toBe('Account');
 
-    // The cached paint is optimistic; the async revalidate must still win.
+    // ...but the async revalidate must still win.
     await flush();
     await flush();
     expect(fresh.textContent).toBe('Sign in');

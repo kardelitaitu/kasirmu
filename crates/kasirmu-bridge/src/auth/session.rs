@@ -39,14 +39,14 @@ use super::{
 pub const IMPERSONATION_SESSION_TTL_SECONDS: i64 = 1800;
 
 /// Arguments for the staff_check_username command.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, specta::Type)]
 pub struct CheckUsernameArgs {
     /// Staff username to look up.
     pub username: String,
 }
 
 /// Result of a username existence check.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 pub struct CheckUsernameResult {
     /// Always true. The pre-check never reveals whether the account
     /// exists or is active (STAFF-06); the real state is written to the
@@ -55,7 +55,7 @@ pub struct CheckUsernameResult {
 }
 
 /// Summary of an Organization (legal entity) available on this device.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct OrganizationSummary {
     /// Legal entity id (the legal_entities.id a session can be scoped to).
@@ -65,14 +65,14 @@ pub struct OrganizationSummary {
 }
 
 /// Result of the has_users check.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 pub struct HasUsersResult {
     /// Whether at least one user account exists in the database.
     pub has_users: bool,
 }
 
 /// Result of session_keepalive — the refreshed expiry timestamp.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 pub struct SessionKeepaliveResult {
     /// Refreshed unix expiry (seconds). None when sessions have no
     /// TTL (development mode) — the frontend can stop pinging then.
@@ -172,8 +172,9 @@ pub async fn check_username(
     // credentials, and because the mask only needs to be unpredictable to a remote
     // client, not cryptographically strong.
     //
-    // Twin of the tablet's copy (`apps/mobile-tauri/src/commands/auth.rs`), which was
-    // fixed first; the two are ADR-49 duplicates and must stay in step. Unlike the
+    // Formerly twinned with the tablet copy (ADR-49); mobile auth deletion
+    // slices 0-5 removed that body, so this is the single implementation.
+    // Unlike the
     // `now_ts` helper below, this one does NOT propagate an error — see the note
     // there for why the two sites legitimately differ.
     let nanos = std::time::SystemTime::now()
@@ -299,6 +300,7 @@ pub async fn destroy_session(ctx: &BridgeCtx<'_>, session_token: &str) -> Result
         record_security_event(
             &store,
             &SecurityEvent::logout(&session.user_id, username, Some(&session.terminal_id)),
+            ctx.debug_upgrade,
         );
     }
 
@@ -397,11 +399,16 @@ pub async fn switch_organization(
     let current = ctx.resolve_session(session_token)?;
     let user_id = current.user_id.clone();
 
-    // 2. Enumerated-list-only: the org must be one this device knows.
-    let org_name = {
+    // 2-5. Verify org, assignment, PIN and tenant integrity under a
+    // SINGLE DB lock (O-M31, the tablet body's shape): the four checks
+    // must observe one consistent DB state, with no lock-drop window
+    // between the assignment gate and the PIN re-authentication.
+    let (org_name, role_id) = {
         let db = ctx.lock_global().await;
         let store = Store::new(&db);
-        store
+
+        // 2. Enumerated-list-only: the org must be one this device knows.
+        let org_name = store
             .get_legal_entity("default", org_id)?
             .map(|le| le.name)
             .ok_or_else(|| {
@@ -411,13 +418,9 @@ pub async fn switch_organization(
                     "organization switch denied — org not in device-local enumerated set"
                 );
                 BridgeError::Invalid("Unknown organization".into())
-            })?
-    };
+            })?;
 
-    // 3. Assignment gate (fail-closed — mirrors the impersonation guard).
-    {
-        let db = ctx.lock_global().await;
-        let store = Store::new(&db);
+        // 3. Assignment gate (fail-closed — mirrors the impersonation guard).
         let covered = store.assignment_covers_resource(&user_id, ScopeType::LegalEntity, org_id)?;
         if !covered.unwrap_or(false) {
             tracing::warn!(
@@ -429,12 +432,8 @@ pub async fn switch_organization(
                 "User does not have access to this organization".into(),
             ));
         }
-    }
 
-    // 4. FULL re-authentication — no credential carryover.
-    let role_id = {
-        let db = ctx.lock_global().await;
-        let store = Store::new(&db);
+        // 4. FULL re-authentication — no credential carryover.
         let user = store
             .get_user(&user_id)?
             .ok_or_else(|| BridgeError::Invalid("user not found".into()))?;
@@ -448,16 +447,14 @@ pub async fn switch_organization(
             );
             return Err(BridgeError::Invalid("invalid PIN".into()));
         }
-        user.role_id.clone()
-    };
 
-    // 5. Defense-in-depth: re-run tenant integrity on the active DB.
-    {
-        let db = ctx.lock_global().await;
-        Store::new(&db)
+        // 5. Defense-in-depth: re-run tenant integrity on the active DB.
+        store
             .check_tenant_integrity()
             .map_err(|e| BridgeError::Internal(format!("tenant integrity check: {e}")))?;
-    }
+
+        (org_name, user.role_id)
+    };
 
     // 6. INVALIDATE the old token FIRST, then mint the new session.
     invalidate_session(ctx, session_token);
@@ -508,6 +505,7 @@ pub async fn switch_organization(
                 Some(current.terminal_id.clone()),
                 org_id.to_string(),
             ),
+            ctx.debug_upgrade,
         );
     }
 
@@ -638,7 +636,7 @@ pub async fn impersonate_user_scoped(
             target.username.clone(),
             Some(operator.terminal_id.clone()),
         );
-        record_security_event(&store, &event);
+        record_security_event(&store, &event, ctx.debug_upgrade);
     }
 
     // 6. Insert the target-scoped session through the shared mint primitive

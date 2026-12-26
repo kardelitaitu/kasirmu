@@ -1432,7 +1432,7 @@ const [shiftsUnknown, setShiftsUnknown] = useState(false);
                           <Localized id="shift-report-gross-margin-pct">
                             <span>Gross Margin</span>
                           </Localized>
-                          <span className="shift-mgmt-cell-mono">{shiftReport.grossMarginPercent.toFixed(1)}%</span>
+                          <span className="shift-mgmt-cell-mono">{(shiftReport.grossMarginPercent ?? 0).toFixed(1)}%</span>
                         </div>
                       </div>
                     </div>

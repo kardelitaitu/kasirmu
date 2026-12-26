@@ -67,7 +67,7 @@ export default function RevokedScreen() {
         // outright, on the one screen a locked-out merchant has left.
         types: ['sales', 'products', 'customers', 'settings'],
         password: '',
-        outputPath,
+        output_path: outputPath,
       });
 
       addToast({

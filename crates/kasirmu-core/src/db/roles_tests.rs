@@ -366,8 +366,9 @@ fn restore_role_returns_it_to_the_live_list() {
 fn restore_role_refuses_a_role_whose_window_has_closed() {
     // Same structural guarantee as the staff half (see
     // `staff_tests::restore_refuses_a_member_whose_window_has_closed`): the
-    // purge rides the trash read, so a restore that arrives after the deadline
-    // but before any list must still be refused. Aged directly, NOT purged —
+    // purge runs on a daemon tick and on trash reads, so a restore that
+    // arrives after the deadline but before the next sweep must still be
+    // refused. Aged directly, NOT purged —
     // the row is on disk and would otherwise be restorable.
     let conn = fresh();
     store(&conn).seed_default_roles().unwrap();

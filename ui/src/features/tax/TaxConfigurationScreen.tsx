@@ -489,8 +489,8 @@ export default function TaxConfigurationScreen({ embedded = false }: TaxConfigur
     setSavingCat(true);
     try {
       await setCategoryTaxRatesScoped(sessionToken, {
-        categoryId: editingCatId,
-        taxRateIds: selectedCatRateIds,
+        category_id: editingCatId,
+        tax_rate_ids: selectedCatRateIds,
       });
       // F2-8: category↔rate assignment changes which rates a cart
       // resolves to — same staleness class as a rate write.

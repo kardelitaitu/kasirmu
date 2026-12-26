@@ -24,7 +24,7 @@ use crate::ctx::BridgeCtx;
 use crate::error::BridgeError;
 
 /// All brand settings in one shot.
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize, specta::Type)]
 pub struct BrandSettingsDto {
     /// Primary brand colour as a hex string (e.g. `"#147EFB"`).
     pub primary_colour: String,
@@ -56,7 +56,7 @@ pub fn validate_logo_path(
 ) -> Result<String, BridgeError> {
     // Empty path is allowed — clears the logo.
     if path.is_empty() {
-        return Ok(String::new());
+        return Ok(String::default());
     }
 
     // Resolve the app data directory.

@@ -28,7 +28,7 @@ use crate::error::BridgeError;
 pub const ENCRYPTION_KEY_NAME: &str = "oz-pos/encryption-key";
 
 /// Response for the key rotation status query.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 pub struct KeyRotationStatus {
     /// Whether a key has been created/rotated at least once.
     pub has_key: bool,
@@ -261,7 +261,10 @@ pub fn install_at_rest_key() -> InstallKeyOutcome {
 
     let (current, previous) = match resolved {
         Ok(pair) => pair,
-        Err(reason) => return InstallKeyOutcome::Unavailable(reason),
+        Err(reason) => {
+            kasirmu_crypto::require_confidential_at_rest_writes();
+            return InstallKeyOutcome::Unavailable(reason);
+        }
     };
 
     // Install the parked key FIRST, so both slots are populated before any decrypt
@@ -295,6 +298,9 @@ pub fn install_at_rest_key() -> InstallKeyOutcome {
             }
         }
         InstallKeyResolution::RefusedNonDurableKeyring => {
+            // Fail loud, not silent: new credential writes refuse the
+            // public-constant derivation until a durable keyring works.
+            kasirmu_crypto::require_confidential_at_rest_writes();
             InstallKeyOutcome::RefusedNonDurableKeyring
         }
     }

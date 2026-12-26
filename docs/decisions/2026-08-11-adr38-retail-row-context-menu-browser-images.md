@@ -75,10 +75,20 @@ State of the codebase:
 - Add `tauri-plugin-opener` to the workspace `Cargo.toml` and register
   `.plugin(tauri_plugin_opener::init())` in both
   `apps/desktop-tauri/src/lib.rs` and `apps/mobile-tauri/src/lib.rs`; add the
-  `opener:allow-open-url` permission (or `opener:default`) to
+  `opener:allow-open-url` permission to
   `apps/desktop-tauri/capabilities/default.json`,
   `apps/mobile-tauri/capabilities/default.json`, and
   `apps/mobile-tauri/capabilities/mobile.json`.
+  **Amended 2026-12-26 (`ba265d853`):** the permission is granted WITH a URL
+  allow list, not as the bare string this decision originally shipped. A bare
+  `opener:allow-open-url` grants the command with an empty allow list, which
+  `tauri-plugin-opener` evaluates as DENY — so the original grant was dead for
+  every renderer-initiated call and `browser.ts` silently fell back to
+  `window.open`, which the tablet WebView discards. Each of the three files now
+  names exactly four destinations (the dashboard origin, the GitHub releases
+  page, the Google Images search path, Google's OAuth consent path), and
+  `scripts/checks/check-opener-scope.mjs` fails the build if a call site's host
+  is not covered or if an allow entry has no call site.
 - New Tauri command `open_product_images_scoped(sessionToken, name, brand)` in
   **both clients** (`commands/*`, registered in each `lib.rs`) — it resolves
   the session (auth precedent, ADR #7), percent-encodes the query, and calls
@@ -141,8 +151,9 @@ State of the codebase:
 
 **Implemented (2026-08-12).** D1–D4 shipped: `RetailProductContextMenu`
 (right-click + Menu/Shift+F10, keyboard navigation, focus return),
-`tauri-plugin-opener` registered in both clients with `opener:allow-open-url`
-in all three capability files, and `open_product_images_scoped`
+`tauri-plugin-opener` registered in both clients with a URL-scoped
+`opener:allow-open-url` in all three capability files (scoped 2026-12-26 by
+`ba265d853`; see the amendment under D3), and `open_product_images_scoped`
 (percent-encoded name+brand query, https-only URL) with the
 `ui/src/api/browser.ts` wrapper and a dev-mock `window.open` fallback.
 Key commits: `2913d49c`, `be37eac1`. Stored product images remain the

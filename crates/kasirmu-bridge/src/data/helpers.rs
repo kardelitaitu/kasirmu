@@ -12,7 +12,8 @@
 //! Main items: [`exportable_settings_rows`], [`gate_import_product_batch`],
 //! [`gate_import_user_batch`], and `export_date_window` (module-private).
 
-use std::path::Path;
+use std::io::Write;
+use std::path::{Path, PathBuf};
 
 use chrono::NaiveDate;
 
@@ -47,6 +48,108 @@ pub(super) fn validate_contained_path(path: &str) -> Result<(), BridgeError> {
         }
     }
     Ok(())
+}
+
+/// BR-S1 output-path policy for caller-named files (export package,
+/// diagnostics zip): the target must be NEW. An existing file, a symlink
+/// (even dangling), or a protected path is refused, so a caller-named
+/// output can never truncate the live database, its sidecars, a backup
+/// generation, or any other file already on disk. Protected paths are
+/// refused by name even when they do not exist yet — a `-wal` that SQLite
+/// has not created is still the database's, not the export's.
+pub(crate) fn validate_new_output_path(
+    path: &str,
+    protected: &[PathBuf],
+) -> Result<(), BridgeError> {
+    validate_contained_path(path)?;
+    let target = Path::new(path);
+    if std::fs::symlink_metadata(target).is_ok() {
+        return Err(BridgeError::Invalid(format!(
+            "output path '{path}' already exists; choose a new file name"
+        )));
+    }
+    let resolved = resolve_lexical(target);
+    for guard in protected {
+        if resolved == resolve_lexical(guard) {
+            return Err(BridgeError::Invalid(format!(
+                "output path '{path}' is a protected database file; choose another location"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// The overwrite-tolerant arm for the tablet backup cache target, whose
+/// fixed cache name may legitimately hold a leftover from a failed copy:
+/// `..` and symlinks are still refused, an existing regular file may be
+/// replaced by the backup snapshot.
+pub(crate) fn validate_overwrite_output_path(path: &str) -> Result<(), BridgeError> {
+    validate_contained_path(path)?;
+    if let Ok(meta) = std::fs::symlink_metadata(path)
+        && meta.file_type().is_symlink()
+    {
+        return Err(BridgeError::Invalid(format!(
+            "output path '{path}' is a symlink; choose a real file location"
+        )));
+    }
+    Ok(())
+}
+
+/// Absolute form for comparison: canonical parent (resolving symlinked
+/// directories) plus the final name, falling back to the lexical absolute
+/// path when the parent does not exist yet.
+fn resolve_lexical(path: &Path) -> PathBuf {
+    let absolute = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .map(|cwd| cwd.join(path))
+            .unwrap_or_else(|_| path.to_path_buf())
+    };
+    match (absolute.parent(), absolute.file_name()) {
+        (Some(parent), Some(name)) => match std::fs::canonicalize(parent) {
+            Ok(canon) => canon.join(name),
+            Err(_) => absolute,
+        },
+        _ => absolute,
+    }
+}
+
+/// Every file that belongs to a live database at `db_path`: the database,
+/// its journal sidecars, and the backup generations beside it
+/// (`<db>.backup.db`, `<db>.backup.1.db`, ... — the naming
+/// `data/restore.rs` mirrors from kasirmu-core).
+pub(crate) fn protected_db_paths(db_path: &Path) -> Vec<PathBuf> {
+    let mut paths = vec![db_path.to_path_buf()];
+    for suffix in ["-wal", "-shm", "-journal"] {
+        let mut sidecar = db_path.as_os_str().to_os_string();
+        sidecar.push(suffix);
+        paths.push(PathBuf::from(sidecar));
+    }
+    for generation in 0..kasirmu_core::db::BACKUP_GENERATIONS {
+        let mut path = db_path.to_path_buf();
+        path.set_extension("backup.db");
+        if generation > 0 {
+            // generation n is `<db>.backup.n.db`: number before extension
+            path = db_path.to_path_buf();
+            path.set_extension(format!("backup.{generation}.db"));
+        }
+        paths.push(path);
+    }
+    paths
+}
+
+/// Write `bytes` to a NEW file only (`create_new`): the race-free half of
+/// [`validate_new_output_path`], so a file appearing between validation
+/// and write is refused rather than truncated.
+pub(crate) fn write_new_file(path: &str, bytes: &[u8]) -> Result<(), BridgeError> {
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .map_err(|e| BridgeError::Invalid(format!("creating output file '{path}': {e}")))?;
+    file.write_all(bytes)
+        .map_err(|e| BridgeError::Internal(format!("writing output file '{path}': {e}")))
 }
 
 pub(super) fn human_size(bytes: u64) -> String {

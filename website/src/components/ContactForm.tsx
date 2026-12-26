@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { t, type Labels } from '../i18n/labels';
 import { contactEndpoint } from '../lib/runtime-config';
 import { useContactRoute } from '../lib/use-runtime-config';
+import { timedFetch } from '../lib/timed-fetch';
 
 /**
  * Support contact form. Posts { name, email, message } as JSON to the
@@ -46,6 +47,8 @@ export const SUPPORT_LABELS = [
   'support.namePlaceholder',
   'support.notifyMessage',
   'support.notifyPlatform',
+  'support.pilotMessage',
+  'support.pilotPlatform',
   'support.sendAnother',
   'support.sending',
   'support.submit',
@@ -77,6 +80,7 @@ export default function ContactForm({ labels }: Props) {
   // the field a keyboard user is sitting in strands focus on <body>.
   const [touched, setTouched] = useState(false);
   const [platform, setPlatform] = useState<string | null>(null);
+  const [pilot, setPilot] = useState(false);
   const submitRef = useRef<HTMLButtonElement | null>(null);
   const nameRef = useRef<HTMLInputElement | null>(null);
   const successRef = useRef<HTMLParagraphElement | null>(null);
@@ -88,17 +92,33 @@ export default function ContactForm({ labels }: Props) {
   // segmented without the visitor retyping what they clicked. Runs on mount
   // only — the URL is not known at static-render time.
   useEffect(() => {
-    const raw = new URLSearchParams(window.location.search).get('platform')?.toLowerCase();
+    const params = new URLSearchParams(window.location.search);
+    const raw = params.get('platform')?.toLowerCase();
     const name = raw ? NOTIFY_PLATFORMS[raw] : undefined;
     if (!name) return;
+    // intent=pilot (download page, macOS only): feedback prefill, not the
+    // notify-me release-news copy. Allowlisted exact value only.
+    const isPilot = raw === 'macos' && params.get('intent') === 'pilot';
     setPlatform(name);
+    setPilot(isPilot);
     setMessage((prev) =>
-      prev || t(labels, 'support.notifyMessage').replace('{platform}', name),
+      prev || (isPilot ? t(labels, 'support.pilotMessage') : t(labels, 'support.notifyMessage').replace('{platform}', name)),
     );
     // eslint-disable-next-line react-hooks/exhaustive-deps -- mount-only URL read
   }, []);
   const routeMissing = route === 'unconfigured';
-  const engaged = touched || Boolean(name || email || message);
+  // The ?platform= prefill is our text, not the visitor's: counting it as
+  // engagement kept the dead form (plus warning) on screen instead of the
+  // mailto panel. Only focus/typing — or a message edited away from the
+  // exact prefill — counts. The mailto panel still carries platform
+  // subject/body from `platform`/`message` below.
+  const prefill = platform
+    ? pilot ? t(labels, 'support.pilotMessage') : t(labels, 'support.notifyMessage').replace('{platform}', platform)
+    : '';
+  const platformSubject = pilot
+    ? t(labels, 'support.pilotPlatform')
+    : platform ? t(labels, 'support.notifyPlatform').replace('{platform}', platform) : '';
+  const engaged = touched || Boolean(name || email || (message && message !== prefill));
 
   /**
    * Focus recovery for the three states this form can end up in.
@@ -153,7 +173,7 @@ export default function ContactForm({ labels }: Props) {
     }
 
     try {
-      const res = await fetch(endpoint, {
+      const res = await timedFetch(endpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -194,7 +214,7 @@ export default function ContactForm({ labels }: Props) {
       <div className="rounded-xl border border-ink/10 bg-surface/40 p-6 text-center">
         <p className="text-sm text-muted">{t(labels, 'support.formUnavailable')}</p>
         <a
-          href={`mailto:${SUPPORT_EMAIL}${platform ? `?subject=${encodeURIComponent(t(labels, 'support.notifyPlatform').replace('{platform}', platform))}&body=${encodeURIComponent(message)}` : ''}`}
+          href={`mailto:${SUPPORT_EMAIL}${platform ? `?subject=${encodeURIComponent(platformSubject)}&body=${encodeURIComponent(message)}` : ''}`}
           className="mt-4 inline-flex min-h-11 items-center rounded-md bg-primary px-4 py-2.5 text-sm font-semibold text-on-primary transition hover:bg-primary-hover"
         >
           {SUPPORT_EMAIL}
@@ -220,7 +240,7 @@ export default function ContactForm({ labels }: Props) {
       )}
       {platform && (
         <p className="mb-4 inline-block rounded-full border border-ink/15 bg-surface px-3 py-1 text-sm font-medium text-ink">
-          {t(labels, 'support.notifyPlatform').replace('{platform}', platform)}
+          {platformSubject}
         </p>
       )}
       <div className="grid gap-4 sm:grid-cols-2">
@@ -291,7 +311,7 @@ export default function ContactForm({ labels }: Props) {
           <p>{t(labels, 'support.formError')}</p>
           <p className="mt-1 text-xs text-muted">
             <a
-              href={`mailto:${SUPPORT_EMAIL}?subject=${encodeURIComponent(platform ? t(labels, 'support.notifyPlatform').replace('{platform}', platform) : `Support: ${name || 'Inquiry'}`)}&body=${encodeURIComponent(platform && !message.includes(platform) ? `${message}\n\nPlatform: ${platform}` : message)}`}
+              href={`mailto:${SUPPORT_EMAIL}?subject=${encodeURIComponent(platform ? platformSubject : `Support: ${name || 'Inquiry'}`)}&body=${encodeURIComponent(platform && !message.includes(platform) ? `${message}\n\nPlatform: ${platform}` : message)}`}
               className="text-link underline"
             >
               {SUPPORT_EMAIL}

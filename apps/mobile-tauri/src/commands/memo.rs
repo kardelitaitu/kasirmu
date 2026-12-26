@@ -52,6 +52,7 @@ pub use kasirmu_bridge::memo::{
 /// the cloud about a terminal it has no recipient rows for, so a memo the
 /// desktop delivered came back as an empty list.
 #[tauri::command]
+#[specta::specta]
 pub async fn list_active_memos_scoped(
     session_token: String,
     state: State<'_, AppState>,
@@ -135,6 +136,7 @@ pub async fn list_active_memos_scoped(
 /// refuses pairing/minting, keeps the stored key and therefore today's
 /// behaviour: the cloud attempt fails its own way and the local write lands.
 #[tauri::command]
+#[specta::specta]
 pub async fn acknowledge_memo_scoped(
     memo_id: String,
     session_token: String,

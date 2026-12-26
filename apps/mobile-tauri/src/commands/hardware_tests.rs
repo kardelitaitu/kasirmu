@@ -163,7 +163,7 @@ fn open_cash_drawer_args_debug() {
         device_id: Some("d".into()),
     };
     let d = format!("{args:?}");
-    assert!(d.contains("d"));
+    assert!(d.contains('d'));
 }
 
 #[test]
@@ -193,7 +193,7 @@ fn scanner_info_serialize() {
 fn scanner_info_debug() {
     let info = ScannerInfo { id: "s".into() };
     let d = format!("{info:?}");
-    assert!(d.contains("s"));
+    assert!(d.contains('s'));
 }
 
 #[test]
@@ -358,52 +358,23 @@ fn a_preference_naming_an_absent_scanner_changes_nothing() {
     assert_eq!(ordered(&got), ["a", "b"]);
 }
 
-/// The `.ok()` call the legacy footer read must NOT carry. The check runs
-/// against code with `//` comments stripped, so the fix's own prose that
-/// names `.ok()` cannot trip it.
-const OK_PROBE: &str = ".ok()";
-
-// -- a failed legacy footer read must propagate (mirrors the bridge pin) --
-
-/// The tablet's `print_sales_receipt_scoped` builds the receipt config inline,
-/// so this is a SOURCE-TEXT pin: the body is unreachable without a full
-/// `AppState`. It asserts the legacy footer read is not wrapped in `.ok()`,
-/// which would turn a locked or corrupt `settings` table into `None` -- the
-/// same value an operator sees when they configured no footer at all, so the
-/// receipt would print without it and nothing would say so.
-///
-/// The scan starts at the first `use` so it inspects CODE, never the module
-/// doc: the doc legitimately describes the swallow while explaining the fix,
-/// and a pin that fails on a correct file gets deleted by the next reader.
-/// (Round-145 lesson.)
+/// The tablet sales-receipt door delegates to the bridge body, which
+/// owns the receipt-config read — including the legacy footer read
+/// that must propagate its error rather than swallow it into `None`
+/// (a locked settings table would print without the configured
+/// footer). This pin asserts the delegation, so the tablet cannot
+/// grow a second inline config read beside the bridge's; the
+/// footer-propagation behaviour itself is pinned in the bridge suite.
 #[test]
-fn the_tablet_propagates_a_failed_legacy_footer_read() {
+fn the_tablet_delegates_the_sales_receipt_config_read() {
     const SOURCE: &str = include_str!("hardware.rs");
-    let code = match SOURCE.find("use tauri::") {
-        Some(at) => &SOURCE[at..],
-        None => {
-            panic!("hardware.rs no longer starts its imports with `use tauri::`; revisit this pin")
-        }
-    };
-    // Strip `//` comment lines before asserting: the module doc and the fix's
-    // own comment legitimately SPELL `.ok()` while explaining what was removed,
-    // and a pin that trips on prose fails on a correct file (round-145 lesson).
-    let code_only: String = code
-        .lines()
-        .filter(|line| !line.trim_start().starts_with("//"))
-        .collect::<Vec<_>>()
-        .join("\n");
     assert!(
-        !code_only.contains(OK_PROBE),
-        "the tablet must not wrap the legacy footer read in `.ok()`; that turns a locked or corrupt settings table into `None`, which reads as \"no footer\" and prints without it"
+        SOURCE.contains("kasirmu_bridge::hardware::print_sales_receipt_scoped"),
+        "print_sales_receipt_scoped must delegate to the bridge body that owns the config read"
     );
     assert!(
-        code_only.contains("?;"),
-        "the tablet footer read must propagate its error with `?`"
-    );
-    assert!(
-        code.contains("legacy_footer"),
-        "the tablet footer chain must resolve the legacy read through a binding so `?` can propagate"
+        !SOURCE.contains("legacy_footer"),
+        "the tablet must not rebuild the receipt config inline beside the bridge"
     );
 }
 #[test]
@@ -434,5 +405,100 @@ fn print_sales_receipt_args_carry_the_reprint_stamp_and_note() {
     assert_eq!(
         args.tenders_unavailable_note.as_deref(),
         Some("Payment details unavailable on this copy")
+    );
+}
+
+use tauri::Manager as _;
+
+// ── Divergence pins before hardware deletion ─────────────────────────────
+// Each asserts the bridge behaviour the tablet fork lacks; written against
+// the tablet-native bodies first, where they fail.
+
+fn pin_app() -> tauri::App<tauri::test::MockRuntime> {
+    use kasirmu_core::session::SessionContext;
+    let conn = kasirmu_core::migrations::fresh_db();
+    {
+        let store = kasirmu_core::Store::new(&conn);
+        store.seed_default_roles().unwrap();
+    }
+    conn.execute(
+        "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at)
+         VALUES ('user-owner', 'owner', 'hash', 'Owner', 'role-owner', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z')",
+        [],
+    )
+    .unwrap();
+    let state = AppState::for_test_with_conn(conn);
+    state.session_store.write().unwrap().insert(
+        "owner-token".into(),
+        SessionContext::new(
+            "user-owner".into(),
+            "role-owner".into(),
+            "terminal-1".into(),
+            "store-a".into(),
+            "instance-1".into(),
+            "restaurant-pos".into(),
+            None,
+            0,
+        ),
+    );
+    tauri::test::mock_builder()
+        .manage(state)
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .unwrap()
+}
+
+#[tokio::test]
+async fn pin_print_receipt_scoped_refuses_a_faulted_printer() {
+    // The bridge checks printer status before printing and refuses a
+    // fault (paper empty / cover open) with a clear message; the tablet
+    // copy printed into the fault. No real driver overrides get_status
+    // today, so adopting the check changes nothing until one reports.
+    let app = pin_app();
+    let printer = std::sync::Arc::new(kasirmu_hal::drivers::mock::MockReceiptPrinter::default());
+    printer.set_status(kasirmu_hal::PrinterStatus {
+        paper: kasirmu_hal::PaperStatus::Empty,
+        cover_open: false,
+        drawer_open: false,
+    });
+    app.state::<AppState>()
+        .registry
+        .register_printer("default", printer.clone())
+        .await;
+    let err = print_receipt_scoped(
+        "owner-token".into(),
+        PrintReceiptArgs {
+            body: "line".into(),
+        },
+        app.state(),
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        matches!(&err, AppError::Invalid(m) if m.contains("not ready")),
+        "faulted printer refused as not ready, got {err:?}"
+    );
+    assert!(printer.printed.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn pin_print_sales_receipt_scoped_refuses_the_session_before_the_printer() {
+    // The tablet copy resolved the printer before the session, so an
+    // unauthenticated caller could distinguish printer states. The
+    // bridge resolves the session/store first.
+    let app = pin_app();
+    let args: PrintSalesReceiptArgs = serde_json::from_str(
+        r#"{
+            "date": "01 Jan 2026", "receiptNumber": "REC-001", "items": [],
+            "subtotal": { "minorUnits": 0, "currency": "IDR" },
+            "total": { "minorUnits": 0, "currency": "IDR" }, "payments": []
+        }"#,
+    )
+    .unwrap();
+    let err = print_sales_receipt_scoped("never-issued".into(), args, app.state())
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, AppError::InvalidSession),
+        "unknown token refused as InvalidSession before printer state, got {err:?}"
     );
 }

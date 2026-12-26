@@ -255,117 +255,15 @@ pub async fn sync_pull_scoped(
 
 // ── Sync conflict review (scoped) ────────────────────────────────────────
 //
-// Thin, read-mostly client for the cloud conflict endpoints. Conflicts are
-// recorded server-side (table `sync_conflicts`), so the desktop has no local
-// copy to read — these commands exist only so the UI never holds a server URL
-// or an API key of its own.
-//
-// Money is never merged here and never summed: a conflict is surfaced for a
-// manager to decide, and this layer only transports that decision.
+// The bodies live in `kasirmu_bridge::sync`; this shell's credential
+// policy (`SyncConflictCredentials::GlobalDb` on the context) preserves
+// the desktop shape of reading the server URL/key from the global
+// connection. The DTOs are re-exported so the wire names stay here.
 
-/// Filters accepted by [`list_sync_conflicts_scoped`].
-#[derive(Debug, Clone, Default, serde::Deserialize)]
-pub struct ListSyncConflictsArgs {
-    /// `open` | `resolved` | `dismissed`; omitted means every status.
-    pub status: Option<String>,
-    /// `high` | `medium` | `low`; omitted means every severity.
-    pub severity: Option<String>,
-}
-
-/// Arguments for [`resolve_sync_conflict_scoped`].
-#[derive(Debug, Clone, serde::Deserialize)]
-pub struct ResolveSyncConflictArgs {
-    /// Row to resolve.
-    pub id: String,
-    /// The chosen side or a custom merge, stored verbatim on the row.
-    pub resolution: String,
-}
-
-/// One flagged divergence, as returned by the cloud.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-pub struct SyncConflictDto {
-    /// Row id.
-    pub id: String,
-    /// Entity type, e.g. `stock.adjusted`.
-    pub entity_type: String,
-    /// Entity the two mutations disagree about.
-    pub entity_id: String,
-    /// Terminal that produced the stored side.
-    pub local_terminal_id: String,
-    /// JSON version vector of the stored side. Never parsed client-side.
-    pub local_vector: String,
-    /// JSON version vector of the incoming side. Never parsed client-side.
-    pub remote_vector: String,
-    /// JSON body of the stored side.
-    pub local_payload: String,
-    /// JSON body of the incoming side.
-    pub remote_payload: String,
-    /// `high` | `medium` | `low`.
-    pub severity: String,
-    /// `open` | `resolved` | `dismissed`.
-    pub status: String,
-    /// Chosen side, once resolved.
-    pub resolution: Option<String>,
-    /// Who resolved it.
-    pub resolved_by: Option<String>,
-    /// When it was resolved.
-    pub resolved_at: Option<String>,
-    /// When the row was created.
-    pub created_at: String,
-}
-
-/// COR-31: a bounded client for the conflict list/resolve commands.
-///
-/// Both commands used a bare `reqwest::Client::new()`, which has no timeout at
-/// all. They are user-initiated UI calls — the operator taps the conflict queue,
-/// then resolves a row — so an unbounded hang pins the command forever and the
-/// spinner never clears. 10s connect / 30s total matches the convention for the
-/// other bounded non-bulk JSON calls (`sync_client`, the tablet's own
-/// `bounded_conflict_client`, the payment drivers).
-///
-/// O-M32: Reuses a single shared client across calls to avoid re-initializing
-/// TLS contexts and connection pools on every invocation.
-fn bounded_conflict_client() -> reqwest::Client {
-    static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
-    CLIENT
-        .get_or_init(|| {
-            reqwest::Client::builder()
-                .connect_timeout(std::time::Duration::from_secs(10))
-                .timeout(std::time::Duration::from_secs(30))
-                .build()
-                .unwrap_or_else(|e| {
-                    tracing::error!(
-                        error = %e,
-                        "could not build bounded HTTP client for sync conflicts; falling back to an unbounded client"
-                    );
-                    reqwest::Client::new()
-                })
-        })
-        .clone()
-}
-
-/// The configured sync server URL and API key.
-///
-/// Returns `None` when no server is configured — an unconfigured terminal has
-/// no cloud to ask, so callers treat that as "no conflicts" rather than an
-/// error, exactly as a disconnected terminal does today.
-async fn sync_server_credentials(
-    state: &State<'_, AppState>,
-) -> Result<Option<(String, Option<String>)>, AppError> {
-    let db = state.db.lock().await;
-    let url = kasirmu_core::settings::Settings::get_sync_server_url(&db)
-        .map_err(|e| AppError::Internal(e.to_string()))?;
-    let key = kasirmu_core::settings::Settings::get_sync_api_key(&db)
-        .map_err(|e| AppError::Internal(e.to_string()))?;
-    drop(db);
-
-    let url = url.unwrap_or_default().trim_end_matches('/').to_string();
-    if url.is_empty() {
-        Ok(None)
-    } else {
-        Ok(Some((url, key)))
-    }
-}
+pub use kasirmu_bridge::sync::{
+    ListSyncConflictsArgs, ResolveSyncConflictArgs, SyncConflictDto, conflict_list_http_outcome,
+    conflict_resolve_outcome,
+};
 
 /// List conflicts flagged for manager review (scoped).
 #[tauri::command]
@@ -374,138 +272,24 @@ pub async fn list_sync_conflicts_scoped(
     state: State<'_, AppState>,
     args: ListSyncConflictsArgs,
 ) -> Result<Vec<SyncConflictDto>, AppError> {
-    // The conflict queue is a management surface: it carries both sides of a
-    // divergence the store has not yet accepted, so the read is gated like
-    // the resolve beside it. `028056eaae` shipped this without the gate and
-    // the registration-gate ratchet caught it on both shells (desktop 70 vs
-    // ceiling 69, tablet 126 vs 125) — this is the repair.
-    let session = state.resolve_session(&session_token)?;
-    require_permission_for_session(&state, &session, permissions::SYNC_MANAGE).await?;
-
-    let Some((base, key)) = sync_server_credentials(&state).await? else {
-        return Ok(Vec::new());
-    };
-
-    let mut request = bounded_conflict_client().get(format!("{base}/api/sync/conflicts"));
-    if let Some(status) = &args.status {
-        request = request.query(&[("status", status)]);
-    }
-    if let Some(severity) = &args.severity {
-        request = request.query(&[("severity", severity)]);
-    }
-    if let Some(key) = key {
-        request = request.bearer_auth(key);
-    }
-
-    let response = request
-        .send()
+    let ctx = state.bridge_ctx();
+    kasirmu_bridge::sync::list_sync_conflicts_scoped(&ctx, &session_token, args)
         .await
-        .map_err(|e| AppError::Internal(format!("conflict list request failed: {e}")))?;
-
-    #[derive(serde::Deserialize)]
-    struct Body {
-        conflicts: Vec<SyncConflictDto>,
-    }
-
-    let status = response.status();
-    let text = response
-        .text()
-        .await
-        .map_err(|e| AppError::Internal(format!("conflict list read failed: {e}")))?;
-    conflict_list_http_outcome(status, &text)?;
-    let body: Body = serde_json::from_str(&text)
-        .map_err(|e| AppError::Internal(format!("conflict list decode failed: {e}")))?;
-    Ok(body.conflicts)
+        .map_err(Into::into)
 }
 
-/// Check the conflict-list HTTP status before decoding.
-///
-/// `CONFLICT-LIST-STATUS`: the list used to call `response.json()`
-/// unconditionally, so a `403 plan_required` from the sync plan middleware
-/// surfaced as "conflict list decode failed" — an untyped internal error the
-/// screen renders with its generic copy instead of the subscription copy.
-/// 2xx proceeds to decode; a plan gate is the typed subscription error; every
-/// other refusal names the HTTP status.
-fn conflict_list_http_outcome(status: reqwest::StatusCode, body: &str) -> Result<(), AppError> {
-    if status.is_success() {
-        return Ok(());
-    }
-    if status == reqwest::StatusCode::FORBIDDEN && body.contains("plan_required") {
-        return Err(kasirmu_core::CoreError::SubscriptionUpgradeRequired(
-            "cloud sync requires a paid plan".into(),
-        )
-        .into());
-    }
-    Err(AppError::Internal(format!(
-        "the sync server refused the conflict list (HTTP {status})"
-    )))
-}
-
-/// Map the sync server's answer to a conflict resolution to the command's
-/// answer.
-///
-/// Three outcomes are genuinely different and the review screen shows a
-/// different message for each, so they must not collapse into one:
-///
-/// * `2xx` — the decision was recorded; `Ok(true)`.
-/// * `404` — the row is unknown, belongs to another tenant, or was already
-///   closed. That is "someone else got there first", so `Ok(false)` and the
-///   screen says exactly that.
-/// * anything else — a plan gate (`403 plan_required` from the sync server's
-///   plan middleware), a rejected sync key, or a server fault. Returning
-///   `Ok(false)` here made the screen report "already resolved elsewhere"
-///   for a conflict nothing had resolved, so the operator walked away from a
-///   still-open divergence. `CONFLICT-RESOLVE-STATUS`.
-fn conflict_resolve_outcome(status: reqwest::StatusCode) -> Result<bool, AppError> {
-    if status.is_success() {
-        return Ok(true);
-    }
-    if status == reqwest::StatusCode::NOT_FOUND {
-        return Ok(false);
-    }
-    Err(AppError::Internal(format!(
-        "the sync server refused the conflict resolution (HTTP {status})"
-    )))
-}
-/// Record a manager's decision on a conflict (scoped).
-///
-/// Returns `false` when the row was not open — it may already have been
-/// resolved on another terminal. The UI must treat that as "someone else got
-/// there first", not as a failure to retry blindly.
-///
-/// Every other refusal is an `Err`: a plan gate, a rejected sync key, or a
-/// server fault never means the conflict was handled.
+/// Record a manager's decision on a conflict (scoped). Returns
+/// `false` when the row was not open; every other refusal is an `Err`.
 #[tauri::command]
 pub async fn resolve_sync_conflict_scoped(
     session_token: String,
     state: State<'_, AppState>,
     args: ResolveSyncConflictArgs,
 ) -> Result<bool, AppError> {
-    // Resolving a conflict is an administrative act: it decides which version
-    // of the store's data is true.
-    let session = state.resolve_session(&session_token)?;
-    require_permission_for_session(&state, &session, permissions::SYNC_MANAGE).await?;
-
-    let Some((base, key)) = sync_server_credentials(&state).await? else {
-        return Ok(false);
-    };
-
-    let mut request = bounded_conflict_client()
-        .post(format!("{base}/api/sync/conflicts/{}/resolve", args.id))
-        .json(&serde_json::json!({ "resolution": args.resolution }));
-    if let Some(key) = key {
-        request = request.bearer_auth(key);
-    }
-
-    let response = request
-        .send()
+    let ctx = state.bridge_ctx();
+    kasirmu_bridge::sync::resolve_sync_conflict_scoped(&ctx, &session_token, args)
         .await
-        .map_err(|e| AppError::Internal(format!("conflict resolve request failed: {e}")))?;
-
-    // 404 means the row is unknown, belongs to another tenant, or was already
-    // closed — all of which are "nothing to resolve", not errors. Every other
-    // non-2xx is a real failure and must surface as one.
-    conflict_resolve_outcome(response.status())
+        .map_err(Into::into)
 }
 
 /// Settings changed sink (scoped — no-op for session-validated callers).

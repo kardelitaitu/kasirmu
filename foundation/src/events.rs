@@ -79,12 +79,20 @@ impl DomainEvent for ProductCreated {
 /// The counterpart to [`ProductCreated`] and the producer `product.deleted` never
 /// had: without it a deletion stayed on the terminal that made it. A product
 /// deleted here stayed sellable on every other terminal, and a stale
-/// `product.created` could re-create it there. The payload is the SKU alone —
-/// the id is resolved locally, so a receiver that never had the row is a no-op.
+/// `product.created` could re-create it there. The id is resolved locally
+/// from the SKU, so a receiver that never had the row is a no-op.
+///
+/// `version` is the deleted row's version + 1, captured before deletion:
+/// conflict resolution compares it against `product.updated` versions, and
+/// at the row's own version a remote update would tie and win, resurrecting
+/// the product. `None` only for legacy/unversioned producers.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct ProductDeleted {
     /// Stock-keeping unit of the deleted product.
     pub sku: String,
+    /// Deleted row's version + 1, when the producer captured it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<i64>,
 }
 
 impl DomainEvent for ProductDeleted {

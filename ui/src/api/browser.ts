@@ -5,8 +5,14 @@
 // name (+ brand). The query is built server-side; the frontend only
 // passes the SKU.
 
-import { loggedInvoke } from '@/utils/logged-invoke';
+// Specta (2026-12-26): the two product-image doors are generated
+// from Rust — the scoped door exists only on desktop
+// (generated/desktop.ts), the unscoped door only on tablet
+// (generated/tablet.ts). Generated calls route through loggedInvoke;
+// the fallback logic below is unchanged.
 import { isTauriWebview } from '@/api/tauri';
+import { commands as desktopCommands } from './generated/desktop';
+import { commands as tabletCommands } from './generated/tablet';
 
 /**
  * Origin of the marketing site, for links that leave the app (pricing,
@@ -57,6 +63,9 @@ export function openDashboardActivation(locale: string | null | undefined): void
 /**
  * Open an ABSOLUTE URL in the OS default browser, in both shells.
  *
+ * The URL must be on one of the origins the opener grant names — see the scope
+ * note below; anything else is refused by the plugin before the OS sees it.
+ *
  * `window.open()` cannot be used for this on the tablet. It needs either
  * `WebSettings.setSupportMultipleWindows(true)` or a `WebChromeClient.onCreateWindow`
  * override, and `wry` (0.55.1) has neither: `RustWebChromeClient.kt` overrides
@@ -68,7 +77,15 @@ export function openDashboardActivation(locale: string | null | undefined): void
  *
  * `tauri-plugin-opener` is registered in BOTH shells (mobile lib.rs:74,
  * desktop lib.rs:109) and `opener:allow-open-url` is granted in BOTH capability
- * files, so `openUrl` is the supported cross-shell route.
+ * files, so `openUrl` is the supported cross-shell route. That grant is SCOPED,
+ * per capability file, to the four destinations this product actually opens:
+ * `https://ozpos.my.id/*` (download / pricing / sign-in pages),
+ * `https://github.com/kardelitaitu/kasirmu/releases`,
+ * `https://www.google.com/search*` (the product-image search) and
+ * `https://accounts.google.com/o/oauth2/v2/auth*` (the device-link consent URL
+ * the licence server hands back). The plugin denies anything else, so a new
+ * destination needs a scope entry in all three capability files —
+ * `scripts/checks/check-opener-scope.mjs` fails when one is missing.
  *
  * Outside a real webview (dev preview, dev-mock, plain browser) `window.open`
  * is still correct and is what runs there.
@@ -99,7 +116,7 @@ export const openProductImagesScoped = async (
   sku: string,
 ): Promise<boolean> => {
   try {
-    await loggedInvoke<void>('open_product_images_scoped', { sessionToken, sku });
+    await desktopCommands.openProductImagesScoped(sessionToken, sku);
     return true;
   } catch (err) {
     // Dev-mock / browser fallback: open a Google Images search directly.
@@ -125,7 +142,7 @@ export const openProductImagesScoped = async (
  */
 export const openProductImagesOnTablet = async (sku: string): Promise<boolean> => {
   try {
-    await loggedInvoke<void>('open_product_images', { sku });
+    await tabletCommands.openProductImages(sku);
     return true;
   } catch (err) {
     console.warn('open_product_images unavailable, using window.open fallback', err);

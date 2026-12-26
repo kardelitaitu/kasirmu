@@ -132,7 +132,7 @@ export function useRestore({ sessionToken, open }: {
   //
   // The consequence is not a duplicate row. The bridge writes
   // `<db>.restore-request.json` with `std::fs::write` UNCONDITIONALLY
-  // (crates/kasirmu-bridge/src/data/restore.rs:256), so the second write REPLACES the first
+  // (crates/kasirmu-bridge/src/data/restore.rs:260), so the second write REPLACES the first
   // and the LAST WRITE WINS. That pending request is what runs on the next boot, so a double
   // submit -- or an operator who picks another generation while the first is in flight --
   // silently changes WHICH GENERATION gets restored, and the banner would show only one

@@ -154,6 +154,83 @@ fn applied_migration_ids(conn: &Connection) -> Result<Vec<String>, CoreError> {
     rows.collect::<Result<Vec<_>, _>>().map_err(CoreError::from)
 }
 
+/// Triggers this build's migrations create — the only triggers a genuine
+/// backup can carry. Anything else was planted in the candidate file and
+/// would run against the live database after promotion with no operator
+/// action, so it refuses the candidate. Keep in step with
+/// `crates/kasirmu-core/migrations/*.sql` (`CREATE TRIGGER`).
+const ALLOWED_CANDIDATE_TRIGGERS: &[&str] = &[
+    "audit_log_immutable_delete",
+    "audit_log_immutable_update",
+    "loyalty_tiers_validate_insert",
+    "loyalty_tiers_validate_update",
+    "stock_summary_qty_nonnegative_insert",
+    "stock_summary_qty_nonnegative_update",
+    "trg_assignments_scope_id_pair",
+    "trg_assignments_scope_id_pair_update",
+];
+
+/// Core tables (and the columns restore/boot rely on) every genuine store
+/// backup carries from the init migration onward. `schema_migrations` is
+/// deliberately not required: its absence is the documented oldest state,
+/// but a file without `settings`/`users` is not a snapshot of any store.
+const REQUIRED_CANDIDATE_TABLES: &[(&str, &[&str])] = &[
+    ("settings", &["key", "value"]),
+    ("users", &["id", "username", "pin_hash", "role_id"]),
+];
+
+/// Audit a candidate's schema shape: required core tables/columns present,
+/// no unexpected triggers, no views (no migration creates one).
+///
+/// The caller must have set `PRAGMA trusted_schema = OFF` first so merely
+/// inspecting the candidate cannot execute planted schema SQL.
+fn audit_candidate_schema(conn: &Connection) -> Result<(), String> {
+    for (table, columns) in REQUIRED_CANDIDATE_TABLES {
+        let mut stmt = conn
+            .prepare(&format!("PRAGMA table_info({table})"))
+            .map_err(|e| format!("cannot inspect candidate table {table}: {e}"))?;
+        let present: Vec<String> = stmt
+            .query_map([], |row| row.get::<_, String>(1))
+            .map_err(|e| format!("cannot inspect candidate table {table}: {e}"))?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| format!("cannot inspect candidate table {table}: {e}"))?;
+        if present.is_empty() {
+            return Err(format!(
+                "candidate is missing the core table {table} — not a backup snapshot of a store"
+            ));
+        }
+        for column in *columns {
+            if !present.iter().any(|c| c == column) {
+                return Err(format!(
+                    "candidate table {table} is missing the core column {column} — not a backup snapshot of a store"
+                ));
+            }
+        }
+    }
+    let mut stmt = conn
+        .prepare(
+            "SELECT type, name FROM sqlite_master \
+             WHERE type IN ('trigger', 'view') AND name NOT LIKE 'sqlite_%' ORDER BY type, name",
+        )
+        .map_err(|e| format!("cannot audit candidate triggers/views: {e}"))?;
+    let objects: Vec<(String, String)> = stmt
+        .query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })
+        .map_err(|e| format!("cannot audit candidate triggers/views: {e}"))?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| format!("cannot audit candidate triggers/views: {e}"))?;
+    for (kind, name) in objects {
+        let allowed = kind == "trigger" && ALLOWED_CANDIDATE_TRIGGERS.contains(&name.as_str());
+        if !allowed {
+            return Err(format!(
+                "candidate carries an unexpected {kind} '{name}' that no migration creates — refusing a planted schema object"
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Open `path` read-only and run `PRAGMA integrity_check` on it.
 fn verify_file(path: &Path) -> Result<(), CoreError> {
     let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
@@ -201,6 +278,8 @@ pub fn validate_candidate(path: &Path) -> CandidateReport {
                 );
             }
         };
+        // Inspecting an untrusted candidate must not execute its schema SQL.
+        let _ = conn.execute_batch("PRAGMA trusted_schema = OFF;");
         if let Err(e) = Store::new(&conn).check_integrity() {
             return report(
                 CandidateVerdict::Corrupt,
@@ -239,6 +318,9 @@ pub fn validate_candidate(path: &Path) -> CandidateReport {
                 ),
                 None,
             );
+        }
+        if let Err(reason) = audit_candidate_schema(&conn) {
+            return report(CandidateVerdict::Corrupt, reason, None);
         }
         match applied_migration_ids(&conn) {
             Ok(ids) => ids,
@@ -323,6 +405,39 @@ pub fn validate_candidate(path: &Path) -> CandidateReport {
     }
 }
 
+/// SHA-256 (lowercase hex) of a candidate file, streamed.
+///
+/// The restore request pins this at prepare time and the boot path verifies
+/// it before promotion, so swapping the candidate file between the
+/// operator's confirmation and the reboot refuses instead of promoting a
+/// database nobody confirmed (prepare/boot TOCTOU).
+pub fn candidate_sha256(path: &Path) -> Result<String, CoreError> {
+    use sha2::Digest;
+    let mut file = std::fs::File::open(path).map_err(|e| {
+        CoreError::Internal(format!(
+            "cannot open candidate '{}' to hash it: {e}",
+            path.display()
+        ))
+    })?;
+    let mut hasher = sha2::Sha256::new();
+    // sha2 0.11 dropped the io::Write impl; stream through Digest::update.
+    let mut buf = [0u8; 8192];
+    loop {
+        use std::io::Read as _;
+        let n = file.read(&mut buf).map_err(|e| {
+            CoreError::Internal(format!(
+                "cannot read candidate '{}' to hash it: {e}",
+                path.display()
+            ))
+        })?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Ok(hex::encode(hasher.finalize()))
+}
+
 /// Copy the live database to `snapshot` as ONE complete, integrity-checked file.
 ///
 /// Why not `std::fs::copy`: production stores run with `PRAGMA journal_mode =
@@ -382,6 +497,13 @@ fn snapshot_live_database(db_path: &Path, snapshot: &Path) -> Result<(), CoreErr
     // The verify open left temp sidecars beside the staged snapshot; renaming
     // only the main file into place would strand them in the store's directory.
     remove_sidecars(&temporary);
+    // Owner-only before promotion; rename preserves the mode.
+    if let Err(e) = platform_core::file_hardening::harden_file(&temporary) {
+        let _ = std::fs::remove_file(&temporary);
+        return Err(CoreError::Internal(format!(
+            "failed to harden pre-restore snapshot permissions: {e}"
+        )));
+    }
     std::fs::rename(&temporary, snapshot).map_err(|e| {
         let _ = std::fs::remove_file(&temporary);
         remove_sidecars(&temporary);
@@ -403,7 +525,7 @@ fn copy_through_wal(db_path: &Path, destination: &Path) -> Result<(), rusqlite::
         let backup = rusqlite::backup::Backup::new(&source, &mut sink)?;
         backup.run_to_completion(512, std::time::Duration::from_millis(10), None)?;
     }
-    drop(sink);
+    drop(sink); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     Ok(())
 }
 
@@ -457,7 +579,7 @@ pub(crate) fn same_file(a: &Path, b: &Path) -> bool {
         let parent = p
             .parent()
             .filter(|q| !q.as_os_str().is_empty())
-            .unwrap_or(Path::new("."));
+            .unwrap_or_else(|| Path::new("."));
         std::fs::canonicalize(parent)
             .ok()
             .map(|d| (d, p.file_name().map(std::ffi::OsStr::to_os_string)))

@@ -100,8 +100,19 @@ subscription lifecycle events into plan changes:
   Stripe stops retrying.
 - **Plan mapping.** `active`/`trialing`/`past_due` → `Pro`,
   `canceled`/`unpaid`/`incomplete_expired` and `customer.subscription
-  .deleted` → `Free`, `checkout.session.completed`/`invoice.paid` → `Pro`.
+  .deleted` → `Free`, `invoice.paid` → `Pro`.
   Unknown statuses leave the plan unchanged.
+- **Amendment 2026-12-26 (`4b3db6681`) — grants bind to a paid,
+  allowlisted price.** `checkout.session.completed` alone **never
+  grants** (unpaid/async/one-off checkouts included); the subscription
+  event that follows does. A Pro grant requires an allowlisted price id
+  from `STRIPE_PRO_PRICE_IDS` (comma-separated `price_...` ids; empty or
+  unset is fail-closed and grants nothing), and `trialing`/`past_due`
+  grant only with an allowlisted price. `invoice.paid` additionally
+  requires status paid, `amount_paid > 0`, and a subscription link.
+  Downgrades still apply regardless of price. The plan-mapping bullet
+  above previously read `checkout.session.completed`/`invoice.paid` →
+  `Pro` unconditionally; that is superseded by this amendment.
 - **Wiring.** The webhook calls `Store::set_tenant_plan` directly — the
   same function the admin endpoint uses — so a paid subscription
   upgrades the tenant's sync plan with no operator action.

@@ -90,6 +90,18 @@ describe('pricing outcome event log (local only)', () => {
     expect(readPricingEvents()).toEqual([]);
   });
 
+  it('records download/notify/pricing-cta funnel clicks, drops bad platforms', () => {
+    recordPricingEvent({ type: 'download_click', platform: 'macos', locale: 'id', variant: null }, 10);
+    recordPricingEvent({ type: 'notify_click', platform: 'windows', locale: 'en', variant: null }, 11);
+    recordPricingEvent({ type: 'pricing_cta_click', tier: 'free', destination: 'download', variant: null }, 12);
+    localStorage.setItem(PRICING_EVENTS_KEY, JSON.stringify([...readPricingEvents(),
+      { type: 'download_click', platform: 'ios', locale: 'en', variant: null, ts: 13 }]));
+    const events = readPricingEvents();
+    expect(events).toHaveLength(3);
+    expect(summarizePricingEvents(events)).toMatchObject({ downloadClicks: 1, notifyClicks: 1, pricingCtaClicks: 1 });
+    expect(pricingEventsToCsv(events)).toContain('download_click,10,,,id,,,,,,macos,');
+  });
+
   it('clearPricingEvents drains the log for a future vendor hand-off', () => {
     recordPricingEvent({ type: 'pricing_view', variant: null, region: 'id', locale: 'id' }, 1);
     clearPricingEvents();
@@ -142,10 +154,10 @@ describe('A/B readout aggregation + export (local only)', () => {
   it('exports raw events as CSV with escaping and no extra fields', () => {
     const csv = pricingEventsToCsv(events);
     const lines = csv.trimEnd().split('\n');
-    expect(lines[0]).toBe('type,ts,variant,region,locale,tier,provider,period,bundle,selected');
+    expect(lines[0]).toBe('type,ts,variant,region,locale,tier,provider,period,bundle,selected,platform,destination');
     expect(lines).toHaveLength(10);
-    expect(lines[1]).toBe('pricing_view,1000,pro_price,global,en,,,,,');
-    expect(lines[9]).toBe('checkout_click,9000,, , ,plus,midtrans,monthly,restaurant_starter,'.replace(/ /g, ''));
+    expect(lines[1]).toBe('pricing_view,1000,pro_price,global,en,,,,,,,');
+    expect(lines[9]).toBe('checkout_click,9000,,,,plus,midtrans,monthly,restaurant_starter,,,');
     const tricky = pricingEventsToCsv([
       { type: 'bundle_toggle', bundle: 'a,"b"', selected: true, variant: null, ts: 5 },
     ]);

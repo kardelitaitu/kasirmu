@@ -552,3 +552,22 @@ describe('docs-features setupDocsFeatures', () => {
     });
   });
 });
+
+describe('docs scroll behaviour (Safari)', () => {
+  it('both sticky asides contain overscroll and match the header offset', () => {
+    const asides = LAYOUT_SRC.match(/class="docs-aside [^"]+"/g) ?? [];
+    expect(asides).toHaveLength(2);
+    for (const cls of asides) {
+      expect(cls).toContain('overscroll-contain');
+      expect(cls).toContain('top-[5.25rem]');
+      expect(cls).toContain('h-[calc(100dvh-5.25rem)]');
+      expect(cls).toContain('[scrollbar-gutter:stable]');
+    }
+    expect(LAYOUT_SRC).not.toContain('100vh-4.5rem');
+  });
+
+  it('scroll spy is rAF-throttled with cached heading positions', () => {
+    expect(SCRIPT_SRC).toContain('requestAnimationFrame(update)');
+    expect(SCRIPT_SRC).not.toMatch(/addEventListener\('scroll', \(\) => \{[^}]*offsetTop/);
+  });
+});

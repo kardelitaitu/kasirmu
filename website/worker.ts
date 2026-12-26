@@ -1,40 +1,16 @@
 /**
- * Cloudflare Worker for kasir.mu — marketing site, admin panel, edge proxies.
- * Import-free by design (single-file deploy); shared constants are mirrored
- * in src/ and pinned by worker.test.ts.
- *
- * Hostname routing (https enforced first: http 301s, non-GET 308s, and
- * www.kasir.mu 301s to the apex in the same hop):
- *   kasir.mu           → marketing site (static assets), /__oz/runtime-config.js,
- *                        /__oz/session + /__oz/logout for the account portal,
- *                        ?code= exchange minting a HOST-ONLY session cookie,
- *                        /api/contact → Discord webhook, /admin/* → admin host
- *   admin.kasir.mu     → auth-gated admin panel: /api/v1/ proxy to the license
- *                        server, ?code= exchange minting a subdomain-scoped
- *                        cookie, /__oz/session + /__oz/logout, the secret-
- *                        relaying Health-tab /__oz routes (verified session
- *                        required), login page when signed out, admin SPA
- *                        assets under strict CSP when signed in
- *   dashboard.kasir.mu → 302 to the marketing account portal (no SPA of its own)
- *   www.kasir.mu       → 301 to the apex
- *   admin/dashboard    → own /robots.txt (Disallow: /); apex serves the static one
- *
- * Auth gate (ADR #42): login issues a one-time ?code=; this Worker exchanges
- * it at the license server for the real session token, sets the httpOnly
- * `kasirmu_session` cookie (legacy `oz_session` still read), and redirects to
- * the clean URL — the token never appears in a URL. Exchange/session/logout
- * plumbing is shared between hosts; only cookie scope, the JS-readable
- * signed-in hint (marketing only) and failure destinations differ, each
- * parameterized at the call site.
- *
- * Runtime config: /__oz/runtime-config.js is backed by the LICENSE_API_URL
- * [vars] binding, so changing the backend URL needs no rebuild. It also
- * states contactEndpoint as '/api/contact' only when CONTACT_WEBHOOK_URL is
- * configured, null otherwise, so the support page leads with mailto rather
- * than a form that can only answer 503. src/lib/runtime-config.ts reads
- * window.__OZ_CONFIG__ and falls back to the build-time PUBLIC_LICENSE_API_URL
- * when the endpoint is absent.
-*/
+ * Cloudflare Worker for kasir.mu — marketing, admin, edge proxies.
+ * Import-free by design; shared constants mirrored in src/, pinned.
+ * Hosts (https/www canonicalised first): kasir.mu marketing + /__oz/*
+ * (runtime-config, session/logout, BFF auth/api, enterprise-trial),
+ * ?code= exchange (host-only cookie), /api/contact webhook;
+ * admin.kasir.mu auth-gated panel + licence proxy + secret-relay
+ * /__oz Health routes (verified session); dashboard 302 to account;
+ * admin/dashboard own robots.txt. Exchange/session/logout shared,
+ * cookie scope/hint/failure target parameterised per host.
+ * Runtime config from LICENSE_API_URL; contactEndpoint only when
+ * CONTACT_WEBHOOK_URL set, else null (support leads with mailto).
+ */
 
 interface Env {
   /** Static-assets binding (wrangler.toml `assets.binding`). */
@@ -65,6 +41,7 @@ const RUNTIME_CONFIG_PATH = '/__oz/runtime-config.js';
 const RUNTIME_CONFIG_EVENT = 'oz:runtime-config';
 const SESSION_PATH = '/__oz/session';
 const LOGOUT_PATH = '/__oz/logout';
+const ENTERPRISE_TRIAL_PATH = '/__oz/enterprise-trial';
 /** Health-tab platform logs — proxied to Northflank with the NF_API_KEY secret. */
 const NF_LOGS_PATH = '/__oz/nf-logs';
 /** The license server's Northflank coordinates (fixed deployment). */
@@ -104,7 +81,8 @@ const PRIVILEGED_OZ_PATHS = new Set([
   WORKER_LOGS_PATH,
   TRAFFIC_PATH,
 ]);
-const JSON_HEADERS = { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' } as const;
+const HSTS = 'max-age=31536000; includeSubDomains';
+const JSON_HEADERS = { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', 'Strict-Transport-Security': HSTS } as const;
 
 /** JSON response carrying JSON_HEADERS; `status` defaults to 200. */
 function jsonResponse(body: unknown, status = 200): Response {
@@ -284,22 +262,11 @@ async function sessionIsAccepted(token: string, env: Env): Promise<boolean> {
     return false;
   }
 }
-/** Build a Set-Cookie header string for the kasirmu_session token.
- *
- * H4 (hardening): WITH a `domain` the cookie is scoped to that specific
- * dashboard subdomain (admin.kasir.mu or dashboard.kasir.mu) instead of the
- * parent `.kasir.mu`, so it is never sent to the marketing site or other
- * subdomains — no cross-subdomain session exposure.
- *
- * WITHOUT a `domain` the cookie is HOST-ONLY (no Domain attribute at all):
- * the browser sends it to the exact host that set it and to nothing else —
- * no subdomain, no parent domain. That is the marketing host's scope
- * (WEB-COOKIESCOPE-01): an apex `Domain=kasir.mu` cookie minted there would
- * ALSO be sent to admin.kasir.mu, whose own gating looks only at a PRESENCE
- * cookie before it serves the admin SPA shell, so a customer's token would
- * cross into the admin host's jar and only the license server's 403 would
- * refuse it. The admin mint keeps its subdomain scope; the marketing mint
- * must be host-only. */
+/**
+ * Session Set-Cookie. With `domain`: scoped to that dashboard subdomain.
+ * Without: HOST-ONLY (marketing) — an apex Domain=kasir.mu cookie would
+ * also reach admin.kasir.mu (WEB-COOKIESCOPE-01).
+ */
 function setCookieHeader(token: string, maxAge: number, domain?: string): string {
   const scope = domain ? `Domain=${domain}; ` : '';
   return `${COOKIE_NAME}=${token}; ${scope}Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${maxAge}`;
@@ -325,18 +292,20 @@ function exchangeCleanUrl(url: URL): string {
 }
 
 /**
- * One-time-code exchange (hardening F1), shared by admin and marketing.
- * POSTs the code to /exchange-consume; on success sets the httpOnly cookie
- * and 302s to the clean URL. Host divergence is explicit in the options:
- *  - cookieDomain: admin scopes to its subdomain; marketing omits it
- *    (host-only, WEB-COOKIESCOPE-01 — see setCookieHeader).
- *  - hintDomain: marketing also sets the signed-in hint so the first view
- *    after login paints "Account"; admin has no such header to paint.
- *  - failureLocation: admin returns to the clean URL on its own host (the
- *    no-session gate serves login locally, where the /api/v1/ proxy lives —
- *    B24); marketing sends the user to its login page.
+ * One-time-code exchange (F1), shared by admin and marketing: POST the
+ * code to /exchange-consume, set the httpOnly cookie, 302 clean.
+ * cookieDomain: admin subdomain; marketing omits it (host-only).
+ * hintDomain: marketing signed-in hint. failureLocation: host-specific.
  */
+function csrfBlocked(request: Request, allowSameSite = false): boolean {
+  const site = request.headers.get('sec-fetch-site');
+  if (site === 'cross-site' || (!allowSameSite && site === 'same-site')) return true;
+  const origin = request.headers.get('Origin');
+  return !allowSameSite && !!origin && origin !== new URL(request.url).origin;
+}
+
 async function exchangeCodeForSession(opts: {
+  request: Request;
   code: string;
   env: Env;
   cleanUrl: string;
@@ -344,6 +313,10 @@ async function exchangeCodeForSession(opts: {
   cookieDomain?: string;
   hintDomain?: string;
 }): Promise<Response> {
+  const fail = () => new Response(null, { status: 302, headers: { Location: opts.failureLocation, 'Cache-Control': 'no-store' } });
+  // Login CSRF: cross-site navigation must not consume an attacker code.
+  // Same-site stays allowed (marketing login -> admin ?redirect=).
+  if (opts.request.method !== 'GET' || csrfBlocked(opts.request, true)) return fail();
   const apiUrl = (opts.env.LICENSE_API_URL ?? 'https://license.kasir.mu') + '/api/v1/web/exchange-consume';
   try {
     const res = await fetch(apiUrl, {
@@ -371,43 +344,82 @@ async function exchangeCodeForSession(opts: {
   } catch {
     // Exchange failed — fall through to the failure redirect.
   }
-  return new Response(null, {
-    status: 302,
-    headers: { Location: opts.failureLocation, 'Cache-Control': 'no-store' },
-  });
+  return fail();
 }
 
 /**
- * /__oz/session, shared by both hosts: expose the httpOnly cookie token
- * same-origin so page JS can authenticate with a Bearer header without
- * holding the token in JS-readable storage. A missing cookie is
- * 200 {token:null}, not 401 — this is a session QUERY asked on every page,
- * and a 401 would be a browser console error for every signed-out visitor.
- * `hintDomain` (marketing only) refreshes the signed-in hint on each probe;
- * admin passes none and mints no hint.
+ * /__oz/session, both hosts. Cookie present: licence GET
+ * /api/v1/web/session (non-touching probe) -> {signedIn,email,token}
+ * (token legacy deploy A); 401 = dead, expire cookie all scopes + hint;
+ * any other upstream outcome fails OPEN on presence, email null (a
+ * licence blip must not sign everyone out). No cookie: no upstream call.
  */
-function sessionResponse(request: Request, hintDomain?: string): Response {
-  const sessionCookie = getCookieWithLegacy(request.headers, COOKIE_NAME, LEGACY_COOKIE_NAME);
-  const headers = new Headers(JSON_HEADERS);
-  if (hintDomain) {
-    headers.append('Set-Cookie', signedInHintHeader(hintDomain, Boolean(sessionCookie)));
+async function sessionResponse(request: Request, env: Env, hintDomain?: string, cookieScopes: Array<string | undefined> = []): Promise<Response> {
+  // Same-origin page JS only (absent/none = navigation/non-browser).
+  const site = request.headers.get('sec-fetch-site');
+  if (request.method !== 'GET' || (site && site !== 'same-origin' && site !== 'none')) {
+    return new Response(JSON.stringify({ signedIn: false, email: null, token: null }), { status: 403, headers: JSON_HEADERS });
   }
-  return new Response(JSON.stringify({ token: sessionCookie ?? null }), { headers });
+  const token = getCookieWithLegacy(request.headers, COOKIE_NAME, LEGACY_COOKIE_NAME);
+  const headers = new Headers(JSON_HEADERS);
+  let signedIn = Boolean(token);
+  let email: string | null = null;
+  if (token) {
+    try {
+      const res = await fetch((env.LICENSE_API_URL ?? 'https://license.kasir.mu') + '/api/v1/web/session', {
+        headers: { Authorization: `Bearer ${token}` },
+        signal: AbortSignal.timeout(3000),
+      });
+      if (res.status === 401) {
+        signedIn = false;
+        for (const scope of cookieScopes) {
+          headers.append('Set-Cookie', clearCookieHeader(scope));
+          headers.append('Set-Cookie', clearCookieHeader(scope, LEGACY_COOKIE_NAME));
+        }
+      } else if (res.status === 200) {
+        const body = await res.json() as Record<string, unknown>;
+        if (body && typeof body === 'object' && typeof body.email === 'string' && body.email.trim()
+          && typeof body.expires_at === 'string' && typeof body.absolute_expires_at === 'string') {
+          email = body.email;
+        }
+      }
+    } catch { /* fail open on presence */ }
+  }
+  if (hintDomain) headers.append('Set-Cookie', signedInHintHeader(hintDomain, signedIn));
+  return new Response(JSON.stringify({ signedIn, email, token: signedIn ? token : null }), { headers });
 }
 
 /**
- * /__oz/logout, shared by both hosts: the cookie is HttpOnly so page JS
- * cannot delete it; the Worker expires it here and 302s to `location`.
- * `cookieScopes` lists every scope to expire (undefined = host-only):
- * admin wrote only its subdomain scope; marketing must clear both the
- * host-only scope it mints now and the legacy apex scope
- * (WEB-COOKIESCOPE-01), plus the hint (`hintDomain`, marketing only).
+ * /__oz/logout, shared by both hosts: revoke the licence session with
+ * the cookie Bearer (bounded), expire the httpOnly cookie in every
+ * scope in `cookieScopes`, then 302 to `location`. Admin is strict:
+ * revocation failure is 502 with the cookie KEPT for retry (a live
+ * admin token must not be stranded by a cookie-only clear); marketing
+ * always clears (local sign-out guaranteed).
  */
-function logoutResponse(opts: {
+async function logoutResponse(opts: {
+  request: Request; env: Env; strictRevoke?: boolean;
   location: string;
   cookieScopes: Array<string | undefined>;
   hintDomain?: string;
-}): Response {
+}): Promise<Response> {
+  // Logout CSRF: POST + same-origin only.
+  if (opts.request.method !== 'POST' || csrfBlocked(opts.request)) {
+    const status = opts.request.method !== 'POST' ? 405 : 403;
+    return new Response(null, { status, headers: { Allow: 'POST', 'Cache-Control': 'no-store' } });
+  }
+  const token = getCookieWithLegacy(opts.request.headers, COOKIE_NAME, LEGACY_COOKIE_NAME);
+  if (token) {
+    let revoked = false;
+    try {
+      const res = await fetch((opts.env.LICENSE_API_URL ?? 'https://license.kasir.mu') + '/api/v1/web/logout', {
+        method: 'POST', headers: { Authorization: `Bearer ${token}`, Origin: 'https://kasir.mu' },
+        signal: AbortSignal.timeout(3000),
+      });
+      revoked = res.ok;
+    } catch { /* handled by host policy below */ }
+    if (!revoked && opts.strictRevoke) return jsonResponse({ error: 'logout failed' }, 502);
+  }
   const headers = new Headers({
     Location: opts.location,
     'Cache-Control': 'no-store, no-cache, must-revalidate, max-age=0',
@@ -425,6 +437,134 @@ function logoutResponse(opts: {
   }
   return new Response(null, { status: 302, headers });
 }
+
+
+// BFF deploy-A (additive): /__oz/auth/* + /__oz/api/* proxy; new clients
+// never hold the token. Legacy residue inventory (deploy B removes, in
+// one deliberate commit): sessionResponse token field, LEGACY_COOKIE_NAME
+// read (retire only if logs show no legacy traffic), session.ts storage
+// scrub stays. No browser fetch reaches the licence origin (enterprise
+// trial proxies below), so neither CSP carries it.
+// Allowlist method+pattern on raw pathname, default deny; upstream URL from
+// the allowlist entry; inbound Authorization/Cookie never forwarded.
+const BFF_MINT = new Set(['login', 'verify-otp', 'reset-password']);
+const BFF_ANON = new Set(['request-otp', 'register', 'request-password-reset']);
+const BFF_API: Array<[string, RegExp]> = [
+  ['GET', /^web\/(me|devices|identities)$/],
+  ['POST', /^web\/(set-password|subscription\/(pause|resume))$/],
+  ['POST', /^web\/devices\/[^/.]+\/revoke$/],
+  ['DELETE', /^web\/identities\/[^/.]+$/],
+  ['POST', /^(pairing\/claim|midtrans\/snap)$/],
+];
+function bffCsrfOk(request: Request): boolean {
+  // Exact Origin + same-origin metadata + custom header (CSRF layers).
+  const site = request.headers.get('sec-fetch-site');
+  return request.headers.get('Origin') === new URL(request.url).origin
+    && (!site || site === 'same-origin')
+    && request.headers.get('X-Oz-Bff') === '1';
+}
+async function bffProxy(opts: {
+  request: Request; env: Env; upstreamPath: string; token?: string | null;
+  mint?: boolean; trial?: boolean; cookieDomain?: string; hintDomain?: string;
+}): Promise<Response> {
+  const { request } = opts;
+  const mutating = request.method !== 'GET';
+  if (mutating && !bffCsrfOk(request)) return jsonResponse({ error: 'forbidden' }, 403);
+  if (!mutating) {
+    const site = request.headers.get('sec-fetch-site');
+    if (site && site !== 'same-origin') return jsonResponse({ error: 'forbidden' }, 403);
+  }
+  let body: string | undefined;
+  if (mutating) {
+    const ct = (request.headers.get('Content-Type') ?? '').split(';')[0].trim().toLowerCase();
+    body = await request.text();
+    if (body && ct !== 'application/json') return jsonResponse({ error: 'Expected application/json' }, 415);
+    if (body.length > (opts.trial ? 4096 : 256 * 1024)) return jsonResponse({ error: 'Payload too large' }, 413);
+    if (opts.trial) {
+      // Shape-validate + rebuild: extra fields dropped, generic errors.
+      let v: { approval_code?: unknown; email?: unknown };
+      try { v = JSON.parse(body) as typeof v; } catch { return jsonResponse({ error: 'Invalid request' }, 400); }
+      const code = typeof v?.approval_code === 'string' ? v.approval_code.trim() : '';
+      const email = typeof v?.email === 'string' ? v.email.trim().toLowerCase() : '';
+      if (code.length < 8 || code.length > 128 || email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+        return jsonResponse({ error: 'Invalid request' }, 400);
+      }
+      body = JSON.stringify({ approval_code: code, email });
+    }
+  }
+  const headers = new Headers({ Origin: 'https://kasir.mu' });
+  if (body) headers.set('Content-Type', 'application/json');
+  if (opts.token) headers.set('Authorization', `Bearer ${opts.token}`);
+  const cfIp = request.headers.get('CF-Connecting-IP');
+  if (cfIp) headers.set('X-Forwarded-For', cfIp);
+  let res: Response;
+  try {
+    res = await fetch((opts.env.LICENSE_API_URL ?? 'https://license.kasir.mu') + opts.upstreamPath, {
+      method: request.method, headers, body: body || undefined,
+      signal: AbortSignal.timeout(15000),
+    });
+  } catch {
+    return jsonResponse({ error: 'license api unreachable' }, 502);
+  }
+  const respHeaders = new Headers(JSON_HEADERS);
+  const retry = res.headers.get('Retry-After');
+  if (retry) respHeaders.set('Retry-After', retry);
+  const text = await res.text();
+  if (opts.trial) {
+    // Key only on validated success; raw upstream errors never reach JS.
+    if (res.status === 200 && text.length <= 16384) {
+      let v: { license_key?: unknown };
+      try { v = JSON.parse(text) as typeof v; } catch { v = {}; }
+      if (typeof v.license_key === 'string' && v.license_key && v.license_key.length <= 256) {
+        return jsonResponse({ license_key: v.license_key });
+      }
+    }
+    if ([400, 403, 409, 429].includes(res.status)) {
+      return new Response(JSON.stringify({ error: 'enterprise trial request failed' }), { status: res.status, headers: respHeaders });
+    }
+    return jsonResponse({ error: 'enterprise trial unavailable' }, 502);
+  }
+  if (opts.mint && res.status === 200) {
+    let parsed: Record<string, unknown>;
+    try { parsed = JSON.parse(text) as Record<string, unknown>; } catch { parsed = {}; }
+    const token = parsed.token;
+    if (typeof token !== 'string' || !token) return jsonResponse({ error: 'license api unreachable' }, 502);
+    delete parsed.token;
+    respHeaders.append('Set-Cookie', setCookieHeader(token, 30 * 24 * 3600, opts.cookieDomain));
+    if (opts.hintDomain) respHeaders.append('Set-Cookie', signedInHintHeader(opts.hintDomain, true));
+    return new Response(JSON.stringify(parsed), { status: 200, headers: respHeaders });
+  }
+  return new Response(text, { status: res.status, headers: respHeaders });
+}
+/** Route /__oz/auth/* and /__oz/api/*; null = not a BFF path. */
+async function bffRoute(request: Request, env: Env, url: URL, cookieDomain?: string, hintDomain?: string): Promise<Response | null> {
+  const auth = /^\/__oz\/auth\/([a-z-]+)$/.exec(url.pathname);
+  const api = /^\/__oz\/api\/(.+)$/.exec(url.pathname);
+  if (!auth && !api) return null;
+  if (/%(?:2f|5c|2e)/i.test(url.pathname)) return jsonResponse({ error: 'not found' }, 404);
+  const token = getCookieWithLegacy(request.headers, COOKIE_NAME, LEGACY_COOKIE_NAME);
+  if (auth) {
+    const name = auth[1];
+    if (request.method !== 'POST') return jsonResponse({ error: 'not found' }, 404);
+    if (BFF_MINT.has(name) || BFF_ANON.has(name)) {
+      return bffProxy({ request, env, upstreamPath: `/api/v1/web/${name}`, mint: BFF_MINT.has(name), cookieDomain, hintDomain });
+    }
+    if (name === 'exchange-issue') {
+      if (!bffCsrfOk(request)) return jsonResponse({ error: 'forbidden' }, 403);
+      if (!token) return notSignedIn();
+      return bffProxy({ request, env, upstreamPath: '/api/v1/web/exchange-issue', token });
+    }
+    return jsonResponse({ error: 'not found' }, 404);
+  }
+  const rest = api![1];
+  if (!BFF_API.some(([m, re]) => m === request.method && re.test(rest))) {
+    return jsonResponse({ error: 'not found' }, 404);
+  }
+  if (request.method !== 'GET' && !bffCsrfOk(request)) return jsonResponse({ error: 'forbidden' }, 403);
+  if (!token) return notSignedIn();
+  return bffProxy({ request, env, upstreamPath: `/api/v1/${rest}${url.search}`, token });
+}
+
 
 /** Controlled answer when the ASSETS binding itself throws. */
 function assetsUnavailable(): Response {
@@ -470,7 +610,7 @@ function withStrictCSP(resp: Response): Response {
     "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
     "img-src 'self' data:",
     "font-src 'self' data: https://fonts.gstatic.com",
-    "connect-src 'self' https://kasir.mu https://*.code.run https://*.kasir.mu https://license.ozpos.my.id https://open.er-api.com",
+    "connect-src 'self' https://kasir.mu https://dashboard.kasir.mu https://open.er-api.com",
     "object-src 'none'",
     "base-uri 'self'",
     "form-action 'self'",
@@ -485,6 +625,7 @@ function withStrictCSP(resp: Response): Response {
   headers.set('X-Frame-Options', 'DENY');
   headers.set('Referrer-Policy', 'no-referrer');
   headers.set('X-Content-Type-Options', 'nosniff');
+  headers.set('Strict-Transport-Security', HSTS);
   // SEO: every response on this path is an auth-gated surface. Without this,
   // admin.kasir.mu is a soft-404 — the gate below rewrites ANY unauthenticated
   // path to /admin/login with a 200, so an unbounded URL space serves
@@ -499,20 +640,9 @@ function withStrictCSP(resp: Response): Response {
 }
 
 /**
- * Serve static assets from the ASSETS binding with optimized caching.
- *
- * Cache strategy (Lighthouse "use efficient cache lifetimes"):
- *   - /_astro/*: content-hashed filenames → immutable, 1-year cache.
- *     Without this, the Worker's default (no header) lets Cloudflare
- *     apply its own ~4h TTL, triggering a Lighthouse warning.
- *   - Everything else: must-revalidate (default) — HTML pages and
- *     unfingerprinted assets must reflect deploys immediately.
- *
- * HTML is passed through untouched. The global stylesheet is an
- * external content-hashed file under /_astro/ (immutable-cached above),
- * linked render-blocking from <head> — no media="print" deferral hack,
- * which caused a flash of unstyled content on mobile reloads and was
- * removed (see git history, 3b505842).
+ * Static assets: /_astro/* content-hashed -> immutable 1y; rest
+ * must-revalidate so HTML/unfingerprinted assets reflect deploys.
+ * No media=print stylesheet deferral (mobile FOUC, removed 3b505842).
  */
 async function serveStatic(request: Request, env: Env): Promise<Response> {
   const url = new URL(request.url);
@@ -524,6 +654,7 @@ async function serveStatic(request: Request, env: Env): Promise<Response> {
   const headers: Record<string, string> = {};
   resp.headers.forEach((v, k) => { headers[k] = v; });
 
+  headers['strict-transport-security'] = HSTS;
   if (resp.ok && url.pathname.startsWith('/_astro/')) {
     headers['cache-control'] = 'public, max-age=31536000, immutable';
   }
@@ -660,51 +791,47 @@ export default {
     if (DASHBOARD_HOSTS.has(hostname)) {
       // ── API Proxy to license server (resolves CORS and in-handler Origin checks) ──
       if (url.pathname.startsWith('/api/v1/')) {
-        const targetUrl = (env.LICENSE_API_URL ?? 'https://license.kasir.mu') + url.pathname + url.search;
-        const reqHeaders = new Headers(request.headers);
-        reqHeaders.set('Origin', 'https://kasir.mu');
-        // WEB-2: never forward the dashboard host's Cookie header to the
-        // backend — the SPA authenticates with a Bearer token obtained
-        // same-origin from /__oz/session, so Cookie here is pure
-        // cross-service leakage.
-        reqHeaders.delete('Cookie');
-        // Forwarding headers are client-spoofable; the license server must
-        // only ever see the edge-observed client IP (CF-Connecting-IP is
-        // set by Cloudflare, not the client) or none at all.
+        // BFF admin proxy: only admin/*, explicit methods. Worker injects
+        // Bearer from the httpOnly cookie; inbound Authorization/Cookie
+        // never forwarded. Login paths left for /__oz/auth/* mint (the
+        // token must never reach JS). Mutations need the CSRF layers.
+        const adminPath = url.pathname.startsWith('/api/v1/admin/');
+        if (!adminPath || /%(?:2f|5c|2e)/i.test(url.pathname)
+          || !['GET', 'POST', 'PATCH', 'DELETE'].includes(request.method)) {
+          return jsonResponse({ error: 'not found' }, 404);
+        }
+        const token = getCookieWithLegacy(request.headers, COOKIE_NAME, LEGACY_COOKIE_NAME);
+        if (!token) return notSignedIn();
+        if (request.method !== 'GET' && !bffCsrfOk(request)) {
+          return jsonResponse({ error: 'forbidden' }, 403);
+        }
+        if (request.method === 'GET') {
+          const site = request.headers.get('sec-fetch-site');
+          if (site && site !== 'same-origin') return jsonResponse({ error: 'forbidden' }, 403);
+        }
+        const reqHeaders = new Headers({ Origin: 'https://kasir.mu', Authorization: `Bearer ${token}` });
+        const ct = request.headers.get('Content-Type');
+        if (ct) reqHeaders.set('Content-Type', ct);
         const cfIp = request.headers.get('CF-Connecting-IP');
-        reqHeaders.delete('X-Real-IP');
-        reqHeaders.delete('Forwarded');
         if (cfIp) reqHeaders.set('X-Forwarded-For', cfIp);
-        else reqHeaders.delete('X-Forwarded-For');
         let res: Response;
         try {
-          res = await fetch(targetUrl, {
-            method: request.method,
-            headers: reqHeaders,
-            body: ['GET', 'HEAD'].includes(request.method) ? undefined : request.body,
-            redirect: 'follow',
-            // Generous: this proxies real API calls (uploads included), it
-            // only exists so a hung upstream cannot hang the Worker forever.
-            signal: AbortSignal.timeout(30000),
+          res = await fetch((env.LICENSE_API_URL ?? 'https://license.kasir.mu') + url.pathname + url.search, {
+            method: request.method, headers: reqHeaders,
+            body: request.method === 'GET' ? undefined : request.body,
+            redirect: 'follow', signal: AbortSignal.timeout(30000),
           });
         } catch {
           return jsonResponse({ error: 'license api unreachable' }, 502);
         }
         const respHeaders = new Headers(res.headers);
-        // WEB-2: echo a fixed allow-list origin instead of `*`. The
-        // subdomain login pages call the API same-origin (relative URL),
-        // so the echo must match the requesting host — a plain wildcard
-        // would still work for non-credentialed fetches but makes every
-        // token-bearing response readable from any origin that obtains a
-        // token, which buys nothing and widens the surface.
-        const requestOrigin = request.headers.get('Origin') ?? '';
-        const corsOrigin = ALLOWED_CORS_ORIGINS.has(requestOrigin)
-          ? requestOrigin
-          : 'https://kasir.mu';
-        respHeaders.set('Access-Control-Allow-Origin', corsOrigin);
-        respHeaders.set('Vary', 'Origin');
+        respHeaders.delete('Set-Cookie');
+        respHeaders.set('Cache-Control', 'no-store');
         return new Response(res.body, { status: res.status, headers: respHeaders });
       }
+
+      const bffAdmin = await bffRoute(request, env, url, hostname);
+      if (bffAdmin) return bffAdmin;
 
       // ── Redirect marketing auth pages to the marketing host (fixes 404s) ──
       if (url.pathname.startsWith('/en/login') || url.pathname.startsWith('/id/login')) {
@@ -728,6 +855,7 @@ export default {
         // the login page locally, where the /api/v1/ proxy lives, and the
         // original destination survives the re-login round-trip.
         return exchangeCodeForSession({
+          request,
           code: codeParam,
           env,
           cleanUrl,
@@ -736,16 +864,9 @@ export default {
         });
       }
 
-      // Step 1b: The dashboard SPA calls /__oz/session to obtain the JWT
-      // from the httpOnly cookie (so it can authenticate to the license API
-      // with a Bearer header). Same-origin, so the token never leaks to
-      // third-party JS. A missing cookie returns 200 {token:null} rather
-      // than 401: this endpoint is a session QUERY (the header asks it on
-      // every page), and a 401 here is logged by the browser as a console
-      // error for every signed-out visitor. Callers already treat a missing
-      // `token` as signed-out.
+      // Step 1b: session identity query (see sessionResponse).
       if (url.pathname === SESSION_PATH) {
-        return sessionResponse(request);
+        return sessionResponse(request, env, undefined, [hostname]);
       }
       // Step 1b-2: the shared session gate for every route below that spends
       // a Worker secret or probes the internet on the admin's behalf.
@@ -1015,6 +1136,7 @@ export default {
         // relative API (API='') which requires the proxy on the same host.
         // Only DASHBOARD_HOSTS reach here, i.e. admin.kasir.mu today.
         return logoutResponse({
+          request, env, strictRevoke: true,
           location: hostname === 'admin.kasir.mu'
             ? 'https://admin.kasir.mu/'
             : `https://${MARKETING_HOST}/en/login`,
@@ -1103,6 +1225,7 @@ export default {
       // Host-only cookie (no cookieDomain) + signed-in hint; failure goes
       // to the marketing login so the user re-authenticates.
       return exchangeCodeForSession({
+        request,
         code: codeParam,
         env,
         cleanUrl: exchangeCleanUrl(url),
@@ -1111,13 +1234,20 @@ export default {
       });
     }
 
-    // /__oz/session — expose the httpOnly cookie token same-origin so the
-    // account dashboard can authenticate to the license API with a Bearer
-    // header without ever holding the token in JS-readable storage.
+    if (url.pathname === ENTERPRISE_TRIAL_PATH) {
+      return request.method === 'POST'
+        ? bffProxy({ request, env, upstreamPath: '/api/v1/license/enterprise-trial', trial: true })
+        : jsonResponse({ error: 'not found' }, 404);
+    }
+
+    // /__oz/session identity query (see sessionResponse).
+    const bff = await bffRoute(request, env, url, undefined, hostname);
+    if (bff) return bff;
+
     if (url.pathname === SESSION_PATH) {
       // Hint refreshed on every probe, so a pre-existing session picks the
       // flag up without a re-login (see sessionResponse).
-      return sessionResponse(request, hostname);
+      return sessionResponse(request, env, hostname, [undefined, hostname]);
     }
 
     // /__oz/logout — clear the httpOnly cookie and redirect to login. The
@@ -1127,6 +1257,7 @@ export default {
       // Two clears (WEB-COOKIESCOPE-01): host-only scope minted now plus
       // the legacy apex scope; the hint goes with them.
       return logoutResponse({
+        request, env,
         location: `https://${MARKETING_HOST}/en/login`,
         cookieScopes: [undefined, hostname],
         hintDomain: hostname,
@@ -1160,25 +1291,30 @@ export default {
     // message 2000 + a short platform suffix); the limits below mirror that
     // contract server-side so a scripted caller gets no larger surface.
     if (url.pathname === '/api/contact') {
-      // CORS: echo an allow-listed Origin only, never '*'. The form is
-      // same-origin and needs no CORS at all; a wildcard would let any site
-      // script submissions through a visitor's browser. Disallowed or absent
-      // Origin simply gets no ACAO header.
+      // Origin enforcement: the form is same-origin, so POST/OPTIONS must
+      // carry exactly this origin (browsers always send Origin on POST
+      // fetch) and same-origin fetch metadata. Absent/foreign Origin used
+      // to still reach the webhook — any site could script submissions
+      // through a visitor's browser, WAF or not. No ACAO echo either:
+      // same-origin needs no CORS.
       const requestOrigin = request.headers.get('Origin') ?? '';
+      const originOk = requestOrigin === url.origin && !csrfBlocked(request);
       const corsHeaders: Record<string, string> = {
         'Access-Control-Allow-Methods': 'POST, OPTIONS',
         'Access-Control-Allow-Headers': 'Content-Type',
         'Vary': 'Origin',
+        'Strict-Transport-Security': HSTS,
       };
-      if (ALLOWED_CORS_ORIGINS.has(requestOrigin)) {
-        corsHeaders['Access-Control-Allow-Origin'] = requestOrigin;
-      }
+      if (originOk) corsHeaders['Access-Control-Allow-Origin'] = requestOrigin;
       const reply = (status: number, body: Record<string, unknown>, extra: Record<string, string> = {}) =>
         new Response(JSON.stringify(body), {
           status,
           headers: { 'Content-Type': 'application/json', ...corsHeaders, ...extra },
         });
 
+      if ((request.method === 'OPTIONS' || request.method === 'POST') && !originOk) {
+        return reply(403, { error: 'Origin not allowed' });
+      }
       if (request.method === 'OPTIONS') {
         return new Response(null, { headers: corsHeaders });
       }

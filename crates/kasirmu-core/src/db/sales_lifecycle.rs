@@ -78,7 +78,7 @@ fn apply_customer_stats_on_completion(tx: &rusqlite::Transaction<'_>, sale_id: &
     let (customer_id, base_total_minor, total_minor, sale_currency) = match sale_row {
         Ok((Some(cid), base, total, currency)) => (cid, base, total, currency),
         // No customer attached (or row vanished): nothing to award.
-        Ok((None, _, _, _)) => return,
+        Ok((None, ..)) => return,
         Err(e) => {
             tracing::warn!(error = %e, sale_id, "loyalty award: sale lookup failed (non-fatal)");
             return;
@@ -669,6 +669,28 @@ impl Store<'_> {
 
         // MONEY-04: same ledger-integrity contract as complete_sale_deduction.
         validate_payment_splits_cover_total(payment_splits, sale.total.minor_units)?;
+
+        // ── Gift-card tenders REFUSED on this door (ADR-82 D1/D6) ─────
+        // A gift card is a tender: its debit has to run inside the sale's own
+        // settlement transaction, capped by the amount due that transaction
+        // re-derives. This door writes its sale row TERMINAL ('completed', see
+        // SF-01 below), so the sale it is settling was never open — there is no
+        // due to bound a debit against here, and accepting the split would
+        // record a `payments` row for money no card was debited for, which is
+        // exactly the split-ledger disagreement ADR-82 closes. Refuse, and say
+        // where the tender belongs, rather than settle it wrong.
+        if payment_splits
+            .iter()
+            .any(|split| split.method.trim().eq_ignore_ascii_case("gift_card"))
+        {
+            return Err(CoreError::Validation {
+                field: "payment_method",
+                message: "gift-card tenders are settled on the main checkout door, inside the \
+                          sale's own settlement transaction (ADR-82); this shortfall-retry door \
+                          refuses them rather than record a tender the card was never debited for"
+                    .into(),
+            });
+        }
 
         // ── Phase 2: Execute deductions ───────────────────────────
         let deduct_tx_id = InventoryTransactionId::new();

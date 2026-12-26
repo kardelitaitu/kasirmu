@@ -3,8 +3,6 @@ import { Localized, useLocalization } from '@fluent/react';
 import { LocaleContext } from '@/i18n/locale-context';
 import { openUpgradePricing as openUpgradePricingPage } from '@/utils/upgrade';
 import {
-  listSales,
-  getSale,
   getSaleScoped,
   listSalesScoped,
   printSalesReceipt,
@@ -449,12 +447,12 @@ export default function SalesHistoryScreen({ onBack, hideTitle }: SalesHistorySc
       // come from a different store than the staff list rendered beside it.
       // R3: bounded. `SALES_FETCH_LIMIT` is a count ceiling rather than a
       // page window — see the constant for why an offset would break the
-      // filters above. The unscoped `listSales` fallback declares no bounds
-      // of its own (`list_sales_scoped` / `list_sales_scoped_bounded` in history.rs are
-      // the bounded pair), so it is left exactly as it was; it is the no-session path.
+      // filters above. No session token rejects into the catch below:
+      // the unscoped list_sales door was deleted with its wrapper
+      // (92240ba7e), so there is no session-free read to fall back to.
       const response = await (sessionToken
         ? listSalesScoped(sessionToken, SALES_FETCH_LIMIT)
-        : listSales());
+        : Promise.reject(new Error('sales read unavailable: no session token')));
       const staffRead = await (sessionToken
         ? settleRead('staff', listStaffScoped(sessionToken))
         : Promise.resolve({ ok: true, value: [] } as const satisfies SettledRead<StaffMemberDto[]>));
@@ -646,7 +644,7 @@ export default function SalesHistoryScreen({ onBack, hideTitle }: SalesHistorySc
         // reported their own failures; the read that everything else depends on did not.
         settleRead(
           'sale',
-          sessionToken ? getSaleScoped(sessionToken, id) : getSale(id),
+          sessionToken ? getSaleScoped(sessionToken, id) : Promise.reject(new Error('sales read unavailable: no session token')),
         ),
         settleRead('refunds', listRefundsScoped(sessionToken!, id)),
         settleRead(
@@ -670,7 +668,7 @@ export default function SalesHistoryScreen({ onBack, hideTitle }: SalesHistorySc
       }
       const sale = saleRead.value;
       setDetailLoadFailed(false);
-      // Cache the result for future re-opens (null-safe: getSale can return null)
+      // Cache the result for future re-opens (null-safe: getSaleScoped can return null)
       if (sale) {
         detailCacheRef.current.set(id, sale);
       }
@@ -2104,7 +2102,6 @@ export default function SalesHistoryScreen({ onBack, hideTitle }: SalesHistorySc
                   <thead>
                     <tr>
                       <Localized id="sales-history-line-sku"><th><span>SKU</span></th></Localized>
-                      <Localized id="sales-history-line-name"><th><span>Name</span></th></Localized>
                       <Localized id="sales-history-line-qty"><th><span>Qty</span></th></Localized>
                       <Localized id="sales-history-line-unit-price"><th><span>Unit Price</span></th></Localized>
                       <Localized id="sales-history-line-total"><th><span>Total</span></th></Localized>
@@ -2115,17 +2112,16 @@ export default function SalesHistoryScreen({ onBack, hideTitle }: SalesHistorySc
                           <Localized id="sales-history-line-margin-pct"><th><span>Margin %</span></th></Localized>
                         </>
                       )}
-                      {detail.lines.some((l) => l.tax_amount) && (
+                      {detail.lines.some((l) => l.tax_amount.minor_units > 0) && (
                         <Localized id="sales-history-line-tax"><th><span>Tax</span></th></Localized>
                       )}
                     </tr>
                   </thead>
                   <tbody>{detail.lines.map((line) => (
                       <tr key={line.id}>
-                        <td className="sales-history-cell-mono">{line.sku}</td>
-                        <td>
+                        <td className="sales-history-cell-mono">
                           <div className="sales-history-line-name">
-                            {line.name || line.sku}
+                            {line.sku}
                             {line.course && (
                               <span className="sales-history-line-course">{line.course}</span>
                             )}
@@ -2151,7 +2147,7 @@ export default function SalesHistoryScreen({ onBack, hideTitle }: SalesHistorySc
                         </td>
                         <td>{line.qty}</td>
                         <td>{line.unit_price ? formatMoney(line.unit_price) : '\u2014'}</td>
-                        <td>{formatMoney({ minor_units: line.total_minor ?? (line as { line_total?: { minor_units: number } }).line_total?.minor_units ?? ((line.unit_price?.minor_units ?? 0) * (line.qty || 1)), currency: line.unit_price?.currency ?? detail.total?.currency ?? 'IDR' })}</td>
+                        <td>{formatMoney({ minor_units: line.line_total?.minor_units ?? ((line.unit_price?.minor_units ?? 0) * (line.qty || 1)), currency: line.unit_price?.currency ?? detail.total?.currency ?? 'IDR' })}</td>
                         {lineMargins.length > 0 && (
                           (() => {
                             const m = lineMargins.find((lm) => lm.sale_line_id === line.id);
@@ -2181,8 +2177,8 @@ export default function SalesHistoryScreen({ onBack, hideTitle }: SalesHistorySc
                         {/* The Tax header only exists when some line carries tax
                             (see thead above); an unconditional cell painted a
                             headerless em-dash column into every untaxed sale. */}
-                        {detail.lines.some((l) => l.tax_amount) && (
-                          <td>{line.tax_amount ? formatMoney(line.tax_amount) : '\u2014'}</td>
+                        {detail.lines.some((l) => l.tax_amount.minor_units > 0) && (
+                          <td>{formatMoney(line.tax_amount)}</td>
                         )}
                       </tr>
                     ))}
@@ -2244,7 +2240,7 @@ export default function SalesHistoryScreen({ onBack, hideTitle }: SalesHistorySc
                     {refunds.map((rf) => (
                       <div key={rf.id} className="sales-history-refund-item">
                         <div className="sales-history-refund-meta">
-                          <span>{formatStoreTimestamp(rf.createdAt, storeTz, numLocale)}</span>
+                          <span>{formatStoreTimestamp(rf.created_at, storeTz, numLocale)}</span>
                           <span className="sales-history-refund-total">{formatMoney(rf.total)}</span>
                         </div>
                         <div className="sales-history-refund-reason">{rf.reason}</div>
@@ -2261,7 +2257,7 @@ export default function SalesHistoryScreen({ onBack, hideTitle }: SalesHistorySc
                               <tr key={rfl.id}>
                                 <td>{rfl.sku}</td>
                                 <td>{rfl.qty}</td>
-                                <td>{formatMoney(rfl.lineTotal)}</td>
+                                <td>{formatMoney(rfl.line_total)}</td>
                               </tr>
                             ))}
 </tbody>

@@ -10,7 +10,7 @@ fn send(port: u16, target: &str) -> String {
     let request =
         format!("GET {target} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n");
     stream.write_all(request.as_bytes()).expect("write");
-    let mut response = String::new();
+    let mut response = String::default();
     let _ = stream.read_to_string(&mut response);
     response
 }
@@ -307,7 +307,7 @@ fn field(request: &str, name: &str) -> String {
             let rest = &request[at + needle.len()..];
             rest[..rest.find('"').unwrap_or(0)].to_string()
         }
-        None => String::new(),
+        None => String::default(),
     }
 }
 
@@ -504,4 +504,75 @@ async fn link_device_propagates_an_opener_failure() {
         matches!(outcome, Err(BridgeError::Internal(ref m)) if m.contains("no browser")),
         "{outcome:?}"
     );
+}
+
+// ── Slice 14 doors ──────────────────────────────────────────────────
+
+#[test]
+fn slice14_failure_sentences_cover_every_reason_token() {
+    for token in [
+        "refused_reserved",
+        "refused_unverified",
+        "refused_mismatch",
+        "conflict",
+        "access_denied",
+        "invalid_token",
+        "exchange_failed",
+        "busy",
+        "server_error",
+        "timeout",
+        "something_unknown",
+    ] {
+        let page = failure_page(token);
+        assert!(page.contains("Sign-in was not completed"), "{token}");
+        assert!(!page.contains(token), "token must never reflect: {token}");
+    }
+    assert!(success_page(BrowserHandoff::CloseWindow).contains("close this window"));
+    assert!(!success_page(BrowserHandoff::CloseWindow).contains("kasirmu://"));
+    assert!(
+        success_page(BrowserHandoff::DeepLink("kasirmu://return")).contains("kasirmu://return")
+    );
+}
+
+#[test]
+fn slice14_parse_callback_target_edges() {
+    assert_eq!(parse_callback_target(""), None);
+    assert_eq!(parse_callback_target("GET /favicon.ico HTTP/1.1"), None);
+    assert_eq!(parse_callback_target("GET /?link_code= HTTP/1.1"), None);
+    assert_eq!(parse_callback_target("GET /?link_error= HTTP/1.1"), None);
+    assert_eq!(
+        parse_callback_target("GET /?other=1&link_error=busy HTTP/1.1"),
+        Some(LinkCallback::Error("busy".into()))
+    );
+    assert_eq!(
+        parse_callback_target("GET /?link_error=busy&link_code=abc HTTP/1.1"),
+        Some(LinkCallback::Code("abc".into()))
+    );
+    assert_eq!(decode_component("%zz%2"), "%zz%2");
+    assert_eq!(decode_component("a+b%20c"), "a b c");
+}
+
+#[tokio::test]
+async fn slice14_link_device_start_failure_never_opens_browser() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let opened = Arc::new(AtomicBool::new(false));
+    let flag = opened.clone();
+    let result = link_device(
+        "http://127.0.0.1:1",
+        "key",
+        "machine-1",
+        std::time::Duration::from_millis(50),
+        BrowserHandoff::CloseWindow,
+        move |_url| {
+            let flag = flag.clone();
+            async move {
+                flag.store(true, Ordering::SeqCst);
+                Ok(())
+            }
+        },
+    )
+    .await;
+    assert!(result.is_err());
+    assert!(!opened.load(Ordering::SeqCst));
 }

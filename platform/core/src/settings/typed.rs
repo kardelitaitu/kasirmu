@@ -414,7 +414,13 @@ impl Settings {
     pub fn get_sync_api_key(conn: &Connection) -> Result<Option<String>, PlatformError> {
         let raw = Self::get(conn, keys::SYNC_API_KEY)?;
         raw.map(|v| {
-            decrypt_or_fail_closed(keys::SYNC_API_KEY, &v, kasirmu_crypto::decrypt_sync_api_key)
+            decrypt_and_rewrap(
+                conn,
+                keys::SYNC_API_KEY,
+                kasirmu_crypto::AtRestFamily::SyncApiKey,
+                &v,
+                kasirmu_crypto::decrypt_sync_api_key,
+            )
         })
         .transpose()
     }
@@ -452,8 +458,10 @@ impl Settings {
         let raw = Self::get(conn, keys::SYNC_TERMINAL_SECRET)?;
         raw.filter(|s| !s.is_empty())
             .map(|v| {
-                decrypt_or_fail_closed(
+                decrypt_and_rewrap(
+                    conn,
                     keys::SYNC_TERMINAL_SECRET,
+                    kasirmu_crypto::AtRestFamily::SyncTerminalSecret,
                     &v,
                     kasirmu_crypto::decrypt_sync_terminal_secret,
                 )
@@ -538,8 +546,10 @@ impl Settings {
     pub fn get_pg_sync_password(conn: &Connection) -> Result<Option<String>, PlatformError> {
         let raw = Self::get(conn, keys::PG_SYNC_PASSWORD)?;
         raw.map(|v| {
-            decrypt_or_fail_closed(
+            decrypt_and_rewrap(
+                conn,
                 keys::PG_SYNC_PASSWORD,
+                kasirmu_crypto::AtRestFamily::PgSyncPassword,
                 &v,
                 kasirmu_crypto::decrypt_pg_sync_password,
             )
@@ -555,8 +565,21 @@ impl Settings {
     }
 
     /// Get whether PG sync must connect over TLS.
+    ///
+    /// Tri-state, deliberately unlike the other typed booleans: absent
+    /// keeps the current default (false), `"1"`/`"0"` are explicit, and
+    /// any other stored value is an error. This is the one boolean whose
+    /// false direction is unsafe — a corrupt or hand-edited row must
+    /// refuse the PG cycle (the daemon propagates this error) instead
+    /// of silently dropping TLS.
     pub fn get_pg_sync_require_tls(conn: &Connection) -> Result<bool, PlatformError> {
-        Ok(Self::get(conn, keys::PG_SYNC_REQUIRE_TLS)?.as_deref() == Some("1"))
+        match Self::get(conn, keys::PG_SYNC_REQUIRE_TLS)?.as_deref() {
+            None | Some("0") => Ok(false),
+            Some("1") => Ok(true),
+            Some(other) => Err(PlatformError::Internal(format!(
+                "invalid pg_sync.require_tls value {other:?}: expected \"1\" or \"0\""
+            ))),
+        }
     }
 
     /// Set whether PG sync must connect over TLS.
@@ -664,8 +687,10 @@ impl Settings {
     pub fn get_rate_sync_api_key(conn: &Connection) -> Result<Option<String>, PlatformError> {
         let raw = Self::get(conn, keys::RATE_SYNC_API_KEY)?;
         raw.map(|v| {
-            decrypt_or_fail_closed(
+            decrypt_and_rewrap(
+                conn,
                 keys::RATE_SYNC_API_KEY,
+                kasirmu_crypto::AtRestFamily::RateApiKey,
                 &v,
                 kasirmu_crypto::decrypt_rate_api_key,
             )
@@ -760,7 +785,13 @@ impl Settings {
     pub fn get_lan_server_psk(conn: &Connection) -> Result<Option<String>, PlatformError> {
         let raw = Self::get(conn, keys::LAN_SERVER_PSK)?;
         raw.map(|v| {
-            decrypt_or_fail_closed(keys::LAN_SERVER_PSK, &v, kasirmu_crypto::decrypt_lan_psk)
+            decrypt_and_rewrap(
+                conn,
+                keys::LAN_SERVER_PSK,
+                kasirmu_crypto::AtRestFamily::LanPsk,
+                &v,
+                kasirmu_crypto::decrypt_lan_psk,
+            )
         })
         .transpose()
     }
@@ -810,7 +841,16 @@ impl Settings {
     pub fn get_local_api_secret(conn: &Connection) -> Result<Option<String>, PlatformError> {
         let raw = Self::get(conn, keys::LOCAL_API_SECRET)?;
         raw.filter(|s| !s.trim().is_empty())
-            .map(|v| decrypt_local_api_secret_or_legacy(keys::LOCAL_API_SECRET, &v))
+            .map(|v| {
+                let plain = decrypt_local_api_secret_or_legacy(keys::LOCAL_API_SECRET, &v)?;
+                opportunistic_rewrap(
+                    conn,
+                    keys::LOCAL_API_SECRET,
+                    kasirmu_crypto::AtRestFamily::LocalApiSecret,
+                    &v,
+                );
+                Ok(plain)
+            })
             .transpose()
     }
 
@@ -863,6 +903,60 @@ impl Settings {
 /// (`+`, `/`, `=`) still reads as never-encrypted (round 34).
 fn has_ciphertext_shape(value: &str) -> bool {
     kasirmu_crypto::has_ciphertext_shape(value)
+}
+
+/// [`decrypt_or_fail_closed`] plus opportunistic rewrap: when a per-install
+/// key is active (durable keyring resolved at boot), a row still sealed
+/// under the legacy public-constant derivation — or legacy plaintext — is
+/// re-sealed under the install key on first read, so legacy rows do not
+/// wait for an operator-run sweep. Best-effort: a failed rewrite never
+/// fails the read, and the next read retries.
+fn decrypt_and_rewrap(
+    conn: &Connection,
+    key: &str,
+    family: kasirmu_crypto::AtRestFamily,
+    value: &str,
+    decrypt: impl FnOnce(&str) -> Result<String, kasirmu_crypto::CryptoError>,
+) -> Result<String, PlatformError> {
+    let plain = decrypt_or_fail_closed(key, value, decrypt)?;
+    opportunistic_rewrap(conn, key, family, value);
+    Ok(plain)
+}
+
+fn opportunistic_rewrap(
+    conn: &Connection,
+    key: &str,
+    family: kasirmu_crypto::AtRestFamily,
+    value: &str,
+) {
+    opportunistic_rewrap_with(
+        conn,
+        key,
+        family,
+        value,
+        kasirmu_crypto::install_key_derivation_active(),
+    );
+}
+
+/// [`opportunistic_rewrap`] with the install-key-active flag injected, so
+/// tests can drive it without installing a process-global key. Returns
+/// whether the row was rewritten.
+fn opportunistic_rewrap_with(
+    conn: &Connection,
+    key: &str,
+    family: kasirmu_crypto::AtRestFamily,
+    value: &str,
+    install_key_active: bool,
+) -> bool {
+    if !install_key_active {
+        return false;
+    }
+    match kasirmu_crypto::rewrap_resumable(family, value) {
+        Ok(kasirmu_crypto::RewrapOutcome::Rewritten(new_value)) => {
+            Settings::set(conn, key, &new_value).is_ok()
+        }
+        _ => false,
+    }
 }
 
 /// Read one stored credential: decrypt it, pass legacy plaintext through, and
@@ -931,3 +1025,7 @@ fn decrypt_local_api_secret_or_legacy(key: &str, value: &str) -> Result<String, 
         ))),
     }
 }
+
+#[cfg(test)]
+#[path = "typed_tests.rs"]
+mod typed_tests;

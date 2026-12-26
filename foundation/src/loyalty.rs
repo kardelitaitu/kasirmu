@@ -9,7 +9,7 @@
 use serde::{Deserialize, Serialize};
 
 /// A loyalty tier defining the earning rate and multiplier for a group of customers.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 pub struct LoyaltyTier {
     /// Unique identifier for the tier.
     pub id: String,
@@ -33,7 +33,7 @@ pub struct LoyaltyTier {
 }
 
 /// A customer's loyalty account — points balance and current tier.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 pub struct LoyaltyAccount {
     /// Internal row id (UUID v4).
     pub id: String,
@@ -52,7 +52,7 @@ pub struct LoyaltyAccount {
 }
 
 /// A single points transaction — earn, redeem, adjust, or expire.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 pub struct LoyaltyTransaction {
     /// Internal row id (UUID v4).
     pub id: String,
@@ -71,7 +71,7 @@ pub struct LoyaltyTransaction {
 }
 
 /// Account with tier info and recent transactions (returned by API).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 pub struct LoyaltyAccountWithDetails {
     /// The underlying loyalty account.
     pub account: LoyaltyAccount,
@@ -158,7 +158,7 @@ pub fn lifetime_spend_reversal_delta(
 /// was a write-only secret with no reader and no verifier. See
 /// `20261015_gift_cards_drop_pin.sql` for the full reasoning, which follows the
 /// KDS pairing-token removal of the day before.
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize, specta::Type)]
 pub struct GiftCard {
     /// Unique identifier.
     pub id: String,
@@ -203,7 +203,7 @@ impl std::fmt::Debug for GiftCard {
 }
 
 /// A single gift card transaction — issue, redeem, topup, refund.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 pub struct GiftCardTransaction {
     /// Unique identifier.
     pub id: String,
@@ -224,7 +224,7 @@ pub struct GiftCardTransaction {
 }
 
 /// Gift card with recent transactions (returned by detail API).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 pub struct GiftCardWithTransactions {
     /// Gift card entity.
     pub card: GiftCard,
@@ -233,7 +233,7 @@ pub struct GiftCardWithTransactions {
 }
 
 /// Input payload for issuing a new gift card.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 pub struct IssueGiftCardInput {
     /// Card number.
     pub card_number: String,
@@ -250,7 +250,7 @@ pub struct IssueGiftCardInput {
 }
 
 /// Filter options for listing gift cards.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, specta::Type)]
 pub struct GiftCardFilter {
     /// Optional search term.
     pub search: Option<String>,
@@ -263,7 +263,7 @@ pub struct GiftCardFilter {
 }
 
 /// Result returned from a gift card redemption operation.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 pub struct RedeemGiftCardResult {
     /// Updated gift card.
     pub card: GiftCard,

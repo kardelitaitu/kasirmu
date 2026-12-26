@@ -112,10 +112,15 @@ describe('sales.ts IPC contract', () => {
   });
 
   it('listSalesScoped invokes "list_sales_scoped" with sessionToken', async () => {
-    mockInvoke.mockResolvedValue([]);
+    mockInvoke.mockResolvedValue({ sales: [], salesHistoryCapped: false });
     await listSalesScoped('tok');
+    // Generated command always carries the Option args (null = absent):
+    // the wrapper null-coalesces omitted limit/offset, matching the
+    // generated `limit: number | null, offset: number | null` signature.
     expect(mockInvoke).toHaveBeenCalledWith('list_sales_scoped', {
       sessionToken: 'tok',
+      limit: null,
+      offset: null,
     });
   });
 
@@ -216,9 +221,10 @@ describe('topology.ts IPC contract', () => {
     mockInvoke.mockResolvedValue(null);
     await loadTopology('tok');
     // R1 (2026-09-16): sessioned read; no branch means the session's scope.
+    // Specta slice: omitted branch crosses as explicit null.
     expect(mockInvoke).toHaveBeenCalledWith('load_topology', {
       sessionToken: 'tok',
-      branchId: undefined,
+      branchId: null,
     });
   });
 
@@ -303,7 +309,7 @@ describe('topology.ts IPC contract', () => {
   it('canSaveTopology invokes the backend capability probe', async () => {
     mockInvoke.mockResolvedValue(true);
     await expect(canSaveTopology('tok')).resolves.toBe(true);
-    expect(mockInvoke).toHaveBeenCalledWith('can_save_topology', { sessionToken: 'tok' });
+    expect(mockInvoke).toHaveBeenCalledWith('can_save_topology', { sessionToken: 'tok', branchId: null });
   });
 
   it('loadTopology returns null when no topology saved', async () => {
@@ -314,19 +320,19 @@ describe('topology.ts IPC contract', () => {
 
   // ── Diagram templates (ADR #45 §4.2) ──────────────────────────────
   //
-  // The backend resolves a MISSING branchId to the unscoped legacy key and a
-  // PRESENT one to a branch-scoped key. Sending `branchId: undefined` is not the
-  // same as omitting it across the IPC boundary, so these pin the shaping rule
-  // rather than trusting it: a template saved for one branch must never land in
-  // every branch's list.
+  // The backend resolves a null branchId to the unscoped legacy key and a
+  // PRESENT one to a branch-scoped key. Specta slice: the generated
+  // wrappers always send the key, explicit null when unscoped — the
+  // backend's Option<String> reads null and absent identically, and
+  // these pin that shaping so a template saved for one branch never
+  // lands in every branch's list.
 
-  it('saveTopologyTemplate omits branchId entirely when the caller has no branch', async () => {
+  it('saveTopologyTemplate sends explicit null branchId when the caller has no branch', async () => {
     mockInvoke.mockResolvedValue(undefined);
     await saveTopologyTemplate('tok', 'Opening', { nodes: [], wires: [] });
     const args = mockInvoke.mock.calls[0]![1] as Record<string, unknown>;
     expect(mockInvoke.mock.calls[0]![0]).toBe('save_topology_template');
-    expect('branchId' in args).toBe(false);
-    expect(args).toEqual({ sessionToken: 'tok', name: 'Opening', payload: { nodes: [], wires: [] } });
+    expect(args).toEqual({ sessionToken: 'tok', name: 'Opening', payload: { nodes: [], wires: [] }, branchId: null });
   });
 
   it('saveTopologyTemplate scopes to the branch when one is given', async () => {
@@ -351,11 +357,11 @@ describe('topology.ts IPC contract', () => {
     });
   });
 
-  it('listTopologyTemplates omits branchId when unscoped', async () => {
+  it('listTopologyTemplates sends explicit null branchId when unscoped', async () => {
     mockInvoke.mockResolvedValue([]);
     await listTopologyTemplates('tok');
     const args = mockInvoke.mock.calls[0]![1] as Record<string, unknown>;
-    expect('branchId' in args).toBe(false);
+    expect(args).toEqual({ sessionToken: 'tok', branchId: null });
   });
 
   it('loadTopologyTemplate passes the name through without trimming', async () => {
@@ -484,7 +490,12 @@ describe('settings.ts IPC contract', () => {
     };
     mockInvoke.mockResolvedValue({ created: true });
     await provisionDevice(args);
-    expect(mockInvoke).toHaveBeenCalledWith('provision_device', { args });
+    expect(mockInvoke).toHaveBeenCalledWith('provision_device', { sessionToken: null, args });
+    await provisionDevice(args, 'owner-token');
+    expect(mockInvoke).toHaveBeenCalledWith('provision_device', {
+      sessionToken: 'owner-token',
+      args,
+    });
   });
 
   it('propagates backend errors', async () => {

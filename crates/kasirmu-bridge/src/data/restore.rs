@@ -17,7 +17,9 @@
 
 use std::path::{Path, PathBuf};
 
-use kasirmu_core::db::{BACKUP_GENERATIONS, CandidateVerdict, Store, validate_candidate};
+use kasirmu_core::db::{
+    BACKUP_GENERATIONS, CandidateVerdict, Store, candidate_sha256, validate_candidate,
+};
 use kasirmu_core::permissions;
 
 use crate::ctx::BridgeCtx;
@@ -101,6 +103,7 @@ pub(super) fn candidate_store_name(candidate: &Path) -> Result<Option<String>, B
             candidate.display()
         ))
     })?;
+    let _ = conn.execute_batch("PRAGMA trusted_schema = OFF;");
     Ok(Store::new(&conn).get_store_name()?)
 }
 
@@ -249,6 +252,7 @@ pub async fn restore_prepare(
         verdict: verdict_name(report.verdict).to_string(),
         candidate_schema: report.candidate_schema.clone(),
         confirmed_store_name: confirmation.to_string(),
+        candidate_sha256: candidate_sha256(candidate)?,
     };
     let request_path = restore_request_path(db_path);
     let bytes = serde_json::to_vec_pretty(&request)

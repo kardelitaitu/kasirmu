@@ -214,3 +214,120 @@ fn tender_state_lifecycle_transitions() {
     assert!(TenderState::Confirmed.can_transition_to(TenderState::Settled));
     assert!(TenderState::Settled.can_transition_to(TenderState::Refunded));
 }
+
+#[test]
+fn tender_state_full_string_and_transition_matrix() {
+    // Every variant round-trips through its canonical DB string; a typo in
+    // either direction would write a row the CHECK constraint refuses (or
+    // read a stored row back as unknown).
+    let all = [
+        (TenderState::Pending, "pending"),
+        (TenderState::Authorized, "authorized"),
+        (TenderState::Confirmed, "confirmed"),
+        (TenderState::Settled, "settled"),
+        (TenderState::Failed, "failed"),
+        (TenderState::Voided, "voided"),
+        (TenderState::Refunded, "refunded"),
+        (TenderState::Disputed, "disputed"),
+        (TenderState::Unconfirmed, "unconfirmed"),
+    ];
+    for (state, text) in all {
+        assert_eq!(state.as_str(), text);
+        assert_eq!(format!("{state}"), text);
+        assert_eq!(TenderState::parse_str(text), Some(state));
+    }
+    // Case and padding are not canonical spellings.
+    assert_eq!(TenderState::parse_str("Settled"), None);
+    assert_eq!(TenderState::parse_str(" settled"), None);
+    assert_eq!(TenderState::parse_str(""), None);
+
+    // The full allowed-transition table (ADR-64 D4): each row lists exactly
+    // the targets that must be accepted; every other target must refuse.
+    let allowed: [(TenderState, &[TenderState]); 9] = [
+        (
+            TenderState::Pending,
+            &[
+                TenderState::Pending,
+                TenderState::Authorized,
+                TenderState::Confirmed,
+                TenderState::Settled,
+                TenderState::Failed,
+                TenderState::Voided,
+                TenderState::Unconfirmed,
+            ],
+        ),
+        (
+            TenderState::Authorized,
+            &[
+                TenderState::Authorized,
+                TenderState::Confirmed,
+                TenderState::Settled,
+                TenderState::Failed,
+                TenderState::Voided,
+            ],
+        ),
+        (
+            TenderState::Confirmed,
+            &[
+                TenderState::Confirmed,
+                TenderState::Settled,
+                TenderState::Refunded,
+                TenderState::Voided,
+                TenderState::Disputed,
+            ],
+        ),
+        (
+            TenderState::Settled,
+            &[
+                TenderState::Settled,
+                TenderState::Refunded,
+                TenderState::Disputed,
+            ],
+        ),
+        (TenderState::Failed, &[]),
+        (TenderState::Voided, &[]),
+        (
+            TenderState::Refunded,
+            &[TenderState::Refunded, TenderState::Disputed],
+        ),
+        (TenderState::Disputed, &[]),
+        (
+            TenderState::Unconfirmed,
+            &[
+                TenderState::Unconfirmed,
+                TenderState::Confirmed,
+                TenderState::Settled,
+                TenderState::Failed,
+                TenderState::Voided,
+                TenderState::Disputed,
+            ],
+        ),
+    ];
+    for (from, targets) in allowed {
+        for (to, _) in all {
+            assert_eq!(
+                from.can_transition_to(to),
+                targets.contains(&to),
+                "{from} -> {to}"
+            );
+        }
+    }
+
+    // Deferred methods start pending regardless of corroboration; unknown
+    // electronic methods follow corroboration.
+    for method in ["open_bill", "pay_later", "credit", "CREDIT"] {
+        assert_eq!(
+            TenderState::initial_state_for_method(method, true),
+            TenderState::Pending,
+            "{method}"
+        );
+    }
+    assert_eq!(
+        TenderState::initial_state_for_method("ewallet", true),
+        TenderState::Confirmed
+    );
+    assert_eq!(
+        TenderState::initial_state_for_method("ewallet", false),
+        TenderState::Unconfirmed
+    );
+}

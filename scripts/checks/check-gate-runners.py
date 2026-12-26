@@ -30,9 +30,9 @@ For every gate declaring runners, each declared step name must resolve:
     promise was unchecked. Measured before wiring: 63 declared steps across 18
     jobs in dev-ci.yml, zero misfiled -- but four of 171 distinct step names
     span 2-5 jobs (shared setup like "Install cargo-nextest"), so whole-file
-    matching had real ambiguity to misresolve. A row naming any workflow other
-    than dev-ci.yml is REFUSED rather than resolved against the wrong file (all
-    116 ci-bearing rows name dev-ci.yml today, so the refusal is latent).
+    matching had real ambiguity to misresolve. Rows resolve against the
+    workflow they name (2026-12-25: website.yml deploy gate rostered);
+    a row naming a workflow file that does not exist is REFUSED.
   - REVERSE direction on the ci axis: every CI step that RUNS a checker script
     must resolve to the roster or check.sh -- a step invoking scripts/<x> with
     no row naming it, no gates.json mention of <x>, and no check.sh presence is
@@ -207,8 +207,8 @@ def duplicate_report(axis: str,
     2026-11-09 (register r159), so zero is the measured steady state and any
     duplicate is a new ownership ambiguity, the core-size shape. The ci axis
     stays a note: shared setup steps repeat across jobs by design."""
-    head = "%d runner label(s) declared by more than one gate (%s axis):" % (len(dups), axis)
-    body = ["    %r <- %s" % (lab, ", ".join(gs)) for lab, gs in dups]
+    head = f"{len(dups)} runner label(s) declared by more than one gate ({axis} axis):"
+    body = [f"    {lab!r} <- {', '.join(gs)}" for lab, gs in dups]
     if axis == "check.sh":
         return True, [head] + body
     return False, ["  note: " + head] + body
@@ -267,10 +267,10 @@ def workflow_steps_with_runs(text: str) -> dict[str, list[tuple[str, str]]]:
     unclaimed_ci_invocations strips them, because dev-ci.yml's Route step
     MENTIONS a website prebuild script in prose (the one measured false
     positive, 2026-11-08)."""
-    jobs: dict[str, list[tuple[str, str]]] = {}
+    jobs: dict[str, list[list[str]]] = {}
     in_jobs = False
-    cur = None
-    step = None
+    cur: str | None = None
+    step: list[str] | None = None
     collecting = False
     run_indent = 0
     for line in text.splitlines():
@@ -336,17 +336,11 @@ def workflow_job_steps(text: str) -> dict[str, list[str]]:
             for job, steps in workflow_steps_with_runs(text).items()}
 
 
-def non_devci_workflows(gates) -> list[tuple[str, str]]:
-    """Rows declaring a workflow this checker does not parse.
-
-    CI resolution reads dev-ci.yml only; a row naming another workflow would
-    otherwise have its steps resolved against the WRONG file's names. Measured
-    2026-11-08: all 116 ci-bearing rows name dev-ci.yml, so the refusal in main()
-    is latent, not live."""
+def named_workflows(gates) -> list[tuple[str, str]]:
+    """(gate id, workflow) for every row naming a CI workflow file."""
     return [(g.get("id", "?"), g["ci"]["workflow"])
             for g in gates
-            if isinstance((g.get("ci") or {}).get("workflow"), str)
-            and g["ci"]["workflow"] != "dev-ci.yml"]
+            if isinstance((g.get("ci") or {}).get("workflow"), str)]
 
 
 # Deploy/build tooling that CI runs but which is not a gate. EXPLICIT and dated:
@@ -386,6 +380,34 @@ def unclaimed_ci_invocations(runs, declared_steps, roster_text, sh_text):
     return out
 
 
+def _ci_gate_findings(g, gid, job_steps):
+    """Unresolved ci.steps labels for one gate."""
+    ci = g.get("ci") or {}
+    steps = ci.get("steps") or []
+    if not steps:
+        return []
+    allowed = job_steps.get(f"{ci.get('workflow')}#{ci.get('job')}")
+    if allowed is None:
+        allowed = job_steps.get(ci.get("job"))
+    if allowed is None:
+        return [(gid, "ci-job", ci.get("job"))]
+    return [(gid, "ci", step) for step in steps if step not in allowed]
+
+
+def _check_sh_gate_findings(g, gid, sh_steps, body):
+    """Unresolved check.sh runner labels for one gate."""
+    out = []
+    for step in (g.get("runners", {}).get("check.sh") or []):
+        if resolves(step, sh_steps):
+            continue
+        if body and step in body:
+            # Present in check.sh, just not declared through step().
+            print(f"  note: {gid} -> check.sh runs {step!r} inline, not via step()")
+            continue
+        out.append((gid, "check.sh", step))
+    return out
+
+
 def gate_findings(gates, job_steps: dict[str, list[str]], sh_steps: list[str],
                   inline_markers=None):
     """Every declared runner label that does not resolve.
@@ -399,28 +421,13 @@ def gate_findings(gates, job_steps: dict[str, list[str]], sh_steps: list[str],
     out = []
     body = inline_markers or ""
     for g in gates:
-        gid = g.get("id", "?")
         if "_runner_note" in g:
             continue
-        ci = g.get("ci") or {}
-        steps = ci.get("steps") or []
-        if steps:
-            allowed = job_steps.get(ci.get("job"))
-            if allowed is None:
-                out.append((gid, "ci-job", ci.get("job")))
-            else:
-                for step in steps:
-                    if step not in allowed:
-                        out.append((gid, "ci", step))
-        for step in (g.get("runners", {}).get("check.sh") or []):
-            if resolves(step, sh_steps):
-                continue
-            if body and step in body:
-                # Present in check.sh, just not declared through step().
-                print("  note: %s -> check.sh runs %r inline, not via step()" % (gid, step))
-                continue
-            out.append((gid, "check.sh", step))
+        gid = g.get("id", "?")
+        out.extend(_ci_gate_findings(g, gid, job_steps))
+        out.extend(_check_sh_gate_findings(g, gid, sh_steps, body))
     return out
+
 
 
 def _self_test() -> int:
@@ -449,7 +456,7 @@ def _self_test() -> int:
         ("a notated inline runner is skipped",
          gate_findings(
              [{"id": "panic", "_runner_note": "inline", "runners": {"check.sh": ["panic"]}}],
-             [], ["panic"]),
+             {}, ["panic"]),
          []),
         ("a stale CI step is reported",
          [x[2] for x in gate_findings(
@@ -487,11 +494,11 @@ def _self_test() -> int:
                             + chr(10) + "    name: NotAStep" + chr(10) + "  b:"
                             + chr(10) + "    runs-on: z" + chr(10)),
          {"a": ["X"], "b": []}),
-        ("a non-devci workflow is refused",
-         non_devci_workflows(
+        ("named workflows are collected for resolution",
+         named_workflows(
              [{"id": "a", "ci": {"workflow": "dev-ci.yml"}},
               {"id": "b", "ci": {"workflow": "website.yml"}}]),
-         [("b", "website.yml")]),
+         [("a", "dev-ci.yml"), ("b", "website.yml")]),
         ("workflow_steps_with_runs captures runs",
          workflow_steps_with_runs("jobs:" + chr(10) + "  a:" + chr(10)
                                   + "    steps:" + chr(10) + "      - name: One"
@@ -615,9 +622,9 @@ def _self_test() -> int:
         got = fn() if callable(fn) else fn
         ok = got == want
         bad += 0 if ok else 1
-        print("  %-48s %s" % (name, "ok" if ok else "FAIL (got %r, want %r)" % (got, want)))
-    print("SELF-TEST %s (%d pure cases; no repo files touched)"
-          % ("FAILED" if bad else "OK", len(cases)))
+        print(f"  {name:<48} {'ok' if ok else f'FAIL (got {got!r}, want {want!r})'}")
+    print(f"SELF-TEST {'FAILED' if bad else 'OK'} "
+          f"({len(cases)} pure cases; no repo files touched)")
     return 1 if bad else 0
 
 
@@ -706,11 +713,11 @@ def _shell_ladder_body() -> int:
         print(f"  x rung 4: starved corpus must refuse rc 2 (rc={rc} text={text[-100:]!r})", file=sys.stderr)
         return 1
 
-    # rung 5 -- non-dev-ci workflow refuses with rc 2
+    # rung 5 -- missing named workflow refuses with rc 2
     rungs += 1
-    rc, text = _shell_run([{"id": "a", "ci": {"workflow": "nightly.yml"}}])
+    rc, text = _shell_run([{"id": "a", "ci": {"workflow": "ghost.yml"}}])
     if rc != 2 or "REFUSED" not in text:
-        print(f"  x rung 5: non-devci workflow must refuse rc 2 (rc={rc} text={text[-100:]!r})", file=sys.stderr)
+        print(f"  x rung 5: missing workflow must refuse rc 2 (rc={rc} text={text[-100:]!r})", file=sys.stderr)
         return 1
 
     # rung 6 -- nested --self-test passes through argv under re-entry guard
@@ -720,8 +727,141 @@ def _shell_ladder_body() -> int:
         print(f"  x rung 6: nested --self-test must exit 0 (rc={rc} text={text[-100:]!r})", file=sys.stderr)
         return 1
 
-    print(f"LADDER OK ({rungs} rungs: unresolved-kill, clean-pass, duplicate-fail, starved-refusal, non-devci-refusal, nested-selftest)")
+    print(f"LADDER OK ({rungs} rungs: unresolved-kill, clean-pass, duplicate-fail, starved-refusal, missing-workflow-refusal, nested-selftest)")
     return 0
+
+
+def _load_inputs(root):
+    """(roster_text, gates, ci_text, sh_text), or None on a starved corpus."""
+    roster = root / "scripts/gates.json"
+    workflow = root / ".github/workflows/dev-ci.yml"
+    check_sh = root / "scripts/check.sh"
+    for p in (roster, workflow, check_sh):
+        if not p.is_file():
+            print(f"REFUSED: {p} does not exist; refusing to report a starved corpus",
+                  file=sys.stderr)
+            return None
+
+    roster_text = roster.read_text(encoding="utf-8")
+    gates = json.loads(roster_text)["gates"]
+    ci_text = workflow.read_text(encoding="utf-8", errors="replace")
+    sh_text = check_sh.read_text(encoding="utf-8", errors="replace")
+
+    return roster_text, gates, ci_text, sh_text
+
+
+def _collect_job_steps(root, gates, ci_text):
+    """{job: [step names]} across dev-ci and every named workflow, or None."""
+    job_steps = workflow_job_steps(ci_text)
+    for gid, wf in named_workflows(gates):
+        wf_path = root / ".github/workflows" / wf
+        if not wf_path.is_file():
+            print(f"REFUSED: gate '{gid}' names workflow '{wf}' which does not exist;"
+                  " refusing to resolve its steps against another file.",
+                  file=sys.stderr)
+            return None
+        if wf != "dev-ci.yml":
+            for job, steps in workflow_job_steps(
+                    wf_path.read_text(encoding="utf-8", errors="replace")).items():
+                job_steps[f"{wf}#{job}"] = steps
+    return job_steps
+
+
+def _print_checked(quiet, gates, job_steps, sh_steps, prefixes):
+    if not quiet:
+        print(f"checked {len(gates)} gate(s) against "
+              f"{sum(len(v) for v in job_steps.values())} CI step(s) in "
+              f"{len(job_steps)} job(s) and {len(sh_steps)} check.sh step(s)")
+
+    if prefixes:
+        print(f"  note: {len(prefixes)} declared label(s) resolve by decorator prefix only:")
+        for lab, act, kind in prefixes:
+            print(f"    {lab!r} -> {act!r} ({kind})")
+
+
+
+def _duplicate_finding(gates) -> list[str]:
+    """Print the duplicate-declaration census; return finding lines."""
+    dup_finding: list[str] = []
+    for axis in ("check.sh", "ci"):
+        dups = duplicate_declarations(gates, axis)
+        if not dups:
+            continue
+        is_finding, lines = duplicate_report(axis, dups)
+        for line in lines:
+            print(line)
+        if is_finding:
+            dup_finding = lines
+
+    return dup_finding
+
+
+def _print_collisions(quiet, job_steps):
+    collisions = cross_job_step_names(job_steps)
+    if collisions and not quiet:
+        print(f"  note: {len(collisions)} CI step name(s) appear under more than one job (shared"
+              " setup; the ambiguity job-scoped resolution removes):")
+        for name, js in collisions:
+            print(f"    {name!r} <- {', '.join(js)}")
+
+
+
+def _unclaimed_invocations(root, gates, roster_text, sh_text):
+    """(unclaimed, wf_files) across every workflow, or None on refusal."""
+    declared_ci = {s for g in gates
+                   for s in ((g.get("ci") or {}).get("steps") or [])}
+    wf_dir = root / ".github/workflows"
+    wf_files = sorted(wf_dir.glob("*.yml")) + sorted(wf_dir.glob("*.yaml"))
+    unclaimed = []
+    for wf_path in wf_files:
+        wf_text = wf_path.read_text(encoding="utf-8", errors="replace")
+        runs = workflow_steps_with_runs(wf_text)
+        if not parse_parity(wf_text, sum(len(v) for v in runs.values())):
+            print(f"REFUSED: {wf_path.name} shows more `- name:` list items than the step"
+                  " parser collected -- the file outgrew the parser's shape.",
+                  file=sys.stderr)
+            print("A partial walk would under-report unrecorded invocations -- "
+                  "extend the parser rather than trust it here.", file=sys.stderr)
+            return None
+        unclaimed.extend(
+            (wf_path.name,) + hit
+            for hit in unclaimed_ci_invocations(
+                workflow_steps_with_runs(wf_text), declared_ci, roster_text,
+                sh_text))
+
+    return unclaimed, wf_files
+
+
+def _print_findings(findings, unclaimed, st_missing, dup_finding):
+    if findings:
+        print(f"{len(findings)} declared runner(s) do not resolve:")
+        for gid, runner, step in findings:
+            print(f"  {gid} -> {runner}: {step!r}")
+        print("")
+        print("A runner label that names no step is a claim nothing checks. Either the")
+        print("runner was renamed, or the roster is stale -- resolve which before trusting")
+        print("the roster as the source of truth for gate names.")
+
+    if unclaimed:
+        print(f"{len(unclaimed)} CI checker invocation(s) recorded nowhere:")
+        for wf, job, name, script in unclaimed:
+            print(f"  [{wf}/{job}] {name!r} :: {script}")
+        print("")
+        print("A checker CI runs that no row names and check.sh never runs is invisible")
+        print("to every gate-iterating checker -- the founding blind spot, ci edition.")
+        print("Add a row, name the step in one, or move the checker under check.sh.")
+
+    if st_missing:
+        print(f"{len(st_missing)} self_test command(s) name a missing script:")
+        for gid, st, tok in st_missing:
+            print(f"  [{gid}] {st!r} -- missing {tok}")
+    if dup_finding:
+        print("")
+        print("A check.sh label named by two gates has no single owner -- the same")
+        print("shape as core-size/core-size-ratchet (merged 2026-11-08, register")
+        print("r147). The batch overlaps that made this a census were audited")
+        print("batch-first and pruned (register r159), so zero is the steady state:")
+        print("resolve which row owns the label, then prune the other claim.")
 
 
 def main(argv: list[str] | None = None, root: Path | None = None) -> int:
@@ -738,29 +878,13 @@ def main(argv: list[str] | None = None, root: Path | None = None) -> int:
     if args.root is not None:
         base = Path(args.root).resolve()
     root = base
-    roster = root / "scripts/gates.json"
-    workflow = root / ".github/workflows/dev-ci.yml"
-    check_sh = root / "scripts/check.sh"
-    for p in (roster, workflow, check_sh):
-        if not p.is_file():
-            print("REFUSED: %s does not exist; refusing to report a starved corpus" % p,
-                  file=sys.stderr)
-            return 2
-
-    roster_text = roster.read_text(encoding="utf-8")
-    gates = json.loads(roster_text)["gates"]
-    ci_text = workflow.read_text(encoding="utf-8", errors="replace")
-    sh_text = check_sh.read_text(encoding="utf-8", errors="replace")
-
-    wrong_wf = non_devci_workflows(gates)
-    if wrong_wf:
-        for gid, wf in wrong_wf:
-            print("REFUSED: gate '%s' names workflow '%s'; this checker resolves"
-                  " CI claims against dev-ci.yml only -- extend the reader before"
-                  " trusting any resolution here." % (gid, wf), file=sys.stderr)
+    loaded = _load_inputs(root)
+    if loaded is None:
         return 2
-
-    job_steps = workflow_job_steps(ci_text)
+    roster_text, gates, ci_text, sh_text = loaded
+    job_steps = _collect_job_steps(root, gates, ci_text)
+    if job_steps is None:
+        return 2
     sh_steps = SH_STEP_RE.findall(sh_text)
 
     findings = gate_findings(gates, job_steps, sh_steps, inline_markers=sh_text)
@@ -769,98 +893,26 @@ def main(argv: list[str] | None = None, root: Path | None = None) -> int:
                    for s in (g.get("runners", {}).get("check.sh") or [])]
     prefixes = prefix_resolutions(declared_sh, sh_steps)
 
-    if not args.quiet:
-        print("checked %d gate(s) against %d CI step(s) in %d job(s) and"
-              " %d check.sh step(s)"
-              % (len(gates), sum(len(v) for v in job_steps.values()),
-                 len(job_steps), len(sh_steps)))
-
-    if prefixes:
-        print("  note: %d declared label(s) resolve by decorator prefix only:"
-              % len(prefixes))
-        for lab, act, kind in prefixes:
-            print("    %r -> %r (%s)" % (lab, act, kind))
-
-    dup_finding: list[str] = []
-    for axis in ("check.sh", "ci"):
-        dups = duplicate_declarations(gates, axis)
-        if not dups:
-            continue
-        is_finding, lines = duplicate_report(axis, dups)
-        for line in lines:
-            print(line)
-        if is_finding:
-            dup_finding = lines
-
-    collisions = cross_job_step_names(job_steps)
-    if collisions and not args.quiet:
-        print("  note: %d CI step name(s) appear under more than one job (shared"
-              " setup; the ambiguity job-scoped resolution removes):" % len(collisions))
-        for name, js in collisions:
-            print("    %r <- %s" % (name, ", ".join(js)))
-
-    declared_ci = {s for g in gates
-                   for s in ((g.get("ci") or {}).get("steps") or [])}
-    wf_dir = root / ".github/workflows"
-    wf_files = sorted(wf_dir.glob("*.yml")) + sorted(wf_dir.glob("*.yaml"))
+    _print_checked(args.quiet, gates, job_steps, sh_steps, prefixes)
+    dup_finding = _duplicate_finding(gates)
+    _print_collisions(args.quiet, job_steps)
     st_missing = self_test_findings(
         gates, lambda t: (root / t).is_file())
-    unclaimed = []
-    for wf_path in wf_files:
-        wf_text = wf_path.read_text(encoding="utf-8", errors="replace")
-        runs = workflow_steps_with_runs(wf_text)
-        if not parse_parity(wf_text, sum(len(v) for v in runs.values())):
-            print("REFUSED: %s shows more `- name:` list items than the step"
-                  " parser collected -- the file outgrew the parser's shape."
-                  % wf_path.name, file=sys.stderr)
-            print("A partial walk would under-report unrecorded invocations -- "
-                  "extend the parser rather than trust it here.", file=sys.stderr)
-            return 2
-        unclaimed.extend(
-            (wf_path.name,) + hit
-            for hit in unclaimed_ci_invocations(
-                workflow_steps_with_runs(wf_text), declared_ci, roster_text,
-                sh_text))
+    unclaimed_result = _unclaimed_invocations(root, gates, roster_text, sh_text)
+    if unclaimed_result is None:
+        return 2
+    unclaimed, wf_files = unclaimed_result
 
-    if findings:
-        print("%d declared runner(s) do not resolve:" % len(findings))
-        for gid, runner, step in findings:
-            print("  %s -> %s: %r" % (gid, runner, step))
-        print("")
-        print("A runner label that names no step is a claim nothing checks. Either the")
-        print("runner was renamed, or the roster is stale -- resolve which before trusting")
-        print("the roster as the source of truth for gate names.")
-
-    if unclaimed:
-        print("%d CI checker invocation(s) recorded nowhere:" % len(unclaimed))
-        for wf, job, name, script in unclaimed:
-            print("  [%s/%s] %r :: %s" % (wf, job, name, script))
-        print("")
-        print("A checker CI runs that no row names and check.sh never runs is invisible")
-        print("to every gate-iterating checker -- the founding blind spot, ci edition.")
-        print("Add a row, name the step in one, or move the checker under check.sh.")
-
-    if st_missing:
-        print("%d self_test command(s) name a missing script:" % len(st_missing))
-        for gid, st, tok in st_missing:
-            print("  [%s] %r -- missing %s" % (gid, st, tok))
-    if dup_finding:
-        print("")
-        print("A check.sh label named by two gates has no single owner -- the same")
-        print("shape as core-size/core-size-ratchet (merged 2026-11-08, register")
-        print("r147). The batch overlaps that made this a census were audited")
-        print("batch-first and pruned (register r159), so zero is the steady state:")
-        print("resolve which row owns the label, then prune the other claim.")
+    _print_findings(findings, unclaimed, st_missing, dup_finding)
     rc = gate_exit(bool(findings), bool(unclaimed), bool(st_missing),
                    bool(dup_finding))
     if rc:
         return rc
 
     if not args.quiet:
-        print("every declared runner resolves; %d workflow file(s) walked with"
-              " %d tooling exemption(s); %d self_test command(s) resolve"
-              % (len(wf_files), len(TOOLING_SCRIPTS),
-                 sum(1 for g in gates if g.get("self_test"))))
+        print(f"every declared runner resolves; {len(wf_files)} workflow file(s) walked with"
+              f" {len(TOOLING_SCRIPTS)} tooling exemption(s); "
+              f"{sum(1 for g in gates if g.get('self_test'))} self_test command(s) resolve")
     return 0
 
 

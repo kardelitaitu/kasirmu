@@ -284,22 +284,38 @@ interface MockSaleDetails extends Omit<MockCompletedSale, 'fakturPajak'> {
   subtotal: { minor_units: number; currency: string };
   taxTotal: { minor_units: number; currency: string };
   tenderedMinor: number;
-  statutoryNumber?: string | null;
-  fakturPajak?: {
+  // The generated SaleDetail wire always carries these (serde
+  // defaults serialize as null/0/{}), so the mock detail does too.
+  displayCode: string | null;
+  taxEstimateNote: string | null;
+  statutoryNumber: string | null;
+  discountPercent: number;
+  discountLabel: string | null;
+  tipMinor: number;
+  serviceChargeMinor: number;
+  refundedQtyByLine: Record<string, number>;
+  fakturPajak: {
     nsfp: string;
     kodeTransaksi: string;
     status: string;
     formatted: string;
-  } | null | undefined;
+  } | null;
+  // Foundation SaleLine wire: snake_case, `line_total` Money, no
+  // `name`/`total_minor`, `tax_amount` a Money (never null).
   lines: Array<{
     id: string;
+    sale_id: string;
     sku: string;
-    name: string;
     qty: number;
     unit_price: { minor_units: number; currency: string };
-    total_minor: number;
-    tax_amount: null;
-    tax_rate_id: null;
+    line_total: { minor_units: number; currency: string };
+    line_position: number;
+    tax_amount: { minor_units: number; currency: string };
+    tax_rate_id: string | null;
+    tax_breakdown_json: string | null;
+    serial_number: string | null;
+    course: string | null;
+    modifiers_json: string | null;
   }>;
 }
 // Persisted alongside the cart so sales history (and the per-sale detail
@@ -341,10 +357,18 @@ function seedMockSalesStore(): { sales: MockCompletedSale[]; details: Record<str
         taxTotal: { minor_units: 0, currency },
         // Tendered over the total, so the receipt's change line is non-zero.
         tenderedMinor: subtotalMinor + Math.round(subtotalMinor * 0.1),
+        displayCode: null,
+        taxEstimateNote: null,
+        statutoryNumber: null,
+        discountPercent: 0,
+        discountLabel: null,
+        tipMinor: 0,
+        serviceChargeMinor: 0,
+        refundedQtyByLine: {},
         fakturPajak: null,
         lines: [
-          { id: 'seed-line-1', sku: 'LATTE', name: 'Caffè Latte', qty: 1, unit_price: latte, total_minor: latte.minor_units * 1, tax_amount: null, tax_rate_id: null },
-          { id: 'seed-line-2', sku: 'CROISS', name: 'Butter Croissant', qty: 2, unit_price: croissant, total_minor: croissant.minor_units * 2, tax_amount: null, tax_rate_id: null },
+          { id: 'seed-line-1', sale_id: 'seed-sale-001', sku: 'LATTE', qty: 1, unit_price: latte, line_total: { minor_units: latte.minor_units * 1, currency }, line_position: 1, tax_amount: { minor_units: 0, currency }, tax_rate_id: null, tax_breakdown_json: null, serial_number: null, course: null, modifiers_json: null },
+          { id: 'seed-line-2', sale_id: 'seed-sale-001', sku: 'CROISS', qty: 2, unit_price: croissant, line_total: { minor_units: croissant.minor_units * 2, currency }, line_position: 2, tax_amount: { minor_units: 0, currency }, tax_rate_id: null, tax_breakdown_json: null, serial_number: null, course: null, modifiers_json: null },
         ],
       },
     },
@@ -376,23 +400,26 @@ function saveMockSales(): void {
 // Kept in the sales store rather than a new key: a refund belongs to a sale and
 // is read back per sale, so colocating keeps one write path (saveMockSales) and
 // one load path for both.
+// The foundation Refund/RefundLine wire is snake_case; the mock
+// previously answered camelCase, matching the hand RefundDto lie.
 type MockRefundLine = {
   id: string;
-  refundId: string;
-  saleLineId: string;
+  refund_id: string;
+  sale_line_id: string;
   sku: string;
   qty: number;
-  unitPrice: { minor_units: number; currency: string };
-  lineTotal: { minor_units: number; currency: string };
+  unit_price: { minor_units: number; currency: string };
+  line_total: { minor_units: number; currency: string };
+  created_at: string;
 };
 type MockRefund = {
   id: string;
-  saleId: string;
+  sale_id: string;
   total: { minor_units: number; currency: string };
   reason: string;
   note: string;
-  processedBy: string;
-  createdAt: string;
+  processed_by: string;
+  created_at: string;
   lines: MockRefundLine[];
 };
 
@@ -402,7 +429,7 @@ function recordMockRefund(a: {
   reason?: string;
   note?: string | null;
   userId?: string;
-  lines?: Array<{ sku?: string; qty?: number; lineTotalMinor?: number; currency?: string }>;
+  lines?: Array<{ saleLineId?: string; sku?: string; qty?: number; unitPriceMinor?: number; lineTotalMinor?: number; currency?: string }>;
 }): { refundId: string; totalMinor: number } {
   const lines = a.lines ?? [];
   const totalMinor = lines.reduce((sum, l) => sum + (l.lineTotalMinor ?? 0), 0);
@@ -411,20 +438,21 @@ function recordMockRefund(a: {
   const now = new Date().toISOString();
   mockRefunds.push({
     id: refundId,
-    saleId: a.saleId ?? '',
+    sale_id: a.saleId ?? '',
     total: { minor_units: totalMinor, currency },
     reason: a.reason ?? '',
     note: a.note ?? '',
-    processedBy: a.userId ?? 'admin-1',
-    createdAt: now,
+    processed_by: a.userId ?? 'admin-1',
+    created_at: now,
     lines: lines.map((l, i) => ({
       id: `${refundId}-line-${i}`,
-      refundId,
-      saleLineId: '',
+      refund_id: refundId,
+      sale_line_id: l.saleLineId ?? '',
       sku: l.sku ?? '',
       qty: l.qty ?? 1,
-      unitPrice: { minor_units: l.lineTotalMinor ?? 0, currency: l.currency ?? currency },
-      lineTotal: { minor_units: l.lineTotalMinor ?? 0, currency: l.currency ?? currency },
+      unit_price: { minor_units: l.unitPriceMinor ?? l.lineTotalMinor ?? 0, currency: l.currency ?? currency },
+      line_total: { minor_units: l.lineTotalMinor ?? 0, currency: l.currency ?? currency },
+      created_at: now,
     })),
   });
   saveMockSales();
@@ -440,7 +468,7 @@ function recordMockRefund(a: {
 function listMockRefunds(args: unknown): MockRefund[] {
   const raw = (args as { args?: { saleId?: string } })?.args ?? (args as { saleId?: string });
   const saleId = raw?.saleId;
-  return saleId ? mockRefunds.filter((r) => r.saleId === saleId) : mockRefunds.slice();
+  return saleId ? mockRefunds.filter((r) => r.sale_id === saleId) : mockRefunds.slice();
 }
 // ═══════════════════════════════════════════════════════════════════
 // HANDLER MAP
@@ -529,10 +557,17 @@ export function createSalesHandlers(deps: SalesDeps): Record<string, MockHandler
       subtotal: { minor_units: minorTotal, currency },
       taxTotal: { minor_units: 0, currency }, lineCount, status: 'completed',
       paymentMethod: 'cash', tenderedMinor: minorTotal + 500, userId: 'admin-1', createdAt: now,
+      displayCode: null, taxEstimateNote: null, statutoryNumber: null,
+      discountPercent: 0, discountLabel: null, tipMinor: 0,
+      serviceChargeMinor: 0, refundedQtyByLine: {}, fakturPajak: null,
       lines: cartState.lines.map((l, i) => ({
-        id: `mock-line-${i}-${saleId}`, sku: l.sku, name: l.name, qty: l.qty,
-        unit_price: l.price, total_minor: l.price.minor_units * l.qty,
-        tax_amount: null, tax_rate_id: null,
+        id: `mock-line-${i}-${saleId}`, sale_id: saleId, sku: l.sku, qty: l.qty,
+        unit_price: l.price,
+        line_total: { minor_units: l.price.minor_units * l.qty, currency: l.price.currency },
+        line_position: i + 1,
+        tax_amount: { minor_units: 0, currency: l.price.currency }, tax_rate_id: null,
+        tax_breakdown_json: null, serial_number: null, course: null,
+        modifiers_json: null,
       })),
     };
     // Push a KDS mock order so POS → KDS E2E flow works.
@@ -603,10 +638,17 @@ export function createSalesHandlers(deps: SalesDeps): Record<string, MockHandler
       subtotal: { minor_units: baseTotal, currency },
       taxTotal: { minor_units: 0, currency }, lineCount, status: 'completed',
       paymentMethod: 'cash', tenderedMinor: minorTotal + 500, userId: 'admin-1', createdAt: now,
+      displayCode: null, taxEstimateNote: null, statutoryNumber: null,
+      discountPercent: 0, discountLabel: null, tipMinor: 0,
+      serviceChargeMinor: 0, refundedQtyByLine: {}, fakturPajak: null,
       lines: cartState.lines.map((l, i) => ({
-        id: `mock-line-${i}-${saleId}`, sku: l.sku, name: l.name, qty: l.qty,
-        unit_price: l.price, total_minor: l.price.minor_units * l.qty,
-        tax_amount: null, tax_rate_id: null,
+        id: `mock-line-${i}-${saleId}`, sale_id: saleId, sku: l.sku, qty: l.qty,
+        unit_price: l.price,
+        line_total: { minor_units: l.price.minor_units * l.qty, currency: l.price.currency },
+        line_position: i + 1,
+        tax_amount: { minor_units: 0, currency: l.price.currency }, tax_rate_id: null,
+        tax_breakdown_json: null, serial_number: null, course: null,
+        modifiers_json: null,
       })),
     };
     mockSalePromotions[saleId] = discounts.map((d) => ({
@@ -637,10 +679,17 @@ export function createSalesHandlers(deps: SalesDeps): Record<string, MockHandler
       subtotal: { minor_units: minorTotal, currency },
       taxTotal: { minor_units: 0, currency }, lineCount, status: 'completed',
       paymentMethod: 'cash', tenderedMinor: minorTotal + 500, userId: 'admin-1', createdAt: now,
+      displayCode: null, taxEstimateNote: null, statutoryNumber: null,
+      discountPercent: 0, discountLabel: null, tipMinor: 0,
+      serviceChargeMinor: 0, refundedQtyByLine: {}, fakturPajak: null,
       lines: cartState.lines.map((l, i) => ({
-        id: `mock-line-${i}-${saleId}`, sku: l.sku, name: l.name, qty: l.qty,
-        unit_price: l.price, total_minor: l.price.minor_units * l.qty,
-        tax_amount: null, tax_rate_id: null,
+        id: `mock-line-${i}-${saleId}`, sale_id: saleId, sku: l.sku, qty: l.qty,
+        unit_price: l.price,
+        line_total: { minor_units: l.price.minor_units * l.qty, currency: l.price.currency },
+        line_position: i + 1,
+        tax_amount: { minor_units: 0, currency: l.price.currency }, tax_rate_id: null,
+        tax_breakdown_json: null, serial_number: null, course: null,
+        modifiers_json: null,
       })),
     };
     pushKdsOrderFromCart(cartState.lines, 'store-1');
@@ -814,7 +863,7 @@ export function createSalesHandlers(deps: SalesDeps): Record<string, MockHandler
     }>(args);
     return recordMockRefund(a);
   },
-  // `saleId` is part of the real command's arguments (api/sales.ts:905-906), and the
+  // `saleId` is part of the real command's arguments (api/sales.ts:519-520, `listRefundsScoped`), and the
   // screen passes it — a sale's refunds, not every refund in the store. Read it
   // the same way the other scoped list handlers read theirs.
   'list_refunds': (args) => listMockRefunds(args),

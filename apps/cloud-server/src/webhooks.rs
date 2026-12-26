@@ -12,9 +12,12 @@ next: none | perf: N/A
 //!   sync plan via `set_tenant_plan` (ADR sync-plan-gating) — a paid
 //!   subscription upgrades the tenant to `pro`, cancellation downgrades
 //!   to `free`.
-//! - **Payment events** (`payment_intent.*`, `charge.*`, Square
-//!   payments) write a `finalize_sale` action to the `offline_queue` for
-//!   the local POS terminal to pick up via sync.
+//! - **Paid payment events** (Stripe `payment_intent.succeeded` /
+//!   `charge.captured` with matching status, amount and currency; Square
+//!   `payment.updated` with a COMPLETED payment) write a `finalize_sale`
+//!   action to the `offline_queue` for the local POS terminal to pick up
+//!   via sync. Every other payment event is acknowledged and ignored: a
+//!   valid signature authenticates an event, it does not mean "paid".
 //!
 //! # Endpoints
 //!
@@ -30,6 +33,7 @@ next: none | perf: N/A
 //! | Variable | Required | Description |
 //! |---|---|---|
 //! | `STRIPE_WEBHOOK_SECRET` | For Stripe endpoint | Stripe webhook signing secret |
+//! | `STRIPE_PRO_PRICE_IDS` | For Pro grants | Comma-separated Stripe price ids that entitle Pro; unset = fail-closed, subscription events grant nothing (downgrades still apply) |
 //! | `SQUARE_WEBHOOK_SIGNATURE_KEY` | For Square endpoint | Square webhook signature key |
 //! | `SQUARE_WEBHOOK_URL` | For Square endpoint | Public webhook URL (used in signature verification) |
 //! | `MIDTRANS_SERVER_KEY` | For Midtrans endpoint | Server key; the notification signature is recomputed as SHA512(`order_id + status_code + gross_amount + server_key`) |
@@ -122,8 +126,12 @@ struct SquareEvent {
     /// Event type (e.g. `payment.updated`, `payment.created`).
     r#type: String,
     /// Event ID
-    #[allow(dead_code)]
     event_id: String,
+    /// Event creation time (RFC 3339) — the freshness input. Square sends
+    /// no timestamp header; `created_at` rides inside the signed body.
+    #[serde(default)]
+    #[allow(dead_code)]
+    created_at: Option<String>,
     /// Event data
     data: SquareEventData,
 }
@@ -136,6 +144,9 @@ struct SquareEventData {
     object_type: String,
     /// Object ID (the payment/charge ID).
     id: String,
+    /// The full object (`object.payment` carries status + amount_money).
+    #[serde(default)]
+    object: Option<serde_json::Value>,
 }
 
 /// Extract the payment intent ID from a Stripe event object.
@@ -162,8 +173,8 @@ fn extract_stripe_payment_id(object: &serde_json::Value) -> Option<String> {
 
 /// Stripe event types that carry subscription lifecycle state.
 ///
-/// These update the tenant's sync plan (ADR sync-plan-gating); all other
-/// events (payment_intent.*, charge.*, …) finalise a sale.
+/// These update the tenant's sync plan (ADR sync-plan-gating). Payment
+/// events are allowlisted separately below — never by exclusion.
 fn is_subscription_event(event_type: &str) -> bool {
     matches!(
         event_type,
@@ -175,17 +186,118 @@ fn is_subscription_event(event_type: &str) -> bool {
     )
 }
 
-/// The sync plan a subscription event implies, from the subscription status.
+/// The object `status` a Stripe payment event must carry to mean "paid",
+/// or `None` when the event type can never finalise a sale.
+///
+/// Allowlist, not exclusion: `payment_intent.payment_failed`, `.created`,
+/// `.canceled`, `charge.refunded` and every future event type are
+/// acknowledged and ignored. A signature authenticates the event; only
+/// these two type+status pairs state that money was captured.
+fn stripe_paid_status(event_type: &str) -> Option<&'static str> {
+    match event_type {
+        "payment_intent.succeeded" => Some("succeeded"),
+        "charge.captured" => Some("captured"),
+        _ => None,
+    }
+}
+
+/// The sync plan a subscription status implies, before price binding.
 ///
 /// - `active` / `trialing` / `past_due` → `Pro` (paid or in grace)
 /// - `canceled` / `unpaid` / `incomplete_expired` → `Free` (no access)
 /// - anything else (e.g. `incomplete`) → `None`, meaning "leave the plan
 ///   unchanged" — the tenant keeps its current plan until a clearer state.
+///
+/// A `Pro` result here is only a candidate: [`plan_for_subscription_event`]
+/// additionally requires an allowlisted Pro price on the object.
 fn plan_for_subscription_status(status: Option<&str>) -> Option<kasirmu_core::TenantPlan> {
     match status {
         Some("active" | "trialing" | "past_due") => Some(kasirmu_core::TenantPlan::Pro),
         Some("canceled" | "unpaid" | "incomplete_expired") => Some(kasirmu_core::TenantPlan::Free),
         _ => None,
+    }
+}
+
+/// Whether the event object carries a price id from the configured Pro
+/// allowlist (`STRIPE_PRO_PRICE_IDS`). Subscription objects carry
+/// `items.data[].price.id`; invoices carry `lines.data[].price.id` (older
+/// API) or `lines.data[].pricing.price_details.price` (newer API).
+/// Checkout sessions do not expand line items, so they never match —
+/// the `customer.subscription.*` event that follows a subscription
+/// checkout is the grant path. An empty allowlist matches nothing
+/// (fail-closed).
+fn object_has_pro_price(state: &CloudServerState, object: &serde_json::Value) -> bool {
+    if state.stripe_pro_price_ids.is_empty() {
+        return false;
+    }
+    let price_ids = ["items", "lines"].iter().flat_map(|key| {
+        object
+            .get(key)
+            .and_then(|v| v.get("data"))
+            .and_then(|v| v.as_array())
+            .into_iter()
+            .flatten()
+            .filter_map(|line| {
+                line.get("price")
+                    .and_then(|price| price.get("id"))
+                    .and_then(|id| id.as_str())
+                    .or_else(|| {
+                        line.get("pricing")
+                            .and_then(|pricing| pricing.get("price_details"))
+                            .and_then(|details| details.get("price"))
+                            .and_then(|id| id.as_str())
+                    })
+            })
+    });
+    price_ids.into_iter().any(|id| {
+        state
+            .stripe_pro_price_ids
+            .iter()
+            .any(|allowed| allowed == id)
+    })
+}
+
+/// The plan a subscription lifecycle event may set, with entitlement
+/// binding: `Pro` is granted only for a paid/active state on an
+/// allowlisted Pro price. Downgrades (`Free`) apply regardless of price —
+/// losing entitlement must never depend on configuration. Anything else
+/// leaves the plan unchanged (`None`).
+///
+/// - `customer.subscription.*`: status decides, Pro needs the price.
+/// - `invoice.paid`: Pro only when the invoice is actually `paid`, for a
+///   positive amount, tied to a subscription, on an allowlisted price.
+///   A zero-amount (trial/coupon) or open invoice grants nothing.
+/// - `checkout.session.completed`: never grants on its own — it also
+///   fires for unpaid/async sessions and one-off payments, and carries
+///   no expanded price. The subscription event that follows grants.
+fn plan_for_subscription_event(
+    state: &CloudServerState,
+    event: &StripeEvent,
+) -> Option<kasirmu_core::TenantPlan> {
+    let object = &event.data.object;
+    match event.r#type.as_str() {
+        "customer.subscription.deleted" => Some(kasirmu_core::TenantPlan::Free),
+        "checkout.session.completed" => None,
+        "invoice.paid" => {
+            let paid = object.get("status").and_then(|v| v.as_str()) == Some("paid");
+            let positive = object
+                .get("amount_paid")
+                .and_then(|v| v.as_i64())
+                .is_some_and(|amount| amount > 0);
+            let subscription = object
+                .get("subscription")
+                .and_then(|v| v.as_str())
+                .is_some_and(|id| !id.is_empty());
+            if paid && positive && subscription && object_has_pro_price(state, object) {
+                Some(kasirmu_core::TenantPlan::Pro)
+            } else {
+                None
+            }
+        }
+        _ => match plan_for_subscription_status(object.get("status").and_then(|v| v.as_str())) {
+            Some(kasirmu_core::TenantPlan::Pro) if !object_has_pro_price(state, object) => None,
+            plan => plan,
+        },
     }
 }
 
@@ -381,13 +493,7 @@ async fn handle_subscription_event(
         }
     };
 
-    // checkout.session.completed and invoice.paid imply an active
-    // subscription even though their object carries no status field.
-    let plan = match event.r#type.as_str() {
-        "checkout.session.completed" | "invoice.paid" => Some(kasirmu_core::TenantPlan::Pro),
-        "customer.subscription.deleted" => Some(kasirmu_core::TenantPlan::Free),
-        _ => plan_for_subscription_status(event.data.object.get("status").and_then(|v| v.as_str())),
-    };
+    let plan = plan_for_subscription_event(state, event);
 
     let Some(plan) = plan else {
         tracing::debug!(event_type = %event.r#type, tenant_id, "subscription status leaves plan unchanged");
@@ -497,9 +603,16 @@ fn verify_stripe_signature(payload: &[u8], signature_header: &str, secret: &str)
 
 /// Verify a Square webhook signature.
 ///
-/// Square sends `x-square-hmacsha256-signature: <signature>`.
-/// The signature is HMAC-SHA256 of `<webhook_url>.<body>.<timestamp>`.
+/// Square sends `x-square-hmacsha256-signature: <base64 signature>`: the
+/// base64-encoded HMAC-SHA256 of `notification_url + raw_body` — no
+/// separators and no timestamp in the preimage (the previous
+/// `<url>.<body>.<timestamp>` hex scheme matched no Square delivery, so
+/// genuine events could never verify).
 /// See: <https://developer.squareup.com/docs/webhooks/step-verify>
+///
+/// Freshness is enforced separately against the event `created_at`
+/// inside the signed body (CLOUD-SQUARE-WEBHOOK-NO-FRESHNESS-01): a
+/// captured delivery must not stay valid forever.
 fn verify_square_signature(
     payload: &[u8],
     signature_header: &str,
@@ -507,14 +620,6 @@ fn verify_square_signature(
     secret: &str,
     timestamp: &str,
 ) -> bool {
-    let body_str = std::str::from_utf8(payload).unwrap_or("");
-    let signed_payload = format!("{webhook_url}.{body_str}.{timestamp}");
-
-    // CLOUD-SQUARE-WEBHOOK-NO-FRESHNESS-01: the timestamp used to be an HMAC
-    // preimage component and nothing else, so a captured delivery stayed valid
-    // forever. The Stripe verifier above has rejected |Δ| > 300 since CS-2; Square
-    // now matches. Square's header is RFC 3339, not unix seconds, and an
-    // unparseable timestamp is a rejection rather than "no clock to compare with".
     let signed_at = match chrono::DateTime::parse_from_rfc3339(timestamp) {
         Ok(at) => at.timestamp(),
         Err(_) => return false,
@@ -530,15 +635,59 @@ fn verify_square_signature(
         Ok(m) => m,
         Err(_) => return false,
     };
-    mac.update(signed_payload.as_bytes());
+    mac.update(webhook_url.as_bytes());
+    mac.update(payload);
 
-    // CS-1 fix: constant-time verification against the raw bytes (see the
-    // Stripe verifier above for rationale).
-    let provided = match hex::decode(signature_header) {
-        Ok(bytes) => bytes,
-        Err(_) => return false,
+    // CS-1 discipline: constant-time verification against the raw bytes.
+    // Hand-rolled base64 decode: cloud-server has no base64 dependency and
+    // adding one would churn the shared Cargo.lock for 30 lines.
+    let Some(provided) = decode_base64(signature_header.trim()) else {
+        return false;
     };
     mac.verify_slice(&provided).is_ok()
+}
+
+/// Minimal standard-alphabet base64 decoder (padding required, whitespace
+/// refused). Returns `None` on any malformed input.
+fn decode_base64(input: &str) -> Option<Vec<u8>> {
+    fn value(byte: u8) -> Option<u32> {
+        match byte {
+            b'A'..=b'Z' => Some(u32::from(byte - b'A')),
+            b'a'..=b'z' => Some(u32::from(byte - b'a') + 26),
+            b'0'..=b'9' => Some(u32::from(byte - b'0') + 52),
+            b'+' => Some(62),
+            b'/' => Some(63),
+            _ => None,
+        }
+    }
+    let bytes = input.as_bytes();
+    if bytes.is_empty() || !bytes.len().is_multiple_of(4) {
+        return None;
+    }
+    let padding = bytes.iter().rev().take_while(|&&b| b == b'=').count();
+    if padding > 2 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(bytes.len() / 4 * 3);
+    for chunk in bytes.chunks(4) {
+        let mut acc: u32 = 0;
+        for (i, &byte) in chunk.iter().enumerate() {
+            let v = if byte == b'=' {
+                if i < 2 {
+                    return None;
+                }
+                0
+            } else {
+                value(byte)?
+            };
+            acc = (acc << 6) | v;
+        }
+        out.push((acc >> 16) as u8);
+        out.push((acc >> 8) as u8);
+        out.push(acc as u8);
+    }
+    out.truncate(out.len() - padding);
+    Some(out)
 }
 
 /// `POST /api/webhooks/stripe` — receive Stripe payment events.
@@ -593,18 +742,64 @@ async fn stripe_webhook_handler(
         return handle_subscription_event(&state, &event).await;
     }
 
-    // 6. Extract payment intent ID
-    let payment_id = extract_stripe_payment_id(&event.data.object).ok_or_else(|| {
+    // 6. Payment allowlist: only a paid event type carrying its paid
+    //    status may finalise. Everything else is recorded and ignored
+    //    with 200 so Stripe stops retrying a delivery we will never act on.
+    let object = &event.data.object;
+    let paid_status = stripe_paid_status(&event.r#type);
+    let object_status = object.get("status").and_then(|v| v.as_str());
+    if paid_status.is_none() || object_status != paid_status {
+        tracing::debug!(
+            event_type = %event.r#type,
+            object_status,
+            "stripe non-payment event ignored"
+        );
+        record_event_processed(&state, &event.id, "stripe", Some(&event.r#type)).await?;
+        return Ok(axum::Json(serde_json::json!({
+            "status": "ignored",
+            "event_id": event.id,
+            "event_type": event.r#type,
+        })));
+    }
+
+    // 7. Extract payment intent ID
+    let payment_id = extract_stripe_payment_id(object).ok_or_else(|| {
         (
             StatusCode::BAD_REQUEST,
             "could not extract payment intent ID from event".into(),
         )
     })?;
 
-    // 7. Look up the sale (and its owner tenant) by gateway_reference
-    let (sale_id, tenant_id) = lookup_sale_by_gateway_reference(&state, &payment_id).await?;
+    // 8. Look up the sale (and its owner tenant) by gateway_reference,
+    //    then cross-check the event amount/currency against the payment
+    //    row we issued. A paid event for a different amount or currency
+    //    is not payment for this sale.
+    let (sale_id, tenant_id, expected_minor, expected_currency) =
+        lookup_sale_by_gateway_reference(&state, &payment_id).await?;
+    let event_amount = object.get("amount").and_then(|v| v.as_i64());
+    let event_currency = object.get("currency").and_then(|v| v.as_str());
+    if event_amount != Some(expected_minor)
+        || !event_currency.is_some_and(|c| c.eq_ignore_ascii_case(&expected_currency))
+    {
+        tracing::warn!(
+            payment_id,
+            sale_id,
+            event_amount,
+            expected_minor,
+            event_currency,
+            expected_currency,
+            "stripe paid event amount/currency mismatch — not finalizing"
+        );
+        record_event_processed(&state, &event.id, "stripe", Some(&event.r#type)).await?;
+        return Ok(axum::Json(serde_json::json!({
+            "status": "ignored",
+            "event_id": event.id,
+            "event_type": event.r#type,
+            "reason": "amount_currency_mismatch",
+        })));
+    }
 
-    // 8. Queue a finalize_sale action under the sale's tenant
+    // 9. Queue a finalize_sale action under the sale's tenant
     enqueue_finalize_sale(&state, &sale_id, &tenant_id).await?;
 
     tracing::info!(payment_id, sale_id, tenant_id, event_type = %event.r#type, "stripe webhook processed");
@@ -634,16 +829,17 @@ async fn square_webhook_handler(
             )
         })?;
 
-    // 2. Extract timestamp header
-    let timestamp = headers
-        .get("x-square-timestamp")
-        .and_then(|v| v.to_str().ok())
-        .ok_or_else(|| {
-            (
-                StatusCode::BAD_REQUEST,
-                "missing x-square-timestamp header".into(),
-            )
-        })?;
+    // 2. Peek at the event created_at for the freshness check. Square
+    //    sends no timestamp header; created_at is inside the signed body,
+    //    so a forged value fails the signature below.
+    let created_at = serde_json::from_slice::<serde_json::Value>(&body_bytes)
+        .ok()
+        .and_then(|v| {
+            v.get("created_at")
+                .and_then(|c| c.as_str())
+                .map(str::to_owned)
+        })
+        .ok_or_else(|| (StatusCode::BAD_REQUEST, "missing event created_at".into()))?;
 
     // 3. Read the webhook signature key from state (loaded from env at startup)
     let secret = state
@@ -670,7 +866,7 @@ async fn square_webhook_handler(
         signature_header,
         webhook_url,
         secret,
-        timestamp,
+        &created_at,
     ) {
         return Err((StatusCode::UNAUTHORIZED, "invalid webhook signature".into()));
     }
@@ -692,10 +888,61 @@ async fn square_webhook_handler(
     // Square uses payment IDs (not pi_xxx prefix). Use the data.id directly.
     let payment_id = event.data.id.clone();
 
-    // 7. Look up the sale (and its owner tenant) by gateway_reference
-    let (sale_id, tenant_id) = lookup_sale_by_gateway_reference(&state, &payment_id).await?;
+    // 7. Paid gate: only a payment event whose payment object is COMPLETED
+    //    may finalise. PENDING/FAILED/CANCELED and every other event type
+    //    are recorded and ignored with 200.
+    let payment = event.data.object.as_ref().and_then(|o| o.get("payment"));
+    let payment_status = payment
+        .and_then(|p| p.get("status"))
+        .and_then(|v| v.as_str());
+    let is_payment_event = matches!(event.r#type.as_str(), "payment.created" | "payment.updated");
+    if !is_payment_event || payment_status != Some("COMPLETED") {
+        tracing::debug!(
+            event_type = %event.r#type,
+            payment_status,
+            "square non-completed payment event ignored"
+        );
+        record_event_processed(&state, &event.event_id, "square", Some(&event.r#type)).await?;
+        return Ok(axum::Json(serde_json::json!({
+            "status": "ignored",
+            "event_id": event.event_id,
+            "event_type": event.r#type,
+        })));
+    }
 
-    // 8. Queue a finalize_sale action under the sale's tenant
+    // 8. Look up the sale (and its owner tenant) by gateway_reference and
+    //    cross-check amount/currency against the issued payment row.
+    let (sale_id, tenant_id, expected_minor, expected_currency) =
+        lookup_sale_by_gateway_reference(&state, &payment_id).await?;
+    let amount_money = payment.and_then(|p| p.get("amount_money"));
+    let event_amount = amount_money
+        .and_then(|a| a.get("amount"))
+        .and_then(|v| v.as_i64());
+    let event_currency = amount_money
+        .and_then(|a| a.get("currency"))
+        .and_then(|v| v.as_str());
+    if event_amount != Some(expected_minor)
+        || !event_currency.is_some_and(|c| c.eq_ignore_ascii_case(&expected_currency))
+    {
+        tracing::warn!(
+            payment_id,
+            sale_id,
+            event_amount,
+            expected_minor,
+            event_currency,
+            expected_currency,
+            "square completed payment amount/currency mismatch — not finalizing"
+        );
+        record_event_processed(&state, &event.event_id, "square", Some(&event.r#type)).await?;
+        return Ok(axum::Json(serde_json::json!({
+            "status": "ignored",
+            "event_id": event.event_id,
+            "event_type": event.r#type,
+            "reason": "amount_currency_mismatch",
+        })));
+    }
+
+    // 9. Queue a finalize_sale action under the sale's tenant
     enqueue_finalize_sale(&state, &sale_id, &tenant_id).await?;
 
     tracing::info!(payment_id, sale_id, tenant_id, event_type = %event.r#type, "square webhook processed");
@@ -840,10 +1087,11 @@ async fn record_event_processed(
 async fn lookup_sale_by_gateway_reference(
     state: &CloudServerState,
     gateway_ref: &str,
-) -> Result<(String, String), (StatusCode, String)> {
-    // Returns `(sale_id, tenant_id)` so the caller can enqueue the
-    // finalize action under the sale's owner.
-    let row: Option<(String, String)> = if let Some(pool) = &state.pg {
+) -> Result<(String, String, i64, String), (StatusCode, String)> {
+    // Returns `(sale_id, tenant_id, amount_minor, currency)` so the caller
+    // can enqueue the finalize action under the sale's owner and cross-check
+    // the gateway event against the payment row that was issued.
+    let row: Option<(String, String, i64, String)> = if let Some(pool) = &state.pg {
         let Ok(mut client) = pool.get().await else {
             return Err((
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -890,7 +1138,7 @@ async fn lookup_sale_by_gateway_reference(
         }
         let row = tx
             .query_opt(
-                "SELECT p.sale_id, s.tenant_id FROM payments p\n                 JOIN sales s ON p.sale_id = s.id\n                 WHERE p.gateway_reference = $1 LIMIT 1",
+                "SELECT p.sale_id, s.tenant_id, p.amount_minor, p.currency FROM payments p\n                 JOIN sales s ON p.sale_id = s.id\n                 WHERE p.gateway_reference = $1 LIMIT 1",
                 &[&gateway_ref],
             )
             .await
@@ -900,7 +1148,14 @@ async fn lookup_sale_by_gateway_reference(
                     format!("failed to read the gateway reference mapping: {e}"),
                 )
             })?
-            .map(|r| (r.get::<_, String>(0), r.get::<_, String>(1)));
+            .map(|r| {
+                (
+                    r.get::<_, String>(0),
+                    r.get::<_, String>(1),
+                    r.get::<_, i64>(2),
+                    r.get::<_, String>(3),
+                )
+            });
         let _ = tx.commit().await;
         row
     } else {
@@ -914,9 +1169,16 @@ async fn lookup_sale_by_gateway_reference(
         // `LedgerDb::lookup` in midtrans_ledger.rs already propagate the same
         // failure, so this SQLite arm was the odd one out.
         conn.query_row(
-            "SELECT p.sale_id, s.tenant_id FROM payments p\n             JOIN sales s ON p.sale_id = s.id\n             WHERE p.gateway_reference = ?1 LIMIT 1",
+            "SELECT p.sale_id, s.tenant_id, p.amount_minor, p.currency FROM payments p\n             JOIN sales s ON p.sale_id = s.id\n             WHERE p.gateway_reference = ?1 LIMIT 1",
             params![gateway_ref],
-            |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, i64>(2)?,
+                    row.get::<_, String>(3)?,
+                ))
+            },
         )
         .optional()
         .map_err(|e| {

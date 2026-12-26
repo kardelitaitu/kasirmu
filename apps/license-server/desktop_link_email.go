@@ -127,12 +127,9 @@ func handleDesktopLinkEmailConsume(app core.App) func(e *core.RequestEvent) erro
 
 		// Controls the inbox, so the account is verified — the same state the Google path
 		// reaches by the provider's assertion (§1.2 keeps the email as the account root).
-		if !tenant.GetBool("email_verified") {
-			tenant.Set("email_verified", true)
-			if err := app.Save(tenant); err != nil {
-				log.Printf("/desktop/link/email/consume: could not mark tenant %s verified: %v", tenant.Id, err)
-				return e.JSON(http.StatusInternalServerError, map[string]any{"error": "could not update the account"})
-			}
+		if err := markEmailVerified(app, tenant); err != nil {
+			log.Printf("/desktop/link/email/consume: could not mark tenant %s verified: %v", tenant.Id, err)
+			return e.JSON(http.StatusInternalServerError, map[string]any{"error": "could not update the account"})
 		}
 		log.Printf("/desktop/link/email: tenant %s verified by emailed code", tenant.Id)
 		// Same destination as the Google path: the account is proven, and the device earns its

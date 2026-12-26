@@ -10,6 +10,7 @@ use crate::state::AppState;
 /// List tables resolved from a session token. ADR #7.
 #[allow(clippy::needless_borrow, dropping_references)]
 #[command]
+#[specta::specta]
 pub async fn list_tables_scoped(
     session_token: String,
     section: Option<String>,
@@ -22,13 +23,14 @@ pub async fn list_tables_scoped(
     let db = &*db_guard;
     let store = Store::new(&db);
     let tables = store.list_tables(section.as_deref())?;
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     Ok(tables)
 }
 
 /// Get one table resolved from a session token. ADR #7.
 #[allow(clippy::needless_borrow, dropping_references)]
 #[command]
+#[specta::specta]
 pub async fn get_table_scoped(
     session_token: String,
     id: String,
@@ -41,7 +43,7 @@ pub async fn get_table_scoped(
     let db = &*db_guard;
     let store = Store::new(&db);
     let table = store.get_table(&id)?;
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     Ok(table)
 }
 
@@ -75,6 +77,7 @@ pub async fn get_table_scoped(
 /// Create a table resolved from a session token. ADR #7.
 #[allow(clippy::needless_borrow, dropping_references)]
 #[command]
+#[specta::specta]
 pub async fn create_table_scoped(
     session_token: String,
     // Named `table`, as the desktop's identical command names it (and as this file's own
@@ -95,13 +98,14 @@ pub async fn create_table_scoped(
     let db = &*db_guard;
     let store = Store::new(&db);
     let created = store.create_table(&table)?;
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     Ok(created)
 }
 
 /// Update a table resolved from a session token. ADR #7.
 #[allow(clippy::needless_borrow, dropping_references)]
 #[command]
+#[specta::specta]
 pub async fn update_table_scoped(
     session_token: String,
     table: Table,
@@ -117,13 +121,14 @@ pub async fn update_table_scoped(
     let db = &*db_guard;
     let store = Store::new(&db);
     let result = store.update_table(&table)?;
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     Ok(result)
 }
 
 /// Delete a table resolved from a session token. ADR #7.
 #[allow(clippy::needless_borrow, dropping_references)]
 #[command]
+#[specta::specta]
 pub async fn delete_table_scoped(
     session_token: String,
     id: String,
@@ -139,13 +144,14 @@ pub async fn delete_table_scoped(
     let db = &*db_guard;
     let store = Store::new(&db);
     store.delete_table(&id)?;
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     Ok(())
 }
 
 /// Update a table status resolved from a session token. ADR #7.
 #[allow(clippy::needless_borrow, dropping_references)]
 #[command]
+#[specta::specta]
 pub async fn update_table_status_scoped(
     session_token: String,
     id: String,
@@ -162,7 +168,7 @@ pub async fn update_table_status_scoped(
     let db = &*db_guard;
     let store = Store::new(&db);
     let table = store.update_table_status(&id, &status)?;
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     let event = kasirmu_lan::TableSyncEvent::StatusChanged(kasirmu_lan::TableStatusChanged {
         table: table.clone(),
@@ -181,6 +187,7 @@ pub async fn update_table_status_scoped(
 /// `LockAcquired` table-sync event so a desktop terminal raises its tab-conflict
 /// warning. Without a LAN uplink the call is a no-op success (local-only use).
 #[command]
+#[specta::specta]
 pub async fn claim_table_lease_scoped(
     session_token: String,
     tab_id: String,
@@ -212,6 +219,7 @@ pub async fn claim_table_lease_scoped(
 
 /// Release the cross-terminal edit lease for an open bill / tab. ADR #7.
 #[command]
+#[specta::specta]
 pub async fn release_table_lease_scoped(
     session_token: String,
     tab_id: String,
@@ -240,6 +248,7 @@ pub async fn release_table_lease_scoped(
 /// Assign an order to a table, resolved from a session token. ADR #7.
 #[allow(clippy::needless_borrow, dropping_references)]
 #[command]
+#[specta::specta]
 pub async fn assign_table_order_scoped(
     session_token: String,
     table_id: String,
@@ -256,13 +265,14 @@ pub async fn assign_table_order_scoped(
     let db = &*db_guard;
     let store = Store::new(&db);
     let table = store.assign_table_order(&table_id, &sale_id)?;
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     Ok(table)
 }
 
 /// Release a table resolved from a session token. ADR #7.
 #[allow(clippy::needless_borrow, dropping_references)]
 #[command]
+#[specta::specta]
 pub async fn release_table_scoped(
     session_token: String,
     table_id: String,
@@ -278,13 +288,14 @@ pub async fn release_table_scoped(
     let db = &*db_guard;
     let store = Store::new(&db);
     let table = store.release_table(&table_id)?;
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     Ok(table)
 }
 
 /// List sections resolved from a session token. ADR #7.
 #[allow(clippy::needless_borrow, dropping_references)]
 #[command]
+#[specta::specta]
 pub async fn list_sections_scoped(
     session_token: String,
     state: State<'_, AppState>,
@@ -296,7 +307,7 @@ pub async fn list_sections_scoped(
     let db = &*db_guard;
     let store = Store::new(&db);
     let sections = store.list_sections()?;
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     Ok(sections)
 }
 

@@ -102,7 +102,7 @@ fn resolve_scope_isolates_store_databases() {
             "CREATE TABLE scope_probe (value TEXT NOT NULL); INSERT INTO scope_probe VALUES ('A');",
         )
         .unwrap();
-    drop(conn_a);
+    drop(conn_a); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     let (_, store_b) = state.resolve_scope("token-b").unwrap();
     let conn_b = store_b.lock().unwrap();
@@ -301,7 +301,7 @@ required_permissions = ["cart:read"]
         observed > 0,
         "the watcher must observe the change and record a refusal"
     );
-    drop(watcher);
+    drop(watcher); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     // Non-vacuity: the on-disk set really did change, so a hot-swap would have
     // been observable. Without this the assertions below would also pass if the
@@ -342,7 +342,7 @@ required_permissions = ["cart:read"]
 fn plugin_manager_is_only_built_at_startup() {
     let src = include_str!("state.rs");
     assert_eq!(
-        src.matches("PluginManager::new").count(),
+        src.matches("PluginManager::load_or_degraded").count(),
         1,
         "only the startup load may build a manager; a second call site means an automatic reload path is back"
     );

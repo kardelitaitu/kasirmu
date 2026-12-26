@@ -856,8 +856,8 @@ export const systemHandlers: Record<string, MockHandler> = {
     };
   },
 
-  'version': () => ({ name: 'kasirmu-app', version: pkg.version, rustVersion: '1.80', target: 'x86_64' }),
-  'version_scoped': () => ({ name: 'kasirmu-app', version: pkg.version, rustVersion: '1.80', target: 'x86_64' }),
+  'version': () => ({ name: 'kasirmu-app', version: pkg.version, rust_version: '1.80', target: 'x86_64' }),
+  'version_scoped': () => ({ name: 'kasirmu-app', version: pkg.version, rust_version: '1.80', target: 'x86_64' }),
 
   // ═══════════════════════════════════════════════════════════════
   // LICENSE
@@ -891,18 +891,21 @@ export const systemHandlers: Record<string, MockHandler> = {
   //
   // Shapes mirror the Rust structs (`kasirmu-core/src/desktop_link.rs`),
   // `LinkedAccount` at :123 and `VerifiedAccount` at :137, both camelCase on the
-  // wire. `terminal` is Option<TerminalCredential> there and is omitted rather
-  // than sent as null — matching serde's skip-if-none for an absent credential.
+  // wire. `terminal` is Option<TerminalCredential> with no
+  // skip_serializing_if, so an absent credential is sent as null
+  // (generated LinkedAccount_Serialize pins it required-nullable).
   'link_device_google': () => ({
     tenantId: 'tenant-linked-google',
     provider: 'google',
     email: 'merchant@gmail.com',
+    terminal: null,
   }),
   'link_device_email_request': () => undefined,
   'link_device_email_consume': () => ({
     tenantId: 'tenant-linked-email',
     email: 'merchant@example.com',
     verified: true,
+    terminal: null,
   }),
 
   // Field-for-field the Rust `PairingSessionStart`
@@ -929,6 +932,9 @@ export const systemHandlers: Record<string, MockHandler> = {
   }),
   'poll_device_pairing': () => ({
     status: 'pending',
+    tenant_id: null,
+    email: null,
+    terminal: null,
   }),
   // Pause/resume report the SELECTED tier: a paused subscription keeps its
   // tier rather than dropping to a literal, so pausing while on Enterprise
@@ -942,6 +948,8 @@ export const systemHandlers: Record<string, MockHandler> = {
   'resume_subscription': () => ({
     status: 'active',
     tierKey: getMockTier(),
+    pausedAt: null,
+    pausedUntil: null,
   }),
   // Every quota and feature field is DERIVED from the one tier table, so the
   // payload can never describe a tier other than the selected one. This block
@@ -1061,10 +1069,14 @@ export const systemHandlers: Record<string, MockHandler> = {
   // ═══════════════════════════════════════════════════════════════
 
   'get_key_rotation_info': () => ({
-    last_rotated_at: null,
-    rotation_due: false,
-    key_algorithm: 'aes-256-gcm',
-    can_rotate: true,
+    has_key: true,
+    created_at: new Date().toISOString(),
+    age_days: 0,
+  }),
+  'get_key_rotation_info_scoped': () => ({
+    has_key: true,
+    created_at: new Date().toISOString(),
+    age_days: 0,
   }),
 
   // Key rotation is answerable ONLY under its gated name. The unscoped
@@ -1081,9 +1093,9 @@ export const systemHandlers: Record<string, MockHandler> = {
   // door, which is the point"), so nothing regresses either way -- the shape chosen
   // here is the one that is true about which command exists.
   'rotate_encryption_key_scoped': () => ({
-    success: true,
-    rotated_at: new Date().toISOString(),
-    key_algorithm: 'aes-256-gcm',
+    key_name: 'oz-pos/encryption-key',
+    created_at: new Date().toISOString(),
+    key_bytes: 32,
   }),
   'set_brand_primary_colour': () => null,
   'set_brand_logo_path': () => null,
@@ -1099,7 +1111,8 @@ export const systemHandlers: Record<string, MockHandler> = {
   'list_displays': () => ['display-1', 'display-2'],
   'display_show': () => null,
   'display_clear': () => null,
-  'read_scale_weight': () => ({ grams: 150, stable: true }),
+  'read_scale_weight': () => ({ weight_grams: 150, stable: true }),
+  'read_scale_weight_scoped': () => ({ weight_grams: 150, stable: true }),
   'discover_hardware': () => [],
   'start_scanner': () => null,
   'stop_scanner': () => null,
@@ -1108,8 +1121,8 @@ export const systemHandlers: Record<string, MockHandler> = {
   // DATA MANAGEMENT
   // ═══════════════════════════════════════════════════════════════
 
-  'get_backup_status': () => ({ last_backup: null, last_backup_size: null }),
-  'create_backup': () => ({ path: '/backups/backup.db', size_bytes: 1024 }),
+  'get_backup_status_scoped': () => ({ last_backup: null, last_backup_size: null }),
+  'create_backup_scoped': () => ({ path: '/backups/backup.db', size_bytes: 1024 }),
   // Tablet-only door (apps/mobile-tauri registers it; desktop uses create_backup*).
   'create_backup_to': (args) => {
     const { targetPath } = mockHandlerPayload<{ targetPath?: string }>(args);
@@ -1117,7 +1130,7 @@ export const systemHandlers: Record<string, MockHandler> = {
   },
   'export_data': () => ({ path: '/exports/data.kasirpkg', size_bytes: 512, types: ['products'] }),
   'export_data_without_session': () => ({ path: '/exports/data.kasirpkg', size_bytes: 512, types: ['products'] }),
-  'import_preview': () => ({ store_name: 'Test Store', app_version: pkg.version, exportedAt: new Date().toISOString(), types: ['products'], product_count: 10, category_count: 2, sale_count: null, customer_count: null, user_count: null, setting_count: null }),
+  'import_preview': () => ({ store_name: 'Test Store', app_version: pkg.version, exportedAt: new Date().toISOString(), types: ['products'], product_count: 10, category_count: 2, sale_count: null, customer_count: null, user_count: null, setting_count: null, header_authenticated: true }),
   'import_data': () => ({ productsImported: 10, categoriesImported: 2, salesImported: 0, customersImported: 0, usersImported: 0, settingsImported: 0 }),
 
   // ═══════════════════════════════════════════════════════════════
@@ -1276,7 +1289,7 @@ export const systemHandlers: Record<string, MockHandler> = {
   'list_all_offline_scoped': () => [],
   'pending_offline_count_scoped': () => 0,
   'delete_offline_item_scoped': () => null,
-  'offline_queue_status_summary_scoped': () => ({ pendingCount: 0, syncedCount: 0, failedCount: 0, conflictCount: 0 }),
+  'offline_queue_status_summary_scoped': () => ({ pendingCount: 0, syncedCount: 0, failedCount: 0, conflictCount: 0, lastSyncedAt: null, oldestPendingAt: null }),
   // The sync-plan probe (DEV-MOCK-OFFLINE-REMOTE-SCOPED-NULL-01, round 10).
   // `list_remote_failures_scoped` and
   // `requeue_remote_failure_scoped` already live in handlers/sync.ts next to

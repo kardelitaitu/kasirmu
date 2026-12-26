@@ -488,3 +488,78 @@ async fn square_refund_response_mismatches_are_invalid_response() {
         );
     }
 }
+
+#[test]
+fn square_error_classification_matrix() {
+    // Config/parameter problems are not card declines; duplicate-key reuse
+    // is Duplicate (the fallback chain must not re-present it); gateway
+    // timeouts stay transient.
+    for code in [
+        "INVALID_LOCATION",
+        "MISSING_REQUIRED_PARAMETER",
+        "UNSUPPORTED_CARD_BRAND",
+        "CARD_NOT_SUPPORTED",
+        "UNSUPPORTED_ENTRY_METHOD",
+    ] {
+        let err = SquarePaymentProcessor::classify_square_error(Some(code), Some("detail"));
+        assert!(
+            matches!(err, PaymentError::InvalidCard(_)),
+            "{code}: {err:?}"
+        );
+    }
+    for code in ["DUPLICATE_CARD", "IDEMPOTENCY_KEY_REUSED"] {
+        let err = SquarePaymentProcessor::classify_square_error(Some(code), None);
+        assert!(matches!(err, PaymentError::Duplicate(_)), "{code}: {err:?}");
+    }
+    for code in ["TIMEOUT", "GATEWAY_TIMEOUT"] {
+        let err = SquarePaymentProcessor::classify_square_error(Some(code), None);
+        assert!(matches!(err, PaymentError::Timeout(_)), "{code}: {err:?}");
+        assert_eq!(err.classify(), crate::error::ErrorClass::Transient);
+    }
+    // No code and no detail still produces a named network error.
+    let err = SquarePaymentProcessor::classify_square_error(None, None);
+    assert!(matches!(err, PaymentError::Network(_)));
+}
+
+#[test]
+fn square_empty_error_list_and_malformed_refund_are_named_errors() {
+    let err = SquarePaymentProcessor::parse_error(400, r#"{"errors":[]}"#);
+    assert!(matches!(err, PaymentError::Network(_)), "got {err:?}");
+    assert!(err.to_string().contains("400"), "{err}");
+    let err = SquarePaymentProcessor::parse_refund("not json")
+        .expect_err("a malformed refund body must not parse as a refund");
+    assert!(matches!(err, PaymentError::Network(_)), "got {err:?}");
+}
+
+#[test]
+fn square_key_with_header_illegal_bytes_does_not_panic_construction() {
+    let proc = SquarePaymentProcessor::new_with_endpoint(
+        "EAAA_bad\nkey",
+        "L_ABC123",
+        "http://localhost.invalid",
+    );
+    assert_eq!(proc.device_info().vendor, "Square");
+}
+
+#[tokio::test]
+async fn square_receipt_without_created_at_still_timestamps() {
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/payments/pay_1"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(
+            r#"{"payment":{"id":"pay_1","status":"COMPLETED","amount_money":{"amount":5000,"currency":"USD"}}}"#,
+        ))
+        .mount(&server)
+        .await;
+    let proc = SquarePaymentProcessor::new_with_endpoint(
+        &test_api_key(),
+        &test_location_id(),
+        &server.uri(),
+    );
+    let receipt = proc.receipt("pay_1").await.expect("settled receipt");
+    assert_eq!(receipt.amount.minor_units, 5000);
+    assert!(!receipt.timestamp.is_empty());
+    assert!(receipt.timestamp.contains('T'), "{}", receipt.timestamp);
+}

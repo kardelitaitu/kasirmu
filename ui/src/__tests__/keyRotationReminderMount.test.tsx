@@ -25,9 +25,9 @@ const mockAddToast = vi.fn();
 // An overdue key: the branch that fires on mount, so the test does not depend
 // on a timer being advanced to observe a call.
 const mockGetKeyRotationInfo = vi.fn().mockResolvedValue({
-  hasKey: true,
-  createdAt: '2025-10-01T00:00:00Z',
-  ageDays: 243,
+  has_key: true,
+  created_at: '2025-10-01T00:00:00Z',
+  age_days: 243,
 });
 vi.mock('@/api/security', () => ({
   getKeyRotationInfo: (...a: unknown[]) => mockGetKeyRotationInfo(...a),

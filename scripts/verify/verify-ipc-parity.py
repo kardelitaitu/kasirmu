@@ -151,9 +151,6 @@ UI_GENERATED_CALL_RE = re.compile(
 )
 
 
-def _camel_to_snake(name: str) -> str:
-    return re.sub(r"(?<!^)(?=[A-Z])", "_", name).lower()
-
 ENTRY_RE = re.compile(r"^(?:[a-z0-9_]+(?:::[a-z0-9_]+)+|[a-z0-9_]+)$")
 COMMAND_FN_RE = re.compile(
     # Both spellings of the attribute. `#[command]` is the short form of the same token, used
@@ -213,6 +210,27 @@ def extract_ui_commands(root=None) -> dict[str, list[str]]:
 UI_EXPORT_INVOKE_RE = re.compile(
     r"export const ([A-Za-z]\w*)[\s\S]{0,320}?loggedInvoke(?:<[^>]*>)?\(\s*[\"']([a-z0-9_]+)[\"']"
 )
+# The specta migration retired the loggedInvoke spelling for most wrappers: they now
+# delegate to the generated bindings (`export const readScaleWeight = () =>
+# commands.readScaleWeight();`, `export async function resumeSubscription() { return
+# desktopCommands.resumeSubscription(); }`). A detector that only knew loggedInvoke read
+# the migrated tree as n=0 -- not because the no-session fallbacks were retired (both
+# shapes above still sit in sessionToken ternaries) but because it could no longer SEE
+# the wrappers, which is this leg's own defect class one level up. The generated method
+# name converts to the command name exactly (camelCase -> snake_case holds for every
+# entry in both generated binding files), so the delegation target names the command.
+UI_EXPORT_GENERATED_RE = re.compile(
+    r"export const ([A-Za-z]\w*)\s*=\s*\([^)]*\)(?:\s*:\s*[^=;]+?)?=>\s*"
+    r"(?:commands|desktopCommands|tabletCommands)\.(\w+)\("
+)
+UI_FUNCTION_GENERATED_RE = re.compile(
+    r"export (?:async )?function ([A-Za-z]\w*)\s*\([^)]*\)(?:\s*:\s*[^{]+?)?\{\s*"
+    r"return (?:commands|desktopCommands|tabletCommands)\.(\w+)\("
+)
+
+
+def _camel_to_snake(name: str) -> str:
+    return re.sub(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])", "_", name).lower()
 # `sessionToken ? () => scopedWrapper(sessionToken) : plainWrapper` and the call-immediately
 # form, captured as (token-taking wrapper, fallback wrapper).
 UI_FALLBACK_TERNARY_RE = re.compile(
@@ -243,6 +261,9 @@ def no_token_fallbacks(
     for _, text in files:
         for fn, cmd in UI_EXPORT_INVOKE_RE.findall(text):
             wrapper_to_cmd.setdefault(fn, cmd)
+        for pattern in (UI_EXPORT_GENERATED_RE, UI_FUNCTION_GENERATED_RE):
+            for fn, method in pattern.findall(text):
+                wrapper_to_cmd.setdefault(fn, _camel_to_snake(method))
     gaps: dict[str, list[str]] = {}
     for rel, text in files:
         for number, line in enumerate(text.splitlines(), 1):
@@ -288,8 +309,35 @@ def render_fallback_info(shell: str, fb: dict[str, list[str]]) -> str:
 # anything besides the wrapper's own file and its contract test uses it.
 API_WRAPPER_RE = re.compile(
     r"export (?:const|async function|function) ([A-Za-z]\w*)"
-    r"[\s\S]{0,320}?loggedInvoke(?:<[^>]*>)?\(\s*[\"']([a-z0-9_]+)[\"']"
+    # Tempered so a match cannot bleed across the next export into a
+    # neighbouring wrapper's call (a loggedInvoke wrapper followed by a
+    # specta wrapper otherwise steals its command).
+    r"(?:(?!\bexport\b)[\s\S]){0,320}?loggedInvoke(?:<[^>]*>)?\(\s*[\"']([a-z0-9_]+)[\"']"
 )
+
+# The specta form of the same wrapper: the command literal lives in the
+# generated bindings, so the api file reads
+# `export const listStaffScoped = (t) => commands.listStaffScoped(t)`.
+# Without this arm every specta-migrated wrapper vanished from the
+# wrapper map, and the shell-blind leg's "this file proves it runs in
+# this shell" proof silently lost its evidence when the fiscal/auth/
+# staff batch migrated (2026-12-26): three shell_blind allowlist
+# entries went stale not because the calls became reachable-safe but
+# because the proving wrappers became invisible. The accessor is the
+# command name camelCased by the generator, so snake_case it back
+# (same conversion as UI_GENERATED_CALL_RE above).
+API_SPECTA_WRAPPER_RE = re.compile(
+    r"export (?:const|async function|function) ([A-Za-z]\w*)"
+    r"(?:(?!\bexport\b)[\s\S]){0,320}?\b(?:commands|desktopCommands|tabletCommands)"
+    r"\.([a-z][A-Za-z0-9]*)\s*\("
+)
+
+
+def api_wrappers(text: str) -> list:
+    """(wrapper, command) pairs an api file defines, both spellings."""
+    pairs = list(API_WRAPPER_RE.findall(text))
+    pairs += [(w, _camel_to_snake(c)) for w, c in API_SPECTA_WRAPPER_RE.findall(text)]
+    return pairs
 
 # A file that imports the `ui/src/api` tree at all, by any specifier that can reach it.
 #
@@ -383,7 +431,7 @@ def _reach_index(files: list[tuple[str, str]]) -> dict:
         # reference to them, not a definition.
         in_api_tree = path.startswith("ui/src/api")
         if in_api_tree or "/api/" in f"/{path}":
-            for w, c in API_WRAPPER_RE.findall(text):
+            for w, c in api_wrappers(text):
                 by_command.setdefault(c, set()).add(w)
                 # First definer wins, matching the `setdefault` the map replaced.
                 if in_api_tree and w not in definer_of:
@@ -2435,7 +2483,7 @@ def shell_blind_findings(
     wrapper_to_cmd = {}
     for path, text in files:
         if path.startswith("ui/src/api"):
-            for wrapper, cmd in API_WRAPPER_RE.findall(text):
+            for wrapper, cmd in api_wrappers(text):
                 wrapper_to_cmd.setdefault(wrapper, cmd)
 
     # MASKED CACHE. `_mask_imports(_strip_comments(text))` was recomputed for
@@ -4509,6 +4557,33 @@ def self_test() -> int:
          list(no_token_fallbacks([fb_api2, fb_param], {"start_scanner_scoped"})) == ["start_scanner"])
     case("fallback a parameterised arm whose else-branch is not a wrapper stays silent",
          no_token_fallbacks([fb_api2, fb_noise], {"start_scanner_scoped"}) == {})
+    # The specta-generated delegation shape, earned when the migration made this leg
+    # read n=0 on a tree that still carried no-session fallbacks: the wrappers had not
+    # been retired, their spelling had. Both delegation forms must be seen, and the
+    # registered twin must stay silent, or the leg is blind in exactly the direction
+    # the migration moved the tree.
+    fb_api3 = ("ui/src/api/hardware.ts",
+               "export const readScaleWeight = (): Promise<number> => commands.readScaleWeight();\n"
+               "export const readScaleWeightScoped = (t: string): Promise<number> =>\n"
+               "  commands.readScaleWeightScoped(t);\n")
+    fb_gen = ("ui/src/features/retail/ScaleIndicator.tsx",
+              "const read = sessionToken ? () => readScaleWeightScoped(sessionToken) : readScaleWeight;\n")
+    case("fallback a generated-delegation else-arm wrapper is reported",
+         list(no_token_fallbacks([fb_api3, fb_gen], {"read_scale_weight_scoped"}))
+         == ["read_scale_weight"])
+    case("fallback the generated shape is silent once the command is registered",
+         not no_token_fallbacks([fb_api3, fb_gen],
+                                {"read_scale_weight", "read_scale_weight_scoped"}))
+    fb_api4 = ("ui/src/api/license.ts",
+               "export async function resumeSubscription(): Promise<number> {\n"
+               "  return desktopCommands.resumeSubscription();\n}\n"
+               "export async function resumeSubscriptionScoped(t: string): Promise<number> {\n"
+               "  return desktopCommands.resumeSubscriptionScoped(t);\n}\n")
+    fb_gen_fn = ("ui/src/features/settings/LicenseSettings.tsx",
+                 "await (sessionToken ? resumeSubscriptionScoped(sessionToken) : resumeSubscription());\n")
+    case("fallback an async-function generated wrapper is reported",
+         list(no_token_fallbacks([fb_api4, fb_gen_fn], {"resume_subscription_scoped"}))
+         == ["resume_subscription"])
     case("fallback both arrow forms are reported together without doubling a name",
          len(no_token_fallbacks([fb_api, fb_hook, fb_api2, fb_param],
                                 {"list_scanners_scoped", "start_scanner_scoped"})) == 2)
@@ -4544,6 +4619,14 @@ def self_test() -> int:
     # both times the case reddened anyway, because a pinned name is a guard that forbids the
     # very repair it exists to encourage.
     #
+    # It went stale a third way when the specta migration respelled the wrappers as
+    # generated-binding delegations (`commands.readScaleWeight()`): the leg read n=0 on
+    # both shells while `readScaleWeight` and `resumeSubscription` still sat in
+    # sessionToken ternaries, unregistered in one shell each. That n=0 was blindness,
+    # not retirement, and flipping this case to expect 0 would have pinned the blindness
+    # as the desired state. The detector learned the delegation shape instead (synthetic
+    # cases above), and the witnesses it now reports are those two shell-specific doors.
+    #
     # So the anchor is the MECHANISM, not a name. What the leg guarantees, and what is asserted
     # below, is structural: (1) production UI still reaches at least one command through a
     # no-session branch that its own shell does not register -- the shape exists in the real
@@ -4553,10 +4636,12 @@ def self_test() -> int:
     # (3), and it no longer forbids a repair from landing.
     #
     # It is measured on BOTH shells, because the population moved and pinning the shell would
-    # repeat the same mistake one level up. The tablet measures 0 today -- a CLEAN result, not a
-    # blind leg: the same function over the same files reports witnesses against the desktop
-    # shell, so the difference is the registered set and not a walk that stopped walking. The
-    # synthetic cases above are what prove the leg can still find the shape at all.
+    # repeat the same mistake one level up. Each shell measures a witness the other does not
+    # (the tablet-only scale door against desktop, the desktop-only license door against
+    # tablet), so the difference is the registered set and not a walk that stopped walking.
+    # The synthetic cases above are what prove the leg can still find the shape at all; if a
+    # future migration respells the wrappers again and this reads n=0, suspect the detector
+    # before celebrating the tree.
     _fb_ui = ui_runtime_files()
     real_fb_shells = {}
     for _fb_shell in ("tablet", "desktop"):
@@ -4742,6 +4827,22 @@ def self_test() -> int:
     )
     case("case 24  an IMPORT of the wrapper is not a call to it (masking is load-bearing)",
          _blind_import_only == {})
+    # The proving wrapper in specta form: exportData delegates to the
+    # generated bindings, so no loggedInvoke literal names export_data
+    # in the api file. The leg must still see the proof (2026-12-26:
+    # without the specta arm, three real shell_blind entries went
+    # stale when their proving wrappers migrated).
+    _blind_specta_api_src = (
+        "import { commands } from './generated/tablet';\n"
+        "export const getBackupStatus = () => loggedInvoke('get_backup_status');\n"
+        "export const exportData = () => commands.exportData();\n"
+    )
+    _blind_specta_found = shell_blind_findings(
+        [(_blind_hook, _blind_shared), (_blind_api, _blind_specta_api_src)],
+        _blind_registered, _blind_gaps,
+    )
+    case("case 24  a specta-form proving wrapper still proves the shell",
+         "get_backup_status" in _blind_specta_found)
     _blind_real_tab = extract_handlers(REPO_ROOT / SHELLS["tablet"])
     _blind_real_gaps = {c for c in extract_ui_commands() if c not in _blind_real_tab}
     # The real-tree half of case 24, and the reason it does NOT pin a count. The count was 9

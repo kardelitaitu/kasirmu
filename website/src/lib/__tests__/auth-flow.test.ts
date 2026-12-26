@@ -1,6 +1,7 @@
+// @vitest-environment jsdom
 import { describe, expect, it, vi } from 'vitest';
 import { labelMap } from '../../i18n';
-import { AUTH_FLOW_LABELS, authQuerySuffix, authReturnTarget, googleStartHref, isServiceFaultStatus, localizedNetworkError, localizedServerError } from '../auth-flow';
+import { AUTH_FLOW_LABELS, authQuerySuffix, authReturnTarget, dashboardRedirectUrl, expireDeadSession, googleStartHref, isServiceFaultStatus, localizedNetworkError, localizedServerError } from '../auth-flow';
 
 const id = labelMap('id', [...AUTH_FLOW_LABELS, 'login.errorSend', 'signup.errorRegister']);
 
@@ -45,6 +46,15 @@ describe('service-fault classification', () => {
   });
 });
 
+describe('dashboard redirect', () => {
+  it('only https dashboard/admin hosts may receive an exchange code', () => {
+    expect(dashboardRedirectUrl('https://admin.kasir.mu/settings')?.hostname).toBe('admin.kasir.mu');
+    expect(dashboardRedirectUrl('http://admin.kasir.mu/settings')).toBeNull();
+    expect(dashboardRedirectUrl('https://admin.kasir.mu:8443/settings')).toBeNull();
+    expect(dashboardRedirectUrl('https://evil.example/settings')).toBeNull();
+  });
+});
+
 describe('auth return target', () => {
   it('preserves next plus tier/bundle hints', () => {
     expect(authReturnTarget('id', '?next=/id/pricing&tier=pro&bundle=restaurant_starter')).toBe(
@@ -62,5 +72,28 @@ describe('auth return target', () => {
     expect(new URL(href).searchParams.get('next')).toBe('/id/pricing?tier=pro');
     expect(authQuerySuffix('?next=/id/pricing&tier=pro')).toBe('?next=%2Fid%2Fpricing&tier=pro');
     expect(authQuerySuffix('?next=https://evil.com&tier=pro')).toBe('?tier=pro');
+  });
+});
+
+describe('expireDeadSession — BFF logout', () => {
+  it('scrubs legacy storage AND expires the cookie via POST /__oz/logout with X-Oz-Bff', async () => {
+    sessionStorage.setItem('oz_session', 'tok-dead');
+    sessionStorage.setItem('oz_email', 'dead@example.com');
+    const calls: Array<[string, RequestInit | undefined]> = [];
+    vi.stubGlobal('fetch', vi.fn().mockImplementation(async (url: string, init?: RequestInit) => {
+      calls.push([url, init]);
+      return { ok: true, status: 200, json: async () => ({}) };
+    }));
+    try {
+      await expireDeadSession();
+      expect(sessionStorage.getItem('oz_session')).toBeNull();
+      expect(sessionStorage.getItem('oz_email')).toBeNull();
+      // Without this the dead cookie resurrects on the next identity probe:
+      // header says signed-in, account says anon.
+      expect(calls).toHaveLength(1);
+      expect(calls[0][0]).toBe('/__oz/logout');
+      expect(calls[0][1]?.method).toBe('POST');
+      expect(new Headers(calls[0][1]?.headers).get('x-oz-bff')).toBe('1');
+    } finally { vi.unstubAllGlobals(); }
   });
 });

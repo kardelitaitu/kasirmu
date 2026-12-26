@@ -64,4 +64,6 @@ override button — a coherent next slice rather than a scattering.
 > `CartLineItem.tsx:301` — so a literal-only grep cannot see that family and the true surface is
 > 17 literal + 1 generated.
 
-> last audited 14-10-26 by docs-auditor
+> last audited 25-12-26 by docs-auditor
+
+> **Re-audit 2026-12-25:** Verified: course-status testids present. Dated body and pins left as written.

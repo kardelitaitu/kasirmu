@@ -4,53 +4,41 @@
  * Exposes session-scoped commands for managing vendor debts incurred from
  * purchase orders and stock receipts, recording payments/settlement,
  * and writing off unpayable debts.
+ *
+ * Specta migration: DTOs are generated from Rust
+ * (generated/desktop.ts; desktop-only doors). Wire truth the hand
+ * mirror got wrong: PayableDto is camelCase (`tenantId`, `supplierId`,
+ * `poId`, `dueDate`, `isOverdue`, `createdAt`, …) — the snake_case
+ * reading silently yielded undefined, so overdue badges/counts and
+ * supplier names never rendered from real backend data. The aging
+ * report was already camelCase and matches. RecordPayablePaymentArgs
+ * `method` is required on the wire, not optional.
  */
 
-import { loggedInvoke } from '@/utils/logged-invoke';
+import { commands } from './generated/desktop';
+import type {
+  CreatePayableArgs_Deserialize,
+  MoneyDto_Serialize,
+  PayableAgingBucket as GeneratedPayableAgingBucket,
+  PayableAgingReport as GeneratedPayableAgingReport,
+  PayableDto_Serialize,
+  RecordPayablePaymentArgs_Deserialize,
+  VendorAgingRow as GeneratedVendorAgingRow,
+} from './generated/desktop';
 
-export interface MoneyDto {
-  minor_units: number;
-  currency: string;
-}
+/** Money amount (generated; minor_units + currency). */
+export type MoneyDto = MoneyDto_Serialize;
 
 export type PayableStatus = 'open' | 'partial' | 'paid' | 'written_off';
 
-export interface PayableDto {
-  id: string;
-  tenant_id: string;
-  supplier_id: string;
-  po_id?: string | null;
-  source: string;
-  reference: string;
-  amount: MoneyDto;
-  paid: MoneyDto;
-  balance: MoneyDto;
-  due_date?: string | null;
-  status: PayableStatus;
-  is_overdue: boolean;
-  note: string;
-  created_at: string;
-  updated_at: string;
-  settled_at?: string | null;
-  written_off_at?: string | null;
-}
+/** A vendor payable (generated, status narrowed). */
+export type PayableDto = Omit<PayableDto_Serialize, 'status'> & { status: PayableStatus };
 
-export interface CreatePayableArgs {
-  supplierId: string;
-  poId?: string | null;
-  source?: string;
-  reference?: string;
-  amount: MoneyDto;
-  dueDate?: string | null;
-  note?: string;
-}
+/** Arguments for creating a payable (generated). */
+export type CreatePayableArgs = CreatePayableArgs_Deserialize;
 
-export interface RecordPayablePaymentArgs {
-  payableId: string;
-  amount: MoneyDto;
-  method?: string;
-  note?: string;
-}
+/** Arguments for recording a payable payment (generated; method required). */
+export type RecordPayablePaymentArgs = RecordPayablePaymentArgs_Deserialize;
 
 /**
  * List all vendor payables, optionally filtered by status ('open', 'partial', 'paid', 'written_off').
@@ -60,10 +48,7 @@ export async function listPayablesScoped(
   sessionToken: string,
   status?: string,
 ): Promise<PayableDto[]> {
-  return loggedInvoke<PayableDto[]>('list_payables_scoped', {
-    sessionToken,
-    status: status || null,
-  });
+  return commands.listPayablesScoped(status || null, sessionToken) as Promise<PayableDto[]>;
 }
 
 /**
@@ -74,10 +59,7 @@ export async function createPayableScoped(
   sessionToken: string,
   args: CreatePayableArgs,
 ): Promise<PayableDto> {
-  return loggedInvoke<PayableDto>('create_payable_scoped', {
-    sessionToken,
-    args,
-  });
+  return commands.createPayableScoped(args, sessionToken) as Promise<PayableDto>;
 }
 
 /**
@@ -88,10 +70,7 @@ export async function recordPayablePaymentScoped(
   sessionToken: string,
   args: RecordPayablePaymentArgs,
 ): Promise<PayableDto> {
-  return loggedInvoke<PayableDto>('record_payable_payment_scoped', {
-    sessionToken,
-    args,
-  });
+  return commands.recordPayablePaymentScoped(args, sessionToken) as Promise<PayableDto>;
 }
 
 /**
@@ -102,45 +81,21 @@ export async function writeOffPayableScoped(
   sessionToken: string,
   payableId: string,
 ): Promise<PayableDto> {
-  return loggedInvoke<PayableDto>('write_off_payable_scoped', {
-    sessionToken,
-    payableId,
-  });
+  return commands.writeOffPayableScoped(payableId, sessionToken) as Promise<PayableDto>;
 }
 
-export interface PayableAgingBucket {
-  /** ISO-4217 code these amounts are denominated in — one bucket per currency. */
-  currency: string;
-  currentMinor: number;
-  days3160Minor: number;
-  days6190Minor: number;
-  daysOver90Minor: number;
-  totalOutstandingMinor: number;
-}
+/** One aging bucket per currency (generated). */
+export type PayableAgingBucket = GeneratedPayableAgingBucket;
 
-export interface VendorAgingRow {
-  vendorId: string;
-  vendorName: string;
-  /** ISO-4217 code this row's amounts are denominated in. */
-  currency: string;
-  currentMinor: number;
-  days3160Minor: number;
-  days6190Minor: number;
-  daysOver90Minor: number;
-  totalMinor: number;
-  openCount: number;
-}
+/** Per-vendor aging row (generated). */
+export type VendorAgingRow = GeneratedVendorAgingRow;
 
-export interface PayableAgingReport {
-  asOfDate: string;
-  /** One bucket per currency (see `PayableAgingBucket.currency`). */
-  summary: PayableAgingBucket[];
-  vendors: VendorAgingRow[];
-}
+/** Accounts payable aging report (generated). */
+export type PayableAgingReport = GeneratedPayableAgingReport;
 
 /** Get Accounts Payable Aging Report. */
 export const getApAgingReportScoped = (
   sessionToken: string,
   asOfDate?: string,
 ): Promise<PayableAgingReport> =>
-  loggedInvoke<PayableAgingReport>('get_ap_aging_report_scoped', { sessionToken, asOfDate });
+  commands.getApAgingReportScoped(asOfDate ?? null, sessionToken);

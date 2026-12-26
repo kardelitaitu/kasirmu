@@ -14,6 +14,7 @@ pub use kasirmu_bridge::receivables::{
 
 /// List receivables. Requires `receivables:view`.
 #[tauri::command]
+#[specta::specta]
 pub async fn list_receivables_scoped(
     status: Option<String>,
     session_token: String,
@@ -27,6 +28,7 @@ pub async fn list_receivables_scoped(
 
 /// List receivables for a single customer. Requires `receivables:view`.
 #[tauri::command]
+#[specta::specta]
 pub async fn list_customer_receivables_scoped(
     customer_id: String,
     status: Option<String>,
@@ -46,6 +48,7 @@ pub async fn list_customer_receivables_scoped(
 
 /// Fetch one receivable by ID. Requires `receivables:view`.
 #[tauri::command]
+#[specta::specta]
 pub async fn get_receivable_scoped(
     receivable_id: String,
     session_token: String,
@@ -59,6 +62,7 @@ pub async fn get_receivable_scoped(
 
 /// Get a customer's total outstanding debt summary. Requires `receivables:view`.
 #[tauri::command]
+#[specta::specta]
 pub async fn get_customer_receivables_summary_scoped(
     customer_id: String,
     session_token: String,
@@ -76,6 +80,7 @@ pub async fn get_customer_receivables_summary_scoped(
 
 /// Raise a receivable (extend credit to a customer). Requires `receivables:create`.
 #[tauri::command]
+#[specta::specta]
 pub async fn create_receivable_scoped(
     args: CreateReceivableArgs,
     session_token: String,
@@ -89,6 +94,7 @@ pub async fn create_receivable_scoped(
 
 /// Record a payment collected toward a receivable. Requires `receivables:collect`.
 #[tauri::command]
+#[specta::specta]
 pub async fn record_receivable_payment_scoped(
     args: RecordReceivablePaymentArgs,
     session_token: String,
@@ -102,6 +108,7 @@ pub async fn record_receivable_payment_scoped(
 
 /// Forgive an uncollectible customer debt. Requires `receivables:writeoff`.
 #[tauri::command]
+#[specta::specta]
 pub async fn write_off_receivable_scoped(
     receivable_id: String,
     session_token: String,
@@ -115,6 +122,7 @@ pub async fn write_off_receivable_scoped(
 
 /// Generate the accounts receivable aging report. Requires `receivables:view`.
 #[tauri::command]
+#[specta::specta]
 pub async fn get_ar_aging_report_scoped(
     as_of_date: Option<String>,
     session_token: String,

@@ -73,6 +73,19 @@ impl Store<'_> {
             });
         }
 
+        // The create door validates line quantities by name, exactly as
+        // `add_transfer_line` and `send_transfer` do: the schema's
+        // `CHECK (qty > 0)` would otherwise answer a keypad slip with an
+        // opaque Db constraint error naming SQL instead of the field.
+        for line in lines {
+            if line.qty <= 0 {
+                return Err(CoreError::Validation {
+                    field: "qty",
+                    message: format!("transfer line quantity must be positive, got {}", line.qty),
+                });
+            }
+        }
+
         let canonical_default_loc = crate::inventory::CANONICAL_DEFAULT_LOCATION_UUID;
         let source_loc = source_location.unwrap_or(canonical_default_loc);
         let destination_loc = destination_location.unwrap_or(canonical_default_loc);
@@ -549,7 +562,7 @@ impl Store<'_> {
                 })
             })?
             .collect::<Result<_, _>>()?;
-        drop(lines_stmt);
+        drop(lines_stmt); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
         // Decrement source inventory for each line.
         for line in &lines {
@@ -827,7 +840,7 @@ impl Store<'_> {
             let lines: Vec<(String, i64)> = lines_stmt
                 .query_map(params![id], |row| Ok((row.get(0)?, row.get(1)?)))?
                 .collect::<Result<_, _>>()?;
-            drop(lines_stmt);
+            drop(lines_stmt); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
             for (sku, qty) in lines {
                 let product_id: String = tx

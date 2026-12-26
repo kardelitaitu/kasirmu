@@ -1006,21 +1006,6 @@
     return wrap;
   }
 
-  // exchangeUrlFrom validates the /exchange-issue response and builds the
-  // redirect URL. B13 fix: login.js concatenated body.code unguarded — a
-  // 200 response without a code sent the browser to /?code=undefined, the
-  // worker's consume failed, and it bounced back to login: a silent loop.
-  /** @param {unknown} body @returns {string} */
-  function exchangeUrlFrom(body) {
-    var b = /** @type {{code?: unknown}|null|undefined} */ (body);
-    if (!b || typeof b.code !== 'string' || b.code === '') {
-      var err = new Error('exchange-issue returned no code');
-      (/** @type {any} */ (err)).exchangeFailed = true;
-      throw err;
-    }
-    return '/?code=' + encodeURIComponent(/** @type {string} */ (b.code));
-  }
-
   // isLockoutActive reports whether a button currently carries a running
   // startLockoutCountdown timer. B14: login.js setAuthMode must not
   // overwrite the countdown label mid-lockout.
@@ -1081,44 +1066,56 @@
     };
   }
 
-  // fetchWithTimeout performs a fetch that is guaranteed to settle.
-  // Extracted from admin.js api() so the timeout semantics are testable.
-  // B12 fix: api() awaited two UN-TIMED fetches per call (the session
-  // endpoint and the license API). A hung license-server connection —
-  // half-open TCP, overloaded origin — left renderDashboard/renderTenants/
-  // renderHealth pending forever: skeleton, no retry UI, no console error.
-  // Every admin fetch now carries AbortSignal.timeout; a timeout surfaces
-  // as a rejection the existing catch paths already render as errors.
+  // Non-JSON login bodies (proxy/WAF 429 HTML): res.json() throwing lost
+  // the lockout. Degrade to {} so status handling still runs.
+  /** @param {{json: () => Promise<unknown>}} res @returns {Promise<Record<string, any>>} */
+  async function readJsonBody(res) {
+    try { var b = await res.json(); return b && typeof b === 'object' && !Array.isArray(b) ? b : {}; }
+    catch { return {}; }
+  }
+  // Body retry_after, then Retry-After (seconds/date), else 60.
+  /** @param {{headers?: {get: (n: string) => string|null}}} res @param {Record<string, any>} body @returns {number} */
+  function retryAfterSeconds(res, body) {
+    var n = Number(body && body.retry_after); if (Number.isFinite(n) && n > 0) return n;
+    var h = res && res.headers && res.headers.get ? res.headers.get('Retry-After') : null;
+    n = Number(h); if (Number.isFinite(n) && n > 0) return n;
+    var when = h ? Date.parse(h) : NaN;
+    return Number.isFinite(when) ? Math.max(1, Math.ceil((when - Date.now()) / 1000)) : 60;
+  }
+  // Guaranteed-settle fetch (B12: un-timed admin fetches hung forever).
   /** @param {((url: string, init?: {signal?: AbortSignal|null}) => Promise<any>) | undefined} fetchImpl @param {string} url @param {RequestInit} [opts] @param {number} [timeoutMs] @returns {Promise<Response>} */
   async function fetchWithTimeout(fetchImpl, url, opts, timeoutMs) {
-    var f = fetchImpl || fetch;
-    var o = opts || {};
-    var sig = timeoutSignal(timeoutMs, 15000);
-    if (sig) o.signal = sig;
-    return f(url, o);
+    var o = opts || {}; var sig = timeoutSignal(timeoutMs, 15000); if (sig) o.signal = sig;
+    return (fetchImpl || fetch)(url, o);
+  }
+  // Worker-orchestrated logout: POST /__oz/logout revokes the licence
+  // session with the cookie Bearer server-side, then clears the cookie
+  // and 302s. Revocation failure is 502 with the cookie kept — return
+  // null so the caller surfaces it and stays put for retry. Success
+  // returns the redirect Location (manual redirect: fetch must not
+  // follow into the SPA before the caller navigates).
+  /** @param {typeof fetch|undefined} fetchImpl @returns {Promise<string|null>} */
+  async function serverLogout(fetchImpl) {
+    try {
+      var res = await fetchWithTimeout(/** @type {any} */ (fetchImpl), '/__oz/logout',
+        { method: 'POST', redirect: 'manual', headers: { 'X-Oz-Bff': '1' } }, 5e3);
+      if (res.status === 302 || res.type === 'opaqueredirect') {
+        return (res.headers && res.headers.get('Location')) || '/';
+      }
+      return null;
+    } catch { return null; }
   }
 
-  // mountModal wires the shared modal mechanics: backdrop + dialog box,
-  // backdrop-click close, ESC close, and a returned close() for buttons.
-  // Extracted from the duplicated blocks in admin.js showTenantDetail /
-  // upgradePrompt so the listener lifecycle is unit-testable.
-  // B11 fix: the original only detached the keydown handler on the ESC
-  // path — closing via the button or backdrop left it attached, so every
-  // such open leaked one listener that kept reacting to later ESCs
-  // (clearing whatever modal was open then, and double-firing). One
-  // idempotent close() now serves all three paths and always detaches.
+  // mountModal: backdrop + dialog, backdrop/ESC close, returned close().
+  // B11: one idempotent close() always detaches (button/backdrop closes
+  // used to leak the keydown listener).
   /** @param {HTMLElement} modalRoot @param {HTMLElement} box @returns {() => void} */
   function mountModal(modalRoot, box) {
     var m = el('div', 'modal-back');
     m.appendChild(box);
     var open = true;
-    // B27: focus management. The dialog was announced (role=dialog,
-    // aria-modal=true set by callers) but focus stayed on the trigger
-    // behind the backdrop — keyboard and screen-reader users tabbed
-    // through hidden content while the modal was open, and closing left
-    // focus wherever it happened to be. Move focus into the dialog on
-    // open (first focusable child, else the box via tabindex=-1) and
-    // restore it to the opener on close.
+    // B27: move focus into the dialog on open, restore to opener on
+    // close (focus used to stay behind the backdrop).
     var prevFocus = document.activeElement;
     if (!box.hasAttribute('tabindex')) box.setAttribute('tabindex', '-1');
     function close() {
@@ -1168,11 +1165,8 @@
     return close;
   }
 
-  // flashMessage appends a transient toast to container and removes it
-  // after ttlMs (default 3000). B34 (WCAG 4.1.3): the inline flash() in
-  // admin.js appended a bare div — screen readers never announced it, so
-  // "Renewed ✓" / "Revoke failed" happened invisibly to AT users.
-  // role=alert on the appended node makes assistive tech announce it.
+  // flashMessage: transient toast, removed after ttlMs. B34 (WCAG 4.1.3):
+  // role=alert so screen readers announce it (bare divs were silent).
   /** @param {HTMLElement} container @param {string} msg @param {number} [ttlMs] @returns {HTMLDivElement} */
   function flashMessage(container, msg, ttlMs) {
     var f = el('div', 'flash', msg);
@@ -1182,13 +1176,9 @@
     return f;
   }
 
-  // startCountdown drives a plain text node with a per-second countdown
-  // (the OTP resend cooldown). B18: the original kept its timer in a
-  // login.js module global and setAuthMode hid the element without
-  // touching the timer — a live cooldown ran invisibly after a tab
-  // switch and the user walked into a 429. The handle now lives on the
-  // node (same pattern as startLockoutCountdown), so visibility can
-  // follow countdownActive(node).
+  // startCountdown: per-second countdown on a text node (OTP cooldown).
+  // B18: timer handle lives on the node, not a module global, so tab
+  // switches cannot leave it running invisibly into a 429.
   /**
    * @param {(HTMLElement & {_ozCdTimer?: any})|null} node
    * @param {number} seconds
@@ -1465,8 +1455,6 @@
 
   // ── i18n (H3) ───────────────────────────────────────────────────
   // Key-value string table. English is the default; a future locale just
-  // swaps this object. t(key) returns the localized string (missing keys
-  // fall back to the key itself so the UI never shows a blank label).
   var STRINGS = {
     'dashboard.title': 'Dashboard',
     'section.revenue': 'Revenue',
@@ -1502,8 +1490,6 @@
     'alert.expired_active': 'Expired key active',
     'alert.refund': 'Refund',
     // ADR #57 §2.4. Deliberately distinguishable: a mismatch is positive
-    // evidence of a re-signed APK, while a persistent unknown is unreadable
-    // reporting that may equally be our own bug (§Q4).
     'alert.integrity_mismatch': 'Build tampered',
     'alert.integrity_unknown_persistent': 'Build unreadable',
     'alert.pos_over_quota': 'Over device quota',
@@ -1667,10 +1653,7 @@
     'login.emailDeliveryNotConfigured': 'Email delivery is not configured on server',
     'login.accessDeniedOrigin': 'Access denied: origin not allowed',
     'login.couldNotConnect': 'Could not connect to authentication server',
-    'login.exchangeFailed': 'Sign-in succeeded but the session handoff failed. Please try again.',
     // B16: human labels for the server status enum (PocketBase
-    // SelectField values: active/expired/grace_period/revoked/paused,
-    // plus 'unused' for license keys). Unknown values fall back to raw.
     'status.active': 'Active',
     'status.expired': 'Expired',
     'status.grace_period': 'Grace Period',
@@ -1723,13 +1706,10 @@
     'dash.couldNotLoad': 'Could not load the dashboard: ',
     'auth.accessDenied': 'Access denied',
     // P3: auth.signInAgain was previously a single string containing an
-    // <a href="/__oz/logout" style="color:var(--accent)"> tag, injected
-    // via innerHTML — an HTML-in-i18n pattern that is a footgun for future
-    // editors. Split into three text-only keys so the admin.js access-denied
-    // card builds the link via DOM API (el('a', ...)), not innerHTML.
     'auth.signInAgainBefore': 'Your session is not authorized for the admin panel. If you are the admin, please ',
     'auth.signInAgainLink': 'sign in again',
     'auth.signInAgainAfter': '.',
+    'auth.logoutFailed': 'Log out failed — your session is still active. Please try again.',
   };
 
   /** @param {string} key @returns {string} */
@@ -1779,7 +1759,9 @@
     mountModal: mountModal,
     flashMessage: flashMessage,
     fetchWithTimeout: fetchWithTimeout,
-    exchangeUrlFrom: exchangeUrlFrom,
+    serverLogout: serverLogout,
+    readJsonBody: readJsonBody,
+    retryAfterSeconds: retryAfterSeconds,
     isLockoutActive: isLockoutActive,
     setNavActive: setNavActive,
     statusLabel: statusLabel,

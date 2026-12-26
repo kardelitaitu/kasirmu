@@ -125,7 +125,7 @@ export default function AddonsMarketplace() {
   const ownedAddons = caps?.addons ?? [];
 
   // Filter catalog to add-ons relevant for this tier
-  const relevantAddons = getAddonsForTier(tier);
+  const relevantAddons = getAddonsForTier(tier, ownedAddons);
 
   const handlePurchase = useCallback(
     (addon: AddonDefinition) => {

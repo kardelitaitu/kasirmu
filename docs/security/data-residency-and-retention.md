@@ -64,13 +64,13 @@ Cloud Postgres (row-level-security enforced on all tenant-bearing tables —
   (desktop-push snapshot, RLS'd, ack-merged).
 - **Subscriptions**: `tenant_subscription`, `tenant_plans` (signed capability
   mirror), `sync_terminals` (device registration).
-- **Audit**: `audit_log`, `audit_review_checkpoints` — append-only by trigger
+- **Audit**: `audit_log`, `audit_review_checkpoints` — append-only by trigger, keyed HMAC chain (`h1` under the install key, legacy SHA-256 degraded mode) with signed `count|head` checkpoint, `audit.gap` markers for rate-limit overflow of security/failure events, startup verification on both shells since 2026-12-26 (`8897ce15b`, tablet `d6762f57e`)
   (both engines: `audit_log_immutable_delete` raises on DELETE). The trigger has
   one narrow exception since `20260920_audit_retention.sql`: DELETE is allowed
   only while a `settings` row with key `audit.retention_sweep_active` exists,
   which `Store::sweep_audit_retention` writes around its own deletes
-  (`SWEEP_MARKER_KEY`, `crates/kasirmu-core/src/db/audit.rs:584`, inserted at :664-668
-  and removed at :710-713, both inside the one transaction the sweep opens). An auditor asking whether audit rows can be
+  (`SWEEP_MARKER_KEY`, `crates/kasirmu-core/src/db/audit.rs:790`, inserted at :875-878
+  and removed at :928-930, both inside the one transaction the sweep opens). An auditor asking whether audit rows can be
   deleted therefore gets a two-part answer: not by any ordinary path, and yes
   by the tier retention sweep, which announces itself in the same database.
 - **Ops**: `offline_queue`, `sent_reports`, `exchange_rates`,
@@ -96,7 +96,12 @@ counters/latencies, not user tracking, and the license server exposes no metrics
 (runbook §2) — precise about which process, because the deployed image answers `/metrics`
 anyway: Caddy routes it to `localhost:3099`, and that is `kasirmu-cloud`
 (`apps/unified/Caddyfile:110-112`, `apps/unified/supervisord.conf:3`,
-`apps/cloud-server/src/config.rs:216` — `OZ_API_PORT`, default `3099`). PocketBase and the license code listen on `:8080`
+`apps/cloud-server/src/config.rs:440-442` — `OZ_API_PORT`, default `3099`). Since the M4
+change (`eabf2e6e3`) that scrape is credential-gated too: `/metrics` requires
+`X-Admin-Key`, an unauthenticated request gets `401` (runbook §1), and the metrics carry
+no tenant label — so what leaves the process is readable only by an operator holding the
+key. That key lives in the external Prometheus scrape config, not in this repo: Caddy's
+`handle /metrics` only reverse-proxies. PocketBase and the license code listen on `:8080`
 and register no metrics route. Both statements are true about different things, and for a
 residency policy the difference is load-bearing: an auditor asking whether *auth* data can
 leave via metrics has to look at the sync server, not at the absence of a route in
@@ -110,7 +115,7 @@ leave via metrics has to look at the sync server, not at the absence of a route 
 | `offline_queue` (cloud) | **90 days**, enforced | hourly prune, 500-row batches (`start_prune_loop_pg`; runbook §3.6) |
 | `sent_reports` dedup claims (cloud) | **90 days**, enforced | same prune |
 | Memos (device) | archived → purged at **30 days** | retention sweep (`c8d2a54f` enforced via `archived_at`; daemon `5ee1064a`; `20260914_memo_retention.sql`) |
-| `audit_log` (tenant-facing) | **tier window**, enforced | hourly daemon sweep: `Store::sweep_audit_retention` (`db/audit.rs:633`), called from `apps/desktop-tauri/src/setup_daemons.rs:329`/`:354` and `apps/mobile-tauri/src/setup_daemons.rs:122`. Plus 90d / Pro 180d / Premium 365d / Enterprise 1095d / Free & OneTime no entitlement
+| `audit_log` (tenant-facing) | **tier window**, enforced | hourly daemon sweep: `Store::sweep_audit_retention` (`db/audit.rs:839`), called from `apps/desktop-tauri/src/setup_daemons.rs:329`/`:354` and `apps/mobile-tauri/src/setup_daemons.rs:122`. Plus 90d / Pro 180d / Premium 365d / Enterprise 1095d / Free & OneTime no entitlement
   (`Tier::audit_retention_days`, `crates/kasirmu-core/src/subscription/tier.rs:198` — a bare
   `subscription.rs` names a different file that does not hold this function) |
 | `audit_log` rows within the window | **infinite**, immutable by trigger | the sweep only deletes PAST the window; see the trigger exception in §2 |
@@ -162,10 +167,34 @@ Implemented today:
   file copy; restore is the operator re-importing it.
 - **Tenant deletion (license server)** — `handleAdminDeleteTenant`
   (`apps/license-server/admin_tenant_lifecycle.go`): admin-key gated,
-  confirm-email required, admin tenant protected. Deletes machines,
-  subscriptions, and web sessions, deletes the tenant record, and **unlinks
-  but keeps license keys** — minted keys are the financial audit trail for
-  real payments. The reason is logged.
+  confirm-email required, admin tenant protected. One transaction deletes
+  machines, subscriptions, identity links **and identity audit rows**
+  (deleted, not anonymized-retained — they are pure identity events with no
+  ledger value; owner ruling 2026-12-26), trial registrations/claims/email
+  logs, enterprise approvals, checkout intents, region events,
+  build-integrity rows, the persisted lockout row, and the tenant record;
+  in-memory sessions/OTP/exchange/pairing/limiter state drops after commit.
+  Retained classes, each disclosed in the privacy policy:
+  - **Trial-abuse hashes** (`trial_fraud_hashes`, `trial_fraud.go`):
+    HMAC-SHA-256 of the erased email, each claimed device fingerprint, and
+    each pair, keyed by a per-install salt — fraud-prevention retention
+    with no readable PII, so erasure cannot reset the one-trial-per-device
+    lock. A tenant who never claimed a trial retains no hashes.
+  - **License keys**: unlinked but kept as the financial audit trail;
+    provider identifiers stay on the key rows (support/refund linkage),
+    identifying notes scrubbed.
+  - **Revenue events/adjustments**: amounts/provider/tier kept for tax and
+    audit; tenant linkage, provider subscription id, and identifying notes
+    cleared (the provider-id split above is deliberate: keys need provider
+    linkage, revenue only needs amounts).
+  - **Postgres `audit_log`**: retained under legal/security obligation for
+    a 2-year policy period (owner ruling 2026-12-26), not purged per-tenant
+    — it is append-only and HMAC-chained, and mid-chain deletion would
+    break verification for remaining tenants. The tier retention sweep
+    (§3) is the deletion mechanism.
+  The Postgres sync-DB purge is the operator procedure in
+  `apps/license-server/DEPLOY.md` ("Tenant erasure: Postgres sync-DB
+  purge"). Response and log carry per-class counts only, never the email.
 
 **Open gaps — recorded, not glossed:**
 
@@ -182,9 +211,11 @@ Implemented today:
    deletion is the main unmet obligation of this policy.
 2. **No tenant self-service deletion or export request path.** Both are
    operator/admin actions today.
-3. **Backup retention vs. deletion.** PITR snapshots and PocketBase backups
-   (runbook §4) will retain deleted tenant data until their windows elapse —
-   stated so a "deleted" claim is never stronger than the backup windows
+3. **Backup/export retention vs. deletion.** PITR snapshots and PocketBase
+   backups (runbook §4) retain deleted tenant data until their windows
+   elapse, and exports already downloaded by the tenant are outside our
+   control and are not recalled — both disclosed to the requester so a
+   "deleted" claim is never stronger than these time-bounded copies
    (Postgres: ≥ 7-day PITR; PocketBase: the litestream/`VACUUM INTO` policy
    actually configured — 30 days in the runbook's example).
 

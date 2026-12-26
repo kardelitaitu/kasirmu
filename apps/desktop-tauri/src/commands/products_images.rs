@@ -61,6 +61,7 @@ pub use kasirmu_bridge::products_images::ProductImageDto;
 ///
 /// Returns the 16-hex-char content hash of the transcoded image.
 #[tauri::command]
+#[specta::specta]
 // `app_handle` is kept for IPC-contract parity (registered command
 // signature); the media root itself is injected via BridgeCtx.
 #[allow(unused_variables)]
@@ -99,6 +100,7 @@ pub async fn products_set_image_scoped(
 /// sweep (P4) since content-addressed dedup means the same file may be
 /// referenced by other products.
 #[tauri::command]
+#[specta::specta]
 pub async fn products_clear_image_scoped(
     session_token: String,
     product_id: String,
@@ -117,6 +119,7 @@ pub async fn products_clear_image_scoped(
 ///
 /// The editor flow calls this on open to show the primary + alternatives.
 #[tauri::command]
+#[specta::specta]
 pub async fn products_list_images_scoped(
     session_token: String,
     product_id: String,

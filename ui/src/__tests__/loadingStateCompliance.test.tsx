@@ -80,7 +80,7 @@ describe('loading-state compliance — LoadingStatus wrapper (LOAD-05/06)', () =
 // vi.hoisted must stay at module top level (vitest hoists it before any
 // import runs; nested placement emits a future-breaking warning).
 const loadingHoisted = vi.hoisted(() => ({
-  listSales: vi.fn(),
+  listSalesScoped: vi.fn(),
   listStaffScoped: vi.fn(),
   listKdsOrdersScoped: vi.fn(),
   listProductsScoped: vi.fn(),
@@ -88,7 +88,7 @@ const loadingHoisted = vi.hoisted(() => ({
 
 describe('loading-state compliance — error ≠ empty with Retry (LOAD-02/08)', () => {
   beforeEach(() => {
-    loadingHoisted.listSales.mockRejectedValue(new Error('down'));
+    loadingHoisted.listSalesScoped.mockRejectedValue(new Error('down'));
     loadingHoisted.listStaffScoped.mockRejectedValue(new Error('down'));
     loadingHoisted.listKdsOrdersScoped.mockRejectedValue(new Error('down'));
     loadingHoisted.listProductsScoped.mockRejectedValue(new Error('down'));
@@ -100,8 +100,8 @@ describe('loading-state compliance — error ≠ empty with Retry (LOAD-02/08)',
 
   it('SalesHistoryScreen shows an error + Retry instead of the empty state', async () => {
     vi.doMock('@/api/sales', () => ({
-      listSales: (...a: unknown[]) => loadingHoisted.listSales(...a),
-      getSale: vi.fn(),
+      listSalesScoped: (...a: unknown[]) => loadingHoisted.listSalesScoped(...a),
+      getSaleScoped: vi.fn(),
       printSalesReceipt: vi.fn(),
       listRefunds: vi.fn(),
       voidSale: vi.fn(),

@@ -61,6 +61,7 @@ async fn require_tax_permission(
 ///
 /// TAX-01: session-scoped read with `SETTINGS_READ` on the backend.
 #[tauri::command]
+#[specta::specta]
 pub async fn list_tax_rates_scoped(
     session_token: String,
     state: State<'_, AppState>,
@@ -89,6 +90,7 @@ fn run_list_tax_rates(conn: &rusqlite::Connection) -> Result<Vec<TaxRateDto>, Ap
 /// TAX-01: resolves the store from the session, enforces `SETTINGS_EDIT`
 /// on the backend, and rejects rates outside the bounded range (TAX-04).
 #[tauri::command]
+#[specta::specta]
 pub async fn create_tax_rate_scoped(
     session_token: String,
     args: CreateTaxRateArgs,
@@ -120,6 +122,7 @@ fn run_create_tax_rate(
 /// TAX-01: resolves the store from the session and enforces
 /// `SETTINGS_EDIT` on the backend.
 #[tauri::command]
+#[specta::specta]
 pub async fn update_tax_rate_scoped(
     session_token: String,
     args: UpdateTaxRateArgs,
@@ -160,6 +163,7 @@ fn run_update_tax_rate(
 /// configuration UI — the operator must create the replacement rate BEFORE
 /// the delete can succeed, not just see the refusal.
 #[tauri::command]
+#[specta::specta]
 pub async fn delete_tax_rate_scoped(
     session_token: String,
     id: String,
@@ -182,6 +186,7 @@ pub async fn delete_tax_rate_scoped(
 /// rate will detach (product/category assignments) and what blocks it
 /// (historical sale lines).
 #[tauri::command]
+#[specta::specta]
 pub async fn get_tax_rate_dependency_counts_scoped(
     session_token: String,
     id: String,
@@ -198,6 +203,7 @@ pub async fn get_tax_rate_dependency_counts_scoped(
 /// List category-to-tax-rate assignments for the store resolved from a
 /// session token. ADR #7. TAX-01: session-scoped with `SETTINGS_READ`.
 #[tauri::command]
+#[specta::specta]
 pub async fn list_category_tax_rates_scoped(
     session_token: String,
     state: State<'_, AppState>,
@@ -222,6 +228,7 @@ fn run_list_category_tax_rates(
 /// Set (replace) the tax rates assigned to a category in the store resolved
 /// from a session token. ADR #7. TAX-01: session-scoped with `SETTINGS_EDIT`.
 #[tauri::command]
+#[specta::specta]
 pub async fn set_category_tax_rates_scoped(
     session_token: String,
     args: SetCategoryTaxRatesArgs,
@@ -248,6 +255,7 @@ pub async fn set_category_tax_rates_scoped(
 /// fn chunks ids below SQLite's bind limit and refuses out-of-alphabet
 /// values loudly (the CHECK makes them hand-edited data).
 #[tauri::command]
+#[specta::specta]
 pub async fn list_tax_rate_rounding_modes_scoped(
     session_token: String,
     rate_ids: Vec<String>,

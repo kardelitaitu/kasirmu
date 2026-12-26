@@ -74,7 +74,7 @@ const BRAND_A: BrandSettings = { primary_colour: '#147EFB', logo_path: null, sto
 
 // ── ORG B: what the server holds after switchOrganization ──────────────
 const STORE_B: StoreSettingsDto = {
-  name: 'Org B', address: 'Jl. Baru 9', taxId: 'TAX-B', branch: 'B-2', currency: 'SGD',
+  name: 'Org B', address: 'Jl. Baru 9', taxId: 'TAX-B', branch: 'B-2', currency: 'SGD', logo: 'b.png',
 };
 const RECEIPT_B: ReceiptSettingsDto = { ...RECEIPT_A, taxRoundingMode: 'truncate' };
 const SYNC_B: SyncSettingsDto = { serverUrl: 'https://tenant-b.example.com', hasApiKey: false, enabled: false, resolvedOrigin: 'https://license.kasir.mu', resolvedOriginSource: 'main' };

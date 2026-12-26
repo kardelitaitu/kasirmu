@@ -41,16 +41,16 @@ function isoDays(startDate: string, endDate: string): string[] {
  * cannot reach, which is worse than no preview.
  */
 function getMockOverQuotaReport(): {
-  tierKey: string;
-  tierName: string;
+  tier_key: string;
+  tier_name: string;
   usages: { dimension: string; limit: number | null; current: number }[];
   markers: never[];
 } {
   const tier = getMockTier();
   const caps = getMockTierCaps();
   return {
-    tierKey: tier,
-    tierName: MOCK_TIER_NAMES[tier],
+    tier_key: tier,
+    tier_name: MOCK_TIER_NAMES[tier],
     usages: [
       { dimension: 'locations', limit: caps.maxLocations, current: 1 },
       { dimension: 'pos_registers', limit: caps.maxPosInstances, current: 1 },

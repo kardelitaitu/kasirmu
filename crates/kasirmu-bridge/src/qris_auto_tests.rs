@@ -168,7 +168,7 @@ fn status_dto_is_camel_case_for_ipc() {
     let json = serde_json::to_value(&dto).unwrap();
     assert_eq!(json["orderId"], "o-1");
     assert_eq!(json["status"], "expire");
-    assert_eq!(json["settled"], false);
+    assert!(json["settled"] == false);
 }
 
 /// The charge amount travels from the UI to the gateway without being compared

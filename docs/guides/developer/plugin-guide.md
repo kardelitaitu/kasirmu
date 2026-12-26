@@ -123,11 +123,12 @@ that framing is cross-checked against the Python tool by
 
 ### Available permissions
 
-| Permission | Grants the `oz` binding |
+| Permission | Grants |
 |------------|--------------------------|
-| `cart:read` | `oz.register_hook`, `oz.on`, `oz.off` |
-| `cart:write` | `oz.apply_discount` |
+| `cart:read` | `oz.register_hook`, `oz.on`, `oz.off`, legacy `validate_order` hook |
+| `cart:write` | `oz.apply_discount`, legacy `apply_discount` hook |
 | `tax:read` | *(reserved — tax-rate read access)* |
+| `tax:write` | legacy `calc_line_tax` hook (tax-rate override) |
 | `inventory:read` | *(reserved — stock read access)* |
 | `inventory:write` | *(reserved — stock adjustment)* |
 | `reporting:read` | *(reserved — reporting/analytics access)* |
@@ -135,7 +136,19 @@ that framing is cross-checked against the Python tool by
 | `log:write` | `oz.log` |
 
 Bindings whose permission is not granted simply do not exist in the plugin's
-`oz` table, so an unapproved call fails fast in the sandbox.
+`oz` table, so an unapproved call fails fast in the sandbox. The legacy
+top-level hooks are capability doors the same way: a plugin that has not
+been granted a hook's permission is not consulted for that hook at all, so
+defining the global function does not arm it. In particular, `tax:read`
+does not arm `calc_line_tax` — reading tax rates must not let a plugin
+override (or zero) them; that takes `tax:write`.
+
+> **Migrating an existing tax plugin:** add `tax:write` to
+> `required_permissions` in `plugin.toml` and have the operator grant it in
+> `plugin-grants.json`. Because the signature covers the declared
+> permission set, a signed plugin must be re-signed after the change.
+> Until then its `calc_line_tax` hook is silently not consulted and the
+> built-in tax computation applies.
 
 ## Plugin Directory Structure
 
@@ -168,8 +181,14 @@ Lua scripts run in a hardened sandbox:
 
 - **No filesystem or network access**: `os.execute`, `os.remove`, `os.rename`,
   and `os.exit` are `nil`; read-only `os.date`/`os.time`/`os.clock` remain
-- **Instruction limit**: scripts abort after 100 000 Lua instructions
-  (prevents infinite loops)
+- **Per-invocation budget**: every invocation — hook call or script
+  load — runs under a fresh budget of 100 000 Lua instructions **and**
+  a wall-clock deadline (250 ms per hook invocation, 2 s per script
+  load). The budget is uncatchable: a `pcall`-wrapped retry loop cannot
+  reset it by catching the abort, because the VM stays poisoned until
+  the outermost invocation unwinds and each subsequent instruction
+  errors again. Nested invocations share the outermost counter and the
+  tightest deadline.
 - **Memory limit**: the Lua VM is capped at 10 MiB (prevents memory exhaustion)
 - **Isolated environments**: each plugin loads into its own `_ENV`, with `_G`
   pointed at that environment — a plugin writing `_G.foo = ...` cannot affect
@@ -195,11 +214,14 @@ In addition to `oz.register_hook`, the runtime still recognises these
 **top-level functions** defined in a plugin script (each resolved in the
 plugin's own environment):
 
-| Lua function | Signature | Called when |
-|---|---|---|
-| `apply_discount` | `(lines_json) → {percent, label} \| nil` | Before sale creation |
-| `calc_line_tax` | `(sku, qty, unit_price_minor, currency) → {rate_bps, is_inclusive} \| nil` | During tax computation |
-| `validate_order` | `(lines_json, total_minor, currency) → string[]` | Before completion |
+| Lua function | Permission | Signature | Called when |
+|---|---|---|---|
+| `apply_discount` | `cart:write` | `(lines_json) → {percent, label} \| nil` | Before sale creation |
+| `calc_line_tax` | `tax:write` | `(sku, qty, unit_price_minor, currency) → {rate_bps, is_inclusive} \| nil` | During tax computation |
+| `validate_order` | `cart:read` | `(lines_json, total_minor, currency) → string[]` | Before completion |
+
+A plugin without the listed permission is skipped for that hook — it is
+never called, and no error is raised.
 
 > **Money & quantity values are Lua numbers (floats).** The runtime hands
 > `qty`, `unit_price_minor`, and `total_minor` to every hook as Lua numbers
@@ -269,7 +291,7 @@ Key requirements:
 ## Security
 
 - Lua scripts run in a sandbox with no filesystem or network access
-- CPU time and memory are limited (100 000 instructions / 10 MiB)
+- CPU time and memory are limited per invocation (100 000 instructions and 250 ms per hook, 2 s per script load, uncatchable via `pcall` / 10 MiB)
 - Each plugin loads into its own isolated environment; hooks are owner-tagged
 - Plugins can only ever unsubscribe their own hooks/callbacks
 - Manifests are validated: kebab-case plugin IDs, strict SemVer, recognised
@@ -308,6 +330,7 @@ cargo test -p kasirmu-plugin --lib
 | Lua errors on startup | Syntax error in script — check logs |
 | `attempt to call a nil value` on `oz.*` | The plugin lacks the permission for that binding |
 | Hook not firing | `oz.register_hook` needs `cart:read`; check the event name and function name |
+| Legacy hook never called | The plugin lacks the hook's permission (`validate_order`: `cart:read`, `apply_discount`: `cart:write`, `calc_line_tax`: `tax:write` — `tax:read` is not enough); declare it and have the operator grant it |
 
 > last audited 08-12-26 by docs-auditor
 

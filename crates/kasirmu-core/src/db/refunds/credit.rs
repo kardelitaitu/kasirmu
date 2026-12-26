@@ -495,3 +495,7 @@ impl Store<'_> {
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "credit_tests.rs"]
+mod tests;

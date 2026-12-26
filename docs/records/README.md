@@ -87,6 +87,12 @@ Unified registry for architectural decisions (ADRs), audits, verifications, meas
 | 78 | sync | [ADR-78: A merged stock delta is deduped by its payload, not by its winner id](../decisions/2026-12-24-adr78-stock-delta-effect-keys.md) | PROPOSED — recommendation for owner; nothing implemented under freeze |
 | 79 | architecture | [ADR-79: Phase 0 gate rulings G5-G8 and ARCH-01 - formats versioned, pilot platform declared](../decisions/2026-12-25-adr79-phase0-gate-rulings-g5-g8-arch01.md) | ACCEPTED (2026-12-25) - owner rulings; implementation slices follow, none claimed done here |
 | 80 | sync | [ADR-80: Phase 0 G3.6 — platform-sync is canonical; core sync_client and LAN are frozen](../decisions/2026-12-25-adr80-phase0-g3-6-sync-canonicality.md) | ACCEPTED (2026-12-25) - owner declaration; no code moves under this record |
+| 81 | security | [ADR-81: Entitlement is the verified licence payload, never the row](../decisions/2026-12-26-adr81-licence-entitlement-is-the-verified-payload.md) | ACCEPTED (2026-12-26) - owner ruling; implementation follows this record |
+| 82 | security | [ADR-82: Gift-card redemption is a settlement operation, not a standalone debit](../decisions/2026-12-26-adr82-gift-card-redemption-is-settlement.md) | ACCEPTED (2026-12-26) - owner ruling; implementation follows this record |
+| 83 | security | [ADR-83: Production posture fails closed; OZ_PRODUCTION shapes the environment, not the guarantees](../decisions/2026-12-26-adr83-production-posture-fails-closed.md) | ACCEPTED (2026-12-26) - owner ruling; implementation follows this record |
+| 84 | security | [ADR-84: Unified threat model - actors, boundaries, and the controls that hold each one](../decisions/2026-12-26-adr84-unified-threat-model.md) | ACCEPTED (2026-12-26) - records the posture implemented across the 2026-12-26 audit waves; open questions marked |
+| 85 | security | [ADR-85: LAN trust model - the PSK is the shop boundary, identity inside it is asserted](../decisions/2026-12-26-adr85-lan-trust-model.md) | ACCEPTED (2026-12-26) - records the G2 ruling as implemented; per-terminal identity open |
+| 86 | security | [ADR-86: TLS and transport policy - no silent downgrade, anywhere](../decisions/2026-12-26-adr86-tls-transport-policy.md) | ACCEPTED (2026-12-26) - records implemented posture; open questions marked |
 
 ### Research Notes
 
@@ -782,6 +788,7 @@ same scan that lists the other documentation directories; `README.md` itself is 
 | general | [Engineering Journal - part 10](journal/JOURNAL-part-10.md) | — |
 | general | [Engineering Journal - part 11](journal/JOURNAL-part-11.md) | — |
 | general | [Engineering Journal - part 12](journal/JOURNAL-part-12.md) | — |
+| general | [Engineering Journal - part 13](journal/JOURNAL-part-13.md) | — |
 | general | [Engineering Journal - part 2 of 8](journal/JOURNAL-part-2.md) | — |
 | general | [Engineering Journal - part 3 of 8](journal/JOURNAL-part-3.md) | — |
 | general | [Engineering Journal - part 4 of 8](journal/JOURNAL-part-4.md) | — |

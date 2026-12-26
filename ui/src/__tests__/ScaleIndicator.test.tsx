@@ -42,8 +42,8 @@ vi.mock('@fluent/react', () => ({
 
 const testSku = 'TEST-001' as Sku;
 
-const stableReading: WeightReading = { weightGrams: 500, stable: true };
-const unstableReading: WeightReading = { weightGrams: 320, stable: false };
+const stableReading: WeightReading = { weight_grams: 500, stable: true };
+const unstableReading: WeightReading = { weight_grams: 320, stable: false };
 
 // ── Tests ──────────────────────────────────────────────────────────
 
@@ -144,7 +144,7 @@ describe('ScaleIndicator', () => {
 
   it('formats weights >= 1000g as kg', async () => {
     mockReadScaleWeight.mockResolvedValue({
-      weightGrams: 1500,
+      weight_grams: 1500,
       stable: true,
     });
 
@@ -201,7 +201,7 @@ describe('ScaleIndicator', () => {
 
     await userEvent.click(screen.getByText('scale-weigh-add'));
 
-    expect(onWeighAdd).toHaveBeenCalledWith(testSku, stableReading.weightGrams);
+    expect(onWeighAdd).toHaveBeenCalledWith(testSku, stableReading.weight_grams);
   });
 
   it('does not show weigh-target actions when reading is unstable', async () => {

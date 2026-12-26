@@ -4,19 +4,20 @@
  *
  * The report-only CSP in public/_headers is the enforcing policy minus
  * script 'unsafe-inline'. The surviving executable inline bodies are
- * the pre-paint scripts (theme, region x2, header signed-in hint) and
- * the Astro island bootstrap x3 — 7 production bodies, measured
- * 2026-12-25. A hand-maintained hash list would silently block scripts
+ * the pre-paint scripts (theme, region x2, header signed-in hint,
+ * download platform detection) and the Astro island bootstrap x3 —
+ * 8 production bodies, measured 2026-12-26. A hand-maintained hash list would silently block scripts
  * after any edit to those bodies or a bundler upgrade, so this step
  * computes sha256 over the exact inline bodies in dist HTML and
  * injects them into dist/_headers' Report-Only script-src. The
  * enforcing policy is untouched BY DEFAULT: promotion (hashes into
  * enforcing, script 'unsafe-inline' dropped) is staged behind
- * CSP_PROMOTE=1 at build time and waits for report data showing
- * zero violations — see the promotion runbook in _headers. The
- * flag owns the mode: re-running without it on a promoted dist
- * restores 'unsafe-inline' and strips enforcing hashes (rollback
- * is a rebuild without the flag, never a hand edit of dist).
+ * the durable marker scripts/csp-mode.json and waits for report
+ * data showing zero violations — see the promotion runbook in
+ * _headers. The marker owns the mode: every build (local or CI)
+ * reads it, so no rebuild or CI deploy can silently revert a
+ * promotion; CSP_PROMOTE env must agree with it or the build
+ * fails. Rollback is a marker edit back to report-only.
  *
  * Guards: the distinct production body count is pinned
  * (EXPECTED_PRODUCTION_BODIES) — a new inline script fails the build
@@ -30,15 +31,16 @@
  * re-injection, so re-running on a dirty dist is always correct.
  *
  * Usage: node scripts/csp-hashes.mjs [distDir] | --self-test
- *        CSP_PROMOTE=1 node scripts/csp-hashes.mjs [distDir]  (staged promotion)
+ *        node scripts/csp-hashes.mjs --check-dist [distDir]  (dist mode == marker gate)
  */
 import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
 import { invokedAsMain } from '../../scripts/lib/entry-point.mjs';
+import { cspPromote, parseCspMode, resolveCspPromote } from './csp-mode.mjs';
 
 /** Distinct executable inline bodies in production dist HTML. Pin: bump deliberately. */
-export const EXPECTED_PRODUCTION_BODIES = 7;
+export const EXPECTED_PRODUCTION_BODIES = 8;
 
 const EXECUTABLE_TYPES = new Set(['', 'module', 'text/javascript', 'application/javascript']);
 
@@ -66,6 +68,7 @@ export function classifyInlineBody(body) {
   if (body.includes('applyTheme') || body.includes('kasirmu_theme')) return 'theme-prepaint';
   if (body.includes('applyRegion') || body.includes('oz_region')) return 'region-prepaint';
   if (body.includes('oz_signed_in') || body.includes('data-auth-nav')) return 'header-hint';
+  if (body.includes('data-detected-platform')) return 'platform-prepaint';
   if (
     body.includes('self.Astro') ||
     body.includes('astro:load') ||
@@ -146,11 +149,41 @@ export function injectReportOnlyHashes(headersText, hashes) {
 }
 
 /** CSP_PROMOTE parsing: only '1' promotes, '0'/unset do not, rest is an error. Pure. */
-export function cspPromoteFromEnv(env = process.env) {
-  const v = env.CSP_PROMOTE;
-  if (v === undefined || v === '' || v === '0') return false;
-  if (v === '1') return true;
-  throw new Error(`CSP_PROMOTE must be 0 or 1, got ${JSON.stringify(v)}`);
+export function cspPromoteFromEnv(env = process.env, markerPromote = false) {
+  return resolveCspPromote(env, markerPromote);
+}
+
+/**
+ * Dist gate: dist/_headers enforcing mode must match the marker, and
+ * Report-Only must carry hashes. Catches a stale/hand-built dist
+ * (SKIP_BUILD deploy, env-only promotion) before it ships. Pure.
+ */
+export function distModeProblems(headersText, promote, expectedHashes = null) {
+  const problems = [];
+  const line = (name) => headersText.split('\n').find((l) => new RegExp('^\\s*' + name + ':').test(l)) ?? '';
+  const seg = (policy) => { const i = policy.indexOf('script-src'); return i === -1 ? '' : policy.slice(i).split(';')[0]; };
+  const en = seg(line('Content-Security-Policy'));
+  const ro = seg(line('Content-Security-Policy-Report-Only'));
+  const hashed = /'sha256-[A-Za-z0-9+/=]+'/.test(en);
+  const unsafe = en.includes("'unsafe-inline'");
+  if (promote && (!hashed || unsafe)) problems.push('dist enforcing CSP is not promoted but csp-mode.json is promoted (stale dist?)');
+  if (!promote && hashed && !unsafe) problems.push('dist enforcing CSP is promoted but csp-mode.json is report-only (env-only promotion would revert on next CI deploy)');
+  if (!/'sha256-[A-Za-z0-9+/=]+'/.test(ro)) problems.push('dist Report-Only CSP has no sha256 hash sources (postbuild skipped?)');
+  if (expectedHashes) {
+    const setOf = (segText) => new Set(segText.match(/'sha256-[A-Za-z0-9+/=]+'/g) ?? []);
+    const want = new Set(expectedHashes);
+    const same = (a) => a.size === want.size && [...want].every((h) => a.has(h));
+    if (!same(setOf(ro))) problems.push('dist Report-Only hash set does not match shipped inline bodies (stale dist?)');
+    if (promote && !same(setOf(en))) problems.push('dist enforcing hash set does not match shipped inline bodies (stale dist?)');
+  }
+  return problems;
+}
+
+/** dist/dev must be absent in any shippable dist (see --check-dist). */
+export function distDevProblems(distDir) {
+  return existsSync(join(distDir, 'dev'))
+    ? ['dist/dev present — prototypes must not ship (run full build so postbuild strips them)']
+    : [];
 }
 
 function htmlFiles(dir, distDir) {
@@ -193,7 +226,7 @@ function main(distDir, promote = false) {
   writeFileSync(headersPath, applyCspHashes(readFileSync(headersPath, 'utf8'), hashes, { promote }));
   console.log(
     `csp-hashes: injected ${hashes.length} sha256 sources into dist/_headers ` +
-      `${promote ? 'report-only + ENFORCING (CSP_PROMOTE=1, script unsafe-inline dropped)' : 'report-only'} ` +
+      `${promote ? 'report-only + ENFORCING (promoted marker, script unsafe-inline dropped)' : 'report-only'} ` +
       `(${[...bodies.values()].sort().join(', ')})`,
   );
   return 0;
@@ -214,6 +247,10 @@ function selfTest() {
     hashInlineBody('abc') === "'sha256-ungWv48Bz+pBQUDeXa4iI7ADYaOWF3qctBD/YfIAFa0='",
   );
   check('classifies survivors', classifyInlineBody('oz_signed_in') === 'header-hint');
+  check(
+    'classifies platform pre-paint',
+    classifyInlineBody('data-detected-platform') === 'platform-prepaint',
+  );
   check('unexpected class', classifyInlineBody('alert(1)') === 'unexpected');
   check('count pin reddens', !evaluateInlineBodies(new Map(), 7).ok);
   const headers = "  Content-Security-Policy-Report-Only: script-src 'self' https://x.example";
@@ -240,10 +277,24 @@ function selfTest() {
     pro.includes("Content-Security-Policy: script-src 'self' 'sha256-a='; style-src 'self' 'unsafe-inline'"));
   check('promote idempotent', applyCspHashes(pro, ["'sha256-a='"], { promote: true }) === pro);
   check('rollback restores default', applyCspHashes(pro, ["'sha256-a='"]) === def);
-  check('env parse', cspPromoteFromEnv({}) === false && cspPromoteFromEnv({ CSP_PROMOTE: '1' }) === true);
+  check('env defers to marker', cspPromoteFromEnv({}, true) === true && cspPromoteFromEnv({ CSP_PROMOTE: '1' }, true) === true);
   let envThrew = false;
   try { cspPromoteFromEnv({ CSP_PROMOTE: 'yes' }); } catch { envThrew = true; }
   check('env garbage throws', envThrew);
+  let disagreeThrew = false;
+  try { cspPromoteFromEnv({ CSP_PROMOTE: '1' }, false); } catch { disagreeThrew = true; }
+  check('env/marker disagreement throws (no env-only promotion)', disagreeThrew);
+  check('marker parse', parseCspMode('{"mode":"promoted"}') === true && parseCspMode('{"mode":"report-only"}') === false);
+  let markerThrew = false;
+  try { parseCspMode('{"mode":"yolo"}'); } catch { markerThrew = true; }
+  check('marker garbage throws', markerThrew);
+  check('dist gate: promoted dist + report-only marker reddens', distModeProblems(pro, false).length === 1);
+  check('dist gate: default dist + promoted marker reddens', distModeProblems(def, true).length === 1);
+  check('dist gate: matching modes pass both ways', distModeProblems(pro, true).length === 0 && distModeProblems(def, false).length === 0);
+  check('dist gate: bogus/stale hash set reddens', distModeProblems(pro, true, ["'sha256-b='"]).length > 0 && distModeProblems(def, false, ["'sha256-b='"]).length > 0);
+  check('dist gate: exact hash set passes', distModeProblems(pro, true, ["'sha256-a='"]).length === 0);
+  check('dist gate: dev/ present reddens, absent passes',
+    distDevProblems(join(process.cwd(), 'public')).length === 1 && distDevProblems(join(process.cwd(), 'scripts')).length === 0);
   const failed = cases.filter(([, ok]) => !ok);
   for (const [name, ok] of cases) console.log(`${ok ? 'ok' : 'FAIL'} ${name}`);
   console.log(`csp-hashes self-test: ${cases.length - failed.length}/${cases.length} passed`);
@@ -258,7 +309,22 @@ if (invokedDirectly) {
       : 1
     : (() => {
         try {
-          return main(process.argv[2] || join(process.cwd(), 'dist'), cspPromoteFromEnv());
+          const promote = cspPromote();
+          if (process.argv.includes('--check-dist')) {
+            const dir = process.argv.find((a, i) => i > 1 && !a.startsWith('--')) || join(process.cwd(), 'dist');
+            const bodies = new Set();
+            for (const file of htmlFiles(dir, dir)) for (const body of extractInlineScripts(readFileSync(file, 'utf8'))) bodies.add(hashInlineBody(body));
+            const problems = distModeProblems(readFileSync(join(dir, '_headers'), 'utf8'), promote, [...bodies]);
+            // /dev prototypes are local-only; postbuild strips them, but a
+            // build:fast/build:clean + SKIP_BUILD deploy skips postbuild.
+            // This gate runs unconditionally pre-deploy, so it refuses any
+            // dist still carrying dev/ regardless of build path.
+            problems.push(...distDevProblems(dir));
+            for (const pr of problems) console.error(`csp-hashes: ${pr}`);
+            if (problems.length === 0) console.log(`csp-hashes: dist mode matches csp-mode.json (${promote ? 'promoted' : 'report-only'})`);
+            return problems.length === 0 ? 0 : 1;
+          }
+          return main(process.argv[2] || join(process.cwd(), 'dist'), promote);
         } catch (e) {
           console.error(`csp-hashes: ${e.message}`);
           return 1;

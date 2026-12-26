@@ -1686,7 +1686,10 @@ export function CartPanel({
               //
               // This handler cleared the lines, the table, the customer and the tab
               // id — but not the promotions, which are NOT cosmetic: they ride to
-              // checkout as `promotionIds` and pre-select in the promotions modal.
+              // checkout as `promotionIds` (PosScreen.tsx:2655, re-measured 2026-12-26;
+              // it was 2574 on 2026-10-27, 2501 on 2026-10-19 and 2210 when the note
+              // was first written) and pre-select in the promotions modal
+              // (`initiallySelectedIds`, PosScreen.tsx:2700).
               // Starting a new tab after a discounted one therefore applied that
               // tab's discounts to the NEXT sale, with the cart empty and the banner
               // gone so nothing on screen invited a second look.

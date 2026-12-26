@@ -26,10 +26,11 @@
  *
  * Dynamic QRIS is in scope: it publishes ✓ on every tier and
  * `supports_qris()` now returns `true` on every tier, so the row is pinned
- * to that accessor like the other bool rows. Out of scope on purpose: the
- * rows no accessor answers for at all (Memo, whitelabel branding, priority
- * support, scheduled emails) and the Midtrans/Stripe gateway rows, whose
- * gates live outside `tier.rs`.
+ * to that accessor like the other bool rows — Stripe included, since
+ * `supports_stripe()` lives in tier.rs too. Rows no tier.rs accessor
+ * answers for are hand-pinned in HAND_ROWS with their opening tier and
+ * the reason they cannot be accessor-pinned yet, and an exhaustiveness
+ * test fails if any published row is in neither set.
  */
 
 import { readFileSync } from 'node:fs';
@@ -391,6 +392,26 @@ const BOOL_ROWS: Array<{ label: Record<Locale, string>; signature: string }> = [
   },
   { label: { en: 'Loyalty program', id: 'Program loyalitas' }, signature: 'pub fn supports_loyalty(&self)' },
   { label: { en: 'Lua scripting', id: 'Skrip Lua' }, signature: 'pub fn supports_lua_engine(&self)' },
+  {
+    label: { en: 'Stripe Gateway (WIP)*', id: 'Gateway Stripe (WIP)*' },
+    signature: 'pub fn supports_stripe(&self)',
+  },
+];
+
+/**
+ * Rows with no tier.rs accessor, hand-pinned to their opening tier.
+ * `why` records what would let the row leave this list: an accessor
+ * landing (then it moves to BOOL_ROWS), or — full audit — the bridge
+ * predicate moving into tier.rs. Values are asserted below, not just
+ * classified: the earlier pin only asserted accessor names were absent,
+ * so flipping a published ✓/✗ in either locale stayed green.
+ */
+const HAND_ROWS: Array<{ label: Record<Locale, string>; opensAt: TierKey; why: string }> = [
+  { label: { en: 'Midtrans Gateway (WIP) (e-wallet, debit/credit cards)*', id: 'Gateway Midtrans (WIP) (e-wallet, kartu debit/kredit)*' }, opensAt: 'plus', why: 'WIP gateway, intended gate unenforced' },
+  { label: { en: 'Memo', id: 'Memo' }, opensAt: 'pro', why: 'permission-gated only, no tier accessor' },
+  { label: { en: 'Full audit logging', id: 'Log audit lengkap' }, opensAt: 'premium', why: 'enforced by the bridge audit predicate, not tier.rs' },
+  { label: { en: 'Whitelabel branding', id: 'Branding whitelabel' }, opensAt: 'enterprise', why: 'packaging intent, no tier accessor' },
+  { label: { en: 'Scheduled report emails', id: 'Email laporan terjadwal' }, opensAt: 'premium', why: 'scheduler has no tier gate' },
 ];
 
 /**
@@ -468,6 +489,36 @@ describe('published pricing matrix matches the Rust tier accessors', () => {
     }
   });
 
+  it('classifies every published row exactly once, in both locales', () => {
+    // Exhaustiveness is the guard the rubric itself needs: a row added to
+    // the matrix (or an accessor-backed row left out of BOOL_ROWS, as
+    // Stripe was) must fail here until it is classified — accessor-pinned
+    // or hand-pinned below — instead of publishing ungraded.
+    const classified = [...OPTION_ROWS, ...BARE_ROWS, ...BOOL_ROWS, ...HAND_ROWS];
+    for (const locale of LOCALES) {
+      const covered = classified.map((row) => row.label[locale]);
+      expect(new Set(covered).size, `${locale}: a row is classified twice`).toBe(covered.length);
+      expect(
+        [...covered].sort(),
+        `${locale}: every featureRows label is classified exactly once`,
+      ).toEqual(featureRowsFor(locale).map((row) => row.label).sort());
+    }
+    expect(featureRowsFor('en')).toHaveLength(featureRowsFor('id').length);
+  });
+
+  it.each(LOCALES)('%s: hand-pinned rows open exactly where recorded', (locale) => {
+    const order: TierKey[] = ['free', 'plus', 'pro', 'premium', 'enterprise'];
+    for (const row of HAND_ROWS) {
+      const published = publishedRow(locale, row.label[locale]);
+      for (const [i, tier] of order.entries()) {
+        expect(
+          published.values[tier],
+          `${locale}: "${row.label[locale]}" ${tier} (${row.why})`,
+        ).toBe(i >= order.indexOf(row.opensAt));
+      }
+    }
+  });
+
   it('publishes zero for a type the app denies, and the cap where it admits it', () => {
     for (const gated of TYPE_GATED_ROWS) {
       const typeKey = workspaceTypeKey(gated.constName);
@@ -488,6 +539,26 @@ describe('published pricing matrix matches the Rust tier accessors', () => {
         admittedTiers,
         `${gated.constName} opens at these tiers — a move here is a product change, not a cleanup`,
       ).toEqual(gated.admittedByRuling);
+    }
+  });
+
+  it('pins the packaging-intent rows tier.rs does not enforce yet', () => {
+    // Memo (Pro+), whitelabel (Enterprise) and scheduled emails (Premium+)
+    // publish subscription-tiers.md §3 packaging, but no
+    // tier accessor gates them — permission checks only; Midtrans (Plus+)
+    // is the same shape while WIP. When enforcement lands under one of
+    // these names, this pin fails and the row moves into BOOL_ROWS
+    // deliberately. (A differently-named accessor would slip this name
+    // list; HAND_ROWS' recorded opening tier is the value pin either way.)
+    for (const accessor of [
+      'supports_memo',
+      'supports_branding',
+      'supports_whitelabel',
+      'supports_scheduled_emails',
+      'supports_midtrans',
+      'supports_midtrans_gateway',
+    ]) {
+      expect(tierRs, `${accessor} landed — pin its row in BOOL_ROWS`).not.toContain(accessor);
     }
   });
 

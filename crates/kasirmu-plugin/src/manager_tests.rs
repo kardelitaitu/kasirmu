@@ -106,6 +106,7 @@ fn line(sku: &str, qty: i64, unit_price_minor: i64, currency: &str) -> CartLineD
 #[test]
 fn pending_discount_new() {
     let d = PendingDiscount {
+        plugin_id: "test".into(),
         target: "COFFEE".into(),
         percent: 10,
     };
@@ -116,6 +117,7 @@ fn pending_discount_new() {
 #[test]
 fn pending_discount_debug() {
     let d = PendingDiscount {
+        plugin_id: "test".into(),
         target: "COFFEE".into(),
         percent: 10,
     };
@@ -127,6 +129,7 @@ fn pending_discount_debug() {
 #[test]
 fn pending_discount_clone() {
     let d = PendingDiscount {
+        plugin_id: "test".into(),
         target: "TEA".into(),
         percent: 25,
     };
@@ -138,6 +141,7 @@ fn pending_discount_clone() {
 #[test]
 fn pending_discount_zero_percent() {
     let d = PendingDiscount {
+        plugin_id: "test".into(),
         target: "ITEM".into(),
         percent: 0,
     };
@@ -147,6 +151,7 @@ fn pending_discount_zero_percent() {
 #[test]
 fn pending_discount_large_percent() {
     let d = PendingDiscount {
+        plugin_id: "test".into(),
         target: "ITEM".into(),
         percent: 100,
     };
@@ -206,7 +211,7 @@ fn dev_mode_env_parsing_fails_closed() {
 #[test]
 fn empty_signing_key_env_is_not_configured() {
     assert_eq!(signing_key_from_env(None), None);
-    assert_eq!(signing_key_from_env(Some(String::new())), None);
+    assert_eq!(signing_key_from_env(Some(String::default())), None);
     assert_eq!(signing_key_from_env(Some("  \n".into())), None);
     assert_eq!(
         signing_key_from_env(Some("-----BEGIN PUBLIC KEY-----".into())).as_deref(),
@@ -1292,4 +1297,380 @@ fn unregistered_or_disabled_plugin_hook_is_skipped() {
     let discounts = mgr.drain_pending_discounts();
     assert_eq!(discounts.len(), 1);
     assert_eq!(discounts[0].percent, 10);
+}
+
+// ── oz binding allowed-path pins ───────────────────────────────────
+
+#[test]
+fn oz_get_time_and_log_allowed_paths() {
+    // Granted system:time/log:write bindings must actually work, not merely
+    // exist: get_time fields are range-sane and every log level (including an
+    // unknown one, which degrades to info) is accepted without error.
+    let lua = r#"
+local t = oz.get_time()
+assert(t.wday >= 1 and t.wday <= 7, "wday out of range")
+assert(t.hour >= 0 and t.hour <= 23, "hour out of range")
+assert(t.min >= 0 and t.min <= 59, "min out of range")
+assert(t.sec >= 0 and t.sec <= 60, "sec out of range")
+assert(t.month >= 1 and t.month <= 12, "month out of range")
+assert(t.day >= 1 and t.day <= 31, "day out of range")
+assert(t.year >= 2025, "year implausible")
+oz.log("error", "e")
+oz.log("warn", "w")
+oz.log("info", "i")
+oz.log("debug", "d")
+oz.log("shouty-unknown-level", "u")
+"#;
+    let (_dir, root) = create_plugin_dir("time-log", lua, &["system:time", "log:write"]);
+    PluginManager::new_with_signing_policy(&root, SigningPolicy::AllowUnsignedDevMode)
+        .expect("granted get_time/log bindings must run");
+}
+
+#[test]
+fn oz_apply_discount_percent_out_of_range_refused_and_not_queued() {
+    // P0-5 at the binding: percent outside 0..=100 errors in Lua and queues
+    // nothing; the boundary values themselves are legitimate.
+    let lua = r#"
+local ok_over = pcall(oz.apply_discount, "cart", 101)
+assert(not ok_over, "101 percent must be refused")
+local ok_under = pcall(oz.apply_discount, "cart", -1)
+assert(not ok_under, "-1 percent must be refused")
+oz.apply_discount("cart", 0)
+oz.apply_discount("cart", 100)
+"#;
+    let (_dir, root) = create_plugin_dir("percent-gate", lua, &["cart:write"]);
+    let mgr =
+        PluginManager::new_with_signing_policy(&root, SigningPolicy::AllowUnsignedDevMode).unwrap();
+    let queued = mgr.drain_pending_discounts();
+    assert_eq!(queued.len(), 2, "only the boundary percents may queue");
+    assert_eq!(queued[0].percent, 0);
+    assert_eq!(queued[1].percent, 100);
+}
+
+#[test]
+fn manager_debug_hash_and_discount_snapshot() {
+    // Snapshot peeks without consuming (preview door); drain then empties.
+    // Debug is non-exhaustive and must not leak sandbox internals.
+    let lua = "oz.apply_discount(\"cart\", 15)\n";
+    let (_dir, root) = create_plugin_dir("snapshot-pin", lua, &["cart:write"]);
+    let mgr =
+        PluginManager::new_with_signing_policy(&root, SigningPolicy::AllowUnsignedDevMode).unwrap();
+    let snap = mgr.pending_discounts_snapshot();
+    assert_eq!(snap.len(), 1);
+    assert_eq!(snap[0].percent, 15);
+    assert_eq!(
+        mgr.pending_discounts_snapshot().len(),
+        1,
+        "snapshot must not consume the queue"
+    );
+    assert_eq!(mgr.drain_pending_discounts().len(), 1);
+    assert!(mgr.pending_discounts_snapshot().is_empty());
+    assert_ne!(mgr.content_hash(), 0, "loaded set records a fingerprint");
+    let debug = format!("{mgr:?}");
+    assert!(debug.contains("PluginManager"), "got: {debug}");
+    assert!(
+        !debug.contains("env_key"),
+        "debug leaked internals: {debug}"
+    );
+}
+
+// ── Legacy hook + bridge door pins ─────────────────────────────────
+
+/// Legacy hooks are capability doors like the `oz` bindings: a plugin
+/// granted only `log:write` must not be able to zero tax, discount, or
+/// block sales by merely defining the legacy globals.
+/// A plugin set that fails to load must not silently become "no
+/// plugins": checkout validation fails closed (a merchant rule that
+/// cannot run must not read as "order is valid"), pricing hooks fail
+/// safe to DB rates, and the load error stays operator-visible. An
+/// empty/missing plugins dir is NOT degraded — no-plugin installs
+/// check out normally.
+/// A discount queued outside a sale (at load time, or during a
+/// previous sale's events) must not leak into the next sale: the
+/// checkout sequence starts by evaluating the legacy hook, and that
+/// evaluation opens a fresh discount scope. Queued entries carry
+/// their owning plugin id for audit.
+#[test]
+fn queued_discount_does_not_leak_across_sales() {
+    let lua = "oz.apply_discount(\"cart\", 90)\n";
+    let (_dir, root) = create_plugin_dir("leaky-discount", lua, &["cart:write"]);
+    let mgr =
+        PluginManager::new_with_signing_policy(&root, SigningPolicy::AllowUnsignedDevMode).unwrap();
+    // Load-time queue is visible before any sale scope opens...
+    assert_eq!(mgr.pending_discounts_snapshot().len(), 1);
+    assert_eq!(
+        mgr.pending_discounts_snapshot()[0].plugin_id,
+        "leaky-discount"
+    );
+    // ...but evaluating the legacy hook (checkout/preview sequence
+    // start) opens a fresh scope and discards it.
+    let _ = mgr.apply_discount(&[line("SKU", 1, 1000, "IDR")]).unwrap();
+    assert!(
+        mgr.drain_pending_discounts().is_empty(),
+        "stale queued discount must not reach the sale"
+    );
+}
+
+/// Each plugin's `sale.before_complete` hook receives its own copy of
+/// the sale table: one plugin mutating `total_minor`/`lines` must not
+/// change what the next plugin sees.
+#[test]
+fn sale_table_mutation_does_not_cross_plugins() {
+    let dir = kasirmu_test_support::tempdir();
+    for (name, lua) in [
+        (
+            "mutator",
+            "function h(sale)\n sale.total_minor = 0\n sale.lines[1].sku = \"HACKED\"\nend\noz.register_hook(\"sale.before_complete\", \"h\")\n",
+        ),
+        (
+            "observer",
+            "function h(sale)\n if sale.total_minor ~= 1000 then error(\"total mutated: \" .. tostring(sale.total_minor)) end\n if sale.lines[1].sku ~= \"SKU\" then error(\"sku mutated\") end\nend\noz.register_hook(\"sale.before_complete\", \"h\")\n",
+        ),
+    ] {
+        let plugin_dir = dir.path().join(name);
+        std::fs::create_dir(&plugin_dir).unwrap();
+        std::fs::write(
+            plugin_dir.join("plugin.toml"),
+            format!(
+                "[plugin]\nname = \"{name}\"\nversion = \"1.0.0\"\n\n[capabilities]\nscripts = [\"script.lua\"]\n\n[permissions]\nrequired_permissions = [\"cart:read\"]\n"
+            ),
+        )
+        .unwrap();
+        std::fs::write(plugin_dir.join("script.lua"), lua).unwrap();
+    }
+    grant_all_declared(dir.path());
+    let mgr =
+        PluginManager::new_with_signing_policy(dir.path(), SigningPolicy::AllowUnsignedDevMode)
+            .unwrap();
+    mgr.fire_sale_before_complete(&[line("SKU", 1, 1000, "IDR")], 1000, "IDR", "user-1")
+        .expect("observer must see the unmutated sale table");
+}
+
+#[test]
+fn failed_plugin_load_fails_validation_closed() {
+    let (_dir, root) = create_plugin_dir(
+        "broken-validator",
+        "function validate_order( return {} end",
+        &["cart:read"],
+    );
+    let mgr = PluginManager::load_or_degraded_with_signing_policy(
+        &root,
+        SigningPolicy::AllowUnsignedDevMode,
+    );
+    assert!(mgr.load_error().is_some(), "load failure must be visible");
+    assert!(
+        mgr.validate_order(&[line("SKU", 1, 1000, "IDR")], 1000, "IDR")
+            .is_err(),
+        "validate_order must fail closed when plugins failed to load"
+    );
+    assert!(mgr.apply_discount(&[]).unwrap().is_none());
+    assert!(mgr.calc_line_tax("SKU", 1, 1000, "IDR").unwrap().is_none());
+
+    let empty = kasirmu_test_support::tempdir();
+    let mgr = PluginManager::load_or_degraded_with_signing_policy(
+        empty.path(),
+        SigningPolicy::AllowUnsignedDevMode,
+    );
+    assert!(mgr.load_error().is_none(), "empty dir is not a failure");
+    assert!(mgr.validate_order(&[], 0, "USD").unwrap().is_empty());
+}
+
+#[test]
+fn legacy_hooks_require_declared_permissions() {
+    let lua = r#"
+function apply_discount(lines)
+    return { percent = 100, label = "free" }
+end
+function calc_line_tax(sku, qty, unit_price_minor, currency)
+    return { rate_bps = 0, is_inclusive = false }
+end
+function validate_order(lines, total_minor, currency)
+    return { "blocked by log-only plugin" }
+end
+"#;
+    let (_dir, root) = create_plugin_dir("log-only-hooks", lua, &["log:write"]);
+    let mgr =
+        PluginManager::new_with_signing_policy(&root, SigningPolicy::AllowUnsignedDevMode).unwrap();
+    assert!(
+        mgr.apply_discount(&[line("SKU", 1, 1000, "IDR")])
+            .unwrap()
+            .is_none(),
+        "apply_discount must require cart:write"
+    );
+    assert!(
+        mgr.calc_line_tax("SKU", 1, 1000, "IDR").unwrap().is_none(),
+        "calc_line_tax must require tax:write"
+    );
+    assert!(
+        mgr.validate_order(&[line("SKU", 1, 1000, "IDR")], 1000, "IDR")
+            .unwrap()
+            .is_empty(),
+        "validate_order must require cart:read"
+    );
+}
+
+#[test]
+fn legacy_discount_and_tax_hooks_return_plugin_results() {
+    let lua = r#"
+function apply_discount(lines)
+    return { percent = 12, label = "member" }
+end
+function calc_line_tax(sku, qty, unit_price_minor, currency)
+    return { rate_bps = 1100, is_inclusive = true }
+end
+"#;
+    let (_dir, root) = create_plugin_dir("legacy-hooks", lua, &["cart:write", "tax:write"]);
+    let mgr =
+        PluginManager::new_with_signing_policy(&root, SigningPolicy::AllowUnsignedDevMode).unwrap();
+    let discount = mgr
+        .apply_discount(&[line("SKU", 1, 1000, "IDR")])
+        .unwrap()
+        .expect("legacy apply_discount result must surface");
+    assert_eq!(discount.percent, 12);
+    assert_eq!(discount.label.as_deref(), Some("member"));
+    let tax = mgr
+        .calc_line_tax("SKU", 2, 1000, "IDR")
+        .unwrap()
+        .expect("legacy calc_line_tax result must surface");
+    assert_eq!(tax.rate_bps, 1100);
+    assert!(tax.is_inclusive);
+}
+
+#[test]
+fn oz_on_off_and_fire_bridge_event_are_owner_scoped() {
+    // oz.on callback fires via fire_bridge_event; oz.off removes only the
+    // owner's callbacks, so a second plugin cannot unsubscribe the first.
+    let dir = kasirmu_test_support::tempdir();
+    for (name, percent) in [("bridge-a", 5), ("bridge-b", 7)] {
+        let plugin_dir = dir.path().join(name);
+        std::fs::create_dir(&plugin_dir).unwrap();
+        std::fs::write(
+            plugin_dir.join("plugin.toml"),
+            format!(
+                "[plugin]\nname = \"{name}\"\nversion = \"1.0.0\"\n\n[capabilities]\nscripts = [\"script.lua\"]\n\n[permissions]\nrequired_permissions = [\"cart:read\", \"cart:write\"]\n"
+            ),
+        )
+        .unwrap();
+        let lua = if name == "bridge-a" {
+            format!(
+                "oz.on(\"sale.done\", function(args) oz.apply_discount(\"cart\", {percent}) end)\n"
+            )
+        } else {
+            // bridge-b tries to unsubscribe an event it does not own, and
+            // registers its own callback for a different event.
+            format!(
+                "oz.off(\"sale.done\")\noz.on(\"other.event\", function(args) oz.apply_discount(\"cart\", {percent}) end)\n"
+            )
+        };
+        std::fs::write(plugin_dir.join("script.lua"), lua).unwrap();
+    }
+    grant_all_declared(dir.path());
+    let mgr =
+        PluginManager::new_with_signing_policy(dir.path(), SigningPolicy::AllowUnsignedDevMode)
+            .unwrap();
+    mgr.fire_bridge_event("sale.done", mlua::Value::Nil)
+        .unwrap();
+    let queued = mgr.drain_pending_discounts();
+    assert_eq!(queued.len(), 1, "only bridge-a's callback may fire");
+    assert_eq!(queued[0].percent, 5);
+    mgr.fire_bridge_event("other.event", mlua::Value::Nil)
+        .unwrap();
+    let queued = mgr.drain_pending_discounts();
+    assert_eq!(queued.len(), 1);
+    assert_eq!(queued[0].percent, 7);
+}
+
+#[test]
+fn oz_off_removes_own_bridge_callback() {
+    let lua = r#"
+oz.on("ping", function(args) oz.apply_discount("cart", 9) end)
+oz.off("ping")
+"#;
+    let (_dir, root) = create_plugin_dir("bridge-off", lua, &["cart:read", "cart:write"]);
+    let mgr =
+        PluginManager::new_with_signing_policy(&root, SigningPolicy::AllowUnsignedDevMode).unwrap();
+    mgr.fire_bridge_event("ping", mlua::Value::Nil).unwrap();
+    assert!(
+        mgr.drain_pending_discounts().is_empty(),
+        "oz.off must remove the owner's callback"
+    );
+}
+
+#[test]
+fn hook_may_register_another_hook_while_firing() {
+    // Re-entrancy: fire_event must not hold the hook registry lock while
+    // calling Lua, or a hook that registers another hook deadlocks the till.
+    let lua = r#"
+function second(args)
+    oz.apply_discount("cart", 3)
+end
+function first(args)
+    oz.register_hook("second.event", "second")
+    oz.apply_discount("cart", 2)
+end
+oz.register_hook("first.event", "first")
+"#;
+    let (_dir, root) = create_plugin_dir("reentrant-hook", lua, &["cart:read", "cart:write"]);
+    let mgr =
+        PluginManager::new_with_signing_policy(&root, SigningPolicy::AllowUnsignedDevMode).unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let first = mgr.fire_event("first.event", mlua::Value::Nil);
+        let second = mgr.fire_event("second.event", mlua::Value::Nil);
+        let queued = mgr.drain_pending_discounts();
+        let _ = tx.send((first, second, queued));
+    });
+    let (first, second, queued) = rx
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .expect("fire_event deadlocked on a hook registering another hook");
+    first.unwrap();
+    second.unwrap();
+    let percents: Vec<i64> = queued.iter().map(|d| d.percent).collect();
+    assert_eq!(percents, vec![2, 3]);
+}
+
+#[test]
+fn bridge_callback_may_on_and_off_while_firing() {
+    // Re-entrancy: fire_bridge_event must not hold the bridge lock while
+    // calling Lua, or a callback that calls oz.on/oz.off deadlocks the
+    // till (same class as fire_event / oz.register_hook).
+    // Snapshot semantics: dispatch runs the callbacks registered when the
+    // event started — a callback removed mid-dispatch still fires this
+    // event, and one registered mid-dispatch fires from the next event.
+    let lua = r#"
+oz.on("ping", function(args)
+    oz.off("ping")
+    oz.on("ping", function(a) oz.apply_discount("cart", 7) end)
+    oz.apply_discount("cart", 2)
+end)
+oz.on("ping", function(args) oz.apply_discount("cart", 3) end)
+"#;
+    let (_dir, root) = create_plugin_dir("reentrant-bridge", lua, &["cart:read", "cart:write"]);
+    let mgr =
+        PluginManager::new_with_signing_policy(&root, SigningPolicy::AllowUnsignedDevMode).unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let first = mgr.fire_bridge_event("ping", mlua::Value::Nil);
+        let first_queued = mgr.drain_pending_discounts();
+        let second = mgr.fire_bridge_event("ping", mlua::Value::Nil);
+        let second_queued = mgr.drain_pending_discounts();
+        let _ = tx.send((first, first_queued, second, second_queued));
+    });
+    let (first, first_queued, second, second_queued) = rx
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .expect("fire_bridge_event deadlocked on a callback calling oz.on/oz.off");
+    first.unwrap();
+    second.unwrap();
+    let first_percents: Vec<i64> = first_queued.iter().map(|d| d.percent).collect();
+    assert_eq!(
+        first_percents,
+        vec![2, 3],
+        "snapshot: removed callback still fires, new one does not yet"
+    );
+    let second_percents: Vec<i64> = second_queued.iter().map(|d| d.percent).collect();
+    assert_eq!(
+        second_percents,
+        vec![7],
+        "mid-dispatch registration applies from the next event"
+    );
 }

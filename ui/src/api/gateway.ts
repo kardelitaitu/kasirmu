@@ -1,7 +1,9 @@
-import { loggedInvoke } from '@/utils/logged-invoke';
-import type { GatewayStatus } from '@/hooks/useGatewayStatus';
+import { commands } from './generated/tablet';
+import type { GatewayStatusEntry } from './generated/tablet';
 
-export type { GatewayStatus };
+/** One payment gateway's configured/online status (generated from
+ *  the bridge `GatewayStatusEntry` the settings domain returns). */
+export type GatewayStatus = GatewayStatusEntry;
 
 /**
  * Get the configured status of all payment gateways (Stripe, Square,
@@ -19,7 +21,10 @@ export type { GatewayStatus };
  * errors and returned a synthetic `[{ name: 'Gateway', ... }]`
  * fallback, which masked real outages as "no gateways configured" and
  * returned an inconsistent array length (3 on success, 1 on failure).
+ *
+ * Specta settings slice (2026-12-26): delegates to the generated
+ * command, which routes through loggedInvoke.
  */
 export async function getGatewayStatus(): Promise<GatewayStatus[]> {
-  return loggedInvoke('gateway_status');
+  return commands.gatewayStatus();
 }

@@ -204,6 +204,13 @@ pub const DEFAULT_TERMINAL_ID: &str = "default";
 fn terminal_connection(
     row: &EdcTerminalConfig,
 ) -> Option<kasirmu_hal::bootstrap::TerminalConnection> {
+    terminal_connection_with_simulation(row, cfg!(debug_assertions))
+}
+
+fn terminal_connection_with_simulation(
+    row: &EdcTerminalConfig,
+    allow_simulator: bool,
+) -> Option<kasirmu_hal::bootstrap::TerminalConnection> {
     use kasirmu_hal::bootstrap::TerminalConnection;
     let address = row.address.trim();
     if address.is_empty() {
@@ -213,6 +220,17 @@ fn terminal_connection(
         || row.vendor.as_deref() == Some("loopback")
         || row.vendor.as_deref() == Some("simulator")
     {
+        // The loopback driver approves card sales with no acquirer behind
+        // it. It is a development simulator, so a release build registers
+        // nothing for such a row (fail closed) instead of an approving
+        // terminal a manager could configure from ordinary settings.
+        if !allow_simulator {
+            tracing::warn!(
+                terminal_id = %row.id,
+                "ignoring loopback/simulator EDC terminal row in release build"
+            );
+            return None;
+        }
         return Some(TerminalConnection::Loopback {
             address: address.to_owned(),
         });

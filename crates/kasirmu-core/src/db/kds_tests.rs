@@ -4462,3 +4462,298 @@ fn a_remote_order_status_move_reports_refusal_separately_from_failure() {
             .expect("a forward move lands")
     );
 }
+
+// ── Routed/fanout creation + instance listing (core-level doors) ────────
+
+fn fanout_sale(s: &Store<'_>, sale_id: &str) {
+    s.create_sale(&test_sale(sale_id)).unwrap();
+}
+
+fn fanout_input(sale_id: &str) -> CreateKdsOrderInput {
+    CreateKdsOrderInput {
+        sale_id: sale_id.to_owned(),
+        store_id: None,
+        items_summary: "Burger".into(),
+        item_count: 1,
+        kitchen_zone: None,
+        notes: String::default(),
+        table_number: None,
+        priority: false,
+    }
+}
+
+/// The routed and fanout creators are the doors the bridge/mobile layers
+/// call, and `list_kds_orders_for_instance` is their read side: a ticket
+/// targeted at another display must not appear in this display's list,
+/// while legacy untargeted tickets stay visible everywhere. The status
+/// filter must compose with the visibility filter, not replace it.
+#[test]
+fn routed_and_fanout_creation_feed_the_instance_scoped_list() {
+    let conn = fresh();
+    let s = store(&conn);
+    for sale_id in [
+        "sale-legacy",
+        "sale-routed-main",
+        "sale-routed-none",
+        "sale-routed-other",
+        "sale-fanout",
+    ] {
+        fanout_sale(&s, sale_id);
+    }
+
+    let legacy = s.create_kds_order(fanout_input("sale-legacy")).unwrap();
+    let routed_main = s
+        .create_kds_order_routed(fanout_input("sale-routed-main"), Some("kds-main"))
+        .unwrap();
+    let routed_none = s
+        .create_kds_order_routed(fanout_input("sale-routed-none"), None)
+        .unwrap();
+    let routed_other = s
+        .create_kds_order_routed(fanout_input("sale-routed-other"), Some("kds-other"))
+        .unwrap();
+    let fanout = s
+        .create_kds_order_fanout(
+            fanout_input("sale-fanout"),
+            &["kds-main".to_owned(), "kds-expediter".to_owned()],
+        )
+        .unwrap();
+
+    assert_eq!(legacy.target_instance_id, None);
+    assert_eq!(routed_main.target_instance_id.as_deref(), Some("kds-main"));
+    assert_eq!(
+        routed_none.target_instance_id, None,
+        "routing to no instance is the legacy untargeted shape"
+    );
+    assert_eq!(
+        fanout.target_instance_id.as_deref(),
+        Some("kds-main"),
+        "the first fanout target is the persisted column value"
+    );
+    let fanout_targets: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM kds_order_targets WHERE kds_order_id = ?1",
+            params![fanout.id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(fanout_targets, 2, "both fanout targets are normalized rows");
+
+    let ids_for = |instance: &str, status: Option<&str>| {
+        let mut ids: Vec<String> = s
+            .list_kds_orders_for_instance(status, instance)
+            .unwrap()
+            .into_iter()
+            .map(|o| o.id)
+            .collect();
+        ids.sort();
+        ids
+    };
+    let mut main_expected = vec![
+        legacy.id.clone(),
+        routed_main.id.clone(),
+        routed_none.id.clone(),
+        fanout.id.clone(),
+    ];
+    main_expected.sort();
+    assert_eq!(
+        ids_for("kds-main", None),
+        main_expected,
+        "kds-main sees its own, fanout and legacy tickets, not kds-other's"
+    );
+    let mut other_expected = vec![
+        legacy.id.clone(),
+        routed_none.id.clone(),
+        routed_other.id.clone(),
+    ];
+    other_expected.sort();
+    assert_eq!(ids_for("kds-other", None), other_expected);
+    assert_eq!(
+        ids_for("kds-expediter", None),
+        {
+            let mut v = vec![legacy.id.clone(), routed_none.id.clone(), fanout.id.clone()];
+            v.sort();
+            v
+        },
+        "the second fanout target sees the fanout ticket"
+    );
+
+    // Status filter composes with visibility: moving the other display's
+    // ticket must not leak it into this display's preparing list.
+    s.update_kds_status(&routed_other.id, "preparing").unwrap();
+    s.update_kds_status(&routed_main.id, "preparing").unwrap();
+    assert_eq!(
+        ids_for("kds-main", Some("preparing")),
+        vec![routed_main.id.clone()]
+    );
+    assert_eq!(
+        ids_for("kds-other", Some("preparing")),
+        vec![routed_other.id.clone()]
+    );
+    assert_eq!(ids_for("kds-main", Some("served")), Vec::<String>::new());
+}
+
+/// Recall through the instance door: another display cannot un-serve
+/// this display's ticket, a missing ticket is `NotFound` (not a probe
+/// oracle), and the owning display's recall moves ticket and lines back
+/// together.
+#[test]
+fn recall_for_instance_refuses_other_displays_and_recalls_its_own() {
+    let conn = fresh();
+    let s = store(&conn);
+    fanout_sale(&s, "sale-recall");
+    let order = s
+        .create_kds_order_routed(fanout_input("sale-recall"), Some("kds-main"))
+        .unwrap();
+    let line = s
+        .create_kds_line_items(
+            &order.id,
+            &[CreateKdsLineItemInput {
+                sku: "BURGER".into(),
+                display_name: "Burger".into(),
+                qty: 1,
+                course: Some("main".into()),
+                modifiers: vec![],
+            }],
+        )
+        .unwrap()
+        .remove(0);
+    for status in ["preparing", "ready", "served"] {
+        s.update_kds_status(&order.id, status).unwrap();
+        s.update_kds_line_item_status(&line.id, status).unwrap();
+    }
+
+    let err = s
+        .recall_kds_order_for_instance(&order.id, "ready", "kds-other")
+        .unwrap_err();
+    assert!(
+        matches!(err, CoreError::NotFound { entity, .. } if entity == "kds_order"),
+        "cross-instance recall must look like absence, got {err:?}"
+    );
+    let err = s
+        .recall_kds_order_for_instance("no-such-order", "ready", "kds-main")
+        .unwrap_err();
+    assert!(matches!(err, CoreError::NotFound { entity, .. } if entity == "kds_order"));
+    assert_eq!(
+        s.get_kds_order(&order.id).unwrap().unwrap().status,
+        "served",
+        "a refused recall leaves the ticket served"
+    );
+
+    // The owning display still cannot recall to a state recall forbids.
+    let err = s
+        .recall_kds_order_for_instance(&order.id, "pending", "kds-main")
+        .unwrap_err();
+    assert!(matches!(err, CoreError::Validation { field, .. } if field == "status"));
+    assert_eq!(
+        s.get_kds_order(&order.id).unwrap().unwrap().status,
+        "served"
+    );
+
+    let recalled = s
+        .recall_kds_order_for_instance(&order.id, "ready", "kds-main")
+        .unwrap();
+    assert_eq!(recalled.status, "ready");
+    assert_eq!(recalled.served_at, None);
+    assert_eq!(recalled.prep_time_seconds, 0);
+    let line_after = s.get_kds_order_lines(&order.id).unwrap().remove(0);
+    assert_eq!(line_after.item_status, "ready");
+    assert_eq!(line_after.served_at, None);
+}
+
+/// Replacing a ticket's lines is one unit of work: when a replacement
+/// line is refused by the schema mid-write, the old lines (with their
+/// workflow state) and the old summary survive untouched.
+#[test]
+fn update_kds_order_items_rolls_back_the_whole_replacement_on_failure() {
+    let conn = fresh();
+    let s = store(&conn);
+    seed_product(&conn, "BURGER", "Burger");
+    seed_product(&conn, "FRIES", "Fries");
+    let (order, lines) = seed_ticket_with_lines(&s);
+    s.update_kds_line_item_status(&lines[0].id, "preparing")
+        .unwrap();
+
+    // An explicitly empty replacement is refused before any write.
+    let err = s
+        .update_kds_order_items(crate::UpdateKdsOrderItemsInput {
+            id: order.id.clone(),
+            items_summary: String::default(),
+            item_count: 0,
+            line_items: Some(vec![]),
+        })
+        .unwrap_err();
+    assert!(matches!(err, CoreError::Validation { field, .. } if field == "line_items"));
+
+    // A zero-qty second line fails its CHECK after the old lines were
+    // deleted and the first replacement inserted inside the transaction.
+    let err = s
+        .update_kds_order_items(crate::UpdateKdsOrderItemsInput {
+            id: order.id.clone(),
+            items_summary: "ignored, re-derived".into(),
+            item_count: 0,
+            line_items: Some(vec![
+                CreateKdsLineItemInput {
+                    sku: "BURGER".into(),
+                    display_name: "Burger".into(),
+                    qty: 2,
+                    course: Some("main".into()),
+                    modifiers: vec![],
+                },
+                CreateKdsLineItemInput {
+                    sku: "FRIES".into(),
+                    display_name: "Fries".into(),
+                    qty: 0,
+                    course: Some("side".into()),
+                    modifiers: vec![],
+                },
+            ]),
+        })
+        .unwrap_err();
+    assert!(matches!(err, CoreError::Db(_)), "got {err:?}");
+
+    let after = s.get_kds_order(&order.id).unwrap().unwrap();
+    assert_eq!(after.items_summary, order.items_summary);
+    assert_eq!(after.item_count, order.item_count);
+    let lines_after = s.get_kds_order_lines(&order.id).unwrap();
+    assert_eq!(lines_after.len(), 2, "the old lines must be restored");
+    let burger = lines_after.iter().find(|l| l.sku == "BURGER").unwrap();
+    assert_eq!(burger.id, lines[0].id, "rollback restores the same rows");
+    assert_eq!(burger.item_status, "preparing");
+    assert!(burger.started_at.is_some());
+}
+
+/// Updating a ticket that does not exist WITH structured lines must
+/// answer the same `NotFound` as the summary-only form, and must not
+/// leave orphan line rows behind for the missing ticket.
+#[test]
+fn update_kds_order_items_for_a_missing_order_with_lines_is_not_found() {
+    let conn = fresh();
+    let s = store(&conn);
+
+    let err = s
+        .update_kds_order_items(crate::UpdateKdsOrderItemsInput {
+            id: "no-such-order".into(),
+            items_summary: "ignored, re-derived".into(),
+            item_count: 0,
+            line_items: Some(vec![CreateKdsLineItemInput {
+                sku: "BURGER".into(),
+                display_name: "Burger".into(),
+                qty: 1,
+                course: Some("main".into()),
+                modifiers: vec![],
+            }]),
+        })
+        .unwrap_err();
+    assert!(
+        matches!(err, CoreError::NotFound { entity, .. } if entity == "kds_order"),
+        "a missing ticket is NotFound with or without lines, got {err:?}"
+    );
+    let orphans: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM kds_line_items WHERE kds_order_id = 'no-such-order'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(orphans, 0);
+}

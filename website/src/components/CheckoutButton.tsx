@@ -80,12 +80,10 @@ export default function CheckoutButton({ tier, locale, labels, variant = 'primar
   // buyer paid or holds a VA number); error alerts; a plain close claims
   // nothing — closing the overlay does not cancel a charge.
   const [snapOutcome, setSnapOutcome] = useState<SnapOutcome | null>(null);
-  // SSR-safe session state: hasSession() is async (cookie-first through
+  // SSR-safe session state: hasSession() is async (identity probe through
   // session.ts / the Worker's /__oz/session), so it cannot run during the
   // Astro server render. `signedIn` starts false — matching the SSR "Sign in"
-  // label, so hydration has no mismatch — then resolves in an effect. A
-  // synchronous sessionStorage read here would misreport a cookie-only
-  // session (new tab, sessionStorage cleared) as signed out.
+  // label, so hydration has no mismatch — then resolves in an effect.
   const [signedIn, setSignedIn] = useState(false);
   useEffect(() => {
     let alive = true;
@@ -141,7 +139,7 @@ export default function CheckoutButton({ tier, locale, labels, variant = 'primar
     setLoading(true);
     setError(false);
     setSnapOutcome(null);
-    // Re-check at click time (cookie-first, async) instead of trusting the
+    // Re-check identity at click time (async) instead of trusting the
     // rendered state, which another tab may have invalidated since mount.
     if (!(await hasSession())) {
       // register-first: payment requires an account (website-plan.md §5)
@@ -150,8 +148,8 @@ export default function CheckoutButton({ tier, locale, labels, variant = 'primar
     }
     try {
       if (useMidtrans) {
-        // The snap token request is session-authed; the license server
-        // reads the buyer email from the tenant record itself. The bundle
+        // The snap token request is cookie-authed via the BFF; the license
+        // server reads the buyer email from the tenant record itself. The bundle
         // (C3.2) rides custom_field4 so the webhook mints the widened block.
         // C4.1: A/B variant is not carried to Midtrans (id-locale only bills
         // through IDR fixed prices, no Paddle variant). Analytics tracking
@@ -181,7 +179,7 @@ export default function CheckoutButton({ tier, locale, labels, variant = 'primar
       }
       const email = await getSessionEmail();
       if (!email) {
-        // Session token present but no email resolvable — back to login.
+        // Signed in but no email resolvable — back to login.
         window.location.href = loginHref;
         return;
       }

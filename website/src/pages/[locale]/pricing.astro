@@ -13,7 +13,7 @@ import { pricing as idPricing, featureRows as idRows } from '../../content/prici
 import { schemaPrice } from '../../lib/schema-price';
 
 const locale = Astro.currentLocale ?? 'en';
-const pageTitle = `kasir.mu — ${t(locale, 'pricingPage.title')}`;
+const pageTitle = t(locale, 'pageTitle.pricing');
 const pricing = locale === 'id' ? idPricing : enPricing;
 const rows = locale === 'id' ? idRows : enRows;
 // schema.org `Offer.price` must be a NUMBER, but the tier cards render a

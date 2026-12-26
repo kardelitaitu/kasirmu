@@ -26,7 +26,7 @@ use crate::error::BridgeError;
 /// or tablet caller that already adopted the (never-wire-proven)
 /// camelCase shape keeps working. No test deserialized the wire shape
 /// before, which is why this survived three shells since Sep 9.
-#[derive(Debug, serde::Deserialize)]
+#[derive(Debug, serde::Deserialize, specta::Type)]
 pub struct LocalPaymentRailArgs {
     /// Stable rail code (e.g. `qris`, `va-bca`).
     #[serde(alias = "railCode")]
@@ -110,7 +110,7 @@ pub async fn set_local_payment_methods_scoped(
 pub use kasirmu_core::db::payment_gateways::PaymentGatewayConfig;
 
 /// DTO for saving/updating a payment gateway configuration.
-#[derive(Debug, serde::Deserialize)]
+#[derive(Debug, serde::Deserialize, specta::Type)]
 pub struct SetPaymentGatewayArgs {
     /// Gateway name: "midtrans", "stripe", etc.
     #[serde(alias = "gatewayName")]

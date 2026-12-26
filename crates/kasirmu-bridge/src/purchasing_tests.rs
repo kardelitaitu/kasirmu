@@ -12,7 +12,7 @@ fn make_supplier() -> Supplier {
         address: "123 Main St".into(),
         tax_id: "TAX-001".into(),
         payment_terms: "NET30".into(),
-        notes: String::new(),
+        notes: String::default(),
         status: "active".into(),
         created_at: "2025-01-01T00:00:00.000Z".into(),
         updated_at: "2025-01-01T00:00:00.000Z".into(),
@@ -215,7 +215,7 @@ fn purchase_order_dto_debug() {
             subtotal_minor: 50000,
             tax_minor: 5000,
             total_minor: 55000,
-            notes: String::new(),
+            notes: String::default(),
             created_by: Some("admin".into()),
             created_at: "2025-01-01T00:00:00.000Z".into(),
             updated_at: "2025-01-01T00:00:00.000Z".into(),
@@ -333,7 +333,7 @@ fn po_line_input_debug() {
         unit_cost_minor: 100,
     };
     let d = format!("{args:?}");
-    assert!(d.contains("P"));
+    assert!(d.contains('P'));
 }
 
 // ── CreatePurchaseOrderArgs ─────────────────────────────────────────
@@ -402,4 +402,907 @@ fn update_po_status_args_debug() {
     };
     let d = format!("{args:?}");
     assert!(d.contains("draft"));
+}
+
+// ── Slice 4: scoped refusal matrix ──────────────────────────────────
+
+fn supplier_args() -> CreateSupplierArgs {
+    CreateSupplierArgs {
+        code: "SUP-S4".into(),
+        name: "Slice Four Co".into(),
+        contact_person: None,
+        phone: None,
+        email: None,
+        address: None,
+        tax_id: None,
+        payment_terms: None,
+        notes: None,
+    }
+}
+
+fn po_args(supplier_id: &str) -> CreatePurchaseOrderArgs {
+    CreatePurchaseOrderArgs {
+        po_number: "PO-S4-1".into(),
+        supplier_id: supplier_id.into(),
+        expected_date: None,
+        notes: None,
+        location_id: None,
+        lines: vec![PoLineInput {
+            sku: "SKU-S4".into(),
+            product_name: "Widget".into(),
+            qty: 3,
+            unit_cost_minor: 1000,
+        }],
+    }
+}
+
+#[tokio::test]
+async fn purchasing_view_token_reads_but_every_write_refuses() {
+    let tb = crate::testing::TestBridge::new();
+    let view = tb
+        .token_granting(kasirmu_core::permissions::PURCHASING_VIEW)
+        .await;
+    let ctx = tb.ctx();
+
+    assert!(list_suppliers_scoped(&ctx, &view).await.unwrap().is_empty());
+    assert!(
+        get_supplier_scoped(&ctx, "nope", &view)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        get_purchase_order_scoped(&ctx, "nope", &view)
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    // list_purchase_orders is MANAGE-gated (not VIEW) — pin that asymmetry.
+    for denied in [
+        list_purchase_orders_scoped(&ctx, &view).await.map(|_| ()),
+        create_supplier_scoped(&ctx, &supplier_args(), &view)
+            .await
+            .map(|_| ()),
+        update_supplier_scoped(
+            &ctx,
+            &UpdateSupplierArgs {
+                id: "x".into(),
+                code: "C".into(),
+                name: "N".into(),
+                contact_person: None,
+                phone: None,
+                email: None,
+                address: None,
+                tax_id: None,
+                payment_terms: None,
+                notes: None,
+                status: None,
+            },
+            &view,
+        )
+        .await
+        .map(|_| ()),
+        create_purchase_order_scoped(&ctx, &po_args("sup"), &view)
+            .await
+            .map(|_| ()),
+        update_po_status_scoped(
+            &ctx,
+            &UpdatePoStatusArgs {
+                id: "x".into(),
+                status: "sent".into(),
+            },
+            &view,
+        )
+        .await
+        .map(|_| ()),
+        receive_purchase_order_scoped(&ctx, "x", &view)
+            .await
+            .map(|_| ()),
+        receive_purchase_order_with_lines_scoped(&ctx, "x", &[], &view)
+            .await
+            .map(|_| ()),
+    ] {
+        assert!(
+            matches!(denied, Err(BridgeError::PermissionDenied(_))),
+            "view-only token must be refused: {denied:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn purchasing_blank_fields_and_bad_session_refuse() {
+    let tb = crate::testing::TestBridge::new();
+    let manage = tb
+        .token_granting(kasirmu_core::permissions::PURCHASING_MANAGE)
+        .await;
+    let ctx = tb.ctx();
+
+    let mut blank_name = supplier_args();
+    blank_name.name = "  ".into();
+    assert!(matches!(
+        create_supplier_scoped(&ctx, &blank_name, &manage).await,
+        Err(BridgeError::Invalid(_))
+    ));
+    let mut blank_code = supplier_args();
+    blank_code.code = String::default();
+    assert!(matches!(
+        create_supplier_scoped(&ctx, &blank_code, &manage).await,
+        Err(BridgeError::Invalid(_))
+    ));
+    let mut blank_po = po_args("sup");
+    blank_po.po_number = " ".into();
+    assert!(matches!(
+        create_purchase_order_scoped(&ctx, &blank_po, &manage).await,
+        Err(BridgeError::Invalid(_))
+    ));
+    assert!(matches!(
+        list_suppliers_scoped(&ctx, "bad-token").await,
+        Err(BridgeError::InvalidSession)
+    ));
+    assert!(matches!(
+        receive_purchase_order_scoped(&ctx, "x", "").await,
+        Err(BridgeError::InvalidSession)
+    ));
+}
+
+#[tokio::test]
+async fn purchasing_unknown_rows_refuse_and_happy_path_receives() {
+    let tb = crate::testing::TestBridge::new();
+    let manage = tb
+        .token_granting(kasirmu_core::permissions::PURCHASING_MANAGE)
+        .await;
+    let ctx = tb.ctx();
+
+    // Unknown-row writes refuse (typed core error), never silently succeed.
+    assert!(
+        update_po_status_scoped(
+            &ctx,
+            &UpdatePoStatusArgs {
+                id: "ghost".into(),
+                status: "sent".into()
+            },
+            &manage,
+        )
+        .await
+        .is_err()
+    );
+    assert!(
+        receive_purchase_order_scoped(&ctx, "ghost", &manage)
+            .await
+            .is_err()
+    );
+    assert!(
+        receive_purchase_order_with_lines_scoped(&ctx, "ghost", &[], &manage)
+            .await
+            .is_err()
+    );
+
+    let supplier = create_supplier_scoped(&ctx, &supplier_args(), &manage)
+        .await
+        .unwrap();
+    // PO against an unknown supplier refuses.
+    assert!(
+        create_purchase_order_scoped(&ctx, &po_args("ghost-supplier"), &manage)
+            .await
+            .is_err()
+    );
+
+    // A PO line for a SKU the catalog does not have refuses.
+    assert!(
+        create_purchase_order_scoped(&ctx, &po_args(&supplier.id), &manage)
+            .await
+            .is_err()
+    );
+    {
+        let conn = ctx.db_manager.open_store("store-pin").unwrap();
+        let db = conn.lock().unwrap();
+        kasirmu_core::db::Store::new(&db)
+            .create_product(
+                "SKU-S4",
+                "Widget",
+                foundation::Money {
+                    minor_units: 2000,
+                    currency: "IDR".parse().unwrap(),
+                },
+                None,
+                None,
+                0,
+                None,
+            )
+            .unwrap();
+    }
+    let po = create_purchase_order_scoped(&ctx, &po_args(&supplier.id), &manage)
+        .await
+        .unwrap();
+    assert_eq!(po.lines.len(), 1);
+    // Bogus status transition refuses.
+    assert!(
+        update_po_status_scoped(
+            &ctx,
+            &UpdatePoStatusArgs {
+                id: po.id.clone(),
+                status: "banana".into()
+            },
+            &manage,
+        )
+        .await
+        .is_err()
+    );
+
+    // Receiving before approval refuses; approval unlocks it.
+    assert!(
+        receive_purchase_order_scoped(&ctx, &po.id, &manage)
+            .await
+            .is_err()
+    );
+    update_po_status_scoped(
+        &ctx,
+        &UpdatePoStatusArgs {
+            id: po.id.clone(),
+            status: "approved".into(),
+        },
+        &manage,
+    )
+    .await
+    .unwrap();
+    let received = receive_purchase_order_with_lines_scoped(
+        &ctx,
+        &po.id,
+        &[ReceivePoLineDto {
+            line_id: po.lines[0].id.clone(),
+            received_qty: 2,
+            damaged_qty: 1,
+        }],
+        &manage,
+    )
+    .await
+    .unwrap();
+    assert_eq!(received.lines[0].received_qty, 2);
+    assert_eq!(received.lines[0].damaged_qty, 1);
+    assert_eq!(
+        list_purchase_orders_scoped(&ctx, &manage)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+// ── Slice 17c: unscoped doors + remaining scoped arms ───────────────
+//
+// The scoped refusal matrix above left every unscoped (global-db) door
+// unexercised, plus the scoped happy paths for update_supplier and the
+// full receive. These tests drive those doors end to end and pin that
+// refusals preserve state (no partial writes, no status flips).
+
+fn full_supplier_args() -> CreateSupplierArgs {
+    CreateSupplierArgs {
+        code: "  SUP-S17  ".into(),
+        name: "  Slice Seventeen Co  ".into(),
+        contact_person: Some("Rani".into()),
+        phone: Some("+62 21 555 0100".into()),
+        email: Some("rani@example.test".into()),
+        address: Some("Jl. Merdeka 1".into()),
+        tax_id: Some("TAX-S17".into()),
+        payment_terms: Some("NET14".into()),
+        notes: Some("priority".into()),
+    }
+}
+
+fn update_args(id: &str, status: Option<&str>) -> UpdateSupplierArgs {
+    UpdateSupplierArgs {
+        id: id.into(),
+        code: "SUP-S17".into(),
+        name: "Slice Seventeen Co".into(),
+        contact_person: Some("Rani".into()),
+        phone: Some("+62 21 555 0199".into()),
+        email: Some("rani@example.test".into()),
+        address: Some("Jl. Merdeka 1".into()),
+        tax_id: Some("TAX-S17".into()),
+        payment_terms: Some("NET14".into()),
+        notes: Some("priority".into()),
+        status: status.map(str::to_owned),
+    }
+}
+
+#[test]
+fn status_for_update_blank_and_padded_arms() {
+    assert_eq!(status_for_update(None, "inactive"), "inactive");
+    assert_eq!(status_for_update(Some(""), "inactive"), "inactive");
+    assert_eq!(status_for_update(Some("   "), "active"), "active");
+    assert_eq!(
+        status_for_update(Some("  inactive  "), "active"),
+        "inactive"
+    );
+    assert_eq!(status_for_update(Some("active"), "inactive"), "active");
+}
+
+#[test]
+fn receive_po_line_dto_deserialize_and_debug() {
+    let dto: ReceivePoLineDto =
+        serde_json::from_str(r#"{"line_id":"pol-9","received_qty":4,"damaged_qty":1}"#).unwrap();
+    assert_eq!(dto.line_id, "pol-9");
+    assert_eq!(dto.received_qty, 4);
+    assert_eq!(dto.damaged_qty, 1);
+    assert!(format!("{dto:?}").contains("pol-9"));
+}
+
+#[tokio::test]
+async fn unscoped_supplier_doors_crud_and_status_preservation() {
+    let tb = crate::testing::TestBridge::new();
+    let ctx = tb.ctx();
+
+    assert!(list_suppliers(&ctx).await.unwrap().is_empty());
+    assert!(get_supplier(&ctx, "ghost").await.unwrap().is_none());
+
+    // Blank name/code refuse as Invalid before any write.
+    let mut blank = full_supplier_args();
+    blank.name = "  ".into();
+    assert!(matches!(
+        create_supplier(&ctx, &blank).await,
+        Err(BridgeError::Invalid(_))
+    ));
+    let mut blank = full_supplier_args();
+    blank.code = String::default();
+    assert!(matches!(
+        create_supplier(&ctx, &blank).await,
+        Err(BridgeError::Invalid(_))
+    ));
+    assert!(list_suppliers(&ctx).await.unwrap().is_empty());
+
+    // Happy create: code/name trimmed, every optional field carried.
+    let created = create_supplier(&ctx, &full_supplier_args()).await.unwrap();
+    assert_eq!(created.code, "SUP-S17");
+    assert_eq!(created.name, "Slice Seventeen Co");
+    assert_eq!(created.contact_person, "Rani");
+    assert_eq!(created.phone, "+62 21 555 0100");
+    assert_eq!(created.email, "rani@example.test");
+    assert_eq!(created.address, "Jl. Merdeka 1");
+    assert_eq!(created.tax_id, "TAX-S17");
+    assert_eq!(created.payment_terms, "NET14");
+    assert_eq!(created.notes, "priority");
+    assert_eq!(created.status, "active");
+    assert_eq!(list_suppliers(&ctx).await.unwrap().len(), 1);
+    assert_eq!(
+        get_supplier(&ctx, &created.id).await.unwrap().unwrap().id,
+        created.id
+    );
+
+    // Explicit inactive, then omitted/blank status must preserve it (MSL-41
+    // through the real unscoped door, not just the helper).
+    let inactive = update_supplier(&ctx, &update_args(&created.id, Some("inactive")))
+        .await
+        .unwrap();
+    assert_eq!(inactive.status, "inactive");
+    let edited = update_supplier(&ctx, &update_args(&created.id, None))
+        .await
+        .unwrap();
+    assert_eq!(
+        edited.status, "inactive",
+        "omitted status must not resurrect"
+    );
+    assert_eq!(edited.phone, "+62 21 555 0199", "the edit itself lands");
+    let edited = update_supplier(&ctx, &update_args(&created.id, Some("  ")))
+        .await
+        .unwrap();
+    assert_eq!(
+        edited.status, "inactive",
+        "blank status is absent, not active"
+    );
+
+    // Bogus status vocabulary refuses and preserves the row.
+    assert!(
+        update_supplier(&ctx, &update_args(&created.id, Some("banana")))
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        get_supplier(&ctx, &created.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .status,
+        "inactive"
+    );
+
+    // Blank name/code on update refuse as Invalid and preserve the row.
+    let mut bad = update_args(&created.id, Some("active"));
+    bad.name = " ".into();
+    assert!(matches!(
+        update_supplier(&ctx, &bad).await,
+        Err(BridgeError::Invalid(_))
+    ));
+    let mut bad = update_args(&created.id, Some("active"));
+    bad.code = " ".into();
+    assert!(matches!(
+        update_supplier(&ctx, &bad).await,
+        Err(BridgeError::Invalid(_))
+    ));
+    let after = get_supplier(&ctx, &created.id).await.unwrap().unwrap();
+    assert_eq!(after.status, "inactive");
+    assert_eq!(after.name, "Slice Seventeen Co");
+
+    // Unknown id refuses; explicit active still wins afterwards.
+    assert!(
+        update_supplier(&ctx, &update_args("ghost", None))
+            .await
+            .is_err()
+    );
+    let active = update_supplier(&ctx, &update_args(&created.id, Some("active")))
+        .await
+        .unwrap();
+    assert_eq!(active.status, "active");
+}
+
+#[tokio::test]
+async fn unscoped_purchase_order_doors_lifecycle_and_refusals() {
+    let tb = crate::testing::TestBridge::new();
+    let ctx = tb.ctx();
+
+    assert!(list_purchase_orders(&ctx).await.unwrap().is_empty());
+    assert!(get_purchase_order(&ctx, "ghost").await.unwrap().is_none());
+
+    let supplier = create_supplier(&ctx, &supplier_args()).await.unwrap();
+
+    // Blank po_number is Invalid; unknown supplier/SKU/location refuse;
+    // none of them leaves a row behind.
+    let mut blank = po_args(&supplier.id);
+    blank.po_number = "  ".into();
+    assert!(matches!(
+        create_purchase_order(&ctx, &blank).await,
+        Err(BridgeError::Invalid(_))
+    ));
+    assert!(
+        create_purchase_order(&ctx, &po_args("ghost-supplier"))
+            .await
+            .is_err()
+    );
+    // SKU-S4 is not in the global catalog yet.
+    assert!(
+        create_purchase_order(&ctx, &po_args(&supplier.id))
+            .await
+            .is_err()
+    );
+    {
+        let db = ctx.lock_global().await;
+        kasirmu_core::db::Store::new(&db)
+            .create_product(
+                "SKU-S4",
+                "Widget",
+                foundation::Money {
+                    minor_units: 2000,
+                    currency: "IDR".parse().unwrap(),
+                },
+                None,
+                None,
+                0,
+                None,
+            )
+            .unwrap();
+    }
+    let mut bad_loc = po_args(&supplier.id);
+    bad_loc.location_id = Some("loc-ghost".into());
+    assert!(create_purchase_order(&ctx, &bad_loc).await.is_err());
+    let mut neg_qty = po_args(&supplier.id);
+    neg_qty.lines[0].qty = -1;
+    assert!(create_purchase_order(&ctx, &neg_qty).await.is_err());
+    let mut neg_cost = po_args(&supplier.id);
+    neg_cost.lines[0].unit_cost_minor = -5;
+    assert!(create_purchase_order(&ctx, &neg_cost).await.is_err());
+    assert!(
+        list_purchase_orders(&ctx).await.unwrap().is_empty(),
+        "every refused create must leave no PO behind"
+    );
+
+    // Happy create with optional fields carried.
+    let mut args = po_args(&supplier.id);
+    args.expected_date = Some("2026-01-10".into());
+    args.notes = Some("rush".into());
+    let po = create_purchase_order(&ctx, &args).await.unwrap();
+    assert_eq!(po.status, "draft");
+    assert_eq!(po.expected_date, "2026-01-10");
+    assert_eq!(po.notes, "rush");
+    assert_eq!(po.subtotal_minor, 3000);
+    assert_eq!(po.total_minor, 3000);
+    assert_eq!(po.lines.len(), 1);
+    assert_eq!(po.lines[0].line_total_minor, 3000);
+    assert_eq!(list_purchase_orders(&ctx).await.unwrap().len(), 1);
+    assert_eq!(
+        get_purchase_order(&ctx, &po.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .po_number,
+        po.po_number
+    );
+
+    // Ghost writes refuse; bogus/received-via-status transitions refuse
+    // and preserve draft; receiving before approval refuses.
+    assert!(
+        update_po_status(
+            &ctx,
+            &UpdatePoStatusArgs {
+                id: "ghost".into(),
+                status: "approved".into()
+            }
+        )
+        .await
+        .is_err()
+    );
+    assert!(receive_purchase_order(&ctx, "ghost").await.is_err());
+    assert!(
+        receive_purchase_order_with_lines(&ctx, "ghost", &[])
+            .await
+            .is_err()
+    );
+    for status in ["banana", "received"] {
+        assert!(
+            update_po_status(
+                &ctx,
+                &UpdatePoStatusArgs {
+                    id: po.id.clone(),
+                    status: status.into()
+                }
+            )
+            .await
+            .is_err(),
+            "status {status} must refuse"
+        );
+    }
+    assert!(receive_purchase_order(&ctx, &po.id).await.is_err());
+    assert_eq!(
+        get_purchase_order(&ctx, &po.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .status,
+        "draft",
+        "refused transitions preserve the order"
+    );
+
+    // Approve, then full receive; received is terminal.
+    let approved = update_po_status(
+        &ctx,
+        &UpdatePoStatusArgs {
+            id: po.id.clone(),
+            status: "approved".into(),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(approved.status, "approved");
+    let received = receive_purchase_order(&ctx, &po.id).await.unwrap();
+    assert_eq!(received.status, "received");
+    assert_eq!(received.lines[0].received_qty, 3);
+    assert!(received.received_date.is_some());
+    assert!(receive_purchase_order(&ctx, &po.id).await.is_err());
+    assert!(
+        update_po_status(
+            &ctx,
+            &UpdatePoStatusArgs {
+                id: po.id.clone(),
+                status: "approved".into()
+            }
+        )
+        .await
+        .is_err(),
+        "a received PO must not re-open (double stock)"
+    );
+    assert_eq!(
+        get_purchase_order(&ctx, &po.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .status,
+        "received"
+    );
+}
+
+#[tokio::test]
+async fn unscoped_receive_with_lines_damage_and_unknown_line_preserves() {
+    let tb = crate::testing::TestBridge::new();
+    let ctx = tb.ctx();
+    let supplier = create_supplier(&ctx, &supplier_args()).await.unwrap();
+    {
+        let db = ctx.lock_global().await;
+        kasirmu_core::db::Store::new(&db)
+            .create_product(
+                "SKU-S4",
+                "Widget",
+                foundation::Money {
+                    minor_units: 2000,
+                    currency: "IDR".parse().unwrap(),
+                },
+                None,
+                None,
+                0,
+                None,
+            )
+            .unwrap();
+    }
+    let mut args = po_args(&supplier.id);
+    args.po_number = "PO-S17-LINES".into();
+    let po = create_purchase_order(&ctx, &args).await.unwrap();
+    update_po_status(
+        &ctx,
+        &UpdatePoStatusArgs {
+            id: po.id.clone(),
+            status: "approved".into(),
+        },
+    )
+    .await
+    .unwrap();
+
+    // Unknown line id refuses and leaves the order approved/unreceived.
+    assert!(
+        receive_purchase_order_with_lines(
+            &ctx,
+            &po.id,
+            &[ReceivePoLineDto {
+                line_id: "ghost-line".into(),
+                received_qty: 3,
+                damaged_qty: 0,
+            }],
+        )
+        .await
+        .is_err()
+    );
+    let after = get_purchase_order(&ctx, &po.id).await.unwrap().unwrap();
+    assert_eq!(after.status, "approved");
+    assert_eq!(after.lines[0].received_qty, 0);
+
+    let received = receive_purchase_order_with_lines(
+        &ctx,
+        &po.id,
+        &[ReceivePoLineDto {
+            line_id: po.lines[0].id.clone(),
+            received_qty: 2,
+            damaged_qty: 1,
+        }],
+    )
+    .await
+    .unwrap();
+    assert_eq!(received.status, "received");
+    assert_eq!(received.lines[0].received_qty, 2);
+    assert_eq!(received.lines[0].damaged_qty, 1);
+}
+
+#[tokio::test]
+async fn scoped_update_supplier_happy_blank_and_preservation() {
+    let tb = crate::testing::TestBridge::new();
+    let manage = tb
+        .token_granting(kasirmu_core::permissions::PURCHASING_MANAGE)
+        .await;
+    let view = tb
+        .token_granting(kasirmu_core::permissions::PURCHASING_VIEW)
+        .await;
+    let ctx = tb.ctx();
+
+    let created = create_supplier_scoped(&ctx, &full_supplier_args(), &manage)
+        .await
+        .unwrap();
+    assert_eq!(created.code, "SUP-S17");
+    // View token reads the populated scoped store.
+    assert_eq!(list_suppliers_scoped(&ctx, &view).await.unwrap().len(), 1);
+    assert_eq!(
+        get_supplier_scoped(&ctx, &created.id, &view)
+            .await
+            .unwrap()
+            .unwrap()
+            .name,
+        "Slice Seventeen Co"
+    );
+
+    let inactive =
+        update_supplier_scoped(&ctx, &update_args(&created.id, Some("inactive")), &manage)
+            .await
+            .unwrap();
+    assert_eq!(inactive.status, "inactive");
+    let edited = update_supplier_scoped(&ctx, &update_args(&created.id, None), &manage)
+        .await
+        .unwrap();
+    assert_eq!(edited.status, "inactive", "scoped omitted status preserves");
+    assert_eq!(edited.phone, "+62 21 555 0199");
+
+    // Blank name/code refuse as Invalid (validation precedes the gate);
+    // unknown id and bogus status refuse; the row is preserved throughout.
+    let mut bad = update_args(&created.id, Some("active"));
+    bad.name = " ".into();
+    assert!(matches!(
+        update_supplier_scoped(&ctx, &bad, &manage).await,
+        Err(BridgeError::Invalid(_))
+    ));
+    let mut bad = update_args(&created.id, Some("active"));
+    bad.code = String::default();
+    assert!(matches!(
+        update_supplier_scoped(&ctx, &bad, &manage).await,
+        Err(BridgeError::Invalid(_))
+    ));
+    assert!(
+        update_supplier_scoped(&ctx, &update_args("ghost", None), &manage)
+            .await
+            .is_err()
+    );
+    assert!(
+        update_supplier_scoped(&ctx, &update_args(&created.id, Some("banana")), &manage)
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        get_supplier_scoped(&ctx, &created.id, &view)
+            .await
+            .unwrap()
+            .unwrap()
+            .status,
+        "inactive"
+    );
+}
+
+#[tokio::test]
+async fn scoped_full_receive_and_populated_reads() {
+    let tb = crate::testing::TestBridge::new();
+    let manage = tb
+        .token_granting(kasirmu_core::permissions::PURCHASING_MANAGE)
+        .await;
+    let view = tb
+        .token_granting(kasirmu_core::permissions::PURCHASING_VIEW)
+        .await;
+    let ctx = tb.ctx();
+
+    let supplier = create_supplier_scoped(&ctx, &supplier_args(), &manage)
+        .await
+        .unwrap();
+    {
+        let conn = ctx.db_manager.open_store("store-pin").unwrap();
+        let db = conn.lock().unwrap();
+        kasirmu_core::db::Store::new(&db)
+            .create_product(
+                "SKU-S4",
+                "Widget",
+                foundation::Money {
+                    minor_units: 2000,
+                    currency: "IDR".parse().unwrap(),
+                },
+                None,
+                None,
+                0,
+                None,
+            )
+            .unwrap();
+    }
+    // Unknown receiving location refuses scoped too, leaving no PO.
+    let mut bad_loc = po_args(&supplier.id);
+    bad_loc.location_id = Some("loc-ghost".into());
+    assert!(
+        create_purchase_order_scoped(&ctx, &bad_loc, &manage)
+            .await
+            .is_err()
+    );
+    assert!(
+        list_purchase_orders_scoped(&ctx, &manage)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    let po = create_purchase_order_scoped(&ctx, &po_args(&supplier.id), &manage)
+        .await
+        .unwrap();
+    // View token can read the populated PO by id.
+    assert_eq!(
+        get_purchase_order_scoped(&ctx, &po.id, &view)
+            .await
+            .unwrap()
+            .unwrap()
+            .status,
+        "draft"
+    );
+    update_po_status_scoped(
+        &ctx,
+        &UpdatePoStatusArgs {
+            id: po.id.clone(),
+            status: "approved".into(),
+        },
+        &manage,
+    )
+    .await
+    .unwrap();
+    let received = receive_purchase_order_scoped(&ctx, &po.id, &manage)
+        .await
+        .unwrap();
+    assert_eq!(received.status, "received");
+    assert_eq!(received.lines[0].received_qty, 3);
+    assert_eq!(received.lines[0].damaged_qty, 0);
+    // Terminal: a second scoped receive refuses.
+    assert!(
+        receive_purchase_order_scoped(&ctx, &po.id, &manage)
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        list_purchase_orders_scoped(&ctx, &manage)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn scoped_bad_session_matrix_and_validation_gate_order() {
+    let tb = crate::testing::TestBridge::new();
+    let manage = tb
+        .token_granting(kasirmu_core::permissions::PURCHASING_MANAGE)
+        .await;
+    let ctx = tb.ctx();
+    let bad = "bad-token-s17";
+
+    // Every scoped door refuses an unknown session.
+    for denied in [
+        get_supplier_scoped(&ctx, "x", bad).await.map(|_| ()),
+        create_supplier_scoped(&ctx, &supplier_args(), bad)
+            .await
+            .map(|_| ()),
+        update_supplier_scoped(&ctx, &update_args("x", None), bad)
+            .await
+            .map(|_| ()),
+        list_purchase_orders_scoped(&ctx, bad).await.map(|_| ()),
+        get_purchase_order_scoped(&ctx, "x", bad).await.map(|_| ()),
+        create_purchase_order_scoped(&ctx, &po_args("sup"), bad)
+            .await
+            .map(|_| ()),
+        update_po_status_scoped(
+            &ctx,
+            &UpdatePoStatusArgs {
+                id: "x".into(),
+                status: "approved".into(),
+            },
+            bad,
+        )
+        .await
+        .map(|_| ()),
+        receive_purchase_order_with_lines_scoped(&ctx, "x", &[], bad)
+            .await
+            .map(|_| ()),
+    ] {
+        assert!(
+            matches!(denied, Err(BridgeError::InvalidSession)),
+            "bad session must refuse: {denied:?}"
+        );
+    }
+    // Nothing was written behind the refused session. (list_suppliers is
+    // VIEW-gated, so the manage-only token cannot read it back.)
+    let view = tb
+        .token_granting(kasirmu_core::permissions::PURCHASING_VIEW)
+        .await;
+    assert!(list_suppliers_scoped(&ctx, &view).await.unwrap().is_empty());
+    assert!(
+        list_purchase_orders_scoped(&ctx, &manage)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    // Gate order pin: blank-field validation runs BEFORE session
+    // resolution on the write doors, so blank + bad session is Invalid,
+    // not InvalidSession.
+    let mut blank = supplier_args();
+    blank.name = " ".into();
+    assert!(matches!(
+        create_supplier_scoped(&ctx, &blank, bad).await,
+        Err(BridgeError::Invalid(_))
+    ));
+    let mut blank_upd = update_args("x", None);
+    blank_upd.code = " ".into();
+    assert!(matches!(
+        update_supplier_scoped(&ctx, &blank_upd, bad).await,
+        Err(BridgeError::Invalid(_))
+    ));
+    let mut blank_po = po_args("sup");
+    blank_po.po_number = String::default();
+    assert!(matches!(
+        create_purchase_order_scoped(&ctx, &blank_po, bad).await,
+        Err(BridgeError::Invalid(_))
+    ));
 }

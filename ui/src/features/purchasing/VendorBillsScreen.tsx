@@ -183,7 +183,7 @@ function VendorBillsScreenContent() {
       if (p.status === 'open' || p.status === 'partial') {
         outstanding.push({ total_minor: p.balance.minor_units, currency: p.balance.currency });
         openCount++;
-        if (p.is_overdue) {
+        if (p.isOverdue) {
           overdueCount++;
         }
       }
@@ -194,7 +194,7 @@ function VendorBillsScreenContent() {
 
   const filteredPayables = useMemo(() => {
     if (filter === 'all') return payables;
-    if (filter === 'overdue') return payables.filter((p) => p.is_overdue && (p.status === 'open' || p.status === 'partial'));
+    if (filter === 'overdue') return payables.filter((p) => p.isOverdue && (p.status === 'open' || p.status === 'partial'));
     return payables.filter((p) => p.status === filter);
   }, [payables, filter]);
 
@@ -390,7 +390,7 @@ function VendorBillsScreenContent() {
             </thead>
             <tbody>
               {filteredPayables.map((p) => {
-                const sName = supplierMap.get(p.supplier_id) || p.supplier_id;
+                const sName = supplierMap.get(p.supplierId) || p.supplierId;
                 const canPay = p.status === 'open' || p.status === 'partial';
                 return (
                   <tr key={p.id}>
@@ -404,8 +404,8 @@ function VendorBillsScreenContent() {
                       </span>
                     </td>
                     <td>
-                      {p.due_date ? p.due_date.slice(0, 10) : '—'}
-                      {p.is_overdue && canPay && (
+                      {p.dueDate ? p.dueDate.slice(0, 10) : '—'}
+                      {p.isOverdue && canPay && (
                         <Localized id="vendor-bill-badge-overdue">
                           <span className="vendor-bill-overdue-tag">OVERDUE</span>
                         </Localized>

@@ -353,3 +353,60 @@ fn overlong_postal_code_refuses_at_build() {
         "10-char boundary"
     );
 }
+
+#[test]
+fn every_setter_round_trips_through_parse() {
+    let payload = QrisBuilder::new()
+        .nmid("ID1020001234567")
+        .merchant_name("Warung Test")
+        .merchant_city("Jakarta")
+        .merchant_category_code("5812")
+        .criteria("UKE")
+        .amount("50000")
+        .tip_fixed("1000")
+        .country_code("ID")
+        .currency("360")
+        .postal_code("10110")
+        .bill_number("BILL-1")
+        .mobile_number("0812000000")
+        .store_label("STORE-1")
+        .loyalty_number("LOY-1")
+        .reference_label("REF-1")
+        .customer_label("CUST-1")
+        .terminal_label("TERM-1")
+        .purpose("Lunch")
+        .build()
+        .unwrap();
+    let parsed = crate::QrisPayload::parse(&payload.to_qris_string().unwrap()).unwrap();
+    assert_eq!(parsed.amount.as_deref(), Some("50000"));
+    assert_eq!(parsed.postal_code.as_deref(), Some("10110"));
+    assert_eq!(parsed.merchant_accounts[0].criteria.as_deref(), Some("UKE"));
+    let ad = parsed.additional_data.unwrap();
+    assert_eq!(ad.bill_number.as_deref(), Some("BILL-1"));
+    assert_eq!(ad.mobile_number.as_deref(), Some("0812000000"));
+    assert_eq!(ad.store_label.as_deref(), Some("STORE-1"));
+    assert_eq!(ad.loyalty_number.as_deref(), Some("LOY-1"));
+    assert_eq!(ad.reference_label.as_deref(), Some("REF-1"));
+    assert_eq!(ad.customer_label.as_deref(), Some("CUST-1"));
+    assert_eq!(ad.terminal_label.as_deref(), Some("TERM-1"));
+    assert_eq!(ad.purpose.as_deref(), Some("Lunch"));
+}
+
+#[test]
+fn clear_amount_and_clear_tip_return_to_static() {
+    let payload = QrisBuilder::new()
+        .nmid("ID1020001234567")
+        .merchant_name("Test")
+        .merchant_city("Jakarta")
+        .merchant_category_code("5812")
+        .amount("50000")
+        .tip_percent("2.5")
+        .clear_tip()
+        .tip_prompted()
+        .clear_amount()
+        .build()
+        .unwrap();
+    assert!(payload.is_static());
+    assert!(payload.amount.is_none());
+    assert!(payload.tip.is_none());
+}

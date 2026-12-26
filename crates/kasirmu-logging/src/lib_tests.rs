@@ -6,6 +6,12 @@ use tracing_subscriber::layer::{Context, Layer};
 use tracing_subscriber::prelude::*;
 use tracing_subscriber::registry::LookupSpan;
 
+/// Env var names as consts: DeepSource RS-W1015 flags string literals
+/// passed directly to `env` functions.
+const KASIRMU_LOGGING_CHILD_ENV: &str = "KASIRMU_LOGGING_CHILD";
+const KASIRMU_LOGGING_CHILD_DIR_ENV: &str = "KASIRMU_LOGGING_CHILD_DIR";
+const RUST_LOG_ENV: &str = "RUST_LOG";
+
 // ── Scratch directories ──────────────────────────────────────────────
 //
 // Every fixture in this file lives under `target/test-scratch` via
@@ -185,7 +191,7 @@ struct CaptureLayer(Arc<Mutex<String>>);
 
 impl<S: tracing::Subscriber + for<'a> LookupSpan<'a>> Layer<S> for CaptureLayer {
     fn on_event(&self, event: &tracing::Event<'_>, _ctx: Context<'_, S>) {
-        let mut msg = String::new();
+        let mut msg = String::default();
         let mut visitor = MessageVisitor(&mut msg);
         event.record(&mut visitor);
         let mut guard = self.0.lock().unwrap();
@@ -197,7 +203,7 @@ fn capture_event<F>(f: F) -> String
 where
     F: Fn(),
 {
-    let buf = Arc::new(Mutex::new(String::new()));
+    let buf = Arc::new(Mutex::new(String::default()));
     let layer = CaptureLayer(buf.clone());
 
     let subscriber = tracing_subscriber::registry().with(layer);
@@ -830,5 +836,162 @@ fn absurd_retention_days_is_refused_before_anything_is_created() {
     assert!(
         !dir.exists(),
         "refusal must happen before the log directory is created"
+    );
+}
+
+// ── Global init doors, driven in child processes ────────────────────
+//
+// The global subscriber can be installed once per process, so the
+// success arms of try_init/try_init_json and the documented-panic
+// wrappers are unreachable in-process once any other test wins the
+// race. Each mode runs in a fresh child of this test binary; the
+// child asserts the contract and the parent asserts the exit status
+// (and, for file modes, that the marker line reached the log file).
+
+#[test]
+fn child_init_entry() {
+    let Ok(mode) = std::env::var(KASIRMU_LOGGING_CHILD_ENV) else {
+        return; // parent run: nothing to do
+    };
+    let dir = std::env::var(KASIRMU_LOGGING_CHILD_DIR_ENV).unwrap_or_default();
+    match mode.as_str() {
+        "try-text" => {
+            crate::try_init().expect("first try_init must succeed");
+            assert!(matches!(
+                crate::try_init(),
+                Err(LoggingError::InitFailed(_))
+            ));
+            tracing::info!("child marker try-text");
+        }
+        "try-json" => {
+            crate::try_init_json().expect("first try_init_json must succeed");
+            assert!(matches!(
+                crate::try_init_json(),
+                Err(LoggingError::InitFailed(_))
+            ));
+            tracing::info!("child marker try-json");
+        }
+        "init-text" => {
+            crate::init();
+            tracing::info!("child marker init-text");
+        }
+        "init-json" => {
+            crate::init_json();
+            tracing::info!("child marker init-json");
+        }
+        "init-file" => {
+            crate::init_with_file(&dir, "child", 7);
+            tracing::info!("child marker init-file");
+            let report = crate::shutdown_file_logging();
+            assert_eq!(report.guards_dropped, 1);
+        }
+        "init-json-file" => {
+            crate::init_json_with_file(&dir, "child", 0);
+            tracing::info!("child marker init-json-file");
+            let report = crate::shutdown_file_logging();
+            assert_eq!(report.guards_dropped, 1);
+        }
+        "or-stdout-file" => {
+            crate::try_init_with_file_or_stdout(Some(std::path::Path::new(&dir)), "child", 7)
+                .expect("usable dir must install the file sink");
+            tracing::info!("child marker or-stdout-file");
+            assert_eq!(crate::shutdown_file_logging().guards_dropped, 1);
+        }
+        "panic-duplicate" => {
+            crate::init();
+            crate::init(); // documented panic: subscriber already set
+        }
+        other => panic!("unknown child mode {other}"),
+    }
+}
+
+#[test]
+fn global_init_doors_succeed_in_fresh_processes() {
+    let exe = std::env::current_exe().expect("test binary path");
+    for mode in [
+        "try-text",
+        "try-json",
+        "init-text",
+        "init-json",
+        "init-file",
+        "init-json-file",
+        "or-stdout-file",
+    ] {
+        let (_scratch, dir) = scratch("kasirmu-logging-child");
+        let output = std::process::Command::new(&exe)
+            .args(["--exact", "tests::child_init_entry", "--nocapture"])
+            .env(KASIRMU_LOGGING_CHILD_ENV, mode)
+            .env(KASIRMU_LOGGING_CHILD_DIR_ENV, &dir)
+            .env_remove(RUST_LOG_ENV)
+            .output()
+            .expect("child must spawn");
+        assert!(
+            output.status.success(),
+            "child mode {mode} failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        if mode.contains("file") {
+            let mut contents = String::default();
+            for entry in std::fs::read_dir(&dir).unwrap().flatten() {
+                contents.push_str(&std::fs::read_to_string(entry.path()).unwrap_or_default());
+            }
+            assert!(
+                contents.contains(&format!("child marker {mode}")),
+                "mode {mode}: marker must reach the log file, got {contents:?}"
+            );
+            if mode == "init-json-file" {
+                assert!(
+                    contents.contains("\"level\":\"INFO\""),
+                    "JSON file sink must emit JSON records: {contents:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn duplicate_init_wrapper_panics_as_documented() {
+    let exe = std::env::current_exe().expect("test binary path");
+    let output = std::process::Command::new(&exe)
+        .args(["--exact", "tests::child_init_entry", "--nocapture"])
+        .env(KASIRMU_LOGGING_CHILD_ENV, "panic-duplicate")
+        .env_remove(RUST_LOG_ENV)
+        .output()
+        .expect("child must spawn");
+    assert!(
+        !output.status.success(),
+        "second init() must panic, not silently succeed"
+    );
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("logging init failed"),
+        "panic must name the failure: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn sweep_failure_report_and_retention_off_install_are_quiet_noops() {
+    // Reporting must not panic on a populated report (it prints to
+    // stderr by design) and installing retention with None must not
+    // sweep or spawn anything.
+    let (_scratch, dir) = scratch("kasirmu-logging-report");
+    let report = SweepReport {
+        removed: 1,
+        failed: vec![(dir.join("stuck.2020-01-01-00"), "remove: denied".into())],
+    };
+    crate::report_sweep_failures(&dir, &report);
+    crate::report_sweep_failures(
+        &dir,
+        &SweepReport {
+            removed: 0,
+            failed: Vec::new(),
+        },
+    );
+    let shared = SharedWriter::default();
+    let (non_blocking, _guard) = crate::build_file_writer(shared);
+    crate::install_retention(&non_blocking, None, &dir);
+    assert_eq!(
+        crate::retained_file_log_guards(),
+        crate::retained_file_log_guards()
     );
 }

@@ -46,7 +46,7 @@ mod sales_lifecycle;
 mod sales_tax;
 
 /// Input for cart-level tax computation (used by IPC command).
-#[derive(Debug, Clone, serde::Deserialize)]
+#[derive(Debug, Clone, serde::Deserialize, specta::Type)]
 pub struct CartLineTaxInput {
     /// Product SKU for rate lookup.
     pub sku: String,
@@ -60,7 +60,7 @@ pub struct CartLineTaxInput {
 /// rate applied. The frontend must add `tax_minor` to the payable total
 /// ONLY when `has_exclusive` is true — inclusive tax is already embedded
 /// in the displayed price, so adding it again would double-charge.
-#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct CartTaxResult {
     /// Total tax across all lines/rates, in minor units.
@@ -73,7 +73,7 @@ pub struct CartTaxResult {
 // ── Export types ─────────────────────────────────────────────────────
 
 /// Row returned by [`Store::export_daily_summary`].
-#[derive(Debug, Clone, serde::Serialize)]
+#[derive(Debug, Clone, serde::Serialize, specta::Type)]
 pub struct DailySummaryRow {
     /// Sale unique identifier.
     pub sale_id: String,
@@ -116,7 +116,7 @@ pub struct ProductMarginRow {
 }
 
 /// Row returned by [`Store::export_sales_by_hour`].
-#[derive(Debug, Clone, serde::Serialize)]
+#[derive(Debug, Clone, serde::Serialize, specta::Type)]
 pub struct SalesByHourRow {
     /// Hour of day (0–23).
     pub hour: i64,
@@ -183,7 +183,7 @@ pub struct EodReceivableCollectionRow {
 }
 
 /// Summary row for a held (parked) cart.
-#[derive(Debug, Clone, serde::Serialize)]
+#[derive(Debug, Clone, serde::Serialize, specta::Type)]
 pub struct HeldCartRow {
     /// Held cart unique identifier.
     pub id: String,
@@ -204,7 +204,7 @@ pub struct HeldCartRow {
 }
 
 /// Full held cart data including the JSON cart_data blob.
-#[derive(Debug, Clone, serde::Serialize)]
+#[derive(Debug, Clone, serde::Serialize, specta::Type)]
 pub struct HeldCartFull {
     /// Held cart unique identifier.
     pub id: String,

@@ -18,6 +18,7 @@ pub use kasirmu_bridge::shifts::{
 
 /// Open a shift in the store resolved from a session token. ADR #7.
 #[tauri::command]
+#[specta::specta]
 pub async fn open_shift_scoped(
     session_token: String,
     args: OpenShiftScopedArgs,
@@ -31,6 +32,7 @@ pub async fn open_shift_scoped(
 
 /// Close a shift in the store resolved from a session token. ADR #7.
 #[tauri::command]
+#[specta::specta]
 pub async fn close_shift_scoped(
     session_token: String,
     args: CloseShiftScopedArgs,
@@ -44,6 +46,7 @@ pub async fn close_shift_scoped(
 
 /// Get the active shift for the session user from the store-scoped DB. ADR #7.
 #[tauri::command]
+#[specta::specta]
 pub async fn get_active_shift_scoped(
     session_token: String,
     state: State<'_, AppState>,
@@ -56,6 +59,7 @@ pub async fn get_active_shift_scoped(
 
 /// List shifts for the store resolved from a session token. ADR #7.
 #[tauri::command]
+#[specta::specta]
 pub async fn list_shifts_scoped(
     session_token: String,
     state: State<'_, AppState>,
@@ -68,6 +72,7 @@ pub async fn list_shifts_scoped(
 
 /// Scoped variant of `get_shift` (ADR #7).
 #[tauri::command]
+#[specta::specta]
 pub async fn get_shift_scoped(
     id: String,
     session_token: String,
@@ -81,6 +86,7 @@ pub async fn get_shift_scoped(
 
 /// Scoped variant of `create_cash_payout` (ADR #7).
 #[tauri::command]
+#[specta::specta]
 pub async fn create_cash_payout_scoped(
     args: CreateCashPayoutArgs,
     session_token: String,
@@ -94,6 +100,7 @@ pub async fn create_cash_payout_scoped(
 
 /// Scoped variant of `get_shift_report` (ADR #7).
 #[tauri::command]
+#[specta::specta]
 pub async fn get_shift_report_scoped(
     shift_id: String,
     session_token: String,
@@ -107,6 +114,7 @@ pub async fn get_shift_report_scoped(
 
 /// The drawer expectation a close will store, without closing the shift (ADR #7).
 #[tauri::command]
+#[specta::specta]
 pub async fn get_shift_expected_cash_scoped(
     session_token: String,
     args: GetShiftExpectedCashArgs,

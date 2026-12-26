@@ -910,3 +910,72 @@ fn registry_and_enforced_counts_match_exactly() {
         ALL_ENFORCED.len()
     );
 }
+
+// ── PC4 pins: malformed grants are UnknownKey, never wildcards ───
+
+#[test]
+fn pc4_validate_grant_malformed_wildcards_are_unknown_key() {
+    // Only exactly "*" is the global wildcard and only exactly
+    // "<family>:*" is a family wildcard. Every near miss is an
+    // unregistered key — including when the caller allows the global
+    // wildcard (the Owner-seed exception must not widen), and a
+    // malformed sensitive-family wildcard is UnknownKey, not
+    // SensitiveUnderWildcard.
+    for grant in [
+        "**",
+        "*:*",
+        ":*",
+        "*:",
+        "*sales",
+        "sales*",
+        "sales:**",
+        "sales:*x",
+        "sales:x*",
+        "sales:* ",
+        " sales:*",
+        "SALES:*",
+        "sales:view:*",
+        "staff:**",
+        "staff:* ",
+    ] {
+        for allow_global in [false, true] {
+            assert_eq!(
+                validate_grant(grant, allow_global),
+                Err(RegistryError::UnknownKey(grant.to_owned())),
+                "{grant:?} (allow_global={allow_global}) must be UnknownKey"
+            );
+        }
+    }
+}
+
+#[test]
+fn pc4_validate_grant_does_not_trim_or_case_fold() {
+    // Grant strings are matched verbatim against the registry: padded,
+    // upper-cased, or structurally malformed keys are unregistered,
+    // never normalised into a real grant.
+    for grant in [
+        "",
+        " sales:view",
+        "sales:view ",
+        "sales:view\n",
+        "\tsales:view",
+        "sales :view",
+        "sales: view",
+        "SALES:VIEW",
+        "sales:VIEW",
+        "Sales:View",
+        ":",
+        "sales:",
+        ":view",
+        "sales::view",
+        "sales:view:extra",
+    ] {
+        for allow_global in [false, true] {
+            assert_eq!(
+                validate_grant(grant, allow_global),
+                Err(RegistryError::UnknownKey(grant.to_owned())),
+                "{grant:?} (allow_global={allow_global}) must be UnknownKey"
+            );
+        }
+    }
+}

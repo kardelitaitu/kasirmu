@@ -4,13 +4,10 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { labelMap } from '../../i18n';
 import PairView, { PAIR_LABELS } from '../PairView';
-import { RUNTIME_CONFIG_EVENT } from '../../lib/runtime-config';
 
 // React 19 requires the act environment flag for async act() to work.
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
-const TEST_API = 'https://license.kasir.mu';
-const NOT_CONFIGURED = 'Pairing service is currently unavailable.';
 
 function mockFetch(handler: (url: string, init?: RequestInit) => { ok: boolean; status: number; json: () => Promise<unknown> }): void {
   vi.stubGlobal('fetch', vi.fn().mockImplementation(async (url: string, init?: RequestInit) => handler(url, init)));
@@ -45,12 +42,11 @@ describe('PairView', () => {
   let activeRoot: Root | null = null;
 
   beforeEach(() => {
-    // Pin the build-time fallback so the suite is hermetic: the deploy workflow
-    // sets PUBLIC_LICENSE_API_URL at the workflow level, and without this the
-    // "absent" cases below would still see a configured API and never render
-    // the not-configured notice (auth-form/signup-form tests do the same).
-    (import.meta.env as Record<string, unknown>).PUBLIC_LICENSE_API_URL = TEST_API;
-    window.__OZ_CONFIG__ = { licenseApiUrl: TEST_API };
+    // No licence-origin config at all: the BFF paths are relative and the
+    // identity gate reads the Worker's cookie session, so the island must
+    // work with runtime config absent.
+    (import.meta.env as Record<string, unknown>).PUBLIC_LICENSE_API_URL = '';
+    delete window.__OZ_CONFIG__;
     sessionStorage.clear();
     window.history.replaceState({}, '', '/en/pair');
   });
@@ -64,42 +60,28 @@ describe('PairView', () => {
     vi.restoreAllMocks();
   });
 
-  it('renders not-configured message when licenseApiUrl is absent', async () => {
-    delete window.__OZ_CONFIG__;
-    (import.meta.env as Record<string, unknown>).PUBLIC_LICENSE_API_URL = '';
-    const { container, root } = await renderPairView();
-    activeRoot = root;
-
-    expect(container.textContent).toContain(NOT_CONFIGURED);
-  });
-
-  it('recovers when the config arrives after the first render', async () => {
-    // URL-gated like the account and auth islands: hydrating before a slow
-    // config must not leave the unavailable notice standing.
-    delete window.__OZ_CONFIG__;
-    (import.meta.env as Record<string, unknown>).PUBLIC_LICENSE_API_URL = '';
+  it('gates on identity with no licence config and empty storage', async () => {
+    const calls: string[] = [];
     mockFetch((url) => {
-      if (url.includes('/__oz/session')) return okJson({ token: 'mock-token-123' });
+      calls.push(url);
+      if (url === '/__oz/session') return okJson({ signedIn: true, email: 'pair@test.com' });
       return okJson({});
     });
+    window.history.replaceState({}, '', '/en/pair?code=ABCD-1234');
     const { container, root } = await renderPairView();
     activeRoot = root;
-
-    expect(container.textContent).toContain(NOT_CONFIGURED);
-
-    act(() => {
-      window.__OZ_CONFIG__ = { licenseApiUrl: TEST_API };
-      window.dispatchEvent(new Event(RUNTIME_CONFIG_EVENT));
-    });
-    await act(async () => {
-      await new Promise((r) => setTimeout(r, 10));
-    });
-
-    expect(container.textContent).not.toContain(NOT_CONFIGURED);
+    const input = container.querySelector('input#pairing-code') as HTMLInputElement;
+    expect(input).not.toBeNull();
+    expect(input.value).toBe('ABCD-1234');
+    expect(sessionStorage.getItem('oz_session')).toBeNull();
+    expect(calls.every((u) => u.startsWith('/__oz/'))).toBe(true);
   });
 
   it('renders anonymous prompt with sign-in link when user is not logged in', async () => {
-    mockFetch(() => errorJson(401, { error: 'unauthorized' }));
+    mockFetch((url) =>
+      url === '/__oz/session'
+        ? okJson({ signedIn: false, email: null })
+        : errorJson(401, { error: 'unauthorized' }));
     window.history.replaceState({}, '', '/en/pair?code=ABCD-1234');
 
     const { container, root } = await renderPairView();
@@ -114,9 +96,8 @@ describe('PairView', () => {
   });
 
   it('pre-fills pairing code from query parameter when signed in', async () => {
-    sessionStorage.setItem('oz_session', 'mock-token-123');
     mockFetch((url) => {
-      if (url.includes('/__oz/session')) return okJson({ token: 'mock-token-123' });
+      if (url === '/__oz/session') return okJson({ signedIn: true, email: 'pair@test.com' });
       return okJson({});
     });
     window.history.replaceState({}, '', '/en/pair?code=ABCD1234');
@@ -130,14 +111,15 @@ describe('PairView', () => {
   });
 
   it('submits pairing claim and transitions to success state', async () => {
-    sessionStorage.setItem('oz_session', 'mock-token-123');
     let claimCalled = false;
     let claimBody = '';
+    let claimInit: RequestInit | undefined;
 
     mockFetch((url, init) => {
-      if (url.includes('/__oz/session')) return okJson({ token: 'mock-token-123' });
-      if (url.includes('/api/v1/pairing/claim')) {
+      if (url === '/__oz/session') return okJson({ signedIn: true, email: 'pair@test.com' });
+      if (url === '/__oz/api/pairing/claim') {
         claimCalled = true;
+        claimInit = init;
         claimBody = String(init?.body ?? '');
         return okJson({ status: 'claimed', tenant_id: 't-123', code: 'ABCD-1234' });
       }
@@ -158,16 +140,21 @@ describe('PairView', () => {
 
     expect(claimCalled).toBe(true);
     expect(JSON.parse(claimBody)).toEqual({ code: 'ABCD1234' });
+    // Mutating BFF call: CSRF header + credentials, never an auth header —
+    // the Worker injects the credential server-side.
+    const headers = new Headers(claimInit?.headers);
+    expect(headers.get('X-Oz-Bff')).toBe('1');
+    expect(headers.get('Authorization')).toBeNull();
+    expect(claimInit?.credentials).toBe('same-origin');
     expect(container.textContent).toContain('Tablet paired!');
     expect(container.textContent).toContain('Your tablet will connect automatically in a few seconds.');
   });
 
   it('displays error message when pairing code is expired', async () => {
-    sessionStorage.setItem('oz_session', 'mock-token-123');
 
     mockFetch((url) => {
-      if (url.includes('/__oz/session')) return okJson({ token: 'mock-token-123' });
-      if (url.includes('/api/v1/pairing/claim')) {
+      if (url === '/__oz/session') return okJson({ signedIn: true, email: 'pair@test.com' });
+      if (url === '/__oz/api/pairing/claim') {
         return errorJson(400, { error: 'invalid or expired pairing code' });
       }
       return okJson({});
@@ -186,11 +173,10 @@ describe('PairView', () => {
   });
 
   it('displays error message when pairing code was already used', async () => {
-    sessionStorage.setItem('oz_session', 'mock-token-123');
 
     mockFetch((url) => {
-      if (url.includes('/__oz/session')) return okJson({ token: 'mock-token-123' });
-      if (url.includes('/api/v1/pairing/claim')) {
+      if (url === '/__oz/session') return okJson({ signedIn: true, email: 'pair@test.com' });
+      if (url === '/__oz/api/pairing/claim') {
         return errorJson(400, { error: 'pairing code already used' });
       }
       return okJson({});
@@ -208,10 +194,56 @@ describe('PairView', () => {
     expect(container.textContent).toContain('This pairing code has already been used.');
   });
 
-  it('formats input with hyphen when user types', async () => {
-    sessionStorage.setItem('oz_session', 'mock-token-123');
+  it('localizes unknown claim errors instead of leaking raw server text (id)', async () => {
     mockFetch((url) => {
-      if (url.includes('/__oz/session')) return okJson({ token: 'mock-token-123' });
+      if (url === '/__oz/session') return okJson({ signedIn: true, email: 'pair@test.com' });
+      if (url === '/__oz/api/pairing/claim') return errorJson(500, { error: 'database exploded internally' });
+      return okJson({});
+    });
+    window.history.replaceState({}, '', '/id/pair?code=ABCD-1234');
+    const { container, root } = await renderPairView('id');
+    activeRoot = root;
+    await act(async () => { (container.querySelector('button[type="submit"]') as HTMLButtonElement).click(); });
+    expect(container.textContent).not.toContain('database exploded internally');
+    expect(container.textContent).toContain('Tidak dapat menghubungi server');
+  });
+
+  it('treats claim 401 as expired session and returns to sign-in prompt (id)', async () => {
+    const calls: string[] = [];
+    mockFetch((url) => {
+      calls.push(url);
+      if (url === '/__oz/session') return okJson({ signedIn: true, email: 'pair@test.com' });
+      if (url === '/__oz/api/pairing/claim') return errorJson(401, { error: 'unauthorized' });
+      return okJson({});
+    });
+    window.history.replaceState({}, '', '/id/pair?code=ABCD-1234');
+    const { container, root } = await renderPairView('id');
+    activeRoot = root;
+    await act(async () => { (container.querySelector('button[type="submit"]') as HTMLButtonElement).click(); });
+    expect(container.textContent).toContain('Sesi Anda telah berakhir');
+    expect(container.textContent).toContain('Masuk untuk melanjutkan');
+    expect(container.textContent).not.toContain('unauthorized');
+    expect(sessionStorage.getItem('oz_session')).toBeNull();
+    expect(calls).toContain('/__oz/logout');
+  });
+
+  it('localizes claim 429 instead of raw rate-limit text (id)', async () => {
+    mockFetch((url) => {
+      if (url === '/__oz/session') return okJson({ signedIn: true, email: 'pair@test.com' });
+      if (url === '/__oz/api/pairing/claim') return errorJson(429, { error: 'rate limit exceeded, try again later' });
+      return okJson({});
+    });
+    window.history.replaceState({}, '', '/id/pair?code=ABCD-1234');
+    const { container, root } = await renderPairView('id');
+    activeRoot = root;
+    await act(async () => { (container.querySelector('button[type="submit"]') as HTMLButtonElement).click(); });
+    expect(container.textContent).toContain('Terlalu banyak percobaan');
+    expect(container.textContent).not.toContain('rate limit exceeded');
+  });
+
+  it('formats input with hyphen when user types', async () => {
+    mockFetch((url) => {
+      if (url === '/__oz/session') return okJson({ signedIn: true, email: 'pair@test.com' });
       return okJson({});
     });
 

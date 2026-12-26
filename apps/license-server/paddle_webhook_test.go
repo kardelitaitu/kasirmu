@@ -997,7 +997,7 @@ func TestWebhookLifecycle_MeTracksCancelAndResume(t *testing.T) {
 	}
 }
 
-func TestPaddleWebhook_SubscriptionPastDue_StaysActive(t *testing.T) {
+func TestPaddleWebhook_SubscriptionPastDue_GracePeriod(t *testing.T) {
 	resetPaddleDedup()
 	setPaddleEnv(t)
 	app, se := setupDirectApp(t)
@@ -1009,14 +1009,120 @@ func TestPaddleWebhook_SubscriptionPastDue_StaysActive(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
 	}
-	// past_due is acknowledged without touching the subscription (Paddle is
-	// still retrying the payment) — it must remain active.
+	// past_due downgrades entitlement to grace_period (mirroring the
+	// Midtrans failed-charge path): access continues only until
+	// grace_until (paid period end + tier offline grace window, the
+	// dunning window), and the signed payload must say so.
 	subRec, err := app.FindFirstRecordByData("subscriptions", "paddle_sub_id", "sub_due_001")
 	if err != nil {
 		t.Fatalf("subscription not found: %v", err)
 	}
-	if subRec.GetString("status") != "active" {
-		t.Errorf("expected past_due to leave subscription active, got %q", subRec.GetString("status"))
+	if subRec.GetString("status") != "grace_period" {
+		t.Errorf("expected past_due -> grace_period, got %q", subRec.GetString("status"))
+	}
+	wantGrace := calculateGraceUntil("pro", subRec.GetDateTime("expires_at").Time())
+	if got := subRec.GetDateTime("grace_until").Time(); !wantGrace.Equal(got) {
+		t.Errorf("expected grace_until %s, got %s", wantGrace.Format(time.RFC3339), got.Format(time.RFC3339))
+	}
+	if !strings.Contains(subRec.GetString("signed_payload"), `"status":"grace_period"`) {
+		t.Errorf("signed payload should reflect grace_period, got: %s", subRec.GetString("signed_payload"))
+	}
+
+	// A following subscription.updated still reporting past_due must not
+	// reactivate the subscription.
+	rec = sendPaddleEvent(t, se, subEventBody("subscription.updated", "evt_due_upd_001", "sub_due_001", "past_due"))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on updated, got %d: %s", rec.Code, rec.Body.String())
+	}
+	subRec, err = app.FindFirstRecordByData("subscriptions", "paddle_sub_id", "sub_due_001")
+	if err != nil {
+		t.Fatalf("subscription not found after update: %v", err)
+	}
+	if subRec.GetString("status") != "grace_period" {
+		t.Errorf("expected updated/past_due to keep grace_period, got %q", subRec.GetString("status"))
+	}
+}
+
+// Refund/revocation events must downgrade entitlement, not only record a
+// revenue adjustment (PADDLE-LICENCE-DOWNGRADE-01). Table-driven over the
+// three event shapes; each is delivered twice (fresh event_id) to pin
+// idempotence — the second delivery must not extend grace_until.
+func TestPaddleWebhook_RefundEvents_DowngradeToGrace(t *testing.T) {
+	cases := []struct {
+		name string
+		body func(eventID, subID string) string
+	}{
+		{"transaction.revoked", func(eventID, subID string) string {
+			return fmt.Sprintf(`{"event_id":%q,"event_type":"transaction.revoked","data":{"id":"txn_rv_001","status":"revoked","currency_code":"USD","subscription_id":%q,"custom_data":{"email":"lc@example.com"},"items":[{"price":{"id":"pri_test_pro"},"totals":{"total":999}}],"totals":{"total":999,"grand_total":999}}}`, eventID, subID)
+		}},
+		{"transaction.refunded", func(eventID, subID string) string {
+			return fmt.Sprintf(`{"event_id":%q,"event_type":"transaction.refunded","data":{"id":"txn_rf_001","status":"refunded","currency_code":"USD","subscription_id":%q,"custom_data":{"email":"lc@example.com"},"items":[{"price":{"id":"pri_test_pro"},"totals":{"total":999}}],"totals":{"total":999,"grand_total":999}}}`, eventID, subID)
+		}},
+		{"subscription.payment_refunded", func(eventID, subID string) string {
+			return subEventBody("subscription.payment_refunded", eventID, subID, "active")
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			resetPaddleDedup()
+			setPaddleEnv(t)
+			app, se := setupDirectApp(t)
+			defer app.Cleanup()
+
+			subID := "sub_rf_" + strings.ReplaceAll(tc.name, ".", "_")
+			provisionForEvents(t, app, se, subID)
+
+			rec := sendPaddleEvent(t, se, tc.body("evt_rf_001_"+subID, subID))
+			if rec.Code != http.StatusOK {
+				t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+			}
+			subRec, err := app.FindFirstRecordByData("subscriptions", "paddle_sub_id", subID)
+			if err != nil {
+				t.Fatalf("subscription not found: %v", err)
+			}
+			if subRec.GetString("status") != "grace_period" {
+				t.Fatalf("expected %s -> grace_period, got %q", tc.name, subRec.GetString("status"))
+			}
+			if !strings.Contains(subRec.GetString("signed_payload"), `"status":"grace_period"`) {
+				t.Errorf("signed payload should reflect grace_period, got: %s", subRec.GetString("signed_payload"))
+			}
+			// Grace runs to the paid period end, mirroring Midtrans refund.
+			if got, want := subRec.GetDateTime("grace_until").Time(), subRec.GetDateTime("expires_at").Time(); !want.Equal(got) {
+				t.Errorf("expected grace_until == expires_at %s, got %s", want.Format(time.RFC3339), got.Format(time.RFC3339))
+			}
+			firstGrace := subRec.GetDateTime("grace_until").Time()
+
+			// Redelivery under a fresh event_id converges, never extends.
+			rec = sendPaddleEvent(t, se, tc.body("evt_rf_002_"+subID, subID))
+			if rec.Code != http.StatusOK {
+				t.Fatalf("expected 200 on redelivery, got %d: %s", rec.Code, rec.Body.String())
+			}
+			subRec, err = app.FindFirstRecordByData("subscriptions", "paddle_sub_id", subID)
+			if err != nil {
+				t.Fatalf("subscription not found after redelivery: %v", err)
+			}
+			if subRec.GetString("status") != "grace_period" {
+				t.Errorf("expected redelivery to keep grace_period, got %q", subRec.GetString("status"))
+			}
+			if got := subRec.GetDateTime("grace_until").Time(); !firstGrace.Equal(got) {
+				t.Errorf("redelivery extended grace_until: %s -> %s", firstGrace.Format(time.RFC3339), got.Format(time.RFC3339))
+			}
+		})
+	}
+}
+
+// A refund for a subscription we have no local record of acknowledges
+// (no 500 retry loop), mirroring canceled/updated unknown handling.
+func TestPaddleWebhook_RefundUnknownSubscription_Acknowledged(t *testing.T) {
+	resetPaddleDedup()
+	setPaddleEnv(t)
+	app, se := setupDirectApp(t)
+	defer app.Cleanup()
+
+	body := `{"event_id":"evt_rf_unknown_001","event_type":"transaction.refunded","data":{"id":"txn_rf_unknown","status":"refunded","currency_code":"USD","subscription_id":"sub_unknown_rf","items":[{"price":{"id":"pri_test_pro"},"totals":{"total":999}}],"totals":{"total":999,"grand_total":999}}}`
+	rec := sendPaddleEvent(t, se, body)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 ack, got %d: %s", rec.Code, rec.Body.String())
 	}
 }
 

@@ -1,18 +1,12 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-// Mock runtime-config so paddle.ts resolves a license API URL. Mutable so a
-// test can model the late-config case: no URL while the module is imported,
-// a URL later (when /__oz/runtime-config.js lands).
-const runtimeConfig = { licenseApiUrl: 'https://license.test' as string | undefined };
-vi.mock('../../lib/runtime-config', () => ({
-  licenseApiUrl: () => runtimeConfig.licenseApiUrl,
-}));
-
 /**
  * Unit coverage for paddle.ts pure helpers. The checkout overlay (loadPaddle,
  * openPaddleCheckout) requires a full Paddle SDK mock and is covered by the
- * CheckoutButton integration tests. These pin the session / placeholder logic.
+ * CheckoutButton integration tests. These pin the placeholder logic and the
+ * identity surface paddle re-exports from lib/session (BFF: signed-in/email
+ * only, the credential never reaches the browser).
  */
 
 // Dynamic import after mocks are hoisted so the module-level API resolves correctly.
@@ -20,13 +14,30 @@ let paddle: typeof import('../paddle');
 
 beforeEach(async () => {
   vi.resetModules();
-  runtimeConfig.licenseApiUrl = 'https://license.test';
   paddle = await import('../paddle');
   sessionStorage.clear();
-  // Default no-Worker state: hasSession/getSessionEmail fall back to
-  // sessionStorage. Individual tests override this with their own fetch stub.
-  vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('no worker')));
+  // Default: Worker identity says signed out. Individual tests override.
+  vi.stubGlobal('fetch', vi.fn().mockImplementation(async (url: string) =>
+    url === '/__oz/session'
+      ? { ok: true, status: 200, json: async () => ({ signedIn: false, email: null }) }
+      : { ok: false, status: 401, json: async () => ({}) }));
 });
+
+function stubIdentity(signedIn: boolean, email: string | null, meEmail?: string) {
+  const calls: string[] = [];
+  vi.stubGlobal('fetch', vi.fn().mockImplementation(async (url: string) => {
+    calls.push(url);
+    if (url === '/__oz/session') {
+      return { ok: true, status: 200, json: async () => ({ signedIn, email }) };
+    }
+    if (url === '/__oz/api/web/me' && meEmail) {
+      return { ok: true, status: 200, json: async () => ({ tenant: { email: meEmail } }) };
+    }
+    if (url === '/__oz/logout') return { ok: true, status: 200, json: async () => ({}) };
+    return { ok: false, status: 401, json: async () => ({}) };
+  }));
+  return calls;
+}
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -57,144 +68,76 @@ describe('isPlaceholderPriceId', () => {
   });
 });
 
-describe('hasSession', () => {
-  it('returns false when sessionStorage is empty', async () => {
+describe('hasSession (identity re-export)', () => {
+  it('returns false when the Worker identity is signed out', async () => {
     expect(await paddle.hasSession()).toBe(false);
   });
 
-  it('returns true when a session token is present', async () => {
-    sessionStorage.setItem('oz_session', 'tok_abc123');
-    expect(await paddle.hasSession()).toBe(true);
-  });
-
-  it('returns false after the session is cleared', async () => {
-    sessionStorage.setItem('oz_session', 'tok_abc123');
-    paddle.clearSession();
-    expect(await paddle.hasSession()).toBe(false);
-  });
-
-  it('is cookie-first: true from the cookie with empty sessionStorage', async () => {
-    // The re-export delegates to session.ts, so a cookie-only session (new
-    // tab, sessionStorage cleared) must read as signed in.
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
-      ok: true,
-      status: 200,
-      json: async () => ({ token: 'cookie.token' }),
-    }));
+  it('returns true when the Worker identity is signed in, storage empty', async () => {
+    stubIdentity(true, 'user@test.com');
     expect(sessionStorage.getItem('oz_session')).toBeNull();
     expect(await paddle.hasSession()).toBe(true);
+  });
+
+  it('ignores a legacy stored credential — storage is never read for session state', async () => {
+    sessionStorage.setItem('oz_session', 'legacy-token');
+    expect(await paddle.hasSession()).toBe(false);
+    // And the legacy key is scrubbed, not honoured.
+    expect(sessionStorage.getItem('oz_session')).toBeNull();
+  });
+
+  it('returns false when the identity probe is unreachable', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('no worker')));
+    expect(await paddle.hasSession()).toBe(false);
   });
 });
 
-describe('clearSession', () => {
-  it('removes both oz_session and oz_email from sessionStorage', () => {
-    sessionStorage.setItem('oz_session', 'tok_abc');
+describe('clearSession (identity re-export)', () => {
+  it('scrubs legacy storage keys and posts the Worker logout', async () => {
+    sessionStorage.setItem('oz_session', 'legacy-token');
     sessionStorage.setItem('oz_email', 'user@test.com');
-    paddle.clearSession();
+    const calls = stubIdentity(true, 'user@test.com');
+    await paddle.clearSession();
     expect(sessionStorage.getItem('oz_session')).toBeNull();
+    expect(sessionStorage.getItem('oz_email')).toBeNull();
+    expect(calls).toContain('/__oz/logout');
+  });
+
+  it('does not throw when storage is empty or logout is unreachable', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('no worker')));
+    await expect(paddle.clearSession()).resolves.toBeUndefined();
+  });
+});
+
+describe('getSessionEmail (identity re-export)', () => {
+  it('returns the identity email without a /me call or storage cache', async () => {
+    const calls = stubIdentity(true, 'identity@test.com');
+    expect(await paddle.getSessionEmail()).toBe('identity@test.com');
+    expect(calls).not.toContain('/__oz/api/web/me');
     expect(sessionStorage.getItem('oz_email')).toBeNull();
   });
 
-  it('does not throw when sessionStorage is empty', () => {
-    expect(() => paddle.clearSession()).not.toThrow();
-  });
-});
-
-describe('getSessionEmail', () => {
-  it('returns the cached email from sessionStorage', async () => {
-    sessionStorage.setItem('oz_email', 'cached@test.com');
-    const email = await paddle.getSessionEmail();
-    expect(email).toBe('cached@test.com');
+  it('falls back to the BFF /me route when identity carries no email', async () => {
+    const calls = stubIdentity(true, null, 'me@test.com');
+    expect(await paddle.getSessionEmail()).toBe('me@test.com');
+    expect(calls).toContain('/__oz/api/web/me');
+    // No email cache in storage: one account can never prefill another's.
+    expect(sessionStorage.getItem('oz_email')).toBeNull();
   });
 
-  it('fetches from /me when no cached email exists', async () => {
-    sessionStorage.setItem('oz_session', 'tok_test');
-    vi.stubGlobal(
-      'fetch',
-      vi.fn().mockResolvedValue({
-        ok: true,
-        json: async () => ({ tenant: { email: 'fetched@test.com' } }),
-      }),
-    );
-    const email = await paddle.getSessionEmail();
-    expect(email).toBe('fetched@test.com');
-    expect(sessionStorage.getItem('oz_email')).toBe('fetched@test.com');
+  it('returns null when signed out, without calling /me', async () => {
+    const calls = stubIdentity(false, null, 'me@test.com');
+    expect(await paddle.getSessionEmail()).toBeNull();
+    expect(calls).not.toContain('/__oz/api/web/me');
   });
 
-  it('returns null when there is no session token', async () => {
-    // getSessionToken calls /__oz/session first; stub it so the test
-    // doesn't hit the real network. A 401 or rejection means no cookie.
-    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('no worker')));
-    const email = await paddle.getSessionEmail();
-    expect(email).toBeNull();
-  });
-
-  it('resolves the email from a cookie token when sessionStorage is empty (R1 cookie path)', async () => {
-    // P1: the httpOnly-cookie session (sessionStorage cleared) must still
-    // resolve the email — getSessionToken reads /__oz/session, then /me.
-    sessionStorage.clear();
-    vi.stubGlobal(
-      'fetch',
-      vi.fn().mockImplementation(async (url: string) => {
-        if (url === '/__oz/session') {
-          return { ok: true, json: async () => ({ token: 'cookie.token' }) };
-        }
-        return { ok: true, json: async () => ({ tenant: { email: 'cookie@test.com' } }) };
-      }),
-    );
-    const email = await paddle.getSessionEmail();
-    expect(email).toBe('cookie@test.com');
-    expect(sessionStorage.getItem('oz_email')).toBe('cookie@test.com');
-  });
-
-  it('returns null when the /me endpoint fails', async () => {
-    sessionStorage.setItem('oz_session', 'tok_test');
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: false, status: 401 }));
-    const email = await paddle.getSessionEmail();
-    expect(email).toBeNull();
-  });
-
-  it('returns null when fetch throws (network error)', async () => {
-    sessionStorage.setItem('oz_session', 'tok_test');
+  it('returns null when /me fails or fetch throws', async () => {
+    stubIdentity(true, null);
+    expect(await paddle.getSessionEmail()).toBeNull();
+    vi.resetModules();
+    const fresh = await import('../paddle');
     vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('network')));
-    const email = await paddle.getSessionEmail();
-    expect(email).toBeNull();
-  });
-
-  it('resolves the license API at call time, so a late runtime config still reaches /me', async () => {
-    // Same late-config class as midtrans.ts: /__oz/runtime-config.js can land
-    // after this module is evaluated, and a module-scope capture would freeze
-    // the pre-config undefined — silently returning null (no email prefilled)
-    // instead of fetching from the runtime host.
-    runtimeConfig.licenseApiUrl = undefined;
-    const late = await import('../paddle');
-    runtimeConfig.licenseApiUrl = 'https://license.late';
-    sessionStorage.setItem('oz_session', 'tok_late');
-    vi.stubGlobal(
-      'fetch',
-      vi.fn().mockResolvedValue({
-        ok: true,
-        json: async () => ({ tenant: { email: 'late@test.com' } }),
-      }),
-    );
-
-    const email = await late.getSessionEmail();
-
-    expect(email).toBe('late@test.com');
-    expect(fetch).toHaveBeenCalledWith('https://license.late/api/v1/web/me', expect.anything());
-  });
-
-  it('caches the email from /me into sessionStorage', async () => {
-    sessionStorage.setItem('oz_session', 'tok_test');
-    vi.stubGlobal(
-      'fetch',
-      vi.fn().mockResolvedValue({
-        ok: true,
-        json: async () => ({ tenant: { email: 'new@test.com' } }),
-      }),
-    );
-    await paddle.getSessionEmail();
-    expect(sessionStorage.getItem('oz_email')).toBe('new@test.com');
+    expect(await fresh.getSessionEmail()).toBeNull();
   });
 });
 

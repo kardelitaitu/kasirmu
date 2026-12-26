@@ -67,7 +67,7 @@ it is not a text search.**
 | Defects found | 0 |
 | Source changed | none |
 
-## What would be needed to find more
+## What would be needed to find more (continued)
 
 A grep cannot do it, for the reason above. The mechanical version is a lint rule — flag
 `setX(v.map|filter(` where `v` is bound to `useState` in the same component and an `await` appears
@@ -76,4 +76,6 @@ between — which is a real candidate for a future round rather than another swe
 Recorded rather than left implicit: **the shape is not widespread, and the search that would find
 it is not a text search.**
 
-> last audited 14-10-26 by docs-auditor
+> last audited 25-12-26 by docs-auditor
+
+> **Re-audit 2026-12-25:** Conclusion stands. Duplicate heading below renamed in this re-audit. Dated body and pins left as written.

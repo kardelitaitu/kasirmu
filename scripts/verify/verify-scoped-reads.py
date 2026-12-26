@@ -2250,7 +2250,6 @@ def _wrapper_self_test():
         try:
             rc, out = drive(root, probe)
         finally:
-            import shutil
             shutil.rmtree(root, ignore_errors=True)
         lines = [ln for ln in out.splitlines() if ln.strip()]
         said = all(w in out for w in want)
@@ -2272,7 +2271,6 @@ def _wrapper_self_test():
     try:
         rc, out = drive(root, probe)
     finally:
-        import shutil
         shutil.rmtree(root, ignore_errors=True)
     if rc == 0 and "clean for" in out and "error:" not in out:
         print("    ok   case 19 the same tree PLUS a populated api surface grades and returns "
@@ -2293,7 +2291,6 @@ def _wrapper_self_test():
     try:
         rc, out = drive(root, probe)
     finally:
-        import shutil
         shutil.rmtree(root, ignore_errors=True)
     if rc == 1 and "FAIL: 1 call site(s) of commands the graded shell does not register" \
             in out and "error:" not in out:
@@ -2335,7 +2332,6 @@ def _pattern_self_test():
         try:
             return find_wrappers(root)
         finally:
-            import shutil
             shutil.rmtree(root, ignore_errors=True)
 
     for label, body, cmd, want in (
@@ -2405,7 +2401,6 @@ def _pattern_self_test():
     finally:
         sys.stdout, sys.stderr = saved, saved_err
         audit.__defaults__ = saved_defaults
-        import shutil
         shutil.rmtree(root, ignore_errors=True)
     out = buf.getvalue() + ebuf.getvalue()
     if (rc == 0 and "FAIL:" not in out
@@ -2515,7 +2510,6 @@ def _coverage_self_test():
         try:
             rc, out = drive(root, al, argv)
         finally:
-            import shutil
             shutil.rmtree(root, ignore_errors=True)
         line = covered_line(out)
         after_surfaces = out.splitlines()[1:2] == [want] if out.splitlines() else False
@@ -2534,7 +2528,6 @@ def _coverage_self_test():
     try:
         rc, out = drive(root, al)
     finally:
-        import shutil
         shutil.rmtree(root, ignore_errors=True)
     line = covered_line(out)
     if (rc == 1 and line == "verify-scoped-reads: allowlisted names resolving to a wrapper: "
@@ -2634,7 +2627,6 @@ def _coverage_self_test():
                 rows = real_audit(["desktop"], repo=root, allowlist=al)[4]
             return rc, out, rows, clearance(out)
         finally:
-            import shutil
             shutil.rmtree(root, ignore_errors=True)
 
     def agrees(rows, parsed):
@@ -2747,7 +2739,6 @@ def _coverage_self_test():
         both_rc, both_out = drive(root, al, ("--shell", "desktop,tablet"))
         truth = len(real_audit(["tablet"], repo=root, allowlist=al)[0])
     finally:
-        import shutil
         shutil.rmtree(root, ignore_errors=True)
 
     # A probe allowlist whose UNGRADED section does not exist at all: audit refuses it, and the
@@ -2756,7 +2747,6 @@ def _coverage_self_test():
     try:
         missing_rc, missing_out = drive(root2, al2)
     finally:
-        import shutil
         shutil.rmtree(root2, ignore_errors=True)
 
     lines = ungraded_lines(bare_out)
@@ -2882,7 +2872,6 @@ def _corpus_self_test():
         try:
             rc, out = drive(root)
         finally:
-            import shutil
             shutil.rmtree(root, ignore_errors=True)
         lines = [ln for ln in out.splitlines() if ln.strip()]
         ok = (rc == 2 and len(lines) == 1 and lines[0].startswith("error: ")
@@ -2904,7 +2893,6 @@ def _corpus_self_test():
     try:
         rc, out = drive(root)
     finally:
-        import shutil
         shutil.rmtree(root, ignore_errors=True)
     # The count is PARSED, never asserted as a literal, and it stayed parsed after the api
     # exclusion began firing on both platforms: what this fixture grades is its features file
@@ -3315,10 +3303,8 @@ def anchor_self_test():
     # repo makes _git_toplevel return a fact regardless of whether the ambient tree is a
     # checkout, so the branch is pinned in a history-less staging copy too -- and gutting
     # _git_toplevel unruns this case instead of passing it vacuously.
-    import shutil as _shutil
-    import tempfile as _tempfile
-    if _shutil.which("git"):
-        with _tempfile.TemporaryDirectory(prefix="oz-scoped-40d-") as tdr:
+    if shutil.which("git"):
+        with tempfile.TemporaryDirectory(prefix="oz-scoped-40d-") as tdr:
             subprocess.run(["git", "init", "-q"], cwd=tdr, capture_output=True)
             top = _git_toplevel(tdr)
             report("case 40d a throwaway repo makes git's branch answer",

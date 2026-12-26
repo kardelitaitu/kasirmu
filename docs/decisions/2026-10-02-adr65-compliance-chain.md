@@ -11,6 +11,20 @@ status: Proposed (2026-10-02) — the anchor point is decided; no chain, no cert
 
 **Status:** Proposed (2026-10-02). **D1–D2 decide where integrity attaches and when it may ship.
 Nothing in §3 is built by this record.**
+
+**Amendment 2026-12-26 — the audit chain is now keyed (`8897ce15b`).**
+The `audit_log` hash chain this record describes as unkeyed now carries
+HMAC `h1` hashes under the install key when one is installed; without a
+key it falls back to legacy SHA-256 in a documented degraded mode. A
+signed `count|head` checkpoint in settings is refreshed inside the
+insert/sweep transactions, so tail truncation and whole-chain recompute
+fail verification, and post-genesis empty-hash rows are detected.
+Security/failure audit events are never rate-limit dropped: overflow
+writes an `audit.gap` marker row plus a dropped counter instead of
+silently losing the event. Desktop verifies the chain at startup and
+the tablet startup twin landed the same day (`d6762f57e`). This is the integrity substrate §3
+attaches to, not the fiscal compliance chain itself, which remains
+unbuilt by this record.
 **Date:** 2026-10-02
 **Recorded against:** branch `0.0.41`
 **Related:** ADR-64 §2.1 (the anchor this record inherits), ADR-59 §2.3–§2.4 (fiscal data is built;

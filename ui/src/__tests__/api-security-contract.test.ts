@@ -31,7 +31,7 @@ describe('security.ts IPC contract', () => {
   beforeEach(() => mockInvoke.mockReset());
 
   it('getKeyRotationInfo → get_key_rotation_info (no args)', async () => {
-    const status = { hasKey: true, createdAt: '2026-01-01T00:00:00Z', ageDays: 246 };
+    const status = { has_key: true, created_at: '2026-01-01T00:00:00Z', age_days: 246 };
     mockInvoke.mockResolvedValue(status);
     const result = await getKeyRotationInfo();
     expect(mockInvoke).toHaveBeenCalledWith('get_key_rotation_info', undefined);
@@ -39,11 +39,11 @@ describe('security.ts IPC contract', () => {
   });
 
   it('getKeyRotationInfo passes through the "no key yet" shape', async () => {
-    mockInvoke.mockResolvedValue({ hasKey: false, createdAt: null, ageDays: null });
+    mockInvoke.mockResolvedValue({ has_key: false, created_at: null, age_days: null });
     const result = await getKeyRotationInfo();
-    expect(result.hasKey).toBe(false);
-    expect(result.createdAt).toBeNull();
-    expect(result.ageDays).toBeNull();
+    expect(result.has_key).toBe(false);
+    expect(result.created_at).toBeNull();
+    expect(result.age_days).toBeNull();
   });
 
   // Three rotateEncryptionKey cases closed this file before: they pinned a

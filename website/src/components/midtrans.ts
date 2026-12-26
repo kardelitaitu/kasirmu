@@ -1,8 +1,8 @@
 /**
  * Midtrans Snap.js integration for the Indonesian checkout path (ADR #39
  * D1). The id-locale pricing button and account dashboard request a snap
- * token from the license server (POST /api/v1/midtrans/snap — session
- * authed, register-first like Paddle), then load Snap.js lazily and call
+ * token via the BFF (POST /__oz/api/midtrans/snap — cookie-authed by the
+ * Worker, register-first like Paddle), then load Snap.js lazily and call
  * snap.pay(token). The license server embeds the buyer email in
  * custom_field2, which the webhook reads to attach the subscription to the
  * tenant (apps/license-server/midtrans_webhook.go).
@@ -17,10 +17,8 @@
  * without one.
  */
 
-import { licenseApiUrl } from '../lib/runtime-config';
-import { authFetch } from '../lib/auth-flow';
 import { createSingleFlight } from '../lib/checkout';
-import { getSessionToken } from '../lib/session';
+import { bffFetch } from '../lib/session';
 
 declare global {
   interface Window {
@@ -84,8 +82,8 @@ export function loadSnap(): Promise<void> {
 
 /**
  * Open the Snap overlay for a tier + billing period (+ optional vertical
- * bundle, C3.2). Requests the snap token from the license server with the
- * register-first session token, then hands it to snap.pay. The bundle rides
+ * bundle, C3.2). Requests the snap token through the BFF (the Worker
+ * attaches the register-first session), then hands it to snap.pay. The bundle rides
  * in the request and is echoed back as custom_field4 so the webhook mints
  * the bundle-widened quota block. When the overlay closes, `onClosed` is
  * called with whether the payment succeeded. Signature mirrors
@@ -113,27 +111,13 @@ async function openSnap(
   onClosed?: OnSnapClosed,
   bundle?: string,
 ): Promise<void> {
-  // Cookie-first via the single session owner (session.ts): a signed-in user
-  // whose sessionStorage is empty (new tab, cookie-only login) must still be
-  // able to open the Midtrans overlay. Reading sessionStorage directly here
-  // made the id-locale checkout fail outright for those users.
-  const token = await getSessionToken();
-  // Resolved per call, NOT at module scope. `licenseApiUrl()` reads
-  // window.__OZ_CONFIG__, which /__oz/runtime-config.js can assign *after* this
-  // module has been evaluated (the script is deferred); a module-scope capture
-  // then freezes the pre-config answer (undefined) and the click throws
-  // 'midtrans not configured' without issuing a request. MEASURED 2026-09-23 on
-  // a build of this tree with the config script delayed 1s: the account
-  // dashboard rendered correctly and this button sent nothing, while the same
-  // build with the config present POSTed to the runtime host.
-  const api = licenseApiUrl();
-  if (!token || !api) throw new Error('midtrans not configured');
-  const res = await authFetch(`${api}/api/v1/midtrans/snap`, {
+  // Relative BFF path, no config gate and no credential in the browser:
+  // the Worker reads the httpOnly cookie and injects auth server-side.
+  // Callers gate on identity (CheckoutButton) / ready state (AccountView);
+  // a dead session surfaces here as the snap request's 401.
+  const res = await bffFetch('/__oz/api/midtrans/snap', {
     method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${token}`,
-    },
+    headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ tier_key: tierKey, period, bundle }),
   });
   if (!res.ok) throw new Error('snap token request failed');

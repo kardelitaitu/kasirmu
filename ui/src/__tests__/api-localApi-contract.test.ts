@@ -126,12 +126,11 @@ describe('localApi.ts IPC contract', () => {
     expect(result).toEqual(TOKEN_DTO);
   });
 
-  it('mintLocalApiTokenScoped without expiryHours omits the key entirely', async () => {
+  it('mintLocalApiTokenScoped without expiryHours sends null (generated door)', async () => {
     mockInvoke.mockResolvedValue(TOKEN_DTO);
     await mintLocalApiTokenScoped('tok_api', 'backup script');
     const call = mockInvoke.mock.calls[0];
-    expect(call?.[1]).toEqual({ sessionToken: 'tok_api', label: 'backup script' });
-    expect(Object.keys((call?.[1] ?? {}) as Record<string, unknown>)).not.toContain('expiryHours');
+    expect(call?.[1]).toEqual({ sessionToken: 'tok_api', label: 'backup script', expiryHours: null });
   });
 
   it('mintLocalApiTokenScoped keeps expiryHours 0 (an explicit value, not "absent")', async () => {

@@ -368,7 +368,7 @@ fn history_state() -> (AppState, tempfile::TempDir) {
             ('s-hist-1', 12000, 'USD', 1, 'completed', 'user-full', '2026-07-10T09:00:00Z');"#
     )
     .unwrap();
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     (state, temp_dir)
 }
 
@@ -667,7 +667,7 @@ async fn known_hazard_daily_totals_count_voided_sales_as_revenue() {
             "the surviving row must be the completed one, not the void"
         );
     }
-    drop(conn);
+    drop(conn); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     mint(&mut state, GRANTED_TOKEN, "user-full", "role-full");
     let app = mock_app(state);
     let report = export_eod_report_scoped(GRANTED_TOKEN.into(), app.state())
@@ -731,7 +731,7 @@ async fn known_hazard_daily_totals_count_voided_sales_as_revenue() {
 /// `chrono::Utc::now()`, and a now-created row satisfies the offset predicate
 /// and the bare predicate at once because both sides of each shift together:
 /// structurally blind, in whichever door runs it. The second blindness is
-/// `tz_modifier` (crates/kasirmu-core/src/db/reports/datetime.rs:138 to :156), which
+/// `tz_modifier` (crates/kasirmu-core/src/db/reports/datetime.rs:87 to :105), which
 /// reads the offset from the `locations` table of whichever database it is
 /// handed and falls back to `+00:00` for anything unparseable — a name neither
 /// an `±HH:MM` offset nor a zone `crate::timezone` knows, which excludes the
@@ -855,8 +855,10 @@ async fn known_hazard_eod_header_and_payment_breakdown_use_different_day_boundar
         );
     }
 
-    let app = mock_app(state);
-    let report = export_eod_report(app.state()).await.expect("eod report");
+    let report = {
+        let db = state.db.lock().await;
+        kasirmu_bridge::history::build_eod_report(&db).expect("eod report")
+    };
 
     // 1. The store-local header counts the boundary row.
     assert_eq!(report.total_sales, 2, "the header must see both rows");
@@ -885,4 +887,24 @@ async fn known_hazard_eod_header_and_payment_breakdown_use_different_day_boundar
         breakdown_total > control_minor,
         "vacuity guard: the boundary row must actually be inside the breakdown total,          not just agree by both halves being empty of it"
     );
+}
+
+/// Security pin: the unscoped history doors must not be registered.
+/// Scoped twins require SALES_VIEW / REPORTS_EXPORT; an unscoped twin
+/// beside them is a session-free read of the whole sales history.
+#[test]
+fn unscoped_history_doors_are_not_registered() {
+    let builder = include_str!("../app_builder.rs");
+    for door in [
+        "commands::history::list_sales,",
+        "commands::history::get_sale,",
+        "commands::history::export_daily_summary,",
+        "commands::history::export_sales_by_hour,",
+        "commands::history::export_eod_report,",
+    ] {
+        assert!(
+            !builder.contains(door),
+            "{door} is registered without a session; use the scoped twin"
+        );
+    }
 }

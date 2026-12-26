@@ -26,7 +26,7 @@ use crate::ctx::{BridgeCtx, map_gate_error};
 use crate::error::BridgeError;
 
 /// DTO for a tax rate sent to the front-end.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 pub struct TaxRateDto {
     /// Unique identifier.
     pub id: String,
@@ -54,7 +54,7 @@ pub struct TaxRateDto {
 }
 
 /// The authoring scope of a tax-rate row, in wire form.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct TaxRateScopeDto {
     /// `global` | `legal_entity` | `location`.
@@ -66,7 +66,7 @@ pub struct TaxRateScopeDto {
 }
 
 /// The validity window of a tax-rate row, in wire form.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct TaxRateWindowDto {
     /// Inclusive first business date, `YYYY-MM-DD`. `None` = no lower bound.
@@ -75,7 +75,7 @@ pub struct TaxRateWindowDto {
     pub effective_to: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 /// Createtaxrateargs.
 pub struct CreateTaxRateArgs {
@@ -101,7 +101,7 @@ pub struct CreateTaxRateArgs {
     pub effective_to: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 /// Updatetaxrateargs.
 pub struct UpdateTaxRateArgs {
@@ -127,7 +127,7 @@ pub struct UpdateTaxRateArgs {
     pub effective_to: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, specta::Type)]
 /// Setcategorytaxratesargs.
 pub struct SetCategoryTaxRatesArgs {
     /// ID of the associated category.
@@ -136,7 +136,7 @@ pub struct SetCategoryTaxRatesArgs {
     pub tax_rate_ids: Vec<String>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 /// Categorytaxraterow.
 pub struct CategoryTaxRateRow {
     /// ID of the associated category.
@@ -164,7 +164,7 @@ pub struct CategoryTaxRateRow {
 ///
 /// Pinned by `tax_rate_dependency_counts_wire_is_the_key_the_delete_guard_reads`
 /// against the renderer's declaration, not against this file.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 pub struct TaxRateDependencyCountsDto {
     /// Number of product assignments referencing this rate.
     pub products: i64,
@@ -489,7 +489,7 @@ pub async fn list_rates_scoped(
         .lock()
         .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
     let rows = run_list_tax_rates(&db);
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     rows
 }
 
@@ -587,7 +587,7 @@ pub async fn delete_rate_scoped(
     let store = Store::new(&db);
 
     store.delete_tax_rate(id)?;
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     Ok(())
 }
 
@@ -622,7 +622,7 @@ pub async fn dependency_counts_scoped(
         .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
     let store = Store::new(&db);
     let counts = store.tax_rate_dependency_counts(id)?;
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     Ok(TaxRateDependencyCountsDto {
         products: counts.products,
         categories: counts.categories,
@@ -654,7 +654,7 @@ pub async fn list_category_rates_scoped(
         .lock()
         .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
     let rows = run_list_category_tax_rates(&db);
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     rows
 }
 
@@ -684,7 +684,7 @@ pub async fn set_category_rates_scoped(
     let store = Store::new(&db);
 
     store.set_category_tax_rates(&args.category_id, &args.tax_rate_ids)?;
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     Ok(())
 }
 
@@ -723,7 +723,7 @@ pub async fn rounding_modes_scoped(
         .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
     let refs: Vec<&str> = rate_ids.iter().map(String::as_str).collect();
     let out = run_list_tax_rate_rounding_modes(&db, &refs);
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     out
 }
 

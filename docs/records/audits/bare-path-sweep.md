@@ -62,4 +62,6 @@ about.
 | `tsc` | 0 |
 | diff | 3 files, 3 insertions, 3 deletions — all comment lines |
 
-> last audited 14-10-26 by docs-auditor
+> last audited 25-12-26 by docs-auditor
+
+> **Re-audit 2026-12-25:** Renames since: bundle-parity verifier now `scripts/verify/verify-bundle-parity.py`; featureCommentPaths test exists. Dated body and pins left as written.

@@ -1,0 +1,789 @@
+//! Coverage pins for the pre-network halves of `cloud_destination`:
+//! NDJSON shaping, identifier boundaries, seal/unseal refusal paths and
+//! corrupt stored configs. The warehouse HTTP shells themselves need a
+//! live endpoint and stay uncovered; everything that can refuse or
+//! transform before a socket opens is pinned here.
+
+use super::*;
+use crate::test_support::FakeSettings;
+use crate::{
+    AnalyticsBundle, CategoryBreakdownRow, CategoryForecastRow, CategoryPopularityRow,
+    CategoryTopProduct, DailyRevenueRow, ExportMetadata, HourlyHeatmapRow, LowStockAlert,
+    MonthlyRevenueRow, SettingsStore, StockAlertEvent, TopProductRow, WeeklyRevenueRow,
+};
+
+fn full_bundle() -> AnalyticsBundle {
+    AnalyticsBundle {
+        metadata: ExportMetadata {
+            exported_at: "2026-12-26T00:00:00.000Z".to_string(),
+            tenant_id: "tenant-1".to_string(),
+            store_name: "Toko Uji".to_string(),
+            version: "0.0.43".to_string(),
+        },
+        daily_revenue: vec![DailyRevenueRow {
+            date: "2026-12-25".into(),
+            total_minor: 150_000,
+            currency: "IDR".into(),
+            sale_count: 3,
+            cogs_minor: 90_000,
+            gross_profit_minor: 60_000,
+            gross_margin_percent: 40.0,
+            refund_minor: 0,
+            net_revenue_minor: 150_000,
+        }],
+        weekly_revenue: vec![WeeklyRevenueRow {
+            week_start: "2026-12-21".into(),
+            total_minor: 900_000,
+            currency: "IDR".into(),
+            sale_count: 20,
+            cogs_minor: 500_000,
+            gross_profit_minor: 400_000,
+            gross_margin_percent: 44.4,
+            refund_minor: 10_000,
+            net_revenue_minor: 890_000,
+        }],
+        monthly_revenue: vec![MonthlyRevenueRow {
+            month: "2026-12".into(),
+            total_minor: 3_000_000,
+            currency: "IDR".into(),
+            sale_count: 80,
+            cogs_minor: 1_800_000,
+            gross_profit_minor: 1_200_000,
+            gross_margin_percent: 40.0,
+            refund_minor: 0,
+            net_revenue_minor: 3_000_000,
+        }],
+        top_products: vec![TopProductRow {
+            currency: "IDR".into(),
+            product_id: "p1".into(),
+            sku: "SKU-1".into(),
+            name: "Kopi".into(),
+            total_qty: 12,
+            total_minor: 240_000,
+            cogs_minor: 120_000,
+            gross_profit_minor: 120_000,
+            gross_margin_percent: 50.0,
+        }],
+        hourly_heatmap: vec![HourlyHeatmapRow {
+            currency: "IDR".into(),
+            day_of_week: 5,
+            hour: 9,
+            total_minor: 75_000,
+            sale_count: 2,
+        }],
+        category_breakdown: vec![CategoryBreakdownRow {
+            currency: "IDR".into(),
+            category_id: Some("cat-1".into()),
+            category_name: "Minuman".into(),
+            total_minor: 240_000,
+            sale_count: 12,
+            percentage: 16.0,
+        }],
+        low_stock_alerts: vec![LowStockAlert {
+            product_id: "p2".into(),
+            sku: "SKU-2".into(),
+            name: "Gula".into(),
+            current_qty: 2,
+            threshold: 5,
+            currency: "IDR".into(),
+            price_minor: 15_000,
+            cost_minor: 10_000,
+        }],
+        active_stock_alerts: vec![StockAlertEvent {
+            id: "evt-1".into(),
+            threshold_id: "th-1".into(),
+            product_id: "p2".into(),
+            location_id: "loc-1".into(),
+            current_qty: 2,
+            threshold: 5,
+            status: "active".into(),
+            triggered_at: "2026-12-25T01:00:00Z".into(),
+            acknowledged_at: None,
+            resolved_at: None,
+            acknowledged_by: None,
+            product_sku: "SKU-2".into(),
+            product_name: "Gula".into(),
+        }],
+        category_popularity: vec![CategoryPopularityRow {
+            category_id: "cat-1".into(),
+            category_name: Some("Minuman".into()),
+            product_count: 4,
+            mean_score: 0.75,
+            catalog_ratio: 1.5,
+            top_products: vec![CategoryTopProduct {
+                sku: "SKU-1".into(),
+                name: "Kopi".into(),
+                popularity_score: 0.9,
+                rank: 1,
+                percentile: 1.0,
+            }],
+        }],
+        category_forecast: vec![CategoryForecastRow {
+            category_id: "cat-1".into(),
+            category_name: None,
+            forecast_units: 30,
+            trend_per_period: 1.25,
+            recent_avg_units: 25.0,
+        }],
+    }
+}
+
+#[test]
+fn bundle_to_ndjson_emits_one_stamped_row_per_report_type() {
+    let rows = bundle_to_ndjson(&full_bundle());
+    let types: Vec<&str> = rows
+        .iter()
+        .map(|r| r["report_type"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        types,
+        [
+            "daily_revenue",
+            "weekly_revenue",
+            "monthly_revenue",
+            "top_products",
+            "hourly_heatmap",
+            "category_breakdown",
+            "low_stock_alerts",
+            "active_stock_alerts",
+            "category_popularity",
+            "category_forecast",
+        ]
+    );
+    for row in &rows {
+        assert_eq!(row["exported_at"], "2026-12-26T00:00:00.000Z");
+        assert_eq!(row["tenant_id"], "tenant-1");
+        assert_eq!(row["store_name"], "Toko Uji");
+        assert_eq!(row["version"], "0.0.43");
+        assert!(row["data"].is_object(), "row payload missing: {row}");
+    }
+    // Spot-check payloads survive verbatim, money as integer minor units.
+    assert_eq!(rows[0]["data"]["total_minor"], 150_000);
+    assert_eq!(rows[0]["data"]["date"], "2026-12-25");
+    assert_eq!(rows[3]["data"]["sku"], "SKU-1");
+    assert_eq!(rows[8]["data"]["top_products"][0]["rank"], 1);
+    assert_eq!(rows[9]["data"]["forecast_units"], 30);
+}
+
+#[test]
+fn bundle_to_ndjson_keeps_every_row_of_a_multi_row_report() {
+    let mut bundle = full_bundle();
+    bundle.daily_revenue.push(bundle.daily_revenue[0].clone());
+    bundle.daily_revenue.push(bundle.daily_revenue[0].clone());
+    let rows = bundle_to_ndjson(&bundle);
+    assert_eq!(rows.len(), 12);
+    assert_eq!(
+        rows.iter()
+            .filter(|r| r["report_type"] == "daily_revenue")
+            .count(),
+        3
+    );
+}
+
+// ── Identifier boundaries ────────────────────────────────────────────────
+
+#[test]
+fn sql_identifier_length_and_leading_character_boundaries() {
+    let max = "a".repeat(255);
+    assert!(snowflake_insert_statement(&max, "SC", "T", 1).is_ok());
+    let over = "a".repeat(256);
+    let err = snowflake_insert_statement(&over, "SC", "T", 1).unwrap_err();
+    assert!(matches!(
+        err,
+        ExportError::Validation {
+            field: "database",
+            ..
+        }
+    ));
+    for bad in ["1TABLE", "-TABLE", "TAB LE", "TAB\tLE", "TÄBLE", ""] {
+        assert!(
+            snowflake_insert_statement("DB", "SC", bad, 1).is_err(),
+            "{bad:?} must be refused"
+        );
+    }
+    // Zero rows is a shape the caller never sends (empty bundles return
+    // early); pin what it produces rather than leave it undefined.
+    let sql = snowflake_insert_statement("DB", "SC", "T", 0).unwrap();
+    assert!(sql.ends_with("VALUES ;"), "got: {sql}");
+}
+
+#[test]
+fn gcp_project_id_length_and_character_boundaries() {
+    let max = "a".repeat(63);
+    assert!(bigquery_insert_url(&max, "ds", "tb").is_ok());
+    let over = "a".repeat(64);
+    let err = bigquery_insert_url(&over, "ds", "tb").unwrap_err();
+    assert!(matches!(
+        err,
+        ExportError::Validation {
+            field: "project_id",
+            ..
+        }
+    ));
+    for bad in ["1proj", "proj$", "proj.", "proj:eu", "pröj", "-proj"] {
+        assert!(
+            bigquery_insert_url(bad, "ds", "tb").is_err(),
+            "{bad:?} must be refused"
+        );
+    }
+    // Hyphens are project-only: dataset/table keep the SQL grammar.
+    let err = bigquery_insert_url("proj", "my-dataset", "tb").unwrap_err();
+    assert!(matches!(
+        err,
+        ExportError::Validation {
+            field: "dataset",
+            ..
+        }
+    ));
+    let err = bigquery_insert_url("proj", "ds", "my-table").unwrap_err();
+    assert!(matches!(
+        err,
+        ExportError::Validation { field: "table", .. }
+    ));
+}
+
+// ── Seal / unseal refusal paths ──────────────────────────────────────────
+
+fn bq_config(key: &str) -> CloudExportConfig {
+    CloudExportConfig {
+        enabled: true,
+        destination: ExportDestination::BigQuery(BigQueryConfig::new(
+            "proj", "ds", "tbl", key, "US",
+        )),
+        include_all_reports: true,
+        report_types: Vec::new(),
+    }
+}
+
+fn sf_config(password: &str) -> CloudExportConfig {
+    CloudExportConfig {
+        enabled: true,
+        destination: ExportDestination::Snowflake(SnowflakeConfig::new(
+            "https://acct.snowflakecomputing.com",
+            "WH",
+            "DB",
+            "SCHEMA",
+            "TABLE",
+            "svc_user",
+            password,
+        )),
+        include_all_reports: true,
+        report_types: Vec::new(),
+    }
+}
+
+fn tamper(sealed: &str) -> String {
+    let mut bytes: Vec<u8> = sealed.bytes().collect();
+    let i = bytes.len() - 5;
+    bytes[i] = if bytes[i] == b'A' { b'B' } else { b'A' };
+    String::from_utf8(bytes).unwrap()
+}
+
+#[test]
+fn seal_unseal_round_trip_preserves_every_field() {
+    for cfg in [bq_config("a2V5LWJ5dGVz"), sf_config("hunter2")] {
+        let sealed = seal_cloud_export_credentials(&cfg).unwrap();
+        let back = unseal_cloud_export_credentials(sealed).unwrap();
+        assert_eq!(
+            serde_json::to_string(&back).unwrap(),
+            serde_json::to_string(&cfg).unwrap()
+        );
+    }
+    // Empty credentials seal and return empty, not an error: the
+    // refusal for a blank credential belongs to export validation.
+    let sealed = seal_cloud_export_credentials(&sf_config("")).unwrap();
+    let back = unseal_cloud_export_credentials(sealed).unwrap();
+    match back.destination {
+        ExportDestination::Snowflake(cfg) => assert_eq!(cfg.password, ""),
+        _ => panic!("expected Snowflake"),
+    }
+}
+
+#[test]
+fn tampered_ciphertext_is_refused_for_both_destinations() {
+    let sealed = seal_cloud_export_credentials(&bq_config("c2VjcmV0")).unwrap();
+    let ExportDestination::BigQuery(mut inner) = sealed.destination.clone() else {
+        panic!("expected BigQuery")
+    };
+    inner.service_account_key_b64 = tamper(&inner.service_account_key_b64);
+    let mut cfg = sealed.clone();
+    cfg.destination = ExportDestination::BigQuery(inner);
+    let err = unseal_cloud_export_credentials(cfg).unwrap_err();
+    assert!(matches!(err, ExportError::Internal(_)), "got: {err}");
+    assert!(err.to_string().contains("BigQuery"), "got: {err}");
+
+    let sealed = seal_cloud_export_credentials(&sf_config("hunter2")).unwrap();
+    let ExportDestination::Snowflake(mut inner) = sealed.destination.clone() else {
+        panic!("expected Snowflake")
+    };
+    inner.password = tamper(&inner.password);
+    let mut cfg = sealed;
+    cfg.destination = ExportDestination::Snowflake(inner);
+    let err = unseal_cloud_export_credentials(cfg).unwrap_err();
+    assert!(matches!(err, ExportError::Internal(_)), "got: {err}");
+    assert!(err.to_string().contains("Snowflake"), "got: {err}");
+}
+
+#[test]
+fn a_credential_sealed_under_another_family_is_refused() {
+    // Wrong key, honestly constructed: a real ciphertext from the SMTP
+    // at-rest family must not unseal as a cloud-export credential.
+    let foreign = kasirmu_crypto::encrypt_smtp_at_rest("hunter2").unwrap();
+    let err = unseal_cloud_export_credentials(sf_config(&foreign)).unwrap_err();
+    assert!(matches!(err, ExportError::Internal(_)), "got: {err}");
+}
+
+#[test]
+fn legacy_plaintext_bigquery_key_passes_through_unseal() {
+    let back = unseal_cloud_export_credentials(bq_config("legacy-plain-key")).unwrap();
+    match back.destination {
+        ExportDestination::BigQuery(cfg) => {
+            assert_eq!(cfg.service_account_key_b64, "legacy-plain-key")
+        }
+        _ => panic!("expected BigQuery"),
+    }
+}
+
+// ── Save / get against corrupt stored values ─────────────────────────────
+
+#[test]
+fn get_with_nothing_stored_is_none_not_an_error() {
+    let s = FakeSettings::default();
+    assert!(get_cloud_export_config(&s).unwrap().is_none());
+}
+
+#[test]
+fn get_refuses_corrupt_stored_values() {
+    for raw in [
+        "not json at all",
+        "",
+        "{\"enabled\":true}",
+        "{\"enabled\":\"yes\",\"destination\":{},\"include_all_reports\":true,\"report_types\":[]}",
+        "[1,2,3]",
+        "null",
+    ] {
+        let s = FakeSettings::default();
+        s.set_setting(CLOUD_EXPORT_SETTINGS_KEY, raw).unwrap();
+        let err = get_cloud_export_config(&s)
+            .err()
+            .unwrap_or_else(|| panic!("{raw:?} must be refused"));
+        assert!(matches!(err, ExportError::Internal(_)), "got: {err}");
+    }
+}
+
+#[test]
+fn get_refuses_a_stored_config_whose_credential_was_tampered() {
+    let s = FakeSettings::default();
+    save_cloud_export_config(&s, &sf_config("hunter2")).unwrap();
+    let raw = s.get_setting(CLOUD_EXPORT_SETTINGS_KEY).unwrap().unwrap();
+    let mut value: serde_json::Value = serde_json::from_str(&raw).unwrap();
+    let sealed = value["destination"]["Snowflake"]["password"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    value["destination"]["Snowflake"]["password"] = serde_json::Value::String(tamper(&sealed));
+    s.set_setting(CLOUD_EXPORT_SETTINGS_KEY, &value.to_string())
+        .unwrap();
+    assert!(get_cloud_export_config(&s).is_err());
+}
+
+#[test]
+fn save_then_get_preserves_non_credential_fields() {
+    let s = FakeSettings::default();
+    let mut cfg = sf_config("hunter2");
+    cfg.include_all_reports = false;
+    cfg.report_types = vec!["daily_revenue".into()];
+    save_cloud_export_config(&s, &cfg).unwrap();
+    let back = get_cloud_export_config(&s).unwrap().unwrap();
+    assert!(back.enabled);
+    assert!(!back.include_all_reports);
+    assert_eq!(back.report_types, ["daily_revenue"]);
+    // Only the cloud-export key was written.
+    assert_eq!(s.keys(), [CLOUD_EXPORT_SETTINGS_KEY.to_string()]);
+}
+
+// ── Extracted request/response shaping ───────────────────────────────────
+
+/// Throwaway RSA key generated for these tests only; it protects nothing.
+const TEST_RSA_PEM: &str = "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQCju0D5WxI+Afst\nqqIOIKQk5Wt1vSzV+7uAQWNWZNrmimgW5UTx6WF6UlnH0Jq2DY44PfGEMEbFlFF7\nXxS6MXWIbsFFRk9SxGXqgENKjLm0Cwf98eZO/9f3AxGk6RH8MvWNQIka6cvHNAeo\nHtAPUUUvGzkI5OGjuvdLfi5A2NRrV29H6scJgEenQxlihJPAtG2n2406Ri068LDv\n79qbp/dvE7+h7r37e50vzT4DRNfrDfvvNWsDai8F16rE4TisgHANpP5NafgMKyAq\nuQFvSaYBTV2DPSkQo1uRRaE7LK5GWAO/vVKJfuqcfyJPntsTsY+B0WDv5LYLgW8q\nORNBjfovAgMBAAECggEAAQ/fXMt+XNHj779tH0+22FB3Nz0RZgbPdwCXtUTLOUTg\n9KD5RhCwJz2ms+soOacB97+k+a7m7KjBvCTseKv98a7Y5IYSSu8eySJFUE+cEz18\nrVyIVgG7T7Nz81WM7JpR4bsXDY0gIm0y4WHF3yIkD4RncR/h3f41J1C2uCJtEVGy\nQNmc4XaS4m3bPf8hF4E2LTvKBZRAtOyC8JufSf4N3miNRcJAsji1dqCXJ6NBXlGs\njt9j7f90HxD2+6aR8UVJX26nO+Xk8mdySr+LJJPyf8OZc+VYjP2onqUCPfVXgSBL\nRTAv2C6hgxyq8IRqkLEBJZnbICmhOB9Rx7fGdcnViQKBgQDUJWMwsjNE31IXpkCd\nkkD3dV1AIgXKxdkR7fFdDKmII3tsCSPPRc7HKHrGP6X+9b4pJl8HprNljigIDQmW\nfXhAzPkFSdzsJdOKe1EYoFoPrEaBcv/8qQl+3v+7rpwYLDCtkzs3av+T3zDyIgZJ\nVhoJN8Z7MVp4pBLfNwpx6Y/ldQKBgQDFk81afMeyKUG6qt8iwKZLTgrat60inzy4\nViQvXgiYegjM89q0V7YZb6mPg9vNc3kMrxfbAv4E1BUueqF6NiJV0Tei2C4mC0hg\no43ZLzKhAvG0ZJQNrPjOjjPbpvcnlgaobb3oT1AN1mWeBRzgMVhEhdJpnu4L5y5b\nUc/rfjlYkwKBgDfZQ9yc/RxDglQRg284Anxi3FK24jl4jmXG80SgwbzCQoq1eUTm\nxsHtaSzpsqSFQzOIE3prK00v+F/uNrj0fQTqMSBwSoWsi50oS7gk9rCrlMAda0Cz\nq3lH8aESHavLbmEzomI7e98M4dDMnkUOMrp8gXcLDhs2bnVvAwPsDeLFAoGAF00M\nDdzjbDaDYvFd6WpQ8lac3xiEWa3v6kl2cQOk/d5+hTVJGLWzayKJG7zQQlWY9A7+\nQD0FGiqs6NNbkd8qg3ZuGk1me+QewA7p3rA7R1Pij4TBFS/OFAYfRYtWYJvH4zs2\nB1y7MzaSu2Uc96+6GjKyEvTEXDECfZCTddFoD/MCgYEAvJ5K705SHzTTVA0WRQj9\nUiSOdRAMWuEny1mFd+LLBZemluhP6sdIcMf+pxPF8RcSY02NGbJfZtjB2aDFw8Hq\nZeecsuWXOypDu7Wqjs6bOOWCrYlTPhJOJSSL5M1L9OXx01P2CRHq4NfJGeFxJHye\nLuXqA5kyuHIUp1cskpFCsLU=\n-----END PRIVATE KEY-----\n";
+
+fn b64_of(s: &str) -> String {
+    use base64::Engine;
+    base64::engine::general_purpose::STANDARD.encode(s)
+}
+
+#[test]
+fn decode_service_account_key_refuses_each_malformed_shape() {
+    // Not base64 at all.
+    assert!(decode_service_account_key("!!!not-base64!!!").is_err());
+    // Base64 of non-UTF-8 bytes.
+    assert!(decode_service_account_key("/w==").is_err());
+    // UTF-8 but not JSON.
+    assert!(decode_service_account_key(&b64_of("hello")).is_err());
+    // Empty decodes to empty, which is not JSON.
+    assert!(decode_service_account_key("").is_err());
+    // A JSON object round-trips.
+    let json = "{\"client_email\":\"a@b.iam\"}";
+    assert_eq!(decode_service_account_key(&b64_of(json)).unwrap(), json);
+}
+
+#[test]
+fn bigquery_payload_wraps_each_row_as_json() {
+    let rows = bundle_to_ndjson(&full_bundle());
+    let payload = bigquery_insert_payload(&rows);
+    assert_eq!(payload["kind"], "bigquery#tableDataInsertAllRequest");
+    assert_eq!(payload["rows"].as_array().unwrap().len(), rows.len());
+    assert_eq!(payload["rows"][0]["json"]["report_type"], "daily_revenue");
+    let empty = bigquery_insert_payload(&[]);
+    assert_eq!(empty["rows"].as_array().unwrap().len(), 0);
+}
+
+#[test]
+fn bigquery_result_classifies_success_and_failure_bodies() {
+    let cfg = BigQueryConfig::new("proj", "ds", "tbl", "k", "US");
+    let ok = bigquery_export_result(true, "200 OK", &serde_json::json!({}), &cfg, 7);
+    assert!(ok.success);
+    assert_eq!(ok.rows_exported, 7);
+    assert!(ok.message.contains("ds.tbl"), "got: {}", ok.message);
+
+    let body = serde_json::json!({"error": {"message": "table not found"}});
+    let bad = bigquery_export_result(false, "404 Not Found", &body, &cfg, 7);
+    assert!(!bad.success);
+    assert_eq!(bad.rows_exported, 0);
+    assert!(bad.message.contains("404"), "got: {}", bad.message);
+    assert!(
+        bad.message.contains("table not found"),
+        "got: {}",
+        bad.message
+    );
+
+    // A failure body with no error message still reports, not panics.
+    let bare = bigquery_export_result(false, "500", &serde_json::Value::Null, &cfg, 1);
+    assert!(
+        bare.message.contains("unknown error"),
+        "got: {}",
+        bare.message
+    );
+}
+
+#[test]
+fn snowflake_urls_tolerate_a_trailing_slash() {
+    let (login, stmt) = snowflake_urls("https://acct.snowflakecomputing.com/");
+    assert_eq!(
+        login,
+        "https://acct.snowflakecomputing.com/session/v1/login-request"
+    );
+    assert_eq!(
+        stmt,
+        "https://acct.snowflakecomputing.com/api/v2/statements"
+    );
+    let (login, _) = snowflake_urls("https://acct.snowflakecomputing.com");
+    assert!(!login.contains("//session"));
+}
+
+#[test]
+fn snowflake_login_body_and_token_parsing() {
+    let ExportDestination::Snowflake(cfg) = sf_config("hunter2").destination else {
+        panic!("expected Snowflake")
+    };
+    let body = snowflake_login_body(&cfg);
+    assert_eq!(body["data"]["LOGIN_NAME"], "svc_user");
+    assert_eq!(body["data"]["PASSWORD"], "hunter2");
+
+    assert_eq!(
+        snowflake_session_token(&serde_json::json!({"data": {"token": "tok-1"}})).unwrap(),
+        "tok-1"
+    );
+    for bad in [
+        serde_json::json!({}),
+        serde_json::json!({"data": {}}),
+        serde_json::json!({"data": {"token": 42}}),
+        serde_json::Value::Null,
+    ] {
+        assert!(snowflake_session_token(&bad).is_err(), "{bad} must refuse");
+    }
+}
+
+#[test]
+fn snowflake_bindings_are_one_based_in_column_order() {
+    let rows = bundle_to_ndjson(&full_bundle());
+    let bindings = snowflake_bindings(&rows[..2]);
+    assert_eq!(bindings.len(), 10);
+    assert_eq!(bindings["1"]["value"], "2026-12-26T00:00:00.000Z");
+    assert_eq!(bindings["2"]["value"], "tenant-1");
+    assert_eq!(bindings["3"]["value"], "Toko Uji");
+    assert_eq!(bindings["4"]["value"], "daily_revenue");
+    assert_eq!(bindings["1"]["type"], "TEXT");
+    // report_data carries the whole row as JSON text.
+    let data: serde_json::Value =
+        serde_json::from_str(bindings["5"]["value"].as_str().unwrap()).unwrap();
+    assert_eq!(data["report_type"], "daily_revenue");
+    assert_eq!(bindings["9"]["value"], "weekly_revenue");
+
+    // A row missing stamp fields binds empty strings, report_type
+    // "unknown" — never a panic mid-batch.
+    let sparse = snowflake_bindings(&[serde_json::json!({"x": 1})]);
+    assert_eq!(sparse["1"]["value"], "");
+    assert_eq!(sparse["4"]["value"], "unknown");
+}
+
+#[test]
+fn snowflake_statement_body_carries_context_and_timeout() {
+    let ExportDestination::Snowflake(cfg) = sf_config("hunter2").destination else {
+        panic!("expected Snowflake")
+    };
+    let body = snowflake_statement_body("INSERT ...;", snowflake_bindings(&[]), &cfg);
+    assert_eq!(body["statement"], "INSERT ...;");
+    assert_eq!(body["timeout"], SNOWFLAKE_STATEMENT_TIMEOUT_SECS);
+    assert_eq!(body["database"], "DB");
+    assert_eq!(body["schema"], "SCHEMA");
+    assert_eq!(body["warehouse"], "WH");
+
+    let failure = snowflake_insert_failure(
+        "422 Unprocessable Entity",
+        &serde_json::json!({"message": "bad bind"}),
+    );
+    assert!(!failure.success);
+    assert_eq!(failure.rows_exported, 0);
+    assert!(failure.message.contains("bad bind"));
+    let bare = snowflake_insert_failure("500", &serde_json::Value::Null);
+    assert!(bare.message.contains("unknown error"));
+}
+
+#[test]
+fn gcp_jwt_assertion_is_signed_and_scoped() {
+    let key = serde_json::json!({
+        "client_email": "svc@proj.iam.gserviceaccount.com",
+        "private_key": TEST_RSA_PEM,
+        "private_key_id": "kid-1",
+    });
+    let assertion = build_gcp_jwt_assertion(&key, 1_700_000_000).unwrap();
+    let parts: Vec<&str> = assertion.split('.').collect();
+    assert_eq!(parts.len(), 3);
+    use base64::Engine;
+    let engine = base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    let header: serde_json::Value =
+        serde_json::from_slice(&engine.decode(parts[0]).unwrap()).unwrap();
+    assert_eq!(header["alg"], "RS256");
+    assert_eq!(header["kid"], "kid-1");
+    let claims: serde_json::Value =
+        serde_json::from_slice(&engine.decode(parts[1]).unwrap()).unwrap();
+    assert_eq!(claims["iss"], "svc@proj.iam.gserviceaccount.com");
+    assert_eq!(claims["iat"], 1_700_000_000);
+    assert_eq!(claims["exp"], 1_700_000_000 + 3600);
+    assert_eq!(
+        claims["scope"],
+        "https://www.googleapis.com/auth/bigquery.insertdata"
+    );
+    // RS256 signature over a 2048-bit key is 256 bytes.
+    assert_eq!(engine.decode(parts[2]).unwrap().len(), 256);
+}
+
+#[test]
+fn gcp_jwt_assertion_refuses_incomplete_or_bad_keys() {
+    assert!(build_gcp_jwt_assertion(&serde_json::json!({}), 0).is_err());
+    assert!(build_gcp_jwt_assertion(&serde_json::json!({"client_email": "a@b"}), 0).is_err());
+    let bad_pem = serde_json::json!({
+        "client_email": "a@b",
+        "private_key": "not a pem",
+    });
+    assert!(build_gcp_jwt_assertion(&bad_pem, 0).is_err());
+}
+
+#[test]
+fn sign_rsa256_signs_and_refuses_garbage() {
+    let sig = sign_rsa256("header.claims", TEST_RSA_PEM).unwrap();
+    assert_eq!(sig.len(), 256);
+    // PKCS#1 v1.5 is deterministic: same input, same signature.
+    assert_eq!(sig, sign_rsa256("header.claims", TEST_RSA_PEM).unwrap());
+    assert!(sign_rsa256("m", "").is_err());
+    assert!(
+        sign_rsa256(
+            "m",
+            "-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----"
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn parse_gcp_access_token_shapes() {
+    assert_eq!(
+        parse_gcp_access_token(&serde_json::json!({"access_token": "ya29.x"})).unwrap(),
+        "ya29.x"
+    );
+    for bad in [
+        serde_json::json!({}),
+        serde_json::json!({"access_token": 7}),
+        serde_json::json!({"error": "invalid_grant"}),
+    ] {
+        assert!(parse_gcp_access_token(&bad).is_err(), "{bad} must refuse");
+    }
+}
+
+#[test]
+fn base64_decode_round_trip_and_refusal() {
+    assert_eq!(base64_decode(&b64_of("kasir")).unwrap(), b"kasir");
+    assert_eq!(base64_decode("").unwrap(), Vec::<u8>::new());
+    assert!(base64_decode("a b c").is_err());
+    assert!(base64_decode("====").is_err());
+}
+
+// ── Exporter pre-network refusals ────────────────────────────────────────
+
+/// Poll a future that must complete without a runtime: every path
+/// exercised here refuses (or no-ops) before a socket opens. A future
+/// that pends would need the network, which is exactly the bug these
+/// pins exist to catch.
+fn block_on<F: std::future::Future>(future: F) -> F::Output {
+    use std::task::{Context, Poll, Waker};
+    let mut cx = Context::from_waker(Waker::noop());
+    let mut future = Box::pin(future);
+    for _ in 0..1000 {
+        if let Poll::Ready(out) = future.as_mut().poll(&mut cx) {
+            return out;
+        }
+        std::thread::yield_now();
+    }
+    panic!("export future pended: it reached for the network instead of refusing");
+}
+
+fn empty_bundle() -> AnalyticsBundle {
+    let mut bundle = full_bundle();
+    bundle.daily_revenue.clear();
+    bundle.weekly_revenue.clear();
+    bundle.monthly_revenue.clear();
+    bundle.top_products.clear();
+    bundle.hourly_heatmap.clear();
+    bundle.category_breakdown.clear();
+    bundle.low_stock_alerts.clear();
+    bundle.active_stock_alerts.clear();
+    bundle.category_popularity.clear();
+    bundle.category_forecast.clear();
+    bundle
+}
+
+fn validation_field(err: &ExportError) -> &'static str {
+    match err {
+        ExportError::Validation { field, .. } => field,
+        other => panic!("expected a validation refusal, got: {other}"),
+    }
+}
+
+#[test]
+fn a_disabled_config_refuses_to_export() {
+    let mut cfg = bq_config("!!!not-base64!!!");
+    cfg.enabled = false;
+    let err = block_on(CloudExporter::export(&full_bundle(), &cfg)).unwrap_err();
+    assert_eq!(validation_field(&err), "enabled");
+
+    // Disabled wins even over an empty bundle: the operator turned
+    // cloud export off, so silence would hide a misconfiguration.
+    let mut cfg = sf_config("hunter2");
+    cfg.enabled = false;
+    let err = block_on(CloudExporter::export(&empty_bundle(), &cfg)).unwrap_err();
+    assert_eq!(validation_field(&err), "enabled");
+}
+
+#[test]
+fn an_empty_bundle_is_a_no_op_for_both_destinations() {
+    for cfg in [sf_config("hunter2"), bq_config("!!!not-base64!!!")] {
+        let result = block_on(CloudExporter::export(&empty_bundle(), &cfg)).unwrap();
+        assert!(result.success);
+        assert_eq!(result.rows_exported, 0);
+    }
+}
+
+#[test]
+fn blank_bigquery_credential_refuses_before_decoding() {
+    for key in ["", "   "] {
+        let err = block_on(CloudExporter::export(&full_bundle(), &bq_config(key))).unwrap_err();
+        assert_eq!(validation_field(&err), "service_account_key_b64");
+    }
+}
+
+#[test]
+fn blank_snowflake_fields_refuse_before_login() {
+    type SnowflakeFieldMutation = fn(&mut SnowflakeConfig);
+    let cases: [(SnowflakeFieldMutation, &str); 4] = [
+        (|c| c.password = String::default(), "password"),
+        (|c| c.password = "  ".into(), "password"),
+        (|c| c.username = String::default(), "username"),
+        (|c| c.warehouse = String::default(), "warehouse"),
+    ];
+    for (mutate, field) in cases {
+        let mut cfg = sf_config("hunter2");
+        let ExportDestination::Snowflake(inner) = &mut cfg.destination else {
+            panic!("expected Snowflake")
+        };
+        mutate(inner);
+        let err = block_on(CloudExporter::export(&full_bundle(), &cfg)).unwrap_err();
+        assert_eq!(validation_field(&err), field);
+    }
+}
+
+#[test]
+fn a_non_https_snowflake_account_url_refuses() {
+    // The login POST carries the password; an http:// (or userinfo, or
+    // query-bearing) account URL from settings must never receive it.
+    for url in [
+        "http://acct.snowflakecomputing.com",
+        "acct.snowflakecomputing.com",
+        "https://user:pass@acct.snowflakecomputing.com",
+        "https://acct.snowflakecomputing.com?x=1",
+        "https://acct.snowflakecomputing.com#frag",
+        "https://",
+        "",
+        "https://acct .snowflakecomputing.com",
+    ] {
+        let mut cfg = sf_config("hunter2");
+        let ExportDestination::Snowflake(inner) = &mut cfg.destination else {
+            panic!("expected Snowflake")
+        };
+        inner.account_url = url.to_string();
+        let err = block_on(CloudExporter::export(&full_bundle(), &cfg)).unwrap_err();
+        assert_eq!(validation_field(&err), "account_url", "url: {url:?}");
+    }
+}
+
+#[test]
+fn hostile_snowflake_identifiers_refuse_before_login() {
+    // Identifiers used to be checked only inside the batch loop, after
+    // the password had already been POSTed to the account URL.
+    let mut cfg = sf_config("hunter2");
+    let ExportDestination::Snowflake(inner) = &mut cfg.destination else {
+        panic!("expected Snowflake")
+    };
+    inner.table = "T; DROP TABLE users".into();
+    let err = block_on(CloudExporter::export(&full_bundle(), &cfg)).unwrap_err();
+    assert_eq!(validation_field(&err), "table");
+}
+
+#[test]
+fn bigquery_key_refusals_happen_before_the_token_request() {
+    // Valid base64 JSON, but no client_email.
+    let cfg = bq_config(&b64_of("{}"));
+    let err = block_on(CloudExporter::export(&full_bundle(), &cfg)).unwrap_err();
+    assert!(err.to_string().contains("client_email"), "got: {err}");
+
+    // client_email present, private_key missing.
+    let cfg = bq_config(&b64_of("{\"client_email\":\"a@b\"}"));
+    let err = block_on(CloudExporter::export(&full_bundle(), &cfg)).unwrap_err();
+    assert!(err.to_string().contains("private_key"), "got: {err}");
+
+    // Both present, private key unparseable: signing refuses locally.
+    let cfg = bq_config(&b64_of(
+        "{\"client_email\":\"a@b\",\"private_key\":\"not a pem\"}",
+    ));
+    let err = block_on(CloudExporter::export(&full_bundle(), &cfg)).unwrap_err();
+    assert!(matches!(err, ExportError::Internal(_)), "got: {err}");
+
+    // Hostile dataset refuses as validation, before any token work.
+    let mut cfg = bq_config(&b64_of("{}"));
+    let ExportDestination::BigQuery(inner) = &mut cfg.destination else {
+        panic!("expected BigQuery")
+    };
+    inner.dataset = "ds;DROP".into();
+    let err = block_on(CloudExporter::export(&full_bundle(), &cfg)).unwrap_err();
+    assert_eq!(validation_field(&err), "dataset");
+}

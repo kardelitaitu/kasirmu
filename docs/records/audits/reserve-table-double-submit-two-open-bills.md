@@ -75,4 +75,9 @@ a defect.
   button side rather than the form side.
 - `void-double-fire-refused-server-side.md` (59) — the triage rule: create vs set.
 
-> last audited 11-10-26 by docs-auditor
+
+## Re-audit 2026-12-26
+
+reservingTable state guard TableManagementScreen.tsx:1041 — weaker than ref pattern; follow-up flagged, same-tick not verified. Dated body/pins above stay as written.
+
+> last audited 26-12-26 by docs-auditor

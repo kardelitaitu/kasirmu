@@ -122,3 +122,59 @@ fn sale_status_response_serialization() {
     assert!(json.contains("\"status\":\"active\""));
     assert!(json.contains("\"updated_at\":\"2025-01-15T10:30:00Z\""));
 }
+
+/// A broken sales table is a 500 on create, read and status — never
+/// a 201 for an unbooked sale, a null read, or a transition that did
+/// not happen.
+#[tokio::test]
+async fn sale_db_failure_is_500_not_null() {
+    let state = AppState::test(kasirmu_core::migrations::fresh_db());
+    {
+        let db = state.db.lock().await;
+        db.execute_batch("PRAGMA foreign_keys=OFF; DROP TABLE sales")
+            .unwrap();
+    }
+    let claims = || {
+        Extension(ApiTokenClaims {
+            sub: "test".into(),
+            jti: "jti-1".into(),
+            exp: 9_999_999_999,
+            iat: 1_000_000_000,
+            tenant_id: Some("tenant-a".into()),
+            terminal_id: None,
+            permissions: None,
+        })
+    };
+
+    let resp = create_sale(
+        State(state.clone()),
+        claims(),
+        HeaderMap::new(),
+        Json(CreateSaleRequest {
+            lines: vec![CreateSaleLine {
+                sku: "SKU-1".into(),
+                qty: 1,
+                unit_price: Money {
+                    minor_units: 100,
+                    currency: "USD".parse().unwrap(),
+                },
+            }],
+        }),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+
+    let resp = get_sale(State(state.clone()), claims(), Path("sale-1".to_string())).await;
+    assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+
+    let resp = update_sale_status(
+        State(state),
+        claims(),
+        Path("sale-1".to_string()),
+        Json(UpdateSaleStatusRequest {
+            status: SaleStatus::Active,
+        }),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+}

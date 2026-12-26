@@ -24,6 +24,7 @@ pub use kasirmu_bridge::stock_transfers::{ReceivedLineInput, TransferWithLines};
 /// the `Option<String>` locations arrive as `.as_deref()` and the `Vec` lines as a
 /// slice.
 #[tauri::command]
+#[specta::specta]
 #[allow(clippy::too_many_arguments)]
 pub async fn create_stock_transfer_scoped(
     session_token: String,
@@ -54,6 +55,7 @@ pub async fn create_stock_transfer_scoped(
 ///
 /// ADR #49: the body is the bridge's.
 #[tauri::command]
+#[specta::specta]
 pub async fn get_stock_transfer_scoped(
     session_token: String,
     id: String,
@@ -69,6 +71,7 @@ pub async fn get_stock_transfer_scoped(
 ///
 /// ADR #49: the body is the bridge's.
 #[tauri::command]
+#[specta::specta]
 pub async fn list_stock_transfers_scoped(
     session_token: String,
     state: State<'_, AppState>,
@@ -85,6 +88,7 @@ pub async fn list_stock_transfers_scoped(
 /// audit screen depends on — two SQL queries rather than one per transfer — is
 /// the bridge's `list_transfers_with_lines_by_status` call, unchanged.
 #[tauri::command]
+#[specta::specta]
 pub async fn list_in_transit_transfers_scoped(
     session_token: String,
     state: State<'_, AppState>,
@@ -99,6 +103,7 @@ pub async fn list_in_transit_transfers_scoped(
 ///
 /// ADR #49: the body is the bridge's.
 #[tauri::command]
+#[specta::specta]
 pub async fn get_stock_transfer_lines_scoped(
     session_token: String,
     transfer_id: String,
@@ -118,6 +123,7 @@ pub async fn get_stock_transfer_lines_scoped(
 ///
 /// ADR #49: the body is the bridge's.
 #[tauri::command]
+#[specta::specta]
 pub async fn add_stock_transfer_line_scoped(
     session_token: String,
     transfer_id: String,
@@ -143,6 +149,7 @@ pub async fn add_stock_transfer_line_scoped(
 ///
 /// ADR #49: the body is the bridge's.
 #[tauri::command]
+#[specta::specta]
 pub async fn remove_stock_transfer_line_scoped(
     session_token: String,
     line_id: String,
@@ -162,6 +169,7 @@ pub async fn remove_stock_transfer_line_scoped(
 ///
 /// ADR #49: the body is the bridge's.
 #[tauri::command]
+#[specta::specta]
 pub async fn send_stock_transfer_scoped(
     session_token: String,
     id: String,
@@ -179,6 +187,7 @@ pub async fn send_stock_transfer_scoped(
 /// mapping that stood here — `into_iter` on this side, `iter` with a `clone` on the
 /// bridge's — is the same mapping, so the actor attribution is unchanged.
 #[tauri::command]
+#[specta::specta]
 pub async fn receive_stock_transfer_scoped(
     session_token: String,
     id: String,
@@ -200,6 +209,7 @@ pub async fn receive_stock_transfer_scoped(
 ///
 /// ADR #49: the body is the bridge's.
 #[tauri::command]
+#[specta::specta]
 pub async fn cancel_stock_transfer_scoped(
     session_token: String,
     id: String,

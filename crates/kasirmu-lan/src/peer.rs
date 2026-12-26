@@ -212,17 +212,60 @@ pub(crate) fn is_uplink_line(line: &str) -> bool {
         || line.starts_with(crate::crdt_sync::CRDT_EVENT_TAG_PREFIX)
 }
 
-/// One accepted peer, from handshake through teardown.
+/// One accepted peer, from handshake through teardown (v1-only entry point).
 ///
-/// Ten parameters, all of them values the accept loop already holds: bundling them into a
-/// struct would move the same data behind a name nobody reuses, so the lint is allowed here.
+/// Ten parameters, all of them values the accept loop already holds: bundling them
+/// into a struct would move the same data behind a name nobody reuses, so the lint
+/// is allowed here. The signature is load-bearing for the volume tests in
+/// lib_tests.rs, so it stays and delegates to handle_peer_with_auth with no v2
+/// material: a forwarder that was never given a PskV2Config behaves exactly as
+/// before this change.
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn handle_peer(
+    stream: TcpStream,
+    peer_addr: String,
+    rx: broadcast::Receiver<String>,
+    offline_buffer: OfflineReplayBuffer,
+    psk: Option<Arc<String>>,
+    discovery_payload: Option<Arc<String>>,
+    kds_queue: Option<KdsQueueProvider>,
+    table_provider: Option<TableStateProvider>,
+    lease_provider: Option<TableLeaseProvider>,
+    uplink_handler: Option<UplinkHandler>,
+) {
+    handle_peer_with_auth(
+        stream,
+        peer_addr,
+        rx,
+        offline_buffer,
+        psk,
+        None,
+        discovery_payload,
+        kds_queue,
+        table_provider,
+        lease_provider,
+        uplink_handler,
+    )
+    .await;
+}
+
+/// One accepted peer, from handshake through teardown, with optional v2 material.
+///
+/// Eleven parameters, all of them values the accept loop already holds (the v2
+/// config is optional so a v1-only deployment passes None). Phase 0 negotiates
+/// the protocol version from the first selector byte: v2 is served only when
+/// psk_v2 is present, v1 is still served read-only for one release, and a v2
+/// selector on a server without v2 material is refused rather than answered
+/// with a weaker handshake.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn handle_peer_with_auth(
     stream: TcpStream,
     peer_addr: String,
     mut rx: broadcast::Receiver<String>,
     offline_buffer: OfflineReplayBuffer,
     psk: Option<Arc<String>>,
+    psk_v2: Option<Arc<PskV2Config>>,
     discovery_payload: Option<Arc<String>>,
     kds_queue: Option<KdsQueueProvider>,
     table_provider: Option<TableStateProvider>,
@@ -246,13 +289,23 @@ pub(crate) async fn handle_peer(
     // Two readers must never cover one stream at once.
     let mut reader = BufReader::new(stream);
 
-    // Phase 0: authentication (only when a PSK is configured — the
-    // external-bind mode). The first stream byte must be 0x01
-    // (noise-psk-v1: encrypted, key never crosses the wire). '{' was
-    // the legacy-psk-v1 cleartext JSON hello; it is refused outright
-    // (G2), correct PSK or not, so the PSK can never be harvested off
-    // the wire from a downgraded peer.
-    let mut conn: PeerTx = if let Some(expected_psk) = &psk {
+    // Phase 0: authentication (only when a PSK is configured - the
+    // external-bind mode). Two versions exist on the wire:
+    //   0x01 = noise-psk-v1, READ-ONLY this release: still served so
+    //          in-field peers keep working, with a deprecation warning
+    //          logged on every use.
+    //   0x02 = noise-psk-v2: Argon2id PSK from a per-store salt plus a
+    //          per-device static key, with the version and salt bound
+    //          into the handshake prologue.
+    // A v1 peer is still served while this server holds v2 material (that
+    // is the one-release compatibility window), but nothing here can
+    // silently downgrade a v2 attempt: negotiate_version refuses a 0x02
+    // selector on a server without v2 material instead of answering it as
+    // v1, and the v2 initiator has no automatic v1 retry.
+    // '{' was the legacy-psk-v1 cleartext JSON hello; it is refused
+    // outright (G2), correct PSK or not, so the PSK can never be
+    // harvested off the wire from a downgraded peer.
+    let mut conn: PeerTx = if psk.is_some() || psk_v2.is_some() {
         let mut sel = [0u8; 1];
         match tokio::time::timeout(timeout_dur, reader.read_exact(&mut sel)).await {
             Ok(Ok(_)) => {}
@@ -265,8 +318,19 @@ pub(crate) async fn handle_peer(
                 return;
             }
         }
-        match sel[0] {
-            NOISE_MAGIC_BYTE => {
+        match negotiate_version(sel[0], psk_v2.is_some()) {
+            Some(PskVersion::V1) => {
+                let Some(expected_psk) = psk.as_ref() else {
+                    tracing::warn!(
+                        peer = %peer_addr,
+                        "LAN handshake rejected — peer asked for noise-psk-v1 but no v1 PSK is configured"
+                    );
+                    return;
+                };
+                tracing::warn!(
+                    peer = %peer_addr,
+                    "LAN peer authenticated with the DEPRECATED noise-psk-v1 handshake;                      it is read-only and will be removed next release — re-pair the device                      to move it to noise-psk-v2"
+                );
                 // The reader already owns this borrow of the stream: the
                 // selector read may have buffered message 1 (or more)
                 // into it, so the handshake must consume through the
@@ -278,7 +342,7 @@ pub(crate) async fn handle_peer(
                 .await
                 {
                     Ok(Ok(state)) => {
-                        tracing::debug!(peer = %peer_addr, "LAN noise-psk-v1 handshake accepted");
+                        tracing::debug!(peer = %peer_addr, "LAN noise-psk-v1 handshake accepted (read-only)");
                         PeerTx::new_noise(reader, state)
                     }
                     Ok(Err(e)) => {
@@ -291,19 +355,59 @@ pub(crate) async fn handle_peer(
                     }
                 }
             }
-            b'{' => {
-                tracing::warn!(
-                    peer = %peer_addr,
-                    "LAN handshake rejected — legacy cleartext PSK hello is no longer accepted; use noise-psk-v1"
-                );
-                return;
+            Some(PskVersion::V2) => {
+                let Some(cfg) = psk_v2.as_ref() else {
+                    // Unreachable: negotiate_version only returns V2 when
+                    // v2 material is present. Keep the refusal explicit.
+                    tracing::warn!(
+                        peer = %peer_addr,
+                        "LAN handshake rejected — noise-psk-v2 requested but no v2 material is configured"
+                    );
+                    return;
+                };
+                match tokio::time::timeout(
+                    timeout_dur,
+                    noise_handshake_responder_v2(&mut reader, cfg),
+                )
+                .await
+                {
+                    Ok(Ok((state, remote))) => {
+                        if let Some(key) = remote {
+                            tracing::debug!(
+                                peer = %peer_addr,
+                                remote_static = %hex::encode(key),
+                                "LAN noise-psk-v2 handshake accepted (per-device static key)"
+                            );
+                        } else {
+                            tracing::debug!(peer = %peer_addr, "LAN noise-psk-v2 handshake accepted");
+                        }
+                        PeerTx::new_noise(reader, state)
+                    }
+                    Ok(Err(e)) => {
+                        // Wrong passphrase, wrong salt, or a tampered
+                        // frame: fail closed, no partial session.
+                        tracing::warn!(peer = %peer_addr, error = %e, "LAN noise-psk-v2 handshake rejected");
+                        return;
+                    }
+                    Err(_elapsed) => {
+                        tracing::warn!(peer = %peer_addr, "LAN noise-psk-v2 handshake timed out");
+                        return;
+                    }
+                }
             }
-            other => {
-                tracing::warn!(
-                    peer = %peer_addr,
-                    selector = other,
-                    "LAN handshake rejected — unknown protocol selector"
-                );
+            None => {
+                if sel[0] == b'{' {
+                    tracing::warn!(
+                        peer = %peer_addr,
+                        "LAN handshake rejected — legacy cleartext PSK hello is no longer accepted; use noise-psk-v2"
+                    );
+                } else {
+                    tracing::warn!(
+                        peer = %peer_addr,
+                        selector = sel[0],
+                        "LAN handshake rejected — unknown or unavailable protocol selector"
+                    );
+                }
                 return;
             }
         }

@@ -67,7 +67,7 @@ fn validate_logo_empty_path_is_allowed() {
 /// Inline helper that bypasses the AppHandle requirement for unit tests.
 fn validate_logo_path_inner(path: &str) -> Result<String, BridgeError> {
     if path.is_empty() {
-        return Ok(String::new());
+        return Ok(String::default());
     }
     // Check extension even without app_data_dir validation.
     let p = Path::new(path);
@@ -183,13 +183,13 @@ fn validate_logo_rejects_disallowed_extension() {
 
 #[test]
 fn validate_logo_allows_png() {
-    let result = validate_logo_path_inner("/tmp/logo.png");
+    let result = validate_logo_path_inner("/fixtures/logo.png");
     assert!(result.is_ok(), "png extension should be allowed");
 }
 
 #[test]
 fn validate_logo_allows_svg() {
-    let result = validate_logo_path_inner("/tmp/logo.svg");
+    let result = validate_logo_path_inner("/fixtures/logo.svg");
     assert!(result.is_ok(), "svg extension should be allowed");
 }
 
@@ -370,4 +370,75 @@ async fn set_brand_logo_path_still_allows_the_empty_clear_without_an_app_handle(
     set_brand_logo_path(&ctx, "", None)
         .await
         .expect("clearing the logo needs no app data dir");
+}
+
+// ── Slice 14 doors ──────────────────────────────────────────────────
+
+#[tokio::test]
+async fn slice14_branding_scoped_colour_and_name_round_trip() {
+    let conn = temp_conn();
+    seed_owner(&conn);
+    let tb = scoped_bridge(conn, "tok", "user-owner", "role-owner", "s1");
+    let ctx = tb.ctx();
+    set_brand_primary_colour_scoped(&ctx, "#123456", "tok")
+        .await
+        .unwrap();
+    set_brand_store_name_scoped(&ctx, "Slice14 Store", "tok")
+        .await
+        .unwrap();
+    let settings = get_brand_settings_scoped(&ctx, "tok").await.unwrap();
+    assert_eq!(settings.primary_colour, "#123456");
+    assert_eq!(settings.store_name, "Slice14 Store");
+    assert!(matches!(
+        get_brand_settings_scoped(&ctx, "bad").await,
+        Err(BridgeError::InvalidSession)
+    ));
+    assert!(matches!(
+        set_brand_primary_colour_scoped(&ctx, "#000000", "bad").await,
+        Err(BridgeError::InvalidSession)
+    ));
+    assert!(matches!(
+        set_brand_store_name_scoped(&ctx, "X", "bad").await,
+        Err(BridgeError::InvalidSession)
+    ));
+    assert!(matches!(
+        set_brand_logo_path_scoped(&ctx, "", "bad", None).await,
+        Err(BridgeError::InvalidSession)
+    ));
+}
+
+#[tokio::test]
+async fn slice14_branding_unscoped_setters_write_global() {
+    let conn = temp_conn();
+    let tb = TestBridge::new().with_conn(conn);
+    let ctx = tb.ctx();
+    set_brand_primary_colour(&ctx, "#abcdef").await.unwrap();
+    set_brand_store_name(&ctx, "Global Store").await.unwrap();
+    set_brand_logo_path(&ctx, "", None).await.unwrap();
+    let global = ctx.lock_global().await;
+    assert_eq!(
+        Settings::get_brand_primary_colour(&global).unwrap(),
+        "#abcdef"
+    );
+    assert_eq!(
+        Settings::get_brand_store_name(&global).unwrap(),
+        "Global Store"
+    );
+    assert!(
+        Settings::get_brand_logo_path(&global)
+            .unwrap()
+            .is_none_or(|v| v.is_empty())
+    );
+}
+
+#[test]
+fn slice14_validate_logo_path_error_branches() {
+    let err = validate_logo_path(&Err("no dir".into()), "/x/logo.png").unwrap_err();
+    assert!(format!("{err}").contains("resolving app data dir"));
+    let missing = validate_logo_path(
+        &Ok(std::path::PathBuf::from("/nonexistent-kasirmu-dir")),
+        "/nonexistent-kasirmu-dir/logo.png",
+    )
+    .unwrap_err();
+    assert!(format!("{missing}").contains("not accessible"));
 }

@@ -38,7 +38,7 @@ const DEVICE_BINDING_KEYRING_NAME: &str = "oz-pos/device-binding-hmac-key";
 /// Kept for the session-scoped workspace-type listing command. New code
 /// should use `WorkspaceDto` from `kasirmu_core::db::workspaces` when it needs
 /// instance-aware data.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 #[allow(dead_code)]
 pub struct WorkspaceTypeDto {
     /// Key.
@@ -52,7 +52,7 @@ pub struct WorkspaceTypeDto {
 }
 
 /// Screen within a workspace as seen by the front-end.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 pub struct WorkspaceScreenDto {
     /// Screen Key.
     pub screen_key: String,
@@ -61,7 +61,7 @@ pub struct WorkspaceScreenDto {
 }
 
 /// Request body for creating a workspace instance.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, specta::Type)]
 pub struct CreateInstanceRequest {
     /// Unique identifier.
     pub id: String,
@@ -81,7 +81,7 @@ pub struct CreateInstanceRequest {
 }
 
 /// DTO returned by `resolve_boot_store`.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct BootResolution {
     /// Whether this is bound.
@@ -761,14 +761,50 @@ pub async fn set_user_workspace_instances_scoped(
     let session = ctx.resolve_session(session_token)?;
     ctx.require_session_permission(&session, permissions::STAFF_UPDATE)
         .await?;
+    // A default outside the assigned set would silently leave the user
+    // with no default at all; refuse it by name before touching any row.
+    if let Some(default_id) = &default_instance_id
+        && !instance_ids.iter().any(|id| id == default_id)
+    {
+        return Err(BridgeError::Invalid(format!(
+            "default workspace instance {default_id} is not in the assigned set"
+        )));
+    }
     let conn = ctx
         .db_manager
         .open_store(&session.store_id)
         .map_err(|e| BridgeError::Internal(format!("opening store db: {e}")))?;
+    // The assignment rows live in the STORE db (the picker reads them
+    // there), but `user_workspace_instances.user_id` references `users`,
+    // and the store db's `users` table is empty by design — identity
+    // lives in the global db. Without replicating the target user first
+    // (the same seam session creation uses), every assignment for a real
+    // user died on a raw FOREIGN KEY error. A user the global db does not
+    // know is refused by name instead. Global lock before store lock, no
+    // await while either is held.
+    let global = ctx.lock_global().await;
     let db: std::sync::MutexGuard<'_, rusqlite::Connection> = conn
         .lock()
         .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+    let replicated = platform_core::database::identity_sync::ensure_session_user_in_store(
+        &global, &db, &user_id,
+    )
+    .map_err(|e| BridgeError::Internal(format!("replicating assigned user: {e}")))?;
+    if !replicated {
+        return Err(BridgeError::Invalid(format!("unknown user: {user_id}")));
+    }
+    drop(global); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     let store = Store::new(&db);
+    // Validate every instance up front: the core write deletes the prior
+    // assignment first, so a ghost id must refuse BEFORE that delete,
+    // with a named error rather than a storage fault.
+    for id in &instance_ids {
+        if store.get_workspace_instance(id, None).is_err() {
+            return Err(BridgeError::Invalid(format!(
+                "unknown workspace instance: {id}"
+            )));
+        }
+    }
     let ids: Vec<&str> = instance_ids.iter().map(|s| s.as_str()).collect();
     store.set_user_workspace_instances(&user_id, ids, default_instance_id.as_deref())?;
     tracing::info!(user_id = %user_id, count = %instance_ids.len(), "user workspace instance assignments updated (scoped)");

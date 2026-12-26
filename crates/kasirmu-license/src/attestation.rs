@@ -342,8 +342,19 @@ pub async fn resolve_attested_origin_against(
 /// first rung whose failure is not a ladder-advancing one.
 #[cfg(feature = "sync-http")]
 async fn resolve_against(ladder: &[&str], nonce: &str) -> Option<ResolvedServerOrigin> {
+    resolve_against_with_pem(ladder, nonce, crate::LICENSE_PUBLIC_KEY_PEM).await
+}
+
+/// `resolve_against` verifying against an explicit key — the seam tests
+/// drive with a generated keypair and loopback rungs.
+#[cfg(feature = "sync-http")]
+async fn resolve_against_with_pem(
+    ladder: &[&str],
+    nonce: &str,
+    public_pem: &str,
+) -> Option<ResolvedServerOrigin> {
     for (rung, origin) in ladder.iter().copied().enumerate() {
-        match probe_origin_with(origin, nonce, crate::LICENSE_PUBLIC_KEY_PEM).await {
+        match probe_origin_with(origin, nonce, public_pem).await {
             Ok(()) => {
                 let resolved = ResolvedServerOrigin {
                     url: origin.to_string(),
@@ -357,7 +368,12 @@ async fn resolve_against(ladder: &[&str], nonce: &str) -> Option<ResolvedServerO
                     rung,
                     "server origin attested"
                 );
-                cache_origin(resolved.clone());
+                // Only a compiled origin may pin the process: a test rung
+                // (or any future explicit ladder) must not redirect the
+                // credential path by winning a walk.
+                if source_for(origin).is_some() {
+                    cache_origin(resolved.clone());
+                }
                 return Some(resolved);
             }
             Err(failure) => {

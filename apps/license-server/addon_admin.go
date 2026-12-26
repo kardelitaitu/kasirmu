@@ -260,24 +260,35 @@ func parseAddonsFromRecord(rec *core.Record) []string {
 // could mint enterprise approval codes or mutate add-ons on any license
 // key. It now mirrors adminAuth's semantics minus the response writing.
 func authenticateAdmin(app core.App, e *core.RequestEvent) bool {
+	ip := e.RealIP()
+	if adminAuthFailureLimiter.exhausted(ip) {
+		return false
+	}
 	if adminKeyOK(e) {
 		return true
 	}
 	token, err := extractBearerToken(e)
 	if err != nil {
+		adminAuthFailureLimiter.allow(ip)
 		return false
 	}
 	tenantID := webOtpStore.getSession(hashWebToken(token))
 	if tenantID == "" {
+		adminAuthFailureLimiter.allow(ip)
 		return false
 	}
 	tenant, err := app.FindRecordById("tenants", tenantID)
 	if err != nil {
+		adminAuthFailureLimiter.allow(ip)
 		return false
 	}
 	adminEmail := strings.TrimSpace(os.Getenv("OZ_ADMIN_EMAIL"))
 	if adminEmail == "" {
 		adminEmail = defaultAdminEmail
 	}
-	return strings.EqualFold(tenant.GetString("email"), adminEmail)
+	if strings.EqualFold(tenant.GetString("email"), adminEmail) {
+		return true
+	}
+	adminAuthFailureLimiter.allow(ip)
+	return false
 }

@@ -70,4 +70,6 @@ HAS modifiers), `cart-line-modifiers` showing CHIPS rather than the region, and
 modifier groups, which is a fixture change of the kind round 193 showed must be scoped to the
 spec rather than the shared mock.
 
-> last audited 14-10-26 by docs-auditor
+> last audited 25-12-26 by docs-auditor
+
+> **Re-audit 2026-12-25:** Verified: spec exists (2 tests), testid present. Dated body and pins left as written.

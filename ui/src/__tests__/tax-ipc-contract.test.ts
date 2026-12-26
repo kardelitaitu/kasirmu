@@ -88,8 +88,8 @@ describe('tax.ts scoped IPC contract (TAX-01)', () => {
 
     mockInvoke.mockClear();
     await setCategoryTaxRatesScoped('session-1', {
-      categoryId: 'cat-1',
-      taxRateIds: ['tax-1'],
+      category_id: 'cat-1',
+      tax_rate_ids: ['tax-1'],
     });
     expect(mockInvoke).toHaveBeenCalledWith('set_category_tax_rates_scoped', {
       sessionToken: 'session-1',
@@ -99,8 +99,8 @@ describe('tax.ts scoped IPC contract (TAX-01)', () => {
 
   it('preserves the category-assignment wire shape for the scoped setter', async () => {
     await setCategoryTaxRatesScoped('session-2', {
-      categoryId: 'cat-9',
-      taxRateIds: ['tax-1', 'tax-2'],
+      category_id: 'cat-9',
+      tax_rate_ids: ['tax-1', 'tax-2'],
     });
     expect(mockInvoke).toHaveBeenCalledWith(
       'set_category_tax_rates_scoped',

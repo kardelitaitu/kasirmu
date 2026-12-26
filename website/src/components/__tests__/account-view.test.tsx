@@ -7,15 +7,15 @@ import { slimAccountPricing } from '../AccountView';
 import { pricingFor } from '../../content/pricing';
 
 const ACCOUNT_PRICING = slimAccountPricing(pricingFor('en'), pricingFor('id'));
-import { RUNTIME_CONFIG_EVENT } from '../../lib/runtime-config';
 
 // React 19 requires the act environment flag for async act() to work.
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
 /**
- * AccountView tests — covers the not-signed-in state, not-configured state,
- * region selector with localStorage persistence, logout flow, 401 session
- * expiry handling, subscription display, and password change.
+ * AccountView tests — covers the not-signed-in state, BFF transport with
+ * no licence-origin config, region selector with localStorage persistence,
+ * logout flow, 401 session expiry handling, subscription display, and
+ * password change.
  */
 
 const paddle = vi.hoisted(() => ({
@@ -32,11 +32,35 @@ const midtrans = vi.hoisted(() => ({ openMidtransCheckout: vi.fn() }));
 vi.mock('../paddle', () => paddle);
 vi.mock('../midtrans', () => midtrans);
 vi.mock('../../lib/checkout-config', () => paddle);
-vi.mock('../../lib/session', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../../lib/session')>()),
+// Session dependency stubbed at the lane-1 contract surface: bffFetch adds
+// the CSRF header + credentials and fetches the relative path (the Worker
+// injects auth server-side); identity is signed-in/email only.
+const sessionStub = vi.hoisted(() => ({
+  bffFetch: vi.fn((path: string, init: RequestInit = {}) =>
+    fetch(path, {
+      ...init,
+      credentials: 'same-origin',
+      headers: { ...(init.headers as Record<string, string> | undefined), 'X-Oz-Bff': '1' },
+    })),
+  getSessionIdentity: vi.fn(async () => ({ signedIn: true, email: 'test@example.com' })),
+  hasSession: vi.fn(async () => true),
+}));
+vi.mock('../../lib/session', () => ({
+  ...sessionStub,
   clearSession: paddle.clearSession,
   getSessionEmail: paddle.getSessionEmail,
 }));
+
+// Signed-in is a cookie the Worker holds, not storage the page reads: the
+// fetch stubs below answer 401 on /__oz/api/* until signIn() flips this.
+// signIn also seeds the legacy storage keys so clear-on-401/logout
+// assertions still prove the scrub.
+let signedIn = false;
+function signIn(): void {
+  signedIn = true;
+  sessionStorage.setItem('oz_session', 'legacy');
+  sessionStorage.setItem('oz_email', 'test@example.com');
+}
 
 
 function mockFetch(handler: (url: string, init?: RequestInit) => { ok: boolean; status: number; json: () => Promise<unknown> }): void {
@@ -63,13 +87,14 @@ function stubMe(
   /** Pass null for an account that has never activated a license. */
   license: Record<string, unknown> | null = STUB_LICENSE,
 ): void {
-  mockFetch(() =>
-    okJson({
+  mockFetch((url) => {
+    if (!signedIn && url.startsWith('/__oz/api/')) return badRequest(401);
+    return okJson({
       tenant: { email: 'test@example.com', emailVerified: true, status: 'active' },
       license,
       subscription: subscription ?? null,
-    }),
-  );
+    });
+  });
 }
 
 async function renderAccount(locale: string) {
@@ -128,10 +153,12 @@ function tierValue(container: HTMLElement): string | null {
 
 beforeEach(() => {
   vi.clearAllMocks();
-  const env = import.meta.env as Record<string, unknown>;
-  env.PUBLIC_LICENSE_API_URL = 'https://license.test';
+  signedIn = false;
   sessionStorage.clear();
   localStorage.clear();
+  // AccountSubscription.tsx (outside this lane's file list) still gates
+  // the Midtrans subscribe UI on licenseApiUrl(); keep the config present
+  // until that gate is removed — the BFF calls themselves need none.
   window.__OZ_CONFIG__ = { licenseApiUrl: 'https://license.test' };
   stubMe();
 });
@@ -145,8 +172,8 @@ afterEach(() => {
 // tier row still has to name a real tier: `free` is the floor. It used to render an empty
 // dash, which is what a new Google signup saw.
 it('shows the free tier for a brand-new account instead of a blank', async () => {
-  // A session, or the view renders the signed-out state and fetches nothing.
-  sessionStorage.setItem('oz_session', 'tok-brand-new');
+  // Signed in, or the BFF stub 401s and the view renders signed-out.
+  signIn();
   stubMe(null, null);
   const { container, root } = await renderAccount('en');
   try {
@@ -160,7 +187,7 @@ it('shows the free tier for a brand-new account instead of a blank', async () =>
 // ── Not signed in state ───────────────────────────────────────────────
 
 describe('AccountView — not signed in', () => {
-  it('shows sign-in prompt when no session token exists', async () => {
+  it('shows sign-in prompt when the BFF answers 401 (no cookie session)', async () => {
     sessionStorage.clear();
     const { container, root } = await renderAccount('en');
     try {
@@ -188,18 +215,19 @@ describe('AccountView — not signed in', () => {
   });
 });
 
-// ── Cookie-only session (R1 httpOnly cookie, no sessionStorage) ────────
+// ── Cookie session (BFF, nothing in storage) ─────────────────────────
 
-describe('AccountView — cookie-only session (R1)', () => {
-  it('loads the dashboard when the session exists only in the httpOnly cookie (P2)', async () => {
-    // Regression: the initial-state gate used to require a sessionStorage
-    // token, so a session living ONLY in the Worker's httpOnly cookie (e.g.
-    // sessionStorage cleared by another tab) showed "You're not signed in"
-    // instead of the dashboard.
+describe('AccountView — cookie session via BFF', () => {
+  it('loads the dashboard with empty storage and no licence config', async () => {
+    // The credential lives only in the Worker's httpOnly cookie: storage
+    // is empty, no runtime config exists, and the island still loads —
+    // every request is a relative /__oz/api/* path, never the licence
+    // origin, and no identity probe is needed to render.
     sessionStorage.clear();
+    delete window.__OZ_CONFIG__;
     mockFetch((url) => {
-      if (url === '/__oz/session') return okJson({ token: 'cookie.token' });
       if (url.includes('/devices')) return okJson({ devices: [] });
+      if (url.includes('/identities')) return okJson({ identities: [] });
       return okJson({
         tenant: { email: 'cookie@test.com', emailVerified: true, status: 'active' },
         license: { key: 'OZ-TEST-COOKIE', tierKey: 'pro', status: 'active', expiresAt: '2027-01-01' },
@@ -208,141 +236,13 @@ describe('AccountView — cookie-only session (R1)', () => {
     });
     const { container, root } = await renderAccount('en');
     try {
-      // Dashboard loaded — NOT the anon prompt.
       assertNoText(container, "You're not signed in.");
       assertText(container, 'License');
       assertText(container, 'cookie@test.com');
-    } finally {
-      act(() => root.unmount());
-      container.remove();
-    }
-  });
-});
-
-// ── Runtime config (Worker-supplied) ──────────────────────────────────
-
-describe('AccountView — the URL the island fetches against', () => {
-  // A `__PUBLIC_*__` value is what an unresolved template leaves behind: a
-  // TRUTHY string that is not a backend. Returned verbatim it became the base
-  // URL — `if (!api)` never fired and the island fetched the placeholder
-  // itself, so the notice appeared only after that request failed. Astro's own
-  // substitution is not this (measured against `astro build`: absent -> `void
-  // 0`, empty -> `""`), so this pins the guard, not the toolchain.
-  it('shows not-configured and fetches nothing for a placeholder URL', async () => {
-    const env = import.meta.env as Record<string, unknown>;
-    env.PUBLIC_LICENSE_API_URL = '__PUBLIC_LICENSE_API_URL__';
-    window.__OZ_CONFIG__ = undefined;
-    sessionStorage.setItem('oz_session', 'tok-test');
-    const { container, root } = await renderAccount('en');
-    try {
-      assertText(container, 'The license API is not configured on this deployment.');
-      // No URL means no request — and specifically not a request to the
-      // placeholder string itself, which is what a missing guard produced.
-      expect(fetchMockCalls()).toHaveLength(0);
-    } finally {
-      act(() => root.unmount());
-      container.remove();
-    }
-  });
-
-  it('fetches against the runtime URL when it is present at hydration', async () => {
-    const env = import.meta.env as Record<string, unknown>;
-    // The build-time value is the placeholder (see the case above); the runtime
-    // config supplies the real base URL.
-    env.PUBLIC_LICENSE_API_URL = '__PUBLIC_LICENSE_API_URL__';
-    window.__OZ_CONFIG__ = undefined;
-    sessionStorage.setItem('oz_session', 'tok-runtime-config');
-    // getSessionToken() probes the Worker's /__oz/session first and only then
-    // falls back to sessionStorage, so the route has to answer here too.
-    mockFetch((url) => {
-      if (url === '/__oz/session') return okJson({ token: 'tok-runtime-config' });
-      if (url.includes('/devices')) return okJson({ devices: [] });
-      if (url.includes('/identities')) return okJson({ identities: [] });
-      return okJson({
-        tenant: { email: 'test@example.com', emailVerified: true, status: 'active' },
-        license: STUB_LICENSE,
-        subscription: null,
-      });
-    });
-
-    const container = document.createElement('div');
-    document.body.appendChild(container);
-    const root = createRoot(container);
-    const { default: AccountView, ACCOUNT_LABELS } = await import('../AccountView');
-    const labels = labelMap('en', ACCOUNT_LABELS);
-    // The Worker's /__oz/runtime-config.js has landed before the island mounts
-    // — the normal case, since the deferred script and the module that hydrates
-    // the island both run after the document parses, script order first. A
-    // config that lands AFTER hydration is not covered by either case here.
-    act(() => {
-      window.__OZ_CONFIG__ = { licenseApiUrl: 'https://runtime.example' };
-    });
-    act(() => {
-      root.render(<AccountView locale="en" labels={labels} pricing={ACCOUNT_PRICING} />);
-    });
-    await act(async () => {
-      await new Promise((r) => setTimeout(r, 50));
-    });
-    try {
-      // The request has to go to the runtime URL, not to the placeholder the
-      // build left behind — that is what the `!api` guard not firing produced.
-      expect(fetchMockCalls()).toContain('https://runtime.example/api/v1/web/me');
-      assertNoText(container, "You're not signed in.");
-      assertNoText(container, 'The license API is not configured on this deployment.');
-      assertText(container, 'test@example.com');
-    } finally {
-      act(() => root.unmount());
-      container.remove();
-    }
-  });
-
-  it('recovers when the runtime config arrives AFTER the first render', async () => {
-    // The gap neither case above covers, and the one a browser reproduced: the
-    // island hydrates before a slow /__oz/runtime-config.js lands, reads no
-    // URL, and would otherwise sit on the notice with zero requests until the
-    // user reloads. The config script announces itself; the island must react.
-    const env = import.meta.env as Record<string, unknown>;
-    env.PUBLIC_LICENSE_API_URL = '';
-    window.__OZ_CONFIG__ = undefined;
-    sessionStorage.setItem('oz_session', 'tok-late-config');
-    mockFetch((url) => {
-      if (url === '/__oz/session') return okJson({ token: 'tok-late-config' });
-      if (url.includes('/devices')) return okJson({ devices: [] });
-      if (url.includes('/identities')) return okJson({ identities: [] });
-      return okJson({
-        tenant: { email: 'test@example.com', emailVerified: true, status: 'active' },
-        license: STUB_LICENSE,
-        subscription: null,
-      });
-    });
-
-    const container = document.createElement('div');
-    document.body.appendChild(container);
-    const root = createRoot(container);
-    const { default: AccountView, ACCOUNT_LABELS } = await import('../AccountView');
-    const labels = labelMap('en', ACCOUNT_LABELS);
-    act(() => {
-      root.render(<AccountView locale="en" labels={labels} pricing={ACCOUNT_PRICING} />);
-    });
-    await act(async () => {
-      await new Promise((r) => setTimeout(r, 50));
-    });
-    try {
-      // No URL yet: the notice is the resting state, and nothing was fetched.
-      assertText(container, 'The license API is not configured on this deployment.');
-      expect(fetchMockCalls().filter((u) => u.includes('/api/v1/web/'))).toEqual([]);
-
-      act(() => {
-        window.__OZ_CONFIG__ = { licenseApiUrl: 'https://late.example' };
-        window.dispatchEvent(new Event(RUNTIME_CONFIG_EVENT));
-      });
-      await act(async () => {
-        await new Promise((r) => setTimeout(r, 50));
-      });
-
-      expect(fetchMockCalls()).toContain('https://late.example/api/v1/web/me');
-      assertText(container, 'test@example.com');
-      assertNoText(container, 'The license API is not configured on this deployment.');
+      expect(sessionStorage.getItem('oz_session')).toBeNull();
+      const calls = fetchMockCalls();
+      expect(calls).toContain('/__oz/api/web/me');
+      expect(calls.every((u) => u.startsWith('/__oz/'))).toBe(true);
     } finally {
       act(() => root.unmount());
       container.remove();
@@ -354,12 +254,16 @@ describe('AccountView — the URL the island fetches against', () => {
 
 describe('AccountView — 401 session expiry', () => {
   it('clears session and shows not-signed-in on 401', async () => {
-    sessionStorage.setItem('oz_session', 'tok-expired');
+    signIn();
     mockFetch(() => badRequest(401));
     const { container, root } = await renderAccount('en');
     try {
       assertText(container, "You're not signed in.");
       expect(sessionStorage.getItem('oz_session')).toBeNull();
+      // Expiry delegates to clearSession (bounded /__oz/logout POST is
+      // lib/session's, mocked here) — no licence-origin call either way.
+      expect(paddle.clearSession).toHaveBeenCalled();
+      expect(fetchMockCalls().every((u) => u.startsWith('/__oz/'))).toBe(true);
     } finally {
       act(() => root.unmount());
       container.remove();
@@ -371,7 +275,7 @@ describe('AccountView — 401 session expiry', () => {
 
 describe('AccountView — license display', () => {
   it('shows license key and tier for signed-in user', async () => {
-    sessionStorage.setItem('oz_session', 'tok-license');
+    signIn();
     stubMe();
     const { container, root } = await renderAccount('en');
     try {
@@ -385,7 +289,7 @@ describe('AccountView — license display', () => {
   });
 
   it('shows email verified status', async () => {
-    sessionStorage.setItem('oz_session', 'tok-verified');
+    signIn();
     stubMe();
     const { container, root } = await renderAccount('en');
     try {
@@ -401,7 +305,7 @@ describe('AccountView — license display', () => {
 
 describe('AccountView — region selector', () => {
   it('defaults to Global', async () => {
-    sessionStorage.setItem('oz_session', 'tok-region');
+    signIn();
     stubMe();
     const { container, root } = await renderAccount('en');
     try {
@@ -415,7 +319,7 @@ describe('AccountView — region selector', () => {
 
   it('reads saved region from localStorage', async () => {
     localStorage.setItem('oz_region', 'id');
-    sessionStorage.setItem('oz_session', 'tok-region-id');
+    signIn();
     stubMe();
     const { container, root } = await renderAccount('en');
     try {
@@ -427,7 +331,7 @@ describe('AccountView — region selector', () => {
   });
 
   it('persists region change to localStorage', async () => {
-    sessionStorage.setItem('oz_session', 'tok-region-change');
+    signIn();
     stubMe();
     const { container, root } = await renderAccount('en');
     try {
@@ -462,7 +366,7 @@ describe('AccountView — region selector', () => {
   });
 
   it('opens the listbox and focuses the first option on ArrowDown', async () => {
-    sessionStorage.setItem('oz_session', 'tok-region-keyboard');
+    signIn();
     stubMe();
     const { container, root } = await renderAccount('en');
     try {
@@ -493,7 +397,7 @@ describe('AccountView — region selector', () => {
   });
 
   it('moves focus between options with ArrowDown/ArrowUp and selects on Enter', async () => {
-    sessionStorage.setItem('oz_session', 'tok-region-keyboard2');
+    signIn();
     stubMe();
     const { container, root } = await renderAccount('en');
     try {
@@ -540,7 +444,7 @@ describe('AccountView — region selector', () => {
   });
 
   it('closes the listbox and refocuses the trigger on Escape', async () => {
-    sessionStorage.setItem('oz_session', 'tok-region-escape');
+    signIn();
     stubMe();
     const { container, root } = await renderAccount('en');
     try {
@@ -577,7 +481,7 @@ describe('AccountView — region selector', () => {
     // not fire blur on programmatic .focus(), so this test dispatches the
     // blur explicitly to model the browser, then asserts the listbox stays
     // open past the 150ms window.
-    sessionStorage.setItem('oz_session', 'tok-region-blur-nav');
+    signIn();
     stubMe();
     const { container, root } = await renderAccount('en');
     try {
@@ -624,10 +528,7 @@ describe('AccountView — region selector', () => {
 // ── Logout flow ───────────────────────────────────────────────────────
 
 describe('AccountView — logout', () => {
-  it('clears session and redirects on logout', async () => {
-    sessionStorage.setItem('oz_session', 'tok-logout');
-    sessionStorage.setItem('oz_email', 'test@example.com');
-    stubMe();
+  function captureHref() {
     let capturedHref = '';
     Object.defineProperty(window, 'location', {
       value: {
@@ -636,44 +537,41 @@ describe('AccountView — logout', () => {
       },
       writable: true,
     });
+    return () => capturedHref;
+  }
+
+  it('signs out via the single clearSession call and redirects', async () => {
+    // clearSession (lib/session) owns the bounded /__oz/logout POST and
+    // the local cleanup; the island must not issue its own logout fetch,
+    // probe, or licence-origin call alongside it.
+    signIn();
+    stubMe();
+    const href = captureHref();
     const { container, root } = await renderAccount('en');
     try {
       clickButton(container, 'Sign out');
       await act(async () => {
         await new Promise((r) => setTimeout(r, 50));
       });
-      expect(paddle.clearSession).toHaveBeenCalled();
-      expect(capturedHref).toBe('/en');
+      expect(paddle.clearSession).toHaveBeenCalledTimes(1);
+      expect(fetchMockCalls().some((u) => u.includes('/logout'))).toBe(false);
+      expect(href()).toBe('/en');
     } finally {
       act(() => root.unmount());
       container.remove();
     }
   });
 
-  it('clears the session and redirects even when the logout API call fails', async () => {
-    // Regression: logout is idempotent server-side. A network error or 500
-    // must not prevent the local session from being cleared and the user
-    // being redirected — the catch block must still run clearSession.
-    sessionStorage.setItem('oz_session', 'tok-logout-fail');
-    sessionStorage.setItem('oz_email', 'test@example.com');
-    let capturedHref = '';
-    Object.defineProperty(window, 'location', {
-      value: {
-        get href() { return capturedHref; },
-        set href(v: string) { capturedHref = v; },
-      },
-      writable: true,
-    });
-    mockFetch((url, init) => {
-      // /me succeeds so the profile card (with Sign out) renders; only the
-      // logout POST fails.
-      if (url.includes('/logout')) return badRequest(500);
-      if (url.includes('/devices')) return okJson({ devices: [] });
-      return okJson({
-        tenant: { email: 'test@example.com', emailVerified: true, status: 'active' },
-        license: { key: 'OZ-TEST-0001', tierKey: 'pro', status: 'active', expiresAt: '2027-01-01' },
-        subscription: null,
-      });
+  it('redirects even when clearSession rejects', async () => {
+    // Local sign-out is guaranteed: a failed logout POST inside
+    // clearSession must not strand the user on the account page.
+    signIn();
+    stubMe();
+    const href = captureHref();
+    paddle.clearSession.mockImplementationOnce(() => {
+      sessionStorage.removeItem('oz_session');
+      sessionStorage.removeItem('oz_email');
+      throw new Error('logout unreachable');
     });
     const { container, root } = await renderAccount('en');
     try {
@@ -681,8 +579,9 @@ describe('AccountView — logout', () => {
       await act(async () => {
         await new Promise((r) => setTimeout(r, 50));
       });
-      expect(paddle.clearSession).toHaveBeenCalled();
-      expect(capturedHref).toBe('/en');
+      expect(paddle.clearSession).toHaveBeenCalledTimes(1);
+      expect(sessionStorage.getItem('oz_session')).toBeNull();
+      expect(href()).toBe('/en');
     } finally {
       act(() => root.unmount());
       container.remove();
@@ -694,7 +593,7 @@ describe('AccountView — logout', () => {
 
 describe('AccountView — password change', () => {
   it('shows password section for signed-in user', async () => {
-    sessionStorage.setItem('oz_session', 'tok-pw');
+    signIn();
     stubMe();
     const { container, root } = await renderAccount('en');
     try {
@@ -747,7 +646,7 @@ describe('AccountView — password change', () => {
   });
 
   it('shows success message after saving password', async () => {
-    sessionStorage.setItem('oz_session', 'tok-pw-save');
+    signIn();
     stubMe();
     mockFetch((url) => {
       if (url.includes('set-password')) return okJson({ ok: true });
@@ -783,7 +682,7 @@ describe('AccountView — password change', () => {
 
 describe('AccountView — error state', () => {
   it('shows error message on fetch failure', async () => {
-    sessionStorage.setItem('oz_session', 'tok-error');
+    signIn();
     mockFetch(() => badRequest(500));
     const { container, root } = await renderAccount('en');
     try {
@@ -793,13 +692,51 @@ describe('AccountView — error state', () => {
       container.remove();
     }
   });
+
+  it('account error offers retry and recovers (en)', async () => {
+    signIn();
+    let meGets = 0;
+    mockFetch((url) => {
+      if (url.includes('/devices')) return okJson({ devices: [] });
+      if (url.includes('/identities')) return okJson({ identities: [] });
+      meGets++;
+      return meGets === 1 ? badRequest(500) : okJson({ tenant: { email: 'test@example.com', emailVerified: true, status: 'active' }, license: STUB_LICENSE, subscription: null });
+    });
+    const { container, root } = await renderAccount('en');
+    try {
+      expect(container.querySelector('[role="alert"]')?.textContent).toContain("Couldn't load your account");
+      clickButton(container, 'Try again');
+      await act(async () => { await new Promise((r) => setTimeout(r, 60)); });
+      expect(meGets).toBe(2);
+      assertText(container, 'test@example.com');
+    } finally { act(() => root.unmount()); container.remove(); }
+  });
+
+  it('identities failure is localized with retry, not silent empty (id)', async () => {
+    signIn();
+    let identityGets = 0;
+    mockFetch((url) => {
+      if (url.includes('/devices')) return okJson({ devices: [] });
+      if (url.includes('/identities')) { identityGets++; return identityGets === 1 ? badRequest(503) : okJson({ identities: [] }); }
+      return okJson({ tenant: { email: 'test@example.com', emailVerified: true, status: 'active' }, license: STUB_LICENSE, subscription: null });
+    });
+    const { container, root } = await renderAccount('id');
+    try {
+      assertText(container, 'Tidak dapat memuat metode masuk Anda.');
+      assertNoText(container, 'Belum ada metode masuk tertaut.');
+      clickButton(container, 'Coba lagi');
+      await act(async () => { await new Promise((r) => setTimeout(r, 60)); });
+      expect(identityGets).toBe(2);
+      assertText(container, 'Belum ada metode masuk tertaut.');
+    } finally { act(() => root.unmount()); container.remove(); }
+  });
 });
 
 // ── Quick actions & License Copy ──────────────────────────────────────
 
 describe('AccountView — Quick actions & License Copy', () => {
   it('renders copy key button and quick action links when signed in', async () => {
-    sessionStorage.setItem('oz_session', 'tok-123');
+    signIn();
     stubMe();
     const { container, root } = await renderAccount('en');
     try {
@@ -825,7 +762,7 @@ describe('AccountView — Quick actions & License Copy', () => {
 
 describe('AccountView — Devices & Invoices', () => {
   it('renders registered terminals section and billing invoices section', async () => {
-    sessionStorage.setItem('oz_session', 'tok-enterprise');
+    signIn();
     // Route /me to the tenant payload and /devices to a one-device list.
     mockFetch((url) => {
       if (url.includes('/devices')) {
@@ -855,7 +792,7 @@ describe('AccountView — Devices & Invoices', () => {
   });
 
   it('revokes a device via POST /web/devices/{id}/revoke and marks it revoked', async () => {
-    sessionStorage.setItem('oz_session', 'tok-revoke');
+    signIn();
     const revokeCalls: string[] = [];
     mockFetch((url, init) => {
       if (url.includes('/devices') && init?.method === 'POST') {
@@ -884,7 +821,7 @@ describe('AccountView — Devices & Invoices', () => {
         await new Promise((r) => setTimeout(r, 50));
       });
       expect(revokeCalls).toHaveLength(1);
-      expect(revokeCalls[0]).toContain('/api/v1/web/devices/mac-1/revoke');
+      expect(revokeCalls[0]).toContain('/__oz/api/web/devices/mac-1/revoke');
       // The confirmation: a revoke has no dialog and no navigation, so without
       // this line the only feedback was a badge flipping elsewhere in the list.
       // It names the terminal and is announced (role="status").
@@ -901,7 +838,7 @@ describe('AccountView — Devices & Invoices', () => {
   });
 
   it('moves focus to the next active terminal when one survives the revoke', async () => {
-    sessionStorage.setItem('oz_session', 'tok-revoke-next');
+    signIn();
     mockFetch((url, init) => {
       if (url.includes('/devices') && init?.method === 'POST') {
         return okJson({ status: 'revoked', revoked_at: '2026-08-29T00:00:00Z' });
@@ -945,7 +882,7 @@ describe('AccountView — Devices & Invoices', () => {
   });
 
   it('confirms an unlink, naming the provider and repeating that the email code still works', async () => {
-    sessionStorage.setItem('oz_session', 'tok-unlink');
+    signIn();
     const unlinkCalls: string[] = [];
     // Stateful: the DELETE really removes the method, so the row disappears the
     // way it does against the license server.
@@ -981,7 +918,7 @@ describe('AccountView — Devices & Invoices', () => {
         await new Promise((r) => setTimeout(r, 50));
       });
       expect(unlinkCalls).toHaveLength(1);
-      expect(unlinkCalls[0]).toContain('/api/v1/web/identities/id_google');
+      expect(unlinkCalls[0]).toContain('/__oz/api/web/identities/id_google');
       // The row is gone by now, so this line is the whole confirmation — it must
       // name the provider the way the row did ('Google', not the raw 'google')
       // and carry the reassurance that unlinking cannot lock anyone out.
@@ -998,7 +935,7 @@ describe('AccountView — Devices & Invoices', () => {
   });
 
   it('moves focus to the next sign-in method when one survives the unlink', async () => {
-    sessionStorage.setItem('oz_session', 'tok-unlink-next');
+    signIn();
     let unlinked = false;
     mockFetch((url, init) => {
       if (url.includes('/identities') && init?.method === 'DELETE') {
@@ -1046,7 +983,7 @@ describe('AccountView — Devices & Invoices', () => {
 
 
   it('revoke requires an inline confirm and errors are localized, count is active-only', async () => {
-    sessionStorage.setItem('oz_session', 'tok-revoke-confirm');
+    signIn();
     let posts = 0;
     mockFetch((url, init) => {
       if (url.includes('/devices') && init?.method === 'POST') { posts++; return badRequest(500); }
@@ -1079,7 +1016,7 @@ describe('AccountView — Devices & Invoices', () => {
 
 
   it('revoke and unlink confirms take focus and Cancel returns it to the trigger', async () => {
-    sessionStorage.setItem('oz_session', 'tok-confirm-focus');
+    signIn();
     mockFetch((url) => {
       if (url.includes('/devices')) return okJson({ devices: [{ id: 'mac-1', machine_id: 'MACHINE-001', created: '2026-08-01T00:00:00Z', revoked_at: null }] });
       if (url.includes('/identities')) return okJson({ identities: [{ id: 'g1', provider: 'google', email: 'test@example.com' }] });
@@ -1111,7 +1048,7 @@ describe('AccountView — Devices & Invoices', () => {
   });
 
   it('401 on revoke clears the session and shows the signed-out state', async () => {
-    sessionStorage.setItem('oz_session', 'tok-revoke-401');
+    signIn();
     mockFetch((url, init) => {
       if (url.includes('/devices') && init?.method === 'POST') return badRequest(401);
       if (url.includes('/devices')) return okJson({ devices: [{ id: 'mac-1', machine_id: 'MACHINE-001', created: '2026-08-01T00:00:00Z', revoked_at: null }] });
@@ -1131,7 +1068,7 @@ describe('AccountView — Devices & Invoices', () => {
   });
 
   it('shows overflow hint when more than 5 devices exist', async () => {
-    sessionStorage.setItem('oz_session', 'tok-overflow');
+    signIn();
     const devices = Array.from({ length: 7 }, (_, i) => ({
       id: `mac-${i}`,
       machine_id: `MACHINE-${String(i).padStart(3, '0')}`,
@@ -1162,7 +1099,7 @@ describe('AccountView — Devices & Invoices', () => {
   });
 
   it('shows terminal slots hint when devices list is empty', async () => {
-    sessionStorage.setItem('oz_session', 'tok-empty-devices');
+    signIn();
     mockFetch((url) => {
       if (url.includes('/devices')) return okJson({ devices: [] });
       return okJson({
@@ -1182,7 +1119,7 @@ describe('AccountView — Devices & Invoices', () => {
   });
 
   it('shows revoke error when API call fails', async () => {
-    sessionStorage.setItem('oz_session', 'tok-revoke-error');
+    signIn();
     let revokeAttempted = false;
     const deviceId = 'mac-1';
     mockFetch((url, init) => {
@@ -1222,7 +1159,7 @@ describe('AccountView — Devices & Invoices', () => {
     // may fail (network error / server glitch). The device list must NOT
     // collapse to the fallback hint — the just-revoked device should stay
     // visible as "Revoked" even without a fresh list.
-    sessionStorage.setItem('oz_session', 'tok-revoke-refresh-fail');
+    signIn();
     let devicesGetCount = 0;
     mockFetch((url, init) => {
       if (url.includes('/devices') && init?.method === 'POST') {
@@ -1270,7 +1207,7 @@ describe('AccountView — Devices & Invoices', () => {
 
 describe('AccountView — status pill colors', () => {
   it('shows success pill for active status', async () => {
-    sessionStorage.setItem('oz_session', 'tok-pill-active');
+    signIn();
     mockFetch(() => okJson({
       tenant: { email: 'test@example.com', emailVerified: true, status: 'active' },
       license: { key: 'OZ-TEST-0001', tierKey: 'pro', status: 'active', expiresAt: '2027-01-01' },
@@ -1291,7 +1228,7 @@ describe('AccountView — status pill colors', () => {
   });
 
   it('shows warning pill for grace_period status', async () => {
-    sessionStorage.setItem('oz_session', 'tok-pill-grace');
+    signIn();
     mockFetch(() => okJson({
       tenant: { email: 'test@example.com', emailVerified: true, status: 'grace_period' },
       license: { key: 'OZ-TEST-0001', tierKey: 'pro', status: 'grace_period', expiresAt: '2026-01-01' },
@@ -1311,7 +1248,7 @@ describe('AccountView — status pill colors', () => {
   });
 
   it('shows danger pill for expired status', async () => {
-    sessionStorage.setItem('oz_session', 'tok-pill-expired');
+    signIn();
     mockFetch(() => okJson({
       tenant: { email: 'test@example.com', emailVerified: true, status: 'expired' },
       license: { key: 'OZ-TEST-0001', tierKey: 'pro', status: 'expired', expiresAt: '2025-01-01' },
@@ -1331,7 +1268,7 @@ describe('AccountView — status pill colors', () => {
   });
 
   it('shows danger pill for revoked status', async () => {
-    sessionStorage.setItem('oz_session', 'tok-pill-revoked');
+    signIn();
     mockFetch(() => okJson({
       tenant: { email: 'test@example.com', emailVerified: true, status: 'revoked' },
       license: { key: 'OZ-TEST-0001', tierKey: 'pro', status: 'revoked', expiresAt: '2025-01-01' },
@@ -1354,7 +1291,7 @@ describe('AccountView — status pill colors', () => {
     // Regression: the license-server subscriptions schema allows status
     // 'paused', but statusLabel did not handle it — it fell through to the
     // raw English value ('paused') even for the id locale.
-    sessionStorage.setItem('oz_session', 'tok-pill-paused');
+    signIn();
     mockFetch(() => okJson({
       tenant: { email: 'test@example.com', emailVerified: true, status: 'active' },
       license: { key: 'OZ-TEST-0001', tierKey: 'pro', status: 'paused', expiresAt: '2027-01-01' },
@@ -1380,7 +1317,7 @@ describe('AccountView — status label edge cases', () => {
     // statusLabel('unused') was untested — the server can report a license
     // key as 'unused' (minted by the webhook, not yet activated). The
     // dashboard must show the localized label, not the raw value.
-    sessionStorage.setItem('oz_session', 'tok-label-unused');
+    signIn();
     mockFetch(() => okJson({
       tenant: { email: 'test@example.com', emailVerified: true, status: 'active' },
       license: { key: 'OZ-TEST-0001', tierKey: 'pro', status: 'unused', expiresAt: '2027-01-01' },
@@ -1397,7 +1334,7 @@ describe('AccountView — status label edge cases', () => {
   });
 
   it('localizes suspended and never leaks an unknown raw status', async () => {
-    sessionStorage.setItem('oz_session', 'tok-label-unknown');
+    signIn();
     mockFetch(() => okJson({
       tenant: { email: 'test@example.com', emailVerified: true, status: 'suspended' },
       license: { key: 'OZ-TEST-0001', tierKey: 'pro', status: 'future_status', expiresAt: '2027-01-01' },
@@ -1421,7 +1358,7 @@ describe('AccountView — formatted dates edge cases', () => {
   it('shows an em-dash when the license has no expiry date', async () => {
     // fmtDate(undefined) returns '—' — the license section must not crash
     // or show a raw JavaScript value when expiresAt is absent.
-    sessionStorage.setItem('oz_session', 'tok-date-missing');
+    signIn();
     mockFetch(() => okJson({
       tenant: { email: 'test@example.com', emailVerified: true, status: 'active' },
       license: { key: 'OZ-TEST-0001', tierKey: 'pro', status: 'active', expiresAt: undefined },
@@ -1451,7 +1388,7 @@ describe('AccountView — renewal countdown', () => {
   }
 
   it('shows renews badge for active subscription with expiry', async () => {
-    sessionStorage.setItem('oz_session', 'tok-renew-badge');
+    signIn();
     const expectedDays = 10;
     const future = utcDaysFromNow(expectedDays);
     mockFetch(() => okJson({
@@ -1470,7 +1407,7 @@ describe('AccountView — renewal countdown', () => {
   });
 
   it('shows renews badge with danger color when < 7 days', async () => {
-    sessionStorage.setItem('oz_session', 'tok-renew-urgent');
+    signIn();
     const expectedDays = 3;
     const soon = utcDaysFromNow(expectedDays);
     mockFetch(() => okJson({
@@ -1493,7 +1430,7 @@ describe('AccountView — renewal countdown', () => {
   });
 
   it('does not show renew badge for inactive subscription', async () => {
-    sessionStorage.setItem('oz_session', 'tok-renew-inactive');
+    signIn();
     mockFetch(() => okJson({
       tenant: { email: 'test@example.com', emailVerified: true, status: 'active' },
       license: { key: 'OZ-TEST-0001', tierKey: 'pro', status: 'active', expiresAt: '2027-01-01' },
@@ -1513,7 +1450,7 @@ describe('AccountView — renewal countdown', () => {
   it('does not show a negative renewal countdown for active subscription with past expiry', async () => {
     // An "active" subscription whose expiresAt has already passed (server
     // clock skew / grace-period data) must not render "Renews in -3 days".
-    sessionStorage.setItem('oz_session', 'tok-renew-past');
+    signIn();
     const past = new Date(Date.now() - 3 * 86_400_000);
     mockFetch(() => okJson({
       tenant: { email: 'test@example.com', emailVerified: true, status: 'active' },
@@ -1535,7 +1472,7 @@ describe('AccountView — renewal countdown', () => {
     // Regression: new Date('not-a-date') creates an Invalid Date (not a
     // throw), so daysUntil returned NaN. Math.round(NaN) = NaN, and NaN < 0
     // is false — the guard failed and "Renews in NaN days" was rendered.
-    sessionStorage.setItem('oz_session', 'tok-renew-nan');
+    signIn();
     mockFetch(() => okJson({
       tenant: { email: 'test@example.com', emailVerified: true, status: 'active' },
       license: { key: 'OZ-TEST-0001', tierKey: 'pro', status: 'active', expiresAt: '2027-01-01' },
@@ -1557,7 +1494,7 @@ describe('AccountView — renewal countdown', () => {
     // renderRenewBadge: d < 30 → warning; d >= 30 → muted. The muted branch
     // was untested. Build an expiry 45 days ahead (UTC) and assert the badge
     // exists and carries the muted class — not the warning class.
-    sessionStorage.setItem('oz_session', 'tok-renew-muted');
+    signIn();
     const far = utcDaysFromNow(45);
     mockFetch(() => okJson({
       tenant: { email: 'test@example.com', emailVerified: true, status: 'active' },
@@ -1580,7 +1517,7 @@ describe('AccountView — renewal countdown', () => {
 
   it('shows a danger renew badge when the subscription expires today', async () => {
     // d === 0 (expires today) is < 7 → danger. This boundary was untested.
-    sessionStorage.setItem('oz_session', 'tok-renew-today');
+    signIn();
     const today = utcDaysFromNow(0);
     mockFetch(() => okJson({
       tenant: { email: 'test@example.com', emailVerified: true, status: 'active' },
@@ -1604,7 +1541,7 @@ describe('AccountView — renewal countdown', () => {
 
 describe('AccountView — formatted dates', () => {
   it('formats license expiry date', async () => {
-    sessionStorage.setItem('oz_session', 'tok-date-license');
+    signIn();
     mockFetch(() => okJson({
       tenant: { email: 'test@example.com', emailVerified: true, status: 'active' },
       license: { key: 'OZ-TEST-0001', tierKey: 'pro', status: 'active', expiresAt: '2027-01-01T00:00:00Z' },
@@ -1622,7 +1559,7 @@ describe('AccountView — formatted dates', () => {
   });
 
   it('formats dates in Indonesian locale', async () => {
-    sessionStorage.setItem('oz_session', 'tok-date-id');
+    signIn();
     mockFetch(() => okJson({
       tenant: { email: 'test@example.com', emailVerified: true, status: 'active' },
       license: { key: 'OZ-TEST-0001', tierKey: 'pro', status: 'active', expiresAt: '2027-01-01T00:00:00Z' },
@@ -1643,7 +1580,7 @@ describe('AccountView — formatted dates', () => {
     // calendar day regardless of the machine's timezone. A date-only string
     // like "2027-01-01" previously parsed as UTC midnight and showed
     // "Dec 31, 2026" for users west of UTC. Pin the exact text here.
-    sessionStorage.setItem('oz_session', 'tok-date-tz');
+    signIn();
     mockFetch(() => okJson({
       tenant: { email: 'test@example.com', emailVerified: true, status: 'active' },
       license: { key: 'OZ-TEST-0001', tierKey: 'pro', status: 'active', expiresAt: '2027-01-01' },
@@ -1667,7 +1604,7 @@ describe('AccountView — formatted dates', () => {
     // so a subscription expiring "tomorrow" could report 1 or 2 days
     // depending on the wall clock. With local-midnight normalization the
     // countdown is the calendar-day difference.
-    sessionStorage.setItem('oz_session', 'tok-countdown-stable');
+    signIn();
     // "Tomorrow" at 23:59 local — still 1 calendar day away.
     const tomorrowLate = new Date();
     tomorrowLate.setDate(tomorrowLate.getDate() + 1);
@@ -1697,7 +1634,7 @@ describe('AccountView — grace period date', () => {
   it('formats the grace until date instead of showing raw ISO', async () => {
     // Regression: graceUntil was rendered as the raw string from the server
     // while startsAt and expiresAt used fmtDate. This test pins the fix.
-    sessionStorage.setItem('oz_session', 'tok-grace-date');
+    signIn();
     mockFetch(() => okJson({
       tenant: { email: 'test@example.com', emailVerified: true, status: 'active' },
       license: { key: 'OZ-TEST-0001', tierKey: 'pro', status: 'active', expiresAt: '2027-01-01' },
@@ -1719,7 +1656,7 @@ describe('AccountView — grace period date', () => {
 
 describe('AccountView — copy key', () => {
   it('copies license key to clipboard and shows Copied feedback', async () => {
-    sessionStorage.setItem('oz_session', 'tok-copy');
+    signIn();
     stubMe();
     const writeText = vi.fn(() => Promise.resolve());
     Object.assign(navigator, { clipboard: { writeText } });
@@ -1747,7 +1684,7 @@ describe('AccountView — copy key', () => {
 
 describe('AccountView — Indonesian locale', () => {
   it('renders all section labels in Indonesian', async () => {
-    sessionStorage.setItem('oz_session', 'tok-id-locale');
+    signIn();
     mockFetch(() => okJson({
       tenant: { email: 'test@example.com', emailVerified: true, status: 'active' },
       license: { key: 'OZ-TEST-0001', tierKey: 'pro', status: 'active', expiresAt: '2027-01-01T00:00:00Z' },
@@ -1771,7 +1708,7 @@ describe('AccountView — email verification', () => {
   it('shows the unverified badge when the account email is not verified', async () => {
     // The tenant card must render the ○ Not verified badge (not the green
     // ✓ Verified one) when /me reports emailVerified=false.
-    sessionStorage.setItem('oz_session', 'tok-unverified');
+    signIn();
     mockFetch(() => okJson({
       tenant: { email: 'new@example.com', emailVerified: false, status: 'active' },
       license: { key: 'OZ-TEST-0001', tierKey: 'pro', status: 'active', expiresAt: '2027-01-01' },
@@ -1790,7 +1727,7 @@ describe('AccountView — email verification', () => {
   });
 
   it('shows the verified badge when the account email is verified', async () => {
-    sessionStorage.setItem('oz_session', 'tok-verified-badge');
+    signIn();
     stubMe();
     const { container, root } = await renderAccount('en');
     try {
@@ -1807,7 +1744,7 @@ describe('AccountView — email verification', () => {
 
 describe('AccountView — billing invoice mailto', () => {
   it('builds the invoice mailto link with the tenant email encoded in the subject', async () => {
-    sessionStorage.setItem('oz_session', 'tok-invoice-mailto');
+    signIn();
     stubMe();
     const { container, root } = await renderAccount('en');
     try {
@@ -1825,7 +1762,7 @@ describe('AccountView — billing invoice mailto', () => {
   });
 
   it('keeps the mailto link label localized in Indonesian', async () => {
-    sessionStorage.setItem('oz_session', 'tok-invoice-mailto-id');
+    signIn();
     stubMe();
     const { container, root } = await renderAccount('id');
     try {
@@ -1849,7 +1786,7 @@ describe('AccountView — post-checkout poll timeout', () => {
     // pending" status line — instead of spinning forever or going silent.
     vi.useFakeTimers();
     try {
-      sessionStorage.setItem('oz_session', 'tok-poll-timeout');
+      signIn();
       // Route through Midtrans (id region) so we can capture the onClosed
       // callback, exactly like the 'checking' test above.
       let onClosed: ((completed: boolean) => void) | undefined;
@@ -1917,7 +1854,7 @@ describe('AccountView — post-checkout poll timeout', () => {
     // checking status is cleared and no pending message ever appears.
     vi.useFakeTimers();
     try {
-      sessionStorage.setItem('oz_session', 'tok-poll-found');
+      signIn();
       let onClosed: ((completed: boolean) => void) | undefined;
       midtrans.openMidtransCheckout.mockImplementation(async (_tier: string, _period: string, cb?: (c: boolean) => void) => {
         onClosed = cb;
@@ -1925,9 +1862,8 @@ describe('AccountView — post-checkout poll timeout', () => {
       let meCalls = 0;
       mockFetch((url) => {
         if (url.includes('/devices')) return okJson({ devices: [] });
-        // Count only real /me API calls — getSessionToken's /__oz/session
-        // probe is not a /me request and must not shift the counter.
-        if (url.includes('/api/v1/web/me')) meCalls++;
+        // Count only BFF /me calls.
+        if (url.includes('/__oz/api/web/me')) meCalls++;
         // First /me call = initial load (no subscription). Subsequent polls
         // return an active subscription (webhook provisioned).
         if (meCalls <= 1) {
@@ -2000,9 +1936,8 @@ describe('AccountView — post-checkout poll timeout', () => {
  */
 describe('AccountView — malformed API responses', () => {
   it('shows the error state when /me returns a non-object body', async () => {
-    sessionStorage.setItem('oz_session', 'tok-malformed');
+    signIn();
     mockFetch((url) => {
-      if (url.includes('/__oz/session')) return badRequest(401);
       return okJson('not-an-object');
     });
     const { container, root } = await renderAccount('en');
@@ -2018,9 +1953,8 @@ describe('AccountView — malformed API responses', () => {
   });
 
   it('drops malformed tenant/license/subscription sections instead of rendering them', async () => {
-    sessionStorage.setItem('oz_session', 'tok-malformed-sections');
+    signIn();
     mockFetch((url) => {
-      if (url.includes('/__oz/session')) return badRequest(401);
       if (url.includes('/devices')) return okJson({ devices: 'not-an-array' });
       if (url.includes('/identities')) return okJson({ identities: [{ id: 7 }, null, 'x'] });
       return okJson({
@@ -2040,9 +1974,8 @@ describe('AccountView — malformed API responses', () => {
   });
 
   it('filters malformed device and identity rows, keeping the valid ones', async () => {
-    sessionStorage.setItem('oz_session', 'tok-malformed-rows');
+    signIn();
     mockFetch((url) => {
-      if (url.includes('/__oz/session')) return badRequest(401);
       if (url.includes('/devices')) {
         return okJson({
           devices: [
@@ -2091,7 +2024,7 @@ describe('AccountView — paused subscription resume', () => {
   function stubResume(resume: (url: string, init?: RequestInit) => unknown, meAfter: Record<string, unknown> = ACTIVE) {
     let resumed = false;
     mockFetch((url, init) => {
-      if (url.endsWith('/api/v1/web/subscription/resume')) { resumed = true; return resume(url, init) as never; }
+      if (url.endsWith('/__oz/api/web/subscription/resume')) { resumed = true; return resume(url, init) as never; }
       return okJson({
         tenant: { email: 'test@example.com', emailVerified: true, status: 'active' },
         license: STUB_LICENSE,
@@ -2101,7 +2034,7 @@ describe('AccountView — paused subscription resume', () => {
   }
 
   it('shows localized resume date and a 44px Resume now button', async () => {
-    sessionStorage.setItem('oz_session', 'tok-resume-date');
+    signIn();
     stubResume(() => okJson({ status: 'active', resumed: true }));
     const { container, root } = await renderAccount('en');
     try {
@@ -2113,7 +2046,7 @@ describe('AccountView — paused subscription resume', () => {
   });
 
   it('confirm step posts once (double-click single-flight) and success re-renders active', async () => {
-    sessionStorage.setItem('oz_session', 'tok-resume-ok');
+    signIn();
     let release!: () => void;
     const gate = new Promise<void>((r) => { release = r; });
     stubResume(async () => { await gate; return okJson({ status: 'active', resumed: true }); });
@@ -2136,7 +2069,7 @@ describe('AccountView — paused subscription resume', () => {
 
 
   it('confirm copy credits elapsed pause, focus is managed, success announces', async () => {
-    sessionStorage.setItem('oz_session', 'tok-resume-focus');
+    signIn();
     let release!: () => void;
     const gate = new Promise<void>((r) => { release = r; });
     stubResume(async () => { await gate; return okJson({ status: 'active', resumed: true }); });
@@ -2175,7 +2108,7 @@ describe('AccountView — paused subscription resume', () => {
     ['subscription_expired', 'This subscription has expired and cannot be resumed.'],
     ['subscription_not_paused', 'This subscription is not paused, so there is nothing to resume.'],
   ])('409 %s renders localized copy, never the raw code', async (code, copy) => {
-    sessionStorage.setItem('oz_session', `tok-resume-409-${code}`);
+    signIn();
     stubResume(() => ({ ok: false, status: 409, json: async () => ({ error: code }) }), PAUSED);
     const { container, root } = await renderAccount('en');
     try {
@@ -2188,7 +2121,7 @@ describe('AccountView — paused subscription resume', () => {
   });
 
   it('429 and 5xx render localized honest states with support fallback', async () => {
-    sessionStorage.setItem('oz_session', 'tok-resume-429');
+    signIn();
     stubResume(() => ({ ok: false, status: 429, json: async () => ({ error: 'rate limit exceeded, try again later' }) }), PAUSED);
     const first = await renderAccount('en');
     try {
@@ -2198,7 +2131,7 @@ describe('AccountView — paused subscription resume', () => {
       assertText(first.container, 'Too many requests');
     } finally { act(() => first.root.unmount()); first.container.remove(); }
 
-    sessionStorage.setItem('oz_session', 'tok-resume-500');
+    signIn();
     stubResume(() => ({ ok: false, status: 500, json: async () => ({ error: 'boom' }) }), PAUSED);
     const second = await renderAccount('id');
     try {
@@ -2213,7 +2146,7 @@ describe('AccountView — paused subscription resume', () => {
 
 describe('Account security/billing audit (H3)', () => {
   it('billing section does not promise a portal or history it cannot show', async () => {
-    sessionStorage.setItem('oz_session', 'tok-billing');
+    signIn();
     stubMe();
     const { container, root } = await renderAccount('en');
     try {
@@ -2241,7 +2174,7 @@ describe('Account security/billing audit (H3)', () => {
   });
 
   it('devices fetch failure shows localized error and retry recovers the list', async () => {
-    sessionStorage.setItem('oz_session', 'tok-devices-retry');
+    signIn();
     let deviceGets = 0;
     mockFetch((url) => {
       if (url.includes('/devices')) {
@@ -2268,7 +2201,7 @@ describe('Account security/billing audit (H3)', () => {
   });
 
   it('devices fetch failure is localized in Indonesian', async () => {
-    sessionStorage.setItem('oz_session', 'tok-devices-retry-id');
+    signIn();
     mockFetch((url) => {
       if (url.includes('/devices')) return badRequest(503);
       if (url.includes('/identities')) return okJson({ identities: [] });
@@ -2285,9 +2218,10 @@ describe('Account security/billing audit (H3)', () => {
     const { readFileSync } = await import('node:fs');
     const src = readFileSync('src/components/AccountView.tsx', 'utf8');
     const save = src.slice(src.indexOf('const savePassword'), src.indexOf('const subscribe'));
-    expect(save).toContain('authFetch');
+    expect(save).toContain('bffFetch');
+    expect(save).toContain('/__oz/api/web/set-password');
     expect(save).toContain('res.status === 401');
-    expect(save).toContain('clearSession()');
+    expect(save).toContain('expireDeadSession()');
     expect(save).toContain('passwordSame');
   });
 });
@@ -2306,7 +2240,7 @@ describe('AccountView — active subscription pause', () => {
     let paused = false;
     const bodies: string[] = [];
     mockFetch((url, init) => {
-      if (url.endsWith('/api/v1/web/subscription/pause')) {
+      if (url.endsWith('/__oz/api/web/subscription/pause')) {
         paused = true;
         bodies.push(String(init?.body ?? ''));
         return pause(url, init) as never;
@@ -2321,7 +2255,7 @@ describe('AccountView — active subscription pause', () => {
   }
 
   it('active state shows a 44px Pause button; paused state does not', async () => {
-    sessionStorage.setItem('oz_session', 'tok-pause-btn');
+    signIn();
     stubPause(() => okJson({ status: 'paused', paused: true }));
     const { container, root } = await renderAccount('en');
     try {
@@ -2333,7 +2267,7 @@ describe('AccountView — active subscription pause', () => {
   });
 
   it('duration picker is keyboard-operable and confirm posts selected months once', async () => {
-    sessionStorage.setItem('oz_session', 'tok-pause-ok');
+    signIn();
     let release!: () => void;
     const gate = new Promise<void>((r) => { release = r; });
     const bodies = stubPause(async () => { await gate; return okJson({ status: 'paused', paused: true, paused_until: PAUSED.pausedUntil }); });
@@ -2380,7 +2314,7 @@ describe('AccountView — active subscription pause', () => {
   });
 
   it('Esc/Cancel return focus to the Pause trigger without posting', async () => {
-    sessionStorage.setItem('oz_session', 'tok-pause-esc');
+    signIn();
     stubPause(() => okJson({ status: 'paused', paused: true }));
     const { container, root } = await renderAccount('en');
     try {
@@ -2403,7 +2337,7 @@ describe('AccountView — active subscription pause', () => {
     [409, 'subscription_expired', 'This subscription has expired and cannot be paused.'],
     [409, 'subscription_not_active', 'Only an active subscription can be paused.'],
   ])('%s %s renders localized copy, never the raw code', async (status, code, copy) => {
-    sessionStorage.setItem('oz_session', `tok-pause-${code}`);
+    signIn();
     stubPause(() => ({ ok: false, status, json: async () => ({ error: code }) }), ACTIVE);
     const { container, root } = await renderAccount('en');
     try {
@@ -2416,7 +2350,7 @@ describe('AccountView — active subscription pause', () => {
   });
 
   it('429 and 5xx render localized honest states (id)', async () => {
-    sessionStorage.setItem('oz_session', 'tok-pause-429');
+    signIn();
     stubPause(() => ({ ok: false, status: 429, json: async () => ({ error: 'rate limit exceeded, try again later' }) }), ACTIVE);
     const first = await renderAccount('en');
     try {
@@ -2426,7 +2360,7 @@ describe('AccountView — active subscription pause', () => {
       assertText(first.container, 'Too many requests');
     } finally { act(() => first.root.unmount()); first.container.remove(); }
 
-    sessionStorage.setItem('oz_session', 'tok-pause-500');
+    signIn();
     stubPause(() => ({ ok: false, status: 500, json: async () => ({ error: 'boom' }) }), ACTIVE);
     const second = await renderAccount('id');
     try {

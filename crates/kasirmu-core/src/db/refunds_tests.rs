@@ -1813,7 +1813,7 @@ fn default_location_credit_rejects_instead_of_wrapping_near_i64_max() {
         Ok(()) => panic!("a wrapping quantity bound must never credit stock"),
         other => panic!("expected a Validation rejection, got: {other:?}"),
     }
-    drop(tx);
+    drop(tx); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     let credited: i64 = conn
         .query_row(
@@ -3678,4 +3678,630 @@ fn partial_recipe_refunds_telescope_ingredient_credit_per_location() {
         "ingredient partials must credit store exactly its deducted 6"
     );
     assert_eq!(get_stock_at(&conn, "DISH-VAL", "loc-store"), 0);
+}
+
+// ── Wave-2 money-cluster refusals: overflow, corrupt rows, rollback ──
+
+fn refund_row_count(conn: &Connection) -> i64 {
+    conn.query_row("SELECT COUNT(*) FROM refunds", [], |r| r.get(0))
+        .unwrap()
+}
+
+fn seed_prior_refund(conn: &Connection, id: &str, total_minor: i64) {
+    conn.execute(
+        "INSERT INTO refunds (id, sale_id, total_minor, currency, reason, note, processed_by, created_at)
+         VALUES (?1, 'ref-sale-1', ?2, 'USD', '', '', 'user-1', '2025-01-01T00:00:00.000Z')",
+        rusqlite::params![id, total_minor],
+    )
+    .unwrap();
+}
+
+#[test]
+fn create_refund_refuses_when_cumulative_refunded_total_overflows() {
+    let conn = fresh();
+    seed_completed_sale(&conn);
+    seed_prior_refund(&conn, "prior-max", i64::MAX);
+    let refund = Refund::new(
+        "ref-sale-1",
+        price(1),
+        "overflow",
+        "",
+        "user-1",
+        vec![RefundLine::new(
+            "ref-sl-1",
+            "COFFEE",
+            1,
+            price(350),
+            price(350),
+        )],
+    );
+    let err = store(&conn).create_refund(&refund).unwrap_err();
+    assert!(
+        matches!(err, CoreError::Validation { field: "total", .. }),
+        "expected Validation[total], got {err:?}"
+    );
+    assert_eq!(refund_row_count(&conn), 1, "no new refund row may persist");
+}
+
+#[test]
+fn create_refund_refuses_when_claimed_line_totals_overflow() {
+    let conn = fresh();
+    seed_completed_sale(&conn);
+    // Two lines for the same sale line, each claiming i64::MAX minor units:
+    // the aggregated claimed value must refuse, not wrap under the ceiling.
+    let lines = vec![
+        RefundLine::new("ref-sl-1", "COFFEE", 1, price(350), price(i64::MAX)),
+        RefundLine::new("ref-sl-1", "COFFEE", 1, price(350), price(i64::MAX)),
+    ];
+    let refund = Refund::new("ref-sale-1", price(700), "overflow", "", "user-1", lines);
+    let err = store(&conn).create_refund(&refund).unwrap_err();
+    assert!(
+        matches!(
+            err,
+            CoreError::Validation {
+                field: "refund_line.line_total",
+                ..
+            }
+        ),
+        "expected Validation[refund_line.line_total], got {err:?}"
+    );
+    assert_eq!(refund_row_count(&conn), 0);
+}
+
+#[test]
+fn create_refund_refuses_when_cumulative_refunded_qty_overflows() {
+    let conn = fresh();
+    seed_completed_sale(&conn);
+    seed_prior_refund(&conn, "prior-qty", 0);
+    conn.execute(
+        "INSERT INTO refund_lines (id, refund_id, sale_line_id, sku, qty, unit_minor, line_minor, currency, created_at)
+         VALUES ('prior-rl', 'prior-qty', 'ref-sl-1', 'COFFEE', ?1, 350, 0, 'USD', '2025-01-01T00:00:00.000Z')",
+        rusqlite::params![i64::MAX],
+    )
+    .unwrap();
+    let refund = Refund::new(
+        "ref-sale-1",
+        price(0),
+        "overflow",
+        "",
+        "user-1",
+        vec![RefundLine::new(
+            "ref-sl-1",
+            "COFFEE",
+            1,
+            price(350),
+            price(350),
+        )],
+    );
+    let err = store(&conn).create_refund(&refund).unwrap_err();
+    assert!(
+        matches!(
+            err,
+            CoreError::Validation {
+                field: "refund_line.qty",
+                ..
+            }
+        ),
+        "expected Validation[refund_line.qty], got {err:?}"
+    );
+    assert_eq!(refund_row_count(&conn), 1);
+}
+
+#[test]
+fn create_refund_refuses_when_uncollected_exceeds_the_sale_total() {
+    let conn = fresh();
+    seed_completed_sale(&conn); // total 700
+    conn.execute(
+        "INSERT INTO payments (id, sale_id, method, amount_minor, currency, created_at)
+         VALUES ('pay-over', 'ref-sale-1', 'pay_later', 701, 'USD', '2025-01-01T00:00:00.000Z')",
+        [],
+    )
+    .unwrap();
+    let refund = Refund::new("ref-sale-1", price(700), "kasbon", "", "user-1", vec![]);
+    let err = store(&conn).create_refund(&refund).unwrap_err();
+    assert!(
+        matches!(err, CoreError::Validation { field: "total", .. }),
+        "a corrupt deferred>total pair must fail closed, got {err:?}"
+    );
+    assert_eq!(refund_row_count(&conn), 0);
+}
+
+#[test]
+fn create_refund_refuses_when_collected_computation_overflows() {
+    let conn = fresh();
+    seed_completed_sale(&conn);
+    // Corrupt sale total at the i64 floor plus any uncollected tender makes
+    // `sale_total - uncollected` overflow; that must refuse, not wrap into
+    // a huge positive cash ceiling.
+    conn.execute(
+        "UPDATE sales SET total_minor = ?1 WHERE id = 'ref-sale-1'",
+        rusqlite::params![i64::MIN],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO payments (id, sale_id, method, amount_minor, currency, created_at)
+         VALUES ('pay-1', 'ref-sale-1', 'pay_later', 1, 'USD', '2025-01-01T00:00:00.000Z')",
+        [],
+    )
+    .unwrap();
+    let refund = Refund::new("ref-sale-1", price(0), "corrupt", "", "user-1", vec![]);
+    let err = store(&conn).create_refund(&refund).unwrap_err();
+    assert!(
+        matches!(err, CoreError::Validation { field: "total", .. }),
+        "expected Validation[total], got {err:?}"
+    );
+    assert_eq!(refund_row_count(&conn), 0);
+}
+
+#[test]
+fn full_refund_of_a_line_less_legacy_sale_uses_the_money_comparison() {
+    let conn = fresh();
+    conn.execute(
+        "INSERT INTO sales (id, total_minor, currency, line_count, status, created_at, updated_at)
+         VALUES ('legacy-1', 700, 'USD', 0, 'completed', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z')",
+        [],
+    )
+    .unwrap();
+    let s = store(&conn);
+    let refund = Refund::new("legacy-1", price(700), "full", "", "user-1", vec![]);
+    s.create_refund(&refund).unwrap();
+    assert_eq!(
+        s.total_refunded_for_sale("legacy-1").unwrap().minor_units,
+        700
+    );
+    assert_eq!(s.list_refunds_for_sale("legacy-1").unwrap().len(), 1);
+}
+
+#[test]
+fn total_refunded_for_sale_refuses_an_invalid_sale_currency() {
+    let conn = fresh();
+    seed_completed_sale(&conn);
+    conn.execute(
+        "UPDATE sales SET currency = 'U1D' WHERE id = 'ref-sale-1'",
+        [],
+    )
+    .unwrap();
+    let err = store(&conn)
+        .total_refunded_for_sale("ref-sale-1")
+        .unwrap_err();
+    assert!(
+        matches!(
+            err,
+            CoreError::Validation {
+                field: "currency",
+                ..
+            }
+        ),
+        "expected Validation[currency], got {err:?}"
+    );
+}
+
+#[test]
+fn total_refunded_for_sale_surfaces_a_corrupt_sale_row_as_db_error() {
+    let conn = fresh();
+    seed_completed_sale(&conn);
+    conn.execute(
+        "UPDATE sales SET total_minor = x'deadbeef' WHERE id = 'ref-sale-1'",
+        [],
+    )
+    .unwrap();
+    let err = store(&conn)
+        .total_refunded_for_sale("ref-sale-1")
+        .unwrap_err();
+    assert!(
+        matches!(err, CoreError::Db(_)),
+        "a corrupt row is a Db error, not NotFound/zero, got {err:?}"
+    );
+}
+
+#[test]
+fn create_refund_surfaces_a_corrupt_sale_row_as_db_error() {
+    let conn = fresh();
+    seed_completed_sale(&conn);
+    conn.execute(
+        "UPDATE sales SET total_minor = x'deadbeef' WHERE id = 'ref-sale-1'",
+        [],
+    )
+    .unwrap();
+    let refund = Refund::new(
+        "ref-sale-1",
+        price(700),
+        "corrupt",
+        "",
+        "user-1",
+        vec![RefundLine::new(
+            "ref-sl-1",
+            "COFFEE",
+            2,
+            price(350),
+            price(700),
+        )],
+    );
+    let err = store(&conn).create_refund(&refund).unwrap_err();
+    assert!(matches!(err, CoreError::Db(_)), "got {err:?}");
+    assert_eq!(refund_row_count(&conn), 0);
+}
+
+#[test]
+fn create_refund_with_a_duplicate_refund_id_rolls_back() {
+    let conn = fresh();
+    seed_completed_sale(&conn);
+    let refund = Refund::new(
+        "ref-sale-1",
+        price(700),
+        "dup",
+        "",
+        "user-1",
+        vec![RefundLine::new(
+            "ref-sl-1",
+            "COFFEE",
+            2,
+            price(350),
+            price(700),
+        )],
+    );
+    seed_prior_refund(&conn, &refund.id.clone(), 0);
+    let err = store(&conn).create_refund(&refund).unwrap_err();
+    assert!(matches!(err, CoreError::Db(_)), "got {err:?}");
+    let lines: i64 = conn
+        .query_row("SELECT COUNT(*) FROM refund_lines", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(lines, 0, "no refund line may persist");
+    assert_eq!(
+        get_stock_at(&conn, "COFFEE", "01926b3a-0000-7000-8000-000000000001"),
+        0,
+        "no stock may be credited"
+    );
+}
+
+#[test]
+fn create_refund_with_duplicate_line_ids_rolls_back() {
+    let conn = fresh();
+    seed_completed_sale(&conn);
+    let mut line_a = RefundLine::new("ref-sl-1", "COFFEE", 1, price(350), price(350));
+    let line_b = RefundLine::new("ref-sl-1", "COFFEE", 1, price(350), price(350));
+    line_a.id.clone_from(&line_b.id);
+    let refund = Refund::new(
+        "ref-sale-1",
+        price(700),
+        "dup lines",
+        "",
+        "user-1",
+        vec![line_a, line_b],
+    );
+    let err = store(&conn).create_refund(&refund).unwrap_err();
+    assert!(matches!(err, CoreError::Db(_)), "got {err:?}");
+    assert_eq!(refund_row_count(&conn), 0, "the header must roll back too");
+    assert_eq!(
+        get_stock_at(&conn, "COFFEE", "01926b3a-0000-7000-8000-000000000001"),
+        0
+    );
+}
+
+#[test]
+fn create_refund_fails_closed_when_prior_refunded_qty_is_corrupt() {
+    let conn = fresh();
+    seed_completed_sale(&conn);
+    seed_prior_refund(&conn, "prior-corrupt", 0);
+    conn.execute(
+        "INSERT INTO refund_lines (id, refund_id, sale_line_id, sku, qty, unit_minor, line_minor, currency, created_at)
+         VALUES ('prior-rl', 'prior-corrupt', 'ref-sl-1', 'COFFEE', x'deadbeef', 350, 0, 'USD', '2025-01-01T00:00:00.000Z')",
+        [],
+    )
+    .unwrap();
+    let refund = Refund::new(
+        "ref-sale-1",
+        price(350),
+        "corrupt prior",
+        "",
+        "user-1",
+        vec![RefundLine::new(
+            "ref-sl-1",
+            "COFFEE",
+            1,
+            price(350),
+            price(350),
+        )],
+    );
+    let err = store(&conn).create_refund(&refund).unwrap_err();
+    assert!(
+        matches!(err, CoreError::Db(_)),
+        "an unreadable cumulative qty must abort, not read as zero, got {err:?}"
+    );
+    assert_eq!(refund_row_count(&conn), 1);
+}
+
+#[test]
+fn create_refund_rolls_back_when_deduction_locations_is_corrupt() {
+    let conn = fresh();
+    seed_completed_sale(&conn);
+    conn.execute(
+        "UPDATE sales SET deduction_locations = x'deadbeef' WHERE id = 'ref-sale-1'",
+        [],
+    )
+    .unwrap();
+    let refund = Refund::new(
+        "ref-sale-1",
+        price(700),
+        "corrupt",
+        "",
+        "user-1",
+        vec![RefundLine::new(
+            "ref-sl-1",
+            "COFFEE",
+            2,
+            price(350),
+            price(700),
+        )],
+    );
+    let err = store(&conn).create_refund(&refund).unwrap_err();
+    assert!(matches!(err, CoreError::Db(_)), "got {err:?}");
+    assert_eq!(
+        refund_row_count(&conn),
+        0,
+        "refund rows written before the credit read must roll back"
+    );
+}
+
+#[test]
+fn loyalty_reversal_failure_does_not_block_the_refund() {
+    let conn = fresh();
+    seed_completed_sale(&conn);
+    conn.execute_batch(
+        "INSERT INTO customers (id, name, notes, created_at, updated_at)
+         VALUES ('cust-loy', 'Bob', '', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z');
+         UPDATE sales SET customer_id = 'cust-loy' WHERE id = 'ref-sale-1';",
+    )
+    .unwrap();
+    let s = store(&conn);
+    s.earn_points("cust-loy", "ref-sale-1", 700).unwrap();
+    // Corrupt the earn row so the reversal read fails inside the refund tx.
+    conn.execute(
+        "UPDATE loyalty_transactions SET points = x'deadbeef'
+         WHERE sale_id = 'ref-sale-1' AND txn_type = 'earn'",
+        [],
+    )
+    .unwrap();
+    let refund = Refund::new(
+        "ref-sale-1",
+        price(350),
+        "half",
+        "",
+        "user-1",
+        vec![RefundLine::new(
+            "ref-sl-1",
+            "COFFEE",
+            1,
+            price(350),
+            price(350),
+        )],
+    );
+    s.create_refund(&refund)
+        .expect("a loyalty failure is non-fatal by policy");
+    assert_eq!(refund_row_count(&conn), 1);
+    assert_eq!(
+        s.total_refunded_for_sale("ref-sale-1").unwrap().minor_units,
+        350
+    );
+}
+
+#[test]
+fn customer_spend_reversal_failure_does_not_block_the_refund() {
+    let conn = fresh();
+    seed_completed_sale(&conn);
+    conn.execute_batch(
+        "INSERT INTO customers (id, name, total_spent_minor, created_at, updated_at)
+         VALUES ('cust-spend', 'Bob', 700, '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z');
+         UPDATE sales SET customer_id = 'cust-spend' WHERE id = 'ref-sale-1';
+         CREATE TRIGGER fail_customer_update BEFORE UPDATE ON customers
+         BEGIN SELECT RAISE(ABORT, 'customers unavailable'); END;",
+    )
+    .unwrap();
+    let s = store(&conn);
+    let refund = Refund::new(
+        "ref-sale-1",
+        price(350),
+        "half",
+        "",
+        "user-1",
+        vec![RefundLine::new(
+            "ref-sl-1",
+            "COFFEE",
+            1,
+            price(350),
+            price(350),
+        )],
+    );
+    s.create_refund(&refund)
+        .expect("a spend-reversal failure is non-fatal by policy");
+    assert_eq!(refund_row_count(&conn), 1);
+    let spent: i64 = conn
+        .query_row(
+            "SELECT total_spent_minor FROM customers WHERE id = 'cust-spend'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(spent, 700, "the failed reversal must not half-apply");
+}
+
+#[test]
+fn refund_audit_write_failure_rolls_the_whole_refund_back() {
+    let conn = fresh();
+    seed_completed_sale(&conn);
+    conn.execute_batch(
+        "CREATE TRIGGER fail_refund_audit BEFORE INSERT ON audit_log
+         WHEN NEW.action = 'sale.refund'
+         BEGIN SELECT RAISE(ABORT, 'audit unavailable'); END;",
+    )
+    .unwrap();
+    let refund = Refund::new(
+        "ref-sale-1",
+        price(700),
+        "audit",
+        "",
+        "user-1",
+        vec![RefundLine::new(
+            "ref-sl-1",
+            "COFFEE",
+            2,
+            price(350),
+            price(700),
+        )],
+    );
+    let err = store(&conn).create_refund(&refund).unwrap_err();
+    assert!(matches!(err, CoreError::Db(_)), "got {err:?}");
+    assert_eq!(refund_row_count(&conn), 0);
+    assert_eq!(
+        get_stock_at(&conn, "COFFEE", "01926b3a-0000-7000-8000-000000000001"),
+        0,
+        "credited stock must roll back with the audit write"
+    );
+}
+
+fn seed_kasbon_sale(conn: &Connection, payment_method: &str) {
+    seed_completed_sale(conn);
+    conn.execute_batch(&format!(
+        "INSERT INTO payments (id, sale_id, method, amount_minor, currency, created_at)
+         VALUES ('pay-k', 'ref-sale-1', '{payment_method}', 700, 'USD', '2025-01-01T00:00:00.000Z');
+         INSERT INTO customers (id, name, created_at, updated_at)
+           VALUES ('cust-k', 'Kasbon', '2025-01-01', '2025-01-01');
+         INSERT INTO receivables (id, tenant_id, customer_id, sale_id, source, reference,
+                                  amount_minor, paid_minor, currency, status)
+           VALUES ('recv-k2', 'default', 'cust-k', 'ref-sale-1', 'pos', 'KASBON-2',
+                   700, 0, 'USD', 'open');"
+    ))
+    .unwrap();
+}
+
+#[test]
+fn receivable_shrink_failure_rolls_the_refund_back() {
+    let conn = fresh();
+    seed_kasbon_sale(&conn, "pay_later");
+    conn.execute_batch(
+        "CREATE TRIGGER fail_receivable_update BEFORE UPDATE ON receivables
+         BEGIN SELECT RAISE(ABORT, 'receivables unavailable'); END;",
+    )
+    .unwrap();
+    let refund = Refund::new("ref-sale-1", price(700), "kasbon", "", "user-1", vec![]);
+    let err = store(&conn).create_refund(&refund).unwrap_err();
+    assert!(matches!(err, CoreError::Db(_)), "got {err:?}");
+    assert_eq!(refund_row_count(&conn), 0);
+    let (amount, status): (i64, String) = conn
+        .query_row(
+            "SELECT amount_minor, status FROM receivables WHERE id = 'recv-k2'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!((amount, status.as_str()), (700, "open"));
+}
+
+#[test]
+fn credit_tender_settle_failure_rolls_the_refund_back() {
+    let conn = fresh();
+    seed_kasbon_sale(&conn, "credit");
+    // Closing the receivable settles the credit tender; if that write
+    // fails the debt cancellation must not survive without it.
+    conn.execute_batch(
+        "CREATE TRIGGER fail_payment_settle BEFORE UPDATE ON payments
+         WHEN NEW.settled_at IS NOT NULL
+         BEGIN SELECT RAISE(ABORT, 'payments unavailable'); END;",
+    )
+    .unwrap();
+    let refund = Refund::new("ref-sale-1", price(700), "kasbon", "", "user-1", vec![]);
+    let err = store(&conn).create_refund(&refund).unwrap_err();
+    assert!(matches!(err, CoreError::Db(_)), "got {err:?}");
+    assert_eq!(refund_row_count(&conn), 0);
+    let status: String = conn
+        .query_row(
+            "SELECT status FROM receivables WHERE id = 'recv-k2'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(status, "open", "the shrink must roll back too");
+}
+
+#[test]
+fn refunded_qty_by_sale_line_surfaces_a_missing_table_as_db_error() {
+    let conn = fresh();
+    seed_completed_sale(&conn);
+    conn.execute_batch("DROP TABLE refund_lines").unwrap();
+    let err = store(&conn)
+        .refunded_qty_by_sale_line("ref-sale-1")
+        .unwrap_err();
+    assert!(matches!(err, CoreError::Db(_)), "got {err:?}");
+}
+
+#[test]
+fn list_refunds_surfaces_missing_tables_as_db_errors() {
+    let conn = fresh();
+    seed_completed_sale(&conn);
+    conn.execute_batch("DROP TABLE refunds").unwrap();
+    let err = store(&conn)
+        .list_refunds_for_sale("ref-sale-1")
+        .unwrap_err();
+    assert!(matches!(err, CoreError::Db(_)), "got {err:?}");
+
+    let conn = fresh();
+    seed_completed_sale(&conn);
+    let s = store(&conn);
+    let refund = Refund::new(
+        "ref-sale-1",
+        price(700),
+        "full",
+        "",
+        "user-1",
+        vec![RefundLine::new(
+            "ref-sl-1",
+            "COFFEE",
+            2,
+            price(350),
+            price(700),
+        )],
+    );
+    s.create_refund(&refund).unwrap();
+    conn.execute_batch("DROP TABLE refund_lines").unwrap();
+    let err = s.list_refunds_for_sale("ref-sale-1").unwrap_err();
+    assert!(matches!(err, CoreError::Db(_)), "got {err:?}");
+}
+
+#[test]
+fn reverse_customer_spend_surfaces_a_corrupt_refunds_sum_as_db_error() {
+    let conn = fresh();
+    seed_completed_sale(&conn);
+    conn.execute_batch(
+        "INSERT INTO customers (id, name, total_spent_minor, created_at, updated_at)
+         VALUES ('cust-rev', 'Bob', 700, '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z');",
+    )
+    .unwrap();
+    seed_prior_refund(&conn, "prior-blob", 0);
+    conn.execute(
+        "UPDATE refunds SET total_minor = x'deadbeef' WHERE id = 'prior-blob'",
+        [],
+    )
+    .unwrap();
+    let err = reverse_customer_spend_on_refund(
+        &conn,
+        CustomerSpendReversal {
+            customer_id: "cust-rev",
+            sale_id: "ref-sale-1",
+            refund_id: "new-refund",
+            refund_total_minor: 350,
+            sale_total_minor: 700,
+            sale_base_total_minor: None,
+            at: "2025-01-01T00:00:00.000Z",
+        },
+    )
+    .unwrap_err();
+    assert!(matches!(err, CoreError::Db(_)), "got {err:?}");
+    let spent: i64 = conn
+        .query_row(
+            "SELECT total_spent_minor FROM customers WHERE id = 'cust-rev'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(spent, 700);
 }

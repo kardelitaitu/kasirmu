@@ -37,6 +37,7 @@ next: none — files carry current stamps from 25-07-26 / 31-08-26 audits | perf
 pub mod auth;
 pub mod database;
 pub mod error;
+pub mod file_hardening;
 pub mod permission_registry;
 pub mod rbac;
 pub mod settings;

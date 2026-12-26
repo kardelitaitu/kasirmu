@@ -34,6 +34,7 @@ use super::persistence::*;
 /// The frontend uses this capability probe for UI gating; the Apply command
 /// repeats the permission check server-side and remains authoritative.
 #[tauri::command]
+#[specta::specta]
 pub async fn can_save_topology(
     session_token: String,
     branch_id: Option<String>,
@@ -65,6 +66,7 @@ pub(crate) async fn authorize_topology_write(
 
 /// Save a diagram template under a branch, replacing any template of that name.
 #[tauri::command]
+#[specta::specta]
 pub async fn save_topology_template(
     session_token: String,
     name: String,
@@ -86,6 +88,7 @@ pub async fn save_topology_template(
 
 /// Load one diagram template. `None` when it never existed or is unreadable.
 #[tauri::command]
+#[specta::specta]
 pub async fn load_topology_template(
     session_token: String,
     name: String,
@@ -100,6 +103,7 @@ pub async fn load_topology_template(
 
 /// Names of a branch's saved templates, sorted for display.
 #[tauri::command]
+#[specta::specta]
 pub async fn list_topology_templates(
     session_token: String,
     branch_id: Option<String>,
@@ -113,6 +117,7 @@ pub async fn list_topology_templates(
 
 /// Delete one template. Returns `false` when there was nothing to delete.
 #[tauri::command]
+#[specta::specta]
 pub async fn delete_topology_template(
     session_token: String,
     name: String,
@@ -135,6 +140,7 @@ pub async fn delete_topology_template(
 /// Returns `None` when no topology has been saved yet (the front-end
 /// should fall back to the built-in retail preset).
 #[tauri::command]
+#[specta::specta]
 pub async fn load_topology(
     session_token: String,
     branch_id: Option<String>,
@@ -148,6 +154,7 @@ pub async fn load_topology(
 
 /// ADR #46 §4: pin or unpin one revision, exempting it from deflation.
 #[tauri::command]
+#[specta::specta]
 pub async fn pin_topology_revision(
     session_token: String,
     branch_id: Option<String>,
@@ -169,6 +176,7 @@ pub async fn pin_topology_revision(
 
 /// ADR #46 §1/§8: one branch's deploy history, newest first, metadata only.
 #[tauri::command]
+#[specta::specta]
 pub async fn list_topology_revisions(
     session_token: String,
     branch_id: Option<String>,
@@ -189,6 +197,7 @@ pub async fn list_topology_revisions(
 /// ADR #46 §5/§7: fetch one revision's graph, to diff it or load it as a
 /// draft.
 #[tauri::command]
+#[specta::specta]
 pub async fn load_topology_revision(
     session_token: String,
     branch_id: Option<String>,

@@ -40,7 +40,7 @@ fn a_record(terminal_id: &str) -> ProvisioningRecord {
         device_id: None,
         mode: ProvisioningMode::Local,
         home_region: "global".to_owned(),
-        provisioned_at: String::new(),
+        provisioned_at: String::default(),
     }
 }
 
@@ -1154,4 +1154,157 @@ fn provisioning_a_second_terminal_does_not_steal_primary_from_the_first() {
         vec![first.location_id.clone()],
         "the first merchant location keeps primary; the second shares it"
     );
+}
+
+/// The currency parser trims and upper-cases (`Currency::from_str` normalises
+/// "jpy" to JPY), so validation accepts " idr " — but the writes used the raw
+/// argument, storing a non-canonical code in `locations.currency`, the sample
+/// products and the store default that every later reader compares verbatim.
+#[test]
+fn a_currency_the_parser_normalises_is_stored_canonically() {
+    let conn = fresh();
+    let mut args = args_for("dev-cur-canon");
+    args.currency = " idr ".to_owned();
+    let out = provision_device(&conn, &args).unwrap();
+
+    let stored: String = conn
+        .query_row(
+            "SELECT currency FROM locations WHERE id = ?1",
+            rusqlite::params![out.location_id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(stored, "IDR", "the location must carry the canonical code");
+    assert_eq!(
+        crate::Settings::get_default_currency(&conn)
+            .unwrap()
+            .as_deref(),
+        Some("IDR"),
+        "the store default must carry the canonical code"
+    );
+}
+
+// ── Validation refusals name their field and write nothing ───────
+
+#[test]
+fn empty_required_fields_are_refused_by_name_and_write_nothing() {
+    let conn = fresh();
+    type FieldSpoiler = fn(&mut ProvisionDeviceArgs);
+    let cases: [(&str, FieldSpoiler); 5] = [
+        ("location_name", |a| a.location_name = "  ".into()),
+        ("owner_username", |a| a.owner_username = String::default()),
+        ("owner_display_name", |a| a.owner_display_name = " ".into()),
+        ("owner_pin", |a| a.owner_pin = "123".into()),
+        ("terminal_id", |a| a.terminal_id = "  ".into()),
+    ];
+    for (field, spoil) in cases {
+        let mut args = args_for("dev-empty-field");
+        spoil(&mut args);
+        let err =
+            provision_device(&conn, &args).expect_err("an empty required field must be refused");
+        match err {
+            CoreError::Validation { field: got, .. } => {
+                assert_eq!(got, field, "the error must name the spoiled field");
+            }
+            other => panic!("expected a validation error for {field}, got {other:?}"),
+        }
+        assert!(
+            !store(&conn).is_provisioned("dev-empty-field").unwrap(),
+            "a refused provision ({field}) must leave no marker"
+        );
+    }
+    let locations: i64 = conn
+        .query_row("SELECT COUNT(*) FROM locations", [], |r| r.get(0))
+        .unwrap();
+    let baseline: i64 = fresh()
+        .query_row("SELECT COUNT(*) FROM locations", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(locations, baseline, "refusals must not create locations");
+}
+
+/// A failure INSIDE the transaction (not validation): the second terminal's
+/// owner username already exists, so step 4 fails after the location and
+/// workspaces were written. The explicit rollback must take them with it.
+#[test]
+fn a_mid_transaction_failure_rolls_back_location_workspaces_and_marker() {
+    let conn = fresh();
+    provision_device(&conn, &args_for("dev-first")).unwrap();
+    let count = |table: &str| -> i64 {
+        conn.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
+            .unwrap()
+    };
+    let (locations, workspaces) = (count("locations"), count("workspace_instances"));
+
+    // Same owner username as the first terminal: create_owner_in_tx refuses.
+    let err = provision_device(&conn, &args_for("dev-second"))
+        .expect_err("a duplicate owner username must fail provisioning");
+    assert_ne!(err.to_string(), "");
+    assert!(!store(&conn).is_provisioned("dev-second").unwrap());
+    assert_eq!(count("locations"), locations, "the location must roll back");
+    assert_eq!(
+        count("workspace_instances"),
+        workspaces,
+        "the workspaces must roll back"
+    );
+    assert_eq!(count("provisioning"), 1, "only the first marker survives");
+}
+
+#[test]
+fn retail_sample_seed_and_unknown_tax_preset_seed_only_the_catalog() {
+    let conn = fresh();
+    let tax_before: i64 = conn
+        .query_row("SELECT COUNT(*) FROM tax_rates", [], |r| r.get(0))
+        .unwrap();
+    let mut args = args_for("dev-retail-seed");
+    args.location_kind = LocationKind::Retail;
+    args.preset = "simple-retail".into();
+    args.seed_sample_products = Some(true);
+    args.tax_preset = Some("not-a-preset".into());
+    provision_device(&conn, &args).unwrap();
+
+    let skus: Vec<String> = conn
+        .prepare("SELECT sku FROM products ORDER BY sku")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .map(|r| r.unwrap())
+        .collect();
+    assert_eq!(
+        skus,
+        [
+            "SMPL-RTL-01",
+            "SMPL-RTL-02",
+            "SMPL-RTL-03",
+            "SMPL-RTL-04",
+            "SMPL-RTL-05"
+        ],
+        "a retail terminal seeds the retail catalog, not the restaurant one"
+    );
+    let tax_after: i64 = conn
+        .query_row("SELECT COUNT(*) FROM tax_rates", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(
+        tax_after, tax_before,
+        "an unknown tax preset seeds no rates"
+    );
+}
+
+#[test]
+fn relinking_the_same_tenant_is_idempotent() {
+    let conn = seeded();
+    let s = store(&conn);
+    s.provision_terminal(&a_record("dev-relink")).unwrap();
+    let linked = s
+        .link_provisioning("dev-relink", "tenant-abc", "cred-1")
+        .unwrap();
+    assert_eq!(linked.mode, ProvisioningMode::Linked);
+
+    // A retry of the same link (lost response) is a replay, not a refusal;
+    // only a DIFFERENT tenant is refused (pinned by the sibling test).
+    let again = s
+        .link_provisioning("dev-relink", "tenant-abc", "cred-1")
+        .unwrap();
+    assert_eq!(again.tenant_id.as_deref(), Some("tenant-abc"));
+    assert_eq!(again.device_id.as_deref(), Some("cred-1"));
+    assert_eq!(again.mode, ProvisioningMode::Linked);
 }

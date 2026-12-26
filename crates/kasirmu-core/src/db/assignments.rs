@@ -239,6 +239,106 @@ impl Assignment {
             _ => false,
         }
     }
+
+    /// The branch/workspace `all` flags this assignment really grants, with
+    /// `Global` mode collapsed to "all of everything".
+    ///
+    /// The collapse is the point: `Global` ignores both dimensions
+    /// ([`Self::matches_scope`]), so it IS every branch and every workspace,
+    /// while its raw `branches_all` column may still say `list` for a row that
+    /// predates the dimensions. A scope comparison that read the raw flags
+    /// would call such a row narrower than a `list` row it actually contains.
+    #[must_use]
+    pub fn dimension_flags(&self) -> (bool, bool) {
+        match self.scope_mode {
+            ScopeMode::Global => (true, true),
+            ScopeMode::Scoped => (self.branches_all, self.workspaces_all),
+        }
+    }
+
+    /// Whether every branch/workspace `other` grants is also granted by
+    /// `self` — the H3 subset rule, dimension by dimension.
+    ///
+    /// A `Global` `other` grants everything, so it is covered only by a
+    /// `Global` (or all/all `Scoped`) `self`, while a caller holding `all`
+    /// covers any list. The ADR #47 resource axis is NOT judged here (it needs
+    /// the `locations` walk) — [`Store::assignment_covers_assignment`] adds it.
+    #[must_use]
+    pub fn covers_dimensions(&self, other: &Assignment) -> bool {
+        let (my_branches_all, my_workspaces_all) = self.dimension_flags();
+        let (their_branches_all, their_workspaces_all) = other.dimension_flags();
+        dimension_covers(
+            my_branches_all,
+            &self.branches,
+            their_branches_all,
+            &other.branches,
+        ) && dimension_covers(
+            my_workspaces_all,
+            &self.workspaces,
+            their_workspaces_all,
+            &other.workspaces,
+        )
+    }
+
+    /// Whether `self` may GRANT `spec` — the requested-side twin of
+    /// [`Self::covers_dimensions`].
+    ///
+    /// A requested `Global` mode is read as all/all, so the schema-default
+    /// assignment (`global`, all branches, all workspaces) is grantable only by
+    /// a caller who already holds that reach: no restricted caller can hand out
+    /// `*_all` or a global row. The resource axis is judged by the caller
+    /// through [`Store::assignment_covers_resource`].
+    #[must_use]
+    pub fn grants(&self, spec: &AssignmentSpec) -> bool {
+        let (my_branches_all, my_workspaces_all) = self.dimension_flags();
+        let (want_branches_all, want_workspaces_all) = match spec.scope_mode {
+            ScopeMode::Global => (true, true),
+            ScopeMode::Scoped => (spec.branches_all, spec.workspaces_all),
+        };
+        dimension_covers(
+            my_branches_all,
+            &self.branches,
+            want_branches_all,
+            &spec.branches,
+        ) && dimension_covers(
+            my_workspaces_all,
+            &self.workspaces,
+            want_workspaces_all,
+            &spec.workspaces,
+        )
+    }
+
+    /// Whether this assignment is ORG-WIDE: `global` mode over the whole
+    /// organization. That is the schema's widest reach, so it is both the only
+    /// reach that covers a user whose own assignment row is missing and the bar
+    /// a caller must clear to be exempt from the H3 staff-scope rule.
+    #[must_use]
+    pub fn is_org_wide(&self) -> bool {
+        self.scope_mode == ScopeMode::Global && self.scope_type == Some(ScopeType::Organization)
+    }
+}
+
+/// Subset test for ONE assignment dimension (H3).
+///
+/// `request_all` requires `caller_all`: asking for every branch or workspace is
+/// covered only by a caller who already holds them all, which is how a
+/// restricted caller is refused `branches_all` / `workspaces_all`. Otherwise a
+/// caller holding `all` covers every list, and a list request must be a subset.
+/// An empty list grants nothing (fail closed, matching `matches_scope`), so it
+/// is covered by anything.
+fn dimension_covers(
+    caller_all: bool,
+    caller_ids: &[String],
+    request_all: bool,
+    request_ids: &[String],
+) -> bool {
+    if request_all {
+        return caller_all;
+    }
+    caller_all
+        || request_ids
+            .iter()
+            .all(|want| caller_ids.iter().any(|held| held == want))
 }
 
 /// Parse a scope column strictly: only `all` and `list` are meaningful, and everything
@@ -563,28 +663,29 @@ impl Store<'_> {
     /// availability resolver takes exactly this `Option<bool>` and leaves
     /// `scope` out of the precedence contest when it is `None`.
     ///
-    /// ⚠️ FOUR CALLERS TREAT `None` AS A DENIAL, and that is a KNOWN DIVERGENCE
-    /// rather than an oversight to repair here. All four are the same org gate
+    /// ⚠️ TWO CALLERS TREAT `None` AS A DENIAL, and that is a KNOWN DIVERGENCE
+    /// rather than an oversight to repair here. Both are the same org gate
     /// on the session-creation / org-switch path, written as
-    /// `if !covered.unwrap_or(false)` — `crates/kasirmu-bridge/src/auth.rs:623`,
-    /// `crates/kasirmu-bridge/src/auth/session.rs:422`,
-    /// `apps/mobile-tauri/src/commands/auth.rs:881` and `:473` — each with a
+    /// `if !covered.unwrap_or(false)` — `crates/kasirmu-bridge/src/auth.rs:791`
+    /// and `crates/kasirmu-bridge/src/auth/session.rs:425` (the shell command
+    /// files are generated shims over the bridge now, so the tablet/desktop
+    /// copies this note once cited no longer exist) — each with a
     /// `// (fail-closed)` comment. For a row-less user the ENFORCEMENT path
-    /// behaves differently: `require_permission_for_resource` (`db/staff.rs:523`)
+    /// behaves differently: `require_permission_for_resource` (`db/staff.rs:559`)
     /// skips the scope check entirely when there is no assignment and still runs
     /// `authorize_with`, so such a user is permitted by SCOPE and decided by
-    /// ROLE (`users.role_id` fallback, `staff.rs:572`).
+    /// ROLE (`users.role_id` fallback, `db/staff.rs:608`).
     ///
     /// So the divergence is between a coverage verdict and an authorization one,
     /// which the tests name explicitly: "Some(true) is a coverage verdict, never
-    /// an authorization one" (`db/assignments_tests.rs:1093`). It is NOT pinned
+    /// an authorization one" (`db/assignments_tests.rs:1181`). It is NOT pinned
     /// either way — `l194_create_session_org_denied_without_assignment_coverage`
-    /// (`crates/kasirmu-bridge/src/auth_tests.rs:1738`) exercises `Some(false)` (a user whose
+    /// (`crates/kasirmu-bridge/src/auth_tests.rs:1755`) exercises `Some(false)` (a user whose
     /// assignment covers a different org), never `None`. Listed rather than
-    /// changed because resolving it is a product ruling: the four gates are
+    /// changed because resolving it is a product ruling: the two gates are
     /// STRICTER than the enforcement path, so 'fixing' them would LOOSEN access
     /// for row-less users, and tightening the enforcement path instead is the
-    /// change the `staff.rs:363-367` note deliberately defers.
+    /// change the `db/staff.rs:543` note deliberately defers.
     ///
     /// Read-only and non-authoritative — it never consults the permission
     /// registry. Enforcement stays in
@@ -605,6 +706,74 @@ impl Store<'_> {
         };
         self.resource_covered_by(&assignment, scope_type, scope_id)
             .map(Some)
+    }
+
+    /// Load a user's assignment for a GRANT decision, refusing an unreadable
+    /// row instead of reporting it as "no assignment".
+    ///
+    /// [`Self::assignment_for_user`] collapses both a missing and an unreadable
+    /// row to `None`. That is right for diagnostics and wrong for a policy whose
+    /// "no assignment" arm is permissive (spec 0048 ruling 5): a corrupt row
+    /// would read as unrestricted — exactly the widening
+    /// `ASSIGNMENT-CORRUPT-SCOPE-WIDENS-01` removed from the gates.
+    ///
+    /// # Errors
+    ///
+    /// [`CoreError::PermissionDenied`] when the row exists but cannot be read.
+    pub fn assignment_for_scope_verdict(
+        &self,
+        user_id: &str,
+    ) -> Result<Option<Assignment>, CoreError> {
+        self.assignment_for_authorization(user_id)
+    }
+
+    /// Whether `caller`'s own assignment COVERS `target_id`'s assignment — the
+    /// H3 reach check, with the missing/read and missing/absent arms made
+    /// explicit.
+    ///
+    /// - target row ABSENT → `caller.is_org_wide()`: a user with no assignment
+    ///   row is the widest reach the schema can express (spec 0048 ruling 5),
+    ///   so only an org-wide caller covers it.
+    /// - target row CORRUPT → `false`: an unreadable row cannot be proven to be
+    ///   within anyone's reach.
+    /// - otherwise the branch/workspace dimensions must be a subset
+    ///   ([`Assignment::covers_dimensions`]) AND the ADR #47 resource axis must
+    ///   cover the target's own `(scope_type, scope_id)`, so a caller bound to
+    ///   one location cannot reach a target bound to another.
+    ///
+    /// The CALLER side is passed in already loaded, because the caller decides
+    /// which "no assignment" arm to take (permissive for a legacy user) before
+    /// reaching here.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Db`] if the database query fails.
+    pub fn assignment_covers_assignment(
+        &self,
+        caller: &Assignment,
+        target_id: &str,
+    ) -> Result<bool, CoreError> {
+        let target = match self.assignment_state_for_user(target_id)? {
+            AssignmentState::Loaded(target) => target,
+            AssignmentState::Corrupt(_) => return Ok(false),
+            AssignmentState::None => return Ok(caller.is_org_wide()),
+        };
+        if !caller.covers_dimensions(&target) {
+            return Ok(false);
+        }
+        match (target.scope_type, target.scope_id.as_deref()) {
+            // An organization-scoped target has no resource narrowing, so the
+            // caller only has to sit on the organization axis too — a branch-
+            // or store-limited caller still covers it, a legal-entity or
+            // location caller does not ([`Assignment::covers_resource`]).
+            (Some(ScopeType::Organization), _) => {
+                Ok(caller.covers_resource(ScopeType::Organization, ""))
+            }
+            (Some(scope_type), Some(scope_id)) => {
+                self.resource_covered_by(caller, scope_type, scope_id)
+            }
+            _ => Ok(false),
+        }
     }
 
     /// The scope answer for a caller standing in a specific session context,

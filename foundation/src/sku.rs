@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 /// A SKU string. Trimmed, must be non-empty.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, specta::Type)]
 #[serde(transparent)]
 pub struct Sku(String);
 
@@ -69,6 +69,13 @@ impl From<&str> for Sku {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct LineId(pub Uuid);
+
+/// Specta shape for `LineId`: the transparent UUID string (see `CartId`).
+impl specta::Type for LineId {
+    fn definition(types: &mut specta::Types) -> specta::datatype::DataType {
+        String::definition(types)
+    }
+}
 
 impl LineId {
     /// Create a new line identifier backed by a UUID v7.

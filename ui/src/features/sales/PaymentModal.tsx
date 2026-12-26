@@ -6,7 +6,7 @@ import { useWorkspaceScope } from '@/contexts/WorkspaceContext';
 import { requiredLocalized } from '@/components';
 import { Localized, useLocalization } from '@fluent/react';
 import { Skeleton } from '@/components/Skeleton';
-import { startSaleScoped, addLineScoped, completeSaleScoped, printSalesReceipt, getSale, getSaleScoped, issueTaxInvoiceScoped, setCartDiscountScoped, holdCartScoped, finalizeSale, voidPendingSale, previewPromotedTotalFromLinesScoped, type SetCartDiscountScopedArgs, type CompleteSaleScopedArgs, type PaymentSplitArg, type SerialNumberArg, type PartialStockResult, type PreviewPromotedTotalResult } from '@/api/sales';
+import { startSaleScoped, addLineScoped, completeSaleScoped, printSalesReceipt, getSaleScoped, issueTaxInvoiceScoped, setCartDiscountScoped, holdCartScoped, finalizeSale, voidPendingSale, previewPromotedTotalFromLinesScoped, type SetCartDiscountScopedArgs, type CompleteSaleScopedArgs, type PaymentSplitArg, type SerialNumberArg, type PartialStockResult, type PreviewPromotedTotalResult } from '@/api/sales';
 import { openCashDrawerScoped } from '@/api/hardware';
 import { assignTableOrderScoped, listTablesScoped, createTableScoped } from '@/api/tables';
 import { createKdsOrderFromSaleScoped, printKdsChitScoped, publishCourseFiredScoped } from '@/api/kds';
@@ -47,12 +47,10 @@ import SplitTenderRows from './payment/SplitTenderRows';
 import LoyaltyTenderPanel from './payment/LoyaltyTenderPanel';
 import PayLaterTenderPanel from './payment/PayLaterTenderPanel';
 import GiftCardPayment from '@/features/gift-cards/GiftCardPayment';
-import { redeemGiftCard } from '@/api/giftCards';
 import PaymentModalCustomerBadge from './components/PaymentModalCustomerBadge';
 import { distributeEvenly } from './payment/splitDistribution';
 import { buildCompletedSaleReceipt, paperDateLine } from './payment/completedSale';
 import { useStoreTimezone } from '@/hooks/useStoreTimezone';
-import { voidSaleAfterGiftCardFailure } from './payment/giftCardFailure';
 import type { PaymentModalProps } from './payment/types';
 import { classifyRetry, plainErrorMessage, rejectionText } from '@/utils/app-error';
 import { getCustomerReceivablesSummaryScoped, createReceivableScoped, type CustomerReceivablesSummary } from '@/api/receivables';
@@ -546,8 +544,8 @@ retryCurrencyLoad,
       setCustomerSearchQuery('');
       setCustomerRoster([]); // the derived rows are empty with it — no second list to clear
       setSplits([
-        { id: 1, method: 'cash', otherLabel: '', amountMinor: '' },
-        { id: 2, method: 'card', otherLabel: '', amountMinor: '' },
+        { id: 1, method: 'cash', otherLabel: '', amountMinor: '', giftCardNumber: '' },
+        { id: 2, method: 'card', otherLabel: '', amountMinor: '', giftCardNumber: '' },
       ]);
       // Only clear the customer if the parent did NOT explicitly provide a selectedCustomer prop.
       // If selectedCustomerProp is undefined, the parent expects us to manage the customer internally.
@@ -568,11 +566,11 @@ retryCurrencyLoad,
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, total.currency, selectedCustomerProp]);
 
-  // A staged gift card belongs to the gift-card tender only. Both post-commit
-  // redeem blocks key on `giftCardApplied` alone, so switching to cash (or any
-  // other method) after an Apply used to leave the card armed and redeem it
-  // against the next sale. The applied amount also sat in `tendered` — the
-  // cash box — so clear both the moment the method leaves `gift_card`.
+  // A staged gift card belongs to the gift-card tender only. `giftCardApplied`
+  // feeds the completion payload's gift-card tender, so switching to cash (or
+  // any other method) after an Apply would otherwise carry the card into the
+  // next sale. The applied amount also sat in `tendered` — the cash box — so
+  // clear both the moment the method leaves `gift_card`.
   useEffect(() => {
     if (method !== 'gift_card') {
       setGiftCardApplied(null);
@@ -1090,7 +1088,7 @@ retryCurrencyLoad,
         // total fetched from a different store than the one they had just paid into.
         const completedSale = sessionToken
           ? await getSaleScoped(sessionToken, saleResult.saleId)
-          : await getSale(saleResult.saleId);
+          : await Promise.reject(new Error('sales read unavailable: no session token'));
 
         setCompletedSaleId(saleResult.saleId);
         setReceiptArgs(buildCompletedSaleReceipt({
@@ -1285,33 +1283,6 @@ retryCurrencyLoad,
         }
       }
 
-      if (giftCardApplied) {
-        try {
-          if (sessionToken) {
-            await redeemGiftCard(
-              sessionToken,
-              giftCardApplied.cardNumber,
-              giftCardApplied.amountMinor,
-              cartCurrency,
-              saleResult.saleId,
-            );
-          }
-        } catch (redeemErr) {
-          console.error('redeemGiftCard failed', redeemErr);
-          // GIFT-CARD-TENDER-AFTER-COMMIT-01: same compensation as the main
-          // checkout door — the sale is committed, so a card that cannot be
-          // debited voids it rather than leaving paper that says paid.
-          const toast = sessionToken
-            ? await voidSaleAfterGiftCardFailure(
-                sessionToken,
-                saleResult.saleId,
-                requiredLocalized(l10nRef.current, 'payment-toast-gift-card-void-reason'),
-              )
-            : 'payment-toast-gift-card-redeem-failed';
-          addToast({ message: requiredLocalized(l10nRef.current, toast), type: 'warning' });
-        }
-      }
-
       setDone(true);
     },
     // orderType is READ in this callback (the dine-in-only table claim) and so must
@@ -1320,7 +1291,7 @@ retryCurrencyLoad,
     // still take the dine-in branch and claim a table.
     [sessionToken, lineItemsInCartCurrency, cartCurrency, tableNumber, orderType, addToast,
      loyaltyAccount, redeemPoints, loyaltyDiscount, selectedCustomer, effectiveTotalInCartCurrency,
-     giftCardApplied, publishFiredCourses, activeMarketProfile, paymentRails, printKitchenChits, loadKdsOrders, cartTaxExclusive,
+     publishFiredCourses, activeMarketProfile, paymentRails, printKitchenChits, loadKdsOrders, cartTaxExclusive,
     // PAPER-DATE-NOT-STORE-DAY-01: the receipt date line reads both.
     storeTz, numLocale],
   );
@@ -1482,7 +1453,14 @@ retryCurrencyLoad,
     // LOYALTY-TENDER-NOT-IN-SALE-01: see the pointsBlock memo above - the
     // payload this settle would send cannot be recorded, so Complete stays off.
     if (pointsBlock) return false;
-    if (splitMode) return splitComplete;
+    if (splitMode) {
+      // ADR-82: a gift-card tender with no card number names nothing the
+      // settlement can debit, and the backend refuses it (sales_checkout.rs
+      // requires the card in `gateway_reference`). Refuse at the gate so the
+      // cashier is never sent into a completion that can only fail.
+      if (splits.some((s) => s.method === 'gift_card' && s.giftCardNumber.trim() === '')) return false;
+      return splitComplete;
+    }
     if (method === 'other' && !otherLabel.trim()) return false;
     if (method === 'open_bill') {
       // ⚠️ The table arm is DINE-IN ONLY. It was unconditional, so on a takeaway a
@@ -1545,7 +1523,7 @@ retryCurrencyLoad,
     // bill on a table number. THIRD occurrence of this exact trap in this area
     // (see PosScreen's release guard and PaymentModal's claim guard), which is why
     // the class sweep asserts the rule positively rather than trusting each site.
-  }, [rateUnknown, chargeRateMissing, pointsBlock, splitMode, splitComplete, method, otherLabel, sufficient, customerName, tableNumber, orderType, qrReference, creditOffered, creditSettings, total.minor_units, edcTerminalFailed, cashOffered, cardOffered, isRestaurantPos, payLaterOffered, selectedCustomer, giftCardApplied, effectiveTotalInCartCurrency]);
+  }, [rateUnknown, chargeRateMissing, pointsBlock, splitMode, splitComplete, splits, method, otherLabel, sufficient, customerName, tableNumber, orderType, qrReference, creditOffered, creditSettings, total.minor_units, edcTerminalFailed, cashOffered, cardOffered, isRestaurantPos, payLaterOffered, selectedCustomer, giftCardApplied, effectiveTotalInCartCurrency]);
 
   /**
    * Print one kitchen chit per KDS order, when the merchant asked for it (F20).
@@ -1560,6 +1538,56 @@ retryCurrencyLoad,
    * tickets, or make the caller skip `publishFiredCourses` — the sale is already
    * committed and the kitchen ticket is recoverable; the money is not.
    */
+
+  /**
+   * The tender list the sale settles with.
+   *
+   * ADR-82: a gift card is a TENDER inside the sale, so its card number has to
+   * reach `complete_sale_scoped` as that split's `gatewayReference` — the field
+   * the settlement (`settle_gift_card_tenders_in_tx`,
+   * crates/kasirmu-core/src/db/sales_checkout.rs) debits the card from, inside
+   * the same transaction that writes the sale and its payments rows. There is no
+   * second debit call to make afterwards.
+   *
+   * Built once because TWO callers send it: the settlement itself, and the
+   * stock-shortfall retry, which must resend the SAME tenders for the same
+   * attempt.
+   *
+   * `currency` is a parameter rather than a closed-over value on purpose: the
+   * two call sites have always parsed the rows at different exponents (the
+   * settlement at `cartCurrency`, the retry at the sale's base
+   * `total.currency`). That inconsistency is a separate money change; this
+   * helper must not alter a single non-gift-card amount on its way through.
+   */
+  const buildTenderSplits = useCallback(
+    (currency: string): PaymentSplitArg[] | undefined => {
+      if (splitMode) {
+        return splits.map((s) => {
+          const split: PaymentSplitArg = {
+            method: s.method === 'other' ? (s.otherLabel.trim().toLowerCase() || 'other') : s.method.toLowerCase(),
+            amountMinor: parseMoneyInput(s.amountMinor || '0', currency) ?? 0,
+          };
+          // Only a gift-card tender names a card; every other row keeps exactly
+          // the two fields it sent before.
+          if (s.method === 'gift_card') split.gatewayReference = s.giftCardNumber.trim();
+          return split;
+        });
+      }
+      // The gift-card TAB is the same tender with one row: the panel stages the
+      // card and the amount, and the settlement does the rest.
+      if (method === 'gift_card' && giftCardApplied) {
+        return [
+          {
+            method: 'gift_card',
+            amountMinor: giftCardApplied.amountMinor,
+            gatewayReference: giftCardApplied.cardNumber,
+          },
+        ];
+      }
+      return undefined;
+    },
+    [splitMode, splits, method, giftCardApplied],
+  );
 
   const complete = useCallback(async () => {
     setProcessing(true);
@@ -1677,14 +1705,9 @@ retryCurrencyLoad,
         await addLineScoped(sessionToken!, lineArgs);
       }
 
-      let paymentSplits: PaymentSplitArg[] | undefined;
-
-      if (splitMode) {
-        paymentSplits = splits.map((s) => ({
-          method: s.method === 'other' ? (s.otherLabel.trim().toLowerCase() || 'other') : s.method.toLowerCase(),
-          amountMinor: parseMoneyInput(s.amountMinor || '0', cartCurrency) ?? 0,
-        }));
-      }
+      // ADR-82: gift-card tenders travel in this array, card number included —
+      // the sale completion debits the card inside its own transaction.
+      const paymentSplits = buildTenderSplits(cartCurrency);
 
       // TWO values, because the two consumers below need different things and a single
       // variable cannot be both.
@@ -1804,7 +1827,7 @@ retryCurrencyLoad,
         // total fetched from a different store than the one they had just paid into.
         const completedSale = sessionToken
           ? await getSaleScoped(sessionToken, saleResult.saleId)
-          : await getSale(saleResult.saleId);
+          : await Promise.reject(new Error('sales read unavailable: no session token'));
 
         setCompletedSaleId(saleResult.saleId);
 
@@ -2015,35 +2038,6 @@ retryCurrencyLoad,
         }
       }
 
-      if (giftCardApplied) {
-        try {
-          if (sessionToken) {
-            await redeemGiftCard(
-              sessionToken,
-              giftCardApplied.cardNumber,
-              giftCardApplied.amountMinor,
-              cartCurrency,
-              saleResult.saleId,
-            );
-          }
-        } catch (redeemErr) {
-          console.error('redeemGiftCard failed', redeemErr);
-          // GIFT-CARD-TENDER-AFTER-COMMIT-01: the sale is already committed, so
-          // the only compensation left is a VOID. Leaving it completed printed
-          // paper that said paid while the card was never debited; voiding
-          // reverses stock and the sale instead of asking the cashier to
-          // reconcile it by hand.
-          const toast = sessionToken
-            ? await voidSaleAfterGiftCardFailure(
-                sessionToken,
-                saleResult.saleId,
-                requiredLocalized(l10n, 'payment-toast-gift-card-void-reason'),
-              )
-            : 'payment-toast-gift-card-redeem-failed';
-          addToast({ message: requiredLocalized(l10n, toast), type: 'warning' });
-        }
-      }
-
       if (change) setChangeDue(change);
       setDone(true);
     } catch (err) {
@@ -2075,7 +2069,7 @@ retryCurrencyLoad,
     } finally {
       setProcessing(false);
     }
-  }, [method, customerName, lineItems, discountPercent, discountLabel, promotionIds, splitMode, splits, change, sessionToken, selectedCustomer, loyaltyAccount, redeemPoints, loyaltyDiscount, serialNumbers, tableNumber, orderType, addToast, classifyError, l10n, cartCurrency, effectiveTotalInCartCurrency, lineItemsInCartCurrency, tenderedMinorInCartCurrency, total, tenderSnapshot, taxEstimated, publishFiredCourses, activeMarketProfile, storedMethod, methodLabel, paymentRails, printKitchenChits, loadKdsOrders, deductionLocationId, customerReceivablesSummary, giftCardApplied, cartTaxExclusive, cartTaxMinor, tipPercent, serviceChargeEnabled, serviceChargePercent,
+  }, [method, customerName, lineItems, discountPercent, discountLabel, promotionIds, splitMode, splits, change, sessionToken, selectedCustomer, loyaltyAccount, redeemPoints, loyaltyDiscount, serialNumbers, tableNumber, orderType, addToast, classifyError, l10n, cartCurrency, effectiveTotalInCartCurrency, lineItemsInCartCurrency, tenderedMinorInCartCurrency, total, tenderSnapshot, taxEstimated, publishFiredCourses, activeMarketProfile, storedMethod, methodLabel, paymentRails, printKitchenChits, loadKdsOrders, deductionLocationId, customerReceivablesSummary, buildTenderSplits, cartTaxExclusive, cartTaxMinor, tipPercent, serviceChargeEnabled, serviceChargePercent,
     // PAPER-DATE-NOT-STORE-DAY-01: the receipt date line reads both.
     storeTz, numLocale]);
 
@@ -2141,14 +2135,13 @@ retryCurrencyLoad,
     }
   };
 
-  // Reconstruct payment splits from the current split state (for shortfall retry)
-  const paymentSplitsFromState = useCallback((): PaymentSplitArg[] | undefined => {
-    if (!splitMode) return undefined;
-    return splits.map((s) => ({
-      method: s.method === 'other' ? (s.otherLabel.trim().toLowerCase() || 'other') : s.method.toLowerCase(),
-      amountMinor: parseMoneyInput(s.amountMinor || '0', total.currency) ?? 0,
-    }));
-  }, [splitMode, splits, total.currency]);
+  // Reconstruct payment splits from the current split state (for shortfall retry).
+  // Same builder as the first submission, so a retried sale carries the same
+  // gift-card tender (card number included) rather than losing it.
+  const paymentSplitsFromState = useCallback(
+    (): PaymentSplitArg[] | undefined => buildTenderSplits(total.currency),
+    [buildTenderSplits, total.currency],
+  );
 
   // Reconstruct serial number args from the current serialNumbers prop
   const serialNumberArgsFromState = useCallback((): SerialNumberArg[] | undefined => {
@@ -2380,12 +2373,13 @@ retryCurrencyLoad,
               // ADR #7, and the third site of this exact defect: the two receipt reads above were
               // converted by searching for the literal `getSale(saleResult.saleId)`, which missed
               // this one because the shortfall dialog's callback names its parameter `result`.
-              // get_sale is registered by tablet only, so on desktop this threw, the catch below
-              // swallowed it as "non-blocking", and the customer who had just paid saw no receipt
-              // preview at all.
+              // The unscoped get_sale door is registered by neither shell (deleted
+              // 92240ba7e), so a session-free read threw, the catch below swallowed
+              // it as "non-blocking", and the customer who had just paid saw no
+              // receipt preview at all. No token still rejects the same way.
               const completedSale = sessionToken
                 ? await getSaleScoped(sessionToken, result.saleId)
-                : await getSale(result.saleId);
+                : await Promise.reject(new Error('sales read unavailable: no session token'));
               setCompletedSaleId(result.saleId);
               const shortfallTotalMinor = result.total?.minor_units ?? completedSale?.total.minor_units ?? effectiveTotalInCartCurrency;
               const shortfallCurrency = result.total?.currency ?? completedSale?.total.currency ?? cartCurrency;
@@ -2403,7 +2397,7 @@ retryCurrencyLoad,
                 // `SALE-<uuid>`. Legacy sales keep the fallback below.
                 receiptNumber: completedSale?.displayCode ?? `SALE-${result.saleId}`,
                 items: (completedSale?.lines ?? []).map((line) => ({
-                  name: line.name || line.sku,
+                  name: line.sku,
                   quantity: line.qty,
                   // RECEIPT-PRINTS-CATALOG-PRICE-01: print the price the customer
                   // actually paid. An overridden line keeps its catalogue unit price
@@ -2413,11 +2407,11 @@ retryCurrencyLoad,
                     minorUnits: receiptUnitPriceMinor({
                       qty: line.qty,
                       unit_price_minor: line.unit_price.minor_units,
-                      total_minor: line.total_minor,
+                      total_minor: line.line_total.minor_units,
                     }),
                     currency: line.unit_price.currency,
                   },
-                  totalPrice: { minorUnits: line.total_minor, currency: line.unit_price.currency },
+                  totalPrice: { minorUnits: line.line_total.minor_units, currency: line.unit_price.currency },
                   ...(line.tax_amount
                     ? { taxAmount: { minorUnits: line.tax_amount.minor_units, currency: line.tax_amount.currency } }
                     : {}),
@@ -3115,6 +3109,7 @@ retryCurrencyLoad,
               onUpdateSplit={updateSplit}
               onAutoSplitEvenly={autoSplitEvenly}
               onSplitWays={handleSplitWays}
+              giftCardOffered={giftCardsLicensed}
             />
 
             {loyaltyLicensed && loyaltyAccount && (

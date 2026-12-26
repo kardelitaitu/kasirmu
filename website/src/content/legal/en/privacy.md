@@ -1,7 +1,7 @@
 ---
 title: Privacy Policy
-version: "1.0"
-effective: "August 17, 2026"
+version: "1.1"
+effective: "December 26, 2026"
 ---
 <!- - Audit stamp: 2026-10-08 · docs-auditor · status: ACCURATE AFTER REPAIR (1 finding) · §8 Security said passwords are stored as bcrypt hashes. That was HALF right, and the wrong half mattered: account passwords ARE bcrypt (salt + DefaultCost — apps/license-server/web_password.go:106, verified at :420/:530/:748), while the two Argon2id uses in the tree are local staff PINs (platform/core/src/auth.rs:23-37, hash_pin/verify_pin) and encrypted .kasirpkg backups. The 2026-10-08 repair corrected the BODY to that split, but this stamp originally recorded the repair backwards — it claimed the cloud API stores account passwords as Argon2id and cited crates/kasirmu-api/src/routes/users.rs:34, which is the pin_hash field of CreateUserRequest (a PIN, and its own comment at :32-34 says so explicitly), not an account-password mechanism. Corrected 2026-10-19: the body’s “bcrypt for your account password; Argon2id for local staff PINs” is the accurate statement and this stamp no longer contradicts it. The local-storage claim (sign-in + theme) was verified true. Export formats: only CSV writers exist; this page claims none. · Repaired against branch 0.0.41. -->
 
@@ -85,6 +85,14 @@ We operate globally and some of the providers listed above (and our own infrastr
 
 When you ask us to delete your data, we delete or anonymize it within a reasonable time and in any case within the timeframes required by applicable law (generally 30 days for verified requests, except where law requires longer).
 
+Deletion has limits, and we would rather state them plainly than promise more than we can do. Even after a verified erasure request, the following may remain:
+
+- **Trial-abuse prevention.** We keep a salted one-way hash of your email address and device identifier, used only to prevent repeat trial abuse. The hash cannot be reversed to recover your email address or device identifier, and it is not used to contact or profile you.
+- **Financial records.** We keep anonymized financial records for tax and audit purposes. These may include payment-provider transaction identifiers, which we need to answer support questions and process refunds; they no longer identify your account.
+- **Security audit logs.** Our security audit logs are kept for two years. They form a tamper-evident chain — each entry is linked to the one before it so alteration can be detected — and are not stored per account, so individual entries cannot be picked out and removed without breaking that chain.
+- **Backups.** Deleted data may remain in backups for a limited additional period, until those backups reach the end of their retention cycle and are purged.
+- **Exports.** Copies you exported, downloaded, or shared outside the Service are outside our control; we cannot delete data from your devices, files, or third parties you sent it to.
+
 ## 8. Security
 
 We apply reasonable technical and organizational measures to protect your data, including:
@@ -142,6 +150,7 @@ We aim to respond to every privacy request within 30 days.
 
 | Version | Effective date | Summary of changes |
 | --- | --- | --- |
+| 1.1 | December 26, 2026 | Erasure limits disclosed: trial-abuse hash, anonymized financial records, two-year security audit logs, backups, and exports. |
 | 1.0 | August 17, 2026 | Initial publication. |
 
 > last audited 08-10-26 by docs-auditor

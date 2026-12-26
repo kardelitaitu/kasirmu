@@ -96,4 +96,9 @@ Round 47 (`kds-item-status-failure-was-silent.md`) is the same shape one feature
 reported path beside a mute one. Round 48's sweep started from that finding rather than a
 random file, which is why this one was found in the checkout path specifically.
 
-> last audited 11-10-26 by docs-auditor
+
+## Re-audit 2026-12-26
+
+Toast PosScreen.tsx:796-798, locale key exact both locales; onProductFound:742; tests 45. Dated body/pins above stay as written.
+
+> last audited 26-12-26 by docs-auditor

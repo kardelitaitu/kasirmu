@@ -29,7 +29,7 @@ use super::Store;
 /// merchants with unreliable connectivity, and a first run that demands the
 /// network fails the merchant who most needs the product. `linked` adds the
 /// identity step and is the only route to server-side enforcement.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "lowercase")]
 pub enum ProvisioningMode {
     /// No network: a working OS and a sellable terminal.
@@ -68,7 +68,7 @@ impl ProvisioningMode {
 /// restaurant needs a kitchen display and a shop does not. Two variants rather
 /// than the UI's six presets: the presets differ in *features* (which the
 /// wizard owns) while only these two differ in *workspace topology*.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "lowercase")]
 pub enum LocationKind {
     /// A shop: store POS, warehouse, admin.
@@ -388,7 +388,8 @@ pub struct ProvisionDeviceResult {
 ///
 /// [`CoreError::Validation`] for an empty location name, an empty owner
 /// username/display name, a PIN shorter than 4 characters, a timezone outside
-/// the accepted set (the three Indonesian IANA presets or `UTC`), or a
+/// the accepted set (the three Indonesian IANA presets or `UTC`), a currency
+/// that is not a 3-letter ISO-4217 code, an empty terminal id, or a
 /// `linked` mode missing its tenant or credential id. [`CoreError::Internal`]
 /// when a write succeeds but its row cannot be read back.
 pub fn provision_device(
@@ -416,8 +417,15 @@ pub fn provision_device(
     // not have held the DB against a concurrent reader.
     validate_provision_args(args)?;
 
+    // Canonicalise the currency once, here, so every write below (location,
+    // sample products, store default) stores the code the parser judged —
+    // validation trims and the parser upper-cases, so storing the raw
+    // argument persisted " idr " where readers compare "IDR" verbatim.
+    let mut args = args.clone();
+    args.currency = args.currency.trim().to_ascii_uppercase();
+
     let tx = conn.unchecked_transaction()?;
-    let result = provision_device_inner(&tx, args);
+    let result = provision_device_inner(&tx, &args);
     match result {
         Ok(done) => {
             tx.commit()?;
@@ -425,8 +433,8 @@ pub fn provision_device(
         }
         Err(e) => {
             // Explicit rollback so a half-written terminal cannot survive a
-            // failure at step 3 or later: the five workspaces and the owner
-            // are all-or-nothing with the marker.
+            // failure at step 3 or later: the location, its workspaces and
+            // the owner are all-or-nothing with the marker.
             tx.rollback()?;
             Err(e)
         }
@@ -770,7 +778,7 @@ fn provision_device_inner(
         device_id: args.device_credential_id.clone(),
         mode: args.mode,
         home_region: crate::regional::DEFAULT_REGION.to_string(),
-        provisioned_at: String::new(),
+        provisioned_at: String::default(),
     })?;
 
     Ok(ProvisionDeviceResult {

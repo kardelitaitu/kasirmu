@@ -362,8 +362,10 @@ fn a_negative_expiry_is_not_raised_here_so_expired_tokens_stay_mintable() {
 
 #[test]
 fn an_in_range_expiry_is_left_alone() {
-    // The clamp must not distort legitimate values.
-    for requested in [1_i64, 12, 24, 8_760] {
+    // The clamp must not distort legitimate values. 24 h is the WEB ceiling as
+    // of M3, so it is in range; the year-long value this list used to carry is
+    // now out of range and is covered by the cap tests below.
+    for requested in [1_i64, 12, MAX_WEB_TOKEN_HOURS] {
         let resp = create_token_full("script", Some(requested), None, None, None, None).unwrap();
         assert_eq!(
             exp_hours_from_now(&resp.token),
@@ -371,6 +373,114 @@ fn an_in_range_expiry_is_left_alone() {
             "an in-range expiry must pass through unchanged"
         );
     }
+}
+
+/// Hand-sign a token spanning `hours`, for the lifetimes the mint funnel will
+/// no longer produce (a year) and for pinning the exact ceiling edges.
+fn hand_encoded(secret: &str, hours: i64, terminal_id: Option<&str>) -> String {
+    let now = chrono::Utc::now().timestamp();
+    let claims = ApiTokenClaims {
+        sub: "hand-encoded".into(),
+        jti: uuid::Uuid::now_v7().to_string(),
+        iat: now as usize,
+        exp: (now + hours * 3600) as usize,
+        tenant_id: None,
+        terminal_id: terminal_id.map(str::to_owned),
+        permissions: None,
+    };
+    jsonwebtoken::encode(
+        &jsonwebtoken::Header::default(),
+        &claims,
+        &jsonwebtoken::EncodingKey::from_secret(secret.as_bytes()).expect("encoding key"),
+    )
+    .expect("hand-encoding a test token")
+}
+
+/// M3: a credential minted under the OLD one-year ceiling is refused at its
+/// next request, not accepted until it expires.
+#[tokio::test]
+async fn a_token_minted_past_the_web_ceiling_is_rejected_at_validation() {
+    let secret = "overlong-web-ceiling-secret-01";
+    let long = hand_encoded(secret, 8_760, None);
+    let err = validate_token_with_secret(&long, Some(secret))
+        .await
+        .expect_err("a token minted to outlive its class ceiling must be refused");
+    assert!(
+        matches!(
+            err.kind(),
+            jsonwebtoken::errors::ErrorKind::ExpiredSignature
+        ),
+        "it must be classified as an expiry so clients take the documented re-mint path: {err}"
+    );
+    // The refusal is not cached: every replay is refused, not just the first.
+    assert!(
+        validate_token_with_secret(&long, Some(secret))
+            .await
+            .is_err(),
+        "an over-long token must never enter the validation cache"
+    );
+}
+
+/// The two classes have two ceilings, and the edges are exact.
+#[tokio::test]
+async fn the_lifetime_ceiling_depends_on_the_token_class() {
+    let secret = "class-ceiling-secret-0002";
+    // A web token gets a day; an hour more is already too long.
+    assert!(
+        validate_token_with_secret(
+            &hand_encoded(secret, MAX_WEB_TOKEN_HOURS, None),
+            Some(secret)
+        )
+        .await
+        .is_ok()
+    );
+    assert!(
+        validate_token_with_secret(
+            &hand_encoded(secret, MAX_WEB_TOKEN_HOURS + 1, None),
+            Some(secret)
+        )
+        .await
+        .is_err()
+    );
+    // A device token gets the offline week; an hour more is not.
+    assert!(
+        validate_token_with_secret(
+            &hand_encoded(secret, MAX_TERMINAL_TOKEN_HOURS, Some("till-1")),
+            Some(secret)
+        )
+        .await
+        .is_ok()
+    );
+    assert!(
+        validate_token_with_secret(
+            &hand_encoded(secret, MAX_TERMINAL_TOKEN_HOURS + 1, Some("till-1")),
+            Some(secret)
+        )
+        .await
+        .is_err()
+    );
+}
+
+#[test]
+fn a_terminal_mint_is_clamped_to_the_device_ceiling() {
+    let resp = create_token_full("till", Some(87_600), None, Some("till-1"), None, None).unwrap();
+    assert_eq!(exp_hours_from_now(&resp.token), MAX_TERMINAL_TOKEN_HOURS);
+}
+
+#[test]
+fn the_ceilings_are_the_documented_values() {
+    assert_eq!(
+        MAX_WEB_TOKEN_HOURS, 24,
+        "a web session must die within a business day"
+    );
+    assert_eq!(
+        MAX_TERMINAL_TOKEN_HOURS, 168,
+        "a tablet must survive a week offline, and a leaked device token must die within one"
+    );
+    assert_eq!(
+        MAX_TOKEN_HOURS, MAX_WEB_TOKEN_HOURS,
+        "the C14 funnel name keeps meaning the web ceiling"
+    );
 }
 
 #[test]

@@ -30,7 +30,7 @@ use rusqlite::params;
 use serde::Serialize;
 
 /// A legal entity's fiscal-configuration scheme (one of several per entity).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct FiscalScheme {
     /// Primary key.
@@ -52,7 +52,7 @@ pub struct FiscalScheme {
 }
 
 /// A statutory document-number series: prefix + counter + reset policy.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct DocumentNumberSequence {
     /// Primary key.
@@ -164,7 +164,7 @@ impl ResetPeriod {
     #[must_use]
     pub fn period_key_for(self, now: &str) -> String {
         match self {
-            Self::Never => String::new(),
+            Self::Never => String::default(),
             Self::Daily => now.get(..10).unwrap_or("").to_owned(),
             Self::Monthly => now.get(..7).unwrap_or("").to_owned(),
             Self::Yearly => now.get(..4).unwrap_or("").to_owned(),

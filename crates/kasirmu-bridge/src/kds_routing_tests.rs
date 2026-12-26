@@ -154,7 +154,7 @@ fn seed_split_candidate_ticket(app: &TestBridge) -> String {
                 items_summary: "Burger, Cocktail".into(),
                 item_count: 2,
                 kitchen_zone: Some("grill".into()),
-                notes: String::new(),
+                notes: String::default(),
                 table_number: None,
                 priority: false,
             })
@@ -422,4 +422,198 @@ async fn resolve_rule_station_unclaimed_still_hits_catch_all() {
         2,
         "unclaimed rule station triggers catch-all"
     );
+}
+
+// ── Slice 12c: category/inactive/tag rules + remaining refusals ───
+
+#[tokio::test]
+async fn slice12c_resolve_denied_without_kds_view() {
+    let conn = crate::testing::temp_conn();
+    seed_owner(&conn);
+    let app = scoped_pos_session(conn);
+    let lite = app.token_granting("sales:view").await;
+
+    assert!(matches!(
+        resolve_kds_targets(&app.ctx(), &lite, "order-1").await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+}
+
+#[tokio::test]
+async fn slice12c_category_rule_routes_line_to_its_station_device() {
+    let conn = crate::testing::temp_conn();
+    seed_owner(&conn);
+    let app = scoped_pos_session(conn);
+    seed_terminal_in_store(&app, "s1", "terminal-1");
+    let order_id = seed_split_candidate_ticket(&app);
+
+    // COCKTAIL has no kitchen_zone; give it a category and let a
+    // category rule (the needs_categories lookup path) send it to bar.
+    {
+        let store_db = app.db_manager().open_store("s1").unwrap();
+        let db = store_db.lock().unwrap();
+        db.execute(
+            "INSERT OR IGNORE INTO categories (id, name, colour, icon, created_at, updated_at)
+             VALUES ('cat-drinks', 'Drinks', '#06b6d4', '', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z')",
+            [],
+        )
+        .unwrap();
+        db.execute(
+            "UPDATE products SET category_id = 'cat-drinks' WHERE sku = 'COCKTAIL'",
+            [],
+        )
+        .unwrap();
+    }
+    save_kds_routing_rules(
+        &app.ctx(),
+        "tok",
+        vec![KdsRoutingRuleInput {
+            priority: 1,
+            matcher: KdsRuleMatcher::Category,
+            matcher_value: "cat-drinks".into(),
+            target_station: "bar".into(),
+            is_active: true,
+        }],
+    )
+    .await
+    .unwrap();
+
+    let targets = resolve_kds_targets(&app.ctx(), "tok", &order_id)
+        .await
+        .unwrap();
+    assert_eq!(
+        targets.len(),
+        2,
+        "burger via zone -> Grill, cocktail via category rule -> Bar"
+    );
+}
+
+#[tokio::test]
+async fn slice12c_inactive_and_tag_rules_do_not_route() {
+    let conn = crate::testing::temp_conn();
+    seed_owner(&conn);
+    let app = scoped_pos_session(conn);
+    seed_terminal_in_store(&app, "s1", "terminal-1");
+    let order_id = seed_split_candidate_ticket(&app);
+
+    // An inactive SKU rule and an active Tag rule (tags are
+    // unmodeled, so Tag never matches) must leave zone-only routing.
+    let mut inactive = sku_rule(1, "COCKTAIL", "bar");
+    inactive.is_active = false;
+    save_kds_routing_rules(
+        &app.ctx(),
+        "tok",
+        vec![
+            inactive,
+            KdsRoutingRuleInput {
+                priority: 2,
+                matcher: KdsRuleMatcher::Tag,
+                matcher_value: "cocktail".into(),
+                target_station: "bar".into(),
+                is_active: true,
+            },
+        ],
+    )
+    .await
+    .unwrap();
+
+    let targets = resolve_kds_targets(&app.ctx(), "tok", &order_id)
+        .await
+        .unwrap();
+    assert_eq!(targets.len(), 1, "only the Grill device, as zone-only");
+}
+
+#[tokio::test]
+async fn slice12c_save_blank_target_station_is_core_error_and_writes_nothing() {
+    let conn = crate::testing::temp_conn();
+    seed_owner(&conn);
+    let app = scoped_pos_session(conn);
+    seed_terminal_in_store(&app, "s1", "terminal-1");
+
+    // Seed a good set first: the rejected replace must not clear it.
+    save_kds_routing_rules(&app.ctx(), "tok", vec![sku_rule(1, "BURGER", "grill")])
+        .await
+        .unwrap();
+    let err = save_kds_routing_rules(&app.ctx(), "tok", vec![sku_rule(1, "BURGER", "  ")])
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, BridgeError::Core { .. }),
+        "blank station must surface as Core: {err:?}"
+    );
+    let listed = get_kds_routing_rules(&app.ctx(), "tok").await.unwrap();
+    assert_eq!(listed.len(), 1, "the prior rule set survives");
+    assert_eq!(listed[0].target_station, "grill");
+}
+
+#[tokio::test]
+async fn slice12c_rules_are_isolated_between_restaurants() {
+    let conn = crate::testing::temp_conn();
+    seed_owner(&conn);
+    let app = scoped_pos_session(conn);
+    seed_terminal_in_store(&app, "s1", "terminal-1");
+    seed_terminal_in_store(&app, "s1", "terminal-2");
+    save_kds_routing_rules(&app.ctx(), "tok", vec![sku_rule(1, "BURGER", "grill")])
+        .await
+        .unwrap();
+
+    // A session scoped to another restaurant sees its own empty set,
+    // and clearing that set does not touch terminal-1's rules.
+    app.sessions().write().unwrap().insert(
+        "other-tok".into(),
+        SessionContext::new_with_restaurant_pos(
+            "user-owner".into(),
+            "role-owner".into(),
+            "terminal-2".into(),
+            "s1".into(),
+            "pos-other".into(),
+            "pos".into(),
+            None,
+            0,
+            Some("terminal-2".into()),
+        ),
+    );
+    assert!(
+        get_kds_routing_rules(&app.ctx(), "other-tok")
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    save_kds_routing_rules(&app.ctx(), "other-tok", vec![])
+        .await
+        .unwrap();
+    assert_eq!(
+        get_kds_routing_rules(&app.ctx(), "tok")
+            .await
+            .unwrap()
+            .len(),
+        1,
+        "terminal-1 rules are untouched by the other scope"
+    );
+}
+
+#[tokio::test]
+async fn slice12c_saved_rules_list_in_priority_order() {
+    let conn = crate::testing::temp_conn();
+    seed_owner(&conn);
+    let app = scoped_pos_session(conn);
+    seed_terminal_in_store(&app, "s1", "terminal-1");
+
+    // Submitted out of order; the door lists highest priority
+    // (lowest number) first regardless of submission order.
+    let saved = save_kds_routing_rules(
+        &app.ctx(),
+        "tok",
+        vec![
+            sku_rule(20, "FRIES", "fry"),
+            sku_rule(5, "BURGER", "grill"),
+            sku_rule(10, "COCKTAIL", "bar"),
+        ],
+    )
+    .await
+    .unwrap();
+    let priorities: Vec<i64> = saved.iter().map(|r| r.priority).collect();
+    assert_eq!(priorities, vec![5, 10, 20]);
+    let listed = get_kds_routing_rules(&app.ctx(), "tok").await.unwrap();
+    assert_eq!(listed, saved);
 }

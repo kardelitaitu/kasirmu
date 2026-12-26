@@ -38,6 +38,7 @@ import {
   isUpdaterInstallRunning,
   resetUpdaterInstall,
 } from '@/hooks/useUpdaterInstall';
+import { useWorkspace } from '@/contexts/WorkspaceContext';
 
 type DownloadEvent =
   | { event: 'Started'; data: { contentLength?: number } }
@@ -73,7 +74,8 @@ vi.mock('@/api/settings', () => ({
   setSetting: vi.fn(() => Promise.resolve()),
 }));
 
-vi.mock('@/api/data', () => ({ createBackup: vi.fn(() => Promise.resolve({ path: '/tmp/b.db' })) }));
+const mockCreateBackup = vi.hoisted(() => vi.fn(() => Promise.resolve({ path: '/tmp/b.db' })));
+vi.mock('@/api/data', () => ({ createBackup: mockCreateBackup }));
 
 // The blocked banner's only action leaves the app, so the route is mocked: a real
 // `openUrl` in jsdom is not available and the assertion is about the URL, not the OS.
@@ -170,6 +172,8 @@ beforeEach(() => {
   // and a settled `installed` from one case would be the next case's starting
   // render.
   resetUpdaterInstall();
+  vi.mocked(useWorkspace).mockReturnValue({ sessionToken: 'test-token' } as ReturnType<typeof useWorkspace>);
+    mockCreateBackup.mockResolvedValue({ path: '/tmp/b.db' });
   mocks.version.state = 'latest';
   mocks.version.currentVersion = '0.0.41';
   mocks.version.availableVersion = null;

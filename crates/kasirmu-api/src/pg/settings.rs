@@ -101,3 +101,7 @@ pub async fn set_setting_tx_pg(tx: &Transaction<'_>, key: &str, value: &str) -> 
 pub fn scoped_setting_key(base: &str, tenant: &str) -> String {
     format!("{base}:{tenant}")
 }
+
+#[cfg(test)]
+#[path = "settings_tests.rs"]
+mod tests;

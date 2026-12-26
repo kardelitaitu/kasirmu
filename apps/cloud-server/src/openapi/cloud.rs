@@ -37,6 +37,15 @@ pub(super) fn build_cloud_schemas() -> Value {
                     "description": "Which portable at-rest key derivation this process selected: true = master-key path, false = legacy static path. Reports the derivation only: no key material is exposed, and false means this process is not using a master key, not that no such variable was set.",
                     "example": false
                 },
+                // ADR-83 / H1 follow-up: the boot-resolved master-key state.
+                // `portable_derivation_uses_master_key` is false for BOTH an
+                // absent key and a malformed one, so this field names which.
+                "master_key_posture": {
+                    "type": "string",
+                    "description": "Boot-resolved state of the at-rest master key (KASIRMU_MASTER_KEY, legacy alias OZ_MASTER_KEY): 'valid' (a well-formed 64-hex key, so the master-key derivation is the writer), 'absent' (no key configured, so the legacy derivation is the writer - the documented local-development default), or 'malformed' (present but not 64 hex characters). A malformed key refuses the boot (ADR-83) and clears posture_ok, so a running process reports 'valid' or 'absent'.",
+                    "enum": ["valid", "absent", "malformed"],
+                    "example": "absent"
+                },
                 // Whether PostgreSQL row-level security actually applies to
                 // this process's connection. See 'HealthResponse' in main.rs.
                 "rls_posture": {
@@ -49,7 +58,24 @@ pub(super) fn build_cloud_schemas() -> Value {
                 // catalog could not be read (the verdict already says which).
                 "rls_protected_tables": { "type": ["integer", "null"], "format": "int64", "description": "Tenant tables carrying the tenant_isolation policy, or null when not applicable/unreadable" },
                 "rls_forced_tables": { "type": ["integer", "null"], "format": "int64", "description": "Protected tenant tables with FORCE ROW LEVEL SECURITY enabled, or null" },
-                "rls_granted_tables": { "type": ["integer", "null"], "format": "int64", "description": "Protected tenant tables the connection role holds SELECT on; below rls_protected_tables means a missing GRANT, and the posture reads incomplete_policy_set, or null" }
+                "rls_granted_tables": { "type": ["integer", "null"], "format": "int64", "description": "Protected tenant tables the connection role holds SELECT on; below rls_protected_tables means a missing GRANT, and the posture reads incomplete_policy_set, or null" },
+                // ADR-83: the boot posture, additive to every pre-existing
+                // field. See 'HealthResponse' in main.rs.
+                "posture_ok": {
+                    "type": "boolean",
+                    "description": "Whether this process booted at the full security posture: true only when no escape hatch waived a mandatory control. False means an operator set OZ_ALLOW_OPEN_MINT and/or OZ_ALLOW_RLS_UNENFORCED, each of which is logged at ERROR at startup.",
+                    "example": true
+                },
+                "open_mint_waived": {
+                    "type": "boolean",
+                    "description": "OZ_ALLOW_OPEN_MINT=1 was set, so the process booted without OZ_ADMIN_KEY and the token mint, admin settings, plan changes and outbound webhook registry are open. Local development only.",
+                    "example": false
+                },
+                "rls_unenforced_waived": {
+                    "type": "boolean",
+                    "description": "OZ_ALLOW_RLS_UNENFORCED=1 (or the legacy OZ_ALLOW_INERT_RLS=1) was set, so the mandatory PostgreSQL tenant-isolation posture was waived. Read with rls_posture: the waiver says the gate was opened, rls_posture says what was actually found.",
+                    "example": false
+                }
             }
         },
         "SyncStatusResponse": {
@@ -233,11 +259,12 @@ pub(super) fn build_cloud_paths() -> Value {
         "/metrics": {
             "get": {
                 "tags": ["Health"],
-                "summary": "Prometheus metrics",
-                "description": "Returns Prometheus text-format metrics including sync counters, health check metrics, and HTTP request histograms.",
+                "summary": "Prometheus metrics (admin-key gated)",
+                "description": "Returns Prometheus text-format metrics including sync counters, health check metrics, and HTTP request histograms. Gated by the server's admin key: the scrape must send the `X-Admin-Key` header, compared in constant time like every admin route (no bearerAuth — this is not a JWT surface). An unauthenticated request gets `401` with an EMPTY body, so missing and wrong are indistinguishable. The `OZ_ALLOW_OPEN_MINT` dev waiver does NOT publish it: with no admin key configured the endpoint fails closed. Host-wide, with no tenant label.",
                 "operationId": "metricsEndpoint",
                 "responses": {
-                    "200": { "description": "Prometheus metrics in text/plain format", "content": { "text/plain": { "schema": { "type": "string" } } } }
+                    "200": { "description": "Prometheus metrics in text/plain format", "content": { "text/plain": { "schema": { "type": "string" } } } },
+                    "401": { "description": "Missing or invalid `X-Admin-Key`, or no admin key configured (fails closed); empty body" }
                 }
             }
         },
@@ -410,7 +437,7 @@ pub(super) fn build_cloud_paths() -> Value {
             "post": {
                 "tags": ["Webhooks"],
                 "summary": "Midtrans QRIS transaction notification receiver",
-                "description": "Receives Midtrans Core-API notifications for QRIS charges issued via this server. Unauthenticated — the notification is verified as SHA512(order_id + transaction_status_code + gross_amount + MIDTRANS_SERVER_KEY) against the `signature_key` field, in constant time. Settlement routing goes through the `midtrans_transactions` ledger written at QR-issue time, so a payment that completes before the device's sync push still resolves to its sale. Signature failures answer 401 (delivery stops); verified notifications for orders never issued here answer 200 `ignored`. A settlement whose signed amount differs from the issued amount is journaled as `amount_mismatch` and NOT finalized (fail closed).",
+                "description": "Receives Midtrans Core-API notifications for QRIS charges issued via this server. Unauthenticated — the notification is verified as SHA512(order_id + status_code + gross_amount + MIDTRANS_SERVER_KEY) against the `signature_key` field, in constant time. Settlement routing goes through the `midtrans_transactions` ledger written at QR-issue time, so a payment that completes before the device's sync push still resolves to its sale. Signature failures answer 401 (delivery stops); verified notifications for orders never issued here answer 200 `ignored`. A settlement whose signed amount differs from the issued amount is journaled as `amount_mismatch` and NOT finalized (fail closed).",
                 "operationId": "midtransWebhook",
                 "requestBody": {
                     "content": { "application/json": { "schema": { "type": "object", "description": "Raw Midtrans transaction notification" } } }

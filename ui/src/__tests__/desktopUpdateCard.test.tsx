@@ -22,6 +22,7 @@ import { FluentBundle, FluentResource } from '@fluent/bundle';
 import { ReactLocalization, LocalizationProvider } from '@fluent/react';
 import { DesktopUpdateCard } from '@/features/settings/screens/DesktopUpdateCard';
 import { resetUpdaterInstall } from '@/hooks/useUpdaterInstall';
+import { useWorkspace } from '@/contexts/WorkspaceContext';
 
 const mocks = vi.hoisted(() => ({
   version: {
@@ -48,9 +49,8 @@ vi.mock('@/hooks/useVersionStatus', () => ({
   resetVersionStatus: vi.fn(),
 }));
 
-vi.mock('@/api/data', () => ({
-  createBackup: vi.fn(() => Promise.resolve({ path: '/tmp/backup.db' })),
-}));
+const mockCreateBackup = vi.hoisted(() => vi.fn(() => Promise.resolve({ path: '/tmp/backup.db' })));
+vi.mock('@/api/data', () => ({ createBackup: mockCreateBackup }));
 
 const openExternal = vi.hoisted(() => vi.fn((_url: string) => Promise.resolve()));
 vi.mock('@/api/browser', () => ({
@@ -101,6 +101,9 @@ function setUpdate(options: { rawJson?: Record<string, unknown>; version?: strin
 describe('DesktopUpdateCard', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    // BR-S1: pre-update backup is session-gated.
+    vi.mocked(useWorkspace).mockReturnValue({ sessionToken: 'test-token' } as ReturnType<typeof useWorkspace>);
+    mockCreateBackup.mockResolvedValue({ path: '/tmp/backup.db' });
     // The install state is a module singleton (shared by every surface), so
     // a settled `installed` from one case would be the next case's starting
     // render — and its install button would be gone.

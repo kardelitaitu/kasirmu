@@ -334,3 +334,210 @@ fn a_throttled_origin_is_not_retried_against_the_second_name() {
 // `one_shot_server`, `canned_server`, `read_request`, `server_count` and
 // `run_attest` (the runtime-dropping harness that caused the hang) — went with
 // them, so no dead code is left behind.
+
+// ── Wire-level probe and ladder walk ────────────────────────────────
+//
+// Stub servers run as tasks on the test runtime (see the hang note at
+// the top of this file). Each stub answers queued responses and counts
+// accepted connections, so "the second rung was never contacted" is a
+// wire fact, not a model.
+
+#[cfg(feature = "sync-http")]
+struct AttestStub {
+    base: String,
+    accepted: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+#[cfg(feature = "sync-http")]
+async fn attest_stub(responses: Vec<(u16, String)>) -> AttestStub {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let accepted = std::sync::Arc::new(AtomicUsize::new(0));
+    let counter = accepted.clone();
+    let task = tokio::spawn(async move {
+        for (status, body) in responses {
+            let Ok((mut sock, _)) = listener.accept().await else {
+                return;
+            };
+            counter.fetch_add(1, Ordering::SeqCst);
+            let mut buf = [0_u8; 4096];
+            let _ = sock.read(&mut buf).await;
+            let resp = format!(
+                "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = sock.write_all(resp.as_bytes()).await;
+            let _ = sock.shutdown().await;
+        }
+    });
+    AttestStub {
+        base,
+        accepted,
+        task,
+    }
+}
+
+#[cfg(feature = "sync-http")]
+fn attest_body(key: &PrivateKey, nonce: &str) -> String {
+    let sig = sign_payload(key, &attestation_payload(nonce));
+    format!(r#"{{"nonce":"{nonce}","signature":"{sig}"}}"#)
+}
+
+#[cfg(feature = "sync-http")]
+#[tokio::test]
+async fn probe_accepts_only_a_correctly_signed_echoed_nonce() {
+    let (key, pem) = keypair();
+    let nonce = "0123456789abcdef";
+    let stub = attest_stub(vec![
+        (200, attest_body(&key, nonce)),
+        (200, attest_body(&key, "fedcba9876543210")),
+        (200, format!(r#"{{"nonce":"{nonce}","signature":"AAAA"}}"#)),
+        (200, "not json".into()),
+        (429, r#"{"error":"throttled"}"#.into()),
+    ])
+    .await;
+    assert!(probe_origin_with(&stub.base, nonce, &pem).await.is_ok());
+    // Echoed a different nonce: rejected, never advances.
+    let err = probe_origin_with(&stub.base, nonce, &pem)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, AttestError::Rejected { .. }) && !err.advances());
+    // Signature that does not verify: rejected.
+    let err = probe_origin_with(&stub.base, nonce, &pem)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, AttestError::Rejected { .. }));
+    // Malformed body: rejected.
+    let err = probe_origin_with(&stub.base, nonce, &pem)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, AttestError::Rejected { .. }));
+    // Status survives as a number and 429 does not advance.
+    let err = probe_origin_with(&stub.base, nonce, &pem)
+        .await
+        .unwrap_err();
+    assert_eq!(err.status(), Some(429));
+    assert!(!err.advances());
+    assert_eq!(err.origin(), stub.base);
+    stub.task.abort();
+
+    // Transport failure advances; the flattened door keeps the verdict.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let dead = format!("http://{}", listener.local_addr().unwrap());
+    drop(listener); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    let err = probe_origin_with(&dead, nonce, &pem).await.unwrap_err();
+    assert!(matches!(err, AttestError::Transport { .. }) && err.advances());
+    assert!(attest_origin_with(&dead, nonce, &pem).await.is_err());
+}
+
+#[cfg(feature = "sync-http")]
+#[tokio::test]
+async fn ladder_walk_advances_on_faults_and_stops_on_answers() {
+    let (key, pem) = keypair();
+    let nonce = "0123456789abcdef";
+
+    // 404 on rung 1 advances; rung 2 attests and wins.
+    let first = attest_stub(vec![(404, "{}".into())]).await;
+    let second = attest_stub(vec![(200, attest_body(&key, nonce))]).await;
+    let winner = resolve_against_with_pem(&[&first.base, &second.base], nonce, &pem)
+        .await
+        .expect("second rung should win");
+    assert_eq!(winner.url, second.base);
+    assert_eq!(first.accepted.load(std::sync::atomic::Ordering::SeqCst), 1);
+    first.task.abort();
+    second.task.abort();
+
+    // 429 is an answer: rung 2 must not be contacted.
+    let first = attest_stub(vec![(429, "{}".into())]).await;
+    let second = attest_stub(vec![(200, attest_body(&key, nonce))]).await;
+    assert!(
+        resolve_against_with_pem(&[&first.base, &second.base], nonce, &pem)
+            .await
+            .is_none()
+    );
+    assert_eq!(second.accepted.load(std::sync::atomic::Ordering::SeqCst), 0);
+    first.task.abort();
+    second.task.abort();
+
+    // Every rung faulting resolves to None.
+    let first = attest_stub(vec![(503, "{}".into())]).await;
+    let second = attest_stub(vec![(404, "{}".into())]).await;
+    assert!(
+        resolve_against_with_pem(&[&first.base, &second.base], nonce, &pem)
+            .await
+            .is_none()
+    );
+    first.task.abort();
+    second.task.abort();
+}
+
+#[test]
+fn cached_origin_first_writer_wins() {
+    // Cache the compiled main origin itself so resolved_origin() keeps
+    // answering the default for every other test in this process,
+    // whichever order the harness runs them in.
+    let main = ResolvedServerOrigin {
+        url: crate::server_origin::MAIN_SERVER_ORIGIN.to_string(),
+        source: OriginSource::Main,
+    };
+    let _ = cache_origin(main.clone());
+    assert_eq!(cached_origin().map(|o| o.url), Some(main.url.clone()));
+    let other = ResolvedServerOrigin {
+        url: crate::server_origin::FALLBACK_SERVER_ORIGIN.to_string(),
+        source: OriginSource::Fallback,
+    };
+    assert!(!cache_origin(other), "second writer must lose");
+    assert_eq!(resolved_origin().url, main.url);
+}
+
+#[test]
+fn verify_attestation_refusal_arms() {
+    let (key, pem) = keypair();
+    let nonce = "0123456789abcdef";
+    let sig = sign_payload(&key, &attestation_payload(nonce));
+    assert!(verify_attestation_signature("not a pem", nonce, &sig).is_err());
+    assert!(verify_attestation_signature(&pem, nonce, "!!!").is_err());
+    let short = base64::engine::general_purpose::STANDARD.encode([7_u8; 16]);
+    assert!(verify_attestation_signature(&pem, nonce, &short).is_err());
+}
+
+#[cfg(feature = "sync-http")]
+#[tokio::test]
+async fn embedded_key_doors_refuse_a_foreign_stub() {
+    // attest_origin / resolve_attested_origin_against verify against the
+    // embedded production key, so a loopback stub can never attest: the
+    // refusal itself is the contract under test.
+    let (key, _pem) = keypair();
+    let nonce = "0123456789abcdef";
+    let stub = attest_stub(vec![(200, attest_body(&key, nonce)), (429, "{}".into())]).await;
+    assert!(attest_origin(&stub.base, nonce).await.is_err());
+    assert!(
+        resolve_attested_origin_against(&[&stub.base], nonce)
+            .await
+            .is_none()
+    );
+    stub.task.abort();
+}
+
+#[test]
+fn attest_error_origin_and_display_every_variant() {
+    let rejected = AttestError::Rejected {
+        origin: "https://main.example".to_string(),
+        source: Box::new(LicenseError::Internal("bad body".to_string())),
+    };
+    assert_eq!(rejected.origin(), "https://main.example");
+    assert!(rejected.to_string().contains("main.example"));
+    let transport = AttestError::Transport {
+        origin: "https://main.example".to_string(),
+        detail: "refused".to_string(),
+    };
+    assert!(transport.to_string().contains("refused"));
+    let status = AttestError::Status {
+        origin: "https://main.example".to_string(),
+        status: 503,
+    };
+    assert!(status.to_string().contains("503"));
+}

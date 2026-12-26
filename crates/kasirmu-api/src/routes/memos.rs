@@ -255,3 +255,7 @@ pub async fn list_active_memos_handler(
             .into_response(),
     }
 }
+
+#[cfg(test)]
+#[path = "memos_tests.rs"]
+mod tests;

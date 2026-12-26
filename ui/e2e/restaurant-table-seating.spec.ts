@@ -9,10 +9,10 @@ import { loginAs, selectWorkspace, WORKSPACES } from './helpers';
 // `tables-reservation-card` renders only for a reserved table (`:1150`) and `tables-seat-guests-btn`
 // only for `status === 'reserved'` (`:1309`).
 //
-// Both states come from the mock's own snapshot (`dev-mock/handlers/floorplan.ts:37-41`):
+// Both states come from the mock's own snapshot (`dev-mock/handlers/floorplan.ts:38-42`):
 // `table-10` is seeded RESERVED and four tables are seeded AVAILABLE — so neither needs a seed.
 // An earlier version of this file wrote its own localStorage slice, which the floor-plan mock has
-// no seam to read (the module is deliberately in-memory, `floorplan.ts:60-62`) and so did
+// no seam to read (the module is deliberately in-memory, `floorplan.ts:64-66`) and so did
 // nothing. That is round 210's `MOCK_PRODUCTS` lesson in a third place: **read what the mock
 // already seeds before inventing a fixture.**
 //

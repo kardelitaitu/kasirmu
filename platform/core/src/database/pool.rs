@@ -41,6 +41,9 @@ impl Pool {
         let conn = Connection::open(path)?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
+        if let Err(e) = crate::file_hardening::harden_db_family(std::path::Path::new(path)) {
+            tracing::warn!(path, error = %e, "could not harden db permissions");
+        }
         Ok(Self {
             inner: Arc::new(Mutex::new(conn)),
         })

@@ -12,7 +12,7 @@
 
 use axum::{
     Json,
-    extract::State,
+    extract::{Path, State},
     http::{HeaderMap, StatusCode},
     response::IntoResponse,
 };
@@ -20,6 +20,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::AppState;
+use crate::revocation;
 use crate::routes::tokens::admin_key_authorised;
 
 /// Request body for registering a sync terminal.
@@ -58,6 +59,21 @@ pub fn hash_secret(secret: &str) -> String {
     let mut hasher = Sha256::new();
     hasher.update(secret.as_bytes());
     hex::encode(hasher.finalize())
+}
+
+/// The ONE rule for a terminal id: non-empty, at most 64 BYTES, and only
+/// [A-Za-z0-9_-] -- so a registered id can never propagate arbitrary bytes
+/// into the store or a query path.
+///
+/// Extracted from the register handler so the revoke handler cannot drift from
+/// it: a device that registered under this rule must be revocable under the
+/// same rule. Callers pass an already-trimmed id.
+fn valid_terminal_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
 /// Generate a new high-entropy device secret (UUID v4, no dashes).
@@ -120,11 +136,7 @@ pub async fn register_terminal_handler(
     }
     // Bound terminal_id (≤64, `[A-Za-z0-9_-]`) so an admin-minted token
     // can never propagate arbitrary bytes into the store or a query path.
-    if terminal_id.len() > 64
-        || !terminal_id
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-    {
+    if !valid_terminal_id(&terminal_id) {
         return (
             StatusCode::BAD_REQUEST,
             Json(serde_json::json!({"error": "invalid_terminal_id"})),
@@ -239,6 +251,71 @@ pub async fn register_terminal_handler(
             (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Json(serde_json::json!({"error": "terminal registration failed"})),
+            )
+                .into_response()
+        }
+    }
+}
+
+// ── Revocation (M3) ──────────────────────────────────────────────────
+
+/// `POST /api/v1/terminals/{terminal_id}/revoke` — revoke every token minted
+/// for one device (M3).
+///
+/// The one-device procedure: stamp a cutoff for this terminal id, so the
+/// device's outstanding tokens die at their next authenticated request while
+/// every other device is untouched. Re-registering the terminal afterwards
+/// rotates its device_secret, which is what stops the SAME stolen secret from
+/// minting a fresh token that would outlive the cutoff — the revoke alone ends
+/// tokens already issued; rotation removes the ability to obtain more.
+/// Admin-key gated, and idempotent (a second revoke only moves the cutoff).
+pub async fn revoke_terminal_handler(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(terminal_id): Path<String>,
+) -> impl IntoResponse {
+    if !admin_key_authorised(&headers, state.admin_key.as_deref()) {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({"error": "invalid_admin_key"})),
+        )
+            .into_response();
+    }
+    let terminal_id = terminal_id.trim();
+    if !valid_terminal_id(terminal_id) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error": "invalid_terminal_id"})),
+        )
+            .into_response();
+    }
+    let backend = revocation::state_backend(&state);
+    match revocation::revoke_terminal(&backend, &state.api_secret, terminal_id).await {
+        Ok(outcome) => {
+            // api_audit::AuditSink is layered only on PROTECTED routes, and this
+            // is a public admin-gated route, so a structured event IS the audit
+            // record: the server's stdout subscriber puts it in the container log.
+            tracing::warn!(
+                audit_event = "auth.token.revoke",
+                scope = outcome.scope,
+                terminal_id = terminal_id,
+                cutoff = outcome.cutoff,
+                "terminal token revocation recorded"
+            );
+            Json(serde_json::json!({
+                "revoked": outcome.scope,
+                "terminal_id": outcome.terminal_id,
+                "cutoff": outcome.cutoff,
+            }))
+            .into_response()
+        }
+        Err(e) => {
+            // A revoke that did not persist is NOT a revoke: report it rather
+            // than answering 200 and leaving a live credential behind.
+            tracing::error!(error = %e, terminal_id, "recording a terminal revocation failed");
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({"error": "revocation_failed"})),
             )
                 .into_response()
         }

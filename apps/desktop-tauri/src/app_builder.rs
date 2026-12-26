@@ -101,9 +101,7 @@ fn legacy_invoke_handler(invoke: tauri::ipc::Invoke<tauri::Wry>) -> bool {
             commands::local_api::local_api_set_store_scoped,
             commands::local_api::local_api_rotate_secret_scoped,
             commands::local_api::local_api_mint_token_scoped,
-            commands::data::get_backup_status,
             commands::data::get_backup_status_scoped,
-            commands::data::create_backup,
             commands::data::create_backup_scoped,
             commands::data::export_data,
             commands::data::export_data_without_session,
@@ -300,7 +298,6 @@ fn legacy_invoke_handler(invoke: tauri::ipc::Invoke<tauri::Wry>) -> bool {
             // Unscoped settings access for pre-login IPC callers (updater
             // banner, cloud-sync token, gateway status) — mirrors the tablet
             // registration; see review finding F-004.
-            commands::settings::set_setting,
             commands::setup::get_enabled_features,
             commands::setup::get_preset_features,
             commands::setup::get_first_run_state,

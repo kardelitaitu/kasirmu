@@ -48,11 +48,15 @@ export default function ScaleIndicator({ sessionToken, weighTarget, onWeighAdd, 
     return `${g.toFixed(0)} g`;
   };
 
+  // Wire field is `weight_grams` (specta types the f64 as number | null);
+  // a null reading weighs nothing.
+  const weightGrams = reading?.weight_grams ?? 0;
+
   const handleWeighAdd = useCallback(() => {
-    if (weighTarget && reading?.stable && reading.weightGrams > 0) {
-      onWeighAdd(weighTarget.sku, reading.weightGrams);
+    if (weighTarget && reading?.stable && weightGrams > 0) {
+      onWeighAdd(weighTarget.sku, weightGrams);
     }
-  }, [weighTarget, reading, onWeighAdd]);
+  }, [weighTarget, reading, weightGrams, onWeighAdd]);
 
   if (error) {
     return (
@@ -74,12 +78,12 @@ export default function ScaleIndicator({ sessionToken, weighTarget, onWeighAdd, 
     <div className={`scale-indicator ${reading.stable ? 'scale-indicator--stable' : 'scale-indicator--unstable'}`} role="status" aria-label={requiredLocalized(l10n, 'scale-indicator-aria')}>
       <div className="scale-indicator-display">
         <span className={`scale-indicator-dot ${reading.stable ? 'scale-indicator-dot--stable' : 'scale-indicator-dot--unstable'}`} aria-hidden="true" />
-        <span className="scale-indicator-weight">{formatWeight(reading.weightGrams)}</span>
+        <span className="scale-indicator-weight">{formatWeight(weightGrams)}</span>
         <span className="scale-indicator-stable-label">
           {reading.stable ? (requiredLocalized(l10n, 'scale-stable')) : (requiredLocalized(l10n, 'scale-unstable'))}
         </span>
       </div>
-      {weighTarget && reading.stable && reading.weightGrams > 0 && (
+      {weighTarget && reading.stable && weightGrams > 0 && (
         <div className="scale-indicator-actions">
           <span className="scale-indicator-target">
             <svg viewBox="0 0 20 20" fill="currentColor" width="12" height="12" aria-hidden="true">

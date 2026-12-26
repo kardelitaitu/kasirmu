@@ -10,6 +10,10 @@ use std::time::Instant;
 use tokio::sync::Mutex;
 use tower::ServiceExt;
 
+/// Env var name as a const: DeepSource RS-W1015 flags string literals
+/// passed directly to `env` functions.
+const OZ_TEST_PG_URL_ENV: &str = "OZ_TEST_PG_URL";
+
 fn fresh_db() -> rusqlite::Connection {
     kasirmu_core::migrations::fresh_db()
 }
@@ -26,6 +30,7 @@ fn test_state() -> CloudServerState {
         midtrans_server_key: None,
         midtrans_sandbox: false,
         midtrans_qris_acquirer: None,
+        stripe_pro_price_ids: Vec::new(),
     }
 }
 
@@ -41,6 +46,7 @@ fn test_state_with_stripe(secret: &str) -> CloudServerState {
         midtrans_server_key: None,
         midtrans_sandbox: false,
         midtrans_qris_acquirer: None,
+        stripe_pro_price_ids: vec!["price_pro_test".to_owned()],
     }
 }
 
@@ -56,6 +62,7 @@ fn test_state_with_square(secret: &str, url: &str) -> CloudServerState {
         midtrans_server_key: None,
         midtrans_sandbox: false,
         midtrans_qris_acquirer: None,
+        stripe_pro_price_ids: Vec::new(),
     }
 }
 
@@ -116,6 +123,38 @@ fn stripe_signature(payload: &[u8], secret: &str) -> String {
     format!("t={timestamp},v1={expected}")
 }
 
+/// Build a Square signature the documented way: base64(HMAC-SHA256(
+/// notification_url + raw_body)) — no separators, no timestamp in the
+/// preimage. Hand-rolled base64: cloud-server has no base64 dependency.
+fn square_signature(payload: &[u8], url: &str, secret: &str) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut mac = HmacSha256::new_from_slice(secret.as_bytes()).unwrap();
+    mac.update(url.as_bytes());
+    mac.update(payload);
+    let bytes = mac.finalize().into_bytes();
+    let mut out = String::default();
+    for chunk in bytes.chunks(3) {
+        let b = [
+            chunk[0],
+            *chunk.get(1).unwrap_or(&0),
+            *chunk.get(2).unwrap_or(&0),
+        ];
+        out.push(ALPHABET[(b[0] >> 2) as usize] as char);
+        out.push(ALPHABET[(((b[0] & 3) << 4) | (b[1] >> 4)) as usize] as char);
+        out.push(if chunk.len() > 1 {
+            ALPHABET[(((b[1] & 15) << 2) | (b[2] >> 6)) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            ALPHABET[(b[2] & 63) as usize] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
 // ── Stripe signature verification ─────────────────────────────
 
 #[test]
@@ -168,16 +207,7 @@ fn verify_square_signature_valid() {
     // this test the day the fix landed.
     let timestamp = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
 
-    let signed = format!(
-        "{}.{}.{}",
-        url,
-        std::str::from_utf8(payload).unwrap(),
-        timestamp
-    );
-
-    let mut mac = HmacSha256::new_from_slice(secret.as_bytes()).unwrap();
-    mac.update(signed.as_bytes());
-    let expected = hex::encode(mac.finalize().into_bytes());
+    let expected = square_signature(payload, url, secret);
 
     assert!(verify_square_signature(
         payload, &expected, url, secret, &timestamp
@@ -196,15 +226,7 @@ fn verify_square_signature_rejects_a_stale_timestamp() {
     let url = "https://example.com/api/webhooks/square";
     // A signature that is CORRECT for this timestamp — only its age is wrong.
     let timestamp = "2020-01-01T00:00:00Z";
-    let signed = format!(
-        "{}.{}.{}",
-        url,
-        std::str::from_utf8(payload).unwrap(),
-        timestamp
-    );
-    let mut mac = HmacSha256::new_from_slice(secret.as_bytes()).unwrap();
-    mac.update(signed.as_bytes());
-    let expected = hex::encode(mac.finalize().into_bytes());
+    let expected = square_signature(payload, url, secret);
 
     assert!(
         !verify_square_signature(payload, &expected, url, secret, timestamp),
@@ -218,15 +240,7 @@ fn verify_square_signature_accepts_a_fresh_timestamp() {
     let payload = b"{}";
     let url = "https://example.com/api/webhooks/square";
     let timestamp = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
-    let signed = format!(
-        "{}.{}.{}",
-        url,
-        std::str::from_utf8(payload).unwrap(),
-        timestamp
-    );
-    let mut mac = HmacSha256::new_from_slice(secret.as_bytes()).unwrap();
-    mac.update(signed.as_bytes());
-    let expected = hex::encode(mac.finalize().into_bytes());
+    let expected = square_signature(payload, url, secret);
     assert!(verify_square_signature(
         payload, &expected, url, secret, &timestamp
     ));
@@ -293,14 +307,17 @@ async fn lookup_sale_by_gateway_ref_found() {
         let conn = state.db.lock().await;
         seed_payment(&conn, "pi_test_123", "sale-001");
     }
-    let (sale_id, tenant_id) = lookup_sale_by_gateway_reference(&state, "pi_test_123")
-        .await
-        .unwrap();
+    let (sale_id, tenant_id, amount_minor, currency) =
+        lookup_sale_by_gateway_reference(&state, "pi_test_123")
+            .await
+            .unwrap();
     assert_eq!(sale_id, "sale-001");
     assert_eq!(
         tenant_id, "default",
         "unscoped seeded sale belongs to default"
     );
+    assert_eq!(amount_minor, 1000);
+    assert_eq!(currency, "USD");
 }
 
 #[tokio::test]
@@ -391,7 +408,7 @@ async fn stripe_webhook_valid_signature_happy_path() {
 
     let app = webhooks_router(state.clone());
 
-    let payload = br#"{"id":"evt_test_happy","type":"payment_intent.succeeded","data":{"object":{"id":"pi_3NcdefghIJklmnOPQRSTUvwx","amount":1000,"status":"succeeded"}}}"#;
+    let payload = br#"{"id":"evt_test_happy","type":"payment_intent.succeeded","data":{"object":{"id":"pi_3NcdefghIJklmnOPQRSTUvwx","amount":1000,"currency":"usd","status":"succeeded"}}}"#;
     let signature = stripe_signature(payload, secret);
 
     let req = Request::builder()
@@ -423,6 +440,144 @@ async fn stripe_webhook_valid_signature_happy_path() {
     }
 }
 
+// ── Stripe payment-event allowlist (security audit Wave 1) ─────
+
+async fn post_stripe_payment_object(
+    state: &CloudServerState,
+    event_id: &str,
+    event_type: &str,
+    object: serde_json::Value,
+) -> (StatusCode, serde_json::Value) {
+    let secret = state.stripe_webhook_secret.clone().unwrap();
+    let payload = serde_json::json!({
+        "id": event_id,
+        "type": event_type,
+        "data": { "object": object },
+    });
+    let bytes = serde_json::to_vec(&payload).unwrap();
+    let signature = stripe_signature(&bytes, &secret);
+    let resp = webhooks_router(state.clone())
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/webhooks/stripe")
+                .header("Content-Type", "application/json")
+                .header("Stripe-Signature", &signature)
+                .body(Body::from(bytes))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = resp.status();
+    let json: serde_json::Value =
+        serde_json::from_slice(&resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    (status, json)
+}
+
+async fn finalize_queue_count(state: &CloudServerState) -> i64 {
+    let conn = state.db.lock().await;
+    conn.query_row(
+        "SELECT COUNT(*) FROM offline_queue WHERE action = 'finalize_sale'",
+        [],
+        |r| r.get(0),
+    )
+    .unwrap()
+}
+
+#[tokio::test]
+async fn stripe_non_payment_events_never_finalize_a_sale() {
+    // A signature authenticates the event; it does not mean "paid". Failure,
+    // creation, cancellation and refund events carrying a pi_ id must be
+    // acknowledged (200, so Stripe stops retrying) and enqueue nothing.
+    let state = test_state_with_stripe("whsec_allowlist");
+    {
+        let conn = state.db.lock().await;
+        seed_payment(&conn, "pi_allowlist", "sale-allowlist");
+    }
+    for (i, event_type) in [
+        "payment_intent.payment_failed",
+        "payment_intent.created",
+        "payment_intent.canceled",
+        "charge.refunded",
+        "charge.failed",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let (status, json) = post_stripe_payment_object(
+            &state,
+            &format!("evt_allowlist_{i}"),
+            event_type,
+            serde_json::json!({
+                "id": "pi_allowlist", "amount": 1000,
+                "currency": "usd", "status": "succeeded",
+            }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{event_type} must be acknowledged");
+        assert_eq!(json["status"], "ignored", "{event_type} must be ignored");
+    }
+    assert_eq!(
+        finalize_queue_count(&state).await,
+        0,
+        "no non-payment event may enqueue finalize_sale"
+    );
+}
+
+#[tokio::test]
+async fn stripe_succeeded_event_with_unpaid_status_never_finalizes() {
+    let state = test_state_with_stripe("whsec_status_gate");
+    {
+        let conn = state.db.lock().await;
+        seed_payment(&conn, "pi_status_gate", "sale-status-gate");
+    }
+    let (status, json) = post_stripe_payment_object(
+        &state,
+        "evt_status_gate",
+        "payment_intent.succeeded",
+        serde_json::json!({
+            "id": "pi_status_gate", "amount": 1000,
+            "currency": "usd", "status": "requires_payment_method",
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(json["status"], "ignored");
+    assert_eq!(finalize_queue_count(&state).await, 0);
+}
+
+#[tokio::test]
+async fn stripe_amount_or_currency_mismatch_never_finalizes() {
+    let state = test_state_with_stripe("whsec_amount_gate");
+    {
+        let conn = state.db.lock().await;
+        seed_payment(&conn, "pi_amount_gate", "sale-amount-gate");
+    }
+    // Seeded payment row is 1000 USD.
+    for (event_id, object) in [
+        (
+            "evt_amount_low",
+            serde_json::json!({
+                "id": "pi_amount_gate", "amount": 1,
+                "currency": "usd", "status": "succeeded",
+            }),
+        ),
+        (
+            "evt_currency_wrong",
+            serde_json::json!({
+                "id": "pi_amount_gate", "amount": 1000,
+                "currency": "eur", "status": "succeeded",
+            }),
+        ),
+    ] {
+        let (status, json) =
+            post_stripe_payment_object(&state, event_id, "payment_intent.succeeded", object).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(json["status"], "ignored", "{event_id} must be ignored");
+    }
+    assert_eq!(finalize_queue_count(&state).await, 0);
+}
+
 // ── Subscription lifecycle → tenant plan (ADR sync-plan-gating) ──
 
 /// Send a signed Stripe subscription event through the router.
@@ -452,7 +607,7 @@ async fn post_stripe_subscription(
     let status = resp.status();
     let body_bytes = resp.into_body().collect().await.unwrap().to_bytes();
     let json: serde_json::Value =
-        serde_json::from_slice(&body_bytes).unwrap_or(serde_json::json!({}));
+        serde_json::from_slice(&body_bytes).unwrap_or_else(|_| serde_json::json!({}));
     (status, json)
 }
 
@@ -474,6 +629,7 @@ async fn subscription_created_upgrades_tenant_to_pro() {
             "customer": "cus_123",
             "status": "active",
             "metadata": { "tenant_id": "tenant-a" },
+            "items": { "data": [{ "price": { "id": "price_pro_test" } }] },
         }),
     )
     .await;
@@ -498,6 +654,7 @@ async fn subscription_created_records_customer_mapping() {
             "customer": "cus_123",
             "status": "active",
             "metadata": { "tenant_id": "tenant-a" },
+            "items": { "data": [{ "price": { "id": "price_pro_test" } }] },
         }),
     )
     .await;
@@ -538,7 +695,10 @@ async fn subscription_deleted_downgrades_tenant_to_free_via_mapping() {
 }
 
 #[tokio::test]
-async fn checkout_completed_upgrades_tenant_to_pro() {
+async fn checkout_completed_alone_grants_nothing() {
+    // Even a paid subscription checkout carries no expanded price, so it
+    // cannot bind entitlement; the customer.subscription.created event
+    // that follows is the grant path (covered above).
     let state = test_state_with_stripe("whsec_sub_test");
     let (status, json) = post_stripe_subscription(
         &state,
@@ -546,17 +706,16 @@ async fn checkout_completed_upgrades_tenant_to_pro() {
         serde_json::json!({
             "id": "cs_abc",
             "customer": "cus_456",
+            "mode": "subscription",
+            "payment_status": "paid",
             "subscription": "sub_abc",
             "metadata": { "tenant_id": "tenant-b" },
         }),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(json["plan"], "pro");
-    assert_eq!(
-        tenant_plan(&state, "tenant-b"),
-        Some(kasirmu_core::TenantPlan::Pro)
-    );
+    assert_eq!(json["plan"], "unchanged");
+    assert_eq!(tenant_plan(&state, "tenant-b"), None);
 }
 
 #[tokio::test]
@@ -572,7 +731,11 @@ async fn invoice_paid_renews_pro_via_customer_mapping() {
     let (status, json) = post_stripe_subscription(
         &state,
         "invoice.paid",
-        serde_json::json!({ "id": "in_abc", "customer": "cus_789", "subscription": "sub_abc" }),
+        serde_json::json!({
+            "id": "in_abc", "customer": "cus_789", "subscription": "sub_abc",
+            "status": "paid", "amount_paid": 9900, "currency": "usd",
+            "lines": { "data": [{ "price": { "id": "price_pro_test" } }] },
+        }),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
@@ -634,13 +797,142 @@ async fn subscription_event_unknown_tenant_is_ignored_with_200() {
 }
 
 #[tokio::test]
+async fn subscription_active_wrong_price_grants_nothing() {
+    // A signed, active subscription on some other (cheaper/free) price in
+    // the same Stripe account must not mint Pro: entitlement binds to the
+    // configured Pro price allowlist, not to "any active subscription".
+    let state = test_state_with_stripe("whsec_sub_test");
+    let (status, json) = post_stripe_subscription(
+        &state,
+        "customer.subscription.created",
+        serde_json::json!({
+            "id": "sub_cheap",
+            "customer": "cus_cheap",
+            "status": "active",
+            "metadata": { "tenant_id": "tenant-cheap" },
+            "items": { "data": [{ "price": { "id": "price_not_pro" } }] },
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(json["plan"], "unchanged");
+    assert_eq!(tenant_plan(&state, "tenant-cheap"), None);
+}
+
+#[tokio::test]
+async fn checkout_unpaid_or_one_off_grants_nothing() {
+    // checkout.session.completed fires for unpaid/async sessions and for
+    // one-off payments too; neither is a paid Pro subscription.
+    let state = test_state_with_stripe("whsec_sub_test");
+    for (tenant, object) in [
+        (
+            "tenant-unpaid",
+            serde_json::json!({
+                "id": "cs_unpaid", "customer": "cus_u", "mode": "subscription",
+                "payment_status": "unpaid", "subscription": "sub_u",
+                "metadata": { "tenant_id": "tenant-unpaid" },
+            }),
+        ),
+        (
+            "tenant-oneoff",
+            serde_json::json!({
+                "id": "cs_oneoff", "customer": "cus_o", "mode": "payment",
+                "payment_status": "paid", "amount_total": 100,
+                "metadata": { "tenant_id": "tenant-oneoff" },
+            }),
+        ),
+    ] {
+        let (status, json) =
+            post_stripe_subscription(&state, "checkout.session.completed", object).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            json["plan"], "unchanged",
+            "{tenant} must not be granted Pro"
+        );
+        assert_eq!(tenant_plan(&state, tenant), None);
+    }
+}
+
+#[tokio::test]
+async fn invoice_zero_or_unpaid_grants_nothing() {
+    // invoice.paid on a zero-amount invoice (trial/coupon) or an invoice
+    // whose status is not paid must not mint/renew Pro.
+    let state = test_state_with_stripe("whsec_sub_test");
+    {
+        let conn = state.db.try_lock().unwrap();
+        kasirmu_core::Store::new(&conn)
+            .set_stripe_customer("cus_inv", "tenant-inv")
+            .unwrap();
+    }
+    for object in [
+        serde_json::json!({
+            "id": "in_zero", "customer": "cus_inv", "subscription": "sub_i",
+            "status": "paid", "amount_paid": 0, "currency": "usd",
+            "lines": { "data": [{ "price": { "id": "price_pro_test" } }] },
+        }),
+        serde_json::json!({
+            "id": "in_open", "customer": "cus_inv", "subscription": "sub_i",
+            "status": "open", "amount_paid": 9900, "currency": "usd",
+            "lines": { "data": [{ "price": { "id": "price_pro_test" } }] },
+        }),
+    ] {
+        let (status, json) = post_stripe_subscription(&state, "invoice.paid", object).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(json["plan"], "unchanged");
+        assert_eq!(tenant_plan(&state, "tenant-inv"), None);
+    }
+}
+
+#[tokio::test]
+async fn paddle_webhook_route_does_not_exist_and_grants_nothing() {
+    // Paddle billing lives in the licence server, not cloud-server: there
+    // is deliberately no Paddle webhook route here, so a Paddle-shaped
+    // refund/cancel/activation payload cannot move a tenant plan in
+    // either direction. Pin the absence so adding a route later is a
+    // conscious, reviewed change (with signature verification + the
+    // downgrade lifecycle), not an accidental entitlement door.
+    let state = test_state_with_stripe("whsec_sub_test");
+    {
+        let conn = state.db.try_lock().unwrap();
+        kasirmu_core::Store::new(&conn)
+            .set_tenant_plan("tenant-paddle", kasirmu_core::TenantPlan::Pro)
+            .unwrap();
+    }
+    let app = webhooks_router(state.clone());
+    for event_type in [
+        "subscription.activated",
+        "subscription.canceled",
+        "transaction.refunded",
+        "adjustment.created",
+    ] {
+        let payload = serde_json::json!({
+            "event_type": event_type,
+            "data": { "id": "sub_paddle", "custom_data": { "tenant_id": "tenant-paddle" } },
+        });
+        let req = Request::builder()
+            .method("POST")
+            .uri("/api/webhooks/paddle")
+            .header("Content-Type", "application/json")
+            .body(Body::from(serde_json::to_vec(&payload).unwrap()))
+            .unwrap();
+        let resp = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::NOT_FOUND, "{event_type}");
+    }
+    assert_eq!(
+        tenant_plan(&state, "tenant-paddle"),
+        Some(kasirmu_core::TenantPlan::Pro),
+        "no Paddle payload may move the plan from cloud-server"
+    );
+}
+
+#[tokio::test]
 async fn stripe_webhook_sale_not_found_returns_404() {
     let secret = "whsec_test_secret";
 
     let state = test_state_with_stripe(secret);
     let app = webhooks_router(state);
 
-    let payload = br#"{"id":"evt_test_404","type":"payment_intent.succeeded","data":{"object":{"id":"pi_unknown","amount":1000}}}"#;
+    let payload = br#"{"id":"evt_test_404","type":"payment_intent.succeeded","data":{"object":{"id":"pi_unknown","amount":1000,"currency":"usd","status":"succeeded"}}}"#;
     let signature = stripe_signature(payload, secret);
 
     let req = Request::builder()
@@ -680,25 +972,20 @@ async fn square_webhook_valid_signature_happy_path() {
     }
 
     let app = webhooks_router(state.clone());
-
-    let payload = br#"{"merchant_id":"m_001","type":"payment.updated","event_id":"evt_001","data":{"type":"payment","id":"pmt_square_001"}}"#;
-    // Fresh: the verifier now enforces the ±300 s window (see the staleness test).
-    let timestamp = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
-
-    // Build Square signature
-    let body_str = std::str::from_utf8(payload).unwrap();
-    let signed = format!("{url}.{body_str}.{timestamp}");
-    let mut mac = HmacSha256::new_from_slice(secret.as_bytes()).unwrap();
-    mac.update(signed.as_bytes());
-    let signature = hex::encode(mac.finalize().into_bytes());
+    let created_at = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    // Documented Square shape: data.object.payment carries status and
+    // amount_money; there is no x-square-timestamp header.
+    let payload = format!(
+        r#"{{"merchant_id":"m_001","type":"payment.updated","event_id":"evt_001","created_at":"{created_at}","data":{{"type":"payment","id":"pmt_square_001","object":{{"payment":{{"id":"pmt_square_001","status":"COMPLETED","amount_money":{{"amount":1000,"currency":"USD"}}}}}}}}}}"#
+    );
+    let signature = square_signature(payload.as_bytes(), url, secret);
 
     let req = Request::builder()
         .method("POST")
         .uri("/api/webhooks/square")
         .header("Content-Type", "application/json")
         .header("x-square-hmacsha256-signature", &signature)
-        .header("x-square-timestamp", &timestamp)
-        .body(Body::from(payload.to_vec()))
+        .body(Body::from(payload))
         .unwrap();
     let resp = app.oneshot(req).await.unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
@@ -707,19 +994,48 @@ async fn square_webhook_valid_signature_happy_path() {
     let json: serde_json::Value = serde_json::from_slice(&body_bytes).unwrap();
     assert_eq!(json["status"], "accepted");
     assert_eq!(json["sale_id"], sale_id);
+    assert_eq!(finalize_queue_count(&state).await, 1);
+}
 
-    // Verify offline_queue item was created
+#[tokio::test]
+async fn square_non_completed_or_mismatched_payment_never_finalizes() {
+    let secret = "sq0csp-test-webhook-key";
+    let url = "https://example.com/api/webhooks/square";
+    let state = test_state_with_square(secret, url);
     {
         let conn = state.db.lock().await;
-        let count: i64 = conn
-            .query_row(
-                "SELECT COUNT(*) FROM offline_queue WHERE action = 'finalize_sale'",
-                [],
-                |r| r.get(0),
-            )
-            .unwrap();
-        assert_eq!(count, 1, "should have enqueued one finalize_sale action");
+        seed_payment(&conn, "pmt_square_gate", "sale-square-gate");
     }
+    let created_at = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    // Seeded payment row is 1000 USD.
+    for (event_id, status, amount, currency) in [
+        ("evt_sq_pending", "PENDING", 1000, "USD"),
+        ("evt_sq_failed", "FAILED", 1000, "USD"),
+        ("evt_sq_amount", "COMPLETED", 1, "USD"),
+        ("evt_sq_currency", "COMPLETED", 1000, "EUR"),
+    ] {
+        let payload = format!(
+            r#"{{"merchant_id":"m_001","type":"payment.updated","event_id":"{event_id}","created_at":"{created_at}","data":{{"type":"payment","id":"pmt_square_gate","object":{{"payment":{{"id":"pmt_square_gate","status":"{status}","amount_money":{{"amount":{amount},"currency":"{currency}"}}}}}}}}}}"#
+        );
+        let signature = square_signature(payload.as_bytes(), url, secret);
+        let resp = webhooks_router(state.clone())
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/webhooks/square")
+                    .header("Content-Type", "application/json")
+                    .header("x-square-hmacsha256-signature", &signature)
+                    .body(Body::from(payload))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK, "{event_id}");
+        let json: serde_json::Value =
+            serde_json::from_slice(&resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+        assert_eq!(json["status"], "ignored", "{event_id} must be ignored");
+    }
+    assert_eq!(finalize_queue_count(&state).await, 0);
 }
 
 /// Integration test against a live Postgres (the same Docker service
@@ -728,7 +1044,7 @@ async fn square_webhook_valid_signature_happy_path() {
 #[cfg_attr(not(feature = "pg-tests"), ignore)]
 #[tokio::test]
 async fn pg_integration_webhooks_read_write_postgres() {
-    let url = std::env::var("OZ_TEST_PG_URL")
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
     let pool = match crate::db::DbPool::connect_postgres(&url, false, 20, true).await {
         Ok(crate::db::DbPool::Postgres(pool)) => pool,
@@ -752,6 +1068,11 @@ async fn pg_integration_webhooks_read_write_postgres() {
         midtrans_server_key: None,
         midtrans_sandbox: false,
         midtrans_qris_acquirer: None,
+        // The price allowlist is FAIL-CLOSED: an empty list matches nothing, so the
+        // subscription event below resolved "unchanged" instead of "pro" and this test
+        // had been red since the allowlist gate landed. Its own fixture price is the
+        // only id it needs; leaving the list empty was never the fixture's intent.
+        stripe_pro_price_ids: vec!["price_pro_test".to_owned()],
     };
     let tenant = format!("pg-webhook-{}", uuid::Uuid::now_v7());
     let sale_id = format!("sale-{}", uuid::Uuid::now_v7());
@@ -806,7 +1127,7 @@ async fn pg_integration_webhooks_read_write_postgres() {
             .await
             .unwrap();
     }
-    let (found, found_tenant) = lookup_sale_by_gateway_reference(&state, &gateway_ref)
+    let (found, found_tenant, ..) = lookup_sale_by_gateway_reference(&state, &gateway_ref)
         .await
         .expect("sale must resolve via gateway reference");
     assert_eq!(found, sale_id);
@@ -864,6 +1185,7 @@ async fn pg_integration_webhooks_read_write_postgres() {
                 "customer": "cus_upgrade",
                 "status": "active",
                 "metadata": { "tenant_id": tenant },
+                "items": { "data": [{ "price": { "id": "price_pro_test" } }] },
             }),
         },
     };
@@ -942,7 +1264,7 @@ async fn pg_integration_webhooks_read_write_postgres() {
 #[tokio::test]
 #[serial(pg_rls_cutover)]
 async fn pg_integration_webhooks_restricted_role_after_cutover() {
-    let url = std::env::var("OZ_TEST_PG_URL")
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
     // Admin connection is raw (apply_schema = false): it only sweeps
     // stale databases/roles and creates the throwaway DB, so it must not
@@ -1127,13 +1449,16 @@ async fn pg_integration_webhooks_restricted_role_after_cutover() {
         midtrans_server_key: None,
         midtrans_sandbox: false,
         midtrans_qris_acquirer: None,
+        // Same allowlist defect as the read/write test above: fail-closed matching
+        // turned its expected "pro" into "unchanged".
+        stripe_pro_price_ids: vec!["price_pro_test".to_owned()],
     };
     let app = webhooks_router(state.clone());
     let secret = "whsec_rls_test";
 
     // ── Proof 2: payment webhook — resolve sale → enqueue under tenant ──
     let payload = format!(
-        r#"{{"id":"{event_id}","type":"payment_intent.succeeded","data":{{"object":{{"id":"{gateway_ref}","amount":700}}}}}}"#
+        r#"{{"id":"{event_id}","type":"payment_intent.succeeded","data":{{"object":{{"id":"{gateway_ref}","amount":700,"currency":"usd","status":"succeeded"}}}}}}"#
     );
     let signature = stripe_signature(payload.as_bytes(), secret);
     let req = Request::builder()
@@ -1189,7 +1514,7 @@ async fn pg_integration_webhooks_restricted_role_after_cutover() {
     // ── Proof 4: subscription event — resolve tenant, update plan, and
     //    record the stripe_customers mapping (all writes as oz_app) ──
     let sub_payload = format!(
-        r#"{{"id":"evt_sub_{ns}","type":"customer.subscription.created","data":{{"object":{{"id":"sub_{ns}","customer":"{customer}","status":"active","metadata":{{"tenant_id":"{tenant}"}}}}}}}}"#
+        r#"{{"id":"evt_sub_{ns}","type":"customer.subscription.created","data":{{"object":{{"id":"sub_{ns}","customer":"{customer}","status":"active","metadata":{{"tenant_id":"{tenant}"}},"items":{{"data":[{{"price":{{"id":"price_pro_test"}}}}]}}}}}}}}"#
     );
     let signature = stripe_signature(sub_payload.as_bytes(), secret);
     let req = Request::builder()
@@ -1234,11 +1559,11 @@ async fn pg_integration_webhooks_restricted_role_after_cutover() {
 
     // ── Cleanup: drop every handle, then the throwaway database, and
     //    restore the shared cluster's role state ──
-    drop(state);
-    drop(app_pool);
-    drop(owner);
-    drop(schema_pool);
-    drop(pool);
+    drop(state); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    drop(app_pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    drop(owner); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    drop(schema_pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     admin
         .batch_execute(&format!("DROP DATABASE IF EXISTS {db_name} WITH (FORCE);"))
         .await
@@ -1309,7 +1634,7 @@ fn settlement_body(order_id: &str, gross: &str, sig: &str) -> serde_json::Value 
     serde_json::json!({
         "transaction_id": "txn-x",
         "transaction_status": "settlement",
-        "transaction_status_code": "200",
+        "status_code": "200",
         "order_id": order_id,
         "gross_amount": gross,
         "currency": "IDR",
@@ -1439,7 +1764,7 @@ async fn midtrans_expire_records_but_never_finalizes() {
         serde_json::json!({
             "order_id": "QRIS-w5",
             "transaction_status": "expire",
-            "transaction_status_code": "203",
+            "status_code": "203",
             "gross_amount": "20000.00",
             "signature_type": "sha512",
             "signature_key": sig,
@@ -1453,6 +1778,68 @@ async fn midtrans_expire_records_but_never_finalizes() {
         pg: None,
     };
     assert_eq!(l.lookup("QRIS-w5").await.unwrap().unwrap().status, "expire");
+}
+
+#[tokio::test]
+async fn midtrans_pending_mutated_to_settlement_never_finalizes() {
+    // transaction_status is NOT covered by the signature; status_code is.
+    // A genuine pending notification (code 201) with its unsigned status
+    // flipped to "settlement" must not settle an unpaid sale.
+    let state = midtrans_state();
+    issue_order(&state, "QRIS-mutated", 15000).await;
+    let sig = midtrans_sig("QRIS-mutated", "201", "15000.00", MID_KEY);
+    let resp = notify(
+        state.clone(),
+        serde_json::json!({
+            "order_id": "QRIS-mutated",
+            "transaction_status": "settlement",
+            "status_code": "201",
+            "gross_amount": "15000.00",
+            "currency": "IDR",
+            "signature_type": "sha512",
+            "signature_key": sig,
+        }),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(
+        queue_depth(&state).await,
+        0,
+        "a mutated pending notification must not enqueue finalize_sale"
+    );
+    let l = LedgerDb {
+        db: state.db.clone(),
+        pg: None,
+    };
+    assert_ne!(
+        l.lookup("QRIS-mutated").await.unwrap().unwrap().status,
+        "settlement"
+    );
+}
+
+#[tokio::test]
+async fn midtrans_fraud_challenge_never_finalizes() {
+    // capture + fraud_status=challenge is held for review by Midtrans; it
+    // is not money captured and must not finalize.
+    let state = midtrans_state();
+    issue_order(&state, "QRIS-fraud", 15000).await;
+    let sig = midtrans_sig("QRIS-fraud", "200", "15000.00", MID_KEY);
+    let resp = notify(
+        state.clone(),
+        serde_json::json!({
+            "order_id": "QRIS-fraud",
+            "transaction_status": "capture",
+            "status_code": "200",
+            "fraud_status": "challenge",
+            "gross_amount": "15000.00",
+            "currency": "IDR",
+            "signature_type": "sha512",
+            "signature_key": sig,
+        }),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(queue_depth(&state).await, 0);
 }
 
 #[tokio::test]
@@ -1482,7 +1869,7 @@ fn midtrans_gross_parse_policy() {
 /// **The existing `midtrans_gross_parse_policy` covers the happy shapes and the
 /// obvious rejections.** This pins the edges, because the parser's job is to feed
 /// an amount COMPARISON: `gross_to_minor(signed) == entry.amount_minor` decides
-/// whether a settlement is trusted (`webhooks/midtrans.rs:197-201`). A parser that
+/// whether a settlement is trusted (`webhooks/midtrans.rs:339-345`). A parser that
 /// accepted something it should not could make a mismatched settlement look equal.
 ///
 /// Two of these would be exploitable if they returned `Some`:
@@ -1531,7 +1918,7 @@ async fn post_stripe_event(
     let payload = serde_json::json!({
         "id": event_id,
         "type": "payment_intent.succeeded",
-        "data": { "object": { "id": payment_id, "amount": 1000, "status": "succeeded" } },
+        "data": { "object": { "id": payment_id, "amount": 1000, "currency": "usd", "status": "succeeded" } },
     });
     let bytes = serde_json::to_vec(&payload).unwrap();
     let signature = stripe_signature(&bytes, &secret);
@@ -1668,4 +2055,246 @@ async fn a_failed_dedup_read_is_not_answered_as_a_new_event() {
         depth, 0,
         "the handler must not queue a finalize_sale when it cannot tell whether the event already ran"
     );
+}
+
+// ── Signature refusal matrix ────────────────────────────────────────
+
+#[test]
+fn stripe_signature_refuses_every_malformed_shape() {
+    let secret = "whsec_matrix";
+    let payload = b"{\"id\":\"evt_m\"}";
+    let good = stripe_signature(payload, secret);
+    assert!(verify_stripe_signature(payload, &good, secret));
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    for header in [
+        String::default(),
+        "v1=abcd".into(),                    // no timestamp
+        format!("t={now}"),                  // no signature
+        "t=notanumber,v1=abcd".into(),       // unparseable timestamp
+        format!("t={},v1=zzzz", now),        // non-hex signature
+        format!("t={},v1=abcd", now - 3600), // stale (replay window)
+        format!("t={},v1=abcd", now + 3600), // future beyond window
+        "garbage-without-equals".into(),
+    ] {
+        assert!(
+            !verify_stripe_signature(payload, &header, secret),
+            "header {header:?} must refuse"
+        );
+    }
+    // A VALID signature outside the freshness window still refuses:
+    // replay protection must not depend on the signature being wrong.
+    for ts in [now - 3600, now + 3600] {
+        let mut mac = HmacSha256::new_from_slice(secret.as_bytes()).unwrap();
+        mac.update(format!("{ts}.").as_bytes());
+        mac.update(payload);
+        let header = format!("t={ts},v1={}", hex::encode(mac.finalize().into_bytes()));
+        assert!(
+            !verify_stripe_signature(payload, &header, secret),
+            "validly signed but out-of-window ts={ts} must refuse"
+        );
+    }
+    // Unknown extra parts are ignored; the valid pair still verifies.
+    assert!(verify_stripe_signature(
+        payload,
+        &format!("{good},v0=ignored"),
+        secret
+    ));
+}
+
+#[test]
+fn square_signature_and_base64_refuse_malformed_input() {
+    let secret = "sq_matrix";
+    let url = "https://example.com/api/webhooks/square";
+    let payload = b"{\"event_id\":\"e1\"}";
+    let fresh = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    let good = square_signature(payload, url, secret);
+    assert!(verify_square_signature(payload, &good, url, secret, &fresh));
+    for (sig, ts) in [
+        (good.as_str(), "not-a-timestamp"),
+        ("!!!not-base64!!!", fresh.as_str()),
+        ("abc", fresh.as_str()),      // length not a multiple of 4
+        ("ab=c", fresh.as_str()),     // padding in a data position
+        ("abcd====", fresh.as_str()), // excess padding
+        ("", fresh.as_str()),
+    ] {
+        assert!(
+            !verify_square_signature(payload, sig, url, secret, ts),
+            "sig {sig:?} ts {ts:?} must refuse"
+        );
+    }
+    // Decoder contract directly: padding counts and alphabet.
+    assert_eq!(decode_base64("YQ=="), Some(b"a".to_vec()));
+    assert_eq!(decode_base64("YWI="), Some(b"ab".to_vec()));
+    assert_eq!(decode_base64("YWJj"), Some(b"abc".to_vec()));
+    assert_eq!(decode_base64("YWJjZA=="), Some(b"abcd".to_vec()));
+    assert_eq!(decode_base64("Y Q=="), None, "whitespace refused");
+    assert_eq!(decode_base64(""), None);
+}
+
+#[test]
+fn subscription_status_and_price_binding_matrix() {
+    use kasirmu_core::TenantPlan;
+    for status in ["active", "trialing", "past_due"] {
+        assert_eq!(
+            plan_for_subscription_status(Some(status)),
+            Some(TenantPlan::Pro)
+        );
+    }
+    for status in ["canceled", "unpaid", "incomplete_expired"] {
+        assert_eq!(
+            plan_for_subscription_status(Some(status)),
+            Some(TenantPlan::Free)
+        );
+    }
+    for status in [None, Some("incomplete"), Some("paused"), Some("")] {
+        assert_eq!(
+            plan_for_subscription_status(status),
+            None,
+            "{status:?} leaves plan unchanged"
+        );
+    }
+    // Newer invoice pricing shape also binds; empty allowlist binds nothing.
+    let mut state = test_state_with_stripe("whsec_price");
+    let newer = serde_json::json!({
+        "lines": {"data": [{"pricing": {"price_details": {"price": "price_pro_test"}}}]}
+    });
+    assert!(object_has_pro_price(&state, &newer));
+    let other = serde_json::json!({
+        "items": {"data": [{"price": {"id": "price_someone_else"}}]}
+    });
+    assert!(!object_has_pro_price(&state, &other));
+    state.stripe_pro_price_ids.clear();
+    assert!(
+        !object_has_pro_price(&state, &newer),
+        "empty allowlist is fail-closed"
+    );
+}
+
+#[tokio::test]
+async fn unconfigured_webhook_secrets_are_500_not_silent_accepts() {
+    // Stripe: signature header present but no secret configured.
+    let app = webhooks_router(test_state());
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/webhooks/stripe")
+                .header("Stripe-Signature", "t=1,v1=abcd")
+                .body(Body::from("{}"))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+
+    // Square: created_at present but no signature key configured.
+    let created_at = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    let body = format!(r#"{{"created_at":"{created_at}","event_id":"e1"}}"#);
+    let app = webhooks_router(test_state());
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/webhooks/square")
+                .header("x-square-hmacsha256-signature", "AAAA")
+                .body(Body::from(body.clone()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+
+    // Square: key configured but webhook URL missing.
+    let mut state = test_state_with_square("sq_key", "https://example.com/hook");
+    state.square_webhook_url = None;
+    let resp = webhooks_router(state)
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/webhooks/square")
+                .header("x-square-hmacsha256-signature", "AAAA")
+                .body(Body::from(body))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+}
+
+#[tokio::test]
+async fn square_missing_created_at_and_signed_garbage_are_400() {
+    let secret = "sq_400";
+    let url = "https://example.com/api/webhooks/square";
+    let state = test_state_with_square(secret, url);
+    // No created_at: freshness cannot be established, refuse before verify.
+    let resp = webhooks_router(state.clone())
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/webhooks/square")
+                .header("x-square-hmacsha256-signature", "AAAA")
+                .body(Body::from(r#"{"event_id":"e1"}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+
+    // Validly signed but structurally invalid event body.
+    let created_at = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    let payload = format!(r#"{{"created_at":"{created_at}"}}"#);
+    let signature = square_signature(payload.as_bytes(), url, secret);
+    let resp = webhooks_router(state)
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/webhooks/square")
+                .header("x-square-hmacsha256-signature", &signature)
+                .body(Body::from(payload))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn stripe_signed_garbage_and_missing_payment_id_are_400() {
+    let secret = "whsec_400";
+    let state = test_state_with_stripe(secret);
+    // Signed, parseable JSON, but not a StripeEvent shape.
+    let payload = br#"{"hello":"world"}"#;
+    let signature = stripe_signature(payload, secret);
+    let resp = webhooks_router(state.clone())
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/webhooks/stripe")
+                .header("Stripe-Signature", &signature)
+                .body(Body::from(payload.to_vec()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+
+    // Paid type+status but no pi_ id anywhere: refuse, never guess a sale.
+    let payload = br#"{"id":"evt_no_pi","type":"payment_intent.succeeded","data":{"object":{"id":"ch_123","status":"succeeded","amount":1000,"currency":"usd"}}}"#;
+    let signature = stripe_signature(payload, secret);
+    let resp = webhooks_router(state.clone())
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/webhooks/stripe")
+                .header("Stripe-Signature", &signature)
+                .body(Body::from(payload.to_vec()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(finalize_queue_count(&state).await, 0);
 }

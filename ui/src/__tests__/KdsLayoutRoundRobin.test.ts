@@ -27,6 +27,7 @@ function order(id: string): KdsOrder {
     items_summary: '',
     item_count: 0,
     display_number: null,
+    ticket_prefix: '',
     received_at: '',
     started_at: null,
     ready_at: null,

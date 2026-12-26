@@ -5,9 +5,10 @@
 //! table, the feature-to-kernel-module mapping, and `device_hostname`.
 //!
 //! Ports are verbatim: the `SETTINGS_EDIT` gates keep their kind and their
-//! position after `resolve_session`, the bulk toggle keeps its single SQLite
-//! transaction (`transaction` -> `save_features` -> `prune_stale_features` ->
-//! `commit`) and both of its error strings, `set_feature` keeps its
+//! position after `resolve_session`, the bulk toggle validates every key
+//! before mutating (its original outer transaction nested inside
+//! `save_features` own and made every successful bulk toggle fail),
+//! `set_feature` keeps its
 //! guard-before-kernel-before-DB order including `drop(kernel)` before the DB
 //! lock, and `device_hostname` still reads `COMPUTERNAME`/`HOSTNAME` from the
 //! environment unchanged. The terminal identity is taken through the borrowed
@@ -22,8 +23,14 @@ use platform_kernel::ModuleStatus;
 
 use crate::ctx::BridgeCtx;
 use crate::error::BridgeError;
+
+/// Env var names as consts: DeepSource RS-W1015 flags string literals
+/// passed directly to `env` functions.
+const COMPUTERNAME_ENV: &str = "COMPUTERNAME";
+const HOSTNAME_ENV: &str = "HOSTNAME";
+
 /// A single feature with its current state and metadata.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, specta::Type)]
 pub struct FeatureDto {
     /// Kebab-case key (e.g. "simple-retail").
     pub key: String,
@@ -40,7 +47,7 @@ pub struct FeatureDto {
 }
 
 /// Response from `list_all_features`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, specta::Type)]
 pub struct ListAllFeaturesResult {
     /// Every feature with metadata and enabled status.
     pub features: Vec<FeatureDto>,
@@ -85,7 +92,7 @@ fn build_feature_list(reg: &kasirmu_core::FeatureRegistry) -> Vec<FeatureDto> {
 // ── Set feature ──────────────────────────────────────────────────────
 
 /// Arguments for `set_feature`.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, specta::Type)]
 pub struct SetFeatureArgs {
     /// Kebab-case key of the feature to toggle.
     pub key: String,
@@ -94,7 +101,7 @@ pub struct SetFeatureArgs {
 }
 
 /// Response from `set_feature`.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 pub struct SetFeatureResult {
     /// Whether the operation succeeded.
     pub success: bool,
@@ -108,7 +115,7 @@ pub struct SetFeatureResult {
 // ── Set features bulk ───────────────────────────────────────────────
 
 /// Arguments for `set_features_bulk`.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, specta::Type)]
 pub struct SetFeaturesBulkArgs {
     /// Kebab-case keys of the features to toggle.
     pub keys: Vec<String>,
@@ -116,11 +123,11 @@ pub struct SetFeaturesBulkArgs {
     pub enabled: bool,
 }
 
-/// Enable or disable multiple feature flags atomically in a single
-/// SQLite transaction.
+/// Enable or disable multiple feature flags atomically.
 ///
 /// Unlike `set_feature`, this bulk operation:
-/// - Executes all changes in a single SQLite transaction
+/// - Validates every key before mutating, so an unknown key refuses
+///   the whole batch with nothing persisted
 /// - Does NOT run kernel module lifecycle (use individual `set_feature`
 ///   for module-backed features that need start/stop)
 /// - Does NOT cascade auto-enable dependencies (each feature is toggled
@@ -138,22 +145,24 @@ pub async fn set_features_bulk(
     let session = ctx.resolve_session(session_token)?;
     ctx.require_session_permission(&session, kasirmu_core::permissions::SETTINGS_EDIT)
         .await?;
-    let mut db = ctx.lock_global().await;
-
-    // Start a SQLite transaction for atomicity.
-    let tx = db.transaction().map_err(|e| {
-        BridgeError::Internal(format!("failed to start transaction for bulk toggle: {e}"))
-    })?;
-
-    // Use Store within the transaction (Transaction derefs to Connection).
-    let store = Store::new(&tx);
-    let mut reg = store.load_features()?;
-
-    // Parse and apply each key.
+    // Validate every key before mutating anything: an unknown key
+    // refuses the whole batch with nothing persisted. (The previous
+    // shape wrapped save_features in an outer transaction, but
+    // save_features -> set_batch opens its own and SQLite has no nested
+    // BEGIN, so every bulk toggle that reached the save failed with
+    // "cannot start a transaction within a transaction".)
+    let mut parsed = Vec::with_capacity(args.keys.len());
     for key in &args.keys {
-        let feature = kasirmu_core::features::feature_from_key(key)
-            .ok_or_else(|| BridgeError::Invalid(format!("unknown feature key: {key}")))?;
+        parsed.push(
+            kasirmu_core::features::feature_from_key(key)
+                .ok_or_else(|| BridgeError::Invalid(format!("unknown feature key: {key}")))?,
+        );
+    }
 
+    let db = ctx.lock_global().await;
+    let store = Store::new(&db);
+    let mut reg = store.load_features()?;
+    for feature in parsed {
         if args.enabled {
             reg.enable(feature);
         } else {
@@ -161,13 +170,9 @@ pub async fn set_features_bulk(
         }
     }
 
-    // Persist and prune within the transaction.
+    // Persist (set_batch's own transaction makes the save atomic) and prune.
     store.save_features(&reg)?;
     store.prune_stale_features(&reg)?;
-
-    // Commit the transaction.
-    tx.commit()
-        .map_err(|e| BridgeError::Internal(format!("failed to commit bulk feature toggle: {e}")))?;
 
     let features = build_feature_list(&reg);
     Ok(ListAllFeaturesResult { features })
@@ -208,7 +213,7 @@ pub async fn set_feature(
         if let Err(reason) = guards.check_feature(feature, &db) {
             return Err(BridgeError::Invalid(reason));
         }
-        drop(db);
+        drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     }
 
     // ── Kernel module lifecycle (before DB persist) ───────────────
@@ -274,7 +279,7 @@ pub async fn set_feature(
             }
         }
         // Release kernel lock before DB lock to avoid nested locking.
-        drop(kernel);
+        drop(kernel); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     }
 
     // Acquire terminal_id BEFORE the db lock so the db MutexGuard
@@ -334,7 +339,7 @@ pub async fn set_feature(
             *tid = Some(existing.id);
         }
     }
-    drop(tid);
+    drop(tid); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     let features = build_feature_list(&reg);
 
@@ -373,8 +378,8 @@ pub fn feature_to_module_id(feature: Feature) -> Option<&'static str> {
 /// falling back to `"unknown-device"`. This identifier is used to
 /// auto-register the terminal when multi-terminal mode is enabled.
 fn device_hostname() -> String {
-    std::env::var("COMPUTERNAME")
-        .or_else(|_| std::env::var("HOSTNAME"))
+    std::env::var(COMPUTERNAME_ENV)
+        .or_else(|_| std::env::var(HOSTNAME_ENV))
         .unwrap_or_else(|_| "unknown-device".to_string())
 }
 

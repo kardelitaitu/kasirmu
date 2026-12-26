@@ -20,6 +20,7 @@ pub use kasirmu_bridge::edc::{
 
 /// Query the EDC terminal's current status.
 #[tauri::command]
+#[specta::specta]
 pub async fn edc_terminal_status(
     state: State<'_, AppState>,
     terminal_id: Option<String>,
@@ -32,6 +33,7 @@ pub async fn edc_terminal_status(
 
 /// Session-scoped variant of [`edc_terminal_status`].
 #[tauri::command]
+#[specta::specta]
 pub async fn edc_terminal_status_scoped(
     session_token: String,
     state: State<'_, AppState>,
@@ -49,6 +51,7 @@ pub async fn edc_terminal_status_scoped(
 /// rupiah for IDR). `currency` is an ISO-4217 code.
 /// `reference` is an optional invoice or order reference.
 #[tauri::command]
+#[specta::specta]
 pub async fn edc_sale(
     session_token: String,
     state: State<'_, AppState>,
@@ -72,6 +75,7 @@ pub async fn edc_sale(
 
 /// Refund a previously captured card transaction.
 #[tauri::command]
+#[specta::specta]
 pub async fn edc_refund(
     session_token: String,
     state: State<'_, AppState>,
@@ -95,6 +99,7 @@ pub async fn edc_refund(
 
 /// Void a pending authorisation before capture.
 #[tauri::command]
+#[specta::specta]
 pub async fn edc_void(
     session_token: String,
     state: State<'_, AppState>,
@@ -114,6 +119,7 @@ pub async fn edc_void(
 
 /// Perform batch settlement on the EDC terminal.
 #[tauri::command]
+#[specta::specta]
 pub async fn edc_settle(
     session_token: String,
     state: State<'_, AppState>,
@@ -127,6 +133,7 @@ pub async fn edc_settle(
 
 /// Query or reconcile transaction status by invoice reference.
 #[tauri::command]
+#[specta::specta]
 pub async fn edc_inquiry(
     session_token: String,
     state: State<'_, AppState>,
@@ -141,6 +148,7 @@ pub async fn edc_inquiry(
 
 /// List configured card-payment terminals (session-scoped).
 #[tauri::command]
+#[specta::specta]
 pub async fn list_edc_terminals_scoped(
     session_token: String,
     state: State<'_, AppState>,
@@ -153,6 +161,7 @@ pub async fn list_edc_terminals_scoped(
 
 /// Create a new card-payment terminal (session-scoped).
 #[tauri::command]
+#[specta::specta]
 pub async fn create_edc_terminal_scoped(
     session_token: String,
     state: State<'_, AppState>,
@@ -166,6 +175,7 @@ pub async fn create_edc_terminal_scoped(
 
 /// Update an existing card-payment terminal (session-scoped).
 #[tauri::command]
+#[specta::specta]
 pub async fn update_edc_terminal_scoped(
     session_token: String,
     state: State<'_, AppState>,
@@ -179,6 +189,7 @@ pub async fn update_edc_terminal_scoped(
 
 /// Delete a card-payment terminal (session-scoped).
 #[tauri::command]
+#[specta::specta]
 pub async fn delete_edc_terminal_scoped(
     session_token: String,
     state: State<'_, AppState>,

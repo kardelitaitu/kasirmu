@@ -2039,7 +2039,7 @@ fn assert_location_scoped_merge(store: &Store<'_>, pid: &str) {
         .unwrap()
         .collect::<Result<Vec<_>, _>>()
         .unwrap();
-    drop(stmt);
+    drop(stmt); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     // 1. Each location row moved by its OWN delta (7+10, 3-3).
     assert_eq!(
@@ -2436,9 +2436,10 @@ fn remote_settings_update_applies_a_key_the_exclusion_list_misses() {
 ///   criterion. The criterion is "a peer named it and nobody meant that".
 ///
 /// None of the six is ever a queue producer on the paths that matter, so refusing
-/// them at the ingest door drops no working traffic: sync_server_url's four writers
-/// are crates/kasirmu-bridge/src/sync.rs:71, apps/mobile-tauri/src/commands/sync.rs:87,
-/// apps/desktop-tauri/src/sync_bootstrap.rs:83 and platform/sync/src/daemon_tick.rs:83,
+/// them at the ingest door drops no working traffic: sync_server_url's five writers
+/// are crates/kasirmu-bridge/src/sync.rs:169, apps/mobile-tauri/src/commands/sync.rs:119
+/// (delegating to that bridge writer), apps/desktop-tauri/src/sync_bootstrap.rs:92,
+/// crates/kasirmu-core/src/sync_auth.rs:653 and platform/sync/src/daemon_tick.rs:385,
 /// none of which calls Store::enqueue_settings_update_superseding
 /// (crates/kasirmu-core/src/db/offline/enqueue.rs:328). That is what makes this set safe to
 /// refuse while the wider allow-list is not.
@@ -4194,6 +4195,85 @@ fn a_remote_product_deletion_removes_the_row_and_tolerates_an_absent_one() {
     assert!(
         queue.apply_remote_atomic(&store, &absent).unwrap(),
         "an absent product must not fail the pull"
+    );
+}
+
+/// Wave 3 erasure propagation: the `customer.erased` tombstone scrubs
+/// the same customer on a receiving terminal (identity gone, ledger
+/// kept), tolerates a terminal that never had the row, refuses a
+/// payload that names nobody, and does not echo a new tombstone into
+/// the receiver's own outbox.
+#[test]
+fn a_remote_customer_erasure_scrubs_locally_and_tolerates_an_absent_one() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    let queue = SyncQueue::new();
+    store
+        .conn()
+        .execute_batch(
+            "INSERT INTO customers (id, name, email, phone, notes, total_spent_minor,
+                                    created_at, updated_at)
+             VALUES ('cust-1', 'Alice', 'alice@example.com', '+1-555-0101', 'Regular', 2500,
+                     '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z');
+             INSERT INTO sales (id, total_minor, currency, line_count, status, customer_id,
+                                created_at, updated_at, subtotal_minor, tax_total_minor)
+             VALUES ('s-1', 2500, 'USD', 1, 'completed', 'cust-1',
+                     '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z', 2500, 0);
+             INSERT INTO loyalty_accounts (id, customer_id, points, lifetime_points, created_at, updated_at)
+             VALUES ('la-1', 'cust-1', 40, 90,
+                     '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z');",
+        )
+        .unwrap();
+
+    let remote = OfflineQueueItem::new(
+        "customer.erased",
+        r#"{"customer_id":"cust-1","erased_at":"2026-12-26T00:00:00.000Z"}"#,
+    );
+    assert!(
+        queue.apply_remote_atomic(&store, &remote).unwrap(),
+        "the erasure must apply"
+    );
+    let tombstone = store.get_customer("cust-1").unwrap().unwrap();
+    assert_eq!(tombstone.name, "Erased customer");
+    assert!(tombstone.email.is_none() && tombstone.phone.is_none());
+    assert_eq!(tombstone.total_spent_minor, 2500, "the ledger is preserved");
+    // The tombstone carries the loyalty forfeit (ruling 2026-12-26):
+    // the receiver runs the same scrub, so points zero here too.
+    let points: i64 = store
+        .conn()
+        .query_row(
+            "SELECT points FROM loyalty_accounts WHERE customer_id = 'cust-1'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(points, 0, "receiver forfeits the points balance");
+    assert!(store.list_customers().unwrap().is_empty());
+    let echoed: i64 = store
+        .conn()
+        .query_row(
+            "SELECT COUNT(*) FROM offline_queue WHERE action = 'customer.erased'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(echoed, 0, "applying a tombstone must not re-enqueue it");
+
+    // A receiver that never had the row: already satisfied.
+    let absent = OfflineQueueItem::new(
+        "customer.erased",
+        r#"{"customer_id":"never-here","erased_at":"2026-12-26T00:00:00.000Z"}"#,
+    );
+    assert!(
+        queue.apply_remote_atomic(&store, &absent).unwrap(),
+        "an absent customer must not fail the pull"
+    );
+
+    // A payload naming nobody is drift, not a satisfied erasure.
+    let malformed = OfflineQueueItem::new("customer.erased", r#"{"customer_id":""}"#);
+    assert!(
+        queue.apply_remote_atomic(&store, &malformed).is_err(),
+        "an empty customer_id must refuse, not receipt"
     );
 }
 
@@ -6497,15 +6577,13 @@ fn remote_settings_refuse_negative_or_garbage_credit_limit() {
     for (n, value) in [("a", "-1"), ("b", "5,000"), ("c", ""), ("d", "unlimited")] {
         for legacy in [false, true] {
             let item = remote_settings_kv(&format!("cred-{n}-{legacy}"), "credit.max_limit", value);
-            let err = if legacy {
-                queue.apply_remote(&store, &item).unwrap_err()
+            // credit.* is a peer-named hazard family: refused at the
+            // policy gate and consumed, whatever the value shape.
+            if legacy {
+                queue.apply_remote(&store, &item).unwrap();
             } else {
-                queue.apply_remote_atomic(&store, &item).unwrap_err()
-            };
-            assert!(
-                matches!(err, CoreError::Validation { field: "value", .. }),
-                "credit.max_limit={value:?} legacy={legacy} must refuse, got {err:?}"
-            );
+                queue.apply_remote_atomic(&store, &item).unwrap();
+            }
         }
     }
     assert_eq!(
@@ -6514,6 +6592,9 @@ fn remote_settings_refuse_negative_or_garbage_credit_limit() {
             .as_deref(),
         Some("5000")
     );
+    // Wave 1 hazard families: credit.* is peer-refused outright, so
+    // even a well-formed peer ceiling no longer lands (canonicalisation
+    // of padded integers remains a local-door behaviour).
     queue
         .apply_remote_atomic(
             &store,
@@ -6524,8 +6605,8 @@ fn remote_settings_refuse_negative_or_garbage_credit_limit() {
         Settings::get(store.conn(), "credit.max_limit")
             .unwrap()
             .as_deref(),
-        Some("7500"),
-        "a padded integer lands canonicalised"
+        Some("5000"),
+        "a peer-named credit ceiling is refused, well-formed or not"
     );
 }
 
@@ -6783,7 +6864,7 @@ fn payment_same_id_or_key_different_amount_is_a_conflict() {
     let tender = |id: &str, amount: i64, key: Option<&str>| {
         let key_json = match key {
             Some(k) => format!(r#","idempotency_key":"{k}""#),
-            None => String::new(),
+            None => String::default(),
         };
         OfflineQueueItem::new(
             "payment.recorded",

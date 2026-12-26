@@ -154,7 +154,7 @@ pub(crate) fn with_env<T>(
 
 /// Best-effort extraction of the pending Java exception's message.
 fn exception_message(env: &mut JNIEnv) -> HalError {
-    let mut text = String::new();
+    let mut text = String::default();
     if let Ok(throwable) = env.exception_occurred() {
         if let Ok(value) = env.call_method(&throwable, "getMessage", "()Ljava/lang/String;", &[]) {
             if let Ok(obj) = value.l() {
@@ -414,6 +414,12 @@ pub extern "system" fn JNI_OnLoad(
     match unsafe { JavaVM::from_raw(vm) } {
         Ok(vm) => {
             set_java_vm(vm);
+            // Forward to the security crate's Android Keystore backend,
+            // which needs the same VM; a second from_raw on the ART-owned
+            // pointer is the same re-wrap set_java_vm documents.
+            if let Ok(security_vm) = unsafe { JavaVM::from_raw(vm) } {
+                kasirmu_security::android::set_java_vm(security_vm);
+            }
             JNI_VERSION_1_6
         }
         Err(_) => jni::sys::JNI_ERR,

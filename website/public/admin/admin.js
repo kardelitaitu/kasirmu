@@ -1,8 +1,5 @@
-// Type-checking declarations (tsconfig.admin.json, checkJs): admin-utils.js
-// loads first and installs these helpers as window globals; the bare `var`
-// declarations below only tell the checker their shapes — a no-initializer
-// var never overwrites the installed global at runtime. Signatures mirror
-// the JSDoc on the definitions in admin-utils.js; keep them in sync.
+// Type-checking declarations (checkJs): admin-utils.js installs these
+// helpers as globals; bare `var` only tells the checker their shapes.
 /**
  * @typedef {Record<string, any>} ChartRow
  * @typedef {Object} ChartOpts
@@ -85,6 +82,8 @@ var mountModal;
 var flashMessage;
 /** @type {(fetchImpl: typeof fetch | undefined, url: string, opts?: RequestInit, timeoutMs?: number) => Promise<Response>} */
 var fetchWithTimeout;
+/** @type {(fetchImpl: typeof fetch | undefined) => Promise<string|null>} */
+var serverLogout = /** @type {any} */ (window).serverLogout;
 /** @type {(btns: ArrayLike<HTMLElement>, activeBtn: HTMLElement | null | undefined) => void} */
 var setNavActive;
 /** @type {(status: number) => boolean} */
@@ -92,19 +91,23 @@ var isAuthDenied;
 /** @type {(path: string) => Error} */
 var authDeniedError;
 
-    const API = ((/** @type {any} */ (window)).__OZ_CONFIG__ && (/** @type {any} */ (window)).__OZ_CONFIG__.licenseApiUrl) || 'https://license.kasir.mu';
+    // Worker-orchestrated logout (revoke + cookie clear). Failure
+    // surfaces and stays put so the admin can retry — the old path
+    // cleared only the cookie and stranded a live token.
+    async function postLogout() {
+      const target = await serverLogout(undefined);
+      if (!target) { flash(t('auth.logoutFailed')); return; }
+      window.location.href = target;
+    }
     let currentTab = 'dashboard';
-    // Health-tab auto-refresh interval handles; cleared when the health
-    // tab is left so tab switches never leave orphan timers firing.
+    // Health-tab auto-refresh handles; cleared on tab switch.
     let healthTimers = /** @type {Array<ReturnType<typeof setInterval>>} */ ([]);
 
     // ── FX rate (live from open.er-api.com, fallback to 16000) ───
     let fxRate = 16000;
     let fxUpdatedAt = '';
     let fxLive = false;
-    // fetchFxRate (with its B10 timeout) comes from admin-utils.js; the
-    // old local copy awaited an un-timed fetch and could hang the whole
-    // dashboard render. State is applied at the call site below.
+    // fetchFxRate (B10 timeout) is admin-utils'; state applied at call site.
 
     // ── Helpers ──────────────────────────────────────────────────────
     // el, escapeHtml, fmtIdr, fmtUsd, statusPill, svgChart, svgDonut are
@@ -113,21 +116,15 @@ var authDeniedError;
 
     /** @param {string} path @param {string} [body] @param {string} [method] @returns {Promise<any>} */
     async function api(path, body, method) {
-      // B12 fix: both fetches go through admin-utils.fetchWithTimeout —
-      // the old un-timed awaits left the whole render pending forever on
-      // a hung connection (skeleton, no retry UI, no console error).
-      // Phase 4: third arg sets PATCH/DELETE explicitly; the historic
-      // contract (body ⇒ POST, no body ⇒ GET) is unchanged for the
-      // existing call sites.
-      const sess = await fetchWithTimeout(undefined, '/__oz/session');
-      const token = (await sess.json()).token;
-      const opts = /** @type {RequestInit} */ ({ headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' } });
+      // BFF: relative /api/v1/admin/* — the Worker injects Bearer from
+      // the httpOnly cookie; no session probe, no token in JS. X-Oz-Bff
+      // is the CSRF custom header mutations require. Timed (B12).
+      // Third arg sets PATCH/DELETE; body ⇒ POST, no body ⇒ GET.
+      const opts = /** @type {RequestInit} */ ({ headers: { 'X-Oz-Bff': '1', 'Content-Type': 'application/json' } });
       if (body) { opts.method = method || 'POST'; opts.body = body; }
-      const res = await fetchWithTimeout(undefined, API + path, opts);
+      const res = await fetchWithTimeout(undefined, path, opts);
       if (isAuthDenied(res.status)) {
-        // P3: build the card via DOM API (el() uses textContent), NOT
-        // innerHTML — the sign-in-again message is text-only i18n now, and
-        // a future translator cannot accidentally inject markup.
+        // P3: DOM API (textContent), never innerHTML for i18n text.
         const card = el('div', 'card');
         card.style.cssText = 'text-align:center;padding:2rem';
         const h2 = el('h2', null, t('auth.accessDenied'));
@@ -137,6 +134,7 @@ var authDeniedError;
         p.appendChild(document.createTextNode(t('auth.signInAgainBefore')));
         const link = el('a', null, t('auth.signInAgainLink'));
         link.href = '/__oz/logout';
+        link.onclick = (e) => { e.preventDefault(); void postLogout(); };
         link.style.color = 'var(--accent)';
         p.appendChild(link);
         p.appendChild(document.createTextNode(t('auth.signInAgainAfter')));
@@ -1317,9 +1315,7 @@ var authDeniedError;
     function flash(msg) { flashMessage(document.body, msg); } // B34: announced via role=alert (admin-utils)
 
     // ── Boot ────────────────────────────────────────────────────────
-    /** @type {HTMLElement} */ (document.getElementById('logout-btn')).addEventListener('click', () => {
-      window.location.href = '/__oz/logout';
-    });
+    /** @type {HTMLElement} */ (document.getElementById('logout-btn')).addEventListener('click', () => { void postLogout(); });
 
     // Theme toggle (light/dark) — theme.js sets data-theme on <html> and
     // exposes (/** @type {any} */ (window)).__ozAdminTheme.{get,set,toggle}; the icons flip via CSS.

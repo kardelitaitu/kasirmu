@@ -44,7 +44,7 @@ use crate::error::BridgeError;
 // ── DTOs ───────────────────────────────────────────────────────────
 
 /// JSON-safe representation of a location profile for the front-end.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 pub struct LocationProfileDto {
     /// Unique identifier.
     pub id: String,
@@ -101,7 +101,7 @@ pub fn to_location_dto(
 }
 
 /// Arguments for creating a location profile.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, specta::Type)]
 pub struct CreateLocationArgs {
     /// Unique identifier.
     pub id: String,
@@ -118,7 +118,7 @@ pub struct CreateLocationArgs {
 }
 
 /// Arguments for updating a location profile.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, specta::Type)]
 pub struct UpdateLocationArgs {
     /// Unique identifier.
     pub id: String,
@@ -472,7 +472,7 @@ pub async fn delete_location_profile_scoped(
         .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
     let store = Store::new(&conn);
     store.delete_location_profile(id)?;
-    drop(conn);
+    drop(conn); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     if let Err(e) = ctx.db_manager.delete_store_db(id) {
         tracing::warn!(
             location_id = %id,

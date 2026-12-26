@@ -93,3 +93,5 @@ Laba harian adalah kebiasaannya; laporan bulanan adalah putusannya. [Panduan lap
 Setelah margin harian terlihat, program loyalitas bisa dihitung dari angka itu, bukan ditebak: lihat [program poin member](/id/panduan/cara-membuat-program-poin-member/).
 
 > last audited 08-12-26 by docs-auditor
+
+Pajak yang dipungut bukan laba — atur tarif dengan rapi dulu lewat [panduan atur pajak kasir](/id/panduan/cara-atur-pajak-kasir/) kami.

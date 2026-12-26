@@ -21,6 +21,7 @@ use crate::state::AppState;
 /// List the KDS routing rules of the session's restaurant, highest
 /// priority first (lower number = higher priority).
 #[command]
+#[specta::specta]
 pub async fn get_kds_routing_rules_scoped(
     session_token: String,
     state: State<'_, AppState>,
@@ -36,6 +37,7 @@ pub async fn get_kds_routing_rules_scoped(
 /// The submitted list is the new truth (an empty list clears the scope);
 /// ids and timestamps are server-assigned. Returns the persisted rules.
 #[command]
+#[specta::specta]
 pub async fn save_kds_routing_rules_scoped(
     session_token: String,
     rules: Vec<KdsRoutingRuleInput>,

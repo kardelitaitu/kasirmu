@@ -119,6 +119,12 @@ func main() {
 	if err := verifyMidtransConfig(); err != nil {
 		log.Fatal(err)
 	}
+	if err := verifyWebSessionConfig(); err != nil {
+		log.Fatal(err)
+	}
+	if err := verifyAdminKeyConfig(); err != nil {
+		log.Fatal(err)
+	}
 
 	// ── Register custom license API routes ───────────────────────
 	app.OnServe().BindFunc(func(se *core.ServeEvent) error {
@@ -262,6 +268,11 @@ func main() {
 		if err := ensureTrialClaims(app); err != nil {
 			return err
 		}
+		// Erasure trial-abuse retention: salted fraud-prevention hashes
+		// retained when a tenant is erased (trial_fraud.go).
+		if err := ensureTrialFraudHashes(app); err != nil {
+			return err
+		}
 		// C3.3: pause subscription fields
 		if err := ensurePauseFields(app); err != nil {
 			return err
@@ -390,6 +401,7 @@ func main() {
 		se.Router.POST("/api/v1/web/request-password-reset", handleRequestPasswordReset(app))
 		se.Router.POST("/api/v1/web/reset-password", handleResetPassword(app))
 		se.Router.GET("/api/v1/web/me", handleMe(app))
+		se.Router.GET("/api/v1/web/session", handleWebSession(app))
 		se.Router.POST("/api/v1/web/logout", handleLogout(app))
 		// One-time session exchange (hardening F1) — lets the login flow hand
 		// a session to the Worker without the token ever appearing in a URL.
@@ -506,6 +518,15 @@ func main() {
 		// and it re-alerts at most weekly per tenant and condition.
 		go startBuildIntegrityScheduler(app)
 
+		// Generic-API lock sweep: every non-system collection superuser-only
+		// and the default users auth collection removed/locked, so the
+		// PocketBase generic /api/collections endpoints expose nothing to
+		// non-superusers (see ensureGenericAPILocked). Runs after every
+		// ensure* migration so collections they create are swept too.
+		if err := ensureGenericAPILocked(app); err != nil {
+			return err
+		}
+
 		// ── Root → PocketBase admin UI redirect ───────────────────
 		// The bare domain (https://license.kasir.mu) 301-redirects to
 		// the PocketBase admin console at /_/ — which then auto-navigates
@@ -553,6 +574,53 @@ func ensureSuperuserOnlyRules(app core.App, coll *core.Collection) error {
 		return fmt.Errorf("failed to normalize %s API rules to superuser-only: %w", coll.Name, err)
 	}
 	log.Printf("migrated: normalized %s API rules to superuser-only (LSE-5 repair: empty-string rules were PUBLIC)", coll.Name)
+	return nil
+}
+
+// ensureGenericAPILocked sweeps EVERY non-system collection to
+// superuser-only API rules (nil) and removes the default PocketBase
+// `users` auth collection when it holds no records (locking it to nil
+// rules and warning when it does, so unknown accounts stay auditable
+// instead of being silently destroyed).
+//
+// Why: pb_schema.json historically granted any authenticated identity
+// full CRUD on the core business collections, and a fresh PocketBase
+// volume ships a `users` auth collection with public registration.
+// Together that chain gave anyone who registered an account full
+// read/write/delete on license_keys (key plaintext), tenants,
+// subscriptions, and tenant_machines through the generic
+// /api/collections/{name}/records endpoints. No legitimate client uses
+// the generic API as a non-superuser: every access path is a Go handler
+// in superuser context or operator tooling with a superuser token, so
+// the sweep is unconditional. It also covers collections created by
+// future migrations that forget nil rules. Idempotent; runs every boot.
+func ensureGenericAPILocked(app core.App) error {
+	colls, err := app.FindAllCollections()
+	if err != nil {
+		return fmt.Errorf("generic-API lock sweep: list collections: %w", err)
+	}
+	for _, coll := range colls {
+		if coll.System {
+			continue // _superusers and friends are PocketBase-owned
+		}
+		if coll.Name == "users" && coll.IsAuth() {
+			records, err := app.FindAllRecords(coll.Name)
+			if err != nil {
+				return fmt.Errorf("generic-API lock sweep: count users records: %w", err)
+			}
+			if len(records) == 0 {
+				if err := app.Delete(coll); err != nil {
+					return fmt.Errorf("generic-API lock sweep: delete default users collection: %w", err)
+				}
+				log.Println("migrated: deleted default users auth collection (public registration; no records)")
+				continue
+			}
+			log.Printf("WARNING: default users auth collection holds %d record(s); locking rules to superuser-only - audit these accounts, they were publicly registerable", len(records))
+		}
+		if err := ensureSuperuserOnlyRules(app, coll); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 

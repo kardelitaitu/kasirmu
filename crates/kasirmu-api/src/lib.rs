@@ -53,6 +53,9 @@ pub mod auth;
 pub mod pg;
 /// Read-tier presets, READ_KEY_MAP, and read-gate middleware (0047 F2–F3).
 pub mod read_tiers;
+/// Server-side token revocation (M3): the record, the store it lives in, and
+/// the check the bearer-token step makes on every authenticated request.
+pub mod revocation;
 /// Axum route handlers (health, tokens, products, categories, sales).
 pub mod routes;
 /// Shared OpenAPI 3.1 document (`x-oz-scope`-tagged) served by the cloud
@@ -72,6 +75,16 @@ use tokio::sync::Mutex;
 use tower_http::cors::{AllowOrigin, Any, CorsLayer};
 use tower_http::trace::TraceLayer;
 use tracing::info;
+
+/// Env var names as consts: DeepSource RS-W1015 flags string literals
+/// passed directly to `env` functions.
+const OZ_PRODUCTION_ENV: &str = "OZ_PRODUCTION";
+const OZ_IMAGE_DIR_ENV: &str = "OZ_IMAGE_DIR";
+const OZ_CORS_ORIGINS_ENV: &str = "OZ_CORS_ORIGINS";
+const OZ_DB_PATH_ENV: &str = "OZ_DB_PATH";
+const OZ_ADMIN_KEY_ENV: &str = "OZ_ADMIN_KEY";
+const OZ_API_SECRET_ENV: &str = "OZ_API_SECRET";
+const OZ_API_PORT_ENV: &str = "OZ_API_PORT";
 
 /// Shared application state passed to all axum handlers.
 ///
@@ -134,21 +147,49 @@ pub struct AppState {
     pub image_dir: std::path::PathBuf,
 }
 
-/// Resolve the image storage directory from `OZ_IMAGE_DIR`.
+/// Whether an `OZ_PRODUCTION` value means production.
 ///
-/// Defaults to `/data/images` (the Northflank persistent volume mount in
-/// production) and `./data/images` in dev when the env var is unset.
-pub fn image_dir_from_env() -> std::path::PathBuf {
-    match std::env::var("OZ_IMAGE_DIR") {
-        Ok(v) if !v.trim().is_empty() => std::path::PathBuf::from(v),
-        _ if std::env::var("OZ_PRODUCTION")
-            .map(|v| matches!(v.as_str(), "1" | "true" | "TRUE" | "on" | "ON"))
-            .unwrap_or(false) =>
-        {
-            std::path::PathBuf::from("/data/images")
-        }
+/// ONE parser for every consumer. The three call sites used to carry
+/// their own literal sets and they disagreed: the boot secret gate and
+/// the image-dir default accepted `TRUE`/`ON` but not `yes`, while the
+/// HSTS header accepted `yes` but not `TRUE`/`ON` — so
+/// `OZ_PRODUCTION=yes` served HSTS over a dev-secret fallback, and
+/// `OZ_PRODUCTION=TRUE` demanded production secrets but sent no HSTS.
+/// The accepted set is the union, case-insensitively: widening only ever
+/// fails closed (more secret demands, more HSTS, the production image
+/// volume), never open.
+pub fn is_production_value(value: Option<&str>) -> bool {
+    value.is_some_and(|v| {
+        matches!(
+            v.trim().to_ascii_lowercase().as_str(),
+            "1" | "true" | "on" | "yes"
+        )
+    })
+}
+
+/// Whether this process runs in production (`OZ_PRODUCTION`).
+fn production_from_env() -> bool {
+    is_production_value(std::env::var(OZ_PRODUCTION_ENV).ok().as_deref())
+}
+
+/// Resolve the image storage directory from an `OZ_IMAGE_DIR` value.
+///
+/// An explicit non-blank value wins verbatim; otherwise production gets
+/// `/data/images` (the Northflank persistent volume mount) and dev gets
+/// `./data/images`. Pure so the resolution is testable without mutating
+/// process env (which races parallel tests).
+pub fn resolve_image_dir(env: Option<String>, production: bool) -> std::path::PathBuf {
+    match env {
+        Some(v) if !v.trim().is_empty() => std::path::PathBuf::from(v),
+        _ if production => std::path::PathBuf::from("/data/images"),
         _ => std::path::PathBuf::from("./data/images"),
     }
+}
+
+/// Resolve the image storage directory from `OZ_IMAGE_DIR` /
+/// `OZ_PRODUCTION` (see [`resolve_image_dir`]).
+pub fn image_dir_from_env() -> std::path::PathBuf {
+    resolve_image_dir(std::env::var(OZ_IMAGE_DIR_ENV).ok(), production_from_env())
 }
 
 /// Default CORS allowlist — the documented origins in
@@ -208,7 +249,7 @@ pub fn build_cors(origins: &[String]) -> CorsLayer {
 /// Resolve the CORS origins from `OZ_CORS_ORIGINS` (see [`parse_cors_origins`]).
 /// Convenience for `serve()` and the cloud server's router.
 pub fn cors_origins_from_env() -> Vec<String> {
-    parse_cors_origins(std::env::var("OZ_CORS_ORIGINS").ok())
+    parse_cors_origins(std::env::var(OZ_CORS_ORIGINS_ENV).ok())
 }
 
 /// The `Strict-Transport-Security` value — only in production (browsers
@@ -228,9 +269,7 @@ pub async fn security_headers_middleware(
     next: axum::middleware::Next,
 ) -> axum::response::Response {
     let mut response = next.run(request).await;
-    let production = std::env::var("OZ_PRODUCTION")
-        .map(|v| matches!(v.as_str(), "1" | "true" | "on" | "yes"))
-        .unwrap_or(false);
+    let production = production_from_env();
     let headers = response.headers_mut();
     headers.insert(
         "X-Content-Type-Options",
@@ -256,7 +295,7 @@ impl AppState {
             db: Arc::new(Mutex::new(conn)),
             pg: None,
             admin_key: None,
-            api_secret: String::new(),
+            api_secret: String::default(),
             allow_terminal_credentials: true,
             // Loopback-equivalent fixture: legacy tokens keep full write,
             // matching the local API mount the existing tests exercise.
@@ -277,6 +316,11 @@ impl AppState {
 /// Token management (gated by `OZ_ADMIN_KEY` when configured — ADR
 /// sync-auth-hardening P2; open in dev mode):
 /// - `POST /api/v1/tokens`
+///
+/// Revocation (M3, same admin-key gate):
+/// - `POST /api/v1/tokens/revoke` — deny one token id
+/// - `POST /api/v1/tokens/revoke-all` — revoke every token minted so far
+/// - `POST /api/v1/terminals/{terminal_id}/revoke` — revoke one device
 ///
 /// Protected routes (JWT required):
 /// - `GET /api/v1/products`
@@ -310,6 +354,10 @@ pub fn router_with_openapi(
     let auth_state = auth::AuthState {
         secret: Arc::new(state.api_secret.clone()),
     };
+    // M3: tell the revocation module WHERE this mount persists its record, so a
+    // revoke through this process lands once and the very next authenticated
+    // request in this process already sees it (no snapshot TTL wait).
+    revocation::install_backend(&state.api_secret, revocation::state_backend(&state));
 
     let public = Router::new()
         .route("/api/v1/health", get(routes::health::health))
@@ -317,6 +365,18 @@ pub fn router_with_openapi(
         .route(
             "/api/v1/terminals",
             post(routes::terminals::register_terminal_handler),
+        )
+        .route(
+            "/api/v1/terminals/{terminal_id}/revoke",
+            post(routes::terminals::revoke_terminal_handler),
+        )
+        .route(
+            "/api/v1/tokens/revoke",
+            post(routes::tokens::revoke_token_handler),
+        )
+        .route(
+            "/api/v1/tokens/revoke-all",
+            post(routes::tokens::revoke_all_tokens_handler),
         )
         .route(
             "/api/v1/tenants/{tenant_id}/plan",
@@ -488,7 +548,37 @@ fn validate_production_secrets(
 /// [`Result`] instead of panicking, so the caller can log and exit with a
 /// structured error rather than a process-fatal panic.
 pub async fn serve() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    let db_path = std::env::var("OZ_DB_PATH").unwrap_or_else(|_| "kasir.db".into());
+    let state = build_serve_state(
+        std::env::var(OZ_DB_PATH_ENV).unwrap_or_else(|_| "kasir.db".into()),
+        std::env::var(OZ_ADMIN_KEY_ENV).ok(),
+        std::env::var(OZ_API_SECRET_ENV).ok(),
+        production_from_env(),
+        image_dir_from_env(),
+        std::env::var(OZ_API_PORT_ENV)
+            .ok()
+            .and_then(|p| p.parse().ok())
+            .unwrap_or(3099),
+        cors_origins_from_env(),
+    )?;
+    let port = state.port;
+    bind_and_serve(port, state).await
+}
+
+/// Build the [`AppState`] `serve` runs with, from already-read env
+/// values: open + migrate the SQLite database, enforce the production
+/// secret gate, and create the image directory. Split from `serve` so
+/// every startup refusal is testable without mutating process env or
+/// binding a port; `serve` itself is only the env read.
+#[allow(clippy::too_many_arguments)]
+fn build_serve_state(
+    db_path: String,
+    admin_key: Option<String>,
+    api_secret_env: Option<String>,
+    production: bool,
+    image_dir: std::path::PathBuf,
+    port: u16,
+    cors_origins: Vec<String>,
+) -> Result<AppState, Box<dyn std::error::Error + Send + Sync>> {
     let mut conn = Connection::open(&db_path)
         .map_err(|e| format!("failed to open API database at {db_path}: {e}"))?;
     conn.pragma_update(None, "foreign_keys", "ON")
@@ -497,23 +587,16 @@ pub async fn serve() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         .map_err(|e| format!("enabling WAL: {e}"))?;
     kasirmu_core::migrations::run(&mut conn).map_err(|e| format!("running migrations: {e}"))?;
 
-    let admin_key = std::env::var("OZ_ADMIN_KEY")
-        .ok()
-        .filter(|key| !key.trim().is_empty());
-    let api_secret_env = std::env::var("OZ_API_SECRET").ok();
-    let production = std::env::var("OZ_PRODUCTION")
-        .map(|v| matches!(v.as_str(), "1" | "true" | "TRUE" | "on" | "ON"))
-        .unwrap_or(false);
+    let admin_key = admin_key.filter(|key| !key.trim().is_empty());
     // API-1 fix: refuse to serve a misconfigured production deployment
     // before any request can hit the dev-secret fallback.
     validate_production_secrets(production, api_secret_env.as_deref(), admin_key.as_deref())
         .map_err(|e| format!("startup rejected: {e}"))?;
-    let image_dir = image_dir_from_env();
     // Spec 0046b §3.4: create the image byte-store directory on startup —
     // no entrypoint change needed (the Northflank volume is already mounted).
     std::fs::create_dir_all(&image_dir)
         .map_err(|e| format!("creating image directory {}: {e}", image_dir.display()))?;
-    let state = AppState {
+    Ok(AppState {
         db: Arc::new(Mutex::new(conn)),
         pg: None,
         admin_key,
@@ -522,17 +605,20 @@ pub async fn serve() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         // serve() binds 0.0.0.0, so the loopback premise does not hold:
         // legacy tokens are read-only here (ADR-75).
         multi_tenant: true,
-        db_path: db_path.clone(),
-        port: std::env::var("OZ_API_PORT")
-            .ok()
-            .and_then(|p| p.parse().ok())
-            .unwrap_or(3099),
-        cors_origins: cors_origins_from_env(),
+        db_path,
+        port,
+        cors_origins,
         image_dir,
-    };
+    })
+}
 
-    let port = state.port;
-
+/// Bind `0.0.0.0:{port}` and serve the API router until the server
+/// exits. Split from `serve` so the bind refusal and a real socket
+/// round-trip are testable on an ephemeral port.
+async fn bind_and_serve(
+    port: u16,
+    state: AppState,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let listener = tokio::net::TcpListener::bind(format!("0.0.0.0:{port}"))
         .await
         .map_err(|e| format!("failed to bind API port {port}: {e}"))?;

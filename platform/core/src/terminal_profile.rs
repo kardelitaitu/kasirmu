@@ -163,16 +163,16 @@ impl Default for TerminalProfile {
     fn default() -> Self {
         Self {
             printer_connection: default_printer_connection(),
-            printer_device_path: String::new(),
+            printer_device_path: String::default(),
             printer_paper_size: default_printer_paper_size(),
-            scanner_device_id: String::new(),
+            scanner_device_id: String::default(),
             scanner_input_mode: default_scanner_input_mode(),
             scale_connection: default_scale_connection(),
-            scale_device_path: String::new(),
+            scale_device_path: String::default(),
             scale_baud_rate: default_scale_baud_rate(),
             scale_zero_on_boot: default_scale_zero_on_boot(),
             kitchen_printer_connection: default_kitchen_printer_connection(),
-            kitchen_printer_device_path: String::new(),
+            kitchen_printer_device_path: String::default(),
             schema_version: default_schema_version(),
             sound_volume: default_sound_volume(),
             dark_mode: false,
@@ -197,7 +197,23 @@ impl TerminalProfile {
     pub fn load(path: &Path) -> Result<Option<Self>, PlatformError> {
         match fs::read_to_string(path) {
             Ok(json) => {
-                let profile: TerminalProfile = serde_json::from_str(&json).map_err(|e| {
+                // PC4: require a JSON object before the typed parse. The
+                // derived Deserialize also accepts the seq form, and every
+                // field has a default, so a corrupt "[]" used to load as a
+                // silently-defaulted profile instead of the documented Err.
+                let value: serde_json::Value = serde_json::from_str(&json).map_err(|e| {
+                    PlatformError::Internal(format!(
+                        "failed to parse terminal profile {}: {e}",
+                        path.display()
+                    ))
+                })?;
+                if !value.is_object() {
+                    return Err(PlatformError::Internal(format!(
+                        "failed to parse terminal profile {}: expected a JSON object",
+                        path.display()
+                    )));
+                }
+                let profile: TerminalProfile = serde_json::from_value(value).map_err(|e| {
                     PlatformError::Internal(format!(
                         "failed to parse terminal profile {}: {e}",
                         path.display()

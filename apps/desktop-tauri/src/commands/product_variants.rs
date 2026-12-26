@@ -29,6 +29,7 @@ pub use kasirmu_bridge::product_variants::{
 
 /// Scoped variant of `list_product_variants` (ADR #7).
 #[tauri::command]
+#[specta::specta]
 pub async fn list_product_variants_scoped(
     parent_sku: String,
     session_token: String,
@@ -42,6 +43,7 @@ pub async fn list_product_variants_scoped(
 
 /// Scoped variant of `get_product_variant` (ADR #7).
 #[tauri::command]
+#[specta::specta]
 pub async fn get_product_variant_scoped(
     sku: String,
     session_token: String,
@@ -55,6 +57,7 @@ pub async fn get_product_variant_scoped(
 
 /// Scoped variant of `delete_product_variant` (ADR #7).
 #[tauri::command]
+#[specta::specta]
 pub async fn delete_product_variant_scoped(
     sku: String,
     session_token: String,
@@ -68,6 +71,7 @@ pub async fn delete_product_variant_scoped(
 
 /// Create a product variant (scoped).
 #[tauri::command]
+#[specta::specta]
 pub async fn create_product_variant_scoped(
     args: CreateProductVariantArgs,
     session_token: String,
@@ -81,6 +85,7 @@ pub async fn create_product_variant_scoped(
 
 /// Update an existing product variant (scoped).
 #[tauri::command]
+#[specta::specta]
 pub async fn update_product_variant_scoped(
     args: UpdateProductVariantArgs,
     session_token: String,

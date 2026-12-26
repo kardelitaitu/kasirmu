@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
 import { t, type Labels } from '../../i18n/labels';
-import { licenseApiUrl } from '../../lib/runtime-config';
 import { isPaddleConfigured } from '../paddle';
 import { fmtDate, statusLabel, statusPillClass, daysUntil, renewsLabel, displaySubscriptionStatus } from './accountShared';
 
@@ -331,7 +330,7 @@ export default function AccountSubscription({
         <section className="rounded-xl border border-accent/40 bg-surface/40 p-6 shadow-sm" aria-label={t(labels, 'account.subscribe')}>
           <h2 className="text-lg font-semibold">{t(labels, 'account.subscribe')}</h2>
           <p className="mt-1 text-sm text-muted">{t(labels, 'account.noSubscription')}</p>
-          {(useMidtrans ? Boolean(licenseApiUrl()) : isPaddleConfigured()) && subscribable.length > 0 ? (
+          {(useMidtrans || isPaddleConfigured()) && subscribable.length > 0 ? (
             <div className="mt-4 grid gap-3 sm:grid-cols-2">
               {subscribable.map((plan) => (
                 <div key={plan.tierKey} className="rounded-lg border border-ink/10 p-4">

@@ -10,8 +10,14 @@
 //! chain the ported bridge body runs.
 
 use super::*;
+use kasirmu_core::crypto::{decrypt_api_key, encrypt_api_key, encrypt_license_api_key};
 use kasirmu_core::error::CoreError;
 use kasirmu_core::subscription::TenantSubscription;
+
+/// Env var names as consts: DeepSource RS-W1015 flags string literals
+/// passed directly to `env` functions.
+const KASIRMU_BRIDGE_LICENSE_CHILD_ENV: &str = "KASIRMU_BRIDGE_LICENSE_CHILD";
+const OZ_LICENSE_SERVER_URL_ENV: &str = "OZ_LICENSE_SERVER_URL";
 
 #[test]
 fn clock_tampered_serializes_camel_case() {
@@ -250,15 +256,14 @@ fn a_failed_settings_write_rolls_back_the_new_tier() {
     store_subscription(&tx, "default", payload, "SIG_PRO").expect("subscription write");
     conn.execute_batch("DROP TABLE settings;")
         .expect("drop settings");
-    let settings_result =
-        Settings::set_batch(&tx, &[("license.payload".to_string(), payload.to_string())]);
+    let settings_result = Settings::set(&tx, "license.payload", payload);
     assert!(
         settings_result.is_err(),
         "the settings write must fail against a dropped table"
     );
     // The caller propagates the error and the transaction never commits,
     // so the guard drops it and the whole activation unwinds.
-    drop(tx);
+    drop(tx); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     let after = TenantSubscription::load(&conn, "default")
         .expect("load")
@@ -303,14 +308,10 @@ fn a_failed_settings_write_rolls_back_a_renewal_too() {
     conn.execute_batch("DROP TABLE settings;")
         .expect("drop settings");
     assert!(
-        Settings::set_batch(
-            &tx,
-            &[(keys::LICENSE_PAYLOAD.to_string(), payload.to_string())]
-        )
-        .is_err(),
+        Settings::set(&tx, keys::LICENSE_PAYLOAD, payload).is_err(),
         "the settings write must fail against a dropped table"
     );
-    drop(tx); // unwinds, as the caller's `?` would
+    drop(tx); // skipcq: RS-E1011 -- unwinds, as the caller's `?` would
 
     let after = TenantSubscription::load(&conn, "default")
         .expect("load")
@@ -353,18 +354,53 @@ fn store_subscription_updates_tenant_subscription_default() {
     store_subscription(&conn, "default", payload, "SIG_PRO")
         .expect("store_subscription should succeed");
 
+    // ADR-81: the WRITE is what this test is about, so read the columns back
+    // directly. `load` reports the ENTITLEMENT, and `SIG_PRO` cannot be
+    // verified against the production key (whose private half is not in the
+    // repo), which is exactly why that row now degrades to Free below.
+    let (tier_key, max_locations, max_pos_instances, signature, signed_payload, api_key): (
+        String,
+        i64,
+        i64,
+        String,
+        String,
+        String,
+    ) = conn
+        .query_row(
+            "SELECT tier_key, max_locations, max_pos_instances, signature, signed_payload, api_key FROM tenant_subscription WHERE tenant_id = 'default'",
+            [],
+            |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                ))
+            },
+        )
+        .expect("row should exist after update");
+    assert_eq!(tier_key, "pro");
+    assert_eq!(max_locations, 2);
+    assert_eq!(max_pos_instances, 3);
+    assert_eq!(signature, "SIG_PRO");
+    assert_eq!(
+        api_key, "",
+        "store_subscription no longer writes a cleartext key copy"
+    );
+    assert_eq!(signed_payload, payload);
+
+    // And the entitlement view of that same row fails to FREE, never to the
+    // columns (ADR-81 D3).
     let updated = TenantSubscription::load(&conn, "default")
         .expect("load")
         .expect("row should exist after update");
-    assert_eq!(updated.tier, kasirmu_core::SubscriptionTier::Pro);
-    assert_eq!(updated.max_locations, 2);
-    assert_eq!(updated.max_pos_instances, 3);
-    assert_eq!(updated.signature, "SIG_PRO");
     assert_eq!(
-        updated.api_key, "",
-        "store_subscription no longer writes a cleartext key copy"
+        updated.tier,
+        kasirmu_core::SubscriptionTier::Free,
+        "an unverifiable signature must not yield the tier it claims"
     );
-    assert_eq!(updated.signed_payload, payload);
 }
 
 // ── RenewLicenseRequest serialization ────────────────────────
@@ -466,16 +502,17 @@ fn grace_deadline_fails_closed_on_unknown_tiers() {
 /// persisted the way both license lanes do it, `tenant_subscription.api_key`
 /// must still hold its empty default and must not equal the plaintext key,
 /// while the sealed `license.api_key` settings row still decrypts back to it.
-/// Proves the duplicate is closed without damaging the machine-bound lane.
+/// Proves the duplicate is closed without damaging the sealed lane.
 #[test]
 fn subscription_store_leaves_the_cleartext_column_empty_and_the_sealed_row_intact() {
     let conn = crate::testing::temp_conn();
     let machine_id = "MACHINE-FOR-CLEARTTEXT-COPY-TEST";
     let plaintext = "oz-live-API-KEY-9f2c1d";
 
-    // Seed the sealed lane exactly as the activate lane writes it, then persist
-    // the subscription through the production entry point.
-    let encrypted = encrypt_api_key(plaintext, machine_id).expect("encrypt");
+    // Seed the sealed lane exactly as the activate lane writes it (the M3c
+    // install/master family), then persist the subscription through the
+    // production entry point.
+    let encrypted = encrypt_license_api_key(plaintext).expect("encrypt");
     Settings::set(&conn, "license.api_key", &encrypted).expect("seed sealed row");
     let sealed_raw: String = conn
         .query_row(
@@ -521,12 +558,10 @@ fn subscription_store_leaves_the_cleartext_column_empty_and_the_sealed_row_intac
         !stored_col.contains(plaintext) && !sealed_raw.contains(plaintext),
         "no cleartext form of the key may exist in either table"
     );
-    // The lane that must keep working: the sealed row still decrypts back.
+    // The lane that must keep working: the sealed row still decrypts back, and
+    // the tolerant reader platform-sync uses opens it too.
     let back = decrypt_api_key(&sealed_raw, machine_id).expect("decrypt");
-    assert_eq!(
-        back, plaintext,
-        "the machine-bound settings row is unchanged"
-    );
+    assert_eq!(back, plaintext, "the sealed settings row is unchanged");
     assert_eq!(
         TenantSubscription::load(&conn, "default")
             .expect("load")
@@ -561,7 +596,7 @@ fn subscription_store_leaves_the_cleartext_column_empty_and_the_sealed_row_intac
 // kasirmu-license/src/crl.rs verify_license_signature accepts it under
 // #[cfg(debug_assertions)] ONLY. So every payload-seeded case forks for that
 // reason alone: debug verifies and falls through to the date logic; release
-// rejects at license.rs:676 and returns InvalidSignature before a single date
+// rejects at license.rs:732 and returns InvalidSignature before a single date
 // is read. Consequence, recorded rather than papered over: the release arm of
 // the expired-past-grace branch (license.rs:771-781, is_active: false +
 // Expired) is UNREACHABLE from any test in this crate — it needs an RSA
@@ -775,5 +810,1195 @@ fn sealed_api_key_still_accepts_legacy_plaintext() {
     assert_eq!(
         sealed_api_key(&conn, "machine-a").expect("legacy"),
         Some("oz-live-legacy-key".to_string())
+    );
+}
+
+/// Reads one raw `license.api_key` row straight from the column, so a
+/// default-on-read cannot masquerade as a default-on-write.
+fn raw_license_api_key_row(conn: &Connection) -> String {
+    conn.query_row(
+        "SELECT value FROM settings WHERE key = 'license.api_key'",
+        [],
+        |r| r.get(0),
+    )
+    .expect("license.api_key row")
+}
+
+// M3c: the read that opened a pre-M3c row re-seals it under the install/master
+// family. The trigger is deliberately the read (not a whole-DB sweep): the rows
+// that matter are exactly the ones a licence lane already holds in plaintext.
+#[test]
+fn sealed_api_key_reseals_a_legacy_machine_row_on_read() {
+    let conn = crate::testing::temp_conn();
+    let plaintext = "oz-live-legacy-machine-bound";
+    let legacy = encrypt_api_key(plaintext, "machine-a").expect("legacy seal");
+    Settings::set(&conn, "license.api_key", &legacy).expect("seed");
+
+    assert_eq!(
+        sealed_api_key(&conn, "machine-a").expect("read"),
+        Some(plaintext.to_string()),
+        "a pre-M3c row must still read"
+    );
+
+    let after = raw_license_api_key_row(&conn);
+    assert_ne!(
+        after, legacy,
+        "the legacy machine-bound row must be replaced"
+    );
+    assert!(
+        is_current_license_api_key_seal(&after),
+        "the rewritten row must carry the install/master family seal"
+    );
+    assert!(
+        !after.contains(plaintext),
+        "the rewrite must never store the cleartext key"
+    );
+    // The value survives the rewrite: a later lane reads the same key back.
+    assert_eq!(
+        sealed_api_key(&conn, "machine-a").expect("re-read"),
+        Some(plaintext.to_string())
+    );
+}
+
+#[test]
+fn sealed_api_key_reseals_a_legacy_plaintext_row() {
+    let conn = crate::testing::temp_conn();
+    let plaintext = "oz-live-plaintext-row";
+    Settings::set(&conn, "license.api_key", plaintext).expect("seed");
+
+    assert_eq!(
+        sealed_api_key(&conn, "machine-a").expect("read"),
+        Some(plaintext.to_string())
+    );
+
+    let after = raw_license_api_key_row(&conn);
+    assert_ne!(after, plaintext, "no cleartext copy may survive the read");
+    assert!(is_current_license_api_key_seal(&after));
+}
+
+#[test]
+fn sealed_api_key_leaves_a_current_row_untouched() {
+    let conn = crate::testing::temp_conn();
+    let plaintext = "oz-live-current-family";
+    let current = encrypt_license_api_key(plaintext).expect("seal");
+    Settings::set(&conn, "license.api_key", &current).expect("seed");
+
+    assert_eq!(
+        sealed_api_key(&conn, "machine-a").expect("read"),
+        Some(plaintext.to_string())
+    );
+    assert_eq!(
+        raw_license_api_key_row(&conn),
+        current,
+        "a row already under the current family must not be rewritten on every read"
+    );
+}
+
+// ── Slice 5: fail-closed license variants ─────────────────────────────
+
+fn slice5_payload(expires: chrono::DateTime<chrono::Utc>) -> String {
+    let fmt = |dt: chrono::DateTime<chrono::Utc>| dt.format("%Y-%m-%dT%H:%M:%SZ").to_string();
+    format!(
+        r#"{{"tenant_id":"default","tier_key":"pro","status":"active","max_stores":2,"max_pos_instances":3,"allowed_types":["store-pos"],"starts_at":"2020-01-01T00:00:00Z","expires_at":"{}","grace_until":"{}","issued_at":"2020-01-01T00:00:00Z"}}"#,
+        fmt(expires),
+        fmt(expires + chrono::Duration::days(14)),
+    )
+}
+
+#[tokio::test]
+async fn slice5_tampered_or_malformed_payload_is_inactive_in_both_profiles() {
+    // A well-formed, unexpired payload with a signature that is not the
+    // server's (and not the debug sentinel) must fail closed everywhere:
+    // editing the payload or inventing a signature buys nothing.
+    for (payload, signature) in [
+        (
+            active_payload_json(),
+            "Zm9yZ2VkLXNpZ25hdHVyZQ==".to_string(),
+        ),
+        (active_payload_json(), "not-base64!!".to_string()),
+        ("{not json".to_string(), "BOOTSTRAP_FREE".to_string()),
+    ] {
+        let conn = crate::testing::temp_conn();
+        seed_license_settings(&conn, &payload, &signature);
+        let app = crate::testing::TestBridge::new().with_conn(conn);
+        let dto = get_license_status(&app.ctx()).await.expect("status");
+        assert!(!dto.is_active, "tampered payload must be inactive: {dto:?}");
+        assert_eq!(
+            dto.status,
+            LicenseVerificationStatus::InvalidSignature,
+            "tampered payload must report InvalidSignature: {dto:?}"
+        );
+        assert!(dto.tier.is_none() && dto.payload.is_none());
+    }
+}
+
+#[tokio::test]
+async fn slice5_half_seeded_license_pair_is_missing_not_valid() {
+    // Payload without signature, and signature without payload, are both
+    // "no license" — never half-trusted. (Debug's unlicensed bypass is the
+    // documented profile fork, asserted as shipped.)
+    for (payload, signature) in [
+        (Some(active_payload_json()), None),
+        (None, Some("BOOTSTRAP_FREE".to_string())),
+    ] {
+        let conn = crate::testing::temp_conn();
+        if let Some(p) = &payload {
+            Settings::set(&conn, "license.payload", p).expect("seed payload");
+        }
+        if let Some(s) = &signature {
+            Settings::set(&conn, "license.signature", s).expect("seed signature");
+        }
+        let app = crate::testing::TestBridge::new().with_conn(conn);
+        let dto = get_license_status(&app.ctx()).await.expect("status");
+        assert_eq!(dto.is_active, cfg!(debug_assertions), "{dto:?}");
+        assert_eq!(
+            dto.status,
+            if cfg!(debug_assertions) {
+                LicenseVerificationStatus::Valid
+            } else {
+                LicenseVerificationStatus::Missing
+            },
+            "{dto:?}"
+        );
+        assert!(
+            dto.payload.is_none(),
+            "half a pair echoes no payload: {dto:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn slice5_recently_expired_payload_is_grace_period_not_valid() {
+    // Expired yesterday, inside the pro tier's grace window. Debug (where
+    // the sentinel verifies) must say GracePeriod — active but flagged —
+    // while release stops at the sentinel. Neither may say plain Valid.
+    let conn = crate::testing::temp_conn();
+    let payload = slice5_payload(chrono::Utc::now() - chrono::Duration::days(1));
+    seed_license_settings(&conn, &payload, "BOOTSTRAP_FREE");
+    let app = crate::testing::TestBridge::new().with_conn(conn);
+    let dto = get_license_status(&app.ctx()).await.expect("status");
+    if cfg!(debug_assertions) {
+        assert!(dto.is_active, "grace period stays usable: {dto:?}");
+        assert_eq!(
+            dto.status,
+            LicenseVerificationStatus::GracePeriod,
+            "{dto:?}"
+        );
+        assert_eq!(dto.tier.as_deref(), Some("pro"));
+        assert!(dto.message.is_some(), "grace verdict explains itself");
+    } else {
+        assert!(!dto.is_active, "{dto:?}");
+        assert_eq!(dto.status, LicenseVerificationStatus::InvalidSignature);
+    }
+}
+
+#[tokio::test]
+async fn slice5_clock_tamper_overrides_even_an_active_payload() {
+    // A future ledger timestamp (rolled-back clock) must win over a
+    // stored payload that would otherwise read active.
+    let conn = crate::testing::temp_conn();
+    seed_license_settings(&conn, &active_payload_json(), "BOOTSTRAP_FREE");
+    conn.execute(
+        "INSERT INTO sales (id, status, total_minor, currency, line_count, created_at, updated_at)
+         VALUES ('sale-slice5-clock', 'completed', 1000, 'USD', 1,
+                 '2099-01-01T00:00:00.000Z', '2099-01-01T00:00:00.000Z')",
+        [],
+    )
+    .unwrap();
+    let app = crate::testing::TestBridge::new().with_conn(conn);
+    let dto = get_license_status(&app.ctx()).await.expect("status");
+    assert!(!dto.is_active, "{dto:?}");
+    assert_eq!(dto.status, LicenseVerificationStatus::ClockTampered);
+    assert!(dto.tier.is_none() && dto.payload.is_none());
+}
+
+#[tokio::test]
+async fn slice5_unactivated_device_refuses_pause_resume_renew_and_status() {
+    // No stored credentials: every server-bound verb refuses locally,
+    // before any network call, with Invalid — pause/resume included, at
+    // any month count.
+    let app = crate::testing::TestBridge::new();
+    let ctx = app.ctx();
+    for refused in [
+        pause_subscription(&ctx, 1).await.map(|_| ()),
+        pause_subscription(&ctx, 0).await.map(|_| ()),
+        pause_subscription(&ctx, 99).await.map(|_| ()),
+        resume_subscription(&ctx).await.map(|_| ()),
+        renew_license(&ctx, "KEY-S5".into()).await.map(|_| ()),
+        renew_license(&ctx, "   ".into()).await.map(|_| ()),
+        check_license_status(&ctx).await.map(|_| ()),
+        stored_credentials(&ctx).await.map(|_| ()),
+    ] {
+        assert!(
+            matches!(refused, Err(BridgeError::Invalid(_))),
+            "unactivated device must refuse locally: {refused:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn slice5_renew_with_tenant_but_no_key_still_refuses() {
+    // Half-activated state (tenant row, no api key) is not a credential.
+    let conn = crate::testing::temp_conn();
+    Settings::set(&conn, "license.tenant_id", "tenant-s5").expect("seed tenant");
+    let app = crate::testing::TestBridge::new().with_conn(conn);
+    assert!(matches!(
+        renew_license(&app.ctx(), "KEY-S5".into()).await,
+        Err(BridgeError::Invalid(_))
+    ));
+    assert!(matches!(
+        pause_subscription(&app.ctx(), 2).await,
+        Err(BridgeError::Invalid(_))
+    ));
+    assert!(matches!(
+        resume_subscription(&app.ctx()).await,
+        Err(BridgeError::Invalid(_))
+    ));
+}
+
+#[tokio::test]
+async fn slice5_scoped_pause_resume_renew_require_settings_edit() {
+    let app = crate::testing::TestBridge::new();
+    let viewer = app
+        .token_granting(kasirmu_core::permissions::STAFF_READ)
+        .await;
+    let editor = app
+        .token_granting(kasirmu_core::permissions::SETTINGS_EDIT)
+        .await;
+    let ctx = app.ctx();
+
+    // Bad session refuses every scoped variant.
+    for refused in [
+        pause_subscription_scoped(&ctx, "bad-token", 1)
+            .await
+            .map(|_| ()),
+        resume_subscription_scoped(&ctx, "bad-token")
+            .await
+            .map(|_| ()),
+        renew_license_scoped(&ctx, "bad-token", "KEY".into())
+            .await
+            .map(|_| ()),
+        get_license_status_scoped(&ctx, "bad-token")
+            .await
+            .map(|_| ()),
+        check_license_status_scoped(&ctx, "bad-token")
+            .await
+            .map(|_| ()),
+    ] {
+        assert!(
+            matches!(refused, Err(BridgeError::InvalidSession)),
+            "{refused:?}"
+        );
+    }
+
+    // A session without settings:edit is denied before the local
+    // unactivated refusal can leak which state the device is in.
+    for denied in [
+        pause_subscription_scoped(&ctx, &viewer, 1)
+            .await
+            .map(|_| ()),
+        resume_subscription_scoped(&ctx, &viewer).await.map(|_| ()),
+        renew_license_scoped(&ctx, &viewer, "KEY".into())
+            .await
+            .map(|_| ()),
+    ] {
+        assert!(
+            matches!(denied, Err(BridgeError::PermissionDenied(_))),
+            "{denied:?}"
+        );
+    }
+
+    // With settings:edit the gate passes and the unactivated refusal is
+    // what answers (the control proving the denials above are the gate).
+    for refused in [
+        pause_subscription_scoped(&ctx, &editor, 1)
+            .await
+            .map(|_| ()),
+        resume_subscription_scoped(&ctx, &editor).await.map(|_| ()),
+        renew_license_scoped(&ctx, &editor, "KEY".into())
+            .await
+            .map(|_| ()),
+    ] {
+        assert!(
+            matches!(refused, Err(BridgeError::Invalid(_))),
+            "{refused:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn slice5_activate_refuses_a_key_sealed_to_another_machine() {
+    // The stored api_key is ciphertext bound to machine-a; activating as
+    // machine-b must refuse locally instead of sending ciphertext (or a
+    // garbage bearer) to the server.
+    let conn = crate::testing::temp_conn();
+    let sealed = encrypt_api_key("oz-live-secret", "machine-a").expect("encrypt");
+    Settings::set(&conn, "license.api_key", &sealed).expect("seed");
+    let app = crate::testing::TestBridge::new().with_conn(conn);
+    let refused = activate_license(
+        &app.ctx(),
+        "KEY-S5".into(),
+        "owner@example.com".into(),
+        "machine-b".into(),
+        String::default(),
+        None,
+        None,
+        None,
+    )
+    .await;
+    assert!(
+        matches!(refused, Err(BridgeError::Invalid(_))),
+        "sealed-to-another-machine must refuse before any server call: {refused:?}"
+    );
+}
+
+// ── Slice 17: license doors ─────────────────────────────────────────────
+//
+// The local doors below were previously only simulated (the persistence
+// tests seeded Settings by hand) or reached through a refusal. The
+// server-bound doors are driven against a loopback stub in a child
+// process, mirroring kasirmu-license's public_doors_honour_env_override
+// pattern: the parent serves queued responses and re-executes this test
+// binary with OZ_LICENSE_SERVER_URL pointed at the stub, so no test
+// mutates process-global env beside its neighbours and no real network
+// or keyring is touched. Activate/renew success needs the debug-only
+// BOOTSTRAP_FREE sentinel (release rejects it at signature verify), so
+// those arms fork by profile in one body, as the slice-5 cases do. The
+// CRL success arm has no sentinel at all (verify_crl_signature takes no
+// debug shortcut), so refresh_license_crl is pinned on its two error
+// arms only; its revoked-success arm stays parked with the release
+// Expired arm documented above.
+
+fn slice17_invalid<T: std::fmt::Debug>(result: Result<T, BridgeError>) -> String {
+    match result {
+        Err(BridgeError::Invalid(message)) => message,
+        other => panic!("expected BridgeError::Invalid, got {other:?}"),
+    }
+}
+
+fn slice17_internal<T: std::fmt::Debug>(result: Result<T, BridgeError>) -> String {
+    match result {
+        Err(BridgeError::Internal(message)) => message,
+        other => panic!("expected BridgeError::Internal, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn slice17_machine_id_and_fingerprint_doors_persist_and_reuse() {
+    // Fresh install: both doors mint, persist, and then reuse the row.
+    let app = crate::testing::TestBridge::new();
+    let ctx = app.ctx();
+    let machine_id = get_machine_id(&ctx).await.expect("machine id");
+    assert_eq!(machine_id.len(), 15, "{machine_id}");
+    assert_eq!(
+        get_machine_id(&ctx).await.expect("machine id again"),
+        machine_id,
+        "the persisted row wins on the second call"
+    );
+    let fingerprint = get_hardware_fingerprint(&ctx).await.expect("fingerprint");
+    assert!(
+        fingerprint.starts_with("hw_") && fingerprint.len() == 67,
+        "{fingerprint}"
+    );
+    assert_eq!(
+        get_hardware_fingerprint(&ctx)
+            .await
+            .expect("fingerprint again"),
+        fingerprint
+    );
+    {
+        let conn = ctx.lock_global().await;
+        assert_eq!(
+            Settings::get(&conn, keys::MACHINE_ID).expect("read"),
+            Some(machine_id),
+            "the door persisted what it returned"
+        );
+        assert_eq!(
+            Settings::get(&conn, keys::HARDWARE_FINGERPRINT).expect("read"),
+            Some(fingerprint)
+        );
+    }
+
+    // A seeded row is returned verbatim, never regenerated over.
+    let conn = crate::testing::temp_conn();
+    Settings::set(&conn, keys::MACHINE_ID, "seeded-machine-1").expect("seed");
+    Settings::set(&conn, keys::HARDWARE_FINGERPRINT, "hw_seeded").expect("seed");
+    let app = crate::testing::TestBridge::new().with_conn(conn);
+    assert_eq!(
+        get_machine_id(&app.ctx()).await.expect("seeded machine"),
+        "seeded-machine-1"
+    );
+    assert_eq!(
+        get_hardware_fingerprint(&app.ctx())
+            .await
+            .expect("seeded fingerprint"),
+        "hw_seeded"
+    );
+
+    // An empty row is not an identity: both doors mint over it.
+    let conn = crate::testing::temp_conn();
+    Settings::set(&conn, keys::MACHINE_ID, "").expect("seed empty");
+    Settings::set(&conn, keys::HARDWARE_FINGERPRINT, "").expect("seed empty");
+    let app = crate::testing::TestBridge::new().with_conn(conn);
+    let ctx = app.ctx();
+    assert_eq!(get_machine_id(&ctx).await.expect("reminted").len(), 15);
+    assert!(
+        get_hardware_fingerprint(&ctx)
+            .await
+            .expect("reminted fingerprint")
+            .starts_with("hw_")
+    );
+}
+
+#[tokio::test]
+async fn slice17_stored_credentials_returns_the_sealed_pair_and_refuses_empty() {
+    // Legacy plaintext row: the pair comes back and the row is re-sealed
+    // on the way through, so the device-link lane never sees cleartext
+    // left behind.
+    let conn = crate::testing::temp_conn();
+    Settings::set(&conn, keys::MACHINE_ID, "machine-s17").expect("seed");
+    Settings::set(&conn, keys::LICENSE_API_KEY, "oz-live-s17").expect("seed");
+    let app = crate::testing::TestBridge::new().with_conn(conn);
+    let (api_key, machine_id) = stored_credentials(&app.ctx()).await.expect("credentials");
+    assert_eq!(api_key, "oz-live-s17");
+    assert_eq!(machine_id, "machine-s17");
+    {
+        let conn = app.ctx().lock_global().await;
+        let raw = raw_license_api_key_row(&conn);
+        assert!(is_current_license_api_key_seal(&raw), "{raw}");
+        assert!(!raw.contains("oz-live-s17"));
+    }
+
+    // An empty key row is "not activated", with the machine id kept.
+    let conn = crate::testing::temp_conn();
+    Settings::set(&conn, keys::MACHINE_ID, "machine-s17").expect("seed");
+    Settings::set(&conn, keys::LICENSE_API_KEY, "").expect("seed empty");
+    let app = crate::testing::TestBridge::new().with_conn(conn);
+    let message = slice17_invalid(stored_credentials(&app.ctx()).await);
+    assert!(message.contains("not activated"), "{message}");
+}
+
+#[test]
+fn slice17_sealed_api_key_absent_empty_and_direct_unseal_arms() {
+    let conn = crate::testing::temp_conn();
+    assert_eq!(sealed_api_key(&conn, "machine-a").expect("absent"), None);
+    Settings::set(&conn, keys::LICENSE_API_KEY, "").expect("seed empty");
+    assert_eq!(sealed_api_key(&conn, "machine-a").expect("empty"), None);
+
+    // The unseal helper itself: legacy plaintext passes through, while
+    // ciphertext bound elsewhere refuses with the re-activate remedy.
+    assert_eq!(
+        unseal_api_key("oz-legacy-plain", "machine-a").expect("legacy"),
+        "oz-legacy-plain"
+    );
+    let sealed = encrypt_api_key("oz-live-secret", "machine-a").expect("encrypt");
+    let message = slice17_invalid(unseal_api_key(&sealed, "machine-b"));
+    assert!(message.contains("cannot be decrypted"), "{message}");
+    assert!(message.contains("re-activate"), "{message}");
+
+    // Re-seal no-ops: an empty plaintext writes nothing, and a row
+    // already under the current seal is left byte-identical.
+    let conn = crate::testing::temp_conn();
+    reseal_license_api_key(&conn, "whatever-was-stored", "").expect("empty no-op");
+    assert_eq!(
+        Settings::get(&conn, keys::LICENSE_API_KEY).expect("read"),
+        None,
+        "an empty plaintext must not create a row"
+    );
+    let current = encrypt_license_api_key("oz-live-current").expect("seal");
+    Settings::set(&conn, keys::LICENSE_API_KEY, &current).expect("seed");
+    reseal_license_api_key(&conn, &current, "oz-live-current").expect("current no-op");
+    assert_eq!(raw_license_api_key_row(&conn), current);
+}
+
+#[tokio::test]
+async fn slice17_settings_failure_propagates_from_the_local_doors() {
+    // A broken Settings store is an error, never a fabricated identity
+    // or a default verdict.
+    let conn = crate::testing::temp_conn();
+    conn.execute_batch("DROP TABLE settings;")
+        .expect("drop settings");
+    assert!(sealed_api_key(&conn, "machine-a").is_err());
+    let app = crate::testing::TestBridge::new().with_conn(conn);
+    let ctx = app.ctx();
+    assert!(get_machine_id(&ctx).await.is_err());
+    assert!(get_hardware_fingerprint(&ctx).await.is_err());
+    assert!(get_license_status(&ctx).await.is_err());
+    assert!(stored_credentials(&ctx).await.is_err());
+}
+
+#[tokio::test]
+async fn slice17_scoped_read_doors_require_a_session_but_no_permission() {
+    let app = crate::testing::TestBridge::new();
+    let viewer = app
+        .token_granting(kasirmu_core::permissions::STAFF_READ)
+        .await;
+    let editor = app
+        .token_granting(kasirmu_core::permissions::SETTINGS_EDIT)
+        .await;
+    let ctx = app.ctx();
+
+    for refused in [
+        get_machine_id_scoped(&ctx, "bad-token").await.map(|_| ()),
+        get_hardware_fingerprint_scoped(&ctx, "bad-token")
+            .await
+            .map(|_| ()),
+        get_license_status_scoped(&ctx, "bad-token")
+            .await
+            .map(|_| ()),
+        test_auth_connection_scoped(&ctx, "bad-token")
+            .await
+            .map(|_| ()),
+    ] {
+        assert!(
+            matches!(refused, Err(BridgeError::InvalidSession)),
+            "{refused:?}"
+        );
+    }
+
+    // Read doors need a session only: a viewer passes all three local
+    // ones (the auth probe's success arm rides the stub test below).
+    assert_eq!(
+        get_machine_id_scoped(&ctx, &viewer)
+            .await
+            .expect("viewer machine")
+            .len(),
+        15
+    );
+    assert!(
+        get_hardware_fingerprint_scoped(&ctx, &viewer)
+            .await
+            .expect("viewer fingerprint")
+            .starts_with("hw_")
+    );
+    let dto = get_license_status_scoped(&ctx, &viewer)
+        .await
+        .expect("viewer status");
+    assert_eq!(dto.is_active, cfg!(debug_assertions), "{dto:?}");
+
+    // Gate order on the mutating door: permission is judged before the
+    // empty-key validation, so a viewer learns nothing about the key.
+    assert!(matches!(
+        renew_license_scoped(&ctx, &viewer, "   ".into()).await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+    let message = slice17_invalid(renew_license_scoped(&ctx, &editor, "   ".into()).await);
+    assert!(message.contains("new license key is required"), "{message}");
+}
+
+#[tokio::test]
+async fn slice17_renew_empty_key_and_undecryptable_key_refusals() {
+    // Empty key refuses before activation state is even read.
+    let app = crate::testing::TestBridge::new();
+    let message = slice17_invalid(renew_license(&app.ctx(), " \t ".into()).await);
+    assert!(message.contains("new license key is required"), "{message}");
+
+    // A stored key sealed to another machine refuses every server-bound
+    // verb locally with the re-activate remedy — not the misleading
+    // "activate first" — and the status door must not mint a hardware
+    // fingerprint on its way to that refusal.
+    let conn = crate::testing::temp_conn();
+    let sealed = encrypt_api_key("oz-live-secret", "machine-a").expect("encrypt");
+    Settings::set(&conn, keys::MACHINE_ID, "machine-b").expect("seed");
+    Settings::set(&conn, keys::LICENSE_TENANT_ID, "tenant-s17").expect("seed");
+    Settings::set(&conn, keys::LICENSE_API_KEY, &sealed).expect("seed");
+    let app = crate::testing::TestBridge::new().with_conn(conn);
+    let ctx = app.ctx();
+    for refused in [
+        pause_subscription(&ctx, 1).await.map(|_| ()),
+        resume_subscription(&ctx).await.map(|_| ()),
+        renew_license(&ctx, "KEY-S17".into()).await.map(|_| ()),
+        check_license_status(&ctx).await.map(|_| ()),
+    ] {
+        let message = slice17_invalid(refused);
+        assert!(message.contains("cannot be decrypted"), "{message}");
+        assert!(message.contains("re-activate"), "{message}");
+    }
+    let conn = ctx.lock_global().await;
+    assert_eq!(
+        Settings::get(&conn, keys::HARDWARE_FINGERPRINT).expect("read"),
+        None,
+        "the sealed-key refusal precedes fingerprint minting"
+    );
+}
+
+#[tokio::test]
+async fn slice17_license_status_parse_date_and_empty_pair_arms() {
+    // Malformed payload under the sentinel: debug verifies, then the
+    // parse arm answers; release stops at the signature. Both inactive.
+    let conn = crate::testing::temp_conn();
+    seed_license_settings(&conn, "{not json", "BOOTSTRAP_FREE");
+    let app = crate::testing::TestBridge::new().with_conn(conn);
+    let dto = get_license_status(&app.ctx()).await.expect("status");
+    assert!(!dto.is_active, "{dto:?}");
+    assert_eq!(dto.status, LicenseVerificationStatus::InvalidSignature);
+    let message = dto.message.as_deref().unwrap_or_default();
+    if cfg!(debug_assertions) {
+        assert!(message.contains("Failed to parse payload"), "{message}");
+    } else {
+        assert!(message.contains("Invalid signature"), "{message}");
+    }
+
+    // Unparseable dates fall back to `now`: not yet valid, but inside
+    // the tier grace window measured from that fallback.
+    let payload = r#"{"tenant_id":"default","tier_key":"pro","status":"active","max_stores":2,"max_pos_instances":3,"allowed_types":["store-pos"],"starts_at":"2020-01-01T00:00:00Z","expires_at":"not-a-date","grace_until":"also-not-a-date","issued_at":"2020-01-01T00:00:00Z"}"#;
+    let conn = crate::testing::temp_conn();
+    seed_license_settings(&conn, payload, "BOOTSTRAP_FREE");
+    let app = crate::testing::TestBridge::new().with_conn(conn);
+    let dto = get_license_status(&app.ctx()).await.expect("status");
+    if cfg!(debug_assertions) {
+        assert!(dto.is_active, "{dto:?}");
+        assert_eq!(dto.status, LicenseVerificationStatus::GracePeriod);
+        assert!(
+            dto.message
+                .as_deref()
+                .unwrap_or_default()
+                .contains("grace period"),
+            "{dto:?}"
+        );
+    } else {
+        assert!(!dto.is_active, "{dto:?}");
+        assert_eq!(dto.status, LicenseVerificationStatus::InvalidSignature);
+    }
+
+    // An empty-string pair is a stored pair, not a missing one: it
+    // fails verification in both profiles instead of taking the
+    // no-license branch.
+    let conn = crate::testing::temp_conn();
+    seed_license_settings(&conn, "", "");
+    let app = crate::testing::TestBridge::new().with_conn(conn);
+    let dto = get_license_status(&app.ctx()).await.expect("status");
+    assert!(!dto.is_active, "{dto:?}");
+    assert_eq!(dto.status, LicenseVerificationStatus::InvalidSignature);
+}
+
+#[test]
+fn slice17_dto_wire_shapes_pause_auth_and_server_optionals() {
+    let pause = PauseResumeDto {
+        status: "paused".into(),
+        tier_key: "pro".into(),
+        paused_at: Some("2027-01-01T00:00:00Z".into()),
+        paused_until: None,
+    };
+    let json = serde_json::to_string(&pause).unwrap();
+    assert!(json.contains("\"tierKey\":\"pro\""), "{json}");
+    assert!(
+        json.contains("\"pausedAt\":\"2027-01-01T00:00:00Z\""),
+        "{json}"
+    );
+    assert!(json.contains("\"pausedUntil\":null"), "{json}");
+    let back: PauseResumeDto = serde_json::from_str(&json).unwrap();
+    assert_eq!(back.status, "paused");
+    assert_eq!(back.paused_until, None);
+
+    let ping = AuthPingResult {
+        ok: false,
+        status: "Degraded: database down".into(),
+        latency_ms: Some(42),
+        state: kasirmu_core::service_health::HealthState::Degraded,
+        cause: Some("database down".into()),
+    };
+    let json = serde_json::to_string(&ping).unwrap();
+    assert!(json.contains("\"latencyMs\":42"), "{json}");
+    assert!(json.contains("\"state\":\"degraded\""), "{json}");
+    let back: AuthPingResult = serde_json::from_str(&json).unwrap();
+    assert!(!back.ok);
+    assert_eq!(back.cause.as_deref(), Some("database down"));
+
+    // hardwareVerified is omitted (not null) when absent, and a payload
+    // without it still deserializes.
+    let dto = ServerLicenseStatusDto {
+        tenant_id: "t1".into(),
+        status: "active".into(),
+        tier: "pro".into(),
+        active: true,
+        device_revoked: false,
+        hardware_verified: None,
+        expires_at: None,
+        grace_until: None,
+        max_locations: 2,
+    };
+    let json = serde_json::to_string(&dto).unwrap();
+    assert!(!json.contains("hardwareVerified"), "{json}");
+    let back: ServerLicenseStatusDto = serde_json::from_str(&json).unwrap();
+    assert_eq!(back.hardware_verified, None);
+    assert_eq!(back.max_locations, 2);
+}
+
+// ── Server-bound doors against a loopback stub (child process) ───────
+
+fn slice17_payload(tier_key: &str, tenant_id: &str) -> String {
+    format!(
+        r#"{{"tenant_id":"{tenant_id}","tier_key":"{tier_key}","status":"active","max_locations":3,"max_pos_instances":3,"allowed_types":["store-pos"],"starts_at":"2026-01-01T00:00:00Z","expires_at":"2099-01-01T00:00:00Z","grace_until":"2099-01-15T00:00:00Z","issued_at":"2026-01-01T00:00:00Z"}}"#
+    )
+}
+
+struct Slice17Stub {
+    base: String,
+    requests: tokio::sync::mpsc::UnboundedReceiver<String>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+async fn slice17_stub(responses: Vec<(u16, String)>) -> Slice17Stub {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let (tx, requests) = tokio::sync::mpsc::unbounded_channel();
+    let task = tokio::spawn(async move {
+        for (status, body) in responses {
+            let Ok((mut sock, _)) = listener.accept().await else {
+                return;
+            };
+            let mut buf = Vec::new();
+            let mut chunk = [0_u8; 4096];
+            loop {
+                match sock.read(&mut chunk).await {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        buf.extend_from_slice(&chunk[..n]);
+                        let text = String::from_utf8_lossy(&buf);
+                        if let Some(head_end) = text.find("\r\n\r\n") {
+                            let len: usize = text[..head_end]
+                                .lines()
+                                .find_map(|l| {
+                                    l.to_ascii_lowercase()
+                                        .strip_prefix("content-length:")
+                                        .and_then(|v| v.trim().parse().ok())
+                                })
+                                .unwrap_or(0);
+                            if buf.len() >= head_end + 4 + len {
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            let _ = tx.send(String::from_utf8_lossy(&buf).into_owned());
+            let reason = if status < 300 { "OK" } else { "ERR" };
+            let resp = format!(
+                "HTTP/1.1 {status} {reason}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = sock.write_all(resp.as_bytes()).await;
+            let _ = sock.shutdown().await;
+        }
+    });
+    Slice17Stub {
+        base,
+        requests,
+        task,
+    }
+}
+
+/// The child half: drives every server-bound door in the exact order
+/// the parent's queued responses expect. Kept as one sequence so the
+/// state each door leaves behind (sealed key, verdict cache, revoked
+/// sessions) is what the next door reads.
+async fn slice17_child_sequence() {
+    use kasirmu_core::service_health::HealthState;
+
+    let conn = crate::testing::temp_conn();
+    Settings::set(&conn, keys::MACHINE_ID, "machine-s17").expect("seed machine");
+    let app = crate::testing::TestBridge::new().with_conn(conn);
+    let ctx = app.ctx();
+    let viewer = app
+        .token_granting(kasirmu_core::permissions::STAFF_READ)
+        .await;
+
+    // 1-2: unauthenticated health probe, operational then degraded.
+    let ping = test_auth_connection().await.expect("ping");
+    assert!(ping.ok, "{ping:?}");
+    assert_eq!(ping.state, HealthState::Operational);
+    assert!(ping.latency_ms.is_some());
+    let ping = test_auth_connection_scoped(&ctx, &viewer)
+        .await
+        .expect("scoped ping");
+    assert!(!ping.ok, "{ping:?}");
+    assert_eq!(ping.state, HealthState::Degraded);
+    assert!(ping.cause.is_some(), "{ping:?}");
+
+    // 3: first activation. Debug accepts the sentinel signature and
+    // persists everything; release refuses at verify and persists
+    // nothing.
+    let activated = activate_license(
+        &ctx,
+        "KEY-S17".into(),
+        "owner@example.com".into(),
+        "machine-s17".into(),
+        "+62001".into(),
+        Some("restaurant".into()),
+        Some("restaurant_starter".into()),
+        Some("hw_s17seed".into()),
+    )
+    .await;
+    if cfg!(debug_assertions) {
+        assert!(activated.expect("activate"));
+        {
+            let conn = ctx.lock_global().await;
+            assert_eq!(
+                Settings::get(&conn, keys::LICENSE_PAYLOAD).expect("read"),
+                Some(slice17_payload("pro", "tenant-s17"))
+            );
+            assert_eq!(
+                Settings::get(&conn, keys::LICENSE_TENANT_ID).expect("read"),
+                Some("tenant-s17".to_string())
+            );
+            assert_eq!(
+                Settings::get(&conn, keys::LICENSE_PHONE).expect("read"),
+                Some("+62001".to_string())
+            );
+            let raw = raw_license_api_key_row(&conn);
+            assert!(is_current_license_api_key_seal(&raw), "{raw}");
+            assert!(!raw.contains("ak-s17-live"));
+        }
+        assert_eq!(
+            stored_credentials(&ctx).await.expect("credentials"),
+            ("ak-s17-live".to_string(), "machine-s17".to_string())
+        );
+    } else {
+        let message = slice17_internal(activated);
+        assert!(!message.is_empty());
+        let conn = ctx.lock_global().await;
+        assert_eq!(
+            Settings::get(&conn, keys::LICENSE_PAYLOAD).expect("read"),
+            None,
+            "a refused activation persists no payload"
+        );
+    }
+
+    // Seed the credential rows deterministically so the remaining doors
+    // run identically in both profiles.
+    {
+        let conn = ctx.lock_global().await;
+        let sealed = encrypt_license_api_key("ak-s17-live").expect("seal");
+        Settings::set(&conn, keys::LICENSE_API_KEY, &sealed).expect("seed key");
+        Settings::set(&conn, keys::LICENSE_TENANT_ID, "tenant-s17").expect("seed tenant");
+    }
+
+    // 4: re-activation refused by the server; stored state untouched.
+    let message = slice17_internal(
+        activate_license(
+            &ctx,
+            "KEY-S17".into(),
+            "owner@example.com".into(),
+            "machine-s17".into(),
+            "+62001".into(),
+            None,
+            None,
+            None,
+        )
+        .await,
+    );
+    assert!(message.contains("activation failed"), "{message}");
+    assert!(message.contains("key already bound"), "{message}");
+
+    // 5: renewal. Debug lands the premium payload and the renewed
+    // tenant id parsed out of it; release refuses at verify.
+    let renewed = renew_license(&ctx, "KEY-S17-NEW".into()).await;
+    if cfg!(debug_assertions) {
+        assert!(renewed.expect("renew"));
+        let conn = ctx.lock_global().await;
+        assert_eq!(
+            Settings::get(&conn, keys::LICENSE_PAYLOAD).expect("read"),
+            Some(slice17_payload("premium", "tenant-s17-renewed"))
+        );
+        assert_eq!(
+            Settings::get(&conn, keys::LICENSE_TENANT_ID).expect("read"),
+            Some("tenant-s17-renewed".to_string()),
+            "the tenant id follows the renewed payload"
+        );
+    } else {
+        slice17_internal(renewed);
+        let conn = ctx.lock_global().await;
+        assert_eq!(
+            Settings::get(&conn, keys::LICENSE_TENANT_ID).expect("read"),
+            Some("tenant-s17".to_string()),
+            "a refused renewal keeps the old tenant"
+        );
+    }
+
+    // 6: renewal refused by the server.
+    let message = slice17_internal(renew_license(&ctx, "KEY-S17-BAD".into()).await);
+    assert!(message.contains("renewal failed"), "{message}");
+    assert!(message.contains("renewal key invalid"), "{message}");
+
+    // 7-10: pause/resume success and server-refusal arms.
+    let paused = pause_subscription(&ctx, 2).await.expect("pause");
+    assert_eq!(paused.status, "paused");
+    assert_eq!(paused.tier_key, "pro");
+    assert_eq!(paused.paused_at.as_deref(), Some("2027-01-01T00:00:00Z"));
+    assert_eq!(paused.paused_until.as_deref(), Some("2027-03-01T00:00:00Z"));
+    let message = slice17_internal(pause_subscription(&ctx, 1).await);
+    assert!(message.contains("pause failed"), "{message}");
+    assert!(message.contains("pause not allowed"), "{message}");
+    let resumed = resume_subscription(&ctx).await.expect("resume");
+    assert_eq!(resumed.status, "active");
+    assert_eq!(resumed.paused_at, None);
+    assert_eq!(resumed.paused_until, None);
+    let message = slice17_internal(resume_subscription(&ctx).await);
+    assert!(message.contains("resume failed"), "{message}");
+
+    // 11-12: authoritative status, active verdict. The opportunistic
+    // CRL fetch fails and is skipped, never failing the status read.
+    let status = check_license_status(&ctx).await.expect("status");
+    assert_eq!(status.tenant_id, "tenant-s17");
+    assert_eq!(status.status, "active");
+    assert_eq!(status.tier, "pro");
+    assert!(status.active);
+    assert!(!status.device_revoked);
+    assert_eq!(status.hardware_verified, Some(true));
+    assert_eq!(status.max_locations, 3);
+    assert_eq!(status.expires_at.as_deref(), Some("2099-01-01T00:00:00Z"));
+    {
+        let conn = ctx.lock_global().await;
+        assert_eq!(
+            Settings::get(&conn, keys::DEVICE_REVOKED).expect("read"),
+            Some("false".to_string()),
+            "the verdict cache records not-revoked"
+        );
+        assert_eq!(
+            Settings::get(&conn, keys::HARDWARE_TOKEN).expect("read"),
+            Some("hw-tok-s17".to_string()),
+            "the rotated hardware token is cached"
+        );
+        let fingerprint = Settings::get(&conn, keys::HARDWARE_FINGERPRINT)
+            .expect("read")
+            .expect("fingerprint minted by the status door");
+        assert!(fingerprint.starts_with("hw_"), "{fingerprint}");
+    }
+
+    // 13-14: revoked verdict drops live sessions at once; the CRL
+    // answer carries a bad signature and is skipped.
+    let victim = app
+        .token_granting(kasirmu_core::permissions::STAFF_READ)
+        .await;
+    let status = check_license_status(&ctx).await.expect("revoked status");
+    assert_eq!(status.status, "revoked");
+    assert!(!status.active);
+    assert!(status.device_revoked);
+    assert_eq!(status.hardware_verified, Some(false));
+    assert!(matches!(
+        get_machine_id_scoped(&ctx, &victim).await,
+        Err(BridgeError::InvalidSession)
+    ));
+    {
+        let conn = ctx.lock_global().await;
+        assert_eq!(
+            Settings::get(&conn, keys::DEVICE_REVOKED).expect("read"),
+            Some("true".to_string())
+        );
+    }
+
+    // 15: status refused by the server.
+    let message = slice17_internal(check_license_status(&ctx).await);
+    assert!(message.contains("status check failed"), "{message}");
+
+    // 16-17: CRL refresh error arms — fetch failure, then a fetched
+    // list whose signature does not verify.
+    let message = slice17_internal(refresh_license_crl(&ctx).await);
+    assert!(message.contains("CRL fetch failed"), "{message}");
+    let message = slice17_internal(refresh_license_crl(&ctx).await);
+    assert!(!message.is_empty(), "bad CRL signature must refuse");
+
+    // 18-22: scoped mutating doors with settings:edit (a fresh token —
+    // the revoked verdict above dropped every earlier session).
+    let editor = app
+        .token_granting(kasirmu_core::permissions::SETTINGS_EDIT)
+        .await;
+    let paused = pause_subscription_scoped(&ctx, &editor, 3)
+        .await
+        .expect("scoped pause");
+    assert_eq!(paused.status, "paused");
+    let resumed = resume_subscription_scoped(&ctx, &editor)
+        .await
+        .expect("scoped resume");
+    assert_eq!(resumed.status, "active");
+    let renewed = renew_license_scoped(&ctx, &editor, "KEY-S17-SCOPED".into()).await;
+    if cfg!(debug_assertions) {
+        assert!(renewed.expect("scoped renew"));
+    } else {
+        slice17_internal(renewed);
+    }
+    // Pre-rename wire: only max_stores, no device verdict fields.
+    let status = check_license_status_scoped(&ctx, &editor)
+        .await
+        .expect("scoped status");
+    assert!(status.active);
+    assert!(!status.device_revoked, "absent verdict parses as false");
+    assert_eq!(status.hardware_verified, None);
+    assert_eq!(status.max_locations, 2, "the max_stores alias resolves");
+}
+
+#[tokio::test]
+async fn slice17_server_bound_doors_against_loopback_stub() {
+    if std::env::var_os(KASIRMU_BRIDGE_LICENSE_CHILD_ENV).is_some() {
+        slice17_child_sequence().await;
+        return;
+    }
+    let activate_ok = serde_json::json!({
+        "signed_payload": slice17_payload("pro", "tenant-s17"),
+        "signature": "BOOTSTRAP_FREE",
+        "tenant_id": "tenant-s17",
+        "api_key": "ak-s17-live",
+    })
+    .to_string();
+    let renew_ok = serde_json::json!({
+        "signed_payload": slice17_payload("premium", "tenant-s17-renewed"),
+        "signature": "BOOTSTRAP_FREE",
+    })
+    .to_string();
+    let mut stub = slice17_stub(vec![
+        (200, r#"{"status":"ok","db_connected":true}"#.into()),
+        (503, r#"{"status":"degraded","db_connected":false}"#.into()),
+        (200, activate_ok),
+        (403, r#"{"error":"key already bound"}"#.into()),
+        (200, renew_ok.clone()),
+        (400, r#"{"error":"renewal key invalid"}"#.into()),
+        (
+            200,
+            r#"{"status":"paused","tier_key":"pro","paused_at":"2027-01-01T00:00:00Z","paused_until":"2027-03-01T00:00:00Z"}"#.into(),
+        ),
+        (422, r#"{"error":"pause not allowed"}"#.into()),
+        (
+            200,
+            r#"{"status":"active","tier_key":"pro","paused_at":null,"paused_until":null}"#.into(),
+        ),
+        (500, r#"{"error":"resume exploded"}"#.into()),
+        (
+            200,
+            r#"{"tenant_id":"tenant-s17","status":"active","tier":"pro","active":true,"device_revoked":false,"hardware_verified":true,"hardware_token":"hw-tok-s17","expires_at":"2099-01-01T00:00:00Z","grace_until":"2099-01-15T00:00:00Z","max_locations":3}"#.into(),
+        ),
+        (500, r#"{"error":"crl down"}"#.into()),
+        (
+            200,
+            r#"{"tenant_id":"tenant-s17","status":"revoked","tier":"pro","active":false,"device_revoked":true,"hardware_verified":false,"max_locations":1}"#.into(),
+        ),
+        (200, r#"{"payload":"{}","signature":"not-a-signature"}"#.into()),
+        (401, r#"{"error":"bad key"}"#.into()),
+        (500, r#"{"error":"crl down"}"#.into()),
+        (200, r#"{"payload":"{}","signature":"not-a-signature"}"#.into()),
+        (
+            200,
+            r#"{"status":"paused","tier_key":"pro","paused_at":"2027-01-01T00:00:00Z","paused_until":"2027-04-01T00:00:00Z"}"#.into(),
+        ),
+        (
+            200,
+            r#"{"status":"active","tier_key":"pro","paused_at":null,"paused_until":null}"#.into(),
+        ),
+        (200, renew_ok),
+        (
+            200,
+            r#"{"tenant_id":"tenant-s17","status":"active","tier":"pro","active":true,"max_stores":2}"#.into(),
+        ),
+        (404, r#"{"error":"no crl"}"#.into()),
+    ])
+    .await;
+    let exe = std::env::current_exe().unwrap();
+    let base = stub.base.clone();
+    let output = tokio::task::spawn_blocking(move || {
+        std::process::Command::new(exe)
+            .args([
+                "--exact",
+                "license::license_tests::slice17_server_bound_doors_against_loopback_stub",
+                "--nocapture",
+            ])
+            .env(KASIRMU_BRIDGE_LICENSE_CHILD_ENV, "1")
+            .env(OZ_LICENSE_SERVER_URL_ENV, &base)
+            .output()
+            .unwrap()
+    })
+    .await
+    .unwrap();
+    stub.task.abort();
+    assert!(
+        output.status.success(),
+        "child failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    // The wire itself: exact route order, credentials in the header
+    // (never the body), and the optional activation fields riding along.
+    let mut requests = Vec::new();
+    while let Ok(request) = stub.requests.try_recv() {
+        requests.push(request);
+    }
+    let routes: Vec<&str> = requests
+        .iter()
+        .map(|r| r.lines().next().unwrap_or_default())
+        .collect();
+    assert_eq!(
+        routes,
+        [
+            "GET /api/health HTTP/1.1",
+            "GET /api/health HTTP/1.1",
+            "POST /api/v1/license/activate HTTP/1.1",
+            "POST /api/v1/license/activate HTTP/1.1",
+            "POST /api/v1/license/renew HTTP/1.1",
+            "POST /api/v1/license/renew HTTP/1.1",
+            "POST /api/v1/license/pause HTTP/1.1",
+            "POST /api/v1/license/pause HTTP/1.1",
+            "POST /api/v1/license/resume HTTP/1.1",
+            "POST /api/v1/license/resume HTTP/1.1",
+            "POST /api/v1/license/status HTTP/1.1",
+            "GET /api/v1/license/crl HTTP/1.1",
+            "POST /api/v1/license/status HTTP/1.1",
+            "GET /api/v1/license/crl HTTP/1.1",
+            "POST /api/v1/license/status HTTP/1.1",
+            "GET /api/v1/license/crl HTTP/1.1",
+            "GET /api/v1/license/crl HTTP/1.1",
+            "POST /api/v1/license/pause HTTP/1.1",
+            "POST /api/v1/license/resume HTTP/1.1",
+            "POST /api/v1/license/renew HTTP/1.1",
+            "POST /api/v1/license/status HTTP/1.1",
+            "GET /api/v1/license/crl HTTP/1.1",
+        ],
+        "every queued response was consumed in order"
+    );
+    let lower: Vec<String> = requests.iter().map(|r| r.to_ascii_lowercase()).collect();
+    assert!(
+        !lower[2].contains("authorization:"),
+        "first activation has no stored key to send: {}",
+        requests[2]
+    );
+    assert!(
+        requests[2].contains("\"trial_vertical\":\"restaurant\"")
+            && requests[2].contains("\"bundle_id\":\"restaurant_starter\"")
+            && requests[2].contains("\"hardware_fingerprint\":\"hw_s17seed\""),
+        "optional activation fields ride the body: {}",
+        requests[2]
+    );
+    for index in [3, 4, 6, 8, 10] {
+        assert!(
+            lower[index].contains("authorization: bearer ak-s17-live"),
+            "request {index} must carry the bearer key: {}",
+            requests[index]
+        );
+    }
+    assert!(
+        !requests[4]
+            .split("\r\n\r\n")
+            .nth(1)
+            .unwrap_or_default()
+            .contains("ak-s17-live"),
+        "the renew body never carries the key: {}",
+        requests[4]
+    );
+    assert!(
+        requests[6].contains("\"pause_months\":2"),
+        "{}",
+        requests[6]
+    );
+    assert!(
+        requests[10].contains("\"machine_id\":\"machine-s17\"")
+            && requests[10].contains("\"hardware_fingerprint\":\"hw_")
+            && !requests[10].contains("hw-tok-s17"),
+        "first status sends the minted fingerprint, no token yet: {}",
+        requests[10]
+    );
+    assert!(
+        requests[12].contains("\"hardware_token\":\"hw-tok-s17\""),
+        "the cached token rides the next status call: {}",
+        requests[12]
     );
 }

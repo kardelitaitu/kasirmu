@@ -55,9 +55,9 @@ pub(super) fn replay_receipt(sale: &kasirmu_core::Sale) -> CompleteSaleResult {
 
 /// Validate a client-supplied checkout attempt id.
 ///
-/// Mirrors the tablet's `normalized_attempt_id` — trim, and absent/empty/
-/// whitespace-only all collapse to `None` (UNGUARDED) — with one hard
-/// rejection the tablet normalizer does not have: an attempt id containing
+/// Both shells reach this through the bridge checkout doors — trim, and
+/// absent/empty/whitespace-only all collapse to `None` (UNGUARDED) — with
+/// one hard rejection: an attempt id containing
 /// `:' is refused. The id is OPAQUE and never parsed, but the KEY namespace
 /// around it is colon-separated, so a crafted id like `a:rekey:b` would
 /// stamp a base key identical to another attempt's re-key LOOKUP key and
@@ -234,4 +234,57 @@ pub(super) fn replay_verdict(
         return Ok(ReplayVerdict::Rekey(rekey_stem(attempt, basket, settled)));
     }
     Ok(ReplayVerdict::Replayed(replay_receipt(&sale)))
+}
+
+/// Convert a lost cross-process idempotency race into a replay receipt.
+///
+/// Ported from the tablet shortfall fork (`replay_on_unique_collision`),
+/// whose absence here was the recorded blocker to delegating that door:
+/// the UNIQUE index on `payments.idempotency_key` is the only guard that
+/// spans processes, so a loser whose replay guard read `Fresh` before the
+/// winner committed still reaches the settlement write and fails with
+/// `UNIQUE constraint failed: payments.idempotency_key`. Surfacing that as
+/// a Db error turns a double-tap into a failed-checkout toast — the exact
+/// failure the replay design exists to eliminate — so the collision is
+/// converted: the replay lookup is re-run by the BASE attempt id plus this
+/// submission's basket identity (so a winner settled under either the base
+/// key or the basket-derived re-key stem resolves), and when it resolves
+/// to a COMPLETED sale the winner's receipt is returned exactly as the
+/// `Replayed` verdict does. Callers return it immediately, publishing
+/// nothing extra: the domain event already fired with the original sale.
+///
+/// Absorbed: only a Db UNIQUE violation on the stamped idempotency key
+/// whose re-lookup resolves to a completed sale. NOT absorbed: any other
+/// error kind, any other UNIQUE violation, and a collision whose
+/// re-lookup comes back `Fresh` (the collided key belongs to something
+/// this attempt cannot name — returning a receipt would mean handing back
+/// a stranger's sale) or `Rekey` (the winner was voided; re-settling
+/// would need the re-key dance, so the original error propagates).
+pub(in crate::pos) fn replay_on_unique_collision(
+    conn: &rusqlite::Connection,
+    attempt_id: Option<&str>,
+    basket_key: Option<&str>,
+    request_cart_id: Option<&CartId>,
+    err: BridgeError,
+) -> Result<CompleteSaleResult, BridgeError> {
+    let BridgeError::Core {
+        sub_kind: kasirmu_core::CoreErrorKind::Db,
+        message,
+    } = &err
+    else {
+        return Err(err);
+    };
+    if !(message.contains("UNIQUE constraint failed") && message.contains("idempotency_key")) {
+        return Err(err);
+    }
+    match replay_verdict(conn, attempt_id, basket_key, request_cart_id)? {
+        ReplayVerdict::Replayed(receipt) => {
+            tracing::info!(
+                sale_id = %receipt.sale_id,
+                "settlement lost the cross-process idempotency race — returning the winner's receipt"
+            );
+            Ok(receipt)
+        }
+        _ => Err(err),
+    }
 }

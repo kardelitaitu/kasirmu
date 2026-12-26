@@ -140,7 +140,9 @@ describe('system.ts IPC contract', () => {
       shell: 'desktop',
     };
     await recordCrashReport(reportPayload);
-    expect(mockInvoke).toHaveBeenCalledWith('record_crash_report', { report: reportPayload });
+    expect(mockInvoke).toHaveBeenCalledWith('record_crash_report', {
+      report: { ...reportPayload, componentStack: null, location: null },
+    });
   });
 
   it('propagates backend errors', async () => {

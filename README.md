@@ -1,62 +1,62 @@
 <!-- Audited — full stamp history: docs/records/audits/root-README-audit-stamps.md -->
 
-<picture>
+<p align="center">
+  <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/branding/default/vector/logo-full-dark.svg">
   <img src="assets/branding/default/vector/logo-full.svg" alt="kasir.mu" width="280">
-</picture>
+  </picture>
+</p>
 
-# kasir.mu — the POS that keeps selling when the internet doesn't
+<h1 align="center">kasir.mu — the POS that keeps selling when the internet doesn't</h1>
 
-Offline-first point-of-sale for retail, cafés, and restaurants. kasir.mu runs
-entirely on the hardware you already own — every sale, stock movement, and
-receipt works with no connection at all, and syncs when one returns.
-Free forever for one store; paid plans start at $4.99/month (Rp 49.000).
-One flat price, never a cut of your sales.
+<p align="center">
+Offline-first point-of-sale for retail, cafés, and restaurants. kasir.mu runs entirely on the hardware you already own — every sale, stock movement, and receipt works with no connection at all, and syncs when one returns. Free forever for one store; paid plans start at $4.99/month (Rp 49.000). One flat price, never a cut of your sales.
+</p>
 
-*Bahasa Indonesia: [README-bahasa.md](./README-bahasa.md) ·
+<p align="center">
+  *Bahasa Indonesia: [README-bahasa.md](./README-bahasa.md) ·
 [kasir.mu/id](https://kasir.mu/id) — aplikasi kasir offline untuk toko,
 kafe, dan restoran.*
+</p>
 
-[**Download**](https://kasir.mu/en/download) ·
-[Pricing](https://kasir.mu/en/pricing) ·
-[Documentation](https://kasir.mu/en/docs) ·
-[Engineering README](./README-technical.md)
+<p align="center">
+  [**Download**](https://kasir.mu/en/download) · [Pricing](https://kasir.mu/en/pricing) · [Documentation](https://kasir.mu/en/docs) · [Engineering README](./README-technical.md)
+</p>
 
+<p align="center">
 [![Dev CI](https://github.com/kardelitaitu/kasirmu/actions/workflows/dev-ci.yml/badge.svg?branch=main)](https://github.com/kardelitaitu/kasirmu/actions/workflows/dev-ci.yml)
+[![Lines of code](https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2Fkardelitaitu%2Fkasirmu%2Fmain%2Fstats.json&style=flat&labelColor=24292F)](./stats.json)
+[![Release](https://img.shields.io/github/v/release/kardelitaitu/kasirmu?style=flat&labelColor=24292F&color=147EFB)](https://github.com/kardelitaitu/kasirmu/releases/latest)
 [![Built with Rust and Tauri v2](https://img.shields.io/badge/built%20with-Rust%20%2B%20Tauri%20v2-147EFB?style=flat&labelColor=24292F)](./README-technical.md)
 [![License: proprietary](https://img.shields.io/badge/license-proprietary-147EFB?style=flat&labelColor=24292F)](./LICENSE)
+</p>
+<br>
 
 ## What it does
 
-- **Sells offline, completely.** Checkout, inventory, shifts, refunds, and
-  receipts run locally on each terminal. The cloud is an outbox for delta
-  sync, never a gatekeeper in the path of a sale.
-- **QRIS on every plan.** Static and dynamic QRIS are included from the Free
-  plan up — no transaction fee, no cut of turnover, on any tier.
-- **Runs on hardware you own.** Existing Windows PCs, Macs, and Android
-  tablets; standard ESC/POS printers, HID barcode scanners, and cash drawers
-  through a vendor-independent hardware abstraction layer.
 - **Retail and restaurant in one system.** Catalogue, stock, purchasing,
   staff PINs and shift reconciliation, kitchen display (KDS), table floor
   plan, promotions, and customer loyalty.
-- **Money handled exactly.** Currency is integer minor units end to end —
-  no floating point anywhere near a price. Every sale, refund, and shift
-  closure is a database transaction on local SQLite (WAL mode).
+- **The full counter workflow.** Checkout, inventory, shifts, refunds, and
+  receipts — all local, all offline-capable.
 - **Bilingual.** English and Bahasa Indonesia throughout the app and docs.
 - **Your data, protected.** Encrypted export packages (Argon2id +
   AES-256-GCM), full database backup, platform keychain storage for tokens,
-  and card numbers masked at the edge — never stored in plaintext.
+  and payment card numbers are never stored or displayed — card
+  payments run through the terminal/gateway, so no PAN reaches the
+  database (the `mask_pan` helper exists but has no production caller).
+
 
 ## Platforms
 
-| Platform | Status |
-|---|---|
-| **Windows 10/11** | Production-ready |
-| **macOS** | Pilot — signed and notarized |
-| **Android tablet** | Pilot — signed APK (sideload / closed track), developed and still in testing |
-| **Linux** | Built for developers and operators; no merchant-support promise |
-| **iOS / iPad** | Out for beta |
-| **Current release** | **v0.0.43** |
+**Windows 10/11** production-ready · **macOS** pilot (Apple Silicon) ·
+**Android tablet** pilot, still in testing · **Linux** developer/operator
+only · **iOS / iPad** out for beta.
+
+v0.0.43 publishes only the unsigned macOS arm64 DMG — no Windows, Android,
+or Linux build is attached, and Gatekeeper will warn on first launch.
+**Current release** | **v0.0.43**
+
 
 ## Pricing
 
@@ -65,40 +65,47 @@ basic operational survival. Full details at
 [kasir.mu/en/pricing](https://kasir.mu/en/pricing); the authority is
 [`docs/guides/user/subscription-tiers.md`](./docs/guides/user/subscription-tiers.md).
 
-| Plan | IDR / month | USD / month | Yearly (2 months free) | Includes |
-|---|---:|---:|---|---|
-| **Free** | Rp 0 | $0 | — | 1 store, 1 register, 3 months history, up to 200 products, 1 staff. Static + dynamic QRIS. Full offline. Forever. |
-| **Plus** | Rp 49.000 | $4.99 | $49.90 / Rp 490.000 | 1 store, 2 registers, 1 year history, cloud sync, daily sales dashboard, Midtrans e-wallet/cards (WIP). |
-| **Pro** | Rp 99.000 | $9.99 | $99.90 / Rp 990.000 | 2 stores, 5 registers/store, 2 KDS screens, 5 years history, analytics, Stripe card payments. |
-| **Premium** | Rp 399.000 | $39.99 | $399.90 / Rp 3.990.000 | 5 stores, unlimited registers, warehouses, unlimited history, customer loyalty, custom Lua scripting. |
-| **Enterprise** | Bespoke | Bespoke | Custom | Unlimited scale, white-label branding, custom hardware drivers, dedicated SLA, on-premise cloud. |
+<p align="center">
+  <img src="./assets/pricing.svg" width="920" alt="Pricing: Free Rp 0, Plus Rp 49.000, Pro Rp 99.000, Premium Rp 399.000 per month; stores, registers, history, offline checkout, QRIS with no fee, cloud sync">
+</p>
+
+
+
+## Core strengths
+
+- **Checkout never blocks.** No connection, no cloud, no permission needed
+  to sell — every sale completes on the terminal.
+- **Money is exact.** Integer minor units end to end, no floating point
+  near a price, every sale a database transaction.
+- **QRIS with no cut.** Static and dynamic QRIS on every plan including
+  Free. No transaction fee, no percentage of turnover.
+- **Hardware you already own.** Existing PCs, Macs, and Android tablets;
+  standard printers, scanners, and cash drawers. Nothing proprietary to
+  buy.
+- **Registers can't overwrite each other.** Offline sales merge
+  deterministically on reconnection — conflicts become manager
+  reconciliation events, never blocked checkouts.
 
 ## How it works
 
 The terminal is the system. Catalogue, pricing, tax, inventory, and receipt
 formatting execute on-device; the cloud receives small batched delta-sync
-packets when a connection is available, so server cost stays a small
-fraction of revenue and the Free plan is sustainable. Offline terminals
+packets when a connection is available. Offline terminals
 never overwrite each other: sales and refunds are append-only ledger events
 with client-minted idempotency keys, and stock moves as signed deltas that
 sum deterministically on reconnection. If two isolated registers oversell
 the same SKU, the sale still completes at the counter and a reconciliation
 event is raised for a manager — checkout never blocks.
 
-```mermaid
-flowchart TD
-    ARCH["<b>kasir.mu architecture</b><br/>Native Rust + SQLite on device<br/>100% of queries & calculations execute locally<br/>Cloud receives only compressed delta sync batches"]
-    M["<b>For the customer (merchant)</b><br/>Zero hardware CapEx ($500-$1,200 saved)<br/>Runs on existing Windows PCs, Macs and Android tablets (Android pilot, in testing)<br/>Lean 30-50 MB RAM footprint<br/>Standard $15-$30 generic ESC/POS printers"]
-    B["<b>For the business (operator / investor)</b><br/>Cloud server cost < 1% of gross revenue<br/>vs. 10%-30% for conventional cloud POS<br/>Zero compute/DB cost per barcode scan or cart edit<br/>$0 & $4.99 plans are immediately profitable"]
-    ARCH --> M
-    ARCH --> B
-    classDef arch stroke:#147EFB,stroke-width:2px
-    classDef side stroke:#8b949e,stroke-width:1px
-    class ARCH arch
-    class M,B side
-```
+<p align="center">
+  <img src="./assets/how-it-works.svg" width="920" alt="A POS transaction online and offline: same checkout, same SQLite ledger, same receipt; sync happens now when online, or queues in the outbox until the connection returns">
+</p>
 
 ## Engineering
+
+<p align="center">
+  <img src="./assets/engineering-stack.svg" width="920" alt="Engineering stack: Tauri v2 shell, React + TypeScript, Rust core, SQLite on device, PostgreSQL sync — guarded by 13,000+ tests, coverage floors, and CI gates">
+</p>
 
 Native Rust core and Tauri v2 shell, React/TypeScript frontend, SQLite on
 each terminal, PostgreSQL as the cloud sync receiver, and a Go licensing
@@ -109,7 +116,7 @@ lives in [`README-technical.md`](./README-technical.md) and
 - **13,000+ Rust test functions** and **900+ frontend test files**, with
   per-crate coverage floors enforced in CI
   ([`scripts/coverage-floors.json`](./scripts/coverage-floors.json);
-  workspace line coverage measured 73.9% on 2026-09-27).
+  per-crate floors and measurement protocol in that file).
 - **Invariants at the type and database layer:** `Money` is an `i64` of
   minor units, all writes run in explicit transactions, and pre-commit
   gates check formatting, schema drift, and staged-crate compilation.
@@ -134,7 +141,9 @@ zero-compute cloud. Next is Phase 8, a full financial ledger.
   pilot cohort, not yet production-proven at scale; the Android APK is
   developed and signed, but still needs more testing before a production
   promise. Linux has no pilot or merchant-support promise, iOS/iPad is out
-  for beta, and the `kasir` CLI is internal-only.
+  for beta, and the `kasir` CLI is internal-only. v0.0.43 publishes only
+  the unsigned macOS arm64 DMG (+checksum); Windows, Android and Linux
+  builds are not attached and there is no auto-update in this build.
 - **No full accounting ledger yet:** revenue, COGS, gross profit, shift
   cash tracking, and purchase history exist; chart of accounts and journal
   entries arrive with Phase 8.
@@ -170,6 +179,10 @@ through [`SECURITY.md`](./SECURITY.md).
 
 ## For investors and commercial partners
 
+<p align="center">
+  <img src="./assets/comparison.svg" width="920" alt="kasir.mu compared with other POS systems: offline checkout, no QRIS fee, existing hardware, flat pricing, data on your device">
+</p>
+
 Market research, commercial strategy, and the technical whitepaper are in
 [`docs/guides/product/`](./docs/guides/product/) —
 [Indonesia POS ecosystem research](./docs/guides/product/INDONESIA_POS_ECOSYSTEM_RESEARCH.md),
@@ -185,3 +198,5 @@ software; see [LICENSE](./LICENSE) for formal terms.
 
 - **Website:** [https://kasir.mu](https://kasir.mu)
 - **Support and licensing:** support@kasir.mu
+</p>
+<br>

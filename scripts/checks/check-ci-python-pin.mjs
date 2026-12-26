@@ -11,7 +11,7 @@
 // the whole gate suite's green depended on whatever the runner image shipped. On a
 // 3.10 image every one of them dies at IMPORT with
 //   TypeError: unsupported operand type(s) for |: 'types.GenericAlias' and 'NoneType'
-// (scripts/verify/verify-ci-docs-drift.py:204) -- a red that reads like a broken checker.
+// (scripts/verify/verify-ci-docs-drift.py:205) -- a red that reads like a broken checker.
 // 832b1b967 pinned those nine jobs with an actions/setup-python@v5 step each. This
 // gate is what keeps it pinned: a step that drops its pin (or a job that invokes
 // python without one) reddens here instead of at import time in CI, three weeks

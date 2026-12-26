@@ -20,14 +20,15 @@ export function resolveKey(dict, key) {
   return key.split('.').reduce((acc, part) => acc?.[part], dict);
 }
 
-export function runCopyChecks({ pages, add, isLocalePage, guidesCorpus, builtPaths }) {
-  // 8. Locale copy: the rendered footer sitemap must speak the page's locale.
-  //    Expected string sets come from the page's own dictionary, resolved through
-  //    the same key list the component renders (FOOTER_COLUMNS), so a label added
-  //    to one locale only is a finding rather than a silent fallback.
+const escapeRe = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const textOf = (markup) => collapse(decode(markup.replace(/<[^>]+>/g, ' ')));
 
-
-  const FOOTER_EXPECTED = Object.fromEntries(
+// 8. Locale copy: the rendered footer sitemap must speak the page's locale.
+//    Expected string sets come from the page's own dictionary, resolved through
+//    the same key list the component renders (FOOTER_COLUMNS), so a label added
+//    to one locale only is a finding rather than a silent fallback.
+function footerExpected() {
+  return Object.fromEntries(
     Object.keys(DICTS).map((locale) => {
       const dict = DICTS[locale];
       return [
@@ -40,10 +41,26 @@ export function runCopyChecks({ pages, add, isLocalePage, guidesCorpus, builtPat
       ];
     }),
   );
+}
 
-  const escapeRe = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const textOf = (markup) => collapse(decode(markup.replace(/<[^>]+>/g, ' ')));
+function checkFooterField(page, field, rendered, expected, add) {
+  const expectedSet = expected[field];
+  const noun = field === 'headings' ? 'column heading' : 'link';
+  const missingNoun = field === 'headings' ? 'column heading' : 'label';
+  for (const text of rendered[field]) {
+    if (!expectedSet.includes(text)) {
+      add('locale copy', page.url, `footer renders the ${noun} "${text}", which is not a ${page.rec.locale} label — wrong locale, or copy that drifted out of the dictionary`);
+    }
+  }
+  for (const text of expectedSet) {
+    if (!rendered[field].includes(text)) {
+      add('locale copy', page.url, `footer is missing the ${page.rec.locale} ${missingNoun} "${text}"`);
+    }
+  }
+}
 
+function checkFooterLocaleCopy(pages, add, isLocalePage) {
+  const FOOTER_EXPECTED = footerExpected();
   for (const page of pages.filter((p) => p.rec && isLocalePage(p.rec))) {
     const expected = FOOTER_EXPECTED[page.rec.locale];
     const nav = page.footer.match(new RegExp(`<nav[^>]*aria-label="${escapeRe(expected.aria)}"[^>]*>([\\s\\S]*?)</nav>`));
@@ -52,34 +69,29 @@ export function runCopyChecks({ pages, add, isLocalePage, guidesCorpus, builtPat
       continue;
     }
     const rendered = {
-      headings: [...nav[1].matchAll(/<span class="font-semibold text-ink">([\s\S]*?)<\/span>/g)].map((m) => textOf(m[1])),
+      // Headings are the nav's spans (links are anchors); match the element,
+      // not its utility classes — a restyle (e.g. adding text-sm) must not
+      // blind this check into reporting every heading missing.
+      headings: [...nav[1].matchAll(/<span\b[^>]*>([\s\S]*?)<\/span>/g)].map((m) => textOf(m[1])),
       labels: [...nav[1].matchAll(/<a[^>]*>([\s\S]*?)<\/a>/g)].map((m) => textOf(m[1])),
     };
     for (const field of ['headings', 'labels']) {
-      const expectedSet = expected[field];
-      for (const text of rendered[field]) {
-        if (!expectedSet.includes(text)) {
-          add('locale copy', page.url, `footer renders the ${field === 'headings' ? 'column heading' : 'link'} "${text}", which is not a ${page.rec.locale} label — wrong locale, or copy that drifted out of the dictionary`);
-        }
-      }
-      for (const text of expectedSet) {
-        if (!rendered[field].includes(text)) {
-          add('locale copy', page.url, `footer is missing the ${page.rec.locale} ${field === 'headings' ? 'column heading' : 'label'} "${text}"`);
-        }
-      }
+      checkFooterField(page, field, rendered, expected, add);
     }
   }
+}
 
-  // 9. Docs articles ⇄ the commercial pages: the reader's next step.
-  //    Both hrefs must be the page's OWN locale (`/en/docs/x/` → `/en/download/`)
-  //    and both labels must be that locale's dictionary strings, so a layout that
-  //    renders one language for every locale — the defect the footer had — is a
-  //    finding here too.
-  const DOCS_NEXT_STEP = [
-    ['download', 'docs.nextStep.download'],
-    ['pricing', 'docs.nextStep.pricing'],
-  ];
+// 9. Docs articles ⇄ the commercial pages: the reader's next step.
+//    Both hrefs must be the page's OWN locale (`/en/docs/x/` → `/en/download/`)
+//    and both labels must be that locale's dictionary strings, so a layout that
+//    renders one language for every locale — the defect the footer had — is a
+//    finding here too.
+const DOCS_NEXT_STEP = [
+  ['download', 'docs.nextStep.download'],
+  ['pricing', 'docs.nextStep.pricing'],
+];
 
+function checkDocsNextStep(pages, add) {
   for (const page of pages.filter((p) => p.rec?.kind === 'docs article')) {
     const locale = page.rec.locale;
     const links = [...page.articleHtml.matchAll(/<a\b[^>]*href="([^"]*)"[^>]*>([\s\S]*?)<\/a>/g)].map((m) => ({
@@ -112,22 +124,24 @@ export function runCopyChecks({ pages, add, isLocalePage, guidesCorpus, builtPat
       }
     }
   }
+}
 
-  // 9b. Guides: what a guide owes over and above being a valid page.
-  //
-  //     (a) A UNIQUE `target`. Two pages declaring the same query in the same
-  //         language are two pages competing with each other, and that is the one
-  //         content defect no amount of copy can fix — Google picks one, usually
-  //         neither of the ones you wanted. Checked per locale: an Indonesian
-  //         query and its English translation are not the same query.
-  //     (b) A BODY LINK to the commercial page it declares as its parent. This is
-  //         the rule that makes the whole layer earn its keep. The docs layer has
-  //         the same rule pointing at /download/ and /pricing/; a guide points at
-  //         the page its own subject supports, and it is authored in the markdown
-  //         so the sentence around the link is the argument for clicking it.
-  //
-  //     Both are judged against the source, not only the render, so a guide whose
-  //     front matter lies is named even while it still renders correctly.
+// 9b. Guides: what a guide owes over and above being a valid page.
+//
+//     (a) A UNIQUE `target`. Two pages declaring the same query in the same
+//         language are two pages competing with each other, and that is the one
+//         content defect no amount of copy can fix — Google picks one, usually
+//         neither of the ones you wanted. Checked per locale: an Indonesian
+//         query and its English translation are not the same query.
+//     (b) A BODY LINK to the commercial page it declares as its parent. This is
+//         the rule that makes the whole layer earn its keep. The docs layer has
+//         the same rule pointing at /download/ and /pricing/; a guide points at
+//         the page its own subject supports, and it is authored in the markdown
+//         so the sentence around the link is the argument for clicking it.
+//
+//     Both are judged against the source, not only the render, so a guide whose
+//     front matter lies is named even while it still renders correctly.
+function checkGuideTargets(guidesCorpus, add) {
   const guideTargets = new Map();
   for (const [url, entry] of guidesCorpus) {
     if (!entry.locale) continue;
@@ -150,7 +164,9 @@ export function runCopyChecks({ pages, add, isLocalePage, guidesCorpus, builtPat
       guideTargets.set(key, entry.source);
     }
   }
+}
 
+function checkGuideParents(pages, add, guidesCorpus, builtPaths) {
   for (const page of pages.filter((p) => p.rec?.kind === 'guide')) {
     const entry = guidesCorpus.get(page.rec.path);
     if (!entry) continue;
@@ -172,4 +188,11 @@ export function runCopyChecks({ pages, add, isLocalePage, guidesCorpus, builtPat
       );
     }
   }
+}
+
+export function runCopyChecks({ pages, add, isLocalePage, guidesCorpus, builtPaths }) {
+  checkFooterLocaleCopy(pages, add, isLocalePage);
+  checkDocsNextStep(pages, add);
+  checkGuideTargets(guidesCorpus, add);
+  checkGuideParents(pages, add, guidesCorpus, builtPaths);
 }

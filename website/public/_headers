@@ -37,24 +37,30 @@
 #   hash-free. Distinct production body count is pinned in the
 #   script; a new inline script fails the build. verify-deploy
 #   asserts hash sources are present live.
-# - PROMOTION RUNBOOK (staged 2026-12-25, default OFF): do NOT flip
-#   until worker csp-report logs show zero production violations
+# - PROMOTION RUNBOOK (durable marker, default report-only): do NOT
+#   flip until worker csp-report logs show zero production violations
 #   over a representative window (checkout + account included;
 #   third-party inline injection by Paddle/Midtrans would surface
-#   there, and the /dev/ prototype WILL break under enforcing —
-#   decide its fate first). Then, exactly:
-#     1. CSP_PROMOTE=1 npm run build   (postbuild injects hashes
-#        into enforcing too, drops script 'unsafe-inline' only;
-#        style-src keeps its own)
-#     2. deploy that dist (npm run deploy) — no source edit
-#     3. CSP_PROMOTE=1 node scripts/verify-deploy.mjs
-#        (mode-aware: fails if live policy is not promoted)
+#   there; /dev/ prototypes are stripped from production builds).
+#   The mode lives in scripts/csp-mode.json, NOT in a build env:
+#   every build (local, CI deploy, SKIP_BUILD redeploy gate) and
+#   verify-deploy read the marker, so promotion cannot silently
+#   revert on the next CI deploy or plain rebuild. CSP_PROMOTE env,
+#   if set, must agree with the marker or the build/verify fails.
+#   Then, exactly:
+#     1. edit scripts/csp-mode.json mode to "promoted", commit it
+#        (postbuild injects hashes into enforcing too, drops script
+#        'unsafe-inline' only; style-src keeps its own)
+#     2. deploy (CI on merge, or npm run build && npm run deploy);
+#        csp-hashes --check-dist gates dist mode == marker pre-deploy
+#     3. node scripts/verify-deploy.mjs  (reads the marker; route
+#        matrix grades marketing paths, the stricter admin host and
+#        redirect hosts in their own shapes)
 #     4. watch csp-report + checkout/account smoke for a day
-#   ROLLBACK: npm run build (no flag) && npm run deploy &&
-#   node scripts/verify-deploy.mjs — the flag owns the mode, a
-#   plain rebuild restores 'unsafe-inline' and strips enforcing
-#   hashes; never hand-edit dist/_headers. Report-Only stays in
-#   both modes as the violation sensor.
+#   ROLLBACK: edit scripts/csp-mode.json back to "report-only",
+#   commit, redeploy, verify. Never hand-edit dist/_headers and
+#   never promote by env alone. Report-Only stays in both modes as
+#   the violation sensor.
 # - REPORT-ONLY TRIAL (2026-12-25): the Report-Only policy below is
 #   the enforcing policy minus script 'unsafe-inline', reporting to
 #   worker /__oz/csp-report (minimal log: directive/blocked/doc
@@ -62,14 +68,13 @@
 #   the stricter policy would block. Promotion path: collect,
 #   then externalise or hash the survivors, then enforce.
 #   Do NOT remove 'unsafe-inline' from the ENFORCING policy by hand;
-#   promotion is the CSP_PROMOTE=1 runbook above.
+#   promotion is the csp-mode.json marker runbook above.
 # - style-src covers the Paddle.js overlay stylesheet (injected into the
 #   page from cdn.paddle.com / sandbox-cdn.paddle.com).
-# - frame-src/connect-src cover the Paddle.js checkout overlay and the
-#   license-server web API (OTP auth, contact form, account page). The
-#   API host is resolved at RUNTIME via worker.ts [vars] LICENSE_API_URL
-#   (runbook §8); connect-src allows any *.code.run host so a Northflank
-#   URL change needs no rebuild.
+# - frame-src/connect-src cover the Paddle.js checkout overlay. Every
+#   first-party fetch is same-origin (BFF auth/account/contact and the
+#   enterprise-trial Worker proxy), so connect-src carries NO licence
+#   origin; Google sign-in is navigation, not connect-src.
 # - fonts.googleapis.com (style-src) + fonts.gstatic.com (font-src) cover
 #   the Google Fonts <link> tags in website/public/admin/*.html — standalone
 #   pages with their own CDN stylesheet. The public site does NOT use them:
@@ -90,11 +95,12 @@
 /admin/*
   Cache-Control: no-store, max-age=0
   X-Robots-Tag: noindex
-# Internal design-language + KDS prototype pages. These ARE deliberately
-# published (scripts/sync-dev-files.mjs copies repo-root prototypes/ into
-# public/dev/ at prebuild, so they are served at kasir.mu/dev/) — but they
-# are internal references, not acquisition pages. noindex keeps direct links
-# working while keeping them out of search results. Do NOT "fix" this with a
+# Internal design-language + KDS prototype pages. scripts/sync-dev-files.mjs
+# copies repo-root prototypes/ into public/dev/ for LOCAL dev only;
+# postbuild strips dist/dev and the deploy dist gate
+# (csp-hashes --check-dist) refuses a dist that still carries it, so
+# kasir.mu/dev/ must 404. This noindex rule is defence in depth if a
+# prototype ever leaks into a deploy. Do NOT "fix" this with a
 # robots.txt Disallow: that would hide the tag and defeat the de-index.
 # See docs/records/seo-robots-llms-review-19-09-26.md §1.3 R1.
 /dev/*
@@ -108,6 +114,14 @@
 # therefore defeat the de-index. See
 # docs/records/seo-robots-llms-review-19-09-26.md §2.2 L8.
 /llms.txt
+  X-Robots-Tag: noindex
+/llms-full.txt
+  X-Robots-Tag: noindex
+# IndexNow ownership-proof key file (scripts/indexnow.mjs): fetched
+# directly by engines to verify pings, never a search result. Public by
+# design — the key proves ownership precisely because anyone can read it.
+# noindex via header, not robots.txt Disallow, for the llms.txt reason.
+/28a6e8991035a1c5ca5f4be5fa6a5e93.txt
   X-Robots-Tag: noindex
 /og-image.png
   Cache-Control: public, max-age=604800
@@ -128,9 +142,10 @@
 /*
   Cache-Control: public, max-age=0, must-revalidate
   X-Content-Type-Options: nosniff
+  Strict-Transport-Security: max-age=31536000; includeSubDomains
   Referrer-Policy: strict-origin-when-cross-origin
   X-Frame-Options: SAMEORIGIN
   Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=(self)
-  Content-Security-Policy: default-src 'self'; script-src 'self' 'unsafe-inline' https://cdn.paddle.com https://sandbox-cdn.paddle.com https://app.midtrans.com https://app.sandbox.midtrans.com https://static.cloudflareinsights.com; style-src 'self' 'unsafe-inline' https://*.paddle.com https://fonts.googleapis.com; img-src 'self' data: https://*.paddle.com; font-src 'self' data: https://fonts.gstatic.com; frame-src https://*.paddle.com https://app.midtrans.com https://app.sandbox.midtrans.com; connect-src 'self' https://*.code.run https://*.paddle.com https://*.kasir.mu https://app.midtrans.com https://app.sandbox.midtrans.com; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'
-  Content-Security-Policy-Report-Only: default-src 'self'; script-src 'self' https://cdn.paddle.com https://sandbox-cdn.paddle.com https://app.midtrans.com https://app.sandbox.midtrans.com https://static.cloudflareinsights.com; style-src 'self' 'unsafe-inline' https://*.paddle.com https://fonts.googleapis.com; img-src 'self' data: https://*.paddle.com; font-src 'self' data: https://fonts.gstatic.com; frame-src https://*.paddle.com https://app.midtrans.com https://app.sandbox.midtrans.com; connect-src 'self' https://*.code.run https://*.paddle.com https://*.kasir.mu https://app.midtrans.com https://app.sandbox.midtrans.com; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'; report-to csp-endpoint; report-uri /__oz/csp-report
+  Content-Security-Policy: default-src 'self'; script-src 'self' 'unsafe-inline' https://cdn.paddle.com https://sandbox-cdn.paddle.com https://app.midtrans.com https://app.sandbox.midtrans.com https://static.cloudflareinsights.com; style-src 'self' 'unsafe-inline' https://*.paddle.com https://fonts.googleapis.com; img-src 'self' data: https://*.paddle.com; font-src 'self' data: https://fonts.gstatic.com; frame-src https://*.paddle.com https://app.midtrans.com https://app.sandbox.midtrans.com; connect-src 'self' https://checkout.paddle.com https://sandbox-checkout.paddle.com https://buy.paddle.com https://sandbox-buy.paddle.com https://log.paddle.com https://app.midtrans.com https://app.sandbox.midtrans.com; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'
+  Content-Security-Policy-Report-Only: default-src 'self'; script-src 'self' https://cdn.paddle.com https://sandbox-cdn.paddle.com https://app.midtrans.com https://app.sandbox.midtrans.com https://static.cloudflareinsights.com; style-src 'self' 'unsafe-inline' https://*.paddle.com https://fonts.googleapis.com; img-src 'self' data: https://*.paddle.com; font-src 'self' data: https://fonts.gstatic.com; frame-src https://*.paddle.com https://app.midtrans.com https://app.sandbox.midtrans.com; connect-src 'self' https://checkout.paddle.com https://sandbox-checkout.paddle.com https://buy.paddle.com https://sandbox-buy.paddle.com https://log.paddle.com https://app.midtrans.com https://app.sandbox.midtrans.com; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'; report-to csp-endpoint; report-uri /__oz/csp-report
   Reporting-Endpoints: csp-endpoint="https://kasir.mu/__oz/csp-report"

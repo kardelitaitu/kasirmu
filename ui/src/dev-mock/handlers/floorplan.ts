@@ -26,6 +26,7 @@ type MockTable = {
   shape: string; width: number; height: number; status: string;
   active_sale_id: string | null; section: string; active: boolean;
   sort_order: number;
+  created_at: string; updated_at: string;
 };
 
 function tablesSnapshot(): Array<{
@@ -33,6 +34,7 @@ function tablesSnapshot(): Array<{
   shape: string; width: number; height: number; status: string;
   active_sale_id: string | null; section: string; active: boolean;
   sort_order: number;
+  created_at: string; updated_at: string;
 }> {
   const statuses = [
     'occupied', 'occupied', 'occupied', 'occupied', 'occupied',
@@ -53,6 +55,8 @@ function tablesSnapshot(): Array<{
     section: i < 6 ? 'Indoor' : 'Patio',
     active: true,
     sort_order: i + 1,
+    created_at: '',
+    updated_at: '',
   }));
 }
 
@@ -122,6 +126,8 @@ function createMockTable(args: unknown): MockTable | null {
     section: input.section ?? mockSections[0] ?? 'Indoor',
     active: true,
     sort_order: mockTables.length + 1,
+    created_at: new Date().toISOString(),
+    updated_at: new Date().toISOString(),
   };
   mockTables.push(table);
   if (!mockSections.includes(table.section)) mockSections.push(table.section);

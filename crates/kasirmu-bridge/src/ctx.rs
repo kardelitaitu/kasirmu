@@ -71,6 +71,42 @@ pub trait EventSink: Send + Sync {
     }
 }
 
+/// Which offline queue a scoped settings write offers its
+/// `settings.update` replication item to — a per-client policy, like
+/// `debug_upgrade`, not a behaviour to collapse.
+///
+/// The desktop daemon drains the GLOBAL queue, so the desktop shell
+/// enqueues there under the session's store id as tenant. The tablet's
+/// manual sync cycle (`sync_run_scoped`) drains the STORE queue, so the
+/// tablet enqueues on the store connection under its staged `"default"`
+/// tenant — the shape its settings doors have always written, pinned by
+/// the tablet suite's store-queue test. One bridge body, two queue
+/// policies, chosen by the shell that builds the context.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettingsEnqueueTarget {
+    /// Global connection, tenant = the session's store id (desktop).
+    GlobalQueue,
+    /// Session store connection, tenant = `"default"` (tablet).
+    StoreQueue,
+}
+
+/// Which database the sync-conflict commands read the server URL and
+/// API key from — a per-client policy, like `debug_upgrade`, not a
+/// behaviour to collapse.
+///
+/// The desktop shell has always read the GLOBAL connection; the tablet
+/// port deliberately read the session's scoped store so a tablet
+/// operator never reaches another tenant's cloud even if the global
+/// db is dirty. Both shapes are preserved exactly; choosing one for
+/// both shells is a ruling, not a port.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SyncConflictCredentials {
+    /// Global connection (desktop).
+    GlobalDb,
+    /// Session store connection (tablet).
+    ScopedStore,
+}
+
 /// Everything a headless command body needs, borrowed from `AppState`.
 pub struct BridgeCtx<'a> {
     /// Global identity DB (single connection, tokio Mutex).
@@ -78,7 +114,7 @@ pub struct BridgeCtx<'a> {
     /// Per-store SQLite file manager (borrowed so re-assignment is seen).
     pub db_manager: &'a StoreDatabaseManager,
     /// Token -> SessionContext map (shared with AppState; tests mutate it after construction).
-    pub sessions: &'a Arc<RwLock<HashMap<String, SessionContext>>>,
+    pub sessions: &'a Arc<RwLock<HashMap<String, SessionContext>>>, // skipcq -- RwLock<HashMap> deliberate: borrowed session store; mint prunes (retain) and LRU-evicts by whole-map scan under one write lock, resolve double-checks expiry under the same lock
     /// Session TTL seconds (copied: immutable i64 field).
     pub session_ttl_seconds: i64,
     /// Cache layer for `Store::with_cache`.
@@ -107,6 +143,20 @@ pub struct BridgeCtx<'a> {
     /// diff, which spans the global and store databases and cannot compare
     /// revisions or recover partial work concurrently.
     pub topology_apply_lock: &'a Mutex<()>,
+    /// Per-client security-event tier policy: desktop passes `true` (dev
+    /// Free->Premium promotion records in debug builds), tablet passes
+    /// `false` so it never mirrors the desktop divergence. Threaded to
+    /// `Store::record_security_event` unchanged; see
+    /// `auth::record_security_event`.
+    pub debug_upgrade: bool,
+    /// Per-client settings-replication queue policy; see
+    /// [`SettingsEnqueueTarget`]. Desktop passes `GlobalQueue`, tablet
+    /// passes `StoreQueue`.
+    pub settings_enqueue: SettingsEnqueueTarget,
+    /// Per-client sync-conflict credential source; see
+    /// [`SyncConflictCredentials`]. Desktop passes `GlobalDb`, tablet
+    /// passes `ScopedStore`.
+    pub sync_conflict_credentials: SyncConflictCredentials,
 }
 
 /// Map a gate denial to the client's `permissionDenied` wire shape.
@@ -346,7 +396,7 @@ impl<'a> BridgeCtx<'a> {
             return Ok(());
         }
         cache.remove(&key);
-        drop(cache);
+        drop(cache); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
         // Trashed or deactivated: end the session exactly as the TTL path does,
         // so this resolve and every later one fails with the SAME error an

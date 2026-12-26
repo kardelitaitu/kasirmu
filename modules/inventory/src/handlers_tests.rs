@@ -759,3 +759,66 @@ fn handler_deducts_despite_an_unmapped_product_type() {
         .unwrap();
     assert_eq!(qty, 7);
 }
+
+/// A non-positive sale quantity is not a sale: deducting it would
+/// ADD stock (qty - (-n)) or silently succeed as a no-op, so the
+/// handler must refuse it and leave stock untouched.
+#[test]
+fn handler_refuses_a_non_positive_sale_quantity() {
+    for bad_qty in [0, -3] {
+        let db = fresh_db();
+        {
+            let conn = db.lock().unwrap();
+            seed_product(&conn); // COFFEE, qty 10
+        }
+        let handler = InventoryStockHandler::new(db.clone());
+        let r = handler.handle(&sale_event("COFFEE", bad_qty));
+        assert!(r.is_err(), "qty {bad_qty} must refuse, got: {r:?}");
+        let conn = db.lock().unwrap();
+        let qty: i64 = conn
+            .query_row(
+                "SELECT qty FROM inventory WHERE product_id = 'p1'",
+                [],
+                |x| x.get(0),
+            )
+            .unwrap();
+        assert_eq!(qty, 10, "a refused sale must not move stock");
+    }
+}
+
+/// A recipe amount whose total overflows i64 must refuse rather
+/// than wrapping the deduction (or panicking in debug builds).
+/// Non-positive amounts cannot be stored: the schema CHECKs
+/// quantity_required > 0, verified when this test was written.
+#[test]
+fn handler_refuses_an_incoherent_bom_quantity() {
+    let quantity_required = i64::MAX;
+    let db = fresh_db();
+    {
+        let conn = db.lock().unwrap();
+        seed_product(&conn); // COFFEE p1, qty 10
+        conn.execute_batch(&format!(
+            "INSERT INTO products (id, sku, name, price_minor, currency, created_at, updated_at)
+             VALUES ('p2', 'CAKE', 'Cake', 1000, 'USD', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z');
+             INSERT INTO inventory (product_id, qty, updated_at) VALUES ('p2', 5, '2025-01-01T00:00:00.000Z');
+             INSERT INTO product_recipes (id, parent_product_id, ingredient_product_id, quantity_required)
+             VALUES ('r1', 'p2', 'p1', {quantity_required});"
+        ))
+        .unwrap();
+    }
+    let handler = InventoryStockHandler::new(db.clone());
+    let r = handler.handle(&sale_event("CAKE", 2));
+    assert!(
+        r.is_err(),
+        "quantity_required {quantity_required} must refuse, got: {r:?}"
+    );
+    let conn = db.lock().unwrap();
+    let qty: i64 = conn
+        .query_row(
+            "SELECT qty FROM inventory WHERE product_id = 'p1'",
+            [],
+            |x| x.get(0),
+        )
+        .unwrap();
+    assert_eq!(qty, 10, "a refused sale must not move stock");
+}

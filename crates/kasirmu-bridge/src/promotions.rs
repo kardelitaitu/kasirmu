@@ -19,7 +19,7 @@ use kasirmu_core::{Promotion, PromotionApplication, Store};
 use crate::ctx::BridgeCtx;
 use crate::error::BridgeError;
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, specta::Type)]
 /// Createpromotionargs.
 pub struct CreatePromotionArgs {
     /// Display name.
@@ -75,7 +75,7 @@ pub async fn list_promotions_scoped(
         .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
     let store = Store::new(&db);
     let promos = store.list_promotions()?;
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     Ok(promos)
 }
 
@@ -98,7 +98,7 @@ pub async fn get_promotion_scoped(
         .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
     let store = Store::new(&db);
     let promo = store.get_promotion(id)?;
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     Ok(promo)
 }
 
@@ -148,7 +148,7 @@ pub async fn create_promotion_scoped(
         .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
     let store = Store::new(&db);
     let result = store.create_promotion(&promo)?;
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     Ok(result)
 }
 
@@ -181,7 +181,7 @@ pub async fn update_promotion_scoped(
         .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
     let store = Store::new(&db);
     let result = store.update_promotion(&p)?;
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     Ok(result)
 }
 
@@ -211,7 +211,7 @@ pub async fn delete_promotion_scoped(
         .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
     let store = Store::new(&db);
     store.delete_promotion(id)?;
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     Ok(())
 }
 
@@ -241,7 +241,7 @@ pub async fn apply_promotion_scoped(
         .lock()
         .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
     let result = apply_promotion_unchecked(&db, sale_id, promotion_id)?;
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     Ok(result)
 }
 
@@ -285,7 +285,7 @@ pub async fn get_sale_promotions_scoped(
         .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
     let store = Store::new(&db);
     let apps = store.get_promotion_applications_for_sale(sale_id)?;
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     Ok(apps)
 }
 

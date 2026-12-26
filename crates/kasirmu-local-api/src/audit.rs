@@ -265,6 +265,19 @@ impl StoreAuditSink {
     /// - including a test - must be told rather than hang.
     pub async fn flush_inner(&self) -> Result<(), String> {
         let deadline = tokio::time::Instant::now() + AUDIT_FLUSH_TIMEOUT;
+        // A writer that is GONE without having drained is not an idle sink:
+        // dropping the receiver returns the queued rows' permits, so the
+        // capacity check below would read "idle" and report success for
+        // rows that were accepted and never written. The shutdown flag is
+        // what separates that from a writer that drained and exited
+        // normally, where a later flush is honestly already durable.
+        let drained_and_exited = self
+            .shutdown
+            .as_ref()
+            .is_some_and(|flag| flag.load(Ordering::Acquire));
+        if self.tx.is_closed() && !drained_and_exited {
+            return Err("audit writer is gone".to_string());
+        }
         // An idle sink is already durable: do not enqueue a barrier behind
         // events nobody is going to send.
         if self.tx.max_capacity() == self.tx.capacity() {
@@ -555,7 +568,7 @@ async fn run_audit_writer(
 ) {
     let target = Arc::new(target);
     let tx_closed = sender.strong_count() == 0;
-    drop(sender);
+    drop(sender); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     PEAK_AUDIT_WRITERS.fetch_max(LIVE_AUDIT_WRITERS.load(Ordering::Acquire), Ordering::AcqRel);
     loop {
         let msg = match rx.try_recv() {

@@ -27,7 +27,7 @@ use crate::error::BridgeError;
 
 // ── DTOs ──────────────────────────────────────────────────────────────
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 /// Shiftdto.
 pub struct ShiftDto {
@@ -113,7 +113,7 @@ pub struct OpenShiftArgs {
 }
 
 /// Args for `open_shift_scoped` — without `user_id`.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct OpenShiftScopedArgs {
     /// ID of the associated terminal.
@@ -137,7 +137,7 @@ pub struct CloseShiftArgs {
 }
 
 /// Args for `close_shift_scoped` — without `user_id`.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct CloseShiftScopedArgs {
     /// Unique identifier.
@@ -176,7 +176,7 @@ pub async fn open_shift_scoped(
         args.terminal_id.as_deref(),
         args.opening_balance_minor,
     )?;
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     tracing::info!(id = %shift.id, user_id = %shift.user_id, "shift opened (scoped)");
     Ok(ShiftDto::from(shift))
@@ -212,7 +212,7 @@ pub async fn close_shift_scoped(
         args.notes.as_deref(),
         &session.user_id,
     )?;
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     tracing::info!(id = %shift.id, "shift closed (scoped)");
     Ok(ShiftDto::from(shift))
@@ -220,7 +220,7 @@ pub async fn close_shift_scoped(
 
 // ── Shift Report DTOs ─────────────────────────────────────────────────
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 /// Cashpayoutdto.
 pub struct CashPayoutDto {
@@ -249,7 +249,7 @@ impl From<CashPayout> for CashPayoutDto {
 }
 
 /// Shift report DTO for the front-end.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ShiftReportDto {
     /// Shift.
@@ -266,6 +266,12 @@ pub struct ShiftReportDto {
     pub void_count: i64,
     /// Refund Count.
     pub refund_count: i64,
+    /// Cost of goods sold in minor units (core-computed; was dropped here).
+    pub cogs_minor: i64,
+    /// Gross profit in minor units: completed-sale revenue minus COGS.
+    pub gross_profit_minor: i64,
+    /// Gross margin as a percentage of revenue; 0.0 when revenue is 0.
+    pub gross_margin_percent: f64,
 }
 
 impl From<ShiftReport> for ShiftReportDto {
@@ -278,11 +284,14 @@ impl From<ShiftReport> for ShiftReportDto {
             sale_count: r.sale_count,
             void_count: r.void_count,
             refund_count: r.refund_count,
+            cogs_minor: r.cogs_minor,
+            gross_profit_minor: r.gross_profit_minor,
+            gross_margin_percent: r.gross_margin_percent,
         }
     }
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 /// Shiftpaymentbreakdowndto.
 pub struct ShiftPaymentBreakdownDto {
@@ -304,7 +313,7 @@ impl From<ShiftPaymentBreakdown> for ShiftPaymentBreakdownDto {
     }
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 /// Shiftsalesbyhourdto.
 pub struct ShiftSalesByHourDto {
@@ -327,7 +336,7 @@ impl From<ShiftSalesByHour> for ShiftSalesByHourDto {
 }
 
 /// Arguments for creating a cash payout.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct CreateCashPayoutArgs {
     /// ID of the associated shift.
@@ -356,7 +365,7 @@ pub async fn get_active_shift_scoped(
         .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
     let store = Store::new(&db);
     let shift = store.get_active_shift(&session.user_id)?;
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     Ok(shift.map(ShiftDto::from))
 }
@@ -382,7 +391,7 @@ pub async fn list_shifts_scoped(
         .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
     let store = Store::new(&db);
     let shifts = store.list_shifts()?;
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     Ok(shifts.into_iter().map(ShiftDto::from).collect())
 }
@@ -415,7 +424,7 @@ pub async fn get_shift_scoped(
         .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
     let store = Store::new(&db);
     let shift = store.get_shift(id)?;
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     Ok(shift.map(ShiftDto::from))
 }
@@ -450,7 +459,7 @@ pub async fn create_cash_payout_scoped(
         .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
     let store = Store::new(&db);
     let payout = store.create_cash_payout(&args.shift_id, args.amount_minor, &args.reason)?;
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     tracing::info!(id = %payout.id, shift_id = %args.shift_id, amount = %args.amount_minor, "cash payout recorded");
     Ok(CashPayoutDto::from(payout))
@@ -482,7 +491,7 @@ pub async fn get_shift_report_scoped(
         .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
     let store = Store::new(&db);
     let report = store.get_shift_report(shift_id)?;
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     Ok(ShiftReportDto::from(report))
 }
@@ -493,7 +502,7 @@ pub async fn get_shift_report_scoped(
 /// produce — the same code path the close itself runs
 /// (`Store::expected_cash_for_shift`), so a screen shows the figure that is about
 /// to be recorded rather than re-deriving it from a subset of the terms.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ShiftExpectedCashDto {
     /// The float the shift opened with.
@@ -524,7 +533,7 @@ impl From<kasirmu_core::db::ShiftExpectedCash> for ShiftExpectedCashDto {
 }
 
 /// Args for `get_shift_expected_cash_scoped`.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct GetShiftExpectedCashArgs {
     /// Shift id.
@@ -559,7 +568,7 @@ pub async fn get_shift_expected_cash_scoped(
         .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
     let store = Store::new(&db);
     let expectation = store.expected_cash_for_shift(&args.id)?;
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     Ok(ShiftExpectedCashDto::from(expectation))
 }

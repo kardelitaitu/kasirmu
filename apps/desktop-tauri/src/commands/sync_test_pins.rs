@@ -15,7 +15,9 @@ use super::*;
 /// never clears.
 #[test]
 fn sync_conflict_commands_use_a_bounded_client() {
-    let src = include_str!("sync.rs");
+    // The conflict bodies live in the bridge since the sync deletion;
+    // the bounded-client property is a property of that source now.
+    let src = include_str!("../../../../crates/kasirmu-bridge/src/sync.rs");
     assert!(
         src.contains("fn bounded_conflict_client()"),
         "the conflict commands must build their client through the bounded helper",
@@ -126,7 +128,7 @@ fn conflict_list_reports_a_refusal_by_status_not_as_a_decode_failure() {
     assert!(
         matches!(
             plan,
-            AppError::Core {
+            kasirmu_bridge::error::BridgeError::Core {
                 sub_kind: kasirmu_core::CoreErrorKind::SubscriptionUpgradeRequired,
                 ..
             }

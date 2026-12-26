@@ -410,6 +410,9 @@ fn build_v1_archive(password: &str, store_name: &str, payload: &KasirpkgPayload)
         salt: hex::encode(salt),
         nonce: hex::encode(nonce_bytes),
         features: HashMap::new(),
+        // A v1 file predates the header binding: its header is readable,
+        // not authenticated.
+        header_authenticated: false,
     };
     let header_json = serde_json::to_vec(&header).expect("serialize header");
     assert!(header_json.len() <= HEADER_LEN);
@@ -437,9 +440,124 @@ fn a_v1_archive_written_before_the_header_binding_still_imports() {
     assert_eq!(header.version, 1);
     assert_eq!(header.store_name, "Legacy Store");
     assert_eq!(imported.products.len(), 1);
+    // M10b: the header is NOT authenticated, and the successful decryption
+    // above must not be read as saying it is — the payload is intact, the
+    // metadata is merely readable.
+    assert!(
+        !header.header_authenticated,
+        "a v1 archive's header is unauthenticated and must not be reported as verified"
+    );
 
     import_kasirpkg(&archive, "not-the-password")
         .expect_err("v1 compat must still reject a wrong password");
+}
+
+/// M10b: format v2 binds the header into the tag, so the parsed header is
+/// reported authenticated — and the flag is a distinct field from `version`.
+#[test]
+fn a_v2_archive_reports_an_authenticated_header() {
+    let exported = export_kasirpkg(
+        "password",
+        "Kopi Senja",
+        "0.0.43",
+        vec!["products".to_string()],
+        HashMap::new(),
+        &empty_payload(),
+    )
+    .expect("v2 export");
+
+    let (header, _) = import_kasirpkg(&exported, "password").expect("v2 import");
+    assert_eq!(header.version, FORMAT_VERSION);
+    assert!(
+        header.header_authenticated,
+        "a v2 header is bound into the AES-GCM tag and must report authenticated"
+    );
+}
+
+/// M10b: the flag is derived at parse time, so it is never written into the
+/// header JSON. That keeps every byte of the v2 header block identical to what
+/// pre-fix builds wrote (their AAD still verifies), and it means a file cannot
+/// carry a claim about its own authenticity.
+#[test]
+fn the_serialized_header_never_carries_the_authenticated_flag() {
+    let header = KasirpkgHeader {
+        version: 1,
+        store_name: "S".to_string(),
+        app_version: "1.0".to_string(),
+        created_at: "2026-01-01T00:00:00Z".to_string(),
+        data_types: vec![],
+        salt: hex::encode([0u8; SALT_LEN]),
+        nonce: hex::encode([0u8; NONCE_LEN]),
+        features: HashMap::new(),
+        // Deliberately set here: serialization must drop it.
+        header_authenticated: true,
+    };
+    let json = serde_json::to_string(&header).expect("header serializes");
+    assert!(
+        !json.contains("header_authenticated"),
+        "the flag is derived on read and must not be writable into the file: {json}"
+    );
+    // ... and the old serialized shape still deserializes (serde default).
+    let back: KasirpkgHeader = serde_json::from_str(&json).expect("old shape still parses");
+    assert!(!back.header_authenticated);
+}
+
+/// M10b adversarial: a v1 file whose own header text claims to be authenticated
+/// still reports `false`. The flag comes from the version match, never from the
+/// JSON, so a crafted header cannot promote itself.
+#[test]
+fn a_v1_header_claiming_to_be_authenticated_is_still_reported_unauthenticated() {
+    let archive = build_v1_archive("password", "Legacy Store", &empty_payload());
+    let mut forged = archive.clone();
+    find_and_replace(
+        &mut forged,
+        // The needle includes the object's closing brace: the forged text has
+        // to stay valid JSON, so the claim is spliced in before it.
+        br#""features":{}}"#,
+        br#""features":{},"header_authenticated":true}"#,
+    );
+
+    let (header, _) =
+        import_kasirpkg(&forged, "password").expect("the extra header key must not break parsing");
+    assert_eq!(header.version, 1);
+    assert!(
+        !header.header_authenticated,
+        "a hand-written header_authenticated in a v1 header must not be believed"
+    );
+}
+
+/// M10b RESIDUAL, asserted rather than papered over: nothing authenticates a v1
+/// header, so an edited store name imports cleanly and the edit is detected
+/// NOWHERE — no error, no warning from the parser. The unauthenticated flag is
+/// the only signal a caller gets, which is why the preview surfaces it.
+#[test]
+fn a_rewritten_v1_header_is_not_detected_and_reports_unauthenticated() {
+    let payload = KasirpkgPayload {
+        products: vec![serde_json::json!({"sku": "LATTE"})],
+        categories: vec![],
+        sales: None,
+        customers: None,
+        users: None,
+        settings: None,
+    };
+    let mut tampered = build_v1_archive("password", "Legacy Store", &payload);
+    // Same length, so the header JSON stays parseable: the tamper is a
+    // rewrite, not a corruption.
+    find_and_replace(&mut tampered, b"Legacy Store", b"Tamper Store");
+
+    let (header, imported) = import_kasirpkg(&tampered, "password").expect(
+        "RESIDUAL: a v1 header is unauthenticated, so a rewritten one still imports \
+         successfully. This assertion records that hole instead of implying it is closed.",
+    );
+    assert_eq!(
+        header.store_name, "Tamper Store",
+        "the tampered value is what the caller would be shown"
+    );
+    assert!(
+        !header.header_authenticated,
+        "the flag is the only thing telling the caller the name is not trustworthy"
+    );
+    assert_eq!(imported.products.len(), 1);
 }
 
 #[test]
@@ -585,11 +703,17 @@ fn kasirpkg_header_serde_roundtrip() {
             m.insert("key".to_string(), "value".to_string());
             m
         },
+        // Not part of the wire shape (see
+        // `the_serialized_header_never_carries_the_authenticated_flag`).
+        header_authenticated: true,
     };
 
     let json = serde_json::to_string(&header).unwrap();
     let parsed: KasirpkgHeader = serde_json::from_str(&json).unwrap();
 
+    // The flag is DERIVED on read, so it does not survive a serialization
+    // roundtrip: the default is the unverified reading.
+    assert!(!parsed.header_authenticated);
     assert_eq!(parsed.version, 2);
     assert_eq!(parsed.store_name, "Test Store");
     assert_eq!(parsed.app_version, "0.0.33");
@@ -660,6 +784,7 @@ fn kasirpkg_header_debug_and_clone() {
         salt: "a".repeat(32),
         nonce: "b".repeat(24),
         features: HashMap::new(),
+        header_authenticated: true,
     };
 
     let cloned = header.clone();

@@ -39,15 +39,6 @@ export const ADDON_CATALOG: AddonDefinition[] = [
     icon: '📊',
   },
   {
-    id: 'priority_support',
-    nameKey: 'addon-support-name',
-    descriptionKey: 'addon-support-desc',
-    priceUsd: 4.99,
-    targetTiers: [],
-    paddlePriceId: 'pri_addon_support_monthly',
-    icon: '🎯',
-  },
-  {
     id: 'extra_storage',
     nameKey: 'addon-storage-name',
     descriptionKey: 'addon-storage-desc',
@@ -67,16 +58,46 @@ export const ADDON_CATALOG: AddonDefinition[] = [
   },
 ];
 
-/** Look up an add-on by ID from the catalog. */
+/**
+ * Definitions retained only so tenants who already hold a withdrawn
+ * entitlement can still see it as active. These are never offered for sale:
+ * they are absent from ADDON_CATALOG and getAddonsForTier includes one only
+ * when the tenant already owns it.
+ */
+const RETIRED_ADDON_DEFINITIONS: AddonDefinition[] = [
+  {
+    id: 'priority_support',
+    nameKey: 'addon-support-name',
+    descriptionKey: 'addon-support-desc',
+    priceUsd: 4.99,
+    targetTiers: [],
+    paddlePriceId: 'pri_addon_support_monthly',
+    icon: '🎯',
+  },
+];
+
+/** Look up a current or historically owned add-on by ID. */
 export function getAddonById(id: string): AddonDefinition | undefined {
-  return ADDON_CATALOG.find((a) => a.id === id);
+  return [...ADDON_CATALOG, ...RETIRED_ADDON_DEFINITIONS].find(
+    (a) => a.id === id,
+  );
 }
 
-/** Filter the catalog to add-ons relevant for a given tier. */
-export function getAddonsForTier(tier: string): AddonDefinition[] {
-  return ADDON_CATALOG.filter(
+/**
+ * Filter the sale catalog to add-ons relevant for a given tier, plus any
+ * retired add-on the tenant already owns so its entitlement remains visible.
+ */
+export function getAddonsForTier(
+  tier: string,
+  ownedAddons: string[] = [],
+): AddonDefinition[] {
+  const forSale = ADDON_CATALOG.filter(
     (a) => a.targetTiers.length === 0 || a.targetTiers.includes(tier),
   );
+  const ownedRetired = RETIRED_ADDON_DEFINITIONS.filter((a) =>
+    tenantHasAddon(ownedAddons, a.id),
+  );
+  return [...forSale, ...ownedRetired];
 }
 
 /** Check if a tenant already has a specific add-on. */

@@ -45,7 +45,7 @@ impl TableStatus {
 }
 
 /// A restaurant table with position on the floor plan and current status.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 pub struct Table {
     /// Unique identifier (UUID v7).
     #[serde(default)]

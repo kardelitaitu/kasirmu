@@ -37,7 +37,7 @@ pub struct SetCartDiscountArgs {
 }
 
 /// Args for `set_cart_discount_scoped` — without `user_id`.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct SetCartDiscountScopedArgs {
     /// ID of the associated cart.
@@ -84,14 +84,14 @@ pub async fn set_cart_discount_scoped(
         .ok_or_else(|| BridgeError::Invalid(format!("cart not found: {}", args.cart_id)))?;
     cart.set_discount(percent, args.label);
     store.save_active_cart(&cart, None)?;
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     tracing::info!(cart_id = %args.cart_id, percent = %args.percent, "cart discount set (scoped)");
     Ok(())
 }
 
 // ── Start Sale ───────────────────────────────────────────────────────
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 /// Startsaleargs.
 pub struct StartSaleArgs {
@@ -100,7 +100,8 @@ pub struct StartSaleArgs {
     pub currency: String,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
 /// Startsaleresult.
 pub struct StartSaleResult {
     /// ID of the associated cart.
@@ -175,7 +176,7 @@ pub async fn start_sale_scoped(
     };
 
     store.save_active_cart(&cart, Some(deduction_location_id.as_str()))?;
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     tracing::info!(
         cart_id = %id,
@@ -191,7 +192,7 @@ pub async fn start_sale_scoped(
 
 // ── Add Line ─────────────────────────────────────────────────────────
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 /// Addlineargs.
 pub struct AddLineArgs {
@@ -221,7 +222,8 @@ pub struct AddLineArgs {
     pub note: Option<String>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
 /// Addlineresult.
 pub struct AddLineResult {
     /// ID of the associated line.
@@ -344,6 +346,17 @@ pub async fn add_line_scoped(
         .load_active_cart(&args.cart_id)?
         .ok_or_else(|| BridgeError::Invalid(format!("cart not found: {}", args.cart_id)))?;
 
+    // F08 (round 109): `CartLine::new` asserts `qty > 0`; an IPC caller's bad
+    // qty must be an error, not a panic. The tablet fork guarded this and the
+    // bridge door did not — pinned by
+    // `add_line_refuses_a_non_positive_qty_instead_of_panicking`. Checked here,
+    // after the override-privilege gate above, matching the tablet's order.
+    if args.qty <= 0 {
+        return Err(BridgeError::Invalid(format!(
+            "qty must be positive, got {}",
+            args.qty
+        )));
+    }
     let mut line = CartLine::new(args.sku.clone(), args.qty, unit_price);
     line.set_course(args.course.as_deref());
     line.set_modifiers(args.modifiers_json);
@@ -353,7 +366,7 @@ pub async fn add_line_scoped(
     cart.add_line(line)
         .map_err(|e| BridgeError::Invalid(e.to_string()))?;
     store.save_active_cart(&cart, None)?;
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     Ok(AddLineResult {
         line_id,
@@ -378,7 +391,7 @@ pub struct OverrideLinePriceArgs {
 }
 
 /// Args for `override_line_price_scoped` — without `user_id`.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct OverrideLinePriceScopedArgs {
     /// ID of the associated cart.
@@ -420,6 +433,15 @@ pub fn run_override_line_price_unchecked(
     line_id: &LineId,
     new_price_minor: i64,
 ) -> Result<(), BridgeError> {
+    // The cart model never allows a negative price: `add_line_scoped`
+    // refuses one at creation and the tax door refuses one in a preview,
+    // so an override must not be the one door that mints a negative-priced
+    // line. Zero stays legitimate (a comped line), as at add time.
+    if new_price_minor < 0 {
+        return Err(BridgeError::Invalid(format!(
+            "new price must be >= 0, got {new_price_minor}"
+        )));
+    }
     let store = Store::new(db);
     let mut cart = store
         .load_active_cart(cart_id)?
@@ -448,7 +470,7 @@ pub fn run_override_line_price_unchecked(
 
 // ── Set Line Course ────────────────────────────────────────────────
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 /// Setlinecourseargs.
 pub struct SetLineCourseArgs {
@@ -537,7 +559,7 @@ pub fn run_set_line_course_unchecked(
 
 // ── Publish Course Fired ───────────────────────────────────────────
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 /// Publishcoursefiredargs.
 pub struct PublishCourseFiredArgs {
@@ -553,7 +575,7 @@ pub struct PublishCourseFiredArgs {
     pub items: Vec<PublishCourseFiredItem>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 /// A single item within a fired course (mirrors `CourseItem`).
 pub struct PublishCourseFiredItem {
@@ -624,7 +646,7 @@ pub async fn publish_course_fired_scoped(
 
 // ── Get Cart Deduction Location ───────────────────────────────────────
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 /// Info about the deduction location locked on an active cart. ADR-19 §17.
 pub struct DeductionLocationInfo {
@@ -710,7 +732,7 @@ pub async fn compute_cart_tax_scoped(
         kasirmu_core::Settings::get_tax_rounding_mode(&db)?,
         Some(&tax_scope_now(&store, &session.store_id)),
     )?;
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     Ok(tax)
 }
 
@@ -731,7 +753,7 @@ pub async fn get_cart_deduction_location_scoped(
         .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
     let store = Store::new(&db);
     let result = store.get_active_cart_deduction_location_info(&cart_id)?;
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     Ok(
         result.map(|(loc_id, loc_name, overridden_at)| DeductionLocationInfo {
             location_id: loc_id,

@@ -66,7 +66,21 @@ export function pageJsRefs(htmlByRel) {
   const out = {};
   for (const [rel, html] of Object.entries(htmlByRel)) {
     const refs = new Set();
-    for (const m of html.matchAll(/(?:src|href|component-url|renderer-url)="\/?(_astro\/[\w.-]+\.js)"/g)) refs.add(m[1]);
+    // Quoted or unquoted, any case/spacing: the double-quote-only form
+    // let a single-quoted or queried chunk escape every page budget and
+    // the missing-chunk verdict alike. Absolute refs count only on the
+    // own host; a foreign /_astro/ path is not a dist chunk.
+    const re = /(?<![-\w])(?:src|href|component-url|renderer-url)\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s>]+))/gi;
+    for (const m of html.matchAll(re)) {
+      const value = (m[1] ?? m[2] ?? m[3] ?? '').trim();
+      if (/^(?:https?:)?\/\//i.test(value)) {
+        let host;
+        try { host = new URL(value.startsWith('//') ? `https:${value}` : value).hostname.toLowerCase().replace(/\.$/, ''); } catch { continue; }
+        if (host !== 'kasir.mu' && host !== 'www.kasir.mu') continue;
+      }
+      const chunk = /(?:^|\/)(_astro\/[^\s"'?#]+\.js)(?:[?#]|$)/.exec(value)?.[1];
+      if (chunk) refs.add(chunk);
+    }
     out[rel] = [...refs];
   }
   return out;
@@ -76,6 +90,11 @@ export function pageJsRefs(htmlByRel) {
 export function evaluatePageJs(htmlByRel, gzipByRel, budgets) {
   const violations = [];
   for (const [rel, refs] of Object.entries(pageJsRefs(htmlByRel))) {
+    // A referenced chunk absent from dist is a broken page, not 0 bytes:
+    // ?? 0 let a missing seed shrink every total and pass.
+    for (const ref of refs) {
+      if (!(ref in gzipByRel)) violations.push({ rel, gzip: 0, budget: `missing chunk ${ref}`, max: 0 });
+    }
     const gzip = refs.reduce((sum, ref) => sum + (gzipByRel[ref] ?? 0), 0);
     for (const budget of budgets) {
       if (!budget.pattern.test(rel)) continue;
@@ -103,8 +122,17 @@ export function evaluate(entries, budgets) {
 /** Static (non-dynamic) chunk imports of one chunk's source. Pure. */
 export function staticImports(source) {
   const out = new Set();
-  for (const m of source.matchAll(/(?:from\s*|import\s*)["']\.\/([\w.-]+\.js)["']/g)) {
-    out.add(`_astro/${m[1]}`);
+  // Static only: `import(` is the deferred path and stays excluded.
+  // Absolute /_astro/ and queried specifiers resolve to the same chunk;
+  // the ./-only form let either shape escape the closure ceiling.
+  const re = /(?:from\s*|import\s*(?!\())(?:\/\*[\s\S]*?\*\/\s*)?["']([^"']+)["']/g;
+  for (const m of source.matchAll(re)) {
+    const spec = m[1].split(/[?#]/)[0];
+    if (!spec.endsWith('.js')) continue;
+    if (spec.startsWith('./')) out.add(`_astro/${spec.slice(2)}`);
+    else if (spec.startsWith('/_astro/')) out.add(spec.slice(1));
+    else if (spec.startsWith('../_astro/')) out.add(spec.slice(3));
+    else if (spec.startsWith('../')) out.add(spec.slice(3));
   }
   return [...out];
 }
@@ -124,9 +152,9 @@ export function transitiveClosures(htmlByRel, chunkSources) {
     const stack = [...seeds];
     while (stack.length) {
       const chunk = stack.pop();
-      if (seen.has(chunk) || !(chunk in graph)) continue;
-      seen.add(chunk);
-      stack.push(...graph[chunk]);
+      if (seen.has(chunk)) continue;
+      seen.add(chunk); // missing chunks stay in closure so verdicts name them
+      if (chunk in graph) stack.push(...graph[chunk]);
     }
     out[rel] = [...seen];
   }
@@ -137,6 +165,11 @@ export function transitiveClosures(htmlByRel, chunkSources) {
 export function evaluateClosures(htmlByRel, chunkSources, gzipByRel, budgets = CLOSURE_BUDGETS) {
   const violations = [];
   for (const [rel, closure] of Object.entries(transitiveClosures(htmlByRel, chunkSources))) {
+    for (const chunk of closure) {
+      if (!(chunk in chunkSources) || !(chunk in gzipByRel)) {
+        violations.push({ rel, gzip: 0, budget: `missing chunk ${chunk}`, max: 0 });
+      }
+    }
     const captured = closure.filter((chunk) => DEFERRED_CHUNK.test(chunk));
     for (const chunk of captured) {
       violations.push({ rel, gzip: gzipByRel[chunk] ?? 0, budget: 'deferred chunk captured', max: 0 });
@@ -229,6 +262,43 @@ function selfTest() {
       [{ label: 'pricing closure gzip', pattern: /pricing/, max: 100 }],
     ).map((v) => [v.rel, v.gzip, v.budget]),
     [['en/pricing/index.html', 110, 'pricing closure gzip']],
+  );
+  want(
+    'missing referenced chunk is named, not counted as zero',
+    evaluatePageJs({ 'en/index.html': '<script src="/_astro/gone.js"></script>' }, {}, pageBudgets).map((v) => v.budget),
+    ['missing chunk _astro/gone.js'],
+  );
+  want(
+    'missing imported chunk is named in closure verdict',
+    evaluateClosures(
+      { 'en/pricing/index.html': '<script src="/_astro/a.js"></script>' },
+      { '_astro/a.js': 'import "./gone.js";' },
+      { '_astro/a.js': 10 },
+      [],
+    ).map((v) => v.budget),
+    ['missing chunk _astro/gone.js'],
+  );
+  want(
+    'chunk present in source but absent from gzip map is named',
+    evaluateClosures(
+      { 'en/pricing/index.html': '<script src="/_astro/a.js"></script>' },
+      { '_astro/a.js': 'export const a = 1;' },
+      {},
+      [],
+    ).map((v) => v.budget),
+    ['missing chunk _astro/a.js'],
+  );
+  want(
+    'page JS refs see single-quoted, spaced, uppercase, queried and absolute refs',
+    pageJsRefs({
+      'en/index.html': "<script SRC = '/_astro/a.js?v=1'></script><link href=https://kasir.mu/_astro/b.js><astro-island component-url=\"/_astro/c.js\"></astro-island>",
+    })['en/index.html'].sort(),
+    ['_astro/a.js', '_astro/b.js', '_astro/c.js'],
+  );
+  want(
+    'static imports see absolute and queried chunk paths',
+    staticImports('import {x} from "/_astro/b.js"; import "./c.js?v=2"; export {y} from \'./d.js\';').sort(),
+    ['_astro/b.js', '_astro/c.js', '_astro/d.js'],
   );
   want('no violations exits 0', exitCodeFor([]), 0);
   want('a breach exits 1 (failing gate)', exitCodeFor([{ rel: 'a.html' }]), 1);

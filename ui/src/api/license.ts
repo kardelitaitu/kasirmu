@@ -1,81 +1,82 @@
-import { loggedInvoke } from '@/utils/logged-invoke';
-import type { WireHealth } from '@/hooks/connectionHealth';
+// Specta migration (license): DTOs are generated from Rust.
+// `get_license_status` / `check_license_status` are registered on
+// both shells (generated/tablet.ts); activation, renewal, pause /
+// resume, machine-id / fingerprint and the auth probe are
+// desktop-only (generated/desktop.ts), so they reject on tablet
+// exactly as the hand-invoked calls did.
+//
+// Wire truth the hand mirrors got wrong: `ServerLicenseStatus`
+// carries `hardwareVerified` (optional, skip-serializing);
+// `PauseResumeResponse.pausedAt`/`pausedUntil` are required-nullable,
+// not optional; `AuthPingResult.state` is required and `cause`
+// required-nullable, not optional.
 
-/** Possible license verification outcomes. */
-export type LicenseVerificationStatus = 'valid' | 'expired' | 'gracePeriod' | 'invalidSignature' | 'clockTampered' | 'missing';
+import { commands } from './generated/tablet';
+import { commands as desktopCommands } from './generated/desktop';
+import type {
+  LicenseStatusDto_Serialize,
+  LicenseVerificationStatus as GeneratedLicenseVerificationStatus,
+  LinkedAccount_Serialize,
+  PairingPollResponse_Serialize,
+  PairingSessionStart as GeneratedPairingSessionStart,
+  ServerLicenseStatusDto_Serialize,
+  VerifiedAccount_Serialize,
+  WebSession as GeneratedWebSession,
+} from './generated/tablet';
+import type {
+  AuthPingResult_Serialize,
+  PauseResumeDto_Serialize,
+} from './generated/desktop';
 
-/** License verification status returned by the backend (local, no network). */
-export interface LicenseStatusDto {
-  /** Whether the license is currently active and usable. */
-  isActive: boolean;
-  /** Categorized verification status of the license. */
-  status: LicenseVerificationStatus;
-  /** Subscription tier — available immediately from local data. */
-  tier: string | null;
-  /** Raw JSON payload of the signed license, if available. */
-  payload: string | null;
-  /** Human-readable message explaining the status or providing error details. */
-  message: string | null;
-}
+/** Possible license verification outcomes (generated). */
+export type LicenseVerificationStatus = GeneratedLicenseVerificationStatus;
 
-/** Server-authoritative license status (from the license server). */
-export interface ServerLicenseStatus {
-  tenantId: string;
-  status: string;
-  tier: string;
-  active: boolean;
-  /**
-   * Whether **this device** has been revoked by a tenant admin
-   * (ADR #58 §2.4a.2). Server-authored, for DISPLAY.
-   *
-   * The enforcement is not here and must not be re-implemented here: the shell
-   * refuses to open a session — and drops every live one — on the Rust side
-   * (`kasirmu-bridge/src/license.rs` calls `invalidate_all_sessions` when this
-   * or a hardware mismatch is set), because a client-side check cannot stop the
-   * session already open on a stolen tablet. This comment previously claimed the
-   * shell refuses the session, which is not what the code does and would invite
-   * someone to add a redundant client gate.
-   *
-   * Nothing reads it today. It is declared because the backend sends it and a
-   * future "this device was revoked" badge is the honest consumer.
-   */
-  deviceRevoked: boolean;
-  expiresAt: string | null;
-  graceUntil: string | null;
-  /** Tier location quota — wire field keeps the historical `maxLocations` name (1g wire rename pending). */
-  maxLocations: number;
-}
+/** License verification status returned by the backend (local, no network) (generated). */
+export type LicenseStatusDto = LicenseStatusDto_Serialize;
+
+/**
+ * Server-authoritative license status (from the license server)
+ * (generated). `deviceRevoked` is server-authored, for DISPLAY:
+ * the enforcement is not here and must not be re-implemented here —
+ * the shell refuses to open a session, and drops every live one, on
+ * the Rust side (`kasirmu-bridge/src/license.rs` calls
+ * `invalidate_all_sessions` when this or a hardware mismatch is
+ * set), because a client-side check cannot stop the session already
+ * open on a stolen tablet. `maxLocations` keeps the historical wire
+ * name (1g wire rename pending).
+ */
+export type ServerLicenseStatus = ServerLicenseStatusDto_Serialize;
 
 /** Get the current license activation and verification status. */
 export async function getLicenseStatus(): Promise<LicenseStatusDto> {
-  return loggedInvoke('get_license_status');
+  return commands.getLicenseStatus();
 }
 
 /** Check license status against the PocketBase server for authoritative current state. */
 export async function checkLicenseStatus(): Promise<ServerLicenseStatus> {
-  return loggedInvoke('check_license_status');
+  return commands.checkLicenseStatus();
 }
 
 /** Get the unique machine identifier for device-bound license activation. */
 export async function getMachineId(): Promise<string> {
-  return loggedInvoke('get_machine_id');
+  return desktopCommands.getMachineId();
 }
 
-/** The account a device was linked to (ADR #54). */
-export interface LinkedAccountDto {
-  /** Tenant record id the identity was bound to. */
-  tenantId: string;
-  /** Provider key — `google` today. */
-  provider: string;
-  /** The address the provider verified. */
-  email: string;
-/** The sync credential earned from linking, when the server issued one. */
-  terminal?: {
-    terminalId?: string;
-    issued?: boolean;
-    reason?: string;
-  };
-}
+// Specta migration (desktop-link): DTOs are generated from Rust
+// (generated/tablet.ts; both shells register the same eight doors).
+// Response shapes re-export the generated `_Serialize` type with the
+// pairing status narrowing kept as a documented UI-side
+// intersection. Generated calls route through loggedInvoke; the
+// Google link door's 300s wait is preserved by the per-command
+// timeout in api/tauri.ts (the shell waits five minutes for the
+// browser round trip, past the 120s liveness bound).
+// Wire truth the hand mirrors got wrong: `terminal` is
+// required-nullable (not optional) and its fields are
+// required-nullable, including `deviceSecret`; the pairing poll
+// tenant_id / email are required-nullable, not optional.
+
+/** The account a device was linked to (ADR #54) (generated). */
+export type LinkedAccountDto = LinkedAccount_Serialize;
 
 /**
  * Link this device to the account that signs in with Google (ADR #54 §2.5).
@@ -86,24 +87,11 @@ export interface LinkedAccountDto {
  * credentials are read by the shell; no secret is passed from here.
  */
 export async function linkDeviceGoogle(): Promise<LinkedAccountDto> {
-  return loggedInvoke('link_device_google', undefined, { timeoutMs: 300_000 });
+  return commands.linkDeviceGoogle();
 }
 
-/** The account an emailed code proved (ADR #54 §2.6). */
-export interface VerifiedAccountDto {
-  /** Tenant record id the account belongs to. */
-  tenantId: string;
-  /** The address that received the code. */
-  email: string;
-  /** Whether the account now counts as verified. */
-  verified: boolean;
-  /** The sync credential earned from linking, when the server issued one. */
-  terminal?: {
-    terminalId?: string;
-    issued?: boolean;
-    reason?: string;
-  };
-}
+/** The account an emailed code proved (ADR #54 §2.6) (generated). */
+export type VerifiedAccountDto = VerifiedAccount_Serialize;
 
 /**
  * Ask the licence server to email a link code to this device's account address.
@@ -113,36 +101,32 @@ export interface VerifiedAccountDto {
  * rather than as an outage.
  */
 export async function requestDeviceLinkCode(email: string): Promise<void> {
-  return loggedInvoke('link_device_email_request', { email });
+  await commands.linkDeviceEmailRequest(email);
 }
 
 /** Spend the emailed code and return the account it proved. */
 export async function consumeDeviceLinkCode(code: string): Promise<VerifiedAccountDto> {
-  return loggedInvoke('link_device_email_consume', { code });
+  return commands.linkDeviceEmailConsume(code);
 }
 
-/** The session a completed email sign-in earned. */
-export interface WebSession {
-  token: string;
-}
+/** The session a completed email sign-in earned (generated). */
+export type WebSession = GeneratedWebSession;
 
 /**
  * Ask the licence server to email a 6-digit sign-in code.
  *
- * Register-or-login: an address with no account yet signs one up, and the reply
- * is identical either way, so this never reveals whether the account existed.
- *
- * Routed through Rust, not `fetch`: `/web/*` enforces an Origin allowlist the
- * Tauri origins are not on, so a WebView call would be refused with 403 — the
- * same status a CORS failure wears.
+ * Register-or-login: an address with no account yet signs one up, and the
+ * reply is identical either way so the call never reveals whether the account
+ * existed. A refusal is a field validation — 429 (too many attempts), 503
+ * (no SMTP configured) — so the wizard can explain it rather than say "retry".
  */
 export async function requestEmailLoginCode(email: string): Promise<void> {
-  return loggedInvoke('request_email_login_code', { email });
+  await commands.requestEmailLoginCode(email);
 }
 
 /** Spend an emailed sign-in code and return the session it proved. */
 export async function verifyEmailLoginCode(email: string, code: string): Promise<WebSession> {
-  return loggedInvoke('verify_email_login_code', { email, code });
+  return commands.verifyEmailLoginCode(email, code);
 }
 
 /**
@@ -153,38 +137,25 @@ export async function verifyEmailLoginCode(email: string, code: string): Promise
  * forward rather than being read as "wrong password".
  */
 export async function loginWithEmailPassword(email: string, password: string): Promise<WebSession> {
-  return loggedInvoke('login_with_email_password', { email, password });
+  return commands.loginWithEmailPassword(email, password);
 }
 
-/** Response from starting a device-code pairing session (ADR #56 §2.5 / §5 Q1). */
-export interface PairingSessionStart {
-  code: string;
-  poll_token: string;
-  expires_at: string;
-  qr_url: string;
-}
+/** Response from starting a device-code pairing session (ADR #56 §2.5 / §5 Q1) (generated). */
+export type PairingSessionStart = GeneratedPairingSessionStart;
 
-/** Response from polling an active device-code pairing session. */
-export interface PairingPollResponse {
+/** Response from polling an active device-code pairing session (generated, status narrowed). */
+export type PairingPollResponse = Omit<PairingPollResponse_Serialize, 'status'> & {
   status: 'pending' | 'claimed';
-  tenant_id?: string;
-  email?: string;
-  terminal?: {
-    issued?: boolean;
-    terminalId?: string;
-    deviceSecret?: string;
-    reason?: string;
-  };
-}
+};
 
 /** Start a device-code pairing session on the licence server. */
 export async function startDevicePairing(deviceName?: string): Promise<PairingSessionStart> {
-  return loggedInvoke('start_device_pairing', { deviceName });
+  return commands.startDevicePairing(deviceName ?? null);
 }
 
 /** Poll the device-code pairing session. */
 export async function pollDevicePairing(pollToken: string): Promise<PairingPollResponse> {
-  return loggedInvoke('poll_device_pairing', { pollToken });
+  return commands.pollDevicePairing(pollToken) as Promise<PairingPollResponse>;
 }
 
 
@@ -194,7 +165,7 @@ export async function pollDevicePairing(pollToken: string): Promise<PairingPollR
  * The license server's one-trial-per-device lock keys on it.
  */
 export async function getHardwareFingerprint(): Promise<string> {
-  return loggedInvoke('get_hardware_fingerprint');
+  return desktopCommands.getHardwareFingerprint();
 }
 
 /**
@@ -224,33 +195,28 @@ export async function activateLicense(
   bundleId?: string,
   hardwareFingerprint?: string
 ): Promise<boolean> {
-  return loggedInvoke('activate_license', {
+  return desktopCommands.activateLicense(
     key,
     email,
     machineId,
     phone,
-    ...(trialVertical ? { trialVertical } : {}),
-    ...(bundleId ? { bundleId } : {}),
-    ...(hardwareFingerprint ? { hardwareFingerprint } : {}),
-  });
+    trialVertical ?? null,
+    bundleId ?? null,
+    hardwareFingerprint ?? null,
+  );
 }
 
 /** Renew an existing license with a new license key. Returns true if renewal succeeded. */
 export async function renewLicense(newKey: string): Promise<boolean> {
-  return loggedInvoke('renew_license', { newKey });
+  return desktopCommands.renewLicense(newKey);
 }
 
-/** Pause/resume subscription response from the license server. */
-export interface PauseResumeResponse {
-  status: string;
-  tierKey: string;
-  pausedAt?: string;
-  pausedUntil?: string;
-}
+/** Pause/resume subscription response from the license server (generated). */
+export type PauseResumeResponse = PauseResumeDto_Serialize;
 
 /** Pause the current subscription for 1–3 months. */
 export async function pauseSubscription(pauseMonths: number): Promise<PauseResumeResponse> {
-  return loggedInvoke('pause_subscription', { pauseMonths });
+  return desktopCommands.pauseSubscription(pauseMonths);
 }
 
 /**
@@ -265,12 +231,12 @@ export async function pauseSubscriptionScoped(
   sessionToken: string,
   pauseMonths: number,
 ): Promise<PauseResumeResponse> {
-  return loggedInvoke('pause_subscription_scoped', { sessionToken, pauseMonths });
+  return desktopCommands.pauseSubscriptionScoped(sessionToken, pauseMonths);
 }
 
 /** Resume a paused subscription. */
 export async function resumeSubscription(): Promise<PauseResumeResponse> {
-  return loggedInvoke('resume_subscription');
+  return desktopCommands.resumeSubscription();
 }
 
 /**
@@ -283,24 +249,11 @@ export async function resumeSubscription(): Promise<PauseResumeResponse> {
 export async function resumeSubscriptionScoped(
   sessionToken: string,
 ): Promise<PauseResumeResponse> {
-  return loggedInvoke('resume_subscription_scoped', { sessionToken });
+  return desktopCommands.resumeSubscriptionScoped(sessionToken);
 }
 
-/**
- * Auth-server probe result (mirrors the sync `PingResult` so both pills
- * render from one shape). `state` and `cause` are optional because a desktop
- * build predating them sends neither, and the hook must then fall back to the
- * reachability answer rather than invent a health reading.
- */
-export interface AuthPingResult {
-  ok: boolean;
-  status: string;
-  latencyMs: number | null;
-  /** Health read from the server's own payload — see `WireHealth`. */
-  state?: WireHealth;
-  /** Named broken subsystem when `state` is `'degraded'`. */
-  cause?: string | null;
-}
+/** Auth-server probe result (generated; `state`/`cause` always sent). */
+export type AuthPingResult = AuthPingResult_Serialize;
 
 /**
  * Ping the license server's /api/health endpoint to verify reachability.
@@ -309,5 +262,5 @@ export interface AuthPingResult {
  * auth server is reachable, before any license is activated.
  */
 export async function testAuthConnection(): Promise<AuthPingResult> {
-  return loggedInvoke('test_auth_connection');
+  return desktopCommands.testAuthConnection();
 }

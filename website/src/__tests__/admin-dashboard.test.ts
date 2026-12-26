@@ -3,6 +3,7 @@ import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import vm from 'node:vm';
+import utils from '../../public/admin/admin-utils.js';
 
 /**
  * Tests for the static admin dashboard scripts (public/admin/admin-utils.js
@@ -209,5 +210,21 @@ describe('admin.js — svgDonut', () => {
     const d = svgDonut('t', [{ tier: '<script>', count: 1 }], 'tier', 'count');
     expect(d.legend).not.toContain('<script>');
     expect(d.legend).toContain('&lt;script&gt;');
+  });
+});
+
+describe('admin-utils serverLogout (worker-orchestrated revocation)', () => {
+  it('single POST /__oz/logout with BFF header, returns redirect location', async () => {
+    const calls: any[] = [];
+    const f = vi.fn(async (url: string, opts: any = {}) => { calls.push([url, opts]);
+      return new Response(null, { status: 302, headers: { Location: 'https://admin.kasir.mu/' } }); });
+    await expect((utils as any).serverLogout(f)).resolves.toBe('https://admin.kasir.mu/');
+    expect(calls).toHaveLength(1);
+    expect(calls[0][0]).toBe('/__oz/logout');
+    expect(calls[0][1]).toMatchObject({ method: 'POST', redirect: 'manual', headers: { 'X-Oz-Bff': '1' } });
+  });
+  it('revocation failure (502) and network error surface null for retry', async () => {
+    await expect((utils as any).serverLogout(vi.fn(async () => new Response('{}', { status: 502 })))).resolves.toBeNull();
+    await expect((utils as any).serverLogout(vi.fn(async () => { throw new Error('down'); }))).resolves.toBeNull();
   });
 });

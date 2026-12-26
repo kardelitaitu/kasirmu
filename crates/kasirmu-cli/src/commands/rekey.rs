@@ -31,13 +31,13 @@
 //! so any boot reads every row whether it is still under the old key or already
 //! re-encrypted. Re-running `kasir rekey --confirm` resumes rather than restarting.
 //!
-//! # The sweep is TOTAL, over five row SHAPES
+//! # The sweep is TOTAL, over six row SHAPES
 //!
 //! A row left under the old key is unreadable the moment the parked key is
 //! retired, and a partial sweep does not fail loudly — it strands rows. So the
 //! sweep covers every family that derives from the install key, read off the
-//! `portable_key` / `candidate_keys` call sites, and those eight families live in
-//! five different shapes:
+//! `portable_key` / `candidate_keys` call sites, and those families live in six
+//! different shapes:
 //!
 //! 1. **six plain `settings` rows**, whose whole `value` is the ciphertext —
 //!    `sync_api_key`, `sync_terminal_secret`, `pg_sync.password`,
@@ -49,6 +49,14 @@
 //!    `service_account_key_b64` or the Snowflake `password` member of
 //!    `settings.cloud_export_config`, whose identifiers stay legible;
 //! 5. **one whole COLUMN of a third table** — `payment_gateways.config_json`.
+//! 6. **one further whole-value `settings` row**, `license.api_key`, which is a
+//!    shape of its own because it cannot ride the generic rewrap: its post-M3c
+//!    rows sit under the install key, but its pre-M3c rows are sealed under the
+//!    installation machine id, which the family machinery cannot carry. It is read
+//!    through the licence reader's own candidate chain and re-sealed through the
+//!    CHECKED licence writer, and it is all-or-nothing: a licence row this sweep
+//!    cannot migrate aborts the rotation before the outgoing key is retired, because
+//!    that credential is what renewals and support authenticate with.
 //!
 //! (2) to (5) are why a "settings table only" sweep is not sufficient, and why
 //! this module walks one table after the other instead of one statement.
@@ -61,10 +69,10 @@
 //! than against memory: see `every_at_rest_family_is_either_walked_or_named_out_of_scope`
 //! in this module's tests.
 //!
-//! Two further families are **machine-bound** — their key material is the
-//! installation fingerprint, not the install key — so a rotation must NOT touch
-//! them: their ciphertext does not change meaning when the install key rotates.
-//! They are listed as out of scope rather than silently skipped.
+//! One family remains **machine-bound** — `encrypt_smtp_password`, whose key
+//! material is the installation fingerprint — and it has no caller left in the
+//! tree, so no row can hold it. It is named out of scope rather than silently
+//! skipped.
 //!
 //! # What this module reads, and what it will not say
 //!
@@ -79,9 +87,11 @@ use std::sync::LazyLock;
 use anyhow::{Context, Result, bail};
 use rusqlite::{Connection, params};
 
-use kasirmu_core::crypto::{AtRestFamily, opens_under_current_key_only, rewrap};
+use kasirmu_core::crypto::{
+    AtRestFamily, opens_under_current_key_only, rewrap, rewrap_license_api_key,
+};
 use kasirmu_core::export::cloud_destination::CLOUD_EXPORT_SETTINGS_KEY;
-use kasirmu_core::settings::keys;
+use kasirmu_core::settings::{Settings, keys};
 use kasirmu_security::install_key::{
     INSTALL_KEY_PREV_ENTRY, begin_install_key_rotation, resume_install_key_rotation,
     retire_previous_install_key,
@@ -89,7 +99,8 @@ use kasirmu_security::install_key::{
 
 use crate::cli::RekeyArgs;
 
-/// The table holding the six whole-row families and the SMTP blob.
+/// The table holding the six portable whole-row families, the licence
+/// whole-row family and the SMTP blob.
 pub(crate) const SETTINGS_TABLE: &str = "settings";
 
 /// The table holding the two profile columns.
@@ -118,22 +129,26 @@ pub(crate) const HELP_HEAD: &str = concat!(
     "only after the sweep has been verified inside its own transaction. Re-running with --confirm\n",
     "after an interruption RESUMES the rotation rather than starting a new one.\n",
     "\n",
-    "The sweep is TOTAL over the five shapes the install-key-derived families live in: the six\n",
-    "whole-row settings keys, the password FIELD inside settings.smtp_config's JSON blob, the\n",
-    "users.national_id / users.monthly_take_home_minor columns, the credential FIELD inside\n",
-    "settings.cloud_export_config's JSON blob, and the whole payment_gateways.config_json column. A\n",
-    "settings-table-only sweep would strand rows, and a stranded row does not fail loudly — it\n",
-    "becomes unreadable the moment the outgoing key is retired."
+    "The sweep is TOTAL over the six shapes the install-key-derived families live in: the six\n",
+    "portable whole-row settings keys, the password FIELD inside settings.smtp_config's JSON blob,\n",
+    "the users.national_id / users.monthly_take_home_minor columns, the credential FIELD inside\n",
+    "settings.cloud_export_config's JSON blob, the whole payment_gateways.config_json column, and\n",
+    "settings.license.api_key — whose post-M3c rows sit under the install key and whose pre-M3c\n",
+    "rows are migrated with the machine id they were sealed under. A settings-table-only sweep\n",
+    "would strand rows, and a stranded row does not fail loudly — it becomes unreadable the\n",
+    "moment the outgoing key is retired. A licence row that cannot be migrated ABORTS the\n",
+    "rotation instead of retiring a key that still decrypts live data."
 );
 
 /// What the command deliberately does not touch.
 pub(crate) const OUT_OF_SCOPE_NOTE: &str = concat!(
-    "NOT in scope, and deliberately so: the two MACHINE-BOUND families (license.api_key, and the\n",
-    "smtp_password family, which has no caller left in the tree). Their key material is the\n",
-    "installation fingerprint, not the install key, so their ciphertext does not change meaning\n",
-    "when the install key rotates and a rotation must not touch them. Also out of scope:\n",
-    "users.national_id_hash (a uniqueness proof, not a sealed value), and every whole-file page\n",
-    "copy (.db / .backup.db), which keeps whatever keys sealed it when it was written."
+    "NOT in scope, and deliberately so: the smtp_password family (encrypt_smtp_password), which\n",
+    "has no caller left in the tree, so no row can hold it and its machine-bound ciphertext does\n",
+    "not change meaning when the install key rotates. Also out of scope: users.national_id_hash\n",
+    "(a uniqueness proof, not a sealed value), and every whole-file page copy (.db / .backup.db),\n",
+    "which keeps whatever keys sealed it when it was written. license.api_key IS in scope: its\n",
+    "post-M3c rows derive from the install key and its pre-M3c rows are migrated through the\n",
+    "machine id."
 );
 
 /// The byte-level caveat, matching the sibling commands.
@@ -151,7 +166,7 @@ pub(crate) const BYTES_NOT_CONTENT: &str = concat!(
 pub(crate) const NON_DURABLE_REFUSAL: &str = concat!(
     "REFUSED: the OS keychain on this host is not durable, so it does not survive a restart. A\n",
     "rotation here would re-encrypt every credential under a key that is gone at the next boot,\n",
-    "and two of the six families (rate_sync.api_key, lan_server.psk) have no production setter at\n",
+    "and two of the families (rate_sync.api_key, lan_server.psk) have no production setter at\n",
     "all — the rows could never be re-entered. Nothing was rotated and nothing was written."
 );
 
@@ -179,6 +194,10 @@ pub(crate) fn settings_family(key: &str) -> Option<AtRestFamily> {
         keys::RATE_SYNC_API_KEY => Some(AtRestFamily::RateApiKey),
         keys::LAN_SERVER_PSK => Some(AtRestFamily::LanPsk),
         keys::LOCAL_API_SECRET => Some(AtRestFamily::LocalApiSecret),
+        // Whole-value like the six above, but NOT rewrapped through the generic
+        // family path: the pre-M3c rows are machine-bound and need the machine id.
+        // See [`rewrap_license_row`].
+        keys::LICENSE_API_KEY => Some(AtRestFamily::LicenseApiKey),
         _ => None,
     }
 }
@@ -410,8 +429,12 @@ pub(crate) enum VisitOutcome {
 /// What a walk saw and did. Counts only — no key, no value, no id.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct SweepTally {
-    /// `settings` rows whose whole value is sealed.
+    /// `settings` rows whose whole value is sealed, for the six portable families.
     pub settings_rows: usize,
+    /// `settings.license.api_key` rows: also a sealed whole value, but migrated
+    /// through the licence reader's candidate chain (machine id included) rather
+    /// than the generic rewrap, so its count is reported on its own line.
+    pub license_rows: usize,
     /// `settings.smtp_config` rows carrying a sealed `password` field.
     pub smtp_rows: usize,
     /// `users` columns carrying a sealed value.
@@ -432,6 +455,7 @@ impl SweepTally {
     /// Every in-scope row, across all five shapes.
     pub(crate) fn total_rows(&self) -> usize {
         self.settings_rows
+            + self.license_rows
             + self.smtp_rows
             + self.profile_rows
             + self.cloud_export_rows
@@ -457,6 +481,10 @@ impl SweepTally {
             return Ok(());
         }
         match target {
+            SweepTarget::SettingsValue {
+                family: AtRestFamily::LicenseApiKey,
+                ..
+            } => self.license_rows += 1,
             SweepTarget::SettingsValue { .. } => self.settings_rows += 1,
             SweepTarget::SmtpPasswordField { .. } => self.smtp_rows += 1,
             SweepTarget::ProfileColumn { .. } => self.profile_rows += 1,
@@ -467,7 +495,7 @@ impl SweepTally {
     }
 }
 
-/// Walk every install-key-derived row in the store, across the three shapes,
+/// Walk every install-key-derived row in the store, across the six shapes,
 /// calling `visit` with each row's CURRENT stored form.
 ///
 /// The `settings` and `users` rows are read into memory before any write, because
@@ -622,10 +650,21 @@ fn write_target(conn: &Connection, target: &SweepTarget, new_value: &str) -> Res
 }
 
 /// The re-encrypt visitor: rewrap each row's sealed value under the current key.
-pub(crate) fn rewrap_visitor(target: &SweepTarget, stored: &str) -> Result<VisitOutcome> {
+///
+/// `machine_id` is the persisted installation identity a PRE-M3c `license.api_key`
+/// row was sealed under. It is read once by [`rotate_at_rest_rows`] and passed in
+/// rather than looked up per row; every other family ignores it.
+pub(crate) fn rewrap_visitor(
+    target: &SweepTarget,
+    stored: &str,
+    machine_id: Option<&str>,
+) -> Result<VisitOutcome> {
     let Some(sealed) = target.sealed_value(stored) else {
         return Ok(VisitOutcome::Skip);
     };
+    if target.family() == AtRestFamily::LicenseApiKey {
+        return rewrap_license_row(&sealed, machine_id);
+    }
     match rewrap(target.family(), &sealed) {
         Ok(Some(new_sealed)) => {
             let row_value = match target {
@@ -641,6 +680,35 @@ pub(crate) fn rewrap_visitor(target: &SweepTarget, stored: &str) -> Result<Visit
         // counted, and never treated as a reason to destroy the row.
         Ok(None) => Ok(VisitOutcome::Unreadable),
         Err(e) => Err(anyhow::Error::new(e).context("re-encrypting an at-rest value")),
+    }
+}
+
+/// Re-seal one `license.api_key` row for the rotation, or REFUSE the rotation.
+///
+/// `rewrap_license_api_key` asks the licence reader's full candidate chain — the
+/// M3c install/master family (current install key, the parked previous key, the
+/// portable legacy closure, the master key) and the retired machine-id derivation
+/// — so both a post-M3c row and a pre-M3c machine-bound row are migrated by the
+/// same step. An already-current row is a `Skip`, which is what lets an
+/// interrupted rotation resume without rewriting it.
+///
+/// An unreadable row is an ERROR, deliberately unlike every other family: the
+/// licence credential is what renewals and support authenticate with, so a
+/// rotation that cannot move it must fail loudly BEFORE the outgoing key is
+/// retired (this error rolls the transaction back; `run_rekey` never reaches
+/// `retire_previous_install_key`), rather than report a clean sweep over a row it
+/// silently leaves behind.
+fn rewrap_license_row(stored: &str, machine_id: Option<&str>) -> Result<VisitOutcome> {
+    match rewrap_license_api_key(stored, machine_id) {
+        Ok(Some(sealed)) => Ok(VisitOutcome::Write(sealed)),
+        Ok(None) => Ok(VisitOutcome::Skip),
+        Err(e) => bail!(
+            "settings.license.api_key is readable but could not be re-sealed under the new \
+             install key ({e}). The rotation is REFUSED and nothing was committed: the \
+             transaction is rolled back and the outgoing key is still parked, so both keys \
+             remain in the keychain and every row still reads. Retiring the old key here \
+             would make the licence credential undecryptable and break renewals and support."
+        ),
     }
 }
 
@@ -694,7 +762,15 @@ pub(crate) fn rotate_at_rest_rows(conn: &Connection) -> Result<RotationOutcome> 
     let tx = conn
         .unchecked_transaction()
         .context("beginning the rekey transaction")?;
-    let swept = walk_at_rest_rows(&tx, rewrap_visitor)?;
+    // The machine id is the legacy read candidate for `license.api_key`; it is a
+    // persisted setting, not the hardware fingerprint, and it is read INSIDE the
+    // transaction so the sweep sees the same store it rewrites.
+    let machine_id = Settings::get(&tx, keys::MACHINE_ID)
+        .context("reading the machine id that pre-M3c licence rows were sealed under")?
+        .filter(|id| !id.is_empty());
+    let swept = walk_at_rest_rows(&tx, |target, stored| {
+        rewrap_visitor(target, stored, machine_id.as_deref())
+    })?;
     let verified = walk_at_rest_rows(&tx, verify_visitor)?;
     if verified.not_under_current != swept.unreadable {
         bail!(
@@ -790,6 +866,12 @@ pub(crate) fn run_rekey(conn: &Connection, args: &RekeyArgs) -> Result<()> {
         scope.settings_rows
     );
     println!(
+        "{:>6}  settings.license.api_key row(s), whole value sealed by the install/master \
+         family (a pre-M3c machine-bound row is migrated here; one that cannot be migrated \
+         REFUSES the rotation before any key is retired)",
+        scope.license_rows
+    );
+    println!(
         "{:>6}  settings.smtp_config row(s) carrying a sealed password field",
         scope.smtp_rows
     );
@@ -863,11 +945,13 @@ pub(crate) fn run_rekey(conn: &Connection, args: &RekeyArgs) -> Result<()> {
 
     println!("ROTATED. The per-install at-rest key has been replaced.");
     println!(
-        "  re-encrypted {} of {} in-scope row(s) ({} settings whole-value, {} smtp password \
-         field, {} profile column, {} cloud export credential field, {} gateway config).",
+        "  re-encrypted {} of {} in-scope row(s) ({} settings whole-value, {} licence \
+         api_key, {} smtp password field, {} profile column, {} cloud export credential \
+         field, {} gateway config).",
         outcome.swept.rewritten,
         outcome.swept.total_rows(),
         outcome.swept.settings_rows,
+        outcome.swept.license_rows,
         outcome.swept.smtp_rows,
         outcome.swept.profile_rows,
         outcome.swept.cloud_export_rows,

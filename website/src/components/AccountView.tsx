@@ -3,15 +3,13 @@ import { t, type Labels } from '../i18n/labels';
 import type { PricingTier } from '../content/pricing';
 import { isPaddleConfigured, isPlaceholderPriceId } from '../lib/checkout-config';
 import { type Region, getRegion, getExplicitRegion, setRegion } from '../lib/region';
-import { licenseApiUrl } from '../lib/runtime-config';
-import { useRuntimeConfigArrival } from '../lib/use-runtime-config';
-import { clearSession, getSessionToken } from '../lib/session';
-import { authFetch, localizedNetworkError, localizedServerError, AUTH_FLOW_LABELS } from '../lib/auth-flow';
+import { bffFetch } from '../lib/session';
+import { expireDeadSession, localizedNetworkError, localizedServerError, AUTH_FLOW_LABELS } from '../lib/auth-flow';
 import AccountProfile from './account/AccountProfile';
 import { fetchDevices, fetchIdentities, fetchMe, signOut, type MeResponse } from './account/accountApi';
 import type { Device, DevicesState } from './account/AccountDevices';
 import type { PasswordMsg } from './account/AccountPassword';
-import type { SignInMethod } from './account/AccountSignInMethods';
+import type { IdentitiesState, SignInMethod } from './account/AccountSignInMethods';
 import { PASSWORD_FIELD_LABELS, PASSWORD_STRENGTH_LABELS } from '../lib/password-labels';
 
 // Below-fold sections split into the account-deferred chunk (manualChunks
@@ -62,13 +60,14 @@ function DeferredSection({ children, reserve = 'min-h-24' }: { children: ReactNo
 }
 
 /**
- * Account dashboard (website-plan.md §8/§11). Reads the session token from
- * sessionStorage (set by AuthForm) and fetches /api/v1/web/me from the
- * license server. Shows the license + subscription state; when there is no
- * active subscription yet it renders the subscribe buttons, which open the
- * Paddle checkout prefilled with the account email (register-first flow —
- * the account must exist before payment). Graceful in every failure mode:
- * no token, API unset, server error.
+ * Account dashboard (website-plan.md §8/§11). Fetches /__oz/api/web/me
+ * through the BFF — the Worker holds the session cookie and injects auth
+ * server-side, so this island never sees a credential and is not gated
+ * on licence-origin runtime config. Shows the license + subscription
+ * state; when there is no active subscription yet it renders the
+ * subscribe buttons, which open the Paddle checkout prefilled with the
+ * account email (register-first flow — the account must exist before
+ * payment). Graceful in every failure mode: signed out, server error.
  *
  * The render is composed from the presentational sections in ./account/*
  * (profile, license, quick actions, devices, billing, password, region,
@@ -124,6 +123,7 @@ export const ACCOUNT_LABELS = [
   'account.devicesLoading',
   'account.devicesLoadError',
   'account.devicesRetry',
+  'account.retry',
   'account.downloadApp',
   'account.emailVerified',
   'account.error',
@@ -140,7 +140,6 @@ export const ACCOUNT_LABELS = [
   'account.logout',
   'account.noLicenseKey',
   'account.noSubscription',
-  'account.notConfigured',
   'account.notSignedIn',
   'account.notVerified',
   'account.pastDueHint',
@@ -202,6 +201,8 @@ export const ACCOUNT_LABELS = [
   'account.signInMethodsAlwaysEmail',
   'account.signInMethodsEmpty',
   'account.signInMethodsHint',
+  'account.signInMethodsLoadError',
+  'account.signInMethodsLoading',
   'account.starts',
   'account.status',
   'account.statusActivated',
@@ -306,11 +307,6 @@ interface Props {
 }
 
 export default function AccountView({ locale, labels, pricing }: Props) {
-  // Read API at component level so window.__OZ_CONFIG__ is available after hydration
-  const API = licenseApiUrl();
-  // ... and re-render if that read happened before the config script finished,
-  // so a late URL still loads the dashboard instead of stranding the notice.
-  useRuntimeConfigArrival();
   const [state, setState] = useState<'loading' | 'anon' | 'error' | 'ready'>('loading');
   const [me, setMe] = useState<MeResponse | null>(null);
   const [devices, setDevices] = useState<Device[] | null>(null);
@@ -367,9 +363,12 @@ export default function AccountView({ locale, labels, pricing }: Props) {
   const [revokeError, setRevokeError] = useState<string | null>(null);
   const [revokedMachine, setRevokedMachine] = useState<string | null>(null);
 
-  // Linked sign-in methods (ADR #54). null means "not loaded yet", which is why the
-  // section renders nothing rather than an empty state while the fetch is in flight.
+  // Linked sign-in methods (ADR #54): same lifecycle contract as devices —
+  // null+loading is in flight, null+error/retrying failed with retry; a
+  // failed fetch must not render as silence or the empty state.
   const [identities, setIdentities] = useState<SignInMethod[] | null>(null);
+  const [identitiesState, setIdentitiesState] = useState<IdentitiesState>('loading');
+  const identitiesInFlight = useRef(false);
   const [unlinkingId, setUnlinkingId] = useState<string | null>(null);
   const [unlinkError, setUnlinkError] = useState<string | null>(null);
   // The unlinked method, kept as the pair the success line needs: the row is
@@ -379,11 +378,11 @@ export default function AccountView({ locale, labels, pricing }: Props) {
 
   /** Load (or retry) the device list; single-flight, failure is a state. */
   const loadDevices = async (retry = false) => {
-    if (!API || devicesInFlight.current) return;
+    if (devicesInFlight.current) return;
     devicesInFlight.current = true;
     setDevicesState(retry ? 'retrying' : 'loading');
     try {
-      const list = await fetchDevices(API);
+      const list = await fetchDevices();
       if (!mountedRef.current) return;
       if (list) {
         setDevices(list);
@@ -398,54 +397,47 @@ export default function AccountView({ locale, labels, pricing }: Props) {
     }
   };
 
-  useEffect(() => {
-    // The URL comes from the render scope (`API`, a dependency below) rather
-    // than a close over one captured at mount, so both paths land here: the
-    // ordinary one (the deferred config script has already run) and the late
-    // one, where useRuntimeConfigArrival() re-renders the island with the URL
-    // and this effect re-runs against it. The revoke/unlink handlers below,
-    // which run long after mount, pass the latest render's URL for the same
-    // reason.
-    const api = licenseApiUrl();
-    if (!api) {
-      setState('error');
-      return;
+  /** Load (or retry) /me; failure is the error state with a retry. */
+  const loadMe = async () => {
+    setState('loading');
+    try {
+      const data = await fetchMe();
+      if (!mountedRef.current) return;
+      if (data) { setMe(data); setState('ready'); } else setState('anon');
+    } catch {
+      if (mountedRef.current) setState('error');
     }
-    // P2: no synchronous sessionStorage gate here. fetchMe resolves the
-    // token cookie-first via getSessionToken (the Worker's /__oz/session
-    // httpOnly cookie, sessionStorage only as fallback) and returns null
-    // when neither exists — so a session that lives ONLY in the httpOnly
-    // cookie (sessionStorage cleared, another tab, or an R1-only login)
-    // still loads the dashboard instead of falsely showing "anon".
-    fetchMe(api)
-      .then((data) => {
-        if (!mountedRef.current) return;
-        if (data) {
-          setMe(data);
-          setState('ready');
-        } else {
-          setState('anon');
-        }
-      })
-      .catch(() => {
-        if (mountedRef.current) setState('error');
-      });
+  };
+
+  /** Load (or retry) linked sign-in methods; single-flight, failure is a state. */
+  const loadIdentities = async (retry = false) => {
+    if (identitiesInFlight.current) return;
+    identitiesInFlight.current = true;
+    setIdentitiesState(retry ? 'retrying' : 'loading');
+    try {
+      const list = await fetchIdentities();
+      if (!mountedRef.current) return;
+      if (list) { setIdentities(list); setIdentitiesState('ready'); }
+      else setIdentitiesState('error');
+    } catch {
+      if (mountedRef.current) setIdentitiesState('error');
+    } finally {
+      identitiesInFlight.current = false;
+    }
+  };
+
+  useEffect(() => {
+    // No config gate and no credential gate: fetchMe calls the relative
+    // BFF path and the Worker answers from the httpOnly cookie — payload
+    // when signed in, 401 (→ anon, dead session expired) when not.
+    void loadMe();
     // Best-effort device list — a failure here must not fail the dashboard,
     // but it is no longer silent: loadDevices records error state and the
-    // section offers retry. (loadDevices closes over this render's API,
-    // which is the effect's dependency, so it is deliberately not a dep.)
+    // section offers retry. Same contract for sign-in methods.
     void loadDevices();
-    // Same contract for the linked sign-in methods.
-    void fetchIdentities(api)
-      .then((list) => {
-        if (mountedRef.current) setIdentities(list);
-      })
-      .catch(() => {
-        if (mountedRef.current) setIdentities(null);
-      });
-    // Deliberately keyed on the URL, not on the fetchers: a runtime-config
-    // change must re-run the auth fetches once the real backend is known.
-  }, [API, fetchMe, fetchDevices, fetchIdentities]);
+    void loadIdentities();
+    // Mount-only: the BFF paths are relative and stable, nothing to re-key on.
+  }, []);
 
   const savePassword = async (password: string) => {
     if (pwInFlight.current) return;
@@ -454,17 +446,12 @@ export default function AccountView({ locale, labels, pricing }: Props) {
     setPwError(null);
     setPwSaving(true);
     try {
-      const token = await getSessionToken();
-      if (!token) { clearSession(); if (mountedRef.current) setState('anon'); return; }
-      const res = await authFetch(`${API}/api/v1/web/set-password`, {
+      const res = await bffFetch('/__oz/api/web/set-password', {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-        },
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ password, password_confirm: pwConfirm }),
       });
-      if (res.status === 401) { clearSession(); if (mountedRef.current) setState('anon'); return; }
+      if (res.status === 401) { void expireDeadSession(); if (mountedRef.current) setState('anon'); return; }
       if (!res.ok) {
         const body = (await res.json().catch(() => ({}))) as { error?: string };
         if (mountedRef.current) {
@@ -546,7 +533,7 @@ export default function AccountView({ locale, labels, pricing }: Props) {
         await new Promise((r) => setTimeout(r, 2500));
         if (!mountedRef.current) return;
         try {
-          const data = await fetchMe(API);
+          const data = await fetchMe();
           if (data) {
             setMe(data);
             setState('ready');
@@ -562,27 +549,22 @@ export default function AccountView({ locale, labels, pricing }: Props) {
 
 
   /**
-   * Resume a paused subscription early via the web-session endpoint
-   * (POST /api/v1/web/subscription/resume; tenant session-derived, body
+   * Resume a paused subscription early via the BFF endpoint
+   * (POST /__oz/api/web/subscription/resume; tenant session-derived, body
    * ignored server-side). Single-flight: a double-click joins the same
    * intent. Success refetches /me so the rendered state is server truth;
    * 409 codes localize, 429/5xx/network reuse the auth-flow sentences.
    */
   const resumeSubscription = async () => {
-    if (!API || resumeInFlight.current) return;
+    if (resumeInFlight.current) return;
     resumeInFlight.current = true;
     setResuming(true);
     setResumeError(null);
     setResumeDone(false);
     setPauseDone(false);
     try {
-      const token = await getSessionToken();
-      if (!token) { if (mountedRef.current) setState('anon'); return; }
-      const res = await authFetch(`${API}/api/v1/web/subscription/resume`, {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      if (res.status === 401) { clearSession(); if (mountedRef.current) setState('anon'); return; }
+      const res = await bffFetch('/__oz/api/web/subscription/resume', { method: 'POST' });
+      if (res.status === 401) { void expireDeadSession(); if (mountedRef.current) setState('anon'); return; }
       if (!res.ok) {
         const body = (await res.json().catch(() => ({}))) as { error?: string };
         const codeKeys: Record<string, string> = {
@@ -597,7 +579,7 @@ export default function AccountView({ locale, labels, pricing }: Props) {
         }
         return;
       }
-      const fresh = await fetchMe(API).catch(() => null);
+      const fresh = await fetchMe().catch(() => null);
       if (mountedRef.current) { setResumeDone(true); if (fresh) { setMe(fresh); setState('ready'); } }
     } catch {
       if (mountedRef.current) setResumeError(localizedNetworkError(labels));
@@ -608,8 +590,8 @@ export default function AccountView({ locale, labels, pricing }: Props) {
   };
 
   /**
-   * Pause an active subscription via the web-session endpoint
-   * (POST /api/v1/web/subscription/pause, body {pause_months: 1|2|3};
+   * Pause an active subscription via the BFF endpoint
+   * (POST /__oz/api/web/subscription/pause, body {pause_months: 1|2|3};
    * tenant session-derived). Already-paused is an idempotent no-op
    * server-side and never extends. Single-flight like resume; success
    * refetches /me so the paused state + resume surface are server truth;
@@ -618,21 +600,19 @@ export default function AccountView({ locale, labels, pricing }: Props) {
    * pause is credited back on resume.
    */
   const pauseSubscription = async (months: number) => {
-    if (!API || pauseInFlight.current) return;
+    if (pauseInFlight.current) return;
     pauseInFlight.current = true;
     setPausing(true);
     setPauseError(null);
     setPauseDone(false);
     setResumeDone(false);
     try {
-      const token = await getSessionToken();
-      if (!token) { if (mountedRef.current) setState('anon'); return; }
-      const res = await authFetch(`${API}/api/v1/web/subscription/pause`, {
+      const res = await bffFetch('/__oz/api/web/subscription/pause', {
         method: 'POST',
-        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ pause_months: months }),
       });
-      if (res.status === 401) { clearSession(); if (mountedRef.current) setState('anon'); return; }
+      if (res.status === 401) { void expireDeadSession(); if (mountedRef.current) setState('anon'); return; }
       if (!res.ok) {
         const body = (await res.json().catch(() => ({}))) as { error?: string };
         const codeKeys: Record<string, string> = {
@@ -648,7 +628,7 @@ export default function AccountView({ locale, labels, pricing }: Props) {
         }
         return;
       }
-      const fresh = await fetchMe(API).catch(() => null);
+      const fresh = await fetchMe().catch(() => null);
       if (mountedRef.current) { setPauseDone(true); if (fresh) { setMe(fresh); setState('ready'); } }
     } catch {
       if (mountedRef.current) setPauseError(localizedNetworkError(labels));
@@ -658,20 +638,17 @@ export default function AccountView({ locale, labels, pricing }: Props) {
     }
   };
 
-  /** Revoke a device via POST /web/devices/{id}/revoke, then refresh the list. */
+  /** Revoke a device via POST /__oz/api/web/devices/{id}/revoke, then refresh. */
   const revokeDevice = async (device: Device) => {
-    if (!device.id || !API) return;
-    const token = await getSessionToken();
-    if (!token) return;
+    if (!device.id) return;
     setRevokingId(device.id);
     setRevokeError(null);
     setRevokedMachine(null);
     try {
-      const res = await fetch(`${API}/api/v1/web/devices/${encodeURIComponent(device.id)}/revoke`, {
+      const res = await bffFetch(`/__oz/api/web/devices/${encodeURIComponent(device.id)}/revoke`, {
         method: 'POST',
-        headers: { Authorization: `Bearer ${token}` },
       });
-      if (res.status === 401) { clearSession(); if (mountedRef.current) setState('anon'); return; }
+      if (res.status === 401) { void expireDeadSession(); if (mountedRef.current) setState('anon'); return; }
       if (!res.ok) throw new Error(t(labels, 'account.revokeError'));
       // The revoke is a destructive action with no navigation and no dialog to
       // dismiss, so without this the only feedback was a badge flipping in a
@@ -682,7 +659,7 @@ export default function AccountView({ locale, labels, pricing }: Props) {
       // full list so any server-side ordering is preserved. If the refresh
       // fails (null), keep the existing list and just stamp the revoked
       // device — the list must not collapse to the fallback hint.
-      const fresh = await fetchDevices(API);
+      const fresh = await fetchDevices();
       if (mountedRef.current) {
         setDevices((prev) => {
           const list = fresh ?? prev ?? [];
@@ -696,27 +673,24 @@ export default function AccountView({ locale, labels, pricing }: Props) {
     }
   };
 
-  /** Unlink a sign-in method via DELETE /web/identities/{id}, then refresh. */
+  /** Unlink a sign-in method via DELETE /__oz/api/web/identities/{id}, then refresh. */
   const unlinkIdentity = async (method: SignInMethod) => {
-    if (!method.id || !API) return;
-    const token = await getSessionToken();
-    if (!token) return;
+    if (!method.id) return;
     setUnlinkingId(method.id);
     setUnlinkError(null);
     setUnlinkedMethod(null);
     try {
-      const res = await fetch(`${API}/api/v1/web/identities/${encodeURIComponent(method.id)}`, {
+      const res = await bffFetch(`/__oz/api/web/identities/${encodeURIComponent(method.id)}`, {
         method: 'DELETE',
-        headers: { Authorization: `Bearer ${token}` },
       });
-      if (res.status === 401) { clearSession(); if (mountedRef.current) setState('anon'); return; }
+      if (res.status === 401) { void expireDeadSession(); if (mountedRef.current) setState('anon'); return; }
       if (!res.ok) throw new Error(String(res.status));
       // Same reason as the revoke line above: the row disappearing IS the only
       // feedback otherwise, and it is silent to a screen reader.
       if (mountedRef.current) setUnlinkedMethod({ id: method.id, provider: method.provider });
       // Drop the row locally, then reconcile with the server list. If the
       // refresh fails (null) the removal still stands — the DELETE succeeded.
-      const fresh = await fetchIdentities(API);
+      const fresh = await fetchIdentities();
       if (mountedRef.current) {
         setIdentities((prev) => (fresh ?? (prev ?? []).filter((m) => m.id !== method.id)));
       }
@@ -779,9 +753,12 @@ export default function AccountView({ locale, labels, pricing }: Props) {
 
   if (state === 'error') {
     return (
-      <p className="rounded-md border border-ink/10 p-4 text-sm text-muted">
-        {API ? t(labels, 'account.error') : t(labels, 'account.notConfigured')}
-      </p>
+      <div className="mx-auto max-w-2xl rounded-xl border border-danger/30 bg-danger/5 p-6 text-center">
+        <p className="text-sm text-danger" role="alert">{t(labels, 'account.error')}</p>
+        <button type="button" onClick={() => void loadMe()} className="mt-4 inline-flex min-h-11 items-center rounded-md bg-accent px-5 py-2.5 text-sm font-semibold text-on-primary transition hover:opacity-90">
+          {t(labels, 'account.retry')}
+        </button>
+      </div>
     );
   }
 
@@ -826,7 +803,7 @@ export default function AccountView({ locale, labels, pricing }: Props) {
   // Restaurant Starter bundle (C3.2, subscription-tiers.md §5): the Plus
   // add-on, offered as an in-app upgrade to existing Plus subscribers who
   // don't own it yet. Gated on the same checkout availability as the
-  // subscribe section — Midtrans needs the license API (the server's
+  // subscribe section — Midtrans bills through the BFF (the server's
   // MIDTRANS_PRICE_TIERS carries the bundle amount); Paddle needs a real,
   // non-placeholder bundle price id plus the client token. Until the real
   // catalog lands the placeholder ids keep the card hidden, exactly like
@@ -849,9 +826,8 @@ export default function AccountView({ locale, labels, pricing }: Props) {
   const bundleYearly = plusBundle?.prices.yearly;
   const bundleCheckoutAvailable =
     Boolean(plusBundle) &&
-    (useMidtrans
-      ? Boolean(licenseApiUrl())
-      : Boolean(bundleYearly?.priceId) && !isPlaceholderPriceId(bundleYearly?.priceId) && isPaddleConfigured());
+    (useMidtrans ||
+      (Boolean(bundleYearly?.priceId) && !isPlaceholderPriceId(bundleYearly?.priceId) && isPaddleConfigured()));
 
   // The effective tier, and it is never blank. Only a subscription that
   // currently carries access (active, or grace/cancelled-but-not-ended)
@@ -870,7 +846,7 @@ export default function AccountView({ locale, labels, pricing }: Props) {
   return (
     <div className="mx-auto max-w-2xl space-y-4">
       {tenant && (
-        <AccountProfile labels={labels} tenant={tenant} onLogout={() => void signOut(API, locale)} />
+        <AccountProfile labels={labels} tenant={tenant} onLogout={() => void signOut(locale)} />
       )}
 
       {tenant && (
@@ -902,6 +878,8 @@ export default function AccountView({ locale, labels, pricing }: Props) {
           locale={locale}
           labels={labels}
           identities={identities}
+          identitiesState={identitiesState}
+          onRetryIdentities={() => void loadIdentities(true)}
           unlinkingId={unlinkingId}
           unlinkError={unlinkError}
           unlinkedMethod={unlinkedMethod}

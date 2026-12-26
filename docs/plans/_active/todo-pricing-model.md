@@ -37,7 +37,7 @@ Source: `docs/guides/user/subscription-tiers.md` and the pricing table in `READM
 - The account/workspace is free and provides administration, identity, and billing.
 - A location is the primary billable unit.
 - Each location selects Starter, Growth, or Scale.
-- Registers, KDS screens, warehouses, advanced support, and custom integrations are add-ons.
+- Registers, KDS screens, warehouses, and custom integrations are add-ons.
 - Allow mixed plans so a merchant can run a small satellite location on Starter and a restaurant or flagship location on Growth/Scale.
 - Do not charge a percentage of sales. Payment-provider fees remain separate and transparent.
 
@@ -57,7 +57,7 @@ Recommended volume discounts:
 
 - 2–5 locations: 10% off
 - 6–20 locations: 20% off
-- 21+ locations: negotiated price and support package
+- 21+ locations: negotiated price and contract support terms
 
 Prices should be displayed as tax-inclusive or clearly labelled as excluding PPN; choose one convention and apply it consistently across the website, checkout, invoices, and license activation.
 
@@ -84,10 +84,12 @@ Validate these prices with pilots before making them contractual:
 | Additional register | Rp15.000/location/month | $2/register/month |
 | Additional KDS screen | Rp25.000/month | $4/month |
 | Warehouse | Rp49.000/month | $7/month |
-| Priority support | Rp99.000/month | $15/month |
 | Custom integration | Quoted | Quoted |
 
 Do not use add-ons to restrict the basic sale, inventory, receipt, or offline workflows.
+
+Support is not sold as an add-on or tier differentiator until a staffed faster
+lane exists; Enterprise SLA terms remain contractual.
 
 ## Market reference points
 

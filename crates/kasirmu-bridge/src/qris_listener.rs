@@ -26,7 +26,7 @@ use crate::ctx::BridgeCtx;
 use crate::error::BridgeError;
 
 /// Status of the Android / Desktop QRIS push notification listener.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct QrisListenerStatusDto {
     /// Whether background push notification listening is supported on this platform.
@@ -41,7 +41,7 @@ pub struct QrisListenerStatusDto {
 }
 
 /// Parsed payment record extracted from a banking push alert.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct QrisRecentPaymentDto {
     /// Canonical provider name (e.g. "BCA", "Mandiri", "BRI", "Bank Jatim", "GoPay", "ShopeePay").
@@ -75,7 +75,7 @@ impl From<qris_core::BankNotification> for QrisRecentPaymentDto {
 }
 
 /// Arguments for [`simulate_qris_notification_scoped`].
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct SimulateQrisNotificationArgs {
     /// Optional package name override (defaults to `"com.bca"`).
@@ -110,6 +110,22 @@ pub async fn get_qris_listener_status_scoped(
     })
 }
 
+/// Whether QRIS notification simulation may run in this build.
+///
+/// Simulation emits the same payment event as a real bank push, and the
+/// checkout confirms on amount + freshness, so in a release build it is a
+/// fake-payment door for any `SALES_PROCESS` session. Debug builds keep it
+/// for development and training; release builds refuse.
+pub fn ensure_simulation_allowed(allow_simulation: bool) -> Result<(), BridgeError> {
+    if allow_simulation {
+        Ok(())
+    } else {
+        Err(BridgeError::Invalid(
+            "QRIS notification simulation is disabled in release builds".into(),
+        ))
+    }
+}
+
 /// Simulate an incoming bank push notification using the core regex parser.
 ///
 /// Enables headless integration tests, desktop development, and cashier training
@@ -122,6 +138,7 @@ pub async fn simulate_qris_notification_scoped(
     let session = ctx.resolve_session(session_token)?;
     ctx.require_session_permission(&session, permissions::SALES_PROCESS)
         .await?;
+    ensure_simulation_allowed(cfg!(debug_assertions))?;
 
     let pkg = args.package_name.as_deref().unwrap_or("com.bca");
     let now = args.timestamp_ms.unwrap_or_else(|| {

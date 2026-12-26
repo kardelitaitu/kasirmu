@@ -102,7 +102,26 @@ jobs:
     # legitimately waiting for the release rather than while building.
     timeout-minutes: 120
     steps:
+      # fetch-depth 0: the tag ancestry check below needs origin/main and
+      # the history connecting it to the tagged commit.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
+        with:
+          fetch-depth: 0
+          # Signing secrets live in this job; the checkout token must not
+          # persist in .git/config for build/install steps to read.
+          persist-credentials: false
+      # A v* tag is the signing trigger and no tag ruleset restricts
+      # where it points, so prove the tagged commit reached main through
+      # the merge gate before any signing secret is spent on it. Tagging
+      # an unmerged commit must fail here, not sign.
+      - name: Verify tag commit is on main
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "::error::tag ${GITHUB_REF_NAME} points at ${GITHUB_SHA}, which is not an ancestor of origin/main -- refusing to sign unmerged code. Merge to main first, then tag the merge commit."
+            exit 1
+          fi
+          echo "Tag commit ${GITHUB_SHA} is on origin/main"
 
       # ── Tag ↔ app version parity, before anything is built ──────
       # release.yml's release-validate runs this same gate, but android.yml is
@@ -209,10 +228,10 @@ jobs:
 
       # ── Rust build tooling ──────────────────────────────────────
       - name: Install cargo-ndk
-        run: cargo install cargo-ndk --locked
+        run: cargo install cargo-ndk --version =4.1.2 --locked
 
       - name: Install Tauri CLI
-        run: cargo install tauri-cli --version "^2" --locked
+        run: cargo install tauri-cli --version =2.13.1 --locked
 
       # ── Signing (required on a tag, optional on dispatch) ───────
       # ADAPTED PATH: apps/tablet-client -> apps/mobile-tauri (P11 rename).
@@ -222,7 +241,12 @@ jobs:
       # step's own env, which an `if:` cannot see, so the old
       # `if: env.ANDROID_KEYSTORE_BASE64 != ''` was always false and the
       # keystore was never decoded even when configured.
+      # Tag-only: workflow_dispatch is the unsigned compile check, and a
+      # dispatch from any branch must not produce a release-signed APK
+      # from unmerged code. The keystore secrets are only spent on a v*
+      # tag, matching the G7.2 gate above.
       - name: Decode keystore
+        if: startsWith(github.ref, 'refs/tags/v')
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
@@ -236,7 +260,7 @@ jobs:
                 exit 1
                 ;;
             esac
-            echo "::warning::No ANDROID_KEYSTORE_BASE64 -- workflow_dispatch compile check only; the APK will be UNSIGNED and must not be distributed"
+            echo "::warning::No ANDROID_KEYSTORE_BASE64 on a v* tag -- the G7.2 gate should have refused this tag; the APK will be UNSIGNED and must not be distributed"
             exit 0
           fi
           if [ -z "${KEYSTORE_PASSWORD:-}" ] || [ -z "${KEY_ALIAS:-}" ]; then

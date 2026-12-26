@@ -69,6 +69,8 @@ function makeTable(overrides: Partial<Table> = {}): Table {
     section: 'Main',
     active: true,
     sort_order: 1,
+    created_at: '',
+    updated_at: '',
     ...overrides,
   };
 }

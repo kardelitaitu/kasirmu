@@ -70,12 +70,16 @@ live work.
 
 #![deny(unsafe_code)]
 
+pub mod audit;
+pub mod audit_security;
 pub mod barcode;
 pub mod cart;
 pub mod constants;
 pub mod contact;
 pub mod contracts;
 pub mod customer;
+pub mod customers_dto;
+pub mod data_dto;
 pub mod dto;
 pub mod enums;
 pub mod errors;
@@ -85,11 +89,18 @@ pub mod loyalty;
 pub mod memo;
 pub mod money;
 pub mod percentage;
+pub mod products_dto;
+pub mod profile;
+pub mod receipt_code;
+pub mod receipt_format;
 pub mod sales;
 pub mod sku;
+pub mod staff_dto;
 pub mod tax;
 pub mod terminal;
+pub mod timezone;
 pub mod topology;
+pub mod topology_model;
 pub mod validation;
 pub mod workspace_type;
 

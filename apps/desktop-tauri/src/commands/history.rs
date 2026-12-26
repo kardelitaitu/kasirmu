@@ -33,6 +33,7 @@ pub use kasirmu_core::db::faktur_pajak::FakturPajakInfo;
 /// opaque `session_token` to a `SessionContext`, opens the store-scoped
 /// database, and returns only that store's completed sales.
 #[tauri::command]
+#[specta::specta]
 pub async fn list_sales_scoped(
     session_token: String,
     limit: Option<u64>,
@@ -51,6 +52,7 @@ pub async fn list_sales_scoped(
 /// session token to open the store-scoped database and looks up the
 /// sale within that store only.
 #[tauri::command]
+#[specta::specta]
 pub async fn get_sale_scoped(
     session_token: String,
     id: String,
@@ -66,6 +68,7 @@ pub async fn get_sale_scoped(
 ///
 /// ADR #7: Scoped variant of `export_daily_summary`.
 #[tauri::command]
+#[specta::specta]
 pub async fn export_daily_summary_scoped(
     session_token: String,
     state: State<'_, AppState>,
@@ -80,6 +83,7 @@ pub async fn export_daily_summary_scoped(
 ///
 /// ADR #7: Scoped variant of `export_sales_by_hour`.
 #[tauri::command]
+#[specta::specta]
 pub async fn export_sales_by_hour_scoped(
     session_token: String,
     state: State<'_, AppState>,
@@ -95,6 +99,7 @@ pub async fn export_sales_by_hour_scoped(
 /// ADR #7: Scoped variant of `export_eod_report`. Opens the store-scoped
 /// database and builds the report from that store's data only.
 #[tauri::command]
+#[specta::specta]
 pub async fn export_eod_report_scoped(
     session_token: String,
     state: State<'_, AppState>,
@@ -107,6 +112,7 @@ pub async fn export_eod_report_scoped(
 
 /// Stamp a DJP-approved NSFP onto a completed sale.
 #[tauri::command]
+#[specta::specta]
 pub async fn stamp_faktur_pajak_scoped(
     session_token: String,
     args: StampFakturPajakArgs,
@@ -120,6 +126,7 @@ pub async fn stamp_faktur_pajak_scoped(
 
 /// Create a Faktur Pengganti for an existing e-Faktur on a completed sale.
 #[tauri::command]
+#[specta::specta]
 pub async fn create_faktur_pengganti_scoped(
     session_token: String,
     sale_id: String,

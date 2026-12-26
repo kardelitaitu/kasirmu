@@ -53,14 +53,19 @@ export function setupDocsFeatures(strings: DocsFeatureStrings): void {
   );
   const tocLinks = Array.from(document.querySelectorAll('[data-toc-link]'));
   if (headings.length && tocLinks.length) {
-    const onScroll = () => {
+    // rAF-throttled: a raw scroll listener reading offsetTop per event
+    // forces layout on every trackpad tick (Safari fires scroll at display
+    // rate during momentum), which reads as scroll jank on docs pages.
+    // Heading positions are cached and refreshed on resize instead.
+    let tops = headings.map((h) => h.offsetTop);
+    let ticking = false;
+    const update = () => {
+      ticking = false;
       const scrollPos = window.scrollY + 120;
       let currentId = '';
-      for (const h of headings) {
-        if (h.offsetTop <= scrollPos) {
-          currentId = h.id;
-        }
-      }
+      headings.forEach((h, i) => {
+        if (tops[i] <= scrollPos) currentId = h.id;
+      });
       tocLinks.forEach((link) => {
         const isActive = link.getAttribute('href') === `#${currentId}`;
         link.classList.toggle('text-link', isActive);
@@ -68,8 +73,18 @@ export function setupDocsFeatures(strings: DocsFeatureStrings): void {
         link.classList.toggle('text-muted', !isActive);
       });
     };
+    const onScroll = () => {
+      if (!ticking) {
+        ticking = true;
+        requestAnimationFrame(update);
+      }
+    };
     window.addEventListener('scroll', onScroll, { passive: true });
-    onScroll();
+    window.addEventListener('resize', () => {
+      tops = headings.map((h) => h.offsetTop);
+      onScroll();
+    }, { passive: true });
+    update();
   }
 
   // 3. Feedback buttons

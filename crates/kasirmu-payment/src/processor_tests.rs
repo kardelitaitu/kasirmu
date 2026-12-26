@@ -161,3 +161,27 @@ async fn default_sale_without_a_transaction_id_is_not_a_completed_sale() {
         "got {err:?}"
     );
 }
+
+#[test]
+fn env_key_must_be_present_and_nonblank() {
+    // A blank-but-set key used to construct a live driver that sent
+    // `Bearer ` / `Basic Og==` and failed at the gateway as an auth error
+    // far from the misconfiguration. Refuse at construction instead.
+    assert!(matches!(
+        super::require_env_key("STRIPE_SECRET_KEY", None),
+        Err(PaymentError::Network(_))
+    ));
+    for blank in ["", "   ", "\t\n"] {
+        assert!(
+            matches!(
+                super::require_env_key("STRIPE_SECRET_KEY", Some(blank.to_string())),
+                Err(PaymentError::Network(_))
+            ),
+            "blank key {blank:?} must refuse"
+        );
+    }
+    assert_eq!(
+        super::require_env_key("STRIPE_SECRET_KEY", Some("sk_live_x".to_string())).unwrap(),
+        "sk_live_x"
+    );
+}

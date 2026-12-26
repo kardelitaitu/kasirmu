@@ -76,3 +76,5 @@ The two numbers shops most often guess are revenue and COGS. In kasir.mu, every 
 Operating expenses are the honest boundary: rent, wages, and utility bills live outside the register, so keep them in a simple list or spreadsheet and bring the total to the statement. A P&L assembled from exact sales data plus a complete expense list is trustworthy; one missing either half is decoration.
 
 Close the statement on the same day each month, count stock before you write COGS, and keep every month's page. Twelve pages a year is the difference between running a shop and guessing at one. See [pricing](/en/pricing/) for plans, or start with the daily habit in the [daily profit guide](/en/guides/calculate-daily-business-profit/).
+
+Clean tax configuration keeps the tax line honest — see our [tax rates setup guide](/en/guides/tax-rates-pos-setup/).

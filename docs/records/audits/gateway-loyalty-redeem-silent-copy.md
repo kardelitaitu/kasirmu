@@ -83,4 +83,9 @@ Four rounds, four features, one shape: **a mute handler sitting next to a handle
 reports.** Three of the four were found by reading the two side by side rather than by a
 behaviour report, which is the argument for the class-based sweep.
 
-> last audited 11-10-26 by docs-auditor
+
+## Re-audit 2026-12-26
+
+Both copies report (PaymentModal.tsx:1282,:2012); UI call renamed redeemLoyalty; tests 88. Dated body/pins above stay as written.
+
+> last audited 26-12-26 by docs-auditor

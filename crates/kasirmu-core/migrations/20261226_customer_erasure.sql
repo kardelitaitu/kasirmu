@@ -1,0 +1,28 @@
+-- 20261226_customer_erasure.sql
+--
+-- Customer erasure tombstone (Wave 3): the stamp that marks a customer
+-- row whose personal data has been scrubbed in place.
+--
+-- WHY THE ROW STAYS. `sales.customer_id`, `loyalty_accounts.customer_id`
+-- and `receivables.customer_id` reference `customers(id)` with no
+-- cascade, so a transacted customer cannot be hard-deleted without
+-- orphaning (or deleting) the ledger rows that reference it — the books
+-- must keep resolving to a row. Erasure therefore anonymises the row
+-- in place (`Store::erase_customer`, the staff-trash purge shape from
+-- 20261009_staff_trash.sql) and stamps `erased_at`: name replaced,
+-- email/phone/notes/credit limit cleared, id and money columns
+-- (loyalty_points, total_spent_minor, currency) preserved.
+--
+-- erased_at — when the personal data was erased. Written once and
+--             never cleared: an erased row is a tombstone, excluded
+--             from customer lists/search, and must not be editable
+--             back into a person. NULL means a live customer.
+--
+-- One nullable column, no index: the list/search exclusion is a
+-- predicate on rows already being scanned by name, and erased rows are
+-- expected to stay rare. ADD COLUMN has no IF NOT EXISTS in SQLite, so
+-- the column stands on the drift path's pragma_table_info fallback
+-- (20261009 precedent). Appended at the registry tail so no earlier
+-- migration reorders.
+
+ALTER TABLE customers ADD COLUMN erased_at TEXT;

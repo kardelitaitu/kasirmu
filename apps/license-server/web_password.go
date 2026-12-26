@@ -424,6 +424,19 @@ func handleLoginPassword(app core.App) func(e *core.RequestEvent) error {
 			})
 		}
 
+		// Pre-hijack gate: a password set before inbox proof (register-first
+		// signup) may belong to whoever registered the address, not its
+		// owner. Refuse password login while email_verified=false with the
+		// same generic 401, after the bcrypt compare so timing does not
+		// reveal the account state. First inbox proof clears the hash (see
+		// markEmailVerified), so this state cannot persist past verification.
+		if !tenant.GetBool("email_verified") {
+			recordLoginFailure(email)
+			return e.JSON(http.StatusUnauthorized, map[string]any{
+				"error": "invalid email or password",
+			})
+		}
+
 		// Successful login clears the escalating lockout.
 		clearLoginLockout(email)
 
@@ -547,6 +560,10 @@ func handleSetPassword(app core.App) func(e *core.RequestEvent) error {
 				"error": "could not save the password, please try again",
 			})
 		}
+
+		// Credential rotation revokes every other session for the tenant;
+		// only the session that proved itself here survives.
+		webOtpStore.deleteSessionsForTenantExcept(tenant.Id, hashWebToken(token))
 
 		log.Printf("/web/set-password: password set for tenant %q", tenant.Id)
 		return e.JSON(http.StatusOK, map[string]any{"status": "ok"})
@@ -777,6 +794,10 @@ func handleResetPassword(app core.App) func(e *core.RequestEvent) error {
 				"error": "could not reset the password, please try again",
 			})
 		}
+
+		// Reset proves inbox ownership, not any existing session: every
+		// prior session dies before the fresh one below is issued.
+		webOtpStore.deleteSessionsForTenant(tenant.Id)
 
 		// ── Issue a session so the user lands signed in ──────────
 		token, expiresAt, err := issueWebSession(tenant.Id)

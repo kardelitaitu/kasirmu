@@ -62,4 +62,6 @@ structural redundancy that the filter already covers.
 | `tsc` / `eslint` | 0 / 0 |
 | `PaymentModal.tsx` | restored; `scratch-kill.py` deleted; tree clean but for another lane |
 
-> last audited 14-10-26 by docs-auditor
+> last audited 25-12-26 by docs-auditor
+
+> **Re-audit 2026-12-25:** Conclusion holds; guard now at PaymentModal.tsx:1500 (doc cited :1160). Dated body and pins left as written.

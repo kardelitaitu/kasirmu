@@ -40,14 +40,14 @@ pub const DEFAULT_TERMINAL_ID: &str = "default";
 /// `TerminalStatus` is `#[serde(rename_all = "camelCase")]`, so this emits
 /// the same `"ready" | "busy" | "offline" | "paperError" | "error"` strings
 /// the previous hand-written match produced and `ui/src/api/edc.ts` expects.
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize, specta::Type)]
 pub struct EdcStatusDto {
     /// Current status as the terminal reported it.
     pub status: TerminalStatus,
 }
 
 /// Result of a card-present sale/refund/void/inquiry.
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct EdcResultDto {
     /// Whether the transaction was approved.
@@ -78,7 +78,7 @@ impl From<EdcPaymentResult> for EdcResultDto {
 }
 
 /// Result of an EDC batch settlement operation.
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct EdcSettlementDto {
     /// Whether the batch was successfully closed.
@@ -109,7 +109,7 @@ impl From<EdcSettlementResult> for EdcSettlementDto {
 }
 
 /// DTO for a configured EDC card-payment terminal.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct EdcTerminalDto {
     /// Database UUID v7 identifier.
@@ -152,7 +152,7 @@ impl From<EdcTerminalConfig> for EdcTerminalDto {
 }
 
 /// Arguments to create a new EDC card-payment terminal.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct CreateEdcTerminalArgs {
     /// Human-readable label.
@@ -172,7 +172,7 @@ pub struct CreateEdcTerminalArgs {
 }
 
 /// Arguments to update an existing EDC card-payment terminal.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdateEdcTerminalArgs {
     /// ID of the terminal to update.
@@ -193,6 +193,20 @@ pub struct UpdateEdcTerminalArgs {
     pub is_active: bool,
 }
 
+/// Whether a stored row names the loopback simulator rather than hardware.
+fn is_simulator_terminal(row: &EdcTerminalConfig) -> bool {
+    row.address.trim().starts_with("loopback")
+        || row.transport == "loopback"
+        || row.connection_type == "loopback"
+        || row.vendor.as_deref() == Some("loopback")
+        || row.vendor.as_deref() == Some("simulator")
+}
+
+/// Simulator rows register only where simulation is allowed (debug builds).
+fn simulator_registration_allowed(row: &EdcTerminalConfig, allow_simulator: bool) -> bool {
+    !is_simulator_terminal(row) || allow_simulator
+}
+
 /// Synchronize a terminal row into the runtime HAL driver registry.
 async fn sync_terminal_driver(ctx: &BridgeCtx<'_>, row: &EdcTerminalConfig) {
     if !row.is_active {
@@ -206,12 +220,19 @@ async fn sync_terminal_driver(ctx: &BridgeCtx<'_>, row: &EdcTerminalConfig) {
         return;
     }
 
-    if address.starts_with("loopback")
-        || row.transport == "loopback"
-        || row.connection_type == "loopback"
-        || row.vendor.as_deref() == Some("loopback")
-        || row.vendor.as_deref() == Some("simulator")
-    {
+    if is_simulator_terminal(row) {
+        // Development simulator only: it approves card sales with no
+        // acquirer behind it, so a release build must never register it
+        // from an operator-configured row (fail closed, like an
+        // unconfigured terminal).
+        if !simulator_registration_allowed(row, cfg!(debug_assertions)) {
+            tracing::warn!(
+                terminal_id = %row.id,
+                "ignoring loopback/simulator EDC terminal row in release build"
+            );
+            ctx.registry.unregister_terminal(&row.id).await;
+            return;
+        }
         let sim = Arc::new(kasirmu_hal::drivers::edc::LoopbackEdcTerminal::from_address(address));
         ctx.registry.register_resilient_terminal(&row.id, sim).await;
         return;

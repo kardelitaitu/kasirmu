@@ -545,7 +545,7 @@ async fn http_harness_tick_pushes_then_pulls_and_advances_anchor() {
     assert_eq!(s.pending_count, 0);
     assert_eq!(s.idle_reason, None, "a drained clean cycle is not idle");
     assert!(s.last_error.is_none(), "clean cycle: {:?}", s.last_error);
-    drop(s);
+    drop(s); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     let conn = db.lock().await;
     let store = Store::new(&conn);
     assert_eq!(store.get_stock("prod-coffee").unwrap(), 60);
@@ -622,7 +622,7 @@ async fn http_harness_disabled_sync_idles_without_touching_transport() {
         s.pending_count, 1,
         "the backlog is still there, not drained"
     );
-    drop(s);
+    drop(s); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     let conn = db.lock().await;
     let store = Store::new(&conn);
     assert_eq!(
@@ -775,7 +775,7 @@ async fn http_harness_pull_transport_error_retains_anchor_then_recovers() {
         "recovery clears the error: {:?}",
         s.last_error
     );
-    drop(s);
+    drop(s); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     let conn = db.lock().await;
     let store = Store::new(&conn);
     assert_eq!(store.get_stock("prod-coffee").unwrap(), 60);
@@ -815,7 +815,7 @@ async fn http_harness_short_push_results_leave_trailing_item_pending_and_surface
         "short results surface in daemon status: {:?}",
         s.last_error
     );
-    drop(s);
+    drop(s); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     let conn = db.lock().await;
     let statuses: Vec<(String, String)> = {
         let mut stmt = conn
@@ -1096,7 +1096,7 @@ fn crl_changed_db() -> DbConnection {
         [],
     )
     .unwrap();
-    drop(conn);
+    drop(conn); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     db
 }
 
@@ -1299,7 +1299,7 @@ async fn spawn_auth_mock_server() -> (String, Arc<AuthMockState>) {
                 StatusCode::MISDIRECTED_REQUEST,
                 Json(serde_json::json!({
                     "error": "server_migrated",
-                    "new_url": "https://migrated.example.test",
+                    "new_url": "https://localhost:8443",
                 })),
             )
                 .into_response()
@@ -1363,7 +1363,7 @@ async fn http_harness_push_auth_expired_refreshes_key_and_retries_once() {
         "refresh+retry is a clean cycle: {:?}",
         s.last_error
     );
-    drop(s);
+    drop(s); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     let conn = db.lock().await;
     assert_eq!(
         Settings::get_sync_api_key(&conn).unwrap().as_deref(),
@@ -1420,7 +1420,7 @@ async fn http_harness_push_auth_invalid_never_refreshes() {
         "the config problem surfaces: {:?}",
         s.last_error
     );
-    drop(s);
+    drop(s); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     let conn = db.lock().await;
     assert_eq!(
         Settings::get_sync_api_key(&conn).unwrap().as_deref(),
@@ -1502,7 +1502,7 @@ async fn http_harness_pull_auth_expired_refreshes_key_for_next_cycle() {
         "recovery clears the error: {:?}",
         s.last_error
     );
-    drop(s);
+    drop(s); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     let conn = db.lock().await;
     assert_eq!(Store::new(&conn).get_stock("prod-coffee").unwrap(), 60);
 }
@@ -1524,7 +1524,7 @@ fn terminal_auth_harness_db(server_url: &str) -> DbConnection {
     let conn = db.try_lock().expect("seed lock");
     Settings::set_sync_terminal_id(&conn, "terminal-test-1").unwrap();
     Settings::set_sync_terminal_secret(&conn, "terminal-test-secret").unwrap();
-    drop(conn);
+    drop(conn); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     db
 }
 
@@ -1583,7 +1583,7 @@ async fn http_harness_push_auth_expired_refreshes_with_terminal_credentials() {
         "refresh+retry is a clean cycle: {:?}",
         s.last_error
     );
-    drop(s);
+    drop(s); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     let conn = db.lock().await;
     assert_eq!(
         Settings::get_sync_api_key(&conn).unwrap().as_deref(),
@@ -1661,7 +1661,7 @@ async fn http_harness_terminal_credential_refresh_failure_keeps_item_queued() {
         "the refresh failure surfaces in daemon status: {:?}",
         s.last_error
     );
-    drop(s);
+    drop(s); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     let conn = db.lock().await;
     assert_eq!(
         Settings::get_sync_api_key(&conn).unwrap().as_deref(),
@@ -1745,7 +1745,7 @@ async fn http_harness_undecryptable_terminal_secret_demotes_to_fallback_grant() 
         "demotion + refresh is a clean cycle: {:?}",
         s.last_error
     );
-    drop(s);
+    drop(s); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     let conn = db.lock().await;
     assert_eq!(
         Settings::get_sync_api_key(&conn).unwrap().as_deref(),
@@ -1820,7 +1820,7 @@ async fn http_harness_tick_recovers_from_anchor_expiry_via_snapshot() {
         "snapshot recovery is a clean cycle, got {:?}",
         s.last_error
     );
-    drop(s);
+    drop(s); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     let conn = db.lock().await;
     let name: Option<String> = conn
         .query_row(
@@ -1892,7 +1892,7 @@ async fn http_harness_snapshot_auth_expired_refreshes_key_and_retries_once() {
         "refresh+retry recovery is a clean cycle: {:?}",
         s.last_error
     );
-    drop(s);
+    drop(s); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     let conn = db.lock().await;
     let name: Option<String> = conn
         .query_row(
@@ -1978,11 +1978,11 @@ async fn http_harness_snapshot_retry_server_migrated_persists_url_and_retains_an
         "migration on the retry surfaces as a failed recovery: {:?}",
         s.last_error
     );
-    drop(s);
+    drop(s); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     let conn = db.lock().await;
     assert_eq!(
         Settings::get_sync_server_url(&conn).unwrap().as_deref(),
-        Some("https://migrated.example.test"),
+        Some("https://localhost:8443"),
         "the redirect from the post-401 retry is persisted"
     );
     assert_eq!(
@@ -2049,7 +2049,7 @@ async fn http_harness_snapshot_import_failure_retains_stale_anchor() {
         "the cycle error must report the failed recovery, got {:?}",
         s.last_error
     );
-    drop(s);
+    drop(s); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     let conn = db.lock().await;
     let count: i64 = conn
         .query_row(
@@ -2094,7 +2094,7 @@ async fn http_harness_snapshot_server_migrated_persists_url_and_retains_anchor()
         ],
     );
     script.set_snapshot(Err(crate::SyncError::ServerMigrated {
-        new_url: "https://migrated.example.test".into(),
+        new_url: "https://migrated.scripted.invalid".into(),
     }));
     let status = harness_status().await;
 
@@ -2117,7 +2117,7 @@ async fn http_harness_snapshot_server_migrated_persists_url_and_retains_anchor()
         let conn = db.lock().await;
         assert_eq!(
             Settings::get_sync_server_url(&conn).unwrap().as_deref(),
-            Some("https://migrated.example.test"),
+            Some("https://migrated.scripted.invalid"),
             "the migration redirect from the snapshot fetch is persisted"
         );
         let anchor = Store::new(&conn).get_sync_pull_state().unwrap();
@@ -2164,11 +2164,11 @@ async fn http_harness_snapshot_server_migrated_persists_url_and_retains_anchor()
         "completed recovery is a clean cycle: {:?}",
         s.last_error
     );
-    drop(s);
+    drop(s); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     let conn = db.lock().await;
     assert_eq!(
         Settings::get_sync_server_url(&conn).unwrap().as_deref(),
-        Some("https://migrated.example.test"),
+        Some("https://migrated.scripted.invalid"),
         "the migrated URL survives the completing tick"
     );
     assert_eq!(
@@ -2236,7 +2236,7 @@ async fn http_harness_read_phase_failure_surfaces_and_attempts_nothing() {
         s.last_error
     );
     assert!(s.last_sync_at.is_some(), "the failed cycle still stamps");
-    drop(s);
+    drop(s); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     let conn = db.lock().await;
     assert_eq!(
         Settings::get_sync_server_url(&conn).unwrap().as_deref(),
@@ -2397,7 +2397,7 @@ async fn http_harness_empty_pull_page_with_cursor_surfaces_stall() {
         err.contains("empty pull page"),
         "error names the stall: {err}"
     );
-    drop(s);
+    drop(s); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     let conn = db.lock().await;
     assert_eq!(
         Store::new(&conn)
@@ -2455,7 +2455,7 @@ async fn http_tick_with_unusable_api_key_fails_closed_in_both_phases() {
             i64::from(with_pending),
             "backlog untouched (pending={with_pending})"
         );
-        drop(s);
+        drop(s); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
         let conn = db.lock().await;
         assert_eq!(
             Store::new(&conn)
@@ -2530,7 +2530,7 @@ async fn http_harness_push_outcomes_duplicate_replay_syncs_genuine_rejection_fai
         "rejections are outcomes, not a cycle error: {:?}",
         s.last_error
     );
-    drop(s);
+    drop(s); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     let conn = db.lock().await;
     for (id, expected) in [
         ("local-a-accepted", "synced"),

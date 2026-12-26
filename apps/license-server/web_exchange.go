@@ -59,8 +59,10 @@ var exchangeConsumeLimiter = &windowLimiter{
 
 // exchangeEntry is a minted one-time code bound to a tenant.
 type exchangeEntry struct {
-	tenantID  string
-	expiresAt time.Time
+	tenantID          string
+	expiresAt         time.Time
+	createdAt         time.Time // originating session's creation (absolute-cap inheritance)
+	absoluteExpiresAt time.Time
 }
 
 // exchangeStore holds pending one-time exchange codes (in-memory, like the
@@ -75,7 +77,7 @@ var webExchangeStore = &exchangeStore{
 }
 
 // mint creates a one-time code for the tenant and returns it.
-func (s *exchangeStore) mint(tenantID string) (string, error) {
+func (s *exchangeStore) mint(tenantID string, createdAt, absoluteExpiresAt time.Time) (string, error) {
 	b := make([]byte, 24)
 	if _, err := rand.Read(b); err != nil {
 		return "", err
@@ -83,22 +85,22 @@ func (s *exchangeStore) mint(tenantID string) (string, error) {
 	code := hex.EncodeToString(b)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.entries[code] = &exchangeEntry{tenantID: tenantID, expiresAt: time.Now().Add(exchangeTTL)}
+	s.entries[code] = &exchangeEntry{tenantID: tenantID, expiresAt: time.Now().Add(exchangeTTL), createdAt: createdAt, absoluteExpiresAt: absoluteExpiresAt}
 	return code, nil
 }
 
-// consume atomically reads and deletes the code. Returns the tenant id,
-// or "" when the code is unknown/expired (both treated identically).
-func (s *exchangeStore) consume(code string) string {
+// consume atomically reads and deletes the code. Returns the entry, or
+// nil when the code is unknown/expired (both treated identically).
+func (s *exchangeStore) consume(code string) *exchangeEntry {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	entry, ok := s.entries[code]
 	if !ok || time.Now().After(entry.expiresAt) {
 		delete(s.entries, code)
-		return ""
+		return nil
 	}
 	delete(s.entries, code)
-	return entry.tenantID
+	return entry
 }
 
 // sweep removes expired codes.
@@ -136,15 +138,15 @@ func handleExchangeIssue(app core.App) func(e *core.RequestEvent) error {
 			e.Response.Header().Set("WWW-Authenticate", `Bearer realm="web"`)
 			return e.JSON(http.StatusUnauthorized, map[string]any{"error": "missing or invalid session token"})
 		}
-		tenantID := webOtpStore.getSession(hashWebToken(token))
-		if tenantID == "" {
+		tenantID, createdAt, absoluteExpiresAt, ok := webOtpStore.sessionLifetime(hashWebToken(token))
+		if !ok {
 			e.Response.Header().Set("WWW-Authenticate", `Bearer realm="web"`)
 			return e.JSON(http.StatusUnauthorized, map[string]any{"error": "invalid or expired session"})
 		}
 		// Active-use refresh, consistent with /me.
 		webOtpStore.touchSession(hashWebToken(token))
 
-		code, err := webExchangeStore.mint(tenantID)
+		code, err := webExchangeStore.mint(tenantID, createdAt, absoluteExpiresAt)
 		if err != nil {
 			log.Printf("/web/exchange-issue: code mint failed: %v", err)
 			return e.JSON(http.StatusInternalServerError, map[string]any{"error": "could not mint exchange code"})
@@ -191,15 +193,17 @@ func handleExchangeConsume(app core.App) func(e *core.RequestEvent) error {
 		if code == "" || len(code) < 32 {
 			return e.JSON(http.StatusBadRequest, map[string]any{"error": "code is required"})
 		}
-		tenantID := webExchangeStore.consume(code)
-		if tenantID == "" {
+		entry := webExchangeStore.consume(code)
+		if entry == nil {
 			return e.JSON(http.StatusUnauthorized, map[string]any{"error": "invalid or expired code"})
 		}
-		tenant, err := app.FindRecordById("tenants", tenantID)
+		tenant, err := app.FindRecordById("tenants", entry.tenantID)
 		if err != nil {
 			return e.JSON(http.StatusUnauthorized, map[string]any{"error": "invalid or expired code"})
 		}
-		token, expiresAt, err := issueWebSession(tenant.Id)
+		// The successor token inherits the original login's absolute
+		// deadline — exchange must not launder a fresh 30 days.
+		token, expiresAt, err := issueWebSessionContinuing(tenant.Id, entry.createdAt, entry.absoluteExpiresAt)
 		if err != nil {
 			log.Printf("/web/exchange-consume: session issuance failed for tenant %q: %v", tenant.Id, err)
 			return e.JSON(http.StatusInternalServerError, map[string]any{"error": "could not start a session"})

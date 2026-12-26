@@ -16,10 +16,12 @@
 // DIFFERENT causes, and that distinction is the finding:
 //
 //   · soundVolume / darkMode / scaleAutoZero — the DTO carries them and the bridge
-//     persists them (dto.rs:252-254), but the TABLET command hand-builds its profile
+//     persists them (dto.rs:252-254). The TABLET write USED to hand-build its profile
 //     from five fields plus `..Default::default()`
-//     (apps/mobile-tauri/src/commands/settings.rs:685-692), so the operator's values
-//     are replaced by the struct defaults — volume 80, dark off, auto-zero on.
+//     (apps/mobile-tauri/src/commands/settings.rs:685-692), replacing the operator's
+//     values with the struct defaults — volume 80, dark off, auto-zero on. FIXED
+//     2026-12-26 by a040c7939 (settings bridge shims): the write is the bridge body,
+//     TerminalProfile::from(args), pinned inverted below.
 //   · defaultEdcTerminalId — absent from every layer (F28).
 //
 // The tablet's READ is worse: `get_hardware_settings_scoped` (:649-655) returns five
@@ -36,9 +38,10 @@
 // applied until the next load. That is the F18 shape — a control that reports success
 // while the runtime discards the value.
 //
-// PINNED, NOT FIXED: repairing it changes what the tablet persists, which needs an owner
-// call on whether register-local prefs belong in the terminal profile at all.
-// INVERT each case when that is settled.
+// PARTLY FIXED. The WRITE was repaired on 2026-12-26 (a040c7939 adopted the bridge
+// body), so its case is inverted and now pins the carried values. The READ still never
+// consults the profile it wrote — that case stays a pin, because a correctly stored
+// profile still would not come back.
 
 import { describe, expect, it } from 'vitest';
 import fs from 'node:fs';
@@ -89,15 +92,21 @@ describe('tablet hardware settings carry the local prefs (F29)', () => {
     expect(from).toContain('scale_auto_zero: dto.scale_auto_zero');
   });
 
-  it('the tablet WRITE discards them via ..Default::default()', () => {
+  it('the tablet WRITE carries them through TerminalProfile::from(args)', () => {
     const body = fnBody(read(TABLET), 'set_hardware_settings_scoped');
     expect(body, 'the tablet write function was not found — extraction has drifted')
       .not.toBe('');
-    expect(body).toContain('..platform_core::terminal_profile::TerminalProfile::default()');
+    // INVERTED 2026-12-26 (a040c7939 adopted the bridge body): the write no longer
+    // hand-builds a five-field profile, so it no longer resets stored prefs.
+    expect(
+      body,
+      'the tablet write stopped converting the DTO into a full profile - the reset is back',
+    ).toContain('TerminalProfile::from(args)');
+    expect(body).not.toContain('TerminalProfile::default()');
     for (const f of ['sound_volume', 'dark_mode', 'scale_auto_zero']) {
       expect(
         body,
-        `the tablet write now sets ${f} — the shell disagreement is fixed; invert this pin`,
+        `the tablet write hand-sets ${f} again instead of trusting the full DTO`,
       ).not.toContain(f + ':');
     }
   });

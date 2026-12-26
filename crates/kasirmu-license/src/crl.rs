@@ -187,6 +187,27 @@ pub fn verify_license_signature(payload: &str, signature_base64: &str) -> Result
         return Ok(());
     }
 
+    verify_license_signature_with_pem(payload, signature_base64, LICENSE_PUBLIC_KEY_PEM)
+}
+
+/// Verify an RSA-2048 PKCS1v15 SHA-256 signature over a payload with an
+/// EXPLICIT public key PEM (ADR-81).
+///
+/// The embedded-key [`verify_license_signature`] is the production trust
+/// anchor; this variant exists for the same reason
+/// [`verify_crl_signature_with_pem`] does. A caller that holds its own public
+/// key can verify without the repo key, which is what lets a test sign a
+/// throwaway payload and then exercise the real verification path end to end.
+/// Passing [`LICENSE_PUBLIC_KEY_PEM`] selects the cached embedded key, so this
+/// is also the cheap path.
+///
+/// The signature covers `payload` EXACTLY as passed — no canonicalisation and
+/// no re-serialisation before verification (ADR-81 §2).
+pub fn verify_license_signature_with_pem(
+    payload: &str,
+    signature_base64: &str,
+    public_key_pem: &str,
+) -> Result<(), LicenseError> {
     let sig_bytes = base64::engine::general_purpose::STANDARD
         .decode(signature_base64)
         .map_err(|e| {
@@ -199,9 +220,25 @@ pub fn verify_license_signature(payload: &str, signature_base64: &str) -> Result
         LicenseError::InvalidSubscriptionSignature(format!("invalid RSA signature format: {e}"))
     })?;
 
-    // Use cached VerifyingKey which handles SHA-256 hashing internally (matching SigningKey, O-M09).
-    let verifying_key = get_embedded_verifying_key()?;
-    verifying_key
+    if public_key_pem == LICENSE_PUBLIC_KEY_PEM {
+        // Use cached VerifyingKey which handles SHA-256 hashing internally
+        // (matching SigningKey, O-M09).
+        get_embedded_verifying_key()?
+            .verify(payload.as_bytes(), &signature)
+            .map_err(|e| {
+                LicenseError::InvalidSubscriptionSignature(format!(
+                    "RSA signature verification failed: {e}"
+                ))
+            })?;
+        return Ok(());
+    }
+
+    use rsa::pkcs8::DecodePublicKey;
+
+    let public_key = PublicKey::from_public_key_pem(public_key_pem).map_err(|e| {
+        LicenseError::InvalidSubscriptionSignature(format!("failed to load public key: {e}"))
+    })?;
+    VerifyingKey::<Sha256>::new(public_key)
         .verify(payload.as_bytes(), &signature)
         .map_err(|e| {
             LicenseError::InvalidSubscriptionSignature(format!(
@@ -367,3 +404,7 @@ pub fn parsed_crl_cache_for(json: &str) -> Option<Arc<ParsedCrlSets>> {
         _ => None,
     }
 }
+
+#[cfg(test)]
+#[path = "crl_tests.rs"]
+mod tests;

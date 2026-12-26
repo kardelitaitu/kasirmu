@@ -373,7 +373,6 @@ def _shell_ladder_body() -> int:
     """
     import contextlib
     import io
-    import tempfile
 
     FIXTURE = (chr(10).join([
         "fn marked() {",

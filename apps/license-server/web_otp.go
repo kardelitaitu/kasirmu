@@ -45,6 +45,10 @@ const (
 	// overrides it. 24h keeps the account dashboard usable across a work
 	// day; tokens are still revocable via /logout and on server restart.
 	defaultWebSessionTTL = 24 * time.Hour
+	// webSessionAbsoluteLifetime caps a session's total age no matter how
+	// often sliding refresh extends it: a token used daily still dies
+	// 30 days after issuance and the holder must re-authenticate.
+	webSessionAbsoluteLifetime = 30 * 24 * time.Hour
 	// webMaxBodyBytes caps request bodies (same rationale as contact.go).
 	webMaxBodyBytes = 16 * 1024
 	// webOtpWindow / webOtpRequestMax / webOtpVerifyMax / webIPMax implement
@@ -85,8 +89,10 @@ type otpCode struct {
 
 // webSession is an issued session token bound to a tenant.
 type webSession struct {
-	tenantID  string
-	expiresAt time.Time
+	tenantID          string
+	createdAt         time.Time
+	expiresAt         time.Time // sliding expiry, never past absoluteExpiresAt
+	absoluteExpiresAt time.Time
 }
 
 // otpStore holds pending codes and issued sessions. Both maps are
@@ -150,11 +156,41 @@ func (s *otpStore) deleteCode(email string) {
 
 // createSession stores a new session and returns its expiry.
 func (s *otpStore) createSession(tokenHash, tenantID string) time.Time {
+	now := time.Now()
+	return s.createSessionContinuing(tokenHash, tenantID, now, now.Add(webSessionAbsoluteLifetime))
+}
+
+// createSessionContinuing stores a session that inherits an existing
+// session's creation time and absolute deadline (one-time exchange), so
+// exchanging tokens cannot launder a fresh 30-day lifetime.
+func (s *otpStore) createSessionContinuing(tokenHash, tenantID string, createdAt, absoluteExpiresAt time.Time) time.Time {
 	expires := time.Now().Add(webSessionTTL())
+	if expires.After(absoluteExpiresAt) {
+		expires = absoluteExpiresAt
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.sessions[tokenHash] = &webSession{tenantID: tenantID, expiresAt: expires}
+	s.sessions[tokenHash] = &webSession{
+		tenantID:          tenantID,
+		createdAt:         createdAt,
+		expiresAt:         expires,
+		absoluteExpiresAt: absoluteExpiresAt,
+	}
 	return expires
+}
+
+// sessionLifetime returns a live session's tenant and absolute deadline,
+// for flows (exchange) that mint a successor token for the same login.
+func (s *otpStore) sessionLifetime(tokenHash string) (tenantID string, createdAt, absoluteExpiresAt time.Time, ok bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	sess, exists := s.sessions[tokenHash]
+	now := time.Now()
+	if !exists || now.After(sess.expiresAt) || now.After(sess.absoluteExpiresAt) {
+		delete(s.sessions, tokenHash)
+		return "", time.Time{}, time.Time{}, false
+	}
+	return sess.tenantID, sess.createdAt, sess.absoluteExpiresAt, true
 }
 
 // touchSession extends the TTL of an existing session (active-use refresh).
@@ -162,8 +198,11 @@ func (s *otpStore) createSession(tokenHash, tenantID string) time.Time {
 func (s *otpStore) touchSession(tokenHash string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if sess, exists := s.sessions[tokenHash]; exists && time.Now().Before(sess.expiresAt) {
+	if sess, exists := s.sessions[tokenHash]; exists && time.Now().Before(sess.expiresAt) && time.Now().Before(sess.absoluteExpiresAt) {
 		sess.expiresAt = time.Now().Add(webSessionTTL())
+		if sess.expiresAt.After(sess.absoluteExpiresAt) {
+			sess.expiresAt = sess.absoluteExpiresAt
+		}
 	}
 }
 
@@ -173,11 +212,27 @@ func (s *otpStore) getSession(tokenHash string) string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	sess, exists := s.sessions[tokenHash]
-	if !exists || time.Now().After(sess.expiresAt) {
+	if !exists || time.Now().After(sess.expiresAt) || time.Now().After(sess.absoluteExpiresAt) {
 		delete(s.sessions, tokenHash)
 		return ""
 	}
 	return sess.tenantID
+}
+
+// sessionInfo resolves a live session WITHOUT extending its sliding
+// expiry, returning tenant and both deadlines. The BFF identity probe
+// (GET /web/session) uses it so page-view probes cannot keep a session
+// alive. Expired/unknown sessions are dropped and report ok=false.
+func (s *otpStore) sessionInfo(tokenHash string) (tenantID string, expiresAt, absoluteExpiresAt time.Time, ok bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	sess, exists := s.sessions[tokenHash]
+	now := time.Now()
+	if !exists || now.After(sess.expiresAt) || now.After(sess.absoluteExpiresAt) {
+		delete(s.sessions, tokenHash)
+		return "", time.Time{}, time.Time{}, false
+	}
+	return sess.tenantID, sess.expiresAt, sess.absoluteExpiresAt, true
 }
 
 // deleteSession removes a session (logout). Idempotent.
@@ -203,6 +258,23 @@ func (s *otpStore) deleteSessionsForTenant(tenantID string) int {
 	return dropped
 }
 
+// deleteSessionsForTenantExcept removes every session bound to a tenant
+// except keepTokenHash, returning how many were dropped. Used on password
+// change: the session performing the rotation survives, every other token
+// (including a stolen one) dies with the old credential.
+func (s *otpStore) deleteSessionsForTenantExcept(tenantID, keepTokenHash string) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	dropped := 0
+	for hash, sess := range s.sessions {
+		if sess.tenantID == tenantID && hash != keepTokenHash {
+			delete(s.sessions, hash)
+			dropped++
+		}
+	}
+	return dropped
+}
+
 // sweep removes expired codes and sessions. Runs on a background
 // goroutine and is exposed for tests.
 func (s *otpStore) sweep() {
@@ -215,7 +287,7 @@ func (s *otpStore) sweep() {
 		}
 	}
 	for hash, sess := range s.sessions {
-		if now.After(sess.expiresAt) {
+		if now.After(sess.expiresAt) || now.After(sess.absoluteExpiresAt) {
 			delete(s.sessions, hash)
 		}
 	}
@@ -267,6 +339,19 @@ func (wl *windowLimiter) allow(key string) bool {
 	return true
 }
 
+// exhausted reports whether the key has spent its window budget, without
+// consuming any. Callers that only count failures (admin auth) peek first
+// so a spent budget refuses before any credential is checked.
+func (wl *windowLimiter) exhausted(key string) bool {
+	wl.mu.Lock()
+	defer wl.mu.Unlock()
+	e, ok := wl.entries[key]
+	if !ok || time.Since(e.start) >= wl.window {
+		return false
+	}
+	return e.count >= wl.limit
+}
+
 // remainingSeconds reports how long until the key's current window closes
 // (0 when there is no active window). Read-only: it does not consume
 // budget. Used by callers that must tell a client how long a cooldown
@@ -316,6 +401,7 @@ func windowSweepLoop() {
 		oauthStartLimiter.sweep()
 		webResumeLimiter.sweep()
 		webPauseLimiter.sweep()
+		adminAuthFailureLimiter.sweep()
 	}
 }
 
@@ -343,15 +429,65 @@ var otpIPLimiter = &windowLimiter{
 
 // ── Session token helpers ────────────────────────────────────────────
 
+// parseWebSessionTTL validates an OZ_WEB_SESSION_TTL value: it must parse
+// as a Go duration, be positive, and not exceed the absolute lifetime. A
+// non-positive value must never be honoured (it would make sessions
+// instantly dead or, in cookie terms, never-expiring), and an over-long
+// one would silently defeat the absolute cap.
+func parseWebSessionTTL(v string) (time.Duration, error) {
+	d, err := time.ParseDuration(v)
+	if err != nil {
+		return 0, err
+	}
+	if d <= 0 {
+		return 0, fmt.Errorf("must be positive, got %v", d)
+	}
+	if d > webSessionAbsoluteLifetime {
+		return 0, fmt.Errorf("must not exceed the %v absolute session lifetime, got %v", webSessionAbsoluteLifetime, d)
+	}
+	return d, nil
+}
+
+// productionMode reports whether OZ_PRODUCTION marks this deployment as
+// production (the same flag the sync service reads in the unified image).
+func productionMode() bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("OZ_PRODUCTION"))) {
+	case "1", "true", "yes":
+		return true
+	}
+	return false
+}
+
+// verifyWebSessionConfig is the boot-time session-config gate: in
+// production a set-but-invalid OZ_WEB_SESSION_TTL fails boot instead of
+// silently falling back, so a typo cannot change session lifetime
+// unnoticed. Outside production the runtime fallback in webSessionTTL
+// keeps local setups forgiving.
+func verifyWebSessionConfig() error {
+	if !productionMode() {
+		return nil
+	}
+	v := strings.TrimSpace(os.Getenv("OZ_WEB_SESSION_TTL"))
+	if v == "" {
+		return nil
+	}
+	if _, err := parseWebSessionTTL(v); err != nil {
+		return fmt.Errorf("invalid OZ_WEB_SESSION_TTL=%q: %w", v, err)
+	}
+	return nil
+}
+
 // webSessionTTL returns the configured session lifetime, defaulting to
 // defaultWebSessionTTL. The OZ_WEB_SESSION_TTL env var (Go duration,
-// e.g. "24h") overrides it for ops tuning.
+// e.g. "24h") overrides it for ops tuning; invalid, non-positive, or
+// over-long values fall back to the default (and fail boot in
+// production — see verifyWebSessionConfig).
 func webSessionTTL() time.Duration {
 	v := strings.TrimSpace(os.Getenv("OZ_WEB_SESSION_TTL"))
 	if v == "" {
 		return defaultWebSessionTTL
 	}
-	d, err := time.ParseDuration(v)
+	d, err := parseWebSessionTTL(v)
 	if err != nil {
 		log.Printf("web OTP: invalid OZ_WEB_SESSION_TTL=%q (using default %v): %v",
 			v, defaultWebSessionTTL, err)
@@ -391,6 +527,17 @@ func issueWebSession(tenantID string) (token string, expiresAt time.Time, err er
 		return "", time.Time{}, fmt.Errorf("crypto/rand.Read failed: %w", err)
 	}
 	expiresAt = webOtpStore.createSession(hashWebToken(token), tenantID)
+	return token, expiresAt, nil
+}
+
+// issueWebSessionContinuing mints a successor token for an existing login
+// (one-time exchange), inheriting its creation time and absolute deadline.
+func issueWebSessionContinuing(tenantID string, createdAt, absoluteExpiresAt time.Time) (token string, expiresAt time.Time, err error) {
+	token, err = generateWebToken()
+	if err != nil {
+		return "", time.Time{}, fmt.Errorf("crypto/rand.Read failed: %w", err)
+	}
+	expiresAt = webOtpStore.createSessionContinuing(hashWebToken(token), tenantID, createdAt, absoluteExpiresAt)
 	return token, expiresAt, nil
 }
 
@@ -859,11 +1006,8 @@ func handleVerifyOTP(app core.App) func(e *core.RequestEvent) error {
 		// Proving inbox ownership completes registration. Best-effort:
 		// a persistence hiccup must not block the session (the flag is
 		// cosmetic until the dashboard — the next verify-otp re-runs it).
-		if !tenant.GetBool("email_verified") {
-			tenant.Set("email_verified", true)
-			if err := app.Save(tenant); err != nil {
-				log.Printf("/web/verify-otp: failed to persist email_verified for tenant %q: %v", tenant.Id, err)
-			}
+		if err := markEmailVerified(app, tenant); err != nil {
+			log.Printf("/web/verify-otp: failed to persist email_verified for tenant %q: %v", tenant.Id, err)
 		}
 
 		// ── Issue session token ──────────────────────────────────
@@ -878,6 +1022,23 @@ func handleVerifyOTP(app core.App) func(e *core.RequestEvent) error {
 		log.Printf("/web/verify-otp: session issued for tenant %q", tenant.Id)
 		return e.JSON(http.StatusOK, webSessionResponse(app, tenant, token, expiresAt))
 	}
+}
+
+// markEmailVerified records first inbox proof on a tenant: flips
+// email_verified and clears any password_hash set before proof. That hash
+// may be an attacker's pre-hijack credential (register-first signup with
+// someone else's address); clearing it means the verified owner sets a
+// fresh password from their session instead of inheriting a stranger's.
+// No-op when already verified, so a password set after verification is
+// never touched. Every inbox-proof path (OTP, provider-verified identity,
+// desktop email link) must go through here.
+func markEmailVerified(app core.App, tenant *core.Record) error {
+	if tenant.GetBool("email_verified") {
+		return nil
+	}
+	tenant.Set("email_verified", true)
+	tenant.Set("password_hash", "")
+	return app.Save(tenant)
 }
 
 // ── /me ──────────────────────────────────────────────────────────────
@@ -903,6 +1064,54 @@ func handleMe(app core.App) func(e *core.RequestEvent) error {
 			"tenant":       tenantSummary(tenant),
 			"license":      licenseSummary(app, tenant.Id),
 			"subscription": subscriptionSummary(app, tenant.Id),
+		})
+	}
+}
+
+// ── session identity probe ─────────────────────────────────────────
+
+// handleWebSession implements GET /api/v1/web/session — the BFF identity
+// readout. Session-authenticated exactly like /me (Bearer token + CORS
+// origin allowlist; a missing Origin is the Worker calling server-side),
+// but it does NOT touch the sliding TTL and returns no token material:
+// {email, tenant_id, tenantId, expires_at, absolute_expires_at}. The
+// Worker holds the token in its httpOnly cookie and asks this endpoint
+// who the cookie belongs to; browsing must not extend the session.
+func handleWebSession(app core.App) func(e *core.RequestEvent) error {
+	return func(e *core.RequestEvent) error {
+		if !webOriginAllowed(e) {
+			return e.JSON(http.StatusForbidden, map[string]any{
+				"error": "origin not allowed",
+			})
+		}
+		token, err := extractBearerToken(e)
+		if err != nil {
+			e.Response.Header().Set("WWW-Authenticate", `Bearer realm="web"`)
+			return e.JSON(http.StatusUnauthorized, map[string]any{
+				"error": "missing or invalid session token",
+			})
+		}
+		tenantID, expiresAt, absoluteExpiresAt, ok := webOtpStore.sessionInfo(hashWebToken(token))
+		if !ok {
+			e.Response.Header().Set("WWW-Authenticate", `Bearer realm="web"`)
+			return e.JSON(http.StatusUnauthorized, map[string]any{
+				"error": "invalid or expired session",
+			})
+		}
+		tenant, err := app.FindRecordById("tenants", tenantID)
+		if err != nil {
+			webOtpStore.deleteSession(hashWebToken(token))
+			e.Response.Header().Set("WWW-Authenticate", `Bearer realm="web"`)
+			return e.JSON(http.StatusUnauthorized, map[string]any{
+				"error": "invalid or expired session",
+			})
+		}
+		return e.JSON(http.StatusOK, map[string]any{
+			"email":               tenant.GetString("email"),
+			"tenant_id":           tenant.Id,
+			"tenantId":            tenant.Id,
+			"expires_at":          expiresAt.UTC().Format(time.RFC3339),
+			"absolute_expires_at": absoluteExpiresAt.UTC().Format(time.RFC3339),
 		})
 	}
 }

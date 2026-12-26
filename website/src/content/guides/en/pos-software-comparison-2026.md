@@ -4,7 +4,7 @@ description: "An honest POS software comparison for 2026. Comparing Moka, Majoo,
 target: "pos software comparison 2026"
 commercialParent: "perbandingan"
 pair: "perbandingan-aplikasi-kasir-2026"
-updated: "2026-12-08"
+updated: "2026-12-26"
 order: 12
 ---
 
@@ -68,7 +68,7 @@ Unlike traditional platforms anchored to centralized remote cloud servers, kasir
 - **Key Strengths:**
   1. **100% Uninterrupted Offline Operations:** Order processing, Bluetooth receipt printing, on-device inventory depletion, and Kitchen Display System (KDS) coordination operate without relying on external internet connectivity. Explore the technical design in our [offline POS app guide](/en/guides/offline-pos-app/).
   2. **Zero-Margin Erosion (Transparent Pricing):** A Free tier with no transaction ceiling and no revenue cut. The Free tier is Rp0 forever, and paid plans start at Rp49,000/month, with zero hidden transaction cuts or revenue percentages.
-  3. **Complete Hardware Freedom:** Runs on the Windows 10/11 PC you already own, with no proprietary hardware lock. The Android tablet build is in progress; the [installation page](/en/docs/installation/) is the current source of truth for supported platforms.
+  3. **Complete Hardware Freedom:** Runs on the Apple Silicon Mac you already own, with no proprietary hardware lock. The Windows and Android tablet builds are in progress; the [installation page](/en/docs/installation/) is the current source of truth for supported platforms.
 - **Drawbacks & Trade-Offs:** Currently does not offer direct third-party e-commerce marketplace inventory sync like Olsera.
 - **Best Suited For:** Independent warungs, neighborhood groceries, quick-serve coffee shops, and small businesses that demand instant checkout speed and zero vulnerability to internet blackouts.
 
@@ -81,7 +81,7 @@ For a comprehensive feature breakdown, consult our full [POS software comparison
 | **Monthly Subscription** | ~Rp249k–Rp299k / outlet | From ~Rp199k / month | From ~Rp199k / month | **Rp0 (Free); paid from Rp49k** |
 | **Free Tier Transaction Limits** | No free tier | No free tier | Limited trial only | **Unlimited lifetime** |
 | **Offline Reliability** | Limited (queueing only) | Limited | Limited | **Full (Local SQLite DB)** |
-| **Hardware Flexibility** | Recommended models | Recommended models | Open | **Open (Windows 10/11 today; Android in progress)** |
+| **Hardware Flexibility** | Recommended models | Recommended models | Open | **Open (macOS Apple Silicon today; Windows/Android in progress)** |
 | **Optimal Business Fit** | Mid-to-High F&B | Multi-Service & Services | Omnichannel Boutiques | **Independent Retail & Cafes** |
 
 ## Summary Verdict: Which POS Fits Your Business?

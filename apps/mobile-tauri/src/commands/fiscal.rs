@@ -25,6 +25,7 @@ pub use kasirmu_bridge::fiscal::UpsertDocumentNumberSequenceArgs;
 ///
 /// ADR #49: the body is the bridge's.
 #[tauri::command]
+#[specta::specta]
 pub async fn get_document_number_sequence_scoped(
     session_token: String,
     legal_entity_id: String,
@@ -56,6 +57,7 @@ pub async fn get_document_number_sequence_scoped(
 /// `chrono::Utc::now()` value with the same `SecondsFormat::Millis` — the bridge
 /// owns the clock, and its module note says so.
 #[tauri::command]
+#[specta::specta]
 pub async fn upsert_document_number_sequence_scoped(
     session_token: String,
     args: UpsertDocumentNumberSequenceArgs,
@@ -77,6 +79,7 @@ pub async fn upsert_document_number_sequence_scoped(
 ///
 /// ADR #49: the body is the bridge's.
 #[tauri::command]
+#[specta::specta]
 pub async fn list_document_number_sequences_scoped(
     session_token: String,
     state: State<'_, AppState>,
@@ -95,6 +98,7 @@ pub async fn list_document_number_sequences_scoped(
 ///
 /// ADR #49: the body is the bridge's.
 #[tauri::command]
+#[specta::specta]
 pub async fn list_document_number_sequences_for_entity_scoped(
     session_token: String,
     legal_entity_id: String,
@@ -121,6 +125,7 @@ pub async fn list_document_number_sequences_for_entity_scoped(
 ///
 /// ADR #49: the body is the bridge's.
 #[tauri::command]
+#[specta::specta]
 pub async fn list_fiscal_schemes_scoped(
     session_token: String,
     state: State<'_, AppState>,
@@ -135,6 +140,7 @@ pub async fn list_fiscal_schemes_scoped(
 ///
 /// Gated by `sales:process`.
 #[tauri::command]
+#[specta::specta]
 pub async fn issue_tax_invoice_scoped(
     session_token: String,
     sale_id: String,
@@ -150,6 +156,7 @@ pub async fn issue_tax_invoice_scoped(
 ///
 /// Gated by `sales:view`.
 #[tauri::command]
+#[specta::specta]
 pub async fn get_sale_statutory_number_scoped(
     session_token: String,
     sale_id: String,

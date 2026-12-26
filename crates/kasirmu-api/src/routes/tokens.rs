@@ -25,6 +25,7 @@ use serde::{Deserialize, Serialize};
 use crate::AppState;
 use crate::auth::ApiTokenClaims;
 use crate::auth::TokenResponse;
+use crate::revocation::{self, RevocationOutcome};
 
 /// A request marker the SINGLE-TENANT embedder inserts so this route knows
 /// which surface it is serving (C39).
@@ -398,6 +399,127 @@ fn warn_terminal_read_tier_escape_once() {
              spec 0047 decision 1."
         );
     });
+}
+
+// ── Revocation (M3) ──────────────────────────────────────────────────
+
+/// Request body for `POST /api/v1/tokens/revoke`.
+///
+/// `jti` is the `token_id` returned when the token was minted (it is also the
+/// JWT's `jti` claim). `exp` is optional and is used ONLY as the pruning
+/// horizon: the server keeps the denial until that instant and then forgets it.
+/// Omitting it keeps the denial for the longest lifetime this server can mint.
+#[derive(Debug, Deserialize)]
+pub struct RevokeTokenRequest {
+    /// The token id to deny (the `token_id` from the mint response).
+    pub jti: String,
+    /// The token's expiry (Unix epoch seconds), when the operator knows it.
+    pub exp: Option<i64>,
+}
+
+/// The JSON body shared by all three revoke endpoints.
+fn revocation_body(outcome: &RevocationOutcome) -> serde_json::Value {
+    serde_json::json!({
+        "revoked": outcome.scope,
+        "cutoff": outcome.cutoff,
+        "terminal_id": outcome.terminal_id,
+        "jti": outcome.jti,
+    })
+}
+
+/// The audit line every revoke emits.
+///
+/// `api_audit::AuditSink` is layered only on PROTECTED routes, and these are
+/// public admin-key-gated routes, so a structured `tracing` event is the audit
+/// channel here: the server installs a stdout subscriber and the container log
+/// captures it. The event name is stable so an operator can alert on it.
+fn audit_revoke(outcome: &RevocationOutcome) {
+    tracing::warn!(
+        audit_event = "auth.token.revoke",
+        scope = outcome.scope,
+        terminal_id = outcome.terminal_id.as_deref().unwrap_or(""),
+        jti = outcome.jti.as_deref().unwrap_or(""),
+        cutoff = outcome.cutoff,
+        "token revocation recorded"
+    );
+}
+
+/// `POST /api/v1/tokens/revoke` — deny exactly one token id (M3).
+///
+/// Takes effect on the token's NEXT authenticated request in every process that
+/// shares the store: the revocation record is read at validation time, not
+/// cached in a token's claims. Idempotent — denying an already-denied id is a
+/// success with the same effect. Admin-key gated like minting.
+pub async fn revoke_token_handler(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<RevokeTokenRequest>,
+) -> impl IntoResponse {
+    if !admin_key_authorised(&headers, state.admin_key.as_deref()) {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({"error": "invalid_admin_key"})),
+        )
+            .into_response();
+    }
+    let jti = body.jti.trim();
+    if jti.is_empty() || jti.len() > 128 {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error": "invalid_jti"})),
+        )
+            .into_response();
+    }
+    let backend = revocation::state_backend(&state);
+    match revocation::revoke_token(&backend, &state.api_secret, jti, body.exp).await {
+        Ok(outcome) => {
+            audit_revoke(&outcome);
+            Json(revocation_body(&outcome)).into_response()
+        }
+        Err(e) => {
+            // A revoke that did not persist is NOT a revoke; report it rather
+            // than answering 200 and leaving a live credential behind.
+            tracing::error!(error = %e, jti, "recording a token revocation failed");
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({"error": "revocation_failed"})),
+            )
+                .into_response()
+        }
+    }
+}
+
+/// `POST /api/v1/tokens/revoke-all` — revoke every token minted up to now (M3).
+///
+/// The signing-secret-compromised path: it stamps a server-wide cutoff, so
+/// every outstanding token (web and terminal alike) is refused from its next
+/// request while tokens minted a second later keep working. Admin-key gated.
+pub async fn revoke_all_tokens_handler(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> impl IntoResponse {
+    if !admin_key_authorised(&headers, state.admin_key.as_deref()) {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({"error": "invalid_admin_key"})),
+        )
+            .into_response();
+    }
+    let backend = revocation::state_backend(&state);
+    match revocation::revoke_all(&backend, &state.api_secret).await {
+        Ok(outcome) => {
+            audit_revoke(&outcome);
+            Json(revocation_body(&outcome)).into_response()
+        }
+        Err(e) => {
+            tracing::error!(error = %e, "recording a global revocation failed");
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({"error": "revocation_failed"})),
+            )
+                .into_response()
+        }
+    }
 }
 
 #[cfg(test)]

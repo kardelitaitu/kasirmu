@@ -194,7 +194,7 @@ describe('ProvisioningFlow (ADR #56 §2.3 / §2.5)', () => {
     });
     // Pending forever by default: a test that cares about a claim sets it.
     vi.mocked(pollDevicePairing).mockReset();
-    vi.mocked(pollDevicePairing).mockResolvedValue({ status: 'pending' });
+    vi.mocked(pollDevicePairing).mockResolvedValue({ status: 'pending', tenant_id: null, email: null, terminal: null });
     vi.mocked(requestDeviceLinkCode).mockReset();
     vi.mocked(consumeDeviceLinkCode).mockReset();
     vi.mocked(linkDeviceGoogle).mockReset();
@@ -330,6 +330,7 @@ describe('ProvisioningFlow (ADR #56 §2.3 / §2.5)', () => {
         tenantId: 'tenant-retry-1',
         provider: 'google',
         email: 'retry@example.com',
+        terminal: null,
       });
 
     render(<ProvisioningFlow onProvisioned={mockOnProvisioned} />);
@@ -422,6 +423,7 @@ describe('ProvisioningFlow (ADR #56 §2.3 / §2.5)', () => {
       tenantId: 'tenant-no-terminal',
       provider: 'google',
       email: 'no-terminal@example.com',
+      terminal: null,
     });
 
     render(<ProvisioningFlow onProvisioned={mockOnProvisioned} />);
@@ -1052,6 +1054,8 @@ describe('ProvisioningFlow (ADR #56 §2.3 / §2.5)', () => {
       terminal: {
         terminalId: 'term-cloud-1',
         issued: true,
+        deviceSecret: null,
+        reason: null,
       },
     });
 
@@ -1093,6 +1097,9 @@ describe('ProvisioningFlow (ADR #56 §2.3 / §2.5)', () => {
     vi.mocked(pollDevicePairing)
       .mockResolvedValueOnce({
         status: 'pending',
+      tenant_id: null,
+      email: null,
+      terminal: null,
       })
       .mockResolvedValueOnce({
         status: 'claimed',
@@ -1101,6 +1108,8 @@ describe('ProvisioningFlow (ADR #56 §2.3 / §2.5)', () => {
         terminal: {
           terminalId: 'term-tab-1',
           issued: true,
+          deviceSecret: null,
+          reason: null,
         },
       });
 
@@ -1166,6 +1175,8 @@ describe('ProvisioningFlow (ADR #56 §2.3 / §2.5)', () => {
       terminal: {
         terminalId: 'term-email-1',
         issued: true,
+        deviceSecret: null,
+        reason: null,
       },
     });
 
@@ -1234,6 +1245,8 @@ describe('ProvisioningFlow (ADR #56 §2.3 / §2.5)', () => {
       terminal: {
         terminalId: 'term-google-1',
         issued: true,
+        deviceSecret: null,
+        reason: null,
       },
     });
 
@@ -1590,12 +1603,12 @@ describe('ProvisioningFlow (ADR #56 §2.3 / §2.5)', () => {
       qr_url: 'https://kasir.mu/pair?code=WXYZ9876',
     });
     vi.mocked(pollDevicePairing)
-      .mockResolvedValueOnce({ status: 'pending' })
+      .mockResolvedValueOnce({ status: 'pending', tenant_id: null, email: null, terminal: null })
       .mockResolvedValueOnce({
         status: 'claimed',
         tenant_id: 'tenant-refresh-1',
         email: 'paired@example.com',
-        terminal: { terminalId: 'term-refresh-1', issued: true },
+        terminal: { terminalId: 'term-refresh-1', issued: true, deviceSecret: null, reason: null },
       });
 
     render(<ProvisioningFlow onProvisioned={mockOnProvisioned} />);

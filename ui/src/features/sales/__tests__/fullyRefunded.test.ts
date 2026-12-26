@@ -14,15 +14,15 @@ describe('isFullyRefunded', () => {
 
   it('is false when one line is only partly back', () => {
     expect(
-      isFullyRefunded(lines, [{ lines: [{ saleLineId: 'l1', qty: 2 }] }]),
+      isFullyRefunded(lines, [{ lines: [{ sale_line_id: 'l1', qty: 2 }] }]),
     ).toBe(false);
   });
 
   it('counts units across several refunds', () => {
     expect(
       isFullyRefunded(lines, [
-        { lines: [{ saleLineId: 'l1', qty: 1 }] },
-        { lines: [{ saleLineId: 'l1', qty: 1 }, { saleLineId: 'l2', qty: 1 }] },
+        { lines: [{ sale_line_id: 'l1', qty: 1 }] },
+        { lines: [{ sale_line_id: 'l1', qty: 1 }, { sale_line_id: 'l2', qty: 1 }] },
       ]),
     ).toBe(true);
   });

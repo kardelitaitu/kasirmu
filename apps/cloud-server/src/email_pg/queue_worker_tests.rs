@@ -373,3 +373,146 @@ async fn ledger_lookup_failure_errors_instead_of_guessing_pg() {
         "a failed lookup is unknown, never undelivered"
     );
 }
+
+// ── Tenant ordering, recipient refusal arms, period edges ──────────
+
+#[test]
+fn active_tenants_default_first_then_alphabetical_deduped() {
+    assert_eq!(
+        order_active_tenants(vec![
+            "zeta".into(),
+            "".into(),
+            "alpha".into(),
+            "zeta".into(),
+            "default".into(),
+            "alpha".into(),
+        ]),
+        ["default", "alpha", "zeta"]
+    );
+    // Fresh deployment: no tenant rows at all still serves `default`
+    // (bare-key config), and empties never become a tenant cycle.
+    assert_eq!(order_active_tenants(vec![]), ["default"]);
+    assert_eq!(
+        order_active_tenants(vec!["".into(), "".into()]),
+        ["default"]
+    );
+    // A tenant literally named like the default only appears once.
+    assert_eq!(
+        order_active_tenants(vec!["default".into(), "default".into()]),
+        ["default"]
+    );
+}
+
+#[test]
+fn parse_recipients_pg_refuses_blank_entries_by_position() {
+    let err =
+        parse_recipients_pg(&["owner@example.test".to_string(), "   ".to_string()]).unwrap_err();
+    assert!(err.contains("#2"), "{err}");
+    assert!(err.contains("empty"), "{err}");
+    // Empty list is not an error here; the caller warns and skips.
+    assert!(parse_recipients_pg(&[]).unwrap().is_empty());
+    // Display-name form dedupes against the bare canonical address.
+    let parsed = parse_recipients_pg(&[
+        "Owner <owner@example.test>".to_string(),
+        "OWNER@example.test".to_string(),
+    ])
+    .unwrap();
+    assert_eq!(parsed.len(), 1);
+}
+
+#[test]
+fn period_keys_daily_unknown_and_week_edges() {
+    let local = FixedOffset::east_opt(7 * 3600).unwrap();
+    // 2026-01-04 is a Sunday; its Monday-start week began 2025-12-29.
+    let sunday = Utc
+        .with_ymd_and_hms(2026, 1, 4, 1, 0, 0)
+        .unwrap()
+        .with_timezone(&local);
+    assert_eq!(
+        period_for_schedule(&schedule("weekly", "Asia/Jakarta"), sunday),
+        "2025-12-29"
+    );
+    // Monday itself anchors on itself.
+    let monday = Utc
+        .with_ymd_and_hms(2025, 12, 29, 1, 0, 0)
+        .unwrap()
+        .with_timezone(&local);
+    assert_eq!(
+        period_for_schedule(&schedule("weekly", "Asia/Jakarta"), monday),
+        "2025-12-29"
+    );
+    assert_eq!(
+        period_for_schedule(&schedule("daily", "Asia/Jakarta"), sunday),
+        "2026-01-04"
+    );
+    // Unknown cadence falls back to the daily bucket (pinned hazard:
+    // a typo'd cadence claims daily slots, never a shared empty key).
+    assert_eq!(
+        period_for_schedule(&schedule("hourly", "Asia/Jakarta"), sunday),
+        "2026-01-04"
+    );
+    assert_eq!(
+        period_for_schedule(&schedule("monthly", "Asia/Jakarta"), sunday),
+        "2026-01"
+    );
+}
+
+#[tokio::test]
+async fn deliver_errors_name_position_never_the_address() {
+    let recipients = parse_recipients_pg(&["first@example.test".to_string()]).unwrap();
+    let err = deliver_and_close_pg(
+        recipients,
+        |_mailbox: lettre::message::Mailbox| async { Err("SMTP refused".to_string()) },
+        |_email: String| async { Ok(()) },
+        || async { Ok(()) },
+    )
+    .await
+    .unwrap_err();
+    assert!(err.contains("recipient #1"), "{err}");
+    assert!(!err.contains("first@example.test"), "PII leak: {err}");
+
+    // Stamp failure surfaces as its own named error after sends.
+    let recipients = parse_recipients_pg(&["first@example.test".to_string()]).unwrap();
+    let err = deliver_and_close_pg(
+        recipients,
+        |_mailbox: lettre::message::Mailbox| async { Ok(()) },
+        |_email: String| async { Ok(()) },
+        || async { Err("settings write failed".to_string()) },
+    )
+    .await
+    .unwrap_err();
+    assert!(err.contains("sent-timestamp"), "{err}");
+}
+
+#[tokio::test]
+async fn advisory_guard_without_connection_releases_as_noop() {
+    // release() after take()/already-released, and Drop with no
+    // connection, must be quiet no-ops for both acquired states.
+    for acquired in [true, false] {
+        let mut guard = AdvisoryLockGuard {
+            conn: None,
+            acquired,
+            tenant: "tenant-a".into(),
+        };
+        guard.release().await;
+        guard.release().await;
+        // Implicit drop at the end of the iteration: also a quiet no-op.
+    }
+}
+
+#[tokio::test]
+async fn filter_undelivered_preserves_order_and_drops_delivered() {
+    let recipients = parse_recipients_pg(&[
+        "a@example.test".to_string(),
+        "b@example.test".to_string(),
+        "c@example.test".to_string(),
+    ])
+    .unwrap();
+    let undelivered = filter_undelivered_with(recipients, |email: String| async move {
+        Ok(email.starts_with('b'))
+    })
+    .await
+    .unwrap();
+    let emails: Vec<String> = undelivered.iter().map(|m| m.email.to_string()).collect();
+    assert_eq!(emails, ["a@example.test", "c@example.test"]);
+}

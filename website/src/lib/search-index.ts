@@ -31,6 +31,8 @@ export interface SearchItem {
   category: 'docs' | 'pages';
   url: string;
   keywords?: string;
+  /** Hand-curated doc synonyms (DOC_KEYWORDS), scored above incidental hits. */
+  curatedKeywords?: string;
 }
 
 /** A doc as handed in from the content collection — no localization here. */
@@ -194,6 +196,7 @@ export function docItems(docs: SearchDoc[], locale: string): SearchItem[] {
     keywords: [doc.slug.replace(/-/g, ' '), DOC_KEYWORDS[doc.slug], doc.description ?? '']
       .filter(Boolean)
       .join(' '),
+    curatedKeywords: DOC_KEYWORDS[doc.slug],
   }));
 }
 
@@ -216,10 +219,15 @@ export function scoreItem(item: SearchItem, query: string): number {
   const title = item.title.toLowerCase();
   const url = item.url.toLowerCase();
   const keywords = (item.keywords ?? '').toLowerCase();
+  const curated = (item.curatedKeywords ?? '').toLowerCase();
 
   if (title === q) return 100;
   if (title.startsWith(q)) return 90;
   if (words(title).some((w) => w.startsWith(q))) return 80;
+  // A curated synonym is a deliberate query→canonical-doc mapping ("stock" →
+  // Inventory & Warehouses), so it outranks an incidental title substring
+  // ("reSTOCK" in the purchase-orders guide) but not a real title-word match.
+  if (words(curated).some((w) => w.startsWith(q))) return 75;
   if (title.includes(q)) return 70;
   if (words(url).some((w) => w.startsWith(q))) return 60;
   if (url.includes(q)) return 50;

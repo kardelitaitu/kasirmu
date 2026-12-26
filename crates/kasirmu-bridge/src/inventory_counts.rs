@@ -26,7 +26,7 @@ use crate::error::BridgeError;
 
 // ── DTOs ──────────────────────────────────────────────────────────────
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 /// A stock-count record returned to the front end.
 pub struct StockCountDto {
     /// Unique identifier.
@@ -65,7 +65,7 @@ impl From<StockCount> for StockCountDto {
     }
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 /// A stock-count line returned to the front end.
 pub struct StockCountLineDto {
     /// Unique identifier.
@@ -101,7 +101,7 @@ impl From<StockCountLine> for StockCountLineDto {
     }
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 /// A stock adjustment returned to the front end.
 pub struct StockAdjustmentDto {
     /// Unique identifier.
@@ -142,7 +142,7 @@ impl From<StockAdjustment> for StockAdjustmentDto {
 
 // ── Command args ──────────────────────────────────────────────────────
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 /// Arguments for creating a stock count. The actor is session-derived.
 pub struct CreateStockCountArgs {
@@ -152,7 +152,7 @@ pub struct CreateStockCountArgs {
     pub notes: String,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 /// Arguments for adding a stock-count line.
 pub struct AddCountLineArgs {
@@ -166,7 +166,7 @@ pub struct AddCountLineArgs {
     pub expected_qty: i64,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 /// Arguments for updating a stock-count line.
 pub struct UpdateCountLineArgs {
@@ -178,7 +178,7 @@ pub struct UpdateCountLineArgs {
     pub notes: String,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 /// Arguments for removing a stock-count line.
 pub struct RemoveCountLineArgs {
@@ -186,7 +186,7 @@ pub struct RemoveCountLineArgs {
     pub line_id: String,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 /// Arguments for completing a stock count. The actor is session-derived.
 pub struct CompleteStockCountArgs {
@@ -285,7 +285,7 @@ fn create_count_in_store(
         .ok_or_else(|| BridgeError::Invalid(format!("invalid count type: {}", args.count_type)))?;
     let mut count = StockCount {
         id: uuid::Uuid::now_v7().to_string(),
-        count_number: String::new(),
+        count_number: String::default(),
         status: StockCountStatus::Draft,
         count_type,
         notes: args.notes,
@@ -421,7 +421,7 @@ pub async fn add_count_line_scoped(
         expected_qty: args.expected_qty,
         counted_qty: None,
         difference: 0,
-        notes: String::new(),
+        notes: String::default(),
     };
     store.add_count_line(&line)?;
     Ok(line.into())

@@ -595,6 +595,12 @@ data-mgmt-import-meta-store = Store
 data-mgmt-import-meta-version = Version
 data-mgmt-import-meta-created = Created
 data-mgmt-import-meta-contains = Contains
+# M10b — a v1 .kasirpkg's plaintext header was never signed, so the four fields
+# ABOVE this warning can have been rewritten before the preview opened the file.
+# A warning, never a block: old packages are legitimate, and the payload's
+# AES-GCM tag is still checked by import_data.
+data-mgmt-import-header-unauthenticated-title = Legacy package format — header not authenticated
+data-mgmt-import-header-unauthenticated-desc = This file was created before package headers were signed. Its store name, app version, creation time and data types are readable, but they are not authenticated and tampering with them cannot be detected. Import is still allowed; treat the details above as unverified.
 data-mgmt-import-password = Decryption password
 data-mgmt-import-password-placeholder = Enter the export password
 data-mgmt-import-cancel = Cancel
@@ -1201,11 +1207,11 @@ settings-edc-field-model = Terminal Model
 settings-edc-name-placeholder =
     .placeholder = e.g. BCA Counter 1
 settings-edc-address-wired-placeholder =
-    .placeholder = COM3, /dev/ttyUSB0, or loopback
+    .placeholder = COM3 or /dev/ttyUSB0
 settings-edc-address-wireless-placeholder =
-    .placeholder = 192.168.1.188:9000, MAC, or loopback
+    .placeholder = 192.168.1.188:9000 or MAC address
 settings-edc-vendor-placeholder =
-    .placeholder = e.g. ingenico, verifone, pax, loopback
+    .placeholder = e.g. ingenico, verifone, pax
 settings-edc-model-placeholder =
     .placeholder = e.g. iPP320, A920
 settings-edc-field-active = Active for Payment

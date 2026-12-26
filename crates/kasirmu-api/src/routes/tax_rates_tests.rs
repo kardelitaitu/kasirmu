@@ -13,7 +13,7 @@ fn state() -> AppState {
         db: Arc::new(Mutex::new(db)),
         pg: None,
         admin_key: None,
-        api_secret: String::new(),
+        api_secret: String::default(),
         allow_terminal_credentials: true,
         multi_tenant: false,
         db_path: ":memory:".into(),
@@ -772,4 +772,49 @@ async fn a_db_failure_in_the_update_owner_probe_is_not_reported_as_not_found() {
         StatusCode::NOT_FOUND,
         "a DB failure must not be answered as NotFound -- the rate exists"
     );
+}
+
+/// A broken tax_rates table is a 500 on create and update. The update
+/// half is the MSL-31 arm: the ownership query failing must not be
+/// rendered as "no such rate" (404) when the database is the thing
+/// that is broken.
+#[tokio::test]
+async fn tax_db_failure_is_500_not_404() {
+    let app_state = state();
+    {
+        let db = app_state.db.lock().await;
+        db.execute_batch("PRAGMA foreign_keys=OFF; DROP TABLE tax_rates")
+            .unwrap();
+    }
+
+    let resp = create_tax_rate(
+        State(app_state.clone()),
+        HeaderMap::new(),
+        Extension(claims(Some("tenant-a"))),
+        Json(body()),
+    )
+    .await
+    .into_response();
+    assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+
+    let resp = update_tax_rate(
+        State(app_state),
+        HeaderMap::new(),
+        Extension(claims(Some("tenant-a"))),
+        Path("rate-1".to_string()),
+        Json(UpdateTaxRateRequest {
+            name: "VAT 11%".into(),
+            rate_bps: 1100,
+            is_default: true,
+            is_inclusive: false,
+            legal_entity_id: None,
+            location_id: None,
+            effective_from: None,
+            effective_to: None,
+            rounding_mode: None,
+        }),
+    )
+    .await
+    .into_response();
+    assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
 }

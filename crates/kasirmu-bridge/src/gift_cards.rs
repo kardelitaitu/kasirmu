@@ -28,7 +28,7 @@ use crate::error::BridgeError;
 ///
 /// Returned by `get_gift_card_balance` to show the card's
 /// current balance, currency, and active status.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 pub struct BalanceResult {
     /// Current balance in minor units (cents).
     pub balance_minor: i64,
@@ -55,7 +55,7 @@ pub async fn issue_gift_card_scoped(
         .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
     let store = Store::new(&db);
     let result = store.issue_gift_card(input)?;
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     Ok(result)
 }
 
@@ -74,7 +74,7 @@ pub async fn get_gift_card_scoped(
         .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
     let store = Store::new(&db);
     let result = store.get_gift_card_detail(card_number_or_id)?;
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     Ok(result)
 }
 
@@ -93,7 +93,7 @@ pub async fn list_gift_cards_scoped(
         .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
     let store = Store::new(&db);
     let result = store.list_gift_cards(filter)?;
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     Ok(result)
 }
 
@@ -112,7 +112,7 @@ pub async fn get_gift_card_balance_scoped(
         .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
     let store = Store::new(&db);
     let result = store.get_gift_card_balance(card_number_or_id)?;
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     Ok(
         result.map(|(balance_minor, currency, status)| BalanceResult {
             balance_minor,
@@ -149,7 +149,7 @@ pub async fn redeem_gift_card_scoped(
         Some(currency),
         &session.user_id,
     )?;
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     Ok(result)
 }
 
@@ -170,7 +170,7 @@ pub async fn top_up_gift_card_scoped(
         .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
     let store = Store::new(&db);
     let result = store.top_up_gift_card(card_number_or_id, amount_minor, Some(currency))?;
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     Ok(result)
 }
 
@@ -189,7 +189,7 @@ pub async fn freeze_gift_card_scoped(
         .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
     let store = Store::new(&db);
     let result = store.freeze_gift_card(card_number_or_id)?;
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     Ok(result)
 }
 
@@ -208,7 +208,7 @@ pub async fn unfreeze_gift_card_scoped(
         .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
     let store = Store::new(&db);
     let result = store.unfreeze_gift_card(card_number_or_id)?;
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     Ok(result)
 }
 

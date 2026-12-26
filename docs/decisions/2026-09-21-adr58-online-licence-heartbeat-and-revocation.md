@@ -9,7 +9,7 @@ status: Implemented, with one residual (2026-09-21; status re-audited 2026-09-22
 
 # ADR #58: Pre-Expiry Re-Authentication, Manual Revocation, and the Locked State
 
-**Status:** Partially implemented (2026-09-21; status re-audited 2026-09-22). **Updated
+**Status:** Implemented, with one residual (2026-09-21; status re-audited 2026-09-22, harmonised 2026-12-26 — the residual is the un-revoke path: revocation is manual and per-device un-revoke remains unbuilt, see §2.4a.2). **Updated
 2026-09-21: §2.1 (`Revoked`), §2.4a.2 (the device verdict), §2.5 (the session lock), §4a Q-A's
 export twin command, §2.3's poll gate (§4a Q-B option B) and §4a Q1 option B (the ride-along) are
 all IMPLEMENTED.**
@@ -45,6 +45,19 @@ implemented and tested**; the decision was about *one* new lifecycle state and *
 timestamp, plus the policy that surrounds them. Both halves are now built — see the §Q1 and §Q-B
 implementation notes for what shipped, and for the correction that the ride-along needed no new
 wire field. IMPLEMENTED and TO BUILD are marked per item.
+**Amendment 2026-12-26 — export twin gated on revoked proof; backup pair
+and `set_setting` deleted.** The session-free export twin
+`export_data_without_session` now requires persisted revoked-state
+proof before it runs (`f8ae3371a`): the cached device verdict (§2.4a.2)
+or a tenant subscription in the `Revoked` lifecycle (§2.5), checked in
+the bridge (`crates/kasirmu-bridge/src/data.rs`, `revoked_state_proof`);
+on a healthy install it refuses and names the session-gated `export_data`
+as the path, so §2.6's promise no longer doubles as an unauthenticated
+export on a working till. Export also refuses to write onto an existing
+file or a database file (`769b968e9`). The ungated backup command pair
+was deleted outright rather than gated (`bda0832be`), and the generic
+`set_setting` door was deleted in the same remediation wave (`1244da16d`) —
+settings writes go through their typed, permission-gated commands.
 **Date:** 2026-09-21 (implementation recorded 2026-09-21)
 **Recorded against:** branch `0.0.39` @ `2c30e735c` (anchors and the poll interval re-measured at `f5eccee27` in audit pass 2 — see §1.3a and §2.3)
 **Supersedes (in part):** ADR #41 §2.1 "State B: Registered / Enrolled Device" — specifically its
@@ -750,10 +763,15 @@ existing guard and needs no change.
 
 ### 2.5 "Locked" means: no session, therefore no app
 
-**The session-lock half IMPLEMENTED 2026-09-21; the §2.3 window arm is NOT built.** §2.5's own
-pseudocode below marks the window arm `[new]`, and that marker is accurate: the window ships as a UI
-poll gate (`ui/src/features/settings/LicenseSettings.tsx:109`), not as a session-creation
-obligation, and there is no Rust-side window gate. Enforcement of the `Revoked` state is at
+**The session-lock half IMPLEMENTED 2026-09-21; the §2.3 window arm IS built**
+(corrected 2026-12-26 — this paragraph previously said the opposite and
+contradicted correction 3 in the status block above). The window ships
+both as a UI poll gate (`ui/src/features/settings/LicenseSettings.tsx:109`)
+and as a Rust-side session-creation obligation in `create_session`:
+within the 3-day pre-expiry window on paid tiers, session creation
+invokes `check_license_status`, failing open on transport failure per
+§2.4. The `[new]` markers in §2.5's pseudocode below are the original
+design notation, not a build status. Enforcement of the `Revoked` state is at
 `create_session` (`crates/kasirmu-bridge/src/auth.rs:645`), beside the existing entitlement check:
 
 ```

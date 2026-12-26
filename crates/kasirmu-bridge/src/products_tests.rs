@@ -367,7 +367,7 @@ fn create_product_args_debug() {
         default_supplier_id: None,
     };
     let d = format!("{args:?}");
-    assert!(d.contains("N"));
+    assert!(d.contains('N'));
 }
 
 #[test]
@@ -383,7 +383,7 @@ fn create_product_result_serialize() {
 fn create_product_result_debug() {
     let result = CreateProductResult { sku: "X".into() };
     let d = format!("{result:?}");
-    assert!(d.contains("X"));
+    assert!(d.contains('X'));
 }
 
 #[test]
@@ -432,7 +432,7 @@ fn delete_product_args_debug() {
         sku: "S".into(),
     };
     let d = format!("{args:?}");
-    assert!(d.contains("S"));
+    assert!(d.contains('S'));
 }
 
 // ── Session resolution ───────────────────────────────────────────
@@ -931,4 +931,588 @@ async fn adjusting_stock_through_the_scoped_command_lands() {
     .expect("the adjust command must land");
 
     assert_eq!(new_qty, 15, "10 + 5");
+}
+
+// ── Slice 6: DTO validation sweep (blank / negative / overflow) ─────
+
+#[tokio::test]
+async fn slice6_create_product_scoped_refuses_blank_negative_and_bad_currency() {
+    let bridge = seeded_cost_gate_bridge();
+    // Control: the valid shape lands, so the refusals below are the
+    // field validations firing, not a broken fixture.
+    create_scoped(&bridge.ctx(), "manager-token", &create_args("SKU-S6-OK", 0))
+        .await
+        .expect("valid product must land");
+
+    let mut cases: Vec<(&str, CreateProductScopedArgs)> = Vec::new();
+    cases.push(("blank sku", create_args("", 0)));
+    cases.push(("whitespace sku", create_args("   ", 0)));
+    let mut a = create_args("SKU-S6-BLANKNAME", 0);
+    a.name = " \t".into();
+    cases.push(("blank name", a));
+    let mut a = create_args("SKU-S6-NEGPRICE", 0);
+    a.price_minor = -1;
+    cases.push(("negative price", a));
+    let mut a = create_args("SKU-S6-NEGSTOCK", 0);
+    a.initial_stock = -5;
+    cases.push(("negative initial stock", a));
+    // Negative cost reaches validation only past the edit-cost gate,
+    // hence the manager token for the whole table.
+    cases.push(("negative cost", create_args("SKU-S6-NEGCOST", -1)));
+    for (label, code) in [
+        ("blank currency", ""),
+        ("short currency", "ID"),
+        ("digit currency", "I1R"),
+    ] {
+        let mut a = create_args(&format!("SKU-S6-{label}"), 0);
+        a.currency = code.into();
+        cases.push((label, a));
+    }
+
+    for (label, args) in &cases {
+        let err = create_scoped(&bridge.ctx(), "manager-token", args)
+            .await
+            .expect_err("invalid product DTO must be refused");
+        assert!(
+            !matches!(
+                err,
+                BridgeError::PermissionDenied(_) | BridgeError::InvalidSession
+            ),
+            "{label} must refuse on validation, got {err:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn slice6_update_product_scoped_refuses_blank_and_negative() {
+    let bridge = seeded_cost_gate_bridge();
+    create_scoped(
+        &bridge.ctx(),
+        "manager-token",
+        &create_args("SKU-S6-UPD", 0),
+    )
+    .await
+    .expect("seed product must land");
+
+    let mut cases: Vec<(&str, UpdateProductScopedArgs)> = Vec::new();
+    let mut a = update_args("SKU-S6-UPD", None);
+    a.name = String::default();
+    cases.push(("blank name", a));
+    let mut a = update_args("SKU-S6-UPD", None);
+    a.price_minor = -100;
+    cases.push(("negative price", a));
+    cases.push(("negative cost", update_args("SKU-S6-UPD", Some(-1))));
+    let mut a = update_args("SKU-S6-UPD", None);
+    a.currency = "ID".into();
+    cases.push(("bad currency", a));
+
+    for (label, args) in &cases {
+        let err = update_scoped(&bridge.ctx(), "manager-token", args)
+            .await
+            .expect_err("invalid update DTO must be refused");
+        assert!(
+            !matches!(
+                err,
+                BridgeError::PermissionDenied(_) | BridgeError::InvalidSession
+            ),
+            "{label} must refuse on validation, got {err:?}"
+        );
+    }
+}
+
+#[test]
+fn slice6_product_args_deserialize_refuses_overflow_and_wrong_types() {
+    // Money/stock fields are i64 on the wire: overflow, floats and
+    // strings must fail deserialization, never truncate or wrap.
+    for json in [
+        r#"{"sku":"S","name":"N","priceMinor":9223372036854775808,"currency":"IDR","categoryId":null,"barcode":null,"initialStock":0,"taxRateIds":[]}"#,
+        r#"{"sku":"S","name":"N","priceMinor":1.5,"currency":"IDR","categoryId":null,"barcode":null,"initialStock":0,"taxRateIds":[]}"#,
+        r#"{"sku":"S","name":"N","priceMinor":"100","currency":"IDR","categoryId":null,"barcode":null,"initialStock":0,"taxRateIds":[]}"#,
+        r#"{"sku":"S","name":"N","priceMinor":100,"currency":"IDR","categoryId":null,"barcode":null,"initialStock":-9223372036854775809,"taxRateIds":[]}"#,
+        r#"{"sku":42,"name":"N","priceMinor":100,"currency":"IDR","categoryId":null,"barcode":null,"initialStock":0,"taxRateIds":[]}"#,
+    ] {
+        let parsed: Result<CreateProductScopedArgs, _> = serde_json::from_str(json);
+        assert!(parsed.is_err(), "{json} must not deserialize");
+    }
+}
+
+// ── Slice 11: recipe / warehouse / serial / search scoped doors ─────
+
+/// Seed the session store (`store-pin`, where `token_granting`
+/// sessions resolve) with a composite product, its ingredients, a
+/// serial-tracked retail product, and a service product.
+fn slice11_seed_store_products(bridge: &TestBridge) {
+    let conn = bridge.db_manager().open_store("store-pin").unwrap();
+    let db = conn.lock().unwrap();
+    db.execute_batch(
+        "INSERT INTO products (id, sku, name, price_minor, currency, barcode, product_type, track_serial, created_at, updated_at, price_updated_at) VALUES
+            ('p-burger', 'BURGER', 'Cheeseburger', 500, 'USD', '8990001', 'retail', 0, '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z'),
+            ('p-bun', 'BUN', 'Burger Bun', 100, 'USD', NULL, 'retail', 0, '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z'),
+            ('p-patty', 'PATTY', 'Beef Patty', 200, 'USD', NULL, 'retail', 0, '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z'),
+            ('p-tracked', 'TRACKED', 'Tracked Phone', 900, 'USD', NULL, 'retail', 1, '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z'),
+            ('p-service', 'WASH', 'Car Wash', 300, 'USD', NULL, 'service', 0, '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z');
+         INSERT INTO stock_summary (item_id, location_id, qty, updated_at) VALUES
+            ('p-burger', '01926b3a-0000-7000-8000-000000000001', 7, '2025-01-01T00:00:00.000Z'),
+            ('p-burger', '01926b3a-0000-7000-8000-000000000002', 3, '2025-01-01T00:00:00.000Z'),
+            ('p-service', '01926b3a-0000-7000-8000-000000000001', 99, '2025-01-01T00:00:00.000Z');",
+    )
+    .unwrap();
+}
+
+fn slice11_recipe_args(ingredients: Vec<(&str, i64, &str)>) -> SetRecipeScopedArgs {
+    SetRecipeScopedArgs {
+        parent_product_id: "p-burger".into(),
+        ingredients: ingredients
+            .into_iter()
+            .map(|(id, qty, unit)| RecipeIngredientInputDto {
+                ingredient_product_id: id.into(),
+                quantity_required: qty,
+                unit: unit.into(),
+            })
+            .collect(),
+    }
+}
+
+#[tokio::test]
+async fn slice11_recipe_crud_through_scoped_doors() {
+    let bridge = TestBridge::new();
+    let read = bridge.token_granting(permissions::PRODUCTS_READ).await;
+    let update = bridge.token_granting(permissions::PRODUCTS_UPDATE).await;
+    slice11_seed_store_products(&bridge);
+    let ctx = bridge.ctx();
+
+    assert!(
+        get_recipe_scoped(&ctx, &read, "p-burger")
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        get_recipe_scoped(&ctx, &read, "p-ghost")
+            .await
+            .unwrap()
+            .is_empty(),
+        "unknown parent reads as no recipe"
+    );
+
+    let set = set_recipe_scoped(
+        &ctx,
+        &update,
+        &slice11_recipe_args(vec![("p-bun", 1, "pcs"), ("p-patty", 2, "pcs")]),
+    )
+    .await
+    .unwrap();
+    assert_eq!(set.len(), 2);
+    assert_eq!(set[0].ingredient_sku, "BUN");
+    assert_eq!(set[0].ingredient_name, "Burger Bun");
+    assert_eq!(set[1].ingredient_sku, "PATTY");
+    assert_eq!(set[1].quantity_required, 2);
+    assert_eq!(set[1].unit, "pcs");
+    assert_eq!(set[1].parent_product_id, "p-burger");
+
+    let fetched = get_recipe_scoped(&ctx, &read, "p-burger").await.unwrap();
+    assert_eq!(fetched, set, "read door returns what the write door stored");
+
+    // Replace is atomic: the old pair is gone, not merged.
+    let replaced = set_recipe_scoped(
+        &ctx,
+        &update,
+        &slice11_recipe_args(vec![("p-patty", 1, "slice")]),
+    )
+    .await
+    .unwrap();
+    assert_eq!(replaced.len(), 1);
+    assert_eq!(replaced[0].unit, "slice");
+
+    assert_eq!(
+        delete_recipe_scoped(&ctx, &update, "p-burger")
+            .await
+            .unwrap(),
+        1
+    );
+    assert!(
+        get_recipe_scoped(&ctx, &read, "p-burger")
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        delete_recipe_scoped(&ctx, &update, "p-burger")
+            .await
+            .unwrap(),
+        0,
+        "deleting an absent recipe removes nothing"
+    );
+}
+
+#[tokio::test]
+async fn slice11_recipe_doors_refuse_wrong_permission_and_invalid_ingredients() {
+    let bridge = TestBridge::new();
+    let read = bridge.token_granting(permissions::PRODUCTS_READ).await;
+    let update = bridge.token_granting(permissions::PRODUCTS_UPDATE).await;
+    slice11_seed_store_products(&bridge);
+    let ctx = bridge.ctx();
+
+    // Exact gates: read cannot write, update cannot read. A gate
+    // swap between the two doors turns both halves red.
+    assert!(matches!(
+        set_recipe_scoped(&ctx, &read, &slice11_recipe_args(vec![("p-bun", 1, "pcs")])).await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+    assert!(matches!(
+        delete_recipe_scoped(&ctx, &read, "p-burger").await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+    assert!(matches!(
+        get_recipe_scoped(&ctx, &update, "p-burger").await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+
+    // Seed one valid ingredient, then every invalid replacement must
+    // refuse and leave it standing.
+    set_recipe_scoped(
+        &ctx,
+        &update,
+        &slice11_recipe_args(vec![("p-bun", 1, "pcs")]),
+    )
+    .await
+    .unwrap();
+    let mut ghost_parent = slice11_recipe_args(vec![("p-bun", 1, "pcs")]);
+    ghost_parent.parent_product_id = "p-ghost".into();
+    for (label, args) in [
+        (
+            "self reference",
+            slice11_recipe_args(vec![("p-burger", 1, "pcs")]),
+        ),
+        (
+            "duplicate ingredient",
+            slice11_recipe_args(vec![("p-bun", 1, "pcs"), ("p-bun", 2, "pcs")]),
+        ),
+        (
+            "zero quantity",
+            slice11_recipe_args(vec![("p-bun", 0, "pcs")]),
+        ),
+        (
+            "negative quantity",
+            slice11_recipe_args(vec![("p-bun", -1, "pcs")]),
+        ),
+        (
+            "ghost ingredient",
+            slice11_recipe_args(vec![("p-phantom", 1, "pcs")]),
+        ),
+        ("ghost parent", ghost_parent),
+    ] {
+        let err = set_recipe_scoped(&ctx, &update, &args)
+            .await
+            .expect_err("invalid recipe must refuse");
+        assert!(
+            !matches!(
+                err,
+                BridgeError::PermissionDenied(_) | BridgeError::InvalidSession
+            ),
+            "{label} must refuse on validation, got {err:?}"
+        );
+    }
+    let after = get_recipe_scoped(&ctx, &read, "p-burger").await.unwrap();
+    assert_eq!(after.len(), 1, "refused replacements write nothing");
+    assert_eq!(after[0].ingredient_sku, "BUN");
+}
+
+#[tokio::test]
+async fn slice11_warehouse_products_at_location_gate_and_stock() {
+    let bridge = TestBridge::new();
+    let adjust = bridge.token_granting(permissions::INVENTORY_ADJUST).await;
+    let read = bridge.token_granting(permissions::PRODUCTS_READ).await;
+    slice11_seed_store_products(&bridge);
+    let ctx = bridge.ctx();
+    let loc_a = "01926b3a-0000-7000-8000-000000000001";
+    let loc_b = "01926b3a-0000-7000-8000-000000000002";
+
+    let at_a = list_warehouse_products_at_location(&ctx, &adjust, loc_a)
+        .await
+        .unwrap();
+    let skus: Vec<&str> = at_a.iter().map(|p| p.sku.as_str()).collect();
+    assert!(
+        !skus.contains(&"WASH"),
+        "service products carry no warehouse stock: {skus:?}"
+    );
+    let burger = at_a.iter().find(|p| p.sku == "BURGER").unwrap();
+    assert_eq!(burger.stock_qty, Some(7), "stock is per-location");
+    assert!(burger.in_stock);
+    let bun = at_a.iter().find(|p| p.sku == "BUN").unwrap();
+    assert_eq!(
+        bun.stock_qty,
+        Some(0),
+        "no stock row at the location reads 0"
+    );
+    assert!(!bun.in_stock);
+
+    let at_b = list_warehouse_products_at_location(&ctx, &adjust, loc_b)
+        .await
+        .unwrap();
+    assert_eq!(
+        at_b.iter().find(|p| p.sku == "BURGER").unwrap().stock_qty,
+        Some(3)
+    );
+    let nowhere = list_warehouse_products_at_location(&ctx, &adjust, "loc-ghost")
+        .await
+        .unwrap();
+    assert!(
+        nowhere.iter().all(|p| p.stock_qty == Some(0)),
+        "an unknown location holds no stock"
+    );
+
+    // The warehouse door rides inventory:adjust, not products:read.
+    assert!(matches!(
+        list_warehouse_products_at_location(&ctx, &read, loc_a).await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+    assert!(matches!(
+        list_warehouse_products_at_location(&ctx, "bogus-token", loc_a).await,
+        Err(BridgeError::InvalidSession)
+    ));
+}
+
+#[tokio::test]
+async fn slice11_serial_single_and_batch_scoped_doors() {
+    let bridge = TestBridge::new();
+    let read = bridge.token_granting(permissions::PRODUCTS_READ).await;
+    let update = bridge.token_granting(permissions::PRODUCTS_UPDATE).await;
+    slice11_seed_store_products(&bridge);
+    let ctx = bridge.ctx();
+
+    assert!(
+        get_product_track_serial(&ctx, &read, "TRACKED")
+            .await
+            .unwrap()
+    );
+    assert!(
+        !get_product_track_serial(&ctx, &read, "BURGER")
+            .await
+            .unwrap()
+    );
+    assert!(
+        !get_product_track_serial(&ctx, &read, "GHOST")
+            .await
+            .unwrap(),
+        "unknown SKU tracks nothing"
+    );
+
+    // Batch preserves request order, duplicates included, and marks
+    // unknown SKUs false rather than dropping them.
+    let skus: Vec<String> = ["TRACKED", "GHOST", "BURGER", "TRACKED"]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    let rows = get_product_track_serial_batch(&ctx, &read, &skus)
+        .await
+        .unwrap();
+    let shape: Vec<(&str, bool)> = rows
+        .iter()
+        .map(|r| (r.sku.as_str(), r.track_serial))
+        .collect();
+    assert_eq!(
+        shape,
+        vec![
+            ("TRACKED", true),
+            ("GHOST", false),
+            ("BURGER", false),
+            ("TRACKED", true)
+        ]
+    );
+    assert!(
+        get_product_track_serial_batch(&ctx, &read, &[])
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    assert!(matches!(
+        get_product_track_serial(&ctx, &update, "TRACKED").await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+    assert!(matches!(
+        get_product_track_serial_batch(&ctx, &update, &skus).await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+    assert!(matches!(
+        get_product_track_serial(&ctx, "bogus-token", "TRACKED").await,
+        Err(BridgeError::InvalidSession)
+    ));
+    assert!(matches!(
+        get_product_track_serial_batch(&ctx, "bogus-token", &skus).await,
+        Err(BridgeError::InvalidSession)
+    ));
+}
+
+#[tokio::test]
+async fn slice11_record_product_search_door() {
+    let bridge = TestBridge::new();
+    // No permission gate on this door by design: any valid session
+    // records, so an update-only token is the control.
+    let update = bridge.token_granting(permissions::PRODUCTS_UPDATE).await;
+    slice11_seed_store_products(&bridge);
+    let ctx = bridge.ctx();
+
+    assert!(matches!(
+        record_product_search(&ctx, "bogus-token", "BURGER").await,
+        Err(BridgeError::InvalidSession)
+    ));
+    record_product_search(&ctx, &update, "BURGER")
+        .await
+        .unwrap();
+    // Fire-and-forget: an unknown SKU still answers Ok (the ledger
+    // row lands; there is simply no product score to move).
+    record_product_search(&ctx, &update, "GHOST-SKU")
+        .await
+        .unwrap();
+
+    let conn = bridge.db_manager().open_store("store-pin").unwrap();
+    let db = conn.lock().unwrap();
+    let count = |sku: &str| -> i64 {
+        db.query_row(
+            "SELECT COUNT(*) FROM product_activity WHERE sku = ?1 AND event_type = 'search'",
+            [sku],
+            |r| r.get(0),
+        )
+        .unwrap()
+    };
+    assert_eq!(count("BURGER"), 1);
+    assert_eq!(count("GHOST-SKU"), 1);
+}
+
+#[tokio::test]
+async fn slice11_lookup_doors_refuse_blank_and_resolve_scoped() {
+    let bridge = TestBridge::new();
+    // Lookup doors carry no permission gate (legacy callers); an
+    // unrelated grant is the control that pins that.
+    let unrelated = bridge.token_granting(permissions::SYNC_MANAGE).await;
+    slice11_seed_store_products(&bridge);
+    let ctx = bridge.ctx();
+
+    for blank in ["", "   ", "\t"] {
+        let err = lookup_by_barcode(&ctx, &unrelated, blank)
+            .await
+            .expect_err("blank barcode must refuse");
+        assert!(matches!(err, BridgeError::Invalid(_)), "{blank:?}: {err:?}");
+        let err = lookup_product_by_sku(&ctx, &unrelated, blank)
+            .await
+            .expect_err("blank sku must refuse");
+        assert!(matches!(err, BridgeError::Invalid(_)), "{blank:?}: {err:?}");
+    }
+    // Validation precedes session resolution on these doors.
+    assert!(matches!(
+        lookup_by_barcode(&ctx, "bogus-token", "").await,
+        Err(BridgeError::Invalid(_))
+    ));
+    assert!(matches!(
+        lookup_by_barcode(&ctx, "bogus-token", "8990001").await,
+        Err(BridgeError::InvalidSession)
+    ));
+    assert!(matches!(
+        lookup_product_by_sku(&ctx, "bogus-token", "BURGER").await,
+        Err(BridgeError::InvalidSession)
+    ));
+
+    let by_barcode = lookup_by_barcode(&ctx, &unrelated, "8990001")
+        .await
+        .unwrap()
+        .expect("seeded barcode resolves");
+    assert_eq!(by_barcode.sku, "BURGER");
+    assert!(
+        lookup_by_barcode(&ctx, &unrelated, "0000000")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let by_sku = lookup_product_by_sku(&ctx, &unrelated, "BUN")
+        .await
+        .unwrap()
+        .expect("seeded sku resolves");
+    assert_eq!(by_sku.name, "Burger Bun");
+    assert!(
+        lookup_product_by_sku(&ctx, &unrelated, "GHOST")
+            .await
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn slice11_list_and_delete_scoped_exact_gates_and_crud() {
+    let bridge = TestBridge::new();
+    let read = bridge.token_granting(permissions::PRODUCTS_READ).await;
+    let update = bridge.token_granting(permissions::PRODUCTS_UPDATE).await;
+    let delete = bridge.token_granting(permissions::PRODUCTS_DELETE).await;
+    slice11_seed_store_products(&bridge);
+    let ctx = bridge.ctx();
+
+    let listed = list_scoped(&ctx, &read).await.unwrap();
+    assert_eq!(listed.len(), 5);
+    assert!(listed.iter().any(|p| p.sku == "BURGER"));
+    assert!(matches!(
+        list_scoped(&ctx, &update).await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+    assert!(matches!(
+        list_scoped(&ctx, "bogus-token").await,
+        Err(BridgeError::InvalidSession)
+    ));
+
+    // Delete rides its own gate: read and update both refuse, and
+    // the product survives their attempts.
+    for token in [&read, &update] {
+        assert!(matches!(
+            delete_scoped(&ctx, token, &DeleteProductScopedArgs { sku: "BUN".into() },).await,
+            Err(BridgeError::PermissionDenied(_))
+        ));
+    }
+    assert!(
+        list_scoped(&ctx, &read)
+            .await
+            .unwrap()
+            .iter()
+            .any(|p| p.sku == "BUN")
+    );
+
+    delete_scoped(
+        &ctx,
+        &delete,
+        &DeleteProductScopedArgs { sku: "BUN".into() },
+    )
+    .await
+    .unwrap();
+    assert!(
+        !list_scoped(&ctx, &read)
+            .await
+            .unwrap()
+            .iter()
+            .any(|p| p.sku == "BUN"),
+        "deleted product leaves the catalog"
+    );
+    let err = delete_scoped(
+        &ctx,
+        &delete,
+        &DeleteProductScopedArgs { sku: "BUN".into() },
+    )
+    .await
+    .expect_err("deleting an absent product must refuse");
+    assert!(
+        !matches!(
+            err,
+            BridgeError::PermissionDenied(_) | BridgeError::InvalidSession
+        ),
+        "second delete refuses on absence, got {err:?}"
+    );
+    assert!(matches!(
+        delete_scoped(
+            &ctx,
+            "bogus-token",
+            &DeleteProductScopedArgs {
+                sku: "BURGER".into()
+            },
+        )
+        .await,
+        Err(BridgeError::InvalidSession)
+    ));
 }

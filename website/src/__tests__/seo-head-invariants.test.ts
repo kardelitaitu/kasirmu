@@ -78,10 +78,14 @@ describe('Organization structured data', () => {
 
 describe('SoftwareApplication structured data', () => {
   it('claims only platforms that ship today', () => {
-    // Visible copy says Windows today, Android/macOS/Linux coming soon;
-    // schema must not assert the coming-soon platforms as available.
+    // Visible copy says macOS (Apple Silicon) today, Windows/Android/
+    // Linux coming soon; schema must not assert the coming-soon
+    // platforms as available.
     const os = BASE.match(/"operatingSystem":\s*"([^"]*)"/)?.[1] ?? '';
-    expect(os).toBe('Windows');
+    expect(os).toBe('macOS (Apple Silicon)');
+    expect(BASE).toContain('"downloadUrl"');
+    expect(BASE).toContain('_aarch64.dmg');
+    expect(BASE).toContain('"softwareVersion": pkg.version');
   });
 });
 
@@ -189,5 +193,25 @@ describe('404 carries its own description', () => {
     // Without a description prop, 404 fell back to meta.description — a
     // byte-identical description to en/index.
     expect(NOT_FOUND).toMatch(/<Base[^>]*\bdescription=/);
+  });
+});
+
+describe('core commercial pages carry descriptive SEO titles', () => {
+  // Audit 2026-12-26: pricing/features/download/support/contact/about shipped
+  // 14-24 char titles ("kasir.mu — Pricing") — wasted SERP snippet. pageTitle
+  // dictionary entries are the descriptive titles; H1s keep the short names.
+  it('pageTitle entries exist en/id within the 60-char budget', async () => {
+    const en = (await import('../i18n/en.json')).default as any;
+    const id = (await import('../i18n/id.json')).default as any;
+    for (const dict of [en, id]) {
+      for (const key of ['pricing', 'features', 'download', 'support', 'contact', 'about']) {
+        expect(dict.pageTitle[key].length).toBeGreaterThan(30);
+        expect(dict.pageTitle[key].length).toBeLessThanOrEqual(60);
+      }
+      for (const key of ['pricing', 'support', 'contact', 'docs', 'warung']) {
+        expect(dict.pageDesc[key].length).toBeGreaterThanOrEqual(110);
+        expect(dict.pageDesc[key].length).toBeLessThanOrEqual(160);
+      }
+    }
   });
 });

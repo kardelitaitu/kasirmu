@@ -60,9 +60,27 @@ export interface ExportState {
   error: string | null;
 }
 
+/**
+ * The previewed package's header, as `import_preview` reported it.
+ *
+ * `headerAuthenticated` is the Rust DTO's `header_authenticated`
+ * (foundation/src/data_dto.rs:109). It is `false` for a v1
+ * `.kasirpkg`: the header was never signed, so the store name, app version,
+ * creation time and data types below may have been rewritten before the
+ * preview opened the file — and nothing in the package can tell. The screen
+ * renders that as a warning, never as a block; a v1 file is still importable.
+ */
+export interface ImportMetadata {
+  name: string;
+  version: string;
+  types: string[];
+  created: string;
+  headerAuthenticated: boolean;
+}
+
 export interface ImportState {
   selectedFile: string | null;
-  metadata: { name: string; version: string; types: string[]; created: string } | null;
+  metadata: ImportMetadata | null;
   password: string;
   step: 'select' | 'analysing' | 'preview' | 'importing' | 'done';
   analysing: boolean;

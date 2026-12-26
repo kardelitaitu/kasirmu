@@ -21,7 +21,7 @@ use crate::error::AppError;
 use crate::state::AppState;
 
 /// Arguments for [`qris_auto_charge_scoped`].
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct QrisAutoChargeArgs {
     /// Local sale id the issuance binds to (recorded in the cloud ledger).
@@ -35,7 +35,7 @@ pub struct QrisAutoChargeArgs {
 }
 
 /// Arguments for [`qris_auto_status_scoped`].
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct QrisAutoStatusArgs {
     /// Order id from the charge response.
@@ -44,6 +44,7 @@ pub struct QrisAutoStatusArgs {
 
 /// Issue a dynamic Midtrans QRIS charge for a sale (scoped, ADR #7).
 #[tauri::command]
+#[specta::specta]
 pub async fn qris_auto_charge_scoped(
     session_token: String,
     args: QrisAutoChargeArgs,
@@ -79,6 +80,7 @@ pub async fn qris_auto_charge_scoped(
 
 /// Poll a charge's settlement status (scoped, ADR #7).
 #[tauri::command]
+#[specta::specta]
 pub async fn qris_auto_status_scoped(
     session_token: String,
     args: QrisAutoStatusArgs,

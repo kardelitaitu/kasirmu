@@ -22,7 +22,7 @@
 | **19-4** | `resolve_primary_location`, `resolve_all_locations`, `resolve_location_chain_for_sku`, `get_default_location_id` implemented | ✅ **Done** | `crates/kasirmu-core/src/location_resolver.rs` — 4 helpers (`get_default_location_id:110`, `resolve_primary_location:304`, `resolve_all_locations:424`, `resolve_location_chain_for_sku:513`) with unit tests (unbound→canonical, single-binding, multi-binding primary-first, explicit override, empty stock, split-brain detection) |
 | **19-5** | `PartialStockResult` + `CompleteSaleResult` discriminators shipped; UI renders both | ✅ **Done** | Backend: `crates/kasirmu-core/src/sale_deduction.rs` structs; UI: `ui/src/features/sales/StockShortfallDialog.tsx` renders shortfall resolution with location picker and split fulfillment |
 | **19-6** | `deduction_locations` JSON column populated on every successful commit | ✅ **Done** | `deduction_locations` is a column of the base schema, `crates/kasirmu-core/migrations/20260813_init.sql:618`; Both `complete_sale_deduction` and `complete_sale_with_resolved_shortfalls` write it; `crates/kasirmu-core/src/db/sales_lifecycle.rs` |
-| **19-7** | Void + refund inverse flow credits original deduction source per FIFO oldest-credit | ✅ **Done** | `void_pending_sale` reads `deduction_locations` JSON, reverses each entry to original location; FIFO committed in `crates/kasirmu-core/src/sale_deduction.rs`; `process_refund` in both desktop & tablet reads `deduction_locations` |
+| **19-7** | Void + refund inverse flow credits original deduction source per the split credit rule (full/pending-void forward oldest-first; partial reverse most-recent-first with already-credited offset, telescoping — ADR-19 §5.3 as corrected 2026-12-25) | ✅ **Done** | `void_pending_sale` restores every `deduction_locations` entry in full; refund credit implements the split rule in `crates/kasirmu-core/src/db/refunds/credit.rs:316-379`; `process_refund` in both desktop & tablet reads `deduction_locations` |
 | **19-8** | `BEGIN IMMEDIATE` atomicity enforced; concurrent sales serialize via SQLite write lock | ✅ **Done** | `unchecked_transaction()` / `TransactionBehavior::Immediate` in both `complete_sale_deduction` and `complete_sale_with_resolved_shortfalls` |
 | **19-9** | §5.1 cart-start location lock implemented; `add_line` rejects on unbound cart | ✅ **Done** | The cart location lock lives in `crates/kasirmu-core/src/db/cart.rs`; `start_sale_scoped` resolves and locks; `add_line_scoped` calls `ensure_cart_deduction_location_lock`; `override_cart_deduction_location_scoped` for manager override with authz |
 | **19-10** | 11+ behavior-level cargo tests pass (per §16.2 table) | ✅ **Done** | All location_resolver + sale_deduction + migration tests pass |
@@ -33,7 +33,7 @@
 
 ## Cross-Client Parity
 
-| Client | Scoped Commands | Deduction Lock | Void/Refund FIFO |
+| Client | Scoped Commands | Deduction Lock | Void/Refund credit (split rule) |
 |---|---|---|---|
 | **Desktop** (`apps/desktop-tauri/`) | ✅ `_scoped` variants for complete/add/override — but **no** `void_pending_sale_scoped`; the desktop voids through unscoped `void_pending_sale` (`commands/inventory.rs:472`) and refunds through `process_refund_scoped` (`commands/refunds.rs:33`) | ✅ `start_sale_scoped` → resolve → lock | ✅ `void_pending_sale` (unscoped) + `process_refund_scoped` |
 | **Tablet** (`apps/mobile-tauri/`) | ✅ `_scoped` variants (added 2026-07-19) | ✅ `start_sale_scoped` → resolve → lock | ✅ `void_sale_scoped` (`commands/void.rs:37`) + `process_refund_scoped` (`commands/refunds.rs:65`) with shared `run_process_refund` (`:83`) |
@@ -83,7 +83,7 @@
 2. **No plugin hooks in tablet**: Lacks the `plugins` field on `AppState` — plugin validation/discount steps are skipped (same as original tablet design)
 3. **Backward compatibility**: All original non-scoped commands preserved; only `override_cart_deduction_location` marked with deprecation comment
 4. **Conditional scoped commands**: UI components use `sessionToken ? scoped : non-scoped` branching to maintain compatibility when running without a session (e.g., browser dev mode)
-5. **FIFO oldest-credit on void/refund**: `deduction_locations` JSON parsed in order (oldest deduction first); credits issued in same order
+5. **Split credit rule on void/refund (corrected 2026-12-25)**: full refund and pending-sale void restore forward, oldest deduction first; partial refunds credit in reverse, most recent deduction first, offset by units already credited so partials telescope per location (ADR-19 §5.3)
 
 ---
 

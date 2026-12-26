@@ -20,7 +20,7 @@ use crate::ctx::BridgeCtx;
 use crate::error::BridgeError;
 
 /// Information about a detected scale device.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 pub struct ScaleDeviceInfo {
     /// Vendor ID in hex (e.g. `"0x0922"`).
     pub vendor_id: String,

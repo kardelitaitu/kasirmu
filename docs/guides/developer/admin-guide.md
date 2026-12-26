@@ -6,8 +6,8 @@
 
 ## Installation
 
-1. Download the latest release from GitHub Releases
-2. Run the installer (Windows: `.msi`, Linux: `.AppImage`)
+1. Download v0.0.43 from GitHub Releases: the macOS arm64 `.dmg` (+`.sha256`) — unsigned and not notarized, Gatekeeper will warn. No Windows, Linux or Android installer is attached to this release.
+2. Open the DMG and install the app
 3. On first launch, follow the setup wizard to:
    - Set store name, currency, and tax settings
    - Create the owner account (username + PIN)
@@ -40,7 +40,7 @@ Navigate to **Admin → Workspaces** to manage workspace types:
 3. Set **role** (owner, admin, manager, staff, auditor — the five preset roles)
 4. Assign a **PIN** (**4–8 digits**) for quick login. The minimum is 4, enforced twice:
    `ui/src/features/auth/CreatePinScreen.tsx:75` (`cleanPin.length < 4`) and again
-   server-side at `crates/kasirmu-core/src/db/provisioning.rs:761`
+   server-side at `crates/kasirmu-core/src/db/provisioning.rs:824`
    (`args.owner_pin.chars().count() < 4`). The maximum is 8, and it is not an
    error — `digitsOnly()` at `CreatePinScreen.tsx:67` does `.slice(0, 8)`, so a longer
    paste is silently truncated rather than rejected. "4-6" was wrong at the top end and

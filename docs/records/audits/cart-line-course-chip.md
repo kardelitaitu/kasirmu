@@ -73,4 +73,6 @@ in four specs; it is a property of the layout rather than a limitation of any on
 | eslint | 0 |
 | Full UI suite | 12,707 passed |
 
-> last audited 14-10-26 by docs-auditor
+> last audited 25-12-26 by docs-auditor
+
+> **Re-audit 2026-12-25:** Verified: spec exists (4 tests), `courseFiring: false` default stands. Dated body and pins left as written.

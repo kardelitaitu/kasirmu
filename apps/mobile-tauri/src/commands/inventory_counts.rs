@@ -110,6 +110,7 @@ fn editable_count(store: &Store<'_>, id: &str) -> Result<StockCount, AppError> {
 }
 
 #[command]
+#[specta::specta]
 /// Create a stock count in the session's store.
 ///
 /// ADR #49: the body is the bridge's.
@@ -125,6 +126,7 @@ pub async fn create_stock_count_scoped(
 }
 
 #[command]
+#[specta::specta]
 /// Get a stock count from the session's store.
 ///
 /// ADR #49: the body is the bridge's.
@@ -140,6 +142,7 @@ pub async fn get_stock_count_scoped(
 }
 
 #[command]
+#[specta::specta]
 /// List stock counts from the session's store.
 ///
 /// ADR #49: the body is the bridge's.
@@ -154,6 +157,7 @@ pub async fn list_stock_counts_scoped(
 }
 
 #[command]
+#[specta::specta]
 /// Get count lines from the session's store.
 ///
 /// ADR #49: the body is the bridge's. The existence check that stood here
@@ -173,6 +177,7 @@ pub async fn get_count_lines_scoped(
 }
 
 #[command]
+#[specta::specta]
 /// Add a line to an editable count in the session's store.
 ///
 /// ADR #49: the body is the bridge's, including the quantity guard that runs
@@ -190,6 +195,7 @@ pub async fn add_count_line_scoped(
 }
 
 #[command]
+#[specta::specta]
 /// Update a line in an editable count in the session's store.
 ///
 /// ADR #49: the body is the bridge's, including the guard-before-resolve order.
@@ -205,6 +211,7 @@ pub async fn update_count_line_scoped(
 }
 
 #[command]
+#[specta::specta]
 /// Remove a line from an editable count in the session's store.
 ///
 /// ADR #49: the body is the bridge's.
@@ -220,6 +227,7 @@ pub async fn remove_count_line_scoped(
 }
 
 #[command]
+#[specta::specta]
 /// Complete a count and attribute adjustments to the session user.
 ///
 /// ADR #49: the body is the bridge's.
@@ -235,6 +243,7 @@ pub async fn complete_stock_count_scoped(
 }
 
 #[command]
+#[specta::specta]
 /// Update a stock-count lifecycle status in the session's store.
 ///
 /// **ADR #49 NOT APPLIED, deliberately — the two shells disagree by one
@@ -295,6 +304,7 @@ pub async fn update_stock_count_status_scoped(
 }
 
 #[command]
+#[specta::specta]
 /// List adjustments from the session's store.
 ///
 /// ADR #49: the body is the bridge's.

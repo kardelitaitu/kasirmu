@@ -73,6 +73,7 @@ fn key_rotation_status(keyring: &dyn Keyring) -> Result<KeyRotationStatus, AppEr
 ///
 /// Returns the status without exposing the key material itself.
 #[tauri::command]
+#[specta::specta]
 pub async fn get_key_rotation_info() -> Result<KeyRotationStatus, AppError> {
     kasirmu_bridge::security::get_key_rotation_info()
         .await
@@ -81,6 +82,7 @@ pub async fn get_key_rotation_info() -> Result<KeyRotationStatus, AppError> {
 
 /// Session-scoped variant of [`get_key_rotation_info`].
 #[tauri::command]
+#[specta::specta]
 pub async fn get_key_rotation_info_scoped(
     session_token: String,
     state: State<'_, AppState>,
@@ -102,6 +104,7 @@ pub async fn get_key_rotation_info_scoped(
 /// resolves the session and enforces `security:manage` scope-aware before it
 /// delegates.
 #[tauri::command]
+#[specta::specta]
 pub async fn rotate_encryption_key_scoped(
     session_token: String,
     state: State<'_, AppState>,

@@ -16,11 +16,11 @@ const json = (body: unknown, status = 200) =>
 beforeEach(() => {
   vi.resetModules();
   const env = import.meta.env as Record<string, unknown>;
-  env.PUBLIC_LICENSE_API_URL = 'https://license.test';
+  env.PUBLIC_LICENSE_API_URL = '';
+  delete window.__OZ_CONFIG__;
   env.PUBLIC_PADDLE_CLIENT_TOKEN = 'test_token';
   sessionStorage.clear();
   localStorage.clear();
-  sessionStorage.setItem('oz_session', 'sess-1');
   delete (window as unknown as { snap?: unknown }).snap;
   delete (window as unknown as { Paddle?: unknown }).Paddle;
 });
@@ -29,7 +29,7 @@ describe('openMidtransCheckout — single flight', () => {
   it('concurrent calls (double-click / second tier) create one snap token, resolve on close', async () => {
     let resolveSnap: (r: Response) => void = () => {};
     const fetchMock = vi.fn((url: string) => {
-      if (url === '/__oz/session') return Promise.resolve(json({ token: 'cookie.token' }));
+      if (url === '/__oz/session') return Promise.resolve(json({ signedIn: true, email: 'buyer@test.com' }));
       return new Promise<Response>((r) => { resolveSnap = r; });
     });
     vi.stubGlobal('fetch', fetchMock);
@@ -43,14 +43,14 @@ describe('openMidtransCheckout — single flight', () => {
     let settled = false;
     void first.then(() => { settled = true; });
     await vi.waitFor(() =>
-      expect(fetchMock.mock.calls.filter(([u]) => String(u).includes('/midtrans/snap'))).toHaveLength(1));
+      expect(fetchMock.mock.calls.filter(([u]) => String(u) === '/__oz/api/midtrans/snap')).toHaveLength(1));
     resolveSnap(json({ token: 'snap-1' }));
     await vi.waitFor(() => expect(pay).toHaveBeenCalledTimes(1));
     // Overlay is open: neither caller settles (buttons stay busy/disabled
     // behind the overlay, so Enter cannot re-fire), and no second token.
     await new Promise((r) => setTimeout(r, 10));
     expect(settled).toBe(false);
-    expect(fetchMock.mock.calls.filter(([u]) => String(u).includes('/midtrans/snap'))).toHaveLength(1);
+    expect(fetchMock.mock.calls.filter(([u]) => String(u) === '/__oz/api/midtrans/snap')).toHaveLength(1);
 
     closeCb?.();
     await Promise.all([first, second]);
@@ -58,7 +58,7 @@ describe('openMidtransCheckout — single flight', () => {
     // After close, a fresh intent may create a new checkout (retry path).
     const third = openMidtransCheckout('plus', 'yearly');
     await vi.waitFor(() =>
-      expect(fetchMock.mock.calls.filter(([u]) => String(u).includes('/midtrans/snap'))).toHaveLength(2));
+      expect(fetchMock.mock.calls.filter(([u]) => String(u) === '/__oz/api/midtrans/snap')).toHaveLength(2));
     resolveSnap(json({ token: 'snap-3' }));
     await vi.waitFor(() => expect(pay).toHaveBeenCalledTimes(2));
     closeCb?.();
@@ -67,7 +67,7 @@ describe('openMidtransCheckout — single flight', () => {
 
   it('snap token request carries an abort timeout (no spinner forever)', async () => {
     const fetchMock = vi.fn(async (url: string, _init?: RequestInit) =>
-      url === '/__oz/session' ? json({ token: 'cookie.token' }) : json({ token: 'snap-1' }));
+      url === '/__oz/session' ? json({ signedIn: true, email: 'buyer@test.com' }) : json({ token: 'snap-1' }));
     vi.stubGlobal('fetch', fetchMock);
     let closeCb: (() => void) | undefined;
     (window as unknown as { snap: unknown }).snap = {
@@ -76,7 +76,7 @@ describe('openMidtransCheckout — single flight', () => {
     const { openMidtransCheckout } = await import('../midtrans');
     const pending = openMidtransCheckout('plus', 'yearly');
     await vi.waitFor(() => expect(closeCb).toBeDefined());
-    const snapCall = fetchMock.mock.calls.find(([u]) => String(u).includes('/midtrans/snap'));
+    const snapCall = fetchMock.mock.calls.find(([u]) => String(u) === '/__oz/api/midtrans/snap');
     expect((snapCall?.[1] as RequestInit).signal).toBeInstanceOf(AbortSignal);
     closeCb?.();
     await pending;
@@ -85,7 +85,7 @@ describe('openMidtransCheckout — single flight', () => {
   it('retry after a failed snap request creates a fresh checkout', async () => {
     let attempt = 0;
     vi.stubGlobal('fetch', vi.fn(async (url: string) => {
-      if (url === '/__oz/session') return json({ token: 'cookie.token' });
+      if (url === '/__oz/session') return json({ signedIn: true, email: 'buyer@test.com' });
       attempt += 1;
       return attempt === 1 ? json({ error: 'boom' }, 500) : json({ token: 'snap-2' });
     }));

@@ -546,3 +546,345 @@ fn accepts_a_stored_key_with_surrounding_whitespace() {
         );
     }
 }
+
+// -- Backend failure propagation + adoption/refusal corners -----------
+
+/// A durable keyring with injectable read/write/delete failures, so the
+/// refusal paths can be driven without a real credential store. The
+/// property under test throughout: a backend failure is surfaced as an
+/// error and NEVER reinterpreted as absence, success, or permission to
+/// generate — each of those reinterpretations orphans rows.
+struct FailingKeyring {
+    inner: DurableStubKeyring,
+    fail_get: bool,
+    fail_get_on: Option<&'static str>,
+    fail_set_on: Option<&'static str>,
+    fail_delete: bool,
+}
+
+impl FailingKeyring {
+    fn new() -> Self {
+        Self {
+            inner: DurableStubKeyring::new(),
+            fail_get: false,
+            fail_get_on: None,
+            fail_set_on: None,
+            fail_delete: false,
+        }
+    }
+
+    fn seed(&self, name: &str, value: &str) {
+        self.inner.seed(name, value);
+    }
+
+    fn peek(&self, name: &str) -> Option<String> {
+        self.inner.peek(name)
+    }
+}
+
+impl Keyring for FailingKeyring {
+    fn get_secret(&self, name: &str) -> Result<Option<String>, SecurityError> {
+        if self.fail_get || self.fail_get_on == Some(name) {
+            return Err(SecurityError::KeyUnavailable(
+                "simulated read failure".into(),
+            ));
+        }
+        self.inner.get_secret(name)
+    }
+
+    fn set_secret(&self, name: &str, value: &str) -> Result<(), SecurityError> {
+        if self.fail_set_on == Some(name) {
+            return Err(SecurityError::KeyUnavailable(
+                "simulated write failure".into(),
+            ));
+        }
+        self.inner.set_secret(name, value)
+    }
+
+    fn delete_secret(&self, name: &str) -> Result<bool, SecurityError> {
+        if self.fail_delete {
+            return Err(SecurityError::KeyUnavailable(
+                "simulated delete failure".into(),
+            ));
+        }
+        self.inner.delete_secret(name)
+    }
+
+    fn is_durable(&self) -> bool {
+        true
+    }
+}
+
+/// A read failure is not absence. Treating it as "no entry" would mint
+/// and store a fresh key over one that may still decrypt every row.
+#[test]
+fn resolve_read_failure_is_not_absence_and_generates_nothing() {
+    let mut keyring = FailingKeyring::new();
+    keyring.fail_get = true;
+
+    let err = resolve_install_key(&keyring).expect_err("a read failure must surface");
+    assert!(err.to_string().contains("simulated read failure"), "{err}");
+    assert_eq!(
+        keyring.peek(INSTALL_KEY_ENTRY),
+        None,
+        "nothing may be generated or stored on the back of a failed read"
+    );
+}
+
+/// A generated key that could not be stored must not be handed back:
+/// the caller would encrypt rows under a key that is gone at next boot,
+/// which is hazard H3 arriving through the write path instead of the
+/// durability guard.
+#[test]
+fn resolve_write_failure_returns_no_unpersisted_key() {
+    let mut keyring = FailingKeyring::new();
+    keyring.fail_set_on = Some(INSTALL_KEY_ENTRY);
+
+    let err = resolve_install_key(&keyring).expect_err("an unpersisted key must not resolve");
+    assert!(err.to_string().contains("simulated write failure"), "{err}");
+    assert_eq!(keyring.peek(INSTALL_KEY_ENTRY), None);
+}
+
+/// Parking is the first write of a rotation; if it fails, nothing has
+/// changed yet and the current key must still be the only key.
+#[test]
+fn begin_rotation_park_failure_leaves_current_untouched() {
+    let mut keyring = FailingKeyring::new();
+    let old = hex::encode([0x11u8; 32]);
+    keyring.seed(INSTALL_KEY_ENTRY, &old);
+    keyring.fail_set_on = Some(INSTALL_KEY_PREV_ENTRY);
+
+    let err = begin_install_key_rotation(&keyring).expect_err("parking is wired to fail");
+    assert!(err.to_string().contains("simulated write failure"), "{err}");
+    assert_eq!(keyring.peek(INSTALL_KEY_ENTRY), Some(old));
+    assert_eq!(
+        keyring.peek(INSTALL_KEY_PREV_ENTRY),
+        None,
+        "a failed park leaves no parked entry behind"
+    );
+}
+
+/// If the promote fails after parking, the store holds the outgoing key
+/// in BOTH slots. That duplicate is the safe interruption state the
+/// ordering exists to produce: every row still decrypts, and a later
+/// resume or retire can proceed from a known state.
+#[test]
+fn begin_rotation_promote_failure_leaves_both_slots_on_the_old_key() {
+    let mut keyring = FailingKeyring::new();
+    let old = [0x22u8; 32];
+    keyring.seed(INSTALL_KEY_ENTRY, &hex::encode(old));
+    keyring.fail_set_on = Some(INSTALL_KEY_ENTRY);
+
+    let err = begin_install_key_rotation(&keyring).expect_err("promoting is wired to fail");
+    assert!(err.to_string().contains("simulated write failure"), "{err}");
+    assert_eq!(keyring.peek(INSTALL_KEY_ENTRY), Some(hex::encode(old)));
+    assert_eq!(
+        keyring.peek(INSTALL_KEY_PREV_ENTRY),
+        Some(hex::encode(old)),
+        "the parked duplicate is what makes the interruption survivable"
+    );
+    assert_eq!(
+        resolve_previous_install_key(&keyring).expect("parked key resolves"),
+        Some(old)
+    );
+}
+
+/// Retiring is the one destructive step of a rotation, so a delete
+/// failure must surface and leave the parked key in place — reporting
+/// success would tell the caller the outgoing key is gone while rows
+/// may still need it, or vice versa.
+#[test]
+fn retire_delete_failure_keeps_the_parked_key() {
+    let mut keyring = FailingKeyring::new();
+    let parked = hex::encode([0x33u8; 32]);
+    keyring.seed(INSTALL_KEY_ENTRY, &hex::encode([0x44u8; 32]));
+    keyring.seed(INSTALL_KEY_PREV_ENTRY, &parked);
+    keyring.fail_delete = true;
+
+    let err = retire_previous_install_key(&keyring).expect_err("deleting is wired to fail");
+    assert!(
+        err.to_string().contains("simulated delete failure"),
+        "{err}"
+    );
+    assert_eq!(
+        keyring.peek(INSTALL_KEY_PREV_ENTRY),
+        Some(parked),
+        "the parked key survives a failed retire"
+    );
+}
+
+/// A malformed CURRENT entry refuses both rotation entry points and is
+/// never overwritten or parked over: it may still be the key every row
+/// decrypts under.
+#[test]
+fn malformed_current_entry_refuses_begin_and_resume_without_writes() {
+    // Begin: nothing may be parked and the malformed value stays.
+    let keyring = DurableStubKeyring::new();
+    keyring.seed(INSTALL_KEY_ENTRY, "not-hex");
+    assert!(matches!(
+        begin_install_key_rotation(&keyring),
+        Err(SecurityError::KeyUnavailable(_))
+    ));
+    assert_eq!(keyring.peek(INSTALL_KEY_ENTRY).as_deref(), Some("not-hex"));
+    assert_eq!(keyring.peek(INSTALL_KEY_PREV_ENTRY), None);
+
+    // Resume: the parked key is fine but the promoted partner is not.
+    let keyring = DurableStubKeyring::new();
+    let parked = hex::encode([0x55u8; 32]);
+    keyring.seed(INSTALL_KEY_ENTRY, "not-hex");
+    keyring.seed(INSTALL_KEY_PREV_ENTRY, &parked);
+    assert!(matches!(
+        resume_install_key_rotation(&keyring),
+        Err(SecurityError::KeyUnavailable(_))
+    ));
+    assert_eq!(keyring.peek(INSTALL_KEY_ENTRY).as_deref(), Some("not-hex"));
+    assert_eq!(keyring.peek(INSTALL_KEY_PREV_ENTRY), Some(parked));
+}
+
+/// A legacy-only install has no current key to park: beginning a
+/// rotation adopts its first key, parks nothing, and reports
+/// `outgoing: None` — whose `Debug` rendering must say so without
+/// printing the new secret.
+#[test]
+fn begin_rotation_without_current_adopts_first_key_and_parks_nothing() {
+    let keyring = DurableStubKeyring::new();
+
+    let rotation = begin_install_key_rotation(&keyring).expect("first adoption begins");
+    assert_eq!(rotation.outgoing, None, "there was nothing to park");
+    assert_eq!(
+        keyring.peek(INSTALL_KEY_PREV_ENTRY),
+        None,
+        "adoption must not fabricate a parked key"
+    );
+    assert_eq!(
+        keyring.peek(INSTALL_KEY_ENTRY),
+        Some(hex::encode(rotation.new_secret)),
+        "the adopted key is the one handed back"
+    );
+    assert_eq!(
+        resolve_previous_install_key(&keyring).expect("no parked key"),
+        None
+    );
+
+    let rendered = format!("{rotation:?}");
+    assert!(rendered.contains("<none>"), "{rendered}");
+    assert!(
+        !rendered.contains(&hex::encode(rotation.new_secret)),
+        "Debug printed the adopted key: {rendered}"
+    );
+}
+
+/// The refusal arm's `Debug` names the variant and nothing else, so a
+/// log line can carry the reason without any key material beside it.
+#[test]
+fn refused_resolution_debug_names_the_variant_only() {
+    let resolution = resolve_install_key(&InMemoryKeyring::new()).expect("refusal is not an error");
+    assert_eq!(
+        format!("{resolution:?}"),
+        "InstallKeyResolution::RefusedNonDurableKeyring"
+    );
+}
+
+/// Durability gates GENERATION, not loading: an entry that already
+/// exists on a non-durable store is loaded (and a malformed one still
+/// errors), because refusing to read a present key would strand rows
+/// the operator can still decrypt in this process.
+#[test]
+fn existing_entry_on_non_durable_store_loads_and_malformed_still_errors() {
+    let keyring = InMemoryKeyring::new();
+    keyring
+        .set_secret(INSTALL_KEY_ENTRY, &"cd".repeat(32))
+        .unwrap();
+    match resolve_install_key(&keyring).expect("a present entry resolves") {
+        InstallKeyResolution::Ready { secret, source } => {
+            assert_eq!(secret, [0xcdu8; 32]);
+            assert_eq!(source, InstallKeySource::Loaded);
+        }
+        other => panic!("expected Ready, got {other:?}"),
+    }
+
+    let keyring = InMemoryKeyring::new();
+    keyring.set_secret(INSTALL_KEY_ENTRY, "not-hex").unwrap();
+    assert!(matches!(
+        resolve_install_key(&keyring),
+        Err(SecurityError::KeyUnavailable(_))
+    ));
+    assert_eq!(
+        keyring.get_secret(INSTALL_KEY_ENTRY).unwrap().as_deref(),
+        Some("not-hex"),
+        "the malformed entry is never regenerated, durable or not"
+    );
+}
+
+/// A read failure on the PARKED entry is not "nothing parked".
+/// `resolve_previous_install_key` returning `Ok(None)` here would tell a
+/// boot the outgoing key does not exist, and rows still under it would
+/// read as undecryptable instead of prompting a retry.
+#[test]
+fn resolve_previous_read_failure_is_not_absence() {
+    let mut keyring = FailingKeyring::new();
+    keyring.seed(INSTALL_KEY_PREV_ENTRY, &hex::encode([0x66u8; 32]));
+    keyring.fail_get_on = Some(INSTALL_KEY_PREV_ENTRY);
+
+    let err = resolve_previous_install_key(&keyring)
+        .expect_err("a failed parked-key read must surface, not read as absence");
+    assert!(err.to_string().contains("simulated read failure"), "{err}");
+    assert_eq!(
+        keyring.peek(INSTALL_KEY_PREV_ENTRY),
+        Some(hex::encode([0x66u8; 32])),
+        "the parked key is untouched by a failed read"
+    );
+}
+
+/// Beginning a rotation reads BOTH slots before writing either. A read
+/// failure on the parked slot must refuse before anything is parked or
+/// promoted — treating it as "nothing parked" would overwrite a parked
+/// key whose sweep may not have finished. A read failure on the current
+/// slot must likewise refuse: promoting without knowing the outgoing
+/// key orphans every row under it.
+#[test]
+fn begin_rotation_read_failures_write_nothing() {
+    for fail_on in [INSTALL_KEY_PREV_ENTRY, INSTALL_KEY_ENTRY] {
+        let mut keyring = FailingKeyring::new();
+        let old = hex::encode([0x77u8; 32]);
+        keyring.seed(INSTALL_KEY_ENTRY, &old);
+        keyring.fail_get_on = Some(fail_on);
+
+        let err = begin_install_key_rotation(&keyring)
+            .expect_err("a rotation read failure must refuse the rotation");
+        assert!(
+            err.to_string().contains("simulated read failure"),
+            "fail_on {fail_on}: {err}"
+        );
+        assert_eq!(
+            keyring.peek(INSTALL_KEY_ENTRY),
+            Some(old),
+            "fail_on {fail_on}: the current key must not be promoted over"
+        );
+        assert_eq!(
+            keyring.peek(INSTALL_KEY_PREV_ENTRY),
+            None,
+            "fail_on {fail_on}: nothing may be parked on a failed read"
+        );
+    }
+}
+
+/// Resuming reads the promoted partner after the parked key. A read
+/// failure there is not the "interrupted before promotion" state and
+/// must not be reported as it: the operator guidance differs (retry
+/// the read vs begin a fresh rotation), and neither slot may change.
+#[test]
+fn resume_read_failure_on_current_slot_changes_nothing() {
+    let mut keyring = FailingKeyring::new();
+    let current = hex::encode([0x88u8; 32]);
+    let parked = hex::encode([0x99u8; 32]);
+    keyring.seed(INSTALL_KEY_ENTRY, &current);
+    keyring.seed(INSTALL_KEY_PREV_ENTRY, &parked);
+    keyring.fail_get_on = Some(INSTALL_KEY_ENTRY);
+
+    let err = resume_install_key_rotation(&keyring)
+        .expect_err("a failed current-key read must refuse the resume");
+    assert!(err.to_string().contains("simulated read failure"), "{err}");
+    assert_eq!(keyring.peek(INSTALL_KEY_ENTRY), Some(current));
+    assert_eq!(keyring.peek(INSTALL_KEY_PREV_ENTRY), Some(parked));
+}

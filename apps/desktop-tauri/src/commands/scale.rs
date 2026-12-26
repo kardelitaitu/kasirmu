@@ -16,6 +16,7 @@ pub use kasirmu_bridge::scale::ScaleDeviceInfo;
 
 /// Read scale weight (scoped).
 #[tauri::command]
+#[specta::specta]
 pub async fn read_scale_weight_scoped(
     session_token: String,
     state: State<'_, AppState>,
@@ -28,6 +29,7 @@ pub async fn read_scale_weight_scoped(
 
 /// List scale devices (scoped).
 #[tauri::command]
+#[specta::specta]
 pub async fn list_scale_devices_scoped(
     session_token: String,
     state: State<'_, AppState>,

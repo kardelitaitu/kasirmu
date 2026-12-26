@@ -301,7 +301,10 @@ fn health_endpoints_have_no_security() {
     let spec = openapi_spec();
     let paths = spec["paths"].as_object().unwrap();
 
-    for path in &["/health", "/api/health", "/api/v1/health", "/metrics"] {
+    // `/metrics` is deliberately absent since M4 (eabf2e6e3): it is gated by
+    // the admin key, so its credential contract is asserted by
+    // `metrics_endpoint_documents_admin_key_gate` instead.
+    for path in &["/health", "/api/health", "/api/v1/health"] {
         let operation = &paths[*path]["get"];
         assert!(
             operation.get("security").is_none()
@@ -314,6 +317,43 @@ fn health_endpoints_have_no_security() {
             "{path} should not require security"
         );
     }
+}
+
+/// M4 (eabf2e6e3): `/metrics` now sits behind the admin key. The house
+/// convention for admin-key routes is "no bearerAuth scheme; name
+/// `X-Admin-Key` in the description and declare the 401" — assert the
+/// published document actually says all three, so the spec cannot drift back
+/// to describing an open scrape.
+#[test]
+fn metrics_endpoint_documents_admin_key_gate() {
+    let spec = openapi_spec();
+    let operation = &spec["paths"]["/metrics"]["get"];
+
+    let description = operation["description"]
+        .as_str()
+        .expect("/metrics must carry a description");
+    assert!(
+        description.contains("X-Admin-Key"),
+        "/metrics description must name the X-Admin-Key header: {description}"
+    );
+    assert!(
+        operation.get("security").is_none()
+            || operation
+                .get("security")
+                .unwrap()
+                .as_array()
+                .unwrap()
+                .is_empty(),
+        "/metrics must not declare a bearerAuth scheme"
+    );
+    assert!(
+        operation["responses"]["401"].is_object(),
+        "/metrics must document the 401 an unauthenticated scrape gets"
+    );
+    assert!(
+        operation["responses"]["200"].is_object(),
+        "/metrics must still document the successful scrape"
+    );
 }
 
 // ── Drift guard (spec 0047 §3) — liveness probe ──────────────────────
@@ -333,6 +373,7 @@ fn test_full_router() -> axum::Router {
         midtrans_server_key: None,
         midtrans_sandbox: false,
         midtrans_qris_acquirer: None,
+        stripe_pro_price_ids: Vec::new(),
     };
     let config = crate::config::CloudServerConfig {
         db_path: ":memory:".into(),
@@ -342,6 +383,11 @@ fn test_full_router() -> axum::Router {
         apply_schema: true,
         port: 3099,
         admin_key: None,
+        // ADR-83: no admin key here, so the fixture is a waived boot — the
+        // shape config loading actually permits.
+        allow_open_mint: true,
+        allow_rls_unenforced: false,
+        master_key_posture: crate::config::MasterKeyPosture::Absent,
         enforce_plans: false,
         sync_min_app_version: None,
         production: false,
@@ -354,6 +400,7 @@ fn test_full_router() -> axum::Router {
         midtrans_server_key: None,
         midtrans_sandbox: false,
         midtrans_qris_acquirer: None,
+        stripe_pro_price_ids: Vec::new(),
         api_secret: Some("test-secret".into()),
         redis_url: None,
         admin_email: "test-admin@kasir.mu".into(),
@@ -644,13 +691,14 @@ fn security_coverage_walk_every_operation() {
     let spec = openapi_spec();
     let paths = spec["paths"].as_object().unwrap();
 
-    /// Paths that are intentionally public (no bearerAuth).  Everything
-    /// else must carry bearerAuth.
+    /// Paths that take no bearer token.  Two kinds sit here, and neither is
+    /// public in the "no credential" sense: the genuinely open health/docs
+    /// surfaces and the mint, and the admin-key-gated routes (terminals, the
+    /// plan set, settings, outbound webhooks) — JWT-less by house convention.
     fn is_public(path: &str) -> bool {
         path == "/health"
             || path == "/api/health"
             || path == "/api/v1/health"
-            || path == "/metrics"
             || path == "/api/openapi.json"
             || path == "/api/docs"
             || path == "/api/docs/scalar"
@@ -662,6 +710,23 @@ fn security_coverage_walk_every_operation() {
             || path == "/api/v1/settings"
             || path == "/api/webhooks"
             || path.starts_with("/api/webhooks/")
+    }
+
+    /// Admin-key-gated paths whose credential contract is graded here: no
+    /// `bearerAuth` scheme, `X-Admin-Key` named in the description, and a
+    /// declared `401`.  `/metrics` joined the admin-key family in M4
+    /// (eabf2e6e3); it is split out of `is_public` so that its gate — the
+    /// part the document used to lie about — is asserted, not just tolerated.
+    ///
+    /// The three M3 revocation doors (2026-12-26) are graded the same way and
+    /// for the same reason: they are NOT JWT endpoints — the whole point is
+    /// that an operator can end a token without presenting one — so declaring
+    /// `bearerAuth` on them would document a credential they never read.
+    fn is_admin_key_gated(path: &str) -> bool {
+        path == "/metrics"
+            || path == "/api/v1/tokens/revoke"
+            || path == "/api/v1/tokens/revoke-all"
+            || path == "/api/v1/terminals/{terminal_id}/revoke"
     }
 
     let mut violations = Vec::new();
@@ -677,7 +742,34 @@ fn security_coverage_walk_every_operation() {
                             .is_some_and(|m| m.contains_key("bearerAuth"))
                     })
                 });
-            if is_public(path) {
+            if is_admin_key_gated(path) {
+                // Admin-key endpoints must NOT declare a bearer scheme, but
+                // the document still has to say how to authenticate and what
+                // an unauthenticated caller gets.
+                if has_bearer {
+                    violations.push(format!(
+                        "{method} {path} is admin-key gated but declares bearerAuth"
+                    ));
+                }
+                let description = operation
+                    .get("description")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                if !description.contains("X-Admin-Key") {
+                    violations.push(format!(
+                        "{method} {path} is admin-key gated but its description never names `X-Admin-Key`"
+                    ));
+                }
+                if operation
+                    .get("responses")
+                    .and_then(|r| r.get("401"))
+                    .is_none()
+                {
+                    violations.push(format!(
+                        "{method} {path} is admin-key gated but declares no 401 response"
+                    ));
+                }
+            } else if is_public(path) {
                 // Public endpoints must NOT require auth.
                 if has_bearer {
                     violations.push(format!("{method} {path} is public but declares bearerAuth"));
@@ -717,6 +809,9 @@ fn every_operation_carries_correct_scope() {
             || path.starts_with("/api/webhooks/")
             || path == "/health"
             || path == "/api/health"
+            // `/metrics` stays `cloud` after the M4 admin-key gate:
+            // `x-oz-scope` says which host serves the endpoint, not who may
+            // call it — the credential is orthogonal to scope.
             || path == "/metrics"
             || path == "/api/docs"
             || path == "/api/docs/scalar"
@@ -951,6 +1046,14 @@ fn type_matches(kind: &str, value: &Value) -> bool {
 // that a real serde output satisfies the published schema keyword by keyword,
 // not that this repo ships a draft-2020-12 validator.
 fn validates(spec: &Value, schema: &Value, value: &Value) -> bool {
+    validates_combinators(spec, schema, value)
+        && validates_scalar_keywords(schema, value)
+        && validates_object_keywords(spec, schema, value)
+        && validates_items(spec, schema, value)
+}
+
+/// The `$ref` / `allOf` / `oneOf` half of [`validates`].
+fn validates_combinators(spec: &Value, schema: &Value, value: &Value) -> bool {
     if let Some(pointer) = schema.get("$ref").and_then(Value::as_str)
         && !validates(spec, resolve_ref(spec, pointer), value)
     {
@@ -966,6 +1069,11 @@ fn validates(spec: &Value, schema: &Value, value: &Value) -> bool {
     {
         return false;
     }
+    true
+}
+
+/// The `type` / `enum` / `const` half of [`validates`].
+fn validates_scalar_keywords(schema: &Value, value: &Value) -> bool {
     match schema.get("type") {
         Some(Value::String(kind)) if !type_matches(kind, value) => return false,
         Some(Value::Array(kinds))
@@ -988,6 +1096,12 @@ fn validates(spec: &Value, schema: &Value, value: &Value) -> bool {
     {
         return false;
     }
+    true
+}
+
+/// The `required` / `properties` / `additionalProperties` half of
+/// [`validates`].
+fn validates_object_keywords(spec: &Value, schema: &Value, value: &Value) -> bool {
     if let (Some(obj), Some(req)) = (
         value.as_object(),
         schema.get("required").and_then(Value::as_array),
@@ -1012,6 +1126,11 @@ fn validates(spec: &Value, schema: &Value, value: &Value) -> bool {
             return false;
         }
     }
+    true
+}
+
+/// The `items` half of [`validates`].
+fn validates_items(spec: &Value, schema: &Value, value: &Value) -> bool {
     if let Some(items) = schema.get("items").and_then(Value::as_object)
         && let Some(arr) = value.as_array()
     {

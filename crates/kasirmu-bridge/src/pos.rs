@@ -232,7 +232,7 @@ pub use checkout::{
 // reaches it through `use super::*` to pin the re-key and validation rules
 // directly. Gated to the test build so the library keeps them internal.
 #[cfg(test)]
-use checkout::replay::{rekey_stem, validated_attempt_id};
+use checkout::replay::{rekey_stem, replay_on_unique_collision, validated_attempt_id};
 
 mod preview;
 pub use preview::{

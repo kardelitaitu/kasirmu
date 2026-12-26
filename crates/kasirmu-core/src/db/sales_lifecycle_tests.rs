@@ -1096,3 +1096,551 @@ fn voiding_a_completed_sale_is_refused_so_its_loyalty_award_stays() {
         "the completed sale's spend survives because the door closed"
     );
 }
+
+// ── Wave-2 money cluster: finalize/void state doors, shortfall parity ──
+
+fn sale_status_version(conn: &Connection, sale_id: &str) -> (String, i64) {
+    conn.query_row(
+        "SELECT status, version FROM sales WHERE id = ?1",
+        rusqlite::params![sale_id],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )
+    .unwrap()
+}
+
+fn seed_pending_sale(conn: &Connection, sku: &str) -> Sale {
+    let sale = single_line_sale(sku, Some("cashier-9"));
+    store(conn).create_sale(&sale).unwrap();
+    sale
+}
+
+/// `finalize_sale_in_tx` is the sync daemon's atomic-apply door: the
+/// pending→completed flip, version bump and `sale.completed` audit row
+/// (stamped with the `finalize_in_tx` path) all ride the CALLER's
+/// transaction, and a replay inside a later transaction is a no-op —
+/// exactly one award/audit per sale however often finalize is retried.
+#[test]
+fn finalize_sale_in_tx_commits_with_the_caller_and_replays_as_noop() {
+    let conn = fresh();
+    let s = store(&conn);
+    let sale = seed_pending_sale(&conn, "FIN-TX-SKU");
+    let (_, version_before) = sale_status_version(&conn, &sale.id);
+
+    let tx = conn.unchecked_transaction().unwrap();
+    Store::finalize_sale_in_tx(&tx, &sale.id).unwrap();
+    tx.commit().unwrap();
+
+    let (status, version) = sale_status_version(&conn, &sale.id);
+    assert_eq!(status, "completed");
+    assert_eq!(version, version_before + 1, "one transition, one bump");
+    let entries = s.list_audit_entries(10, 0).unwrap();
+    let completed: Vec<_> = entries
+        .iter()
+        .filter(|e| e.action == "sale.completed" && e.target_id.as_deref() == Some(&sale.id))
+        .collect();
+    assert_eq!(completed.len(), 1);
+    assert!(
+        completed[0].details.contains("finalize_in_tx"),
+        "audit must name the door that settled it: {}",
+        completed[0].details
+    );
+
+    // Replay: no second transition, bump, or audit row.
+    let tx = conn.unchecked_transaction().unwrap();
+    Store::finalize_sale_in_tx(&tx, &sale.id).unwrap();
+    tx.commit().unwrap();
+    assert_eq!(
+        sale_status_version(&conn, &sale.id),
+        ("completed".to_string(), version)
+    );
+    assert_eq!(
+        s.list_audit_entries(10, 0)
+            .unwrap()
+            .iter()
+            .filter(|e| e.action == "sale.completed")
+            .count(),
+        1
+    );
+}
+
+/// The caller owns the transaction, so rolling it back undoes the
+/// finalize whole; and finalize against a voided or missing sale is a
+/// silent no-op that writes nothing (the state guard is the UPDATE
+/// predicate, so a lost race can never resurrect a voided sale).
+#[test]
+fn finalize_sale_in_tx_rollback_and_non_pending_states_write_nothing() {
+    let conn = fresh();
+    let sale = seed_pending_sale(&conn, "FIN-RB-SKU");
+    let before = sale_status_version(&conn, &sale.id);
+    let audits_before = audit_count(&conn);
+
+    let tx = conn.unchecked_transaction().unwrap();
+    Store::finalize_sale_in_tx(&tx, &sale.id).unwrap();
+    tx.rollback().unwrap();
+    assert_eq!(sale_status_version(&conn, &sale.id), before);
+    assert_eq!(audit_count(&conn), audits_before);
+
+    // Voided sale: finalize must not resurrect it.
+    conn.execute(
+        "UPDATE sales SET status = 'voided' WHERE id = ?1",
+        rusqlite::params![sale.id],
+    )
+    .unwrap();
+    let voided = sale_status_version(&conn, &sale.id);
+    let tx = conn.unchecked_transaction().unwrap();
+    Store::finalize_sale_in_tx(&tx, &sale.id).unwrap();
+    Store::finalize_sale_in_tx(&tx, "no-such-sale").unwrap();
+    tx.commit().unwrap();
+    assert_eq!(sale_status_version(&conn, &sale.id), voided);
+    assert_eq!(audit_count(&conn), audits_before);
+}
+
+/// Every malformed `deduction_locations` shape refuses fail-closed with
+/// the field that is missing, and the pending sale, its version and the
+/// audit log are exactly as they were — a corrupt provenance blob must
+/// never half-credit stock on its way to the error.
+#[test]
+fn void_pending_malformed_deduction_shapes_refuse_and_change_nothing() {
+    let cases: &[(&str, &str)] = &[
+        (r#"{"lines":[{"deductions":[]}]}"#, "sku"),
+        (
+            r#"{"lines":[{"sku":"A","ingredients":[{"deductions":[]}]}]}"#,
+            "sku",
+        ),
+        (
+            r#"{"lines":[{"sku":"A","ingredients":[{"sku":"ING","deductions":[{"qty":1}]}]}]}"#,
+            "location_id",
+        ),
+        (
+            r#"{"lines":[{"sku":"A","ingredients":[{"sku":"ING","deductions":[{"location_id":"loc-1"}]}]}]}"#,
+            "qty",
+        ),
+        (
+            r#"{"lines":[{"sku":"A","tracks_inventory":true,"deductions":[{"qty":1}]}]}"#,
+            "location_id",
+        ),
+        (
+            r#"{"lines":[{"sku":"A","tracks_inventory":true,"deductions":[{"location_id":"loc-1"}]}]}"#,
+            "qty",
+        ),
+    ];
+    for (json, field) in cases {
+        let conn = fresh();
+        let s = store(&conn);
+        let sale = seed_pending_sale(&conn, "VOID-MALFORMED");
+        conn.execute(
+            "UPDATE sales SET deduction_locations = ?1 WHERE id = ?2",
+            rusqlite::params![json, sale.id],
+        )
+        .unwrap();
+        let before = sale_status_version(&conn, &sale.id);
+        let audits_before = audit_count(&conn);
+
+        let err = s.void_pending_sale(&sale.id).unwrap_err();
+        assert!(
+            matches!(err, CoreError::Validation { field: f, .. } if f == *field),
+            "{json}: expected Validation on {field}, got {err:?}"
+        );
+        assert_eq!(sale_status_version(&conn, &sale.id), before, "{json}");
+        assert_eq!(audit_count(&conn), audits_before, "{json}");
+    }
+}
+
+/// A refunded pending sale was paid for and partly returned: expiring it
+/// as stale would credit the refunded units a second time. The void
+/// refuses, and the reaper skips it while still voiding a genuinely
+/// stale sibling in the same batch.
+#[test]
+fn refunded_pending_sale_refuses_void_and_reaper_skips_it() {
+    let conn = fresh();
+    let s = store(&conn);
+    let refunded = seed_pending_sale(&conn, "REAP-REFUNDED");
+    let stale = seed_pending_sale(&conn, "REAP-STALE");
+    conn.execute(
+        "INSERT INTO refunds (id, sale_id, total_minor, currency, reason, note, processed_by, created_at) \
+         VALUES ('refund-reap-1', ?1, 500, 'USD', 'returned', '', 'cashier-9', '2026-01-01T00:00:00.000Z')",
+        rusqlite::params![refunded.id],
+    )
+    .unwrap();
+    let past = "2000-01-01T00:00:00.000Z";
+    conn.execute(
+        "UPDATE sales SET pending_expires_at = ?1 WHERE id IN (?2, ?3)",
+        rusqlite::params![past, refunded.id, stale.id],
+    )
+    .unwrap();
+
+    let err = s.void_pending_sale(&refunded.id).unwrap_err();
+    assert!(
+        matches!(
+            err,
+            CoreError::Validation {
+                field: "status",
+                ..
+            }
+        ),
+        "refunded pending void: got {err:?}"
+    );
+    assert_eq!(sale_status_version(&conn, &refunded.id).0, "pending");
+
+    let reaped = s.reap_stale_pending_sales().unwrap();
+    assert_eq!(reaped, 1, "only the unrefunded stale sale is reaped");
+    assert_eq!(sale_status_version(&conn, &refunded.id).0, "pending");
+    assert_eq!(sale_status_version(&conn, &stale.id).0, "voided");
+}
+
+/// `void_sale` is ACTIVE-only: a pending sale (payment not captured)
+/// refuses through this door too — its reversal is `void_pending_sale`,
+/// which credits stock — and the refusal writes no audit or outbox row.
+#[test]
+fn void_sale_refuses_a_pending_sale_and_writes_nothing() {
+    let conn = fresh();
+    let s = store(&conn);
+    let sale = seed_pending_sale(&conn, "VOID-PENDING-DOOR");
+    let before = sale_status_version(&conn, &sale.id);
+    let audits_before = audit_count(&conn);
+
+    let err = s
+        .void_sale(&sale.id, "cashier-9", "wrong door")
+        .unwrap_err();
+    assert!(
+        matches!(
+            err,
+            CoreError::Validation {
+                field: "status",
+                ..
+            }
+        ),
+        "pending void_sale: got {err:?}"
+    );
+    assert_eq!(sale_status_version(&conn, &sale.id), before);
+    assert_eq!(audit_count(&conn), audits_before);
+    assert_eq!(queue_rows(&conn, "void_sale"), 0);
+}
+
+/// MONEY-04 parity on the shortfall door: a negative split and a
+/// gift-card tender both refuse before any write, exactly as the main
+/// checkout door refuses them — the retry door must not become the
+/// soft way to record money no tender actually paid.
+#[test]
+fn shortfall_door_refuses_negative_split_and_gift_card_tenders() {
+    // Negative split that still sums to the total.
+    let conn = fresh();
+    let s = store(&conn);
+    seed_stocked_product(&conn, "SF-NEG-SPLIT");
+    let sale = single_line_sale("SF-NEG-SPLIT", Some("cashier-2"));
+    let splits = vec![
+        crate::PaymentSplitArg {
+            method: "cash".into(),
+            amount_minor: 1200,
+            gateway_reference: None,
+            gateway_status: None,
+            gateway_response: None,
+            idempotency_key: None,
+        },
+        crate::PaymentSplitArg {
+            method: "cash".into(),
+            amount_minor: -200,
+            gateway_reference: None,
+            gateway_status: None,
+            gateway_response: None,
+            idempotency_key: None,
+        },
+    ];
+    let err = s
+        .complete_sale_with_resolved_shortfalls(&sale, None, &splits, "cashier-2", None, &[], &[])
+        .unwrap_err();
+    assert!(
+        matches!(
+            err,
+            CoreError::Validation {
+                field: "payments",
+                ..
+            }
+        ),
+        "negative split: got {err:?}"
+    );
+    assert_eq!(sale_count(&conn), 0);
+
+    // Gift-card tender: refused on this door (ADR-82), nothing written.
+    let conn = fresh();
+    let s = store(&conn);
+    seed_stocked_product(&conn, "SF-GIFT");
+    let sale = single_line_sale("SF-GIFT", Some("cashier-2"));
+    let splits = vec![crate::PaymentSplitArg {
+        method: "gift_card".into(),
+        amount_minor: 1000,
+        gateway_reference: None,
+        gateway_status: None,
+        gateway_response: None,
+        idempotency_key: None,
+    }];
+    let err = s
+        .complete_sale_with_resolved_shortfalls(&sale, None, &splits, "cashier-2", None, &[], &[])
+        .unwrap_err();
+    assert!(
+        matches!(
+            err,
+            CoreError::Validation {
+                field: "payment_method",
+                ..
+            }
+        ),
+        "gift-card tender: got {err:?}"
+    );
+    assert_eq!(sale_count(&conn), 0);
+}
+
+/// A cashier resolution naming the workspace instance resolves the
+/// primary location through that instance and deducts at the resolved
+/// allocation; the recorded provenance names the location credited on
+/// a later void.
+#[test]
+fn shortfall_resolution_with_workspace_instance_deducts_at_allocation() {
+    let conn = fresh();
+    let s = store(&conn);
+    seed_stocked_product(&conn, "SF-RESOLVED");
+    let sale = single_line_sale("SF-RESOLVED", Some("cashier-2"));
+    let loc = crate::inventory::CANONICAL_DEFAULT_LOCATION_UUID;
+    let resolutions = vec![crate::sale_deduction::ResolvedShortfall {
+        sku: "SF-RESOLVED".to_string(),
+        allocations: vec![crate::sale_deduction::LocationAllocation {
+            location_id: crate::inventory::LocationId::from(loc),
+            qty: 1,
+        }],
+    }];
+
+    let result = s
+        .complete_sale_with_resolved_shortfalls(
+            &sale,
+            Some("default"),
+            &tender(1000),
+            "cashier-2",
+            None,
+            &resolutions,
+            &[],
+        )
+        .unwrap();
+    assert_eq!(result.sale_id, sale.id);
+    let qty: i64 = conn
+        .query_row(
+            "SELECT qty FROM stock_summary WHERE location_id = ?1 AND item_id = (SELECT id FROM products WHERE sku = 'SF-RESOLVED')",
+            rusqlite::params![loc],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(qty, 9, "the resolved allocation deducts one unit");
+    let provenance: String = conn
+        .query_row(
+            "SELECT deduction_locations FROM sales WHERE id = ?1",
+            rusqlite::params![sale.id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(provenance.contains(loc), "provenance: {provenance}");
+}
+
+/// Kitchen contract on the shortfall door: a BOM ingredient the route
+/// cannot fully cover deducts what the primary location holds, warns
+/// with the exact deficit, and still settles; with nothing on hand it
+/// warns and deducts nothing rather than blocking the sale.
+#[test]
+fn shortfall_bom_ingredient_shortfall_warns_and_settles() {
+    for (ingredient_stock, expected_deducted) in [(2_i64, 2_i64), (0, 0)] {
+        let conn = fresh();
+        let s = store(&conn);
+        // Service parent (does not track inventory) + retail ingredient.
+        let parent_id = uuid::Uuid::now_v7().to_string();
+        conn.execute(
+            "INSERT INTO products (id, sku, name, price_minor, currency, product_type) \
+             VALUES (?1, 'SF-DISH', 'SF-DISH', 1000, 'USD', 'service')",
+            rusqlite::params![parent_id],
+        )
+        .unwrap();
+        let ingredient_id = uuid::Uuid::now_v7().to_string();
+        conn.execute(
+            "INSERT INTO products (id, sku, name, price_minor, currency, product_type) \
+             VALUES (?1, 'SF-ING', 'SF-ING', 100, 'USD', 'retail')",
+            rusqlite::params![ingredient_id],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT OR IGNORE INTO inventory_locations (id, name, type) VALUES (?1, 'Default', 'store')",
+            rusqlite::params![crate::inventory::CANONICAL_DEFAULT_LOCATION_UUID],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO stock_summary (item_id, location_id, qty) VALUES (?1, ?2, ?3)",
+            rusqlite::params![
+                ingredient_id,
+                crate::inventory::CANONICAL_DEFAULT_LOCATION_UUID,
+                ingredient_stock
+            ],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO product_recipes (id, parent_product_id, ingredient_product_id, quantity_required, unit) \
+             VALUES (?1, ?2, ?3, 3, 'pcs')",
+            rusqlite::params![
+                uuid::Uuid::now_v7().to_string(),
+                parent_id,
+                ingredient_id
+            ],
+        )
+        .unwrap();
+
+        let sale = single_line_sale("SF-DISH", Some("cashier-2"));
+        let result = s
+            .complete_sale_with_resolved_shortfalls(
+                &sale,
+                None,
+                &tender(1000),
+                "cashier-2",
+                None,
+                &[],
+                &[],
+            )
+            .unwrap();
+
+        assert_eq!(result.stock_warnings.len(), 1, "stock {ingredient_stock}");
+        let warning = &result.stock_warnings[0];
+        assert_eq!(warning.requested_qty, 3);
+        assert_eq!(warning.qty_available, ingredient_stock);
+        assert_eq!(warning.deficit, 3 - ingredient_stock);
+        let remaining: i64 = conn
+            .query_row(
+                "SELECT qty FROM stock_summary WHERE item_id = ?1",
+                rusqlite::params![ingredient_id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(remaining, ingredient_stock - expected_deducted);
+        assert_eq!(sale_status_version(&conn, &sale.id).0, "completed");
+    }
+}
+
+/// MONEY-03 overflow parity: an ingredient requirement that overflows
+/// `qty × quantity_required` refuses as Validation on `qty` before any
+/// sale row is written, instead of wrapping into a small deduction.
+#[test]
+fn shortfall_bom_requirement_overflow_refuses_before_any_write() {
+    let conn = fresh();
+    let s = store(&conn);
+    let parent_id = uuid::Uuid::now_v7().to_string();
+    conn.execute(
+        "INSERT INTO products (id, sku, name, price_minor, currency, product_type) \
+         VALUES (?1, 'SF-OF-DISH', 'SF-OF-DISH', 1000, 'USD', 'service')",
+        rusqlite::params![parent_id],
+    )
+    .unwrap();
+    let ingredient_id = uuid::Uuid::now_v7().to_string();
+    conn.execute(
+        "INSERT INTO products (id, sku, name, price_minor, currency, product_type) \
+         VALUES (?1, 'SF-OF-ING', 'SF-OF-ING', 100, 'USD', 'retail')",
+        rusqlite::params![ingredient_id],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO product_recipes (id, parent_product_id, ingredient_product_id, quantity_required, unit) \
+         VALUES (?1, ?2, ?3, ?4, 'pcs')",
+        rusqlite::params![
+            uuid::Uuid::now_v7().to_string(),
+            parent_id,
+            ingredient_id,
+            i64::MAX
+        ],
+    )
+    .unwrap();
+
+    let mut sale = single_line_sale("SF-OF-DISH", Some("cashier-2"));
+    sale.lines[0].qty = 2;
+    let err = s
+        .complete_sale_with_resolved_shortfalls(
+            &sale,
+            None,
+            &tender(1000),
+            "cashier-2",
+            None,
+            &[],
+            &[],
+        )
+        .unwrap_err();
+    assert!(
+        matches!(err, CoreError::Validation { field: "qty", .. }),
+        "ingredient overflow: got {err:?}"
+    );
+    assert_eq!(sale_count(&conn), 0);
+}
+
+/// A line whose unit-price currency bytes are not UTF-8 refuses inside
+/// the settlement transaction and rolls the whole sale back — the
+/// header currency being valid does not launder a corrupt line.
+#[test]
+fn garbage_line_currency_refuses_shortfall_settlement() {
+    let conn = fresh();
+    let s = store(&conn);
+    seed_stocked_product(&conn, "SF-GARBAGE-LINE");
+    let mut sale = single_line_sale("SF-GARBAGE-LINE", Some("cashier-2"));
+    sale.lines[0].unit_price.currency = Currency([0xFF, 0xFE, 0xFD]);
+
+    let err = s
+        .complete_sale_with_resolved_shortfalls(
+            &sale,
+            None,
+            &tender(1000),
+            "cashier-2",
+            None,
+            &[],
+            &[],
+        )
+        .unwrap_err();
+    assert!(
+        matches!(
+            err,
+            CoreError::Validation {
+                field: "currency",
+                ..
+            }
+        ),
+        "garbage line currency: got {err:?}"
+    );
+    assert_eq!(sale_count(&conn), 0, "the settlement rolls back whole");
+}
+
+/// Finalizing a pending sale that was refunded in full accrues no
+/// lifetime spend: the customer got every minor unit back, so the
+/// completion must not credit spend (or points) for it.
+#[test]
+fn finalize_fully_refunded_pending_sale_accrues_no_spend() {
+    let conn = fresh();
+    let s = store(&conn);
+    conn.execute(
+        "INSERT INTO customers (id, name, created_at, updated_at, total_spent_minor) \
+         VALUES ('c-full-refund', 'Customer', '2026-01-01', '2026-01-01', 700)",
+        [],
+    )
+    .unwrap();
+    let sale = seed_pending_sale(&conn, "FIN-FULL-REFUND");
+    conn.execute(
+        "UPDATE sales SET customer_id = 'c-full-refund' WHERE id = ?1",
+        rusqlite::params![sale.id],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO refunds (id, sale_id, total_minor, currency, reason, note, processed_by, created_at) \
+         VALUES ('refund-full-1', ?1, 1000, 'USD', 'returned', '', 'cashier-9', '2026-01-01T00:00:00.000Z')",
+        rusqlite::params![sale.id],
+    )
+    .unwrap();
+
+    s.finalize_sale(&sale.id).unwrap();
+
+    assert_eq!(sale_status_version(&conn, &sale.id).0, "completed");
+    let spent: i64 = conn
+        .query_row(
+            "SELECT total_spent_minor FROM customers WHERE id = 'c-full-refund'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(spent, 700, "a fully refunded sale accrues nothing");
+}

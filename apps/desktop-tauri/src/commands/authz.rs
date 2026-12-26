@@ -220,6 +220,9 @@ impl crate::state::AppState {
             }),
             scanner_cancel: &self.scanner_cancel,
             topology_apply_lock: &self.topology_apply_lock,
+            debug_upgrade: true,
+            settings_enqueue: kasirmu_bridge::ctx::SettingsEnqueueTarget::GlobalQueue,
+            sync_conflict_credentials: kasirmu_bridge::ctx::SyncConflictCredentials::GlobalDb,
         }
     }
 }

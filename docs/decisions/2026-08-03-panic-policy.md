@@ -182,8 +182,8 @@ verifiable.
   green that was "a property of a command line rather than of the tree", because
   every invocation that omitted the flag — including the `--json` re-measure recipe
   this very ADR names — printed a clean-looking inventory over undocumented panics.
-  `scripts/check.sh:385` passes `--fail-on-recoverable` (a no-op now, still correct);
-  `dev-ci.yml:1098` runs the bare `python3 scripts/dev/scan-unwrap-panic.py`, which is
+  `scripts/check.sh:720` passes `--fail-on-recoverable` (a no-op now, still correct);
+  `dev-ci.yml:1721` runs the bare `python3 scripts/dev/scan-unwrap-panic.py`, which is
   now the STRICT form. Re-measured 2026-10-11: `--json` reports **total 157 /
   invariant_annotated 157 / recoverable 0** — the count has grown from 98 (and from
   the 130 the 2026-09-09 note recorded), which is expected and immaterial; only the

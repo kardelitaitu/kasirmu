@@ -10,11 +10,10 @@
 // hand-mirror these DTOs here. Response DTOs re-export the generated
 // `_Serialize` shape; argument types the `_Deserialize` shape.
 //
-// Product images (spec 0046b) are NOT migrated yet: those wrappers at
-// the bottom still hand-mirror ProductImageDto's sibling surface and
-// call loggedInvoke directly, pending the products_images domain.
+// Product images (spec 0046b) joined the registry with the
+// products_images domain; ProductImageDto is the one shared generated
+// type for both the product reads and the image commands.
 
-import { loggedInvoke } from '@/utils/logged-invoke';
 import { commands } from './generated/tablet';
 import { commands as desktopCommands } from './generated/desktop';
 import type {
@@ -203,7 +202,7 @@ export const deleteCategoryScoped = (
 ): Promise<{ affected_products: number }> =>
   commands.deleteCategoryScoped(sessionToken, { id });
 
-// ── Product images (spec 0046b, not yet specta-migrated) ──────────
+// ── Product images (spec 0046b) ─────────────────────────────────
 
 /**
  * Assign the image at `sourcePath` to `productId` at `slot` (1..=5).
@@ -218,7 +217,7 @@ export const productsSetImageScoped = (
   slot: number,
   sourcePath: string,
 ): Promise<string> =>
-  loggedInvoke<string>('products_set_image_scoped', { sessionToken, productId, slot, sourcePath });
+  commands.productsSetImageScoped(sessionToken, productId, slot, sourcePath);
 
 /** Remove the image assignment at `slot` (the file is left for GC). */
 export const productsClearImageScoped = (
@@ -226,14 +225,14 @@ export const productsClearImageScoped = (
   productId: string,
   slot: number,
 ): Promise<void> =>
-  loggedInvoke<void>('products_clear_image_scoped', { sessionToken, productId, slot });
+  commands.productsClearImageScoped(sessionToken, productId, slot).then(() => undefined);
 
 /** List the image assignments for a product, ordered by slot. */
 export const productsListImagesScoped = (
   sessionToken: string,
   productId: string,
 ): Promise<ProductImageDto[]> =>
-  loggedInvoke<ProductImageDto[]>('products_list_images_scoped', { sessionToken, productId });
+  commands.productsListImagesScoped(sessionToken, productId);
 
 // ── Recipe / BOM (ingredient deduction & authoring) ──────────────────
 

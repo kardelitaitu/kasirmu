@@ -25,10 +25,11 @@ use kasirmu_core::{CartId, Currency, Money, PaymentSplitArg};
 use crate::ctx::BridgeCtx;
 use crate::error::BridgeError;
 
+use super::cart::catalog_unit_price;
 use super::preview::checkout_discount_percent;
 use super::{PaymentKind, resolve_runtime_stock_targets, tax_scope_now};
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 /// Serialnumberarg.
 pub struct SerialNumberArg {
@@ -81,7 +82,7 @@ pub struct CompleteSaleArgs {
     pub document_kind: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, specta::Type)]
 /// Completesalescopedargs.
 ///
 /// `deny_unknown_fields` is deliberate hardening, ported from the tablet
@@ -138,7 +139,7 @@ pub struct CompleteSaleScopedArgs {
     pub document_kind: Option<String>,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 /// Completesaleresult.
 pub struct CompleteSaleResult {
@@ -192,7 +193,10 @@ pub fn stamp_tender_states(splits: &mut [PaymentSplitArg]) {
 }
 
 pub(super) mod replay;
-use replay::{ReplayVerdict, replay_verdict, shortfall_basket_key, validated_attempt_id};
+use replay::{
+    ReplayVerdict, replay_on_unique_collision, replay_verdict, shortfall_basket_key,
+    validated_attempt_id,
+};
 
 /// The cart total handed to plugin hooks, refusing an unpriceable cart.
 ///
@@ -214,7 +218,7 @@ pub fn cart_total_minor_for_plugins(cart: &kasirmu_core::Cart) -> Result<i64, Br
 }
 
 /// A single cart line reconstructed by the frontend for the second command.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct CartLineData {
     /// SKU identifier.
@@ -271,7 +275,7 @@ pub fn shortfall_line_unit_price(
 /// the stock-shortfall dialog. Ported from the
 /// tablet shell's copy (Phase 3.3 T4) so every shell fails loudly on an
 /// unknown key.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CompleteSaleWithResolvedShortfallsArgs {
     /// ID of the original cart (informational).
@@ -477,9 +481,13 @@ pub async fn complete_sale_with_resolved_shortfalls_scoped(
         // §B: when the offline grace window has fully lapsed, the register
         // is read-only — new sales are rejected until the subscription is
         // verified online. Active/in-grace registers pass untouched.
-        let sub = kasirmu_core::TenantSubscription::load(&global_db, "default")?
-            .ok_or_else(|| BridgeError::Internal("default tenant subscription not found".into()))?;
-        sub.verify_signature()?;
+        // ADR-81 D3: a missing or unverifiable licence degrades to the FREE
+        // entitlement and keeps selling; a verified one keeps the read-only
+        // gate above. A DB read error still propagates from `load`, so a
+        // transient fault cannot become a grant.
+        let sub = kasirmu_core::TenantSubscription::pos_entitlement_or_free(
+            kasirmu_core::TenantSubscription::load(&global_db, "default")?,
+        );
         sub.enforce_pos_writable()?;
         resolve_runtime_stock_targets(&global_db, &session.store_id, &session.instance_id)?
     };
@@ -541,6 +549,49 @@ pub async fn complete_sale_with_resolved_shortfalls_scoped(
         .currency
         .parse()
         .map_err(|_| BridgeError::Invalid(format!("invalid currency code: {}", args.currency)))?;
+
+    // The reconstructed lines and discount are caller-supplied, so they
+    // need the same privileges the cart doors demanded when the basket was
+    // authored: add_line requires SALES_OVERRIDE_PRICE for any price that
+    // differs from the catalog, and set_cart_discount requires
+    // SALES_DISCOUNT. Without this, a SALES_PROCESS-only cashier settles
+    // any catalog item for one minor unit, or at any discount, by taking
+    // this door. An off-catalog price is legitimate only with the override
+    // privilege (a manager override, or a bundle component priced below
+    // catalog — the Staff preset holds the privilege for exactly that);
+    // a SKU the catalog does not know (free-text/service) keeps the
+    // add_line exemption. The replay guard above is deliberately before
+    // this gate: answering a retry with the receipt that already exists
+    // moves no new money. The privilege is decided with the store lock
+    // held and checked after releasing it, as in add_line — the check
+    // reads the global database and awaiting it under the store guard
+    // makes the future non-Send.
+    let needs_override = {
+        let db = conn
+            .lock()
+            .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+        let store = Store::new(&db);
+        let mut needs_override = false;
+        for line_data in &args.lines {
+            let unit_price = shortfall_line_unit_price(line_data, currency)?;
+            if let Some(catalog) = catalog_unit_price(&store, &line_data.sku)?
+                && (catalog.currency != unit_price.currency
+                    || catalog.minor_units != unit_price.minor_units)
+            {
+                needs_override = true;
+                break;
+            }
+        }
+        needs_override
+    };
+    if needs_override {
+        ctx.require_session_permission(&session, kasirmu_core::permissions::SALES_OVERRIDE_PRICE)
+            .await?;
+    }
+    if checkout_discount_percent(args.discount_percent) > 0 {
+        ctx.require_session_permission(&session, kasirmu_core::permissions::SALES_DISCOUNT)
+            .await?;
+    }
 
     let mut cart = kasirmu_core::Cart::new(currency);
     for line_data in &args.lines {
@@ -706,7 +757,7 @@ pub async fn complete_sale_with_resolved_shortfalls_scoped(
         // Multi-terminal: terminal_id is passed to complete_sale so that
         // the sale record tracks which terminal processed it. This enables
         // per-terminal reporting and cash drawer isolation.
-        let deduct = store.complete_sale_with_resolved_shortfalls_in_locations(
+        let deduct = match store.complete_sale_with_resolved_shortfalls_in_locations(
             &sale,
             Some(deduction_instance_id),
             &splits,
@@ -715,7 +766,20 @@ pub async fn complete_sale_with_resolved_shortfalls_scoped(
             &args.resolutions,
             &checkout_applications,
             &stock_locations,
-        )?;
+        ) {
+            Ok(deduct) => deduct,
+            // Lost cross-process race: convert to the winner's receipt and
+            // return before event publishing — nothing new was written.
+            Err(e) => {
+                return replay_on_unique_collision(
+                    &db,
+                    attempt.as_deref(),
+                    Some(basket_key.as_str()),
+                    Some(&args.cart_id),
+                    e.into(),
+                );
+            }
+        };
         (
             Some(deduct.receipt_number),
             deduct.statutory_number,
@@ -781,9 +845,13 @@ pub async fn complete_sale_scoped(
     let stock_target_instance_ids = {
         let global_db = ctx.lock_global().await;
         // §B read-only lock (see complete_sale_with_resolved_shortfalls_scoped).
-        let sub = kasirmu_core::TenantSubscription::load(&global_db, "default")?
-            .ok_or_else(|| BridgeError::Internal("default tenant subscription not found".into()))?;
-        sub.verify_signature()?;
+        // ADR-81 D3: a missing or unverifiable licence degrades to the FREE
+        // entitlement and keeps selling; a verified one keeps the read-only
+        // gate above. A DB read error still propagates from `load`, so a
+        // transient fault cannot become a grant.
+        let sub = kasirmu_core::TenantSubscription::pos_entitlement_or_free(
+            kasirmu_core::TenantSubscription::load(&global_db, "default")?,
+        );
         sub.enforce_pos_writable()?;
         resolve_runtime_stock_targets(&global_db, &session.store_id, &session.instance_id)?
     };
@@ -1030,7 +1098,7 @@ pub async fn complete_sale_scoped(
         stamp_attempt_split_keys(effective_attempt_id.as_deref(), &mut splits);
         stamp_tender_states(&mut splits);
 
-        let deduct = if stock_locations.is_empty() {
+        let deduct = match if stock_locations.is_empty() {
             // Same primary-location resolution the legacy
             // complete_sale_deduction wrapper performs internally —
             // routed through with_locations so checkout promotions
@@ -1056,7 +1124,7 @@ pub async fn complete_sale_scoped(
                 Some(&session.terminal_id),
                 &checkout_applications,
                 args.tax_estimated.unwrap_or(false),
-            )?
+            )
         } else {
             store.complete_sale_deduction_with_locations_and_estimate(
                 &sale,
@@ -1067,7 +1135,20 @@ pub async fn complete_sale_scoped(
                 Some(&session.terminal_id),
                 &checkout_applications,
                 args.tax_estimated.unwrap_or(false),
-            )?
+            )
+        } {
+            Ok(deduct) => deduct,
+            // Lost cross-process race: convert to the winner's receipt and
+            // return before invoice issuance / event publishing.
+            Err(e) => {
+                return replay_on_unique_collision(
+                    &db,
+                    attempt.as_deref(),
+                    Some(basket_key.as_str()),
+                    Some(&args.cart_id),
+                    e.into(),
+                );
+            }
         };
         let mut statutory_number = deduct.statutory_number;
         let receipt_number = Some(deduct.receipt_number);

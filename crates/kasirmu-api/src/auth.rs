@@ -12,8 +12,10 @@ next: none | perf: N/A (both API-2 halves landed — see note)
 //! `Authorization: Bearer <token>` header.
 //!
 //! Token generation via `POST /api/v1/tokens` returns the JWT string
-//! and the expiry timestamp. There is no revocation list in this pass;
-//! tokens are valid until their `exp` claim expires.
+//! and the expiry timestamp. A token's life is bounded by TWO things: its
+//! `exp` claim (see the lifetime caps below) and the server-side revocation
+//! record in [`crate::revocation`], which the bearer-token step consults on
+//! every authenticated request. Neither alone ends a token.
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -33,18 +35,47 @@ use tokio::sync::RwLock;
 
 const DEFAULT_EXPIRY_HOURS: i64 = 24;
 
-/// Longest token lifetime this crate will mint, in hours (365 days).
+/// Longest lifetime a WEB / dashboard / script token may have, in hours (one day).
 ///
-/// C14: the IPC mint door (`kasirmu-local-api::mint_token`) clamped to this
-/// value while the HTTP door passed the caller's `expiry_hours` straight
-/// through, so the same request produced a bounded token on one path and a
-/// ten-year token on the other. The clamp now lives here, at the single place
-/// both doors funnel through, which is what makes them unable to disagree.
+/// M3, 2026-12-26: this used to be 8760 (a year) and it was the ONLY bound on
+/// a leaked credential, because there was no revocation path at all. A web
+/// token is presented from an online context by definition (a dashboard, a
+/// script, a browser session), so it can be re-minted whenever it lapses:
+/// one business day is the honest bound, and every hour beyond it buys an
+/// attacker nothing but a longer window on the same credential.
+pub const MAX_WEB_TOKEN_HOURS: i64 = 24;
+
+/// Longest lifetime a TERMINAL / device token may have, in hours (7 days).
 ///
-/// The bound is a security property, not a UX preference: a local API token
-/// has no revocation list (see the route's own description), so its lifetime
-/// is the only limit on a leaked credential.
-pub const MAX_TOKEN_HOURS: i64 = 8_760;
+/// A tablet is offline-first: it keeps selling on its local database while the
+/// sync token ages, and it can only re-mint when it next reaches the cloud. A
+/// realistic gap is a weekend plus public holidays, so anything shorter than
+/// about 72 h strands devices; one week covers the longest plausible offline
+/// window while keeping a leaked device token dead within seven days. The
+/// revocation record in [`crate::revocation`] is the mechanism for cutting
+/// that window short deliberately.
+pub const MAX_TERMINAL_TOKEN_HOURS: i64 = 7 * 24;
+
+/// Ceiling for a web token, kept under its C14 name.
+///
+/// This is the value the mint funnel and `kasirmu-local-api`'s operator door
+/// both clamp to (C14: one ceiling, defined once, so the two doors cannot
+/// disagree). Terminal-scoped tokens are capped separately by
+/// [`MAX_TERMINAL_TOKEN_HOURS`].
+pub const MAX_TOKEN_HOURS: i64 = MAX_WEB_TOKEN_HOURS;
+
+/// The longest lifetime, in hours, a token of this class may be minted with.
+///
+/// Classification is by `terminal_id`: a token minted for a registered device
+/// survives an offline window, everything else is a web token and dies within
+/// a business day. Used by BOTH the mint funnel and validation, so a token that
+/// was minted under an older ceiling cannot outlive the current one.
+pub fn max_lifetime_hours(terminal_id: Option<&str>) -> i64 {
+    match terminal_id {
+        Some(_) => MAX_TERMINAL_TOKEN_HOURS,
+        None => MAX_WEB_TOKEN_HOURS,
+    }
+}
 
 /// JWT validation cache: (resolved secret, token) → (claims, cached_at).
 /// Reduces CPU by skipping HMAC + base64 decode on repeat requests.
@@ -184,7 +215,7 @@ pub struct ApiTokenClaims {
 }
 
 /// Response body returned when a new token is created.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 pub struct TokenResponse {
     /// The signed JWT string. Pass this as `Authorization: Bearer <token>`.
     pub token: String,
@@ -229,7 +260,7 @@ fn warn_dev_fallback_once() {
 /// deployments MUST set `OZ_API_SECRET` — `serve()` refuses to start
 /// when `OZ_PRODUCTION=1` and the secret is missing, so this fallback
 /// is unreachable in production.
-fn signing_secret(provided: Option<&str>) -> String {
+pub(crate) fn signing_secret(provided: Option<&str>) -> String {
     match provided
         .filter(|s| !s.is_empty())
         .map(|s| s.to_owned())
@@ -246,9 +277,10 @@ fn signing_secret(provided: Option<&str>) -> String {
 
 /// Expose the resolved signing secret for tests/ops introspection.
 ///
-/// `signing_secret` is private (implementation detail of mint/validate);
-/// this `#[doc(hidden)]` wrapper lets tests assert the dev-fallback
-/// constant without widening the real API surface.
+/// `signing_secret` is crate-private (implementation detail of mint/validate,
+/// and the partition key of the revocation record); this `#[doc(hidden)]`
+/// wrapper lets tests assert the dev-fallback constant without widening the
+/// real API surface.
 #[doc(hidden)]
 pub fn signing_secret_for_tests() -> String {
     signing_secret(None)
@@ -288,8 +320,9 @@ pub fn create_token_scoped(
 
 /// Mint a token with optional read-tier permissions (spec 0047 Part B).
 ///
-/// `expiry_hours` is clamped to `1..=MAX_TOKEN_HOURS`; the default is
-/// `DEFAULT_EXPIRY_HOURS` when it is `None` (C14).
+/// `expiry_hours` is clamped by token class: terminal-scoped mints to
+/// [`MAX_TERMINAL_TOKEN_HOURS`], everything else to [`MAX_WEB_TOKEN_HOURS`].
+/// The default is `DEFAULT_EXPIRY_HOURS` when it is `None` (C14).
 ///
 /// `permissions` is a list of registry keys that narrow the token's GET
 /// surface: when `Some`, reads are gated through `has_permission` and a
@@ -317,9 +350,14 @@ pub fn create_token_full(
     // `expired_token_is_rejected` relies on -- and the floor is not the
     // security property: an over-long token is the risk, a short one is not.
     // That floor stays where it already was, on the operator-facing IPC door.
+    //
+    // M3: the ceiling is per token CLASS (terminal vs web), and the same
+    // classifier is applied at validation, so a caller cannot ask for a
+    // device-length token and receive a credential the validator will then
+    // treat as a web one.
     let hours = expiry_hours
         .unwrap_or(DEFAULT_EXPIRY_HOURS)
-        .min(MAX_TOKEN_HOURS);
+        .min(max_lifetime_hours(terminal_id));
     let now = Utc::now();
     let exp_time = now + Duration::hours(hours);
     let token_id = uuid::Uuid::now_v7().to_string();
@@ -368,14 +406,11 @@ pub async fn validate_token_with_secret(
     token_str: &str,
     secret: Option<&str>,
 ) -> Result<ApiTokenClaims, jsonwebtoken::errors::Error> {
-    let secret_fallback;
-    let secret_str = match secret.filter(|s| !s.is_empty()) {
-        Some(s) => s,
-        None => {
-            secret_fallback = signing_secret(None);
-            &secret_fallback
-        }
-    };
+    // Resolve the secret ONCE: it is both the validation key and the partition
+    // key of the revocation record, so the two can never disagree about which
+    // server a token belongs to. An empty supplied secret resolves exactly the
+    // way `None` does (env, then the dev fallback).
+    let secret_str = signing_secret(secret);
 
     // Check cache first (read lock — non-blocking for concurrent readers).
     // O-L06: Zero heap allocations on lookup — queries by (&str, &str).
@@ -385,46 +420,97 @@ pub async fn validate_token_with_secret(
     // the cache's only bound until 2026-10-05, which meant a token expiring
     // one second after it was cached kept validating for up to
     // JWT_CACHE_TTL_SECS past its own `exp` — the cache outliving the
-    // credential. There is no revocation list, so `exp` is the ONLY thing
-    // that ends a token's life (see the module docs), and a cache must not
-    // be able to extend it.
+    // credential. A cache must never be able to extend a token's life.
     //
     // `exp` is a Unix epoch second count and `Utc::now().timestamp()` is the
     // same clock `jsonwebtoken` compares against, so this reuses the exact
     // comparison the crypto path already makes rather than inventing a
     // second notion of "now".
-    {
+    let cached_claims = {
         let cache = JWT_CACHE.read().await;
-        if let Some(entry) = cache.get(secret_str, token_str)
-            && entry.cached_at.elapsed().as_secs() < JWT_CACHE_TTL_SECS
-            && (entry.claims.exp as i64) > chrono::Utc::now().timestamp()
-        {
-            return Ok(entry.claims.clone());
-        }
-    }
-
-    // Cache miss or expired — validate the token cryptographically.
-    let decoding_key = DecodingKey::from_secret(secret_str.as_bytes())?;
-    let validation = Validation {
-        validate_exp: true,
-        ..Validation::default()
+        cache
+            .get(&secret_str, token_str)
+            .filter(|entry| entry.cached_at.elapsed().as_secs() < JWT_CACHE_TTL_SECS)
+            .filter(|entry| (entry.claims.exp as i64) > chrono::Utc::now().timestamp())
+            .map(|entry| entry.claims.clone())
     };
-    let claims =
-        decode::<ApiTokenClaims>(token_str, &decoding_key, &validation).map(|data| data.claims)?;
 
-    // Store in cache (write lock — brief). O-L06: Incremental eviction.
-    {
-        let mut cache = JWT_CACHE.write().await;
-        cache.insert(secret_str, token_str, claims.clone(), Instant::now());
-    }
+    let claims = match cached_claims {
+        Some(claims) => claims,
+        None => {
+            // Cache miss or expired — validate the token cryptographically.
+            let decoding_key = DecodingKey::from_secret(secret_str.as_bytes())?;
+            let validation = Validation {
+                validate_exp: true,
+                ..Validation::default()
+            };
+            let claims = decode::<ApiTokenClaims>(token_str, &decoding_key, &validation)?.claims;
+
+            // M3: a token minted to outlive its class ceiling is refused even
+            // though its signature is valid. That is what retires credentials
+            // minted under the old one-year bound at their NEXT request, and it
+            // keeps a caller who mints through some future door from obtaining
+            // a credential this validator would never have honoured.
+            //
+            // Classified as an EXPIRY on purpose: the documented client
+            // behaviour for `token_expired` is "re-mint", which is exactly the
+            // remedy. `invalid_token` would read as a configuration error.
+            if exceeds_lifetime_cap(&claims) {
+                warn_overlong_token_once(&claims);
+                return Err(jsonwebtoken::errors::Error::from(
+                    jsonwebtoken::errors::ErrorKind::ExpiredSignature,
+                ));
+            }
+
+            // Store in cache (write lock — brief). O-L06: Incremental eviction.
+            // Over-long tokens are never cached: they are refused above.
+            {
+                let mut cache = JWT_CACHE.write().await;
+                cache.insert(&secret_str, token_str, claims.clone(), Instant::now());
+            }
+            claims
+        }
+    };
 
     Ok(claims)
 }
 
+/// True when a token was minted to live longer than its class ceiling.
+///
+/// `exp - iat` is the lifetime the MINT chose, so this is independent of how
+/// much of it has been used: a validly signed year-long token is refused even
+/// while it is still far from expiry.
+fn exceeds_lifetime_cap(claims: &ApiTokenClaims) -> bool {
+    let cap_secs = max_lifetime_hours(claims.terminal_id.as_deref()) * 3600;
+    (claims.exp as i64) - (claims.iat as i64) > cap_secs
+}
+
+/// Warn ONCE per process that an over-long token was refused.
+///
+/// `Once` rather than a per-request line: a leaked legacy token can be replayed
+/// as fast as the attacker likes, and one warning naming the cause is the
+/// signal an operator needs; a log flood is not. The first refusal is the one
+/// that matters (it is the deploy that retired the old ceiling).
+fn warn_overlong_token_once(claims: &ApiTokenClaims) {
+    static WARNED: std::sync::Once = std::sync::Once::new();
+    WARNED.call_once(|| {
+        tracing::warn!(
+            terminal_scoped = claims.terminal_id.is_some(),
+            max_web_hours = MAX_WEB_TOKEN_HOURS,
+            max_terminal_hours = MAX_TERMINAL_TOKEN_HOURS,
+            "rejected an API token minted past the lifetime cap (M3). Tokens minted \
+             under the old one-year bound are refused from their next request on; \
+             re-mint the client. This warning is emitted once per process."
+        );
+    });
+}
+
 /// Build a structured 401 response distinguishing why auth failed
-/// (ADR sync-auth-hardening P4): `token_expired`, `invalid_token`, or
-/// `missing_token`. The client refreshes its stored key ONLY on
-/// `token_expired`; the other codes indicate a configuration problem.
+/// (ADR sync-auth-hardening P4): `token_expired`, `invalid_token`,
+/// `missing_token`, or `token_revoked` (M3). The client refreshes its stored
+/// key ONLY on `token_expired`; `token_revoked` means an operator ended this
+/// credential and the device must be re-provisioned, not silently re-minted —
+/// the other codes indicate a configuration problem.
 fn unauthorized(error_code: &'static str) -> Response {
     (
         StatusCode::UNAUTHORIZED,
@@ -462,6 +548,20 @@ async fn authenticate(req: &mut Request, secret: Option<&str>) -> Result<(), Res
 
     match validate_token_with_secret(token, secret).await {
         Ok(claims) => {
+            // M3: signature and `exp` are only half of "is this token still
+            // valid". The revocation record is consulted LAST, on every
+            // authenticated request, so a revoke takes effect on the next call
+            // even while the JWT validation cache still holds the claims.
+            if let Some(cause) = crate::revocation::revoked_reason(secret, &claims).await {
+                tracing::warn!(
+                    jti = %claims.jti,
+                    sub = %claims.sub,
+                    terminal_id = claims.terminal_id.as_deref().unwrap_or(""),
+                    cause = cause.as_str(),
+                    "rejected a revoked API token"
+                );
+                return Err(unauthorized("token_revoked"));
+            }
             req.extensions_mut().insert(claims);
             Ok(())
         }
@@ -473,8 +573,8 @@ async fn authenticate(req: &mut Request, secret: Option<&str>) -> Result<(), Res
 ///
 /// Attach to protected routes via `Router::layer(from_fn(auth_middleware))`.
 /// Returns a structured 401 body (`token_expired` / `invalid_token` /
-/// `missing_token`) plus `WWW-Authenticate: Bearer` so clients can tell
-/// why auth failed (ADR sync-auth-hardening P4).
+/// `missing_token` / `token_revoked`) plus `WWW-Authenticate: Bearer` so
+/// clients can tell why auth failed (ADR sync-auth-hardening P4, M3).
 ///
 /// How many requests [`require_tenant_claim_middleware`] has refused for
 /// carrying no tenant claim, since process start.
