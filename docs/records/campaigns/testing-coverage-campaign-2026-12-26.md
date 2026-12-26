@@ -6029,3 +6029,87 @@ The stock-routing dismiss button lives inside the card's TOOLTIP CONTENT, which 
 
 - `3dc500608` — `test(topology): press every node-card toolbar button and its drag stoppers` (1 file, 226 insertions, 1 deletion).
 - this record.
+
+## Round 107 — SecurityTrailScreen, own-suite basis 80/94 -> 94/94 statements
+
+Target: `ui/src/features/audit/SecurityTrailScreen.tsx` (391 lines, 94 statements), the
+tenant-global half of the audit surface (ADR #4 / ADR #7: staff, roles and sessions
+live in the GLOBAL identity database, so a store-bound session still sees all of it).
+Its only suite was `ui/src/__tests__/SecurityTrailScreen.test.tsx` (8 cases).
+
+| metric | before | after |
+| --- | --- | --- |
+| statements | 80 / 94 = 85.11% | 94 / 94 = 100% |
+| functions | 18 / 21 | 21 / 21 = 100% |
+| branches | 43 / 63 = 68.25% | 62 / 62 = 100% |
+| cases | 8 | 24 |
+
+Reports: `/tmp/sec107`, `/tmp/sec108`, `/tmp/sec109` (own-suite basis, v8).
+
+### The defect this round found and fixed
+
+`LOAD-MORE-REFUSAL-KEEPS-ROWS-01` — the table was gated on `!loading && !error && entries.length > 0`.
+`load()` clears the rows before it sets its error, so a failed FIRST read renders the banner alone,
+which is right. `loadMore()` does NOT clear the rows, so a refused OLDER page set `error` and the
+whole trail — every event already on screen — vanished, leaving only an error banner and no way to
+tell how much history the operator had just lost. The gate no longer tests `error`; the empty state
+above it still refuses to claim 'no events' while an error is showing. Detector: the new case
+'keeps the loaded rows visible when a load-more is refused' failed on the old gate with
+`Unable to find an element by: [data-testid="security-trail-row"]`. Commit f827490f6.
+
+### What had never run, and why
+
+The suite was written to weld the ACTION CATALOG (every emitted action resolves to bundle text) and
+the wire args of one filter. Nothing exercised the read lifecycle, so these arms were dark:
+
+- the 300ms search debounce (`:134-137`) and its only writer, the search onChange (`:269`);
+- the no-token return of `load()` (`:152`) and both stale guards —SUCCESS (`:159`) and FAILURE (`:165`);
+- `loadMore`'s guard (`:190`), its own stale guard (`:195`), its catch (`:201-202`) and the
+  `cursorFrom(page.items) ?? cursor` retention (`:199`);
+- the retry button (`:287`) and `cursorFrom`'s empty-array arm (`:57`);
+- `localeOf`'s `'en'` fallback (`:83`) and `formatStamp`'s catch (`:97`);
+- both catalog fallbacks (`:63`, `:68`) and the system-actor / no-target row arms (`:345`, `:350`).
+
+The harness had to change first: `@/contexts/WorkspaceContext` returned the frozen literal
+`{ sessionToken: 'tok' }`, which makes every session guard unreachable BY CONSTRUCTION (the round-56
+ThresholdConfig defect class, now met for the third time). It reads a hoisted mutable box instead,
+and a token that lapses is observed by forcing a re-render through a control the screen owns — a
+click handler keeps the token captured at render time.
+
+### Cases added (16)
+
+1. no session holds the spinner and issues no read; the token arriving late triggers the read;
+2. the search box debounces into ONE trimmed read (nothing leaves at 250ms, `query: 'alice'` at 300ms);
+3. a slow page landing after a newer filter is discarded (rows stay at the newer count);
+4. a slow FAILURE landing after a newer read paints no error over a good page;
+5. an empty page means no cursor at all (has_more true, no Load More control);
+6. a load-more after the session lapses issues no read and no error;
+7. two presses in one tick: the superseded page is not appended twice;
+8. a refused load-more keeps the loaded rows (the fix);
+9. retry re-reads and clears the banner;
+10. a bundle with no locales formats under `'en'` (never the raw ISO text);
+11. an unformattable locale prints the raw stamp instead of losing the row;
+12. an action outside the catalog renders 'Unknown Action', never the wire token;
+13. an outcome outside success/failure renders 'Unknown' with its raw badge class, and a null user
+    renders 'system';
+14. an appended empty page keeps the PREVIOUS cursor (the third read reuses `beforeId: 'a'`);
+15. a superseded load-more FAILURE is dropped while the newer page lands;
+16. the action key renders only for an entry that names a target.
+
+### Ceilings, argued
+
+- `loadMore`'s `!cursor` half of `:190` is unreachable through the UI: the Load More button renders
+  inside the table block, which requires `entries.length > 0`, and every non-empty page yields a
+  cursor. The `!sessionToken` half IS covered (case 6).
+- The pre-existing case asserting `queryByText('Unknown action')` was VACUOUS — the bundle text is
+  'Unknown Action' (shared.ftl:487), so the assertion could never match anything. Case 12 pins the
+  real string, and case 13 pins the outcome twin. A negative text assertion on a capitalised label
+  is a trap worth checking whenever a fallback is claimed to be absent.
+
+### Verification
+
+24/24 in the target suite; 407/407 with AuditLogScreen, screenExtraction, featureCommentPaths,
+errorPolicyCompliance and userActionTokenGuardReports; UI typecheck at the standing 26 production
+errors (the COUNT is the gate — two `user_id: null` / `target_id: null` fixtures moved it to 27/28
+before the casts, since the DTO types both fields as `string` while the wire carries null);
+ESLint exit 0 on both files. Commits f827490f6 (fix) and bbabdadaa (suite). Nothing pushed.
