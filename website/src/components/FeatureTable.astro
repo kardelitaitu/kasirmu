@@ -2,7 +2,7 @@
 /**
  * Plan comparison table (rendered by pricing.astro under the plan cards).
  *
- * The layout is the "hero column" comparison style: one rounded panel, features
+ * The layout is the "hero column" comparison style: an open table (README table design), features
  * down the left, plans across the top, and the FEATURED plan carried in a tinted
  * column the eye can follow without hunting. `highlight` decides which column
  * that is — the same flag the card grid uses for its badge — so the two surfaces
@@ -16,7 +16,7 @@
  *    found it. The table now grows to its content and the PAGE does the vertical
  *    scrolling.
  *
- *    The cost is stated because it is not obvious: with the panel as a
+ *    The cost is stated because it is not obvious: with the wrapper as a
  *    scrollport, `sticky top-0` on the header row no longer sticks — measured on
  *    the built page, the row scrolls away with the page. The spec promotes
  *    `overflow-y` to `auto` beside any `overflow-x`, so the panel remains the
@@ -28,7 +28,7 @@
  *    that region keyboard-scrollable — a scroll region a keyboard user cannot
  *    reach is a region they cannot read.
  *
- *  - THE TINT IS A TOKEN (`bg-plan-tint`, global.css), never a translucent wash
+ *  - THE TINT IS A TOKEN (`.oz-table-highlight`, global.css), never a translucent wash
  *    of the primary colour. The tinted header and the tinted cells are sticky,
  *    and a see-through background lets the rows scrolling underneath show
  *    through the pinned cell. One semantic value per theme also keeps the site
@@ -83,12 +83,12 @@ const BILLED_TIERS = new Set(['plus', 'pro', 'premium']);
   <h2 id="plan-comparison" class="text-center text-2xl font-bold tracking-tight sm:text-3xl">{comparisonLabel}</h2>
 
   <div
-    class="mt-6 overflow-x-auto rounded-2xl border border-ink/10 bg-surface [contain:paint] lg:overflow-visible lg:[contain:none]"
+    class="mt-6 overflow-x-auto [contain:paint] lg:overflow-visible lg:[contain:none]"
     tabindex="0"
     role="group"
     aria-label={comparisonLabel}
   >
-    <table class="w-full min-w-[46rem] border-collapse text-left text-sm">
+    <table class="oz-table min-w-[46rem] text-left">
       <caption class="sr-only">{comparisonLabel}</caption>
       <thead>
         <tr>
@@ -97,7 +97,7 @@ const BILLED_TIERS = new Set(['plus', 'pro', 'premium']);
               reference layout puts the word for the row dimension. */}
           <th
             scope="col"
-            class="sticky left-0 z-30 border-b border-ink/10 bg-surface px-5 py-5 align-bottom text-xs font-normal text-muted lg:sticky lg:top-[5.1875rem]"
+            class="sticky left-0 z-30 align-bottom text-xs font-normal text-muted lg:sticky lg:top-[5.1875rem]"
           >
             {t(locale, 'pricingPage.feature')}
           </th>
@@ -106,14 +106,14 @@ const BILLED_TIERS = new Set(['plus', 'pro', 'premium']);
               <th
                 scope="col"
                 class:list={[
-                  'border-b border-ink/10 px-5 py-5 align-bottom lg:sticky lg:top-[5.1875rem] lg:z-20',
-                  c.highlight ? 'bg-plan-tint' : 'bg-surface',
+                  'align-bottom lg:sticky lg:top-[5.1875rem] lg:z-20',
+                  c.highlight ? 'oz-table-highlight' : '',
                 ]}
               >
                 {/* No "Most Popular" chip here: the tinted column says it
                     without a second badge, three inches under a card that
                     already carries that badge. */}
-                <span class="block text-base font-bold text-ink">{c.name}</span>
+                <span class:list={['block text-base font-bold', c.highlight ? 'text-table-highlight-text' : 'text-ink']}>{c.name}</span>
                 <span class="mt-0.5 block text-xs font-normal text-muted">
                   {c.tierKey === 'enterprise' ? (
                     c.prices.yearly.price
@@ -133,33 +133,29 @@ const BILLED_TIERS = new Set(['plus', 'pro', 'premium']);
       <tbody>
         {
           rows.map((row) => (
-            <tr class="transition-colors hover:bg-ink/[0.02]">
+            <tr>
               <th
                 scope="row"
-                class="sticky left-0 z-10 border-b border-ink/5 bg-surface px-5 py-4 text-left align-top text-sm font-normal text-muted"
+                class="sticky left-0 z-10 bg-bg text-left align-middle text-sm"
               >
                 {row.label}
               </th>
               {columns.map((c) => (
                 <td
                   class:list={[
-                    'border-b border-ink/5 px-5 py-4 align-top',
-                    c.highlight ? 'bg-plan-tint' : '',
+                    'align-middle',
+                    c.highlight ? 'oz-table-highlight' : '',
                   ]}
                 >
                   {typeof row.values[c.tierKey] === 'boolean' ? (
                     row.values[c.tierKey] === true ? (
                       <>
-                        <span aria-hidden="true" class="text-base font-semibold text-link">
-                          ✓
-                        </span>
+                        <svg class="oz-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5" /></svg>
                         <span class="sr-only">{t(locale, 'pricingPage.included')}</span>
                       </>
                     ) : (
                       <>
-                        <span aria-hidden="true" class="text-base text-muted/70">
-                          ✗
-                        </span>
+                        <svg class="oz-cross" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18" /><path d="m6 6 12 12" /></svg>
                         <span class="sr-only">{t(locale, 'pricingPage.notIncluded')}</span>
                       </>
                     )
@@ -182,13 +178,13 @@ const BILLED_TIERS = new Set(['plus', 'pro', 'premium']);
         <tr>
           <th
             scope="row"
-            class="sticky left-0 z-10 bg-surface px-5 py-5 text-left align-top text-sm font-normal text-muted"
+            class="sticky left-0 z-10 bg-bg text-left align-middle text-sm"
           >
             {t(locale, 'pricingPage.planPricing')}
           </th>
           {
             paired.map(({ c, alt }) => (
-              <td class:list={['px-5 py-5 align-top', c.highlight ? 'bg-plan-tint' : '']}>
+              <td class:list={['align-middle', c.highlight ? 'oz-table-highlight' : '']}>
                 <span class="block font-semibold text-ink">
                   {c.tierKey === 'enterprise' ? (
                     c.prices.monthly.price

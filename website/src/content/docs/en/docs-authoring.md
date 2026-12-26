@@ -53,7 +53,7 @@ Renders as: See the [cloud sync](../cloud-sync/) guide.
 
 ## Tables
 
-Pipe tables render with a bordered style:
+Pipe tables render in the table design system: no outer box or vertical rules, a strong rule under the header, hairlines between rows. A column headed `kasir.mu` or `Pro` is highlighted; `✓` / `✗` / `—` cells render as icons; a `¹ …` paragraph right after the table renders as its footnote:
 
 | Feature        | Included |
 | -------------- | -------- |

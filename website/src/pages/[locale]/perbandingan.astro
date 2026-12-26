@@ -92,26 +92,26 @@ const rivals: Rival[] = [
           : "Competitor prices are public estimates at the time of writing and may change — check each official site before deciding."}
       </p>
     </div>
-    <div class="mt-12 overflow-hidden rounded-2xl border border-ink/10">
-      <table class="w-full text-left text-sm">
+    <div class="mt-12 overflow-x-auto">
+      <table class="oz-table min-w-[36rem] text-left">
         <thead>
-          <tr class="bg-surface/60">
-            <th scope="col" class="px-5 py-4 font-semibold">{locale === "id" ? "Aplikasi" : "App"}</th>
-            <th scope="col" class="px-5 py-4 font-semibold">{locale === "id" ? "Harga" : "Price"}</th>
-            <th scope="col" class="px-5 py-4 font-semibold">Offline</th>
+          <tr>
+            <th scope="col">{locale === "id" ? "Aplikasi" : "App"}</th>
+            <th scope="col">{locale === "id" ? "Harga" : "Price"}</th>
+            <th scope="col">Offline</th>
           </tr>
         </thead>
         <tbody>
-          <tr class="border-t border-ink/10 bg-primary/[0.03]">
-            <td class="px-5 py-4 font-bold">kasir.mu</td>
-            <td class="px-5 py-4">{locale === "id" ? "Rp0 (Gratis); berbayar mulai Rp49rb/bln" : "Rp0 (Free); paid from Rp49k/mo"}</td>
-            <td class="px-5 py-4">{locale === "id" ? "100% jalan tanpa internet, QRIS di semua paket" : "Works 100% without internet, QRIS on every plan"}</td>
+          <tr class="oz-table-highlight-row">
+            <th scope="row" class="font-bold text-table-highlight-text">kasir.mu</th>
+            <td>{locale === "id" ? "Rp0 (Gratis); berbayar mulai Rp49rb/bln" : "Rp0 (Free); paid from Rp49k/mo"}</td>
+            <td>{locale === "id" ? "100% jalan tanpa internet, QRIS di semua paket" : "Works 100% without internet, QRIS on every plan"}</td>
           </tr>
           {rivals.map((r) => (
-            <tr class="border-t border-ink/10">
-              <td class="px-5 py-4 font-semibold">{r.name}</td>
-              <td class="px-5 py-4 text-muted">{locale === "id" ? r.priceId : r.priceEn}</td>
-              <td class="px-5 py-4 text-muted">{locale === "id" ? r.offlineId : r.offlineEn}</td>
+            <tr>
+              <th scope="row">{r.name}</th>
+              <td>{locale === "id" ? r.priceId : r.priceEn}</td>
+              <td>{locale === "id" ? r.offlineId : r.offlineEn}</td>
             </tr>
           ))}
         </tbody>

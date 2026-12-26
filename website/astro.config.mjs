@@ -5,6 +5,7 @@ import sitemap from '@astrojs/sitemap';
 import tailwindcss from '@tailwindcss/vite';
 import { unified } from '@astrojs/markdown-remark';
 import rehypeCallouts from './src/plugins/rehype-callouts.mjs';
+import rehypeTableDesign from './src/plugins/rehype-table-design.mjs';
 import rehypeMermaidClass from './src/plugins/rehype-mermaid-class.mjs';
 import { shouldRenderDiagrams } from './src/plugins/mermaid-host.ts';
 import rehypeStripAuditFooter from './src/plugins/rehype-strip-audit-footer.mjs';
@@ -77,7 +78,7 @@ export default defineConfig({
     // the copied docs pages carry; it is an audit artefact, not reader content. See
     // src/plugins/rehype-strip-audit-footer.mjs for why it is a build rule rather
     // than a one-off edit of those pages.
-    processor: unified({ rehypePlugins: [rehypeStripAuditFooter, rehypeCallouts, ...diagramPlugins] }),
+    processor: unified({ rehypePlugins: [rehypeStripAuditFooter, rehypeCallouts, rehypeTableDesign, ...diagramPlugins] }),
   },
   vite: {
     plugins: [tailwindcss()],

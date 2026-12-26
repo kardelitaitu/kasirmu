@@ -54,7 +54,7 @@ Hasilnya: Lihat panduan [sinkron cloud](../cloud-sync/).
 
 ## Tabel
 
-Tabel pipa dirender dengan gaya berbingkai:
+Tabel pipa dirender dengan sistem desain tabel: tanpa bingkai luar atau garis vertikal, garis tegas di bawah header, garis tipis antarbaris. Kolom berjudul `kasir.mu` atau `Pro` disorot; sel `✓` / `✗` / `—` dirender sebagai ikon; paragraf `¹ …` tepat setelah tabel dirender sebagai catatan kakinya:
 
 | Fitur           | Termasuk |
 | --------------- | -------- |
