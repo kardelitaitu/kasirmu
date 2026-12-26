@@ -11,6 +11,14 @@
     "window-state:default",
     "updater:default",
     "clipboard-manager:allow-write-text",
-    "opener:allow-open-url"
+    {
+      "identifier": "opener:allow-open-url",
+      "allow": [
+        { "url": "https://ozpos.my.id/*" },
+        { "url": "https://github.com/kardelitaitu/kasirmu/releases" },
+        { "url": "https://www.google.com/search*" },
+        { "url": "https://accounts.google.com/o/oauth2/v2/auth*" }
+      ]
+    }
   ]
 }
