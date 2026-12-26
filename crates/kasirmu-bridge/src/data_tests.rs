@@ -1129,7 +1129,7 @@ async fn queue_pre_update_restore_candidate_writes_a_consumable_request() {
         .expect("a valid backup must be queueable");
 
     // The request file the boot consumer looks for.
-    let request_path = std::path::Path::new(&result.request_path);
+    let request_path: &std::path::Path = std::path::Path::new(&result.request_path);
     assert!(
         request_path.is_file(),
         "the boot path only acts on a request file: {}",
@@ -2382,7 +2382,7 @@ async fn import_data_reimport_keeps_a_live_accounts_active_flag() {
     // The package was exported from an install where the same account was
     // deactivated; importing it must not carry that state into this one.
     let mut package_user = kasirmu_core::User::new(&live_username, "", "Pin user", &live_role);
-    package_user.id = live_id.clone();
+    package_user.id.clone_from(&live_id);
     package_user.is_active = false;
     let payload = kasirmu_core::kasirpkg::KasirpkgPayload {
         categories: Vec::new(),
@@ -2464,7 +2464,7 @@ async fn import_data_reimport_keeps_a_disabled_account_disabled() {
 
     let mut package_user =
         kasirmu_core::User::new(format!("leaver-{slug}"), "", "Leaver", &live_role);
-    package_user.id = disabled_id.clone();
+    package_user.id.clone_from(&disabled_id);
     package_user.is_active = true;
     let payload = kasirmu_core::kasirpkg::KasirpkgPayload {
         categories: Vec::new(),
@@ -2567,7 +2567,7 @@ async fn import_data_reimport_moves_the_assignment_the_gate_reads() {
     }
 
     let mut package_user = kasirmu_core::User::new(&live_username, "", "Pin user", PACKAGE_ROLE);
-    package_user.id = live_id.clone();
+    package_user.id.clone_from(&live_id);
     package_user.is_active = true;
     let payload = kasirmu_core::kasirpkg::KasirpkgPayload {
         categories: Vec::new(),
@@ -2688,7 +2688,7 @@ fn br_c4_find_def(lines: &[&str], needle: &str) -> Option<usize> {
 }
 
 fn br_c4_stripped(body: &str) -> String {
-    body.chars().filter(|c| !c.is_whitespace()).collect()
+    body.matches(|c: char| !c.is_whitespace()).collect()
 }
 
 /// A function's source text, located by the start of its signature line.
