@@ -107,6 +107,15 @@ pub enum TopologyReplicationError {
         received: String,
     },
 
+    /// Organization boundary violation.
+    #[error("org mismatch: expected `{expected}`, received `{received}`")]
+    OrgMismatch {
+        /// Expected organization ID.
+        expected: String,
+        /// Remote organization ID in revision.
+        received: String,
+    },
+
     /// Branch boundary violation.
     #[error("branch mismatch: expected `{expected}`, received `{received}`")]
     BranchMismatch {
@@ -350,7 +359,17 @@ pub fn verify_remote_topology_revision<'a>(
         });
     }
 
-    // 2. Branch containment check (D6 & T9)
+    // 2. Organization containment check: the config names the expected
+    // org scope, so a same-tenant revision signed for another org is
+    // still outside this terminal's boundary.
+    if item.org_id != config.org_id {
+        return Err(TopologyReplicationError::OrgMismatch {
+            expected: config.org_id.clone(),
+            received: item.org_id.clone(),
+        });
+    }
+
+    // 3. Branch containment check (D6 & T9)
     if item.branch_id != config.branch_id {
         return Err(TopologyReplicationError::BranchMismatch {
             expected: config.branch_id.clone(),
@@ -358,7 +377,7 @@ pub fn verify_remote_topology_revision<'a>(
         });
     }
 
-    // 3. Diagram presence (deflated revisions cannot be applied)
+    // 4. Diagram presence (deflated revisions cannot be applied)
     let diagram = item
         .diagram
         .as_deref()
@@ -366,7 +385,7 @@ pub fn verify_remote_topology_revision<'a>(
             revision: item.revision,
         })?;
 
-    // 4. Key trust check (ADR-66 D4 & T10)
+    // 5. Key trust check (ADR-66 D4 & T10)
     let key_id = item
         .key_id
         .as_deref()
@@ -376,7 +395,7 @@ pub fn verify_remote_topology_revision<'a>(
         .get(key_id)
         .ok_or_else(|| TopologyReplicationError::UntrustedKeyId(key_id.to_string()))?;
 
-    // 5. Signature verification (ADR-66 D4 & T4)
+    // 6. Signature verification (ADR-66 D4 & T4)
     let signature = item
         .signature
         .as_deref()
@@ -396,7 +415,7 @@ pub fn verify_remote_topology_revision<'a>(
         });
     }
 
-    // 6. Semantic deserialization & invariant validation (I3 & T4)
+    // 7. Semantic deserialization & invariant validation (I3 & T4)
     let parsed: Value =
         serde_json::from_str(diagram).map_err(|e| TopologyReplicationError::InvalidTopology {
             revision: item.revision,

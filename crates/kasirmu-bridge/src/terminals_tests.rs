@@ -1947,3 +1947,790 @@ fn s20a_run_list_terminals_enriches_codes_and_propagates_db_failure() {
         "list over a broken terminals table",
     );
 }
+
+// ── s21d: store-open / lock / broken-table arms for every door ────────
+
+/// Every scoped terminal door, driven with valid arguments and the
+/// token each door's permission needs. Shared by the fault-posture
+/// matrices below so a door added later joins all of them at once.
+async fn s21d_all_terminal_doors(
+    tb: &TestBridge,
+    read: &str,
+    register: &str,
+    edit: &str,
+    delete: &str,
+) -> Vec<(&'static str, Result<(), BridgeError>)> {
+    let ctx = tb.ctx();
+    vec![
+        ("list", list_terminals_scoped(&ctx, read).await.map(|_| ())),
+        (
+            "get",
+            get_terminal_scoped(&ctx, read, "term-1".into())
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "ping",
+            ping_terminal_scoped(&ctx, read, "term-1".into()).await,
+        ),
+        (
+            "list_overrides",
+            list_terminal_overrides_scoped(&ctx, read, "term-1".into())
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "list_profiles",
+            list_terminal_profiles_scoped(&ctx, read).await.map(|_| ()),
+        ),
+        (
+            "get_profile",
+            get_terminal_profile_scoped(&ctx, read, "term-1".into())
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "get_binding",
+            get_device_binding_scoped(&ctx, read, "term-1".into())
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "register",
+            register_terminal_scoped(&ctx, register, slice5_register_args("POS-21", "dev-21"))
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "update",
+            update_terminal_scoped(&ctx, edit, slice5_update_args("term-1", Some("POS-21")))
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "delete",
+            delete_terminal_scoped(&ctx, delete, "term-1".into()).await,
+        ),
+        (
+            "set_override",
+            set_terminal_override_scoped(&ctx, edit, "term-1".into(), "kds".into(), true).await,
+        ),
+        (
+            "delete_override",
+            delete_terminal_override_scoped(&ctx, edit, "term-1".into(), "kds".into()).await,
+        ),
+        (
+            "set_profile",
+            set_terminal_profile_scoped(
+                &ctx,
+                edit,
+                SetTerminalProfileArgs {
+                    terminal_id: "term-1".into(),
+                    profile_type: "counter_pos".into(),
+                    locked_screen: None,
+                },
+            )
+            .await,
+        ),
+        (
+            "delete_profile",
+            delete_terminal_profile_scoped(&ctx, edit, "term-1".into()).await,
+        ),
+        (
+            "set_binding",
+            set_device_binding_scoped(
+                &ctx,
+                edit,
+                SetDeviceBindingArgs {
+                    terminal_id: "term-1".into(),
+                    bound_store_id: "default".into(),
+                    bound_instance_id: "ws-1".into(),
+                },
+            )
+            .await,
+        ),
+        (
+            "clear_binding",
+            clear_device_binding_scoped(&ctx, edit, "term-1".into()).await,
+        ),
+    ]
+}
+
+#[tokio::test]
+async fn s21d_unsafe_store_id_is_internal_for_every_terminal_door() {
+    // A session store id that would escape the data directory refuses
+    // as Internal at every door that opens the store — never a file
+    // created outside it, never misreported as a denial.
+    let conn = temp_conn();
+    seed_owner(&conn);
+    let tb = scoped_bridge(conn, "tok", "user-owner", "role-owner", "../s21d-escape");
+    for (door, result) in s21d_all_terminal_doors(&tb, "tok", "tok", "tok", "tok").await {
+        assert!(
+            matches!(&result, Err(BridgeError::Internal(msg))
+                if msg.contains("opening store db")),
+            "{door} with an unsafe store id must refuse Internal: {result:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn s21d_poisoned_store_lock_is_internal_for_every_terminal_door() {
+    // A poisoned store connection is a fault (Internal naming the
+    // lock), never a permission or session refusal, on every door.
+    let tb = TestBridge::new();
+    let read = tb
+        .token_granting(kasirmu_core::permissions::TERMINALS_READ)
+        .await;
+    let register = tb
+        .token_granting(kasirmu_core::permissions::TERMINALS_REGISTER)
+        .await;
+    let edit = tb
+        .token_granting(kasirmu_core::permissions::TERMINALS_EDIT)
+        .await;
+    let delete = tb
+        .token_granting(kasirmu_core::permissions::TERMINALS_DELETE)
+        .await;
+    let conn = tb.db_manager().open_store("store-pin").unwrap();
+    let poisoner = std::thread::spawn(move || {
+        let _guard = conn.lock().unwrap();
+        panic!("poison the store lock for the test");
+    });
+    assert!(poisoner.join().is_err());
+
+    for (door, result) in s21d_all_terminal_doors(&tb, &read, &register, &edit, &delete).await {
+        assert!(
+            matches!(&result, Err(BridgeError::Internal(msg))
+                if msg.contains("store db lock")),
+            "{door} with a poisoned store lock must refuse Internal: {result:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn s21d_broken_terminals_table_is_core_for_terminal_doors() {
+    // With the terminals table gone, every door that reads or writes
+    // it surfaces the Core Db fault instead of an empty list or a
+    // phantom success; the profile/override reads that never touch
+    // the table still answer honestly.
+    let tb = TestBridge::new();
+    let read = tb
+        .token_granting(kasirmu_core::permissions::TERMINALS_READ)
+        .await;
+    let register = tb
+        .token_granting(kasirmu_core::permissions::TERMINALS_REGISTER)
+        .await;
+    let edit = tb
+        .token_granting(kasirmu_core::permissions::TERMINALS_EDIT)
+        .await;
+    let delete = tb
+        .token_granting(kasirmu_core::permissions::TERMINALS_DELETE)
+        .await;
+    {
+        let conn = tb.db_manager().open_store("store-pin").unwrap();
+        let db = conn.lock().unwrap();
+        db.execute_batch("PRAGMA foreign_keys = OFF; DROP TABLE terminals;")
+            .unwrap();
+    }
+    for (door, result) in s21d_all_terminal_doors(&tb, &read, &register, &edit, &delete).await {
+        match door {
+            "list_overrides" | "list_profiles" | "get_profile" => {
+                assert!(result.is_ok(), "{door} does not read terminals: {result:?}");
+            }
+            "delete_override" | "delete_profile" => {
+                s20a_assert_core_kind(result, kasirmu_core::CoreErrorKind::NotFound, door);
+            }
+            _ => {
+                s20a_assert_core_kind(result, kasirmu_core::CoreErrorKind::Db, door);
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn s21d_broken_override_and_profile_tables_are_core() {
+    // The satellite tables failing is likewise a Core Db fault on
+    // their doors, with the terminal itself untouched.
+    let tb = TestBridge::new();
+    let read = tb
+        .token_granting(kasirmu_core::permissions::TERMINALS_READ)
+        .await;
+    let edit = tb
+        .token_granting(kasirmu_core::permissions::TERMINALS_EDIT)
+        .await;
+    let ctx = tb.ctx();
+    let terminal = {
+        let conn = tb.db_manager().open_store("store-pin").unwrap();
+        let db = conn.lock().unwrap();
+        let terminal = Terminal::new("POS-SAT", "dev-sat21");
+        Store::new(&db).create_terminal(&terminal).unwrap();
+        db.execute_batch(
+            "PRAGMA foreign_keys = OFF;
+             DROP TABLE terminal_feature_overrides;
+             DROP TABLE terminal_profiles;",
+        )
+        .unwrap();
+        terminal
+    };
+    use kasirmu_core::CoreErrorKind as Kind;
+    s20a_assert_core_kind(
+        list_terminal_overrides_scoped(&ctx, &read, terminal.id.clone()).await,
+        Kind::Db,
+        "list overrides over a broken table",
+    );
+    s20a_assert_core_kind(
+        set_terminal_override_scoped(&ctx, &edit, terminal.id.clone(), "kds".into(), true).await,
+        Kind::Db,
+        "set override over a broken table",
+    );
+    s20a_assert_core_kind(
+        delete_terminal_override_scoped(&ctx, &edit, terminal.id.clone(), "kds".into()).await,
+        Kind::Db,
+        "delete override over a broken table",
+    );
+    s20a_assert_core_kind(
+        list_terminal_profiles_scoped(&ctx, &read).await,
+        Kind::Db,
+        "list profiles over a broken table",
+    );
+    s20a_assert_core_kind(
+        get_terminal_profile_scoped(&ctx, &read, terminal.id.clone()).await,
+        Kind::Db,
+        "get profile over a broken table",
+    );
+    s20a_assert_core_kind(
+        set_terminal_profile_scoped(
+            &ctx,
+            &edit,
+            SetTerminalProfileArgs {
+                terminal_id: terminal.id.clone(),
+                profile_type: "counter_pos".into(),
+                locked_screen: None,
+            },
+        )
+        .await,
+        Kind::Db,
+        "set profile over a broken table",
+    );
+    s20a_assert_core_kind(
+        delete_terminal_profile_scoped(&ctx, &edit, terminal.id.clone()).await,
+        Kind::Db,
+        "delete profile over a broken table",
+    );
+    let dto = get_terminal_scoped(&ctx, &read, terminal.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(dto.name, "POS-SAT", "the terminal row itself is untouched");
+}
+
+#[test]
+fn s21d_terminal_code_enrichment_failure_is_core_not_codeless() {
+    // The Base62 code enrichment failing must surface, not silently
+    // list terminals without codes the receipt flow keys on.
+    let conn = fresh_conn();
+    let store = Store::new(&conn);
+    let terminal = Terminal::new("Front", "host-21d");
+    store.create_terminal(&terminal).unwrap();
+    conn.execute_batch("ALTER TABLE terminals RENAME COLUMN index_id TO index_id_gone;")
+        .unwrap();
+    s20a_assert_core_kind(
+        to_terminal_dto(&store, terminal).map_err(BridgeError::from),
+        kasirmu_core::CoreErrorKind::Db,
+        "dto enrichment over a broken code column",
+    );
+    s20a_assert_core_kind(
+        run_list_terminals(&conn),
+        kasirmu_core::CoreErrorKind::Db,
+        "list enrichment over a broken code column",
+    );
+}
+
+#[tokio::test]
+async fn s21d_register_subscription_faults_refuse_before_any_write() {
+    // The three subscription arms inside register: a rolled-back
+    // clock, an unreadable subscription table and a tampered
+    // signature each refuse with their typed kind and write nothing.
+    use kasirmu_core::CoreErrorKind as Kind;
+
+    let tb = TestBridge::new();
+    let register = tb
+        .token_granting(kasirmu_core::permissions::TERMINALS_REGISTER)
+        .await;
+    let read = tb
+        .token_granting(kasirmu_core::permissions::TERMINALS_READ)
+        .await;
+    let ctx = tb.ctx();
+    {
+        let global = ctx.lock_global().await;
+        global
+            .execute(
+                "INSERT INTO sales (id, status, total_minor, currency, line_count, created_at, updated_at)
+                 VALUES ('sale-future', 'completed', 1000, 'USD', 1,
+                         '2099-01-01T00:00:00.000Z', '2099-01-01T00:00:00.000Z')",
+                [],
+            )
+            .unwrap();
+    }
+    s20a_assert_core_kind(
+        register_terminal_scoped(
+            &ctx,
+            &register,
+            slice5_register_args("POS-CLOCK", "dev-clock"),
+        )
+        .await,
+        Kind::SystemClockTampered,
+        "register under a rolled-back clock",
+    );
+    assert!(list_terminals_scoped(&ctx, &read).await.unwrap().is_empty());
+
+    let tb = TestBridge::new();
+    let register = tb
+        .token_granting(kasirmu_core::permissions::TERMINALS_REGISTER)
+        .await;
+    let ctx = tb.ctx();
+    {
+        let global = ctx.lock_global().await;
+        global
+            .execute_batch("DROP TABLE tenant_subscription;")
+            .unwrap();
+    }
+    s20a_assert_core_kind(
+        register_terminal_scoped(
+            &ctx,
+            &register,
+            slice5_register_args("POS-NOSUB", "dev-nosub"),
+        )
+        .await,
+        Kind::Db,
+        "register over an unreadable subscription table",
+    );
+
+    let tb = TestBridge::new();
+    let register = tb
+        .token_granting(kasirmu_core::permissions::TERMINALS_REGISTER)
+        .await;
+    let read = tb
+        .token_granting(kasirmu_core::permissions::TERMINALS_READ)
+        .await;
+    let ctx = tb.ctx();
+    {
+        let global = ctx.lock_global().await;
+        global
+            .execute(
+                "UPDATE tenant_subscription SET signature = 'TAMPERED' WHERE tenant_id = 'default'",
+                [],
+            )
+            .unwrap();
+    }
+    let err = register_terminal_scoped(
+        &ctx,
+        &register,
+        slice5_register_args("POS-TAMP", "dev-tamp"),
+    )
+    .await
+    .expect_err("a tampered subscription signature must not register");
+    assert!(
+        matches!(err, BridgeError::Core { .. }),
+        "tampered signature must answer its Core kind: {err:?}"
+    );
+    assert!(list_terminals_scoped(&ctx, &read).await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn s21d_read_doors_deny_write_only_and_write_doors_deny_dead_token() {
+    // Complements of the s20a ordering pins: an edit-only token is
+    // denied every read door, and every write door with valid
+    // arguments but a dead token answers InvalidSession.
+    let tb = TestBridge::new();
+    let edit = tb
+        .token_granting(kasirmu_core::permissions::TERMINALS_EDIT)
+        .await;
+    let ctx = tb.ctx();
+    for denied in [
+        list_terminals_scoped(&ctx, &edit).await.map(|_| ()),
+        get_terminal_scoped(&ctx, &edit, "term-1".into())
+            .await
+            .map(|_| ()),
+        ping_terminal_scoped(&ctx, &edit, "term-1".into()).await,
+        list_terminal_overrides_scoped(&ctx, &edit, "term-1".into())
+            .await
+            .map(|_| ()),
+        list_terminal_profiles_scoped(&ctx, &edit).await.map(|_| ()),
+        get_terminal_profile_scoped(&ctx, &edit, "term-1".into())
+            .await
+            .map(|_| ()),
+        get_device_binding_scoped(&ctx, &edit, "term-1".into())
+            .await
+            .map(|_| ()),
+    ] {
+        assert!(
+            matches!(denied, Err(BridgeError::PermissionDenied(_))),
+            "terminals:edit must not read terminals: {denied:?}"
+        );
+    }
+
+    for denied in [
+        register_terminal_scoped(
+            &ctx,
+            "never-issued",
+            slice5_register_args("POS-21", "dev-21"),
+        )
+        .await
+        .map(|_| ()),
+        update_terminal_scoped(
+            &ctx,
+            "never-issued",
+            slice5_update_args("term-1", Some("X")),
+        )
+        .await
+        .map(|_| ()),
+        delete_terminal_scoped(&ctx, "never-issued", "term-1".into()).await,
+        set_terminal_override_scoped(&ctx, "never-issued", "term-1".into(), "kds".into(), true)
+            .await,
+        delete_terminal_override_scoped(&ctx, "never-issued", "term-1".into(), "kds".into()).await,
+        set_terminal_profile_scoped(
+            &ctx,
+            "never-issued",
+            SetTerminalProfileArgs {
+                terminal_id: "term-1".into(),
+                profile_type: "counter_pos".into(),
+                locked_screen: None,
+            },
+        )
+        .await,
+        delete_terminal_profile_scoped(&ctx, "never-issued", "term-1".into()).await,
+        set_device_binding_scoped(
+            &ctx,
+            "never-issued",
+            SetDeviceBindingArgs {
+                terminal_id: "term-1".into(),
+                bound_store_id: "default".into(),
+                bound_instance_id: "ws-1".into(),
+            },
+        )
+        .await,
+        clear_device_binding_scoped(&ctx, "never-issued", "term-1".into()).await,
+    ] {
+        assert!(
+            matches!(denied, Err(BridgeError::InvalidSession)),
+            "a dead token with valid arguments must answer InvalidSession: {denied:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn s21d_blank_first_fields_are_invalid_before_the_session_gate() {
+    // The s20a blank matrix drove the second field of two-field
+    // doors; the first field refuses the same way, before the
+    // session is even resolved.
+    let tb = TestBridge::new();
+    let ctx = tb.ctx();
+    for denied in [
+        set_terminal_override_scoped(&ctx, "never-issued", " ".into(), "kds".into(), true).await,
+        delete_terminal_override_scoped(&ctx, "never-issued", "term-1".into(), "".into()).await,
+        set_terminal_profile_scoped(
+            &ctx,
+            "never-issued",
+            SetTerminalProfileArgs {
+                terminal_id: "".into(),
+                profile_type: "counter_pos".into(),
+                locked_screen: None,
+            },
+        )
+        .await,
+        set_device_binding_scoped(
+            &ctx,
+            "never-issued",
+            SetDeviceBindingArgs {
+                terminal_id: " ".into(),
+                bound_store_id: "default".into(),
+                bound_instance_id: "ws-1".into(),
+            },
+        )
+        .await,
+        set_device_binding_scoped(
+            &ctx,
+            "never-issued",
+            SetDeviceBindingArgs {
+                terminal_id: "term-1".into(),
+                bound_store_id: "default".into(),
+                bound_instance_id: " ".into(),
+            },
+        )
+        .await,
+    ] {
+        assert!(
+            matches!(denied, Err(BridgeError::Invalid(_))),
+            "a blank first field must answer Invalid first: {denied:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn s21d_create_and_update_write_faults_preserve_state() {
+    // A store write fault at create leaves no terminal; the same
+    // fault at update leaves the row exactly as it was. Both answer
+    // the Core Db kind, and both doors work once the fault clears.
+    let tb = TestBridge::new();
+    let register = tb
+        .token_granting(kasirmu_core::permissions::TERMINALS_REGISTER)
+        .await;
+    let edit = tb
+        .token_granting(kasirmu_core::permissions::TERMINALS_EDIT)
+        .await;
+    let read = tb
+        .token_granting(kasirmu_core::permissions::TERMINALS_READ)
+        .await;
+    let ctx = tb.ctx();
+    {
+        let conn = tb.db_manager().open_store("store-pin").unwrap();
+        let db = conn.lock().unwrap();
+        db.execute_batch(
+            "CREATE TRIGGER s21d_block_terminal_insert
+             BEFORE INSERT ON terminals
+             BEGIN SELECT RAISE(ABORT, 's21d insert fault'); END;",
+        )
+        .unwrap();
+    }
+    s20a_assert_core_kind(
+        register_terminal_scoped(
+            &ctx,
+            &register,
+            slice5_register_args("POS-FAULT", "dev-fault"),
+        )
+        .await,
+        kasirmu_core::CoreErrorKind::Db,
+        "register over a failing insert",
+    );
+    assert!(list_terminals_scoped(&ctx, &read).await.unwrap().is_empty());
+
+    {
+        let conn = tb.db_manager().open_store("store-pin").unwrap();
+        let db = conn.lock().unwrap();
+        db.execute_batch("DROP TRIGGER s21d_block_terminal_insert;")
+            .unwrap();
+    }
+    let created = register_terminal_scoped(
+        &ctx,
+        &register,
+        slice5_register_args("POS-FAULT", "dev-fault"),
+    )
+    .await
+    .expect("register lands once the fault clears");
+    {
+        let conn = tb.db_manager().open_store("store-pin").unwrap();
+        let db = conn.lock().unwrap();
+        db.execute_batch(
+            "CREATE TRIGGER s21d_block_terminal_update
+             BEFORE UPDATE ON terminals
+             BEGIN SELECT RAISE(ABORT, 's21d update fault'); END;",
+        )
+        .unwrap();
+    }
+    s20a_assert_core_kind(
+        update_terminal_scoped(
+            &ctx,
+            &edit,
+            slice5_update_args(&created.id, Some("POS-NEW")),
+        )
+        .await,
+        kasirmu_core::CoreErrorKind::Db,
+        "update over a failing write",
+    );
+    let dto = get_terminal_scoped(&ctx, &read, created.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(dto.name, "POS-FAULT", "the failed update changed nothing");
+}
+
+#[tokio::test]
+async fn s21d_binding_write_fault_leaves_no_binding() {
+    // Signing succeeds but the binding write faults: the refusal is
+    // the Core Db kind and the global row carries no binding boot
+    // could half-honour; the same bind lands once the fault clears.
+    let (tb, source) = bindable_device();
+    let ctx = tb.ctx();
+    {
+        let global = ctx.lock_global().await;
+        global
+            .execute_batch(
+                "CREATE TRIGGER s21d_block_binding_update
+                 BEFORE UPDATE ON terminals
+                 WHEN NEW.binding_signature IS NOT NULL
+                 BEGIN SELECT RAISE(ABORT, 's21d binding fault'); END;",
+            )
+            .unwrap();
+    }
+    set_test_binding_keyring(Box::new(seeded_keyring()));
+    s20a_assert_core_kind(
+        set_device_binding_scoped(
+            &ctx,
+            "tok",
+            SetDeviceBindingArgs {
+                terminal_id: source.id.clone(),
+                bound_store_id: "s1".into(),
+                bound_instance_id: "ws-a-1".into(),
+            },
+        )
+        .await,
+        kasirmu_core::CoreErrorKind::Db,
+        "bind over a failing binding write",
+    );
+    {
+        let global = ctx.lock_global().await;
+        let store = Store::new(&global);
+        let row = store
+            .get_terminal_by_device_id("dev-001")
+            .unwrap()
+            .expect("the mirrored global row exists");
+        assert!(
+            store.get_terminal_binding(&row.id).unwrap().is_none(),
+            "no binding may survive the failed write"
+        );
+        global
+            .execute_batch("DROP TRIGGER s21d_block_binding_update;")
+            .unwrap();
+    }
+    set_test_binding_keyring(Box::new(seeded_keyring()));
+    set_device_binding_scoped(
+        &ctx,
+        "tok",
+        SetDeviceBindingArgs {
+            terminal_id: source.id,
+            bound_store_id: "s1".into(),
+            bound_instance_id: "ws-a-1".into(),
+        },
+    )
+    .await
+    .expect("the bind lands once the fault clears");
+}
+
+#[test]
+fn s21d_vanishing_global_row_is_not_found_not_a_panic() {
+    // If the mirrored global row vanishes between the ensure and the
+    // read-back, resolution answers the typed NotFound for the
+    // source id instead of unwrapping a missing row.
+    let conn = fresh_conn();
+    conn.execute(
+        "INSERT INTO locations (id, name, address, tax_id, currency, timezone, is_primary, created_at, updated_at)
+         VALUES ('s1', 'Store 1', '', '', 'USD', 'UTC', 0, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z')",
+        [],
+    )
+    .unwrap();
+    conn.execute_batch(
+        "CREATE TRIGGER s21d_vanish_terminal
+         AFTER INSERT ON terminals
+         BEGIN DELETE FROM terminals WHERE id = NEW.id; END;",
+    )
+    .unwrap();
+    let source = Terminal::new("POS-VANISH", "dev-vanish");
+    s20a_assert_core_kind(
+        resolve_global_terminal(&conn, &source, "s1"),
+        kasirmu_core::CoreErrorKind::NotFound,
+        "global row vanishing under resolution",
+    );
+}
+
+#[test]
+fn s21d_binding_keyring_default_posture_never_panics() {
+    // Without a test override the binding commands reach the OS
+    // keyring: a handle on hosts with one, an Internal refusal
+    // naming the keyring on hosts without — never a panic and never
+    // a silent in-memory substitute.
+    match binding_keyring() {
+        Ok(_keyring) => {}
+        Err(BridgeError::Internal(msg)) => {
+            assert!(msg.contains("keyring unavailable"), "{msg}");
+        }
+        Err(other) => panic!("unexpected binding keyring refusal: {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn s21d_profile_lock_override_disable_and_ping_round_trip() {
+    // The populated read arms: a locked-screen profile lists and
+    // reads back with its lock, a disabled override stays disabled,
+    // ping stamps last-seen, and a blank device-id update refuses
+    // without touching the row.
+    let tb = TestBridge::new();
+    let read = tb
+        .token_granting(kasirmu_core::permissions::TERMINALS_READ)
+        .await;
+    let edit = tb
+        .token_granting(kasirmu_core::permissions::TERMINALS_EDIT)
+        .await;
+    let ctx = tb.ctx();
+    let terminal = {
+        let conn = tb.db_manager().open_store("store-pin").unwrap();
+        let db = conn.lock().unwrap();
+        let terminal = Terminal::new("POS-ROUND", "dev-round21");
+        Store::new(&db).create_terminal(&terminal).unwrap();
+        terminal
+    };
+
+    set_terminal_profile_scoped(
+        &ctx,
+        &edit,
+        SetTerminalProfileArgs {
+            terminal_id: terminal.id.clone(),
+            profile_type: "counter_pos".into(),
+            locked_screen: Some("kds".into()),
+        },
+    )
+    .await
+    .unwrap();
+    let profiles = list_terminal_profiles_scoped(&ctx, &read).await.unwrap();
+    assert_eq!(profiles.len(), 1);
+    assert_eq!(profiles[0].terminal_id, terminal.id);
+    assert_eq!(profiles[0].locked_screen.as_deref(), Some("kds"));
+    let profile = get_terminal_profile_scoped(&ctx, &read, terminal.id.clone())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(profile.profile_type, "counter_pos");
+    assert_eq!(profile.locked_screen.as_deref(), Some("kds"));
+
+    set_terminal_override_scoped(&ctx, &edit, terminal.id.clone(), "kds".into(), false)
+        .await
+        .unwrap();
+    let overrides = list_terminal_overrides_scoped(&ctx, &read, terminal.id.clone())
+        .await
+        .unwrap();
+    assert_eq!(overrides.len(), 1);
+    assert_eq!(overrides[0].feature, "kds");
+    assert!(!overrides[0].enabled, "a disabled override stays disabled");
+
+    ping_terminal_scoped(&ctx, &read, terminal.id.clone())
+        .await
+        .unwrap();
+    let dto = get_terminal_scoped(&ctx, &read, terminal.id.clone())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(dto.last_seen_at.is_some(), "ping stamps last-seen");
+
+    let err = update_terminal_scoped(
+        &ctx,
+        &edit,
+        UpdateTerminalArgs {
+            id: terminal.id.clone(),
+            name: None,
+            device_id: Some("  ".into()),
+            terminal_secret: None,
+            is_active: None,
+            metadata: None,
+        },
+    )
+    .await
+    .expect_err("a blank device id update must refuse");
+    assert!(matches!(err, BridgeError::Invalid(_)), "got {err:?}");
+    let dto = get_terminal_scoped(&ctx, &read, terminal.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        dto.device_id, "dev-round21",
+        "the refused update kept the device"
+    );
+}

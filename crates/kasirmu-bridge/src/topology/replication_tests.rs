@@ -532,3 +532,530 @@ async fn full_replication_cycle_pulls_and_applies_monotonic_revisions() {
     assert_eq!(report2.pulled_count, 0);
     assert_eq!(report2.applied_count, 0);
 }
+
+// ── s21d: verify doors, registry revocation, atomicity arms ───────────
+
+fn s21d_resign(rev: &mut RemoteTopologyRevision) {
+    let diagram = rev.diagram.clone().unwrap_or_default();
+    let canonical = canonical_topology_revision_payload(
+        &rev.tenant_id,
+        &rev.org_id,
+        &rev.branch_id,
+        rev.revision,
+        rev.base_revision,
+        &diagram,
+    );
+    rev.signature = Some(sign_topology_revision_payload(TEST_KEY, &canonical));
+}
+
+fn s21d_rev(revision: i64, base_revision: Option<i64>) -> RemoteTopologyRevision {
+    create_signed_remote_revision(
+        "branch-main",
+        "tenant-1",
+        "org-hq",
+        revision,
+        base_revision,
+        TEST_KEY_ID,
+        TEST_KEY,
+    )
+}
+
+#[test]
+fn s21d_remote_revision_debug_redacts_the_signature() {
+    // The envelope carries a credential-shaped field; Debug must name
+    // every other field for diagnosis yet never print the signature.
+    let rev = s21d_rev(1, None);
+    let signature = rev.signature.clone().unwrap();
+    let rendered = format!("{rev:?}");
+    assert!(
+        !rendered.contains(&signature),
+        "signature leaked: {rendered}"
+    );
+    assert!(rendered.contains("<redacted>"), "{rendered}");
+    for field in ["branch-main", "tenant-1", "org-hq", TEST_KEY_ID] {
+        assert!(rendered.contains(field), "missing {field}: {rendered}");
+    }
+}
+
+#[test]
+fn s21d_remove_key_revokes_trust_and_reports_the_material() {
+    // Key rotation's other half: removing a key returns its material
+    // once, a second removal is None, and a revision signed under the
+    // removed key is then untrusted rather than verified from cache.
+    let mut registry = TrustedKeyRegistry::new().with_key(TEST_KEY_ID, TEST_KEY.to_vec());
+    assert_eq!(registry.get(TEST_KEY_ID), Some(TEST_KEY));
+    assert_eq!(
+        registry.remove_key(TEST_KEY_ID).as_deref(),
+        Some(TEST_KEY),
+        "removal hands back the retired material"
+    );
+    assert_eq!(registry.get(TEST_KEY_ID), None);
+    assert_eq!(registry.remove_key(TEST_KEY_ID), None);
+
+    let config = TopologyReplicationConfig::new("tenant-1", "org-hq", "branch-main", registry);
+    let mut conn = fresh_conn();
+    let err = apply_single_replicated_revision(&mut conn, &s21d_rev(1, None), &config)
+        .expect_err("a removed key must no longer verify");
+    assert!(
+        matches!(err, TopologyReplicationError::UntrustedKeyId(ref k) if k == TEST_KEY_ID),
+        "got {err:?}"
+    );
+    assert_eq!(
+        get_local_topology_watermark(&conn, "branch-main").unwrap(),
+        0
+    );
+}
+
+#[test]
+fn s21d_verify_doors_refuse_branch_deflated_and_unsigned_envelopes() {
+    // Each containment door answers its own variant, in containment
+    // order, and none of them advances the watermark.
+    let config = test_config("branch-main", "tenant-1");
+    let mut conn = fresh_conn();
+
+    let mut other_branch = s21d_rev(1, None);
+    other_branch.branch_id = "branch-other".into();
+    s21d_resign(&mut other_branch);
+    let err = apply_single_replicated_revision(&mut conn, &other_branch, &config)
+        .expect_err("a revision for another branch must refuse");
+    assert!(
+        matches!(
+            err,
+            TopologyReplicationError::BranchMismatch { ref expected, ref received }
+                if expected == "branch-main" && received == "branch-other"
+        ),
+        "got {err:?}"
+    );
+
+    let mut deflated = s21d_rev(1, None);
+    deflated.diagram = None;
+    let err = verify_remote_topology_revision(&deflated, &config)
+        .expect_err("a deflated revision cannot be applied");
+    assert!(
+        matches!(
+            err,
+            TopologyReplicationError::DeflatedRevision { revision: 1 }
+        ),
+        "got {err:?}"
+    );
+
+    let mut no_key = s21d_rev(1, None);
+    no_key.key_id = None;
+    let err = verify_remote_topology_revision(&no_key, &config)
+        .expect_err("an envelope without a key id must refuse");
+    assert!(
+        matches!(err, TopologyReplicationError::MissingKeyId(1)),
+        "got {err:?}"
+    );
+
+    let mut unsigned = s21d_rev(1, None);
+    unsigned.signature = None;
+    let err = verify_remote_topology_revision(&unsigned, &config)
+        .expect_err("an unsigned envelope must refuse");
+    assert!(
+        matches!(err, TopologyReplicationError::MissingSignature(1)),
+        "got {err:?}"
+    );
+
+    assert_eq!(
+        get_local_topology_watermark(&conn, "branch-main").unwrap(),
+        0
+    );
+}
+
+#[test]
+fn s21d_verify_doors_refuse_malformed_and_misprofiled_diagrams() {
+    // A valid signature over garbage is still garbage: malformed JSON
+    // and a diagram whose semantic branch profile names another branch
+    // both refuse as InvalidTopology, never a partial apply.
+    let config = test_config("branch-main", "tenant-1");
+
+    let mut malformed = s21d_rev(1, None);
+    malformed.diagram = Some("{not json".into());
+    s21d_resign(&mut malformed);
+    let err = verify_remote_topology_revision(&malformed, &config)
+        .expect_err("malformed envelope JSON must refuse");
+    assert!(
+        matches!(
+            err,
+            TopologyReplicationError::InvalidTopology { revision: 1, ref reason }
+                if reason.contains("malformed envelope JSON")
+        ),
+        "got {err:?}"
+    );
+
+    let mut misprofiled = s21d_rev(1, None);
+    misprofiled.diagram = Some(sample_valid_envelope("branch-other", 1));
+    s21d_resign(&mut misprofiled);
+    let err = verify_remote_topology_revision(&misprofiled, &config)
+        .expect_err("a diagram profiled for another branch must refuse");
+    assert!(
+        matches!(
+            err,
+            TopologyReplicationError::InvalidTopology { revision: 1, ref reason }
+                if reason.contains("branch-other")
+        ),
+        "got {err:?}"
+    );
+}
+
+#[test]
+fn s21d_cross_org_revision_is_refused() {
+    // The config names the expected organization scope; a revision
+    // signed for a different org under the same tenant and branch
+    // must not apply to this terminal.
+    let config = test_config("branch-main", "tenant-1");
+    let mut conn = fresh_conn();
+    let mut rev = s21d_rev(1, None);
+    rev.org_id = "org-attacker".into();
+    s21d_resign(&mut rev);
+    let err = apply_single_replicated_revision(&mut conn, &rev, &config)
+        .expect_err("a cross-org revision must refuse");
+    assert!(
+        matches!(
+            err,
+            TopologyReplicationError::OrgMismatch { ref expected, ref received }
+                if expected == "org-hq" && received == "org-attacker"
+        ),
+        "got {err:?}"
+    );
+    assert_eq!(
+        get_local_topology_watermark(&conn, "branch-main").unwrap(),
+        0
+    );
+}
+
+#[test]
+fn s21d_base_revision_zero_at_genesis_applies() {
+    // Publishers spell genesis base as Some(0) as well as None; the
+    // first revision must accept that spelling, and the next one
+    // chains onto it normally.
+    let config = test_config("branch-main", "tenant-1");
+    let mut conn = fresh_conn();
+    let outcome = apply_single_replicated_revision(&mut conn, &s21d_rev(1, Some(0)), &config)
+        .expect("genesis base Some(0) must apply");
+    assert_eq!(outcome, RevisionApplyOutcome::Applied { revision: 1 });
+    let outcome = apply_single_replicated_revision(&mut conn, &s21d_rev(2, Some(1)), &config)
+        .expect("the chained revision must apply");
+    assert_eq!(outcome, RevisionApplyOutcome::Applied { revision: 2 });
+}
+
+struct S21dTransport {
+    revisions: Vec<RemoteTopologyRevision>,
+    unauthorized: bool,
+}
+
+impl TopologyReplicationTransport for S21dTransport {
+    async fn fetch_revisions(
+        &self,
+        _branch_id: &str,
+        _since_revision: u64,
+    ) -> Result<Vec<RemoteTopologyRevision>, TopologyReplicationError> {
+        if self.unauthorized {
+            return Err(TopologyReplicationError::Unauthorized);
+        }
+        // Deliberately ignores `since_revision`: a replaying transport
+        // is exactly what the skipped-duplicate count exists for.
+        Ok(self.revisions.clone())
+    }
+}
+
+#[tokio::test]
+async fn s21d_run_counts_replays_and_propagates_gap_and_unauthorized() {
+    let config = test_config("branch-main", "tenant-1");
+    let mut conn = fresh_conn();
+    apply_single_replicated_revision(&mut conn, &s21d_rev(1, None), &config).unwrap();
+
+    let replay = S21dTransport {
+        revisions: vec![s21d_rev(1, None), s21d_rev(2, Some(1))],
+        unauthorized: false,
+    };
+    let report = run_topology_replication(&mut conn, &replay, &config)
+        .await
+        .expect("a replaying transport still completes the cycle");
+    assert_eq!(report.branch_id, "branch-main");
+    assert_eq!(report.initial_watermark, 1);
+    assert_eq!(report.final_watermark, 2);
+    assert_eq!(report.pulled_count, 2);
+    assert_eq!(report.applied_count, 1);
+    assert_eq!(
+        report.skipped_count, 1,
+        "the replay is counted, not applied"
+    );
+
+    // A gap mid-cycle propagates; revisions before it stay applied
+    // (each apply is its own transaction), the watermark stops there.
+    let gapped = S21dTransport {
+        revisions: vec![s21d_rev(4, Some(3))],
+        unauthorized: false,
+    };
+    let err = run_topology_replication(&mut conn, &gapped, &config)
+        .await
+        .expect_err("a sequence gap must refuse the cycle");
+    assert!(
+        matches!(
+            err,
+            TopologyReplicationError::ConcurrencyGap {
+                expected: 3,
+                received: 4
+            }
+        ),
+        "got {err:?}"
+    );
+    assert_eq!(
+        get_local_topology_watermark(&conn, "branch-main").unwrap(),
+        2
+    );
+
+    let denied = S21dTransport {
+        revisions: Vec::new(),
+        unauthorized: true,
+    };
+    let err = run_topology_replication(&mut conn, &denied, &config)
+        .await
+        .expect_err("an unauthorized pull must refuse");
+    assert!(
+        matches!(err, TopologyReplicationError::Unauthorized),
+        "got {err:?}"
+    );
+    assert_eq!(
+        get_local_topology_watermark(&conn, "branch-main").unwrap(),
+        2
+    );
+}
+
+#[test]
+fn s21d_missing_revision_table_is_a_database_error_everywhere() {
+    // A broken local store is a Database fault on the watermark read,
+    // the single apply and the full cycle — never watermark 0, which
+    // would re-apply history over a damaged till.
+    let config = test_config("branch-main", "tenant-1");
+    let mut conn = fresh_conn();
+    conn.execute_batch("DROP TABLE topology_revisions;")
+        .unwrap();
+    assert!(get_local_topology_watermark(&conn, "branch-main").is_err());
+    let err = apply_single_replicated_revision(&mut conn, &s21d_rev(1, None), &config)
+        .expect_err("apply over a broken store must refuse");
+    assert!(
+        matches!(err, TopologyReplicationError::Database(_)),
+        "got {err:?}"
+    );
+}
+
+#[tokio::test]
+async fn s21d_run_over_missing_revision_table_is_a_database_error() {
+    let config = test_config("branch-main", "tenant-1");
+    let mut conn = fresh_conn();
+    conn.execute_batch("DROP TABLE topology_revisions;")
+        .unwrap();
+    let transport = S21dTransport {
+        revisions: vec![s21d_rev(1, None)],
+        unauthorized: false,
+    };
+    let err = run_topology_replication(&mut conn, &transport, &config)
+        .await
+        .expect_err("a cycle over a broken store must refuse before pulling");
+    assert!(
+        matches!(err, TopologyReplicationError::Database(_)),
+        "got {err:?}"
+    );
+}
+
+#[test]
+fn s21d_revision_insert_failure_rolls_back_the_setting() {
+    // I2 atomicity: if the immutable revision row cannot land, the
+    // live diagram setting must not move either — the till keeps
+    // booting the last good revision, and the same revision applies
+    // once the fault clears.
+    let config = test_config("branch-main", "tenant-1");
+    let mut conn = fresh_conn();
+    conn.execute_batch(
+        "CREATE TRIGGER s21d_block_revision_insert
+         BEFORE INSERT ON topology_revisions
+         BEGIN SELECT RAISE(ABORT, 's21d insert fault'); END;",
+    )
+    .unwrap();
+    let err = apply_single_replicated_revision(&mut conn, &s21d_rev(1, None), &config)
+        .expect_err("a failing revision insert must refuse the apply");
+    assert!(
+        matches!(err, TopologyReplicationError::Bridge(_)),
+        "got {err:?}"
+    );
+    let setting_key = topology_setting_key(Some("branch-main")).unwrap();
+    assert_eq!(
+        kasirmu_core::Settings::get(&conn, &setting_key).unwrap(),
+        None,
+        "the setting must roll back with the revision row"
+    );
+    assert_eq!(
+        get_local_topology_watermark(&conn, "branch-main").unwrap(),
+        0
+    );
+
+    conn.execute_batch("DROP TRIGGER s21d_block_revision_insert;")
+        .unwrap();
+    let outcome = apply_single_replicated_revision(&mut conn, &s21d_rev(1, None), &config)
+        .expect("the same revision applies once the fault clears");
+    assert_eq!(outcome, RevisionApplyOutcome::Applied { revision: 1 });
+}
+
+#[test]
+fn s21d_settings_failure_and_unkeyable_branch_refuse_whole() {
+    // The other half of the transaction: a settings write fault is a
+    // Core refusal with no revision row left behind, and a branch id
+    // that cannot name a setting key refuses before anything lands.
+    let config = test_config("branch-main", "tenant-1");
+    let mut conn = fresh_conn();
+    conn.execute_batch(
+        "CREATE TRIGGER s21d_block_setting_insert
+         BEFORE INSERT ON settings
+         BEGIN SELECT RAISE(ABORT, 's21d settings fault'); END;
+         CREATE TRIGGER s21d_block_setting_update
+         BEFORE UPDATE ON settings
+         BEGIN SELECT RAISE(ABORT, 's21d settings fault'); END;",
+    )
+    .unwrap();
+    let err = apply_single_replicated_revision(&mut conn, &s21d_rev(1, None), &config)
+        .expect_err("a failing settings write must refuse the apply");
+    assert!(
+        matches!(err, TopologyReplicationError::Core(_)),
+        "got {err:?}"
+    );
+    assert_eq!(
+        get_local_topology_watermark(&conn, "branch-main").unwrap(),
+        0
+    );
+
+    let slash_config = test_config("branch/main", "tenant-1");
+    let mut slash_conn = fresh_conn();
+    let slash_rev = create_signed_remote_revision(
+        "branch/main",
+        "tenant-1",
+        "org-hq",
+        1,
+        None,
+        TEST_KEY_ID,
+        TEST_KEY,
+    );
+    let err = apply_single_replicated_revision(&mut slash_conn, &slash_rev, &slash_config)
+        .expect_err("a branch id that cannot key a setting must refuse");
+    assert!(
+        matches!(err, TopologyReplicationError::Bridge(_)),
+        "got {err:?}"
+    );
+    assert_eq!(
+        get_local_topology_watermark(&slash_conn, "branch/main").unwrap(),
+        0
+    );
+}
+
+#[test]
+fn s21d_apply_inside_an_open_transaction_refuses() {
+    // The apply owns its transaction; a caller already holding one
+    // gets a Database refusal and nothing lands, then the same
+    // revision applies cleanly outside the caller's transaction.
+    let config = test_config("branch-main", "tenant-1");
+    let mut conn = fresh_conn();
+    conn.execute_batch("BEGIN;").unwrap();
+    let err = apply_single_replicated_revision(&mut conn, &s21d_rev(1, None), &config)
+        .expect_err("a nested apply transaction must refuse");
+    assert!(
+        matches!(err, TopologyReplicationError::Database(_)),
+        "got {err:?}"
+    );
+    conn.execute_batch("ROLLBACK;").unwrap();
+    assert_eq!(
+        get_local_topology_watermark(&conn, "branch-main").unwrap(),
+        0
+    );
+    let outcome = apply_single_replicated_revision(&mut conn, &s21d_rev(1, None), &config)
+        .expect("the revision applies outside the caller transaction");
+    assert_eq!(outcome, RevisionApplyOutcome::Applied { revision: 1 });
+}
+
+#[test]
+fn s21d_error_taxonomy_and_wire_shapes_are_stable() {
+    // Operators and the pull client branch on these spellings: every
+    // variant renders its identifying fields, the remote revision
+    // deserializes from the camelCase pull payload, and the report
+    // serializes camelCase for the shell.
+    let rendered: Vec<String> = vec![
+        TopologyReplicationError::NetworkUnavailable("dns".into()).to_string(),
+        TopologyReplicationError::Unauthorized.to_string(),
+        TopologyReplicationError::InvalidSignature {
+            key_id: "k1".into(),
+            revision: 7,
+        }
+        .to_string(),
+        TopologyReplicationError::UntrustedKeyId("k2".into()).to_string(),
+        TopologyReplicationError::MissingSignature(3).to_string(),
+        TopologyReplicationError::MissingKeyId(4).to_string(),
+        TopologyReplicationError::DeflatedRevision { revision: 5 }.to_string(),
+        TopologyReplicationError::InvalidTopology {
+            revision: 6,
+            reason: "orphan".into(),
+        }
+        .to_string(),
+        TopologyReplicationError::ConcurrencyGap {
+            expected: 2,
+            received: 9,
+        }
+        .to_string(),
+        TopologyReplicationError::ConcurrencyConflict {
+            expected: 1,
+            received: Some(8),
+        }
+        .to_string(),
+        TopologyReplicationError::TenantMismatch {
+            expected: "t-a".into(),
+            received: "t-b".into(),
+        }
+        .to_string(),
+        TopologyReplicationError::OrgMismatch {
+            expected: "o-a".into(),
+            received: "o-b".into(),
+        }
+        .to_string(),
+        TopologyReplicationError::BranchMismatch {
+            expected: "b-a".into(),
+            received: "b-b".into(),
+        }
+        .to_string(),
+        TopologyReplicationError::from(BridgeError::Invalid("shape".into())).to_string(),
+    ];
+    for needle in ["dns", "k1", "k2", "orphan", "t-b", "o-b", "b-b", "shape"] {
+        assert!(
+            rendered.iter().any(|line| line.contains(needle)),
+            "no error rendering carries {needle}: {rendered:?}"
+        );
+    }
+
+    let wire = json!({
+        "id": "rev-1", "branchId": "branch-main", "revision": 1,
+        "baseRevision": null, "changeNote": "publish", "diagram": "{}",
+        "workspaceCreations": 1, "workspaceUpdates": 0, "workspaceArchives": 0,
+        "nodeCount": 2, "wireCount": 1, "contractSchemaVersion": 2,
+        "pinned": true, "publishedAt": "2026-12-26T00:00:00Z",
+        "publishedBy": "actor", "tenantId": "tenant-1", "orgId": "org-hq",
+        "actor": "actor", "keyId": TEST_KEY_ID, "signature": "abc"
+    });
+    let rev: RemoteTopologyRevision = serde_json::from_value(wire).unwrap();
+    assert_eq!(rev.branch_id, "branch-main");
+    assert_eq!(rev.base_revision, None);
+    assert!(rev.pinned);
+    assert_eq!(rev.key_id.as_deref(), Some(TEST_KEY_ID));
+
+    let report = TopologyReplicationReport {
+        branch_id: "branch-main".into(),
+        initial_watermark: 1,
+        final_watermark: 2,
+        pulled_count: 3,
+        applied_count: 1,
+        skipped_count: 2,
+    };
+    let value = serde_json::to_value(&report).unwrap();
+    assert_eq!(value["branchId"], "branch-main");
+    assert_eq!(value["initialWatermark"], 1);
+    assert_eq!(value["skippedCount"], 2);
+    assert_eq!(TopologyReplicationReport::default().pulled_count, 0);
+}
