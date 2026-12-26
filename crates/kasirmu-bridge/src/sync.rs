@@ -600,16 +600,32 @@ pub async fn test_sync_connection(
         (saved, api_key, allow_local_fallback)
     }; // db lock dropped here
     let resolved = resolve_sync_probe_url(None, saved, allow_local_fallback);
+    Ok(probe_resolved_sync_url(resolved, api_key.as_deref()).await)
+}
+
+/// Probe the resolved sync URL, or answer "not configured" when there
+/// is none.
+///
+/// One definition for both probe doors: the unscoped and scoped
+/// variants carried byte-identical copies of this match, and the
+/// `None` arm is reachable only in a release build (a debug build's
+/// local fallback always supplies a URL when none is saved), so
+/// neither door's tests could reach it. As a free function the arm
+/// the release build actually runs is the arm the tests pin.
+async fn probe_resolved_sync_url(
+    resolved: Option<String>,
+    api_key: Option<&str>,
+) -> sync_client::PingResult {
     match resolved {
-        Some(u) => Ok(sync_client::probe_sync_connection(&u, api_key.as_deref()).await),
+        Some(u) => sync_client::probe_sync_connection(&u, api_key).await,
         // No URL to probe, so no credential check was made: `auth: None` is the
         // documented value for a reachability-only answer (`PingResult::auth`).
-        None => Ok(sync_client::PingResult {
+        None => sync_client::PingResult {
             ok: false,
             status: "No server URL configured".into(),
             latency_ms: None,
             auth: None,
-        }),
+        },
     }
 }
 
@@ -638,17 +654,7 @@ pub async fn test_sync_connection_scoped(
         (saved, api_key, allow_local_fallback)
     }; // conn + db dropped here
     let resolved = resolve_sync_probe_url(None, saved, allow_local_fallback);
-    match resolved {
-        Some(u) => Ok(sync_client::probe_sync_connection(&u, api_key.as_deref()).await),
-        // No URL to probe, so no credential check was made: `auth: None` is the
-        // documented value for a reachability-only answer (`PingResult::auth`).
-        None => Ok(sync_client::PingResult {
-            ok: false,
-            status: "No server URL configured".into(),
-            latency_ms: None,
-            auth: None,
-        }),
-    }
+    Ok(probe_resolved_sync_url(resolved, api_key.as_deref()).await)
 }
 
 // ── Scoped variants (ADR #7) ────────────────────────────────────

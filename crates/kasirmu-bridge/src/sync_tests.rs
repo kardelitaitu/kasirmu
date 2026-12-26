@@ -4560,3 +4560,353 @@ async fn s23a_conflict_list_truncated_body_is_a_read_failure() {
     );
     server.await.unwrap();
 }
+
+// ── Slice 24a: sync doors — store faults that arrive MID-CYCLE ────
+//
+// The scoped doors' first store access is already pinned against a
+// poisoned lock (s23a), an unopenable store id (s22a) and a broken
+// settings table (s23a). What none of those reach is the SECOND and
+// later store accesses inside one push/pull cycle: the credentials
+// read after a 401, the fresh-key persist after a refresh, the
+// write-back after an accepted push, the backup and apply phases of
+// a pull. Each carries its own open/lock error mapping, and a fault
+// landing there must surface as Internal — never as a synced count,
+// a persisted key, or an applied snapshot the store never took.
+//
+// The fault is injected from the loopback server's hook, at the exact
+// HTTP boundary after which the phase under test runs: either the
+// store mutex is poisoned (a previous holder panicked mid-write) or
+// the store is closed out of the manager cache and its file replaced
+// by a directory, so the next open fails the way a damaged data
+// directory fails.
+
+/// (label, scripted responses, hook index, expected request count)
+type S24aScenario = (&'static str, Vec<(u16, String)>, usize, usize);
+
+#[derive(Clone, Copy)]
+enum S24aStoreFault {
+    PoisonLock,
+    BlockOpen,
+}
+
+impl S24aStoreFault {
+    fn label(self) -> &'static str {
+        match self {
+            Self::PoisonLock => "poisoned store lock",
+            Self::BlockOpen => "blocked store open",
+        }
+    }
+
+    fn needle(self) -> &'static str {
+        match self {
+            Self::PoisonLock => "store db lock",
+            Self::BlockOpen => "opening store db",
+        }
+    }
+}
+
+/// The hook that lands `fault` on the session store (`store-pin`)
+/// while a sync cycle is between HTTP phases.
+fn s24a_fault_hook(
+    bridge: &crate::testing::TestBridge,
+    fault: S24aStoreFault,
+) -> Box<dyn FnOnce() + Send + 'static> {
+    match fault {
+        S24aStoreFault::PoisonLock => {
+            let conn = bridge.db_manager().open_store("store-pin").unwrap();
+            Box::new(move || {
+                let poisoner = std::thread::spawn(move || {
+                    let _guard = conn.lock().unwrap();
+                    panic!("s24a deliberate poison");
+                });
+                assert!(poisoner.join().is_err(), "the poisoning thread must panic");
+            })
+        }
+        S24aStoreFault::BlockOpen => {
+            let manager = bridge.db_manager().clone();
+            let path = manager.checked_store_db_path("store-pin").unwrap();
+            Box::new(move || {
+                manager.close_store("store-pin");
+                std::fs::rename(&path, path.with_extension("s24a-away")).unwrap();
+                std::fs::create_dir(&path).unwrap();
+            })
+        }
+    }
+}
+
+/// Undo `BlockOpen` so the store can be reopened and its state read:
+/// the database file was renamed aside, never deleted, precisely so
+/// the assertions below read the state the faulted cycle left.
+fn s24a_restore_blocked_open(bridge: &crate::testing::TestBridge) {
+    let manager = bridge.db_manager();
+    let path = manager.checked_store_db_path("store-pin").unwrap();
+    manager.close_store("store-pin");
+    std::fs::remove_dir(&path).unwrap();
+    std::fs::rename(path.with_extension("s24a-away"), &path).unwrap();
+}
+
+/// `(pending queue depth, stored sync key, pulled-product count)` as
+/// the faulted cycle left them. A poisoned mutex cannot be read
+/// through, so that arm reads the database file directly; a blocked
+/// open is restored first and read through the manager.
+fn s24a_store_state(
+    bridge: &crate::testing::TestBridge,
+    fault: S24aStoreFault,
+) -> (usize, Option<String>, i64) {
+    let read = |db: &Connection| {
+        let pending = Store::new(db).list_pending_offline().unwrap().len();
+        let key = Settings::get_sync_api_key(db).unwrap();
+        let pulled: i64 = db
+            .query_row(
+                "SELECT COUNT(*) FROM products WHERE sku = 'S24A-1'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        (pending, key, pulled)
+    };
+    match fault {
+        S24aStoreFault::PoisonLock => {
+            let path = bridge
+                .db_manager()
+                .checked_store_db_path("store-pin")
+                .unwrap();
+            let conn = Connection::open(&path).unwrap();
+            read(&conn)
+        }
+        S24aStoreFault::BlockOpen => {
+            s24a_restore_blocked_open(bridge);
+            let conn = bridge.db_manager().open_store("store-pin").unwrap();
+            let db = conn.lock().unwrap();
+            read(&db)
+        }
+    }
+}
+
+fn s24a_seed_terminal_credentials(bridge: &crate::testing::TestBridge) {
+    let conn = bridge.db_manager().open_store("store-pin").unwrap();
+    let db = conn.lock().unwrap();
+    Settings::set_sync_terminal_id(&db, "term-s24a").unwrap();
+    Settings::set_sync_terminal_secret(&db, "secret-s24a").unwrap();
+}
+
+#[tokio::test]
+async fn s24a_sync_run_store_fault_mid_cycle_surfaces_and_keeps_queue() {
+    // Three phases, each faulted at its own HTTP boundary. In every
+    // case the answer is the Internal fault, the queue item stays
+    // pending, and no fresh key is persisted: a cycle that could not
+    // reach its store must not report progress it did not record.
+    let scenarios: [S24aScenario; 3] = [
+        (
+            "credentials read after a 401",
+            vec![(401, r#"{"error":"token_expired"}"#.to_string())],
+            0,
+            1,
+        ),
+        (
+            "fresh-key persist after a refresh",
+            vec![
+                (401, r#"{"error":"token_expired"}"#.to_string()),
+                (200, r#"{"token":{"token":"fresh-s24a-key"}}"#.to_string()),
+            ],
+            1,
+            2,
+        ),
+        (
+            "write-back after an accepted push",
+            vec![(200, r#"{"results":[{"outcome":"accepted"}]}"#.to_string())],
+            0,
+            1,
+        ),
+    ];
+    for fault in [S24aStoreFault::PoisonLock, S24aStoreFault::BlockOpen] {
+        for (label, responses, hook_at, expected_requests) in &scenarios {
+            let bridge = crate::testing::TestBridge::new();
+            let manage = bridge.token_granting(permissions::SYNC_MANAGE).await;
+            let (url, server) =
+                s21b_hooked_server(responses.clone(), *hook_at, s24a_fault_hook(&bridge, fault))
+                    .await;
+            s17_configure(&bridge, &url, Some("stale-key"), true);
+            s24a_seed_terminal_credentials(&bridge);
+
+            let err = sync_run_scoped(&bridge.ctx(), &manage)
+                .await
+                .expect_err("a store fault mid-cycle must surface, not report a sync");
+            assert!(
+                matches!(&err, BridgeError::Internal(msg) if msg.contains(fault.needle())),
+                "{} / {label}: {err:?}",
+                fault.label()
+            );
+            assert_eq!(
+                server.await.unwrap().len(),
+                *expected_requests,
+                "{} / {label}: the cycle stops at the faulted phase",
+                fault.label()
+            );
+            let (pending, key, _) = s24a_store_state(&bridge, fault);
+            assert_eq!(
+                pending,
+                1,
+                "{} / {label}: the item stays queued",
+                fault.label()
+            );
+            assert_eq!(
+                key.as_deref(),
+                Some("stale-key"),
+                "{} / {label}: no fresh key is persisted past the fault",
+                fault.label()
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn s24a_sync_pull_store_fault_mid_cycle_applies_nothing() {
+    // The pull twin: credentials, persist and backup phases faulted
+    // at their HTTP boundaries. Nothing is applied, no recovery
+    // backup is stranded beside the live database, and the stored
+    // key is untouched.
+    let snapshot = r#"{"version":1,"products":[{"id":null,"sku":"S24A-1","name":"Pulled Widget","price_minor":15000,"currency":"IDR","category_id":null,"barcode":null,"created_at":null,"updated_at":null,"price_updated_at":null}],"tax_rates":[],"users":[]}"#;
+    let scenarios: [S24aScenario; 3] = [
+        (
+            "credentials read after a 401",
+            vec![(401, r#"{"error":"token_expired"}"#.to_string())],
+            0,
+            1,
+        ),
+        (
+            "fresh-key persist after a refresh",
+            vec![
+                (401, r#"{"error":"token_expired"}"#.to_string()),
+                (200, r#"{"token":{"token":"fresh-s24a-key"}}"#.to_string()),
+            ],
+            1,
+            2,
+        ),
+        (
+            "backup phase after a fetched snapshot",
+            vec![(200, snapshot.to_string())],
+            0,
+            1,
+        ),
+    ];
+    for fault in [S24aStoreFault::PoisonLock, S24aStoreFault::BlockOpen] {
+        for (label, responses, hook_at, expected_requests) in &scenarios {
+            let bridge = crate::testing::TestBridge::new();
+            let manage = bridge.token_granting(permissions::SYNC_MANAGE).await;
+            let (url, server) =
+                s21b_hooked_server(responses.clone(), *hook_at, s24a_fault_hook(&bridge, fault))
+                    .await;
+            s17_configure(&bridge, &url, Some("stale-key"), false);
+            s24a_seed_terminal_credentials(&bridge);
+            let main_db = bridge
+                .db_manager()
+                .checked_store_db_path("store-pin")
+                .unwrap()
+                .with_file_name("main.db");
+
+            let err = sync_pull_scoped(
+                &bridge.ctx(),
+                &manage,
+                SyncPullArgs {
+                    confirm_destructive: true,
+                },
+                &main_db,
+            )
+            .await
+            .expect_err("a store fault mid-pull must surface, not report a pull");
+            assert!(
+                matches!(&err, BridgeError::Internal(msg) if msg.contains(fault.needle())),
+                "{} / {label}: {err:?}",
+                fault.label()
+            );
+            assert_eq!(
+                server.await.unwrap().len(),
+                *expected_requests,
+                "{} / {label}: the pull stops at the faulted phase",
+                fault.label()
+            );
+            assert_eq!(
+                s17_backup_count(&bridge),
+                0,
+                "{} / {label}: no backup is stranded by a faulted pull",
+                fault.label()
+            );
+            let (_, key, pulled) = s24a_store_state(&bridge, fault);
+            assert_eq!(
+                pulled,
+                0,
+                "{} / {label}: the snapshot is not applied",
+                fault.label()
+            );
+            assert_eq!(
+                key.as_deref(),
+                Some("stale-key"),
+                "{} / {label}: no fresh key is persisted past the fault",
+                fault.label()
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn s24a_sync_pull_unopenable_store_refuses_before_any_fetch() {
+    // The pull's first store access sits behind the checked-path
+    // gate, so s22a's escaping store id never reaches it. A store id
+    // that names a valid path whose file cannot be opened (a
+    // directory sits where the database belongs) must refuse as
+    // Internal naming the open — never as "not configured", which
+    // would tell the operator to configure a store that is damaged.
+    let bridge = crate::testing::TestBridge::new();
+    let manage = bridge.token_granting(permissions::SYNC_MANAGE).await;
+    let store_db = bridge
+        .db_manager()
+        .checked_store_db_path("store-pin")
+        .unwrap();
+    std::fs::create_dir_all(store_db.parent().unwrap()).unwrap();
+    std::fs::create_dir(&store_db).unwrap();
+    let main_db = store_db.with_file_name("main.db");
+
+    let err = sync_pull_scoped(
+        &bridge.ctx(),
+        &manage,
+        SyncPullArgs {
+            confirm_destructive: true,
+        },
+        &main_db,
+    )
+    .await
+    .expect_err("an unopenable store must refuse the pull");
+    assert!(
+        matches!(&err, BridgeError::Internal(msg) if msg.contains("opening store db")),
+        "{err:?}"
+    );
+    assert_eq!(
+        s17_backup_count(&bridge),
+        0,
+        "no backup is taken for a pull that never opened its store"
+    );
+}
+
+#[tokio::test]
+async fn s24a_probe_without_a_url_answers_not_configured_and_no_auth_verdict() {
+    // The release build's unconfigured answer: a debug build always
+    // falls back to the local probe URL, so this arm is pinned at
+    // the shared helper both doors call. `auth: None` is the point —
+    // no credential check was made, so the status bar must not draw
+    // a verdict over a key that was never presented.
+    let none = probe_resolved_sync_url(None, Some("key-1")).await;
+    assert!(!none.ok, "{none:?}");
+    assert_eq!(none.status, "No server URL configured");
+    assert_eq!(none.latency_ms, None);
+    assert_eq!(none.auth, None);
+
+    // The Some arm really probes the URL it was given.
+    let (url, server) = s17_server(vec![(200, r#"{"status":"ok"}"#.to_string())]).await;
+    let some = probe_resolved_sync_url(Some(url), None).await;
+    assert!(some.ok, "{some:?}");
+    assert!(some.latency_ms.is_some(), "{some:?}");
+    let requests = server.await.unwrap();
+    assert_eq!(requests.len(), 1);
+    assert!(requests[0].starts_with("GET /health "), "{}", requests[0]);
+}
