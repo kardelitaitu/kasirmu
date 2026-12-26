@@ -134,6 +134,17 @@ def toolchain_env():
     (python3.12 / npm / sccache live there), then whatever PATH the caller had.
     """
     env = os.environ.copy()
+    # The pre-push hook runs with GIT_DIR (and friends) set by git, pointing
+    # at the pushing worktree gitdir. Gate children must discover the repo
+    # from their cwd (REPO_ROOT), not inherit that: verify-agents-mirrors
+    # resolves its root via git rev-parse --show-toplevel and, under the
+    # hook env in a linked worktree, landed on a tree with no Cargo.toml
+    # and refused. Strip the hook-scoped GIT_* location vars; identity and
+    # config vars (GIT_AUTHOR_*, GIT_CONFIG_*) are untouched.
+    for var in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
+                "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR", "GIT_NAMESPACE",
+                "GIT_PREFIX"):
+        env.pop(var, None)
     parts = [str(Path(get_cargo()).parent)]
     homebrew = "/opt/homebrew/bin"
     if Path(homebrew).is_dir():
