@@ -170,6 +170,7 @@ const bundle = new FluentBundle('en-US');
 bundle.addResource(new FluentResource(kdsFtl));
 const l10n = new ReactLocalization([bundle]);
 
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function renderScreen() {
   return render(
     <LocalizationProvider l10n={l10n}>
@@ -180,6 +181,7 @@ function renderScreen() {
   );
 }
 
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function makeOrder(overrides: Partial<KdsOrder> = {}): KdsOrder {
   return {
     id: 'o-1',
@@ -1080,23 +1082,26 @@ describe('KdsScreen', () => {
     renderScreen();
     await waitFor(() => expect(screen.getByText('#101')).toBeDefined());
 
-    const kds = document.querySelector('.kds')!;
-    // Start at second order
-    kds.dispatchEvent(new KeyboardEvent('keydown', { key: '2', bubbles: true }));
+    const kds = document.querySelector('.kds');
+    if (!kds) throw new Error('KDS board region did not render');
+    // Start at second order. fireEvent, not a raw dispatchEvent: the raw
+    // form lands outside act, so React 19 may not flush the selection
+    // update before the next key reads it.
+    fireEvent.keyDown(kds, { key: '2' });
     await waitFor(() => {
       const tickets = document.querySelectorAll('.kds-ticket');
       expect(tickets[1]?.classList.contains('kds-ticket--selected')).toBe(true);
     });
 
     // ArrowDown goes to third
-    kds.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
+    fireEvent.keyDown(kds, { key: 'ArrowDown' });
     await waitFor(() => {
       const tickets = document.querySelectorAll('.kds-ticket');
       expect(tickets[2]?.classList.contains('kds-ticket--selected')).toBe(true);
     });
 
     // ArrowUp goes back to second
-    kds.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true }));
+    fireEvent.keyDown(kds, { key: 'ArrowUp' });
     await waitFor(() => {
       const tickets = document.querySelectorAll('.kds-ticket');
       expect(tickets[1]?.classList.contains('kds-ticket--selected')).toBe(true);

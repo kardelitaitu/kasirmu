@@ -296,7 +296,7 @@
 }
 
 /* ── Responsive ─────────────────────────────────────────── */
-@media (max-width: var(--bp-tablet)) {
+@media (max-width: 1023px) /* --bp-tablet; var() is invalid in media queries */ {
   .menu-eng-kpis {
     grid-template-columns: repeat(2, 1fr);
   }
@@ -316,7 +316,7 @@
   }
 }
 
-@media (max-width: var(--bp-mobile)) {
+@media (max-width: 480px) /* --bp-mobile; var() is invalid in media queries */ {
   .menu-eng-kpis {
     grid-template-columns: 1fr;
   }

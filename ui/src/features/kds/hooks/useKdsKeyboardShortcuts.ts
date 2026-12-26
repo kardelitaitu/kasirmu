@@ -50,11 +50,109 @@ export interface UseKdsShortcutsOptions {
 
 export interface UseKdsShortcutsResult {
   /** The focusable board region; focused on mount so the shortcuts work immediately. */
-  kdsRef: RefObject<HTMLDivElement>;
+  kdsRef: RefObject<HTMLDivElement | null>;
 }
 
-export function useKdsShortcuts({
-  filteredOrders,
+interface KdsShortcutContext {
+  filteredOrders: KdsOrder[];
+  selectedOrderId: string | null;
+  setSelectedOrderId: Dispatch<SetStateAction<string | null>>;
+  advanceStatus: (order: KdsOrder) => void | Promise<void>;
+}
+
+const numberKeyText = (event: KeyboardEvent): string | null => {
+  const matchFunctionKey = /^F([1-9])$/.exec(event.key);
+  if (matchFunctionKey) return matchFunctionKey[1] ?? null;
+  const isNumberKey = event.key >= '1' && event.key <= '9';
+  return isNumberKey ? event.key : null;
+};
+
+const selectOrderByNumberKey = (event: KeyboardEvent, context: KdsShortcutContext): boolean => {
+  const numberText = numberKeyText(event);
+  if (numberText === null) return false;
+  event.preventDefault();
+  const index = parseInt(numberText, 10) - 1;
+  const order = context.filteredOrders[index];
+  if (order) {
+    context.setSelectedOrderId(order.id);
+  }
+  return true;
+};
+
+const moveSelectionForward = (context: KdsShortcutContext): void => {
+  context.setSelectedOrderId((prev) => {
+    const currentIndex = prev ? context.filteredOrders.findIndex((order) => order.id === prev) : -1;
+    const nextIndex = Math.min(currentIndex + 1, context.filteredOrders.length - 1);
+    const nextOrder = nextIndex >= 0 ? context.filteredOrders[nextIndex] : undefined;
+    return nextOrder ? nextOrder.id : null;
+  });
+};
+
+const moveSelectionBackward = (context: KdsShortcutContext): void => {
+  context.setSelectedOrderId((prev) => {
+    const currentIndex = prev
+      ? context.filteredOrders.findIndex((order) => order.id === prev)
+      : context.filteredOrders.length;
+    const nextIndex = Math.max(currentIndex - 1, 0);
+    const nextOrder = context.filteredOrders.length > 0 ? context.filteredOrders[nextIndex] : undefined;
+    return nextOrder ? nextOrder.id : null;
+  });
+};
+
+const isAdvanceKey = (key: string): boolean => key === ' ' || key === 'Enter' || key === 'F12';
+
+const advanceSelectedOrder = (event: KeyboardEvent, context: KdsShortcutContext): void => {
+  // Skip if a ticket button or interactive button already has focus (its onClick will handle advance).
+  //
+  // The `instanceof` half is load-bearing, not defensive dressing. The
+  // listener is on `document`, so when nothing is focused the target IS the
+  // Document node — and `document.closest` is undefined, so the call throws
+  // a TypeError. The throw happens inside a keydown listener, where the
+  // event system swallows it: Space silently stops advancing the selected
+  // ticket whenever focus sits outside the board, which is precisely the
+  // failure mode the document-level listener was introduced to prevent
+  // ("shortcuts stopped working whenever focus left the region", above).
+  // Measured 2026-10-07: dispatching Space on `document` advanced nothing,
+  // while the same event on `body` worked.
+  const target = event.target;
+  if (target instanceof Element && (target.closest('.kds-ticket') || target.closest('button'))) return;
+  event.preventDefault();
+  const selected = context.filteredOrders.find((order) => order.id === context.selectedOrderId);
+  if (selected) {
+    context.advanceStatus(selected);
+  }
+};
+
+const dispatchShortcutKey = (event: KeyboardEvent, context: KdsShortcutContext): void => {
+  const moveForward = () => {
+    event.preventDefault();
+    moveSelectionForward(context);
+  };
+  const moveBackward = () => {
+    event.preventDefault();
+    moveSelectionBackward(context);
+  };
+  const actions: Record<string, () => void> = {
+    ArrowDown: moveForward,
+    ArrowRight: moveForward,
+    PageDown: moveForward,
+    ArrowUp: moveBackward,
+    ArrowLeft: moveBackward,
+    PageUp: moveBackward,
+    Escape: () => context.setSelectedOrderId(null),
+  };
+  const action = actions[event.key];
+  if (action) {
+    action();
+    return;
+  }
+  if (isAdvanceKey(event.key) && context.selectedOrderId) {
+    advanceSelectedOrder(event, context);
+  }
+};
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+export function useKdsShortcuts({  filteredOrders,
   selectedOrderId,
   setSelectedOrderId,
   advanceStatus,
@@ -63,7 +161,7 @@ export function useKdsShortcuts({
 
   // Deselect if currently selected order is filtered out.
   useEffect(() => {
-    if (selectedOrderId && !filteredOrders.some((o) => o.id === selectedOrderId)) {
+    if (selectedOrderId && !filteredOrders.some((order) => order.id === selectedOrderId)) {
       setSelectedOrderId(null);
     }
   }, [selectedOrderId, filteredOrders, setSelectedOrderId]);
@@ -83,58 +181,22 @@ export function useKdsShortcuts({
   // keeps 1-9/Arrow/Space/Escape working regardless of where focus lands, and
   // the KDS component unmounting removes the listener.
   useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
+    const handleKeyDown = (event: KeyboardEvent) => {
       // Guard: never intercept while the user is typing in an editable target.
-      if (isEditableTarget(e.target)) return;
+      if (isEditableTarget(event.target)) return;
       // Guard: never intercept while a modal owns the keyboard.
       if (isAnyAriaModalOpen()) return;
 
-      const matchF = /^F([1-9])$/.exec(e.key);
-      const isNum = e.key >= '1' && e.key <= '9';
-      if (isNum || matchF) {
-        e.preventDefault();
-        const numStr = matchF?.[1] ?? e.key;
-        const idx = parseInt(numStr, 10) - 1;
-        if (idx < filteredOrders.length) {
-          setSelectedOrderId(filteredOrders[idx]!.id);
-        }
-      } else if (e.key === 'ArrowDown' || e.key === 'ArrowRight' || e.key === 'PageDown') {
-        e.preventDefault();
-        setSelectedOrderId((prev) => {
-          const currentIdx = prev ? filteredOrders.findIndex((o) => o.id === prev) : -1;
-          const nextIdx = Math.min(currentIdx + 1, filteredOrders.length - 1);
-          return nextIdx >= 0 ? filteredOrders[nextIdx]!.id : null;
-        });
-      } else if (e.key === 'ArrowUp' || e.key === 'ArrowLeft' || e.key === 'PageUp') {
-        e.preventDefault();
-        setSelectedOrderId((prev) => {
-          const currentIdx = prev ? filteredOrders.findIndex((o) => o.id === prev) : filteredOrders.length;
-          const nextIdx = Math.max(currentIdx - 1, 0);
-          return filteredOrders.length > 0 ? filteredOrders[nextIdx]!.id : null;
-        });
-      } else if ((e.key === ' ' || e.key === 'Enter' || e.key === 'F12') && selectedRef.current) {
-        // Skip if a ticket button or interactive button already has focus (its onClick will handle advance).
-        //
-        // The `instanceof` half is load-bearing, not defensive dressing. The
-        // listener is on `document`, so when nothing is focused the target IS the
-        // Document node — and `document.closest` is undefined, so the call throws
-        // a TypeError. The throw happens inside a keydown listener, where the
-        // event system swallows it: Space silently stops advancing the selected
-        // ticket whenever focus sits outside the board, which is precisely the
-        // failure mode the document-level listener was introduced to prevent
-        // ("shortcuts stopped working whenever focus left the region", above).
-        // Measured 2026-10-07: dispatching Space on `document` advanced nothing,
-        // while the same event on `body` worked.
-        const target = e.target;
-        if (target instanceof Element && (target.closest('.kds-ticket') || target.closest('button'))) return;
-        e.preventDefault();
-        const selected = filteredOrders.find((o) => o.id === selectedRef.current);
-        if (selected) {
-          advanceStatus(selected);
-        }
-      } else if (e.key === 'Escape') {
-        setSelectedOrderId(null);
+      const context: KdsShortcutContext = {
+        filteredOrders,
+        selectedOrderId: selectedRef.current,
+        setSelectedOrderId,
+        advanceStatus,
+      };
+      if (selectOrderByNumberKey(event, context)) {
+        return;
       }
+      dispatchShortcutKey(event, context);
     };
 
     document.addEventListener('keydown', handleKeyDown);

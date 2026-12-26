@@ -1118,14 +1118,14 @@ describe('ProvisioningFlow (ADR #56 §2.3 / §2.5)', () => {
     expect(screen.getByRole('tab', { name: /QR Pairing/i }).getAttribute('aria-selected')).toBe('true');
 
     // Flush startDevicePairing microtasks
-    await vi.runOnlyPendingTimersAsync();
+    await act(async () => { await vi.runOnlyPendingTimersAsync(); });
 
     expect(startDevicePairing).toHaveBeenCalledWith('Tablet POS');
     expect(screen.getByTestId('pairing-code-badge')).toHaveTextContent('ABCD - 1234');
     expect(screen.getByTestId('pairing-qr-wrapper')).toBeInTheDocument();
 
-    // Advance 3s to trigger second poll which claims device
-    await vi.advanceTimersByTimeAsync(3000);
+    // Two poll ticks: pending, then the claim.
+    await act(async () => { await vi.advanceTimersByTimeAsync(6000); });
 
     expect(pollDevicePairing).toHaveBeenCalledWith('poll-token-xyz');
     expect(screen.getByText(/Linked to tablet-merchant@example\.com\./i)).toBeInTheDocument();
@@ -1455,14 +1455,14 @@ describe('ProvisioningFlow (ADR #56 §2.3 / §2.5)', () => {
     // would fire the interval here, so by the time we looked the replacement
     // would already be on screen — which is the behaviour, but it left this
     // test asserting a frame the merchant never sees.)
-    await vi.advanceTimersByTimeAsync(0);
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
 
     // The dead code is on screen first.
     expect(screen.getByTestId('pairing-code-badge')).toHaveTextContent('OLD1 - 2345');
 
     // One poll tick later — 3s, which is what the merchant would have had to
     // wait before even learning the code was dead.
-    await vi.advanceTimersByTimeAsync(3000);
+    await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
 
     expect(startDevicePairing).toHaveBeenCalledTimes(2);
     // The replacement is on screen WITHOUT a press, and it is the one the
@@ -1491,10 +1491,10 @@ describe('ProvisioningFlow (ADR #56 §2.3 / §2.5)', () => {
     render(<ProvisioningFlow onProvisioned={mockOnProvisioned} />);
     // 0ms first: the dead session must be ON SCREEN before the poll can notice
     // it is dead. 3s after that is the tick that mints the replacement.
-    await vi.advanceTimersByTimeAsync(0);
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
     // 1st call: the first (already dead) session. This tick's 2nd call is the
     // automatic refresh, and it is the one that fails.
-    await vi.advanceTimersByTimeAsync(3000);
+    await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
     expect(startDevicePairing).toHaveBeenCalledTimes(2);
 
     // getByRole, not findByRole: the fake clock is still installed, and
@@ -1600,9 +1600,9 @@ describe('ProvisioningFlow (ADR #56 §2.3 / §2.5)', () => {
 
     render(<ProvisioningFlow onProvisioned={mockOnProvisioned} />);
     fireEvent.click(screen.getByTestId('provision-mode-linked'));
-    await vi.runOnlyPendingTimersAsync();
+    await act(async () => { await Promise.resolve(); });
     // The claim arrives on the second 3s poll.
-    await vi.advanceTimersByTimeAsync(3000);
+    await act(async () => { await vi.advanceTimersByTimeAsync(6000); });
 
     expect(mockRefreshSubscription).toHaveBeenCalled();
     vi.useRealTimers();

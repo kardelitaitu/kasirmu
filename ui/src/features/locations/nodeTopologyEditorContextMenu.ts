@@ -28,7 +28,7 @@ import type { ContextMenuPoint } from './nodeTopologyEditorPointer';
 export interface TopologyEditorContextMenuDeps {
   /** Canvas element ref — supplies the rect that converts client px to
    *  container-relative menu coordinates. */
-  canvasRef: React.RefObject<HTMLDivElement>;
+  canvasRef: React.RefObject<HTMLDivElement | null>;
   /** Right-click selects the object (unless Shift is held for additive). */
   selectOnly: (nodeId: string) => void;
   selectWire: (wireId: string) => void;
@@ -38,6 +38,7 @@ export interface TopologyEditorContextMenuDeps {
  *  handlers. The returned names are the original locals, so every consumer
  *  (pointer/touch hooks, resetTransientCanvasState, the JSX mount) keeps
  *  its pre-extraction text. */
+// skipcq: JS-0067 -- ES module scope, not the global scope
 export function useTopologyEditorContextMenu(deps: TopologyEditorContextMenuDeps) {
   const { canvasRef, selectOnly, selectWire } = deps;
 
