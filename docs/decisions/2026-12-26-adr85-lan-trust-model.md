@@ -2,12 +2,12 @@
 num: 85
 area: security
 title: "ADR-85: LAN trust model - the PSK is the shop boundary, identity inside it is asserted"
-status: ACCEPTED (2026-12-26) - records the G2 ruling as implemented; per-terminal identity open
+status: ACCEPTED (2026-12-26) - G2 ruling; v1 removed and loopback PSK required by owner ruling 2026-12-26; per-terminal identity open
 ---
 
 # ADR-85: LAN trust model
 
-**Status:** ACCEPTED (2026-12-26) - records implemented posture; open questions marked
+**Status:** ACCEPTED (2026-12-26) - records implemented posture; amended same day (D1/D2/Q2/Q3 ruled); open questions marked
 **Date:** 2026-12-26
 **Owner:** the owner (ruling); LAN lane owns enforcement
 **Related:** ADR-40 (multi-terminal peer model), ADR-84 (unified threat model),
@@ -27,18 +27,40 @@ consequences, including the parts that are weaker than they look.
 
 ## 2. Decision
 
-**D1 - One transport.** The only PSK transport is Noise XXpsk3
-(Noise_XXpsk3_25519_ChaChaPoly_SHA256), selected by a magic first byte. The legacy
-cleartext hello, which sent the PSK itself in JSON, is refused outright; any first
-byte other than the selector is refused. Frames are length-prefixed and capped at the
-Noise maximum; the plain path, where it remains for non-PSK peers, is line-capped so a
-peer cannot force unbounded allocation before authentication.
+**D1 - One transport: noise-psk-v2 only.** The only PSK transport is
+Noise XXpsk3 (Noise_XXpsk3_25519_ChaChaPoly_SHA256) with the v2 selector
+(0x02). The legacy cleartext hello is refused, and **noise-psk-v1 (0x01)
+serving was removed 2026-12-26 by owner ruling**: its SHA-256 PSK
+derivation is offline-brute-forceable from one captured handshake. A v1
+peer is refused with an upgrade message and must update and re-pair;
+there is no fallback in either direction. Frames are length-prefixed and
+capped at the Noise maximum.
 
-**D2 - Key derivation.** The 32-byte Noise PSK is SHA-256 of the configured passphrase;
-the responder static private key is derived from the same passphrase under a domain
-separator. The PSK never crosses the wire and a peer without it cannot complete the
-handshake. Consequence, stated plainly: every PSK holder shares one static identity.
-The static key proves "holds the shop secret", never "is terminal X".
+**D2 - Key derivation and identity material.** The 32-byte Noise PSK is
+Argon2id (OWASP floor m=19MiB, t=2, p=1) over the passphrase with a
+per-store random salt, bound with the version tag into the handshake
+prologue. The salt is public material: the responder announces it before
+message 1 so a terminal holding only the passphrase (the tablet)
+auto-provisions v2 with no pairing step; substituting a salt only breaks
+the handshake, since deriving a matching PSK still requires the
+passphrase. Each device presents its **own** static keypair (persisted
+sealed; the tablet's is generated once and sealed in its settings), so a
+peer key can be pinned (`lan_server.noise_v2.pinned_peers`); enrolment is
+open until the operator pins. The passphrase itself never crosses the
+wire.
+
+**D2a - PSK required on loopback too.** Plain (non-PSK) sessions do not
+exist in the shipped desktop shell. With no operator PSK configured, the
+desktop auto-provisions a random loopback passphrase sealed in its own
+setting (`lan_server.loopback_psk`, separate material slot) — no UX step,
+and it never enables an external bind, which still requires an
+operator-set PSK. No own terminal dials loopback (the tablet is a LAN
+peer), so this breaks only unauthenticated local processes, which was
+the point: a plain loopback session gave any local process event/snapshot
+read plus uplink under a self-asserted device_id. Material that cannot
+be provisioned fails closed (peers refused), never plain. Legacy
+installs get the same auto-provisioning on first start after upgrade;
+there is no legacy plain mode to opt back into.
 
 **D3 - Identity inside the boundary is asserted, then bound.** A peer's device_id is
 self-declared at discover. From that moment the connection is bound to it: uplink
@@ -66,9 +88,9 @@ sealed like other credentials (ADR-84 D7).
 ## 3. Consequences
 
 - Shop-network segmentation still matters: the PSK boundary assumes the passphrase is
-  not shared beyond the shop and is not guessable; derivation is a single SHA-256, so
-  passphrase entropy is the whole defence against offline guessing from a captured
-  handshake.
+  not shared beyond the shop and is not guessable; Argon2id makes each offline guess
+  from a captured handshake cost 19 MiB and two passes, but a weak passphrase is
+  still guessable given time — passphrase entropy remains load-bearing.
 - Support procedure for a lost terminal is PSK rotation, documented as such, not
   device revocation theatre.
 - Any feature needing per-terminal authority on the LAN (signed leases, terminal
@@ -81,7 +103,7 @@ sealed like other credentials (ADR-84 D7).
   pairing secret, or signed device_id claims under the install key. Until then
   LAN-STATIC-KEY-DERIVED-FROM-PSK and LAN-PEER-NOT-AUTHENTICATED remain open
   register items by design, with D3 as the mitigation.
-- Q2: Passphrase strength policy and a memory-hard derivation for the PSK, weighed
-  against handshake cost on tablet hardware.
-- Q3: Whether plain (non-PSK) peer sessions should exist at all in release builds,
-  or refuse like the simulator doors did.
+- Q2: Passphrase strength policy (minimum length/entropy at set time). The
+  memory-hard derivation half is ruled and implemented (D2).
+- Q3: Ruled 2026-12-26 — plain sessions refuse in the shipped shell (D2a).
+  The library retains a plain mode for tests only (`require_psk` off).

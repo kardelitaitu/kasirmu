@@ -2601,7 +2601,7 @@
    "path": "docs/decisions/2026-12-26-adr85-lan-trust-model.md",
    "class": "claims",
    "title": "ADR-85: LAN trust model",
-   "lines": 88,
+   "lines": 110,
    "headings": [
     "ADR-85: LAN trust model",
     "1. Context",
@@ -2609,7 +2609,7 @@
     "3. Consequences",
     "4. Open questions"
    ],
-   "keywords": "asserted bound boundary broadcast byte cannot capped claim crates credential derivation device handshake holder identity kasirmu key leases network noise passphrase peer pencabutan psk refused revocation rotation ruling secret settings shop static terminal"
+   "keywords": "asserted auto bound boundary broadcast cannot claim crates credential derivation device events handshake holder identity key loopback material noise passphrase peer pencabutan plain psk refused revocation ruling sealed settings shop still terminal v1 v2"
   },
   {
    "path": "docs/decisions/2026-12-26-adr86-tls-transport-policy.md",

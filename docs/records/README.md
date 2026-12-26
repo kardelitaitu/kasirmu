@@ -91,7 +91,7 @@ Unified registry for architectural decisions (ADRs), audits, verifications, meas
 | 82 | security | [ADR-82: Gift-card redemption is a settlement operation, not a standalone debit](../decisions/2026-12-26-adr82-gift-card-redemption-is-settlement.md) | ACCEPTED (2026-12-26) - owner ruling; implementation follows this record |
 | 83 | security | [ADR-83: Production posture fails closed; OZ_PRODUCTION shapes the environment, not the guarantees](../decisions/2026-12-26-adr83-production-posture-fails-closed.md) | ACCEPTED (2026-12-26) - owner ruling; implementation follows this record |
 | 84 | security | [ADR-84: Unified threat model - actors, boundaries, and the controls that hold each one](../decisions/2026-12-26-adr84-unified-threat-model.md) | ACCEPTED (2026-12-26) - records the posture implemented across the 2026-12-26 audit waves; open questions marked |
-| 85 | security | [ADR-85: LAN trust model - the PSK is the shop boundary, identity inside it is asserted](../decisions/2026-12-26-adr85-lan-trust-model.md) | ACCEPTED (2026-12-26) - records the G2 ruling as implemented; per-terminal identity open |
+| 85 | security | [ADR-85: LAN trust model - the PSK is the shop boundary, identity inside it is asserted](../decisions/2026-12-26-adr85-lan-trust-model.md) | ACCEPTED (2026-12-26) - G2 ruling; v1 removed and loopback PSK required by owner ruling 2026-12-26; per-terminal identity open |
 | 86 | security | [ADR-86: TLS and transport policy - no silent downgrade, anywhere](../decisions/2026-12-26-adr86-tls-transport-policy.md) | ACCEPTED (2026-12-26) - records implemented posture; open questions marked |
 
 ### Research Notes
