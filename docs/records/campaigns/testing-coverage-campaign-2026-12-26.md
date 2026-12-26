@@ -5767,3 +5767,39 @@ Three harness facts worth keeping: the FTL stub must substitute BOTH the authore
 ### Verification
 
 27/27 + 17/17 new cases, 58/58 across both files' four suites, 338/338 across screenExtraction + featureCommentPaths + errorPolicyCompliance + popupBackgroundCompliance; UI typecheck at the standing 26 production errors; ESLint clean. Committed 68690ba7b.
+
+## Round 101 — the restaurant/POS card: printer fields, and a save that never went quiet
+
+The round-98 board put `ui/src/features/settings/workspace-cards/WorkspaceRestaurantPosSettings.tsx` at 69 of 83 statements (83.1%) with 87 branches. The card is 95 lines of JSX plus two effects and one save handler, and its only suite mounts it against a STATIC hardware profile — printer `auto`, kitchen printer `disabled` — so every control that only exists behind a non-default connection, the hardware-dirty arm, the save-failure toast, the hardware error banner and the failed-read retry had never executed. The board's own figure was a UNION with the settings page's fan-out; on the pre-existing suite alone the card is far darker than 83%.
+
+### Result
+
+| metric | before (round-98 board) | after |
+|---|---|---|
+| statements | 69/83 = 83.1% | 83/83 = 100% |
+| functions | — | 22/22 = 100% |
+| branches | 70/87 = 80.5% | 70/71 = 98.6% |
+
+Suite: new `ui/src/__tests__/workspaceRestaurantPosCardFlows.test.tsx`, 22 cases; 37 tests green together with the sibling `WorkspaceRestaurantPosSettings.test.tsx` (15). Report `/tmp/wrc5`.
+
+### The defect this round found
+
+`hwDirty` compared the live hardware snapshot against `originalHwRef.current`, and its memo depended only on `hw.profile`. `handleSave` re-baselines the ref and then bumps `dirtyVersion` — but that bump was outside the memo's dependency list, and the profile object keeps its identity after a save, so the memo returned its PRE-SAVE answer. Saving a printer change therefore left the card dirty: the Save button stayed armed over its own write, and any unsaved-changes guard around the card would have prompted for work already done. The new case 'saves the hardware profile too and re-baselines it' fails on the old memo (Save remains enabled after the write) and passes once `dirtyVersion` joins the dependency list. The interesting part is that the two-toggle cases could never see it: the toggles' dirty state is computed by the OTHER memo (`dirty`), which already listed `dirtyVersion`.
+
+### What the cases drive
+
+- Course firing: the switch turns on and the sequence hint appears with it; a stored `true` seeds the switch and leaves Save disabled; an operator edit made while the read is in flight survives the answer (and the `touchedRef` twin for table layout, which keeps the operator's value as the ORIGINAL so the flipped switch is dirty rather than silently clean); a successful read landing after unmount is dropped, and so is a failed one.
+- Printer: a connection change reaches `updatePrinter` and marks the card dirty; a network printer asks for an IP and forwards edits; a bluetooth printer asks for a MAC instead and neither field exists on `auto`; a paper-size change goes through; the kitchen printer asks for its own IP only once that printer is networked, forwards its connection change, and prints an unanswered `devicePath` as an empty field rather than a React warning; a terminal with no hardware row still renders the card with the documented default labels instead of an empty select; a shell with no terminal cards the whole printer section out.
+- Failures and save: a refused course-firing read paints the role=alert banner, keeps Save disabled, and Retry re-arms BOTH the hardware reload and the settings read (without the nonce the once-per-session latch would short-circuit it forever); a refused save toasts and leaves the card dirty with nothing announced; a session-less card writes through the empty-string / null argument forms and skips the hardware save it has no profile for; a settings load with no store bucket still renders; the hardware error banner resolves its Fluent key instead of printing the raw value.
+
+### Ceiling
+
+`WorkspaceRestaurantPosSettings.tsx:38` — `settings?.store?.currency`: the nullish arm needs `useSettings()` to publish `settings === null`, which `SettingsProvider` never does (it seeds `DEFAULT_SETTINGS` before the first read). The store-bucket half IS covered (the new 'no store bucket' case).
+
+### Harness notes
+
+The hardware mock is STATEFUL: the `vi.mock` factory imports React and owns a real `useState`, so `updatePrinter` re-renders the card the way the real hook does (`hwDirty` is unreachable with a frozen profile, which is why the sibling suite could never see the defect), and a case can take the profile away mid-session to reach the fallback labels and the no-profile save arms. Both save-path cases that matter read the ARGUMENT FORMS the wrappers receive: `''` and `null`, never the stringified null.
+
+### Verification
+
+22/22 new + 15/15 sibling; 365/365 across errorPolicyCompliance + featureCommentPaths + screenExtraction + mockFactorySurface + userActionTokenGuardReports; UI typecheck at the standing 26 production errors; ESLint clean. Committed separately: the memo repair, then the suite.
