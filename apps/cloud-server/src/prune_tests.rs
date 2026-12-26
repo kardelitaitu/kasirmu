@@ -746,3 +746,247 @@ async fn pg_integration_prune_fails_closed_when_set_local_role_is_refused() {
         .await
         .unwrap();
 }
+
+// ── Loop entry points and partial-failure arms ───────────────────────
+// The cycle bodies were exercised directly, but the `start_*_loop`
+// entry points main() actually calls were not: a wiring slip that
+// waited for the first hourly tick would leave a >90-day backlog in
+// place for an hour after every deploy while every cycle test stayed
+// green. The failure arms pin the other direction: one subsystem
+// failing (stock archive, batch delete, connection acquire) must not
+// silently take the rest of retention down with it, nor report success.
+
+/// Poll `cond` until it holds or ~15s pass; returns the final value.
+async fn wait_until(mut cond: impl FnMut() -> bool) -> bool {
+    for _ in 0..150 {
+        if cond() {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    cond()
+}
+
+/// The SQLite loop must run a cycle immediately on start, not after the
+/// first hourly tick: a row already past retention at boot is pruned
+/// within seconds, and a recent row survives that same first cycle.
+#[serial(pg_rls_cutover)]
+#[tokio::test]
+async fn prune_loop_runs_a_cycle_immediately_on_start() {
+    let conn = kasirmu_core::migrations::fresh_db();
+    conn.execute_batch(&format!(
+        "INSERT INTO offline_queue (id, action, payload, status, retry_count, last_error, created_at, synced_at, tenant_id, priority) VALUES
+         ('boot-old', 'act', '{{}}', 'pending', 0, NULL, '2025-01-01T00:00:00Z', NULL, 't1', 1),
+         ('boot-recent', 'act', '{{}}', 'pending', 0, NULL, '{}', NULL, 't1', 1)",
+        recent_stamp()
+    ))
+    .unwrap();
+    let db = Arc::new(Mutex::new(conn));
+
+    start_prune_loop(db.clone());
+
+    let probe = db.clone();
+    let pruned = wait_until(|| {
+        // try_lock: the cycle holds the connection while it works; a
+        // contended probe just means "not done yet", never a failure.
+        match probe.try_lock() {
+            Ok(conn) => conn
+                .query_row(
+                    "SELECT COUNT(*) FROM offline_queue WHERE id = 'boot-old'",
+                    [],
+                    |r| r.get::<_, i64>(0),
+                )
+                .map(|n| n == 0)
+                .unwrap_or(false),
+            Err(_) => false,
+        }
+    })
+    .await;
+    assert!(
+        pruned,
+        "the loop's immediate first cycle must prune a boot-time backlog, \
+         not wait for the hourly tick"
+    );
+    let conn = db.lock().await;
+    let recent: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM offline_queue WHERE id = 'boot-recent'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        recent, 1,
+        "the first cycle must not over-delete recent rows"
+    );
+}
+
+/// A failing stock-movement archive must not block offline-queue
+/// retention: the two subsystems share a cycle, not a fate. With the
+/// archive's table gone the archive errors, and the old queue row is
+/// still pruned in the same cycle.
+#[serial(pg_rls_cutover)]
+#[test]
+fn prune_queue_retention_survives_a_failing_stock_archive() {
+    let conn = kasirmu_core::migrations::fresh_db();
+    conn.execute_batch(
+        "INSERT INTO offline_queue (id, action, payload, status, retry_count, last_error, created_at, synced_at, tenant_id, priority)
+         VALUES ('old-1', 'act', '{}', 'pending', 0, NULL, '2025-01-01T00:00:00Z', NULL, 't1', 1);
+         DROP TABLE stock_movements;",
+    )
+    .unwrap();
+
+    let db = Arc::new(Mutex::new(conn));
+    tokio::runtime::Runtime::new()
+        .unwrap()
+        .block_on(run_prune_cycle(&db));
+
+    let conn = db.blocking_lock();
+    let rows: i64 = conn
+        .query_row("SELECT COUNT(*) FROM offline_queue", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(
+        rows, 0,
+        "queue retention must proceed even when the stock archive fails"
+    );
+}
+
+/// A batch delete that fails (here `offline_queue` is a view: readable,
+/// not deletable) ends the cycle with the rows still present — the
+/// failure is surfaced by retention visibly not advancing, and the
+/// daemon task survives to retry next hour instead of panicking.
+#[serial(pg_rls_cutover)]
+#[test]
+fn prune_cycle_survives_a_failing_batch_delete() {
+    let conn = kasirmu_core::migrations::fresh_db();
+    conn.execute_batch(
+        "ALTER TABLE offline_queue RENAME TO offline_queue_real;
+         CREATE VIEW offline_queue AS SELECT * FROM offline_queue_real;
+         INSERT INTO offline_queue_real (id, action, payload, status, retry_count, last_error, created_at, synced_at, tenant_id, priority)
+         VALUES ('old-1', 'act', '{}', 'pending', 0, NULL, '2025-01-01T00:00:00Z', NULL, 't1', 1);",
+    )
+    .unwrap();
+
+    let db = Arc::new(Mutex::new(conn));
+    tokio::runtime::Runtime::new()
+        .unwrap()
+        .block_on(run_prune_cycle(&db));
+
+    let conn = db.blocking_lock();
+    let rows: i64 = conn
+        .query_row("SELECT COUNT(*) FROM offline_queue_real", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(
+        rows, 1,
+        "a failed batch delete must leave the row for the next cycle, \
+         not claim it pruned"
+    );
+}
+
+/// A pool whose every checkout fails fast: nothing listens on port 1
+/// (same construction as main_tests::unreachable_pg_pool).
+fn unreachable_pg_pool() -> deadpool_postgres::Pool {
+    use std::str::FromStr;
+    let config =
+        tokio_postgres::Config::from_str("postgres://postgres:postgres@127.0.0.1:1/postgres")
+            .expect("valid unreachable URL");
+    let manager = deadpool_postgres::Manager::new(config, tokio_postgres::NoTls);
+    deadpool_postgres::Pool::builder(manager)
+        .max_size(1)
+        .runtime(deadpool_postgres::Runtime::Tokio1)
+        .wait_timeout(Some(Duration::from_secs(2)))
+        .create_timeout(Some(Duration::from_secs(2)))
+        .build()
+        .expect("unreachable pool build")
+}
+
+/// The PG cycle fails closed when it cannot acquire a connection: the
+/// error names the acquire step so the loop logs a failed cycle and
+/// retries next tick, instead of an unscoped/empty sweep reporting Ok.
+#[tokio::test]
+async fn pg_prune_cycle_fails_closed_when_no_connection_can_be_acquired() {
+    let err = run_prune_cycle_pg(&unreachable_pg_pool())
+        .await
+        .expect_err("an unreachable database must fail the cycle, not pass it");
+    assert!(
+        err.contains("failed to acquire connection"),
+        "the error must name the acquire step, got: {err}"
+    );
+}
+
+/// The Postgres loop likewise runs a cycle immediately on start.
+#[cfg_attr(not(feature = "pg-tests"), ignore)]
+#[tokio::test]
+async fn pg_prune_loop_runs_a_cycle_immediately_on_start() {
+    let url = std::env::var("OZ_TEST_PG_URL")
+        .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
+    let pool = match crate::db::DbPool::connect_postgres(&url, false, 4, true).await {
+        Ok(crate::db::DbPool::Postgres(pool)) => pool,
+        Ok(_) => unreachable!("connect_postgres with a postgres:// URL returns Postgres"),
+        Err(e) => {
+            eprintln!("PG prune loop test skipped: {e}");
+            #[cfg(not(feature = "pg-tests"))]
+            return;
+            #[cfg(feature = "pg-tests")]
+            panic!("PG test enabled but the resource is unreachable - see the skip message above");
+        }
+    };
+    let tenant = format!("pg-prune-loop-{}", uuid::Uuid::now_v7());
+    let recent = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    {
+        let client = pool.get().await.unwrap();
+        client
+            .execute(
+                "INSERT INTO offline_queue (id, action, payload, status, retry_count, last_error, created_at, synced_at, tenant_id, priority)
+                 VALUES
+                 ($1, 'act', '{}', 'pending', 0, NULL, '2025-01-01T00:00:00Z', NULL, $3, 1),
+                 ($2, 'act', '{}', 'pending', 0, NULL, $4, NULL, $3, 1)",
+                &[
+                    &format!("boot-old-{tenant}"),
+                    &format!("boot-recent-{tenant}"),
+                    &tenant,
+                    &recent,
+                ],
+            )
+            .await
+            .unwrap();
+    }
+
+    start_prune_loop_pg(pool.clone());
+
+    // Poll the database (the spawned loop owns no handle to await).
+    let mut pruned = false;
+    for _ in 0..150 {
+        let client = pool.get().await.unwrap();
+        let row = client
+            .query_one(
+                "SELECT COUNT(*)::BIGINT FROM offline_queue WHERE tenant_id = $1 AND id LIKE 'boot-old-%'",
+                &[&tenant],
+            )
+            .await
+            .unwrap();
+        if row.get::<_, i64>(0) == 0 {
+            pruned = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(
+        pruned,
+        "the PG loop's immediate first cycle must prune a boot-time backlog"
+    );
+    let client = pool.get().await.unwrap();
+    let recent_rows: i64 = client
+        .query_one(
+            "SELECT COUNT(*)::BIGINT FROM offline_queue WHERE tenant_id = $1 AND id LIKE 'boot-recent-%'",
+            &[&tenant],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(recent_rows, 1, "the first cycle must not over-delete");
+    client
+        .execute("DELETE FROM offline_queue WHERE tenant_id = $1", &[&tenant])
+        .await
+        .unwrap();
+}
