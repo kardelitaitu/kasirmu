@@ -1299,3 +1299,1025 @@ async fn recover_and_suspend_refuse_store_outside_assignment_branches() {
         );
     }
 }
+
+// ── ws15: picker refusals, scoped CRUD boundaries, boot fallbacks ─────
+
+fn ws15_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64
+}
+
+fn ws15_ticket(tb: &TestBridge, user_id: &str, expires_at: i64) -> String {
+    crate::picker::sign_picker_ticket(&tb.ctx().picker_ticket_secret, user_id, expires_at)
+}
+
+fn ws15_req(id: &str, type_key: &str, store_id: &str) -> CreateInstanceRequest {
+    CreateInstanceRequest {
+        id: id.into(),
+        type_key: type_key.into(),
+        store_id: store_id.into(),
+        name: "Ws15 POS".into(),
+        purpose_key: None,
+        description: None,
+        colour: None,
+    }
+}
+
+fn ws15_store_instance_count(tb: &TestBridge, store_id: &str) -> i64 {
+    let conn = tb.db_manager().open_store(store_id).unwrap();
+    let db = conn.lock().unwrap();
+    db.query_row("SELECT COUNT(*) FROM workspace_instances", [], |r| r.get(0))
+        .unwrap()
+}
+
+fn ws15_instance_status(tb: &TestBridge, store_id: &str, instance_id: &str) -> String {
+    let conn = tb.db_manager().open_store(store_id).unwrap();
+    let db = conn.lock().unwrap();
+    db.query_row(
+        "SELECT status FROM workspace_instances WHERE id = ?1",
+        rusqlite::params![instance_id],
+        |r| r.get(0),
+    )
+    .unwrap()
+}
+
+#[tokio::test]
+async fn ws15_picker_refuses_forged_expired_ghost_and_inactive_tickets() {
+    let tb = picker_state(|conn| {
+        conn.execute(
+            "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at) \
+             VALUES ('user-inactive', 'inactive', 'hash', 'Inactive', 'role-owner', 0, \
+                     '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z')",
+            [],
+        )
+        .unwrap();
+    });
+    let ctx = tb.ctx();
+    let before = ws15_store_instance_count(&tb, "store-a");
+
+    // Forged and expired tickets are refused identically by both picker
+    // commands, before any store row is read or written.
+    for ticket in [
+        "not-a-ticket".to_string(),
+        ws15_ticket(&tb, "user-owner", ws15_now() - 60),
+    ] {
+        let listed = list_workspaces(&ctx, ticket.clone(), "store-a".into()).await;
+        assert!(
+            matches!(listed, Err(BridgeError::PermissionDenied(_))),
+            "forged/expired ticket must not list workspaces: {listed:?}"
+        );
+        let screens =
+            list_workspace_screens(&ctx, ticket, "store-pos".into(), "store-a".into()).await;
+        assert!(
+            matches!(screens, Err(BridgeError::PermissionDenied(_))),
+            "forged/expired ticket must not list screens: {screens:?}"
+        );
+    }
+
+    // A correctly signed ticket for an account that no longer exists, and
+    // one for a deactivated account, are both refused: the signature alone
+    // is not the authority, the live global row is.
+    for user in ["user-ghost", "user-inactive"] {
+        let listed = list_workspaces(
+            &ctx,
+            ws15_ticket(&tb, user, ws15_now() + 300),
+            "store-a".into(),
+        )
+        .await;
+        assert!(
+            matches!(listed, Err(BridgeError::PermissionDenied(_))),
+            "{user} must not list workspaces: {listed:?}"
+        );
+        let screens = list_workspace_screens(
+            &ctx,
+            ws15_ticket(&tb, user, ws15_now() + 300),
+            "store-pos".into(),
+            "store-a".into(),
+        )
+        .await;
+        assert!(
+            matches!(screens, Err(BridgeError::PermissionDenied(_))),
+            "{user} must not list screens: {screens:?}"
+        );
+    }
+    assert_eq!(ws15_store_instance_count(&tb, "store-a"), before);
+
+    // Control: the live owner's ticket still lists store-a, and only store-a.
+    let rows = list_workspaces(
+        &ctx,
+        ws15_ticket(&tb, "user-owner", ws15_now() + 300),
+        "store-a".into(),
+    )
+    .await
+    .unwrap();
+    assert!(rows.iter().any(|d| d.instance_id == "ws-a-1"), "{rows:?}");
+    assert!(
+        rows.iter().all(|d| d.store_id == "store-a"),
+        "picker listing must not leak another store: {rows:?}"
+    );
+}
+
+#[tokio::test]
+async fn ws15_picker_scoped_assignment_filters_workspace_types() {
+    let tb = picker_state(|conn| {
+        Store::new(conn)
+            .set_assignment(
+                "user-owner",
+                "role-owner",
+                &AssignmentSpec {
+                    scope_mode: ScopeMode::Scoped,
+                    branches_all: true,
+                    branches: vec![],
+                    workspaces_all: false,
+                    workspaces: vec!["store-pos".into()],
+                    scope_type: ScopeType::Organization,
+                    scope_id: None,
+                },
+            )
+            .unwrap();
+    });
+    {
+        let conn = tb.db_manager().open_store("store-a").unwrap();
+        let db = conn.lock().unwrap();
+        Store::new(&db)
+            .create_workspace_instance(
+                "ws-a-rest",
+                "restaurant-pos",
+                "store-a",
+                "Restaurant",
+                "",
+                None,
+            )
+            .unwrap();
+    }
+    let rows = list_workspaces(
+        &tb.ctx(),
+        ws15_ticket(&tb, "user-owner", ws15_now() + 300),
+        "store-a".into(),
+    )
+    .await
+    .unwrap();
+    assert!(rows.iter().any(|d| d.instance_id == "ws-a-1"), "{rows:?}");
+    assert!(
+        rows.iter().all(|d| d.type_key != "restaurant-pos"),
+        "out-of-scope type must be hidden in the picker: {rows:?}"
+    );
+}
+
+#[tokio::test]
+async fn ws15_picker_default_store_falls_back_to_primary_location_rows() {
+    // The store DB for "default" is empty and the global DB holds no
+    // "default" instances, but the primary location (store-a) has one.
+    // The picker must surface (and repair in) the primary's rows rather
+    // than showing an empty grid on a provisioned terminal.
+    let tb = picker_state(|conn| {
+        conn.execute_batch(
+            "DELETE FROM workspace_instances WHERE location_id = 'default';\
+             UPDATE locations SET is_primary = 0 WHERE id = 'default';\
+             INSERT INTO locations (id, name, is_primary) VALUES ('store-a', 'Store A', 1);\
+             INSERT INTO workspace_instances (id, type_key, location_id, name, description, colour, status) \
+             VALUES ('ws-global-a', 'store-pos', 'store-a', 'POS', '', NULL, 'active');",
+        )
+        .unwrap();
+    });
+    {
+        let conn = tb.db_manager().open_store("default").unwrap();
+        let db = conn.lock().unwrap();
+        db.execute("DELETE FROM workspace_instances", []).unwrap();
+        db.execute("DELETE FROM locations", []).unwrap();
+    }
+    let rows = list_workspaces(
+        &tb.ctx(),
+        ws15_ticket(&tb, "user-owner", ws15_now() + 300),
+        "default".into(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0].instance_id, "ws-global-a");
+    assert_eq!(
+        ws15_store_instance_count(&tb, "default"),
+        1,
+        "the primary fallback must persist through the repair, not only return rows"
+    );
+}
+
+#[tokio::test]
+async fn ws15_picker_empty_store_and_global_returns_empty_without_writing() {
+    let tb = picker_state(|_| {});
+    {
+        let conn = tb.db_manager().open_store("store-b").unwrap();
+        let db = conn.lock().unwrap();
+        db.execute("DELETE FROM workspace_instances", []).unwrap();
+        db.execute("DELETE FROM locations", []).unwrap();
+    }
+    // No global rows for store-b either, and store-b is not "default", so
+    // there is no primary fallback to invent rows from.
+    let rows = list_workspaces(
+        &tb.ctx(),
+        ws15_ticket(&tb, "user-owner", ws15_now() + 300),
+        "store-b".into(),
+    )
+    .await
+    .unwrap();
+    assert!(rows.is_empty(), "{rows:?}");
+    assert_eq!(ws15_store_instance_count(&tb, "store-b"), 0);
+}
+
+#[tokio::test]
+async fn ws15_scoped_listing_without_subscription_defaults_to_free() {
+    let tb = picker_state(|conn| {
+        conn.execute(
+            "DELETE FROM tenant_subscription WHERE tenant_id = 'default'",
+            [],
+        )
+        .unwrap();
+    });
+    {
+        let conn = tb.db_manager().open_store("store-a").unwrap();
+        let db = conn.lock().unwrap();
+        Store::new(&db)
+            .create_workspace_instance("ws-a-kds", "kds", "store-a", "KDS", "", None)
+            .unwrap();
+    }
+    mint_session(&tb, "owner-token", "user-owner", "role-owner", "store-a");
+    // No assignment row (legacy user) and no subscription row: the listing
+    // passes through unfiltered by assignment but still honours the Free
+    // tier entitlement, and never leaks store-b.
+    let rows = list_workspaces_scoped(&tb.ctx(), "owner-token")
+        .await
+        .unwrap();
+    assert!(rows.iter().any(|d| d.instance_id == "ws-a-1"), "{rows:?}");
+    assert!(rows.iter().all(|d| d.type_key != "kds"), "{rows:?}");
+    assert!(rows.iter().all(|d| d.store_id == "store-a"), "{rows:?}");
+
+    // The explicitly-named-store sibling applies the same bootstrap.
+    let rows = list_workspaces_for_store_scoped(&tb.ctx(), "owner-token", "store-a".into())
+        .await
+        .unwrap();
+    assert!(rows.iter().any(|d| d.instance_id == "ws-a-1"), "{rows:?}");
+    assert!(rows.iter().all(|d| d.type_key != "kds"), "{rows:?}");
+
+    assert!(matches!(
+        list_workspaces_scoped(&tb.ctx(), "bad-token").await,
+        Err(BridgeError::InvalidSession)
+    ));
+}
+
+#[tokio::test]
+async fn ws15_create_refuses_cross_store_request_without_writing() {
+    let tb = TestBridge::new();
+    slice5_seed_store_pin_location(&tb);
+    // The other store's location row exists inside the session store DB,
+    // so only an explicit scope check can stop the row landing here
+    // labelled as the other store (invisible to both stores' listings).
+    {
+        let conn = tb.db_manager().open_store("store-pin").unwrap();
+        let db = conn.lock().unwrap();
+        Store::new(&db)
+            .create_location_profile(&make_profile("store-other", "store-other"))
+            .unwrap();
+    }
+    let update = tb.token_granting(permissions::STAFF_UPDATE).await;
+    let ctx = tb.ctx();
+
+    for target in ["store-other", "", "   "] {
+        let denied =
+            create_workspace_instance_scoped(&ctx, &update, ws15_req("ws-x", "store-pos", target))
+                .await;
+        assert!(
+            matches!(denied, Err(BridgeError::PermissionDenied(_))),
+            "create for {target:?} from a store-pin session must refuse: {denied:?}"
+        );
+    }
+    assert!(
+        get_workspace_instance_scoped(&ctx, &update, "ws-x".into())
+            .await
+            .is_err(),
+        "the refused cross-store create must not write a row"
+    );
+    assert_eq!(ws15_store_instance_count(&tb, "store-pin"), 0);
+
+    // Control: naming the session store itself still creates.
+    let created =
+        create_workspace_instance_scoped(&ctx, &update, ws15_req("ws-x", "store-pos", "store-pin"))
+            .await
+            .unwrap();
+    assert_eq!(created.store_id, "store-pin");
+}
+
+#[tokio::test]
+async fn ws15_create_quota_entitlement_and_field_round_trip() {
+    let tb = TestBridge::new();
+    slice5_seed_store_pin_location(&tb);
+    let update = tb.token_granting(permissions::STAFF_UPDATE).await;
+    let ctx = tb.ctx();
+
+    // Free tier does not entitle kds: refused, nothing written.
+    assert!(
+        create_workspace_instance_scoped(&ctx, &update, ws15_req("ws-kds", "kds", "store-pin"))
+            .await
+            .is_err()
+    );
+    assert_eq!(ws15_store_instance_count(&tb, "store-pin"), 0);
+
+    // A valid create round-trips the optional fields.
+    let mut req = ws15_req("ws-one", "store-pos", "store-pin");
+    req.purpose_key = Some("checkout".into());
+    req.description = Some("Front till".into());
+    req.colour = Some("#3366ff".into());
+    let created = create_workspace_instance_scoped(&ctx, &update, req)
+        .await
+        .unwrap();
+    assert_eq!(created.purpose_key, "checkout");
+    // The DTO surfaces the workspace TYPE description; the instance's own
+    // description is stored on the row, checked directly below.
+    assert_eq!(created.description, "Cashier terminal for retail");
+    {
+        let conn = tb.db_manager().open_store("store-pin").unwrap();
+        let db = conn.lock().unwrap();
+        let stored: String = db
+            .query_row(
+                "SELECT description FROM workspace_instances WHERE id = 'ws-one'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(stored, "Front till");
+    }
+    assert_eq!(created.colour.as_deref(), Some("#3366ff"));
+
+    // Free tier allows one POS register per store: the second is refused
+    // by quota and writes nothing.
+    assert!(
+        create_workspace_instance_scoped(
+            &ctx,
+            &update,
+            ws15_req("ws-two", "store-pos", "store-pin")
+        )
+        .await
+        .is_err(),
+        "second register must exceed the Free quota"
+    );
+    assert_eq!(ws15_store_instance_count(&tb, "store-pin"), 1);
+}
+
+#[tokio::test]
+async fn ws15_create_refuses_missing_or_tampered_subscription() {
+    // Missing row: create (unlike the listings) must not bootstrap Free.
+    let tb = TestBridge::new();
+    slice5_seed_store_pin_location(&tb);
+    let update = tb.token_granting(permissions::STAFF_UPDATE).await;
+    {
+        let db = tb.ctx().lock_global().await;
+        db.execute(
+            "DELETE FROM tenant_subscription WHERE tenant_id = 'default'",
+            [],
+        )
+        .unwrap();
+    }
+    let denied = create_workspace_instance_scoped(
+        &tb.ctx(),
+        &update,
+        ws15_req("ws-one", "store-pos", "store-pin"),
+    )
+    .await;
+    assert!(
+        matches!(denied, Err(BridgeError::Internal(_))),
+        "missing subscription must refuse create: {denied:?}"
+    );
+    assert_eq!(ws15_store_instance_count(&tb, "store-pin"), 0);
+
+    // Tampered signature: refused before any write.
+    let tb = TestBridge::new();
+    slice5_seed_store_pin_location(&tb);
+    let update = tb.token_granting(permissions::STAFF_UPDATE).await;
+    {
+        let db = tb.ctx().lock_global().await;
+        db.execute(
+            "UPDATE tenant_subscription SET signature = 'TAMPERED' WHERE tenant_id = 'default'",
+            [],
+        )
+        .unwrap();
+    }
+    assert!(
+        create_workspace_instance_scoped(
+            &tb.ctx(),
+            &update,
+            ws15_req("ws-one", "store-pos", "store-pin")
+        )
+        .await
+        .is_err(),
+        "tampered subscription must refuse create"
+    );
+    assert_eq!(ws15_store_instance_count(&tb, "store-pin"), 0);
+}
+
+#[tokio::test]
+async fn ws15_update_instance_success_and_none_preserves_fields() {
+    let tb = TestBridge::new();
+    slice5_seed_store_pin_location(&tb);
+    let update = tb.token_granting(permissions::STAFF_UPDATE).await;
+    let ctx = tb.ctx();
+    let mut req = ws15_req("ws-one", "store-pos", "store-pin");
+    req.description = Some("Front till".into());
+    req.colour = Some("#3366ff".into());
+    create_workspace_instance_scoped(&ctx, &update, req)
+        .await
+        .unwrap();
+
+    update_workspace_instance_scoped(
+        &ctx,
+        &update,
+        "ws-one".into(),
+        "Renamed Till".into(),
+        Some("Back till".into()),
+        Some("#ff6633".into()),
+    )
+    .await
+    .unwrap();
+    let dto = get_workspace_instance_scoped(&ctx, &update, "ws-one".into())
+        .await
+        .unwrap();
+    assert_eq!(dto.name, "Renamed Till");
+    // DTO description is the type description; the updated instance
+    // description lives on the row.
+    assert_eq!(dto.description, "Cashier terminal for retail");
+    {
+        let conn = tb.db_manager().open_store("store-pin").unwrap();
+        let db = conn.lock().unwrap();
+        let stored: String = db
+            .query_row(
+                "SELECT description FROM workspace_instances WHERE id = 'ws-one'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(stored, "Back till");
+    }
+    assert_eq!(dto.colour.as_deref(), Some("#ff6633"));
+    // Immutable dimensions are untouched by the rename.
+    assert_eq!(dto.type_key, "store-pos");
+    assert_eq!(dto.store_id, "store-pin");
+
+    // None description/colour preserves the stored values.
+    update_workspace_instance_scoped(&ctx, &update, "ws-one".into(), "Till 2".into(), None, None)
+        .await
+        .unwrap();
+    let dto = get_workspace_instance_scoped(&ctx, &update, "ws-one".into())
+        .await
+        .unwrap();
+    assert_eq!(dto.name, "Till 2");
+    {
+        let conn = tb.db_manager().open_store("store-pin").unwrap();
+        let db = conn.lock().unwrap();
+        let stored: String = db
+            .query_row(
+                "SELECT description FROM workspace_instances WHERE id = 'ws-one'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            stored, "Back till",
+            "None must preserve the stored description"
+        );
+    }
+    assert_eq!(dto.colour.as_deref(), Some("#ff6633"));
+}
+
+#[tokio::test]
+async fn ws15_screens_scoped_sorted_unknown_type_and_bad_token() {
+    let tb = TestBridge::new();
+    slice5_seed_store_pin_location(&tb);
+    {
+        let conn = tb.db_manager().open_store("store-pin").unwrap();
+        let db = conn.lock().unwrap();
+        db.execute_batch(
+            "INSERT INTO workspace_type_screens (type_key, screen_key, sort_order) VALUES \
+                ('store-pos', 'pos', 2), ('store-pos', 'history', 1), ('kds', 'queue', 0);",
+        )
+        .unwrap();
+    }
+    let read = tb.token_granting(permissions::STAFF_READ).await;
+    let ctx = tb.ctx();
+
+    let screens = list_workspace_screens_scoped(&ctx, &read, "store-pos".into())
+        .await
+        .unwrap();
+    let keys: Vec<(&str, i32)> = screens
+        .iter()
+        .map(|s| (s.screen_key.as_str(), s.sort_order))
+        .collect();
+    // Seeded store-pos screens (sales/customers/loyalty/sales-history/
+    // promotions) plus the two inserted rows, in sort_order order.
+    assert_eq!(
+        keys,
+        vec![
+            ("history", 1),
+            ("sales", 1),
+            ("customers", 2),
+            ("pos", 2),
+            ("loyalty", 3),
+            ("sales-history", 4),
+            ("promotions", 5),
+        ]
+    );
+
+    // An unknown type is an empty list, not an error and not another
+    // type's screens.
+    assert!(
+        list_workspace_screens_scoped(&ctx, &read, "banana".into())
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(matches!(
+        list_workspace_screens_scoped(&ctx, "bad-token", "store-pos".into()).await,
+        Err(BridgeError::InvalidSession)
+    ));
+}
+
+#[tokio::test]
+async fn ws15_read_gates_deny_a_write_only_token() {
+    let tb = TestBridge::new();
+    slice5_seed_store_pin_location(&tb);
+    let update = tb.token_granting(permissions::STAFF_UPDATE).await;
+    let ctx = tb.ctx();
+
+    // STAFF_UPDATE does not imply STAFF_READ for these two reads.
+    let denied =
+        get_user_workspace_instances_scoped(&ctx, &update, "user-pin-staff:update".into()).await;
+    assert!(
+        matches!(denied, Err(BridgeError::PermissionDenied(_))),
+        "{denied:?}"
+    );
+    let denied = list_all_workspaces_scoped(&ctx, &update).await;
+    assert!(
+        matches!(denied, Err(BridgeError::PermissionDenied(_))),
+        "{denied:?}"
+    );
+    for denied in [
+        get_user_workspace_instances_scoped(&ctx, "bad-token", "user-x".into())
+            .await
+            .map(|_| ()),
+        list_all_workspaces_scoped(&ctx, "bad-token")
+            .await
+            .map(|_| ()),
+    ] {
+        assert!(
+            matches!(denied, Err(BridgeError::InvalidSession)),
+            "{denied:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn ws15_membership_clear_empty_set_and_ghost_read() {
+    let tb = TestBridge::new();
+    slice5_seed_store_pin_location(&tb);
+    let update = tb.token_granting(permissions::STAFF_UPDATE).await;
+    let read = tb.token_granting(permissions::STAFF_READ).await;
+    let ctx = tb.ctx();
+    create_workspace_instance_scoped(&ctx, &update, ws15_req("ws-one", "store-pos", "store-pin"))
+        .await
+        .unwrap();
+    let target = "user-pin-staff:update";
+
+    set_user_workspace_instances_scoped(
+        &ctx,
+        &update,
+        target.into(),
+        vec!["ws-one".into()],
+        Some("ws-one".into()),
+    )
+    .await
+    .unwrap();
+    // An empty replacement set with no default clears the assignment.
+    set_user_workspace_instances_scoped(&ctx, &update, target.into(), vec![], None)
+        .await
+        .unwrap();
+    assert!(
+        get_user_workspace_instances_scoped(&ctx, &read, target.into())
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    // A default with an empty set is outside the set: refused by name.
+    let denied = set_user_workspace_instances_scoped(
+        &ctx,
+        &update,
+        target.into(),
+        vec![],
+        Some("ws-one".into()),
+    )
+    .await;
+    assert!(matches!(denied, Err(BridgeError::Invalid(_))), "{denied:?}");
+    // Reading a ghost user's assignments is an empty list, not a leak or
+    // an invented membership.
+    assert!(
+        get_user_workspace_instances_scoped(&ctx, &read, "user-ghost".into())
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn ws15_recover_and_suspend_refuse_missing_or_tampered_subscription() {
+    let tb = TestBridge::new();
+    slice5_seed_store_pin_location(&tb);
+    let switch = tb.token_granting(permissions::WORKSPACES_SWITCH).await;
+    {
+        let db = tb.ctx().lock_global().await;
+        db.execute(
+            "DELETE FROM tenant_subscription WHERE tenant_id = 'default'",
+            [],
+        )
+        .unwrap();
+    }
+    for denied in [
+        recover_workspace_instances_scoped(&tb.ctx(), &switch, None).await,
+        suspend_surplus_workspace_instances_scoped(&tb.ctx(), &switch, None).await,
+    ] {
+        assert!(
+            matches!(denied, Err(BridgeError::Internal(_))),
+            "missing subscription must refuse remediation: {denied:?}"
+        );
+    }
+
+    let tb = TestBridge::new();
+    slice5_seed_store_pin_location(&tb);
+    let switch = tb.token_granting(permissions::WORKSPACES_SWITCH).await;
+    {
+        let db = tb.ctx().lock_global().await;
+        db.execute(
+            "UPDATE tenant_subscription SET signature = 'TAMPERED' WHERE tenant_id = 'default'",
+            [],
+        )
+        .unwrap();
+    }
+    assert!(
+        recover_workspace_instances_scoped(&tb.ctx(), &switch, None)
+            .await
+            .is_err(),
+        "tampered subscription must refuse recover"
+    );
+    assert!(
+        suspend_surplus_workspace_instances_scoped(&tb.ctx(), &switch, None)
+            .await
+            .is_err(),
+        "tampered subscription must refuse suspend"
+    );
+}
+
+#[tokio::test]
+async fn ws15_suspend_surplus_then_recover_counts_and_order() {
+    let tb = TestBridge::new();
+    slice5_seed_store_pin_location(&tb);
+    let switch = tb.token_granting(permissions::WORKSPACES_SWITCH).await;
+    // Explicit target validation reads the GLOBAL locations table.
+    {
+        let db = tb.ctx().lock_global().await;
+        db.execute(
+            "INSERT INTO locations (id, name) VALUES ('store-pin', 'Pin Store')",
+            [],
+        )
+        .unwrap();
+    }
+    {
+        let conn = tb.db_manager().open_store("store-pin").unwrap();
+        let db = conn.lock().unwrap();
+        let store = Store::new(&db);
+        for (id, accessed) in [
+            ("ws-old", "2026-01-01T00:00:00.000Z"),
+            ("ws-mid", "2026-02-01T00:00:00.000Z"),
+            ("ws-new", "2026-03-01T00:00:00.000Z"),
+        ] {
+            store
+                .create_workspace_instance(id, "store-pos", "store-pin", id, "", None)
+                .unwrap();
+            db.execute(
+                "UPDATE workspace_instances SET last_accessed_at = ?2 WHERE id = ?1",
+                rusqlite::params![id, accessed],
+            )
+            .unwrap();
+        }
+    }
+    let ctx = tb.ctx();
+
+    // Free tier: one register. Suspending the surplus keeps the most
+    // recently used and suspends the two older ones.
+    assert_eq!(
+        suspend_surplus_workspace_instances_scoped(&ctx, &switch, Some("store-pin".into()))
+            .await
+            .unwrap(),
+        2
+    );
+    assert_eq!(ws15_instance_status(&tb, "store-pin", "ws-new"), "active");
+    assert_eq!(
+        ws15_instance_status(&tb, "store-pin", "ws-mid"),
+        "quota_suspended"
+    );
+    assert_eq!(
+        ws15_instance_status(&tb, "store-pin", "ws-old"),
+        "quota_suspended"
+    );
+
+    // At the limit there is nothing to recover.
+    assert_eq!(
+        recover_workspace_instances_scoped(&ctx, &switch, None)
+            .await
+            .unwrap(),
+        0
+    );
+
+    // Freeing the slot (archive the active register) lets recover restore
+    // exactly one: the most recently used of the suspended pair.
+    {
+        let conn = tb.db_manager().open_store("store-pin").unwrap();
+        let db = conn.lock().unwrap();
+        db.execute(
+            "UPDATE workspace_instances SET status = 'archived' WHERE id = 'ws-new'",
+            [],
+        )
+        .unwrap();
+    }
+    assert_eq!(
+        recover_workspace_instances_scoped(&ctx, &switch, Some("store-pin".into()))
+            .await
+            .unwrap(),
+        1
+    );
+    assert_eq!(ws15_instance_status(&tb, "store-pin", "ws-mid"), "active");
+    assert_eq!(
+        ws15_instance_status(&tb, "store-pin", "ws-old"),
+        "quota_suspended"
+    );
+}
+
+fn ws15_dto(instance_id: &str, store_id: &str) -> WorkspaceDto {
+    WorkspaceDto {
+        instance_id: instance_id.into(),
+        type_key: "store-pos".into(),
+        store_id: store_id.into(),
+        store_name: store_id.into(),
+        purpose_key: "general".into(),
+        name: "POS".into(),
+        description: String::new(),
+        icon: String::new(),
+        layout_mode: String::new(),
+        colour: None,
+        is_default: false,
+    }
+}
+
+#[test]
+fn ws15_repair_writes_legacy_store_profiles_schema() {
+    // A pre-rename store DB: no `locations`, instances keyed by store_id.
+    let conn = rusqlite::Connection::open_in_memory().unwrap();
+    conn.execute_batch(
+        "CREATE TABLE store_profiles (id TEXT PRIMARY KEY, name TEXT NOT NULL);\
+         CREATE TABLE workspace_instances (id TEXT PRIMARY KEY, type_key TEXT NOT NULL, \
+             store_id TEXT NOT NULL, name TEXT NOT NULL, description TEXT NOT NULL, \
+             status TEXT NOT NULL);",
+    )
+    .unwrap();
+    let conn = std::sync::Arc::new(std::sync::Mutex::new(conn));
+    repair_store_db_from_global_rows(&conn, &[ws15_dto("ws-legacy", "store-legacy")]);
+    let db = conn.lock().unwrap();
+    let profile: String = db
+        .query_row(
+            "SELECT name FROM store_profiles WHERE id = 'store-legacy'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(profile, "store-legacy");
+    let (store_id, status): (String, String) = db
+        .query_row(
+            "SELECT store_id, status FROM workspace_instances WHERE id = 'ws-legacy'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(store_id, "store-legacy");
+    assert_eq!(status, "active");
+}
+
+#[test]
+fn ws15_repair_insert_failures_and_poisoned_lock_do_not_panic() {
+    // Both inserts fail (extra NOT NULL columns the repair cannot fill):
+    // the repair reports and writes nothing instead of panicking or
+    // half-writing.
+    let conn = rusqlite::Connection::open_in_memory().unwrap();
+    conn.execute_batch(
+        "CREATE TABLE locations (id TEXT PRIMARY KEY, name TEXT NOT NULL, extra TEXT NOT NULL);\
+         CREATE TABLE workspace_instances (id TEXT PRIMARY KEY, type_key TEXT NOT NULL, \
+             location_id TEXT NOT NULL, name TEXT NOT NULL, description TEXT NOT NULL, \
+             status TEXT NOT NULL, extra TEXT NOT NULL);",
+    )
+    .unwrap();
+    let conn = std::sync::Arc::new(std::sync::Mutex::new(conn));
+    repair_store_db_from_global_rows(&conn, &[ws15_dto("ws-x", "store-x")]);
+    {
+        let db = conn.lock().unwrap();
+        let count: i64 = db
+            .query_row("SELECT COUNT(*) FROM workspace_instances", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count, 0);
+    }
+
+    // A poisoned store lock skips the repair entirely.
+    let poisoned = std::sync::Arc::new(std::sync::Mutex::new(
+        rusqlite::Connection::open_in_memory().unwrap(),
+    ));
+    let clone = std::sync::Arc::clone(&poisoned);
+    let _ = std::thread::spawn(move || {
+        let _guard = clone.lock().unwrap();
+        panic!("poison the repair lock");
+    })
+    .join();
+    assert!(poisoned.lock().is_err());
+    repair_store_db_from_global_rows(&poisoned, &[ws15_dto("ws-x", "store-x")]);
+}
+
+fn ws15_sign(secret: &str, terminal_id: &str, store_id: &str, instance_id: &str) -> String {
+    let mut mac = HmacSha256::new_from_slice(secret.as_bytes()).unwrap();
+    mac.update(terminal_id.as_bytes());
+    mac.update(b":");
+    mac.update(store_id.as_bytes());
+    mac.update(b":");
+    mac.update(instance_id.as_bytes());
+    hex::encode(mac.finalize().into_bytes())
+}
+
+#[test]
+fn ws15_verify_binding_hmac_binds_every_field() {
+    let sig = ws15_sign("secret-1", "term-1", "store-a", "ws-a-1");
+    assert!(verify_binding_hmac(
+        "secret-1", "term-1", "store-a", "ws-a-1", &sig
+    ));
+    // Any single field swapped, a wrong secret, a truncated signature or
+    // non-hex input all fail closed.
+    assert!(!verify_binding_hmac(
+        "secret-2", "term-1", "store-a", "ws-a-1", &sig
+    ));
+    assert!(!verify_binding_hmac(
+        "secret-1", "term-2", "store-a", "ws-a-1", &sig
+    ));
+    assert!(!verify_binding_hmac(
+        "secret-1", "term-1", "store-b", "ws-a-1", &sig
+    ));
+    assert!(!verify_binding_hmac(
+        "secret-1", "term-1", "store-a", "ws-b-1", &sig
+    ));
+    assert!(!verify_binding_hmac(
+        "secret-1",
+        "term-1",
+        "store-a",
+        "ws-a-1",
+        &sig[..32]
+    ));
+    assert!(!verify_binding_hmac(
+        "secret-1", "term-1", "store-a", "ws-a-1", "not-hex!"
+    ));
+    assert!(!verify_binding_hmac(
+        "secret-1", "term-1", "store-a", "ws-a-1", ""
+    ));
+}
+
+#[tokio::test]
+async fn ws15_boot_empty_and_unknown_device_use_primary_store() {
+    let tb = picker_state(|_| {});
+    for device in [None, Some(String::new()), Some("no-such-device".into())] {
+        let resolution = resolve_boot_store(&tb.ctx(), device.clone()).await.unwrap();
+        assert!(!resolution.is_bound, "{device:?}: {resolution:?}");
+        assert_eq!(resolution.store_id, "default");
+        assert_eq!(resolution.instance_id, None);
+    }
+}
+
+#[tokio::test]
+async fn ws15_boot_without_primary_store_refuses() {
+    let tb = picker_state(|conn| {
+        conn.execute_batch(
+            "DELETE FROM workspace_instances;\
+             DELETE FROM locations;",
+        )
+        .unwrap();
+    });
+    for device in [Some(String::new()), Some("no-such-device".into())] {
+        let denied = resolve_boot_store(&tb.ctx(), device).await;
+        assert!(
+            matches!(denied, Err(BridgeError::Internal(_))),
+            "no primary store must refuse boot resolution: {denied:?}"
+        );
+    }
+}
+
+fn ws15_bound_bridge(instance_id: &str, signature: &str) -> TestBridge {
+    let instance_id = instance_id.to_string();
+    let signature = signature.to_string();
+    picker_state(move |conn| {
+        conn.execute(
+            "INSERT INTO locations (id, name) VALUES ('store-a', 'Store A')",
+            [],
+        )
+        .unwrap();
+        let store = Store::new(conn);
+        let terminal = kasirmu_core::Terminal::new("Tablet-ws15", "tablet-ws15");
+        store.create_terminal(&terminal).unwrap();
+        // The signature the caller passes is minted over a placeholder
+        // terminal id only when it is the sentinel below; otherwise it is
+        // stored verbatim (forged / non-hex cases).
+        let stored = if signature == "ws15-valid" {
+            ws15_sign("ws15-secret", &terminal.id, "store-a", &instance_id)
+        } else {
+            signature.clone()
+        };
+        store
+            .update_terminal_binding(&terminal.id, "store-a", &instance_id, &stored)
+            .unwrap();
+    })
+}
+
+fn ws15_install_keyring(secret: Option<&str>) {
+    let keyring = kasirmu_security::InMemoryKeyring::new();
+    if let Some(secret) = secret {
+        kasirmu_security::Keyring::set_secret(&keyring, DEVICE_BINDING_KEYRING_NAME, secret)
+            .unwrap();
+    }
+    crate::terminals::set_test_binding_keyring(Box::new(keyring));
+}
+
+#[tokio::test]
+async fn ws15_boot_bound_missing_secret_or_instance_falls_back_to_primary() {
+    // Valid binding, but the keyring holds no secret: unverifiable means
+    // unbound, never bound-on-trust.
+    let tb = ws15_bound_bridge("ws-a-1", "ws15-valid");
+    ws15_install_keyring(None);
+    let resolution = resolve_boot_store(&tb.ctx(), Some("tablet-ws15".into()))
+        .await
+        .unwrap();
+    assert!(!resolution.is_bound, "{resolution:?}");
+    assert_eq!(resolution.store_id, "default");
+
+    // Valid signature over an instance that no longer exists in the bound
+    // store: fall back to primary instead of booting into a ghost.
+    let tb = ws15_bound_bridge("ws-ghost", "ws15-valid");
+    ws15_install_keyring(Some("ws15-secret"));
+    let resolution = resolve_boot_store(&tb.ctx(), Some("tablet-ws15".into()))
+        .await
+        .unwrap();
+    assert!(!resolution.is_bound, "{resolution:?}");
+    assert_eq!(resolution.store_id, "default");
+    assert_eq!(resolution.instance_id, None);
+
+    // A non-hex stored signature is a failed verification, not an error.
+    let tb = ws15_bound_bridge("ws-a-1", "not-hex!");
+    ws15_install_keyring(Some("ws15-secret"));
+    let resolution = resolve_boot_store(&tb.ctx(), Some("tablet-ws15".into()))
+        .await
+        .unwrap();
+    assert!(!resolution.is_bound, "{resolution:?}");
+    assert_eq!(resolution.store_id, "default");
+}
+
+struct Ws15UnreadableKeyring;
+
+impl kasirmu_security::Keyring for Ws15UnreadableKeyring {
+    fn get_secret(&self, _name: &str) -> Result<Option<String>, kasirmu_security::SecurityError> {
+        Err(kasirmu_security::SecurityError::KeyUnavailable(
+            "credential store locked".into(),
+        ))
+    }
+
+    fn set_secret(&self, _name: &str, _value: &str) -> Result<(), kasirmu_security::SecurityError> {
+        Err(kasirmu_security::SecurityError::KeyUnavailable(
+            "credential store locked".into(),
+        ))
+    }
+
+    fn delete_secret(&self, _name: &str) -> Result<bool, kasirmu_security::SecurityError> {
+        Err(kasirmu_security::SecurityError::KeyUnavailable(
+            "credential store locked".into(),
+        ))
+    }
+}
+
+#[tokio::test]
+async fn ws15_boot_unreadable_keyring_refuses_instead_of_unpinning() {
+    // An unreadable credential store is not a forged signature: boot must
+    // surface the failure rather than silently booting the bound terminal
+    // into the primary store.
+    let tb = ws15_bound_bridge("ws-a-1", "ws15-valid");
+    crate::terminals::set_test_binding_keyring(Box::new(Ws15UnreadableKeyring));
+    let denied = resolve_boot_store(&tb.ctx(), Some("tablet-ws15".into())).await;
+    assert!(
+        matches!(denied, Err(BridgeError::Internal(_))),
+        "unreadable keyring must refuse: {denied:?}"
+    );
+}
