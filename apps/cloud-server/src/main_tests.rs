@@ -63,6 +63,17 @@ fn worker_threads_trims_whitespace() {
     assert_eq!(parse_worker_threads(Ok(" 8 ".into())), 8);
 }
 
+#[test]
+fn worker_threads_absurd_value_is_capped_not_obeyed() {
+    // A typo with extra zeros must not make the boot try to spawn a
+    // million Tokio workers (thread-stack exhaustion before any log
+    // line explains it). The intent -- "many" -- is honoured up to a
+    // ceiling past any real deployment of this server, then clamped.
+    assert_eq!(parse_worker_threads(Ok("256".into())), 256);
+    assert_eq!(parse_worker_threads(Ok("257".into())), 256);
+    assert_eq!(parse_worker_threads(Ok("1000000".into())), 256);
+}
+
 /// Helper: create a default config for tests.
 fn test_config() -> config::CloudServerConfig {
     config::CloudServerConfig {
@@ -1577,6 +1588,81 @@ async fn request_id_middleware_preserves_incoming_id() {
         .to_str()
         .unwrap();
     assert_eq!(req_id, custom_id);
+}
+
+#[tokio::test]
+async fn request_id_middleware_replaces_an_empty_incoming_id() {
+    // An empty correlation id is no id: propagating it would stamp every
+    // log line and downstream call for this request with a blank key
+    // that collides with every other blank-keyed request.
+    let app = test_app();
+    let req = Request::builder()
+        .uri("/health")
+        .header("x-request-id", "")
+        .body(Body::empty())
+        .unwrap();
+
+    let resp = app.oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let req_id = resp
+        .headers()
+        .get("x-request-id")
+        .expect("response must include x-request-id header")
+        .to_str()
+        .unwrap();
+    assert!(
+        !req_id.trim().is_empty(),
+        "empty incoming id must be replaced"
+    );
+}
+
+#[tokio::test]
+async fn request_id_middleware_replaces_an_oversize_incoming_id() {
+    // The id is echoed into the response and stamped on log lines; an
+    // unbounded client-supplied value is a log-amplification knob.
+    // Anything past a generous correlation-id length is replaced with a
+    // generated id rather than propagated.
+    let app = test_app();
+    let oversize = "a".repeat(129);
+    let req = Request::builder()
+        .uri("/health")
+        .header("x-request-id", oversize.as_str())
+        .body(Body::empty())
+        .unwrap();
+
+    let resp = app.oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let req_id = resp
+        .headers()
+        .get("x-request-id")
+        .expect("response must include x-request-id header")
+        .to_str()
+        .unwrap();
+    assert_ne!(req_id, oversize);
+    assert!(!req_id.is_empty() && req_id.len() <= 128);
+}
+
+#[tokio::test]
+async fn serve_refuses_a_port_that_is_already_bound() {
+    // RUST-07: a bind failure is a recoverable operational error that
+    // propagates naming the port -- never a panic, and never a silent
+    // exit that looks like a clean shutdown to the supervisor.
+    // Hold the wildcard address serve() binds: holding only 127.0.0.1
+    // would let the 0.0.0.0 bind succeed under SO_REUSEADDR and the
+    // server would simply run.
+    let held = std::net::TcpListener::bind("0.0.0.0:0").unwrap();
+    let port = held.local_addr().unwrap().port();
+    let mut config = test_config();
+    config.port = port;
+
+    let err = serve(Router::new(), config)
+        .await
+        .expect_err("binding a held port must refuse");
+    assert!(
+        err.to_string()
+            .contains(&format!("failed to bind port {port}")),
+        "bind refusal must name the port, got: {err}"
+    );
 }
 
 // ── RLS boot gate policy (report_rls_posture's decision, pure) ──────

@@ -21,7 +21,7 @@
 //! | `OZ_ENFORCE_PLANS` | — | When `1`/`true`/`on`, sync requests from tenants on the `free` plan (or with no plan row) are rejected with `403 plan_required` (ADR sync-plan-gating). When unset, plan gating is off — dev mode keeps working as before. |
 //! | `OZ_REDIRECT_ONLY` | — | Run in redirect-only mode (ADR #11). Requires `OZ_SYNC_REDIRECT_URL`. Skips DB, prune, metrics, API — only serves the migration redirect. |
 //! | `OZ_SYNC_REDIRECT_URL` | — | New server URL for migration redirect. When set, all `/api/sync/*` requests return `{"error":"server_migrated","new_url":"<url>"}` with HTTP 421. |
-//! | `OZ_WORKER_THREADS` | `2` | Tokio runtime worker threads (0 = logical CPU count). Tune higher for multi-tenant deployments under sustained sync load. |
+//! | `OZ_WORKER_THREADS` | `2` | Tokio runtime worker threads (0 = logical CPU count, capped at 256). Tune higher for multi-tenant deployments under sustained sync load. |
 //! | `RUST_LOG` | `info` | Log level filter (e.g. `debug`, `kasirmu_cloud=debug`) |
 
 // serde_json's `json!` recurses once per key/value pair, and the OpenAPI
@@ -145,18 +145,35 @@ const OZ_WORKER_THREADS_ENV: &str = "OZ_WORKER_THREADS";
 ///
 /// Defaults to 2 (the historical value, conservative for a cheap single
 /// instance). `0` maps to the machine's logical CPU count
-/// (`available_parallelism`). Unparseable values fall back to 2 with a
-/// warning so a bad env var can never crash startup.
+/// (`available_parallelism`). Values past [`MAX_WORKER_THREADS`] are
+/// clamped with a warning: a typo with extra zeros must not make boot
+/// try to spawn that many workers. Unparseable values fall back to 2
+/// with a warning so a bad env var can never crash startup.
 fn worker_threads_from_env() -> usize {
     parse_worker_threads(std::env::var(OZ_WORKER_THREADS_ENV))
 }
+
+/// Ceiling for `OZ_WORKER_THREADS`, past any real deployment of this
+/// server; the intent behind a larger value ("many") is honoured up to
+/// here and no further.
+const MAX_WORKER_THREADS: usize = 256;
 
 /// Pure parsing half of [`worker_threads_from_env`], split out so tests can
 /// exercise the env semantics without mutating process env vars.
 fn parse_worker_threads(raw: Result<String, std::env::VarError>) -> usize {
     match raw {
         Ok(v) => match v.trim().parse::<usize>() {
-            Ok(0) => std::thread::available_parallelism().map_or(2, |n| n.get()),
+            Ok(0) => std::thread::available_parallelism()
+                .map(|n| n.get().min(MAX_WORKER_THREADS))
+                .unwrap_or(2),
+            Ok(n) if n > MAX_WORKER_THREADS => {
+                tracing::warn!(
+                    value = n,
+                    cap = MAX_WORKER_THREADS,
+                    "OZ_WORKER_THREADS exceeds the ceiling — clamping"
+                );
+                MAX_WORKER_THREADS
+            }
             Ok(n) => n,
             Err(_) => {
                 tracing::warn!(
@@ -1002,11 +1019,20 @@ async fn health_handler(
 /// `pg` is the optional Postgres pool for the sync data layer (Phase 1.2).
 /// When set, push/pull/status/snapshot/plan read and write Postgres; when
 /// `None`, the sync function keeps using the shared SQLite connection.
+/// Longest incoming `x-request-id` honoured verbatim; longer values are
+/// replaced with a generated id. Generous past a UUID (36) or any sane
+/// correlation id a client mints.
+const MAX_REQUEST_ID_LEN: usize = 128;
+
 /// Request correlation ID middleware.
 ///
-/// Reads incoming `x-request-id` header or generates a new UUID v7 if missing.
-/// Attaches the ID to request headers and injects it into response headers
-/// for end-to-end request traceability across POS client and server logs.
+/// Reads incoming `x-request-id` header or generates a new UUID v7 if it
+/// is missing, blank, or oversize (past [`MAX_REQUEST_ID_LEN`]: the id is
+/// echoed into the response and stamped on log lines, so an unbounded
+/// client-supplied value would be a log-amplification knob, and a blank
+/// one would collide with every other blank-keyed request). Attaches the
+/// ID to request headers and injects it into response headers for
+/// end-to-end request traceability across POS client and server logs.
 pub async fn request_id_middleware(
     mut request: axum::extract::Request,
     next: axum::middleware::Next,
@@ -1015,6 +1041,7 @@ pub async fn request_id_middleware(
         .headers()
         .get("x-request-id")
         .and_then(|v| v.to_str().ok())
+        .filter(|s| !s.trim().is_empty() && s.len() <= MAX_REQUEST_ID_LEN)
         .map(|s| s.to_string())
         .unwrap_or_else(|| uuid::Uuid::now_v7().to_string());
 
