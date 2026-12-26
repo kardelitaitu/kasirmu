@@ -4047,3 +4047,318 @@ describe('PaymentModal — checkout fan-out and payload mapping', () => {
     expect(await screen.findByRole('button', { name: /Print Receipt/i })).toBeTruthy();
   });
 });
+
+// ── Rail fallback: an operator must not strand the cashier on a hidden tender ──
+//
+// WHY THIS DESCRIBE EXISTS. PaymentModal's four rail effects
+// (PaymentModal.tsx:412-492) were unreachable from the existing cases because
+// every one of them either left the rail list absent (fail-open) or switched off
+// a rail that was NOT the selected tender. The arms only run when the rail the
+// cashier is STANDING ON disappears — at which point the effect has to move the
+// selection to a tender that is still on, or Complete would submit a method the
+// operator switched off. The last arm, both universal rails gone, has no universal
+// default left to assume (:477-489).
+//
+// This harness renders the modal on the Restaurant POS terminal (the file's
+// beforeEach declares it), which is what makes the open_bill fallback reachable.
+describe('PaymentModal — rail fallback when the selected tender disappears', () => {
+  const rail = (enabled: boolean, railCode: string) => ({
+    railCode,
+    label: railCode,
+    isEnabled: enabled,
+    scope: 'location' as const,
+    parameters: '{}',
+  });
+
+  const mountWithRails = async (rails: unknown[]) => {
+    const original = (invokeMock.getMockImplementation() ??
+      (() => Promise.resolve({}))) as (c: string) => Promise<unknown>;
+    invokeMock.mockImplementation((c: string) => {
+      if (c === 'get_primary_location_scoped') return Promise.resolve({ id: 'loc-1' });
+      if (c === 'get_local_payment_methods_scoped') return Promise.resolve(rails);
+      return original(c);
+    });
+    const view = await renderInAct(
+      withFluent(
+        <ToastProvider>
+          <PaymentModal
+            open
+            sessionToken="mock-token"
+            lineItems={[lineItem()]}
+            total={usd(700)}
+            userId="test-user-id"
+            onComplete={vi.fn()}
+            onClose={vi.fn()}
+          />
+        </ToastProvider>,
+        salesFtl,
+      ),
+    );
+    return { view, restore: () => invokeMock.mockImplementation(original) };
+  };
+
+  it('moves off cash to the card rail when only cash is switched off', async () => {
+    const { view, restore } = await mountWithRails([rail(false, 'cash'), rail(true, 'card')]);
+    try {
+      await waitFor(() => expect(screen.getByRole('radio', { name: /card/i })).toBeChecked());
+      // The hidden tender is not rendered at all — the fallback is not cosmetic.
+      expect(screen.queryByRole('radio', { name: /^cash$/i })).toBeNull();
+    } finally {
+      restore();
+      view.unmount();
+    }
+  });
+
+  it('moves off card to the cash rail when only card is switched off', async () => {
+    const { view, restore } = await mountWithRails([rail(true, 'cash'), rail(false, 'card')]);
+    try {
+      await userEvent.click(await screen.findByRole('radio', { name: /^card$/i }));
+    } catch {
+      // A hidden tab cannot be clicked; the assertion below is the point either way.
+    }
+    try {
+      await waitFor(() => expect(screen.getByRole('radio', { name: /^cash$/i })).toBeChecked());
+    } finally {
+      restore();
+      view.unmount();
+    }
+  });
+
+  it('falls to credit when BOTH universal rails are gone', async () => {
+    const { view, restore } = await mountWithRails([
+      rail(false, 'cash'),
+      rail(false, 'card'),
+      rail(true, 'credit'),
+      rail(true, 'qris'),
+    ]);
+    try {
+      // Neither cash nor card is offered, so the only tender left that can take a
+      // whole payment is credit — and the selection must land there, not on a
+      // method the operator has already refused.
+      await waitFor(() => expect(screen.getByRole('radio', { name: /credit/i })).toBeChecked());
+      expect(screen.queryByRole('radio', { name: /^cash$/i })).toBeNull();
+      expect(screen.queryByRole('radio', { name: /^card$/i })).toBeNull();
+    } finally {
+      restore();
+      view.unmount();
+    }
+  });
+
+  it('falls to qris when cash, card and credit are all gone', async () => {
+    const { view, restore } = await mountWithRails([
+      rail(false, 'cash'),
+      rail(false, 'card'),
+      rail(false, 'credit'),
+      rail(true, 'qris'),
+    ]);
+    try {
+      await waitFor(() => expect(screen.getByRole('radio', { name: /qris/i })).toBeChecked());
+    } finally {
+      restore();
+      view.unmount();
+    }
+  });
+
+  it('falls to the open bill tender on a Restaurant POS when every wired rail is gone', async () => {
+    const { view, restore } = await mountWithRails([
+      rail(false, 'cash'),
+      rail(false, 'card'),
+      rail(false, 'credit'),
+      rail(false, 'qris'),
+    ]);
+    try {
+      // The last resort: a dine-in tab. It is restaurant-only, which is why this
+      // file mounts the Restaurant POS terminal in its beforeEach.
+      await waitFor(() => expect(screen.getByRole('radio', { name: /open bill/i })).toBeChecked());
+    } finally {
+      restore();
+      view.unmount();
+    }
+  });
+});
+
+// ── Settlement failure arms ─────────────────────────────────────────
+//
+// WHY THIS DESCRIBE EXISTS. Two blocks in PaymentModal decide what a FAILED
+// `finalize_sale` means for money already captured, and neither had ever run:
+//
+//  · the gateway settle path (settleGatewaySale, :1223-1243) is called with
+//    `voidOnFinalizeFailure: true` by the manual QRIS route (useGatewayQr.ts:111)
+//    — a captured gateway payment can be voided because the money is pending,
+//  · the direct/cash tail (:1763-1786) is the FINALIZE-VOID-PAID-01 ruling: a
+//    failed finalize does NOT void, because the cash is already in the drawer and
+//    `void_pending_sale` would restore stock for a sale the customer paid for.
+//
+// The two arms therefore differ in the one direction that matters, and a copy-paste
+// between them is a stock-restoring money bug. Both are pinned below, together with
+// the void-failure arm and the stock-warning toasts.
+describe('PaymentModal — settlement failure arms', () => {
+  const originalImpl = () =>
+    (invokeMock.getMockImplementation() ?? (() => Promise.resolve({}))) as (c: string) => Promise<unknown>;
+
+  /** Override one command, keeping every other case's default. */
+  const withCommand = (cmd: string, impl: (c: string, args?: unknown) => Promise<unknown>) => {
+    const prev = originalImpl();
+    invokeMock.mockImplementation((c: string, args?: unknown) =>
+      c === cmd ? impl(c, args) : prev(c, args),
+    );
+    return () => invokeMock.mockImplementation(prev);
+  };
+
+  const mount = (props: Record<string, unknown> = {}) =>
+    renderWithFluent(
+      <PaymentModal
+        open
+        lineItems={[lineItem()]}
+        total={usd(700)}
+        userId="test-user-id"
+        sessionToken="mock-token"
+        onComplete={vi.fn()}
+        onClose={vi.fn()}
+        {...props}
+      />,
+    );
+
+  const alertsText = () => screen.queryAllByRole('alert').map((a) => a.textContent ?? '').join(' | ');
+
+  async function payCash(): Promise<void> {
+    await userEvent.type(await screen.findByLabelText(/amount tendered/i), '10');
+    await userEvent.click(screen.getByTestId('settle-button'));
+  }
+
+  async function payQrisGateway(): Promise<void> {
+    await userEvent.click(await screen.findByRole('radio', { name: /qris/i }));
+    await userEvent.click(await screen.findByRole('button', { name: /pay with qr|payment-qris-pay/i }));
+    await userEvent.click(await screen.findByRole('button', { name: /qris-poll-double-confirm/i }));
+  }
+
+  it('does NOT void a CASH sale whose finalize failed: the money is already taken', async () => {
+    const restore = withCommand('finalize_sale', () => Promise.reject(new Error('db busy')));
+    const view = await mount();
+    try {
+      await payCash();
+
+      await waitFor(() => expect(alertsText()).toMatch(/could not be finalised/i));
+      // The ruling (FINALIZE-VOID-PAID-01): voiding here restores stock for a sale
+      // the customer has paid for, so the pending sale is left for the repair path.
+      expect(
+        invokeMock.mock.calls.some(([cmd]) => cmd === 'void_pending_sale'),
+        'a paid cash sale was voided after a failed finalize',
+      ).toBe(false);
+      // The failure is surfaced, not swallowed into a receipt screen.
+      expect(screen.queryByRole('button', { name: /print receipt/i })).toBeNull();
+    } finally {
+      restore();
+      view.unmount();
+    }
+  });
+
+  it('DOES void a GATEWAY sale whose finalize failed, because that capture is still pending', async () => {
+    const restore = withCommand('finalize_sale', () => Promise.reject(new Error('db busy')));
+    const view = await mount();
+    try {
+      await payQrisGateway();
+
+      await waitFor(() => expect(alertsText()).toMatch(/could not be finalised/i));
+      expect(
+        invokeMock.mock.calls.some(([cmd]) => cmd === 'void_pending_sale'),
+        'the gateway route passes voidOnFinalizeFailure: true and must void',
+      ).toBe(true);
+    } finally {
+      restore();
+      view.unmount();
+    }
+  });
+
+  it('reports a void that also failed, because the pending sale is still open', async () => {
+    const restore = withCommand('finalize_sale', () => Promise.reject(new Error('db busy')));
+    let restoreVoid: () => void = () => {};
+    restoreVoid = withCommand('void_pending_sale', () => Promise.reject(new Error('locked')));
+    const view = await mount();
+    try {
+      await payQrisGateway();
+
+      await waitFor(() => expect(alertsText()).toMatch(/still open and must be cleared manually/i));
+      expect(alertsText()).toMatch(/could not be finalised/i);
+    } finally {
+      restoreVoid();
+      restore();
+      view.unmount();
+    }
+  });
+
+  it('warns per stock shortfall but still reaches the receipt on a cash sale', async () => {
+    const restore = withCommand('complete_sale_scoped', () =>
+      Promise.resolve({
+        saleId: 'sale-1',
+        total: null,
+        lineCount: 1,
+        stockWarnings: [
+          { productName: 'Coffee', requestedQty: 2, qtyAvailable: 1 },
+          { productName: 'Tea', requestedQty: 1, qtyAvailable: 0 },
+        ],
+      }),
+    );
+    const view = await mount();
+    try {
+      await payCash();
+
+      // One toast per warning line, not one summary: the cashier restocks per item.
+      await waitFor(() => expect(alertsText()).toMatch(/Coffee/i));
+      await waitFor(() => expect(alertsText()).toMatch(/Tea/i));
+      // The sale is committed — the warning is informational, so the receipt step
+      // must still arrive.
+      expect(await screen.findByRole('button', { name: /print receipt/i })).toBeTruthy();
+    } finally {
+      restore();
+      view.unmount();
+    }
+  });
+
+  it('tells the cashier the kitchen ticket failed while the gateway sale still completes', async () => {
+    const restore = withCommand('finalize_sale', () => Promise.resolve(null));
+    let restoreKds: () => void = () => {};
+    restoreKds = withCommand('create_kds_order_from_sale_scoped', () =>
+      Promise.reject(new Error('kds offline')),
+    );
+    const view = await mount();
+    try {
+      await payQrisGateway();
+
+      await waitFor(() => expect(alertsText()).toMatch(/kitchen ticket could not be created/i));
+      // The kitchen is told to work from the printed chit; the sale itself is done.
+      expect(invokeMock.mock.calls.some(([cmd]) => cmd === 'finalize_sale')).toBe(true);
+    } finally {
+      restoreKds();
+      restore();
+      view.unmount();
+    }
+  });
+
+  it('warns per stock shortfall on the GATEWAY path too, which has its own copy', async () => {
+    // settleGatewaySale carries a second copy of the stock-warning loop (:1245-1257)
+    // separate from the cash tail's. The cash case above cannot see this one, and a
+    // dropped copy here means a gateway sale quietly oversells.
+    const restore = withCommand('complete_sale_scoped', () =>
+      Promise.resolve({
+        saleId: 'sale-1',
+        total: null,
+        lineCount: 1,
+        stockWarnings: [{ productName: 'Matcha', requestedQty: 3, qtyAvailable: 0 }],
+      }),
+    );
+    const view = await mount();
+    try {
+      await payQrisGateway();
+
+      await waitFor(() => expect(alertsText()).toMatch(/Matcha/i));
+      // The gateway sale is still finalised: the warning describes stock, not the
+      // payment.
+      expect(invokeMock.mock.calls.some(([cmd]) => cmd === 'finalize_sale')).toBe(true);
+    } finally {
+      restore();
+      view.unmount();
+    }
+  });
+});
+
