@@ -5266,3 +5266,39 @@ remaining dark arm and why it cannot be reached from the screen:
 production errors; ESLint exit 0. Commits `a4a09e825`
 `test(kiosk): drive the cart steppers, sheet dismissals and the countdown` and
 `d9afdf43f` `fix(tests): import the kiosk suite lifecycle hooks it now uses`.
+## Round 86 — the dev toolbar's gestures and the two sound helpers
+
+Two targets this round, chosen by percentage rather than by absolute dark mass: ui/src/features/design/DevToolbar.tsx at 78.07% statements (89/114) and the two small feedback modules ui/src/components/useSound.ts (88/93) and ui/src/utils/interaction.ts (39/42).
+
+### DevToolbar
+
+| Metric | Before | After |
+| --- | --- | --- |
+| statements | 89/114 = 78.07% | 113/114 = 99.12% |
+| functions | 19/25 | 25/25 |
+| branches | 41/52 = 78.85% | 50/52 = 96.15% |
+| cases | 22 | 31 |
+
+Baseline taken honestly: the working copy of ui/src/__tests__/DevToolbar.test.tsx was set aside, `git show HEAD:<path>` was restored over it, the suite was measured, then the working copy was copied back and `cmp -s` confirmed the restore (RESTORED_OK). Without that step the before figure is whatever the last lane left behind.
+
+Arms closed: the drag gesture (mousedown on the grab handle `.dev-toolbar-header`, NOT the panel root — the first draft asserted the panel and failed with `expected '' to be 'grabbing'`; mousemove and mouseup then move and release it), the tablet refusal (a file-local `vi.hoisted` shellBox plus `vi.mock('@/utils/shellKind')`; the status line reads 'memo authoring is not registered on the tablet shell' and neither create nor publish is called), the tier switch through `role=radio` name 'Pro tier' with `getMockTier() === 'pro'`, the Lock button dispatching `CustomEvent('app:lock')`, and all four shapes of describeSpawnError: a typed invalid (subKind refused) message, a conflict, a plain Error, and a bare string rejection.
+
+Ceilings, both proven: DevToolbar.tsx:292 repeats the button's own `disabled={!sessionToken || spawning}` so no click can reach it, and :428 `currentTheme?.label ?? theme` cannot fall through because THEMES carries both members of the Theme union.
+
+### useSound and interaction
+
+| Module | Before | After |
+| --- | --- | --- |
+| components/useSound.ts | 88/93 statements | 93/93 statements, 10/10 functions, 25/25 branches |
+| utils/interaction.ts | 39/42 statements, 6/7 functions, 20/21 branches | 42/42 statements, 7/7 functions, 21/21 branches |
+
+The interesting part was not the statements but why they were dark. ui/src/utils/interaction.ts caches ONE HTMLAudioElement per sound FILE in a module-level `audioCache` keyed by filename, and every interaction shares 'click.mp3' — so a case that wants to reach the Audio constructor has to start from a FRESH module instance (`vi.resetModules(); const fresh = await import('@/utils/interaction')`). The first version of the constructor-throws case passed without exercising anything, and the play-rejection case reported `expected catchSpy to be called 1 times, got 0`, because an earlier case had already cached the element.
+
+Second trap: a hand-rolled stub of play() that only records the attached handler leaves the handler BODY dark — it is its own statement. The stub now returns a real rejected promise and the case awaits a tick, which both runs the swallow and would fail the suite (unhandled rejection) if the swallow were ever dropped.
+
+Third: the sound-off arm needs a stored 'false' under INTERACTION_SOUND_KEY before the call, and the storage-hostile arm needs `vi.spyOn(Storage.prototype, 'getItem')` to throw — the module must answer the defaults (sound and vibration ON) rather than propagate into a tap handler. In useSound every per-tone no-context arm is separate; playError and playSuccess alone left playAlert's `const ctx` line dark, which is invisible unless all four tones are played.
+
+### Verification
+
+39 tests green across src/__tests__/useSound.test.tsx, src/__tests__/interaction-real.test.ts and src/__tests__/interaction.test.ts (report /tmp/small4); 31 cases in the DevToolbar suite; UI typecheck at the standing 26 production errors and ESLint exit 0. Commits: 73e45141d (dev toolbar suite) and 8c1e88def (sound and interaction suites). Nothing pushed.
+
