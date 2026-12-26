@@ -100,6 +100,16 @@ var (
 	}
 )
 
+// dummyPasswordHash is a real bcrypt hash (DefaultCost) of a throwaway
+// password. Wave 5: unknown-email, non-active and no-password-hash login
+// arms must pay the same bcrypt cost as a wrong password, or response
+// timing enumerates which emails have password accounts.
+const dummyPasswordHash = "a.gb3VsIuWJuYEw9N0orU/3g9THs4kNQ."
+
+func burnPasswordCompare(password string) {
+	_ = bcrypt.CompareHashAndPassword([]byte(dummyPasswordHash), []byte(password))
+}
+
 // hashPassword derives the at-rest representation of a web password
 // (bcrypt, DefaultCost — same strength as api_key hashing).
 func hashPassword(password string) (string, error) {
@@ -396,6 +406,7 @@ func handleLoginPassword(app core.App) func(e *core.RequestEvent) error {
 		// ── Resolve tenant ────────────────────────────────────────
 		tenant, err := app.FindFirstRecordByData("tenants", "email", email)
 		if tenant == nil || err != nil {
+			burnPasswordCompare(req.Password)
 			recordLoginFailure(email)
 			return e.JSON(http.StatusUnauthorized, map[string]any{
 				"error": "invalid email or password",
@@ -405,6 +416,7 @@ func handleLoginPassword(app core.App) func(e *core.RequestEvent) error {
 		// Non-active tenants get the same generic 401 (their passwords
 		// are never honored, but the response must not differ).
 		if tenant.GetString("status") != "active" {
+			burnPasswordCompare(req.Password)
 			recordLoginFailure(email)
 			return e.JSON(http.StatusUnauthorized, map[string]any{
 				"error": "invalid email or password",
@@ -416,6 +428,9 @@ func handleLoginPassword(app core.App) func(e *core.RequestEvent) error {
 		// as a wrong password: the UI hints at the email-code alternative,
 		// but the API never says which case occurred.
 		storedHash := tenant.GetString("password_hash")
+		if storedHash == "" {
+			burnPasswordCompare(req.Password)
+		}
 		if storedHash == "" ||
 			bcrypt.CompareHashAndPassword([]byte(storedHash), []byte(req.Password)) != nil {
 			recordLoginFailure(email)
