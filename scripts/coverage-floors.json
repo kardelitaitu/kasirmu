@@ -126,7 +126,12 @@
     "modules-settings": 88.5,
     "kasirmu-license": 92.9,
     "kasirmu-media": 96.4,
-    "kasirmu-logging": 90.9
+    "kasirmu-logging": 90.9,
+    "kasirmu-reporting": 94.7,
+    "platform-instance-guard": 86.4,
+    "kasirmu-lan": 85.9,
+    "kasirmu-hal": 88.2,
+    "platform-startup": 93.9
   },
   "_measured_bridge_2026_12_25": {
     "date": "2026-12-25",
@@ -349,6 +354,20 @@
       "modules-sales": { "covered_total": "284/299", "line_pct": 94.98, "floor": "89.7 -> 92.9 (Critical target 90)" }
     },
     "caveat": "Per-crate method vs CI workspace grader; 2-point margin is method-delta buffer. Small denominator: a handful of lines moves the percentage materially, so a floor red on a small denominator change is re-measured canonically before any re-baseline, which stays a recorded act."
+  },
+  "_ratchet_platform_batch_2026_12_26": {
+    "date": "2026-12-26",
+    "decision": "Recorded act per _moving_a_floor: first floors for five crates that had a tier target and no floor. Each is measured minus 2, rounded down. kasirmu-reporting 94.7 (Modules/support target 80), platform-instance-guard 86.4, kasirmu-lan 85.9, kasirmu-hal 88.2, platform-startup 93.9 (Platform/API target 85).",
+    "method": "Canonical protocol per _measurement_protocol, run by the testing lane: per-crate 'cargo llvm-cov -p <crate> --all-features --json --summary-only', dev profile, sequential, isolated CARGO_TARGET_DIR=/Volumes/External/cache/cargo-target-cov-20261226 so other lanes' runs in the shared target could not mix profraw, 'cargo llvm-cov clean --profraw-only' before EACH run, OZ_TEST_PG_URL pointed at the local oz-pg-test-15432 container. Phantom guard run over every graded file: zero files whose counted lines exceed their physical line count.",
+    "measured": {
+      "kasirmu-reporting": { "lines": "238/246", "line_pct": 96.75, "regions_pct": 88.74, "floor": "none -> 94.7" },
+      "platform-instance-guard": { "lines": "69/78", "line_pct": 88.46, "regions_pct": 90.10, "floor": "none -> 86.4" },
+      "kasirmu-lan": { "lines": "1293/1471", "line_pct": 87.90, "regions_pct": 86.54, "floor": "none -> 85.9" },
+      "kasirmu-hal": { "lines": "3193/3539", "line_pct": 90.22, "regions_pct": 88.28, "floor": "none -> 88.2" },
+      "platform-startup": { "lines": "1008/1051", "line_pct": 95.91, "regions_pct": 93.83, "floor": "none -> 93.9" }
+    },
+    "repeatability": "Identical denominators and covered counts in both runs for all five (reporting 238/246, guard 69/78, lan 1293/1471, hal 3193/3539, startup 1008/1051). No phantom denominators. Two crates carry thin absolute margins by nature rather than by noise: platform-instance-guard is 78 lines, so one uncovered line is 1.28 points -- 2 uncovered lines fire its 86.4 floor, which is the intended behaviour for a crate whose whole job is a guard.",
+    "caveat": "Per-crate method while the CI grader runs a workspace nextest pass; feature unification can move denominators, and the 2-point margin is the method-delta buffer. A floor that reds solely on method delta with covered lines unchanged is re-baselined as a recorded act per _moving_a_floor."
   },
   "_measured_ui": {
     "date": "2026-10-28",

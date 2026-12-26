@@ -144,6 +144,11 @@ CRATE_PREFIXES = {
     "kasirmu-local-api": "crates/kasirmu-local-api/",
     "platform-kernel": "platform/kernel/",
     "platform-core": "platform/core/",
+    "platform-startup": "platform/startup/",
+    "platform-instance-guard": "platform/instance-guard/",
+    "kasirmu-lan": "crates/kasirmu-lan/",
+    "kasirmu-hal": "crates/kasirmu-hal/",
+    "kasirmu-reporting": "crates/kasirmu-reporting/",
     # Modules floors added 2026-12-26 (see _ratchet_modules_2026_12_26 in
     # scripts/coverage-floors.json); previously unfloored.
     "modules-crm": "modules/crm/",
