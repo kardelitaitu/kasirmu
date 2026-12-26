@@ -313,6 +313,9 @@ func handleAdminRenew(app core.App) func(e *core.RequestEvent) error {
 
 		var req renewRequest
 		if e.Request.Body != nil {
+			e.Request.Body = http.MaxBytesReader(e.Response, e.Request.Body, adminMaxBodyBytes)
+			// Cap admin JSON at 64 KiB, matching the public handlers.
+			e.Request.Body = http.MaxBytesReader(e.Response, e.Request.Body, 64*1024)
 			_ = json.NewDecoder(e.Request.Body).Decode(&req)
 		}
 		if req.ExpiresAt != "" && req.Days > 0 {
@@ -436,6 +439,9 @@ func handleAdminTierOverride(app core.App) func(e *core.RequestEvent) error {
 		}
 
 		var req tierOverrideRequest
+		e.Request.Body = http.MaxBytesReader(e.Response, e.Request.Body, adminMaxBodyBytes)
+		// Cap admin JSON at 64 KiB, matching the public handlers.
+		e.Request.Body = http.MaxBytesReader(e.Response, e.Request.Body, 64*1024)
 		if err := json.NewDecoder(e.Request.Body).Decode(&req); err != nil {
 			return e.JSON(http.StatusBadRequest, map[string]any{"error": "invalid JSON body"})
 		}

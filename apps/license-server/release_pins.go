@@ -192,6 +192,9 @@ func handleAdminSetReleasePins(app core.App) func(e *core.RequestEvent) error {
 			return e.JSON(http.StatusBadRequest, map[string]any{"error": "JSON body required"})
 		}
 		var req releasePinUpdateRequest
+		e.Request.Body = http.MaxBytesReader(e.Response, e.Request.Body, adminMaxBodyBytes)
+		// Cap admin JSON at 64 KiB, matching the public handlers.
+		e.Request.Body = http.MaxBytesReader(e.Response, e.Request.Body, 64*1024)
 		if err := json.NewDecoder(e.Request.Body).Decode(&req); err != nil {
 			return e.JSON(http.StatusBadRequest, map[string]any{"error": "invalid JSON body"})
 		}

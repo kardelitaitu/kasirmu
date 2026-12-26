@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/pocketbase/pocketbase/core"
@@ -146,37 +147,80 @@ func buildCrlPayload(app core.App) (*CrlPayload, error) {
 	}, nil
 }
 
+// crlCacheTTL bounds how stale a served CRL may be. Revocation is not
+// a per-second signal (clients also cache the list offline), and a
+// minute of staleness buys the endpoint immunity from being used as an
+// unauthenticated CPU amplifier: without the cache every request ran
+// three DB queries (up to 5000 rows each) plus an RSA-2048 signature.
+const crlCacheTTL = time.Minute
+
+// crlCache holds the last signed CRL response for one app instance.
+// The owner check keeps a rebuilt app (or a test's fresh TestApp) from
+// inheriting another instance's list; errors are never cached, so a
+// transient DB failure cannot pin a 500 for the TTL.
+type crlCache struct {
+	mu      sync.Mutex
+	owner   any
+	resp    *CrlResponse
+	expires time.Time
+	ttl     time.Duration
+	now     func() time.Time
+}
+
+func (c *crlCache) get(owner any, build func() (*CrlResponse, error)) (*CrlResponse, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.resp != nil && c.owner == owner && c.now().Before(c.expires) {
+		return c.resp, nil
+	}
+	resp, err := build()
+	if err != nil {
+		return nil, err
+	}
+	c.owner = owner
+	c.resp = resp
+	c.expires = c.now().Add(c.ttl)
+	return resp, nil
+}
+
+var licenseCrlCache = &crlCache{ttl: crlCacheTTL, now: time.Now}
+
+// buildSignedCrl builds and signs a fresh CRL response.
+func buildSignedCrl(app core.App) (*CrlResponse, error) {
+	payload, err := buildCrlPayload(app)
+	if err != nil {
+		return nil, err
+	}
+	payloadBytes, err := jsonMarshal(payload)
+	if err != nil {
+		return nil, fmt.Errorf("crl: serialize payload: %w", err)
+	}
+	sig, err := signDetached(payloadBytes)
+	if err != nil {
+		return nil, fmt.Errorf("crl: sign payload: %w", err)
+	}
+	return &CrlResponse{Payload: string(payloadBytes), Signature: sig}, nil
+}
+
 // handleLicenseCrl returns the signed Certificate/Licence Revocation List.
 //
 // Unauthenticated by design: any POS terminal or sync node, even before
 // activation or after credentials lapse, can inspect the revocation list.
+// The signed response is cached for crlCacheTTL (see crlCache) and
+// marked publicly cacheable for the same window, so neither this
+// process nor the edge re-signs per request.
 func handleLicenseCrl(app core.App) func(e *core.RequestEvent) error {
 	return func(e *core.RequestEvent) error {
-		payload, err := buildCrlPayload(app)
+		resp, err := licenseCrlCache.get(app, func() (*CrlResponse, error) {
+			return buildSignedCrl(app)
+		})
 		if err != nil {
+			log.Printf("crl: %v", err)
 			return e.JSON(http.StatusInternalServerError, map[string]any{
 				"error": "failed to build revocation list",
 			})
 		}
-
-		payloadBytes, err := jsonMarshal(payload)
-		if err != nil {
-			return e.JSON(http.StatusInternalServerError, map[string]any{
-				"error": "failed to serialize revocation list",
-			})
-		}
-
-		sig, err := signDetached(payloadBytes)
-		if err != nil {
-			log.Printf("crl: failed to sign payload: %v", err)
-			return e.JSON(http.StatusInternalServerError, map[string]any{
-				"error": "failed to sign revocation list",
-			})
-		}
-
-		return e.JSON(http.StatusOK, CrlResponse{
-			Payload:   string(payloadBytes),
-			Signature: sig,
-		})
+		e.Response.Header().Set("Cache-Control", "public, max-age=60")
+		return e.JSON(http.StatusOK, resp)
 	}
 }
