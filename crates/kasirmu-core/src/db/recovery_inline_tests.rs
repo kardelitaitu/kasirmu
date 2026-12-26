@@ -921,3 +921,62 @@ fn recovery_live_database_target_recognises_sidecar_aliases_only() {
         &scratch.join("live.db.pre-restore.db")
     ));
 }
+
+#[test]
+fn recovery_restore_over_a_not_a_database_live_file_preserves_its_bytes() {
+    // The corrupt live database is usually WHY someone is restoring:
+    // refusing because the snapshot cannot go through the WAL would
+    // strand exactly that merchant. The snapshot degrades to a byte
+    // copy and the restore proceeds.
+    let scratch = Scratch::new("corrupt_live");
+    let live = scratch.join("live.db");
+    let candidate = scratch.join("candidate.db");
+    live_db(&candidate, "candidate");
+    let garbage = b"this live file is not a sqlite database at all".to_vec();
+    std::fs::write(&live, &garbage).unwrap();
+
+    let outcome = restore_from(&candidate, &live).unwrap();
+
+    assert!(outcome.verdict.is_restorable());
+    assert_eq!(
+        marker(&live),
+        "candidate",
+        "the candidate replaced the unreadable live file"
+    );
+    assert_eq!(
+        std::fs::read(pre_restore_snapshot_path(&live)).unwrap(),
+        garbage,
+        "the pre-restore snapshot preserves the corrupt bytes exactly"
+    );
+}
+
+#[test]
+fn recovery_blocked_wal_sidecar_aborts_before_the_swap() {
+    // A -wal path SQLite cannot read (here: a directory wearing the
+    // -wal name) is NOT the not-a-database degradation above: the live
+    // file itself is a readable database whose newest commits may sit
+    // in that WAL, so snapshotting around it could silently omit them.
+    // The restore must refuse at the snapshot step, before the swap,
+    // with the live database byte-identical.
+    let scratch = Scratch::new("wal_blocked");
+    let live = scratch.join("live.db");
+    let candidate = scratch.join("candidate.db");
+    live_db(&live, "live");
+    live_db(&candidate, "candidate");
+    let before = sha256(&live);
+    std::fs::create_dir(sidecar_path(&live, "-wal")).unwrap();
+
+    let err = restore_from(&candidate, &live).unwrap_err().to_string();
+
+    assert!(
+        err.contains("failed to snapshot the live database"),
+        "the error must name the refused snapshot: {err}"
+    );
+    assert_eq!(
+        sha256(&live),
+        before,
+        "an aborted restore leaves the live database byte-identical"
+    );
+    std::fs::remove_dir(sidecar_path(&live, "-wal")).unwrap();
+    assert_eq!(marker(&live), "live");
+}

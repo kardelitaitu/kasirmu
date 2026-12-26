@@ -407,3 +407,35 @@ fn candidate_sha256_pins_content_and_refuses_a_missing_file() {
     );
     assert!(candidate_sha256(&s.join("absent.db")).is_err());
 }
+
+/// The genuine oldest state: core store tables present, but no
+/// `schema_migrations` table at all (a pre-migration snapshot). That is
+/// restorable — the forward runner brings it up to date — and must not
+/// be confused with the no-core-tables refusal above.
+#[test]
+fn validate_candidate_admits_core_tables_without_a_migration_table() {
+    let s = Scratch::new("core_no_migrations");
+    let candidate = s.join("candidate.db");
+    {
+        let conn = Connection::open(&candidate).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL DEFAULT '');
+             CREATE TABLE users (id TEXT PRIMARY KEY, username TEXT NOT NULL, pin_hash TEXT NOT NULL, role_id TEXT NOT NULL);",
+        )
+        .unwrap();
+    }
+
+    let report = validate_candidate(&candidate);
+
+    assert_eq!(
+        report.verdict,
+        CandidateVerdict::OlderButAcceptable,
+        "{}",
+        report.reason
+    );
+    assert!(report.verdict.is_restorable());
+    assert_eq!(
+        report.candidate_schema, None,
+        "no migration table means no candidate schema to report"
+    );
+}

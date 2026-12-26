@@ -1671,3 +1671,405 @@ fn list_users_bounded_skips_and_limits() {
         ["bob", "carol"]
     );
 }
+
+// ── Owner reads, batch display names, staff codes ────────────────────
+
+#[test]
+fn count_active_owners_counts_only_active_owner_rows() {
+    let conn = fresh();
+    seed_users(&conn);
+    // bob is the one active owner; alice (active, role-lite) and carol
+    // (inactive, role-lite) must not count — this is the last-owner
+    // protection census, so an inactive owner keeping the count up
+    // would let the last live owner be removed.
+    assert_eq!(store(&conn).count_active_owners().unwrap(), 1);
+    conn.execute_batch(
+        "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at) VALUES
+            ('user-4', 'dave', 'h', 'Dave', 'role-owner', 0, '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z'),
+            ('user-5', 'erin', 'h', 'Erin', 'role-owner', 1, '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z');",
+    )
+    .unwrap();
+    assert_eq!(
+        store(&conn).count_active_owners().unwrap(),
+        2,
+        "the second ACTIVE owner counts; the inactive one does not"
+    );
+}
+
+#[test]
+fn is_active_owner_unknown_inactive_and_non_owner_are_false_not_errors() {
+    let conn = fresh();
+    seed_users(&conn);
+    conn.execute(
+        "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at)
+         VALUES ('user-4', 'dave', 'h', 'Dave', 'role-owner', 0, '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z')",
+        [],
+    )
+    .unwrap();
+    let s = store(&conn);
+    assert!(
+        s.is_active_owner("user-2").unwrap(),
+        "bob is the active owner"
+    );
+    assert!(
+        !s.is_active_owner("user-1").unwrap(),
+        "alice is not an owner"
+    );
+    assert!(
+        !s.is_active_owner("user-4").unwrap(),
+        "an inactive owner row is not an active owner"
+    );
+    assert!(
+        !s.is_active_owner("nope").unwrap(),
+        "an unknown user is Ok(false), not an error"
+    );
+}
+
+#[test]
+fn is_active_owner_resolves_through_the_assignment_not_the_row() {
+    let conn = fresh();
+    // Row says owner, assignment says staff: demoted, exactly as the
+    // permission gate would resolve it.
+    seed_assigned_user(&conn, "user-demoted", "role-owner");
+    // Row says staff, assignment says owner: promoted by the assignment.
+    conn.execute_batch(
+        "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at)
+            VALUES ('user-promoted', 'promoted', 'h', 'Promoted', 'role-staff', 1, '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z');
+         INSERT INTO assignments (user_id, role_id, scope_mode, branch_scope, workspace_scope)
+            VALUES ('user-promoted', 'role-owner', 'global', 'all', 'all');",
+    )
+    .unwrap();
+    let s = store(&conn);
+    assert!(
+        !s.is_active_owner("user-demoted").unwrap(),
+        "an assignment naming another role demotes an owner row"
+    );
+    assert!(
+        s.is_active_owner("user-promoted").unwrap(),
+        "an assignment naming the owner role is what counts"
+    );
+}
+
+#[test]
+fn is_active_owner_corrupt_assignment_fails_closed() {
+    let conn = fresh();
+    seed_users(&conn);
+    conn.execute(
+        "INSERT INTO assignments (user_id, role_id, scope_mode, branch_scope, workspace_scope)
+         VALUES ('user-2', 'role-owner', 'global', 'all', 'all')",
+        [],
+    )
+    .unwrap();
+    // Positive control: readable assignment, bob is an active owner.
+    assert!(store(&conn).is_active_owner("user-2").unwrap());
+    // Corrupt the scope mode the way a hand edit would (CHECK bypassed
+    // exactly as the assignment gate tests do it).
+    conn.execute_batch("PRAGMA ignore_check_constraints = ON;")
+        .unwrap();
+    conn.execute(
+        "UPDATE assignments SET scope_mode = 'branch' WHERE user_id = 'user-2'",
+        [],
+    )
+    .unwrap();
+    conn.execute_batch("PRAGMA ignore_check_constraints = OFF;")
+        .unwrap();
+    let err = store(&conn).is_active_owner("user-2").unwrap_err();
+    assert!(
+        matches!(err, CoreError::PermissionDenied(_)),
+        "a corrupt assignment must refuse, not fall back to the owner row: {err:?}"
+    );
+}
+
+#[test]
+fn get_user_display_names_batch_empty_unknown_and_duplicate_ids() {
+    let conn = fresh();
+    seed_users(&conn);
+    let s = store(&conn);
+    assert!(
+        s.get_user_display_names_batch(&[]).unwrap().is_empty(),
+        "no ids, no names — and no query to build"
+    );
+    let names = s
+        .get_user_display_names_batch(&["user-1", "user-2", "ghost", "user-1"])
+        .unwrap();
+    assert_eq!(
+        names.len(),
+        2,
+        "unknown ids are absent, duplicates collapse"
+    );
+    assert_eq!(names.get("user-1").map(String::as_str), Some("Alice"));
+    assert_eq!(names.get("user-2").map(String::as_str), Some("Bob"));
+    assert!(!names.contains_key("ghost"));
+}
+
+#[test]
+fn get_user_display_names_batch_crosses_the_chunk_boundary() {
+    let conn = fresh();
+    seed_roles(&conn);
+    // 205 rows: the batch reads in chunks of 200, so the last five ids
+    // only resolve if the second chunk's placeholders are built right.
+    for i in 0..205 {
+        conn.execute(
+            "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at)
+             VALUES (?1, ?2, 'h', ?3, 'role-staff', 1, '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z')",
+            params![
+                format!("bulk-{i:03}"),
+                format!("bulk{i:03}"),
+                format!("Bulk {i}")
+            ],
+        )
+        .unwrap();
+    }
+    let ids: Vec<String> = (0..205).map(|i| format!("bulk-{i:03}")).collect();
+    let refs: Vec<&str> = ids.iter().map(String::as_str).collect();
+    let names = store(&conn).get_user_display_names_batch(&refs).unwrap();
+    assert_eq!(names.len(), 205);
+    assert_eq!(names.get("bulk-000").map(String::as_str), Some("Bulk 0"));
+    assert_eq!(
+        names.get("bulk-204").map(String::as_str),
+        Some("Bulk 204"),
+        "ids past the first 200 must resolve from the second chunk"
+    );
+}
+
+#[test]
+fn staff_codes_map_matches_single_reads_and_excludes_uncoded_and_trashed() {
+    let conn = fresh();
+    seed_users(&conn);
+    let s = store(&conn);
+    let hired = s
+        .create_user("hired", "hash", "Hired", "role-staff")
+        .unwrap();
+    let second = s
+        .create_user("second", "hash", "Second", "role-staff")
+        .unwrap();
+
+    let map = s.list_staff_codes_map().unwrap();
+    assert_eq!(
+        map.get(&hired.id),
+        s.get_staff_code(&hired.id).unwrap().as_ref(),
+        "the map and the single read must agree on the badge code"
+    );
+    assert_eq!(
+        map.get(&second.id),
+        s.get_staff_code(&second.id).unwrap().as_ref()
+    );
+    assert_ne!(
+        map.get(&hired.id),
+        map.get(&second.id),
+        "two live members never share a badge code"
+    );
+    assert!(
+        s.get_user_index_id(&hired.id).unwrap().is_some(),
+        "a created member carries an index id"
+    );
+    // Seeded rows carry no index_id: no code, and absent from the map.
+    assert_eq!(s.get_user_index_id("user-1").unwrap(), None);
+    assert_eq!(s.get_staff_code("user-1").unwrap(), None);
+    assert!(!map.contains_key("user-1"));
+    // Unknown ids read as absent, not as an error.
+    assert_eq!(s.get_user_index_id("ghost").unwrap(), None);
+    assert_eq!(s.get_staff_code("ghost").unwrap(), None);
+
+    // A trashed row that still holds an index_id (the state soft-delete
+    // normally prevents by releasing it) must not render a badge.
+    conn.execute(
+        "UPDATE users SET deleted_at = '2025-01-02T00:00:00.000Z' WHERE id = ?1",
+        params![hired.id],
+    )
+    .unwrap();
+    let map = s.list_staff_codes_map().unwrap();
+    assert!(
+        !map.contains_key(&hired.id),
+        "the trash leaves the roster badge map"
+    );
+    assert!(map.contains_key(&second.id));
+}
+
+#[test]
+fn clear_login_attempts_only_clears_that_username() {
+    let conn = fresh();
+    let s = store(&conn);
+    // LIMITS: 3 per account. Alice fails twice, bob once.
+    assert_eq!(
+        s.record_login_attempt_scoped("alice", None, LIMITS)
+            .unwrap(),
+        Ok(2)
+    );
+    assert_eq!(
+        s.record_login_attempt_scoped("alice", None, LIMITS)
+            .unwrap(),
+        Ok(1)
+    );
+    assert_eq!(
+        s.record_login_attempt_scoped("bob", None, LIMITS).unwrap(),
+        Ok(2)
+    );
+
+    // A successful login clears alice's counter — and only alice's.
+    s.clear_login_attempts("alice").unwrap();
+    assert_eq!(
+        s.record_login_attempt_scoped("alice", None, LIMITS)
+            .unwrap(),
+        Ok(2),
+        "alice starts again from a clean counter"
+    );
+    assert_eq!(
+        s.record_login_attempt_scoped("bob", None, LIMITS).unwrap(),
+        Ok(1),
+        "bob's earlier failure still counts against him"
+    );
+    // Clearing an unknown username is a no-op, not an error.
+    s.clear_login_attempts("ghost").unwrap();
+}
+
+#[test]
+fn create_user_display_name_length_boundary_is_255_characters() {
+    let conn = fresh();
+    seed_roles(&conn);
+    let s = store(&conn);
+    // 256 multi-byte characters: counted as characters, refused typed.
+    let too_long = "é".repeat(256);
+    let err = s
+        .create_user("toolong", "hash", &too_long, "role-staff")
+        .unwrap_err();
+    match err {
+        CoreError::Validation { field, message } => {
+            assert_eq!(field, "display_name");
+            assert!(message.contains("256"), "message: {message}");
+        }
+        other => panic!("expected Validation error, got: {other:?}"),
+    }
+    assert!(
+        s.get_user_by_username("toolong").unwrap().is_none(),
+        "a refused creation writes nothing"
+    );
+    // Exactly 255 characters is accepted.
+    let at_limit = "é".repeat(255);
+    s.create_user("atlimit", "hash", &at_limit, "role-staff")
+        .unwrap();
+}
+
+#[test]
+fn restore_user_accepts_an_open_transaction_without_nesting() {
+    let conn = fresh();
+    seed_users(&conn);
+    deactivate(&conn, "user-3");
+    store(&conn).soft_delete_user("user-3").unwrap();
+
+    let tx = conn.unchecked_transaction().unwrap();
+    Store::new(&tx).restore_user("user-3").unwrap();
+    let inside: Option<String> = tx
+        .query_row(
+            "SELECT deleted_at FROM users WHERE id = 'user-3'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(
+        inside.is_none(),
+        "the restore must be visible inside the caller's transaction"
+    );
+    tx.rollback().unwrap();
+
+    let after: Option<String> = conn
+        .query_row(
+            "SELECT deleted_at FROM users WHERE id = 'user-3'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(
+        after.is_some(),
+        "a rolled-back caller must leave the member in the trash"
+    );
+}
+
+#[test]
+fn purge_expired_trash_attempts_both_halves_when_the_role_half_fails() {
+    let conn = fresh();
+    seed_users(&conn);
+    deactivate(&conn, "user-3");
+    store(&conn).soft_delete_user("user-3").unwrap();
+    conn.execute_batch(
+        "INSERT INTO roles (id, name, description, permissions, created_at, updated_at)
+            VALUES ('role-night', 'Night', '', '[]', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z');",
+    )
+    .unwrap();
+    store(&conn).soft_delete_role("role-night").unwrap();
+    let old = (chrono::Utc::now() - chrono::Duration::days(TRASH_RETENTION_DAYS + 1))
+        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    conn.execute(
+        "UPDATE users SET deleted_at = ?1 WHERE id = 'user-3'",
+        params![old],
+    )
+    .unwrap();
+    conn.execute(
+        "UPDATE roles SET deleted_at = ?1 WHERE id = 'role-night'",
+        params![old],
+    )
+    .unwrap();
+    // Fault injection: the role DELETE fails, the staff anonymise does not.
+    conn.execute_batch(
+        "CREATE TRIGGER purge_roles_blocked BEFORE DELETE ON roles
+         BEGIN SELECT RAISE(ABORT, 'roles unavailable'); END;",
+    )
+    .unwrap();
+
+    let err = store(&conn).purge_expired_trash().unwrap_err();
+    assert!(
+        matches!(err, CoreError::Db(_)),
+        "the failing half's error is returned: {err:?}"
+    );
+    // The staff half still ran: a permanently failing role sweep must
+    // not block staff erasure for ever.
+    let purged: Option<String> = conn
+        .query_row("SELECT purged_at FROM users WHERE id = 'user-3'", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert!(purged.is_some(), "the staff half was still attempted");
+}
+
+#[test]
+fn purge_expired_trash_attempts_both_halves_when_the_staff_half_fails() {
+    let conn = fresh();
+    seed_users(&conn);
+    deactivate(&conn, "user-3");
+    store(&conn).soft_delete_user("user-3").unwrap();
+    conn.execute_batch(
+        "INSERT INTO roles (id, name, description, permissions, created_at, updated_at)
+            VALUES ('role-night', 'Night', '', '[]', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z');",
+    )
+    .unwrap();
+    store(&conn).soft_delete_role("role-night").unwrap();
+    let old = (chrono::Utc::now() - chrono::Duration::days(TRASH_RETENTION_DAYS + 1))
+        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    conn.execute(
+        "UPDATE users SET deleted_at = ?1 WHERE id = 'user-3'",
+        params![old],
+    )
+    .unwrap();
+    conn.execute(
+        "UPDATE roles SET deleted_at = ?1 WHERE id = 'role-night'",
+        params![old],
+    )
+    .unwrap();
+    // Fault injection: the staff anonymise UPDATE fails.
+    conn.execute_batch(
+        "CREATE TRIGGER purge_users_blocked BEFORE UPDATE ON users
+         BEGIN SELECT RAISE(ABORT, 'users unavailable'); END;",
+    )
+    .unwrap();
+
+    let err = store(&conn).purge_expired_trash().unwrap_err();
+    assert!(
+        matches!(err, CoreError::Db(_)),
+        "the failing half's error is returned: {err:?}"
+    );
+    // The role half still ran and erased the expired role.
+    assert!(
+        store(&conn).get_role("role-night").unwrap().is_none(),
+        "the role half was still attempted"
+    );
+}
