@@ -541,7 +541,8 @@ def self_test() -> int:
     def mutate(root: Path, rel: str, old: str, new: str) -> None:
         path = root / rel
         text = path.read_text(encoding="utf-8")
-        assert old in text, f"fixture mutation anchor missing: {old!r} in {rel}"
+        if old not in text:
+            raise AssertionError(f"fixture mutation anchor missing: {old!r} in {rel}")
         path.write_text(text.replace(old, new, 1), encoding="utf-8")
 
     # Corrected fixture passes.

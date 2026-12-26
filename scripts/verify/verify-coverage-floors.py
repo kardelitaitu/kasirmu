@@ -976,7 +976,7 @@ def _ladder_rungs_4_6(ctx) -> bool:
 
 def _ladder_rungs_7_9(ctx) -> bool:
     base, build, run_main = ctx.base, ctx.build, ctx.grade
-    floors_doc, ws_standard = ctx.floors_doc, ctx.ws_standard
+    floors_doc = ctx.floors_doc
     workspace_files = ctx.workspace_files
     default_report = ctx.DEFAULT_REPORT
     # rung 7 -- a floored shell whose shim manifest is missing is a named
@@ -1202,13 +1202,13 @@ def main(argv=None, root=None) -> int:
 
     try:
         floors = load_floors(ns.floors)
-    except (OSError, ValueError, json.JSONDecodeError) as e:
+    except (OSError, ValueError) as e:
         print(f"FAIL  cannot read the floors manifest {ns.floors}: {e}", file=sys.stderr)
         return 1
 
     try:
         exemptions = load_exemptions(ns.floors)
-    except (OSError, ValueError, json.JSONDecodeError) as e:
+    except (OSError, ValueError) as e:
         print(f"FAIL  cannot read _exemptions from the floors manifest {ns.floors}: {e}",
               file=sys.stderr)
         return 1

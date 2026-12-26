@@ -257,13 +257,13 @@ def schema_findings(manifest: dict) -> list[str]:
         for key in sorted(set(gate.get("runners") or {}) - RUNNER_FIELDS):
             out.append("%s: unknown runners.* key %r" % (gid, key))
         for key in sorted(set(gate.get("ci") or {}) - CI_FIELDS):
-            out.append("%s: unknown ci.* key %r" % (gid, key))
+            out.append(f"{gid}: unknown ci.* key {key!r}")
         for hook in gate.get("hooks") or []:
             if not isinstance(hook, dict):
-                out.append("%s: hooks entry is not an object: %r" % (gid, hook))
+                out.append(f"{gid}: hooks entry is not an object: {hook!r}")
                 continue
             for key in sorted(set(hook) - HOOK_FIELDS):
-                out.append("%s: unknown hooks.* key %r" % (gid, key))
+                out.append(f"{gid}: unknown hooks.* key {key!r}")
     return out
 
 
