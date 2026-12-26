@@ -18,6 +18,14 @@ vi.mock('@/utils/logged-invoke', () => ({
   loggedInvoke: (...args: unknown[]) => mockInvoke(...trimTrailingUndefinedOptions(args)),
 }));
 
+// onReceiptPrinted subscribes through @tauri-apps/api/event rather than
+// loggedInvoke. The factory reads listenMock only when listen() is called, so
+// the hoisted vi.mock stays safe with a plain const declaration.
+const listenMock = vi.fn();
+vi.mock('@tauri-apps/api/event', () => ({
+  listen: (...args: unknown[]) => listenMock(...args),
+}));
+
 import {
   startSaleScoped,
   addLineScoped,
@@ -29,6 +37,22 @@ import {
   listSalesScoped,
   getSaleScoped,
   listHeldCartsScoped,
+  getCartDeductionLocationScoped,
+  setLineCourseScoped,
+  overrideCartDeductionLocation,
+  listOpenBillsScoped,
+  getHeldCartScoped,
+  deleteHeldCartScoped,
+  lookupSaleByReceiptBarcodeScoped,
+  listRefundsScoped,
+  exportDailySummaryScoped,
+  exportSalesByHourScoped,
+  exportEodReportScoped,
+  stampFakturPajakScoped,
+  createFakturPenggantiScoped,
+  issueTaxInvoiceScoped,
+  getSaleStatutoryNumberScoped,
+  onReceiptPrinted,
 } from '@/api/sales';
 
 describe('sales.ts API contract', () => {
@@ -177,5 +201,142 @@ describe('sales.ts API contract', () => {
   it('propagates errors', async () => {
     mockInvoke.mockRejectedValue(new Error('cart not found'));
     await expect(startSaleScoped('tok', { currency: 'IDR' })).rejects.toThrow('cart not found');
+  });
+
+  // Sixteen of the sales doors had never been called by any suite. Each is a
+  // one-line pass-through, which is exactly why nothing noticed: the wrapper
+  // name and the command name are the only contract, and a rename on either
+  // side fails silently as "no rows" rather than as an error.
+  it('drives the remaining cart, bill, refund and report doors', async () => {
+    const deduction = { location_id: 'loc-1', locked: true };
+    mockInvoke.mockResolvedValue(deduction);
+    await expect(getCartDeductionLocationScoped('tok', 'cart-1')).resolves.toBe(deduction);
+    expect(mockInvoke).toHaveBeenLastCalledWith('get_cart_deduction_location_scoped', {
+      sessionToken: 'tok',
+      cartId: 'cart-1',
+    });
+
+    const courseArgs = { cartId: 'cart-1', lineId: 'line-1', course: 'main' } as unknown as Parameters<
+      typeof setLineCourseScoped
+    >[1];
+    mockInvoke.mockResolvedValue(null);
+    await expect(setLineCourseScoped('tok', courseArgs)).resolves.toBeUndefined();
+    expect(mockInvoke).toHaveBeenLastCalledWith('set_line_course_scoped', {
+      sessionToken: 'tok',
+      args: courseArgs,
+    });
+
+    await expect(overrideCartDeductionLocation('tok', 'cart-1')).resolves.toBeUndefined();
+    expect(mockInvoke).toHaveBeenLastCalledWith('override_cart_deduction_location_scoped', {
+      sessionToken: 'tok',
+      cartId: 'cart-1',
+    });
+
+    const bills = [{ id: 'bill-1' }];
+    mockInvoke.mockResolvedValue(bills);
+    await expect(listOpenBillsScoped('tok')).resolves.toBe(bills);
+    expect(mockInvoke).toHaveBeenLastCalledWith('list_open_bills_scoped', { sessionToken: 'tok' });
+
+    const held = { id: 'cart-2', lines: [] };
+    mockInvoke.mockResolvedValue(held);
+    await expect(getHeldCartScoped('tok', 'cart-2')).resolves.toBe(held);
+    expect(mockInvoke).toHaveBeenLastCalledWith('get_held_cart_scoped', {
+      sessionToken: 'tok',
+      id: 'cart-2',
+    });
+
+    mockInvoke.mockResolvedValue(null);
+    await expect(deleteHeldCartScoped('tok', 'cart-2')).resolves.toBeUndefined();
+    expect(mockInvoke).toHaveBeenLastCalledWith('delete_held_cart_scoped', {
+      sessionToken: 'tok',
+      id: 'cart-2',
+    });
+
+    const sale = { id: 'sale-1', status: 'completed' };
+    mockInvoke.mockResolvedValue(sale);
+    await expect(lookupSaleByReceiptBarcodeScoped('tok', 'RCPT-1')).resolves.toBe(sale);
+    expect(mockInvoke).toHaveBeenLastCalledWith('lookup_sale_by_receipt_barcode_scoped', {
+      sessionToken: 'tok',
+      barcode: 'RCPT-1',
+    });
+
+    const refunds = [{ refund_id: 'ref-1' }];
+    mockInvoke.mockResolvedValue(refunds);
+    await expect(listRefundsScoped('tok', 'sale-1')).resolves.toBe(refunds);
+    expect(mockInvoke).toHaveBeenLastCalledWith('list_refunds_scoped', {
+      sessionToken: 'tok',
+      saleId: 'sale-1',
+    });
+
+    const rows = [{ date: '2026-12-27' }];
+    mockInvoke.mockResolvedValue(rows);
+    await expect(exportDailySummaryScoped('tok')).resolves.toBe(rows);
+    expect(mockInvoke).toHaveBeenLastCalledWith('export_daily_summary_scoped', {
+      sessionToken: 'tok',
+    });
+
+    mockInvoke.mockResolvedValue(rows);
+    await expect(exportSalesByHourScoped('tok')).resolves.toBe(rows);
+    expect(mockInvoke).toHaveBeenLastCalledWith('export_sales_by_hour_scoped', {
+      sessionToken: 'tok',
+    });
+
+    const eod = { total_minor: 100, currencies: [] };
+    mockInvoke.mockResolvedValue(eod);
+    await expect(exportEodReportScoped('tok')).resolves.toBe(eod);
+    expect(mockInvoke).toHaveBeenLastCalledWith('export_eod_report_scoped', {
+      sessionToken: 'tok',
+    });
+  });
+
+  it('drives the statutory and e-Faktur doors', async () => {
+    const faktur = { nsfp: '0123456789012', kode_transaksi: '01' };
+    mockInvoke.mockResolvedValue(faktur);
+    await expect(issueTaxInvoiceScoped('tok', 'sale-1')).resolves.toBe(faktur);
+    expect(mockInvoke).toHaveBeenLastCalledWith('issue_tax_invoice_scoped', {
+      sessionToken: 'tok',
+      saleId: 'sale-1',
+    });
+
+    mockInvoke.mockResolvedValue('0123456789012');
+    await expect(getSaleStatutoryNumberScoped('tok', 'sale-1')).resolves.toBe('0123456789012');
+    expect(mockInvoke).toHaveBeenLastCalledWith('get_sale_statutory_number_scoped', {
+      sessionToken: 'tok',
+      saleId: 'sale-1',
+    });
+
+    const stampArgs = { sale_id: 'sale-1', nsfp: '0123456789012', kode_transaksi: '01' } as unknown as Parameters<
+      typeof stampFakturPajakScoped
+    >[1];
+    mockInvoke.mockResolvedValue(faktur);
+    await expect(stampFakturPajakScoped('tok', stampArgs)).resolves.toBe(faktur);
+    expect(mockInvoke).toHaveBeenLastCalledWith('stamp_faktur_pajak_scoped', {
+      sessionToken: 'tok',
+      args: stampArgs,
+    });
+
+    const pengganti = { nsfp: '0123456789013', kode_transaksi: '03' };
+    mockInvoke.mockResolvedValue(pengganti);
+    await expect(createFakturPenggantiScoped('tok', 'sale-1')).resolves.toBe(pengganti);
+    expect(mockInvoke).toHaveBeenLastCalledWith('create_faktur_pengganti_scoped', {
+      sessionToken: 'tok',
+      saleId: 'sale-1',
+    });
+  });
+
+  it('subscribes to receipt-printed events and forwards the line count', async () => {
+    const unlisten = vi.fn();
+    let deliver: ((e: { payload: { lines: number } }) => void) | null = null;
+    listenMock.mockImplementation(async (event: string, cb: (e: { payload: { lines: number } }) => void) => {
+      expect(event).toBe('receipt:printed');
+      deliver = cb;
+      return unlisten;
+    });
+    const handler = vi.fn();
+    const stop = await onReceiptPrinted(handler);
+    expect(stop).toBe(unlisten);
+    const fire = deliver as ((e: { payload: { lines: number } }) => void) | null;
+    fire?.({ payload: { lines: 24 } });
+    expect(handler).toHaveBeenCalledWith(24);
   });
 });

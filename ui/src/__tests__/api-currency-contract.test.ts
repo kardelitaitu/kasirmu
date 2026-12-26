@@ -20,6 +20,9 @@ import {
   getCurrencyInfo,
   listCurrenciesScoped,
   getDefaultCurrency,
+  getDefaultCurrencyScoped,
+  setDefaultCurrencyScoped,
+  getLatestExchangeRateScoped,
   listExchangeRatesScoped,
   listLatestExchangeRatesScoped,
   createExchangeRateScoped,
@@ -103,5 +106,58 @@ describe('currency.ts API contract', () => {
       sessionToken: TOKEN,
       id: 'er1',
     }, undefined]);
+  });
+
+  // The scoped default-currency pair and the date-effective lookup (CUR-04)
+  // were the last dark wrappers here. The lookup is the one that matters at
+  // checkout: it selects a rate by effective date instead of by list order, so
+  // a dropped effectiveDate would silently apply a future rate.
+  it('reads and writes the scoped default currency', async () => {
+    mockInvoke.mockResolvedValue('IDR');
+    await expect(getDefaultCurrencyScoped(TOKEN)).resolves.toBe('IDR');
+    expectSingleInvoke(['get_default_currency_scoped', { sessionToken: TOKEN }, undefined]);
+
+    mockInvoke.mockReset();
+    mockInvoke.mockResolvedValue(null);
+    const args = { currency: 'USD' } as unknown as Parameters<typeof setDefaultCurrencyScoped>[1];
+    await expect(setDefaultCurrencyScoped(TOKEN, args)).resolves.toBeUndefined();
+    expectSingleInvoke([
+      'set_default_currency_scoped',
+      { sessionToken: TOKEN, args },
+      undefined,
+    ]);
+  });
+
+  it('passes the effective date through, and null when none is given', async () => {
+    const rate = { from_currency: 'USD', to_currency: 'IDR', rate_millionths: 16_000_000 };
+    mockInvoke.mockResolvedValue(rate);
+    await expect(
+      getLatestExchangeRateScoped(TOKEN, {
+        fromCurrency: 'USD',
+        toCurrency: 'IDR',
+        effectiveDate: '2026-12-27',
+      }),
+    ).resolves.toBe(rate);
+    expectSingleInvoke([
+      'get_latest_exchange_rate_scoped',
+      {
+        sessionToken: TOKEN,
+        fromCurrency: 'USD',
+        toCurrency: 'IDR',
+        effectiveDate: '2026-12-27',
+      },
+      undefined,
+    ]);
+
+    mockInvoke.mockReset();
+    mockInvoke.mockResolvedValue(null);
+    await expect(
+      getLatestExchangeRateScoped(TOKEN, { fromCurrency: 'USD', toCurrency: 'IDR' }),
+    ).resolves.toBeNull();
+    expectSingleInvoke([
+      'get_latest_exchange_rate_scoped',
+      { sessionToken: TOKEN, fromCurrency: 'USD', toCurrency: 'IDR', effectiveDate: null },
+      undefined,
+    ]);
   });
 });

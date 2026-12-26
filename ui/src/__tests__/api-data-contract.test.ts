@@ -12,8 +12,12 @@ import {
   getBackupStatus,
   getBackupStatusScoped,
   exportData,
+  exportDataWithoutSession,
   importPreview,
   importData,
+  listRestoreCandidates,
+  getRestoreStatus,
+  prepareRestore,
 } from '@/api/data';
 
 describe('data.ts API contract', () => {
@@ -155,5 +159,49 @@ describe('data.ts API contract', () => {
   it('propagates errors', async () => {
     mockInvoke.mockRejectedValue(new Error('backup failed'));
     await expect(createBackup('tok')).rejects.toThrow('backup failed');
+  });
+
+  // The restore doors and the no-session export twin (ADR #58 §4a Q-A option
+  // 3) were the last dark statements in this module. The restore trio routes
+  // to the DESKTOP bindings — the tablet shell does not register them — and the
+  // no-session twin is what the revoked-tenant screen calls when sessions are
+  // refused, so a wrong command name here fails on the one screen a merchant
+  // needs to get their data back.
+  it('reads and prepares restores through the desktop doors', async () => {
+    const candidates = { candidates: [{ path: '/b1.db', verdict: 'ok' }] };
+    mockInvoke.mockResolvedValue(candidates);
+    await expect(listRestoreCandidates('tok')).resolves.toEqual(candidates);
+    expect(mockInvoke).toHaveBeenLastCalledWith('list_restore_candidates', {
+      sessionToken: 'tok',
+    });
+
+    const status = { pending: false };
+    mockInvoke.mockResolvedValue(status);
+    await expect(getRestoreStatus('tok')).resolves.toEqual(status);
+    expect(mockInvoke).toHaveBeenLastCalledWith('restore_status', { sessionToken: 'tok' });
+
+    const args = { candidate_path: '/b1.db', store_name: 'Toko' } as unknown as Parameters<
+      typeof prepareRestore
+    >[1];
+    const prepared = { request_path: '/restore.json' };
+    mockInvoke.mockResolvedValue(prepared);
+    await expect(prepareRestore('tok', args)).resolves.toEqual(prepared);
+    expect(mockInvoke).toHaveBeenLastCalledWith('restore_prepare', {
+      sessionToken: 'tok',
+      args,
+    });
+  });
+
+  it('exports without a session and reports the path the backend wrote', async () => {
+    // No pending export was ever picked in this test file, so the wrapper must
+    // hand the backend result straight back — the cache-to-URI rewrite is the
+    // picker's business (covered in dataFileBridge.test.ts for the twin).
+    const args = { output_path: '/cache/kasir.kasirpkg' } as unknown as Parameters<
+      typeof exportDataWithoutSession
+    >[0];
+    const result = { path: '/cache/kasir.kasirpkg', bytes: 2048 };
+    mockInvoke.mockResolvedValue(result);
+    await expect(exportDataWithoutSession(args)).resolves.toEqual(result);
+    expect(mockInvoke).toHaveBeenLastCalledWith('export_data_without_session', { args });
   });
 });
