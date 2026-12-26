@@ -5108,3 +5108,76 @@ sits inside that banner's block.
 (screenExtraction, featureCommentPaths, mockFactorySurface) green; UI typecheck at exactly
 the standing 26 production errors; ESLint exit 0. Nothing pushed.
 
+
+## Round 84 — the heatmap value labels and the colour ladder
+
+Target: `ui/src/components/charts/CanvasHeatmap.tsx` (211 lines, 99 statements).
+Own-suite basis: the two suites that mount it, `ui/src/__tests__/canvasChartsDraw.test.tsx`
++ `ui/src/__tests__/chartsA11y.test.tsx`.
+
+| Metric | Before | After |
+| --- | --- | --- |
+| Statements | 81/99 = 81.82% | 99/99 = 100.00% |
+| Functions | 11/11 = 100% | 11/11 = 100% |
+| Branches | 43/65 = 66.15% | 64/65 = 98.46% |
+| Cases | 20 | 30 |
+
+Reports: `/tmp/hm1` (before), `/tmp/hm5` (after).
+
+### Why it was dark
+
+The suite installs ONE container rect for every case, `beforeAll` sets
+`HTMLElement.prototype.getBoundingClientRect` to 300x200. For the 7x24 heatmap that
+leaves `cellW = (300 - 40) / 24 = 10.83`, so `cw = cellW - 2 = 8.83`. The value-text
+block is gated `intensity > 0.5 && cw > 20 && ch > 14`: the branch counters read
+`[1512, 6, 0]`, i.e. the width test passed on 6 cells and the height test on NONE of
+those six. The whole `ctx.fillText` label path — the lines that turn a coloured square
+into a number a merchant can read — had never executed in any suite.
+
+The colour helpers were dark for a different reason: `interpolateColor` / `parseHex`
+are only reachable through the `colorLow` / `colorHigh` PROPS, and no case ever passed
+them, so the 3-digit hex expansion, the `rgb(r, g, b)` form and both NaN rejection arms
+had zero coverage.
+
+### What changed in the suite
+
+The recording proxy in `canvasChartsDraw.test.tsx` watched METHOD calls only
+(`fillText`, `roundRect`, ...) and its `set` trap swallowed property writes. A canvas
+chart asks for colour through `ctx.fillStyle = ...`, so the interpolated cell colour was
+invisible to every assertion. The trap now records `set:<prop>` with the value; the
+method-name assertions the other charts make are unaffected (they filter by method
+name), and `cellsPainted` still counts `fill` / `roundRect` only.
+
+Ten cases were appended in a new describe, `CanvasHeatmap — value labels and the colour
+ladder`, each setting its own container rect (800x200, so `cw = 29.67` and
+`ch = 24.28`) and restoring it in `finally`:
+
+1. a 0x0 container returns before a single cell is painted, and the accessible shell
+   still renders `role="img"` with its label (`CanvasHeatmap.tsx:86`);
+2. label compaction with three values against a max of 1500: `1.5k`, `1.0k` and the
+   raw `800`, plus the two label colours — `#fff` above seven tenths of the max and the
+   secondary `#6b7280` between a half and seven tenths;
+3. a caller `formatValue` wins over the built-in abbreviation (`1500 sales`, never
+   `1.5k`);
+4. `Math.round` on a fractional value with no formatter (12.6 paints `13`);
+5. interpolation between two 3-digit stops — `#abc` expands to (170,187,204) and `#def`
+   to (221,238,255), so a full-intensity cell paints exactly `rgb(221,238,255))`;
+6. an unparsable short stop (`#zz`) returns the HIGH stop untouched (`#abc`);
+7. an unparsable six-digit stop (`#gggggg`) does the same (`#def`): `parseInt` yields NaN
+   and the stop is rejected rather than painted as `rgb(NaN,...)`;
+8. a 3-digit stop with non-hex digits (`#ggg`) takes the same rejection arm;
+9. an `rgb(10, 20, 30)` stop is accepted (the length-15 fallthrough into the regex arm);
+10. the theme fallbacks: with no stops given, jsdom answers no custom properties, so
+    `#f3f4f6` / `#4f46e5` apply and a full-intensity cell paints exactly `rgb(79,70,229)`
+    with the midway 0.5 cell at `rgb(161,157,238)`.
+
+Case 10 exists because the v8 branch map still reports the `??` right operand at line 169
+as never taken (`[15, 0]`) while a default-colour draw demonstrably runs — the same
+attribution caveat recorded under round 51. The assertion is behavioural, so the arm is
+pinned even though the counter disagrees.
+
+### Verification
+
+30/30 tests green across the two suites; UI typecheck at the standing 26 production
+errors with none from the file; ESLint exit 0. Commit `168828ad9`
+`test(charts): drive the heatmap value labels and the colour ladder`.
