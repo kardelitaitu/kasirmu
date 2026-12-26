@@ -104,7 +104,7 @@
     "kasirmu-payment": 92.6,
     "qris-core": 91.0,
     "kasirmu-crypto": 92.8,
-    "modules-sales": 89.7,
+    "modules-sales": 92.9,
     "modules-tax": 91.5,
     "modules-currency": 94.3,
     "kasirmu-notification": 94.6,
@@ -340,6 +340,15 @@
     "why_functions_fell": "The 2026-12-24 reading recorded elsewhere as 83.41 functions predates the Specta migration: ui/src/api/generated/desktop.ts and tablet.ts landed 2026-12-25 (8adefc812) and are inside coverage include, adding 532 counted functions of which 350 are never called by any suite (desktop.ts 260/271 uncovered, tablet.ts 90/261). Excluding those two files from the arithmetic would put functions back at 83.47 -- the old number almost exactly. They are deliberately NOT excluded: they are the production IPC path, so leaving them counted keeps 350 unexercised wrappers visible instead of renaming them away.",
     "follow_up": "The 350 uncovered generated wrappers are the single largest recoverable block in the suite (17% of the 2022 uncovered functions). One contract test that invokes every generated command once through a mocked loggedInvoke would recover ~3.4 points of function coverage; until then the generated surface is graded but untested, which is exactly what this floor now says out loud.",
     "caveat": "The functions/branches counters are v8-remapped and jitter by a handful of units between otherwise identical runs. A floor red inside that band means re-measure, not repair."
+  },
+  "_ratchet_modules_sales_2026_12_26": {
+    "date": "2026-12-26",
+    "decision": "Recorded act per _moving_a_floor: ratchet modules-sales floor 89.7 -> 92.9 at measured 94.98 minus 2, rounded down. Critical target 90 unchanged; measurement above target, so the floor freezes that level.",
+    "method": "Canonical protocol per _measurement_protocol: phantom-clean denominator, per-crate --all-features dev profile, sequential, twice identical (284/299 both runs); figure supplied by the measuring lane (commit 2f92a4747 verified clean).",
+    "measured": {
+      "modules-sales": { "covered_total": "284/299", "line_pct": 94.98, "floor": "89.7 -> 92.9 (Critical target 90)" }
+    },
+    "caveat": "Per-crate method vs CI workspace grader; 2-point margin is method-delta buffer. Small denominator: a handful of lines moves the percentage materially, so a floor red on a small denominator change is re-measured canonically before any re-baseline, which stays a recorded act."
   },
   "_measured_ui": {
     "date": "2026-10-28",
