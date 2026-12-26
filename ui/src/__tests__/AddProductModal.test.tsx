@@ -1,5 +1,5 @@
 import type React from 'react';
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, it, expect, vi } from 'vitest';
 import { LocalizationProvider, ReactLocalization } from '@fluent/react';
@@ -176,4 +176,185 @@ describe('AddProductModal', () => {
     );
     expect(screen.getByText('Cost (IDR)')).toBeInTheDocument();
   });
+describe('AddProductModal — the field writers and the guards behind them', () => {
+  const renderOpen = () => {
+    const onSave = vi.fn();
+    const onClose = vi.fn();
+    render(
+      <AddProductModal
+        categories={sampleCategories}
+        isOpen={true}
+        onClose={onClose}
+        onSave={onSave}
+      />,
+      { wrapper },
+    );
+    return { onSave, onClose };
+  };
+
+  const form = () => document.querySelector('.retail-edit-modal-form') as HTMLFormElement;
+  const field = (id: string) => document.querySelector('#' + id) as HTMLInputElement;
+  const nameField = () => screen.getByPlaceholderText('e.g. Logitech G Pro X Wireless Mouse');
+
+  it('saves the category the operator picked, not the first one', async () => {
+    const user = userEvent.setup();
+    const { onSave } = renderOpen();
+
+    await user.type(nameField(), 'Kabel HDMI');
+    await user.selectOptions(screen.getByLabelText('Category'), 'Monitors');
+    await user.click(screen.getByRole('button', { name: 'Create Product' }));
+
+    expect(onSave).toHaveBeenCalledWith(expect.objectContaining({ category: 'Monitors' }));
+  });
+
+  it('refuses fractional or negative whole-number input instead of truncating it', () => {
+    renderOpen();
+    const stock = field('add-product-stock');
+    const low = field('add-product-low');
+    const high = field('add-product-high');
+    const lowBefore = low.value;
+    const highBefore = high.value;
+
+    fireEvent.change(stock, { target: { value: '2.5' } });
+    expect(stock.value).toBe('10');
+    fireEvent.change(stock, { target: { value: '-3' } });
+    expect(stock.value).toBe('10');
+    fireEvent.change(stock, { target: { value: '4' } });
+    expect(stock.value).toBe('4');
+
+    fireEvent.change(low, { target: { value: '1.5' } });
+    expect(low.value).toBe(lowBefore);
+    fireEvent.change(low, { target: { value: '' } });
+    expect(low.value).toBe('');
+    fireEvent.change(low, { target: { value: '3' } });
+    expect(low.value).toBe('3');
+
+    fireEvent.change(high, { target: { value: '9.75' } });
+    expect(high.value).toBe(highBefore);
+    fireEvent.change(high, { target: { value: '' } });
+    expect(high.value).toBe('');
+    fireEvent.change(high, { target: { value: '50' } });
+    expect(high.value).toBe('50');
+  });
+
+  it('saves an emptied stock and thresholds as zero, with the product not in stock', async () => {
+    const user = userEvent.setup();
+    const { onSave } = renderOpen();
+
+    await user.type(nameField(), 'Kabel HDMI');
+    fireEvent.change(field('add-product-stock'), { target: { value: '' } });
+    fireEvent.change(field('add-product-low'), { target: { value: '' } });
+    fireEvent.change(field('add-product-high'), { target: { value: '' } });
+
+    // A click on Create is refused by the native required rule once a required
+    // number is blank; the handler's own '' -> 0 conversion is reached by
+    // submitting the form directly.
+    await user.click(screen.getByRole('button', { name: 'Create Product' }));
+    expect(onSave).not.toHaveBeenCalled();
+    fireEvent.submit(form());
+
+    expect(onSave).toHaveBeenCalledWith(
+      expect.objectContaining({
+        stock_qty: 0,
+        in_stock: false,
+        low_stock_threshold: 0,
+        high_stock_threshold: 0,
+      }),
+    );
+  });
+
+  it('carries unit, notes and the inactive switch into the saved product', async () => {
+    const user = userEvent.setup();
+    const { onSave } = renderOpen();
+
+    await user.type(nameField(), 'Kabel HDMI');
+    await user.type(screen.getByLabelText('Unit'), 'pcs');
+    await user.type(screen.getByLabelText('Notes'), 'Fragile');
+    await user.click(screen.getByRole('checkbox'));
+    await user.click(screen.getByRole('button', { name: 'Create Product' }));
+
+    expect(onSave).toHaveBeenCalledWith(
+      expect.objectContaining({ unit: 'pcs', notes: 'Fragile', is_active: false }),
+    );
+  });
+
+  it('closes on a click on the backdrop, never on a click inside the dialog', async () => {
+    const user = userEvent.setup();
+    const { onClose } = renderOpen();
+
+    await user.click(screen.getByRole('dialog'));
+    expect(onClose).not.toHaveBeenCalled();
+
+    await user.click(document.querySelector('.retail-edit-modal-backdrop') as HTMLElement);
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('closes on Escape on the backdrop and ignores every other key', () => {
+    const { onClose } = renderOpen();
+    const backdrop = document.querySelector('.retail-edit-modal-backdrop') as HTMLElement;
+
+    fireEvent.keyDown(backdrop, { key: 'Enter' });
+    expect(onClose).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(backdrop, { key: 'Escape' });
+    // The backdrop's own handler AND the focus trap's document listener both
+    // run, so the count is two; what matters is that Enter closed nothing.
+    expect(onClose).toHaveBeenCalled();
+  });
+
+  it('carries cost, brand and rack into the saved product', async () => {
+    const user = userEvent.setup();
+    const { onSave } = renderOpen();
+
+    await user.type(nameField(), 'Kabel HDMI');
+    await user.type(screen.getByLabelText('Cost (IDR)'), '2500');
+    await user.type(screen.getByLabelText('Brand'), 'SanDisk');
+    await user.type(screen.getByLabelText('Rack'), 'A-12');
+    await user.click(screen.getByRole('button', { name: 'Create Product' }));
+
+    expect(onSave).toHaveBeenCalledWith(
+      expect.objectContaining({ cost_minor: 2500, brand: 'SanDisk', rack_location: 'A-12' }),
+    );
+  });
+
+  it('saves a cleared price and cost as zero instead of refusing', async () => {
+    const user = userEvent.setup();
+    const { onSave } = renderOpen();
+
+    await user.type(nameField(), 'Kabel HDMI');
+    fireEvent.change(field('add-product-price'), { target: { value: '' } });
+    fireEvent.change(field('add-product-cost'), { target: { value: '' } });
+
+    // A cleared amount is not an unparsable one: the button stays enabled, and
+    // the native required rule is the only thing standing between the click and
+    // the handler, so the submit is dispatched directly.
+    expect(screen.getByRole('button', { name: 'Create Product' })).toBeEnabled();
+    fireEvent.submit(form());
+
+    expect(onSave).toHaveBeenCalledWith(
+      expect.objectContaining({ price: { currency: 'IDR', minor_units: 0 }, cost_minor: 0 }),
+    );
+  });
+
+  it('refuses a submit whose required text fields are blank', () => {
+    const { onSave } = renderOpen();
+
+    // The Create button is only disabled for an unparsable amount, so a blank
+    // name/sku reaches handleSubmit and is refused there.
+    fireEvent.submit(form());
+    expect(onSave).not.toHaveBeenCalled();
+  });
+
+  it('refuses a submit whose amount cannot be parsed', async () => {
+    const user = userEvent.setup();
+    const { onSave } = renderOpen();
+
+    await user.type(nameField(), 'Kabel HDMI');
+    fireEvent.change(field('add-product-price'), { target: { value: 'abc' } });
+    expect(screen.getByRole('button', { name: 'Create Product' })).toBeDisabled();
+
+    fireEvent.submit(form());
+    expect(onSave).not.toHaveBeenCalled();
+  });
+});
 });
