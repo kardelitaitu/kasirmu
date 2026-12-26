@@ -12,7 +12,7 @@
 // of these cases is that those two agree with the screen.
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { FluentBundle, FluentResource } from '@fluent/bundle';
 import { LocalizationProvider, ReactLocalization } from '@fluent/react';
@@ -49,9 +49,17 @@ vi.mock('@/components/Toast', () => ({
   useToast: () => ({ addToast: api.addToast }),
   ToastProvider: ({ children }: { children: React.ReactNode }) => children,
 }));
-vi.mock('@/contexts/WorkspaceContext', () => ({
-  useWorkspace: () => ({ sessionToken: 'tok', activeInstance: { instance_id: 'inst-1' } }),
+// Mutable so a case can mount with no token (the guarded reads) or observe the
+// tablet shell's split.
+const { wsState, shellState, scannerState } = vi.hoisted(() => ({
+  wsState: { token: 'tok', instanceId: 'inst-1' },
+  shellState: { tablet: false },
+  scannerState: { cb: null as null | { onProductFound: (p: { code: string }) => void; onProductNotFound: () => void } },
 }));
+vi.mock('@/contexts/WorkspaceContext', () => ({
+  useWorkspace: () => ({ sessionToken: wsState.token, activeInstance: { instance_id: wsState.instanceId } }),
+}));
+vi.mock('@/utils/shellKind', () => ({ isTabletShell: () => shellState.tablet }));
 // ShiftBar (mounted in round 164) reads the auth session; the shared render
 // helpers do not provide AuthProvider, and mocking useAuth is the established
 // workaround in this suite.
@@ -65,10 +73,20 @@ vi.mock('@/features/inventory/LocationPicker', () => ({
   ),
 }));
 vi.mock('@/features/warehouse/useWarehouseScanner', () => ({
-  useWarehouseScanner: () => ({ status: 'idle' }),
+  // Keeps the callbacks so a case can drive a hardware scan the way the real
+  // hook does when a barcode reader fires.
+  useWarehouseScanner: (cb: typeof scannerState.cb) => {
+    scannerState.cb = cb;
+    return { status: 'idle' };
+  },
 }));
 vi.mock('@/features/warehouse/WarehouseCountFlow', () => ({
-  default: ({ locationId }: { locationId: string }) => <div>count-flow:{locationId}</div>,
+  default: ({ locationId, onCompleted }: { locationId: string; onCompleted?: () => void }) => (
+    <div>
+      count-flow:{locationId}
+      {onCompleted && <button type="button" onClick={onCompleted}>count-complete</button>}
+    </div>
+  ),
 }));
 
 const PRODUCTS = [
@@ -103,6 +121,10 @@ async function bindLocation() {
 }
 
 beforeEach(() => {
+  wsState.token = 'tok';
+  wsState.instanceId = 'inst-1';
+  shellState.tablet = false;
+  scannerState.cb = null;
   Object.values(api).forEach((fnMock) => (fnMock as ReturnType<typeof vi.fn>).mockReset());
   api.products.mockResolvedValue(PRODUCTS);
   api.inTransit.mockResolvedValue([]);
@@ -291,5 +313,302 @@ describe('WarehouseConsole F-keys and modes', () => {
     scanInput().focus();
     await userEvent.keyboard('{F1}');
     expect(screen.queryByText('Receive from transfer')).toBeNull();
+  });
+});
+
+
+// ── Coverage ceiling, measured (2026-12-26) ──────────────────────────
+// WarehouseConsole.tsx is at 235/250 statements, 74/76 functions and 136/153
+// branches over this file plus the three sibling warehouse suites. What is
+// left cannot be reached from the UI:
+//   :239-271  the whole completeSend body — the SEND destination dialog is
+//             still a Phase 1 shell with no picker, so
+//             session.destinationLocationId can never be set (product gap).
+//   :277      completeReceive's early return — the Complete button that calls
+//   :430      it only renders with a transfer / purchase order attached, and
+//             completeReceivePo's twin is gated the same way.
+//   :368      the keydown switch's default arm — every action the manifest
+//             declares has its own case (the shortcut parity suites assert
+//             the two sets are equal).
+// ─────────────────────────────────────────────────────────────────────
+// ── The console's chrome: grid, popups, picker dialogs, shell split ──────
+// The flows above drive the happy paths; these cover the controls that sit
+// between them (product cards, the send popup's destination, both picker
+// dialogs' own buttons) and the two shell-level states: the tablet has no
+// per-location stock read and no COUNT mode.
+describe('WarehouseConsole chrome: grid, popups, dialogs, shell split', () => {
+  const TRANSFER = {
+    transfer: { id: 'tr-1', transfer_number: 'TR-001', source_location: 'Main' },
+    lines: [{ id: 'tl-1', sku: 'SKU-1', product_name: 'Kopi Arabika', qty: 2 }],
+  };
+  const PO = {
+    id: 'po-1',
+    po_number: 'PO-100',
+    supplier_name: 'Pemasok',
+    status: 'approved',
+    lines: [{ id: 'pol-1', sku: 'SKU-2', product_name: 'Teh Melati', qty: 5 }],
+  };
+
+  const sessionPanel = () => document.querySelector('.warehouse-session-panel') as HTMLElement;
+
+  it('adds a product by clicking its card in the grid', async () => {
+    renderConsole();
+    await bindLocation();
+    const grid = await waitFor(() => {
+      const el = document.querySelector('.warehouse-grid');
+      expect(el).toBeTruthy();
+      return el as HTMLElement;
+    });
+    await userEvent.click(within(grid).getByRole('button', { name: /Kopi Arabika/ }));
+    expect(sessionText()).toContain('SKU-1');
+    // The card's bin label travels into the session line. Fluent wraps the
+    // interpolated bin in bidi isolation marks, so the name is not contiguous.
+    const bin = within(sessionPanel()).getByText(/Bin:/);
+    expect(bin.textContent).toMatch(/A1/);
+  });
+
+  it('counts a pick from the SEND session row', async () => {
+    renderConsole();
+    await bindLocation();
+    await userEvent.click(fn(/Send/));
+    const grid = await waitFor(() => document.querySelector('.warehouse-grid') as HTMLElement);
+    // A grid click adds WITHOUT picking: only a scan auto-picks in SEND.
+    await userEvent.click(within(grid).getByRole('button', { name: /Kopi Arabika/ }));
+    expect(sessionText()).toMatch(/0\/1/);
+
+    await userEvent.click(within(sessionPanel()).getByRole('button', { name: /Picked: 0\/1/ }));
+    expect(sessionText()).toMatch(/1\/1/);
+    // Picking past the required quantity clamps instead of over-counting.
+    await userEvent.click(within(sessionPanel()).getByRole('button', { name: /Picked: 1\/1/ }));
+    expect(sessionText()).toMatch(/1\/1/);
+  });
+
+  it('switches to SEND with F2 and toggles its popup', async () => {
+    renderConsole();
+    await bindLocation();
+    await userEvent.click(screen.getByRole('heading', { name: /Warehouse Inventory/i }));
+    await userEvent.keyboard('{F2}');
+    expect(await screen.findByText('Outgoing session')).toBeInTheDocument();
+    await userEvent.keyboard('{F2}');
+    await waitFor(() => expect(screen.queryByText('Outgoing session')).toBeNull());
+
+    // The popup's own Close button is the third way out (the key and the
+    // destination dialog's confirm being the others).
+    await userEvent.click(fn(/Send/));
+    const popup = await waitFor(() => document.querySelector('.warehouse-popup') as HTMLElement);
+    await userEvent.click(within(popup).getByRole('button', { name: 'Close' }));
+    await waitFor(() => expect(document.querySelector('.warehouse-popup')).toBeNull());
+  });
+
+  it('answers the print and shortcut-list keys with their own actions', async () => {
+    renderConsole();
+    await bindLocation();
+    await userEvent.click(screen.getByRole('heading', { name: /Warehouse Inventory/i }));
+
+    await userEvent.keyboard('{F5}');
+    expect(api.addToast).toHaveBeenCalledWith(expect.objectContaining({ type: 'info', message: 'Print' }));
+
+    await userEvent.keyboard('?');
+    expect(api.addToast).toHaveBeenCalledWith(expect.objectContaining({ type: 'info', message: '?' }));
+  });
+
+  it('reports a failed in-transit read without claiming there is nothing', async () => {
+    api.inTransit.mockRejectedValue(new Error('boom'));
+    renderConsole();
+    await bindLocation();
+    await userEvent.click(fn(/Receive/));
+    await userEvent.click(await screen.findByText('Receive from transfer'));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('Could not load the list — close and try again');
+    expect(screen.queryByText('No in-transit transfers')).toBeNull();
+  });
+
+  it('moves between COUNT and STOCK from the function bar', async () => {
+    renderConsole();
+    await bindLocation();
+    await userEvent.click(fn(/Count/));
+    expect(screen.getByText('count-flow:loc-1')).toBeInTheDocument();
+    await userEvent.click(fn(/Stock/));
+    expect(screen.getByText(/Phase 1 shell/)).toBeInTheDocument();
+  });
+
+  it('re-reads the inventory when a count completes', async () => {
+    renderConsole();
+    await bindLocation();
+    await waitFor(() => expect(api.products).toHaveBeenCalledTimes(1));
+    await userEvent.click(fn(/Count/));
+    await userEvent.click(screen.getByRole('button', { name: 'count-complete' }));
+    await waitFor(() => expect(api.products).toHaveBeenCalledTimes(2));
+  });
+
+  it('closes the receive popup from its own Close button', async () => {
+    renderConsole();
+    await bindLocation();
+    await userEvent.click(fn(/Receive/));
+    const popup = await waitFor(() => document.querySelector('.warehouse-popup') as HTMLElement);
+    await userEvent.click(within(popup).getByRole('button', { name: 'Close' }));
+    await waitFor(() => expect(document.querySelector('.warehouse-popup')).toBeNull());
+  });
+
+  it('opens the destination dialog from the send popup and closes it both ways', async () => {
+    renderConsole();
+    await bindLocation();
+    await userEvent.click(fn(/Send/));
+    await userEvent.click(await screen.findByText('Send to…'));
+
+    // The dialog is still the Phase 1 shell: it says so and closes.
+    expect(await screen.findByText(/Phase 1 shell/)).toBeInTheDocument();
+    await userEvent.click(screen.getByTestId('confirm-dialog-confirm'));
+    await waitFor(() => expect(screen.queryByText(/Phase 1 shell/)).toBeNull());
+
+    await userEvent.click(screen.getByText('Send to…'));
+    await userEvent.click(await screen.findByTestId('confirm-dialog-cancel'));
+    await waitFor(() => expect(screen.queryByText(/Phase 1 shell/)).toBeNull());
+  });
+
+  it('closes the transfer picker from both of its buttons', async () => {
+    api.inTransit.mockResolvedValue([TRANSFER]);
+    renderConsole();
+    await bindLocation();
+    await userEvent.click(fn(/Receive/));
+
+    await userEvent.click(await screen.findByText('Receive from transfer'));
+    expect(await screen.findByText(/TR-001/)).toBeInTheDocument();
+    await userEvent.click(screen.getByTestId('confirm-dialog-confirm'));
+    await waitFor(() => expect(screen.queryByText(/TR-001/)).toBeNull());
+
+    await userEvent.click(screen.getByText('Receive from transfer'));
+    await userEvent.click(await screen.findByTestId('confirm-dialog-cancel'));
+    await waitFor(() => expect(screen.queryByText(/TR-001/)).toBeNull());
+  });
+
+  it('closes the purchase-order picker from both of its buttons', async () => {
+    api.listPos.mockResolvedValue([PO]);
+    renderConsole();
+    await bindLocation();
+    await userEvent.click(fn(/Receive/));
+
+    await userEvent.click(await screen.findByText('Receive from purchase order'));
+    expect(await screen.findByText(/PO-100/)).toBeInTheDocument();
+    await userEvent.click(screen.getByTestId('confirm-dialog-confirm'));
+    await waitFor(() => expect(screen.queryByText(/PO-100/)).toBeNull());
+
+    await userEvent.click(screen.getByText('Receive from purchase order'));
+    await userEvent.click(await screen.findByTestId('confirm-dialog-cancel'));
+    await waitFor(() => expect(screen.queryByText(/PO-100/)).toBeNull());
+  });
+
+  it('takes a hardware scan through both of its callbacks', async () => {
+    renderConsole();
+    await bindLocation();
+
+    await act(async () => {
+      scannerState.cb!.onProductFound({ code: '8990002' });
+    });
+    expect(sessionText()).toContain('Teh Melati');
+
+    await act(async () => {
+      scannerState.cb!.onProductNotFound();
+    });
+    expect(api.addToast).toHaveBeenCalledWith(
+      expect.objectContaining({ type: 'warning', message: 'No product matches that barcode' }),
+    );
+  });
+
+  it('ignores an empty scan submit', async () => {
+    renderConsole();
+    await bindLocation();
+
+    await userEvent.click(screen.getByRole('button', { name: 'Add' }));
+
+    expect(api.addToast).not.toHaveBeenCalled();
+    expect(sessionText()).toContain('Session is empty');
+  });
+
+  it('reports a failed inventory read instead of an empty grid', async () => {
+    api.products.mockRejectedValue(new Error('boom'));
+    renderConsole();
+    await bindLocation();
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('Failed to load warehouse inventory.');
+  });
+
+  it('reports a failed purchase-order list without claiming there are none', async () => {
+    api.listPos.mockRejectedValue(new Error('boom'));
+    renderConsole();
+    await bindLocation();
+    await userEvent.click(fn(/Receive/));
+    await userEvent.click(await screen.findByText('Receive from purchase order'));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('Could not load the list — close and try again');
+    expect(screen.queryByText('No approved purchase orders')).toBeNull();
+  });
+
+  it('reports a failed receive without clearing the session', async () => {
+    api.inTransit.mockResolvedValue([TRANSFER]);
+    api.receiveTransfer.mockRejectedValue(new Error('boom'));
+    renderConsole();
+    await bindLocation();
+    await userEvent.click(fn(/Receive/));
+    await userEvent.click(await screen.findByText('Receive from transfer'));
+    await userEvent.click(await screen.findByText(/TR-001/));
+
+    const popup = document.querySelector('.warehouse-popup') as HTMLElement;
+    await userEvent.click(within(popup).getByRole('button', { name: /Complete Receive/ }));
+
+    await waitFor(() => expect(api.addToast).toHaveBeenCalledWith(
+      expect.objectContaining({ type: 'error', message: 'Failed to adjust stock.' }),
+    ));
+    expect(within(popup).getByText('SKU-1')).toBeInTheDocument();
+  });
+
+  it('reports a failed purchase-order receive', async () => {
+    api.listPos.mockResolvedValue([PO]);
+    api.receivePo.mockRejectedValue(new Error('boom'));
+    renderConsole();
+    await bindLocation();
+    await userEvent.click(fn(/Receive/));
+    await userEvent.click(await screen.findByText('Receive from purchase order'));
+    await userEvent.click(await screen.findByText(/PO-100/));
+
+    const popup = document.querySelector('.warehouse-popup') as HTMLElement;
+    await userEvent.click(within(popup).getByRole('button', { name: /Complete Receive/ }));
+
+    await waitFor(() => expect(api.addToast).toHaveBeenCalledWith(
+      expect.objectContaining({ type: 'error', message: 'Failed to adjust stock.' }),
+    ));
+  });
+
+  it('withholds COUNT and the stock read on the tablet shell', async () => {
+    shellState.tablet = true;
+    renderConsole();
+    await bindLocation();
+
+    // The tab list is built from what the shell can run: COUNT is absent.
+    const tabs = document.querySelector('.warehouse-mode-tabs') as HTMLElement;
+    expect(tabs.textContent).not.toMatch(/Count/);
+    expect(tabs.textContent).toMatch(/Stock/);
+
+    // The per-location read is never attempted; the honest state replaces it.
+    expect(await screen.findByTestId('warehouse-stock-unavailable')).toBeInTheDocument();
+    expect(api.products).not.toHaveBeenCalled();
+  });
+
+  it('reads nothing when the session has no token', async () => {
+    wsState.token = '';
+    renderConsole();
+    await bindLocation();
+    await userEvent.click(fn(/Receive/));
+    await userEvent.click(await screen.findByText('Receive from transfer'));
+
+    expect(api.products).not.toHaveBeenCalled();
+    expect(api.inTransit).not.toHaveBeenCalled();
+    expect(screen.getByText('No in-transit transfers')).toBeInTheDocument();
+
+    // Same guard on the purchase-order read.
+    await userEvent.click(screen.getByTestId('confirm-dialog-confirm'));
+    await userEvent.click(screen.getByText('Receive from purchase order'));
+    expect(api.listPos).not.toHaveBeenCalled();
+    expect(screen.getByText('No approved purchase orders')).toBeInTheDocument();
   });
 });
