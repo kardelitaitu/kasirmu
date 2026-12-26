@@ -5,9 +5,36 @@ findings: exemplary — PLG-08 deny_unknown_fields on every manifest section (ty
 next: none | perf: N/A
 */
 use serde::Deserialize;
+use std::io::Read as _;
 use std::path::Path;
 
 use crate::error::PluginError;
+
+/// Largest plugin sidecar file (manifest, grants, signature) any reader
+/// will buffer, in bytes (256 KiB). Real files are a few hundred bytes to
+/// a few KiB; past this the file is padding, refused during the read.
+pub(crate) const MAX_PLUGIN_SIDECAR_BYTES: u64 = 256 * 1024;
+
+/// Read a plugin sidecar text file with [`MAX_PLUGIN_SIDECAR_BYTES`]
+/// applied during the read. `what` names the file kind for the error;
+/// callers map the error into their own variant. Callers for whom an
+/// absent file is legitimate (grants, signature) stat first.
+pub(crate) fn read_sidecar_bounded(path: &Path, what: &str) -> Result<String, PluginError> {
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)
+        .and_then(|file| {
+            file.take(MAX_PLUGIN_SIDECAR_BYTES + 1)
+                .read_to_end(&mut bytes)
+        })
+        .map_err(|e| PluginError::Manifest(format!("cannot read {what} {path:?}: {e}")))?;
+    if bytes.len() as u64 > MAX_PLUGIN_SIDECAR_BYTES {
+        return Err(PluginError::Manifest(format!(
+            "{what} {path:?} exceeds the maximum size ({MAX_PLUGIN_SIDECAR_BYTES} bytes)"
+        )));
+    }
+    String::from_utf8(bytes)
+        .map_err(|e| PluginError::Manifest(format!("{what} {path:?} is not valid UTF-8: {e}")))
+}
 
 /// A plugin manifest (`plugin.toml`).
 ///
@@ -208,8 +235,7 @@ impl PluginManifest {
     /// Load a manifest from a `plugin.toml` file, validating the schema
     /// (PLG-08): plugin ID format, strict SemVer, and hook-name shape.
     pub fn load(path: &Path) -> Result<Self, PluginError> {
-        let content = std::fs::read_to_string(path)
-            .map_err(|e| PluginError::Manifest(format!("cannot read {path:?}: {e}")))?;
+        let content = read_sidecar_bounded(path, "plugin manifest")?;
         let manifest: Self = toml::from_str(&content)
             .map_err(|e| PluginError::Manifest(format!("invalid manifest {path:?}: {e}")))?;
         manifest.validate()?;
@@ -275,6 +301,25 @@ impl PluginManifest {
                 unsupported.join(", "),
                 name = name,
             )));
+        }
+
+        // Declaration counts are capped: a manifest is untrusted input and
+        // each declared script/driver/hook/permission becomes loader work.
+        for (what, count, cap) in [
+            ("scripts", self.capabilities.scripts.len(), 64usize),
+            ("drivers", self.capabilities.drivers.len(), 64),
+            ("hooks", self.capabilities.hooks.len(), 128),
+            (
+                "required_permissions",
+                self.permissions.required_permissions.len(),
+                64,
+            ),
+        ] {
+            if count > cap {
+                return Err(PluginError::Manifest(format!(
+                    "plugin '{name}' declares {count} {what}, which exceeds the maximum of {cap}"
+                )));
+            }
         }
 
         // Hook names: non-empty, safe identifier characters.

@@ -275,3 +275,16 @@ fn grants_file_that_is_a_directory_refuses() {
     let err = load(dir.path()).unwrap_err().to_string();
     assert!(err.contains("cannot read plugin grants file"), "got: {err}");
 }
+
+/// Parser bound: plugin-grants.json is read with a 256 KiB cap.
+#[test]
+fn oversize_grants_file_is_refused() {
+    let dir = kasirmu_test_support::tempdir();
+    let mut body = String::from("{ \"schema_version\": 1, \"grants\": {} }");
+    body.push_str(&" ".repeat(300 * 1024));
+    std::fs::write(dir.path().join(GRANTS_FILE_NAME), body).unwrap();
+    let err = load(dir.path())
+        .expect_err("oversize grants must refuse")
+        .to_string();
+    assert!(err.contains("exceeds the maximum"), "got: {err}");
+}

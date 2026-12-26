@@ -449,3 +449,64 @@ fn single_string_permission_form_loads_and_unknown_refuses() {
     let err = PluginManifest::load(&path).unwrap_err().to_string();
     assert!(err.contains("unknown permission"), "got: {err}");
 }
+
+/// Parser bound: plugin.toml is read with a 256 KiB cap; comment padding
+/// past it refuses instead of being buffered whole.
+#[test]
+fn oversize_manifest_is_refused() {
+    let dir = kasirmu_test_support::tempdir();
+    let path = dir.path().join("plugin.toml");
+    let mut toml = String::from("[plugin]\nname = \"padded\"\nversion = \"1.0.0\"\n#");
+    toml.push_str(&"x".repeat(300 * 1024));
+    toml.push('\n');
+    std::fs::write(&path, toml).unwrap();
+    let err = PluginManifest::load(&path)
+        .expect_err("oversize manifest must refuse")
+        .to_string();
+    assert!(err.contains("exceeds the maximum"), "got: {err}");
+}
+
+/// Parser bound: declared scripts/drivers/hooks/permissions are count-capped
+/// so a manifest cannot declare unbounded work for the loader.
+#[test]
+fn manifest_declaration_counts_are_capped() {
+    let cases: Vec<String> = vec![
+        format!(
+            "[plugin]\nname = \"p\"\nversion = \"1.0.0\"\n[capabilities]\nscripts = [{}]\n",
+            (0..65)
+                .map(|i| format!("\"s{i}.lua\""))
+                .collect::<Vec<_>>()
+                .join(",")
+        ),
+        format!(
+            "[plugin]\nname = \"p\"\nversion = \"1.0.0\"\n[capabilities]\ndrivers = [{}]\n",
+            (0..65)
+                .map(|i| format!("\"d{i}.so\""))
+                .collect::<Vec<_>>()
+                .join(",")
+        ),
+        format!(
+            "[plugin]\nname = \"p\"\nversion = \"1.0.0\"\n[capabilities]\nhooks = [{}]\n",
+            (0..129)
+                .map(|i| format!("\"hook_{i}\""))
+                .collect::<Vec<_>>()
+                .join(",")
+        ),
+        format!(
+            "[plugin]\nname = \"p\"\nversion = \"1.0.0\"\n[permissions]\nrequired_permissions = [{}]\n",
+            vec!["\"cart:read\""; 65].join(",")
+        ),
+    ];
+    for toml in cases {
+        let dir = kasirmu_test_support::tempdir();
+        let path = dir.path().join("plugin.toml");
+        std::fs::write(&path, &toml).unwrap();
+        let err = PluginManifest::load(&path)
+            .expect_err("over-cap declaration must refuse")
+            .to_string();
+        assert!(
+            err.contains("exceeds the maximum"),
+            "got: {err} for {toml:.80}"
+        );
+    }
+}

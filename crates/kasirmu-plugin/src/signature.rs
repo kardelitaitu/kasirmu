@@ -56,6 +56,7 @@ use rsa::signature::Verifier;
 use sha2::{Digest, Sha256};
 
 use crate::error::PluginError;
+use crate::manifest::read_sidecar_bounded;
 
 /// File name of a plugin's detached signature, beside its `plugin.toml`.
 pub const SIGNATURE_FILE_NAME: &str = "plugin.toml.sig";
@@ -203,9 +204,14 @@ pub fn verify_plugin(
     policy: SigningPolicy,
 ) -> Result<bool, PluginError> {
     let sig_path = plugin_dir.join(SIGNATURE_FILE_NAME);
-    let signature = match std::fs::read_to_string(&sig_path) {
-        Ok(s) => s,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+    // Absent is the policy question below; present is read bounded.
+    let signature = match if sig_path.exists() {
+        read_sidecar_bounded(&sig_path, "plugin signature file").map(Some)
+    } else {
+        Ok(None)
+    } {
+        Ok(Some(s)) => s,
+        Ok(None) => {
             // No signature on disk. Only explicit dev mode lets this load;
             // the fail-closed default refuses whether or not a key is set,
             // because "no key configured" must not mean "no check".
@@ -217,12 +223,16 @@ pub fn verify_plugin(
                 ))),
             };
         }
-        Err(e) => {
-            return Err(PluginError::Signature(format!(
-                "cannot read {}: {e}",
-                sig_path.display()
-            )));
+        Err(PluginError::Manifest(msg)) => {
+            return Err(PluginError::Signature(
+                msg.replace(
+                    &format!("plugin signature file {:?}", sig_path),
+                    &format!("{}", sig_path.display()),
+                )
+                .replace("cannot read plugin signature file", "cannot read"),
+            ));
         }
+        Err(other) => return Err(other),
     };
 
     let Some(pem) = public_pem else {
