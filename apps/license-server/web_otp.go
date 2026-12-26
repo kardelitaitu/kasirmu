@@ -859,11 +859,10 @@ func createTenantForEmail(app core.App, email string) (*core.Record, error) {
 // If a concurrent request wins the unique-email race, the existing record
 // is returned instead of failing.
 // errReservedAdminEmail marks a createTenant call for the deployment's
-// admin identity. Callers answer it with their EXISTING enumeration-free
-// shapes: request-otp with the same bare 200 {"status":"ok"} it returns
-// for a non-active tenant (no code), and /web/register with its existing
-// 409 — which already reveals existence for every address, so nothing
-// new leaks.
+// admin identity. Callers answer it with their enumeration-free shapes:
+// request-otp with the same bare 200 {"status":"ok"} it returns for a
+// non-active tenant (no code), and /web/register with the same uniform
+// 200 {"status":"ok"} it returns for every address (ruling 2026-12-26).
 var errReservedAdminEmail = errors.New("tenants: email is reserved for the deployment admin identity")
 
 // reservedAdminEmails returns the lowercase set of emails createTenant

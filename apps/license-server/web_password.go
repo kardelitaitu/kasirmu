@@ -205,14 +205,17 @@ func passwordResetCooldownUntil(tenant *core.Record) (time.Time, bool) {
 // password_confirm is the UI's double-entry guard: when supplied it must
 // equal password (400 "passwords do not match" otherwise). Absent confirm
 // is tolerated so hand-built calls and the OTP-only paths keep working.
-// Unlike request-otp, registration is NOT register-or-login: an existing
-// account gets a 409 (signup pages universally reveal existence), and the
+// Unlike request-otp, registration is NOT register-or-login, and the
 // password is required up front. The tenant is created with
 // email_verified=false and a 6-digit confirmation code is emailed; the
 // existing verify-otp endpoint completes the signup (flips email_verified,
-// issues the session). Response is always 200 {"status":"ok"} on success.
+// issues the session).
 //
-//   - 409: the email already has a tenant (active or not).
+// Uniform response (security ruling 2026-12-26): an existing account —
+// or the reserved admin identity — gets the IDENTICAL 200
+// {"status":"ok"} as a fresh signup, so the endpoint cannot enumerate
+// which emails hold accounts. The inbox owner is notified by email
+// instead; no code is issued and nothing on the existing tenant moves.
 //   - 429: rate limited (3/email/15min, 10/IP/15min).
 //   - 503: SMTP not configured (the confirmation code can't be sent).
 //   - 400: malformed body / invalid email / weak password.
@@ -267,22 +270,37 @@ func handleRegister(app core.App) func(e *core.RequestEvent) error {
 			})
 		}
 
-		// ── Reject existing accounts (signup reveals existence) ──
-		// Checked BEFORE the SMTP gate so a duplicate-email attempt gets its
-		// client error (409) even when email delivery is down — the conflict
-		// is about the account, not the server's ability to send mail.
-		if existing, err := app.FindFirstRecordByData("tenants", "email", email); existing != nil && err == nil {
-			return e.JSON(http.StatusConflict, map[string]any{
-				"error": "an account with this email already exists",
-			})
-		}
-
 		// ── SMTP configured? (503 = server config, never account state) ──
+		// Checked BEFORE the account lookup so fresh and existing
+		// addresses answer identically when delivery is down.
 		if strings.TrimSpace(os.Getenv("OZ_SMTP_HOST")) == "" {
 			log.Printf("/web/register: OZ_SMTP_HOST not configured — dropping signup for %q", email)
 			return e.JSON(http.StatusServiceUnavailable, map[string]any{
 				"error": "email delivery is not configured",
 			})
+		}
+
+		// ── Existing account: uniform response, notify the inbox ──
+		// Identical status/body to a fresh signup (no enumeration).
+		// The bcrypt hash is burned so timing matches the create arm,
+		// and the notice email matches its SMTP round-trip. No code is
+		// issued (that would let a stranger invalidate a pending
+		// confirmation) and the tenant row is never mutated.
+		if existing, err := app.FindFirstRecordByData("tenants", "email", email); existing != nil && err == nil {
+			if _, err := hashPassword(req.Password); err != nil {
+				log.Printf("/web/register: hashing failed for %q: %v", email, err)
+				return e.JSON(http.StatusInternalServerError, map[string]any{
+					"error": "could not register an account, please try again",
+				})
+			}
+			if err := sendExistingAccountEmail(email); err != nil {
+				log.Printf("/web/register: existing-account notice failed for %q: %v", email, err)
+				return e.JSON(http.StatusInternalServerError, map[string]any{
+					"error": "could not deliver the confirmation code, please try again later",
+				})
+			}
+			log.Printf("/web/register: existing account %q notified (uniform response)", email)
+			return e.JSON(http.StatusOK, map[string]any{"status": "ok"})
 		}
 
 		// ── Create the tenant with the password hash ─────────────
@@ -296,13 +314,18 @@ func handleRegister(app core.App) func(e *core.RequestEvent) error {
 		tenant, err := createTenant(app, email, hash)
 		if err != nil {
 			if errors.Is(err, errReservedAdminEmail) {
-				// Reserved admin identity: refuse with the same 409
-				// every existing address already gets (signup reveals
-				// existence by design) — nothing new leaks.
+				// Reserved admin identity: the same uniform 200 as
+				// every other address — nothing leaks, no row is
+				// created, and the mailbox owner gets the notice
+				// (which doubles as a squat-attempt alert).
 				log.Printf("/web/register: refusing signup for reserved admin identity %q", email)
-				return e.JSON(http.StatusConflict, map[string]any{
-					"error": "an account with this email already exists",
-				})
+				if err := sendExistingAccountEmail(email); err != nil {
+					log.Printf("/web/register: existing-account notice failed for %q: %v", email, err)
+					return e.JSON(http.StatusInternalServerError, map[string]any{
+						"error": "could not deliver the confirmation code, please try again later",
+					})
+				}
+				return e.JSON(http.StatusOK, map[string]any{"status": "ok"})
 			}
 			log.Printf("/web/register: tenant registration failed for %q: %v", email, err)
 			return e.JSON(http.StatusInternalServerError, map[string]any{
@@ -330,6 +353,44 @@ func handleRegister(app core.App) func(e *core.RequestEvent) error {
 		log.Printf("/web/register: registered tenant %q (id=%s)", email, tenant.Id)
 		return e.JSON(http.StatusOK, map[string]any{"status": "ok"})
 	}
+}
+
+// sendExistingAccountEmail notifies the inbox owner that someone tried
+// to register an address that already holds an account (or the reserved
+// admin identity). Package-level var so tests can stub it, mirroring
+// sendOTPEmail. The notice carries no code and no token.
+var sendExistingAccountEmail = sendExistingAccountEmailSMTP
+
+func sendExistingAccountEmailSMTP(to string) error {
+	host := strings.TrimSpace(os.Getenv("OZ_SMTP_HOST"))
+	if host == "" {
+		return fmt.Errorf("OZ_SMTP_HOST is not configured")
+	}
+	port := strings.TrimSpace(os.Getenv("OZ_SMTP_PORT"))
+	if port == "" {
+		port = "587"
+	}
+	user := os.Getenv("OZ_SMTP_USER")
+	password := os.Getenv("OZ_SMTP_PASSWORD")
+	from := strings.TrimSpace(os.Getenv("OZ_SMTP_FROM"))
+	if from == "" {
+		from = "no-reply@kasir.mu"
+	}
+	var sb strings.Builder
+	fmt.Fprintf(&sb, "From: kasir.mu <%s>\r\n", from)
+	fmt.Fprintf(&sb, "To: %s\r\n", to)
+	sb.WriteString("Subject: You already have a kasir.mu account\r\n")
+	sb.WriteString("MIME-Version: 1.0\r\n")
+	sb.WriteString("Content-Type: text/plain; charset=utf-8\r\n")
+	fmt.Fprintf(&sb, "Date: %s\r\n", time.Now().UTC().Format(time.RFC1123Z))
+	sb.WriteString("\r\n")
+	sb.WriteString("Someone just tried to create a kasir.mu account with this email address, " +
+		"but an account already exists for it.\n\n" +
+		"If that was you, sign in instead — or use the email-code / password-reset " +
+		"option on the sign-in page if you cannot get in.\n\n" +
+		"If it was not you, you can safely ignore this email. No changes were made " +
+		"to your account.\n")
+	return sendMailSMTP(host, port, user, password, from, []string{to}, []byte(sb.String()))
 }
 
 // ── POST /api/v1/web/login ─────────────────────────────────────────
