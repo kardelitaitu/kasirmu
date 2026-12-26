@@ -4900,3 +4900,66 @@ Also: the round-79 lesson paid for itself within the hour. The first run of the 
 branch-location suite was 11 failures out of 11 because mount() is async and the cases
 called it un-awaited — the exact shape that produced the round-79 flake. Awaiting all ten
 call sites fixed every one of them.
+
+## Round 81 — AddProductModal: 76.7% -> 100% statements, 100% branches
+
+ui/src/features/retail/AddProductModal.tsx (86 statements) was the lowest-covered file
+with real transactional behaviour left in the round-78 ranking (20 dark statements at
+76.7% statements and 65.2% branches). Its only dedicated suite was
+ui/src/__tests__/AddProductModal.test.tsx (6 cases, 179 lines) and none of them had ever
+typed into the category select, the three whole-number inputs, the unit, the notes, the
+cost, the brand, the rack, or the active switch — every writer was dark, and so were the
+two submit guards behind them.
+
+### What was covered, and one discovery per region
+
+The file had FOUR dark regions, all reachable, no ceilings.
+
+1. The category select (:188). The first case that ever moved it proves the payload
+   carries the PICKED category (Monitors) rather than categories[0] (PC Components).
+2. The three whole-number inputs (:254-257 stock, :282-285 low threshold, :308-311 high
+   threshold). Each handler refuses a fractional or negative keystroke instead of
+   truncating it, so the case pins the REFUSAL: typing 2.5 or -3 into stock leaves the
+   field on its previous value, while 4 is accepted; the same pair on both thresholds.
+3. The unit (:351), notes (:401) and active switch (:414) — one case carries 'pcs',
+   'Fragile' and an UNCHECKED switch into the payload (is_active false), so the
+   checkbox's onChange is driven downward, not just upward.
+4. The submit guards (:98 name/sku, :99 unparsable amount) and the backdrop's Escape arm
+   (:134). Both guards sit behind a button that is only disabled for an unparsable
+   amount, so a blank name reaches the handler — but a CLICK is refused first by the
+   native required rule in jsdom once a required field is blank. That is the discovery
+   of the round: the click path and the handler path disagree, and fireEvent.submit is
+   what separates them. Reading it the other way would have produced a case that passes
+   because the browser blocked the click, covering nothing.
+
+Two more statements that looked like artefacts on the first measurement (:334, :369,
+:384 — the cost, brand and rack attribute lines) cleared once a case typed into those
+three fields, so they were real writers, not V8 misattribution. The cleared-amount case
+closed the last two branches (:106 priceValue ?? 0, :118 costValue ?? 0): a cleared
+amount is not an unparsable one, so the button stays enabled and the fallback saves 0.
+
+Two facts worth keeping for the next form: an IDR cost typed as 2500 saves 2500 minor
+units, not 250000 (the currency's exponent is 0 — asserting a x100 conversion fails), and
+one Escape on the backdrop fires BOTH the backdrop's own onKeyDown and the focus trap's
+document listener, so the call count is two. The case pins Enter -> no close and
+Escape -> close instead of counting.
+
+### Measured
+
+Own-suite basis, ui/src/__tests__/AddProductModal.test.tsx plus
+ui/src/__tests__/ProductEditorCurrencyEntry.test.tsx, report /tmp/addpcov5:
+
+| metric | before (round-78 union) | after |
+| --- | --- | --- |
+| statements | 66/86 = 76.7% | 86/86 = 100% |
+| lines | - | 100% |
+| functions | - | 100% |
+| branches | 65.2% | 100% |
+| cases | 6 | 16 |
+
+### Verified
+
+20/20 tests green across the two suites; the three guards that read these sources
+(screenExtraction, featureCommentPaths, mockFactorySurface) 359/359; UI typecheck at
+exactly the standing 26 production errors with none from the test file; ESLint exit 0.
+Nothing pushed.
