@@ -1148,3 +1148,32 @@ async fn a_closed_pin_list_distinguishes_the_two_real_device_identities() {
     drop(trusted_state);
     drop(stranger_state);
 }
+
+// -- LAN passphrase strength gate (re-exported from foundation) ------
+
+#[test]
+fn lan_passphrase_gate_refuses_weak_and_accepts_strong_sentence() {
+    // The gate is reachable from the noise module that owns the
+    // handshake it protects; the refusal matrix itself is pinned in
+    // foundation::lan_passphrase tests.
+    assert_eq!(
+        validate_lan_passphrase("kasir1234567"),
+        Err(LanPassphraseError::CommonPassword)
+    );
+    assert_eq!(
+        validate_lan_passphrase("kucing oranye tidur di atas meja kayu"),
+        Ok(())
+    );
+}
+
+#[test]
+fn existing_weak_passphrase_still_derives_v2_material() {
+    // Strength is a set/change-door rule, never a startup rule: a
+    // store that already holds a weak passphrase must keep deriving
+    // its v2 material until the operator rotates it, not brick its
+    // LAN on upgrade.
+    assert!(validate_lan_passphrase("hunter2").is_err());
+    let (_config, public_hex) =
+        PskV2Config::generate("hunter2").expect("weak stored passphrase still derives");
+    assert_eq!(public_hex.len(), 64);
+}
