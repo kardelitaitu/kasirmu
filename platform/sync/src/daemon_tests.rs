@@ -4341,3 +4341,110 @@ async fn daemon_start_with_sink_reports_spawn_and_already_running() {
     assert!(daemon.stop().await, "stop must confirm the run loop exited");
     assert!(!daemon.is_running().await);
 }
+
+/// The fire-and-forget prune loop itself (the desktop shell's only
+/// retention driver): `prune_once` is pinned above, but nothing
+/// proved the spawned task actually wakes on its 60-120s cadence,
+/// archives through the loop, or — the arm that matters — survives
+/// a failed cycle instead of dying silently and letting the ledger
+/// grow forever. Paused time drives the cadence; a dropped
+/// `stock_movements` table forces the `Failed` arm, and the loop
+/// must still archive a later row once the ledger is restored.
+#[tokio::test(start_paused = true)]
+async fn prune_task_archives_on_cadence_and_survives_a_failed_cycle() {
+    async fn archived_count(db: &DbConnection, item_id: &str) -> i64 {
+        let conn = db.lock().await;
+        conn.query_row(
+            "SELECT COUNT(*) FROM stock_movements_archive WHERE item_id = ?1",
+            [item_id],
+            |r| r.get(0),
+        )
+        .unwrap()
+    }
+    async fn wait_archived(db: &DbConnection, item_id: &str, expected: i64) {
+        for _ in 0..200 {
+            if archived_count(db, item_id).await == expected {
+                return;
+            }
+            // Bounded virtual advance only: a paused-clock sleep
+            // would auto-jump to the prune deadline and hide a
+            // cadence regression. The real sleep lets the
+            // spawn_blocking cycle finish on its own thread.
+            tokio::time::advance(Duration::from_secs(1)).await;
+            tokio::task::yield_now().await;
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        panic!(
+            "prune loop never archived {expected} rows for {item_id}; got {}",
+            archived_count(db, item_id).await
+        );
+    }
+
+    let db = setup_db();
+    {
+        let conn = db.lock().await;
+        conn.execute_batch(
+            "INSERT INTO stock_movements (id, item_id, delta, reason, store_id, created_at) VALUES
+                ('sm-loop-old-1', 'prod-loop-1', 30, 'restock', '', '2020-01-01T00:00:00.000Z'),
+                ('sm-loop-old-2', 'prod-loop-1', -5, 'sale',    '', '2020-02-01T00:00:00.000Z');",
+        )
+        .unwrap();
+    }
+
+    SyncDaemon::start_prune_task(db.clone());
+    // Let the spawned task register its first sleep at t=0 before
+    // the clock moves, so the cadence assertions measure from spawn.
+    for _ in 0..50 {
+        tokio::task::yield_now().await;
+    }
+
+    // Before the shortest possible first interval (60s) nothing may
+    // archive: the cadence is a sleep, not an immediate sweep.
+    tokio::time::advance(Duration::from_secs(59)).await;
+    for _ in 0..20 {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(
+        archived_count(&db, "prod-loop-1").await,
+        0,
+        "prune loop archived before its first interval elapsed"
+    );
+
+    // Past the longest first interval (120s) the old rows archive
+    // through the loop, not just through a direct prune_once call.
+    tokio::time::advance(Duration::from_secs(62)).await;
+    wait_archived(&db, "prod-loop-1", 2).await;
+
+    // Break the ledger so the next cycle takes the Failed arm.
+    let schema: String = {
+        let conn = db.lock().await;
+        let schema = conn
+            .query_row(
+                "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'stock_movements'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        conn.execute_batch("DROP TABLE stock_movements;").unwrap();
+        schema
+    };
+    tokio::time::advance(Duration::from_secs(121)).await;
+    for _ in 0..50 {
+        tokio::task::yield_now().await;
+        std::thread::sleep(Duration::from_millis(2));
+    }
+
+    // Restore the ledger with a fresh old row: only a loop that
+    // survived the failed cycle archives it.
+    {
+        let conn = db.lock().await;
+        conn.execute_batch(&format!(
+            "{schema};
+             INSERT INTO stock_movements (id, item_id, delta, reason, store_id, created_at) VALUES
+                ('sm-loop-old-3', 'prod-loop-2', 9, 'restock', '', '2020-03-01T00:00:00.000Z');"
+        ))
+        .unwrap();
+    }
+    tokio::time::advance(Duration::from_secs(121)).await;
+    wait_archived(&db, "prod-loop-2", 1).await;
+}
