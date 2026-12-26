@@ -10,15 +10,15 @@ use super::*;
 // that could not be joined after two minutes, with every process thread parked in
 // `UserRequest` waiting on exactly that. See `walk_outcome`.
 
-use rsa::RsaPrivateKey;
+use rsa::PrivateKey;
 use rsa::pkcs8::{EncodePublicKey, LineEnding};
 use rsa::signature::{SignatureEncoding, Signer};
 
 /// Generate a test RSA keypair (private, public PEM). Same construction the
 /// license_verification tests use, so a rand/rsa version bump breaks both together.
-fn keypair() -> (RsaPrivateKey, String) {
-    let mut rng = rand::thread_rng();
-    let private_key = RsaPrivateKey::new(&mut rng, 2048).expect("failed to generate test RSA key");
+fn keypair() -> (PrivateKey, String) {
+    let mut rng = rand::rng();
+    let private_key = PrivateKey::new(&mut rng, 2048).expect("failed to generate test RSA key");
     let public_pem = private_key
         .to_public_key()
         .to_public_key_pem(LineEnding::LF)
@@ -27,7 +27,7 @@ fn keypair() -> (RsaPrivateKey, String) {
 }
 
 /// Sign a payload with a test key.
-fn sign_payload(key: &RsaPrivateKey, payload: &str) -> String {
+fn sign_payload(key: &PrivateKey, payload: &str) -> String {
     let signing_key = rsa::pkcs1v15::SigningKey::<Sha256>::new(key.clone());
     let sig = signing_key.sign(payload.as_bytes());
     base64::engine::general_purpose::STANDARD.encode(sig.to_bytes())
@@ -381,7 +381,7 @@ async fn attest_stub(responses: Vec<(u16, String)>) -> AttestStub {
 }
 
 #[cfg(feature = "sync-http")]
-fn attest_body(key: &RsaPrivateKey, nonce: &str) -> String {
+fn attest_body(key: &PrivateKey, nonce: &str) -> String {
     let sig = sign_payload(key, &attestation_payload(nonce));
     format!(r#"{{"nonce":"{nonce}","signature":"{sig}"}}"#)
 }

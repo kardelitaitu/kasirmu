@@ -31,12 +31,13 @@ export interface ZoomControlsProps {
   shortcutsOpen: boolean;
   onToggleShortcuts: () => void;
   /** Anchor for the open-state close-on-outside-click logic (screen-owned). */
-  zoomBadgeRef: RefObject<HTMLButtonElement>;
-  zoomPopoverRef: RefObject<HTMLDivElement>;
-  shortcutsButtonRef: RefObject<HTMLButtonElement>;
-  shortcutsPopoverRef: RefObject<HTMLDivElement>;
+  zoomBadgeRef: RefObject<HTMLButtonElement | null>;
+  zoomPopoverRef: RefObject<HTMLDivElement | null>;
+  shortcutsButtonRef: RefObject<HTMLButtonElement | null>;
+  shortcutsPopoverRef: RefObject<HTMLDivElement | null>;
 }
 
+// skipcq: JS-0067 -- ES module scope, not the global scope
 export function ZoomControls({
   zoomLevel,
   onZoomOut,

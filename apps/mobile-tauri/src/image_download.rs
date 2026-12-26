@@ -68,12 +68,12 @@ fn default_budget_bytes() -> u64 {
 /// Generate a uniform random delay in [min, max] seconds.
 #[allow(dead_code)]
 pub(crate) fn rand_jitter(min: u64, max: u64) -> std::time::Duration {
-    use rand::Rng;
+    use rand::RngExt;
     // A misconfigured MIN > MAX pair must not panic the scheduler
-    // task (gen_range on an empty range panics); swap, as image-push
+    // task (random_range on an empty range panics); swap, as image-push
     // does.
     let (lo, hi) = if min <= max { (min, max) } else { (max, min) };
-    let secs = rand::thread_rng().gen_range(lo..=hi);
+    let secs: u64 = rand::rng().random_range(lo..=hi);
     std::time::Duration::from_secs(secs)
 }
 
@@ -208,6 +208,75 @@ impl LruTracker {
     }
 }
 
+/// Hashes already present on disk as non-empty `.webp` files.
+///
+/// O-M33: scan the images directory once with read_dir into a HashSet and
+/// diff in memory, rather than issuing N sequential try_exists stat
+/// syscalls. A zero-byte file is not a cached image: an earlier failed
+/// download could leave one behind (the body read used to be
+/// `unwrap_or_default`), and counting it as present would make the cache
+/// never self-heal.
+async fn present_hashes(images_dir: &std::path::Path) -> std::collections::HashSet<String> {
+    let mut present: std::collections::HashSet<String> = std::collections::HashSet::new();
+    if let Ok(mut dir) = tokio::fs::read_dir(images_dir).await {
+        while let Ok(Some(entry)) = dir.next_entry().await {
+            if let Ok(ft) = entry.file_type().await
+                && ft.is_file()
+                && let Some(name) = entry.file_name().to_str()
+                && let Some(hash) = name.strip_suffix(".webp")
+                && entry.metadata().await.is_ok_and(|m| m.len() > 0)
+            {
+                present.insert(hash.to_owned());
+            }
+        }
+    }
+    present
+}
+
+/// Referenced hashes missing from disk, primary-first: stable sort by slot
+/// (slot 1 before 2..5), keeping the assignment order within the same slot.
+fn missing_sorted(
+    referenced: &[(String, i32)],
+    present: &std::collections::HashSet<String>,
+) -> Vec<(String, i32)> {
+    let mut missing: Vec<(String, i32)> = referenced
+        .iter()
+        .filter(|(hash, _slot)| !present.contains(hash.as_str()))
+        .cloned()
+        .collect();
+    missing.sort_by_key(|(_, slot)| *slot);
+    missing
+}
+
+/// Fetch one image by hash. A failed or empty body read is NOT a
+/// successful image: `unwrap_or_default` turned a mid-body disconnect into
+/// an empty byte slice, which was then written as a 0-byte `.webp` — and
+/// because the missing set is "referenced minus files present on disk",
+/// that file was never fetched again. Retry next cycle instead.
+async fn fetch_image(
+    client: reqwest::Client,
+    base_url: String,
+    token: String,
+    hash: String,
+) -> (String, Option<Vec<u8>>) {
+    let url = format!("{base_url}/api/v1/images/{hash}");
+    let resp = client.get(&url).bearer_auth(&token).send().await;
+    match resp {
+        Ok(r) if r.status().is_success() => match r.bytes().await {
+            Ok(bytes) if !bytes.is_empty() => (hash, Some(bytes.to_vec())),
+            Ok(_) => {
+                tracing::warn!(hash = %hash, "image download: empty body, retrying next cycle");
+                (hash, None)
+            }
+            Err(e) => {
+                tracing::warn!(hash = %hash, error = %e, "image download: body read failed, retrying next cycle");
+                (hash, None)
+            }
+        },
+        _ => (hash, None), // 404/5xx/network → retry next cycle
+    }
+}
+
 // ── Download manager ───────────────────────────────────────────────────
 
 /// The tablet download manager.
@@ -273,83 +342,41 @@ impl ImageDownloadManager {
             self.seeded = true;
         }
 
-        // Phase 2: compute missing set (referenced minus present on disk).
-        // O-M33: Scan the images directory once with read_dir into a HashSet and diff
-        // in memory, rather than issuing N sequential try_exists stat syscalls.
-        let images_dir = cache_dir.join("images");
-        let mut present: std::collections::HashSet<String> = std::collections::HashSet::new();
-        if let Ok(mut dir) = tokio::fs::read_dir(&images_dir).await {
-            while let Ok(Some(entry)) = dir.next_entry().await {
-                if let Ok(ft) = entry.file_type().await
-                    && ft.is_file()
-                    && let Some(name) = entry.file_name().to_str()
-                    && let Some(hash) = name.strip_suffix(".webp")
-                    // A zero-byte file is not a cached image: an earlier
-                    // failed download could leave one behind (the body read
-                    // used to be `unwrap_or_default`), and counting it as
-                    // present would make the cache never self-heal.
-                    && entry.metadata().await.map(|m| m.len() > 0).unwrap_or(false)
-                {
-                    present.insert(hash.to_owned());
-                }
-            }
-        }
-
-        let mut missing: Vec<(String, i32)> = Vec::new();
-        for (hash, slot) in &referenced {
-            if !present.contains(hash.as_str()) {
-                missing.push((hash.clone(), *slot));
-            }
-        }
-
-        // Primary-first: stable sort by slot (slot 1 before 2..5), keeping
-        // the assignment order within the same slot.
-        missing.sort_by_key(|(_, slot)| *slot);
-
-        // Download up to CYCLE_CAP, MAX_IN_FLIGHT at a time. Each task
-        // fetches one hash and returns its bytes; the caller writes the file
-        // atomically and updates the LRU (self-healing on failure — the
-        // missing set is recomputed every cycle).
+        // Phase 2: compute missing set (referenced minus present on disk),
+        // then download primaries first.
+        let present = present_hashes(&cache_dir.join("images")).await;
+        let missing = missing_sorted(&referenced, &present);
         let base_url = config.server_url.trim_end_matches('/').to_owned();
+        self.download_missing(&missing, &base_url, &token, cache_dir)
+            .await;
+
+        // Phase 3: no persistence needed (missing set recomputed per cycle).
+    }
+
+    /// Download up to `cycle_cap()` missing images, `max_in_flight()` at a
+    /// time. Each task fetches one hash and returns its bytes; the caller
+    /// writes the file atomically and updates the LRU (self-healing on
+    /// failure — the missing set is recomputed every cycle).
+    async fn download_missing(
+        &mut self,
+        missing: &[(String, i32)],
+        base_url: &str,
+        token: &str,
+        cache_dir: &std::path::Path,
+    ) {
         let mut tasks = tokio::task::JoinSet::new();
         let mut downloaded = 0usize;
-
         let mut iter = missing.iter().take(cycle_cap()).peekable();
         while iter.peek().is_some() || !tasks.is_empty() {
             while tasks.len() < max_in_flight() {
                 match iter.next() {
                     Some((hash, _slot)) => {
-                        let url = format!("{base_url}/api/v1/images/{hash}");
-                        let client = self.client.clone();
-                        let bearer = token.clone();
-                        let h = hash.clone();
-                        tasks.spawn(async move {
-                            let resp = client.get(&url).bearer_auth(&bearer).send().await;
-                            match resp {
-                                Ok(r) if r.status().is_success() => {
-                                    // A failed or empty body read is NOT a
-                                    // successful image. `unwrap_or_default`
-                                    // turned a mid-body disconnect into an
-                                    // empty byte slice, which was then written
-                                    // as a 0-byte `.webp` — and because the
-                                    // missing set is "referenced minus files
-                                    // present on disk", that file was never
-                                    // fetched again. Retry next cycle instead.
-                                    match r.bytes().await {
-                                        Ok(bytes) if !bytes.is_empty() => (h, Some(bytes.to_vec())),
-                                        Ok(_) => {
-                                            tracing::warn!(hash = %h, "image download: empty body, retrying next cycle");
-                                            (h, None)
-                                        }
-                                        Err(e) => {
-                                            tracing::warn!(hash = %h, error = %e, "image download: body read failed, retrying next cycle");
-                                            (h, None)
-                                        }
-                                    }
-                                }
-                                _ => (h, None), // 404/5xx/network → retry next cycle
-                            }
-                        });
+                        tasks.spawn(fetch_image(
+                            self.client.clone(),
+                            base_url.to_owned(),
+                            token.to_owned(),
+                            hash.clone(),
+                        ));
                     }
                     None => break,
                 }
@@ -357,26 +384,8 @@ impl ImageDownloadManager {
             if let Some(res) = tasks.join_next().await {
                 match res {
                     Ok((hash, Some(bytes))) => {
-                        let path = cache_dir.join("images").join(format!("{hash}.webp"));
-                        if let Some(parent) = path.parent() {
-                            let _ = tokio::fs::create_dir_all(parent).await;
-                        }
-                        // Atomic write (temp + rename).
-                        let tmp = cache_dir.join("images").join(format!(".{hash}.dl-tmp"));
-                        match tokio::fs::write(&tmp, &bytes).await {
-                            Ok(()) => match tokio::fs::rename(&tmp, &path).await {
-                                Ok(()) => {
-                                    self.lru.touch(&hash, bytes.len() as u64);
-                                    downloaded += 1;
-                                }
-                                Err(e) => {
-                                    let _ = tokio::fs::remove_file(&tmp).await;
-                                    tracing::warn!(hash, error = %e, "image download: rename failed");
-                                }
-                            },
-                            Err(e) => {
-                                tracing::warn!(hash, error = %e, "image download: write failed");
-                            }
+                        if self.persist_download(cache_dir, &hash, &bytes).await {
+                            downloaded += 1;
                         }
                     }
                     Ok((hash, None)) => {
@@ -388,10 +397,39 @@ impl ImageDownloadManager {
                 }
             }
         }
-
         let _ = downloaded;
+    }
 
-        // Phase 3: no persistence needed (missing set recomputed per cycle).
+    /// Write one downloaded image atomically (temp + rename) and touch the
+    /// LRU. Returns whether the image landed on disk.
+    async fn persist_download(
+        &mut self,
+        cache_dir: &std::path::Path,
+        hash: &str,
+        bytes: &[u8],
+    ) -> bool {
+        let path = cache_dir.join("images").join(format!("{hash}.webp"));
+        if let Some(parent) = path.parent() {
+            let _ = tokio::fs::create_dir_all(parent).await;
+        }
+        let tmp = cache_dir.join("images").join(format!(".{hash}.dl-tmp"));
+        match tokio::fs::write(&tmp, bytes).await {
+            Ok(()) => match tokio::fs::rename(&tmp, &path).await {
+                Ok(()) => {
+                    self.lru.touch(hash, bytes.len() as u64);
+                    true
+                }
+                Err(e) => {
+                    let _ = tokio::fs::remove_file(&tmp).await;
+                    tracing::warn!(hash, error = %e, "image download: rename failed");
+                    false
+                }
+            },
+            Err(e) => {
+                tracing::warn!(hash, error = %e, "image download: write failed");
+                false
+            }
+        }
     }
 
     /// Seed the LRU from the on-disk cache (mtime-order = age estimate).

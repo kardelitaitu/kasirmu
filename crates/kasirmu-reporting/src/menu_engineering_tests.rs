@@ -51,7 +51,7 @@ fn complete_sale(conn: &Connection, sku: &str, qty: i64, unit_minor: i64) -> Str
         .unwrap();
     let mut sale = Sale::from_cart(&cart).unwrap();
     let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-    sale.created_at = now.clone();
+    sale.created_at.clone_from(&now);
     sale.updated_at = now;
     store.create_sale(&sale).unwrap();
     store
@@ -690,8 +690,17 @@ fn menu_engineering_date_filter_can_use_an_index() {
     // `SCAN s USING COVERING INDEX idx_sales_created_at`, which made the
     // counterfactual below pass for a reason unrelated to the rewrite. A plan is
     // only meaningful against a table big enough for the choice to matter.
+    // Spread over four years so the July-2026 window is SELECTIVE (~1/48 of
+    // the table): with every row inside the window a scan is genuinely the
+    // cheapest plan and newer SQLite (libsqlite3-sys 0.39, rusqlite 0.41)
+    // rightly chooses it, which says nothing about sargability.
     for i in 0..200 {
-        let at = format!("2026-07-{:02}T10:00:00.000Z", (i % 28) + 1);
+        let at = format!(
+            "{}-{:02}-{:02}T10:00:00.000Z",
+            2023 + (i / 48),
+            (i % 12) + 1,
+            (i % 28) + 1
+        );
         conn.execute(
             "INSERT INTO sales (id, total_minor, currency, line_count, status, created_at, updated_at, subtotal_minor, tax_total_minor)
              VALUES (?1, 100, 'USD', 1, 'completed', ?2, ?2, 100, 0)",

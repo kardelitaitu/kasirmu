@@ -15,25 +15,26 @@
 // KDS events. Calls route through loggedInvoke (ERR-06 + timeout), never raw invoke.
 
 import { loggedInvoke as __TAURI_INVOKE } from "../../utils/logged-invoke";
+import type { InvokeOptions } from "@tauri-apps/api/core";
 import * as __TAURI_EVENT from "@tauri-apps/api/event";
 
 /** Commands */
 export const commands = {
 	/**  Currency info. */
-	currencyInfo: (code: string) => __TAURI_INVOKE<CurrencyInfo>("currency_info", { code }),
+	currencyInfo: (code: string, options?: InvokeOptions) => __TAURI_INVOKE<CurrencyInfo>("currency_info", { code }, options),
 	/**  Session-scoped variant of [`currency_info`]. */
-	currencyInfoScoped: (sessionToken: string, code: string) => __TAURI_INVOKE<CurrencyInfo>("currency_info_scoped", { sessionToken, code }),
+	currencyInfoScoped: (sessionToken: string, code: string, options?: InvokeOptions) => __TAURI_INVOKE<CurrencyInfo>("currency_info_scoped", { sessionToken, code }, options),
 	/**  List currencies resolved from a session token. ADR #7. */
-	listCurrenciesScoped: (sessionToken: string) => __TAURI_INVOKE<CurrencyDto[]>("list_currencies_scoped", { sessionToken }),
+	listCurrenciesScoped: (sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<CurrencyDto[]>("list_currencies_scoped", { sessionToken }, options),
 	/**  Get default currency. */
-	getDefaultCurrency: () => __TAURI_INVOKE<string | null>("get_default_currency"),
+	getDefaultCurrency: (options?: InvokeOptions) => __TAURI_INVOKE<string | null>("get_default_currency", undefined, options),
 	/**
 	 *  Get the default currency in the store resolved from a session token. ADR #7.
 	 * 
 	 *  CUR-03: resolves the store from the session and enforces
 	 *  `SETTINGS_READ` on the backend.
 	 */
-	getDefaultCurrencyScoped: (sessionToken: string) => __TAURI_INVOKE<string | null>("get_default_currency_scoped", { sessionToken }),
+	getDefaultCurrencyScoped: (sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<string | null>("get_default_currency_scoped", { sessionToken }, options),
 	/**
 	 *  Set the default currency in the store resolved from a session token. ADR #7.
 	 * 
@@ -41,14 +42,14 @@ export const commands = {
 	 *  `SETTINGS_EDIT` on the backend. Validates the code is a well-formed
 	 *  ISO-4217 code before persisting (mirror of the exchange-rate path).
 	 */
-	setDefaultCurrencyScoped: (sessionToken: string, args: SetDefaultCurrencyArgs) => __TAURI_INVOKE<null>("set_default_currency_scoped", { sessionToken, args }),
+	setDefaultCurrencyScoped: (sessionToken: string, args: SetDefaultCurrencyArgs, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_default_currency_scoped", { sessionToken, args }, options),
 	/**
 	 *  List exchange rates in the store resolved from a session token. ADR #7.
 	 * 
 	 *  CUR-03: resolves the store from the session and enforces
 	 *  `SETTINGS_READ` on the backend.
 	 */
-	listExchangeRatesScoped: (sessionToken: string) => __TAURI_INVOKE<ExchangeRateDto[]>("list_exchange_rates_scoped", { sessionToken }),
+	listExchangeRatesScoped: (sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<ExchangeRateDto[]>("list_exchange_rates_scoped", { sessionToken }, options),
 	/**
 	 *  The current rate for every pair (CUR-11), store resolved from a
 	 *  session token. ADR #7.
@@ -57,7 +58,7 @@ export const commands = {
 	 *  currency pair (newest effective date), so rate-overview consumers
 	 *  never ship the full history over IPC. Same `SETTINGS_READ` gate.
 	 */
-	listLatestExchangeRatesScoped: (sessionToken: string) => __TAURI_INVOKE<ExchangeRateDto[]>("list_latest_exchange_rates_scoped", { sessionToken }),
+	listLatestExchangeRatesScoped: (sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<ExchangeRateDto[]>("list_latest_exchange_rates_scoped", { sessionToken }, options),
 	/**
 	 *  Create an exchange rate in the store resolved from a session token. ADR #7.
 	 * 
@@ -65,14 +66,14 @@ export const commands = {
 	 *  `SETTINGS_EDIT` on the backend. CUR-05 validation is shared with the
 	 *  legacy path.
 	 */
-	createExchangeRateScoped: (sessionToken: string, args: CreateExchangeRateArgs_Deserialize) => __TAURI_INVOKE<ExchangeRateDto>("create_exchange_rate_scoped", { sessionToken, args }),
+	createExchangeRateScoped: (sessionToken: string, args: CreateExchangeRateArgs_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<ExchangeRateDto>("create_exchange_rate_scoped", { sessionToken, args }, options),
 	/**
 	 *  Delete an exchange rate in the store resolved from a session token. ADR #7.
 	 * 
 	 *  CUR-03: resolves the store from the session and enforces
 	 *  `SETTINGS_EDIT` on the backend.
 	 */
-	deleteExchangeRateScoped: (sessionToken: string, id: string) => __TAURI_INVOKE<null>("delete_exchange_rate_scoped", { sessionToken, id }),
+	deleteExchangeRateScoped: (sessionToken: string, id: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("delete_exchange_rate_scoped", { sessionToken, id }, options),
 	/**
 	 *  Return the latest exchange rate for a pair effective on/before
 	 *  `effective_date` in the session store (CUR-04).
@@ -81,9 +82,9 @@ export const commands = {
 	 *  `find()`-ing the full history list, so a rate is selected by effective
 	 *  date rather than arbitrary list order.
 	 */
-	getLatestExchangeRateScoped: (sessionToken: string, fromCurrency: string, toCurrency: string, effectiveDate: string | null) => __TAURI_INVOKE<ExchangeRateDto | null>("get_latest_exchange_rate_scoped", { sessionToken, fromCurrency, toCurrency, effectiveDate }),
+	getLatestExchangeRateScoped: (sessionToken: string, fromCurrency: string, toCurrency: string, effectiveDate: string | null, options?: InvokeOptions) => __TAURI_INVOKE<ExchangeRateDto | null>("get_latest_exchange_rate_scoped", { sessionToken, fromCurrency, toCurrency, effectiveDate }, options),
 	/**  Fetch all categories for the store resolved from a session token. ADR #7. */
-	listCategoriesScoped: (sessionToken: string) => __TAURI_INVOKE<CategoryDto[]>("list_categories_scoped", { sessionToken }),
+	listCategoriesScoped: (sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<CategoryDto[]>("list_categories_scoped", { sessionToken }, options),
 	/**
 	 *  Create category in the store resolved from a session token (CAT-01).
 	 * 
@@ -91,13 +92,13 @@ export const commands = {
 	 *  `products:create` on the session user — mirroring the scoped product
 	 *  commands. ADR #7.
 	 */
-	createCategoryScoped: (sessionToken: string, args: CreateCategoryArgs) => __TAURI_INVOKE<CreateCategoryResult>("create_category_scoped", { sessionToken, args }),
+	createCategoryScoped: (sessionToken: string, args: CreateCategoryArgs, options?: InvokeOptions) => __TAURI_INVOKE<CreateCategoryResult>("create_category_scoped", { sessionToken, args }, options),
 	/**
 	 *  Update a category in the store resolved from a session token (CAT-01).
 	 * 
 	 *  Enforces `products:update` on the session user. ADR #7.
 	 */
-	updateCategoryScoped: (sessionToken: string, args: UpdateCategoryArgs) => __TAURI_INVOKE<UpdateCategoryResult>("update_category_scoped", { sessionToken, args }),
+	updateCategoryScoped: (sessionToken: string, args: UpdateCategoryArgs, options?: InvokeOptions) => __TAURI_INVOKE<UpdateCategoryResult>("update_category_scoped", { sessionToken, args }, options),
 	/**
 	 *  Delete a category in the store resolved from a session token (CAT-01/02).
 	 * 
@@ -106,28 +107,28 @@ export const commands = {
 	 *  set to `category_id = NULL` in the same transaction, and the number of
 	 *  unlinked products is returned to the UI. ADR #7.
 	 */
-	deleteCategoryScoped: (sessionToken: string, args: DeleteCategoryArgs) => __TAURI_INVOKE<DeleteCategoryResult>("delete_category_scoped", { sessionToken, args }),
+	deleteCategoryScoped: (sessionToken: string, args: DeleteCategoryArgs, options?: InvokeOptions) => __TAURI_INVOKE<DeleteCategoryResult>("delete_category_scoped", { sessionToken, args }, options),
 	/**  Fetch audit log entries scoped to the session's store (AUD-01). */
-	listAuditLogScoped: (sessionToken: string, args: ListAuditLogScopedArgs_Deserialize) => __TAURI_INVOKE<AuditLogPageDto_Serialize>("list_audit_log_scoped", { sessionToken, args }),
+	listAuditLogScoped: (sessionToken: string, args: ListAuditLogScopedArgs_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<AuditLogPageDto_Serialize>("list_audit_log_scoped", { sessionToken, args }, options),
 	/**
 	 *  Read the ORGANIZATION-level security trail from the GLOBAL identity
 	 *  database (see `kasirmu_bridge::audit::list_security_events_scoped`).
 	 */
-	listSecurityEventsScoped: (sessionToken: string, args: ListSecurityEventsScopedArgs_Deserialize) => __TAURI_INVOKE<AuditLogPageDto_Serialize>("list_security_events_scoped", { sessionToken, args }),
+	listSecurityEventsScoped: (sessionToken: string, args: ListSecurityEventsScopedArgs_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<AuditLogPageDto_Serialize>("list_security_events_scoped", { sessionToken, args }, options),
 	/**
 	 *  Fetch the session store's latest review checkpoint + unreviewed count
 	 *  (AUD-04).
 	 */
-	getAuditReviewStatusScoped: (sessionToken: string) => __TAURI_INVOKE<AuditReviewStatusDto_Serialize>("get_audit_review_status_scoped", { sessionToken }),
+	getAuditReviewStatusScoped: (sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<AuditReviewStatusDto_Serialize>("get_audit_review_status_scoped", { sessionToken }, options),
 	/**  Persist a server-side review checkpoint for the session's store (AUD-04). */
-	markAuditReviewedScoped: (sessionToken: string, args: MarkAuditReviewedArgs) => __TAURI_INVOKE<ReviewCheckpointDto>("mark_audit_reviewed_scoped", { sessionToken, args }),
+	markAuditReviewedScoped: (sessionToken: string, args: MarkAuditReviewedArgs, options?: InvokeOptions) => __TAURI_INVOKE<ReviewCheckpointDto>("mark_audit_reviewed_scoped", { sessionToken, args }, options),
 	/**  Export the session store's audit log to CSV (AUD-09). */
-	exportAuditLogScoped: (sessionToken: string, args: ExportAuditLogArgs_Deserialize) => __TAURI_INVOKE<AuditExportDto>("export_audit_log_scoped", { sessionToken, args }),
+	exportAuditLogScoped: (sessionToken: string, args: ExportAuditLogArgs_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<AuditExportDto>("export_audit_log_scoped", { sessionToken, args }, options),
 	/**
 	 *  Export the ORGANIZATION-level security trail to CSV (owner ruling
 	 *  D61-7, D84) — see `kasirmu_bridge::audit::export_security_events_scoped`.
 	 */
-	exportSecurityEventsScoped: (sessionToken: string, args: ExportSecurityEventsArgs_Deserialize) => __TAURI_INVOKE<AuditExportDto>("export_security_events_scoped", { sessionToken, args }),
+	exportSecurityEventsScoped: (sessionToken: string, args: ExportSecurityEventsArgs_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<AuditExportDto>("export_security_events_scoped", { sessionToken, args }, options),
 	/**
 	 *  List customers for the store resolved from a session token. ADR #7.
 	 * 
@@ -136,27 +137,27 @@ export const commands = {
 	 *  not a security boundary; the command must enforce the declared
 	 *  permission itself.
 	 */
-	listCustomersScoped: (sessionToken: string) => __TAURI_INVOKE<CustomerDto_Serialize[]>("list_customers_scoped", { sessionToken }),
+	listCustomersScoped: (sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<CustomerDto_Serialize[]>("list_customers_scoped", { sessionToken }, options),
 	/**  Get customer resolved from a session token. ADR #7. */
-	getCustomerScoped: (id: string, sessionToken: string) => __TAURI_INVOKE<CustomerDto_Serialize | null>("get_customer_scoped", { id, sessionToken }),
+	getCustomerScoped: (id: string, sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<CustomerDto_Serialize | null>("get_customer_scoped", { id, sessionToken }, options),
 	/**
 	 *  Create a customer in the store resolved from a session token.
 	 * 
 	 *  The session supplies both the store database and authenticated user;
 	 *  no caller-provided user ID is accepted. ADR #7.
 	 */
-	createCustomerScoped: (sessionToken: string, args: CreateCustomerScopedArgs_Deserialize) => __TAURI_INVOKE<CustomerDto_Serialize>("create_customer_scoped", { sessionToken, args }),
+	createCustomerScoped: (sessionToken: string, args: CreateCustomerScopedArgs_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<CustomerDto_Serialize>("create_customer_scoped", { sessionToken, args }, options),
 	/**  Update a customer in the store resolved from a session token. ADR #7. */
-	updateCustomerScoped: (sessionToken: string, args: UpdateCustomerScopedArgs_Deserialize) => __TAURI_INVOKE<CustomerDto_Serialize>("update_customer_scoped", { sessionToken, args }),
+	updateCustomerScoped: (sessionToken: string, args: UpdateCustomerScopedArgs_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<CustomerDto_Serialize>("update_customer_scoped", { sessionToken, args }, options),
 	/**  Delete a customer from the store resolved from a session token. ADR #7. */
-	deleteCustomerScoped: (sessionToken: string, id: string) => __TAURI_INVOKE<null>("delete_customer_scoped", { sessionToken, id }),
+	deleteCustomerScoped: (sessionToken: string, id: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("delete_customer_scoped", { sessionToken, id }, options),
 	/**
 	 *  Search customers in the store resolved from a session token. ADR #7.
 	 * 
 	 *  CUST-06: the query runs server-side (LIKE over name/email/phone) with a
 	 *  bounded page size so the renderer never holds the full customer list.
 	 */
-	searchCustomersScoped: (sessionToken: string, query: string, limit: number | null, offset: number | null) => __TAURI_INVOKE<CustomerSearchPage_Serialize>("search_customers_scoped", { sessionToken, query, limit, offset }),
+	searchCustomersScoped: (sessionToken: string, query: string, limit: number | null, offset: number | null, options?: InvokeOptions) => __TAURI_INVOKE<CustomerSearchPage_Serialize>("search_customers_scoped", { sessionToken, query, limit, offset }, options),
 	/**
 	 *  Get the read-only history for a customer (CUST-05). ADR #7.
 	 * 
@@ -164,7 +165,7 @@ export const commands = {
 	 *  bounded (max 100/page) so a heavy-spending customer cannot bloat the
 	 *  renderer.
 	 */
-	getCustomerHistoryScoped: (sessionToken: string, customerId: string, limit: number | null, offset: number | null) => __TAURI_INVOKE<CustomerHistoryDto_Serialize>("get_customer_history_scoped", { sessionToken, customerId, limit, offset }),
+	getCustomerHistoryScoped: (sessionToken: string, customerId: string, limit: number | null, offset: number | null, options?: InvokeOptions) => __TAURI_INVOKE<CustomerHistoryDto_Serialize>("get_customer_history_scoped", { sessionToken, customerId, limit, offset }, options),
 	/**
 	 *  Adjust stock for the store resolved from a session token.
 	 * 
@@ -172,7 +173,7 @@ export const commands = {
 	 *  `StockAdjusted` domain event (published only after the transaction
 	 *  commits) run inside the bridge.
 	 */
-	adjustStockScoped: (sessionToken: string, args: AdjustStockArgs) => __TAURI_INVOKE<number>("adjust_stock_scoped", { sessionToken, args }),
+	adjustStockScoped: (sessionToken: string, args: AdjustStockArgs, options?: InvokeOptions) => __TAURI_INVOKE<number>("adjust_stock_scoped", { sessionToken, args }, options),
 	/**
 	 *  Fetch all products for the store resolved from a session token.
 	 * 
@@ -185,7 +186,7 @@ export const commands = {
 	 *  This is the reference implementation for all store-scoped domain
 	 *  commands. New commands should follow this pattern.
 	 */
-	listProductsScoped: (sessionToken: string) => __TAURI_INVOKE<ProductDto_Serialize[]>("list_products_scoped", { sessionToken }),
+	listProductsScoped: (sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<ProductDto_Serialize[]>("list_products_scoped", { sessionToken }, options),
 	/**
 	 *  Fetch inventory-tracked products with stock at a specific location.
 	 * 
@@ -193,17 +194,17 @@ export const commands = {
 	 *  The `location_id` is the bound warehouse location from the topology
 	 *  editor (workspace_instances → inventory_locations).
 	 */
-	listWarehouseProductsAtLocation: (sessionToken: string, locationId: string) => __TAURI_INVOKE<ProductDto_Serialize[]>("list_warehouse_products_at_location", { sessionToken, locationId }),
+	listWarehouseProductsAtLocation: (sessionToken: string, locationId: string, options?: InvokeOptions) => __TAURI_INVOKE<ProductDto_Serialize[]>("list_warehouse_products_at_location", { sessionToken, locationId }, options),
 	/**
 	 *  Look up a product by barcode for the store resolved from a
 	 *  session token. ADR #7 scoped variant.
 	 */
-	lookupByBarcodeScoped: (sessionToken: string, barcode: string) => __TAURI_INVOKE<ProductDto_Serialize | null>("lookup_by_barcode_scoped", { sessionToken, barcode }),
+	lookupByBarcodeScoped: (sessionToken: string, barcode: string, options?: InvokeOptions) => __TAURI_INVOKE<ProductDto_Serialize | null>("lookup_by_barcode_scoped", { sessionToken, barcode }, options),
 	/**
 	 *  Look up a product by SKU for the store resolved from a
 	 *  session token. ADR #7 scoped variant.
 	 */
-	lookupProductBySkuScoped: (sessionToken: string, sku: string) => __TAURI_INVOKE<ProductDto_Serialize | null>("lookup_product_by_sku_scoped", { sessionToken, sku }),
+	lookupProductBySkuScoped: (sessionToken: string, sku: string, options?: InvokeOptions) => __TAURI_INVOKE<ProductDto_Serialize | null>("lookup_product_by_sku_scoped", { sessionToken, sku }, options),
 	/**
 	 *  Create a product within the store resolved from a session token.
 	 * 
@@ -213,18 +214,18 @@ export const commands = {
 	 *  the store-scoped database for the session's `store_id`. The
 	 *  `ProductCreated` domain event is published inside the bridge.
 	 */
-	createProductScoped: (sessionToken: string, args: CreateProductScopedArgs_Deserialize) => __TAURI_INVOKE<CreateProductResult>("create_product_scoped", { sessionToken, args }),
+	createProductScoped: (sessionToken: string, args: CreateProductScopedArgs_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<CreateProductResult>("create_product_scoped", { sessionToken, args }, options),
 	/**
 	 *  Update a product within the store resolved from a session token.
 	 * 
 	 *  ADR #7: Scoped variant of `update_product`. The `user_id` for
 	 *  permission checks is read from the resolved `SessionContext`.
 	 */
-	updateProductScoped: (sessionToken: string, args: UpdateProductScopedArgs_Deserialize) => __TAURI_INVOKE<UpdateProductResult>("update_product_scoped", { sessionToken, args }),
+	updateProductScoped: (sessionToken: string, args: UpdateProductScopedArgs_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<UpdateProductResult>("update_product_scoped", { sessionToken, args }, options),
 	/**  Check whether a product tracks serial numbers, store-scoped. ADR #7. */
-	getProductTrackSerialScoped: (sessionToken: string, sku: string) => __TAURI_INVOKE<boolean>("get_product_track_serial_scoped", { sessionToken, sku }),
+	getProductTrackSerialScoped: (sessionToken: string, sku: string, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("get_product_track_serial_scoped", { sessionToken, sku }, options),
 	/**  Store-scoped batch variant of `get_product_track_serial_batch`. ADR #7. */
-	getProductTrackSerialBatchScoped: (sessionToken: string, skus: string[]) => __TAURI_INVOKE<SerialTrackRow[]>("get_product_track_serial_batch_scoped", { sessionToken, skus }),
+	getProductTrackSerialBatchScoped: (sessionToken: string, skus: string[], options?: InvokeOptions) => __TAURI_INVOKE<SerialTrackRow[]>("get_product_track_serial_batch_scoped", { sessionToken, skus }, options),
 	/**
 	 *  Record an acted-upon product search for the popularity index.
 	 * 
@@ -235,235 +236,235 @@ export const commands = {
 	 *  Fire-and-forget from the frontend: the response is `()` and failures
 	 *  are logged, never surfaced.
 	 */
-	recordProductSearchScoped: (sessionToken: string, sku: string) => __TAURI_INVOKE<null>("record_product_search_scoped", { sessionToken, sku }),
+	recordProductSearchScoped: (sessionToken: string, sku: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("record_product_search_scoped", { sessionToken, sku }, options),
 	/**
 	 *  Delete a product within the store resolved from a session token.
 	 * 
 	 *  ADR #7: Scoped variant of `delete_product`. The `user_id` for
 	 *  permission checks is read from the resolved `SessionContext`.
 	 */
-	deleteProductScoped: (sessionToken: string, args: DeleteProductScopedArgs) => __TAURI_INVOKE<null>("delete_product_scoped", { sessionToken, args }),
+	deleteProductScoped: (sessionToken: string, args: DeleteProductScopedArgs, options?: InvokeOptions) => __TAURI_INVOKE<null>("delete_product_scoped", { sessionToken, args }, options),
 	/**  Look up recipe ingredients for a composite product, store-scoped. */
-	getRecipeScoped: (sessionToken: string, parentProductId: string) => __TAURI_INVOKE<RecipeItemDto[]>("get_recipe_scoped", { sessionToken, parentProductId }),
+	getRecipeScoped: (sessionToken: string, parentProductId: string, options?: InvokeOptions) => __TAURI_INVOKE<RecipeItemDto[]>("get_recipe_scoped", { sessionToken, parentProductId }, options),
 	/**  Set or update the recipe for a composite product, store-scoped. */
-	setRecipeScoped: (sessionToken: string, args: SetRecipeScopedArgs) => __TAURI_INVOKE<RecipeItemDto[]>("set_recipe_scoped", { sessionToken, args }),
+	setRecipeScoped: (sessionToken: string, args: SetRecipeScopedArgs, options?: InvokeOptions) => __TAURI_INVOKE<RecipeItemDto[]>("set_recipe_scoped", { sessionToken, args }, options),
 	/**  Delete the recipe for a composite product, store-scoped. */
-	deleteRecipeScoped: (sessionToken: string, parentProductId: string) => __TAURI_INVOKE<number>("delete_recipe_scoped", { sessionToken, parentProductId }),
+	deleteRecipeScoped: (sessionToken: string, parentProductId: string, options?: InvokeOptions) => __TAURI_INVOKE<number>("delete_recipe_scoped", { sessionToken, parentProductId }, options),
 	/**  Per-staff shift + sales summary for the session's store over `[from, to]`. */
-	getStaffAnalyticsScoped: (sessionToken: string, from: string, to: string) => __TAURI_INVOKE<StaffAnalyticsDto[]>("get_staff_analytics_scoped", { sessionToken, from, to }),
+	getStaffAnalyticsScoped: (sessionToken: string, from: string, to: string, options?: InvokeOptions) => __TAURI_INVOKE<StaffAnalyticsDto[]>("get_staff_analytics_scoped", { sessionToken, from, to }, options),
 	/**  Per-day shift + sales series for one staff member over `[from, to]`. */
-	getStaffAnalyticsDailyScoped: (sessionToken: string, userId: string, from: string, to: string) => __TAURI_INVOKE<StaffAnalyticsDailyDto[]>("get_staff_analytics_daily_scoped", { sessionToken, userId, from, to }),
+	getStaffAnalyticsDailyScoped: (sessionToken: string, userId: string, from: string, to: string, options?: InvokeOptions) => __TAURI_INVOKE<StaffAnalyticsDailyDto[]>("get_staff_analytics_daily_scoped", { sessionToken, userId, from, to }, options),
 	/**
 	 *  Create a new inventory location.
 	 * 
 	 *  Requires `INVENTORY_LOCATIONS_MANAGE` permission (LOC-06) — location
 	 *  management is a dedicated capability, not a side effect of sales processing.
 	 */
-	createInventoryLocation: (sessionToken: string, name: string, locationType: string, description: string) => __TAURI_INVOKE<string>("create_inventory_location", { sessionToken, name, locationType, description }),
+	createInventoryLocation: (sessionToken: string, name: string, locationType: string, description: string, options?: InvokeOptions) => __TAURI_INVOKE<string>("create_inventory_location", { sessionToken, name, locationType, description }, options),
 	/**
 	 *  List all inventory locations.
 	 * 
 	 *  Requires `INVENTORY_VIEW` permission (LOC-06) — reading the picker list
 	 *  needs only stock visibility, not sales processing.
 	 */
-	listInventoryLocations: (sessionToken: string) => __TAURI_INVOKE<InventoryLocation[]>("list_inventory_locations", { sessionToken }),
+	listInventoryLocations: (sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<InventoryLocation[]>("list_inventory_locations", { sessionToken }, options),
 	/**
 	 *  Update details of an existing inventory location.
 	 * 
 	 *  Requires `INVENTORY_LOCATIONS_MANAGE` permission (LOC-06).
 	 */
-	updateInventoryLocation: (sessionToken: string, id: string, name: string, locationType: string, description: string) => __TAURI_INVOKE<null>("update_inventory_location", { sessionToken, id, name, locationType, description }),
+	updateInventoryLocation: (sessionToken: string, id: string, name: string, locationType: string, description: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("update_inventory_location", { sessionToken, id, name, locationType, description }, options),
 	/**
 	 *  Deactivate an inventory location (fails if contains stock or pending transfers).
 	 * 
 	 *  Requires `INVENTORY_LOCATIONS_MANAGE` permission (LOC-06).
 	 */
-	deactivateInventoryLocation: (sessionToken: string, id: string) => __TAURI_INVOKE<null>("deactivate_inventory_location", { sessionToken, id }),
+	deactivateInventoryLocation: (sessionToken: string, id: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("deactivate_inventory_location", { sessionToken, id }, options),
 	/**
 	 *  Resolve locations bound to a workspace instance (unified resolver ADR-19 §10).
 	 * 
 	 *  Requires `INVENTORY_VIEW` permission (LOC-06) — reading the bound-location
 	 *  set is a stock-visibility operation.
 	 */
-	getWorkspaceLocationsScoped: (sessionToken: string, instanceId: string, typeKey: string) => __TAURI_INVOKE<WorkspaceLocationBinding[]>("get_workspace_locations_scoped", { sessionToken, instanceId, typeKey }),
+	getWorkspaceLocationsScoped: (sessionToken: string, instanceId: string, typeKey: string, options?: InvokeOptions) => __TAURI_INVOKE<WorkspaceLocationBinding[]>("get_workspace_locations_scoped", { sessionToken, instanceId, typeKey }, options),
 	/**
 	 *  Invalidate the location resolver cache.
 	 * 
 	 *  Requires `INVENTORY_VIEW` permission (LOC-06) — cache invalidation is a
 	 *  read-path hygiene operation.
 	 */
-	invalidateLocationCacheScoped: (sessionToken: string) => __TAURI_INVOKE<null>("invalidate_location_cache_scoped", { sessionToken }),
+	invalidateLocationCacheScoped: (sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("invalidate_location_cache_scoped", { sessionToken }, options),
 	/**
 	 *  Set inventory location bindings for a workspace instance.
 	 * 
 	 *  Requires `INVENTORY_LOCATIONS_MANAGE` permission (LOC-06) — binding is a
 	 *  stock-policy management operation.
 	 */
-	setWorkspaceInventoryLocations: (sessionToken: string, instanceId: string, locations: WorkspaceInventoryLocation[]) => __TAURI_INVOKE<null>("set_workspace_inventory_locations", { sessionToken, instanceId, locations }),
+	setWorkspaceInventoryLocations: (sessionToken: string, instanceId: string, locations: WorkspaceInventoryLocation[], options?: InvokeOptions) => __TAURI_INVOKE<null>("set_workspace_inventory_locations", { sessionToken, instanceId, locations }, options),
 	/**
 	 *  Get inventory location bindings for a workspace instance.
 	 * 
 	 *  Requires `INVENTORY_VIEW` permission (LOC-06).
 	 */
-	getWorkspaceInventoryLocations: (sessionToken: string, instanceId: string) => __TAURI_INVOKE<WorkspaceInventoryLocation[]>("get_workspace_inventory_locations", { sessionToken, instanceId }),
+	getWorkspaceInventoryLocations: (sessionToken: string, instanceId: string, options?: InvokeOptions) => __TAURI_INVOKE<WorkspaceInventoryLocation[]>("get_workspace_inventory_locations", { sessionToken, instanceId }, options),
 	/**
 	 *  Start a new inventory shift for the current user at a location.
 	 * 
 	 *  Requires `SALES_PROCESS` permission.
 	 */
-	startInventoryShift: (sessionToken: string, locationId: string, notes: string) => __TAURI_INVOKE<InventoryShift_Serialize>("start_inventory_shift", { sessionToken, locationId, notes }),
+	startInventoryShift: (sessionToken: string, locationId: string, notes: string, options?: InvokeOptions) => __TAURI_INVOKE<InventoryShift_Serialize>("start_inventory_shift", { sessionToken, locationId, notes }, options),
 	/**
 	 *  End an active inventory shift.
 	 * 
 	 *  Requires `SALES_PROCESS` permission.
 	 */
-	endInventoryShift: (sessionToken: string, shiftId: string) => __TAURI_INVOKE<null>("end_inventory_shift", { sessionToken, shiftId }),
+	endInventoryShift: (sessionToken: string, shiftId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("end_inventory_shift", { sessionToken, shiftId }, options),
 	/**
 	 *  Retrieve the active inventory shift for the current user, if any.
 	 * 
 	 *  Requires `SALES_PROCESS` permission.
 	 */
-	getActiveInventoryShift: (sessionToken: string) => __TAURI_INVOKE<InventoryShift_Serialize | null>("get_active_inventory_shift", { sessionToken }),
+	getActiveInventoryShift: (sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<InventoryShift_Serialize | null>("get_active_inventory_shift", { sessionToken }, options),
 	/**
 	 *  List all inventory shifts history.
 	 * 
 	 *  Requires `SALES_PROCESS` permission.
 	 */
-	listInventoryShifts: (sessionToken: string) => __TAURI_INVOKE<InventoryShift_Serialize[]>("list_inventory_shifts", { sessionToken }),
+	listInventoryShifts: (sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<InventoryShift_Serialize[]>("list_inventory_shifts", { sessionToken }, options),
 	/**
 	 *  Create a new manual / staff inventory transaction audit log session.
 	 * 
 	 *  Requires `SALES_PROCESS` permission.
 	 */
-	createInventoryTransaction: (sessionToken: string, typeStr: string, locationId: string, notes: string, lines: InventoryTransactionLineInput_Deserialize[]) => __TAURI_INVOKE<string>("create_inventory_transaction", { sessionToken, typeStr, locationId, notes, lines }),
+	createInventoryTransaction: (sessionToken: string, typeStr: string, locationId: string, notes: string, lines: InventoryTransactionLineInput_Deserialize[], options?: InvokeOptions) => __TAURI_INVOKE<string>("create_inventory_transaction", { sessionToken, typeStr, locationId, notes, lines }, options),
 	/**
 	 *  List all inventory transactions.
 	 * 
 	 *  Requires `SALES_PROCESS` permission.
 	 */
-	listInventoryTransactions: (sessionToken: string) => __TAURI_INVOKE<InventoryTransaction_Serialize[]>("list_inventory_transactions", { sessionToken }),
+	listInventoryTransactions: (sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<InventoryTransaction_Serialize[]>("list_inventory_transactions", { sessionToken }, options),
 	/**
 	 *  List inventory transactions for a specific shift (staff + location + time window).
 	 * 
 	 *  Used by the inventory shift-bar summary to avoid client-side filtering
 	 *  of all transactions. Requires `SALES_PROCESS` permission.
 	 */
-	listInventoryTransactionsForShift: (sessionToken: string, locationId: string, since: string) => __TAURI_INVOKE<InventoryTransaction_Serialize[]>("list_inventory_transactions_for_shift", { sessionToken, locationId, since }),
+	listInventoryTransactionsForShift: (sessionToken: string, locationId: string, since: string, options?: InvokeOptions) => __TAURI_INVOKE<InventoryTransaction_Serialize[]>("list_inventory_transactions_for_shift", { sessionToken, locationId, since }, options),
 	/**
 	 *  Retrieve details of a single transaction, including its lines.
 	 * 
 	 *  Requires `SALES_PROCESS` permission.
 	 */
-	getInventoryTransaction: (sessionToken: string, id: string) => __TAURI_INVOKE<[InventoryTransaction_Serialize, InventoryTransactionLine_Serialize[]] | null>("get_inventory_transaction", { sessionToken, id }),
+	getInventoryTransaction: (sessionToken: string, id: string, options?: InvokeOptions) => __TAURI_INVOKE<[InventoryTransaction_Serialize, InventoryTransactionLine_Serialize[]] | null>("get_inventory_transaction", { sessionToken, id }, options),
 	/**
 	 *  Set a stock alert threshold boundary.
 	 * 
 	 *  Requires `SALES_PROCESS` permission.
 	 */
-	setStockThreshold: (sessionToken: string, productId: string, locationId: string | null, threshold: number, enabled: boolean) => __TAURI_INVOKE<null>("set_stock_threshold", { sessionToken, productId, locationId, threshold, enabled }),
+	setStockThreshold: (sessionToken: string, productId: string, locationId: string | null, threshold: number, enabled: boolean, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_stock_threshold", { sessionToken, productId, locationId, threshold, enabled }, options),
 	/**
 	 *  Get stock alert thresholds for a location.
 	 * 
 	 *  Requires `SALES_PROCESS` permission.
 	 */
-	getStockThresholds: (sessionToken: string, locationId: string | null) => __TAURI_INVOKE<StockThreshold_Serialize[]>("get_stock_thresholds", { sessionToken, locationId }),
+	getStockThresholds: (sessionToken: string, locationId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<StockThreshold_Serialize[]>("get_stock_thresholds", { sessionToken, locationId }, options),
 	/**
 	 *  Delete a stock alert threshold boundary.
 	 * 
 	 *  Requires `SALES_PROCESS` permission.
 	 */
-	deleteStockThreshold: (sessionToken: string, id: string) => __TAURI_INVOKE<null>("delete_stock_threshold", { sessionToken, id }),
+	deleteStockThreshold: (sessionToken: string, id: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("delete_stock_threshold", { sessionToken, id }, options),
 	/**
 	 *  Get per-location low stock alerts.
 	 * 
 	 *  Requires `SALES_PROCESS` permission.
 	 */
-	getLowStockAlertsAtLocationScoped: (sessionToken: string, locationId: string, defaultThreshold: number) => __TAURI_INVOKE<LowStockAlert[]>("get_low_stock_alerts_at_location_scoped", { sessionToken, locationId, defaultThreshold }),
+	getLowStockAlertsAtLocationScoped: (sessionToken: string, locationId: string, defaultThreshold: number, options?: InvokeOptions) => __TAURI_INVOKE<LowStockAlert[]>("get_low_stock_alerts_at_location_scoped", { sessionToken, locationId, defaultThreshold }, options),
 	/**
 	 *  Get active stock alerts for a location (enriched with product SKU/name).
 	 * 
 	 *  Requires `SALES_PROCESS` permission.
 	 */
-	activeStockAlertsScoped: (sessionToken: string, locationId: string) => __TAURI_INVOKE<StockAlertEvent_Serialize[]>("active_stock_alerts_scoped", { sessionToken, locationId }),
+	activeStockAlertsScoped: (sessionToken: string, locationId: string, options?: InvokeOptions) => __TAURI_INVOKE<StockAlertEvent_Serialize[]>("active_stock_alerts_scoped", { sessionToken, locationId }, options),
 	/**
 	 *  Acknowledge a stock alert event (records who acknowledged it).
 	 * 
 	 *  Requires `SALES_PROCESS` permission.
 	 */
-	acknowledgeStockAlertScoped: (sessionToken: string, alertId: string) => __TAURI_INVOKE<null>("acknowledge_stock_alert_scoped", { sessionToken, alertId }),
+	acknowledgeStockAlertScoped: (sessionToken: string, alertId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("acknowledge_stock_alert_scoped", { sessionToken, alertId }, options),
 	/**
 	 *  Transition a pending sale's status to completed after payment capture.
 	 * 
 	 *  Requires `SALES_PROCESS` permission.
 	 */
-	finalizeSale: (sessionToken: string, saleId: string) => __TAURI_INVOKE<null>("finalize_sale", { sessionToken, saleId }),
+	finalizeSale: (sessionToken: string, saleId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("finalize_sale", { sessionToken, saleId }, options),
 	/**
 	 *  Void a pending sale and restore stock.
 	 * 
 	 *  Requires `SALES_PROCESS` permission.
 	 */
-	voidPendingSale: (sessionToken: string, saleId: string) => __TAURI_INVOKE<null>("void_pending_sale", { sessionToken, saleId }),
+	voidPendingSale: (sessionToken: string, saleId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("void_pending_sale", { sessionToken, saleId }, options),
 	/**  Get menu engineering for the session's store. */
-	getMenuEngineeringScoped: (sessionToken: string, startDate: string, endDate: string) => __TAURI_INVOKE<MenuEngineeringResult>("get_menu_engineering_scoped", { sessionToken, startDate, endDate }),
+	getMenuEngineeringScoped: (sessionToken: string, startDate: string, endDate: string, options?: InvokeOptions) => __TAURI_INVOKE<MenuEngineeringResult>("get_menu_engineering_scoped", { sessionToken, startDate, endDate }, options),
 	/**
 	 *  Get per-line cost and margin for a single sale (HPP exposure).
 	 * 
 	 *  Enriches every line of the sale with the product's current cost, the
 	 *  line margin, and the margin percentage (see `kasirmu_reporting::margin`).
 	 */
-	getSaleLineMarginsScoped: (sessionToken: string, saleId: string) => __TAURI_INVOKE<SaleLineMargin[]>("get_sale_line_margins_scoped", { sessionToken, saleId }),
+	getSaleLineMarginsScoped: (sessionToken: string, saleId: string, options?: InvokeOptions) => __TAURI_INVOKE<SaleLineMargin[]>("get_sale_line_margins_scoped", { sessionToken, saleId }, options),
 	/**  Get daily revenue for the session's store. */
-	getDailyRevenueScoped: (sessionToken: string, startDate: string, endDate: string) => __TAURI_INVOKE<DailyRevenueRow[]>("get_daily_revenue_scoped", { sessionToken, startDate, endDate }),
+	getDailyRevenueScoped: (sessionToken: string, startDate: string, endDate: string, options?: InvokeOptions) => __TAURI_INVOKE<DailyRevenueRow[]>("get_daily_revenue_scoped", { sessionToken, startDate, endDate }, options),
 	/**  Get weekly revenue for the session's store. */
-	getWeeklyRevenueScoped: (sessionToken: string, startDate: string, endDate: string) => __TAURI_INVOKE<WeeklyRevenueRow[]>("get_weekly_revenue_scoped", { sessionToken, startDate, endDate }),
+	getWeeklyRevenueScoped: (sessionToken: string, startDate: string, endDate: string, options?: InvokeOptions) => __TAURI_INVOKE<WeeklyRevenueRow[]>("get_weekly_revenue_scoped", { sessionToken, startDate, endDate }, options),
 	/**  Get monthly revenue for the session's store. */
-	getMonthlyRevenueScoped: (sessionToken: string, startDate: string, endDate: string) => __TAURI_INVOKE<MonthlyRevenueRow[]>("get_monthly_revenue_scoped", { sessionToken, startDate, endDate }),
+	getMonthlyRevenueScoped: (sessionToken: string, startDate: string, endDate: string, options?: InvokeOptions) => __TAURI_INVOKE<MonthlyRevenueRow[]>("get_monthly_revenue_scoped", { sessionToken, startDate, endDate }, options),
 	/**  Get top products for the session's store with a bounded limit. */
-	getTopProductsScoped: (sessionToken: string, startDate: string, endDate: string, limit: number, orderBy: string) => __TAURI_INVOKE<TopProductRow[]>("get_top_products_scoped", { sessionToken, startDate, endDate, limit, orderBy }),
+	getTopProductsScoped: (sessionToken: string, startDate: string, endDate: string, limit: number, orderBy: string, options?: InvokeOptions) => __TAURI_INVOKE<TopProductRow[]>("get_top_products_scoped", { sessionToken, startDate, endDate, limit, orderBy }, options),
 	/**
 	 *  Get per-category popularity standings for the session's store: each
 	 *  category's mean score, its ratio to the catalog average, and its
 	 *  top products ranked by popularity (ADR #37 per-category evolution).
 	 */
-	getCategoryPopularityScoped: (sessionToken: string, topPerCategory: number) => __TAURI_INVOKE<CategoryPopularityRow_Serialize[]>("get_category_popularity_scoped", { sessionToken, topPerCategory }),
+	getCategoryPopularityScoped: (sessionToken: string, topPerCategory: number, options?: InvokeOptions) => __TAURI_INVOKE<CategoryPopularityRow_Serialize[]>("get_category_popularity_scoped", { sessionToken, topPerCategory }, options),
 	/**
 	 *  Get the per-period popularity trend for the session's store: each of the
 	 *  top categories' score over `start_date..=end_date`, bucketed by
 	 *  `granularity` (`daily` | `weekly` | `monthly`) — the same ADR #37 blend
 	 *  as the materialized scores, so the lines read against current standings.
 	 */
-	getCategoryPopularityTrendScoped: (sessionToken: string, startDate: string, endDate: string, granularity: string, topCategories: number) => __TAURI_INVOKE<CategoryTrendPoint_Serialize[]>("get_category_popularity_trend_scoped", { sessionToken, startDate, endDate, granularity, topCategories }),
+	getCategoryPopularityTrendScoped: (sessionToken: string, startDate: string, endDate: string, granularity: string, topCategories: number, options?: InvokeOptions) => __TAURI_INVOKE<CategoryTrendPoint_Serialize[]>("get_category_popularity_trend_scoped", { sessionToken, startDate, endDate, granularity, topCategories }, options),
 	/**
 	 *  Get the next-period demand forecast per top category (simple linear fit
 	 *  over the popularity trend series' recent units) for the session's store.
 	 */
-	getCategoryForecastScoped: (sessionToken: string, startDate: string, endDate: string, granularity: string, topCategories: number) => __TAURI_INVOKE<CategoryForecastRow_Serialize[]>("get_category_forecast_scoped", { sessionToken, startDate, endDate, granularity, topCategories }),
+	getCategoryForecastScoped: (sessionToken: string, startDate: string, endDate: string, granularity: string, topCategories: number, options?: InvokeOptions) => __TAURI_INVOKE<CategoryForecastRow_Serialize[]>("get_category_forecast_scoped", { sessionToken, startDate, endDate, granularity, topCategories }, options),
 	/**  Get hourly heatmap for the session's store. */
-	getHourlyHeatmapScoped: (sessionToken: string, startDate: string, endDate: string) => __TAURI_INVOKE<HourlyHeatmapRow[]>("get_hourly_heatmap_scoped", { sessionToken, startDate, endDate }),
+	getHourlyHeatmapScoped: (sessionToken: string, startDate: string, endDate: string, options?: InvokeOptions) => __TAURI_INVOKE<HourlyHeatmapRow[]>("get_hourly_heatmap_scoped", { sessionToken, startDate, endDate }, options),
 	/**  Get low stock alerts for the session's default store location. */
-	getLowStockAlertsScoped: (sessionToken: string, threshold: number) => __TAURI_INVOKE<LowStockAlert[]>("get_low_stock_alerts_scoped", { sessionToken, threshold }),
+	getLowStockAlertsScoped: (sessionToken: string, threshold: number, options?: InvokeOptions) => __TAURI_INVOKE<LowStockAlert[]>("get_low_stock_alerts_scoped", { sessionToken, threshold }, options),
 	/**  Get category breakdown for the session's store. */
-	getCategoryBreakdownScoped: (sessionToken: string, startDate: string, endDate: string) => __TAURI_INVOKE<CategoryBreakdownRow_Serialize[]>("get_category_breakdown_scoped", { sessionToken, startDate, endDate }),
+	getCategoryBreakdownScoped: (sessionToken: string, startDate: string, endDate: string, options?: InvokeOptions) => __TAURI_INVOKE<CategoryBreakdownRow_Serialize[]>("get_category_breakdown_scoped", { sessionToken, startDate, endDate }, options),
 	/**
 	 *  Get receivable repayments collected in a date range, split by the tender the
 	 *  money actually arrived in. Separate from the payment-method breakdown on
 	 *  purpose: that reports what was SOLD, this reports what was COLLECTED.
 	 */
-	getPiutangCollectionsScoped: (sessionToken: string, startDate: string, endDate: string) => __TAURI_INVOKE<PiutangCollectionRow[]>("get_piutang_collections_scoped", { sessionToken, startDate, endDate }),
+	getPiutangCollectionsScoped: (sessionToken: string, startDate: string, endDate: string, options?: InvokeOptions) => __TAURI_INVOKE<PiutangCollectionRow[]>("get_piutang_collections_scoped", { sessionToken, startDate, endDate }, options),
 	/**  Get revenue split by payment method for the session's store. */
-	getPaymentMethodBreakdownScoped: (sessionToken: string, startDate: string, endDate: string) => __TAURI_INVOKE<PaymentMethodRow[]>("get_payment_method_breakdown_scoped", { sessionToken, startDate, endDate }),
+	getPaymentMethodBreakdownScoped: (sessionToken: string, startDate: string, endDate: string, options?: InvokeOptions) => __TAURI_INVOKE<PaymentMethodRow[]>("get_payment_method_breakdown_scoped", { sessionToken, startDate, endDate }, options),
 	/**  Get voided-sale totals for the session's store. */
-	getVoidedSalesSummaryScoped: (sessionToken: string, startDate: string, endDate: string) => __TAURI_INVOKE<VoidedSummaryRow[]>("get_voided_sales_summary_scoped", { sessionToken, startDate, endDate }),
+	getVoidedSalesSummaryScoped: (sessionToken: string, startDate: string, endDate: string, options?: InvokeOptions) => __TAURI_INVOKE<VoidedSummaryRow[]>("get_voided_sales_summary_scoped", { sessionToken, startDate, endDate }, options),
 	/**  Get the top voided product lines for the session's store. */
-	getVoidedItemsScoped: (sessionToken: string, startDate: string, endDate: string, limit: number) => __TAURI_INVOKE<VoidedItemRow[]>("get_voided_items_scoped", { sessionToken, startDate, endDate, limit }),
+	getVoidedItemsScoped: (sessionToken: string, startDate: string, endDate: string, limit: number, options?: InvokeOptions) => __TAURI_INVOKE<VoidedItemRow[]>("get_voided_items_scoped", { sessionToken, startDate, endDate, limit }, options),
 	/**  Get average basket size for the session's store. */
-	getBasketSizeScoped: (sessionToken: string, startDate: string, endDate: string) => __TAURI_INVOKE<BasketSizeRow>("get_basket_size_scoped", { sessionToken, startDate, endDate }),
+	getBasketSizeScoped: (sessionToken: string, startDate: string, endDate: string, options?: InvokeOptions) => __TAURI_INVOKE<BasketSizeRow>("get_basket_size_scoped", { sessionToken, startDate, endDate }, options),
 	/**  Get per-day basket size (mean line count) for the session's store. */
-	getBasketSizeTrendScoped: (sessionToken: string, startDate: string, endDate: string) => __TAURI_INVOKE<BasketTrendRow[]>("get_basket_size_trend_scoped", { sessionToken, startDate, endDate }),
+	getBasketSizeTrendScoped: (sessionToken: string, startDate: string, endDate: string, options?: InvokeOptions) => __TAURI_INVOKE<BasketTrendRow[]>("get_basket_size_trend_scoped", { sessionToken, startDate, endDate }, options),
 	/**  Get new vs returning customer counts for the session's store. */
-	getCustomerSplitScoped: (sessionToken: string, startDate: string, endDate: string) => __TAURI_INVOKE<CustomerSplitRow>("get_customer_split_scoped", { sessionToken, startDate, endDate }),
+	getCustomerSplitScoped: (sessionToken: string, startDate: string, endDate: string, options?: InvokeOptions) => __TAURI_INVOKE<CustomerSplitRow>("get_customer_split_scoped", { sessionToken, startDate, endDate }, options),
 	/**  Get discount usage summary for the session's store. */
-	getDiscountsSummaryScoped: (sessionToken: string, startDate: string, endDate: string) => __TAURI_INVOKE<DiscountsSummaryRow>("get_discounts_summary_scoped", { sessionToken, startDate, endDate }),
+	getDiscountsSummaryScoped: (sessionToken: string, startDate: string, endDate: string, options?: InvokeOptions) => __TAURI_INVOKE<DiscountsSummaryRow>("get_discounts_summary_scoped", { sessionToken, startDate, endDate }, options),
 	/**
 	 *  Get a stock-turnover snapshot for the session's store.
 	 * 
@@ -472,24 +473,24 @@ export const commands = {
 	 *  that location. A location-PROFILE id such as `"default"` matches no
 	 *  stock row at all (TURNOVER-01).
 	 */
-	getInventoryTurnoverScoped: (sessionToken: string, startDate: string, endDate: string, locationId: string) => __TAURI_INVOKE<InventoryTurnoverRow>("get_inventory_turnover_scoped", { sessionToken, startDate, endDate, locationId }),
+	getInventoryTurnoverScoped: (sessionToken: string, startDate: string, endDate: string, locationId: string, options?: InvokeOptions) => __TAURI_INVOKE<InventoryTurnoverRow>("get_inventory_turnover_scoped", { sessionToken, startDate, endDate, locationId }, options),
 	/**  Get daily units sold (the inventory trend line) for the session's store. */
-	getInventoryTrendScoped: (sessionToken: string, startDate: string, endDate: string) => __TAURI_INVOKE<InventoryTrendRow[]>("get_inventory_trend_scoped", { sessionToken, startDate, endDate }),
+	getInventoryTrendScoped: (sessionToken: string, startDate: string, endDate: string, options?: InvokeOptions) => __TAURI_INVOKE<InventoryTrendRow[]>("get_inventory_trend_scoped", { sessionToken, startDate, endDate }, options),
 	/**  Completed table-bound orders per day for the session's store. */
-	getTableTurnoverScoped: (sessionToken: string, startDate: string, endDate: string) => __TAURI_INVOKE<TableTurnoverRow[]>("get_table_turnover_scoped", { sessionToken, startDate, endDate }),
+	getTableTurnoverScoped: (sessionToken: string, startDate: string, endDate: string, options?: InvokeOptions) => __TAURI_INVOKE<TableTurnoverRow[]>("get_table_turnover_scoped", { sessionToken, startDate, endDate }, options),
 	/**  Completed table-bound orders per hour of day for the session's store. */
-	getHourlyOccupancyScoped: (sessionToken: string, startDate: string, endDate: string) => __TAURI_INVOKE<HourlyOccupancyRow[]>("get_hourly_occupancy_scoped", { sessionToken, startDate, endDate }),
+	getHourlyOccupancyScoped: (sessionToken: string, startDate: string, endDate: string, options?: InvokeOptions) => __TAURI_INVOKE<HourlyOccupancyRow[]>("get_hourly_occupancy_scoped", { sessionToken, startDate, endDate }, options),
 	/**
 	 *  Build a custom report for the session's store.
 	 * 
 	 *  Custom reports can expose customer and staff data, so exporting them
 	 *  requires the stronger `reports:export` permission.
 	 */
-	buildCustomReportScoped: (sessionToken: string, request: CustomReportRequest_Deserialize) => __TAURI_INVOKE<CustomReportResponse>("build_custom_report_scoped", { sessionToken, request }),
+	buildCustomReportScoped: (sessionToken: string, request: CustomReportRequest_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<CustomReportResponse>("build_custom_report_scoped", { sessionToken, request }, options),
 	/**  Query the EDC terminal's current status. */
-	edcTerminalStatus: (terminalId: string | null) => __TAURI_INVOKE<EdcStatusDto>("edc_terminal_status", { terminalId }),
+	edcTerminalStatus: (terminalId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<EdcStatusDto>("edc_terminal_status", { terminalId }, options),
 	/**  Session-scoped variant of [`edc_terminal_status`]. */
-	edcTerminalStatusScoped: (sessionToken: string, terminalId: string | null) => __TAURI_INVOKE<EdcStatusDto>("edc_terminal_status_scoped", { sessionToken, terminalId }),
+	edcTerminalStatusScoped: (sessionToken: string, terminalId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<EdcStatusDto>("edc_terminal_status_scoped", { sessionToken, terminalId }, options),
 	/**
 	 *  Process a card-present sale (authorize + capture in one call).
 	 * 
@@ -497,33 +498,33 @@ export const commands = {
 	 *  rupiah for IDR). `currency` is an ISO-4217 code.
 	 *  `reference` is an optional invoice or order reference.
 	 */
-	edcSale: (sessionToken: string, amountMinor: number, currency: string, terminalId: string | null, reference: string | null) => __TAURI_INVOKE<EdcResultDto_Serialize>("edc_sale", { sessionToken, amountMinor, currency, terminalId, reference }),
+	edcSale: (sessionToken: string, amountMinor: number, currency: string, terminalId: string | null, reference: string | null, options?: InvokeOptions) => __TAURI_INVOKE<EdcResultDto_Serialize>("edc_sale", { sessionToken, amountMinor, currency, terminalId, reference }, options),
 	/**  Refund a previously captured card transaction. */
-	edcRefund: (sessionToken: string, transactionId: string, amountMinor: number, currency: string, terminalId: string | null) => __TAURI_INVOKE<EdcResultDto_Serialize>("edc_refund", { sessionToken, transactionId, amountMinor, currency, terminalId }),
+	edcRefund: (sessionToken: string, transactionId: string, amountMinor: number, currency: string, terminalId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<EdcResultDto_Serialize>("edc_refund", { sessionToken, transactionId, amountMinor, currency, terminalId }, options),
 	/**  Void a pending authorisation before capture. */
-	edcVoid: (sessionToken: string, transactionId: string, terminalId: string | null) => __TAURI_INVOKE<EdcResultDto_Serialize>("edc_void", { sessionToken, transactionId, terminalId }),
+	edcVoid: (sessionToken: string, transactionId: string, terminalId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<EdcResultDto_Serialize>("edc_void", { sessionToken, transactionId, terminalId }, options),
 	/**  Perform batch settlement on the EDC terminal. */
-	edcSettle: (sessionToken: string, terminalId: string | null) => __TAURI_INVOKE<EdcSettlementDto_Serialize>("edc_settle", { sessionToken, terminalId }),
+	edcSettle: (sessionToken: string, terminalId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<EdcSettlementDto_Serialize>("edc_settle", { sessionToken, terminalId }, options),
 	/**  Query or reconcile transaction status by invoice reference. */
-	edcInquiry: (sessionToken: string, invoice: string, terminalId: string | null) => __TAURI_INVOKE<EdcResultDto_Serialize>("edc_inquiry", { sessionToken, invoice, terminalId }),
+	edcInquiry: (sessionToken: string, invoice: string, terminalId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<EdcResultDto_Serialize>("edc_inquiry", { sessionToken, invoice, terminalId }, options),
 	/**  List configured card-payment terminals (session-scoped). */
-	listEdcTerminalsScoped: (sessionToken: string) => __TAURI_INVOKE<EdcTerminalDto_Serialize[]>("list_edc_terminals_scoped", { sessionToken }),
+	listEdcTerminalsScoped: (sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<EdcTerminalDto_Serialize[]>("list_edc_terminals_scoped", { sessionToken }, options),
 	/**  Create a new card-payment terminal (session-scoped). */
-	createEdcTerminalScoped: (sessionToken: string, args: CreateEdcTerminalArgs_Deserialize) => __TAURI_INVOKE<EdcTerminalDto_Serialize>("create_edc_terminal_scoped", { sessionToken, args }),
+	createEdcTerminalScoped: (sessionToken: string, args: CreateEdcTerminalArgs_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<EdcTerminalDto_Serialize>("create_edc_terminal_scoped", { sessionToken, args }, options),
 	/**  Update an existing card-payment terminal (session-scoped). */
-	updateEdcTerminalScoped: (sessionToken: string, args: UpdateEdcTerminalArgs_Deserialize) => __TAURI_INVOKE<EdcTerminalDto_Serialize>("update_edc_terminal_scoped", { sessionToken, args }),
+	updateEdcTerminalScoped: (sessionToken: string, args: UpdateEdcTerminalArgs_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<EdcTerminalDto_Serialize>("update_edc_terminal_scoped", { sessionToken, args }, options),
 	/**  Delete a card-payment terminal (session-scoped). */
-	deleteEdcTerminalScoped: (sessionToken: string, id: string) => __TAURI_INVOKE<null>("delete_edc_terminal_scoped", { sessionToken, id }),
+	deleteEdcTerminalScoped: (sessionToken: string, id: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("delete_edc_terminal_scoped", { sessionToken, id }, options),
 	/**  Issue a dynamic Midtrans QRIS charge for a sale (scoped, ADR #7). */
-	qrisAutoChargeScoped: (sessionToken: string, args: QrisAutoChargeArgs_Deserialize) => __TAURI_INVOKE<QrisAutoChargeDto_Serialize>("qris_auto_charge_scoped", { sessionToken, args }),
+	qrisAutoChargeScoped: (sessionToken: string, args: QrisAutoChargeArgs_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<QrisAutoChargeDto_Serialize>("qris_auto_charge_scoped", { sessionToken, args }, options),
 	/**  Poll a charge's settlement status (scoped, ADR #7). */
-	qrisAutoStatusScoped: (sessionToken: string, args: QrisAutoStatusArgs) => __TAURI_INVOKE<QrisAutoStatusDto>("qris_auto_status_scoped", { sessionToken, args }),
+	qrisAutoStatusScoped: (sessionToken: string, args: QrisAutoStatusArgs, options?: InvokeOptions) => __TAURI_INVOKE<QrisAutoStatusDto>("qris_auto_status_scoped", { sessionToken, args }, options),
 	/**  Query status of the QRIS notification listener. */
-	getQrisListenerStatusScoped: (sessionToken: string) => __TAURI_INVOKE<QrisListenerStatusDto>("get_qris_listener_status_scoped", { sessionToken }),
+	getQrisListenerStatusScoped: (sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<QrisListenerStatusDto>("get_qris_listener_status_scoped", { sessionToken }, options),
 	/**  Open notification listener settings in the OS (no-op on desktop). */
-	openQrisListenerSettingsScoped: (sessionToken: string) => __TAURI_INVOKE<null>("open_qris_listener_settings_scoped", { sessionToken }),
+	openQrisListenerSettingsScoped: (sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("open_qris_listener_settings_scoped", { sessionToken }, options),
 	/**  Simulate an incoming bank push notification for test / development. */
-	simulateQrisNotificationScoped: (sessionToken: string, args: SimulateQrisNotificationArgs_Deserialize) => __TAURI_INVOKE<QrisRecentPaymentDto_Serialize | null>("simulate_qris_notification_scoped", { sessionToken, args }),
+	simulateQrisNotificationScoped: (sessionToken: string, args: SimulateQrisNotificationArgs_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<QrisRecentPaymentDto_Serialize | null>("simulate_qris_notification_scoped", { sessionToken, args }, options),
 	/**
 	 *  Read the effective payment-rail surface for one location of the
 	 *  session's store (regional slice 6).
@@ -533,7 +534,7 @@ export const commands = {
 	 *  same chain semantics as the regional read. An unlinked or unknown
 	 *  location answers an empty list (no market, no invented rails).
 	 */
-	getLocalPaymentMethodsScoped: (locationId: string, sessionToken: string) => __TAURI_INVOKE<EffectivePaymentRail[]>("get_local_payment_methods_scoped", { locationId, sessionToken }),
+	getLocalPaymentMethodsScoped: (locationId: string, sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<EffectivePaymentRail[]>("get_local_payment_methods_scoped", { locationId, sessionToken }, options),
 	/**
 	 *  Replace the location's rail list (the card's whole-list write,
 	 *  transactional) and return the freshly effective surface (read-after-
@@ -545,60 +546,60 @@ export const commands = {
 	 *  codes/labels, duplicates — inside the same transaction that rewrites
 	 *  the rows; this command adds no validation of its own.
 	 */
-	setLocalPaymentMethodsScoped: (locationId: string, rails: LocalPaymentRailArgs_Deserialize[], sessionToken: string) => __TAURI_INVOKE<EffectivePaymentRail[]>("set_local_payment_methods_scoped", { locationId, rails, sessionToken }),
+	setLocalPaymentMethodsScoped: (locationId: string, rails: LocalPaymentRailArgs_Deserialize[], sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<EffectivePaymentRail[]>("set_local_payment_methods_scoped", { locationId, rails, sessionToken }, options),
 	/**  Read a single payment gateway configuration for the session's store. */
-	getPaymentGatewayConfigScoped: (gatewayName: string, sessionToken: string) => __TAURI_INVOKE<PaymentGatewayConfig | null>("get_payment_gateway_config_scoped", { gatewayName, sessionToken }),
+	getPaymentGatewayConfigScoped: (gatewayName: string, sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<PaymentGatewayConfig | null>("get_payment_gateway_config_scoped", { gatewayName, sessionToken }, options),
 	/**  List all payment gateway configurations for the session's store. */
-	listPaymentGatewaysScoped: (sessionToken: string) => __TAURI_INVOKE<PaymentGatewayConfig[]>("list_payment_gateways_scoped", { sessionToken }),
+	listPaymentGatewaysScoped: (sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<PaymentGatewayConfig[]>("list_payment_gateways_scoped", { sessionToken }, options),
 	/**  Upsert a payment gateway configuration for the session's store. */
-	setPaymentGatewayConfigScoped: (args: SetPaymentGatewayArgs_Deserialize, sessionToken: string) => __TAURI_INVOKE<PaymentGatewayConfig>("set_payment_gateway_config_scoped", { args, sessionToken }),
+	setPaymentGatewayConfigScoped: (args: SetPaymentGatewayArgs_Deserialize, sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<PaymentGatewayConfig>("set_payment_gateway_config_scoped", { args, sessionToken }, options),
 	/**  Delete a payment gateway configuration for the session's store. */
-	deletePaymentGatewayScoped: (gatewayName: string, sessionToken: string) => __TAURI_INVOKE<boolean>("delete_payment_gateway_scoped", { gatewayName, sessionToken }),
+	deletePaymentGatewayScoped: (gatewayName: string, sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("delete_payment_gateway_scoped", { gatewayName, sessionToken }, options),
 	/**
 	 *  Return whether the authenticated session can save topology changes.
 	 * 
 	 *  The frontend uses this capability probe for UI gating; the Apply command
 	 *  repeats the permission check server-side and remains authoritative.
 	 */
-	canSaveTopology: (sessionToken: string, branchId: string | null) => __TAURI_INVOKE<boolean>("can_save_topology", { sessionToken, branchId }),
+	canSaveTopology: (sessionToken: string, branchId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("can_save_topology", { sessionToken, branchId }, options),
 	/**  Save a diagram template under a branch, replacing any template of that name. */
-	saveTopologyTemplate: (sessionToken: string, name: string, payload: Value, branchId: string | null) => __TAURI_INVOKE<null>("save_topology_template", { sessionToken, name, payload, branchId }),
+	saveTopologyTemplate: (sessionToken: string, name: string, payload: Value, branchId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("save_topology_template", { sessionToken, name, payload, branchId }, options),
 	/**  Load one diagram template. `None` when it never existed or is unreadable. */
-	loadTopologyTemplate: (sessionToken: string, name: string, branchId: string | null) => __TAURI_INVOKE<Value | null>("load_topology_template", { sessionToken, name, branchId }),
+	loadTopologyTemplate: (sessionToken: string, name: string, branchId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<Value | null>("load_topology_template", { sessionToken, name, branchId }, options),
 	/**  Names of a branch's saved templates, sorted for display. */
-	listTopologyTemplates: (sessionToken: string, branchId: string | null) => __TAURI_INVOKE<string[]>("list_topology_templates", { sessionToken, branchId }),
+	listTopologyTemplates: (sessionToken: string, branchId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<string[]>("list_topology_templates", { sessionToken, branchId }, options),
 	/**  Delete one template. Returns `false` when there was nothing to delete. */
-	deleteTopologyTemplate: (sessionToken: string, name: string, branchId: string | null) => __TAURI_INVOKE<boolean>("delete_topology_template", { sessionToken, name, branchId }),
+	deleteTopologyTemplate: (sessionToken: string, name: string, branchId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("delete_topology_template", { sessionToken, name, branchId }, options),
 	/**
 	 *  Load the persisted topology graph.
 	 * 
 	 *  Returns `None` when no topology has been saved yet (the front-end
 	 *  should fall back to the built-in retail preset).
 	 */
-	loadTopology: (sessionToken: string, branchId: string | null) => __TAURI_INVOKE<Value | null>("load_topology", { sessionToken, branchId }),
+	loadTopology: (sessionToken: string, branchId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<Value | null>("load_topology", { sessionToken, branchId }, options),
 	/**  ADR #46 §4: pin or unpin one revision, exempting it from deflation. */
-	pinTopologyRevision: (sessionToken: string, branchId: string | null, revision: number, pinned: boolean) => __TAURI_INVOKE<TopologyRevisionPinResult>("pin_topology_revision", { sessionToken, branchId, revision, pinned }),
+	pinTopologyRevision: (sessionToken: string, branchId: string | null, revision: number, pinned: boolean, options?: InvokeOptions) => __TAURI_INVOKE<TopologyRevisionPinResult>("pin_topology_revision", { sessionToken, branchId, revision, pinned }, options),
 	/**  ADR #46 §1/§8: one branch's deploy history, newest first, metadata only. */
-	listTopologyRevisions: (sessionToken: string, branchId: string | null, limit: number | null) => __TAURI_INVOKE<TopologyRevisionSummary_Serialize[]>("list_topology_revisions", { sessionToken, branchId, limit }),
+	listTopologyRevisions: (sessionToken: string, branchId: string | null, limit: number | null, options?: InvokeOptions) => __TAURI_INVOKE<TopologyRevisionSummary_Serialize[]>("list_topology_revisions", { sessionToken, branchId, limit }, options),
 	/**
 	 *  ADR #46 §5/§7: fetch one revision's graph, to diff it or load it as a
 	 *  draft.
 	 */
-	loadTopologyRevision: (sessionToken: string, branchId: string | null, revision: number) => __TAURI_INVOKE<TopologyRevisionGraphResult_Serialize>("load_topology_revision", { sessionToken, branchId, revision }),
+	loadTopologyRevision: (sessionToken: string, branchId: string | null, revision: number, options?: InvokeOptions) => __TAURI_INVOKE<TopologyRevisionGraphResult_Serialize>("load_topology_revision", { sessionToken, branchId, revision }, options),
 	/**  Get receipt settings resolved from a session token. ADR #7. */
-	getReceiptSettingsScoped: (sessionToken: string) => __TAURI_INVOKE<ReceiptSettingsDto_Serialize>("get_receipt_settings_scoped", { sessionToken }),
+	getReceiptSettingsScoped: (sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<ReceiptSettingsDto_Serialize>("get_receipt_settings_scoped", { sessionToken }, options),
 	/**  Set receipt settings resolved from a session token. ADR #7. */
-	setReceiptSettingsScoped: (sessionToken: string, args: ReceiptSettingsDto_Deserialize) => __TAURI_INVOKE<null>("set_receipt_settings_scoped", { sessionToken, args }),
+	setReceiptSettingsScoped: (sessionToken: string, args: ReceiptSettingsDto_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_receipt_settings_scoped", { sessionToken, args }, options),
 	/**  Get store settings resolved from a session token. ADR #7. */
-	getStoreSettingsScoped: (sessionToken: string) => __TAURI_INVOKE<StoreSettingsDto_Serialize>("get_store_settings_scoped", { sessionToken }),
+	getStoreSettingsScoped: (sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<StoreSettingsDto_Serialize>("get_store_settings_scoped", { sessionToken }, options),
 	/**  Set store settings resolved from a session token. ADR #7. */
-	setStoreSettingsScoped: (sessionToken: string, args: StoreSettingsDto_Deserialize) => __TAURI_INVOKE<null>("set_store_settings_scoped", { sessionToken, args }),
+	setStoreSettingsScoped: (sessionToken: string, args: StoreSettingsDto_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_store_settings_scoped", { sessionToken, args }, options),
 	/**  Set credit settings resolved from a session token. ADR #7. */
-	setCreditSettingsScoped: (sessionToken: string, args: CreditSettingsDto) => __TAURI_INVOKE<null>("set_credit_settings_scoped", { sessionToken, args }),
+	setCreditSettingsScoped: (sessionToken: string, args: CreditSettingsDto, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_credit_settings_scoped", { sessionToken, args }, options),
 	/**  List credit sales for the store resolved from a session token. ADR #7. */
-	listCreditSalesScoped: (sessionToken: string) => __TAURI_INVOKE<CreditSaleDto_Serialize[]>("list_credit_sales_scoped", { sessionToken }),
+	listCreditSalesScoped: (sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<CreditSaleDto_Serialize[]>("list_credit_sales_scoped", { sessionToken }, options),
 	/**  Settle a credit sale resolved from a session token. ADR #7. */
-	settleCreditScoped: (sessionToken: string, saleId: string) => __TAURI_INVOKE<null>("settle_credit_scoped", { sessionToken, saleId }),
+	settleCreditScoped: (sessionToken: string, saleId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("settle_credit_scoped", { sessionToken, saleId }, options),
 	/**
 	 *  Set hardware settings resolved from a session token. ADR #7.
 	 * 
@@ -608,23 +609,23 @@ export const commands = {
 	 *  since terminal hardware configuration is global across all stores.
 	 *  Permission checking uses the store-scoped DB from the session.
 	 */
-	setHardwareSettingsScoped: (sessionToken: string, args: HardwareSettingsDto_Deserialize) => __TAURI_INVOKE<null>("set_hardware_settings_scoped", { sessionToken, args }),
+	setHardwareSettingsScoped: (sessionToken: string, args: HardwareSettingsDto_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_hardware_settings_scoped", { sessionToken, args }, options),
 	/**
 	 *  Get user preferences resolved from a session token. ADR #7.
 	 *  Uses `session.user_id` for the preference lookup.
 	 */
-	getUserPreferencesScoped: (sessionToken: string) => __TAURI_INVOKE<{ [key in string]: string }>("get_user_preferences_scoped", { sessionToken }),
+	getUserPreferencesScoped: (sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<{ [key in string]: string }>("get_user_preferences_scoped", { sessionToken }, options),
 	/**
 	 *  Set user preferences resolved from a session token. ADR #7.
 	 *  Uses `session.user_id` for the preference write.
 	 */
-	setUserPreferencesScoped: (sessionToken: string, prefs: UserPrefEntry[]) => __TAURI_INVOKE<null>("set_user_preferences_scoped", { sessionToken, prefs }),
+	setUserPreferencesScoped: (sessionToken: string, prefs: UserPrefEntry[], options?: InvokeOptions) => __TAURI_INVOKE<null>("set_user_preferences_scoped", { sessionToken, prefs }, options),
 	/**
 	 *  Read a single setting value by key.
 	 * 
 	 *  Returns `None` when the key does not exist.
 	 */
-	getSetting: (key: string) => __TAURI_INVOKE<string | null>("get_setting", { key }),
+	getSetting: (key: string, options?: InvokeOptions) => __TAURI_INVOKE<string | null>("get_setting", { key }, options),
 	/**
 	 *  Report which payment gateways have credentials configured.
 	 * 
@@ -632,14 +633,14 @@ export const commands = {
 	 *  credential values never leave the backend — the gateway keys are on
 	 *  the `SECRET_KEY_DENY_LIST`, and the renderer only ever sees booleans.
 	 */
-	gatewayStatus: () => __TAURI_INVOKE<GatewayStatusEntry[]>("gateway_status"),
+	gatewayStatus: (options?: InvokeOptions) => __TAURI_INVOKE<GatewayStatusEntry[]>("gateway_status", undefined, options),
 	/**
 	 *  Write (or overwrite) a single setting value resolved from a session token. ADR #7.
 	 * 
 	 *  Pass an empty string to store an empty value.
 	 *  Writes a delta record and publishes a `SettingsUpdated` event (ADR #22).
 	 */
-	setSettingScoped: (sessionToken: string, key: string, value: string) => __TAURI_INVOKE<null>("set_setting_scoped", { sessionToken, key, value }),
+	setSettingScoped: (sessionToken: string, key: string, value: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_setting_scoped", { sessionToken, key, value }, options),
 	/**
 	 *  Write (or overwrite) multiple settings in a single transaction, resolved from a session token. ADR #7.
 	 * 
@@ -647,62 +648,62 @@ export const commands = {
 	 *  do. A single `SettingsUpdated` event is published with all changed
 	 *  keys after the transaction commits.
 	 */
-	setSettingsScoped: (sessionToken: string, entries: { [key in string]: string }) => __TAURI_INVOKE<null>("set_settings_scoped", { sessionToken, entries }),
+	setSettingsScoped: (sessionToken: string, entries: { [key in string]: string }, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_settings_scoped", { sessionToken, entries }, options),
 	/**  Get credit settings resolved from a session token. ADR #7. */
-	getCreditSettingsScoped: (sessionToken: string) => __TAURI_INVOKE<CreditSettingsDto>("get_credit_settings_scoped", { sessionToken }),
+	getCreditSettingsScoped: (sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<CreditSettingsDto>("get_credit_settings_scoped", { sessionToken }, options),
 	/**  Scoped variant of `get_setting` (ADR #7). */
-	getSettingScoped: (key: string, sessionToken: string) => __TAURI_INVOKE<string | null>("get_setting_scoped", { key, sessionToken }),
+	getSettingScoped: (key: string, sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<string | null>("get_setting_scoped", { key, sessionToken }, options),
 	/**  Get hardware settings (scoped — multi-phase with session validation). */
-	getHardwareSettingsScoped: (sessionToken: string) => __TAURI_INVOKE<HardwareSettingsDto_Serialize>("get_hardware_settings_scoped", { sessionToken }),
+	getHardwareSettingsScoped: (sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<HardwareSettingsDto_Serialize>("get_hardware_settings_scoped", { sessionToken }, options),
 	/**
 	 *  Read-only deployment metadata for the signed-in operator. Authenticates the
 	 *  session and checks `settings:read` inline (category 2 unscoped command).
 	 */
-	getDeploymentInfo: (sessionToken: string) => __TAURI_INVOKE<DeploymentInfo>("get_deployment_info", { sessionToken }),
+	getDeploymentInfo: (sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<DeploymentInfo>("get_deployment_info", { sessionToken }, options),
 	/**  Set a cart discount within the store resolved from a session token (ADR #7). */
-	setCartDiscountScoped: (sessionToken: string, args: SetCartDiscountScopedArgs_Deserialize) => __TAURI_INVOKE<null>("set_cart_discount_scoped", { sessionToken, args }),
+	setCartDiscountScoped: (sessionToken: string, args: SetCartDiscountScopedArgs_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_cart_discount_scoped", { sessionToken, args }, options),
 	/**
 	 *  Start a new sale in the store resolved from a session token (ADR #7).
 	 *  Resolves and locks the primary deduction location on the cart at start.
 	 */
-	startSaleScoped: (sessionToken: string, args: StartSaleArgs_Deserialize) => __TAURI_INVOKE<StartSaleResult_Serialize>("start_sale_scoped", { sessionToken, args }),
+	startSaleScoped: (sessionToken: string, args: StartSaleArgs_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<StartSaleResult_Serialize>("start_sale_scoped", { sessionToken, args }, options),
 	/**
 	 *  Add a line to an active cart in the store resolved from a session token (ADR #7).
 	 *  Rejects carts without a deduction-location lock (ADR-19 §5.1).
 	 */
-	addLineScoped: (sessionToken: string, args: AddLineArgs_Deserialize) => __TAURI_INVOKE<AddLineResult_Serialize>("add_line_scoped", { sessionToken, args }),
+	addLineScoped: (sessionToken: string, args: AddLineArgs_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<AddLineResult_Serialize>("add_line_scoped", { sessionToken, args }, options),
 	/**  Override a line price within the store resolved from a session token (ADR #7). */
-	overrideLinePriceScoped: (sessionToken: string, args: OverrideLinePriceScopedArgs) => __TAURI_INVOKE<null>("override_line_price_scoped", { sessionToken, args }),
+	overrideLinePriceScoped: (sessionToken: string, args: OverrideLinePriceScopedArgs, options?: InvokeOptions) => __TAURI_INVOKE<null>("override_line_price_scoped", { sessionToken, args }, options),
 	/**
 	 *  Assign (or clear) the restaurant course on an active cart line (ADR #7).
 	 *  Dedicated command because the UI assigns course after the line exists.
 	 */
-	setLineCourseScoped: (sessionToken: string, args: SetLineCourseArgs_Deserialize) => __TAURI_INVOKE<null>("set_line_course_scoped", { sessionToken, args }),
+	setLineCourseScoped: (sessionToken: string, args: SetLineCourseArgs_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_line_course_scoped", { sessionToken, args }, options),
 	/**
 	 *  Publish one fired course for a completed sale (ADR #7).
 	 *  Called at checkout after the KDS fan-out, once per course whose lines the
 	 *  waiter fired. Carries the real sale id and the ticket display number.
 	 */
-	publishCourseFiredScoped: (sessionToken: string, args: PublishCourseFiredArgs_Deserialize) => __TAURI_INVOKE<null>("publish_course_fired_scoped", { sessionToken, args }),
+	publishCourseFiredScoped: (sessionToken: string, args: PublishCourseFiredArgs_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<null>("publish_course_fired_scoped", { sessionToken, args }, options),
 	/**
 	 *  Override the deduction location lock on an active cart (ADR-19 §17).
 	 *  Records the manager override timestamp; the locked location itself is unchanged.
 	 */
-	overrideCartDeductionLocationScoped: (sessionToken: string, cartId: string) => __TAURI_INVOKE<null>("override_cart_deduction_location_scoped", { sessionToken, cartId }),
+	overrideCartDeductionLocationScoped: (sessionToken: string, cartId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("override_cart_deduction_location_scoped", { sessionToken, cartId }, options),
 	/**  Read the deduction-location info for a cart in the store resolved from a session token. */
-	getCartDeductionLocationScoped: (cartId: string, sessionToken: string) => __TAURI_INVOKE<DeductionLocationInfo_Serialize | null>("get_cart_deduction_location_scoped", { cartId, sessionToken }),
+	getCartDeductionLocationScoped: (cartId: string, sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<DeductionLocationInfo_Serialize | null>("get_cart_deduction_location_scoped", { cartId, sessionToken }, options),
 	/**  Compute cart tax for the store resolved from a session token (ADR #7). */
-	computeCartTaxScoped: (sessionToken: string, lines: CartLineTaxInput[], currency: string) => __TAURI_INVOKE<CartTaxResult>("compute_cart_tax_scoped", { sessionToken, lines, currency }),
+	computeCartTaxScoped: (sessionToken: string, lines: CartLineTaxInput[], currency: string, options?: InvokeOptions) => __TAURI_INVOKE<CartTaxResult>("compute_cart_tax_scoped", { sessionToken, lines, currency }, options),
 	/**  Hold a cart in the store resolved from a session token (ADR #7). */
-	holdCartScoped: (sessionToken: string, args: HoldCartArgs_Deserialize) => __TAURI_INVOKE<HoldCartResult>("hold_cart_scoped", { sessionToken, args }),
+	holdCartScoped: (sessionToken: string, args: HoldCartArgs_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<HoldCartResult>("hold_cart_scoped", { sessionToken, args }, options),
 	/**  List held carts for the store resolved from a session token (ADR #7). */
-	listHeldCartsScoped: (sessionToken: string) => __TAURI_INVOKE<HeldCartRow_Serialize[]>("list_held_carts_scoped", { sessionToken }),
+	listHeldCartsScoped: (sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<HeldCartRow_Serialize[]>("list_held_carts_scoped", { sessionToken }, options),
 	/**  List open bills for the store resolved from a session token (ADR #7). */
-	listOpenBillsScoped: (sessionToken: string) => __TAURI_INVOKE<HeldCartRow_Serialize[]>("list_open_bills_scoped", { sessionToken }),
+	listOpenBillsScoped: (sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<HeldCartRow_Serialize[]>("list_open_bills_scoped", { sessionToken }, options),
 	/**  Get a held cart from the store resolved from a session token (ADR #7). */
-	getHeldCartScoped: (sessionToken: string, id: string) => __TAURI_INVOKE<HeldCartFull_Serialize | null>("get_held_cart_scoped", { sessionToken, id }),
+	getHeldCartScoped: (sessionToken: string, id: string, options?: InvokeOptions) => __TAURI_INVOKE<HeldCartFull_Serialize | null>("get_held_cart_scoped", { sessionToken, id }, options),
 	/**  Delete a held cart in the store resolved from a session token (ADR #7). */
-	deleteHeldCartScoped: (sessionToken: string, id: string) => __TAURI_INVOKE<null>("delete_held_cart_scoped", { sessionToken, id }),
+	deleteHeldCartScoped: (sessionToken: string, id: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("delete_held_cart_scoped", { sessionToken, id }, options),
 	/**
 	 *  Preview the promotion-reduced payable for a cart without mutating it.
 	 * 
@@ -714,7 +715,7 @@ export const commands = {
 	 *  computation still happens inside the checkout call, which re-validates
 	 *  the splits against the freshly computed total.
 	 */
-	previewPromotedTotalScoped: (sessionToken: string, args: PreviewPromotedTotalArgs_Deserialize) => __TAURI_INVOKE<PreviewPromotedTotalResult>("preview_promoted_total_scoped", { sessionToken, args }),
+	previewPromotedTotalScoped: (sessionToken: string, args: PreviewPromotedTotalArgs_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<PreviewPromotedTotalResult>("preview_promoted_total_scoped", { sessionToken, args }, options),
 	/**
 	 *  Preview the promotion-reduced payable from raw cart lines.
 	 * 
@@ -727,7 +728,7 @@ export const commands = {
 	 *  computation still happens inside the checkout call, which re-validates
 	 *  the splits against the freshly computed total.
 	 */
-	previewPromotedTotalFromLinesScoped: (sessionToken: string, args: PreviewPromotedTotalFromLinesArgs_Deserialize) => __TAURI_INVOKE<PreviewPromotedTotalResult>("preview_promoted_total_from_lines_scoped", { sessionToken, args }),
+	previewPromotedTotalFromLinesScoped: (sessionToken: string, args: PreviewPromotedTotalFromLinesArgs_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<PreviewPromotedTotalResult>("preview_promoted_total_from_lines_scoped", { sessionToken, args }, options),
 	/**
 	 *  Complete a sale with cashier-resolved shortfalls (split fulfillment).
 	 * 
@@ -739,7 +740,7 @@ export const commands = {
 	 *  The front-end passes cart line data since the original cart was deleted
 	 *  in the first `complete_sale_scoped` call.
 	 */
-	completeSaleWithResolvedShortfallsScoped: (sessionToken: string, args: CompleteSaleWithResolvedShortfallsArgs_Deserialize) => __TAURI_INVOKE<CompleteSaleResult_Serialize>("complete_sale_with_resolved_shortfalls_scoped", { sessionToken, args }),
+	completeSaleWithResolvedShortfallsScoped: (sessionToken: string, args: CompleteSaleWithResolvedShortfallsArgs_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<CompleteSaleResult_Serialize>("complete_sale_with_resolved_shortfalls_scoped", { sessionToken, args }, options),
 	/**
 	 *  Complete a sale within the store resolved from a session token.
 	 * 
@@ -749,63 +750,63 @@ export const commands = {
 	 *  with two sequential locks (cart removal then sale creation) while
 	 *  plugin hooks and event publishing run without holding any DB lock.
 	 */
-	completeSaleScoped: (sessionToken: string, args: CompleteSaleScopedArgs_Deserialize) => __TAURI_INVOKE<CompleteSaleResult_Serialize>("complete_sale_scoped", { sessionToken, args }),
+	completeSaleScoped: (sessionToken: string, args: CompleteSaleScopedArgs_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<CompleteSaleResult_Serialize>("complete_sale_scoped", { sessionToken, args }, options),
 	/**  List receivables. Requires `receivables:view`. */
-	listReceivablesScoped: (status: string | null, sessionToken: string) => __TAURI_INVOKE<ReceivableDto_Serialize[]>("list_receivables_scoped", { status, sessionToken }),
+	listReceivablesScoped: (status: string | null, sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<ReceivableDto_Serialize[]>("list_receivables_scoped", { status, sessionToken }, options),
 	/**  List receivables for a single customer. Requires `receivables:view`. */
-	listCustomerReceivablesScoped: (customerId: string, status: string | null, sessionToken: string) => __TAURI_INVOKE<ReceivableDto_Serialize[]>("list_customer_receivables_scoped", { customerId, status, sessionToken }),
+	listCustomerReceivablesScoped: (customerId: string, status: string | null, sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<ReceivableDto_Serialize[]>("list_customer_receivables_scoped", { customerId, status, sessionToken }, options),
 	/**  Fetch one receivable by ID. Requires `receivables:view`. */
-	getReceivableScoped: (receivableId: string, sessionToken: string) => __TAURI_INVOKE<ReceivableDto_Serialize | null>("get_receivable_scoped", { receivableId, sessionToken }),
+	getReceivableScoped: (receivableId: string, sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<ReceivableDto_Serialize | null>("get_receivable_scoped", { receivableId, sessionToken }, options),
 	/**  Get a customer's total outstanding debt summary. Requires `receivables:view`. */
-	getCustomerReceivablesSummaryScoped: (customerId: string, sessionToken: string) => __TAURI_INVOKE<CustomerReceivablesSummaryDto_Serialize>("get_customer_receivables_summary_scoped", { customerId, sessionToken }),
+	getCustomerReceivablesSummaryScoped: (customerId: string, sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<CustomerReceivablesSummaryDto_Serialize>("get_customer_receivables_summary_scoped", { customerId, sessionToken }, options),
 	/**  Raise a receivable (extend credit to a customer). Requires `receivables:create`. */
-	createReceivableScoped: (args: CreateReceivableArgs_Deserialize, sessionToken: string) => __TAURI_INVOKE<ReceivableDto_Serialize>("create_receivable_scoped", { args, sessionToken }),
+	createReceivableScoped: (args: CreateReceivableArgs_Deserialize, sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<ReceivableDto_Serialize>("create_receivable_scoped", { args, sessionToken }, options),
 	/**  Record a payment collected toward a receivable. Requires `receivables:collect`. */
-	recordReceivablePaymentScoped: (args: RecordReceivablePaymentArgs_Deserialize, sessionToken: string) => __TAURI_INVOKE<ReceivableDto_Serialize>("record_receivable_payment_scoped", { args, sessionToken }),
+	recordReceivablePaymentScoped: (args: RecordReceivablePaymentArgs_Deserialize, sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<ReceivableDto_Serialize>("record_receivable_payment_scoped", { args, sessionToken }, options),
 	/**  Forgive an uncollectible customer debt. Requires `receivables:writeoff`. */
-	writeOffReceivableScoped: (receivableId: string, sessionToken: string) => __TAURI_INVOKE<ReceivableDto_Serialize>("write_off_receivable_scoped", { receivableId, sessionToken }),
+	writeOffReceivableScoped: (receivableId: string, sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<ReceivableDto_Serialize>("write_off_receivable_scoped", { receivableId, sessionToken }, options),
 	/**  Generate the accounts receivable aging report. Requires `receivables:view`. */
-	getArAgingReportScoped: (asOfDate: string | null, sessionToken: string) => __TAURI_INVOKE<ReceivableAgingReport_Serialize>("get_ar_aging_report_scoped", { asOfDate, sessionToken }),
+	getArAgingReportScoped: (asOfDate: string | null, sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<ReceivableAgingReport_Serialize>("get_ar_aging_report_scoped", { asOfDate, sessionToken }, options),
 	/**  Open a shift in the store resolved from a session token. ADR #7. */
-	openShiftScoped: (sessionToken: string, args: OpenShiftScopedArgs_Deserialize) => __TAURI_INVOKE<ShiftDto_Serialize>("open_shift_scoped", { sessionToken, args }),
+	openShiftScoped: (sessionToken: string, args: OpenShiftScopedArgs_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<ShiftDto_Serialize>("open_shift_scoped", { sessionToken, args }, options),
 	/**  Close a shift in the store resolved from a session token. ADR #7. */
-	closeShiftScoped: (sessionToken: string, args: CloseShiftScopedArgs_Deserialize) => __TAURI_INVOKE<ShiftDto_Serialize>("close_shift_scoped", { sessionToken, args }),
+	closeShiftScoped: (sessionToken: string, args: CloseShiftScopedArgs_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<ShiftDto_Serialize>("close_shift_scoped", { sessionToken, args }, options),
 	/**  Get the active shift for the session user from the store-scoped DB. ADR #7. */
-	getActiveShiftScoped: (sessionToken: string) => __TAURI_INVOKE<ShiftDto_Serialize | null>("get_active_shift_scoped", { sessionToken }),
+	getActiveShiftScoped: (sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<ShiftDto_Serialize | null>("get_active_shift_scoped", { sessionToken }, options),
 	/**  List shifts for the store resolved from a session token. ADR #7. */
-	listShiftsScoped: (sessionToken: string) => __TAURI_INVOKE<ShiftDto_Serialize[]>("list_shifts_scoped", { sessionToken }),
+	listShiftsScoped: (sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<ShiftDto_Serialize[]>("list_shifts_scoped", { sessionToken }, options),
 	/**  Scoped variant of `get_shift` (ADR #7). */
-	getShiftScoped: (id: string, sessionToken: string) => __TAURI_INVOKE<ShiftDto_Serialize | null>("get_shift_scoped", { id, sessionToken }),
+	getShiftScoped: (id: string, sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<ShiftDto_Serialize | null>("get_shift_scoped", { id, sessionToken }, options),
 	/**  Scoped variant of `create_cash_payout` (ADR #7). */
-	createCashPayoutScoped: (args: CreateCashPayoutArgs, sessionToken: string) => __TAURI_INVOKE<CashPayoutDto>("create_cash_payout_scoped", { args, sessionToken }),
+	createCashPayoutScoped: (args: CreateCashPayoutArgs, sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<CashPayoutDto>("create_cash_payout_scoped", { args, sessionToken }, options),
 	/**  Scoped variant of `get_shift_report` (ADR #7). */
-	getShiftReportScoped: (shiftId: string, sessionToken: string) => __TAURI_INVOKE<ShiftReportDto_Serialize>("get_shift_report_scoped", { shiftId, sessionToken }),
+	getShiftReportScoped: (shiftId: string, sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<ShiftReportDto_Serialize>("get_shift_report_scoped", { shiftId, sessionToken }, options),
 	/**  The drawer expectation a close will store, without closing the shift (ADR #7). */
-	getShiftExpectedCashScoped: (sessionToken: string, args: GetShiftExpectedCashArgs) => __TAURI_INVOKE<ShiftExpectedCashDto>("get_shift_expected_cash_scoped", { sessionToken, args }),
+	getShiftExpectedCashScoped: (sessionToken: string, args: GetShiftExpectedCashArgs, options?: InvokeOptions) => __TAURI_INVOKE<ShiftExpectedCashDto>("get_shift_expected_cash_scoped", { sessionToken, args }, options),
 	/**  List Legal Entities for the authenticated Organization/Tenant. */
-	listLegalEntitiesScoped: (sessionToken: string) => __TAURI_INVOKE<LegalEntityDto[]>("list_legal_entities_scoped", { sessionToken }),
+	listLegalEntitiesScoped: (sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<LegalEntityDto[]>("list_legal_entities_scoped", { sessionToken }, options),
 	/**  Get one Legal Entity for the authenticated Organization/Tenant. */
-	getLegalEntityScoped: (id: string, sessionToken: string) => __TAURI_INVOKE<LegalEntityDto | null>("get_legal_entity_scoped", { id, sessionToken }),
+	getLegalEntityScoped: (id: string, sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<LegalEntityDto | null>("get_legal_entity_scoped", { id, sessionToken }, options),
 	/**  Create a Legal Entity for the authenticated Organization/Tenant. */
-	createLegalEntityScoped: (args: CreateLegalEntityArgs, sessionToken: string) => __TAURI_INVOKE<LegalEntityDto>("create_legal_entity_scoped", { args, sessionToken }),
+	createLegalEntityScoped: (args: CreateLegalEntityArgs, sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<LegalEntityDto>("create_legal_entity_scoped", { args, sessionToken }, options),
 	/**  Update a Legal Entity for the authenticated Organization/Tenant. */
-	updateLegalEntityScoped: (args: UpdateLegalEntityArgs, sessionToken: string) => __TAURI_INVOKE<LegalEntityDto>("update_legal_entity_scoped", { args, sessionToken }),
+	updateLegalEntityScoped: (args: UpdateLegalEntityArgs, sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<LegalEntityDto>("update_legal_entity_scoped", { args, sessionToken }, options),
 	/**  Retrieves a loyalty account from the store resolved by the active session. */
-	getLoyaltyAccountScoped: (sessionToken: string, customerId: string) => __TAURI_INVOKE<LoyaltyAccountWithDetails_Serialize | null>("get_loyalty_account_scoped", { sessionToken, customerId }),
+	getLoyaltyAccountScoped: (sessionToken: string, customerId: string, options?: InvokeOptions) => __TAURI_INVOKE<LoyaltyAccountWithDetails_Serialize | null>("get_loyalty_account_scoped", { sessionToken, customerId }, options),
 	/**  Lists loyalty accounts from the store resolved by the active session. */
-	listLoyaltyAccountsScoped: (sessionToken: string) => __TAURI_INVOKE<LoyaltyAccountWithDetails_Serialize[]>("list_loyalty_accounts_scoped", { sessionToken }),
+	listLoyaltyAccountsScoped: (sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<LoyaltyAccountWithDetails_Serialize[]>("list_loyalty_accounts_scoped", { sessionToken }, options),
 	/**  Awards loyalty points in the store resolved by the active session. */
-	earnLoyaltyPointsScoped: (sessionToken: string, customerId: string, saleId: string, totalMinor: number) => __TAURI_INVOKE<LoyaltyTransaction_Serialize>("earn_loyalty_points_scoped", { sessionToken, customerId, saleId, totalMinor }),
+	earnLoyaltyPointsScoped: (sessionToken: string, customerId: string, saleId: string, totalMinor: number, options?: InvokeOptions) => __TAURI_INVOKE<LoyaltyTransaction_Serialize>("earn_loyalty_points_scoped", { sessionToken, customerId, saleId, totalMinor }, options),
 	/**  Redeems loyalty points in the store resolved by the active session. */
-	redeemLoyaltyPointsScoped: (sessionToken: string, customerId: string, points: number, saleId: string) => __TAURI_INVOKE<RedeemResult_Serialize>("redeem_loyalty_points_scoped", { sessionToken, customerId, points, saleId }),
+	redeemLoyaltyPointsScoped: (sessionToken: string, customerId: string, points: number, saleId: string, options?: InvokeOptions) => __TAURI_INVOKE<RedeemResult_Serialize>("redeem_loyalty_points_scoped", { sessionToken, customerId, points, saleId }, options),
 	/**  Lists loyalty tiers from the store resolved by the active session. */
-	listLoyaltyTiersScoped: (sessionToken: string) => __TAURI_INVOKE<LoyaltyTier[]>("list_loyalty_tiers_scoped", { sessionToken }),
+	listLoyaltyTiersScoped: (sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<LoyaltyTier[]>("list_loyalty_tiers_scoped", { sessionToken }, options),
 	/**  Updates a loyalty tier in the store resolved by the active session. */
-	updateLoyaltyTierScoped: (sessionToken: string, tier: LoyaltyTier) => __TAURI_INVOKE<LoyaltyTier>("update_loyalty_tier_scoped", { sessionToken, tier }),
+	updateLoyaltyTierScoped: (sessionToken: string, tier: LoyaltyTier, options?: InvokeOptions) => __TAURI_INVOKE<LoyaltyTier>("update_loyalty_tier_scoped", { sessionToken, tier }, options),
 	/**  Converts loyalty points into minor currency units in the active store. */
-	getPointsValueScoped: (sessionToken: string, points: number) => __TAURI_INVOKE<number>("get_points_value_scoped", { sessionToken, points }),
+	getPointsValueScoped: (sessionToken: string, points: number, options?: InvokeOptions) => __TAURI_INVOKE<number>("get_points_value_scoped", { sessionToken, points }, options),
 	/**  Retrieves or creates a loyalty account in the active store. */
-	getOrCreateLoyaltyAccountScoped: (sessionToken: string, customerId: string) => __TAURI_INVOKE<LoyaltyAccount_Serialize>("get_or_create_loyalty_account_scoped", { sessionToken, customerId }),
+	getOrCreateLoyaltyAccountScoped: (sessionToken: string, customerId: string, options?: InvokeOptions) => __TAURI_INVOKE<LoyaltyAccount_Serialize>("get_or_create_loyalty_account_scoped", { sessionToken, customerId }, options),
 	/**
 	 *  Read the statutory number series for one legal entity and document kind,
 	 *  in the store resolved from a session token. ADR #7.
@@ -814,7 +815,7 @@ export const commands = {
 	 *  location-resource gate. `None` = the entity/kind pair is not configured,
 	 *  which is the honest "no statutory numbering" answer, not an error.
 	 */
-	getDocumentNumberSequenceScoped: (sessionToken: string, legalEntityId: string, documentKind: string) => __TAURI_INVOKE<DocumentNumberSequence | null>("get_document_number_sequence_scoped", { sessionToken, legalEntityId, documentKind }),
+	getDocumentNumberSequenceScoped: (sessionToken: string, legalEntityId: string, documentKind: string, options?: InvokeOptions) => __TAURI_INVOKE<DocumentNumberSequence | null>("get_document_number_sequence_scoped", { sessionToken, legalEntityId, documentKind }, options),
 	/**
 	 *  Create or update the statutory number series for one legal entity and
 	 *  document kind, in the store resolved from a session token. ADR #7.
@@ -824,7 +825,7 @@ export const commands = {
 	 *  command covers both create and reconfiguration; the counter is NEVER
 	 *  reset by a reconfiguration (a statutory series must not gap).
 	 */
-	upsertDocumentNumberSequenceScoped: (sessionToken: string, args: UpsertDocumentNumberSequenceArgs) => __TAURI_INVOKE<null>("upsert_document_number_sequence_scoped", { sessionToken, args }),
+	upsertDocumentNumberSequenceScoped: (sessionToken: string, args: UpsertDocumentNumberSequenceArgs, options?: InvokeOptions) => __TAURI_INVOKE<null>("upsert_document_number_sequence_scoped", { sessionToken, args }, options),
 	/**
 	 *  List every statutory number series configured for the tenant, ordered by
 	 *  (legal entity, document kind), in the store resolved from a session
@@ -835,14 +836,14 @@ export const commands = {
 	 *  resets on reconfiguration, so what this reports is what the next
 	 *  statutory number continues from.
 	 */
-	listDocumentNumberSequencesScoped: (sessionToken: string) => __TAURI_INVOKE<DocumentNumberSequence[]>("list_document_number_sequences_scoped", { sessionToken }),
+	listDocumentNumberSequencesScoped: (sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<DocumentNumberSequence[]>("list_document_number_sequences_scoped", { sessionToken }, options),
 	/**
 	 *  The configured series for ONE legal entity (the overview's per-entity
 	 *  drill-down), in the store resolved from a session token. ADR #7.
 	 * 
 	 *  `settings:read` on the backend; ordered by document kind.
 	 */
-	listDocumentNumberSequencesForEntityScoped: (sessionToken: string, legalEntityId: string) => __TAURI_INVOKE<DocumentNumberSequence[]>("list_document_number_sequences_for_entity_scoped", { sessionToken, legalEntityId }),
+	listDocumentNumberSequencesForEntityScoped: (sessionToken: string, legalEntityId: string, options?: InvokeOptions) => __TAURI_INVOKE<DocumentNumberSequence[]>("list_document_number_sequences_for_entity_scoped", { sessionToken, legalEntityId }, options),
 	/**
 	 *  List the tenant's fiscal schemes — the entity-level statutory
 	 *  configuration anchor the number series hang off — ordered by
@@ -852,47 +853,47 @@ export const commands = {
 	 *  overview shows the full configuration surface; consumers filter by
 	 *  `is_active` per their own contract.
 	 */
-	listFiscalSchemesScoped: (sessionToken: string) => __TAURI_INVOKE<FiscalScheme[]>("list_fiscal_schemes_scoped", { sessionToken }),
+	listFiscalSchemesScoped: (sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<FiscalScheme[]>("list_fiscal_schemes_scoped", { sessionToken }, options),
 	/**
 	 *  Issue a formal statutory Tax Invoice for a sale in the store resolved from a session token.
 	 * 
 	 *  Gated by `sales:process`.
 	 */
-	issueTaxInvoiceScoped: (sessionToken: string, saleId: string) => __TAURI_INVOKE<string>("issue_tax_invoice_scoped", { sessionToken, saleId }),
+	issueTaxInvoiceScoped: (sessionToken: string, saleId: string, options?: InvokeOptions) => __TAURI_INVOKE<string>("issue_tax_invoice_scoped", { sessionToken, saleId }, options),
 	/**
 	 *  Read the statutory document number stamped on a sale in the store resolved from a session token.
 	 * 
 	 *  Gated by `sales:view`.
 	 */
-	getSaleStatutoryNumberScoped: (sessionToken: string, saleId: string) => __TAURI_INVOKE<string | null>("get_sale_statutory_number_scoped", { sessionToken, saleId }),
+	getSaleStatutoryNumberScoped: (sessionToken: string, saleId: string, options?: InvokeOptions) => __TAURI_INVOKE<string | null>("get_sale_statutory_number_scoped", { sessionToken, saleId }, options),
 	/**  List promotions for the store resolved from a session token. ADR #7. */
-	listPromotionsScoped: (sessionToken: string) => __TAURI_INVOKE<Promotion_Serialize[]>("list_promotions_scoped", { sessionToken }),
+	listPromotionsScoped: (sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<Promotion_Serialize[]>("list_promotions_scoped", { sessionToken }, options),
 	/**  Get a promotion from the store resolved from a session token. ADR #7. */
-	getPromotionScoped: (sessionToken: string, id: string) => __TAURI_INVOKE<Promotion_Serialize | null>("get_promotion_scoped", { sessionToken, id }),
+	getPromotionScoped: (sessionToken: string, id: string, options?: InvokeOptions) => __TAURI_INVOKE<Promotion_Serialize | null>("get_promotion_scoped", { sessionToken, id }, options),
 	/**  Create a promotion in the store resolved from a session token. ADR #7. */
-	createPromotionScoped: (sessionToken: string, args: CreatePromotionArgs_Deserialize) => __TAURI_INVOKE<Promotion_Serialize>("create_promotion_scoped", { sessionToken, args }),
+	createPromotionScoped: (sessionToken: string, args: CreatePromotionArgs_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<Promotion_Serialize>("create_promotion_scoped", { sessionToken, args }, options),
 	/**  Update a promotion in the store resolved from a session token. ADR #7. */
-	updatePromotionScoped: (sessionToken: string, promotion: Promotion_Deserialize) => __TAURI_INVOKE<Promotion_Serialize>("update_promotion_scoped", { sessionToken, promotion }),
+	updatePromotionScoped: (sessionToken: string, promotion: Promotion_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<Promotion_Serialize>("update_promotion_scoped", { sessionToken, promotion }, options),
 	/**  Delete a promotion in the store resolved from a session token. ADR #7. */
-	deletePromotionScoped: (sessionToken: string, id: string) => __TAURI_INVOKE<null>("delete_promotion_scoped", { sessionToken, id }),
+	deletePromotionScoped: (sessionToken: string, id: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("delete_promotion_scoped", { sessionToken, id }, options),
 	/**  Apply a promotion in the store resolved from a session token. ADR #7. */
-	applyPromotionScoped: (sessionToken: string, saleId: string, promotionId: string) => __TAURI_INVOKE<PromotionApplication>("apply_promotion_scoped", { sessionToken, saleId, promotionId }),
+	applyPromotionScoped: (sessionToken: string, saleId: string, promotionId: string, options?: InvokeOptions) => __TAURI_INVOKE<PromotionApplication>("apply_promotion_scoped", { sessionToken, saleId, promotionId }, options),
 	/**  Get sale promotions from the store resolved from a session token. ADR #7. */
-	getSalePromotionsScoped: (sessionToken: string, saleId: string) => __TAURI_INVOKE<PromotionApplication[]>("get_sale_promotions_scoped", { sessionToken, saleId }),
+	getSalePromotionsScoped: (sessionToken: string, saleId: string, options?: InvokeOptions) => __TAURI_INVOKE<PromotionApplication[]>("get_sale_promotions_scoped", { sessionToken, saleId }, options),
 	/**  List location profiles for the session's tenant (ADR #7). */
-	listLocationsScoped: (sessionToken: string) => __TAURI_INVOKE<LocationProfileDto_Serialize[]>("list_locations_scoped", { sessionToken }),
+	listLocationsScoped: (sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<LocationProfileDto_Serialize[]>("list_locations_scoped", { sessionToken }, options),
 	/**  Get a location profile for the session's tenant (ADR #7). */
-	getLocationProfileScoped: (id: string, sessionToken: string) => __TAURI_INVOKE<LocationProfileDto_Serialize | null>("get_location_profile_scoped", { id, sessionToken }),
+	getLocationProfileScoped: (id: string, sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<LocationProfileDto_Serialize | null>("get_location_profile_scoped", { id, sessionToken }, options),
 	/**  Get the primary location for the session's tenant (ADR #7). */
-	getPrimaryLocationScoped: (sessionToken: string) => __TAURI_INVOKE<LocationProfileDto_Serialize | null>("get_primary_location_scoped", { sessionToken }),
+	getPrimaryLocationScoped: (sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<LocationProfileDto_Serialize | null>("get_primary_location_scoped", { sessionToken }, options),
 	/**  Create a location profile for the session's tenant (ADR #7). */
-	createLocationProfileScoped: (args: CreateLocationArgs_Deserialize, sessionToken: string) => __TAURI_INVOKE<LocationProfileDto_Serialize>("create_location_profile_scoped", { args, sessionToken }),
+	createLocationProfileScoped: (args: CreateLocationArgs_Deserialize, sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<LocationProfileDto_Serialize>("create_location_profile_scoped", { args, sessionToken }, options),
 	/**  Update a location profile for the session's tenant (ADR #7). */
-	updateLocationProfileScoped: (args: UpdateLocationArgs, sessionToken: string) => __TAURI_INVOKE<LocationProfileDto_Serialize>("update_location_profile_scoped", { args, sessionToken }),
+	updateLocationProfileScoped: (args: UpdateLocationArgs, sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<LocationProfileDto_Serialize>("update_location_profile_scoped", { args, sessionToken }, options),
 	/**  Set a location as primary for the session's tenant (ADR #7). */
-	setPrimaryLocationScoped: (id: string, sessionToken: string) => __TAURI_INVOKE<LocationProfileDto_Serialize>("set_primary_location_scoped", { id, sessionToken }),
+	setPrimaryLocationScoped: (id: string, sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<LocationProfileDto_Serialize>("set_primary_location_scoped", { id, sessionToken }, options),
 	/**  Delete a location profile for the session's tenant (ADR #7). */
-	deleteLocationProfileScoped: (id: string, sessionToken: string) => __TAURI_INVOKE<null>("delete_location_profile_scoped", { id, sessionToken }),
+	deleteLocationProfileScoped: (id: string, sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("delete_location_profile_scoped", { id, sessionToken }, options),
 	/**
 	 *  Read one location's KDS ticket prefix for the session's tenant.
 	 * 
@@ -900,7 +901,7 @@ export const commands = {
 	 *  There is no fallback to the legal entity's statutory fiscal prefix, by
 	 *  design: a fiscal re-registration must not retitle kitchen tickets.
 	 */
-	getLocationTicketPrefixScoped: (id: string, sessionToken: string) => __TAURI_INVOKE<string | null>("get_location_ticket_prefix_scoped", { id, sessionToken }),
+	getLocationTicketPrefixScoped: (id: string, sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<string | null>("get_location_ticket_prefix_scoped", { id, sessionToken }, options),
 	/**
 	 *  Set (or clear) one location's KDS ticket prefix.
 	 * 
@@ -911,13 +912,13 @@ export const commands = {
 	 *  already used by another location of this tenant surfaces the partial
 	 *  unique index's violation, unsmoothed.
 	 */
-	setLocationTicketPrefixScoped: (id: string, prefix: string, sessionToken: string) => __TAURI_INVOKE<string | null>("set_location_ticket_prefix_scoped", { id, prefix, sessionToken }),
+	setLocationTicketPrefixScoped: (id: string, prefix: string, sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<string | null>("set_location_ticket_prefix_scoped", { id, prefix, sessionToken }, options),
 	/**  Create a stock transfer in the store resolved from the session token. */
-	createStockTransferScoped: (sessionToken: string, sourceLocation: string | null, destinationLocation: string | null, sourceTerminalId: string | null, destinationTerminalId: string | null, notes: string, lines: StockTransferLine[]) => __TAURI_INVOKE<StockTransfer_Serialize>("create_stock_transfer_scoped", { sessionToken, sourceLocation, destinationLocation, sourceTerminalId, destinationTerminalId, notes, lines }),
+	createStockTransferScoped: (sessionToken: string, sourceLocation: string | null, destinationLocation: string | null, sourceTerminalId: string | null, destinationTerminalId: string | null, notes: string, lines: StockTransferLine[], options?: InvokeOptions) => __TAURI_INVOKE<StockTransfer_Serialize>("create_stock_transfer_scoped", { sessionToken, sourceLocation, destinationLocation, sourceTerminalId, destinationTerminalId, notes, lines }, options),
 	/**  Get a stock transfer from the session-scoped store. */
-	getStockTransferScoped: (sessionToken: string, id: string) => __TAURI_INVOKE<TransferWithLines_Serialize | null>("get_stock_transfer_scoped", { sessionToken, id }),
+	getStockTransferScoped: (sessionToken: string, id: string, options?: InvokeOptions) => __TAURI_INVOKE<TransferWithLines_Serialize | null>("get_stock_transfer_scoped", { sessionToken, id }, options),
 	/**  List stock transfers from the session-scoped store. */
-	listStockTransfersScoped: (sessionToken: string) => __TAURI_INVOKE<StockTransfer_Serialize[]>("list_stock_transfers_scoped", { sessionToken }),
+	listStockTransfersScoped: (sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<StockTransfer_Serialize[]>("list_stock_transfers_scoped", { sessionToken }, options),
 	/**
 	 *  List in-transit transfers with their line items in one batch request.
 	 * 
@@ -929,100 +930,100 @@ export const commands = {
 	 *  legacy screen's behavior, and partially-received transfers (`received_partial`)
 	 *  continue to be received on the StockTransfersScreen, not the transit audit.
 	 */
-	listInTransitTransfersScoped: (sessionToken: string) => __TAURI_INVOKE<TransferWithLines_Serialize[]>("list_in_transit_transfers_scoped", { sessionToken }),
+	listInTransitTransfersScoped: (sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<TransferWithLines_Serialize[]>("list_in_transit_transfers_scoped", { sessionToken }, options),
 	/**  Get transfer lines from the session-scoped store. */
-	getStockTransferLinesScoped: (sessionToken: string, transferId: string) => __TAURI_INVOKE<StockTransferLine[]>("get_stock_transfer_lines_scoped", { sessionToken, transferId }),
+	getStockTransferLinesScoped: (sessionToken: string, transferId: string, options?: InvokeOptions) => __TAURI_INVOKE<StockTransferLine[]>("get_stock_transfer_lines_scoped", { sessionToken, transferId }, options),
 	/**  Add a transfer line in the session-scoped store. */
-	addStockTransferLineScoped: (sessionToken: string, transferId: string, sku: string, productName: string, qty: number) => __TAURI_INVOKE<StockTransferLine>("add_stock_transfer_line_scoped", { sessionToken, transferId, sku, productName, qty }),
+	addStockTransferLineScoped: (sessionToken: string, transferId: string, sku: string, productName: string, qty: number, options?: InvokeOptions) => __TAURI_INVOKE<StockTransferLine>("add_stock_transfer_line_scoped", { sessionToken, transferId, sku, productName, qty }, options),
 	/**  Remove a transfer line in the session-scoped store. */
-	removeStockTransferLineScoped: (sessionToken: string, lineId: string) => __TAURI_INVOKE<null>("remove_stock_transfer_line_scoped", { sessionToken, lineId }),
+	removeStockTransferLineScoped: (sessionToken: string, lineId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("remove_stock_transfer_line_scoped", { sessionToken, lineId }, options),
 	/**  Send a transfer in the session-scoped store. */
-	sendStockTransferScoped: (sessionToken: string, id: string) => __TAURI_INVOKE<StockTransfer_Serialize>("send_stock_transfer_scoped", { sessionToken, id }),
+	sendStockTransferScoped: (sessionToken: string, id: string, options?: InvokeOptions) => __TAURI_INVOKE<StockTransfer_Serialize>("send_stock_transfer_scoped", { sessionToken, id }, options),
 	/**  Receive a transfer, attributing the actor to the authenticated session. */
-	receiveStockTransferScoped: (sessionToken: string, id: string, receivedLines: ReceivedLineInput[]) => __TAURI_INVOKE<StockTransfer_Serialize>("receive_stock_transfer_scoped", { sessionToken, id, receivedLines }),
+	receiveStockTransferScoped: (sessionToken: string, id: string, receivedLines: ReceivedLineInput[], options?: InvokeOptions) => __TAURI_INVOKE<StockTransfer_Serialize>("receive_stock_transfer_scoped", { sessionToken, id, receivedLines }, options),
 	/**  Cancel a transfer in the session-scoped store. */
-	cancelStockTransferScoped: (sessionToken: string, id: string) => __TAURI_INVOKE<StockTransfer_Serialize>("cancel_stock_transfer_scoped", { sessionToken, id }),
+	cancelStockTransferScoped: (sessionToken: string, id: string, options?: InvokeOptions) => __TAURI_INVOKE<StockTransfer_Serialize>("cancel_stock_transfer_scoped", { sessionToken, id }, options),
 	/**  List suppliers resolved from a session token. ADR #7. */
-	listSuppliersScoped: (sessionToken: string) => __TAURI_INVOKE<SupplierDto[]>("list_suppliers_scoped", { sessionToken }),
+	listSuppliersScoped: (sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<SupplierDto[]>("list_suppliers_scoped", { sessionToken }, options),
 	/**  Get supplier resolved from a session token. ADR #7. */
-	getSupplierScoped: (id: string, sessionToken: string) => __TAURI_INVOKE<SupplierDto | null>("get_supplier_scoped", { id, sessionToken }),
+	getSupplierScoped: (id: string, sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<SupplierDto | null>("get_supplier_scoped", { id, sessionToken }, options),
 	/**  Create supplier resolved from a session token. ADR #7. */
-	createSupplierScoped: (args: CreateSupplierArgs_Deserialize, sessionToken: string) => __TAURI_INVOKE<SupplierDto>("create_supplier_scoped", { args, sessionToken }),
+	createSupplierScoped: (args: CreateSupplierArgs_Deserialize, sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<SupplierDto>("create_supplier_scoped", { args, sessionToken }, options),
 	/**  Update supplier resolved from a session token. ADR #7. */
-	updateSupplierScoped: (args: UpdateSupplierArgs_Deserialize, sessionToken: string) => __TAURI_INVOKE<SupplierDto>("update_supplier_scoped", { args, sessionToken }),
+	updateSupplierScoped: (args: UpdateSupplierArgs_Deserialize, sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<SupplierDto>("update_supplier_scoped", { args, sessionToken }, options),
 	/**  List purchase orders resolved from a session token. ADR #7. */
-	listPurchaseOrdersScoped: (sessionToken: string) => __TAURI_INVOKE<PurchaseOrderDto_Serialize[]>("list_purchase_orders_scoped", { sessionToken }),
+	listPurchaseOrdersScoped: (sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<PurchaseOrderDto_Serialize[]>("list_purchase_orders_scoped", { sessionToken }, options),
 	/**  Get purchase order resolved from a session token. ADR #7. */
-	getPurchaseOrderScoped: (id: string, sessionToken: string) => __TAURI_INVOKE<PurchaseOrderDto_Serialize | null>("get_purchase_order_scoped", { id, sessionToken }),
+	getPurchaseOrderScoped: (id: string, sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<PurchaseOrderDto_Serialize | null>("get_purchase_order_scoped", { id, sessionToken }, options),
 	/**  Create purchase order resolved from a session token. ADR #7. */
-	createPurchaseOrderScoped: (args: CreatePurchaseOrderArgs_Deserialize, sessionToken: string) => __TAURI_INVOKE<PurchaseOrderDto_Serialize>("create_purchase_order_scoped", { args, sessionToken }),
+	createPurchaseOrderScoped: (args: CreatePurchaseOrderArgs_Deserialize, sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<PurchaseOrderDto_Serialize>("create_purchase_order_scoped", { args, sessionToken }, options),
 	/**  Update po status resolved from a session token. ADR #7. */
-	updatePoStatusScoped: (args: UpdatePoStatusArgs, sessionToken: string) => __TAURI_INVOKE<PurchaseOrderDto_Serialize>("update_po_status_scoped", { args, sessionToken }),
+	updatePoStatusScoped: (args: UpdatePoStatusArgs, sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<PurchaseOrderDto_Serialize>("update_po_status_scoped", { args, sessionToken }, options),
 	/**  Receive purchase order resolved from a session token. ADR #7. */
-	receivePurchaseOrderScoped: (id: string, sessionToken: string) => __TAURI_INVOKE<PurchaseOrderDto_Serialize>("receive_purchase_order_scoped", { id, sessionToken }),
+	receivePurchaseOrderScoped: (id: string, sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<PurchaseOrderDto_Serialize>("receive_purchase_order_scoped", { id, sessionToken }, options),
 	/**  Receive a purchase order with per-line received/damaged quantities resolved from a session token. ADR #7. */
-	receivePurchaseOrderWithLinesScoped: (id: string, lines: ReceivePoLineDto[], sessionToken: string) => __TAURI_INVOKE<PurchaseOrderDto_Serialize>("receive_purchase_order_with_lines_scoped", { id, lines, sessionToken }),
+	receivePurchaseOrderWithLinesScoped: (id: string, lines: ReceivePoLineDto[], sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<PurchaseOrderDto_Serialize>("receive_purchase_order_with_lines_scoped", { id, lines, sessionToken }, options),
 	/**  Check a username before the PIN step (STAFF-06). */
-	staffCheckUsername: (args: CheckUsernameArgs) => __TAURI_INVOKE<CheckUsernameResult>("staff_check_username", { args }),
+	staffCheckUsername: (args: CheckUsernameArgs, options?: InvokeOptions) => __TAURI_INVOKE<CheckUsernameResult>("staff_check_username", { args }, options),
 	/**  Authenticate a staff member by username and PIN. */
-	staffLogin: (args: StaffLoginArgs_Deserialize) => __TAURI_INVOKE<StaffLoginResult_Serialize>("staff_login", { args }),
+	staffLogin: (args: StaffLoginArgs_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<StaffLoginResult_Serialize>("staff_login", { args }, options),
 	/**  Create a new session and return an opaque session token. */
-	createSession: (args: CreateSessionArgs_Deserialize) => __TAURI_INVOKE<CreateSessionResult_Serialize>("create_session", { args }),
+	createSession: (args: CreateSessionArgs_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<CreateSessionResult_Serialize>("create_session", { args }, options),
 	/**  Enumerate the Organizations (legal entities) this device knows about. */
-	listOrganizations: () => __TAURI_INVOKE<OrganizationSummary[]>("list_organizations"),
+	listOrganizations: (options?: InvokeOptions) => __TAURI_INVOKE<OrganizationSummary[]>("list_organizations", undefined, options),
 	/**  Switch the active Organization (legal entity) for an authenticated session. */
-	switchOrganization: (sessionToken: string, orgId: string, pin: string) => __TAURI_INVOKE<CreateSessionResult_Serialize>("switch_organization", { sessionToken, orgId, pin }),
+	switchOrganization: (sessionToken: string, orgId: string, pin: string, options?: InvokeOptions) => __TAURI_INVOKE<CreateSessionResult_Serialize>("switch_organization", { sessionToken, orgId, pin }, options),
 	/**  Begin an operator impersonation session for support. */
-	impersonateUserScoped: (sessionToken: string, targetUserId: string) => __TAURI_INVOKE<CreateSessionResult_Serialize>("impersonate_user_scoped", { sessionToken, targetUserId }),
+	impersonateUserScoped: (sessionToken: string, targetUserId: string, options?: InvokeOptions) => __TAURI_INVOKE<CreateSessionResult_Serialize>("impersonate_user_scoped", { sessionToken, targetUserId }, options),
 	/**  Check whether any staff accounts exist in the database. */
-	hasUsers: () => __TAURI_INVOKE<HasUsersResult>("has_users"),
+	hasUsers: (options?: InvokeOptions) => __TAURI_INVOKE<HasUsersResult>("has_users", undefined, options),
 	/**  Destroy an active session, invalidating the token. */
-	destroySession: (sessionToken: string) => __TAURI_INVOKE<null>("destroy_session", { sessionToken }),
+	destroySession: (sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("destroy_session", { sessionToken }, options),
 	/**  Refresh the current session's TTL so long-lived screens (analytics, */
-	sessionKeepalive: (sessionToken: string) => __TAURI_INVOKE<SessionKeepaliveResult_Serialize>("session_keepalive", { sessionToken }),
+	sessionKeepalive: (sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<SessionKeepaliveResult_Serialize>("session_keepalive", { sessionToken }, options),
 	/**  Verify the current session user's PIN. */
-	verifyPin: (sessionToken: string, pin: string) => __TAURI_INVOKE<boolean>("verify_pin", { sessionToken, pin }),
+	verifyPin: (sessionToken: string, pin: string, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("verify_pin", { sessionToken, pin }, options),
 	/**  Mint a fresh picker ticket for a caller who already holds a valid session token. */
-	refreshPickerTicket: (sessionToken: string) => __TAURI_INVOKE<RefreshPickerTicketResult>("refresh_picker_ticket", { sessionToken }),
+	refreshPickerTicket: (sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<RefreshPickerTicketResult>("refresh_picker_ticket", { sessionToken }, options),
 	/**  List staff members. Caller identity is resolved from the session token. */
-	listStaffScoped: (sessionToken: string) => __TAURI_INVOKE<StaffMemberDto_Serialize[]>("list_staff_scoped", { sessionToken }),
+	listStaffScoped: (sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<StaffMemberDto_Serialize[]>("list_staff_scoped", { sessionToken }, options),
 	/**  Load a staff member full profile as the session user sees it (ADR #35 */
-	getStaffProfileScoped: (sessionToken: string, userId: string) => __TAURI_INVOKE<ProfileViewDto_Serialize>("get_staff_profile_scoped", { sessionToken, userId }),
+	getStaffProfileScoped: (sessionToken: string, userId: string, options?: InvokeOptions) => __TAURI_INVOKE<ProfileViewDto_Serialize>("get_staff_profile_scoped", { sessionToken, userId }, options),
 	/**  List roles. Caller identity is resolved from the session token. */
-	listRolesScoped: (sessionToken: string) => __TAURI_INVOKE<RoleDto_Serialize[]>("list_roles_scoped", { sessionToken }),
+	listRolesScoped: (sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<RoleDto_Serialize[]>("list_roles_scoped", { sessionToken }, options),
 	/**  List the registered permission keys. */
-	listPermissionKeysScoped: (sessionToken: string) => __TAURI_INVOKE<PermissionKeyDto[]>("list_permission_keys_scoped", { sessionToken }),
+	listPermissionKeysScoped: (sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<PermissionKeyDto[]>("list_permission_keys_scoped", { sessionToken }, options),
 	/**  Create a custom role: a named key-set row in the same vocabulary */
-	createRoleScoped: (sessionToken: string, args: CreateRoleArgs_Deserialize) => __TAURI_INVOKE<RoleDto_Serialize>("create_role_scoped", { sessionToken, args }),
+	createRoleScoped: (sessionToken: string, args: CreateRoleArgs_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<RoleDto_Serialize>("create_role_scoped", { sessionToken, args }, options),
 	/**  Re-name, re-describe, or re-grant an authored role. */
-	updateRoleScoped: (sessionToken: string, args: UpdateRoleArgs_Deserialize) => __TAURI_INVOKE<RoleDto_Serialize>("update_role_scoped", { sessionToken, args }),
+	updateRoleScoped: (sessionToken: string, args: UpdateRoleArgs_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<RoleDto_Serialize>("update_role_scoped", { sessionToken, args }, options),
 	/**  Delete an authored role. */
-	deleteRoleScoped: (id: string, sessionToken: string) => __TAURI_INVOKE<null>("delete_role_scoped", { id, sessionToken }),
+	deleteRoleScoped: (id: string, sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("delete_role_scoped", { id, sessionToken }, options),
 	/**  List the accounts that hold one role, org-wide. */
-	listRoleHoldersScoped: (id: string, sessionToken: string) => __TAURI_INVOKE<RoleHoldersDto_Serialize>("list_role_holders_scoped", { id, sessionToken }),
+	listRoleHoldersScoped: (id: string, sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<RoleHoldersDto_Serialize>("list_role_holders_scoped", { id, sessionToken }, options),
 	/**  Move a staff member to the trash (the soft delete, 90-day retention window). */
-	deleteStaffScoped: (id: string, sessionToken: string) => __TAURI_INVOKE<null>("delete_staff_scoped", { id, sessionToken }),
+	deleteStaffScoped: (id: string, sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("delete_staff_scoped", { id, sessionToken }, options),
 	/**  Take a staff member back out of the trash. */
-	restoreStaffScoped: (id: string, sessionToken: string) => __TAURI_INVOKE<StaffMemberDto_Serialize>("restore_staff_scoped", { id, sessionToken }),
+	restoreStaffScoped: (id: string, sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<StaffMemberDto_Serialize>("restore_staff_scoped", { id, sessionToken }, options),
 	/**  The staff trash, newest first. Runs the 90-day purge sweep before listing. */
-	listStaffTrashScoped: (sessionToken: string) => __TAURI_INVOKE<StaffMemberDto_Serialize[]>("list_staff_trash_scoped", { sessionToken }),
+	listStaffTrashScoped: (sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<StaffMemberDto_Serialize[]>("list_staff_trash_scoped", { sessionToken }, options),
 	/**  Take a custom role back out of the trash. */
-	restoreRoleScoped: (id: string, sessionToken: string) => __TAURI_INVOKE<RoleDto_Serialize>("restore_role_scoped", { id, sessionToken }),
+	restoreRoleScoped: (id: string, sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<RoleDto_Serialize>("restore_role_scoped", { id, sessionToken }, options),
 	/**  The role trash, newest first. Runs the 90-day purge sweep before listing. */
-	listRoleTrashScoped: (sessionToken: string) => __TAURI_INVOKE<RoleDto_Serialize[]>("list_role_trash_scoped", { sessionToken }),
+	listRoleTrashScoped: (sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<RoleDto_Serialize[]>("list_role_trash_scoped", { sessionToken }, options),
 	/**  Create a staff member. Caller identity is resolved from the session token. */
-	createStaffScoped: (sessionToken: string, args: CreateStaffScopedArgs_Deserialize) => __TAURI_INVOKE<StaffMemberDto_Serialize>("create_staff_scoped", { sessionToken, args }),
+	createStaffScoped: (sessionToken: string, args: CreateStaffScopedArgs_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<StaffMemberDto_Serialize>("create_staff_scoped", { sessionToken, args }, options),
 	/**  Update a staff member. Caller identity is resolved from the session token. */
-	updateStaffScoped: (sessionToken: string, args: UpdateStaffScopedArgs_Deserialize) => __TAURI_INVOKE<StaffMemberDto_Serialize>("update_staff_scoped", { sessionToken, args }),
+	updateStaffScoped: (sessionToken: string, args: UpdateStaffScopedArgs_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<StaffMemberDto_Serialize>("update_staff_scoped", { sessionToken, args }, options),
 	/**  Create the first owner user in a fresh installation. */
-	bootstrapOwner: (args: BootstrapOwnerArgs) => __TAURI_INVOKE<BootstrapOwnerResult_Serialize>("bootstrap_owner", { args }),
+	bootstrapOwner: (args: BootstrapOwnerArgs, options?: InvokeOptions) => __TAURI_INVOKE<BootstrapOwnerResult_Serialize>("bootstrap_owner", { args }, options),
 	/**
 	 *  Void a sale within the store resolved from a session token.
 	 * 
 	 *  ADR #7: Scoped variant of `void_sale`. The `user_id` for permission
 	 *  checks and the void operation is read from the resolved `SessionContext`.
 	 */
-	voidSaleScoped: (sessionToken: string, args: VoidSaleScopedArgs) => __TAURI_INVOKE<Sale_Serialize>("void_sale_scoped", { sessionToken, args }),
+	voidSaleScoped: (sessionToken: string, args: VoidSaleScopedArgs, options?: InvokeOptions) => __TAURI_INVOKE<Sale_Serialize>("void_sale_scoped", { sessionToken, args }, options),
 	/**
 	 *  Open a Google Images search for a product in the default browser.
 	 * 
@@ -1032,11 +1033,11 @@ export const commands = {
 	 * 
 	 *  Returns `Ok(())` when the opener accepted the request.
 	 */
-	openProductImagesScoped: (sessionToken: string, sku: string) => __TAURI_INVOKE<null>("open_product_images_scoped", { sessionToken, sku }),
+	openProductImagesScoped: (sessionToken: string, sku: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("open_product_images_scoped", { sessionToken, sku }, options),
 	/**  Read scale weight (scoped). */
-	readScaleWeightScoped: (sessionToken: string) => __TAURI_INVOKE<WeightReading | null>("read_scale_weight_scoped", { sessionToken }),
+	readScaleWeightScoped: (sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<WeightReading | null>("read_scale_weight_scoped", { sessionToken }, options),
 	/**  List scale devices (scoped). */
-	listScaleDevicesScoped: (sessionToken: string) => __TAURI_INVOKE<ScaleDeviceInfo[]>("list_scale_devices_scoped", { sessionToken }),
+	listScaleDevicesScoped: (sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<ScaleDeviceInfo[]>("list_scale_devices_scoped", { sessionToken }, options),
 	/**
 	 *  Set `user_id`'s avatar from the image at `source_path`.
 	 * 
@@ -1046,7 +1047,7 @@ export const commands = {
 	 * 
 	 *  Returns the 16-hex-char content hash now stored in `users.avatar`.
 	 */
-	setAvatarScoped: (sessionToken: string, userId: string, sourcePath: string) => __TAURI_INVOKE<string>("set_avatar_scoped", { sessionToken, userId, sourcePath }),
+	setAvatarScoped: (sessionToken: string, userId: string, sourcePath: string, options?: InvokeOptions) => __TAURI_INVOKE<string>("set_avatar_scoped", { sessionToken, userId, sourcePath }, options),
 	/**
 	 *  Clear `user_id`'s avatar back to the initials fallback.
 	 * 
@@ -1054,7 +1055,7 @@ export const commands = {
 	 *  since content-addressed dedup means the same bytes may still be referenced
 	 *  by a product or another user.
 	 */
-	clearAvatarScoped: (sessionToken: string, userId: string) => __TAURI_INVOKE<null>("clear_avatar_scoped", { sessionToken, userId }),
+	clearAvatarScoped: (sessionToken: string, userId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("clear_avatar_scoped", { sessionToken, userId }, options),
 	/**
 	 *  Read the SESSION user's own avatar hash, or null when none is set.
 	 * 
@@ -1063,7 +1064,7 @@ export const commands = {
 	 *  sidebar header reads, because `get_staff_profile_scoped` requires
 	 *  `staff:read` and a cashier does not hold it.
 	 */
-	getOwnAvatarScoped: (sessionToken: string) => __TAURI_INVOKE<string | null>("get_own_avatar_scoped", { sessionToken }),
+	getOwnAvatarScoped: (sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<string | null>("get_own_avatar_scoped", { sessionToken }, options),
 	/**
 	 *  Read the effective regional configuration for one location of the
 	 *  session's store (regional slice 2, saas-2 design slice queue #2).
@@ -1077,7 +1078,7 @@ export const commands = {
 	 *  `CoreErrorKind::NotFound` — the walk refuses to invent defaults for a
 	 *  typo'd id.
 	 */
-	getRegionalConfigScoped: (locationId: string, sessionToken: string) => __TAURI_INVOKE<RegionalConfig_Serialize>("get_regional_config_scoped", { locationId, sessionToken }),
+	getRegionalConfigScoped: (locationId: string, sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<RegionalConfig_Serialize>("get_regional_config_scoped", { locationId, sessionToken }, options),
 	/**
 	 *  Write the regional configuration for one location of the session's
 	 *  store (regional slice 3).
@@ -1097,7 +1098,7 @@ export const commands = {
 	 *  same connection) so the card can re-render provenance without a second
 	 *  round-trip.
 	 */
-	setRegionalConfigScoped: (locationId: string, config: SetRegionalConfig_Deserialize, sessionToken: string) => __TAURI_INVOKE<RegionalConfig_Serialize>("set_regional_config_scoped", { locationId, config, sessionToken }),
+	setRegionalConfigScoped: (locationId: string, config: SetRegionalConfig_Deserialize, sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<RegionalConfig_Serialize>("set_regional_config_scoped", { locationId, config, sessionToken }, options),
 	/**
 	 *  Read the compiled, locked market profile for one location of the
 	 *  session's store (regional slice 7 — cold-boot profile).
@@ -1106,28 +1107,28 @@ export const commands = {
 	 *  Loaded once on cold boot. The result is cached in application state;
 	 *  zero runtime database reads happen during the sale lifecycle.
 	 */
-	getActiveMarketProfileScoped: (locationId: string, sessionToken: string) => __TAURI_INVOKE<ActiveMarketProfile>("get_active_market_profile_scoped", { locationId, sessionToken }),
+	getActiveMarketProfileScoped: (locationId: string, sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<ActiveMarketProfile>("get_active_market_profile_scoped", { locationId, sessionToken }, options),
 	/**  Scoped variant of `list_bundles` (ADR #7). */
-	listBundlesScoped: (sessionToken: string) => __TAURI_INVOKE<BundleWithItems_Serialize[]>("list_bundles_scoped", { sessionToken }),
+	listBundlesScoped: (sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<BundleWithItems_Serialize[]>("list_bundles_scoped", { sessionToken }, options),
 	/**  Scoped variant of `get_bundle` (ADR #7). */
-	getBundleScoped: (id: string, sessionToken: string) => __TAURI_INVOKE<BundleWithItems_Serialize | null>("get_bundle_scoped", { id, sessionToken }),
+	getBundleScoped: (id: string, sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<BundleWithItems_Serialize | null>("get_bundle_scoped", { id, sessionToken }, options),
 	/**  Create a new bundle (scoped). */
-	createBundleScoped: (args: CreateBundleArgs_Deserialize, sessionToken: string) => __TAURI_INVOKE<BundleWithItems_Serialize>("create_bundle_scoped", { args, sessionToken }),
+	createBundleScoped: (args: CreateBundleArgs_Deserialize, sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<BundleWithItems_Serialize>("create_bundle_scoped", { args, sessionToken }, options),
 	/**  Scoped variant of `update_bundle` (ADR #7). */
-	updateBundleScoped: (bundle: BundleWithItems_Deserialize, sessionToken: string) => __TAURI_INVOKE<BundleWithItems_Serialize>("update_bundle_scoped", { bundle, sessionToken }),
+	updateBundleScoped: (bundle: BundleWithItems_Deserialize, sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<BundleWithItems_Serialize>("update_bundle_scoped", { bundle, sessionToken }, options),
 	/**  Scoped variant of `delete_bundle` (ADR #7). */
-	deleteBundleScoped: (id: string, sessionToken: string) => __TAURI_INVOKE<null>("delete_bundle_scoped", { id, sessionToken }),
+	deleteBundleScoped: (id: string, sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("delete_bundle_scoped", { id, sessionToken }, options),
 	/**  Scoped variant of `lookup_bundle_by_sku` (ADR #7). */
-	lookupBundleBySkuScoped: (sku: string, sessionToken: string) => __TAURI_INVOKE<BundleWithItems_Serialize | null>("lookup_bundle_by_sku_scoped", { sku, sessionToken }),
+	lookupBundleBySkuScoped: (sku: string, sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<BundleWithItems_Serialize | null>("lookup_bundle_by_sku_scoped", { sku, sessionToken }, options),
 	/**
 	 *  Fetch every known feature with its current enabled status, metadata,
 	 *  and dependency information.
 	 * 
 	 *  The front-end renders this into the Feature Toggle screen.
 	 */
-	listAllFeatures: () => __TAURI_INVOKE<ListAllFeaturesResult>("list_all_features"),
+	listAllFeatures: (options?: InvokeOptions) => __TAURI_INVOKE<ListAllFeaturesResult>("list_all_features", undefined, options),
 	/**  Session-scoped variant of [`list_all_features`]. */
-	listAllFeaturesScoped: (sessionToken: string) => __TAURI_INVOKE<ListAllFeaturesResult>("list_all_features_scoped", { sessionToken }),
+	listAllFeaturesScoped: (sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<ListAllFeaturesResult>("list_all_features_scoped", { sessionToken }, options),
 	/**
 	 *  Enable or disable multiple feature flags atomically in a single
 	 *  SQLite transaction.
@@ -1144,7 +1145,7 @@ export const commands = {
 	 *  This is intended for bulk group toggles in the Feature Toggle screen
 	 *  (e.g. "Enable all Hardware", "Disable all Advanced").
 	 */
-	setFeaturesBulk: (sessionToken: string, args: SetFeaturesBulkArgs) => __TAURI_INVOKE<ListAllFeaturesResult>("set_features_bulk", { sessionToken, args }),
+	setFeaturesBulk: (sessionToken: string, args: SetFeaturesBulkArgs, options?: InvokeOptions) => __TAURI_INVOKE<ListAllFeaturesResult>("set_features_bulk", { sessionToken, args }, options),
 	/**
 	 *  Enable or disable a single feature flag.
 	 * 
@@ -1158,7 +1159,7 @@ export const commands = {
 	 *  failures are logged but do not prevent the feature toggle from
 	 *  succeeding — the feature registry is persisted regardless.
 	 */
-	setFeature: (sessionToken: string, args: SetFeatureArgs) => __TAURI_INVOKE<SetFeatureResult>("set_feature", { sessionToken, args }),
+	setFeature: (sessionToken: string, args: SetFeatureArgs, options?: InvokeOptions) => __TAURI_INVOKE<SetFeatureResult>("set_feature", { sessionToken, args }, options),
 	/**
 	 *  Assign the image at `source_path` to `product_id` at `slot` (1..=5).
 	 * 
@@ -1169,7 +1170,7 @@ export const commands = {
 	 * 
 	 *  Returns the 16-hex-char content hash of the transcoded image.
 	 */
-	productsSetImageScoped: (sessionToken: string, productId: string, slot: number, sourcePath: string) => __TAURI_INVOKE<string>("products_set_image_scoped", { sessionToken, productId, slot, sourcePath }),
+	productsSetImageScoped: (sessionToken: string, productId: string, slot: number, sourcePath: string, options?: InvokeOptions) => __TAURI_INVOKE<string>("products_set_image_scoped", { sessionToken, productId, slot, sourcePath }, options),
 	/**
 	 *  Remove the image at `slot` for `product_id`.
 	 * 
@@ -1177,20 +1178,20 @@ export const commands = {
 	 *  sweep (P4) since content-addressed dedup means the same file may be
 	 *  referenced by other products.
 	 */
-	productsClearImageScoped: (sessionToken: string, productId: string, slot: number) => __TAURI_INVOKE<null>("products_clear_image_scoped", { sessionToken, productId, slot }),
+	productsClearImageScoped: (sessionToken: string, productId: string, slot: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("products_clear_image_scoped", { sessionToken, productId, slot }, options),
 	/**
 	 *  List the image assignments for a product (slots 1..=5), ordered by slot.
 	 * 
 	 *  The editor flow calls this on open to show the primary + alternatives.
 	 */
-	productsListImagesScoped: (sessionToken: string, productId: string) => __TAURI_INVOKE<ProductImageDto[]>("products_list_images_scoped", { sessionToken, productId }),
+	productsListImagesScoped: (sessionToken: string, productId: string, options?: InvokeOptions) => __TAURI_INVOKE<ProductImageDto[]>("products_list_images_scoped", { sessionToken, productId }, options),
 	/**
 	 *  Read the effective receipt format for the session's terminal (or the
 	 *  store default when no terminal is bound): statutory content from the
 	 *  linked legal entity as-is, layout merged terminal → workspace →
 	 *  legacy with provenance.
 	 */
-	getReceiptFormatScoped: (terminalId: string | null, workspaceId: string | null, sessionToken: string) => __TAURI_INVOKE<EffectiveReceiptFormat_Serialize>("get_receipt_format_scoped", { terminalId, workspaceId, sessionToken }),
+	getReceiptFormatScoped: (terminalId: string | null, workspaceId: string | null, sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<EffectiveReceiptFormat_Serialize>("get_receipt_format_scoped", { terminalId, workspaceId, sessionToken }, options),
 	/**
 	 *  Replace the workspace-layer layout record for the session's store db
 	 *  (the card's write; terminal-layer overrides ride the terminal's own
@@ -1203,7 +1204,7 @@ export const commands = {
 	 *  transaction that rewrites the row; this command adds no validation of
 	 *  its own.
 	 */
-	setReceiptLayoutScoped: (layout: ReceiptLayoutArgs_Deserialize, workspaceId: string, sessionToken: string) => __TAURI_INVOKE<EffectiveReceiptFormat_Serialize>("set_receipt_layout_scoped", { layout, workspaceId, sessionToken }),
+	setReceiptLayoutScoped: (layout: ReceiptLayoutArgs_Deserialize, workspaceId: string, sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<EffectiveReceiptFormat_Serialize>("set_receipt_layout_scoped", { layout, workspaceId, sessionToken }, options),
 	/**
 	 *  Replace the primary legal entity's statutory content record and
 	 *  return the freshly effective format.
@@ -1216,7 +1217,7 @@ export const commands = {
 	 *  No linked entity → fail closed. Validation happens in core (closed
 	 *  element enum) inside the write transaction.
 	 */
-	setReceiptContentScoped: (content: ReceiptContentArgs_Deserialize, sessionToken: string) => __TAURI_INVOKE<EffectiveReceiptFormat_Serialize>("set_receipt_content_scoped", { content, sessionToken }),
+	setReceiptContentScoped: (content: ReceiptContentArgs_Deserialize, sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<EffectiveReceiptFormat_Serialize>("set_receipt_content_scoped", { content, sessionToken }, options),
 	/**
 	 *  Resolve which KDS device IDs should receive an order based on its
 	 *  line items, the restaurant's routing rules, and the registered device
@@ -1230,19 +1231,19 @@ export const commands = {
 	 *  broadcast fallback, unclaimed-station catch-all); an empty rule set
 	 *  routes exactly as before.
 	 */
-	resolveKdsTargetsScoped: (sessionToken: string, orderId: string) => __TAURI_INVOKE<string[]>("resolve_kds_targets_scoped", { sessionToken, orderId }),
+	resolveKdsTargetsScoped: (sessionToken: string, orderId: string, options?: InvokeOptions) => __TAURI_INVOKE<string[]>("resolve_kds_targets_scoped", { sessionToken, orderId }, options),
 	/**
 	 *  List the KDS routing rules of the session's restaurant, highest
 	 *  priority first (lower number = higher priority).
 	 */
-	getKdsRoutingRulesScoped: (sessionToken: string) => __TAURI_INVOKE<KdsRoutingRule[]>("get_kds_routing_rules_scoped", { sessionToken }),
+	getKdsRoutingRulesScoped: (sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<KdsRoutingRule[]>("get_kds_routing_rules_scoped", { sessionToken }, options),
 	/**
 	 *  Replace the complete KDS routing rule set of the session's restaurant.
 	 * 
 	 *  The submitted list is the new truth (an empty list clears the scope);
 	 *  ids and timestamps are server-assigned. Returns the persisted rules.
 	 */
-	saveKdsRoutingRulesScoped: (sessionToken: string, rules: KdsRoutingRuleInput_Deserialize[]) => __TAURI_INVOKE<KdsRoutingRule[]>("save_kds_routing_rules_scoped", { sessionToken, rules }),
+	saveKdsRoutingRulesScoped: (sessionToken: string, rules: KdsRoutingRuleInput_Deserialize[], options?: InvokeOptions) => __TAURI_INVOKE<KdsRoutingRule[]>("save_kds_routing_rules_scoped", { sessionToken, rules }, options),
 	/**
 	 *  Read the tenant's subscription capabilities and current usage.
 	 * 
@@ -1250,7 +1251,7 @@ export const commands = {
 	 *  read — no network call — so the gates render immediately from the
 	 *  bootstrap/activated subscription row.
 	 */
-	getSubscriptionCapabilities: () => __TAURI_INVOKE<SubscriptionCapabilitiesDto_Serialize>("get_subscription_capabilities"),
+	getSubscriptionCapabilities: (options?: InvokeOptions) => __TAURI_INVOKE<SubscriptionCapabilitiesDto_Serialize>("get_subscription_capabilities", undefined, options),
 	/**
 	 *  Explain WHY a feature is (un)available for the session user — the
 	 *  diagnostics surface behind support's "why can't I use X" question
@@ -1262,7 +1263,7 @@ export const commands = {
 	 *  identity DB — no network round-trip — so it is honest offline, where
 	 *  "why" questions are most often asked.
 	 */
-	explainFeatureAvailabilityScoped: (sessionToken: string, feature: string) => __TAURI_INVOKE<FeatureVerdict_Serialize>("explain_feature_availability_scoped", { sessionToken, feature }),
+	explainFeatureAvailabilityScoped: (sessionToken: string, feature: string, options?: InvokeOptions) => __TAURI_INVOKE<FeatureVerdict_Serialize>("explain_feature_availability_scoped", { sessionToken, feature }, options),
 	/**
 	 *  The tenant-level over-quota assessment for the owner-facing
 	 *  remediation view (todo-global-saas-2.md §J downgrade item): which
@@ -1275,7 +1276,7 @@ export const commands = {
 	 *  subscription. Gated `settings:read` — a diagnostics read that echoes
 	 *  quota numbers, like the verdict command.
 	 */
-	getOverQuotaReport: (sessionToken: string) => __TAURI_INVOKE<OverQuotaReport_Serialize>("get_over_quota_report", { sessionToken }),
+	getOverQuotaReport: (sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<OverQuotaReport_Serialize>("get_over_quota_report", { sessionToken }, options),
 	/**
 	 *  The `_scoped` twin of [`get_over_quota_report`] (todo-global-saas-3.md
 	 *  L142 recorded the surface as lacking one and failing
@@ -1288,14 +1289,14 @@ export const commands = {
 	 *  deliberately no store connection to resolve here, exactly like
 	 *  `list_permission_keys_scoped` scopes the session without a store.
 	 */
-	getOverQuotaReportScoped: (sessionToken: string) => __TAURI_INVOKE<OverQuotaReport_Serialize>("get_over_quota_report_scoped", { sessionToken }),
+	getOverQuotaReportScoped: (sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<OverQuotaReport_Serialize>("get_over_quota_report_scoped", { sessionToken }, options),
 	/**
 	 *  Return the list of currently-enabled feature keys.
 	 * 
 	 *  The front-end calls this once on mount to decide which nav items
 	 *  and UI elements to show/hide.
 	 */
-	getEnabledFeatures: () => __TAURI_INVOKE<EnabledFeaturesResult>("get_enabled_features"),
+	getEnabledFeatures: (options?: InvokeOptions) => __TAURI_INVOKE<EnabledFeaturesResult>("get_enabled_features", undefined, options),
 	/**
 	 *  Return the feature keys a store-type preset enables.
 	 * 
@@ -1304,7 +1305,7 @@ export const commands = {
 	 *  owner of the fact (`kasirmu_core::features::preset_feature_keys`) so the UI
 	 *  carries no second copy of the lists.
 	 */
-	getPresetFeatures: (preset: string) => __TAURI_INVOKE<EnabledFeaturesResult>("get_preset_features", { preset }),
+	getPresetFeatures: (preset: string, options?: InvokeOptions) => __TAURI_INVOKE<EnabledFeaturesResult>("get_preset_features", { preset }, options),
 	/**
 	 *  The first-run state for one terminal (ADR #56 §2.1).
 	 * 
@@ -1312,62 +1313,62 @@ export const commands = {
 	 *  above): a provisioning row cannot be forged
 	 *  by a failed read, because an unreadable database yields no row.
 	 */
-	getFirstRunState: (terminalId: string) => __TAURI_INVOKE<FirstRunStateDto_Serialize>("get_first_run_state", { terminalId }),
+	getFirstRunState: (terminalId: string, options?: InvokeOptions) => __TAURI_INVOKE<FirstRunStateDto_Serialize>("get_first_run_state", { terminalId }, options),
 	/**
 	 *  Provision this terminal in one idempotent transaction (ADR #56 §2.2).
 	 * 
 	 *  Creates the location, the workspaces, the owner, the features and the
 	 *  provisioning marker together, or none of them.
 	 */
-	provisionDevice: (sessionToken: string | null, args: ProvisionDeviceArgs_Deserialize) => __TAURI_INVOKE<ProvisionDeviceResultDto>("provision_device", { sessionToken, args }),
+	provisionDevice: (sessionToken: string | null, args: ProvisionDeviceArgs_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<ProvisionDeviceResultDto>("provision_device", { sessionToken, args }, options),
 	/**  Requires the `staff:manage_roles` permission. */
-	seedDefaultRolesScoped: (sessionToken: string) => __TAURI_INVOKE<number>("seed_default_roles_scoped", { sessionToken }),
+	seedDefaultRolesScoped: (sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<number>("seed_default_roles_scoped", { sessionToken }, options),
 	/**  Scoped variant of `list_product_variants` (ADR #7). */
-	listProductVariantsScoped: (parentSku: string, sessionToken: string) => __TAURI_INVOKE<ProductVariantDto_Serialize[]>("list_product_variants_scoped", { parentSku, sessionToken }),
+	listProductVariantsScoped: (parentSku: string, sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<ProductVariantDto_Serialize[]>("list_product_variants_scoped", { parentSku, sessionToken }, options),
 	/**  Scoped variant of `get_product_variant` (ADR #7). */
-	getProductVariantScoped: (sku: string, sessionToken: string) => __TAURI_INVOKE<ProductVariantDto_Serialize | null>("get_product_variant_scoped", { sku, sessionToken }),
+	getProductVariantScoped: (sku: string, sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<ProductVariantDto_Serialize | null>("get_product_variant_scoped", { sku, sessionToken }, options),
 	/**  Scoped variant of `delete_product_variant` (ADR #7). */
-	deleteProductVariantScoped: (sku: string, sessionToken: string) => __TAURI_INVOKE<null>("delete_product_variant_scoped", { sku, sessionToken }),
+	deleteProductVariantScoped: (sku: string, sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("delete_product_variant_scoped", { sku, sessionToken }, options),
 	/**  Create a product variant (scoped). */
-	createProductVariantScoped: (args: CreateProductVariantArgs_Deserialize, sessionToken: string) => __TAURI_INVOKE<CreateProductVariantResult>("create_product_variant_scoped", { args, sessionToken }),
+	createProductVariantScoped: (args: CreateProductVariantArgs_Deserialize, sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<CreateProductVariantResult>("create_product_variant_scoped", { args, sessionToken }, options),
 	/**  Update an existing product variant (scoped). */
-	updateProductVariantScoped: (args: UpdateProductVariantArgs_Deserialize, sessionToken: string) => __TAURI_INVOKE<UpdateProductVariantResult>("update_product_variant_scoped", { args, sessionToken }),
+	updateProductVariantScoped: (args: UpdateProductVariantArgs_Deserialize, sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<UpdateProductVariantResult>("update_product_variant_scoped", { args, sessionToken }, options),
 	/**  Issue a new gift card (scoped — requires valid session). */
-	issueGiftCardScoped: (input: IssueGiftCardInput_Deserialize, sessionToken: string) => __TAURI_INVOKE<GiftCardWithTransactions_Serialize>("issue_gift_card_scoped", { input, sessionToken }),
+	issueGiftCardScoped: (input: IssueGiftCardInput_Deserialize, sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<GiftCardWithTransactions_Serialize>("issue_gift_card_scoped", { input, sessionToken }, options),
 	/**  Get a gift card by its card number or internal ID (scoped). */
-	getGiftCardScoped: (cardNumberOrId: string, sessionToken: string) => __TAURI_INVOKE<GiftCardWithTransactions_Serialize | null>("get_gift_card_scoped", { cardNumberOrId, sessionToken }),
+	getGiftCardScoped: (cardNumberOrId: string, sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<GiftCardWithTransactions_Serialize | null>("get_gift_card_scoped", { cardNumberOrId, sessionToken }, options),
 	/**  List all gift cards with optional filtering by status (scoped). */
-	listGiftCardsScoped: (filter: GiftCardFilter_Deserialize, sessionToken: string) => __TAURI_INVOKE<GiftCardWithTransactions_Serialize[]>("list_gift_cards_scoped", { filter, sessionToken }),
+	listGiftCardsScoped: (filter: GiftCardFilter_Deserialize, sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<GiftCardWithTransactions_Serialize[]>("list_gift_cards_scoped", { filter, sessionToken }, options),
 	/**  Get the current balance of a gift card (scoped). */
-	getGiftCardBalanceScoped: (cardNumberOrId: string, sessionToken: string) => __TAURI_INVOKE<BalanceResult | null>("get_gift_card_balance_scoped", { cardNumberOrId, sessionToken }),
+	getGiftCardBalanceScoped: (cardNumberOrId: string, sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<BalanceResult | null>("get_gift_card_balance_scoped", { cardNumberOrId, sessionToken }, options),
 	/**  Redeem (spend) a gift card balance against a sale (scoped). */
-	redeemGiftCardScoped: (cardNumberOrId: string, amountMinor: number, currency: string, saleId: string, sessionToken: string) => __TAURI_INVOKE<RedeemGiftCardResult_Serialize>("redeem_gift_card_scoped", { cardNumberOrId, amountMinor, currency, saleId, sessionToken }),
+	redeemGiftCardScoped: (cardNumberOrId: string, amountMinor: number, currency: string, saleId: string, sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<RedeemGiftCardResult_Serialize>("redeem_gift_card_scoped", { cardNumberOrId, amountMinor, currency, saleId, sessionToken }, options),
 	/**  Add value (top up) to an existing gift card (scoped). */
-	topUpGiftCardScoped: (cardNumberOrId: string, amountMinor: number, currency: string, sessionToken: string) => __TAURI_INVOKE<GiftCardWithTransactions_Serialize>("top_up_gift_card_scoped", { cardNumberOrId, amountMinor, currency, sessionToken }),
+	topUpGiftCardScoped: (cardNumberOrId: string, amountMinor: number, currency: string, sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<GiftCardWithTransactions_Serialize>("top_up_gift_card_scoped", { cardNumberOrId, amountMinor, currency, sessionToken }, options),
 	/**  Freeze a gift card (scoped). */
-	freezeGiftCardScoped: (cardNumberOrId: string, sessionToken: string) => __TAURI_INVOKE<GiftCard_Serialize>("freeze_gift_card_scoped", { cardNumberOrId, sessionToken }),
+	freezeGiftCardScoped: (cardNumberOrId: string, sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<GiftCard_Serialize>("freeze_gift_card_scoped", { cardNumberOrId, sessionToken }, options),
 	/**  Unfreeze a previously frozen gift card (scoped). */
-	unfreezeGiftCardScoped: (cardNumberOrId: string, sessionToken: string) => __TAURI_INVOKE<GiftCard_Serialize>("unfreeze_gift_card_scoped", { cardNumberOrId, sessionToken }),
+	unfreezeGiftCardScoped: (cardNumberOrId: string, sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<GiftCard_Serialize>("unfreeze_gift_card_scoped", { cardNumberOrId, sessionToken }, options),
 	/**
 	 *  List tax rates for the store resolved from a session token. ADR #7.
 	 * 
 	 *  TAX-01: session-scoped read with `SETTINGS_READ` on the backend.
 	 */
-	listTaxRatesScoped: (sessionToken: string) => __TAURI_INVOKE<TaxRateDto_Serialize[]>("list_tax_rates_scoped", { sessionToken }),
+	listTaxRatesScoped: (sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<TaxRateDto_Serialize[]>("list_tax_rates_scoped", { sessionToken }, options),
 	/**
 	 *  Create a tax rate in the store resolved from a session token. ADR #7.
 	 * 
 	 *  TAX-01: resolves the store from the session, enforces `SETTINGS_EDIT`
 	 *  on the backend, and rejects rates outside the bounded range (TAX-04).
 	 */
-	createTaxRateScoped: (sessionToken: string, args: CreateTaxRateArgs_Deserialize) => __TAURI_INVOKE<TaxRateDto_Serialize>("create_tax_rate_scoped", { sessionToken, args }),
+	createTaxRateScoped: (sessionToken: string, args: CreateTaxRateArgs_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<TaxRateDto_Serialize>("create_tax_rate_scoped", { sessionToken, args }, options),
 	/**
 	 *  Update a tax rate in the store resolved from a session token. ADR #7.
 	 * 
 	 *  TAX-01: resolves the store from the session and enforces
 	 *  `SETTINGS_EDIT` on the backend.
 	 */
-	updateTaxRateScoped: (sessionToken: string, args: UpdateTaxRateArgs_Deserialize) => __TAURI_INVOKE<TaxRateDto_Serialize>("update_tax_rate_scoped", { sessionToken, args }),
+	updateTaxRateScoped: (sessionToken: string, args: UpdateTaxRateArgs_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<TaxRateDto_Serialize>("update_tax_rate_scoped", { sessionToken, args }, options),
 	/**
 	 *  Delete (archive) a tax rate in the store resolved from a session token.
 	 *  ADR #7.
@@ -1384,7 +1385,7 @@ export const commands = {
 	 *  configuration UI — the operator must create the replacement rate BEFORE
 	 *  the delete can succeed, not just see the refusal.
 	 */
-	deleteTaxRateScoped: (sessionToken: string, id: string) => __TAURI_INVOKE<null>("delete_tax_rate_scoped", { sessionToken, id }),
+	deleteTaxRateScoped: (sessionToken: string, id: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("delete_tax_rate_scoped", { sessionToken, id }, options),
 	/**
 	 *  Get dependency (reference) counts for a tax rate in the store resolved
 	 *  from a session token. ADR #7.
@@ -1395,17 +1396,17 @@ export const commands = {
 	 *  rate will detach (product/category assignments) and what blocks it
 	 *  (historical sale lines).
 	 */
-	getTaxRateDependencyCountsScoped: (sessionToken: string, id: string) => __TAURI_INVOKE<TaxRateDependencyCountsDto>("get_tax_rate_dependency_counts_scoped", { sessionToken, id }),
+	getTaxRateDependencyCountsScoped: (sessionToken: string, id: string, options?: InvokeOptions) => __TAURI_INVOKE<TaxRateDependencyCountsDto>("get_tax_rate_dependency_counts_scoped", { sessionToken, id }, options),
 	/**
 	 *  List category-to-tax-rate assignments for the store resolved from a
 	 *  session token. ADR #7. TAX-01: session-scoped with `SETTINGS_READ`.
 	 */
-	listCategoryTaxRatesScoped: (sessionToken: string) => __TAURI_INVOKE<CategoryTaxRateRow[]>("list_category_tax_rates_scoped", { sessionToken }),
+	listCategoryTaxRatesScoped: (sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<CategoryTaxRateRow[]>("list_category_tax_rates_scoped", { sessionToken }, options),
 	/**
 	 *  Set (replace) the tax rates assigned to a category in the store resolved
 	 *  from a session token. ADR #7. TAX-01: session-scoped with `SETTINGS_EDIT`.
 	 */
-	setCategoryTaxRatesScoped: (sessionToken: string, args: SetCategoryTaxRatesArgs) => __TAURI_INVOKE<null>("set_category_tax_rates_scoped", { sessionToken, args }),
+	setCategoryTaxRatesScoped: (sessionToken: string, args: SetCategoryTaxRatesArgs, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_category_tax_rates_scoped", { sessionToken, args }, options),
 	/**
 	 *  The statutory rounding directive of each named rate row, in one batch
 	 *  read (E1-5 read surface over the E1-2 core door). Mirrors the
@@ -1420,7 +1421,7 @@ export const commands = {
 	 *  fn chunks ids below SQLite's bind limit and refuses out-of-alphabet
 	 *  values loudly (the CHECK makes them hand-edited data).
 	 */
-	listTaxRateRoundingModesScoped: (sessionToken: string, rateIds: string[]) => __TAURI_INVOKE<{ [key in string]: RoundingMode | null }>("list_tax_rate_rounding_modes_scoped", { sessionToken, rateIds }),
+	listTaxRateRoundingModesScoped: (sessionToken: string, rateIds: string[], options?: InvokeOptions) => __TAURI_INVOKE<{ [key in string]: RoundingMode | null }>("list_tax_rate_rounding_modes_scoped", { sessionToken, rateIds }, options),
 	/**
 	 *  List all sales for the store resolved from a session token.
 	 * 
@@ -1428,7 +1429,7 @@ export const commands = {
 	 *  opaque `session_token` to a `SessionContext`, opens the store-scoped
 	 *  database, and returns only that store's completed sales.
 	 */
-	listSalesScoped: (sessionToken: string, limit: number | null, offset: number | null) => __TAURI_INVOKE<SaleListResponse_Serialize>("list_sales_scoped", { sessionToken, limit, offset }),
+	listSalesScoped: (sessionToken: string, limit: number | null, offset: number | null, options?: InvokeOptions) => __TAURI_INVOKE<SaleListResponse_Serialize>("list_sales_scoped", { sessionToken, limit, offset }, options),
 	/**
 	 *  Fetch a single sale by ID from the store resolved from a session token.
 	 * 
@@ -1436,32 +1437,32 @@ export const commands = {
 	 *  session token to open the store-scoped database and looks up the
 	 *  sale within that store only.
 	 */
-	getSaleScoped: (sessionToken: string, id: string) => __TAURI_INVOKE<SaleDetail_Serialize | null>("get_sale_scoped", { sessionToken, id }),
+	getSaleScoped: (sessionToken: string, id: string, options?: InvokeOptions) => __TAURI_INVOKE<SaleDetail_Serialize | null>("get_sale_scoped", { sessionToken, id }, options),
 	/**
 	 *  Fetch the daily sales summary for the store resolved from a session token.
 	 * 
 	 *  ADR #7: Scoped variant of `export_daily_summary`.
 	 */
-	exportDailySummaryScoped: (sessionToken: string) => __TAURI_INVOKE<DailySummaryRow[]>("export_daily_summary_scoped", { sessionToken }),
+	exportDailySummaryScoped: (sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<DailySummaryRow[]>("export_daily_summary_scoped", { sessionToken }, options),
 	/**
 	 *  Fetch sales-by-hour breakdown for the store resolved from a session token.
 	 * 
 	 *  ADR #7: Scoped variant of `export_sales_by_hour`.
 	 */
-	exportSalesByHourScoped: (sessionToken: string) => __TAURI_INVOKE<SalesByHourRow[]>("export_sales_by_hour_scoped", { sessionToken }),
+	exportSalesByHourScoped: (sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<SalesByHourRow[]>("export_sales_by_hour_scoped", { sessionToken }, options),
 	/**
 	 *  Fetch the full EOD report for the store resolved from a session token.
 	 * 
 	 *  ADR #7: Scoped variant of `export_eod_report`. Opens the store-scoped
 	 *  database and builds the report from that store's data only.
 	 */
-	exportEodReportScoped: (sessionToken: string) => __TAURI_INVOKE<EodReport_Serialize>("export_eod_report_scoped", { sessionToken }),
+	exportEodReportScoped: (sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<EodReport_Serialize>("export_eod_report_scoped", { sessionToken }, options),
 	/**  Stamp a DJP-approved NSFP onto a completed sale. */
-	stampFakturPajakScoped: (sessionToken: string, args: StampFakturPajakArgs_Deserialize) => __TAURI_INVOKE<FakturPajakInfo>("stamp_faktur_pajak_scoped", { sessionToken, args }),
+	stampFakturPajakScoped: (sessionToken: string, args: StampFakturPajakArgs_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<FakturPajakInfo>("stamp_faktur_pajak_scoped", { sessionToken, args }, options),
 	/**  Create a Faktur Pengganti for an existing e-Faktur on a completed sale. */
-	createFakturPenggantiScoped: (sessionToken: string, saleId: string) => __TAURI_INVOKE<FakturPajakInfo>("create_faktur_pengganti_scoped", { sessionToken, saleId }),
+	createFakturPenggantiScoped: (sessionToken: string, saleId: string, options?: InvokeOptions) => __TAURI_INVOKE<FakturPajakInfo>("create_faktur_pengganti_scoped", { sessionToken, saleId }, options),
 	/**  Load all brand settings resolved from a session token. ADR #7. */
-	getBrandSettingsScoped: (sessionToken: string) => __TAURI_INVOKE<BrandSettingsDto_Serialize>("get_brand_settings_scoped", { sessionToken }),
+	getBrandSettingsScoped: (sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<BrandSettingsDto_Serialize>("get_brand_settings_scoped", { sessionToken }, options),
 	/**
 	 *  Load brand settings from the primary location **without a session**.
 	 * 
@@ -1470,22 +1471,22 @@ export const commands = {
 	 *  non-sensitive and location-wide, so the primary location is the correct
 	 *  source when no session scope exists yet.
 	 */
-	getBrandSettings: () => __TAURI_INVOKE<BrandSettingsDto_Serialize>("get_brand_settings"),
+	getBrandSettings: (options?: InvokeOptions) => __TAURI_INVOKE<BrandSettingsDto_Serialize>("get_brand_settings", undefined, options),
 	/**
 	 *  **Deprecated — use `pick_logo_file_scoped` (ADR #7).**
 	 * 
 	 *  Open a native file picker filtered to image files and return the
 	 *  chosen path, or `None` if the user cancelled.
 	 */
-	pickLogoFile: () => __TAURI_INVOKE<string | null>("pick_logo_file"),
+	pickLogoFile: (options?: InvokeOptions) => __TAURI_INVOKE<string | null>("pick_logo_file", undefined, options),
 	/**  Set the primary brand colour resolved from a session token. ADR #7. */
-	setBrandPrimaryColourScoped: (colour: string, sessionToken: string) => __TAURI_INVOKE<null>("set_brand_primary_colour_scoped", { colour, sessionToken }),
+	setBrandPrimaryColourScoped: (colour: string, sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_brand_primary_colour_scoped", { colour, sessionToken }, options),
 	/**  Set the brand store display name resolved from a session token. ADR #7. */
-	setBrandStoreNameScoped: (name: string, sessionToken: string) => __TAURI_INVOKE<null>("set_brand_store_name_scoped", { name, sessionToken }),
+	setBrandStoreNameScoped: (name: string, sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_brand_store_name_scoped", { name, sessionToken }, options),
 	/**  Set the brand logo path (scoped — two-phase db access). */
-	setBrandLogoPathScoped: (path: string, sessionToken: string) => __TAURI_INVOKE<null>("set_brand_logo_path_scoped", { path, sessionToken }),
+	setBrandLogoPathScoped: (path: string, sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_brand_logo_path_scoped", { path, sessionToken }, options),
 	/**  Session-scoped variant of [`pick_logo_file`]. */
-	pickLogoFileScoped: (sessionToken: string) => __TAURI_INVOKE<string | null>("pick_logo_file_scoped", { sessionToken }),
+	pickLogoFileScoped: (sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<string | null>("pick_logo_file_scoped", { sessionToken }, options),
 	/**
 	 *  Process a refund within the store resolved from a session token.
 	 * 
@@ -1493,7 +1494,7 @@ export const commands = {
 	 *  permission checks and the refund record is read from the resolved
 	 *  `SessionContext`.
 	 */
-	processRefundScoped: (sessionToken: string, args: ProcessRefundScopedArgs_Deserialize) => __TAURI_INVOKE<ProcessRefundResult>("process_refund_scoped", { sessionToken, args }),
+	processRefundScoped: (sessionToken: string, args: ProcessRefundScopedArgs_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<ProcessRefundResult>("process_refund_scoped", { sessionToken, args }, options),
 	/**
 	 *  Look up a sale by receipt barcode from the store resolved from a session token.
 	 * 
@@ -1501,7 +1502,7 @@ export const commands = {
 	 * 
 	 *  Requires `SALES_PROCESS` permission.
 	 */
-	lookupSaleByReceiptBarcodeScoped: (sessionToken: string, barcode: string) => __TAURI_INVOKE<Sale_Serialize | null>("lookup_sale_by_receipt_barcode_scoped", { sessionToken, barcode }),
+	lookupSaleByReceiptBarcodeScoped: (sessionToken: string, barcode: string, options?: InvokeOptions) => __TAURI_INVOKE<Sale_Serialize | null>("lookup_sale_by_receipt_barcode_scoped", { sessionToken, barcode }, options),
 	/**
 	 *  List all refunds for a sale from the store resolved from a session token.
 	 * 
@@ -1509,25 +1510,25 @@ export const commands = {
 	 * 
 	 *  Requires `SALES_PROCESS` permission.
 	 */
-	listRefundsScoped: (sessionToken: string, saleId: string) => __TAURI_INVOKE<Refund[]>("list_refunds_scoped", { sessionToken, saleId }),
+	listRefundsScoped: (sessionToken: string, saleId: string, options?: InvokeOptions) => __TAURI_INVOKE<Refund[]>("list_refunds_scoped", { sessionToken, saleId }, options),
 	/**  List tables for the store resolved from a session token. ADR #7. */
-	listTablesScoped: (sessionToken: string, section: string | null) => __TAURI_INVOKE<Table_Serialize[]>("list_tables_scoped", { sessionToken, section }),
+	listTablesScoped: (sessionToken: string, section: string | null, options?: InvokeOptions) => __TAURI_INVOKE<Table_Serialize[]>("list_tables_scoped", { sessionToken, section }, options),
 	/**  Get a table from the store resolved from a session token. ADR #7. */
-	getTableScoped: (sessionToken: string, id: string) => __TAURI_INVOKE<Table_Serialize | null>("get_table_scoped", { sessionToken, id }),
+	getTableScoped: (sessionToken: string, id: string, options?: InvokeOptions) => __TAURI_INVOKE<Table_Serialize | null>("get_table_scoped", { sessionToken, id }, options),
 	/**  List sections for the store resolved from a session token. ADR #7. */
-	listSectionsScoped: (sessionToken: string) => __TAURI_INVOKE<string[]>("list_sections_scoped", { sessionToken }),
+	listSectionsScoped: (sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<string[]>("list_sections_scoped", { sessionToken }, options),
 	/**  Create a table in the store resolved from a session token. ADR #7. */
-	createTableScoped: (sessionToken: string, table: Table_Deserialize) => __TAURI_INVOKE<Table_Serialize>("create_table_scoped", { sessionToken, table }),
+	createTableScoped: (sessionToken: string, table: Table_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<Table_Serialize>("create_table_scoped", { sessionToken, table }, options),
 	/**  Update a table in the store resolved from a session token. ADR #7. */
-	updateTableScoped: (sessionToken: string, table: Table_Deserialize) => __TAURI_INVOKE<Table_Serialize>("update_table_scoped", { sessionToken, table }),
+	updateTableScoped: (sessionToken: string, table: Table_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<Table_Serialize>("update_table_scoped", { sessionToken, table }, options),
 	/**  Delete a table in the store resolved from a session token. ADR #7. */
-	deleteTableScoped: (sessionToken: string, id: string) => __TAURI_INVOKE<null>("delete_table_scoped", { sessionToken, id }),
+	deleteTableScoped: (sessionToken: string, id: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("delete_table_scoped", { sessionToken, id }, options),
 	/**  Update a table's status in the store resolved from a session token. ADR #7. */
-	updateTableStatusScoped: (sessionToken: string, id: string, status: string) => __TAURI_INVOKE<Table_Serialize>("update_table_status_scoped", { sessionToken, id, status }),
+	updateTableStatusScoped: (sessionToken: string, id: string, status: string, options?: InvokeOptions) => __TAURI_INVOKE<Table_Serialize>("update_table_status_scoped", { sessionToken, id, status }, options),
 	/**  Assign an order to a table in the store resolved from a session token. ADR #7. */
-	assignTableOrderScoped: (sessionToken: string, tableId: string, saleId: string) => __TAURI_INVOKE<Table_Serialize>("assign_table_order_scoped", { sessionToken, tableId, saleId }),
+	assignTableOrderScoped: (sessionToken: string, tableId: string, saleId: string, options?: InvokeOptions) => __TAURI_INVOKE<Table_Serialize>("assign_table_order_scoped", { sessionToken, tableId, saleId }, options),
 	/**  Release a table in the store resolved from a session token. ADR #7. */
-	releaseTableScoped: (sessionToken: string, tableId: string) => __TAURI_INVOKE<Table_Serialize>("release_table_scoped", { sessionToken, tableId }),
+	releaseTableScoped: (sessionToken: string, tableId: string, options?: InvokeOptions) => __TAURI_INVOKE<Table_Serialize>("release_table_scoped", { sessionToken, tableId }, options),
 	/**
 	 *  Claim the cross-terminal edit lease for an open bill / tab. ADR #7.
 	 * 
@@ -1536,35 +1537,35 @@ export const commands = {
 	 *  A lease already held by another terminal and still valid is a conflict and
 	 *  the claim is refused without publishing a competing lease.
 	 */
-	claimTableLeaseScoped: (sessionToken: string, tabId: string, tableNumber: string | null) => __TAURI_INVOKE<null>("claim_table_lease_scoped", { sessionToken, tabId, tableNumber }),
+	claimTableLeaseScoped: (sessionToken: string, tabId: string, tableNumber: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("claim_table_lease_scoped", { sessionToken, tabId, tableNumber }, options),
 	/**  Release the cross-terminal edit lease for an open bill / tab. ADR #7. */
-	releaseTableLeaseScoped: (sessionToken: string, tabId: string) => __TAURI_INVOKE<null>("release_table_lease_scoped", { sessionToken, tabId }),
+	releaseTableLeaseScoped: (sessionToken: string, tabId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("release_table_lease_scoped", { sessionToken, tabId }, options),
 	/**  Create a stock count in the session's store and attribute it to the session user. */
-	createStockCountScoped: (sessionToken: string, args: CreateStockCountArgs) => __TAURI_INVOKE<StockCountDto_Serialize>("create_stock_count_scoped", { sessionToken, args }),
+	createStockCountScoped: (sessionToken: string, args: CreateStockCountArgs, options?: InvokeOptions) => __TAURI_INVOKE<StockCountDto_Serialize>("create_stock_count_scoped", { sessionToken, args }, options),
 	/**  Fetch one stock count from the session's store. */
-	getStockCountScoped: (sessionToken: string, id: string) => __TAURI_INVOKE<StockCountDto_Serialize | null>("get_stock_count_scoped", { sessionToken, id }),
+	getStockCountScoped: (sessionToken: string, id: string, options?: InvokeOptions) => __TAURI_INVOKE<StockCountDto_Serialize | null>("get_stock_count_scoped", { sessionToken, id }, options),
 	/**  List stock counts from the session's store. */
-	listStockCountsScoped: (sessionToken: string) => __TAURI_INVOKE<StockCountDto_Serialize[]>("list_stock_counts_scoped", { sessionToken }),
+	listStockCountsScoped: (sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<StockCountDto_Serialize[]>("list_stock_counts_scoped", { sessionToken }, options),
 	/**  Fetch lines from a count in the session's store. */
-	getCountLinesScoped: (sessionToken: string, countId: string) => __TAURI_INVOKE<StockCountLineDto_Serialize[]>("get_count_lines_scoped", { sessionToken, countId }),
+	getCountLinesScoped: (sessionToken: string, countId: string, options?: InvokeOptions) => __TAURI_INVOKE<StockCountLineDto_Serialize[]>("get_count_lines_scoped", { sessionToken, countId }, options),
 	/**  Add a line to an editable count in the session's store. */
-	addCountLineScoped: (sessionToken: string, args: AddCountLineArgs) => __TAURI_INVOKE<StockCountLineDto_Serialize>("add_count_line_scoped", { sessionToken, args }),
+	addCountLineScoped: (sessionToken: string, args: AddCountLineArgs, options?: InvokeOptions) => __TAURI_INVOKE<StockCountLineDto_Serialize>("add_count_line_scoped", { sessionToken, args }, options),
 	/**  Update a line belonging to an editable count in the session's store. */
-	updateCountLineScoped: (sessionToken: string, args: UpdateCountLineArgs_Deserialize) => __TAURI_INVOKE<null>("update_count_line_scoped", { sessionToken, args }),
+	updateCountLineScoped: (sessionToken: string, args: UpdateCountLineArgs_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<null>("update_count_line_scoped", { sessionToken, args }, options),
 	/**  Remove a line belonging to an editable count in the session's store. */
-	removeCountLineScoped: (sessionToken: string, args: RemoveCountLineArgs) => __TAURI_INVOKE<null>("remove_count_line_scoped", { sessionToken, args }),
+	removeCountLineScoped: (sessionToken: string, args: RemoveCountLineArgs, options?: InvokeOptions) => __TAURI_INVOKE<null>("remove_count_line_scoped", { sessionToken, args }, options),
 	/**  Complete a count and attribute generated adjustments to the session user. */
-	completeStockCountScoped: (sessionToken: string, args: CompleteStockCountArgs) => __TAURI_INVOKE<StockAdjustmentDto_Serialize[]>("complete_stock_count_scoped", { sessionToken, args }),
+	completeStockCountScoped: (sessionToken: string, args: CompleteStockCountArgs, options?: InvokeOptions) => __TAURI_INVOKE<StockAdjustmentDto_Serialize[]>("complete_stock_count_scoped", { sessionToken, args }, options),
 	/**  Move an editable count to `in_progress` or `cancelled`. */
-	updateStockCountStatusScoped: (sessionToken: string, id: string, status: string) => __TAURI_INVOKE<null>("update_stock_count_status_scoped", { sessionToken, id, status }),
+	updateStockCountStatusScoped: (sessionToken: string, id: string, status: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("update_stock_count_status_scoped", { sessionToken, id, status }, options),
 	/**  List adjustments from the session's store. */
-	listStockAdjustmentsScoped: (sessionToken: string) => __TAURI_INVOKE<StockAdjustmentDto_Serialize[]>("list_stock_adjustments_scoped", { sessionToken }),
+	listStockAdjustmentsScoped: (sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<StockAdjustmentDto_Serialize[]>("list_stock_adjustments_scoped", { sessionToken }, options),
 	/**  List KDS orders for the store resolved from a session token. ADR #7. */
-	listKdsOrdersScoped: (sessionToken: string, status: string | null) => __TAURI_INVOKE<KdsOrder_Serialize[]>("list_kds_orders_scoped", { sessionToken, status }),
+	listKdsOrdersScoped: (sessionToken: string, status: string | null, options?: InvokeOptions) => __TAURI_INVOKE<KdsOrder_Serialize[]>("list_kds_orders_scoped", { sessionToken, status }, options),
 	/**  Get the kitchen queue for the store resolved from a session token. ADR #7. */
-	getKdsQueueScoped: (sessionToken: string, kdsZone: string | null) => __TAURI_INVOKE<KdsOrder_Serialize[]>("get_kds_queue_scoped", { sessionToken, kdsZone }),
+	getKdsQueueScoped: (sessionToken: string, kdsZone: string | null, options?: InvokeOptions) => __TAURI_INVOKE<KdsOrder_Serialize[]>("get_kds_queue_scoped", { sessionToken, kdsZone }, options),
 	/**  Update the items on a KDS order in the store resolved from a session token. ADR #7. */
-	updateKdsOrderItemsScoped: (sessionToken: string, args: UpdateKdsOrderItemsInput_Deserialize) => __TAURI_INVOKE<KdsOrder_Serialize>("update_kds_order_items_scoped", { sessionToken, args }),
+	updateKdsOrderItemsScoped: (sessionToken: string, args: UpdateKdsOrderItemsInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<KdsOrder_Serialize>("update_kds_order_items_scoped", { sessionToken, args }, options),
 	/**
 	 *  Update a KDS order's status in the store resolved from a session token. ADR #7.
 	 * 
@@ -1574,7 +1575,7 @@ export const commands = {
 	 *  the event). Every other status change is silent but still refreshes
 	 *  the queue cache, since served/cancelled tickets leave the snapshot.
 	 */
-	updateKdsStatusScoped: (sessionToken: string, id: string, status: string) => __TAURI_INVOKE<KdsOrder_Serialize>("update_kds_status_scoped", { sessionToken, id, status }),
+	updateKdsStatusScoped: (sessionToken: string, id: string, status: string, options?: InvokeOptions) => __TAURI_INVOKE<KdsOrder_Serialize>("update_kds_status_scoped", { sessionToken, id, status }, options),
 	/**
 	 *  Create KDS orders in the store resolved from a session token. ADR #7.
 	 * 
@@ -1587,9 +1588,9 @@ export const commands = {
 	 *  line items re-read so peers get the structured rows), then the queue
 	 *  cache is refreshed once for the whole batch.
 	 */
-	createKdsOrderFromSaleScoped: (sessionToken: string, saleId: string) => __TAURI_INVOKE<KdsOrder_Serialize[]>("create_kds_order_from_sale_scoped", { sessionToken, saleId }),
+	createKdsOrderFromSaleScoped: (sessionToken: string, saleId: string, options?: InvokeOptions) => __TAURI_INVOKE<KdsOrder_Serialize[]>("create_kds_order_from_sale_scoped", { sessionToken, saleId }, options),
 	/**  Get a KDS order from the store resolved from a session token. ADR #7. */
-	getKdsOrderScoped: (sessionToken: string, id: string) => __TAURI_INVOKE<KdsOrder_Serialize | null>("get_kds_order_scoped", { sessionToken, id }),
+	getKdsOrderScoped: (sessionToken: string, id: string, options?: InvokeOptions) => __TAURI_INVOKE<KdsOrder_Serialize | null>("get_kds_order_scoped", { sessionToken, id }, options),
 	/**
 	 *  Print a kitchen chit for a specific KDS order by ID (scoped - ADR #7).
 	 * 
@@ -1597,14 +1598,14 @@ export const commands = {
 	 *  or damaged. Returns`true` if the chit was printed, `false` if the
 	 *  order was not found or no printer was available.
 	 */
-	printKdsChitScoped: (sessionToken: string, orderId: string) => __TAURI_INVOKE<boolean>("print_kds_chit_scoped", { sessionToken, orderId }),
+	printKdsChitScoped: (sessionToken: string, orderId: string, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("print_kds_chit_scoped", { sessionToken, orderId }, options),
 	/**
 	 *  Get all line items for a KDS order (scoped - ADR #7).
 	 * 
 	 *  Returns structured line items with course and modifier data,
 	 *  ordered by course priority then line position.
 	 */
-	getKdsOrderLinesScoped: (sessionToken: string, orderId: string) => __TAURI_INVOKE<KdsLineItem_Serialize[]>("get_kds_order_lines_scoped", { sessionToken, orderId }),
+	getKdsOrderLinesScoped: (sessionToken: string, orderId: string, options?: InvokeOptions) => __TAURI_INVOKE<KdsLineItem_Serialize[]>("get_kds_order_lines_scoped", { sessionToken, orderId }, options),
 	/**
 	 *  Update the status of a single KDS line item in the store resolved
 	 *  from a session token. ADR #7.
@@ -1617,23 +1618,23 @@ export const commands = {
 	 *  (never emit a bump the peers cannot attribute) — the cache refresh
 	 *  still runs, and the command itself always reports the update.
 	 */
-	updateKdsLineItemStatusScoped: (sessionToken: string, itemId: string, status: string) => __TAURI_INVOKE<KdsLineItem_Serialize>("update_kds_line_item_status_scoped", { sessionToken, itemId, status }),
+	updateKdsLineItemStatusScoped: (sessionToken: string, itemId: string, status: string, options?: InvokeOptions) => __TAURI_INVOKE<KdsLineItem_Serialize>("update_kds_line_item_status_scoped", { sessionToken, itemId, status }, options),
 	/**  Enqueue a transaction for later sync (scoped). */
-	enqueueOfflineScoped: (args: EnqueueOfflineArgs_Deserialize, sessionToken: string) => __TAURI_INVOKE<OfflineQueueItemDto_Serialize>("enqueue_offline_scoped", { args, sessionToken }),
+	enqueueOfflineScoped: (args: EnqueueOfflineArgs_Deserialize, sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<OfflineQueueItemDto_Serialize>("enqueue_offline_scoped", { args, sessionToken }, options),
 	/**  List all pending (unsynced) offline queue items (scoped). */
-	listPendingOfflineScoped: (sessionToken: string) => __TAURI_INVOKE<OfflineQueueItemDto_Serialize[]>("list_pending_offline_scoped", { sessionToken }),
+	listPendingOfflineScoped: (sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<OfflineQueueItemDto_Serialize[]>("list_pending_offline_scoped", { sessionToken }, options),
 	/**  List all offline queue items (scoped). */
-	listAllOfflineScoped: (sessionToken: string) => __TAURI_INVOKE<OfflineQueueItemDto_Serialize[]>("list_all_offline_scoped", { sessionToken }),
+	listAllOfflineScoped: (sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<OfflineQueueItemDto_Serialize[]>("list_all_offline_scoped", { sessionToken }, options),
 	/**  Get a summary of the offline queue status (scoped). */
-	offlineQueueStatusSummaryScoped: (sessionToken: string) => __TAURI_INVOKE<OfflineQueueSummaryDto_Serialize>("offline_queue_status_summary_scoped", { sessionToken }),
+	offlineQueueStatusSummaryScoped: (sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<OfflineQueueSummaryDto_Serialize>("offline_queue_status_summary_scoped", { sessionToken }, options),
 	/**  Get the count of pending offline items (scoped). */
-	pendingOfflineCountScoped: (sessionToken: string) => __TAURI_INVOKE<number>("pending_offline_count_scoped", { sessionToken }),
+	pendingOfflineCountScoped: (sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<number>("pending_offline_count_scoped", { sessionToken }, options),
 	/**  Attempt to sync all pending offline items (scoped). */
-	retryOfflineSyncScoped: (sessionToken: string) => __TAURI_INVOKE<SyncResult_Serialize>("retry_offline_sync_scoped", { sessionToken }),
+	retryOfflineSyncScoped: (sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<SyncResult_Serialize>("retry_offline_sync_scoped", { sessionToken }, options),
 	/**  Delete a processed offline queue item (scoped). */
-	deleteOfflineItemScoped: (id: string, sessionToken: string) => __TAURI_INVOKE<null>("delete_offline_item_scoped", { id, sessionToken }),
+	deleteOfflineItemScoped: (id: string, sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("delete_offline_item_scoped", { id, sessionToken }, options),
 	/**  Requeue a dead-lettered remote item (scoped). */
-	requeueRemoteFailureScoped: (args: RequeueRemoteFailureArgs, sessionToken: string) => __TAURI_INVOKE<null>("requeue_remote_failure_scoped", { args, sessionToken }),
+	requeueRemoteFailureScoped: (args: RequeueRemoteFailureArgs, sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("requeue_remote_failure_scoped", { args, sessionToken }, options),
 	/**
 	 *  List retained remote-application failures (dead-letter discovery) resolved from a session token. ADR #7.
 	 * 
@@ -1641,7 +1642,7 @@ export const commands = {
 	 *  (`ungated-ok: documented split`), so the gate is enforced here rather than
 	 *  via delegation.
 	 */
-	listRemoteFailuresScoped: (sessionToken: string) => __TAURI_INVOKE<RemoteSyncFailureDto[]>("list_remote_failures_scoped", { sessionToken }),
+	listRemoteFailuresScoped: (sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<RemoteSyncFailureDto[]>("list_remote_failures_scoped", { sessionToken }, options),
 	/**
 	 *  Link this device to the account that signs in with Google.
 	 * 
@@ -1649,13 +1650,13 @@ export const commands = {
 	 *  licence server's one-time code, then exchanges it for the account. Returns the account the
 	 *  identity was bound to.
 	 */
-	linkDeviceGoogle: () => __TAURI_INVOKE<LinkedAccount_Serialize>("link_device_google"),
+	linkDeviceGoogle: (options?: InvokeOptions) => __TAURI_INVOKE<LinkedAccount_Serialize>("link_device_google", undefined, options),
 	/**  Emails a 6-digit sign-in code to an address (register-or-login). */
-	requestEmailLoginCode: (email: string) => __TAURI_INVOKE<null>("request_email_login_code", { email }),
+	requestEmailLoginCode: (email: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("request_email_login_code", { email }, options),
 	/**  Spends an emailed sign-in code, returning the session it proved. */
-	verifyEmailLoginCode: (email: string, code: string) => __TAURI_INVOKE<WebSession>("verify_email_login_code", { email, code }),
+	verifyEmailLoginCode: (email: string, code: string, options?: InvokeOptions) => __TAURI_INVOKE<WebSession>("verify_email_login_code", { email, code }, options),
 	/**  Signs in with an email address and the account's password. */
-	loginWithEmailPassword: (email: string, password: string) => __TAURI_INVOKE<WebSession>("login_with_email_password", { email, password }),
+	loginWithEmailPassword: (email: string, password: string, options?: InvokeOptions) => __TAURI_INVOKE<WebSession>("login_with_email_password", { email, password }, options),
 	/**
 	 *  Email a link code to this device's account address (ADR #54 §2.6).
 	 * 
@@ -1663,22 +1664,22 @@ export const commands = {
 	 *  not a Google one needs a way to prove itself. The address is confirmed against the tenant the
 	 *  device already holds, so it can never aim a code at somebody else's mailbox.
 	 */
-	linkDeviceEmailRequest: (email: string) => __TAURI_INVOKE<null>("link_device_email_request", { email }),
+	linkDeviceEmailRequest: (email: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("link_device_email_request", { email }, options),
 	/**  Spend the emailed code and return the account it proved. */
-	linkDeviceEmailConsume: (code: string) => __TAURI_INVOKE<VerifiedAccount_Serialize>("link_device_email_consume", { code }),
+	linkDeviceEmailConsume: (code: string, options?: InvokeOptions) => __TAURI_INVOKE<VerifiedAccount_Serialize>("link_device_email_consume", { code }, options),
 	/**  Starts a device-code pairing session (ADR #56 §2.5 / §5 Q1). */
-	startDevicePairing: (deviceName: string | null) => __TAURI_INVOKE<PairingSessionStart>("start_device_pairing", { deviceName }),
+	startDevicePairing: (deviceName: string | null, options?: InvokeOptions) => __TAURI_INVOKE<PairingSessionStart>("start_device_pairing", { deviceName }, options),
 	/**  Polls an active device-code pairing session (ADR #56 §2.5 / §5 Q1). */
-	pollDevicePairing: (pollToken: string) => __TAURI_INVOKE<PairingPollResponse_Serialize>("poll_device_pairing", { pollToken }),
+	pollDevicePairing: (pollToken: string, options?: InvokeOptions) => __TAURI_INVOKE<PairingPollResponse_Serialize>("poll_device_pairing", { pollToken }, options),
 	/**  Liveness probe. Returns `Ok("pong")` if the Tauri runtime is alive. */
-	ping: () => __TAURI_INVOKE<string>("ping"),
+	ping: (options?: InvokeOptions) => __TAURI_INVOKE<string>("ping", undefined, options),
 	/**  Version. */
-	version: () => __TAURI_INVOKE<VersionInfo>("version"),
+	version: (options?: InvokeOptions) => __TAURI_INVOKE<VersionInfo>("version", undefined, options),
 	/**
 	 *  Version info resolved from a session token. ADR #7.
 	 *  Validates the session token and returns the same compile-time version info.
 	 */
-	versionScoped: (sessionToken: string) => __TAURI_INVOKE<VersionInfo>("version_scoped", { sessionToken }),
+	versionScoped: (sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<VersionInfo>("version_scoped", { sessionToken }, options),
 	/**
 	 *  Get the stable device identifier (hostname) for terminal binding.
 	 * 
@@ -1686,34 +1687,34 @@ export const commands = {
 	 *  to `"unknown-device"`. This is used by WorkspaceContext to populate
 	 *  the `terminal_id` field when creating session tokens (ADR #7).
 	 */
-	getDeviceId: () => __TAURI_INVOKE<string>("get_device_id"),
+	getDeviceId: (options?: InvokeOptions) => __TAURI_INVOKE<string>("get_device_id", undefined, options),
 	/**  Get the local IP address of the machine. */
-	getLocalIp: () => __TAURI_INVOKE<string>("get_local_ip"),
+	getLocalIp: (options?: InvokeOptions) => __TAURI_INVOKE<string>("get_local_ip", undefined, options),
 	/**  Session-scoped variant of [`ping`]. */
-	pingScoped: (sessionToken: string) => __TAURI_INVOKE<string>("ping_scoped", { sessionToken }),
+	pingScoped: (sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<string>("ping_scoped", { sessionToken }, options),
 	/**  Session-scoped variant of [`get_device_id`]. */
-	getDeviceIdScoped: (sessionToken: string) => __TAURI_INVOKE<string>("get_device_id_scoped", { sessionToken }),
+	getDeviceIdScoped: (sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<string>("get_device_id_scoped", { sessionToken }, options),
 	/**  Session-scoped variant of [`get_local_ip`]. */
-	getLocalIpScoped: (sessionToken: string) => __TAURI_INVOKE<string>("get_local_ip_scoped", { sessionToken }),
+	getLocalIpScoped: (sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<string>("get_local_ip_scoped", { sessionToken }, options),
 	/**  Check storage capacity and low space warning. */
-	getStorageHealth: () => __TAURI_INVOKE<StorageHealthResult>("get_storage_health"),
+	getStorageHealth: (options?: InvokeOptions) => __TAURI_INVOKE<StorageHealthResult>("get_storage_health", undefined, options),
 	/**
 	 *  Export comprehensive diagnostic archive (.zip) containing system telemetry,
 	 *  sync status, and sanitized logs.
 	 */
-	exportDiagnostics: (sessionToken: string, outputPath: string) => __TAURI_INVOKE<DiagnosticExportResult>("export_diagnostics", { sessionToken, outputPath }),
+	exportDiagnostics: (sessionToken: string, outputPath: string, options?: InvokeOptions) => __TAURI_INVOKE<DiagnosticExportResult>("export_diagnostics", { sessionToken, outputPath }, options),
 	/**  Record fatal frontend or runtime crash telemetry report without sensitive PII. */
-	recordCrashReport: (report: CrashReport_Deserialize) => __TAURI_INVOKE<null>("record_crash_report", { report }),
+	recordCrashReport: (report: CrashReport_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<null>("record_crash_report", { report }, options),
 	/**  Export data. */
-	exportData: (sessionToken: string, args: ExportDataArgs_Deserialize) => __TAURI_INVOKE<ExportDataResult>("export_data", { sessionToken, args }),
+	exportData: (sessionToken: string, args: ExportDataArgs_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<ExportDataResult>("export_data", { sessionToken, args }, options),
 	/**  Import preview. */
-	importPreview: (sessionToken: string, args: ImportPreviewArgs) => __TAURI_INVOKE<ImportPreviewResult_Serialize>("import_preview", { sessionToken, args }),
+	importPreview: (sessionToken: string, args: ImportPreviewArgs, options?: InvokeOptions) => __TAURI_INVOKE<ImportPreviewResult_Serialize>("import_preview", { sessionToken, args }, options),
 	/**  Import data. */
-	importData: (sessionToken: string, args: ImportDataArgs) => __TAURI_INVOKE<ImportDataResult>("import_data", { sessionToken, args }),
+	importData: (sessionToken: string, args: ImportDataArgs, options?: InvokeOptions) => __TAURI_INVOKE<ImportDataResult>("import_data", { sessionToken, args }, options),
 	/**  Session-scoped variant of `get_backup_status`. */
-	getBackupStatusScoped: (sessionToken: string) => __TAURI_INVOKE<BackupStatus_Serialize>("get_backup_status_scoped", { sessionToken }),
+	getBackupStatusScoped: (sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<BackupStatus_Serialize>("get_backup_status_scoped", { sessionToken }, options),
 	/**  Session-scoped variant of `create_backup`. */
-	createBackupScoped: (sessionToken: string) => __TAURI_INVOKE<BackupResult>("create_backup_scoped", { sessionToken }),
+	createBackupScoped: (sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<BackupResult>("create_backup_scoped", { sessionToken }, options),
 	/**
 	 *  List the backup generations beside the live database, each with its verdict.
 	 * 
@@ -1725,7 +1726,7 @@ export const commands = {
 	 *  behind it takes no token by design (a pure read); the gate belongs on the
 	 *  renderer-reachable path, which is this wrapper.
 	 */
-	listRestoreCandidates: (sessionToken: string) => __TAURI_INVOKE<ListRestoreCandidatesResult_Serialize>("list_restore_candidates", { sessionToken }),
+	listRestoreCandidates: (sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<ListRestoreCandidatesResult_Serialize>("list_restore_candidates", { sessionToken }, options),
 	/**
 	 *  Report whether a restore request is pending beside the live database.
 	 * 
@@ -1734,7 +1735,7 @@ export const commands = {
 	 *  pending does not thereby gain the right to request one. It reads one JSON
 	 *  file and mutates nothing.
 	 */
-	restoreStatus: (sessionToken: string) => __TAURI_INVOKE<RestoreStatus_Serialize>("restore_status", { sessionToken }),
+	restoreStatus: (sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<RestoreStatus_Serialize>("restore_status", { sessionToken }, options),
 	/**
 	 *  Request a restore of the named candidate on the next boot.
 	 * 
@@ -1755,26 +1756,26 @@ export const commands = {
 	 *  or a typed store name that does not match the candidate's own `store.name`
 	 *  returns an error and writes no request file (runbook §11.2, §11.6).
 	 */
-	restorePrepare: (sessionToken: string, args: RestorePrepareArgs) => __TAURI_INVOKE<RestorePrepareResult_Serialize>("restore_prepare", { sessionToken, args }),
+	restorePrepare: (sessionToken: string, args: RestorePrepareArgs, options?: InvokeOptions) => __TAURI_INVOKE<RestorePrepareResult_Serialize>("restore_prepare", { sessionToken, args }, options),
 	/**  Create a memo draft as the authenticated author. Requires `memo:write`. */
-	createMemoScoped: (args: CreateMemoArgs_Deserialize, sessionToken: string) => __TAURI_INVOKE<MemoDto_Serialize>("create_memo_scoped", { args, sessionToken }),
+	createMemoScoped: (args: CreateMemoArgs_Deserialize, sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<MemoDto_Serialize>("create_memo_scoped", { args, sessionToken }, options),
 	/**  Publish a draft memo. Requires `memo:write`. */
-	publishMemoScoped: (memoId: string, sessionToken: string) => __TAURI_INVOKE<MemoDto_Serialize>("publish_memo_scoped", { memoId, sessionToken }),
+	publishMemoScoped: (memoId: string, sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<MemoDto_Serialize>("publish_memo_scoped", { memoId, sessionToken }, options),
 	/**
 	 *  List the memos the caller's terminal should display, newest tier-stacked,
 	 *  plus the server-issued display cadence. Authenticated-only: the recipient
 	 *  set is already terminal-scoped.
 	 */
-	listActiveMemosScoped: (sessionToken: string) => __TAURI_INVOKE<MemoDisplayDto_Serialize>("list_active_memos_scoped", { sessionToken }),
+	listActiveMemosScoped: (sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<MemoDisplayDto_Serialize>("list_active_memos_scoped", { sessionToken }, options),
 	/**  Acknowledge a memo on the caller's terminal. Authenticated-only. */
-	acknowledgeMemoScoped: (memoId: string, sessionToken: string) => __TAURI_INVOKE<null>("acknowledge_memo_scoped", { memoId, sessionToken }),
+	acknowledgeMemoScoped: (memoId: string, sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("acknowledge_memo_scoped", { memoId, sessionToken }, options),
 	/**
 	 *  List every memo authored by the session user, newest first — the
 	 *  management read behind the authoring screen. Requires `memo:write`; the
 	 *  store deliberately filters on authorship rather than org-wide authority
 	 *  (a "manage all Memos" view waits for Phase 1 scoped authorization).
 	 */
-	listAuthoredMemosScoped: (sessionToken: string) => __TAURI_INVOKE<MemoDto_Serialize[]>("list_authored_memos_scoped", { sessionToken }),
+	listAuthoredMemosScoped: (sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<MemoDto_Serialize[]>("list_authored_memos_scoped", { sessionToken }, options),
 	/**
 	 *  Early-stop a published memo (`published → stopped`): it leaves every
 	 *  display surface immediately and `stopped_by` records who ended it.
@@ -1783,9 +1784,9 @@ export const commands = {
 	 *  than in the store: the memo's AUTHOR may always stop their own; any other
 	 *  actor must hold `memo:stop`.
 	 */
-	stopMemoScoped: (memoId: string, sessionToken: string) => __TAURI_INVOKE<MemoDto_Serialize>("stop_memo_scoped", { memoId, sessionToken }),
+	stopMemoScoped: (memoId: string, sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<MemoDto_Serialize>("stop_memo_scoped", { memoId, sessionToken }, options),
 	/**  Revise an existing memo with new title and body. Requires `memo:write`. */
-	reviseMemoScoped: (memoId: string, args: ReviseMemoArgs, sessionToken: string) => __TAURI_INVOKE<MemoDto_Serialize>("revise_memo_scoped", { memoId, args, sessionToken }),
+	reviseMemoScoped: (memoId: string, args: ReviseMemoArgs, sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<MemoDto_Serialize>("revise_memo_scoped", { memoId, args, sessionToken }, options),
 	/**
 	 *  Register a new KDS device bound to a Restaurant POS.
 	 * 
@@ -1793,25 +1794,25 @@ export const commands = {
 	 *  enrollment token) and its expiry timestamp. The device starts in
 	 *  `disconnected` status and `is_active = true`.
 	 */
-	registerKdsDeviceScoped: (sessionToken: string, input: RegisterKdsDeviceInput) => __TAURI_INVOKE<KdsDevice_Serialize>("register_kds_device_scoped", { sessionToken, input }),
+	registerKdsDeviceScoped: (sessionToken: string, input: RegisterKdsDeviceInput, options?: InvokeOptions) => __TAURI_INVOKE<KdsDevice_Serialize>("register_kds_device_scoped", { sessionToken, input }, options),
 	/**  List all KDS devices for the Restaurant POS bound to the current session. */
-	listKdsDevicesScoped: (sessionToken: string) => __TAURI_INVOKE<KdsDevice_Serialize[]>("list_kds_devices_scoped", { sessionToken }),
+	listKdsDevicesScoped: (sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<KdsDevice_Serialize[]>("list_kds_devices_scoped", { sessionToken }, options),
 	/**  Get a single KDS device by ID. */
-	getKdsDeviceScoped: (sessionToken: string, deviceId: string) => __TAURI_INVOKE<KdsDevice_Serialize | null>("get_kds_device_scoped", { sessionToken, deviceId }),
+	getKdsDeviceScoped: (sessionToken: string, deviceId: string, options?: InvokeOptions) => __TAURI_INVOKE<KdsDevice_Serialize | null>("get_kds_device_scoped", { sessionToken, deviceId }, options),
 	/**
 	 *  Update a KDS device's connection status.
 	 * 
 	 *  The Restaurant POS calls this when a KDS device connects or
 	 *  disconnects. Setting `Connected` also updates `last_seen_at`.
 	 */
-	updateKdsDeviceStatusScoped: (sessionToken: string, deviceId: string, status: KdsConnectionStatus) => __TAURI_INVOKE<null>("update_kds_device_status_scoped", { sessionToken, deviceId, status }),
+	updateKdsDeviceStatusScoped: (sessionToken: string, deviceId: string, status: KdsConnectionStatus, options?: InvokeOptions) => __TAURI_INVOKE<null>("update_kds_device_status_scoped", { sessionToken, deviceId, status }, options),
 	/**
 	 *  Deactivate a KDS device (soft-delete).
 	 * 
 	 *  Deactivated devices no longer receive routed orders. The device
 	 *  record is retained for audit purposes.
 	 */
-	deactivateKdsDeviceScoped: (sessionToken: string, deviceId: string) => __TAURI_INVOKE<null>("deactivate_kds_device_scoped", { sessionToken, deviceId }),
+	deactivateKdsDeviceScoped: (sessionToken: string, deviceId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("deactivate_kds_device_scoped", { sessionToken, deviceId }, options),
 	/**
 	 *  Acknowledge a KDS order — the device accepted the ticket and started
 	 *  prep, advancing it pending → preparing.
@@ -1819,9 +1820,9 @@ export const commands = {
 	 *  Uses optimistic locking: if another device already acknowledged
 	 *  this order, returns `false` instead of erroring.
 	 */
-	ackKdsOrderScoped: (sessionToken: string, orderId: string, deviceId: string) => __TAURI_INVOKE<boolean>("ack_kds_order_scoped", { sessionToken, orderId, deviceId }),
+	ackKdsOrderScoped: (sessionToken: string, orderId: string, deviceId: string, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("ack_kds_order_scoped", { sessionToken, orderId, deviceId }, options),
 	/**  Report whether the local API is enabled/running and on which port. */
-	localApiStatusScoped: (sessionToken: string) => __TAURI_INVOKE<LocalApiStatus_Serialize>("local_api_status_scoped", { sessionToken }),
+	localApiStatusScoped: (sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<LocalApiStatus_Serialize>("local_api_status_scoped", { sessionToken }, options),
 	/**
 	 *  Enable or disable the local API server (persisted across restarts).
 	 * 
@@ -1830,18 +1831,18 @@ export const commands = {
 	 *  off. Loopback-only by design — LAN exposure is not part of this
 	 *  surface (see the guide §10).
 	 */
-	localApiSetEnabledScoped: (sessionToken: string, enabled: boolean) => __TAURI_INVOKE<LocalApiStatus_Serialize>("local_api_set_enabled_scoped", { sessionToken, enabled }),
+	localApiSetEnabledScoped: (sessionToken: string, enabled: boolean, options?: InvokeOptions) => __TAURI_INVOKE<LocalApiStatus_Serialize>("local_api_set_enabled_scoped", { sessionToken, enabled }, options),
 	/**
 	 *  Change the listen port. When the server is running it is restarted
 	 *  on the new port; a failed restart returns an error and leaves the
 	 *  new port persisted (the next enable/boot retries it).
 	 */
-	localApiSetPortScoped: (sessionToken: string, port: number) => __TAURI_INVOKE<LocalApiStatus_Serialize>("local_api_set_port_scoped", { sessionToken, port }),
+	localApiSetPortScoped: (sessionToken: string, port: number, options?: InvokeOptions) => __TAURI_INVOKE<LocalApiStatus_Serialize>("local_api_set_port_scoped", { sessionToken, port }, options),
 	/**
 	 *  Choose which store the local API serves. Empty string resets to the
 	 *  primary store. Running servers restart against the new target.
 	 */
-	localApiSetStoreScoped: (sessionToken: string, storeId: string) => __TAURI_INVOKE<LocalApiStatus_Serialize>("local_api_set_store_scoped", { sessionToken, storeId }),
+	localApiSetStoreScoped: (sessionToken: string, storeId: string, options?: InvokeOptions) => __TAURI_INVOKE<LocalApiStatus_Serialize>("local_api_set_store_scoped", { sessionToken, storeId }, options),
 	/**
 	 *  Rotate the per-install signing secret.
 	 * 
@@ -1852,7 +1853,7 @@ export const commands = {
 	 *  state, not the socket); minted tokens must be regenerated from the
 	 *  panel afterwards.
 	 */
-	localApiRotateSecretScoped: (sessionToken: string) => __TAURI_INVOKE<LocalApiStatus_Serialize>("local_api_rotate_secret_scoped", { sessionToken }),
+	localApiRotateSecretScoped: (sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<LocalApiStatus_Serialize>("local_api_rotate_secret_scoped", { sessionToken }, options),
 	/**
 	 *  Mint a long-lived API token signed with the per-install secret.
 	 * 
@@ -1862,27 +1863,27 @@ export const commands = {
 	 *  available to operators via the settings table only (deny-listed from
 	 *  `get_setting`).
 	 */
-	localApiMintTokenScoped: (sessionToken: string, label: string, expiryHours: number | null) => __TAURI_INVOKE<TokenResponse>("local_api_mint_token_scoped", { sessionToken, label, expiryHours }),
+	localApiMintTokenScoped: (sessionToken: string, label: string, expiryHours: number | null, options?: InvokeOptions) => __TAURI_INVOKE<TokenResponse>("local_api_mint_token_scoped", { sessionToken, label, expiryHours }, options),
 	/**
 	 *  List payables, newest first. `status` optionally filters to one lifecycle
 	 *  state. Requires `payables:view`.
 	 */
-	listPayablesScoped: (status: string | null, sessionToken: string) => __TAURI_INVOKE<PayableDto_Serialize[]>("list_payables_scoped", { status, sessionToken }),
+	listPayablesScoped: (status: string | null, sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<PayableDto_Serialize[]>("list_payables_scoped", { status, sessionToken }, options),
 	/**  Raise a payable (a supplier debt). Requires `payables:create`. */
-	createPayableScoped: (args: CreatePayableArgs_Deserialize, sessionToken: string) => __TAURI_INVOKE<PayableDto_Serialize>("create_payable_scoped", { args, sessionToken }),
+	createPayableScoped: (args: CreatePayableArgs_Deserialize, sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<PayableDto_Serialize>("create_payable_scoped", { args, sessionToken }, options),
 	/**
 	 *  Record a payment against a payable (partial or full settlement). Requires
 	 *  `payables:settle`. Returns the updated payable; the payment history is a
 	 *  separate read once the UI needs it.
 	 */
-	recordPayablePaymentScoped: (args: RecordPayablePaymentArgs_Deserialize, sessionToken: string) => __TAURI_INVOKE<PayableDto_Serialize>("record_payable_payment_scoped", { args, sessionToken }),
+	recordPayablePaymentScoped: (args: RecordPayablePaymentArgs_Deserialize, sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<PayableDto_Serialize>("record_payable_payment_scoped", { args, sessionToken }, options),
 	/**
 	 *  Write off a payable (forgive the remaining balance). Requires
 	 *  `payables:writeoff` — a money-destruction action, terminal and audited.
 	 */
-	writeOffPayableScoped: (payableId: string, sessionToken: string) => __TAURI_INVOKE<PayableDto_Serialize>("write_off_payable_scoped", { payableId, sessionToken }),
+	writeOffPayableScoped: (payableId: string, sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<PayableDto_Serialize>("write_off_payable_scoped", { payableId, sessionToken }, options),
 	/**  Generate the accounts payable aging report. Requires `payables:view`. */
-	getApAgingReportScoped: (asOfDate: string | null, sessionToken: string) => __TAURI_INVOKE<PayableAgingReport>("get_ap_aging_report_scoped", { asOfDate, sessionToken }),
+	getApAgingReportScoped: (asOfDate: string | null, sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<PayableAgingReport>("get_ap_aging_report_scoped", { asOfDate, sessionToken }, options),
 	/**
 	 *  Send a test report email using the currently configured SMTP
 	 *  settings and report schedule.
@@ -1895,26 +1896,26 @@ export const commands = {
 	 *  A success message string on completion, or an [`AppError`] on
 	 *  failure (invalid config, SMTP connection refused, etc.).
 	 */
-	sendTestReport: (sessionToken: string) => __TAURI_INVOKE<string>("send_test_report", { sessionToken }),
+	sendTestReport: (sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<string>("send_test_report", { sessionToken }, options),
 	/**
 	 *  Get the current report schedule configuration.
 	 * 
 	 *  Returns the saved [`ReportScheduleConfig`](kasirmu_core::export::ReportScheduleConfig) or a default if none
 	 *  has been persisted yet.
 	 */
-	getReportSchedule: () => __TAURI_INVOKE<ReportScheduleConfig>("get_report_schedule"),
+	getReportSchedule: (options?: InvokeOptions) => __TAURI_INVOKE<ReportScheduleConfig>("get_report_schedule", undefined, options),
 	/**  Save the report schedule configuration. */
-	saveReportSchedule: (sessionToken: string, config: ReportScheduleConfig) => __TAURI_INVOKE<null>("save_report_schedule", { sessionToken, config }),
+	saveReportSchedule: (sessionToken: string, config: ReportScheduleConfig, options?: InvokeOptions) => __TAURI_INVOKE<null>("save_report_schedule", { sessionToken, config }, options),
 	/**  Session-scoped variant of [`get_report_schedule`]. */
-	getReportScheduleScoped: (sessionToken: string) => __TAURI_INVOKE<ReportScheduleConfig>("get_report_schedule_scoped", { sessionToken }),
+	getReportScheduleScoped: (sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<ReportScheduleConfig>("get_report_schedule_scoped", { sessionToken }, options),
 	/**
 	 *  Get the current key rotation status (key age, creation timestamp).
 	 * 
 	 *  Returns the status without exposing the key material itself.
 	 */
-	getKeyRotationInfo: () => __TAURI_INVOKE<KeyRotationStatus_Serialize>("get_key_rotation_info"),
+	getKeyRotationInfo: (options?: InvokeOptions) => __TAURI_INVOKE<KeyRotationStatus_Serialize>("get_key_rotation_info", undefined, options),
 	/**  Session-scoped variant of [`get_key_rotation_info`]. */
-	getKeyRotationInfoScoped: (sessionToken: string) => __TAURI_INVOKE<KeyRotationStatus_Serialize>("get_key_rotation_info_scoped", { sessionToken }),
+	getKeyRotationInfoScoped: (sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<KeyRotationStatus_Serialize>("get_key_rotation_info_scoped", { sessionToken }, options),
 	/**
 	 *  Rotate (re-generate) the encryption key — the ONLY rotation path this shell
 	 *  registers.
@@ -1927,7 +1928,7 @@ export const commands = {
 	 *  resolves the session and enforces `security:manage` scope-aware before it
 	 *  delegates.
 	 */
-	rotateEncryptionKeyScoped: (sessionToken: string) => __TAURI_INVOKE<RotationInfo>("rotate_encryption_key_scoped", { sessionToken }),
+	rotateEncryptionKeyScoped: (sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<RotationInfo>("rotate_encryption_key_scoped", { sessionToken }, options),
 	/**
 	 *  Export data WITHOUT a session — the read-only local twin (ADR #58 §4a Q-A option 3).
 	 * 
@@ -1935,59 +1936,59 @@ export const commands = {
 	 *  them out of every session-gated path. Read-only and local-only by construction: it
 	 *  shares `export_data`'s body, so it cannot import, mutate, or reach the network.
 	 */
-	exportDataWithoutSession: (args: ExportDataArgs_Deserialize) => __TAURI_INVOKE<ExportDataResult>("export_data_without_session", { args }),
+	exportDataWithoutSession: (args: ExportDataArgs_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<ExportDataResult>("export_data_without_session", { args }, options),
 	/**  List terminals from the store resolved from a session token. ADR #7. */
-	listTerminalsScoped: (sessionToken: string) => __TAURI_INVOKE<TerminalDto_Serialize[]>("list_terminals_scoped", { sessionToken }),
+	listTerminalsScoped: (sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<TerminalDto_Serialize[]>("list_terminals_scoped", { sessionToken }, options),
 	/**  Get a terminal from the store resolved from a session token. ADR #7. */
-	getTerminalScoped: (sessionToken: string, id: string) => __TAURI_INVOKE<TerminalDto_Serialize | null>("get_terminal_scoped", { sessionToken, id }),
+	getTerminalScoped: (sessionToken: string, id: string, options?: InvokeOptions) => __TAURI_INVOKE<TerminalDto_Serialize | null>("get_terminal_scoped", { sessionToken, id }, options),
 	/**  Ping a terminal in the store resolved from a session token. ADR #7. */
-	pingTerminalScoped: (sessionToken: string, id: string) => __TAURI_INVOKE<null>("ping_terminal_scoped", { sessionToken, id }),
+	pingTerminalScoped: (sessionToken: string, id: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("ping_terminal_scoped", { sessionToken, id }, options),
 	/**  List terminal overrides from the store resolved from a session token. ADR #7. */
-	listTerminalOverridesScoped: (sessionToken: string, terminalId: string) => __TAURI_INVOKE<TerminalFeatureOverride[]>("list_terminal_overrides_scoped", { sessionToken, terminalId }),
+	listTerminalOverridesScoped: (sessionToken: string, terminalId: string, options?: InvokeOptions) => __TAURI_INVOKE<TerminalFeatureOverride[]>("list_terminal_overrides_scoped", { sessionToken, terminalId }, options),
 	/**
 	 *  List terminal profiles from the store resolved from a session token. ADR #7.
 	 * 
 	 *  Back-office administration surface: exposed on desktop for headless terminal profile
 	 *  provisioning and multi-register setup; has no end-user POS UI view by design.
 	 */
-	listTerminalProfilesScoped: (sessionToken: string) => __TAURI_INVOKE<TerminalProfileDto_Serialize[]>("list_terminal_profiles_scoped", { sessionToken }),
+	listTerminalProfilesScoped: (sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<TerminalProfileDto_Serialize[]>("list_terminal_profiles_scoped", { sessionToken }, options),
 	/**
 	 *  Get a terminal profile from the store resolved from a session token. ADR #7.
 	 * 
 	 *  Back-office administration surface: exposed on desktop for headless terminal profile
 	 *  provisioning and multi-register setup; has no end-user POS UI view by design.
 	 */
-	getTerminalProfileScoped: (sessionToken: string, terminalId: string) => __TAURI_INVOKE<TerminalProfileDto_Serialize | null>("get_terminal_profile_scoped", { sessionToken, terminalId }),
+	getTerminalProfileScoped: (sessionToken: string, terminalId: string, options?: InvokeOptions) => __TAURI_INVOKE<TerminalProfileDto_Serialize | null>("get_terminal_profile_scoped", { sessionToken, terminalId }, options),
 	/**  Get device binding from the store resolved from a session token. ADR #7. */
-	getDeviceBindingScoped: (sessionToken: string, terminalId: string) => __TAURI_INVOKE<DeviceBindingDto_Serialize>("get_device_binding_scoped", { sessionToken, terminalId }),
+	getDeviceBindingScoped: (sessionToken: string, terminalId: string, options?: InvokeOptions) => __TAURI_INVOKE<DeviceBindingDto_Serialize>("get_device_binding_scoped", { sessionToken, terminalId }, options),
 	/**  Register a terminal in the store resolved from a session token. ADR #7. */
-	registerTerminalScoped: (sessionToken: string, args: RegisterTerminalArgs_Deserialize) => __TAURI_INVOKE<RegisterTerminalResult>("register_terminal_scoped", { sessionToken, args }),
+	registerTerminalScoped: (sessionToken: string, args: RegisterTerminalArgs_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<RegisterTerminalResult>("register_terminal_scoped", { sessionToken, args }, options),
 	/**  Update a terminal in the store resolved from a session token. ADR #7. */
-	updateTerminalScoped: (sessionToken: string, args: UpdateTerminalArgs_Deserialize) => __TAURI_INVOKE<UpdateTerminalResult>("update_terminal_scoped", { sessionToken, args }),
+	updateTerminalScoped: (sessionToken: string, args: UpdateTerminalArgs_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<UpdateTerminalResult>("update_terminal_scoped", { sessionToken, args }, options),
 	/**  Delete a terminal in the store resolved from a session token. ADR #7. */
-	deleteTerminalScoped: (sessionToken: string, id: string) => __TAURI_INVOKE<null>("delete_terminal_scoped", { sessionToken, id }),
+	deleteTerminalScoped: (sessionToken: string, id: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("delete_terminal_scoped", { sessionToken, id }, options),
 	/**  Set a terminal override in the store resolved from a session token. ADR #7. */
-	setTerminalOverrideScoped: (sessionToken: string, terminalId: string, feature: string, enabled: boolean) => __TAURI_INVOKE<null>("set_terminal_override_scoped", { sessionToken, terminalId, feature, enabled }),
+	setTerminalOverrideScoped: (sessionToken: string, terminalId: string, feature: string, enabled: boolean, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_terminal_override_scoped", { sessionToken, terminalId, feature, enabled }, options),
 	/**  Delete a terminal override in the store resolved from a session token. ADR #7. */
-	deleteTerminalOverrideScoped: (sessionToken: string, terminalId: string, feature: string) => __TAURI_INVOKE<null>("delete_terminal_override_scoped", { sessionToken, terminalId, feature }),
+	deleteTerminalOverrideScoped: (sessionToken: string, terminalId: string, feature: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("delete_terminal_override_scoped", { sessionToken, terminalId, feature }, options),
 	/**
 	 *  Set a terminal profile in the store resolved from a session token. ADR #7.
 	 * 
 	 *  Back-office administration surface: exposed on desktop for headless terminal profile
 	 *  provisioning and multi-register setup; has no end-user POS UI view by design.
 	 */
-	setTerminalProfileScoped: (sessionToken: string, args: SetTerminalProfileArgs_Deserialize) => __TAURI_INVOKE<null>("set_terminal_profile_scoped", { sessionToken, args }),
+	setTerminalProfileScoped: (sessionToken: string, args: SetTerminalProfileArgs_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_terminal_profile_scoped", { sessionToken, args }, options),
 	/**
 	 *  Delete a terminal profile in the store resolved from a session token. ADR #7.
 	 * 
 	 *  Back-office administration surface: exposed on desktop for headless terminal profile
 	 *  provisioning and multi-register setup; has no end-user POS UI view by design.
 	 */
-	deleteTerminalProfileScoped: (sessionToken: string, terminalId: string) => __TAURI_INVOKE<null>("delete_terminal_profile_scoped", { sessionToken, terminalId }),
+	deleteTerminalProfileScoped: (sessionToken: string, terminalId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("delete_terminal_profile_scoped", { sessionToken, terminalId }, options),
 	/**  Set a device binding in the store resolved from a session token. ADR #7. */
-	setDeviceBindingScoped: (sessionToken: string, args: SetDeviceBindingArgs) => __TAURI_INVOKE<null>("set_device_binding_scoped", { sessionToken, args }),
+	setDeviceBindingScoped: (sessionToken: string, args: SetDeviceBindingArgs, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_device_binding_scoped", { sessionToken, args }, options),
 	/**  Clear a device binding in the store resolved from a session token. ADR #7. */
-	clearDeviceBindingScoped: (sessionToken: string, terminalId: string) => __TAURI_INVOKE<null>("clear_device_binding_scoped", { sessionToken, terminalId }),
+	clearDeviceBindingScoped: (sessionToken: string, terminalId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("clear_device_binding_scoped", { sessionToken, terminalId }, options),
 	/**
 	 *  Activates a license key for the given email, phone, and machine ID.
 	 * 
@@ -2006,9 +2007,9 @@ export const commands = {
 	 *  back to machine_id when omitted and never gates paid keys, so sending it
 	 *  is always safe.
 	 */
-	activateLicense: (key: string, email: string, machineId: string, phone: string, trialVertical: string | null, bundleId: string | null, hardwareFingerprint: string | null) => __TAURI_INVOKE<boolean>("activate_license", { key, email, machineId, phone, trialVertical, bundleId, hardwareFingerprint }),
+	activateLicense: (key: string, email: string, machineId: string, phone: string, trialVertical: string | null, bundleId: string | null, hardwareFingerprint: string | null, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("activate_license", { key, email, machineId, phone, trialVertical, bundleId, hardwareFingerprint }, options),
 	/**  Retrieves the unique hardware identifier for this installation. */
-	getMachineId: () => __TAURI_INVOKE<string>("get_machine_id"),
+	getMachineId: (options?: InvokeOptions) => __TAURI_INVOKE<string>("get_machine_id", undefined, options),
 	/**
 	 *  Retrieves the device-level hardware fingerprint (SPEC-2026-TRIAL-LOCK).
 	 * 
@@ -2022,7 +2023,7 @@ export const commands = {
 	 *  The value is cached in Settings so the underlying process spawns
 	 *  (wmic/reg) happen once per installation.
 	 */
-	getHardwareFingerprint: () => __TAURI_INVOKE<string>("get_hardware_fingerprint"),
+	getHardwareFingerprint: (options?: InvokeOptions) => __TAURI_INVOKE<string>("get_hardware_fingerprint", undefined, options),
 	/**
 	 *  Renews an existing license subscription with a new license key.
 	 * 
@@ -2031,7 +2032,7 @@ export const commands = {
 	 *  both the Settings table and the tenant_subscription table with
 	 *  the fresh signed_payload from the server.
 	 */
-	renewLicense: (newKey: string) => __TAURI_INVOKE<boolean>("renew_license", { newKey }),
+	renewLicense: (newKey: string, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("renew_license", { newKey }, options),
 	/**
 	 *  Checks the license status against the PocketBase license server.
 	 * 
@@ -2043,7 +2044,7 @@ export const commands = {
 	 *  The stored API key is decrypted and sent as a Bearer token for
 	 *  authentication. Returns the server's response directly.
 	 */
-	checkLicenseStatus: () => __TAURI_INVOKE<ServerLicenseStatusDto_Serialize>("check_license_status"),
+	checkLicenseStatus: (options?: InvokeOptions) => __TAURI_INVOKE<ServerLicenseStatusDto_Serialize>("check_license_status", undefined, options),
 	/**
 	 *  Ping the license server's `/api/health` endpoint to verify reachability.
 	 * 
@@ -2055,38 +2056,38 @@ export const commands = {
 	 *  read from the payload the server sends even with a 503. Collapsing the two
 	 *  is what used to make "up, database down" render identically to "no server".
 	 */
-	testAuthConnection: () => __TAURI_INVOKE<AuthPingResult_Serialize>("test_auth_connection"),
+	testAuthConnection: (options?: InvokeOptions) => __TAURI_INVOKE<AuthPingResult_Serialize>("test_auth_connection", undefined, options),
 	/**  Analyzes the local license state and returns a comprehensive status response. */
-	getLicenseStatus: () => __TAURI_INVOKE<LicenseStatusDto_Serialize>("get_license_status"),
+	getLicenseStatus: (options?: InvokeOptions) => __TAURI_INVOKE<LicenseStatusDto_Serialize>("get_license_status", undefined, options),
 	/**
 	 *  Pause the current subscription for 1–3 months.
 	 * 
 	 *  Reads the stored API key, calls the license server's pause endpoint,
 	 *  and returns the new paused status.
 	 */
-	pauseSubscription: (pauseMonths: number) => __TAURI_INVOKE<PauseResumeDto_Serialize>("pause_subscription", { pauseMonths }),
+	pauseSubscription: (pauseMonths: number, options?: InvokeOptions) => __TAURI_INVOKE<PauseResumeDto_Serialize>("pause_subscription", { pauseMonths }, options),
 	/**
 	 *  Resume a paused subscription.
 	 * 
 	 *  Reads the stored API key and calls the license server's resume endpoint.
 	 */
-	resumeSubscription: () => __TAURI_INVOKE<PauseResumeDto_Serialize>("resume_subscription"),
+	resumeSubscription: (options?: InvokeOptions) => __TAURI_INVOKE<PauseResumeDto_Serialize>("resume_subscription", undefined, options),
 	/**  Session-scoped variant of [`get_machine_id`]. */
-	getMachineIdScoped: (sessionToken: string) => __TAURI_INVOKE<string>("get_machine_id_scoped", { sessionToken }),
+	getMachineIdScoped: (sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<string>("get_machine_id_scoped", { sessionToken }, options),
 	/**  Session-scoped variant of [`get_hardware_fingerprint`]. */
-	getHardwareFingerprintScoped: (sessionToken: string) => __TAURI_INVOKE<string>("get_hardware_fingerprint_scoped", { sessionToken }),
+	getHardwareFingerprintScoped: (sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<string>("get_hardware_fingerprint_scoped", { sessionToken }, options),
 	/**  Session-scoped variant of [`renew_license`]. */
-	renewLicenseScoped: (sessionToken: string, newKey: string) => __TAURI_INVOKE<boolean>("renew_license_scoped", { sessionToken, newKey }),
+	renewLicenseScoped: (sessionToken: string, newKey: string, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("renew_license_scoped", { sessionToken, newKey }, options),
 	/**  Session-scoped variant of [`check_license_status`]. */
-	checkLicenseStatusScoped: (sessionToken: string) => __TAURI_INVOKE<ServerLicenseStatusDto_Serialize>("check_license_status_scoped", { sessionToken }),
+	checkLicenseStatusScoped: (sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<ServerLicenseStatusDto_Serialize>("check_license_status_scoped", { sessionToken }, options),
 	/**  Session-scoped variant of [`test_auth_connection`]. */
-	testAuthConnectionScoped: (sessionToken: string) => __TAURI_INVOKE<AuthPingResult_Serialize>("test_auth_connection_scoped", { sessionToken }),
+	testAuthConnectionScoped: (sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<AuthPingResult_Serialize>("test_auth_connection_scoped", { sessionToken }, options),
 	/**  Session-scoped variant of [`get_license_status`]. */
-	getLicenseStatusScoped: (sessionToken: string) => __TAURI_INVOKE<LicenseStatusDto_Serialize>("get_license_status_scoped", { sessionToken }),
+	getLicenseStatusScoped: (sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<LicenseStatusDto_Serialize>("get_license_status_scoped", { sessionToken }, options),
 	/**  Session-scoped variant of [`pause_subscription`]. */
-	pauseSubscriptionScoped: (sessionToken: string, pauseMonths: number) => __TAURI_INVOKE<PauseResumeDto_Serialize>("pause_subscription_scoped", { sessionToken, pauseMonths }),
+	pauseSubscriptionScoped: (sessionToken: string, pauseMonths: number, options?: InvokeOptions) => __TAURI_INVOKE<PauseResumeDto_Serialize>("pause_subscription_scoped", { sessionToken, pauseMonths }, options),
 	/**  Session-scoped variant of [`resume_subscription`]. */
-	resumeSubscriptionScoped: (sessionToken: string) => __TAURI_INVOKE<PauseResumeDto_Serialize>("resume_subscription_scoped", { sessionToken }),
+	resumeSubscriptionScoped: (sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<PauseResumeDto_Serialize>("resume_subscription_scoped", { sessionToken }, options),
 	/**
 	 *  List workspace instances for the pre-session workspace picker.
 	 * 
@@ -2096,27 +2097,27 @@ export const commands = {
 	 *  `StoreDatabaseManager` so this read cannot accidentally query the
 	 *  global identity database or another store's connection.
 	 */
-	listWorkspaces: (ticket: string, storeId: string) => __TAURI_INVOKE<WorkspaceDto_Serialize[]>("list_workspaces", { ticket, storeId }),
+	listWorkspaces: (ticket: string, storeId: string, options?: InvokeOptions) => __TAURI_INVOKE<WorkspaceDto_Serialize[]>("list_workspaces", { ticket, storeId }, options),
 	/**
 	 *  List screens (nav items) for a workspace type during boot/workspace
 	 *  selection. The store ID is explicit so the read is routed to the correct
 	 *  store database.
 	 */
-	listWorkspaceScreens: (ticket: string, typeKey: string, storeId: string) => __TAURI_INVOKE<WorkspaceScreenDto[]>("list_workspace_screens", { ticket, typeKey, storeId }),
+	listWorkspaceScreens: (ticket: string, typeKey: string, storeId: string, options?: InvokeOptions) => __TAURI_INVOKE<WorkspaceScreenDto[]>("list_workspace_screens", { ticket, typeKey, storeId }, options),
 	/**
 	 *  List workspace instances accessible to the session user within their store. ADR #7.
 	 * 
 	 *  ADR #5: Filters results by subscription tier entitlement.
 	 */
-	listWorkspacesScoped: (sessionToken: string) => __TAURI_INVOKE<WorkspaceDto_Serialize[]>("list_workspaces_scoped", { sessionToken }),
+	listWorkspacesScoped: (sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<WorkspaceDto_Serialize[]>("list_workspaces_scoped", { sessionToken }, options),
 	/**  Get a single workspace instance. `is_default` reflects the session user. ADR #7. */
-	getWorkspaceInstanceScoped: (sessionToken: string, instanceId: string) => __TAURI_INVOKE<WorkspaceDto_Serialize>("get_workspace_instance_scoped", { sessionToken, instanceId }),
+	getWorkspaceInstanceScoped: (sessionToken: string, instanceId: string, options?: InvokeOptions) => __TAURI_INVOKE<WorkspaceDto_Serialize>("get_workspace_instance_scoped", { sessionToken, instanceId }, options),
 	/**
 	 *  Create a new workspace instance (admin). Permission from session. ADR #7.
 	 * 
 	 *  ADR #5: Enforces subscription tier quota before creating.
 	 */
-	createWorkspaceInstanceScoped: (sessionToken: string, req: CreateInstanceRequest_Deserialize) => __TAURI_INVOKE<WorkspaceDto_Serialize>("create_workspace_instance_scoped", { sessionToken, req }),
+	createWorkspaceInstanceScoped: (sessionToken: string, req: CreateInstanceRequest_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<WorkspaceDto_Serialize>("create_workspace_instance_scoped", { sessionToken, req }, options),
 	/**
 	 *  Update the editable fields of a workspace instance (admin). ADR #7.
 	 * 
@@ -2124,21 +2125,21 @@ export const commands = {
 	 *  The `type_key` and `store_id` are immutable and cannot be changed.
 	 *  Requires `STAFF_UPDATE` permission from the session user.
 	 */
-	updateWorkspaceInstanceScoped: (sessionToken: string, instanceId: string, name: string, description: string | null, colour: string | null) => __TAURI_INVOKE<null>("update_workspace_instance_scoped", { sessionToken, instanceId, name, description, colour }),
+	updateWorkspaceInstanceScoped: (sessionToken: string, instanceId: string, name: string, description: string | null, colour: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("update_workspace_instance_scoped", { sessionToken, instanceId, name, description, colour }, options),
 	/**
 	 *  Archive (soft-delete) a workspace instance (admin). ADR #7.
 	 * 
 	 *  Sets the instance status to `archived`, preserving referential
 	 *  integrity with historical sales. Requires `STAFF_UPDATE` permission.
 	 */
-	archiveWorkspaceInstanceScoped: (sessionToken: string, instanceId: string) => __TAURI_INVOKE<null>("archive_workspace_instance_scoped", { sessionToken, instanceId }),
+	archiveWorkspaceInstanceScoped: (sessionToken: string, instanceId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("archive_workspace_instance_scoped", { sessionToken, instanceId }, options),
 	/**
 	 *  Recover `QuotaSuspended` workspace instances after a tier upgrade. ADR #5 Phase 3b.
 	 * 
 	 *  Iterates the target store's database, restores suspended instances up to
 	 *  the tier's per-store register limit, and returns the count of restored instances.
 	 */
-	recoverWorkspaceInstancesScoped: (sessionToken: string, storeId: string | null) => __TAURI_INVOKE<number>("recover_workspace_instances_scoped", { sessionToken, storeId }),
+	recoverWorkspaceInstancesScoped: (sessionToken: string, storeId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<number>("recover_workspace_instances_scoped", { sessionToken, storeId }, options),
 	/**
 	 *  Suspend surplus workspace instances after a tier downgrade. ADR #5 Phase 3c.
 	 * 
@@ -2146,13 +2147,13 @@ export const commands = {
 	 *  least-recently-used instances are transitioned to `QuotaSuspended`.
 	 *  Returns the count of suspended instances.
 	 */
-	suspendSurplusWorkspaceInstancesScoped: (sessionToken: string, storeId: string | null) => __TAURI_INVOKE<number>("suspend_surplus_workspace_instances_scoped", { sessionToken, storeId }),
+	suspendSurplusWorkspaceInstancesScoped: (sessionToken: string, storeId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<number>("suspend_surplus_workspace_instances_scoped", { sessionToken, storeId }, options),
 	/**  List screens for a workspace type from the store-scoped database. ADR #7. */
-	listWorkspaceScreensScoped: (sessionToken: string, typeKey: string) => __TAURI_INVOKE<WorkspaceScreenDto[]>("list_workspace_screens_scoped", { sessionToken, typeKey }),
+	listWorkspaceScreensScoped: (sessionToken: string, typeKey: string, options?: InvokeOptions) => __TAURI_INVOKE<WorkspaceScreenDto[]>("list_workspace_screens_scoped", { sessionToken, typeKey }, options),
 	/**  Replace all instance assignments for a user. Caller permission from session. ADR #7. */
-	setUserWorkspaceInstancesScoped: (sessionToken: string, userId: string, instanceIds: string[], defaultInstanceId: string | null) => __TAURI_INVOKE<null>("set_user_workspace_instances_scoped", { sessionToken, userId, instanceIds, defaultInstanceId }),
+	setUserWorkspaceInstancesScoped: (sessionToken: string, userId: string, instanceIds: string[], defaultInstanceId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_user_workspace_instances_scoped", { sessionToken, userId, instanceIds, defaultInstanceId }, options),
 	/**  Get instance IDs assigned to a user. Permission check from session. ADR #7. */
-	getUserWorkspaceInstancesScoped: (sessionToken: string, userId: string) => __TAURI_INVOKE<string[]>("get_user_workspace_instances_scoped", { sessionToken, userId }),
+	getUserWorkspaceInstancesScoped: (sessionToken: string, userId: string, options?: InvokeOptions) => __TAURI_INVOKE<string[]>("get_user_workspace_instances_scoped", { sessionToken, userId }, options),
 	/**
 	 *  List workspace instances in an explicitly named store for the session user.
 	 * 
@@ -2162,16 +2163,16 @@ export const commands = {
 	 *  `StoreDatabaseManager` and `list_workspaces` still enforces the caller's
 	 *  store access, so a session can only enumerate stores it may see.
 	 */
-	listWorkspacesForStoreScoped: (sessionToken: string, storeId: string) => __TAURI_INVOKE<WorkspaceDto_Serialize[]>("list_workspaces_for_store_scoped", { sessionToken, storeId }),
+	listWorkspacesForStoreScoped: (sessionToken: string, storeId: string, options?: InvokeOptions) => __TAURI_INVOKE<WorkspaceDto_Serialize[]>("list_workspaces_for_store_scoped", { sessionToken, storeId }, options),
 	/**  List all workspace types resolved from a session token. ADR #7. */
-	listAllWorkspacesScoped: (sessionToken: string) => __TAURI_INVOKE<WorkspaceTypeDto[]>("list_all_workspaces_scoped", { sessionToken }),
+	listAllWorkspacesScoped: (sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<WorkspaceTypeDto[]>("list_all_workspaces_scoped", { sessionToken }, options),
 	/**
 	 *  Resolve the active store and instance from device binding.
 	 * 
 	 *  This is called once at boot time (before authentication). It does not use
 	 *  a session token because no user is logged in yet.
 	 */
-	resolveBootStore: (deviceId: string | null) => __TAURI_INVOKE<BootResolution_Serialize>("resolve_boot_store", { deviceId }),
+	resolveBootStore: (deviceId: string | null, options?: InvokeOptions) => __TAURI_INVOKE<BootResolution_Serialize>("resolve_boot_store", { deviceId }, options),
 };
 
 /** Events */

@@ -6,7 +6,7 @@
 //! resolves the caller's REAL user + role from the global identity
 //! database — caller-supplied `role_id` / `user_id` are never trusted.
 
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use serde::Serialize;
 use sha2::Sha256;
 use tauri::State;
@@ -157,22 +157,22 @@ pub async fn resolve_boot_store(
     let device_id = device_id
         .filter(|d| !d.is_empty())
         .or_else(|| {
-            std::env::var("COMPUTERNAME")
-                .or_else(|_| std::env::var("HOSTNAME"))
-                .ok()
+            ["COMPUTERNAME", "HOSTNAME"]
+                .iter()
+                .find_map(|name| std::env::var(name).ok())
         })
         .unwrap_or_default(); // A keyring failure must never break boot: without a keyring there is
     // no way to verify a binding, so resolution degrades to primary store.
     // The (non-Send) keyring is acquired only after the lock so no `.await`
     // point holds it — Tauri requires command futures to be Send.
-    let db = state.db.lock().await;
+    let db_guard: tokio::sync::MutexGuard<'_, rusqlite::Connection> = state.db.lock().await;
     // Construct the OS keyring only when a binding may need verifying.
     // On Linux the keyring spawns its own tokio runtime (`Runtime::new`),
     // which panics when called from inside a runtime (e.g. `#[tokio::test]`
     // on CI where HOSTNAME is set); eagerly building it for every boot
     // would also waste a D-Bus connection on the common no-binding path.
     let binding_info: Option<(String, String, String, String)> = {
-        let store = Store::new(&db);
+        let store = Store::new(&db_guard);
         match store.get_terminal_by_device_id(&device_id)? {
             None => None,
             Some(terminal) => {
@@ -196,10 +196,8 @@ pub async fn resolve_boot_store(
     } else {
         None
     };
-    drop(binding_info);
     let resolution =
-        resolve_boot_store_core(&db, &state.db_manager, &device_id, keyring.as_deref())?;
-    drop(db);
+        resolve_boot_store_core(&db_guard, &state.db_manager, &device_id, keyring.as_deref())?;
     Ok(resolution)
 }
 

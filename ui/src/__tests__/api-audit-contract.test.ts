@@ -23,6 +23,14 @@ import {
   getAuditReviewStatusScoped,
 } from '@/api/audit';
 
+// tauri-specta rc.29 generated commands forward an optional InvokeOptions
+// argument, so loggedInvoke now receives a trailing undefined options arg.
+// Assert the exact call tuple strictly: toHaveBeenCalledWith would treat a
+// trailing undefined as redundant, while toStrictEqual pins the arity.
+const expectSingleInvoke = (expected: unknown[]) => {
+  expect(mockInvoke.mock.calls).toStrictEqual([expected]);
+};
+
 describe('audit.ts API contract', () => {
   const TOKEN = 'tok_audit';
 
@@ -33,10 +41,10 @@ describe('audit.ts API contract', () => {
   it('listAuditLogScoped calls correct command', async () => {
     mockInvoke.mockResolvedValue({ entries: [], total: 0 });
     await listAuditLogScoped(TOKEN, { limit: 50 });
-    expect(mockInvoke).toHaveBeenCalledWith('list_audit_log_scoped', {
+    expectSingleInvoke(['list_audit_log_scoped', {
       sessionToken: TOKEN,
       args: { limit: 50 },
-    });
+    }, undefined]);
   });
 
   it('markAuditReviewedScoped calls correct command', async () => {
@@ -45,30 +53,30 @@ describe('audit.ts API contract', () => {
       reviewedThroughCreatedAt: '2026-01-01T00:00:00Z',
       reviewedThroughId: 'entry-1',
     });
-    expect(mockInvoke).toHaveBeenCalledWith('mark_audit_reviewed_scoped', {
+    expectSingleInvoke(['mark_audit_reviewed_scoped', {
       sessionToken: TOKEN,
       args: {
         reviewedThroughCreatedAt: '2026-01-01T00:00:00Z',
         reviewedThroughId: 'entry-1',
       },
-    });
+    }, undefined]);
   });
 
   it('exportAuditLogScoped calls correct command', async () => {
     mockInvoke.mockResolvedValue({ csv: 'col1,col2', row_count: 10 });
     const result = await exportAuditLogScoped(TOKEN, { outcome: 'success' });
-    expect(mockInvoke).toHaveBeenCalledWith('export_audit_log_scoped', {
+    expectSingleInvoke(['export_audit_log_scoped', {
       sessionToken: TOKEN,
       args: { outcome: 'success' },
-    });
+    }, undefined]);
     expect(result.row_count).toBe(10);
   });
 
   it('getAuditReviewStatusScoped calls correct command', async () => {
     mockInvoke.mockResolvedValue({ total: 100, reviewed: 50 });
     await getAuditReviewStatusScoped(TOKEN);
-    expect(mockInvoke).toHaveBeenCalledWith('get_audit_review_status_scoped', {
+    expectSingleInvoke(['get_audit_review_status_scoped', {
       sessionToken: TOKEN,
-    });
+    }, undefined]);
   });
 });

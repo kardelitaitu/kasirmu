@@ -18,7 +18,7 @@ import { Localized, useLocalization } from '@fluent/react';
 export interface AnalyticsCardFrameProps {
   /** Stable per-workspace card id (class suffix + aria wiring). */
   cid: string;
-  size?: string | undefined;
+  size?: string | undefined; // skipcq: JS-T1001 -- exactOptionalPropertyTypes: callers pass explicit undefined
   titleKey: string;
   title: string;
   /** Per-card description key — the info button's aria/title (NOT the title). */
@@ -32,10 +32,10 @@ export interface AnalyticsCardFrameProps {
   last: boolean;
   /** Viewport anchor for the portaled menu (screen-computed from the trigger). */
   menuAnchor: { bottom: number; right: number } | null;
-  menuRef: RefObject<HTMLDivElement>;
+  menuRef: RefObject<HTMLDivElement | null>;
   /** Body scale + ref for the expanded-card smart scaling (screen-owned effect). */
   expandScale: number;
-  expandedBodyRef: RefObject<HTMLDivElement>;
+  expandedBodyRef: RefObject<HTMLDivElement | null>;
   /** Rendered first in the actions cluster (heatmap's CSV export). */
   exportSlot?: ReactNode;
   onDragStart: () => void;
@@ -55,6 +55,7 @@ export interface AnalyticsCardFrameProps {
   children: ReactNode;
 }
 
+// skipcq: JS-0067 -- ES module scope, not the global scope
 export function AnalyticsCardFrame({
   cid,
   size,

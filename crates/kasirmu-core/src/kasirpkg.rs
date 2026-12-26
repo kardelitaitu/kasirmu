@@ -40,11 +40,10 @@
 
 use std::collections::HashMap;
 
-use aead::{Aead, KeyInit, OsRng, Payload};
+use aead::{Aead, KeyInit, Payload};
 use aes_gcm::Aes256Gcm;
-use aes_gcm::Nonce;
 use argon2::Argon2;
-use rand::RngCore;
+use rand::Rng;
 use serde::{Deserialize, Serialize};
 
 use crate::CoreError;
@@ -355,8 +354,8 @@ pub fn export_kasirpkg(
     // 1. Generate random salt and nonce.
     let mut salt = [0u8; SALT_LEN];
     let mut nonce_bytes = [0u8; NONCE_LEN];
-    OsRng.fill_bytes(&mut salt);
-    OsRng.fill_bytes(&mut nonce_bytes);
+    rand::rng().fill_bytes(&mut salt);
+    rand::rng().fill_bytes(&mut nonce_bytes);
 
     // 2. Derive AES-256 key via Argon2id.
     let mut key = [0u8; KEY_LEN];
@@ -425,10 +424,10 @@ pub fn export_kasirpkg(
     // 6. Encrypt with AES-256-GCM, authenticating the padded header block.
     let cipher = Aes256Gcm::new_from_slice(&key)
         .map_err(|e| CoreError::Internal(format!("AES-GCM init: {e}")))?;
-    let nonce = Nonce::from_slice(&nonce_bytes);
+    let nonce = aes_gcm::aead::array::Array::from(nonce_bytes);
     let ciphertext = cipher
         .encrypt(
-            nonce,
+            &nonce,
             Payload {
                 msg: compressed.as_ref(),
                 aad: &header_padded,
@@ -550,10 +549,11 @@ pub(crate) fn import_kasirpkg_with_limits(
     // 4. Decrypt with AES-256-GCM.
     let cipher = Aes256Gcm::new_from_slice(&key)
         .map_err(|e| CoreError::Internal(format!("AES-GCM init: {e}")))?;
-    let nonce = Nonce::from_slice(&nonce_bytes);
+    let nonce = aes_gcm::aead::array::Array::try_from(&nonce_bytes[..])
+        .map_err(|_| CoreError::Internal("invalid nonce length".into()))?;
     let compressed = cipher
         .decrypt(
-            nonce,
+            &nonce,
             Payload {
                 msg: &data[HEADER_LEN..],
                 aad,

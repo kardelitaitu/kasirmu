@@ -1,13 +1,13 @@
 //! Unit tests for crl (super).
 
 use super::*;
-use rsa::RsaPrivateKey;
+use rsa::PrivateKey;
 use rsa::pkcs8::{EncodePublicKey, LineEnding};
 use rsa::signature::{SignatureEncoding, Signer};
 
-fn keypair() -> (RsaPrivateKey, String) {
-    let mut rng = rand::thread_rng();
-    let private_key = RsaPrivateKey::new(&mut rng, 2048).expect("test RSA key");
+fn keypair() -> (PrivateKey, String) {
+    let mut rng = rand::rng();
+    let private_key = PrivateKey::new(&mut rng, 2048).expect("test RSA key");
     let public_pem = private_key
         .to_public_key()
         .to_public_key_pem(LineEnding::LF)
@@ -15,7 +15,7 @@ fn keypair() -> (RsaPrivateKey, String) {
     (private_key, public_pem)
 }
 
-fn sign(key: &RsaPrivateKey, payload: &str) -> String {
+fn sign(key: &PrivateKey, payload: &str) -> String {
     let signing_key = rsa::pkcs1v15::SigningKey::<Sha256>::new(key.clone());
     base64::engine::general_purpose::STANDARD
         .encode(signing_key.sign(payload.as_bytes()).to_bytes())

@@ -952,7 +952,7 @@ fn freeze_gift_card_race_cannot_overwrite_a_competing_transition() {
     };
     locked_rx.recv().unwrap();
 
-    let conn_a = Connection::open(&db_path).unwrap();
+    let mut conn_a: Connection = Connection::open(&db_path).unwrap();
     conn_a.pragma_update(None, "busy_timeout", "5000").unwrap();
     A_WAITING_TX.lock().unwrap().replace(a_waiting_tx);
     conn_a.busy_handler(Some(note_a_is_waiting)).unwrap();
@@ -982,8 +982,6 @@ fn freeze_gift_card_race_cannot_overwrite_a_competing_transition() {
         updated_at, "2020-01-01T00:00:00.000Z",
         "the refused freeze must leave the row untouched"
     );
-
-    drop(conn_a);
 }
 
 /// C18 (slice P1.4): the same compare-and-set in the other direction.
@@ -1047,7 +1045,7 @@ fn unfreeze_gift_card_race_cannot_overwrite_a_competing_transition() {
     };
     locked_rx.recv().unwrap();
 
-    let conn_a = Connection::open(&db_path).unwrap();
+    let mut conn_a: Connection = Connection::open(&db_path).unwrap();
     conn_a.pragma_update(None, "busy_timeout", "5000").unwrap();
     A_WAITING_TX.lock().unwrap().replace(a_waiting_tx);
     conn_a.busy_handler(Some(note_a_is_waiting)).unwrap();
@@ -1077,8 +1075,6 @@ fn unfreeze_gift_card_race_cannot_overwrite_a_competing_transition() {
         updated_at, "2020-01-01T00:00:00.000Z",
         "the refused unfreeze must leave the row untouched"
     );
-
-    drop(conn_a);
 }
 
 /// The idempotency read must tell "no prior redemption" apart from a read that
@@ -1282,7 +1278,7 @@ fn redeem_gift_card_race_cannot_double_spend_the_same_balance() {
     // uncommitted. A takes the settlement lock itself, so it BLOCKS on B's write
     // lock and only reads the card after B commits (20000 left) — too little for
     // 30000, so the redemption must be refused rather than overdraw.
-    let mut conn_a = Connection::open(&db_path).unwrap();
+    let mut conn_a: Connection = Connection::open(&db_path).unwrap();
     conn_a.pragma_update(None, "busy_timeout", "5000").unwrap();
     A_WAITING_TX.lock().unwrap().replace(a_waiting_tx);
     conn_a.busy_handler(Some(note_a_is_waiting)).unwrap();
@@ -1365,8 +1361,6 @@ fn redeem_gift_card_race_cannot_double_spend_the_same_balance() {
         winners, 1,
         "two settlements of the same balance must not both land"
     );
-
-    drop(conn_a);
 }
 
 /// The CORE currency guard, which the UI guard cannot substitute for.

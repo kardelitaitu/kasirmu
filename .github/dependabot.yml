@@ -46,6 +46,18 @@ updates:
       ui-npm:
         patterns:
           - "*"
+    # Majors held until upstream peers allow them (PR #154): eslint 10 is
+    # capped by eslint-plugin-jsx-a11y (peer ^3..^9) and eslint-plugin-react
+    # (peer ..^9.7), both latest; typescript 7 is capped by
+    # typescript-eslint 8.77 (peer typescript <6.1.0), so ui pins
+    # typescript ^6.0.3. Drop an entry when its blocker ships support.
+    ignore:
+      - dependency-name: "eslint"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "@eslint/js"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "typescript"
+        update-types: ["version-update:semver-major"]
   - package-ecosystem: "gomod"
     directory: "/apps/license-server"
     schedule:

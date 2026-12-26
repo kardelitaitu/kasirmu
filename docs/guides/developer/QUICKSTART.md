@@ -15,7 +15,7 @@ This guide gets kasir.mu building and running on your machine in under 15 minute
 | Tool | Version | Why |
 |------|---------|-----|
 | **Rust** | 1.88+ stable (`rustup install stable`) | The workspace uses edition 2024 and axum/tower-http deps that require rustc ≥ 1.88 |
-| **Node.js** | >=22 LTS | Tauri v2 webview (React 18 + TypeScript) |
+| **Node.js** | >=22 LTS | Tauri v2 webview (React 19 + TypeScript) |
 | **npm** | >=11 | Required by `ui/package.json` `engines`; needed for `allowScripts`/`npm approve-scripts` |
 | **Tauri v2 prerequisites** | Per [Tauri docs](https://tauri.app/v2/guides/) | WebView2 on Windows, webkit2gtk on Linux, etc. |
 | **SQLite** | 3.x (bundled via `rusqlite`) | Local persistence — no separate install needed |

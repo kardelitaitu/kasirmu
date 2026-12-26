@@ -13,10 +13,9 @@
 //! enumeration oracle. The signature check uses `Mac::verify_slice`
 //! (constant-time).
 
-use hmac::{Hmac, Mac};
-use sha2::Sha256;
+use hmac::{Hmac, KeyInit, Mac};
 
-type HmacSha256 = Hmac<Sha256>;
+type HmacSha256 = Hmac<sha2::Sha256>;
 
 /// How long a picker ticket stays valid, in seconds.
 ///

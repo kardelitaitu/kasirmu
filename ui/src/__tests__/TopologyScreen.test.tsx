@@ -364,6 +364,7 @@ const sampleStores = [
 // ── Helpers ────────────────────────────────────────────────────────
 
 /** Simulate a canvas save with the given workspace nodes and wires. */
+// skipcq: JS-0067 -- ES module scope, not the global scope
 async function triggerSave(
   workspaceNodes: unknown[],
   wires: unknown[] = [],
@@ -375,6 +376,7 @@ async function triggerSave(
 }
 
 /** Minimal workspace node factory. */
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function wsNode(overrides: Record<string, unknown> = {}) {
   return {
     id: 'ws-1',
@@ -388,6 +390,7 @@ function wsNode(overrides: Record<string, unknown> = {}) {
 }
 
 /** Minimal store node factory for wire-based resolution testing. */
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function storeNode(overrides: Record<string, unknown> = {}) {
   return {
     id: 'store-1',
@@ -400,6 +403,7 @@ function storeNode(overrides: Record<string, unknown> = {}) {
   };
 }
 
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function locationWire(
   fromNodeId: string,
   toNodeId: string,
@@ -419,6 +423,7 @@ function locationWire(
 }
 
 /** Get the first call's args array for applyTopologyDiff. */
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function appliedArgs() {
   const call = mockApplyTopologyDiff.mock.calls[0];
   if (!call) throw new Error('applyTopologyDiff was not called');
@@ -466,6 +471,9 @@ describe('TopologyScreen', () => {
     await waitFor(() =>
       expect(capturedEditorProps.workspaceInstances).toHaveLength(expectedInstanceCount),
     );
+    // The store list resolves on its own fetch; branch-scoped chrome
+    // (Compare, the selector) only renders once a branch is selected.
+    await waitFor(() => expect(capturedEditorProps.branchId).not.toBe('unassigned'));
   };
 
   // ── Tablet withdrawal (plan-tablet-homescreen-settings.md §5.1) ──
@@ -1826,7 +1834,7 @@ describe('TopologyScreen', () => {
       { id: 'store-target', name: 'Deep Linked', is_primary: false, address: '', tax_id: '', currency: 'USD', timezone: 'UTC', created_at: '', updated_at: '' },
     ]);
     render(<TopologyScreen initialBranchId="store-target" />);
-    await waitFor(() => expect(capturedEditorProps.onSave).toBeDefined());
+    await waitFor(() => expect(capturedEditorProps.branchId).toBe('store-target'));
 
     // The selected branch is only observable through the editor's key
     // (branchId) and the seeds: both must reflect the deep-linked branch.
@@ -1842,9 +1850,7 @@ describe('TopologyScreen', () => {
     // fetches: the location may have been deleted in between. A stale
     // hint must not strand an unowned canvas with a ghost selector value.
     render(<TopologyScreen initialBranchId="store-deleted" />);
-    await waitFor(() => expect(capturedEditorProps.onSave).toBeDefined());
-
-    expect(capturedEditorProps.branchId).toBe('store-1');
+    await waitFor(() => expect(capturedEditorProps.branchId).toBe('store-1'));
     expect(capturedEditorProps.branchLocations).toEqual([
       { id: 'store-1', name: 'Main Street' },
     ]);
@@ -1862,8 +1868,7 @@ describe('TopologyScreen', () => {
       .mockResolvedValueOnce(loadedInstances)
       .mockResolvedValueOnce([]);
     render(<TopologyScreen initialBranchId="store-target" />);
-    await waitFor(() => expect(capturedEditorProps.onSave).toBeDefined());
-    expect(capturedEditorProps.branchId).toBe('store-target');
+    await waitFor(() => expect(capturedEditorProps.branchId).toBe('store-target'));
 
     act(() => { capturedBranchOnChange?.('store-1'); });
     await waitFor(() => expect(mockListWorkspacesScoped).toHaveBeenCalledTimes(2));

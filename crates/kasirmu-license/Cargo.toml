@@ -17,7 +17,7 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
-rsa = { version = "0.9", features = ["pem", "sha2"] }
+rsa = { version = "0.10", features = ["pkcs1v15"] }
 base64 = { workspace = true }
 sha2 = { workspace = true }
 hex = { workspace = true }

@@ -671,7 +671,7 @@ DOOR_ORDER = ("own-tx", "tx-handle", "tx-param", "conn-param", "door")
 # OWN_TX cannot see either and the fn reads as one autocommit statement per
 # line: a SAVEPOINT <name> (TOOLING-WTXWINDOW-01, round 52, downgrade.rs:78) and
 # a BEGIN [IMMEDIATE|DEFERRED|EXCLUSIVE] (TOOLING-WTXBEGIN-01, round 51,
-# popularity.rs:982 and stock_counts.rs:114). Both feed the position comparison,
+# popularity.rs:982 and stock_counts.rs:145). Both feed the position comparison,
 # so a transaction that opens AFTER the write still guards nothing. What does
 # NOT open one: a RELEASE, a ROLLBACK TO or a COMMIT of the same name - none of
 # them carries the opening word. The trailing boundary keeps BEGINNING from

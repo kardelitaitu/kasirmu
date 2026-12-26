@@ -50,13 +50,14 @@ export interface UseKdsTabIndicatorResult {
   /** The measured pill position, applied as an inline style by the screen. */
   tabIndicator: { left: number; width: number };
   /** The `.kds-tabs` track the pill is absolutely positioned inside. */
-  tabsTrackRef: RefObject<HTMLDivElement>;
-  tabOpenRef: RefObject<HTMLButtonElement>;
-  tabCompletedRef: RefObject<HTMLButtonElement>;
+  tabsTrackRef: RefObject<HTMLDivElement | null>;
+  tabOpenRef: RefObject<HTMLButtonElement | null>;
+  tabCompletedRef: RefObject<HTMLButtonElement | null>;
   /** The animated `.kds-tab-indicator` span. */
-  tabIndicatorRef: RefObject<HTMLSpanElement>;
+  tabIndicatorRef: RefObject<HTMLSpanElement | null>;
 }
 
+// skipcq: JS-0067 -- ES module scope, not the global scope
 export function useKdsTabIndicator({
   activeTab,
   orderCount,

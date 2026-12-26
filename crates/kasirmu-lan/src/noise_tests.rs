@@ -775,7 +775,7 @@ fn salt_of(byte: u8) -> [u8; LAN_PSK_SALT_LEN] {
 /// been given a store salt would hold its own key.
 fn fresh_secret_hex() -> String {
     let mut secret = [0u8; 32];
-    rand::RngCore::fill_bytes(&mut rand::rngs::OsRng, &mut secret);
+    rand::Rng::fill_bytes(&mut rand::rng(), &mut secret);
     hex::encode(secret)
 }
 

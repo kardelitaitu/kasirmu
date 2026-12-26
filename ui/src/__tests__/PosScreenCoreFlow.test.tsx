@@ -255,6 +255,7 @@ vi.mock('@/hooks/useFeatures', () => ({
  * passed alone and failed in a full run, where another file's stub leaked in.
  * Measured 2026-10-19; see docs/records/audits/course-bar-render-gates.md gate 1.
  */
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function stubLandscape(): () => void {
   // ⚠️ The VIEWPORT, not only the query. `readIsLandscape` prefers matchMedia but
   // falls back to `innerWidth > innerHeight` when the host cannot answer, and
@@ -269,10 +270,10 @@ function stubLandscape(): () => void {
     matches: query === '(orientation: landscape)',
     media: query,
     onchange: null,
-    addEventListener: () => {},
-    removeEventListener: () => {},
-    addListener: () => {},
-    removeListener: () => {},
+    addEventListener: () => undefined,
+    removeEventListener: () => undefined,
+    addListener: () => undefined,
+    removeListener: () => undefined,
     dispatchEvent: () => false,
   })) as unknown as typeof window.matchMedia;
   return () => {
@@ -282,6 +283,7 @@ function stubLandscape(): () => void {
   };
 }
 
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function shiftFixture(openedAt?: Date) {
   const date = openedAt ?? new Date();
   return {
@@ -452,6 +454,7 @@ payment-shortfall-cancel = Cancel
 
 // ── Test helpers ───────────────────────────────────────────────────────
 
+// skipcq: JS-0067 -- ES module scope, not the global scope
 async function renderPosScreenWithShift(openedAt?: Date) {
   vi.mocked(shiftsApi.getActiveShiftScoped).mockResolvedValueOnce(shiftFixture(openedAt));
   vi.mocked(settingsApi.getReceiptSettingsScoped).mockResolvedValueOnce(receiptSettingsFixture);
@@ -1122,7 +1125,7 @@ describe('PosScreen — Core Sale Flow (TDD)', () => {
   // The stale read resolves with DISTINCTLY DIFFERENT values -- true against the
   // current false -- so the late write is observable rather than a no-op.
   it('ignores a slower receipt-settings read from the previous store', async () => {
-    let releaseStale: (v: unknown) => void = () => {};
+    let releaseStale: (v: unknown) => void = () => undefined;
     const stalePending = new Promise((resolve) => { releaseStale = resolve; });
 
     // First read held open; it will answer with the PREVIOUS store value.
@@ -1209,7 +1212,7 @@ describe('PosScreen — Core Sale Flow (TDD)', () => {
     // its scanner registration in the mock's single slot. See
     // docs/records/audits/scanner-disabled-on-restaurant-pos.md and
     // course-bar-render-gates.md.
-    let releaseFirst: (v: string | null) => void = () => {};
+    let releaseFirst: (v: string | null) => void = () => undefined;
     const firstRead = new Promise<string | null>((resolve) => { releaseFirst = resolve; });
     let readNo = 0;
     vi.mocked(settingsApi.getSettingScoped).mockImplementation(((_token: string | null,
@@ -1377,7 +1380,7 @@ describe('PosScreen — Core Sale Flow (TDD)', () => {
   // course bar above, and unlike the course bar it has no per-item early return.
   it('ignores a slower order-type-prompt read from the previous store', async () => {
     wsState.activeWorkspace = 'restaurant-pos';
-    let releaseStale: (v: unknown) => void = () => {};
+    let releaseStale: (v: unknown) => void = () => undefined;
     const stalePending = new Promise((resolve) => { releaseStale = resolve; });
 
     // Read 1 is held open and will answer ENABLED.
@@ -3111,15 +3114,25 @@ describe('PosScreen — Core Sale Flow (TDD)', () => {
       expect(screen.getByText('Test Item')).toBeInTheDocument();
     });
 
+    // The trim handler is registered by an effect keyed on the cart lines;
+    // flush passive effects so the listener closing over the scanned line
+    // is the one bound before the event fires.
+    await act(async () => { await Promise.resolve(); });
+
     // Dispatch memory trim event
     act(() => {
       window.dispatchEvent(new CustomEvent('kasirmu:trimMemory', { detail: { level: 80 } }));
     });
 
-    const stored = localStorage.getItem(`pos-active-draft:${STORE_ID}`);
-    expect(stored).not.toBeNull();
-    const parsed = JSON.parse(stored!);
-    expect(parsed.lines.some((l: { sku: string }) => l.sku === 'ITEM-001')).toBe(true);
+    // The trim handler persists from state an effect mirrors after render,
+    // so wait for the write rather than reading storage in the same tick.
+    await waitFor(() => {
+      const stored = localStorage.getItem(`pos-active-draft:${STORE_ID}`);
+      expect(stored).not.toBeNull();
+      if (stored === null) throw new Error('trim handler did not persist a draft');
+      const parsed = JSON.parse(stored);
+      expect(parsed.lines.some((l: { sku: string }) => l.sku === 'ITEM-001')).toBe(true);
+    });
 
     localStorage.removeItem(`pos-active-draft:${STORE_ID}`);
   });

@@ -23,11 +23,13 @@ vi.mock('@/hooks/useFeatures', () => ({
   },
 }));
 
+// skipcq: JS-0067 -- ES module scope, not the global scope
 async function renderWithFluent(ui: React.ReactElement) {
   const wrapped = withFluent(<ToastProvider>{ui}</ToastProvider>, salesFtl, kdsFtl, tablesFtl);
   await renderInAct(wrapped);
 }
 
+// skipcq: JS-0067 -- ES module scope, not the global scope
 async function renderWithFluentId(ui: React.ReactElement) {
   const wrapped = withFluentLocale('id', <ToastProvider>{ui}</ToastProvider>, salesIdFtl, kdsIdFtl, tablesIdFtl);
   await renderInAct(wrapped);
@@ -234,7 +236,7 @@ describe('RetailFnBar', () => {
   });
 
   it('focuses SKU input ref when Focus SKU button is clicked', async () => {
-    const mockInput = { current: { focus: vi.fn() } } as unknown as React.RefObject<HTMLInputElement>;
+    const mockInput = { current: { focus: vi.fn() } } as unknown as React.RefObject<HTMLInputElement | null>;
     await renderWithFluent(<RetailFnBar {...defaultProps} skuInputRef={mockInput} />);
 
     await screen.getByText('Search').click();

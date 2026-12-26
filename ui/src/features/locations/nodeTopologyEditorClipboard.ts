@@ -39,7 +39,7 @@ export interface TopologyEditorClipboardDeps {
   pan: { x: number; y: number };
   zoom: number;
   /** Canvas element ref — supplies the client rect the clamp works against. */
-  canvasRef: RefObject<HTMLDivElement>;
+  canvasRef: RefObject<HTMLDivElement | null>;
   /** Shared creation-path gate (branch + warehouse tier cap); editor-owned
    *  because the other creation routes (add node, Alt+drag, commitDuplicate)
    *  call it too. */
@@ -63,6 +63,7 @@ export interface TopologyEditorClipboardDeps {
 /** Owns the clipboard refs and the copy/duplicate/paste callbacks. The
  *  returned names are the original locals, so the keyboard deps object and
  *  the inspector drawer prop keep their pre-extraction text. */
+// skipcq: JS-0067 -- ES module scope, not the global scope
 export function useTopologyEditorClipboard(deps: TopologyEditorClipboardDeps) {
   const {
     nodes,

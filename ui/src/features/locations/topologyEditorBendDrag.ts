@@ -33,7 +33,7 @@ export interface TopologyBendDragDeps {
   /** Selection reducer wire selector — a bend gesture selects its wire. */
   selectWire: (id: string) => void;
   /** Canvas element providing the getBoundingClientRect origin for coords. */
-  canvasRef: React.RefObject<HTMLDivElement>;
+  canvasRef: React.RefObject<HTMLDivElement | null>;
   /** Wire graph setter: bend insert, update and remove all write through it. */
   setWires: (value: SetStateAction<TopologyWireData[]>) => void;
   /** History setter — used only to pop a no-op drag entry on mouseup. */
@@ -63,6 +63,7 @@ export interface TopologyBendDragDeps {
 /**
  * The three bend gestures, with the same identities the inline originals had.
  */
+// skipcq: JS-0067 -- ES module scope, not the global scope
 export function useTopologyEditorBendDrag(deps: TopologyBendDragDeps): {
   startBendDrag: (e: React.MouseEvent, wireId: string, index: number, startX: number, startY: number, created?: boolean) => void;
   startGhostBendDrag: (e: React.MouseEvent, wireId: string, segmentIndex: number, mx: number, my: number) => void;

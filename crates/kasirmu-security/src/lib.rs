@@ -84,7 +84,7 @@ pub mod tls;
 #[cfg(target_os = "windows")]
 pub mod windows;
 
-use rand::RngCore;
+use rand::TryRng;
 use serde::{Deserialize, Serialize};
 use zeroize::{Zeroize, Zeroizing};
 
@@ -189,7 +189,7 @@ pub trait Keyring {
     /// the current key was still the old one.
     fn rotate_key(&self, name: &str) -> Result<RotationInfo, SecurityError> {
         let mut key_bytes = [0u8; 32];
-        rand::thread_rng()
+        rand::rngs::SysRng
             .try_fill_bytes(&mut key_bytes)
             .map_err(|e| SecurityError::KeyGenerationFailed(format!("rng error: {e}")))?;
 
@@ -264,7 +264,7 @@ pub fn default_keyring() -> Result<Box<dyn Keyring>, SecurityError> {
         target_os = "android"
     )))]
     {
-        Ok(Box::new(InMemoryKeyring::new()))
+        Ok(Box::<InMemoryKeyring>::default())
     }
 }
 
@@ -323,7 +323,7 @@ impl Keyring for InMemoryKeyring {
     /// the contract, and the trait doc should not be read as this method's spec.
     fn rotate_key(&self, name: &str) -> Result<RotationInfo, SecurityError> {
         let mut key_bytes = [0u8; 32];
-        rand::thread_rng()
+        rand::rngs::SysRng
             .try_fill_bytes(&mut key_bytes)
             .map_err(|e| SecurityError::KeyGenerationFailed(format!("rng error: {e}")))?;
 

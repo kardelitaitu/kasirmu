@@ -9,7 +9,7 @@ import { dismissRestaurantCartSheet, openRestaurantPosWithItem } from './helpers
 //
 // ⚠️ CORRECTED 2026-10-14 (round 217). In the RESTAURANT workspace the cart header's
 // terminal-action cluster does not render at all: it is wrapped in
-// `!sidebarOwnsTerminalActions` (`CartPanel.tsx:649`, documented at `:641-648`), because
+// `!sidebarOwnsTerminalActions` (`CartPanel.tsx:496`, documented at `:488-493`), because
 // PosScreen hands those controls to the sidebar popover. So `pos-cart-kds-btn` AND the
 // floor-plan button inside that cluster are correctly absent here — round 216 read the
 // second one as a feature gate (true, but not the whole story) and the first as reachable

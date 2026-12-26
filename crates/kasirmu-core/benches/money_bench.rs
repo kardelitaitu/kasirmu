@@ -7,8 +7,9 @@
 // so the workspace-wide `missing_docs` lint cannot be satisfied here.
 #![allow(missing_docs)]
 
-use criterion::{Criterion, black_box, criterion_group, criterion_main};
+use criterion::{Criterion, criterion_group, criterion_main};
 use foundation::money::{Currency, Money};
+use std::hint::black_box;
 
 fn usd() -> Currency {
     "USD".parse().unwrap()

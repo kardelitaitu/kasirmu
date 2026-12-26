@@ -47,7 +47,7 @@ sha2 = { workspace = true }
 hex = { workspace = true }
 reqwest = { workspace = true }
 lettre = { workspace = true }
-redis = { version = "0.27", features = ["tokio-comp", "connection-manager"] }
+redis = { version = "1.6", features = ["tokio-comp", "connection-manager"] }
 console-subscriber = { workspace = true, optional = true }
 
 prometheus = { workspace = true }

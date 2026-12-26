@@ -236,7 +236,7 @@
 }
 
 /* ── Responsive ───────────────────────────────────────── */
-@media (max-width: var(--bp-mobile)) {
+@media (max-width: 480px) /* --bp-mobile; var() is invalid in media queries */ {
   .appearance-colour-row {
     flex-direction: column;
     align-items: flex-start;

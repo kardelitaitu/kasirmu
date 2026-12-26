@@ -79,7 +79,7 @@ const setup = (
     left: rect.left,
     top: rect.top,
   } as DOMRect);
-  const canvasRef: RefObject<HTMLDivElement> = { current: canvas };
+  const canvasRef: RefObject<HTMLDivElement | null> = { current: canvas };
 
   const nodesRef: MutableRefObject<NodeGraph> = { current: seedNodes };
   const wiresRef: MutableRefObject<WireGraph> = { current: seedWires };
@@ -100,7 +100,7 @@ const setup = (
     history.length = 0;
     history.push(...next);
   });
-  const selectWire = vi.fn((_id: string) => {});
+  const selectWire = vi.fn((_id: string) => undefined);
   /** Mirrors the editor's pushHistory for everything the bend gesture uses:
    *  an explicit snapshot wins, otherwise the live refs. (Redo-clearing and
    *  the 50-entry cap are pushHistory's own business and already covered by

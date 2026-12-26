@@ -1,5 +1,5 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, waitFor, fireEvent, createEvent } from '@testing-library/react';
+import { act, render, screen, waitFor, fireEvent, createEvent } from '@testing-library/react';
 import LicenseActivationScreen from '../LicenseActivationScreen';
 import { activateLicense, getHardwareFingerprint, getMachineId } from '@/api/license';
 import { getVersion, getLocalIp, type VersionInfo } from '@/api/system';
@@ -151,6 +151,7 @@ vi.mock('@/app/ThemeToggle', () => ({
 // ── Helpers ──────────────────────────────────────────────────────
 
 /** Fill all 3 form fields with fireEvent.change (sync, no per-char overhead). */
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function fillForm(email = 'test@test.com', phone = '08123456789', key = 'KEY123') {
   fireEvent.change(screen.getByLabelText(/^Email Address$/i), { target: { value: email } });
   fireEvent.change(screen.getByLabelText(/^Phone Number$/i), { target: { value: phone } });
@@ -158,6 +159,7 @@ function fillForm(email = 'test@test.com', phone = '08123456789', key = 'KEY123'
 }
 
 /** Click the Activate License submit button via fireEvent.click (sync). */
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function clickSubmit() {
   fireEvent.click(screen.getByRole('button', { name: /Activate License/i }));
 }
@@ -177,6 +179,9 @@ describe('LicenseActivationScreen - Exhaustive Suite', () => {
   }
 
   afterEach(() => {
+    // A pairing case that fails mid-fake-timers must not freeze the clock
+    // for every case after it.
+    vi.useRealTimers();
     fetchSpy.mockRestore();
   });
 
@@ -294,7 +299,7 @@ describe('LicenseActivationScreen - Exhaustive Suite', () => {
     });
 
     it('5. Component unmounting during getVersion fetch prevents state updates', () => {
-      let resolveVersion: (value: VersionInfo) => void = () => {};
+      let resolveVersion: (value: VersionInfo) => void = () => undefined;
       const promise = new Promise<VersionInfo>(resolve => { resolveVersion = resolve; });
       vi.mocked(getVersion).mockReturnValue(promise);
       
@@ -304,7 +309,7 @@ describe('LicenseActivationScreen - Exhaustive Suite', () => {
     });
 
     it('6. Component unmounting during getLocalIp fetch prevents state updates', () => {
-      let resolveIp: (value: string) => void = () => {};
+      let resolveIp: (value: string) => void = () => undefined;
       const promise = new Promise<string>(resolve => { resolveIp = resolve; });
       vi.mocked(getLocalIp).mockReturnValue(promise);
       
@@ -401,7 +406,7 @@ describe('LicenseActivationScreen - Exhaustive Suite', () => {
 
   describe('3. Loading State Behavior', () => {
     it('18. Inputs become disabled when loading is true', () => {
-      let resolveActivate: (value: boolean) => void = () => {};
+      let resolveActivate: (value: boolean) => void = () => undefined;
       const promise = new Promise<boolean>(resolve => { resolveActivate = resolve; });
       vi.mocked(activateLicense).mockReturnValue(promise);
       
@@ -417,7 +422,7 @@ describe('LicenseActivationScreen - Exhaustive Suite', () => {
     });
 
     it('19. Clear buttons disappear while loading is true', () => {
-      let resolveActivate: (value: boolean) => void = () => {};
+      let resolveActivate: (value: boolean) => void = () => undefined;
       vi.mocked(activateLicense).mockReturnValue(new Promise<boolean>(resolve => { resolveActivate = resolve; }));
       
       renderOnForm();
@@ -429,7 +434,7 @@ describe('LicenseActivationScreen - Exhaustive Suite', () => {
     });
 
     it('20. The Submit button becomes disabled while loading is true', () => {
-      let resolveActivate: (value: boolean) => void = () => {};
+      let resolveActivate: (value: boolean) => void = () => undefined;
       vi.mocked(activateLicense).mockReturnValue(new Promise<boolean>(resolve => { resolveActivate = resolve; }));
       
       renderOnForm();
@@ -442,7 +447,7 @@ describe('LicenseActivationScreen - Exhaustive Suite', () => {
     });
 
     it('21. The Submit button text changes to "Activating..." when loading', () => {
-      let resolveActivate: (value: boolean) => void = () => {};
+      let resolveActivate: (value: boolean) => void = () => undefined;
       vi.mocked(activateLicense).mockReturnValue(new Promise<boolean>(resolve => { resolveActivate = resolve; }));
       
       renderOnForm();
@@ -454,7 +459,7 @@ describe('LicenseActivationScreen - Exhaustive Suite', () => {
     });
 
     it('22. A loading spinner SVG is rendered inside the Submit button while loading', () => {
-      let resolveActivate: (value: boolean) => void = () => {};
+      let resolveActivate: (value: boolean) => void = () => undefined;
       vi.mocked(activateLicense).mockReturnValue(new Promise<boolean>(resolve => { resolveActivate = resolve; }));
       
       const { container } = render(<LicenseActivationScreen onActivated={mockOnActivated} />);
@@ -547,7 +552,7 @@ describe('LicenseActivationScreen - Exhaustive Suite', () => {
     });
 
     it('31. Multiple rapid submission attempts are blocked', async () => {
-      let resolveActivate: (value: boolean) => void = () => {};
+      let resolveActivate: (value: boolean) => void = () => undefined;
       vi.mocked(activateLicense).mockReturnValue(new Promise<boolean>(resolve => { resolveActivate = resolve; }));
       
       renderOnForm();
@@ -714,7 +719,7 @@ describe('LicenseActivationScreen - Exhaustive Suite', () => {
     });
 
     it('45. Component unmounting while readText() is awaiting does not cause errors', async () => {
-      let resolveReadText: (value: string) => void = () => {};
+      let resolveReadText: (value: string) => void = () => undefined;
       mockClipboardReadText.mockReturnValue(new Promise<string>(resolve => { resolveReadText = resolve; }));
       
       const { unmount } = render(<LicenseActivationScreen onActivated={mockOnActivated} />);
@@ -890,14 +895,14 @@ describe('LicenseActivationScreen - Exhaustive Suite', () => {
       fireEvent.click(pairTab);
 
       // Flush microtasks
-      await vi.runOnlyPendingTimersAsync();
+      await act(async () => { await vi.runOnlyPendingTimersAsync(); });
 
       expect(startDevicePairing).toHaveBeenCalled();
       expect(screen.getByTestId('pairing-code-display')).toHaveTextContent('WXYZ - 7890');
       expect(screen.getByTestId('pairing-qr-code')).toBeInTheDocument();
 
-      // Advance 3s for poll interval
-      await vi.advanceTimersByTimeAsync(3000);
+      // Two poll ticks: pending, then the claim.
+      await act(async () => { await vi.advanceTimersByTimeAsync(6000); });
 
       expect(pollDevicePairing).toHaveBeenCalledWith('poll-license-123');
       expect(mockAddToast).toHaveBeenCalledWith({

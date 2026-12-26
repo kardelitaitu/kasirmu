@@ -2389,11 +2389,10 @@ fn a_broken_ledger_read_is_not_reported_as_an_empty_ledger() {
 /// The production key's private half is not in the repo, so a test that wants
 /// a VERIFYING row has to mint its own and pass the PEM to
 /// [`TenantSubscription::load_with_public_key`].
-fn adr81_keypair() -> (rsa::RsaPrivateKey, String) {
+fn adr81_keypair() -> (rsa::PrivateKey, String) {
     use rsa::pkcs8::EncodePublicKey;
 
-    let private =
-        rsa::RsaPrivateKey::new(&mut rand::thread_rng(), 2048).expect("generate test RSA key");
+    let private = rsa::PrivateKey::new(&mut rand::rng(), 2048).expect("generate test RSA key");
     let public_pem = private
         .to_public_key()
         .to_public_key_pem(rsa::pkcs8::LineEnding::LF)
@@ -2401,7 +2400,7 @@ fn adr81_keypair() -> (rsa::RsaPrivateKey, String) {
     (private, public_pem)
 }
 
-fn adr81_sign(key: &rsa::RsaPrivateKey, payload: &str) -> String {
+fn adr81_sign(key: &rsa::PrivateKey, payload: &str) -> String {
     use base64::Engine;
     use rsa::pkcs1v15::SigningKey;
     use rsa::signature::{SignatureEncoding, Signer};

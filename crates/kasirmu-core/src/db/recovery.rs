@@ -420,12 +420,21 @@ pub fn candidate_sha256(path: &Path) -> Result<String, CoreError> {
         ))
     })?;
     let mut hasher = sha2::Sha256::new();
-    std::io::copy(&mut file, &mut hasher).map_err(|e| {
-        CoreError::Internal(format!(
-            "cannot read candidate '{}' to hash it: {e}",
-            path.display()
-        ))
-    })?;
+    // sha2 0.11 dropped the io::Write impl; stream through Digest::update.
+    let mut buf = [0u8; 8192];
+    loop {
+        use std::io::Read as _;
+        let n = file.read(&mut buf).map_err(|e| {
+            CoreError::Internal(format!(
+                "cannot read candidate '{}' to hash it: {e}",
+                path.display()
+            ))
+        })?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
     Ok(hasher
         .finalize()
         .iter()

@@ -19,7 +19,7 @@ next: none | perf: N/A
 //! credential narrow: once an opaque session token exists, all
 //! authenticated commands use it instead.
 
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use sha2::Sha256;
 
 type HmacSha256 = Hmac<Sha256>;

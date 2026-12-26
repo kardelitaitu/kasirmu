@@ -6,6 +6,8 @@
  * three-bar icon encoding the mode. Pure presentational — no editor state.
  */
 
+import type { JSX } from 'react';
+
 /** Alignment / distribution modes for the multi-select toolbar. */
 export type AlignMode = 'left' | 'hcenter' | 'right' | 'top' | 'vcenter' | 'bottom' | 'dist-h' | 'dist-v';
 
@@ -23,6 +25,7 @@ export const ALIGN_ACTIONS: { mode: AlignMode; ariaId: string }[] = [
 /** Compact alignment glyphs — three bars whose arrangement encodes the
  *  mode (edges, centers, or even spacing), matching the standard diagram-
  *  tool icon language. */
+// skipcq: JS-0067 -- ES module scope, not the global scope
 export function AlignGlyph({ mode }: { mode: AlignMode }) {
   let bars: JSX.Element[];
   switch (mode) {

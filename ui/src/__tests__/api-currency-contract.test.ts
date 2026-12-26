@@ -26,6 +26,14 @@ import {
   deleteExchangeRateScoped,
 } from '@/api/currency';
 
+// tauri-specta rc.29 generated commands forward an optional InvokeOptions
+// argument, so loggedInvoke now receives a trailing undefined options arg.
+// Assert the exact call tuple strictly: toHaveBeenCalledWith would treat a
+// trailing undefined as redundant, while toStrictEqual pins the arity.
+const expectSingleInvoke = (expected: unknown[]) => {
+  expect(mockInvoke.mock.calls).toStrictEqual([expected]);
+};
+
 describe('currency.ts API contract', () => {
   const TOKEN = 'tok_curr';
 
@@ -36,16 +44,16 @@ describe('currency.ts API contract', () => {
   it('getCurrencyInfo calls correct command', async () => {
     mockInvoke.mockResolvedValue({ code: 'IDR', symbol: 'Rp', decimals: 0 });
     const result = await getCurrencyInfo('IDR');
-    expect(mockInvoke).toHaveBeenCalledWith('currency_info', { code: 'IDR' });
+    expectSingleInvoke(['currency_info', { code: 'IDR' }, undefined]);
     expect(result.code).toBe('IDR');
   });
 
   it('listCurrenciesScoped calls correct command', async () => {
     mockInvoke.mockResolvedValue([]);
     await listCurrenciesScoped(TOKEN);
-    expect(mockInvoke).toHaveBeenCalledWith('list_currencies_scoped', {
+    expectSingleInvoke(['list_currencies_scoped', {
       sessionToken: TOKEN,
-    });
+    }, undefined]);
   });
 
   // get_default_currency is the pre-session bootstrap READ (CurrencyProvider
@@ -56,44 +64,44 @@ describe('currency.ts API contract', () => {
   it('getDefaultCurrency calls correct command (no args)', async () => {
     mockInvoke.mockResolvedValue('IDR');
     const result = await getDefaultCurrency();
-    expect(mockInvoke).toHaveBeenCalledWith('get_default_currency');
+    expectSingleInvoke(['get_default_currency', undefined, undefined]);
     expect(result).toBe('IDR');
   });
 
   it('listExchangeRatesScoped calls correct command', async () => {
     mockInvoke.mockResolvedValue([]);
     await listExchangeRatesScoped(TOKEN);
-    expect(mockInvoke).toHaveBeenCalledWith('list_exchange_rates_scoped', {
+    expectSingleInvoke(['list_exchange_rates_scoped', {
       sessionToken: TOKEN,
-    });
+    }, undefined]);
   });
 
   // CUR-11: bounded latest-per-pair listing (PaymentModal picker).
   it('listLatestExchangeRatesScoped calls correct command', async () => {
     mockInvoke.mockResolvedValue([]);
     await listLatestExchangeRatesScoped(TOKEN);
-    expect(mockInvoke).toHaveBeenCalledWith('list_latest_exchange_rates_scoped', {
+    expectSingleInvoke(['list_latest_exchange_rates_scoped', {
       sessionToken: TOKEN,
-    });
+    }, undefined]);
   });
 
   it('createExchangeRateScoped calls correct command', async () => {
     const args = { from_currency: 'USD', to_currency: 'IDR', rate_millionths: 15700000000 };
     mockInvoke.mockResolvedValue({ id: 'er1', ...args });
     const result = await createExchangeRateScoped(TOKEN, args);
-    expect(mockInvoke).toHaveBeenCalledWith('create_exchange_rate_scoped', {
+    expectSingleInvoke(['create_exchange_rate_scoped', {
       sessionToken: TOKEN,
       args,
-    });
+    }, undefined]);
     expect(result.id).toBe('er1');
   });
 
   it('deleteExchangeRateScoped calls correct command', async () => {
     mockInvoke.mockResolvedValue(undefined);
     await deleteExchangeRateScoped(TOKEN, 'er1');
-    expect(mockInvoke).toHaveBeenCalledWith('delete_exchange_rate_scoped', {
+    expectSingleInvoke(['delete_exchange_rate_scoped', {
       sessionToken: TOKEN,
       id: 'er1',
-    });
+    }, undefined]);
   });
 });

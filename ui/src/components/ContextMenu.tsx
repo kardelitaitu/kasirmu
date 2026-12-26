@@ -11,6 +11,7 @@ interface ContextMenuProps {
   onClose: () => void;
 }
 
+// skipcq: JS-0067 -- ES module scope, not the global scope
 export function ContextMenu({ menu, menuRef, onCopy, onPaste }: ContextMenuProps) {
   const { l10n } = useLocalization();
   const positionedRef = useRef(false);
@@ -30,7 +31,7 @@ export function ContextMenu({ menu, menuRef, onCopy, onPaste }: ContextMenuProps
 
   return (
     <div
-      ref={menuRef as React.RefObject<HTMLDivElement>}
+      ref={menuRef as React.RefObject<HTMLDivElement | null>}
       className="ctx-menu"
       style={{ left: menu.x, top: menu.y }}
       role="menu"

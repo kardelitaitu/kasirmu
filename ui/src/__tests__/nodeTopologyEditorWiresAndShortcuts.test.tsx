@@ -2152,7 +2152,7 @@ describe('NodeTopologyEditor — auto-fit on load', () => {
     await waitFor(() => expect(getNodeCount()).toBe(2));
 
     // fitZoom = min(680/2240, 480/340, 1.5) → 0.30 → clamped to 0.4.
-    expect(viewport().style.transform).toContain('scale(0.4)');
+    await waitFor(() => expect(viewport().style.transform).toContain('scale(0.4)'));
   });
 
   it('leaves the view at identity when the diagram fits the viewport', async () => {
@@ -2164,7 +2164,7 @@ describe('NodeTopologyEditor — auto-fit on load', () => {
     mockCanvasSize(1200, 800);
     await waitFor(() => expect(getNodeCount()).toBe(1));
 
-    expect(viewport().style.transform).toBe('translate(0px, 0px) scale(1)');
+    expect(viewport().style.transform).toBe('translate(0px) scale(1)');
   });
 
   it('never refits after the user has interacted, even when the content changes', async () => {
@@ -2178,7 +2178,7 @@ describe('NodeTopologyEditor — auto-fit on load', () => {
     renderEditor();
     mockCanvasSize(800, 600);
     await waitFor(() => expect(getNodeCount()).toBe(2));
-    expect(viewport().style.transform).toContain('scale(0.4)'); // fitted on load
+    await waitFor(() => expect(viewport().style.transform).toContain('scale(0.4)')); // fitted on load
 
     // Interact: plain mousedown on node 'a' disarms auto-fit.
     fireEvent.mouseDown(nodeAt(0), { button: 0 });
@@ -2354,7 +2354,7 @@ describe('NodeTopologyEditor — input controller disarm and teardown', () => {
 
     expect(document.querySelector('.topology-marquee')).toBeNull(); // marquee is transient; released already
     expect(document.querySelectorAll('.topology-node.node-selected')).toHaveLength(2);
-    expect(viewport.style.transform).toContain('translate(0px, 0px)');
+    expect(viewport.style.transform).toContain('translate(0px)');
   });
 
   it('pointercancel during a one-finger touch node drag ends the gesture with the node position restored', () => {
@@ -2374,14 +2374,14 @@ describe('NodeTopologyEditor — input controller disarm and teardown', () => {
 
     // No movement crossed the threshold before the cancel → position intact.
     expect(firstNode.style.left).toBe(beforeLeft);
-    expect(viewport.style.transform).toContain('translate(0px, 0px)');
+    expect(viewport.style.transform).toContain('translate(0px)');
 
     // No dangling listeners: a move+up for the cancelled pointer re-arms
     // nothing — the node never re-drags and the viewport never pans.
     fireEvent.pointerMove(document, { pointerId: 7, pointerType: 'touch', clientX: 300, clientY: 300 });
     fireEvent.pointerUp(document, { pointerId: 7, pointerType: 'touch' });
     expect(firstNode.style.left).toBe(beforeLeft);
-    expect(viewport.style.transform).toContain('translate(0px, 0px)');
+    expect(viewport.style.transform).toContain('translate(0px)');
   });
 
   it('unmount tears down the pan, node-drag, bend-drag, and touch document listeners (no post-unmount firing)', () => {
@@ -2436,7 +2436,7 @@ describe('NodeTopologyEditor — input controller disarm and teardown', () => {
     cleanup();
     renderEditor();
     const freshViewport = document.querySelector('.node-canvas-viewport') as HTMLElement;
-    expect(freshViewport.style.transform).toContain('translate(0px, 0px)');
+    expect(freshViewport.style.transform).toContain('translate(0px)');
   });
 
   it('wheel zoom-to-cursor adjusts the pan so the content point under the cursor stays visually fixed', () => {
@@ -2452,12 +2452,16 @@ describe('NodeTopologyEditor — input controller disarm and teardown', () => {
     // center — the whole point of zoom-to-cursor.
     const CX = 400;
     const CY = 300;
-    const contentAtCursor = (tx: string) => {
-      const m = /translate\(([-\d.]+)px,\s*([-\d.]+)px\)\s*scale\(([-\d.]+)\)/.exec(tx);
-      if (!m) throw new Error('unparsable viewport transform: ' + tx);
+    const contentAtCursor = (transform: string) => {
+      // jsdom >= 31 CSSOM serializes translate(x, 0) as translate(x).
+      const match = /translate\(([-\d.]+)px(?:,\s*([-\d.]+)px)?\)\s*scale\(([-\d.]+)\)/.exec(transform);
+      const [, translateX, translateY, scale] = match ?? [];
+      if (translateX === undefined || scale === undefined) {
+        throw new Error(`unparsable viewport transform: ${transform}`);
+      }
       return {
-        x: (CX - parseFloat(m[1]!)) / parseFloat(m[3]!),
-        y: (CY - parseFloat(m[2]!)) / parseFloat(m[3]!),
+        x: (CX - parseFloat(translateX)) / parseFloat(scale),
+        y: (CY - parseFloat(translateY ?? '0')) / parseFloat(scale),
       };
     };
 
@@ -2574,7 +2578,7 @@ describe('NodeTopologyEditor — viewport machinery characterization', () => {
     localStorage.setItem(viewKey('branch-lo'), JSON.stringify({ zoom: 0.05, pan: { x: 0, y: 0 } }));
     renderEditor({ branchId: 'branch-lo' });
     expect(zoomLevel()).toBe('40%');
-    expect(transform()).toBe('translate(0px, 0px) scale(0.4)');
+    expect(transform()).toBe('translate(0px) scale(0.4)');
   });
 
   it('mounts at identity when the saved view is unparsable or only half-shaped', () => {
@@ -2584,14 +2588,14 @@ describe('NodeTopologyEditor — viewport machinery characterization', () => {
     localStorage.setItem(viewKey('bad'), '{not json');
     const first = renderEditor({ branchId: 'bad' });
     expect(zoomLevel()).toBe('100%');
-    expect(transform()).toBe('translate(0px, 0px) scale(1)');
+    expect(transform()).toBe('translate(0px) scale(1)');
     first.unmount();
 
     localStorage.clear();
     localStorage.setItem(viewKey('half'), JSON.stringify({ zoom: 1.5 }));
     renderEditor({ branchId: 'half' });
     expect(zoomLevel()).toBe('100%');
-    expect(transform()).toBe('translate(0px, 0px) scale(1)');
+    expect(transform()).toBe('translate(0px) scale(1)');
   });
 
   it('Reset View anchors the Branch Location card at the fixed margin instead of the canvas origin', () => {
@@ -2605,7 +2609,7 @@ describe('NodeTopologyEditor — viewport machinery characterization', () => {
 
     fireEvent.wheel(canvas(), { deltaY: -100, clientX: 40, clientY: 40 });
     fireEvent.click(screen.getByRole('button', { name: 'Zoom in' }));
-    expect(transform()).not.toBe('translate(0px, 0px) scale(1)');
+    expect(transform()).not.toBe('translate(0px) scale(1)');
 
     fireEvent.click(screen.getByText('Reset View'));
 
@@ -2624,12 +2628,12 @@ describe('NodeTopologyEditor — viewport machinery characterization', () => {
     await waitFor(() => expect(getNodeCount()).toBe(1));
 
     fireEvent.wheel(canvas(), { deltaY: -100, clientX: 10, clientY: 10 });
-    expect(transform()).not.toBe('translate(0px, 0px) scale(1)');
+    expect(transform()).not.toBe('translate(0px) scale(1)');
 
     fireEvent.click(screen.getByText('Reset View'));
 
     expect(zoomLevel()).toBe('100%');
-    expect(transform()).toBe('translate(0px, 0px) scale(1)');
+    expect(transform()).toBe('translate(0px) scale(1)');
   });
 
   it('does not auto-fit an overflowing diagram whose view came back from storage', async () => {
@@ -2706,7 +2710,7 @@ describe('NodeTopologyEditor — viewport machinery characterization', () => {
     expect(btn).toHaveAttribute('aria-expanded', 'false');
     // The selection survives the keystroke: no 'Selection cleared' announce,
     // and the card is still the inspector's subject.
-    let cleared = false;
+    let cleared: boolean;
     try {
       await waitFor(() => expect(live()).toBe('Selection cleared'), { timeout: 600, interval: 50 });
       cleared = true;

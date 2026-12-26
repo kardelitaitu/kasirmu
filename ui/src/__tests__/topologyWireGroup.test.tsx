@@ -13,6 +13,7 @@ import sharedIdFtl from '@/locales/shared.id.ftl?raw';
 
 // ── Mock data factories ────────────────────────────────────────────────
 
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function makeWire(overrides: Partial<TopologyWireData> = {}): TopologyWireData {
   return {
     id: 'wire-1',
@@ -30,6 +31,7 @@ function makeWire(overrides: Partial<TopologyWireData> = {}): TopologyWireData {
   };
 }
 
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function makeError(overrides: Partial<TopologyValidationError> = {}): TopologyValidationError {
   return {
     code: 'warehouse-at-capacity',
@@ -40,18 +42,23 @@ function makeError(overrides: Partial<TopologyValidationError> = {}): TopologyVa
 
 // ── Test utilities ─────────────────────────────────────────────────────
 
+// skipcq: JS-0067 -- ES module scope, not the global scope
 async function renderWithFluent(ui: React.ReactElement) {
-  const wrapped = withFluent(ui, sharedFtl, multiStoreFtl);
+  // Inside an <svg>: React 19 hoists a bare <title> to <head> as document
+  // metadata, so the wire tooltip only exists in SVG context (as in the app).
+  const wrapped = withFluent(<svg>{ui}</svg>, sharedFtl, multiStoreFtl);
   await renderInAct(wrapped);
 }
 
+// skipcq: JS-0067 -- ES module scope, not the global scope
 async function renderWithFluentId(ui: React.ReactElement) {
-  const wrapped = withFluentLocale('id', ui, sharedIdFtl, multiStoreIdFtl);
+  const wrapped = withFluentLocale('id', <svg>{ui}</svg>, sharedIdFtl, multiStoreIdFtl);
   await renderInAct(wrapped);
 }
 
 // ── Default props factory ──────────────────────────────────────────────
 
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function defaultProps(overrides: Partial<{
   wire: TopologyWireData;
   x1: number;
@@ -102,6 +109,7 @@ function defaultProps(overrides: Partial<{
 }
 
 // Helper to get the wire group container (the <g> element)
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function getWireGroup() {
   return document.querySelector('.wire-group');
 }
@@ -122,7 +130,7 @@ describe('TopologyWireGroup', () => {
       const hitbox = screen.getByRole('button', { name: /topology-wire-toggle-aria/ });
       expect(hitbox).toBeInTheDocument();
       expect(hitbox).toHaveAttribute('data-wire-id', 'wire-1');
-      expect(hitbox).toHaveAttribute('tabIndex', '0');
+      expect(hitbox).toHaveAttribute('tabindex', '0');
 
       // End dot - query by class (component only renders start dot)
       const endDots = group?.querySelectorAll('.wire-end-dot');
@@ -172,7 +180,7 @@ describe('TopologyWireGroup', () => {
       const marker = document.querySelector('.wire-validation-marker');
       expect(marker).toBeInTheDocument();
       expect(marker).toHaveAttribute('role', 'button');
-      expect(marker).toHaveAttribute('tabIndex', '0');
+      expect(marker).toHaveAttribute('tabindex', '0');
       expect(marker).toHaveAttribute('aria-label', 'topology-validation-warehouse-at-capacity');
 
       // Position at midpoint

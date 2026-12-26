@@ -4,10 +4,11 @@
 // the workspace-wide `missing_docs` warning cannot be satisfied here.
 #![allow(missing_docs)]
 
-use criterion::{Criterion, black_box, criterion_group, criterion_main};
+use criterion::{Criterion, criterion_group, criterion_main};
 use foundation::cart::{Cart, CartLine};
 use foundation::money::{Currency, Money};
 use foundation::sku::Sku;
+use std::hint::black_box;
 
 fn usd() -> Currency {
     "USD".parse().unwrap()

@@ -209,9 +209,7 @@ pub fn canonical_topology_revision_payload(
     envelope: &str,
 ) -> String {
     let envelope_hash = hex::encode(Sha256::digest(envelope.as_bytes()));
-    let base_str = base_revision
-        .map(|b| b.to_string())
-        .unwrap_or_else(|| "none".to_string());
+    let base_str = base_revision.map_or_else(|| "none".to_string(), |b| b.to_string());
     format!("{tenant_id}:{org_id}:{branch_id}:{revision}:{base_str}:{envelope_hash}")
 }
 
@@ -221,8 +219,8 @@ pub fn sign_topology_revision_payload(key: &[u8], canonical_payload: &str) -> St
     // maximum for the key, and the hmac crate's `new_from_slice` returns Err only for
     // algorithms with a fixed-size key (e.g. SipHash). The error message is the
     // invariant stated in the one place a maintainer would look.
-    let mut mac =
-        <Hmac<Sha256> as Mac>::new_from_slice(key).expect("HMAC-SHA256 accepts any key length");
+    let mut mac = <Hmac<Sha256> as hmac::KeyInit>::new_from_slice(key)
+        .expect("HMAC-SHA256 accepts any key length");
     mac.update(canonical_payload.as_bytes());
     hex::encode(mac.finalize().into_bytes())
 }
@@ -236,7 +234,7 @@ pub fn verify_topology_revision_signature(
     let Ok(sig_bytes) = hex::decode(hex_signature) else {
         return false;
     };
-    let Ok(mut mac) = <Hmac<Sha256> as Mac>::new_from_slice(key) else {
+    let Ok(mut mac) = <Hmac<Sha256> as hmac::KeyInit>::new_from_slice(key) else {
         return false;
     };
     mac.update(canonical_payload.as_bytes());
@@ -245,13 +243,15 @@ pub fn verify_topology_revision_signature(
 
 /// Resolve the active topology signing key and its key identifier (ADR-66 D4).
 pub fn resolved_topology_signing_key(api_secret: &str) -> (String, Vec<u8>) {
-    let key_id = std::env::var("OZ_TOPOLOGY_KEY_ID")
-        .or_else(|_| std::env::var("KASIRMU_TOPOLOGY_KEY_ID"))
-        .unwrap_or_else(|_| "key-2026-10-v1".to_string());
+    let key_id = ["OZ_TOPOLOGY_KEY_ID", "KASIRMU_TOPOLOGY_KEY_ID"]
+        .iter()
+        .find_map(|name| std::env::var(name).ok())
+        .unwrap_or_else(|| "key-2026-10-v1".to_string());
 
-    let raw_key = std::env::var("OZ_TOPOLOGY_SIGNING_KEY")
-        .or_else(|_| std::env::var("KASIRMU_TOPOLOGY_SIGNING_KEY"))
-        .unwrap_or_else(|_| {
+    let raw_key = ["OZ_TOPOLOGY_SIGNING_KEY", "KASIRMU_TOPOLOGY_SIGNING_KEY"]
+        .iter()
+        .find_map(|name| std::env::var(name).ok())
+        .unwrap_or_else(|| {
             if !api_secret.is_empty() {
                 api_secret.to_string()
             } else {
@@ -293,8 +293,9 @@ fn rollout_control_flag(
     if let Some(v) = stored {
         return Ok(setting_flag_is_on(&v));
     }
-    let from_env = env_names.iter().find_map(|name| std::env::var(name).ok());
-    Ok(from_env.is_some_and(|v| setting_flag_is_on(&v)))
+    let from_env: Option<String> = env_names.iter().find_map(|name| std::env::var(name).ok());
+    let enabled: bool = from_env.is_some_and(|v| setting_flag_is_on(&v));
+    Ok(enabled)
 }
 
 /// Check if the centralized web authoring kill switch is active (Phase 5).
@@ -352,7 +353,7 @@ pub fn check_tenant_multi_store_eligibility(
         let is_single_store = matches!(
             tier_key.to_lowercase().as_str(),
             "free" | "plus" | "standard" | "one_time" | "trial"
-        ) || max_locations.map(|m| m <= 1).unwrap_or(false);
+        ) || max_locations.is_some_and(|m| m <= 1);
 
         return Ok(!is_single_store);
     }
@@ -594,6 +595,275 @@ pub async fn topology_plan_handler(
         .into_response()
 }
 
+/// Publish gate checks (kill switch, eligibility, branch containment,
+/// graph validation, step-up PIN): `Some(response)` refuses the publish.
+async fn publish_gate_refusal(
+    state: &AppState,
+    tenant_id: &str,
+    body: &TopologyPublishRequest,
+    headers: &HeaderMap,
+) -> Option<Response> {
+    // 0. Kill switch check (Phase 5)
+    // An unreadable setting refuses the publish: an emergency brake that cannot
+    // be read must not be treated as released.
+    {
+        let db = state.db.lock().await;
+        match is_topology_web_authoring_disabled(&db) {
+            Ok(false) => {}
+            Ok(true) => {
+                return Some((
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    Json(serde_json::json!({
+                        "error": "kill_switch_active",
+                        "message": "Centralized topology web authoring is temporarily disabled by administrative kill switch"
+                    })),
+                )
+                    .into_response());
+            }
+            Err(e) => {
+                tracing::error!(error = %e, tenant_id, "failed to read the topology kill switch");
+                return Some(
+                    (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        Json(serde_json::json!({"error": "rollout_control_check_failed"})),
+                    )
+                        .into_response(),
+                );
+            }
+        }
+    }
+
+    // 1. Multi-store eligibility check (ADR-66 D2 & T11)
+    {
+        let db = state.db.lock().await;
+        match check_tenant_multi_store_eligibility(&db, tenant_id) {
+            Ok(true) => {}
+            Ok(false) => {
+                return Some(
+                    (
+                        StatusCode::FORBIDDEN,
+                        Json(serde_json::json!({
+                            "error": "plan_gate_exceeded",
+                            "message": "Centralized topology authoring requires Pro plan or above"
+                        })),
+                    )
+                        .into_response(),
+                );
+            }
+            Err(e) => {
+                tracing::error!(error = %e, tenant_id, "failed to check eligibility");
+                return Some(
+                    (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        Json(serde_json::json!({"error": "eligibility_check_failed"})),
+                    )
+                        .into_response(),
+                );
+            }
+        }
+    }
+
+    // 2. Location containment & branch profile verification (D6, T9)
+    if let Some(branch_profile_id) = semantic_branch_profile_id(&body.nodes, &body.wires)
+        && branch_profile_id != body.branch_id
+    {
+        return Some((
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({
+                "error": "branch_mismatch",
+                "message": format!(
+                    "Graph branch profile `{branch_profile_id}` does not match target branch `{}`",
+                    body.branch_id
+                )
+            })),
+        )
+            .into_response());
+    }
+
+    // 3. Validate semantic graph (I3 & T4)
+    if let Err(e) = validate_semantic_json(&body.nodes, &body.wires) {
+        return Some(
+            (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({
+                    "error": "invalid_topology",
+                    "message": e.to_string()
+                })),
+            )
+                .into_response(),
+        );
+    }
+
+    // 4. Optional step-up authentication validation (ADR-66 D5)
+    let step_up_pin = body
+        .step_up_pin
+        .as_deref()
+        .or_else(|| headers.get("X-Step-Up-PIN").and_then(|v| v.to_str().ok()));
+    if let Some(pin) = step_up_pin
+        && pin.trim().is_empty()
+    {
+        return Some(
+            (
+                StatusCode::UNAUTHORIZED,
+                Json(serde_json::json!({
+                    "error": "invalid_step_up_pin",
+                    "message": "Step-up authentication PIN cannot be blank"
+                })),
+            )
+                .into_response(),
+        );
+    }
+
+    None
+}
+
+/// Shadow-mode gate for the pull handler: `Some(response)` short-circuits
+/// the pull (empty revision list, or 500 when the flag is unreadable).
+fn shadow_mode_refusal(
+    db: &rusqlite::Connection,
+    branch_id: &str,
+    tenant_id: &str,
+) -> Option<Response> {
+    // In shadow mode (Phase 5), terminals do not pull/apply revisions
+    match is_topology_shadow_mode_active(db) {
+        Ok(true) => {
+            return Some(
+                (
+                    StatusCode::OK,
+                    Json(TopologyPullResponse {
+                        branch_id: branch_id.to_string(),
+                        tenant_id: tenant_id.to_string(),
+                        revisions: Vec::new(),
+                    }),
+                )
+                    .into_response(),
+            );
+        }
+        Ok(false) => {}
+        Err(e) => {
+            // Shadow mode's contract is that terminals do not apply revisions.
+            // An unreadable flag must not read as "off" and hand out revisions.
+            tracing::error!(error = %e, tenant_id, "failed to read topology shadow mode");
+            return Some(
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(serde_json::json!({"error": "rollout_control_check_failed"})),
+                )
+                    .into_response(),
+            );
+        }
+    }
+    None
+}
+
+/// Decode one `topology_revisions` row for the pull response. Empty
+/// `key_id`/`signature` columns (pre-signing rows) decode as `None`.
+fn topology_revision_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<TopologyRevisionItem> {
+    let key_id_raw: String = row.get(18)?;
+    let sig_raw: String = row.get(19)?;
+    Ok(TopologyRevisionItem {
+        id: row.get(0)?,
+        branch_id: row.get(1)?,
+        revision: row.get(2)?,
+        base_revision: row.get(3)?,
+        change_note: row.get(4)?,
+        diagram: row.get(5)?,
+        workspace_creations: row.get(6)?,
+        workspace_updates: row.get(7)?,
+        workspace_archives: row.get(8)?,
+        node_count: row.get(9)?,
+        wire_count: row.get(10)?,
+        contract_schema_version: row.get(11)?,
+        pinned: row.get::<_, i64>(12)? != 0,
+        published_at: row.get(13)?,
+        published_by: row.get(14)?,
+        tenant_id: row.get(15)?,
+        org_id: row.get(16)?,
+        actor: row.get(17)?,
+        key_id: if key_id_raw.is_empty() {
+            None
+        } else {
+            Some(key_id_raw)
+        },
+        signature: if sig_raw.is_empty() {
+            None
+        } else {
+            Some(sig_raw)
+        },
+    })
+}
+
+/// Fetch the pull page; any prepare/decode failure is a 500 `Response`
+/// (never a silently truncated page — see the watermark note inside).
+fn pull_revisions(
+    db: &rusqlite::Connection,
+    branch_id: &str,
+    tenant_id: &str,
+    since_revision: i64,
+    limit: i64,
+) -> Result<Vec<TopologyRevisionItem>, Box<Response>> {
+    let mut stmt = match db.prepare_cached(
+        "SELECT id, branch_id, revision, base_revision, change_note, diagram,
+                workspace_creations, workspace_updates, workspace_archives,
+                node_count, wire_count, contract_schema_version, pinned,
+                published_at, published_by, tenant_id, org_id, actor,
+                key_id, signature
+         FROM topology_revisions
+         WHERE branch_id = ?1 AND tenant_id = ?2 AND revision > ?3
+         ORDER BY revision ASC
+         LIMIT ?4",
+    ) {
+        Ok(s) => s,
+        Err(e) => {
+            tracing::error!(error = %e, "failed to prepare pull query");
+            return Err(Box::new(
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(serde_json::json!({"error": "database_error"})),
+                )
+                    .into_response(),
+            ));
+        }
+    };
+
+    let rows_res = stmt.query_map(
+        params![branch_id, tenant_id, since_revision, limit],
+        topology_revision_from_row,
+    );
+
+    // `.filter_map(Result::ok)` would silently drop malformed rows: the
+    // terminal would miss a revision, advance its watermark past it, and never
+    // fetch it again (a watermark gap is unrecoverable by a later `since_revision`).
+    // A row-decode failure fails the whole pull instead.
+    let revisions: Vec<TopologyRevisionItem> = match rows_res {
+        Ok(iter) => match iter.collect::<Result<Vec<_>, rusqlite::Error>>() {
+            Ok(rows) => rows,
+            Err(e) => {
+                tracing::error!(error = %e, tenant_id, "failed to decode pull rows");
+                return Err(Box::new(
+                    (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        Json(serde_json::json!({"error": "database_error"})),
+                    )
+                        .into_response(),
+                ));
+            }
+        },
+        Err(e) => {
+            tracing::error!(error = %e, "failed to map pull rows");
+            return Err(Box::new(
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(serde_json::json!({"error": "database_error"})),
+                )
+                    .into_response(),
+            ));
+        }
+    };
+
+    Ok(revisions)
+}
+
 /// `POST /api/v1/topology/publish` — sign and publish an immutable topology revision.
 pub async fn topology_publish_handler(
     State(state): State<AppState>,
@@ -605,105 +875,8 @@ pub async fn topology_publish_handler(
     let actor = claims.sub.clone();
     let org_id = body.org_id.as_deref().unwrap_or("");
 
-    // 0. Kill switch check (Phase 5)
-    // An unreadable setting refuses the publish: an emergency brake that cannot
-    // be read must not be treated as released.
-    {
-        let db = state.db.lock().await;
-        match is_topology_web_authoring_disabled(&db) {
-            Ok(false) => {}
-            Ok(true) => {
-                return (
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    Json(serde_json::json!({
-                        "error": "kill_switch_active",
-                        "message": "Centralized topology web authoring is temporarily disabled by administrative kill switch"
-                    })),
-                )
-                    .into_response();
-            }
-            Err(e) => {
-                tracing::error!(error = %e, tenant_id, "failed to read the topology kill switch");
-                return (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(serde_json::json!({"error": "rollout_control_check_failed"})),
-                )
-                    .into_response();
-            }
-        }
-    }
-
-    // 1. Multi-store eligibility check (ADR-66 D2 & T11)
-    {
-        let db = state.db.lock().await;
-        match check_tenant_multi_store_eligibility(&db, tenant_id) {
-            Ok(true) => {}
-            Ok(false) => {
-                return (
-                    StatusCode::FORBIDDEN,
-                    Json(serde_json::json!({
-                        "error": "plan_gate_exceeded",
-                        "message": "Centralized topology authoring requires Pro plan or above"
-                    })),
-                )
-                    .into_response();
-            }
-            Err(e) => {
-                tracing::error!(error = %e, tenant_id, "failed to check eligibility");
-                return (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(serde_json::json!({"error": "eligibility_check_failed"})),
-                )
-                    .into_response();
-            }
-        }
-    }
-
-    // 2. Location containment & branch profile verification (D6, T9)
-    if let Some(branch_profile_id) = semantic_branch_profile_id(&body.nodes, &body.wires)
-        && branch_profile_id != body.branch_id
-    {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({
-                "error": "branch_mismatch",
-                "message": format!(
-                    "Graph branch profile `{branch_profile_id}` does not match target branch `{}`",
-                    body.branch_id
-                )
-            })),
-        )
-            .into_response();
-    }
-
-    // 3. Validate semantic graph (I3 & T4)
-    if let Err(e) = validate_semantic_json(&body.nodes, &body.wires) {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({
-                "error": "invalid_topology",
-                "message": e.to_string()
-            })),
-        )
-            .into_response();
-    }
-
-    // 4. Optional step-up authentication validation (ADR-66 D5)
-    let step_up_pin = body
-        .step_up_pin
-        .as_deref()
-        .or_else(|| headers.get("X-Step-Up-PIN").and_then(|v| v.to_str().ok()));
-    if let Some(pin) = step_up_pin
-        && pin.trim().is_empty()
-    {
-        return (
-            StatusCode::UNAUTHORIZED,
-            Json(serde_json::json!({
-                "error": "invalid_step_up_pin",
-                "message": "Step-up authentication PIN cannot be blank"
-            })),
-        )
-            .into_response();
+    if let Some(refusal) = publish_gate_refusal(&state, tenant_id, &body, &headers).await {
+        return refusal;
     }
 
     // 5. Database write inside an explicit rusqlite transaction
@@ -882,7 +1055,7 @@ pub async fn topology_publish_handler(
         Some(&audit_details),
         "success",
     );
-    audit_entry.created_at = now_rfc3339.clone();
+    audit_entry.created_at.clone_from(&now_rfc3339);
 
     // Chain-hash through the core writer (TOPOLOGY-AUDIT-02). A hand-rolled
     // eight-column INSERT left `hash` at its `''` default, and
@@ -946,115 +1119,18 @@ pub async fn topology_pull_handler(
 
     let db = state.db.lock().await;
 
-    // In shadow mode (Phase 5), terminals do not pull/apply revisions
-    match is_topology_shadow_mode_active(&db) {
-        Ok(true) => {
-            return (
-                StatusCode::OK,
-                Json(TopologyPullResponse {
-                    branch_id: query.branch_id,
-                    tenant_id: tenant_id.to_string(),
-                    revisions: Vec::new(),
-                }),
-            )
-                .into_response();
-        }
-        Ok(false) => {}
-        Err(e) => {
-            // Shadow mode's contract is that terminals do not apply revisions.
-            // An unreadable flag must not read as "off" and hand out revisions.
-            tracing::error!(error = %e, tenant_id, "failed to read topology shadow mode");
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(serde_json::json!({"error": "rollout_control_check_failed"})),
-            )
-                .into_response();
-        }
+    if let Some(refusal) = shadow_mode_refusal(&db, &query.branch_id, tenant_id) {
+        return refusal;
     }
-    let mut stmt = match db.prepare_cached(
-        "SELECT id, branch_id, revision, base_revision, change_note, diagram,
-                workspace_creations, workspace_updates, workspace_archives,
-                node_count, wire_count, contract_schema_version, pinned,
-                published_at, published_by, tenant_id, org_id, actor,
-                key_id, signature
-         FROM topology_revisions
-         WHERE branch_id = ?1 AND tenant_id = ?2 AND revision > ?3
-         ORDER BY revision ASC
-         LIMIT ?4",
+    let revisions = match pull_revisions(
+        &db,
+        &query.branch_id,
+        tenant_id,
+        since_revision,
+        limit as i64,
     ) {
-        Ok(s) => s,
-        Err(e) => {
-            tracing::error!(error = %e, "failed to prepare pull query");
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(serde_json::json!({"error": "database_error"})),
-            )
-                .into_response();
-        }
-    };
-
-    let rows_res = stmt.query_map(
-        params![query.branch_id, tenant_id, since_revision, limit as i64],
-        |row| {
-            let key_id_raw: String = row.get(18)?;
-            let sig_raw: String = row.get(19)?;
-            Ok(TopologyRevisionItem {
-                id: row.get(0)?,
-                branch_id: row.get(1)?,
-                revision: row.get(2)?,
-                base_revision: row.get(3)?,
-                change_note: row.get(4)?,
-                diagram: row.get(5)?,
-                workspace_creations: row.get(6)?,
-                workspace_updates: row.get(7)?,
-                workspace_archives: row.get(8)?,
-                node_count: row.get(9)?,
-                wire_count: row.get(10)?,
-                contract_schema_version: row.get(11)?,
-                pinned: row.get::<_, i64>(12)? != 0,
-                published_at: row.get(13)?,
-                published_by: row.get(14)?,
-                tenant_id: row.get(15)?,
-                org_id: row.get(16)?,
-                actor: row.get(17)?,
-                key_id: if key_id_raw.is_empty() {
-                    None
-                } else {
-                    Some(key_id_raw)
-                },
-                signature: if sig_raw.is_empty() {
-                    None
-                } else {
-                    Some(sig_raw)
-                },
-            })
-        },
-    );
-
-    // `.filter_map(Result::ok)` would silently drop malformed rows: the
-    // terminal would miss a revision, advance its watermark past it, and never
-    // fetch it again (a watermark gap is unrecoverable by a later `since_revision`).
-    // A row-decode failure fails the whole pull instead.
-    let revisions: Vec<TopologyRevisionItem> = match rows_res {
-        Ok(iter) => match iter.collect::<Result<Vec<_>, rusqlite::Error>>() {
-            Ok(rows) => rows,
-            Err(e) => {
-                tracing::error!(error = %e, tenant_id, "failed to decode pull rows");
-                return (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(serde_json::json!({"error": "database_error"})),
-                )
-                    .into_response();
-            }
-        },
-        Err(e) => {
-            tracing::error!(error = %e, "failed to map pull rows");
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(serde_json::json!({"error": "database_error"})),
-            )
-                .into_response();
-        }
+        Ok(rows) => rows,
+        Err(response) => return *response,
     };
 
     (
