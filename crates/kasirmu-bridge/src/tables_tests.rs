@@ -386,3 +386,589 @@ async fn get_table_scoped_returns_none_for_unknown() {
         .unwrap();
     assert!(result.is_none());
 }
+
+// ── Slice 25c: create/update must not bypass the status/link doors ──
+
+#[tokio::test]
+async fn s25c_create_and_update_cannot_forge_table_status_or_sale_link() {
+    // TBL-01 reserves `occupied` for a table linked to an active sale,
+    // reached only through assign_table_order_scoped; release is the
+    // only way back, and update_table_status_scoped owns plain status
+    // transitions. The full-row create/update doors must not become a
+    // side entrance that forges any of those states: a TABLES_EDIT
+    // holder renaming a table is not thereby seating or unseating a
+    // party, and a new table cannot be born occupied or pre-linked.
+    let conn = crate::testing::temp_conn();
+    seed_owner(&conn);
+    let bridge = scoped_bridge(conn, "tok", "user-owner", "role-owner", "s1");
+    let ctx = bridge.ctx();
+
+    // A real sale in the store DB, so a forged link is not stopped by
+    // the foreign key alone — the door itself must refuse it.
+    let sale_id = {
+        let store_conn = bridge.db_manager().open_store("s1").unwrap();
+        let db = store_conn.lock().unwrap();
+        let cart = kasirmu_core::Cart::new("USD".parse().unwrap());
+        let sale = kasirmu_core::Sale::from_cart(&cart).unwrap();
+        Store::new(&db).create_sale(&sale).unwrap();
+        sale.id
+    };
+
+    // Born occupied, born linked, and born with a nonsense status all
+    // refuse, and none of them lands a row.
+    for (name, status, link) in [
+        ("BornOccupied", "occupied", None),
+        ("BornLinked", "available", Some(sale_id.clone())),
+        ("BornNonsense", "banana", None),
+    ] {
+        let mut forged = make_table(name);
+        forged.status = status.into();
+        forged.active_sale_id = link;
+        let result = create_table_scoped(&ctx, "tok", forged).await;
+        assert!(
+            matches!(result, Err(BridgeError::Core { .. })),
+            "create {name} ({status}) must refuse as Core: {result:?}"
+        );
+    }
+    assert!(
+        list_tables_scoped(&ctx, "tok", None)
+            .await
+            .unwrap()
+            .is_empty(),
+        "a refused create must not land a row"
+    );
+
+    // Control: an ordinary available table creates, then seats via the
+    // assign door.
+    let created = create_table_scoped(&ctx, "tok", make_table("T1"))
+        .await
+        .unwrap();
+
+    // Full-row update cannot move status or link in either direction.
+    for (status, link) in [
+        ("occupied", None),
+        ("available", Some(sale_id.clone())),
+        ("reserved", None),
+        ("banana", None),
+    ] {
+        let mut forged = created.clone();
+        forged.status = status.into();
+        forged.active_sale_id = link;
+        let result = update_table_scoped(&ctx, "tok", forged).await;
+        assert!(
+            matches!(result, Err(BridgeError::Core { .. })),
+            "update to {status} must refuse as Core: {result:?}"
+        );
+        let after = get_table_scoped(&ctx, "tok", &created.id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(after.status, "available", "refused update must not write");
+        assert_eq!(after.active_sale_id, None);
+    }
+
+    // Seat the party properly, then prove update can neither unseat it
+    // nor re-point it, while a floor-plan edit that carries the
+    // occupied/link pair through unchanged still works.
+    let seated = assign_table_order_scoped(&ctx, "tok", &created.id, &sale_id)
+        .await
+        .unwrap();
+    assert_eq!(seated.status, "occupied");
+    for (status, link) in [
+        ("available", None),
+        ("cleaning", None),
+        ("occupied", None),
+        ("occupied", Some("some-other-sale".to_string())),
+    ] {
+        let mut forged = seated.clone();
+        forged.status = status.into();
+        forged.active_sale_id = link;
+        let result = update_table_scoped(&ctx, "tok", forged).await;
+        assert!(
+            matches!(result, Err(BridgeError::Core { .. })),
+            "update of a seated table to {status} must refuse: {result:?}"
+        );
+    }
+    let mut renamed = seated.clone();
+    renamed.name = "T1-renamed".into();
+    renamed.pos_x = 60.0;
+    let renamed = update_table_scoped(&ctx, "tok", renamed).await.unwrap();
+    assert_eq!(renamed.name, "T1-renamed");
+    assert_eq!(renamed.status, "occupied");
+    assert_eq!(renamed.active_sale_id.as_deref(), Some(sale_id.as_str()));
+}
+
+/// Every table door with plausible arguments, normalised so one
+/// assertion shape sweeps all nine.
+async fn s25c_all_table_doors(
+    bridge: &TestBridge,
+    token: &str,
+    table_id: &str,
+) -> Vec<(&'static str, Result<(), BridgeError>)> {
+    let ctx = bridge.ctx();
+    let mut update = make_table("Tx");
+    update.id = table_id.into();
+    vec![
+        (
+            "list",
+            list_tables_scoped(&ctx, token, None).await.map(|_| ()),
+        ),
+        (
+            "get",
+            get_table_scoped(&ctx, token, table_id).await.map(|_| ()),
+        ),
+        (
+            "sections",
+            list_sections_scoped(&ctx, token).await.map(|_| ()),
+        ),
+        (
+            "create",
+            create_table_scoped(&ctx, token, make_table("Tx-new"))
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "update",
+            update_table_scoped(&ctx, token, update).await.map(|_| ()),
+        ),
+        ("delete", delete_table_scoped(&ctx, token, table_id).await),
+        (
+            "status",
+            update_table_status_scoped(&ctx, token, table_id, "cleaning")
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "assign",
+            assign_table_order_scoped(&ctx, token, table_id, "sale-x")
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "release",
+            release_table_scoped(&ctx, token, table_id)
+                .await
+                .map(|_| ()),
+        ),
+    ]
+}
+
+#[tokio::test]
+async fn s25c_every_table_door_refuses_an_unknown_token() {
+    // The reads are ungated by design, but they are still
+    // session-scoped: an unknown token must not read another store's
+    // floor plan, and no write door may treat it as a session.
+    let conn = crate::testing::temp_conn();
+    seed_owner(&conn);
+    let bridge = scoped_bridge(conn, "tok", "user-owner", "role-owner", "s1");
+    let created = create_table_scoped(&bridge.ctx(), "tok", make_table("T1"))
+        .await
+        .unwrap();
+    let doors = s25c_all_table_doors(&bridge, "bad-token", &created.id).await;
+    assert_eq!(doors.len(), 9, "every table door is swept");
+    for (door, result) in doors {
+        assert!(
+            matches!(result, Err(BridgeError::InvalidSession)),
+            "{door} with an unknown token must refuse InvalidSession: {result:?}"
+        );
+    }
+    // Nothing was written through the refused doors.
+    let after = get_table_scoped(&bridge.ctx(), "tok", &created.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(after.status, "available");
+    assert_eq!(
+        list_tables_scoped(&bridge.ctx(), "tok", None)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn s25c_poisoned_store_lock_is_internal_for_every_table_door() {
+    let conn = crate::testing::temp_conn();
+    seed_owner(&conn);
+    let bridge = scoped_bridge(conn, "tok", "user-owner", "role-owner", "s1");
+    let created = create_table_scoped(&bridge.ctx(), "tok", make_table("T1"))
+        .await
+        .unwrap();
+    let store_conn = bridge.db_manager().open_store("s1").unwrap();
+    let poisoner = std::thread::spawn(move || {
+        let _guard = store_conn.lock().unwrap();
+        panic!("poison the store lock for the test");
+    });
+    assert!(poisoner.join().is_err());
+    let doors = s25c_all_table_doors(&bridge, "tok", &created.id).await;
+    assert_eq!(doors.len(), 9);
+    for (door, result) in doors {
+        assert!(
+            matches!(&result, Err(BridgeError::Internal(msg)) if msg.contains("store db lock")),
+            "{door} with a poisoned store lock must refuse Internal: {result:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn s25c_unsafe_store_id_is_internal_for_every_table_door() {
+    let conn = crate::testing::temp_conn();
+    seed_owner(&conn);
+    let bridge = scoped_bridge(conn, "tok", "user-owner", "role-owner", "../s25c-escape");
+    let doors = s25c_all_table_doors(&bridge, "tok", "t-x").await;
+    assert_eq!(doors.len(), 9);
+    for (door, result) in doors {
+        assert!(
+            matches!(&result, Err(BridgeError::Internal(msg)) if msg.contains("opening store db")),
+            "{door} with an unsafe store id must refuse Internal: {result:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn s25c_broken_store_tables_fault_not_empty_for_every_table_door() {
+    // A broken store DB must fault on every door — an Ok(empty list)
+    // would render a wiped floor plan as a quiet restaurant.
+    let conn = crate::testing::temp_conn();
+    seed_owner(&conn);
+    let bridge = scoped_bridge(conn, "tok", "user-owner", "role-owner", "s1");
+    let created = create_table_scoped(&bridge.ctx(), "tok", make_table("T1"))
+        .await
+        .unwrap();
+    {
+        let store_conn = bridge.db_manager().open_store("s1").unwrap();
+        let db = store_conn.lock().unwrap();
+        db.execute_batch("PRAGMA foreign_keys = OFF; DROP TABLE tables;")
+            .unwrap();
+    }
+    let doors = s25c_all_table_doors(&bridge, "tok", &created.id).await;
+    assert_eq!(doors.len(), 9);
+    for (door, result) in doors {
+        assert!(
+            matches!(&result, Err(BridgeError::Core { .. })),
+            "{door} over broken store tables must fault as Core: {result:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn s25c_each_write_door_asks_for_its_own_permission() {
+    // One permission per write door, pinned in both directions: a
+    // token granting an unrelated permission is denied everywhere,
+    // and a token granting exactly the door's permission passes that
+    // gate (success, or a Core fault past the gate — never a denial).
+    // Swapping two doors' permission constants fails here. The reads
+    // stay ungated by design and answer for the unrelated token.
+    use kasirmu_core::permissions as perm;
+    let bridge = TestBridge::new();
+    let wrong = bridge.token_granting(perm::SETTINGS_READ).await;
+    let ctx = bridge.ctx();
+    assert!(
+        list_tables_scoped(&ctx, &wrong, None)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        get_table_scoped(&ctx, &wrong, "nope")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(list_sections_scoped(&ctx, &wrong).await.unwrap().is_empty());
+
+    let mut update = make_table("Tx");
+    update.id = "t-x".into();
+    let denied: Vec<(&str, Result<(), BridgeError>)> = vec![
+        (
+            "create",
+            create_table_scoped(&ctx, &wrong, make_table("Tx"))
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "update",
+            update_table_scoped(&ctx, &wrong, update).await.map(|_| ()),
+        ),
+        ("delete", delete_table_scoped(&ctx, &wrong, "t-x").await),
+        (
+            "status",
+            update_table_status_scoped(&ctx, &wrong, "t-x", "cleaning")
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "assign",
+            assign_table_order_scoped(&ctx, &wrong, "t-x", "sale-x")
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "release",
+            release_table_scoped(&ctx, &wrong, "t-x").await.map(|_| ()),
+        ),
+    ];
+    for (door, result) in denied {
+        assert!(
+            matches!(result, Err(BridgeError::PermissionDenied(_))),
+            "{door} without its permission must deny: {result:?}"
+        );
+    }
+
+    let create_tok = bridge.token_granting(perm::TABLES_CREATE).await;
+    let created = create_table_scoped(&ctx, &create_tok, make_table("T1"))
+        .await
+        .unwrap();
+
+    let edit_tok = bridge.token_granting(perm::TABLES_EDIT).await;
+    let mut renamed = created.clone();
+    renamed.name = "T1-renamed".into();
+    let renamed = update_table_scoped(&ctx, &edit_tok, renamed).await.unwrap();
+    assert_eq!(renamed.name, "T1-renamed");
+    // The edit token does not carry the create door with it.
+    assert!(matches!(
+        create_table_scoped(&ctx, &edit_tok, make_table("T2")).await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+
+    let close_tok = bridge.token_granting(perm::TABLES_CLOSE).await;
+    let cleaned = update_table_status_scoped(&ctx, &close_tok, &created.id, "cleaning")
+        .await
+        .unwrap();
+    assert_eq!(cleaned.status, "cleaning");
+    let released = release_table_scoped(&ctx, &close_tok, &created.id)
+        .await
+        .unwrap();
+    assert_eq!(released.status, "cleaning");
+    assert_eq!(released.active_sale_id, None);
+
+    // Assign's gate is its own: the close token cannot seat a party,
+    // the assign token passes the gate and faults on the missing sale.
+    assert!(matches!(
+        assign_table_order_scoped(&ctx, &close_tok, &created.id, "sale-x").await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+    let assign_tok = bridge.token_granting(perm::TABLES_ASSIGN).await;
+    assert!(matches!(
+        assign_table_order_scoped(&ctx, &assign_tok, &created.id, "sale-x").await,
+        Err(BridgeError::Core { .. })
+    ));
+
+    let delete_tok = bridge.token_granting(perm::TABLES_DELETE).await;
+    // A cleaning, unlinked table deletes through its own door only.
+    assert!(matches!(
+        delete_table_scoped(&ctx, &close_tok, &created.id).await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+    delete_table_scoped(&ctx, &delete_tok, &created.id)
+        .await
+        .unwrap();
+    assert!(
+        get_table_scoped(&ctx, &wrong, &created.id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[derive(Default)]
+struct S25cSink {
+    events: std::sync::Mutex<Vec<(&'static str, serde_json::Value)>>,
+}
+
+impl crate::ctx::EventSink for S25cSink {
+    fn emit(&self, event: &'static str, payload: serde_json::Value) {
+        self.events.lock().unwrap().push((event, payload));
+    }
+}
+
+#[tokio::test]
+async fn s25c_table_lifecycle_emits_status_and_deleted_events() {
+    // The floor plan is live UI: every successful write broadcasts the
+    // row it produced, delete broadcasts the id, and a refused write
+    // broadcasts nothing a second screen could act on.
+    let conn = crate::testing::temp_conn();
+    seed_owner(&conn);
+    seed_staff(&conn);
+    let sink = std::sync::Arc::new(S25cSink::default());
+    let bridge =
+        scoped_bridge(conn, "tok", "user-owner", "role-owner", "s1").with_emitter(sink.clone());
+    bridge.sessions().write().unwrap().insert(
+        "staff-tok".into(),
+        SessionContext::new(
+            "user-staff".into(),
+            "role-staff".into(),
+            "terminal-1".into(),
+            "s1".into(),
+            "instance-1".into(),
+            "pos".into(),
+            None,
+            0,
+        ),
+    );
+    let ctx = bridge.ctx();
+
+    // Denied create emits nothing.
+    assert!(
+        create_table_scoped(&ctx, "staff-tok", make_table("Nope"))
+            .await
+            .is_err()
+    );
+    assert!(sink.events.lock().unwrap().is_empty());
+
+    let sale_id = {
+        let store_conn = bridge.db_manager().open_store("s1").unwrap();
+        let db = store_conn.lock().unwrap();
+        let cart = kasirmu_core::Cart::new("USD".parse().unwrap());
+        let sale = kasirmu_core::Sale::from_cart(&cart).unwrap();
+        Store::new(&db).create_sale(&sale).unwrap();
+        sale.id
+    };
+
+    let created = create_table_scoped(&ctx, "tok", make_table("T1"))
+        .await
+        .unwrap();
+    let mut renamed = created.clone();
+    renamed.name = "T1-renamed".into();
+    update_table_scoped(&ctx, "tok", renamed).await.unwrap();
+    // A refused status move emits nothing.
+    assert!(
+        update_table_status_scoped(&ctx, "tok", &created.id, "banana")
+            .await
+            .is_err()
+    );
+    assert_eq!(sink.events.lock().unwrap().len(), 2);
+
+    assign_table_order_scoped(&ctx, "tok", &created.id, &sale_id)
+        .await
+        .unwrap();
+    release_table_scoped(&ctx, "tok", &created.id)
+        .await
+        .unwrap();
+    update_table_status_scoped(&ctx, "tok", &created.id, "available")
+        .await
+        .unwrap();
+    delete_table_scoped(&ctx, "tok", &created.id).await.unwrap();
+
+    let events = sink.events.lock().unwrap();
+    let names: Vec<&str> = events.iter().map(|(name, _)| *name).collect();
+    assert_eq!(
+        names,
+        [
+            "tables:status-changed",
+            "tables:status-changed",
+            "tables:status-changed",
+            "tables:status-changed",
+            "tables:status-changed",
+            "tables:deleted",
+        ]
+    );
+    let statuses: Vec<&str> = events[..5]
+        .iter()
+        .map(|(_, payload)| payload["status"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        statuses,
+        [
+            "available",
+            "available",
+            "occupied",
+            "cleaning",
+            "available"
+        ]
+    );
+    assert_eq!(events[1].1["name"], "T1-renamed");
+    assert_eq!(events[2].1["active_sale_id"], sale_id.as_str());
+    assert!(events[3].1["active_sale_id"].is_null());
+    for (_, payload) in &events[..5] {
+        assert_eq!(payload["id"], created.id.as_str());
+    }
+    assert_eq!(events[5].1["id"], created.id.as_str());
+}
+
+#[tokio::test]
+async fn s25c_tables_are_scoped_to_the_session_store() {
+    // The session's store is the tenant boundary: a table created in
+    // one store is invisible and undeletable from another, even for
+    // the same owner account.
+    let conn = crate::testing::temp_conn();
+    seed_owner(&conn);
+    let bridge = scoped_bridge(conn, "tok-s1", "user-owner", "role-owner", "s1");
+    bridge.sessions().write().unwrap().insert(
+        "tok-s2".into(),
+        SessionContext::new(
+            "user-owner".into(),
+            "role-owner".into(),
+            "terminal-1".into(),
+            "s2".into(),
+            "instance-1".into(),
+            "pos".into(),
+            None,
+            0,
+        ),
+    );
+    let ctx = bridge.ctx();
+    let created = create_table_scoped(&ctx, "tok-s1", make_table("T1"))
+        .await
+        .unwrap();
+
+    assert!(
+        list_tables_scoped(&ctx, "tok-s2", None)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        get_table_scoped(&ctx, "tok-s2", &created.id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        list_sections_scoped(&ctx, "tok-s2")
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(matches!(
+        delete_table_scoped(&ctx, "tok-s2", &created.id).await,
+        Err(BridgeError::Core { .. })
+    ));
+    // The s1 row is untouched by the cross-store attempt.
+    assert!(
+        get_table_scoped(&ctx, "tok-s1", &created.id)
+            .await
+            .unwrap()
+            .is_some()
+    );
+}
+
+#[tokio::test]
+async fn s25c_inactive_and_unsectioned_tables_stay_off_the_floor_plan() {
+    // Deactivation is the lifecycle door for a table that must not be
+    // seated: it leaves list/sections but stays readable by id, and an
+    // empty section never becomes a phantom section heading.
+    let conn = crate::testing::temp_conn();
+    seed_owner(&conn);
+    let bridge = scoped_bridge(conn, "tok", "user-owner", "role-owner", "s1");
+    let ctx = bridge.ctx();
+
+    let mut retired = make_table("Retired");
+    retired.active = false;
+    retired.section = "Patio".into();
+    let retired = create_table_scoped(&ctx, "tok", retired).await.unwrap();
+    let mut unsectioned = make_table("Loose");
+    unsectioned.section = String::new();
+    create_table_scoped(&ctx, "tok", unsectioned).await.unwrap();
+
+    let listed = list_tables_scoped(&ctx, "tok", None).await.unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].name, "Loose");
+    assert!(list_sections_scoped(&ctx, "tok").await.unwrap().is_empty());
+    let fetched = get_table_scoped(&ctx, "tok", &retired.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!fetched.active);
+}
