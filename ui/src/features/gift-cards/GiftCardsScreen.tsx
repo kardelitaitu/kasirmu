@@ -140,13 +140,13 @@ export default function GiftCardsScreen() {
     // `Number.isInteger` guard caught, so its result is the whole validation.
     // CURRENCY GUARD, the same one the tender panel got (round 244). `amount_minor` is a
     // DENOMINATION, not a value: the operator types in the STORE's currency (:61), while
-    // `top_up_gift_card` (crates/kasirmu-core/src/db/gift_cards.rs:560) credits the CARD's
-    // balance and stamps the ledger note with `parse_currency(&card.currency)` (:642).
+    // `top_up_gift_card` (crates/kasirmu-core/src/db/gift_cards.rs:915) credits the CARD's
+    // balance and stamps the ledger note with `parse_currency(&card.currency)` (:1015).
     // Typed 50 on an IDR till against a KWD card, that is 50 fils (0.050 KWD) instead of
     // 50 KWD: a 1000x under-credit written into stored value.
     //
     // CORE NOW REFUSES THIS TOO (measured 2026-10-26). `refuse_currency_mismatch` is
-    // called at gift_cards.rs:589, after the status check so a frozen card still reports
+    // called at gift_cards.rs:962, after the status check so a frozen card still reports
     // its status. So this guard is no longer the only line of defence -- it is the one
     // that produces a message the operator can act on, before the round trip. Keeping
     // both is deliberate: the core guard is the correctness one, this is the UX one.
