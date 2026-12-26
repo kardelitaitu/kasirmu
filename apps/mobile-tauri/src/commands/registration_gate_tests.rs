@@ -173,12 +173,11 @@ mod debt;
 /// and the class-1 count all fell by three.
 ///
 /// `settings::get_hardware_settings` was the FOURTH name in the inventory's slice and
-/// is deliberately NOT retired here. `ui/src/hooks/useTerminalHardware.ts:240` still
-/// calls it on the no-session branch (`sessionToken ? … : await getHardwareSettings()`),
-/// and the hook coerces a null token to `''` at `:221`, so the arm is reachable and
-/// deleting the door would break a live renderer path. It is carried as its own item
-/// (C17b): retire that fallback arm first, then delete the command and its row in a
-/// slice whose acceptance proves hardware settings still resolve WITH a session.
+/// was deliberately NOT retired here: the renderer's no-session branch still called
+/// it then. That fallback arm has since retired — the hook now refuses without a
+/// session (`ui/src/hooks/useTerminalHardware.ts:249`) and reads only through the
+/// scoped door (`:265`) — and the command was deregistered in the later slice
+/// recorded below.
 ///
 /// The 339 -> 342 step is **not this lane's**: `fc2ea1938` (feat(setup): add the
 /// desktop-link email login commands to both shells) registered

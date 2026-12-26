@@ -460,9 +460,9 @@ pub async fn retry_offline_sync_scoped(
 /// Refused 2026-09-16. The body is otherwise statement-identical to
 /// [`kasirmu_bridge::offline::delete_offline_item_scoped`]: same gate
 /// (`SYNC_MANAGE`), same order, same SQL. The one delta is the log text — this
-/// shell logs `"offline queue item deleted"` (line 486 here) where the bridge logs
+/// shell logs `"offline queue item deleted"` (line 491 here) where the bridge logs
 /// `"offline queue item deleted (scoped)"`
-/// (`crates/kasirmu-bridge/src/offline.rs:417`). §4 pins log text byte-identical, and
+/// (`crates/kasirmu-bridge/src/offline.rs:429`). §4 pins log text byte-identical, and
 /// the `resolve_boot_store` refusal set that precedent.
 ///
 /// This is a **decision rather than work**: reconcile the `(scoped)` suffix on
