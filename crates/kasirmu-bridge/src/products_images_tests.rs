@@ -175,6 +175,80 @@ async fn ingest_refuses_oversized_file_before_sniffing() {
     let _ = std::fs::remove_file(&big);
 }
 
+/// The source path is caller-controlled: ingest must refuse anything
+/// that is not a regular file BEFORE opening it (opening a FIFO blocks
+/// until a writer appears; reading a device like /dev/zero never
+/// ends), and must refuse an oversize file from its metadata without
+/// reading it — a sparse file far past the cap, made unreadable here
+/// so only a metadata-first check can report the size refusal.
+#[tokio::test]
+async fn ingest_refuses_non_regular_and_sparse_oversize_sources() {
+    let scratch = kasirmu_test_support::ScratchDir::new("kasirmu-bridge-images-bounded");
+    let root = scratch.path().join("media");
+
+    // A directory is not a regular file.
+    let err = ingest_to_store(scratch.path().to_str().unwrap(), &root)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&err, BridgeError::Invalid(m) if m.contains("regular file")),
+        "directory: {err:?}"
+    );
+
+    // A sparse file one byte past the cap, unreadable: the refusal
+    // must come from metadata, before any read is attempted.
+    let sparse = scratch.path().join("sparse.png");
+    {
+        let file = std::fs::File::create(&sparse).unwrap();
+        file.set_len(MAX_INPUT_BYTES + 1).unwrap();
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&sparse, std::fs::Permissions::from_mode(0o000)).unwrap();
+    }
+    let err = ingest_to_store(sparse.to_str().unwrap(), &root)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&err, BridgeError::Invalid(m) if m.contains("exceeds")),
+        "sparse oversize must refuse on size before reading: {err:?}"
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&sparse, std::fs::Permissions::from_mode(0o600));
+    }
+
+    // Device and FIFO sources are refused without opening them; the
+    // timeout proves the FIFO open never blocks the ingest.
+    #[cfg(unix)]
+    {
+        let err = ingest_to_store("/dev/null", &root).await.unwrap_err();
+        assert!(
+            matches!(&err, BridgeError::Invalid(m) if m.contains("regular file")),
+            "device: {err:?}"
+        );
+        let fifo = scratch.path().join("source.fifo");
+        let made = std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .expect("mkfifo available on unix test hosts");
+        assert!(made.success(), "mkfifo fixture");
+        let err = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            ingest_to_store(fifo.to_str().unwrap(), &root),
+        )
+        .await
+        .expect("ingest must not block opening a FIFO")
+        .unwrap_err();
+        assert!(
+            matches!(&err, BridgeError::Invalid(m) if m.contains("regular file")),
+            "fifo: {err:?}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn set_image_refuses_bad_slot_and_without_permission() {
     let bridge = crate::testing::TestBridge::new();

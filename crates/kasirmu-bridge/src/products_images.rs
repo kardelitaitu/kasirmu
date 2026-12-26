@@ -91,8 +91,13 @@ pub struct IngestedImage {
 ///
 /// # Errors
 ///
-/// Returns [`BridgeError::Invalid`] for an empty path, an unreadable file, an
-/// input over `MAX_INPUT_BYTES` (5 MiB, a private const in this module), an
+/// Returns [`BridgeError::Invalid`] for an empty path, a source that is
+/// not a regular file (directory, FIFO, device — refused from metadata
+/// before opening, since opening a FIFO blocks and reading a device
+/// may never end), an unreadable file, an input over
+/// `MAX_INPUT_BYTES` (5 MiB, a private const in this module; refused
+/// from metadata and again by a bounded `take(cap + 1)` read, so an
+/// oversize or growing file is never buffered whole), an
 /// unsupported or corrupt format, or a
 /// transcode that cannot reach the size cap; and [`BridgeError::Internal`] for
 /// filesystem failures.
@@ -104,11 +109,47 @@ pub async fn ingest_to_store(
         return Err(BridgeError::Invalid("source_path must not be empty".into()));
     }
 
-    // Read the source file
-    let raw_bytes = tokio::fs::read(source_path)
+    // Bounded read of a regular file only. Metadata first: opening a
+    // FIFO blocks until a writer appears and reading a device such as
+    // /dev/zero never ends, so non-regular sources are refused without
+    // opening them, and an oversize file is refused without reading
+    // it. The read itself is capped at MAX_INPUT_BYTES + 1 (the extra
+    // byte is the proof of overflow) so a file that grows between the
+    // metadata check and the read still cannot be buffered whole.
+    let metadata = tokio::fs::metadata(source_path)
         .await
         .map_err(|e| BridgeError::Invalid(format!("reading source file: {e}")))?;
-
+    if !metadata.is_file() {
+        return Err(BridgeError::Invalid(format!(
+            "source file is not a regular file: {source_path}"
+        )));
+    }
+    if metadata.len() > MAX_INPUT_BYTES {
+        return Err(BridgeError::Invalid(format!(
+            "input exceeds {} bytes (got {})",
+            MAX_INPUT_BYTES,
+            metadata.len()
+        )));
+    }
+    let mut file = tokio::fs::File::open(source_path)
+        .await
+        .map_err(|e| BridgeError::Invalid(format!("reading source file: {e}")))?;
+    // Re-check the opened handle: the path could have been swapped
+    // for a non-regular file between the metadata check and the open.
+    let opened = file
+        .metadata()
+        .await
+        .map_err(|e| BridgeError::Invalid(format!("reading source file: {e}")))?;
+    if !opened.is_file() {
+        return Err(BridgeError::Invalid(format!(
+            "source file is not a regular file: {source_path}"
+        )));
+    }
+    let mut raw_bytes = Vec::with_capacity(opened.len().min(MAX_INPUT_BYTES) as usize);
+    let mut limited = tokio::io::AsyncReadExt::take(&mut file, MAX_INPUT_BYTES + 1);
+    tokio::io::AsyncReadExt::read_to_end(&mut limited, &mut raw_bytes)
+        .await
+        .map_err(|e| BridgeError::Invalid(format!("reading source file: {e}")))?;
     if raw_bytes.len() as u64 > MAX_INPUT_BYTES {
         return Err(BridgeError::Invalid(format!(
             "input exceeds {} bytes (got {})",
