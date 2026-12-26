@@ -1624,3 +1624,374 @@ async fn pg_integration_delivery_ledger_scoping_and_all_delivered_close() {
         .await
         .expect("drop throwaway email-ledger DB should succeed");
 }
+
+// ── Scheduled-report send cycle end to end (queue_worker Scope 4) ──
+//
+// The claimed-period, all-delivered, and advisory-lock arms above prove
+// the cycle skips safely; nothing drove a due tenant through an actual
+// SMTP delivery on Postgres. The generate → claim → send → ledger →
+// stamp path (and its failure twin, claim release) was unexecuted, so a
+// PG-only divergence — a claim never released after a definitive SMTP
+// failure stranding the period forever, or a delivery never recorded
+// in the ledger re-sending next poll — would ship silently.
+
+/// Connect to the test Postgres, or skip (loudly under `pg-tests`).
+async fn email_send_test_pool() -> Option<deadpool_postgres::Pool> {
+    let url = std::env::var("OZ_TEST_PG_URL")
+        .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
+    match crate::db::DbPool::connect_postgres(&url, false, 20, true).await {
+        Ok(crate::db::DbPool::Postgres(pool)) => Some(pool),
+        Ok(_) => unreachable!("connect_postgres with a postgres:// URL returns Postgres"),
+        Err(e) => {
+            eprintln!("PG email-send integration test skipped: {e}");
+            #[cfg(not(feature = "pg-tests"))]
+            return None;
+            #[cfg(feature = "pg-tests")]
+            panic!("PG test enabled but the resource is unreachable - see the skip message above");
+        }
+    }
+}
+
+/// One captured SMTP transaction: envelope recipients + DATA body.
+#[derive(Clone, Default)]
+struct SmtpCapture {
+    recipients: Vec<String>,
+    bodies: Vec<String>,
+}
+
+/// Minimal plaintext SMTP stub on an ephemeral port: accepts every
+/// envelope, records recipients and message bodies, never authenticates.
+/// Returns the port and the shared capture.
+async fn smtp_stub() -> (u16, std::sync::Arc<std::sync::Mutex<SmtpCapture>>) {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let capture = std::sync::Arc::new(std::sync::Mutex::new(SmtpCapture::default()));
+    let shared = std::sync::Arc::clone(&capture);
+    tokio::spawn(async move {
+        loop {
+            let Ok((stream, _)) = listener.accept().await else {
+                return;
+            };
+            let capture = std::sync::Arc::clone(&shared);
+            tokio::spawn(async move {
+                let (read, mut write) = stream.into_split();
+                let mut lines = BufReader::new(read).lines();
+                let _ = write.write_all(b"220 stub ESMTP\r\n").await;
+                let mut in_data = false;
+                let mut body = String::new();
+                while let Ok(Some(line)) = lines.next_line().await {
+                    if in_data {
+                        if line == "." {
+                            in_data = false;
+                            capture.lock().unwrap().bodies.push(body.clone());
+                            body.clear();
+                            let _ = write.write_all(b"250 queued\r\n").await;
+                        } else {
+                            body.push_str(&line);
+                            body.push('\n');
+                        }
+                        continue;
+                    }
+                    let upper = line.to_ascii_uppercase();
+                    let reply: &[u8] = if upper.starts_with("EHLO") || upper.starts_with("HELO") {
+                        b"250 stub\r\n"
+                    } else if upper.starts_with("MAIL FROM") {
+                        b"250 sender ok\r\n"
+                    } else if upper.starts_with("RCPT TO") {
+                        capture.lock().unwrap().recipients.push(line.clone());
+                        b"250 recipient ok\r\n"
+                    } else if upper == "DATA" {
+                        in_data = true;
+                        b"354 end with . on its own line\r\n"
+                    } else if upper.starts_with("QUIT") {
+                        let _ = write.write_all(b"221 bye\r\n").await;
+                        return;
+                    } else {
+                        b"250 ok\r\n"
+                    };
+                    if write.write_all(reply).await.is_err() {
+                        return;
+                    }
+                }
+            });
+        }
+    });
+    (port, capture)
+}
+
+/// Seed a due daily schedule + plaintext SMTP config for `tenant`,
+/// pointing at `smtp_port`. Returns the period the cycle will claim.
+async fn seed_due_tenant(
+    pool: &deadpool_postgres::Pool,
+    tenant: &str,
+    smtp_port: u16,
+    recipients: Vec<String>,
+) -> String {
+    let schedule = ReportScheduleConfig {
+        enabled: true,
+        cadence: "daily".into(),
+        report_types: vec!["daily_revenue".into()],
+        recipients,
+        // Current minute: inside the scheduler's 2-minute window.
+        send_at_time: Utc::now().format("%H:%M").to_string(),
+        timezone: "UTC".into(),
+        lookback_days: 7,
+    };
+    let period = period_for_schedule(&schedule, resolve_now_in_timezone(&schedule.timezone));
+    for (key, value) in [
+        (
+            scoped_key(SMTP_CONFIG_SETTINGS_KEY, tenant),
+            serde_json::to_string(&SmtpConfig {
+                host: "127.0.0.1".into(),
+                port: smtp_port,
+                username: None,
+                password: None,
+                from: "reports@example.test".into(),
+                use_tls: false,
+            })
+            .unwrap(),
+        ),
+        (
+            scoped_key(REPORT_SCHEDULE_SETTINGS_KEY, tenant),
+            serde_json::to_string(&schedule).unwrap(),
+        ),
+    ] {
+        set_setting_pg(pool, &key, &value).await.unwrap();
+    }
+    period
+}
+
+async fn sent_reports_count(pool: &deadpool_postgres::Pool, tenant: &str) -> i64 {
+    pool.get()
+        .await
+        .unwrap()
+        .query_one(
+            "SELECT count(*) FROM sent_reports WHERE tenant_id = $1",
+            &[&tenant],
+        )
+        .await
+        .unwrap()
+        .get(0)
+}
+
+async fn cleanup_send_tenant(pool: &deadpool_postgres::Pool, tenant: &str) {
+    let client = pool.get().await.unwrap();
+    for key in [
+        scoped_key(SMTP_CONFIG_SETTINGS_KEY, tenant),
+        scoped_key(REPORT_SCHEDULE_SETTINGS_KEY, tenant),
+        scoped_key(LAST_SENT_KEY, tenant),
+    ] {
+        client
+            .execute("DELETE FROM settings WHERE key = $1", &[&key])
+            .await
+            .unwrap();
+    }
+    client
+        .execute("DELETE FROM sent_reports WHERE tenant_id = $1", &[&tenant])
+        .await
+        .unwrap();
+}
+
+/// A due tenant is delivered exactly once per recipient: duplicates in
+/// the configured list collapse, each delivery lands in the ledger, the
+/// period claim stands, the sent-timestamp is stamped, and a second
+/// poll in the same window sends nothing more.
+#[cfg_attr(not(feature = "pg-tests"), ignore)]
+#[tokio::test]
+async fn pg_integration_due_tenant_delivered_once_and_stamped() {
+    let Some(pool) = email_send_test_pool().await else {
+        return;
+    };
+    let tenant = format!("pg-email-send-{}", uuid::Uuid::now_v7());
+    let (port, capture) = smtp_stub().await;
+    let period = seed_due_tenant(
+        &pool,
+        &tenant,
+        port,
+        vec![
+            "first@example.test".into(),
+            "second@example.test".into(),
+            "FIRST@example.test".into(),
+        ],
+    )
+    .await;
+
+    try_send_scheduled_tenant_inner_pg(&pool, &tenant)
+        .await
+        .expect("due tenant with a reachable SMTP stub must deliver");
+
+    {
+        let captured = capture.lock().unwrap();
+        assert_eq!(
+            captured.bodies.len(),
+            2,
+            "duplicate recipient must collapse to one delivery each"
+        );
+        assert_eq!(captured.recipients.len(), 2);
+        assert!(
+            captured
+                .recipients
+                .iter()
+                .any(|r| r.contains("first@example.test")),
+            "first recipient must be enveloped: {:?}",
+            captured.recipients
+        );
+        assert!(
+            captured
+                .recipients
+                .iter()
+                .any(|r| r.contains("second@example.test")),
+            "second recipient must be enveloped: {:?}",
+            captured.recipients
+        );
+    }
+    for recipient in ["first@example.test", "second@example.test"] {
+        assert!(
+            recipient_delivered_pg(&pool, &tenant, &period, recipient)
+                .await
+                .unwrap(),
+            "delivery to {recipient} must be recorded in the ledger"
+        );
+    }
+    assert_eq!(
+        sent_reports_count(&pool, &tenant).await,
+        1,
+        "the period claim stands after a successful send"
+    );
+    assert!(
+        get_setting_pg(&pool, &scoped_key(LAST_SENT_KEY, &tenant))
+            .await
+            .unwrap()
+            .is_some(),
+        "the sent-timestamp is stamped after delivery"
+    );
+
+    // Second poll in the same window: nothing more is sent.
+    try_send_scheduled_tenant_inner_pg(&pool, &tenant)
+        .await
+        .expect("second poll must be a clean no-op");
+    assert_eq!(
+        capture.lock().unwrap().bodies.len(),
+        2,
+        "a delivered period must never re-send"
+    );
+
+    cleanup_send_tenant(&pool, &tenant).await;
+}
+
+/// A definitive SMTP failure releases the period claim and records
+/// nothing, so the next poll retries the whole remainder — and then
+/// delivers exactly once when SMTP is reachable again.
+#[cfg_attr(not(feature = "pg-tests"), ignore)]
+#[tokio::test]
+async fn pg_integration_smtp_failure_releases_claim_then_retry_delivers() {
+    let Some(pool) = email_send_test_pool().await else {
+        return;
+    };
+    let tenant = format!("pg-email-retry-{}", uuid::Uuid::now_v7());
+    // A port nothing listens on: bind, note the port, drop.
+    let closed_port = {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        port
+    };
+    let period = seed_due_tenant(
+        &pool,
+        &tenant,
+        closed_port,
+        vec!["owner@example.test".into()],
+    )
+    .await;
+
+    let err = try_send_scheduled_tenant_inner_pg(&pool, &tenant)
+        .await
+        .expect_err("unreachable SMTP must surface as an error, not a silent skip");
+    assert!(
+        err.contains("recipient #1"),
+        "error names the recipient position, never the address: {err}"
+    );
+    assert_eq!(
+        sent_reports_count(&pool, &tenant).await,
+        0,
+        "a definitive failure must release the claim so the period retries"
+    );
+    assert!(
+        !recipient_delivered_pg(&pool, &tenant, &period, "owner@example.test")
+            .await
+            .unwrap(),
+        "a failed send must not be recorded as delivered"
+    );
+    assert!(
+        get_setting_pg(&pool, &scoped_key(LAST_SENT_KEY, &tenant))
+            .await
+            .unwrap()
+            .is_none(),
+        "no sent-timestamp may be stamped for a failed period"
+    );
+
+    // SMTP reachable again: the retry delivers exactly once.
+    let (port, capture) = smtp_stub().await;
+    seed_due_tenant(&pool, &tenant, port, vec!["owner@example.test".into()]).await;
+    try_send_scheduled_tenant_inner_pg(&pool, &tenant)
+        .await
+        .expect("retry after a released claim must deliver");
+    assert_eq!(capture.lock().unwrap().bodies.len(), 1);
+    assert_eq!(sent_reports_count(&pool, &tenant).await, 1);
+    assert!(
+        recipient_delivered_pg(&pool, &tenant, &period, "owner@example.test")
+            .await
+            .unwrap()
+    );
+
+    cleanup_send_tenant(&pool, &tenant).await;
+}
+
+/// Tenants with nothing to send are clean no-ops: no SMTP config, and a
+/// disabled schedule, both return Ok and claim nothing.
+#[cfg_attr(not(feature = "pg-tests"), ignore)]
+#[tokio::test]
+async fn pg_integration_unconfigured_and_disabled_tenants_are_noops() {
+    let Some(pool) = email_send_test_pool().await else {
+        return;
+    };
+    let bare = format!("pg-email-bare-{}", uuid::Uuid::now_v7());
+    try_send_scheduled_tenant_inner_pg(&pool, &bare)
+        .await
+        .expect("a tenant with no SMTP config is a no-op, not an error");
+    assert_eq!(sent_reports_count(&pool, &bare).await, 0);
+
+    let disabled = format!("pg-email-disabled-{}", uuid::Uuid::now_v7());
+    let (port, capture) = smtp_stub().await;
+    seed_due_tenant(&pool, &disabled, port, vec!["owner@example.test".into()]).await;
+    // Flip the seeded schedule to disabled.
+    let mut schedule: ReportScheduleConfig = serde_json::from_str(
+        &get_setting_pg(&pool, &scoped_key(REPORT_SCHEDULE_SETTINGS_KEY, &disabled))
+            .await
+            .unwrap()
+            .unwrap(),
+    )
+    .unwrap();
+    schedule.enabled = false;
+    set_setting_pg(
+        &pool,
+        &scoped_key(REPORT_SCHEDULE_SETTINGS_KEY, &disabled),
+        &serde_json::to_string(&schedule).unwrap(),
+    )
+    .await
+    .unwrap();
+
+    try_send_scheduled_tenant_inner_pg(&pool, &disabled)
+        .await
+        .expect("a disabled schedule is a no-op, not an error");
+    assert_eq!(
+        capture.lock().unwrap().bodies.len(),
+        0,
+        "a disabled schedule must never reach SMTP"
+    );
+    assert_eq!(sent_reports_count(&pool, &disabled).await, 0);
+
+    cleanup_send_tenant(&pool, &disabled).await;
+}
