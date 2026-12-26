@@ -5832,3 +5832,473 @@ async fn slice19c_plugin_hook_errors_refuse_checkout() {
         "the tax hook error surfaces, got {err:?}"
     );
 }
+
+// ── Slice 20d: cart doors (catalog variants, lock, course, publish) ──
+
+#[tokio::test]
+async fn s20d_catalog_variant_prices_gate_add_line() {
+    // A variant with no price of its own sells at the PARENT price
+    // (`product_variants.price_minor` NULL means "use parent price"), and a
+    // priced variant sells at its own price. Either way a process-only
+    // cashier adding below that catalog price needs SALES_OVERRIDE_PRICE;
+    // at the catalog price the add is ordinary work.
+    let bridge = bridge_with_permissions(
+        "role-s20d-variant",
+        "user-s20d-variant",
+        &["sales:process"],
+        "s20d-variant",
+    );
+    let started = start_sale_scoped(
+        &bridge.ctx(),
+        "tok",
+        StartSaleArgs {
+            currency: "USD".into(),
+        },
+    )
+    .await
+    .unwrap();
+    {
+        let conn = bridge.ctx().db_manager.open_store("s20d-variant").unwrap();
+        let db = conn.lock().unwrap();
+        db.execute_batch(
+            "INSERT INTO products (id, sku, name, price_minor, currency, product_type)
+                 VALUES ('s20d-parent', 'S20D-PARENT', 'Parent', 1000, 'USD', 'retail');
+             INSERT INTO product_variants (id, parent_sku, name, sku, price_minor, currency)
+                 VALUES ('s20d-var-free', 'S20D-PARENT', 'Plain', 'S20D-PLAIN', NULL, NULL),
+                        ('s20d-var-priced', 'S20D-PARENT', 'Large', 'S20D-LARGE', 1500, 'USD');",
+        )
+        .unwrap();
+        let store = Store::new(&db);
+        assert_eq!(
+            catalog_unit_price(&store, "S20D-PLAIN")
+                .unwrap()
+                .map(|m| m.minor_units),
+            Some(1000),
+            "an unpriced variant inherits the parent catalog price"
+        );
+        assert_eq!(
+            catalog_unit_price(&store, "S20D-LARGE")
+                .unwrap()
+                .map(|m| m.minor_units),
+            Some(1500),
+            "a priced variant uses its own catalog price"
+        );
+        assert_eq!(
+            catalog_unit_price(&store, "S20D-GHOST").unwrap(),
+            None,
+            "an unknown SKU has no catalog price"
+        );
+    }
+    let add = |sku: &str, unit_price_minor: i64| AddLineArgs {
+        cart_id: started.cart_id,
+        sku: Sku::new(sku),
+        qty: 1,
+        unit_price_minor,
+        unit_price_currency: None,
+        course: None,
+        modifiers_json: None,
+        note: None,
+    };
+    for (sku, price) in [("S20D-PLAIN", 1), ("S20D-LARGE", 1000)] {
+        let err = add_line_scoped(&bridge.ctx(), "tok", add(sku, price))
+            .await
+            .expect_err("below-catalog variant add must need override permission");
+        assert!(
+            matches!(err, BridgeError::PermissionDenied(ref m) if m.contains("sales:override_price")),
+            "{sku} at {price} must be PermissionDenied, got {err:?}"
+        );
+    }
+    assert!(
+        load_cart(&bridge, "s20d-variant", &started.cart_id)
+            .lines()
+            .is_empty(),
+        "refused variant adds leave no lines behind"
+    );
+    add_line_scoped(&bridge.ctx(), "tok", add("S20D-PLAIN", 1000))
+        .await
+        .unwrap();
+    add_line_scoped(&bridge.ctx(), "tok", add("S20D-LARGE", 1500))
+        .await
+        .unwrap();
+    assert_eq!(
+        load_cart(&bridge, "s20d-variant", &started.cart_id).line_count(),
+        2
+    );
+}
+
+#[tokio::test]
+async fn s20d_add_line_without_deduction_lock_refused() {
+    // A cart persisted without the ADR-19 deduction-location lock (never
+    // created via start_sale_scoped) must refuse add_line, not silently
+    // deduct from an unchosen location.
+    let bridge = owner_bridge("s20d-no-lock");
+    let cart = kasirmu_core::Cart::new("USD".parse::<Currency>().unwrap());
+    let cart_id = cart.id();
+    {
+        let conn = bridge.ctx().db_manager.open_store("s20d-no-lock").unwrap();
+        let db = conn.lock().unwrap();
+        Store::new(&db).save_active_cart(&cart, None).unwrap();
+    }
+    let err = add_line_scoped(
+        &bridge.ctx(),
+        "tok",
+        AddLineArgs {
+            cart_id,
+            sku: Sku::new("S20D-ITEM"),
+            qty: 1,
+            unit_price_minor: 1000,
+            unit_price_currency: None,
+            course: None,
+            modifiers_json: None,
+            note: None,
+        },
+    )
+    .await
+    .expect_err("a cart with no deduction lock must refuse add_line");
+    assert!(
+        matches!(err, BridgeError::Invalid(ref m) if m.contains("deduction location lock")),
+        "got {err:?}"
+    );
+    assert!(
+        load_cart(&bridge, "s20d-no-lock", &cart_id)
+            .lines()
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn s20d_start_sale_invalid_stored_default_currency_refused() {
+    // The empty-currency arm reads the store default; a corrupt stored
+    // default must refuse as Invalid, not fall back to USD or panic, and
+    // must not persist a cart.
+    let bridge = owner_bridge("s20d-bad-default");
+    {
+        let conn = bridge
+            .ctx()
+            .db_manager
+            .open_store("s20d-bad-default")
+            .unwrap();
+        let db = conn.lock().unwrap();
+        kasirmu_core::Settings::set_default_currency(&db, "NOT-A-CODE").unwrap();
+    }
+    let err = start_sale_scoped(
+        &bridge.ctx(),
+        "tok",
+        StartSaleArgs {
+            currency: String::new(),
+        },
+    )
+    .await
+    .expect_err("a corrupt stored default currency must be refused");
+    assert!(
+        matches!(err, BridgeError::Invalid(ref m) if m.contains("invalid default currency")),
+        "got {err:?}"
+    );
+    let conn = bridge
+        .ctx()
+        .db_manager
+        .open_store("s20d-bad-default")
+        .unwrap();
+    let db = conn.lock().unwrap();
+    let carts: i64 = db
+        .query_row("SELECT COUNT(*) FROM active_carts", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(carts, 0, "a refused start persists no cart");
+}
+
+#[tokio::test]
+async fn s20d_start_sale_needs_sales_process_and_creates_nothing() {
+    let bridge = bridge_with_permissions(
+        "role-s20d-view",
+        "user-s20d-view",
+        &["sales:view"],
+        "s20d-view",
+    );
+    let err = start_sale_scoped(
+        &bridge.ctx(),
+        "tok",
+        StartSaleArgs {
+            currency: "USD".into(),
+        },
+    )
+    .await
+    .expect_err("starting a sale must need SALES_PROCESS");
+    assert!(
+        matches!(err, BridgeError::PermissionDenied(ref m) if m.contains("sales:process")),
+        "got {err:?}"
+    );
+    let conn = bridge.ctx().db_manager.open_store("s20d-view").unwrap();
+    let db = conn.lock().unwrap();
+    let carts: i64 = db
+        .query_row("SELECT COUNT(*) FROM active_carts", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(carts, 0);
+}
+
+#[tokio::test]
+async fn s20d_publish_course_fired_success_and_permission_gate() {
+    let bridge = owner_bridge("s20d-publish");
+    {
+        let conn = bridge.ctx().db_manager.open_store("s20d-publish").unwrap();
+        let db = conn.lock().unwrap();
+        db.execute(
+            "INSERT INTO sales (id, status, total_minor, currency, line_count, created_at, updated_at)
+             VALUES ('s20d-sale', 'completed', 2000, 'USD', 2,
+                     '2026-12-26T00:00:00.000Z', '2026-12-26T00:00:00.000Z')",
+            [],
+        )
+        .unwrap();
+    }
+    // Legacy course name normalizes; items ride along; display number kept.
+    publish_course_fired_scoped(
+        &bridge.ctx(),
+        "tok",
+        PublishCourseFiredArgs {
+            sale_id: "s20d-sale".into(),
+            course_id: "drinks".into(),
+            display_number: Some(7),
+            items: vec![PublishCourseFiredItem {
+                sku: "S20D-TEA".into(),
+                qty: 2,
+                name: "Tea".into(),
+            }],
+        },
+    )
+    .await
+    .unwrap();
+    // An empty item list for a real sale is a no-op publish, not an error.
+    publish_course_fired_scoped(
+        &bridge.ctx(),
+        "tok",
+        PublishCourseFiredArgs {
+            sale_id: "s20d-sale".into(),
+            course_id: "main".into(),
+            display_number: None,
+            items: vec![],
+        },
+    )
+    .await
+    .unwrap();
+
+    let view_only = bridge_with_permissions(
+        "role-s20d-publish-view",
+        "user-s20d-publish-view",
+        &["sales:view"],
+        "s20d-publish-view",
+    );
+    let err = publish_course_fired_scoped(
+        &view_only.ctx(),
+        "tok",
+        PublishCourseFiredArgs {
+            sale_id: "s20d-sale".into(),
+            course_id: "main".into(),
+            display_number: None,
+            items: vec![],
+        },
+    )
+    .await
+    .expect_err("publishing a fired course must need SALES_PROCESS");
+    assert!(
+        matches!(err, BridgeError::PermissionDenied(ref m) if m.contains("sales:process")),
+        "got {err:?}"
+    );
+}
+
+#[tokio::test]
+async fn s20d_add_line_persists_course_modifiers_note_and_integer_total() {
+    let bridge = owner_bridge("s20d-line-fields");
+    let started = start_sale_scoped(
+        &bridge.ctx(),
+        "tok",
+        StartSaleArgs {
+            currency: "USD".into(),
+        },
+    )
+    .await
+    .unwrap();
+    let added = add_line_scoped(
+        &bridge.ctx(),
+        "tok",
+        AddLineArgs {
+            cart_id: started.cart_id,
+            sku: Sku::new("S20D-TEA"),
+            qty: 3,
+            unit_price_minor: 333,
+            unit_price_currency: None,
+            course: Some("drinks".into()),
+            modifiers_json: Some(r#"[{"name":"less sugar"}]"#.into()),
+            note: Some("less ice".into()),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        added.line_total.map(|m| m.minor_units),
+        Some(999),
+        "3 x 333 minor units, integer arithmetic"
+    );
+    // Blank course/modifiers/note normalize to absent, never empty strings.
+    add_line_scoped(
+        &bridge.ctx(),
+        "tok",
+        AddLineArgs {
+            cart_id: started.cart_id,
+            sku: Sku::new("S20D-CAKE"),
+            qty: 1,
+            unit_price_minor: 500,
+            unit_price_currency: None,
+            course: Some("  ".into()),
+            modifiers_json: Some("  ".into()),
+            note: Some("".into()),
+        },
+    )
+    .await
+    .unwrap();
+    let cart = load_cart(&bridge, "s20d-line-fields", &started.cart_id);
+    assert_eq!(cart.lines()[0].course.as_deref(), Some("beverage"));
+    assert_eq!(
+        cart.lines()[0].modifiers_json.as_deref(),
+        Some(r#"[{"name":"less sugar"}]"#)
+    );
+    assert_eq!(cart.lines()[0].note.as_deref(), Some("less ice"));
+    assert_eq!(cart.lines()[1].course, None);
+    assert_eq!(cart.lines()[1].modifiers_json, None);
+    assert_eq!(cart.lines()[1].note, None);
+    assert_eq!(cart.total().map(|m| m.minor_units), Some(1499));
+}
+
+#[tokio::test]
+async fn s20d_set_line_course_status_normalization_and_clear() {
+    let bridge = owner_bridge("s20d-course-status");
+    let (cart_id, line_id) = started_cart_with_line(&bridge).await;
+    let set = |course: Option<&str>, status: Option<&str>| SetLineCourseArgs {
+        cart_id,
+        line_id,
+        course: course.map(str::to_owned),
+        coursing_status: status.map(str::to_owned),
+    };
+    // Explicit status is trimmed/lowercased.
+    set_line_course_scoped(&bridge.ctx(), "tok", set(Some("main"), Some(" FIRED ")))
+        .await
+        .unwrap();
+    let cart = load_cart(&bridge, "s20d-course-status", &cart_id);
+    assert_eq!(cart.lines()[0].coursing_status.as_deref(), Some("fired"));
+    // A blank explicit status clears the status but keeps the course.
+    set_line_course_scoped(&bridge.ctx(), "tok", set(Some("main"), Some("  ")))
+        .await
+        .unwrap();
+    let cart = load_cart(&bridge, "s20d-course-status", &cart_id);
+    assert_eq!(cart.lines()[0].course.as_deref(), Some("main"));
+    assert_eq!(cart.lines()[0].coursing_status, None);
+    // Clearing the course clears the status even when a status is sent
+    // alongside (the args contract: "When course is cleared, coursing
+    // status is cleared") — a fired status must not outlive its course.
+    set_line_course_scoped(&bridge.ctx(), "tok", set(Some("main"), Some("fired")))
+        .await
+        .unwrap();
+    set_line_course_scoped(&bridge.ctx(), "tok", set(Some(""), Some("fired")))
+        .await
+        .unwrap();
+    let cart = load_cart(&bridge, "s20d-course-status", &cart_id);
+    assert_eq!(cart.lines()[0].course, None);
+    assert_eq!(
+        cart.lines()[0].coursing_status,
+        None,
+        "a cleared course must not keep a coursing status"
+    );
+}
+
+#[tokio::test]
+async fn s20d_discount_hundred_percent_label_and_clear() {
+    let bridge = owner_bridge("s20d-discount-100");
+    let (cart_id, _line_id) = started_cart_with_line(&bridge).await;
+    set_cart_discount_scoped(
+        &bridge.ctx(),
+        "tok",
+        SetCartDiscountScopedArgs {
+            cart_id,
+            percent: 100,
+            label: Some("Staff meal".into()),
+        },
+    )
+    .await
+    .unwrap();
+    let cart = load_cart(&bridge, "s20d-discount-100", &cart_id);
+    assert_eq!(cart.discount_percent(), 100);
+    assert_eq!(cart.discount_label(), Some("Staff meal"));
+    assert_eq!(
+        cart.total().map(|m| m.minor_units),
+        Some(0),
+        "100% discount zeroes the payable, never negative"
+    );
+    // Clearing with 0 also drops the label, even if one is sent.
+    set_cart_discount_scoped(
+        &bridge.ctx(),
+        "tok",
+        SetCartDiscountScopedArgs {
+            cart_id,
+            percent: 0,
+            label: Some("Staff meal".into()),
+        },
+    )
+    .await
+    .unwrap();
+    let cart = load_cart(&bridge, "s20d-discount-100", &cart_id);
+    assert_eq!(cart.discount_percent(), 0);
+    assert_eq!(cart.discount_label(), None);
+    assert_eq!(cart.total().map(|m| m.minor_units), Some(1000));
+}
+
+#[tokio::test]
+async fn s20d_compute_cart_tax_nonzero_exclusive_integer() {
+    let bridge = owner_bridge("s20d-tax");
+    {
+        let conn = bridge.ctx().db_manager.open_store("s20d-tax").unwrap();
+        let db = conn.lock().unwrap();
+        Store::new(&db)
+            .create_tax_rate("VAT 11%", 1100, true, false)
+            .unwrap();
+    }
+    let tax = compute_cart_tax_scoped(
+        &bridge.ctx(),
+        "tok",
+        vec![kasirmu_core::db::CartLineTaxInput {
+            sku: "S20D-ITEM".into(),
+            qty: 2,
+            unit_price_minor: 1000,
+        }],
+        "USD".into(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(tax.tax_minor, 220, "11% of 2000 minor units");
+    assert!(tax.has_exclusive, "the seeded rate is exclusive");
+}
+
+#[tokio::test]
+async fn s20d_override_price_extreme_minor_units() {
+    let bridge = owner_bridge("s20d-override-extreme");
+    let (cart_id, line_id) = started_cart_with_line(&bridge).await;
+    override_line_price_scoped(
+        &bridge.ctx(),
+        "tok",
+        OverrideLinePriceScopedArgs {
+            cart_id,
+            line_id,
+            new_price_minor: i64::MAX,
+        },
+    )
+    .await
+    .unwrap();
+    let cart = load_cart(&bridge, "s20d-override-extreme", &cart_id);
+    assert_eq!(
+        cart.lines()[0].overridden_price.map(|m| m.minor_units),
+        Some(i64::MAX),
+        "the extreme price persists verbatim in minor units"
+    );
+    assert_eq!(
+        cart.lines()[0].total().map(|m| m.minor_units),
+        Some(i64::MAX),
+        "qty 1 x i64::MAX is representable"
+    );
+}

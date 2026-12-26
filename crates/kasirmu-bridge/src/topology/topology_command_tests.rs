@@ -1793,3 +1793,535 @@ async fn slice19c_apply_unsafe_store_ids_refused_at_the_gate() {
     assert!(slice19c_recovery_journal(&ctx).await.is_none());
     assert!(load_topology(&ctx, writer, None).await.unwrap().is_none());
 }
+
+// ── Slice 20d: Apply entitlement/journal arms + branch isolation ──
+
+#[tokio::test]
+async fn s20d_apply_warehouse_node_refused_on_free_tier_no_journal() {
+    // The warehouse workspace is Premium+; a Free-tier Apply carrying a
+    // warehouse node must refuse at the quota gate, before the recovery
+    // journal or any diagram commit.
+    let bridge = crate::testing::TestBridge::new();
+    let writer = slice8_writer(&bridge).await;
+    let ctx = bridge.ctx();
+    let nodes = vec![
+        slice8_branch_node("default"),
+        serde_json::json!({
+            "id": "wh-1", "type": "warehouse", "name": "Warehouse",
+            "x": 1.0, "y": 0.0,
+        }),
+    ];
+    let wires = vec![serde_json::json!({
+        "id": "wire-wh-scope",
+        "from_node_id": "branch-1",
+        "to_node_id": "wh-1",
+        "direction": "one-way",
+        "from_port_id": "location-out",
+        "to_port_id": "location-in",
+        "relationship_type": "location",
+    })];
+    let err = apply_topology_diff(
+        &ctx,
+        writer.clone(),
+        vec![],
+        vec![],
+        vec![],
+        nodes,
+        wires,
+        None,
+        0,
+        "s20d-warehouse-free".into(),
+        None,
+        None,
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        matches!(err, BridgeError::PermissionDenied(ref m)
+            if m.contains("warehouse quota") && m.contains("limit 0")),
+        "got {err:?}"
+    );
+    assert!(slice19c_recovery_journal(&ctx).await.is_none());
+    assert!(load_topology(&ctx, writer, None).await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn s20d_apply_tampered_signature_refused_before_journal() {
+    let bridge = crate::testing::TestBridge::new();
+    let writer = slice8_writer(&bridge).await;
+    let ctx = bridge.ctx();
+    {
+        let conn = ctx.db.lock().await;
+        conn.execute(
+            "UPDATE tenant_subscription SET signature = 's20d-forged' WHERE tenant_id = 'default'",
+            [],
+        )
+        .unwrap();
+    }
+    let err = slice8_apply(
+        &ctx,
+        &writer,
+        vec![slice19c_creation("s20d-forged-sub")],
+        vec![],
+        vec![],
+        vec![slice8_branch_node("default")],
+        None,
+        0,
+        "s20d-forged-sub",
+        None,
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        !matches!(err, BridgeError::PermissionDenied(_)),
+        "a forged signature is an entitlement failure, not a permission answer: {err:?}"
+    );
+    assert!(slice19c_workspace_row(&bridge, "s20d-forged-sub").is_none());
+    assert!(slice19c_recovery_journal(&ctx).await.is_none());
+    assert!(load_topology(&ctx, writer, None).await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn s20d_apply_clock_rollback_refused_before_journal() {
+    let bridge = crate::testing::TestBridge::new();
+    let writer = slice8_writer(&bridge).await;
+    let ctx = bridge.ctx();
+    {
+        let conn = ctx.db.lock().await;
+        conn.execute(
+            "INSERT INTO audit_log (id, action, user_id, created_at)
+             VALUES ('s20d-future', 'login', 'user-1', '2099-01-01T00:00:00.000Z')",
+            [],
+        )
+        .unwrap();
+    }
+    let err = slice8_apply(
+        &ctx,
+        &writer,
+        vec![slice19c_creation("s20d-clock")],
+        vec![],
+        vec![],
+        vec![slice8_branch_node("default")],
+        None,
+        0,
+        "s20d-clock",
+        None,
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        format!("{err}").to_lowercase().contains("clock"),
+        "the refusal must name the clock rollback, got {err:?}"
+    );
+    assert!(slice19c_workspace_row(&bridge, "s20d-clock").is_none());
+    assert!(slice19c_recovery_journal(&ctx).await.is_none());
+    assert!(load_topology(&ctx, writer, None).await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn s20d_apply_crud_failure_journal_clear_failure_is_reported() {
+    // CRUD rolls back whole, so the journal must be cleared with the
+    // refusal. If clearing itself fails, that second failure is reported
+    // alongside the first — never silently kept for the next Apply's
+    // recovery to act on.
+    let bridge = crate::testing::TestBridge::new();
+    let writer = slice8_writer(&bridge).await;
+    let ctx = bridge.ctx();
+    let admin_before = slice19c_workspace_row(&bridge, "default-admin").unwrap();
+    {
+        let conn = ctx.db.lock().await;
+        conn.execute_batch(&format!(
+            "CREATE TRIGGER s20d_block_journal_clear
+             BEFORE DELETE ON settings
+             WHEN OLD.key = '{TOPOLOGY_APPLY_RECOVERY_KEY}'
+             BEGIN SELECT RAISE(ABORT, 's20d journal clear blocked'); END;"
+        ))
+        .unwrap();
+    }
+    let err = slice8_apply(
+        &ctx,
+        &writer,
+        vec![slice19c_creation("default-admin")],
+        vec![],
+        vec![],
+        vec![slice8_branch_node("default")],
+        None,
+        0,
+        "s20d-clear-fails",
+        None,
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        matches!(err, BridgeError::Internal(ref m)
+            if m.contains("already exists")
+                && m.contains("recovery journal could not be cleared")),
+        "both failures must be reported, got {err:?}"
+    );
+    assert!(
+        slice19c_recovery_journal(&ctx).await.is_some(),
+        "the journal that could not be cleared is still there, visibly"
+    );
+    assert_eq!(
+        slice19c_workspace_row(&bridge, "default-admin"),
+        Some(admin_before),
+        "the pre-existing workspace is untouched"
+    );
+}
+
+#[tokio::test]
+async fn s20d_apply_save_failure_compensation_failure_keeps_journal() {
+    // Diagram save fails after CRUD commits AND workspace compensation
+    // fails: the journal stays so recovery can retry, and the error says
+    // compensation is pending rather than reporting a clean refusal.
+    let bridge = crate::testing::TestBridge::new();
+    let writer = slice8_writer(&bridge).await;
+    let ctx = bridge.ctx();
+    {
+        let conn = ctx.db.lock().await;
+        conn.execute("DROP TABLE topology_revisions", []).unwrap();
+    }
+    {
+        let store = bridge.db_manager().open_store("default").unwrap();
+        let db = store.lock().unwrap();
+        db.execute_batch(
+            "CREATE TRIGGER s20d_block_compensation
+             BEFORE DELETE ON workspace_instances
+             BEGIN SELECT RAISE(ABORT, 's20d compensation blocked'); END;",
+        )
+        .unwrap();
+    }
+    let err = slice8_apply(
+        &ctx,
+        &writer,
+        vec![slice19c_creation("s20d-uncompensated")],
+        vec![],
+        vec![],
+        vec![slice8_branch_node("default")],
+        None,
+        0,
+        "s20d-compensation-fails",
+        None,
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        matches!(err, BridgeError::Internal(ref m)
+            if m.contains("workspace compensation pending")),
+        "got {err:?}"
+    );
+    assert!(
+        slice19c_recovery_journal(&ctx).await.is_some(),
+        "the journal is kept until compensation succeeds"
+    );
+    assert!(
+        slice19c_workspace_row(&bridge, "s20d-uncompensated").is_some(),
+        "the creation compensation could not remove is still present"
+    );
+}
+
+#[tokio::test]
+async fn s20d_apply_save_failure_restore_failure_is_reported() {
+    // Save fails, workspace compensation succeeds, but restoring the
+    // previous diagram fails: reported as diagram compensation pending,
+    // journal kept, previous diagram still the stored one.
+    let bridge = crate::testing::TestBridge::new();
+    let writer = slice8_writer(&bridge).await;
+    let ctx = bridge.ctx();
+    let nodes = vec![slice8_branch_node("default")];
+    let first = slice8_apply(
+        &ctx,
+        &writer,
+        vec![],
+        vec![],
+        vec![],
+        nodes.clone(),
+        None,
+        0,
+        "s20d-restore-1",
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(first.revision, 1);
+    {
+        let conn = ctx.db.lock().await;
+        conn.execute_batch(&format!(
+            "CREATE TRIGGER s20d_block_diagram_write
+             BEFORE UPDATE ON settings
+             WHEN OLD.key = '{TOPOLOGY_SETTING_KEY}'
+             BEGIN SELECT RAISE(ABORT, 's20d diagram write blocked'); END;"
+        ))
+        .unwrap();
+    }
+    let err = slice8_apply(
+        &ctx,
+        &writer,
+        vec![slice19c_creation("s20d-restore-created")],
+        vec![],
+        vec![],
+        nodes,
+        None,
+        1,
+        "s20d-restore-2",
+        None,
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        matches!(err, BridgeError::Internal(ref m)
+            if m.contains("diagram compensation pending")),
+        "got {err:?}"
+    );
+    assert!(
+        slice19c_recovery_journal(&ctx).await.is_some(),
+        "the journal is kept until the diagram restore succeeds"
+    );
+    assert!(
+        slice19c_workspace_row(&bridge, "s20d-restore-created").is_none(),
+        "workspace compensation still ran before the restore attempt"
+    );
+    let loaded = load_topology(&ctx, writer, None)
+        .await
+        .unwrap()
+        .expect("the previous diagram is still stored");
+    assert_eq!(loaded["revision"], 1);
+}
+
+#[tokio::test]
+async fn s20d_apply_branch_scoped_revision_isolation() {
+    // A branch-scoped Apply (branch_id matching the diagram's Branch
+    // Location) commits under the branch key: its diagram, history, pin
+    // and revision graph answer on that branch and nowhere else.
+    let bridge = crate::testing::TestBridge::new();
+    let writer = slice8_writer(&bridge).await;
+    let auditor = slice8_auditor(&bridge).await;
+    let ctx = bridge.ctx();
+    let branch = Some("default".to_owned());
+    let applied = slice8_apply(
+        &ctx,
+        &writer,
+        vec![],
+        vec![],
+        vec![],
+        vec![slice8_branch_node("default")],
+        branch.clone(),
+        0,
+        "s20d-branch-apply",
+        Some("branch deploy".into()),
+    )
+    .await
+    .unwrap();
+    assert_eq!(applied.revision, 1);
+    let loaded = load_topology(&ctx, writer.clone(), branch.clone())
+        .await
+        .unwrap()
+        .expect("the branch diagram loads on its branch");
+    assert_eq!(loaded["revision"], 1);
+    assert!(
+        load_topology(&ctx, writer.clone(), None)
+            .await
+            .unwrap()
+            .is_none(),
+        "the unscoped graph was not written by a branch Apply"
+    );
+    let history = list_topology_revisions(&ctx, auditor.clone(), branch.clone(), None)
+        .await
+        .unwrap();
+    assert_eq!(history.len(), 1);
+    assert_eq!(history[0].change_note, "branch deploy");
+    assert!(
+        list_topology_revisions(&ctx, auditor.clone(), None, None)
+            .await
+            .unwrap()
+            .is_empty(),
+        "branch history does not leak into the unscoped history"
+    );
+    let graph = load_topology_revision(&ctx, auditor.clone(), branch.clone(), 1)
+        .await
+        .unwrap();
+    assert_eq!(graph.status, "restorable");
+    let unscoped = load_topology_revision(&ctx, auditor, None, 1)
+        .await
+        .unwrap();
+    assert_eq!(unscoped.status, "not-found");
+    let pinned = pin_topology_revision(&ctx, writer, branch, 1, true)
+        .await
+        .unwrap();
+    assert_eq!(pinned.status, "updated");
+    assert!(pinned.pinned);
+}
+
+#[tokio::test]
+async fn s20d_template_doors_invalid_branch_and_unscoped_roundtrip() {
+    let bridge = crate::testing::TestBridge::new();
+    let writer = slice8_writer(&bridge).await;
+    let ctx = bridge.ctx();
+    let bad_branch = Some("a/b".to_owned());
+    // Every template door refuses a key-forging branch id; the read doors
+    // refuse it before even resolving the session.
+    assert!(matches!(
+        save_topology_template(
+            &ctx,
+            writer.clone(),
+            "Weekend".into(),
+            serde_json::json!({"nodes": []}),
+            bad_branch.clone(),
+        )
+        .await,
+        Err(BridgeError::Invalid(_))
+    ));
+    assert!(matches!(
+        delete_topology_template(&ctx, writer.clone(), "Weekend".into(), bad_branch.clone()).await,
+        Err(BridgeError::Invalid(_))
+    ));
+    assert!(matches!(
+        list_topology_templates(&ctx, "ghost".into(), bad_branch.clone()).await,
+        Err(BridgeError::Invalid(_))
+    ));
+    assert!(matches!(
+        load_topology_template(&ctx, "ghost".into(), "Weekend".into(), bad_branch).await,
+        Err(BridgeError::Invalid(_))
+    ));
+    // The unscoped (legacy) namespace round-trips independently.
+    save_topology_template(
+        &ctx,
+        writer.clone(),
+        "Legacy".into(),
+        serde_json::json!({"nodes": [{"id": "n1"}]}),
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        list_topology_templates(&ctx, writer.clone(), None)
+            .await
+            .unwrap(),
+        vec!["Legacy".to_owned()]
+    );
+    assert_eq!(
+        load_topology_template(&ctx, writer.clone(), "Legacy".into(), None)
+            .await
+            .unwrap(),
+        Some(serde_json::json!({"nodes": [{"id": "n1"}]}))
+    );
+    assert!(
+        list_topology_templates(&ctx, writer.clone(), Some("branch-a".into()))
+            .await
+            .unwrap()
+            .is_empty(),
+        "an unscoped template is not visible under a branch"
+    );
+    assert!(
+        delete_topology_template(&ctx, writer.clone(), "Legacy".into(), None)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !delete_topology_template(&ctx, writer, "Legacy".into(), None)
+            .await
+            .unwrap()
+    );
+}
+
+#[tokio::test]
+async fn s20d_list_revisions_limit_and_ghost_branch() {
+    let bridge = crate::testing::TestBridge::new();
+    let writer = slice8_writer(&bridge).await;
+    let auditor = slice8_auditor(&bridge).await;
+    let ctx = bridge.ctx();
+    let nodes = vec![slice8_branch_node("default")];
+    slice8_apply(
+        &ctx,
+        &writer,
+        vec![],
+        vec![],
+        vec![],
+        nodes.clone(),
+        None,
+        0,
+        "s20d-limit-1",
+        None,
+    )
+    .await
+    .unwrap();
+    slice8_apply(
+        &ctx,
+        &writer,
+        vec![],
+        vec![],
+        vec![],
+        nodes,
+        None,
+        1,
+        "s20d-limit-2",
+        None,
+    )
+    .await
+    .unwrap();
+    // An absurd limit clamps to the cap, not to an overflow or empty page.
+    let all = list_topology_revisions(&ctx, auditor.clone(), None, Some(u32::MAX))
+        .await
+        .unwrap();
+    assert_eq!(all.len(), 2);
+    assert_eq!(all[0].revision, 2, "newest first");
+    let one = list_topology_revisions(&ctx, auditor.clone(), None, Some(1))
+        .await
+        .unwrap();
+    assert_eq!(one.len(), 1);
+    assert_eq!(one[0].revision, 2);
+    // A branch that never deployed: empty history, not-found graph and
+    // pin — answers, not errors, and nothing is created by asking.
+    let ghost_branch = Some("s20d-ghost-branch".to_owned());
+    assert!(
+        list_topology_revisions(&ctx, auditor.clone(), ghost_branch.clone(), None)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let graph = load_topology_revision(&ctx, auditor, ghost_branch.clone(), 1)
+        .await
+        .unwrap();
+    assert_eq!(graph.status, "not-found");
+    assert_eq!(graph.revision, 1, "the asked revision is echoed back");
+    assert!(graph.diagram.is_none());
+    let pin = pin_topology_revision(&ctx, writer, ghost_branch, 1, true)
+        .await
+        .unwrap();
+    assert_eq!(pin.status, "not-found");
+    assert!(!pin.restorable && !pin.pruned_by_next_sweep);
+}
+
+#[tokio::test]
+async fn s20d_load_topology_legacy_without_branch_node_is_not_leaked() {
+    // A legacy unscoped diagram with no Branch Location node cannot prove
+    // which branch it belongs to, so a branch load answers None rather
+    // than leaking it into whichever branch asks first.
+    let bridge = crate::testing::TestBridge::new();
+    let writer = slice8_writer(&bridge).await;
+    let ctx = bridge.ctx();
+    let legacy = crate::topology::semantics::topology_envelope_json(
+        &[serde_json::json!({
+            "id": "ws-1", "type": "workspace", "name": "WS", "x": 0.0, "y": 0.0,
+        })],
+        &[],
+        3,
+        &[],
+    )
+    .unwrap();
+    {
+        let conn = ctx.db.lock().await;
+        kasirmu_core::Settings::set(&conn, TOPOLOGY_SETTING_KEY, &legacy).unwrap();
+    }
+    assert!(
+        load_topology(&ctx, writer.clone(), Some("branch-a".into()))
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let unscoped = load_topology(&ctx, writer, None)
+        .await
+        .unwrap()
+        .expect("the legacy diagram still reads unscoped");
+    assert_eq!(unscoped["revision"], 3);
+}

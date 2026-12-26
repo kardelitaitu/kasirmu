@@ -254,10 +254,18 @@ pub fn line_unit_price(args: &AddLineArgs, cart_currency: Currency) -> Result<Mo
 /// is a variant, otherwise the product price. `None` when the catalog does not know
 /// the SKU (free-text/service lines), which keeps the legacy behaviour for those.
 pub fn catalog_unit_price(store: &Store<'_>, sku: &str) -> Result<Option<Money>, BridgeError> {
-    if let Some(variant) = store.get_product_variant(sku)?
-        && let Some(price) = variant.price
-    {
-        return Ok(Some(price));
+    if let Some(variant) = store.get_product_variant(sku)? {
+        if let Some(price) = variant.price {
+            return Ok(Some(price));
+        }
+        // An unpriced variant sells at the parent price
+        // (a NULL variant price means "use parent price").
+        // Looking the variant SKU up as a product found nothing, so the
+        // line read as free-text and any price passed without the
+        // override privilege.
+        return Ok(store
+            .get_product(&variant.parent_sku)?
+            .map(|product| product.product.price));
     }
     Ok(store.get_product(sku)?.map(|product| product.product.price))
 }
@@ -541,12 +549,14 @@ pub fn run_set_line_course_unchecked(
             .find(|l| l.id == *line_id)
             .ok_or_else(|| BridgeError::Invalid(format!("line not found: {line_id}")))?;
         line.set_course(course);
-        if let Some(status) = coursing_status {
-            line.set_coursing_status(Some(status));
-        } else if line.course.is_some() && line.coursing_status.is_none() {
-            line.set_coursing_status(Some("hold"));
-        } else if line.course.is_none() {
+        if line.course.is_none() {
+            // Clearing the course clears the status even when a status is
+            // sent alongside: a fired status must not outlive its course.
             line.set_coursing_status(None);
+        } else if let Some(status) = coursing_status {
+            line.set_coursing_status(Some(status));
+        } else if line.coursing_status.is_none() {
+            line.set_coursing_status(Some("hold"));
         }
         (line.course.clone(), line.coursing_status.clone())
     };
