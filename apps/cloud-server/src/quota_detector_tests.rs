@@ -937,3 +937,566 @@ fn quota_alert_logs_name_recipient_by_position_and_count_only() {
         "both quota alert log lines name the recipient count"
     );
 }
+
+// ── process_violation / scan-cycle dispatch pins ────────────────────
+//
+// The detector's decision arms were previously only exercised through
+// the pure pieces (cooldown state, rendering, counts). These pins hold
+// the dispatch contract itself: suppressed and unconfigured-SMTP
+// violations send nothing and stamp no cooldown, a delivered alert
+// stamps it, and a failed delivery leaves the tenant retryable. A
+// loopback fake SMTP relay (plaintext, unauthenticated — the shape
+// `build_smtp_transport` permits for a local relay) is the observable
+// surface; no external mail leaves the test.
+
+/// Build a config through the real env-lookup path so the SMTP fields
+/// are resolved exactly as production resolves them.
+fn quota_config(smtp_port: Option<u16>, admin_email: &str) -> CloudServerConfig {
+    let admin_email = admin_email.to_string();
+    CloudServerConfig::from_lookup(move |name| match name {
+        "OZ_ALLOW_OPEN_MINT" => Some("1".to_string()),
+        "OZ_ADMIN_EMAIL" => Some(admin_email.clone()),
+        "OZ_SMTP_HOST" => smtp_port.map(|_| "127.0.0.1".to_string()),
+        "OZ_SMTP_PORT" => smtp_port.map(|p| p.to_string()),
+        "OZ_SMTP_FROM" => Some("no-reply@kasir.mu".to_string()),
+        _ => None,
+    })
+    .expect("test config resolves")
+}
+
+fn sample_violation(tenant_id: &str) -> TenantQuotaViolation {
+    TenantQuotaViolation {
+        tenant_id: tenant_id.to_string(),
+        tier: SubscriptionTier::Free,
+        dimension: QuotaDimensionKind::Locations,
+        observed_count: 2,
+        allowed_cap: 1,
+    }
+}
+
+/// Spawn a minimal loopback SMTP relay. Returns its port and a channel
+/// yielding one string per completed DATA block (envelope + body), so
+/// a test can assert exactly what would have been delivered.
+async fn fake_smtp_relay() -> (u16, tokio::sync::mpsc::Receiver<String>) {
+    use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind fake smtp");
+    let port = listener.local_addr().expect("fake smtp addr").port();
+    let (tx, rx) = tokio::sync::mpsc::channel::<String>(16);
+    tokio::spawn(async move {
+        loop {
+            let Ok((socket, _)) = listener.accept().await else {
+                return;
+            };
+            let tx = tx.clone();
+            tokio::spawn(async move {
+                let (read_half, mut write_half) = socket.into_split();
+                let mut lines = tokio::io::BufReader::new(read_half).lines();
+                let _ = write_half.write_all(b"220 localhost fake relay\r\n").await;
+                let mut envelope = String::new();
+                let mut data: Option<String> = None;
+                while let Ok(Some(line)) = lines.next_line().await {
+                    if let Some(body) = data.as_mut() {
+                        if line == "." {
+                            let done = data.take().expect("data in progress");
+                            let _ = tx.send(format!("{envelope}\n{done}")).await;
+                            envelope.clear();
+                            let _ = write_half.write_all(b"250 queued\r\n").await;
+                        } else {
+                            body.push_str(&line);
+                            body.push('\n');
+                        }
+                        continue;
+                    }
+                    let upper = line.to_ascii_uppercase();
+                    let reply: &[u8] = if upper.starts_with("EHLO") || upper.starts_with("HELO") {
+                        b"250 localhost\r\n"
+                    } else if upper.starts_with("MAIL FROM") || upper.starts_with("RCPT TO") {
+                        envelope.push_str(&line);
+                        envelope.push('\n');
+                        b"250 ok\r\n"
+                    } else if upper == "DATA" {
+                        data = Some(String::new());
+                        b"354 end with . on its own line\r\n"
+                    } else if upper == "QUIT" {
+                        let _ = write_half.write_all(b"221 bye\r\n").await;
+                        return;
+                    } else {
+                        b"250 ok\r\n"
+                    };
+                    if write_half.write_all(reply).await.is_err() {
+                        return;
+                    }
+                }
+            });
+        }
+    });
+    (port, rx)
+}
+
+/// Assert no further mail arrives within a short window. The send path
+/// is loopback, so a delivery that was going to happen lands well
+/// inside this; the window only bounds the negative assertion.
+async fn assert_no_mail(rx: &mut tokio::sync::mpsc::Receiver<String>, why: &str) {
+    match tokio::time::timeout(Duration::from_millis(300), rx.recv()).await {
+        Err(_) => {}
+        Ok(Some(msg)) => panic!("{why}: unexpected mail delivered:\n{msg}"),
+        Ok(None) => panic!("{why}: fake relay channel closed"),
+    }
+}
+
+async fn recv_mail(rx: &mut tokio::sync::mpsc::Receiver<String>, why: &str) -> String {
+    tokio::time::timeout(Duration::from_secs(10), rx.recv())
+        .await
+        .unwrap_or_else(|_| panic!("{why}: no mail within 10s"))
+        .unwrap_or_else(|| panic!("{why}: fake relay channel closed"))
+}
+
+#[tokio::test]
+async fn process_violation_without_smtp_sends_nothing_and_stamps_no_cooldown() {
+    let state = QuotaAlertState::new();
+    let config = quota_config(None, "operator@kasir.mu");
+    let v = sample_violation("tenant-no-smtp");
+    let now = Instant::now();
+
+    process_violation(&v, &config, &state, now).await;
+
+    // Fail-safe logging must not record cooldown: once SMTP is
+    // configured the very next cycle has to be able to alert.
+    assert!(
+        !state
+            .is_suppressed(&v.tenant_id, CONDITION_LOCATIONS_OVER_QUOTA, now)
+            .await,
+        "unconfigured SMTP must not stamp the cooldown"
+    );
+    assert_eq!(state.active_tenant_count().await, 0);
+}
+
+#[tokio::test]
+async fn process_violation_within_cooldown_sends_nothing() {
+    let (port, mut rx) = fake_smtp_relay().await;
+    let state = QuotaAlertState::new();
+    let config = quota_config(Some(port), "operator@kasir.mu");
+    let v = sample_violation("tenant-suppressed");
+    let now = Instant::now();
+    state
+        .record_alert(&v.tenant_id, CONDITION_LOCATIONS_OVER_QUOTA, now)
+        .await;
+
+    process_violation(&v, &config, &state, now).await;
+
+    assert_no_mail(&mut rx, "a violation inside the 7-day cooldown").await;
+    assert!(
+        state
+            .is_suppressed(&v.tenant_id, CONDITION_LOCATIONS_OVER_QUOTA, now)
+            .await
+    );
+}
+
+#[tokio::test]
+async fn process_violation_delivered_alert_stamps_cooldown_and_escapes_html() {
+    let (port, mut rx) = fake_smtp_relay().await;
+    let state = QuotaAlertState::new();
+    let config = quota_config(Some(port), "operator@kasir.mu");
+    // Markup in the tenant id must reach the HTML part escaped and the
+    // text part verbatim.
+    let v = sample_violation("tenant-<b>&co");
+    let now = Instant::now();
+
+    process_violation(&v, &config, &state, now).await;
+
+    let mail = recv_mail(&mut rx, "delivered quota alert").await;
+    assert!(
+        mail.contains("operator@kasir.mu"),
+        "alert addressed to the operator:\n{mail}"
+    );
+    assert!(
+        mail.contains("exceeded their tier cap for locations"),
+        "subject names the dimension:\n{mail}"
+    );
+    assert!(
+        mail.contains("tenant-&lt;b&gt;&amp;co"),
+        "HTML part escapes the tenant id:\n{mail}"
+    );
+    assert!(
+        state
+            .is_suppressed(&v.tenant_id, CONDITION_LOCATIONS_OVER_QUOTA, now)
+            .await,
+        "a delivered alert starts the 7-day cooldown"
+    );
+
+    // And the stamped cooldown actually suppresses the repeat.
+    process_violation(&v, &config, &state, now).await;
+    assert_no_mail(&mut rx, "repeat violation after delivery").await;
+}
+
+#[tokio::test]
+async fn process_violation_failed_delivery_stamps_nothing_and_retry_succeeds() {
+    let (port, mut rx) = fake_smtp_relay().await;
+    let state = QuotaAlertState::new();
+    let v = sample_violation("tenant-retry");
+    let now = Instant::now();
+
+    // An unparseable operator address fails the send before any
+    // connection; the error arm must not stamp cooldown, or a typo'd
+    // address would silence the tenant for 7 days.
+    let bad = quota_config(Some(port), "not-an-email");
+    process_violation(&v, &bad, &state, now).await;
+    assert_no_mail(&mut rx, "failed delivery").await;
+    assert!(
+        !state
+            .is_suppressed(&v.tenant_id, CONDITION_LOCATIONS_OVER_QUOTA, now)
+            .await,
+        "a failed delivery must leave the tenant retryable"
+    );
+    assert_eq!(state.active_tenant_count().await, 0);
+
+    let good = quota_config(Some(port), "operator@kasir.mu");
+    process_violation(&v, &good, &state, now).await;
+    let mail = recv_mail(&mut rx, "retry after failed delivery").await;
+    assert!(mail.contains("tenant-retry"), "retry delivered:\n{mail}");
+    assert!(
+        state
+            .is_suppressed(&v.tenant_id, CONDITION_LOCATIONS_OVER_QUOTA, now)
+            .await
+    );
+}
+
+#[tokio::test]
+async fn run_quota_scan_cycle_sqlite_alerts_once_then_cooldown_suppresses() {
+    let (port, mut rx) = fake_smtp_relay().await;
+    let conn = setup_test_db();
+    let tenant = "tenant-cycle-over";
+    seed_location(&conn, tenant, "loc-1");
+    seed_location(&conn, tenant, "loc-2");
+    let db = Arc::new(Mutex::new(conn));
+    let config = quota_config(Some(port), "operator@kasir.mu");
+    let state = QuotaAlertState::new();
+
+    run_quota_scan_cycle_sqlite(&db, &config, &state).await;
+    let mail = recv_mail(&mut rx, "sqlite scan cycle").await;
+    assert!(
+        mail.contains(tenant),
+        "cycle alert names the over-quota tenant:\n{mail}"
+    );
+    assert!(
+        state
+            .is_suppressed(tenant, CONDITION_LOCATIONS_OVER_QUOTA, Instant::now())
+            .await,
+        "the cycle's delivery stamps the cooldown"
+    );
+
+    run_quota_scan_cycle_sqlite(&db, &config, &state).await;
+    assert_no_mail(&mut rx, "second cycle inside cooldown").await;
+}
+
+#[tokio::test]
+async fn run_quota_scan_cycle_sqlite_broken_schema_returns_without_alerting() {
+    let (port, mut rx) = fake_smtp_relay().await;
+    let conn = setup_test_db();
+    seed_location(&conn, "tenant-cycle-broken", "loc-1");
+    seed_location(&conn, "tenant-cycle-broken", "loc-2");
+    conn.execute("DROP TABLE tenant_plans", [])
+        .expect("drop tenant_plans");
+    let db = Arc::new(Mutex::new(conn));
+    let config = quota_config(Some(port), "operator@kasir.mu");
+    let state = QuotaAlertState::new();
+
+    // The error arm logs and returns: no panic, no fabricated alert,
+    // no cooldown stamped for a scan that never ran.
+    run_quota_scan_cycle_sqlite(&db, &config, &state).await;
+
+    assert_no_mail(&mut rx, "broken-schema scan cycle").await;
+    assert_eq!(state.active_tenant_count().await, 0);
+}
+
+// ── PostgreSQL count / check / cycle pins ───────────────────────────
+//
+// Same harness as the PG pins above: gated behind `pg-tests`, the URL
+// comes from `OZ_TEST_PG_URL` (point it at a dedicated database — a
+// shared one may carry schema drift and other tenants), and rows are
+// namespaced by pid and cleaned up.
+
+async fn pg_pool_or_skip(pool_size: usize) -> Option<crate::db::DbPool> {
+    let url = std::env::var("OZ_TEST_PG_URL")
+        .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
+    match crate::db::DbPool::connect_postgres(&url, false, pool_size, false).await {
+        Ok(p) => Some(p),
+        Err(e) => {
+            eprintln!("PG integration test skipped: {e}");
+            #[cfg(not(feature = "pg-tests"))]
+            return None;
+            #[cfg(feature = "pg-tests")]
+            panic!("PG test enabled but the resource is unreachable - see the skip message above");
+        }
+    }
+}
+
+/// The PG counts, the per-tenant check and the tier fallback agree
+/// with the SQLite siblings: owner/inactive staff are excluded, each
+/// axis reports its own cap, `tenant_plans` resolves when there is no
+/// subscription row, an unknown tenant is Free, and a count whose
+/// table cannot be read is `Err` rather than the compliant `0`.
+#[cfg_attr(not(feature = "pg-tests"), ignore)]
+#[tokio::test]
+async fn pg_integration_counts_check_and_tier_fallback() {
+    let Some(pool) = pg_pool_or_skip(2).await else {
+        return;
+    };
+    let client = pool.pg_client().await.expect("pg_client");
+    let tenant = format!("quota-pg-{}", std::process::id());
+    let plan_tenant = format!("{tenant}-plan");
+
+    // Tier fallback: plan row only -> Pro; no rows at all -> Free.
+    client
+        .execute(
+            "INSERT INTO tenant_plans (tenant_id, plan, updated_at) VALUES ($1, 'pro', now()::text)",
+            &[&plan_tenant],
+        )
+        .await
+        .expect("seed tenant_plans row");
+    assert_eq!(
+        resolve_tenant_tier_pg(&client, &plan_tenant)
+            .await
+            .expect("plan fallback lookup runs"),
+        SubscriptionTier::Pro
+    );
+    assert_eq!(
+        resolve_tenant_tier_pg(&client, &format!("{tenant}-unknown"))
+            .await
+            .expect("unknown tenant lookup runs"),
+        SubscriptionTier::Free
+    );
+
+    // Free tenant: 3 products (under the 200 cap), owner + inactive +
+    // 2 active staff (over the 1 cap), 2 locations (over the 1 cap).
+    for i in 1..=3 {
+        client
+            .execute(
+                "INSERT INTO products (id, sku, name, price_minor, currency, tenant_id)
+                 VALUES ($1, $2, 'Quota Probe', 1000, 'IDR', $3)",
+                &[
+                    &format!("{tenant}-p{i}"),
+                    &format!("{tenant}-SKU{i}"),
+                    &tenant,
+                ],
+            )
+            .await
+            .expect("seed product");
+    }
+    // users.role_id is an FK on PG; seed the builtin roles idempotently.
+    client
+        .batch_execute(
+            "INSERT INTO roles (id, name, permissions) VALUES              ('role-owner', 'Owner', '[]'),              ('role-manager', 'Manager', '[]'),              ('role-staff', 'Staff', '[]')              ON CONFLICT (id) DO NOTHING",
+        )
+        .await
+        .expect("seed roles");
+    let owner = kasirmu_core::builtin_roles::OWNER;
+    let staff = kasirmu_core::builtin_roles::STAFF;
+    for (suffix, role, active) in [
+        ("owner", owner, 1_i64),
+        ("inactive", staff, 0),
+        ("staff1", staff, 1),
+        ("staff2", staff, 1),
+    ] {
+        client
+            .execute(
+                "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, tenant_id)
+                 VALUES ($1, $1, 'hash', 'Quota Probe', $2, $3, $4)",
+                &[&format!("{tenant}-{suffix}"), &role, &active, &tenant],
+            )
+            .await
+            .expect("seed user");
+    }
+    for i in 1..=2 {
+        client
+            .execute(
+                "INSERT INTO locations (id, tenant_id, name) VALUES ($1, $2, 'Quota Probe')",
+                &[&format!("{tenant}-loc{i}"), &tenant],
+            )
+            .await
+            .expect("seed location");
+    }
+
+    assert_eq!(
+        count_tenant_products_pg(&client, &tenant)
+            .await
+            .expect("products count runs"),
+        3
+    );
+    assert_eq!(
+        count_tenant_staff_pg(&client, &tenant)
+            .await
+            .expect("staff count runs"),
+        2,
+        "owner and inactive staff are excluded on PG too"
+    );
+    assert_eq!(
+        count_tenant_locations_pg(&client, &tenant)
+            .await
+            .expect("locations count runs"),
+        2
+    );
+
+    let violations = check_tenant_quota_pg(&client, &tenant)
+        .await
+        .expect("the PG check runs");
+    assert_eq!(
+        violations.len(),
+        2,
+        "staff and locations fire, products do not: {violations:?}"
+    );
+    let staff_v = violations
+        .iter()
+        .find(|v| v.dimension == QuotaDimensionKind::Staff)
+        .expect("staff violation present");
+    assert_eq!((staff_v.observed_count, staff_v.allowed_cap), (2, 1));
+    assert_eq!(staff_v.tier, SubscriptionTier::Free);
+    let loc_v = violations
+        .iter()
+        .find(|v| v.dimension == QuotaDimensionKind::Locations)
+        .expect("locations violation present");
+    assert_eq!((loc_v.observed_count, loc_v.allowed_cap), (2, 1));
+
+    // A count that cannot run is Err, never the compliant 0. Session-
+    // local temp tables shadow each counted table without tenant_id.
+    for table in ["products", "users", "locations"] {
+        client
+            .batch_execute(&format!("CREATE TEMP TABLE {table} (id text PRIMARY KEY)"))
+            .await
+            .expect("create shadowing temp table");
+        let result = match table {
+            "products" => count_tenant_products_pg(&client, &tenant).await,
+            "users" => count_tenant_staff_pg(&client, &tenant).await,
+            _ => count_tenant_locations_pg(&client, &tenant).await,
+        };
+        client
+            .batch_execute(&format!("DROP TABLE pg_temp.{table}"))
+            .await
+            .expect("drop shadowing temp table");
+        assert!(
+            result.is_err(),
+            "{table} count against an unreadable table must be Err, got {result:?}"
+        );
+    }
+    // The check propagates the same failure instead of reporting the
+    // tenant compliant on the broken axis.
+    client
+        .batch_execute("CREATE TEMP TABLE products (id text PRIMARY KEY)")
+        .await
+        .expect("create shadowing temp table");
+    let check = check_tenant_quota_pg(&client, &tenant).await;
+    client
+        .batch_execute("DROP TABLE pg_temp.products")
+        .await
+        .expect("drop shadowing temp table");
+    assert!(check.is_err(), "broken count fails the check: {check:?}");
+
+    for table in ["products", "users", "locations"] {
+        let _ = client
+            .execute(
+                &format!("DELETE FROM {table} WHERE tenant_id = $1"),
+                &[&tenant],
+            )
+            .await;
+    }
+    let _ = client
+        .execute(
+            "DELETE FROM tenant_plans WHERE tenant_id = $1",
+            &[&plan_tenant],
+        )
+        .await;
+}
+
+/// The PG scan cycle end to end: an over-quota tenant is alerted and
+/// stamped, and a cycle whose scan cannot run returns without
+/// alerting or stamping. Pool size 1 so the shadowing temp table
+/// rides the same connection into the error-arm cycle.
+#[cfg_attr(not(feature = "pg-tests"), ignore)]
+#[tokio::test]
+async fn pg_integration_run_quota_scan_cycle_alerts_then_broken_scan_is_silent() {
+    let Some(pool) = pg_pool_or_skip(1).await else {
+        return;
+    };
+    let crate::db::DbPool::Postgres(pg_pool) = &pool else {
+        unreachable!("connect_postgres returns a Postgres pool");
+    };
+    let (port, mut rx) = fake_smtp_relay().await;
+    let config = quota_config(Some(port), "operator@kasir.mu");
+    let tenant = format!("quota-cycle-pg-{}", std::process::id());
+
+    let client = pool.pg_client().await.expect("pg_client");
+    // PG tenant discovery enumerates tenant_plans / offline_queue /
+    // sync_terminals (+ default), so the tenant needs a plan row to
+    // be scanned at all.
+    client
+        .execute(
+            "INSERT INTO tenant_plans (tenant_id, plan, updated_at) VALUES ($1, 'free', now()::text)",
+            &[&tenant],
+        )
+        .await
+        .expect("seed tenant_plans row");
+    for i in 1..=2 {
+        client
+            .execute(
+                "INSERT INTO locations (id, tenant_id, name) VALUES ($1, $2, 'Quota Probe')",
+                &[&format!("{tenant}-loc{i}"), &tenant],
+            )
+            .await
+            .expect("seed location");
+    }
+    drop(client);
+
+    let state = QuotaAlertState::new();
+    run_quota_scan_cycle_pg(pg_pool, &config, &state).await;
+    // A shared database may hold other tenants' violations too; drain
+    // until our tenant's alert arrives.
+    let mut ours = None;
+    for _ in 0..32 {
+        let mail = recv_mail(&mut rx, "pg scan cycle").await;
+        if mail.contains(&tenant) {
+            ours = Some(mail);
+            break;
+        }
+    }
+    assert!(ours.is_some(), "pg cycle alerted for {tenant}");
+    assert!(
+        state
+            .is_suppressed(&tenant, CONDITION_LOCATIONS_OVER_QUOTA, Instant::now())
+            .await,
+        "the pg cycle's delivery stamps the cooldown"
+    );
+
+    // Error arm: shadow tenant_subscription on the sole pooled
+    // connection; the scan fails, the cycle logs and returns, and a
+    // fresh state stays unstamped with nothing sent.
+    let client = pool.pg_client().await.expect("pg_client");
+    client
+        .batch_execute("CREATE TEMP TABLE tenant_subscription (tenant_id text PRIMARY KEY)")
+        .await
+        .expect("create shadowing temp table");
+    drop(client);
+    // Drain any stragglers from the first cycle before the negative
+    // assertion (other tenants on a shared database).
+    while tokio::time::timeout(Duration::from_millis(100), rx.recv())
+        .await
+        .is_ok()
+    {}
+    let broken_state = QuotaAlertState::new();
+    run_quota_scan_cycle_pg(pg_pool, &config, &broken_state).await;
+    assert_no_mail(&mut rx, "broken pg scan cycle").await;
+    assert_eq!(broken_state.active_tenant_count().await, 0);
+
+    let client = pool.pg_client().await.expect("pg_client");
+    let _ = client
+        .batch_execute("DROP TABLE IF EXISTS pg_temp.tenant_subscription")
+        .await;
+    let _ = client
+        .execute("DELETE FROM locations WHERE tenant_id = $1", &[&tenant])
+        .await;
+    let _ = client
+        .execute("DELETE FROM tenant_plans WHERE tenant_id = ", &[&tenant])
+        .await;
+}
