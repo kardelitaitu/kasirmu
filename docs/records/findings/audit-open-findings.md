@@ -8,7 +8,7 @@
 >
 > Fully-remediated sectors (✅ in the registry) are **not** repeated here —
 > their findings are closed by the commits recorded in the deleted reports.
-> Only sectors with open or partially-remediated findings survive here. Heading census (checker-derived, check-register-hygiene.py): 20 open + 22 partial H2, 4 open + 20 partial H3; 0 H2 / 8 H3 grandfathered unmarked. Headings are not findings — containers hold several, so this counts headings, not open defects. New headings carry a caps status token (OPEN/PARTIAL/FIXED/CLOSED/OBSERVATION/…). <!-- register-census: h2-open=20 h2-partial=22 h2-closed=543 h2-other=36 h2-unmarked=0 h3-open=4 h3-partial=20 h3-closed=81 h3-other=11 h3-unmarked=8 -->
+> Only sectors with open or partially-remediated findings survive here. Heading census (checker-derived, check-register-hygiene.py): 18 open + 22 partial H2, 4 open + 20 partial H3; 0 H2 / 8 H3 grandfathered unmarked. Headings are not findings — containers hold several, so this counts headings, not open defects. New headings carry a caps status token (OPEN/PARTIAL/FIXED/CLOSED/OBSERVATION/…). <!-- register-census: h2-open=18 h2-partial=22 h2-closed=545 h2-other=36 h2-unmarked=0 h3-open=4 h3-partial=20 h3-closed=81 h3-other=11 h3-unmarked=8 -->
 
 ---
 
@@ -257,14 +257,16 @@
   all plugins; queued discounts and sale tables are scoped per
   plugin/sale with callback/log caps.
 
-## `LOCAL-FILE-HARDENING-01` — PARTIAL (2026-12-26, tablet mirror pending)
+## `LOCAL-FILE-HARDENING-01` — CLOSED (2026-12-26, tablet mirror landed same day)
 
-- **PARTIAL 2026-12-26** (`2b7657b3c`, `bfaa9f7f9`): data dir 0700
-  and DB/sidecar/snapshot files 0600 repaired on open, backups
-  hardened before promotion, legacy bundle-id DB verified-copied
-  then secure-deleted on desktop. Open half: the tablet
-  `state.rs` mirror (diff prepared, blocked by unrelated compile
-  breakage at grading). The DB itself remains plaintext at rest;
+- **CLOSED 2026-12-26** (`2b7657b3c`, `bfaa9f7f9`, tablet mirror
+  `83ad839e0`): data dir 0700 and DB/sidecar/snapshot files 0600
+  repaired on open, backups hardened before promotion, legacy
+  bundle-id DB verified-copied then secure-deleted on desktop,
+  and the tablet `state.rs` mirror landed (`harden_dir` every
+  boot, `migrate_legacy_db` secure-delete). Recorded PARTIAL
+  earlier the same day while the mirror was blocked by unrelated
+  compile breakage. The DB itself remains plaintext at rest;
   that is a recorded design boundary, not claimed fixed.
 
 ## `ANDROID-KEYSTORE-01` — PARTIAL (2026-12-26, High, native proof pending)
@@ -284,7 +286,8 @@
 - **CLOSED 2026-12-26** (`8dab4026a`, `e3b84b537`, `8da77ea7c`):
   HSTS and narrowed CSP `connect-src` on both hosts, `/api/contact`
   Origin/rate controls, `/dev` strip asserted by the deploy gate,
-  admin logout revokes server-side. Residue: `WEB-BFF-TOKEN-01`.
+  admin logout revokes server-side. Residue was
+  `WEB-BFF-TOKEN-01`, closed below the same day.
 
 ## `PADDLE-CLOUD-ABSENCE-01` — CLOSED (2026-12-26, pin)
 
@@ -349,24 +352,45 @@
   entry before 2027-01-25, and promote `dependency-audit` to a
   required ruleset context once clean.
 
-## `WEB-BFF-TOKEN-01` — OPEN (2026-12-26, High)
+## `WEB-BFF-TOKEN-01` — CLOSED (2026-12-26, High, deploy-A residue)
 
-- **OPEN 2026-12-26**: the web bearer token is JS-readable via
-  `/__oz/session` and `sessionStorage`, defeating the httpOnly
-  cookie, and the enforcing CSP still allows script
-  `'unsafe-inline'` (hash policy report-only). Licence-side BFF
-  pieces landed (`ac0ac2725`, `fa30c677d`); client migration,
-  CSP enforcement, and the live two-IP attribution proof remain
-  with the website lane. Trigger: before any XSS-class bug can be
-  tolerated — i.e. before public beta traffic.
+- **CLOSED 2026-12-26** (`ebeb18c26`, `9d4afed1f`, licence-side
+  `ac0ac2725`/`fa30c677d`): the admin client runs on the BFF —
+  the Worker injects the httpOnly-cookie bearer server-side,
+  inbound `Authorization`/`Cookie` are stripped, CSRF is checked,
+  logout revokes server-side (strict: revocation failure keeps
+  the cookie for retry), admin JS calls relative API paths, and
+  `exchangeForCode` is deleted; no token is stored in or read by
+  admin JS (`sessionStorage` asserted empty in tests). Recorded
+  OPEN earlier the same day before the website lane landed.
+  Residue, not claimed fixed: `/__oz/session` still returns the
+  legacy token field (deploy A) and the marketing enforcing CSP
+  still allows script `'unsafe-inline'` (hash policy
+  report-only). The deploy-A cutover that removes the token
+  field is gated on the live two-IP client-IP attribution proof;
+  CSP enforcement follows it. Trigger: complete the cutover
+  before public beta traffic.
 
-## `ERASURE-PURGE-01` — OPEN (2026-12-26, High)
+## `ERASURE-PURGE-01` — PARTIAL (2026-12-26, High, policy questions open)
 
-- **OPEN 2026-12-26**: erasure claims exceed code — no sync-DB
-  purge, licence tenant delete leaves trial/identity/revenue/log
-  rows, transacted customers cannot be erased, staff purge runs
-  only when the trash list is opened. Trigger: before privacy
-  copy promises erasure to real customers.
+- **PARTIAL 2026-12-26** (staff schedule `947244113`, customer
+  anonymisation + sync `3ed8d69d0`/`9a1d9179e`/`3b24ec179`,
+  licence cascade `4fc6116ec`): staff/role trash purge runs on
+  the daemon schedule (startup + hourly), not only on trash-list
+  open; transacted customers are erased in place (PII scrubbed,
+  `erased_at` tombstone, ledger preserved) and the tombstone
+  propagates over sync for receivers to anonymise; licence
+  tenant delete cascades in one transaction (machines,
+  subscriptions, identities, trial rows, sessions dropped) with
+  revenue/license-key rows retained-but-anonymized per retention
+  policy, and `DEPLOY.md` carries the PG sync-DB purge
+  procedure. Recorded OPEN earlier the same day. Open half is
+  policy, not mechanism: trial-abuse claim-hash retention,
+  PG `audit_log` retention vs immediate erasure, loyalty
+  points/total-spent forfeit on erasure, names surviving in
+  `held_carts`/prior backups/exports, and the privacy mailbox
+  (operator provisioning). Trigger: rulings before privacy copy
+  promises erasure to real customers.
 
 ## `OPERATOR-LIVE-CHECKS-01` — OPEN (2026-12-26, operator checklist)
 
