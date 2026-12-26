@@ -1185,6 +1185,306 @@ describe('PosScreen — Core Sale Flow (TDD)', () => {
     vi.mocked(productsApi.lookupByBarcodeScoped).mockImplementation(((_t: string, code: string) => mockLookupByBarcode(code)) as never);
   }, 20000);
 
+  // ── THE KITCHEN DISPATCH PATH ────────────────────────────────────────────
+  //
+  // handleSendToKitchen (PosScreen.tsx:1400) and the delta dispatcher it calls
+  // (:1319) are the only route by which the kitchen learns an order exists: the
+  // dispatch path creates no KDS order, so a chit that does not print is food
+  // nobody cooks. Three arms of that pair had never executed — the off-switch
+  // warning, both chit print failures, and the two undefined-sentQty arms in the
+  // bookkeeping writes — because every earlier case sent an all-food cart from an
+  // empty-tab sale whose hold always succeeded and whose printer always answered.
+  //
+  // Both products below really are different stations: isBeverageItem
+  // (completedSale.ts:531) keys on courseId or the CATEGORY text, and a scanned
+  // product carries its category, so 'Cold Drinks' routes to the bar and
+  // 'Main Course' to the kitchen with no course assignment at all.
+
+  const dispatchProducts: Record<string, Record<string, unknown>> = {
+    'BAR-FOOD': {
+      sku: 'FOOD-1', name: 'Nasi Goreng', category: 'Main Course',
+      price: { minor_units: 1500, currency: 'USD' }, barcode: 'BAR-FOOD',
+      in_stock: true, stock_qty: 50, tax_rate_ids: [], product_type: 'restaurant',
+      created_at: '', price_updated_at: '',
+    },
+    'BAR-DRINK': {
+      sku: 'DRINK-1', name: 'Es Teh Manis', category: 'Cold Drinks',
+      price: { minor_units: 500, currency: 'USD' }, barcode: 'BAR-DRINK',
+      in_stock: true, stock_qty: 50, tax_rate_ids: [], product_type: 'restaurant',
+      created_at: '', price_updated_at: '',
+    },
+  };
+
+  /**
+   * Render a restaurant POS whose scanner answers the two station products above,
+   * then scan the given codes. Scanning happens after mount on purpose: the
+   * workspace is already restaurant-pos, which is what makes the CartActionBar
+   * offer Send to Kitchen and the table field render.
+   */
+  async function renderRestaurantWithScanned(codes: string[]) {
+    wsState.activeWorkspace = 'restaurant-pos';
+    wsState.scopeTypeKey = 'restaurant-pos';
+    vi.mocked(productsApi.lookupByBarcodeScoped).mockImplementation(((_token: string,
+      code: string) => Promise.resolve(dispatchProducts[code] ?? null)) as never);
+
+    const user = userEvent.setup();
+    await renderPosScreenWithShift();
+
+    for (const [index, code] of codes.entries()) {
+      await act(async () => { mockedBarcode.triggerScan(code); });
+      await waitFor(() => {
+        expect(
+          document.querySelectorAll('[data-testid="cart-panel-line-item"]').length,
+          'expected ' + (index + 1) + ' cart line(s) after scanning ' + code,
+        ).toBe(index + 1);
+      });
+    }
+    return user;
+  }
+
+  /** Type a table so the Send control mounts (it needs a table or an active tab). */
+  async function claimTable(table: string) {
+    const input = document.querySelector('.pos-cart-table-input') as HTMLInputElement | null;
+    expect(input, 'the restaurant cart offers a table field').not.toBeNull();
+    await act(async () => { fireEvent.change(input!, { target: { value: table } }); });
+    expect((input as HTMLInputElement).value).toBe(table);
+  }
+
+  it('reports the BAR ticket when it will not print, after the food ticket went out', async () => {
+    const user = await renderRestaurantWithScanned(['BAR-FOOD', 'BAR-DRINK']);
+    await claimTable('T7');
+
+    // The food chit prints; only the bar's fails. Asserting the SPLIT is the point:
+    // one failing station must not suppress the other's ticket, and the message has
+    // to name the station that is missing its ticket.
+    vi.mocked(salesApi.printSalesReceipt).mockImplementation((async (
+      _token: string, receipt: { documentKind?: string },
+    ) => {
+      if (receipt.documentKind === 'bar') throw new Error('bar printer offline');
+      return { printed: true };
+    }) as never);
+
+    await user.click(screen.getByTestId('pos-cart-send-kitchen-btn'));
+
+    await waitFor(() => {
+      expect(vi.mocked(salesApi.printSalesReceipt).mock.calls.length).toBe(2);
+    });
+    expect(
+      (vi.mocked(salesApi.printSalesReceipt).mock.calls[0]![1] as unknown as { documentKind?: string }).documentKind,
+      'the food ticket must be the first chit, or the bar failure below proves nothing about routing',
+    ).toBe('kitchen');
+
+    await waitFor(() => {
+      expect(document.body.textContent ?? '').toMatch(/bar ticket did not print/i);
+    });
+
+    vi.mocked(salesApi.printSalesReceipt).mockReset().mockResolvedValue({ printed: true });
+  }, 20000);
+
+  it('reports the KITCHEN ticket when it will not print, and still sends the bar ticket', async () => {
+    const user = await renderRestaurantWithScanned(['BAR-FOOD', 'BAR-DRINK']);
+    await claimTable('T8');
+
+    vi.mocked(salesApi.printSalesReceipt).mockImplementation((async (
+      _token: string, receipt: { documentKind?: string },
+    ) => {
+      if (receipt.documentKind === 'kitchen') throw new Error('kitchen printer offline');
+      return { printed: true };
+    }) as never);
+
+    await user.click(screen.getByTestId('pos-cart-send-kitchen-btn'));
+
+    // BOTH chits attempted: the kitchen failure is caught inside its own block, so
+    // the bar ticket must still go out. A bare catch around the pair would stop here.
+    await waitFor(() => {
+      expect(vi.mocked(salesApi.printSalesReceipt).mock.calls.length).toBe(2);
+    });
+    expect(
+      (vi.mocked(salesApi.printSalesReceipt).mock.calls[1]![1] as unknown as { documentKind?: string }).documentKind,
+    ).toBe('bar');
+
+    await waitFor(() => {
+      expect(document.body.textContent ?? '').toMatch(/kitchen ticket did not print/i);
+    });
+
+    vi.mocked(salesApi.printSalesReceipt).mockReset().mockResolvedValue({ printed: true });
+  }, 20000);
+
+  it('warns instead of pretending when Auto-Print KOT is switched off', async () => {
+    // The off-switch is the case that made the button LIE: with printing off the
+    // lines were still advanced, so the Send control vanished and nothing had been
+    // sent. The screen must say so rather than report a successful dispatch.
+    vi.mocked(settingsApi.getSettingScoped).mockImplementation(((
+      _token: string | null, key: string,
+    ) => Promise.resolve(key === 'restaurant.auto_print_kitchen' ? 'false' : null)) as never);
+
+    const user = await renderRestaurantWithScanned(['BAR-FOOD']);
+    await claimTable('T9');
+
+    await user.click(screen.getByTestId('pos-cart-send-kitchen-btn'));
+
+    await waitFor(() => {
+      expect(document.body.textContent ?? '').toMatch(/kitchen ticket did not print/i);
+    });
+    expect(
+      vi.mocked(salesApi.printSalesReceipt).mock.calls.length,
+      'a ticket was printed with Auto-Print KOT switched off',
+    ).toBe(0);
+    // The lines ARE still advanced, deliberately: an operator who turned printing
+    // off notifies the kitchen another way, and leaving progress behind would let
+    // the same items be sent forever. The control disappearing is that advance.
+    await waitFor(() => {
+      expect(screen.queryByTestId('pos-cart-send-kitchen-btn')).toBeNull();
+    });
+
+    vi.mocked(settingsApi.getSettingScoped).mockReset();
+    vi.mocked(settingsApi.getSettingScoped).mockImplementation(() => Promise.resolve(null));
+  }, 20000);
+
+  it('advances only the lines the delta carried when the tab already had a sent line', async () => {
+    // A resumed tab holding one ALREADY-SENT line and one unsent line: the delta
+    // carries only the second, so both bookkeeping writes — the live one and the
+    // persisted cart_data — meet a line the delta does not mention. That is the
+    // undefined-sentQty arm, and getting it wrong is how a sent line's counter is
+    // clobbered on a resume.
+    const sentLine = {
+      sku: 'FOOD-1', name: 'Nasi Goreng', category: 'Main Course',
+      qty: 1, unit_price: { minor_units: 1500, currency: 'USD' }, dispatchedQty: 1,
+    };
+    const unsentLine = {
+      sku: 'FOOD-1', name: 'Nasi Goreng', category: 'Main Course',
+      qty: 1, unit_price: { minor_units: 1500, currency: 'USD' }, dispatchedQty: 0,
+    };
+
+    vi.mocked(salesApi.listOpenBillsScoped).mockResolvedValue([
+      { id: 'bill-9', label: 'Meja 9', item_count: 2, total_minor: 3000, currency: 'USD',
+        created_at: '2026-01-01T00:00:00Z', bill_type: 'open_bill', customer_name: null },
+    ] as never);
+    vi.mocked(salesApi.getHeldCartScoped).mockResolvedValue({
+      id: 'bill-9', label: 'Meja 9', item_count: 2, total_minor: 3000, currency: 'USD',
+      created_at: '2026-01-01T00:00:00Z', bill_type: 'open_bill', customer_name: null,
+      deduction_location_id: null,
+      cart_data: JSON.stringify({ lines: [sentLine, unsentLine] }),
+    } as never);
+
+    wsState.activeWorkspace = 'restaurant-pos';
+    wsState.scopeTypeKey = 'restaurant-pos';
+    const user = userEvent.setup();
+    await renderPosScreenWithShift();
+
+    await user.click(screen.getByRole('button', { name: /view open bills/i }));
+    await waitFor(() => expect(document.querySelector('.pos-held-list-modal')).not.toBeNull());
+    await user.click(screen.getByRole('button', { name: /resume/i }));
+    await waitFor(() => expect(screen.queryByTestId('pos-cart-send-kitchen-btn')).not.toBeNull());
+
+    await user.click(screen.getByTestId('pos-cart-send-kitchen-btn'));
+
+    await waitFor(() => {
+      expect(vi.mocked(salesApi.holdCartScoped).mock.calls.length).toBeGreaterThan(0);
+    });
+
+    // ONE chit, carrying ONE item: the sent line is not re-sent.
+    expect(vi.mocked(salesApi.printSalesReceipt).mock.calls.length).toBe(1);
+    const chit = vi.mocked(salesApi.printSalesReceipt).mock.calls[0]![1] as unknown as {
+      items: { quantity: number }[];
+    };
+    expect(chit.items.map((i) => i.quantity)).toEqual([1]);
+
+    // The persisted tab advances the unsent line and LEAVES the sent one at 1 —
+    // the undefined-sentQty arm. An over-record here (2 of 1) prints 'Sent' for
+    // portions the kitchen never received.
+    const held = vi.mocked(salesApi.holdCartScoped).mock.calls.at(-1)![1] as unknown as {
+      cart_data: string;
+    };
+    const persisted = JSON.parse(held.cart_data) as {
+      lines: { dispatchedQty?: number; qty: number }[];
+    };
+    expect(
+      persisted.lines.map((l) => [l.dispatchedQty, l.qty]),
+      'the persisted tab must advance by the SENT amount, not to the whole quantity',
+    ).toEqual([[1, 1], [1, 1]]);
+
+    // Create-first, delete-second: the previous tab is dropped only after the new
+    // record exists.
+    expect(vi.mocked(salesApi.deleteHeldCartScoped)).toHaveBeenCalledWith('mock-session-token', 'bill-9');
+
+    vi.mocked(salesApi.listOpenBillsScoped).mockReset().mockResolvedValue([]);
+    vi.mocked(salesApi.getHeldCartScoped).mockReset().mockResolvedValue(null);
+  }, 20000);
+
+  it('refuses to send with no session, and says why', async () => {
+    // A lapsed session is reachable without a reload: the app clears the token in
+    // place. The send path must report it — silence here reads on the floor as
+    // "sent", and the food is never cooked.
+    const user = await renderRestaurantWithScanned(['BAR-FOOD']);
+    await claimTable('T11');
+
+    // Drop the token WITHOUT remounting, then force the re-render a real token
+    // clear causes: the handler reads the token from its render closure, so the
+    // guard only fires after a commit.
+    wsState.sessionToken = '';
+    const input = document.querySelector('.pos-cart-table-input') as HTMLInputElement;
+    await act(async () => { fireEvent.change(input, { target: { value: 'T11a' } }); });
+
+    await user.click(screen.getByTestId('pos-cart-send-kitchen-btn'));
+
+    await waitFor(() => {
+      expect(document.body.textContent ?? '').toMatch(/please sign in again/i);
+    });
+    expect(
+      vi.mocked(salesApi.printSalesReceipt).mock.calls.length,
+      'a chit was printed with no session — the send path must stop at the guard',
+    ).toBe(0);
+    expect(
+      vi.mocked(salesApi.holdCartScoped).mock.calls.length,
+      'the failed send still tried to hold or update a tab',
+    ).toBe(0);
+  }, 20000);
+
+  it('reports a failed dispatch and re-reads the tabs after the kitchen was already told', async () => {
+    // The chit has gone out; the HOLD then fails. Food is being cooked for a table
+    // whose tab record does not exist, so the screen must both say so and refresh
+    // the list — the bill it shows is otherwise the one from before the attempt.
+    const user = await renderRestaurantWithScanned(['BAR-FOOD']);
+    await claimTable('T10');
+
+    vi.mocked(salesApi.holdCartScoped).mockRejectedValue(new Error('database is locked'));
+
+    const readsBefore = vi.mocked(salesApi.listOpenBillsScoped).mock.calls.length;
+    await user.click(screen.getByTestId('pos-cart-send-kitchen-btn'));
+
+    await waitFor(() => {
+      expect(document.body.textContent ?? '').toMatch(/failed to send order to kitchen/i);
+    });
+    expect(
+      vi.mocked(salesApi.printSalesReceipt).mock.calls.length,
+      'the failure case must be reached AFTER a chit was attempted, or it proves nothing',
+    ).toBeGreaterThan(0);
+    await waitFor(() => {
+      expect(
+        vi.mocked(salesApi.listOpenBillsScoped).mock.calls.length,
+        'the failed dispatch did not re-read the open bills',
+      ).toBeGreaterThan(readsBefore);
+    });
+    // The lines stay ADVANCED, and the Send control therefore does NOT come back.
+    // That is the honest reading: the chit already went out, so re-offering Send
+    // would put the same food on the pass twice. What must survive is the CART —
+    // the hold failed, and the operator's items must not be lost with it.
+    expect(
+      screen.queryByTestId('pos-cart-send-kitchen-btn'),
+      'the Send control came back although the kitchen was already told — a retry ' +
+        'would cook this order twice',
+    ).toBeNull();
+    expect(
+      document.querySelectorAll('[data-testid="cart-panel-line-item"]').length,
+      'the failed tab hold emptied the cart, so the operator cannot retry the tab',
+    ).toBe(1);
+
+    vi.mocked(salesApi.holdCartScoped).mockReset();
+    vi.mocked(salesApi.holdCartScoped).mockImplementation(((_token: string) =>
+      Promise.resolve({ id: 'held-1' })) as never);
+  }, 20000);
+
   // The stale read resolves with DISTINCTLY DIFFERENT values -- true against the
   // current false -- so the late write is observable rather than a no-op.
   it('ignores a slower receipt-settings read from the previous store', async () => {
