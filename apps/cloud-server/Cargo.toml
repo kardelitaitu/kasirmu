@@ -68,6 +68,9 @@ pg-tests = []
 embed-resource = { workspace = true }
 
 [dev-dependencies]
+# tokio::time::advance / start_paused are test-util gated (rate-limit
+# cleanup interval tests). Dev-only, same idiom as platform/sync.
+tokio = { workspace = true, features = ["test-util"] }
 tempfile = { workspace = true }
 kasirmu-test-support = { path = "../../crates/kasirmu-test-support" }
 http-body-util = { workspace = true }

@@ -486,6 +486,14 @@ fn is_private_peer(ip: &std::net::IpAddr) -> bool {
     match ip {
         std::net::IpAddr::V4(v4) => v4.is_loopback() || v4.is_private() || v4.is_link_local(),
         std::net::IpAddr::V6(v6) => {
+            // A dual-stack proxy presents IPv4 peers as IPv4-mapped IPv6
+            // (the ::ffff:a.b.c.d form); the native IPv6 predicates do not see
+            // through the mapping, so classify the embedded IPv4 address
+            // or a mapped private proxy reads as a public client and
+            // every forwarded client shares the proxy's one bucket.
+            if let Some(v4) = v6.to_ipv4_mapped() {
+                return v4.is_loopback() || v4.is_private() || v4.is_link_local();
+            }
             v6.is_loopback() || v6.is_unique_local() || v6.is_unicast_link_local()
         }
     }
