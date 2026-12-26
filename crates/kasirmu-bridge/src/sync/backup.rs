@@ -110,7 +110,10 @@ pub(super) fn prune_pre_pull_backups(
     let mut found: Vec<PathBuf> = entries
         .flatten()
         .map(|entry| entry.path())
-        .filter(|path| is_pre_pull_backup(scope_db, path))
+        // Only regular files are recovery points. A directory (or any
+        // other non-file) squatting a backup name must not consume
+        // the keep budget and evict the newest real backup.
+        .filter(|path| path.is_file() && is_pre_pull_backup(scope_db, path))
         .collect();
     // Newest first: descending file name == descending timestamp.
     found.sort_by(|a, b| b.file_name().cmp(&a.file_name()));

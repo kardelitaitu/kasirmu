@@ -1143,7 +1143,11 @@ async fn sync_server_credentials(
             (url, key)
         }
     };
-    let url = url.unwrap_or_default().trim_end_matches('/').to_string();
+    let url = url
+        .unwrap_or_default()
+        .trim()
+        .trim_end_matches('/')
+        .to_string();
     if url.is_empty() {
         Ok(None)
     } else {
