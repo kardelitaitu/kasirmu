@@ -6113,3 +6113,69 @@ errorPolicyCompliance and userActionTokenGuardReports; UI typecheck at the stand
 errors (the COUNT is the gate — two `user_id: null` / `target_id: null` fixtures moved it to 27/28
 before the casts, since the DTO types both fields as `string` while the wire carries null);
 ESLint exit 0 on both files. Commits f827490f6 (fix) and bbabdadaa (suite). Nothing pushed.
+
+## Round 108 - TerminalPreferencesCard, own-suite basis 68/79 -> 77/79 statements
+
+Target: `ui/src/features/settings/workspace-cards/TerminalPreferencesCard.tsx` (316 lines,
+79 statements), the terminal-local preferences card (sound, dark mode, scale auto-zero,
+default EDC binding). Two dedicated suites existed: `src/__tests__/TerminalPreferencesCard.test.tsx`
+(17 cases) and `src/__tests__/WorkspaceTerminalPreferencesCard.test.tsx` (14 cases).
+
+| metric | before | after |
+| --- | --- | --- |
+| statements | 68 / 79 = 86.08% | 77 / 79 = 97.47% |
+| functions | 18 / 21 | 21 / 21 = 100% |
+| branches | 30 / 40 = 75.00% | 39 / 40 = 97.50% |
+| cases | 31 | 41 |
+
+Reports: `/tmp/tpc1` (before), `/tmp/tpc6` (after).
+
+### Why the write paths were dark
+
+The card's hardware mock built a FRESH `vi.fn()` per render (`save: vi.fn()`, `reload: vi.fn()`),
+so no case could assert that a save or a retry had actually been ISSUED - the assertions could only
+read the rendered copy. The two shared spies now live in the hoisted mock state and are reset in
+beforeEach. The three handlers below had therefore never run at all:
+
+- `handleTestEdc` (TerminalPreferencesCard.tsx:119-143) - the whole EDC probe body, both toasts and
+  the busy label;
+- `handleSave`'s catch (:156-157) - a refused save reported nothing;
+- the retry control (:290) - `loadFailed` would read as a one-way latch to the operator.
+
+### A stale DTO in the mock hid the success path
+
+The suite answered the status probe with `{ terminal_id, state: 'ready', battery_pct, last_seen_secs }`,
+a RETIRED shape. The real contract is `EdcStatusDto = { status: TerminalStatus }`
+(ui/src/api/generated/tablet.ts:5496-5499). `res.status` was therefore `undefined` and the first press
+of Test Connection would have thrown on `.toUpperCase()` into the error arm - the READY path could not
+be reached even if a case had pressed the button. The mock now answers `{ status: 'ready' }`.
+
+### Cases added (10)
+
+1. the probe sends the CHOSEN terminal id and reports `Test Connection: READY`;
+2. an unset binding probes with an explicit `null` (so the backend picks its default, never `''`);
+3. a non-ready status prints the returned value (`PAPERERROR`), not a generic failure;
+4. a refused probe prints `ERROR` and keeps the socket detail out of the card (ERR-05);
+5. the button reads `Testing...` and is disabled for the length of the probe (deferred promise);
+6. a refused save toasts `Save failed`, does not call onSaved and leaves Save ARMED so the retry is
+   possible;
+7. a card mounted with no terminal binding saves without touching the hardware profile (the
+   `terminalId && hw.profile` false arm) and still re-baselines;
+8. the retry control calls `hw.reload()` exactly once;
+9. an EDC list that answers after unmount is dropped (`active` false arm);
+10. a refused EDC list leaves only the Auto option and the probe still resolves to `null`.
+
+### Ceilings, argued
+
+`handleTestEdc`'s no-session arm (:120-127, 2 statements + 1 branch) is UNREACHABLE. The Test
+Connection button renders only while `sessionToken` is truthy, and the handler closes over the token
+of the render that drew it, so no state exists where the control is mounted and the closure holds an
+empty token. Proved by measurement: lapsing the token and re-rendering REMOVES the button (the case
+could not find it), while lapsing it without a re-render leaves the closure holding the old token and
+the probe runs normally. The arm is defensive and correct, just not reachable through the UI.
+
+### Verification
+
+41/41 across both suites; 393/393 with screenExtraction, featureCommentPaths and
+WorkspaceSettingsModal; UI typecheck at the standing 26 production errors; ESLint exit 0.
+Commit 90297f5f5. Nothing pushed.
