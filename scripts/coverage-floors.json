@@ -117,7 +117,7 @@
     "modules-currency": 94.3,
     "kasirmu-notification": 94.6,
     "kasirmu-plugin": 90.1,
-    "kasirmu-bridge": 95.3,
+    "kasirmu-bridge": 95.6,
     "kasirmu-lua": 91.1,
     "kasirmu-api": 89.2,
     "kasirmu-security": 90.0,
@@ -451,6 +451,17 @@
     "repeatability": "Denominators and covered counts identical exactly both runs: 24295 lines, 35740 regions, 87 files, 23652 covered lines each run, identical JSON hash 736b05e301ee44a1. Both runs suite green: 2780 passed, 0 failed, 1 ignored. Slice26 added 73 bridge tests (products_images/categories 12, desktop_link/browser 20, pos/history 15, edc/security 13, topology 13); covered lines rose 23480 -> 23652 against slice25 while the denominator grew 24235 -> 24295.",
     "floor": "94.8 -> 95.3 = measured 97.35 minus 2, rounded down. Margin above Platform/API target 85 is now 12.35 points. Recorded act per _moving_a_floor: raising the floor to freeze the level slice26 (products_images/categories, desktop_link/browser, pos/history, edc/security, topology doors) reached.",
     "next_uncovered": "desktop_link.rs 29, products_images.rs 23, security.rs 20, scale.rs 19, topology/commands.rs 19, settings/dto.rs 18, staff.rs 18, memo.rs 17, diagnostics.rs 15, hardware.rs 15, settings.rs 15, auth/session.rs 14, currency.rs 14, pos/hold_orders.rs 14.",
+    "caveat": "Per-crate method vs CI workspace grader; 2-point margin is method-delta buffer."
+  },
+  "_measured_bridge_slice27_2026_12_27": {
+    "date": "2026-12-27",
+    "method": "Canonical protocol in clean detached worktree at slice27 union tip f83a3f044 (five slice27 lane commits f6a4bda26/4b0311dba/6cda0020a/efa8cfdb9/a70fd5e09 cherry-picked onto 0.0.44 tip 207ac6bf9, no conflicts, patch-ids identical to the lane originals), isolated CARGO_TARGET_DIR: full cargo llvm-cov clean --workspace, then cargo llvm-cov -p kasirmu-bridge --all-features --ignore-run-fail --json --summary-only -- --test-threads=4, dev profile; second run after clean --profraw-only. Test threads pinned to 4 per the slice20 contention finding. Not a quiet window (load avg 6.23 at run 1 start, 5.30 at run 2 end, other lanes running), but isolated target/worktree prevents object-set contamination. The branch moved during measurement (UI/docs/lan landings plus a UI floor ratchet, no bridge/core/startup files); the five commits were rebased onto c9e694c9c before landing with the bridge, core and startup trees byte-identical to the measured tip (zero-line diff), so the measurement stands for the landed tree. Companion suites at the measured tip: platform-startup 178 passed (170+7+1) and kasirmu-core staff filter 25 passed, both exit 0.",
+    "covered_total": "23764/24325 (both runs)",
+    "line_pct": 97.69,
+    "regions_pct": 94.83,
+    "repeatability": "Denominators and covered counts identical exactly both runs: 24325 lines, 35755 regions, 87 files, 23764 covered lines each run, identical JSON sha256 5030bed223de93c72038f7aafae8c4c359997185c01df065193cee21c8eb3e10. Both runs suite green: 2815 passed, 0 failed, 1 ignored. Slice27 added 35 bridge tests (desktop_link/products_images, scale/security, topology/settings, staff/memo) plus platform-startup simulator tests and a kasirmu-core staff conflict-kind fix; covered lines rose 23652 -> 23764 against slice26 while the denominator grew 24295 -> 24325. scale.rs and settings/dto.rs reached 100 percent lines; topology/commands.rs uncovered fell 19 -> 3, memo.rs 17 -> 2, staff.rs 18 -> 11, security.rs 20 -> 13.",
+    "floor": "95.3 -> 95.6 = measured 97.69 minus 2, rounded down. Margin above Platform/API target 85 is now 12.69 points. Recorded act per _moving_a_floor: raising the floor to freeze the level slice27 (desktop_link/products_images, scale/security, topology/settings, staff/memo doors) reached.",
+    "next_uncovered": "desktop_link.rs 29, products_images.rs 23, diagnostics.rs 15, hardware.rs 15, settings.rs 15, auth/session.rs 14, currency.rs 14, pos/hold_orders.rs 14, lan_peers.rs 13, offline.rs 13, pos/checkout/replay.rs 13, promotions.rs 13, security.rs 13, inventory_counts.rs 12, kds_device.rs 12, pos/checkout.rs 11, staff.rs 11, tax.rs 11.",
     "caveat": "Per-crate method vs CI workspace grader; 2-point margin is method-delta buffer."
   },
   "_tier_rulings_2026_12_26": {
