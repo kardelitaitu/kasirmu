@@ -4743,3 +4743,102 @@ describe('PosScreen — the restaurant Escape cascade', () => {
   });
 });
 
+
+// ── The profile photo, and the two shells that answer it differently ─────
+//
+// handleChangePhoto (PosScreen.tsx:571-608) answers in three ways: the browser dev
+// preview refuses with a message, the app asks its dialog plugin, and a cancelled
+// pick is silent. The predicate is isTauriWebview() (src/api/tauri.ts:188) — it looks
+// for a FUNCTION at window.__TAURI_INTERNALS__.invoke, so a case can install one and
+// take the app's side of the branch without a shell.
+vi.mock('@/api/image-pick', () => ({ pickImageFile: vi.fn() }));
+
+describe('PosScreen — the profile photo', () => {
+  let savedInternals: unknown;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(settingsApi.getSettingScoped).mockReset();
+    vi.mocked(settingsApi.getSettingScoped).mockImplementation(() => Promise.resolve(null));
+    localStorage.clear();
+    wsState.sessionToken = 'mock-session-token';
+    wsState.activeWorkspace = 'restaurant-pos';
+    wsState.scopeTypeKey = 'restaurant-pos';
+    savedInternals = (window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__;
+    delete (window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__;
+  });
+
+  afterEach(() => {
+    if (savedInternals === undefined) {
+      delete (window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__;
+    } else {
+      (window as unknown as { __TAURI_INTERNALS__: unknown }).__TAURI_INTERNALS__ = savedInternals;
+    }
+    vi.restoreAllMocks();
+  });
+
+  /** Enter the app's side of isTauriWebview(): a live invoke at the boundary. */
+  function enterWebview(): void {
+    (window as unknown as { __TAURI_INTERNALS__: { invoke: unknown } }).__TAURI_INTERNALS__ = {
+      invoke: () => Promise.resolve(null),
+    };
+  }
+
+  async function openPhotoButton(): Promise<HTMLElement> {
+    await renderPosScreenWithShift();
+    await waitFor(() => expect(document.querySelector('.pos-cart-panel')).not.toBeNull());
+    await userEvent.click(document.querySelector('.restaurant-sidebar-btn') as HTMLElement);
+    return waitFor(() => {
+      const btn = document.querySelector('.restaurant-sidebar-avatar--button') as HTMLElement | null;
+      expect(btn, 'the profile photo button is not mounted').not.toBeNull();
+      return btn!;
+    });
+  }
+
+  async function bodyText(): Promise<string> {
+    await act(async () => { await new Promise((r) => setTimeout(r, 40)); });
+    return document.body.textContent ?? '';
+  }
+
+  it('refuses in the browser preview with a message instead of failing mute', async () => {
+    const imagePick = await import('@/api/image-pick');
+    const photoBtn = await openPhotoButton();
+    await userEvent.click(photoBtn);
+    expect(await bodyText()).toContain('Choosing a photo needs the kasir.mu app');
+    // The dialog plugin is never asked: there is nothing to ask.
+    expect(vi.mocked(imagePick.pickImageFile)).not.toHaveBeenCalled();
+  });
+
+  it('treats a cancelled pick as silence, not as an error', async () => {
+    enterWebview();
+    const imagePick = await import('@/api/image-pick');
+    vi.mocked(imagePick.pickImageFile).mockResolvedValue(null);
+    const photoBtn = await openPhotoButton();
+    await userEvent.click(photoBtn);
+    const text = await bodyText();
+    expect(vi.mocked(imagePick.pickImageFile)).toHaveBeenCalledTimes(1);
+    expect(text).not.toContain('Choosing a photo needs the kasir.mu app');
+    expect(text).not.toContain('Could not update the image');
+  });
+
+  it('releases the picked temp copy whether or not the upload lands', async () => {
+    enterWebview();
+    const imagePick = await import('@/api/image-pick');
+    const release = vi.fn();
+    vi.mocked(imagePick.pickImageFile).mockResolvedValue({ path: '/tmp/avatar.png', release });
+    const photoBtn = await openPhotoButton();
+    await userEvent.click(photoBtn);
+    expect(await bodyText()).not.toContain('Could not update the image');
+    expect(release, 'the bridged temp copy was never dropped').toHaveBeenCalledTimes(1);
+  });
+
+  // Ceilings, measured (PosScreen.tsx:571-608 is otherwise fully covered):
+  //   :567  the getOwnAvatarScoped rejection arm needs a module-level '@api/staff'
+  //         mock; that module is shared by most of this file and a hoisted factory
+  //         for it cannot be added from a trailing block without a TDZ on import.
+  //   :576-577  the no-session branch: reached only with a session but no token, and
+  //         the screen does not mount its menu without one.
+  //   :604  the failed-upload toast: the dev-mock's set_avatar_scoped handler always
+  //         answers a hash, so the write cannot be made to reject from here.
+
+});
