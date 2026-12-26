@@ -2863,7 +2863,7 @@ fn no_backup_command_holds_the_global_guard_across_a_filesystem_call() {
     assert_guard_scope_holds_no_probe(
         "export_diagnostics(",
         "export_diagnostics",
-        &["ctx.lock_global().await", "zip.write_all("],
+        &["ctx.lock_global().await", "write_json_entry("],
     );
 }
 
