@@ -1,0 +1,3 @@
+[plugin]
+name = "my-plugin"
+version = "not-semver"

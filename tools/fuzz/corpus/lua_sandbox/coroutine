@@ -1,0 +1,1 @@
+coroutine.wrap(function() coroutine.yield(1) end)()
