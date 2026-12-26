@@ -898,4 +898,63 @@ describe('TableManagementScreen — resize, consent and modal dismissal', () => 
     await userEvent.click(within(empty as HTMLElement).getByText('All'));
     await waitFor(() => expect(screen.getByText('Table 1')).toBeDefined());
   });
+
+  it('backs out of a table delete from the confirmation banner', async () => {
+    const table = makeTable({ id: 't-1', name: 'Table 1' });
+    await openDetail(table);
+
+    await userEvent.click(await screen.findByTestId('tables-delete-table-btn'));
+    await waitFor(() =>
+      expect(document.body.textContent).toContain('Are you sure you want to delete table'),
+    );
+    await userEvent.click(screen.getByText('Cancel'));
+
+    await waitFor(() =>
+      expect(document.body.textContent).not.toContain('Are you sure you want to delete table'),
+    );
+    expect(mockDeleteTable).not.toHaveBeenCalled();
+  });
+
+  it('cancels a section rename without writing the settings', async () => {
+    await openManageSections(['Main'], [makeTable({ id: 't-1', name: 'Table 1' })]);
+
+    await userEvent.click(await screen.findByTestId('tables-rename-section-Main'));
+    const editRow = document.querySelector('.tables-manage-section-edit-row');
+    expect(editRow).not.toBeNull();
+    await userEvent.click(within(editRow as HTMLElement).getByText('Cancel'));
+
+    await waitFor(() =>
+      expect(document.querySelector('.tables-manage-section-edit-row')).toBeNull(),
+    );
+    expect(mockSetSetting).not.toHaveBeenCalled();
+    expect(screen.getByTestId('tables-rename-section-Main')).toBeDefined();
+  });
+
+  it('closes the empty merge dialog from its X and from its footer button', async () => {
+    const occupied = makeTable({ id: 't-1', name: 'Table 1', status: 'occupied' });
+    const other = makeTable({ id: 't-2', name: 'Table 2', status: 'occupied', sort_order: 2 });
+    mockListTables.mockResolvedValue([occupied, other]);
+    mockListOpenBills.mockResolvedValue([makeBill()]);
+    renderScreen();
+    await waitFor(() => expect(screen.getByText('Table 1')).toBeDefined());
+    await userEvent.click(screen.getByText('Table 1').closest('button')!);
+
+    await userEvent.click(await screen.findByTestId('tables-merge-table-btn'));
+    await waitFor(() =>
+      expect(document.body.textContent).toContain('No other occupied tables with active tabs'),
+    );
+    await clickModalX(topDialog());
+    await waitFor(() =>
+      expect(document.body.textContent).not.toContain('No other occupied tables with active tabs'),
+    );
+
+    await userEvent.click(screen.getByTestId('tables-merge-table-btn'));
+    await waitFor(() =>
+      expect(document.body.textContent).toContain('No other occupied tables with active tabs'),
+    );
+    await userEvent.click(within(topDialog()).getByText('Close'));
+    await waitFor(() =>
+      expect(document.body.textContent).not.toContain('No other occupied tables with active tabs'),
+    );
+  });
 });
