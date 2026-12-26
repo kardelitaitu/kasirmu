@@ -16451,7 +16451,7 @@
    "path": "docs/records/campaigns/testing-coverage-campaign-2026-12-26.md",
    "class": "records",
    "title": "Testing lane — the coverage campaign of 2026-12-25/26",
-   "lines": 5184,
+   "lines": 5269,
    "headings": [
     "Testing lane — the coverage campaign of 2026-12-25/26",
     "2026-12-26 — Testing lane: grader defects, four red pins, UI ratchet, seven floors, and a red HEAD repaired",
@@ -16527,7 +16527,8 @@
     "Round 81 — AddProductModal: 76.7% -> 100% statements, 100% branches",
     "Round 82 — WorkspaceStorePosSettings: 78.2% -> 100% statements",
     "Round 83 — ProductLookupScreen: 83.5% -> 100% statements, 76.4% -> 96.6% branches",
-    "Round 84 — the heatmap value labels and the colour ladder"
+    "Round 84 — the heatmap value labels and the colour ladder",
+    "Round 85 — the kiosk cart steppers, sheet dismissals and the success countdown"
    ],
    "keywords": "bindings both cabang case file functions harga jeda kuota lanjutkan lines lokasi outlet pause pelanggan pembayaran quota refund resume retur row run sinkronisasi specta src struk toko v8"
   },

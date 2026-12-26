@@ -5161,7 +5161,7 @@ ladder`, each setting its own container rect (800x200, so `cw = 29.67` and
    `1.5k`);
 4. `Math.round` on a fractional value with no formatter (12.6 paints `13`);
 5. interpolation between two 3-digit stops — `#abc` expands to (170,187,204) and `#def`
-   to (221,238,255), so a full-intensity cell paints exactly `rgb(221,238,255))`;
+   to (221,238,255), so a full-intensity cell paints exactly `rgb(221,238,255)`;
 6. an unparsable short stop (`#zz`) returns the HIGH stop untouched (`#abc`);
 7. an unparsable six-digit stop (`#gggggg`) does the same (`#def`): `parseInt` yields NaN
    and the stop is rejected rather than painted as `rgb(NaN,...)`;
@@ -5181,3 +5181,88 @@ pinned even though the counter disagrees.
 30/30 tests green across the two suites; UI typecheck at the standing 26 production
 errors with none from the file; ESLint exit 0. Commit `168828ad9`
 `test(charts): drive the heatmap value labels and the colour ladder`.
+
+## Round 85 — the kiosk cart steppers, sheet dismissals and the success countdown
+
+Target: `ui/src/features/kiosk/KioskScreen.tsx` (1,132 lines, 305 statements, 91 functions).
+Own-suite basis: the four suites that mount it — `ui/src/__tests__/KioskScreen.test.tsx`,
+`ui/src/__tests__/KioskScreen.idleRace.test.tsx`, `ui/src/__tests__/KioskPayableTotal.test.tsx`,
+`ui/src/__tests__/a11y/KioskScreen.a11y.test.tsx`.
+
+| Metric | Before | After |
+| --- | --- | --- |
+| Statements | 280/305 = 91.80% | 303/305 = 99.34% |
+| Functions | 80/91 = 87.91% | 91/91 = 100.00% |
+| Branches | 115/141 = 81.56% | 132/141 = 93.62% |
+| Cases | 32 | 46 |
+
+Reports: `/tmp/kiosk1` (before), `/tmp/kiosk5` (after), both re-measured this round
+rather than reused from the round-68 full run.
+
+### What was dark
+
+The kiosk is a self-service screen, so the paths that matter are the ones a
+customer touches without staff help. Three of them had never been driven:
+
+1. the CART STEPPERS. Every case added products and read the cart, but no case
+   ever pressed the `Increase` / `Decrease` controls in the cart bar
+   (`KioskScreen.tsx:611-613`), so `updateQty`'s whole updater (`:1010-:1020`),
+   including the `qty > 0` filter that removes a line, had zero executions.
+2. the SHEET DISMISSALS. `onCloseModifiers` (`:1129`), the checkout back arrow
+   (`:1098`) and the QRIS close arrow (`:1099`) were never invoked, so a
+   mis-tap on any of them was untested.
+3. the SUCCESS COUNTDOWN (`:913-:919`): the ten-second return to attract mode
+   after an order, including its `endSession()` call, had never ticked.
+
+`isPriceRecent` (`:29-:30`) was dark for a fixture reason: every sample product
+carries `price_updated_at: ''`, so the function always returned at its first
+line and the volatility hint was never painted.
+
+### The cases (nine, in a new describe on `KioskScreen.test.tsx`)
+
+1. step a single line 1 -> 2 -> 1 -> 0 and watch the row leave the bar;
+2. step ONE of two lines and prove the other keeps its quantity (the updater's
+   identity arm);
+3. close the modifier sheet through its own close button, with no line added;
+4. back out of checkout with the cart intact;
+5. close the QRIS sheet and assert no sale was recorded;
+6. the recent-price hint appears for a fresh stamp and NOT for a stale one;
+7. a refused table assignment and a refused kitchen ticket each warn and the
+   order still completes (the sale is durable before either write);
+8. the success countdown returns the kiosk to the attract screen;
+9. the idle timeout landing BETWEEN cart lines abandons the chain: one
+   `addLineScoped` call, no `completeSaleScoped`, attract screen up.
+
+Three more closed the table and receipt fallbacks: a table name typed as
+`Table 77` creates the row verbatim instead of prefixing a second `Table`; a
+create that answers nothing leaves no assignment yet still places the order;
+and a takeaway order with a blank receipt number shows the SALE ID and no
+table row. And one more covered the half-recorded sale: the idle timeout
+landing AFTER `completeSaleScoped` resolves still finishes the table and KDS
+writes, skips the customer-facing success screen, and does not rotate the
+attempt id.
+
+### Ceilings (measured, not assumed)
+
+The suite now ends with a `Coverage ceiling, measured` block naming each
+remaining dark arm and why it cannot be reached from the screen:
+
+- `:232` the post-lines session check runs in the same microtask turn that
+  returns from `addKioskCartLines`, and every `endSession()` here is
+  timer-driven, so a lapse cannot land in that gap;
+- `:986` `if (!customizingProduct) return;` is shadowed by the render that only
+  mounts the sheet while the product is non-null;
+- `:948` the preview's catch needs `previewPromotedTotalFromLinesScoped` to
+  reject, and that door is mocked inline with no handle a case can override;
+- `:801` `rawToken || ''` guards a boot race; every path here mounts signed in;
+- `:85`/`:90` are the note arm of `kioskModifiersJson`: the kiosk has no note UI;
+- `:134` `attemptId !== null` is always true because the claim mints the id;
+- `:970`/`:974` need a modifier-bearing line to be re-tapped as a plain product
+  with the same SKU, which the sheet makes impossible.
+
+### Verification and commits
+
+46/46 tests green across the four suites; UI typecheck at the standing 26
+production errors; ESLint exit 0. Commits `a4a09e825`
+`test(kiosk): drive the cart steppers, sheet dismissals and the countdown` and
+`d9afdf43f` `fix(tests): import the kiosk suite lifecycle hooks it now uses`.
