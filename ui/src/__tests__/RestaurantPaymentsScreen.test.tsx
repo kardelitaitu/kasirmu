@@ -19,7 +19,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { renderWithProviders } from '@/__tests__/test-utils/render';
 import RestaurantPaymentsScreen from '@/features/restaurant/screens/RestaurantPaymentsScreen';
 import productsFtl from '@/locales/products.ftl?raw';
@@ -105,6 +105,10 @@ const mocks = vi.hoisted(() => ({
   localPrefsEdc: '' as string,
   profilePresent: true,
   sessionToken: 'tok-1' as string,
+  // Live listeners for the reactive Workspace mock below. A stale-session case
+  // must load the rails FIRST and only then lose the token — mounting without
+  // one leaves every card empty because the load effect returns at :395.
+  tokenListeners: new Set<() => void>(),
 }));
 
 vi.mock('@/api/locations', () => ({
@@ -133,9 +137,23 @@ vi.mock('@/api/edc', () => ({
   edcTerminalStatusScoped: (...args: unknown[]) => mocks.edcStatus(...args),
 }));
 
-vi.mock('@/contexts/WorkspaceContext', () => ({
-  useWorkspace: () => ({ sessionToken: mocks.sessionToken, terminalId: 'term-1' }),
-}));
+vi.mock('@/contexts/WorkspaceContext', async () => {
+  const React = await import('react');
+  return {
+    useWorkspace: () => ({
+      sessionToken: React.useSyncExternalStore(
+        (listener: () => void) => {
+          mocks.tokenListeners.add(listener);
+          return () => {
+            mocks.tokenListeners.delete(listener);
+          };
+        },
+        () => mocks.sessionToken,
+      ),
+      terminalId: 'term-1',
+    }),
+  };
+});
 
 // Stable-ish profile object pegged to the hoisted flag so a per-test profile
 // can inject a default EDC preference. The screen's effect only fires when the
@@ -1634,5 +1652,227 @@ describe('RestaurantPaymentsScreen — the MDR field', () => {
     // displayed an NMID that is not theirs while the bag held no nmid key at all.
     await mountQris();
     expect(screen.getByTestId('qris-nmid-input')).toHaveValue('');
+  });
+});
+
+describe('RestaurantPaymentsScreen — parameter hydration and stale-session guards', () => {
+  // Measured 2026-12-26 over this file plus paymentsSaveLocationRace: 398/450
+  // statements. What was left was the hydration of the stored parameters bags (the
+  // suite only ever returned '{}'), the unknown-rail arms of the two updaters, the
+  // stale-session guard on Test Connection and on Save, and the Escape/unsaved pair.
+  const railOf = (code: string, label: string, parameters: string, isEnabled = true) => ({
+    rail_code: code,
+    label,
+    is_enabled: isEnabled,
+    parameters,
+    scope: 'entity' as const,
+  });
+
+  // An ENABLED card starts expanded (PaymentMethodCard seeds isExpanded from
+  // `enabled`), so an unconditional click there COLLAPSES it and the body
+  // unmounts — which is exactly how this describe first failed.
+  const expandCard = async (
+    user: { click: (el: Element) => Promise<void> },
+    id: string,
+  ): Promise<void> => {
+    const button = screen.getByTestId('payment-card-expand-' + id);
+    if (button.getAttribute('aria-expanded') !== 'true') await user.click(button);
+  };
+
+  // Lose the session AFTER the rails have loaded. Mounting with an empty token
+  // never reaches the cards at all: the load effect returns at :395, so the
+  // stale-session guards are only reachable through this flip.
+  const loseSession = async (): Promise<void> => {
+    await act(async () => {
+      mocks.sessionToken = '';
+      mocks.tokenListeners.forEach((listener) => listener());
+    });
+  };
+
+  it('hydrates every rail bag and both gateway configs over the stored row', async () => {
+    mocks.getMethods.mockResolvedValue([
+      railOf('cash', 'Cash', JSON.stringify({ autoKick: true, presets: ['1000', 'exact'] })),
+      railOf('qris', 'QRIS', JSON.stringify({ mode: 'dynamic', nmid: 'ID99', surcharge: '0.5' })),
+      railOf('card', 'Card', '{}', false),
+      railOf('midtrans', 'Midtrans', JSON.stringify({
+        env: 'sandbox', merchantId: 'M-1', clientKey: 'CK-1', serverKey: 'SK-1',
+        channels: { gopay: true },
+      })),
+      railOf('stripe', 'Stripe', JSON.stringify({
+        mode: 'live', publishableKey: 'pk-1', secretKey: 'sk-1', reader: 'reader-1', currency: 'USD',
+      })),
+    ]);
+    // The gateway row is the authority for the two credentials: it must win over the
+    // rail bag copy, which is what F4's split ever wrote.
+    mocks.getGateway.mockImplementation((_token: string, code: string) =>
+      Promise.resolve(
+        code === 'midtrans'
+          ? { isActive: true, configJson: JSON.stringify({ env: 'production', merchantId: 'M-2', clientKey: 'CK-2', serverKey: 'SK-2' }) }
+          : { isActive: false, configJson: JSON.stringify({ mode: 'test', publishableKey: 'pk-2', secretKey: 'sk-2' }) },
+      ),
+    );
+    const user = await import('@testing-library/user-event').then((m) => m.default);
+
+    await renderScreen();
+    await screen.findByText('Stripe');
+
+    await expandCard(user, 'cash');
+    expect(screen.getByTestId('cash-drawer-kick-toggle')).toHaveAttribute('aria-checked', 'true');
+    // The chips are a FIXED list; the stored presets only decide which are pressed.
+    expect(screen.getByTestId('cash-preset-1000')).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByTestId('cash-preset-exact')).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByTestId('cash-preset-2000')).toHaveAttribute('aria-pressed', 'false');
+
+    await expandCard(user, 'qris');
+    expect(screen.getByTestId('qris-nmid-input')).toHaveValue('ID99');
+    expect(screen.getByTestId('qris-surcharge-input')).toHaveValue('0.5');
+
+    await expandCard(user, 'midtrans');
+    expect(screen.getByTestId('midtrans-merchant-id-input')).toHaveValue('M-2');
+    expect(screen.getByTestId('midtrans-client-key-input')).toHaveValue('CK-2');
+    expect(screen.getByTestId('midtrans-server-key-input')).toHaveValue('SK-2');
+    // The channels map survived as an OBJECT (the string arm is ignored).
+    expect(screen.getByTestId('midtrans-channel-gopay')).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByTestId('midtrans-channel-shopeepay')).toHaveAttribute('aria-pressed', 'false');
+
+    await expandCard(user, 'stripe');
+    expect(screen.getByTestId('stripe-pub-key-input')).toHaveValue('pk-2');
+    expect(screen.getByTestId('stripe-sec-key-input')).toHaveValue('sk-2');
+  });
+
+  it('treats an unreadable parameters bag as empty instead of dropping the rail', async () => {
+    mocks.getMethods.mockResolvedValue([railOf('cash', 'Cash', '{not json')]);
+    const user = await import('@testing-library/user-event').then((m) => m.default);
+
+    await renderScreen();
+    await screen.findByText('Cash');
+    await expandCard(user, 'cash');
+    // A preset chip, not the drawer switch: both call updateRailParams, but the
+    // chip is a plain <button> — the switch's input lives inside its own <label
+    // htmlFor> pair, so its activation toggles twice and a click from unchecked
+    // lands back on the same value (SwitchToggle.test.tsx pins that activation).
+    await user.click(screen.getByTestId('cash-preset-100000'));
+    await waitFor(() => expect(screen.getByTestId('restaurant-payments-save-btn')).toBeEnabled());
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+
+    await waitFor(() => expect(mocks.setMethods).toHaveBeenCalledTimes(1));
+    const payload = mocks.setMethods.mock.calls[0]?.[2] as { rail_code: string; parameters: string }[];
+    const cash = payload.find((r) => r.rail_code === 'cash')!;
+    // The unreadable bag was replaced by a real object rather than dropped: the
+    // write is valid JSON holding ONLY the new key, and the clicked chip (which
+    // the default set had pressed) is the one the merge removed.
+    const written = JSON.parse(cash.parameters) as { presets?: string[] };
+    expect(Array.isArray(written.presets)).toBe(true);
+    expect(written.presets).not.toContain('100000');
+    expect(cash.rail_code).toBe('cash');
+  });
+
+  // CEILINGS, measured after this describe landed: 441/450 statements,
+  // 115/115 functions, 250/296 branches. The nine statements left are all
+  // unreachable from the UI, not unwritten:
+  //   :633-648 / :659   updateRailParams / updateRailLabel append arm — every
+  //                     code the screen can call them with comes from a rendered
+  //                     draft, and mergeCoreRails always merges the five core
+  //                     rails into the list.
+  //   :675              handleToggleRail out-of-range guard — the index is
+  //                     drafts.indexOf(rail), taken from the list being rendered.
+  //   :696-710          handleToggleCode append arm — same reason.
+  //   :736-740          the code-required toast — sanitizeRailCode turns every
+  //                     disallowed character into '-', so it can only return ''
+  //                     for an input whose trim() is empty, and Add is disabled
+  //                     for exactly that input.
+  //   :796              handleSave mdrInvalid guard — the same condition
+  //                     disables the button.
+
+  it('adds a custom rail under its sanitized code when the label is blank', async () => {
+    const user = await import('@testing-library/user-event').then((m) => m.default);
+
+    await renderScreen();
+    await screen.findByText('GoPay');
+    await user.type(screen.getByTestId('new-rail-code-input'), 'BCA VA');
+    await user.click(screen.getByTestId('add-custom-rail-btn'));
+
+    // label falls back to the sanitized code, uppercased, and the card appears.
+    expect(await screen.findByText('BCA-VA')).toBeInTheDocument();
+    expect(screen.getByTestId('payment-card-toggle-bca-va')).toBeInTheDocument();
+  });
+
+  it('reports Test Connection against a session that has gone', async () => {
+    // The suite mounts products/settings only; the auth sentence lives in sales.ftl.
+    const salesFtl = (await import('@/locales/sales.ftl?raw')).default;
+    const user = await import('@testing-library/user-event').then((m) => m.default);
+    // The Test button only exists once a default EDC terminal is chosen, and
+    // that value is seeded from the hardware profile, never from the rail bag.
+    mocks.localPrefsEdc = 'edc-1';
+
+    await renderWithProviders(<RestaurantPaymentsScreen />, productsFtl, settingsFtl, salesFtl);
+    await screen.findByText('Card');
+    await loseSession();
+    await user.click(screen.getByTestId('edc-test-connection-btn'));
+
+    const auth = salesFtl.split('\n').find((l: string) => l.startsWith('pos-toast-auth-required = '))!;
+    expect(await screen.findByText(auth.slice('pos-toast-auth-required = '.length).trim())).toBeInTheDocument();
+    expect(mocks.edcStatus).not.toHaveBeenCalled();
+  });
+
+  it('refuses to save when the session has gone, and says nothing else', async () => {
+    const user = await import('@testing-library/user-event').then((m) => m.default);
+
+    await renderScreen();
+    await screen.findByText('GoPay');
+    await loseSession();
+    await user.click(screen.getByTestId('payment-card-toggle-gopay'));
+    await user.click(screen.getByTestId('restaurant-payments-save-btn'));
+    await new Promise((r) => setTimeout(r, 30));
+
+    expect(mocks.setMethods).not.toHaveBeenCalled();
+    expect(mocks.setGateway).not.toHaveBeenCalled();
+  });
+
+  it('goes back on Escape when clean, and keeps the key for an open dialog', async () => {
+    const onBack = vi.fn();
+    await renderScreen({ onBack });
+    await screen.findByText('GoPay');
+
+    // A key pressed inside a dialog belongs to the dialog. This screen has no
+    // confirm dialog — remove is immediate — so the open dialog is the
+    // unsaved-changes one, reached by dirtying a rail and then pressing Back.
+    const user = await import('@testing-library/user-event').then((m) => m.default);
+    await user.click(screen.getByTestId('payment-card-toggle-gopay'));
+    await user.click(screen.getByTestId('restaurant-payments-back-btn'));
+    const dialog = await screen.findByTestId('unsaved-dialog-save');
+    fireEvent.keyDown(dialog, { key: 'Escape' });
+    expect(onBack).not.toHaveBeenCalled();
+
+    // The dialog's own Escape handler closes it; the screen's listener must not
+    // have fired along the way, because the wrapper element carried role=dialog.
+    await waitFor(() => expect(screen.queryByTestId('unsaved-dialog-save')).toBeNull());
+    expect(onBack).not.toHaveBeenCalled();
+
+    // Any other key is ignored outright.
+    fireEvent.keyDown(document, { key: 'a' });
+    expect(onBack).not.toHaveBeenCalled();
+
+    // Once the dialog is gone the same key is the screen's again.
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(await screen.findByTestId('unsaved-dialog-save')).toBeInTheDocument();
+    await user.click(screen.getByTestId('unsaved-dialog-discard'));
+    await waitFor(() => expect(onBack).toHaveBeenCalled());
+  });
+
+  it('saves from the unsaved-changes dialog and closes it', async () => {
+    const onBack = vi.fn();
+    const user = await import('@testing-library/user-event').then((m) => m.default);
+    await renderScreen({ onBack });
+    await screen.findByText('GoPay');
+
+    await user.click(screen.getByTestId('payment-card-toggle-gopay'));
+    await user.click(screen.getByTestId('restaurant-payments-back-btn'));
+    await screen.findByTestId('unsaved-dialog-save');
+    await user.click(screen.getByTestId('unsaved-dialog-save'));
+
+    await waitFor(() => expect(mocks.setMethods).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(screen.queryByTestId('unsaved-dialog-save')).toBeNull());
+    expect(onBack).not.toHaveBeenCalled();
   });
 });
