@@ -3909,3 +3909,654 @@ async fn s22a_sync_pull_refresh_retry_failure_reports_and_disposes_backup() {
     );
     assert_eq!(server.await.unwrap().len(), 3);
 }
+
+// ── Slice 23a: sync doors — poisoned locks, broken/corrupt settings,
+// atomic saves, session revocation mid-cycle, truncated conflict body ──
+
+fn s23a_poison_store_lock(bridge: &crate::testing::TestBridge) {
+    let conn = bridge.db_manager().open_store("store-pin").unwrap();
+    let handle = std::thread::spawn(move || {
+        let _guard = conn.lock().unwrap();
+        panic!("s23a deliberate poison");
+    });
+    assert!(handle.join().is_err(), "the poisoning thread must panic");
+    // The mutex is now poisoned for every later lock attempt.
+    assert!(
+        bridge
+            .db_manager()
+            .open_store("store-pin")
+            .unwrap()
+            .lock()
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn s23a_poisoned_store_lock_refuses_every_scoped_door() {
+    // A poisoned store mutex means a previous holder panicked mid-write:
+    // the connection state is unknown, so every door must refuse as
+    // Internal naming the lock — never unwrap (panic the command), never
+    // fall back to the global DB, and never answer a default DTO that
+    // reads as "sync unconfigured".
+    let bridge = crate::testing::TestBridge::new();
+    let manage = bridge.token_granting(permissions::SYNC_MANAGE).await;
+    s23a_poison_store_lock(&bridge);
+    let ctx = bridge.ctx();
+
+    macro_rules! refused {
+        ($label:expr, $call:expr) => {{
+            let err = $call.await.expect_err($label);
+            assert!(
+                matches!(&err, BridgeError::Internal(msg) if msg.contains("store db lock")),
+                "{}: {err:?}",
+                $label
+            );
+        }};
+    }
+    refused!("get settings", get_sync_settings_scoped(&ctx, &manage));
+    refused!(
+        "update settings",
+        update_sync_settings_scoped(
+            &ctx,
+            &manage,
+            UpdateSyncSettingsArgs {
+                server_url: Some("https://sync.example.com".into()),
+                api_key: None,
+                enabled: true,
+            },
+        )
+    );
+    refused!(
+        "get pg settings",
+        get_pg_sync_settings_scoped(&ctx, &manage)
+    );
+    refused!(
+        "update pg settings",
+        update_pg_sync_settings_scoped(
+            &ctx,
+            &manage,
+            UpdatePgSyncSettingsArgs {
+                enabled: false,
+                host: None,
+                port: None,
+                dbname: None,
+                user: None,
+                password: None,
+                require_tls: None,
+            },
+        )
+    );
+    refused!("request token", request_sync_token_scoped(&ctx, &manage));
+    refused!("get plan", get_sync_plan_scoped(&ctx, &manage));
+    refused!("probe", test_sync_connection_scoped(&ctx, &manage));
+    refused!("run", sync_run_scoped(&ctx, &manage));
+    refused!(
+        "pull",
+        sync_pull_scoped(
+            &ctx,
+            &manage,
+            SyncPullArgs {
+                confirm_destructive: true
+            },
+            Path::new("/tmp/s23a-main.db"),
+        )
+    );
+
+    // Conflict doors under the scoped-store credential policy lock the
+    // same poisoned store to read credentials.
+    let mut scoped_ctx = bridge.ctx();
+    scoped_ctx.sync_conflict_credentials = crate::ctx::SyncConflictCredentials::ScopedStore;
+    refused!(
+        "list conflicts",
+        list_sync_conflicts_scoped(&scoped_ctx, &manage, ListSyncConflictsArgs::default())
+    );
+    refused!(
+        "resolve conflict",
+        resolve_sync_conflict_scoped(
+            &scoped_ctx,
+            &manage,
+            ResolveSyncConflictArgs {
+                id: "conf-1".into(),
+                resolution: "local".into(),
+            },
+        )
+    );
+
+    // The settings-changed sink is a documented no-op: it authenticates
+    // and touches no store state, so a poisoned store lock does not
+    // refuse it. Pinning this keeps the no-op honest — if it ever grows
+    // a store write, this assertion is the reminder to gate it.
+    settings_changed_sink_scoped(&ctx, &manage, "sync.enabled", Some("true".into()))
+        .await
+        .expect("the no-op sink must not need the store lock");
+}
+
+fn s23a_rename_store_settings(bridge: &crate::testing::TestBridge, away: bool) {
+    let conn = bridge.db_manager().open_store("store-pin").unwrap();
+    let db = conn.lock().unwrap();
+    let sql = if away {
+        "ALTER TABLE settings RENAME TO settings_away;"
+    } else {
+        "ALTER TABLE settings_away RENAME TO settings;"
+    };
+    db.execute_batch(sql).unwrap();
+}
+
+#[tokio::test]
+async fn s23a_broken_settings_table_surfaces_from_every_door() {
+    // A missing settings table is a fault, not "unconfigured": doors
+    // that answered defaults here would hide a broken store behind a
+    // calm Settings screen and a daemon that silently never runs.
+    let bridge = crate::testing::TestBridge::new();
+    let manage = bridge.token_granting(permissions::SYNC_MANAGE).await;
+    let ctx = bridge.ctx();
+
+    s23a_rename_store_settings(&bridge, true);
+    macro_rules! refused {
+        ($label:expr, $call:expr) => {{
+            let err = $call.await.expect_err($label);
+            assert!(
+                format!("{err:?}").contains("settings"),
+                "{}: the fault must name the settings read: {err:?}",
+                $label
+            );
+        }};
+    }
+    refused!("get settings", get_sync_settings_scoped(&ctx, &manage));
+    refused!(
+        "update settings",
+        update_sync_settings_scoped(
+            &ctx,
+            &manage,
+            UpdateSyncSettingsArgs {
+                server_url: Some("https://sync.example.com".into()),
+                api_key: None,
+                enabled: true,
+            },
+        )
+    );
+    refused!(
+        "get pg settings",
+        get_pg_sync_settings_scoped(&ctx, &manage)
+    );
+    refused!(
+        "update pg settings",
+        update_pg_sync_settings_scoped(
+            &ctx,
+            &manage,
+            UpdatePgSyncSettingsArgs {
+                enabled: false,
+                host: None,
+                port: None,
+                dbname: None,
+                user: None,
+                password: None,
+                require_tls: None,
+            },
+        )
+    );
+    refused!("request token", request_sync_token_scoped(&ctx, &manage));
+    refused!("get plan", get_sync_plan_scoped(&ctx, &manage));
+    refused!("probe", test_sync_connection_scoped(&ctx, &manage));
+    refused!("run", sync_run_scoped(&ctx, &manage));
+    refused!(
+        "pull",
+        sync_pull_scoped(
+            &ctx,
+            &manage,
+            SyncPullArgs {
+                confirm_destructive: true
+            },
+            Path::new("/tmp/s23a-main.db"),
+        )
+    );
+    let mut scoped_ctx = bridge.ctx();
+    scoped_ctx.sync_conflict_credentials = crate::ctx::SyncConflictCredentials::ScopedStore;
+    refused!(
+        "list conflicts scoped",
+        list_sync_conflicts_scoped(&scoped_ctx, &manage, ListSyncConflictsArgs::default())
+    );
+    s23a_rename_store_settings(&bridge, false);
+
+    // The unscoped doors read the global connection: same contract.
+    {
+        let global = ctx.lock_global().await;
+        global
+            .execute_batch("ALTER TABLE settings RENAME TO settings_away;")
+            .unwrap();
+    }
+    let err = test_sync_connection(&ctx)
+        .await
+        .expect_err("broken global settings must surface on the probe");
+    assert!(format!("{err:?}").contains("settings"), "{err:?}");
+    let err = update_sync_settings(
+        &ctx,
+        UpdateSyncSettingsArgs {
+            server_url: Some("https://sync.example.com".into()),
+            api_key: None,
+            enabled: true,
+        },
+    )
+    .await
+    .expect_err("broken global settings must surface on the save");
+    assert!(format!("{err:?}").contains("settings"), "{err:?}");
+    let cred = kasirmu_core::desktop_link::TerminalCredential {
+        issued: true,
+        terminal_id: Some("term-s23a".into()),
+        device_secret: Some("secret-s23a".into()),
+        reason: None,
+    };
+    let err = store_linked_terminal(&ctx, Some(&cred))
+        .await
+        .expect_err("a credential that cannot be stored is not stored");
+    assert!(format!("{err:?}").contains("settings"), "{err:?}");
+    {
+        let global = ctx.lock_global().await;
+        global
+            .execute_batch("ALTER TABLE settings_away RENAME TO settings;")
+            .unwrap();
+        // Nothing half-landed: no terminal id, sync not enabled.
+        assert_eq!(Settings::get_sync_terminal_id(&global).unwrap(), None);
+        assert!(!Settings::is_sync_enabled(&global).unwrap());
+    }
+}
+
+#[tokio::test]
+async fn s23a_corrupt_stored_secret_fails_closed_at_every_door() {
+    // A ciphertext-shaped value that decrypts under no derivation must
+    // refuse, never be handed to the transport as a bearer key and
+    // never read as "no key configured" (which would downgrade the
+    // probe/plan/conflict doors to unauthenticated answers).
+    let bridge = crate::testing::TestBridge::new();
+    let manage = bridge.token_granting(permissions::SYNC_MANAGE).await;
+    {
+        let conn = bridge.db_manager().open_store("store-pin").unwrap();
+        let db = conn.lock().unwrap();
+        Settings::set_sync_server_url(&db, "http://127.0.0.1:1").unwrap();
+        Settings::set_sync_enabled(&db, true).unwrap();
+        db.execute(
+            "INSERT INTO settings (key, value) VALUES ('sync_api_key', 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA') \
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            [],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO settings (key, value) VALUES ('pg_sync.password', 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA') \
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            [],
+        )
+        .unwrap();
+    }
+    let ctx = bridge.ctx();
+    assert!(get_sync_settings_scoped(&ctx, &manage).await.is_err());
+    assert!(test_sync_connection_scoped(&ctx, &manage).await.is_err());
+    assert!(get_sync_plan_scoped(&ctx, &manage).await.is_err());
+    assert!(sync_run_scoped(&ctx, &manage).await.is_err());
+    assert!(
+        sync_pull_scoped(
+            &ctx,
+            &manage,
+            SyncPullArgs {
+                confirm_destructive: true
+            },
+            Path::new("/tmp/s23a-main.db"),
+        )
+        .await
+        .is_err()
+    );
+    assert!(get_pg_sync_settings_scoped(&ctx, &manage).await.is_err());
+    let mut scoped_ctx = bridge.ctx();
+    scoped_ctx.sync_conflict_credentials = crate::ctx::SyncConflictCredentials::ScopedStore;
+    let err = list_sync_conflicts_scoped(&scoped_ctx, &manage, ListSyncConflictsArgs::default())
+        .await
+        .expect_err("corrupt scoped key must refuse the conflict list");
+    // The scoped-store arm propagates the typed core error; the
+    // global arm below maps it to Internal. Either way it refuses.
+    assert!(
+        format!("{err:?}").contains("sync_api_key"),
+        "the refusal names the corrupt setting: {err:?}"
+    );
+
+    // Global-DB policy twin: probe and conflict list read the global key.
+    {
+        let global = ctx.lock_global().await;
+        Settings::set_sync_server_url(&global, "http://127.0.0.1:1").unwrap();
+        global
+            .execute(
+                "INSERT INTO settings (key, value) VALUES ('sync_api_key', 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA') \
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                [],
+            )
+            .unwrap();
+    }
+    assert!(test_sync_connection(&ctx).await.is_err());
+    let err = list_sync_conflicts_scoped(&ctx, &manage, ListSyncConflictsArgs::default())
+        .await
+        .expect_err("corrupt global key must refuse the conflict list");
+    assert!(
+        matches!(&err, BridgeError::Internal(msg) if !msg.is_empty()),
+        "{err:?}"
+    );
+
+    // The PG DTO free function on its own connection.
+    let conn = crate::testing::temp_conn();
+    conn.execute(
+        "INSERT INTO settings (key, value) VALUES ('pg_sync.password', 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA')",
+        [],
+    )
+    .unwrap();
+    assert!(run_get_pg_sync_settings(&conn).is_err());
+}
+
+#[test]
+fn s23a_settings_saves_roll_back_atomically_on_a_late_failure() {
+    // Both saves claim one transaction. A failure on the LAST write
+    // must roll the earlier writes back: a half-saved target (new URL,
+    // old key, still disabled — or new PG host with the old password)
+    // is a configuration nobody chose.
+    let conn = crate::testing::temp_conn();
+    update_sync_settings_data(
+        &conn,
+        &UpdateSyncSettingsArgs {
+            server_url: Some("https://old.example.com".into()),
+            api_key: Some("old-key".into()),
+            enabled: false,
+        },
+    )
+    .unwrap();
+    // The enabled flag is written last, as the value '1'.
+    conn.execute_batch(
+        "CREATE TRIGGER s23a_boom_ins BEFORE INSERT ON settings \
+         WHEN NEW.value = '1' BEGIN SELECT RAISE(ABORT, 's23a boom'); END; \
+         CREATE TRIGGER s23a_boom_upd BEFORE UPDATE ON settings \
+         WHEN NEW.value = '1' BEGIN SELECT RAISE(ABORT, 's23a boom'); END;",
+    )
+    .unwrap();
+    let err = update_sync_settings_data(
+        &conn,
+        &UpdateSyncSettingsArgs {
+            server_url: Some("https://new.example.com".into()),
+            api_key: Some("new-key".into()),
+            enabled: true,
+        },
+    )
+    .expect_err("the late enabled write must fail the save");
+    assert!(format!("{err:?}").contains("s23a boom"), "{err:?}");
+    conn.execute_batch("DROP TRIGGER s23a_boom_ins; DROP TRIGGER s23a_boom_upd;")
+        .unwrap();
+    assert_eq!(
+        Settings::get_sync_server_url(&conn).unwrap().as_deref(),
+        Some("https://old.example.com"),
+        "the URL write rolled back with the failed save"
+    );
+    assert_eq!(
+        Settings::get_sync_api_key(&conn).unwrap().as_deref(),
+        Some("old-key")
+    );
+    assert!(!Settings::is_sync_enabled(&conn).unwrap());
+
+    // PG twin: the user field is written after enabled/host/port/dbname.
+    update_pg_sync_settings_data(
+        &conn,
+        &UpdatePgSyncSettingsArgs {
+            enabled: false,
+            host: Some("old-host".into()),
+            port: Some("5432".into()),
+            dbname: Some("old-db".into()),
+            user: Some("old-user".into()),
+            password: Some("old-pass".into()),
+            require_tls: Some(true),
+        },
+    )
+    .unwrap();
+    conn.execute_batch(
+        "CREATE TRIGGER s23a_pg_boom_ins BEFORE INSERT ON settings \
+         WHEN NEW.value = 's23a-boom-user' BEGIN SELECT RAISE(ABORT, 's23a pg boom'); END; \
+         CREATE TRIGGER s23a_pg_boom_upd BEFORE UPDATE ON settings \
+         WHEN NEW.value = 's23a-boom-user' BEGIN SELECT RAISE(ABORT, 's23a pg boom'); END;",
+    )
+    .unwrap();
+    let err = update_pg_sync_settings_data(
+        &conn,
+        &UpdatePgSyncSettingsArgs {
+            enabled: true,
+            host: Some("new-host".into()),
+            port: Some("6432".into()),
+            dbname: Some("new-db".into()),
+            user: Some("s23a-boom-user".into()),
+            password: Some("new-pass".into()),
+            require_tls: Some(false),
+        },
+    )
+    .expect_err("the user write must fail the PG save");
+    assert!(format!("{err:?}").contains("s23a pg boom"), "{err:?}");
+    conn.execute_batch("DROP TRIGGER s23a_pg_boom_ins; DROP TRIGGER s23a_pg_boom_upd;")
+        .unwrap();
+    let dto = run_get_pg_sync_settings(&conn).unwrap();
+    assert!(!dto.enabled, "the enabled write rolled back");
+    assert_eq!(dto.host.as_deref(), Some("old-host"));
+    assert_eq!(dto.port.as_deref(), Some("5432"));
+    assert_eq!(dto.dbname.as_deref(), Some("old-db"));
+    assert_eq!(dto.user.as_deref(), Some("old-user"));
+    assert!(dto.has_password);
+    assert!(
+        dto.require_tls,
+        "the TLS requirement survived the failed save"
+    );
+    assert_eq!(
+        Settings::get_pg_sync_password(&conn).unwrap().as_deref(),
+        Some("old-pass")
+    );
+}
+
+#[tokio::test]
+async fn s23a_store_linked_terminal_mint_persist_failure_surfaces() {
+    // The link earned a credential and the server minted a token, but
+    // persisting that token fails: the caller must see the failure,
+    // not Ok(true) over a half-configured install. The terminal
+    // credential itself is already stored (the daemon can refresh
+    // from it), which is exactly why surfacing — not rolling back —
+    // is the contract pinned here.
+    let (url, server) = s17_server(vec![(
+        200,
+        r#"{"token":{"token":"minted-s23a-key"}}"#.to_string(),
+    )])
+    .await;
+    let bridge = crate::testing::TestBridge::new();
+    let ctx = bridge.ctx();
+    {
+        let global = ctx.lock_global().await;
+        Settings::set_sync_server_url(&global, &url).unwrap();
+        global
+            .execute_batch(
+                "CREATE TRIGGER s23a_key_boom_ins BEFORE INSERT ON settings \
+                 WHEN NEW.key = 'sync_api_key' BEGIN SELECT RAISE(ABORT, 's23a key boom'); END; \
+                 CREATE TRIGGER s23a_key_boom_upd BEFORE UPDATE ON settings \
+                 WHEN NEW.key = 'sync_api_key' BEGIN SELECT RAISE(ABORT, 's23a key boom'); END;",
+            )
+            .unwrap();
+    }
+    let cred = kasirmu_core::desktop_link::TerminalCredential {
+        issued: true,
+        terminal_id: Some("term-s23a".into()),
+        device_secret: Some("secret-s23a".into()),
+        reason: None,
+    };
+    let err = store_linked_terminal(&ctx, Some(&cred))
+        .await
+        .expect_err("the minted token could not be persisted");
+    assert!(format!("{err:?}").contains("s23a key boom"), "{err:?}");
+    {
+        let global = ctx.lock_global().await;
+        global
+            .execute_batch("DROP TRIGGER s23a_key_boom_ins; DROP TRIGGER s23a_key_boom_upd;")
+            .unwrap();
+        assert_eq!(
+            Settings::get_sync_terminal_id(&global).unwrap().as_deref(),
+            Some("term-s23a")
+        );
+        assert!(Settings::is_sync_enabled(&global).unwrap());
+        assert_eq!(Settings::get_sync_api_key(&global).unwrap(), None);
+    }
+    assert_eq!(server.await.unwrap().len(), 1, "one mint request");
+}
+
+#[tokio::test]
+async fn s23a_session_revoked_mid_sync_run_stops_the_cycle() {
+    // Revocation during the refresh: the fresh key must NOT be
+    // persisted under a session that no longer exists, and the queue
+    // item stays pending.
+    let bridge = crate::testing::TestBridge::new();
+    let manage = bridge.token_granting(permissions::SYNC_MANAGE).await;
+    let sessions = bridge.sessions();
+    let revoked = manage.clone();
+    let (url, server) = s21b_hooked_server(
+        vec![
+            (401, r#"{"error":"token_expired"}"#.to_string()),
+            (200, r#"{"token":{"token":"fresh-s23a-key"}}"#.to_string()),
+        ],
+        1,
+        move || {
+            sessions.write().unwrap().remove(&revoked);
+        },
+    )
+    .await;
+    s17_configure(&bridge, &url, Some("stale-key"), true);
+    {
+        let conn = bridge.db_manager().open_store("store-pin").unwrap();
+        let db = conn.lock().unwrap();
+        Settings::set_sync_terminal_id(&db, "term-s23a").unwrap();
+        Settings::set_sync_terminal_secret(&db, "secret-s23a").unwrap();
+    }
+    let err = sync_run_scoped(&bridge.ctx(), &manage)
+        .await
+        .expect_err("a revoked session must stop the run");
+    assert!(matches!(err, BridgeError::InvalidSession), "{err:?}");
+    assert_eq!(s17_pending(&bridge), 1, "the item stays queued");
+    assert_eq!(
+        s17_stored_key(&bridge).as_deref(),
+        Some("stale-key"),
+        "the fresh key is not persisted for a revoked session"
+    );
+    assert_eq!(server.await.unwrap().len(), 2, "push + refresh only");
+}
+
+#[tokio::test]
+async fn s23a_session_revoked_after_accepted_push_leaves_item_pending() {
+    // The server accepted the batch but the session died before the
+    // write-back phase: the item must stay pending locally (the
+    // re-push is absorbed by the duplicate-id outcome), never be
+    // marked synced by a phase running without a session.
+    let bridge = crate::testing::TestBridge::new();
+    let manage = bridge.token_granting(permissions::SYNC_MANAGE).await;
+    let sessions = bridge.sessions();
+    let revoked = manage.clone();
+    let (url, server) = s21b_hooked_server(
+        vec![(200, r#"{"results":[{"outcome":"accepted"}]}"#.to_string())],
+        0,
+        move || {
+            sessions.write().unwrap().remove(&revoked);
+        },
+    )
+    .await;
+    s17_configure(&bridge, &url, Some("key-1"), true);
+    let err = sync_run_scoped(&bridge.ctx(), &manage)
+        .await
+        .expect_err("a revoked session must stop the write-back");
+    assert!(matches!(err, BridgeError::InvalidSession), "{err:?}");
+    assert_eq!(
+        s17_pending(&bridge),
+        1,
+        "not marked synced without a session"
+    );
+    assert_eq!(server.await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn s23a_session_revoked_mid_sync_pull_applies_nothing() {
+    // Pull twin: revocation during the refresh stops the cycle
+    // before any backup is taken or snapshot applied, and the fresh
+    // key is not persisted.
+    let bridge = crate::testing::TestBridge::new();
+    let manage = bridge.token_granting(permissions::SYNC_MANAGE).await;
+    let sessions = bridge.sessions();
+    let revoked = manage.clone();
+    let (url, server) = s21b_hooked_server(
+        vec![
+            (401, r#"{"error":"token_expired"}"#.to_string()),
+            (200, r#"{"token":{"token":"fresh-s23a-key"}}"#.to_string()),
+        ],
+        1,
+        move || {
+            sessions.write().unwrap().remove(&revoked);
+        },
+    )
+    .await;
+    s17_configure(&bridge, &url, Some("stale-key"), false);
+    {
+        let conn = bridge.db_manager().open_store("store-pin").unwrap();
+        let db = conn.lock().unwrap();
+        Settings::set_sync_terminal_id(&db, "term-s23a").unwrap();
+        Settings::set_sync_terminal_secret(&db, "secret-s23a").unwrap();
+    }
+    let main_db = bridge
+        .db_manager()
+        .checked_store_db_path("store-pin")
+        .unwrap()
+        .with_file_name("main.db");
+    let err = sync_pull_scoped(
+        &bridge.ctx(),
+        &manage,
+        SyncPullArgs {
+            confirm_destructive: true,
+        },
+        &main_db,
+    )
+    .await
+    .expect_err("a revoked session must stop the pull");
+    assert!(matches!(err, BridgeError::InvalidSession), "{err:?}");
+    assert_eq!(s17_stored_key(&bridge).as_deref(), Some("stale-key"));
+    assert_eq!(s17_backup_count(&bridge), 0, "no backup for a stopped pull");
+    assert_eq!(server.await.unwrap().len(), 2, "snapshot + refresh only");
+}
+
+#[tokio::test]
+async fn s23a_conflict_list_truncated_body_is_a_read_failure() {
+    // A body that ends before its Content-Length is a transport
+    // failure, not an empty conflict queue: a manager must never be
+    // told "no conflicts" because the answer was cut off.
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        if let Ok((mut socket, _)) = listener.accept().await {
+            let mut buf = vec![0_u8; 4096];
+            let _ = socket.read(&mut buf).await;
+            // Promise 100 bytes, send 2, then close.
+            let _ = socket
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 100\r\nConnection: close\r\n\r\n{}",
+                )
+                .await;
+            let _ = socket.shutdown().await;
+        }
+    });
+    let bridge = crate::testing::TestBridge::new();
+    let manage = bridge.token_granting(permissions::SYNC_MANAGE).await;
+    let ctx = bridge.ctx();
+    {
+        let global = ctx.lock_global().await;
+        Settings::set_sync_server_url(&global, &url).unwrap();
+        Settings::set_sync_api_key(&global, "key-1").unwrap();
+    }
+    let err = list_sync_conflicts_scoped(&ctx, &manage, ListSyncConflictsArgs::default())
+        .await
+        .expect_err("a truncated body must not read as an empty queue");
+    assert!(
+        matches!(&err, BridgeError::Internal(msg) if msg.contains("conflict list read failed")),
+        "{err:?}"
+    );
+    server.await.unwrap();
+}
