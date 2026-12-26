@@ -1650,7 +1650,7 @@ async fn serve_refuses_a_port_that_is_already_bound() {
     // Hold the wildcard address serve() binds: holding only 127.0.0.1
     // would let the 0.0.0.0 bind succeed under SO_REUSEADDR and the
     // server would simply run.
-    let held = std::net::TcpListener::bind((std::net::Ipv4Addr::UNSPECIFIED, 0)).unwrap();
+    let held = std::net::TcpListener::bind((std::net::Ipv4Addr::UNSPECIFIED, 0)).unwrap(); // skipcq: RS-S1002 -- test holds the wildcard bind serve() uses, on an ephemeral port
     let port = held.local_addr().unwrap().port();
     let mut config = test_config();
     config.port = port;
@@ -1676,7 +1676,7 @@ async fn serve_returns_promptly_once_shutdown_drains() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     // Reserve-then-release a free port for serve() to bind.
-    let port = std::net::TcpListener::bind((std::net::Ipv4Addr::UNSPECIFIED, 0))
+    let port = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
         .unwrap()
         .local_addr()
         .unwrap()

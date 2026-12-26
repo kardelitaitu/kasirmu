@@ -247,7 +247,7 @@ fn test_unlimited_tier_no_violations() {
 
 #[tokio::test]
 async fn test_alert_cooldown_state() {
-    let state = QuotaAlertState::new();
+    let state = QuotaAlertState::default();
     let t0 = Instant::now();
 
     assert!(
@@ -293,7 +293,7 @@ async fn test_alert_cooldown_state() {
 
 #[tokio::test]
 async fn test_alert_cooldown_prunes_expired_tenants_on_insert() {
-    let state = QuotaAlertState::new();
+    let state = QuotaAlertState::default();
     let t0 = Instant::now();
 
     state
@@ -425,7 +425,7 @@ fn test_location_quota_unlimited_enterprise() {
 
 #[tokio::test]
 async fn test_location_quota_alert_cooldown() {
-    let state = QuotaAlertState::new();
+    let state = QuotaAlertState::default();
     let t0 = Instant::now();
 
     assert!(
@@ -1060,7 +1060,7 @@ async fn recv_mail(rx: &mut tokio::sync::mpsc::Receiver<String>, why: &str) -> S
 
 #[tokio::test]
 async fn process_violation_without_smtp_sends_nothing_and_stamps_no_cooldown() {
-    let state = QuotaAlertState::new();
+    let state = QuotaAlertState::default();
     let config = quota_config(None, "operator@kasir.mu");
     let v = sample_violation("tenant-no-smtp");
     let now = Instant::now();
@@ -1081,7 +1081,7 @@ async fn process_violation_without_smtp_sends_nothing_and_stamps_no_cooldown() {
 #[tokio::test]
 async fn process_violation_within_cooldown_sends_nothing() {
     let (port, mut rx) = fake_smtp_relay().await;
-    let state = QuotaAlertState::new();
+    let state = QuotaAlertState::default();
     let config = quota_config(Some(port), "operator@kasir.mu");
     let v = sample_violation("tenant-suppressed");
     let now = Instant::now();
@@ -1102,7 +1102,7 @@ async fn process_violation_within_cooldown_sends_nothing() {
 #[tokio::test]
 async fn process_violation_delivered_alert_stamps_cooldown_and_escapes_html() {
     let (port, mut rx) = fake_smtp_relay().await;
-    let state = QuotaAlertState::new();
+    let state = QuotaAlertState::default();
     let config = quota_config(Some(port), "operator@kasir.mu");
     // Markup in the tenant id must reach the HTML part escaped and the
     // text part verbatim.
@@ -1139,7 +1139,7 @@ async fn process_violation_delivered_alert_stamps_cooldown_and_escapes_html() {
 #[tokio::test]
 async fn process_violation_failed_delivery_stamps_nothing_and_retry_succeeds() {
     let (port, mut rx) = fake_smtp_relay().await;
-    let state = QuotaAlertState::new();
+    let state = QuotaAlertState::default();
     let v = sample_violation("tenant-retry");
     let now = Instant::now();
 
@@ -1177,7 +1177,7 @@ async fn run_quota_scan_cycle_sqlite_alerts_once_then_cooldown_suppresses() {
     seed_location(&conn, tenant, "loc-2");
     let db = Arc::new(Mutex::new(conn));
     let config = quota_config(Some(port), "operator@kasir.mu");
-    let state = QuotaAlertState::new();
+    let state = QuotaAlertState::default();
 
     run_quota_scan_cycle_sqlite(&db, &config, &state).await;
     let mail = recv_mail(&mut rx, "sqlite scan cycle").await;
@@ -1206,7 +1206,7 @@ async fn run_quota_scan_cycle_sqlite_broken_schema_returns_without_alerting() {
         .expect("drop tenant_plans");
     let db = Arc::new(Mutex::new(conn));
     let config = quota_config(Some(port), "operator@kasir.mu");
-    let state = QuotaAlertState::new();
+    let state = QuotaAlertState::default();
 
     // The error arm logs and returns: no panic, no fabricated alert,
     // no cooldown stamped for a scan that never ran.
@@ -1453,7 +1453,7 @@ async fn pg_integration_run_quota_scan_cycle_alerts_then_broken_scan_is_silent()
     }
     drop(client); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
-    let state = QuotaAlertState::new();
+    let state = QuotaAlertState::default();
     run_quota_scan_cycle_pg(pg_pool, &config, &state).await;
     // A shared database may hold other tenants' violations too; drain
     // until our tenant's alert arrives.
@@ -1488,7 +1488,7 @@ async fn pg_integration_run_quota_scan_cycle_alerts_then_broken_scan_is_silent()
         .await
         .is_ok()
     {}
-    let broken_state = QuotaAlertState::new();
+    let broken_state = QuotaAlertState::default();
     run_quota_scan_cycle_pg(pg_pool, &config, &broken_state).await;
     assert_no_mail(&mut rx, "broken pg scan cycle").await;
     assert_eq!(broken_state.active_tenant_count().await, 0);
@@ -1597,7 +1597,7 @@ async fn pg_integration_quota_detector_loop_pg_alerts_after_delay_then_daily_tic
     // Apply the schema on this pool: on a dedicated empty database
     // no earlier test has created the tables this loop scans, and
     // the test must not depend on suite ordering to have them.
-    let url = std::env::var("OZ_TEST_PG_URL")
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
     let pool = match crate::db::DbPool::connect_postgres(&url, false, 2, true).await {
         Ok(p) => p,
@@ -1633,7 +1633,7 @@ async fn pg_integration_quota_detector_loop_pg_alerts_after_delay_then_daily_tic
             .await
             .expect("seed location");
     }
-    drop(client);
+    drop(client); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     tokio::spawn(quota_detector_loop_pg(
         pg_pool.clone(),

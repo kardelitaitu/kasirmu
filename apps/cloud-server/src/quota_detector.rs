@@ -103,13 +103,6 @@ pub struct QuotaAlertState {
 }
 
 impl QuotaAlertState {
-    /// Create a new empty alert state tracker.
-    pub fn new() -> Self {
-        Self {
-            last_alerts: Arc::new(Mutex::new(HashMap::new())),
-        }
-    }
-
     /// Check whether an alert for `(tenant_id, condition)` is currently suppressed by cooldown.
     ///
     /// O-M28: Uses borrowed `&str` lookups against `Arc<str>` keys with zero heap allocations.
@@ -735,7 +728,7 @@ async fn quota_detector_loop_sqlite(
     initial_delay: Duration,
     scan_interval: Duration,
 ) {
-    let state = QuotaAlertState::new();
+    let state = QuotaAlertState::default();
     info!("quota_detector (sqlite): background loop started (interval = 24h)");
     tokio::time::sleep(initial_delay).await;
     run_quota_scan_cycle_sqlite(&db, &config, &state).await;
@@ -769,7 +762,7 @@ async fn quota_detector_loop_pg(
     initial_delay: Duration,
     scan_interval: Duration,
 ) {
-    let state = QuotaAlertState::new();
+    let state = QuotaAlertState::default();
     info!("quota_detector (pg): background loop started (interval = 24h)");
     tokio::time::sleep(initial_delay).await;
     run_quota_scan_cycle_pg(&pool, &config, &state).await;

@@ -22,7 +22,9 @@ async fn token_bucket_refills_over_time() {
     assert!(!bucket.try_consume(), "11th should be denied");
 
     // Advance time by 500ms (should have 5 tokens)
-    bucket.last_refill = Instant::now() - Duration::from_millis(500);
+    bucket.last_refill = Instant::now()
+        .checked_sub(Duration::from_millis(500))
+        .unwrap();
     assert!(bucket.try_consume(), "should have refilled after 500ms");
     assert!(bucket.try_consume());
     assert!(bucket.try_consume());
@@ -36,7 +38,9 @@ async fn token_bucket_respects_capacity() {
     let mut bucket = TokenBucket::new(5, 100.0); // cap 5, refill 100/sec
 
     // Advance time by 1 hour (should have capacity'd tokens)
-    bucket.last_refill = Instant::now() - Duration::from_secs(3600);
+    bucket.last_refill = Instant::now()
+        .checked_sub(Duration::from_secs(3600))
+        .unwrap();
     bucket.refill();
     assert!(
         (bucket.tokens - 5.0).abs() < f64::EPSILON,
@@ -622,7 +626,7 @@ fn client_ip_classifies_native_ipv6_peers() {
 async fn backdate_all_buckets(limiter: &RateLimiterState, age: Duration) {
     for shard in limiter.shards.iter() {
         for bucket in shard.write().await.values_mut() {
-            bucket.last_refill = Instant::now() - age;
+            bucket.last_refill = Instant::now().checked_sub(age).unwrap();
         }
     }
 }
@@ -661,7 +665,7 @@ async fn cleanup_task_sweeps_stale_buckets_past_the_threshold() {
         0,
         "stale buckets past the threshold must be swept on the interval"
     );
-    drop(stop);
+    drop(stop); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 }
 
 /// Below the lazy threshold the sweep is deliberately skipped (the map
@@ -696,7 +700,7 @@ async fn cleanup_task_leaves_a_small_bucket_map_alone() {
     );
     // Dropping the sender is the documented stop signal; the task must
     // observe it rather than sweeping forever after shutdown begins.
-    drop(stop);
+    drop(stop); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     for _ in 0..20 {
         tokio::task::yield_now().await;
     }

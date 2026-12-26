@@ -413,10 +413,10 @@ pub async fn category_forecast_pg(
             .rev()
             .collect::<Vec<(chrono::NaiveDate, f64)>>();
         let f = if granularity == "daily" && tail.len() >= 7 {
-            let next = tail
-                .last()
-                .map(|(d, _)| *d + chrono::Duration::days(1))
-                .unwrap_or_else(|| chrono::Utc::now().date_naive());
+            let next = tail.last().map_or_else(
+                || chrono::Utc::now().date_naive(),
+                |(d, _)| *d + chrono::Duration::days(1),
+            );
             seasonal_daily_forecast(&tail, next)
         } else {
             let units: Vec<f64> = tail.iter().map(|(_, u)| *u).collect();

@@ -235,7 +235,7 @@ impl RateLimiterState {
 
     /// Pick the shard lock for a bucket key (stable across calls).
     fn shard_for(&self, key: &str) -> Arc<BucketShard> {
-        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        let mut hasher = std::collections::hash_map::DefaultHasher::default();
         key.hash(&mut hasher);
         let idx = hasher.finish() as usize % SHARD_COUNT;
         self.shards[idx].clone()
@@ -315,7 +315,9 @@ impl RateLimiterState {
 
     /// Remove buckets that haven't been used in more than `max_age`.
     pub async fn cleanup_stale_buckets(&self, max_age: Duration) {
-        let cutoff = Instant::now() - max_age;
+        let cutoff = Instant::now()
+            .checked_sub(max_age)
+            .unwrap_or_else(Instant::now);
         for shard in self.shards.iter() {
             let mut buckets = shard.write().await;
             buckets.retain(|_, bucket| bucket.last_refill > cutoff);
