@@ -33,6 +33,12 @@ const DEFAULT_MIN_VERSION = '0.0.1';
  */
 const RELEASES_URL = 'https://github.com/kardelitaitu/kasirmu/releases';
 
+/** The version that started the last install, if a marker was stored. */
+const readStoredPreviousVersion = (): string | null =>
+  typeof window !== 'undefined' && window.localStorage
+    ? window.localStorage.getItem(PREVIOUS_VERSION_KEY)
+    : null;
+
 // ── Update source ──────────────────────────────────────────────────
 //
 // Availability comes from `useVersionStatus` — the ONE shared updater probe
@@ -62,6 +68,7 @@ const RELEASES_URL = 'https://github.com/kardelitaitu/kasirmu/releases';
  * channel that can lag the first. A genuine staged rollout would need the two
  * files to carry different versions, and nothing produces that today.
  */
+// skipcq: JS-0067 -- ES module scope, not the global scope
 export default function UpdateBanner() {
   const { l10n } = useLocalization();
   // The tablet shell has its own updater surface (Settings -> System
@@ -129,38 +136,30 @@ export default function UpdateBanner() {
     if (versionState === 'checking') return;
     if (currentVersion === '0.0.0') return;
 
-    let cancelled = false;
+    try {
+      // localStorage only (persisted pre-login without session token).
+      // The legacy getSetting fallback was deleted with the unscoped
+      // command in the Wave 5 census. The read is synchronous, so there is
+      // no async wrapper and no cancellation flag to guard a late result.
+      const prev = readStoredPreviousVersion();
+      if (!prev) return;
 
-    (async () => {
-      try {
-        // localStorage only (persisted pre-login without session token).
-        // The legacy getSetting fallback was deleted with the unscoped
-        // command in the Wave 5 census.
-        let prev: string | null = null;
-        if (typeof window !== 'undefined' && window.localStorage) {
-          prev = window.localStorage.getItem(PREVIOUS_VERSION_KEY);
-        }
-        if (cancelled || !prev) return;
-
-        // >= rather than >: equal means the app is still on the build that
-        // started the install, so the marker is spent either way — the update
-        // banner will offer the install again, which is the useful next step.
-        // Only running OLDER than the replaced build is unexplained enough to
-        // report.
-        if (compareVersions(currentVersion, prev) >= 0) {
-          clearUpdaterSetting(PREVIOUS_VERSION_KEY);
-          clearUpdaterSetting(LAST_BACKUP_KEY);
-          return;
-        }
-
-        setPreviousVersion(prev);
-        setShowRollback(true);
-      } catch {
-        // Settings API not available (browser mode).
+      // >= rather than >: equal means the app is still on the build that
+      // started the install, so the marker is spent either way — the update
+      // banner will offer the install again, which is the useful next step.
+      // Only running OLDER than the replaced build is unexplained enough to
+      // report.
+      if (compareVersions(currentVersion, prev) >= 0) {
+        clearUpdaterSetting(PREVIOUS_VERSION_KEY);
+        clearUpdaterSetting(LAST_BACKUP_KEY);
+        return;
       }
-    })();
 
-    return () => { cancelled = true; };
+      setPreviousVersion(prev);
+      setShowRollback(true);
+    } catch {
+      // Settings API not available (browser mode).
+    }
   }, [versionState, currentVersion]);
 
   // ── Version compatibility check ───────────────────────────────

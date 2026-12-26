@@ -134,6 +134,7 @@ export default function DashboardScreen() {
   return <DashboardScreenContent />;
 }
 
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function DashboardScreenContent() {
   const { l10n } = useLocalization();
   const { goToWorkspacePicker } = useWorkspaceNav();

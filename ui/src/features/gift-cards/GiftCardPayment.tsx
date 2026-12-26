@@ -35,6 +35,7 @@ export interface GiftCardPaymentProps {
 }
 
 /** Gift card payment flow — look up gift card number, check balance, and apply gift card amount toward the current sale. */
+// skipcq: JS-0067 -- ES module scope, not the global scope
 export default function GiftCardPayment({
   sessionToken,
   totalMinor,

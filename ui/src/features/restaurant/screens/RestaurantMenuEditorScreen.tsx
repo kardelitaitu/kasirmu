@@ -78,6 +78,12 @@ import { RecipeEditorModal } from '@/features/products/RecipeEditorModal';
 import './RestaurantSettingsScreens.css';
 import './RestaurantMenuEditorScreen.css';
 
+/** True when the event target sits inside a dialog element. A keydown
+ * dispatched on `document` (or any non-Element target) has no closest(),
+ * and the unguarded call threw inside the listener. */
+const isInsideDialog = (target: EventTarget | null): boolean =>
+  target instanceof Element && target.closest('[role="dialog"]') !== null;
+
 /**
  * A menu item being authored. Price is held in minor units, as the API wants.
  */
@@ -279,6 +285,7 @@ export interface RestaurantMenuEditorScreenProps {
   sessionToken?: string | null;
 }
 
+// skipcq: JS-0067 -- ES module scope, not the global scope
 export default function RestaurantMenuEditorScreen({
   onBack,
   sessionToken: propSessionToken,
@@ -987,10 +994,7 @@ export default function RestaurantMenuEditorScreen({
         setCategoryModal(null);
         return;
       }
-      // An Element, not a cast: a keydown dispatched on `document` (or any non-Element
-      // target) has no closest(), and the unguarded call threw inside the listener.
-      const target = e.target;
-      if (target instanceof Element && target.closest('[role="dialog"]')) return;
+      if (isInsideDialog(e.target)) return;
       // The open ITEM FORM is a plain <form>, not a dialog, so the guard above
       // cannot see it. Abandoning the form is the correct response to Escape here —
       // the operator is one layer in, and dropping the whole editor would discard
