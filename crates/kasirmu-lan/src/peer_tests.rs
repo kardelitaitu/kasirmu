@@ -568,3 +568,52 @@ fn oversized_discover_identity_fields_are_not_bound() {
     );
     assert_eq!(sub.device_id.as_deref(), Some("tablet-1"));
 }
+
+#[test]
+fn fuzz_discover_seam_matches_phase_one_refusals() {
+    // The fuzz seam must answer exactly as phase 1 does: a discover
+    // line yields its opt-ins and normalised subscription, and every
+    // other spelling is "not a discover line".
+    let (want_queue, want_tables, subscription) = fuzz_parse_discover_msg(
+        r#"{"op":"discover","want_queue":true,"want_tables":true,"station_ids":["grill"],"device_id":"tablet-1"}"#,
+    )
+    .expect("a full discover line parses");
+    assert!(want_queue);
+    assert!(want_tables);
+    let subscription = subscription.expect("station + device bind a subscription");
+    assert_eq!(subscription.device_id.as_deref(), Some("tablet-1"));
+    assert_eq!(subscription.station_ids, vec!["grill".to_string()]);
+
+    let (want_queue, want_tables, subscription) =
+        fuzz_parse_discover_msg(r#"{"op":"discover"}"#).expect("legacy discover parses");
+    assert!(!want_queue);
+    assert!(!want_tables);
+    assert!(subscription.is_none(), "legacy discover binds nothing");
+
+    for refused in [
+        r#"{"op":"hello"}"#,
+        r#"{"op":"discover","want_queue":"yes"}"#,
+        r#"{"op":"discover","station_ids":"grill"}"#,
+        r#"{"op":"discover","device_id":42}"#,
+        "[]",
+        "not json",
+        "",
+    ] {
+        assert!(
+            fuzz_parse_discover_msg(refused).is_none(),
+            "{refused:?} must read as not-a-discover-line"
+        );
+    }
+
+    // Normalisation rides along: an oversized device_id binds no
+    // identity, and an empty one leaves the station scope standing.
+    let huge = format!(r#"{{"op":"discover","device_id":"{}"}}"#, "d".repeat(4096));
+    let (_, _, subscription) = fuzz_parse_discover_msg(&huge).expect("discover parses");
+    assert!(subscription.is_none(), "oversized device_id binds nothing");
+    let (_, _, subscription) =
+        fuzz_parse_discover_msg(r#"{"op":"discover","station_ids":["bar"],"device_id":""}"#)
+            .expect("discover parses");
+    let subscription = subscription.expect("station scope survives empty device_id");
+    assert_eq!(subscription.device_id, None);
+    assert_eq!(subscription.station_ids, vec!["bar".to_string()]);
+}
