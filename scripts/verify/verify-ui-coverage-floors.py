@@ -305,7 +305,7 @@ def _self_test_aggregate(floors: dict[str, float], above: dict[str, float]) -> i
         print(f"FAIL self-test: a single shortfall was not isolated: {findings}", file=sys.stderr)
         failures += 1
     # exactly on the floor is a pass: the floor is inclusive
-    exact = {m: floats for m, floats in floors.items()}
+    exact = dict(floors)
     code, findings = grade(_summary(exact), floors)
     if code != 0:
         print(f"FAIL self-test: a metric exactly at its floor was rejected: {findings}", file=sys.stderr)
@@ -495,7 +495,8 @@ def _ui_shell_case(files: dict, argv=None) -> tuple[int, str]:
         out, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             rc = main(argv=[] if argv is None else argv, root=base)
-        return rc, out.getvalue() + err.getvalue()
+        text = out.getvalue() + err.getvalue()
+    return rc, text
 
 
 def _sum_with_area(total_pct: dict, area_cov: int, area_tot: int) -> str:
@@ -597,6 +598,72 @@ def shell_ladder() -> int:
         _LADDER_RUNNING = False
 
 
+def _ladder_run(root_dir, *argv):
+    """main() under a fixture root, capturing both streams and SystemExit."""
+    buf = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
+            rc = main(argv=list(argv), root=str(root_dir))
+    except SystemExit as se:
+        return se.code, buf.getvalue()
+    return rc, buf.getvalue()
+
+
+def _ladder_build(tmp, files, label="fx"):
+    """A fixture root holding the given {relative path: text} files."""
+    base = Path(tempfile.mkdtemp(dir=tmp, prefix=label + "_"))
+    for rel, text in files.items():
+        dst = base / rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        # io.open, not Path.write_text: its `newline` kwarg is 3.10+, and the
+        # unversioned python3 here is 3.9.6 (same floor as _FixtureDir above).
+        with io.open(dst, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(text)
+    return base
+
+
+def _ladder_case(tmp, label, files, want_rc, needle, argv=()) -> bool:
+    """One ladder rung: build the fixture, run main(), grade rc + needle."""
+    rc, said = _ladder_run(_ladder_build(tmp, files), *argv)
+    needles = (needle,) if isinstance(needle, str) else needle
+    if rc != want_rc or not all(n in said for n in needles):
+        print(f"  x {label} (rc={rc!r} said={said[-240:]!r})", file=sys.stderr)
+        return False
+    return True
+
+
+def _ladder_rung5(tmp, floors_doc, sum_low) -> bool:
+    # r241 (review): the original operand was `"lines" not in said`, which
+    # could never fail -- main() prints an ok/FAIL table for ALL FOUR
+    # metrics before the findings, so "lines" is always present. The rung
+    # now grades what its message claims: branches FELL and is marked FAIL,
+    # while lines stayed at 60.0 and is marked ok. The falling metric must
+    # be the only FAIL row, which is the isolation the case is named for.
+    root = _ladder_build(tmp, {"scripts/coverage-floors.json": floors_doc,
+                               "coverage/ui/coverage-summary.json": sum_low})
+    rc, said = _ladder_run(root)
+    fails = [ln for ln in said.splitlines()
+             if ln.strip().startswith(("FAIL  ", "ok    "))]
+    graded_fails = [ln for ln in fails if ln.strip().startswith("FAIL")]
+    if rc != 1 or "branches" not in said or len(graded_fails) != 1 \
+            or len(fails) != 4:
+        print("  x rung 5: a shortfall must exit 1 with branches the ONLY grading "
+              f"metric below its floor (rc={rc!r} fail-rows={graded_fails!r} "
+              f"rows={len(fails)} said={said[-240:]!r})", file=sys.stderr)
+        return False
+    return True
+
+
+def _ladder_rung7(tmp, floors_doc, sum_ok, sum_low) -> bool:
+    """An explicit --summary wins over the fixture root, as promised."""
+    elsewhere = _ladder_build(tmp, {"rep.json": sum_low}, label="rep")
+    return _ladder_case(
+        tmp, "rung 7: an explicit --summary must override the root's default",
+        {"scripts/coverage-floors.json": floors_doc,
+         "coverage/ui/coverage-summary.json": sum_ok},
+        1, "", argv=("--summary", str(elsewhere / "rep.json")))
+
+
 def _shell_ladder_body() -> int:
     """r236: the root contract, graded on fixture trees through main().
 
@@ -610,147 +677,107 @@ def _shell_ladder_body() -> int:
     Rungs also pin what an EXPLICIT --summary/--floors does under a root, the
     override the docstring promises but no case reached before this round.
     """
-    def run(root_dir, *argv):
-        buf = io.StringIO()
-        try:
-            with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
-                rc = main(argv=list(argv), root=str(root_dir))
-        except SystemExit as se:
-            return se.code, buf.getvalue()
-        return rc, buf.getvalue()
-
-    def build(tmp, files, label="fx"):
-        """A fixture root holding the given {relative path: text} files."""
-        base = Path(tempfile.mkdtemp(dir=tmp, prefix=label + "_"))
-        for rel, text in files.items():
-            p = base / rel
-            p.parent.mkdir(parents=True, exist_ok=True)
-            # io.open, not Path.write_text: its `newline` kwarg is 3.10+, and the
-            # unversioned python3 here is 3.9.6 (same floor as _FixtureDir above).
-            with io.open(p, "w", encoding="utf-8", newline="\n") as fh:
-                fh.write(text)
-        return base
-
-    FLOORS = json.dumps({"ui_floors": {"lines": 50, "statements": 50,
-                                       "functions": 50, "branches": 50},
-                         "ui_area_floors": {"features/demo": {
-                             "lines": 50, "statements": 50,
-                             "functions": 50, "branches": 50}}})
-    AREA_FILE = "/r/ui/src/features/demo/a.ts"
-
-    def sum_with(total_pct, area_cov, area_tot):
-        return json.dumps({
-            "total": {m: {"pct": total_pct[m]} for m in METRICS},
-            AREA_FILE: {m: {"covered": area_cov, "total": area_tot,
-                            "pct": (area_cov / area_tot * 100) if area_tot else 0}
-                        for m in METRICS}})
-
-    SUM_OK = sum_with({m: 60.0 for m in METRICS}, 60, 100)
-    SUM_LOW = sum_with({m: (40.0 if m == "branches" else 60.0) for m in METRICS}, 60, 100)
-    SUM_ZERO_AREA = sum_with({m: 60.0 for m in METRICS}, 0, 100)
-    SUM_TOTAL_ONLY = json.dumps({"total": {m: {"pct": 60.0} for m in METRICS}})
-
+    floors_doc = json.dumps({"ui_floors": {"lines": 50, "statements": 50,
+                                           "functions": 50, "branches": 50},
+                             "ui_area_floors": {"features/demo": {
+                                 "lines": 50, "statements": 50,
+                                 "functions": 50, "branches": 50}}})
+    sum_ok = _sum_with_area({m: 60.0 for m in METRICS}, 60, 100)
+    sum_low = _sum_with_area(
+        {m: (40.0 if m == "branches" else 60.0) for m in METRICS}, 60, 100)
+    sum_zero_area = _sum_with_area({m: 60.0 for m in METRICS}, 0, 100)
+    sum_total_only = json.dumps({"total": {m: {"pct": 60.0} for m in METRICS}})
+    summary = "coverage/ui/coverage-summary.json"
+    floors_file = "scripts/coverage-floors.json"
+    # Rungs 1-4, then the special rungs 5-7, then 8-9: order is preserved.
+    # Rung 1 is the killing rung (no summary under the fixture root must
+    # REFUSE, which a root-ignoring main cannot do); rung 8 is the arm the
+    # pre-area checker could not see (zeroed area, aggregate still 60%);
+    # rung 9 refuses a declared area the report never mentions.
+    head_cases = [
+        ("rung 1: a fixture without a summary must refuse rc 2",
+         {floors_file: floors_doc}, 2, "cannot read the coverage summary", ()),
+        ("rung 2: a summary without a total block must refuse rc 2",
+         {floors_file: floors_doc, summary: "{}"},
+         2, "not a usable coverage summary", ()),
+        ("rung 3: floors without ui_floors must refuse rc 2",
+         {floors_file: json.dumps({}), summary: sum_ok},
+         2, "cannot read the floors manifest", ()),
+        ("rung 4: a fixture at its floors must exit 0",
+         {floors_file: floors_doc, summary: sum_ok},
+         0, "OK (every metric", ()),
+    ]
+    tail_cases = [
+        ("rung 8: a zeroed area under a green aggregate must exit 1",
+         {floors_file: floors_doc, summary: sum_zero_area},
+         1, "features/demo", ()),
+        ("rung 9: an area absent from the report must refuse rc 2",
+         {floors_file: floors_doc, summary: sum_total_only},
+         2, "no report files match", ()),
+    ]
     shell = 0
     with _FixtureDir(parent_dir=fixture_root()) as tmp:
-        # rung 1 -- the killing rung: no summary under the fixture root must
-        # REFUSE, which a root-ignoring main cannot do (the real one exists).
-        root = build(tmp, {"scripts/coverage-floors.json": FLOORS})
-        rc, said = run(root)
-        if rc != 2 or "cannot read the coverage summary" not in said:
-            print("  x rung 1: a fixture without a summary must refuse rc 2 "
-                  "(rc=%r said=%r)" % (rc, said[-240:]), file=sys.stderr)
-            return 1
-        shell += 1
-        # rung 2 -- a summary that exists but carries no total block refuses.
-        root = build(tmp, {"scripts/coverage-floors.json": FLOORS,
-                           "coverage/ui/coverage-summary.json": "{}"})
-        rc, said = run(root)
-        if rc != 2 or "not a usable coverage summary" not in said:
-            print("  x rung 2: a summary without a total block must refuse rc 2 "
-                  "(rc=%r said=%r)" % (rc, said[-240:]), file=sys.stderr)
-            return 1
-        shell += 1
-        # rung 3 -- floors without a ui_floors map refuse, naming the manifest.
-        root = build(tmp, {"scripts/coverage-floors.json": json.dumps({}),
-                           "coverage/ui/coverage-summary.json": SUM_OK})
-        rc, said = run(root)
-        if rc != 2 or "cannot read the floors manifest" not in said:
-            print("  x rung 3: floors without ui_floors must refuse rc 2 "
-                  "(rc=%r said=%r)" % (rc, said[-240:]), file=sys.stderr)
-            return 1
-        shell += 1
-        # rung 4 -- a fixture at its floors greens, graded from the FIXTURE.
-        root = build(tmp, {"scripts/coverage-floors.json": FLOORS,
-                           "coverage/ui/coverage-summary.json": SUM_OK})
-        rc, said = run(root)
-        if rc != 0 or "OK (every metric" not in said:
-            print("  x rung 4: a fixture at its floors must exit 0 "
-                  "(rc=%r said=%r)" % (rc, said[-240:]), file=sys.stderr)
-            return 1
-        shell += 1
-        # rung 5 -- one shortfall fires, naming ONLY the metric that fell.
-        root = build(tmp, {"scripts/coverage-floors.json": FLOORS,
-                           "coverage/ui/coverage-summary.json": SUM_LOW})
-        # r241 (review): the original operand was `"lines" not in said`, which
-        # could never fail -- main() prints an ok/FAIL table for ALL FOUR
-        # metrics before the findings, so "lines" is always present. The rung
-        # now grades what its message claims: branches FELL and is marked FAIL,
-        # while lines stayed at 60.0 and is marked ok. The falling metric must
-        # be the only FAIL row, which is the isolation the case is named for.
-        rc, said = run(root)
-        fails = [ln for ln in said.splitlines()
-                 if ln.strip().startswith(("FAIL  ", "ok    "))]
-        graded_fails = [ln for ln in fails if ln.strip().startswith("FAIL")]
-        if rc != 1 or "branches" not in said or len(graded_fails) != 1 \
-                or len(fails) != 4:
-            print("  x rung 5: a shortfall must exit 1 with branches the ONLY grading "
-                  "metric below its floor (rc=%r fail-rows=%r rows=%d said=%r)"
-                  % (rc, graded_fails, len(fails), said[-240:]), file=sys.stderr)
+        for label, files, want_rc, needle, argv in head_cases:
+            if not _ladder_case(tmp, label, files, want_rc, needle, argv):
+                return 1
+            shell += 1
+        if not _ladder_rung5(tmp, floors_doc, sum_low):
             return 1
         shell += 1
         # rung 6 -- --self-test dispatch flows through argv; re-entry is guarded.
-        root = build(tmp, {"scripts/coverage-floors.json": FLOORS,
-                           "coverage/ui/coverage-summary.json": SUM_OK})
-        rc, said = run(root, "--self-test")
-        if rc != 0 or "self-test: OK" not in said or "ladder re-entry" not in said:
-            print("  x rung 6: --self-test through argv must pass rc 0 and skip the "
-                  "nested ladder (rc=%r said=%r)" % (rc, said[-240:]), file=sys.stderr)
+        if not _ladder_case(tmp, "rung 6: --self-test through argv must pass rc 0 "
+                            "and skip the nested ladder",
+                            {floors_file: floors_doc, summary: sum_ok},
+                            0, ("self-test: OK", "ladder re-entry"),
+                            ("--self-test",)):
             return 1
         shell += 1
-        # rung 7 -- an explicit --summary wins over the fixture root, as promised.
-        elsewhere = build(tmp, {"rep.json": SUM_LOW}, label="rep")
-        root = build(tmp, {"scripts/coverage-floors.json": FLOORS,
-                           "coverage/ui/coverage-summary.json": SUM_OK})
-        rc, said = run(root, "--summary", str(elsewhere / "rep.json"))
-        if rc != 1:
-            print("  x rung 7: an explicit --summary must override the root's default "
-                  "(rc=%r said=%r)" % (rc, said[-240:]), file=sys.stderr)
+        if not _ladder_rung7(tmp, floors_doc, sum_ok, sum_low):
             return 1
         shell += 1
-        # rung 8 -- a zeroed area with the aggregate still at 60% must exit 1,
-        # naming the area: the arm that the pre-area checker could not see.
-        root = build(tmp, {"scripts/coverage-floors.json": FLOORS,
-                           "coverage/ui/coverage-summary.json": SUM_ZERO_AREA})
-        rc, said = run(root)
-        if rc != 1 or "features/demo" not in said:
-            print("  x rung 8: a zeroed area under a green aggregate must exit 1 "
-                  "(rc=%r said=%r)" % (rc, said[-240:]), file=sys.stderr)
-            return 1
-        shell += 1
-        # rung 9 -- a declared area the report never mentions must refuse rc 2,
-        # not grade as vacuously clean.
-        root = build(tmp, {"scripts/coverage-floors.json": FLOORS,
-                           "coverage/ui/coverage-summary.json": SUM_TOTAL_ONLY})
-        rc, said = run(root)
-        if rc != 2 or "no report files match" not in said:
-            print("  x rung 9: an area absent from the report must refuse rc 2 "
-                  "(rc=%r said=%r)" % (rc, said[-240:]), file=sys.stderr)
-            return 1
-        shell += 1
-
-    print("UI-COVERAGE-FLOORS SHELL LADDER OK (%d cases through argv and root, "
-          "no repository file touched)" % shell)
+        for label, files, want_rc, needle, argv in tail_cases:
+            if not _ladder_case(tmp, label, files, want_rc, needle, argv):
+                return 1
+            shell += 1
+    print(f"UI-COVERAGE-FLOORS SHELL LADDER OK ({shell} cases through argv and "
+          "root, no repository file touched)")
     return 0
+
+
+def _load_grade_inputs(summary_path, floors_path):
+    """Floors, area floors and summary, or None after printing the refusal.
+
+    Floors load first, as before: a manifest refusal is reported even when
+    the summary is also unreadable.
+    """
+    try:
+        floors = load_floors(floors_path)
+        area_floors = load_area_floors(floors_path)
+    except (OSError, ValueError, json.JSONDecodeError) as e:
+        print(f"FAIL  cannot read the floors manifest {floors_path}: {e}", file=sys.stderr)
+        return None
+    try:
+        summary = json.loads(summary_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as e:
+        print(f"FAIL  cannot read the coverage summary {summary_path}: {e}", file=sys.stderr)
+        print("  Generate one with: cd ui && npm run test:coverage", file=sys.stderr)
+        return None
+    return floors, area_floors, summary
+
+
+def _print_coverage_report(got, floors, got_areas, area_floors) -> None:
+    """The ok/FAIL table for every metric, then one row per graded area."""
+    for m in METRICS:
+        mark = "ok  " if got[m] >= floors[m] else "FAIL"
+        print(f"  {mark}  {m:11s} {got[m]:6.2f}%  (floor {floors[m]:.1f}%)")
+    print(f"\n  areas ({len(area_floors)} graded; measured/floor in %):")
+    for name, entry in area_floors.items():
+        ga = got_areas[name]
+        af = entry["floors"]
+        ok = all(ga[m] >= af[m] for m in METRICS)
+        row = "  ".join(f"{m[0].upper()} {ga[m]:6.2f}/{af[m]:.1f}" for m in METRICS)
+        print(f"  area {'ok  ' if ok else 'FAIL'}  {name:28s} {row}")
+
 
 def main(argv=None, root=None) -> int:
     """Grade the report against the floors. r184: argv and root parameterized,
@@ -766,35 +793,17 @@ def main(argv=None, root=None) -> int:
     base = ROOT if root is None else Path(root).resolve()
     summary_path = ns.summary if ns.summary is not None else base / "coverage" / "ui" / "coverage-summary.json"
     floors_path = ns.floors if ns.floors is not None else base / "scripts" / "coverage-floors.json"
-    try:
-        floors = load_floors(floors_path)
-        area_floors = load_area_floors(floors_path)
-    except (OSError, ValueError, json.JSONDecodeError) as e:
-        print(f"FAIL  cannot read the floors manifest {floors_path}: {e}", file=sys.stderr)
+    inputs = _load_grade_inputs(summary_path, floors_path)
+    if inputs is None:
         return 2
-    try:
-        summary = json.loads(summary_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as e:
-        print(f"FAIL  cannot read the coverage summary {summary_path}: {e}", file=sys.stderr)
-        print("  Generate one with: cd ui && npm run test:coverage", file=sys.stderr)
-        return 2
+    floors, area_floors, summary = inputs
     try:
         got_areas = area_measured(summary, area_floors)
         code, findings = grade(summary, floors, area_floors)
     except ValueError as e:
         print(f"FAIL  {summary_path} is not a usable coverage summary: {e}", file=sys.stderr)
         return 2
-    got = measured(summary)
-    for m in METRICS:
-        mark = "ok  " if got[m] >= floors[m] else "FAIL"
-        print(f"  {mark}  {m:11s} {got[m]:6.2f}%  (floor {floors[m]:.1f}%)")
-    print(f"\n  areas ({len(area_floors)} graded; measured/floor in %):")
-    for name, entry in area_floors.items():
-        ga = got_areas[name]
-        af = entry["floors"]
-        ok = all(ga[m] >= af[m] for m in METRICS)
-        row = "  ".join(f"{m[0].upper()} {ga[m]:6.2f}/{af[m]:.1f}" for m in METRICS)
-        print(f"  area {'ok  ' if ok else 'FAIL'}  {name:28s} {row}")
+    _print_coverage_report(measured(summary), floors, got_areas, area_floors)
     if code:
         print(f"\nFAIL: {len(findings)} metric(s) below the UI coverage floors", file=sys.stderr)
         for f in findings:
@@ -803,7 +812,6 @@ def main(argv=None, root=None) -> int:
     print(f"ui-coverage-floors: OK (every metric at or above its floor; "
           f"{len(area_floors)} area(s) graded)")
     return 0
-
 
 if __name__ == "__main__":
     sys.exit(main())
