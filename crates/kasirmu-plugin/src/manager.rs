@@ -407,16 +407,11 @@ impl PluginManager {
         Ok(())
     }
 
-    /// Load every plugin into its own isolated, gated environment.
-    fn load_plugin_sandboxes(
-        runtime: &LuaRuntime,
-        registry: &PluginRegistry,
-        hook_names: &Arc<Mutex<HashMap<String, Vec<HookRef>>>>,
+    /// Shared `oz` binding implementations, cloned into each gated table.
+    fn shared_oz_bindings(
+        lua: &mlua::Lua,
         pending_discounts: &Arc<Mutex<Vec<PendingDiscount>>>,
-        bridge: &Arc<Mutex<LuaEventBridge>>,
-    ) -> Result<Vec<PluginSandbox>, PluginError> {
-        let lua = runtime.inner();
-
+    ) -> Result<(mlua::Function, mlua::Function, mlua::Function), PluginError> {
         // ── Shared binding implementations (cloned into each gated oz table) ──
         let get_time_fn: mlua::Function = lua
             .create_function(|ctx, ()| {
@@ -447,166 +442,202 @@ impl PluginManager {
                 Ok(())
             })
             .map_err(|e| PluginError::Lua(e.to_string()))?;
-        let pd = pending_discounts.clone();
+        let pd = Arc::clone(pending_discounts);
         let apply_discount_fn: mlua::Function = lua
-        .create_function(move |_, (target, percent): (String, i64)| {
-            // P0 Finding #5: Validate discount percentage is in 0-100 range.
-            // A malicious or buggy plugin could otherwise give 1000% discounts
-            // or negative prices.
-            if !(0..=100).contains(&percent) {
-                return Err(mlua::Error::RuntimeError(format!(
-                    "oz.apply_discount: percent must be between 0 and 100, got {percent}"
-                )));
-            }
-            // PLG-QUEUEMONEY-01: the target was never validated, so a typo
-            // queued an opaque token and the checkout — whose only readable
-            // spelling is "cart" — applied it to the whole basket with no
-            // error at any layer. Same shape, same door, same lesson as the
-            // percent check above.
-            if !is_supported_discount_target(&target) {
-                return Err(mlua::Error::RuntimeError(format!(
-                    "oz.apply_discount: target must be \"cart\" or \"line:<SKU>\", got {target:?}"
-                )));
-            }
-            if let Ok(mut guard) = pd.lock() {
-                guard.push(PendingDiscount { target, percent });
-            }
-            Ok(())
+    .create_function(move |_, (target, percent): (String, i64)| {
+        // P0 Finding #5: Validate discount percentage is in 0-100 range.
+        // A malicious or buggy plugin could otherwise give 1000% discounts
+        // or negative prices.
+        if !(0..=100).contains(&percent) {
+            return Err(mlua::Error::RuntimeError(format!(
+                "oz.apply_discount: percent must be between 0 and 100, got {percent}"
+            )));
+        }
+        // PLG-QUEUEMONEY-01: the target was never validated, so a typo
+        // queued an opaque token and the checkout — whose only readable
+        // spelling is "cart" — applied it to the whole basket with no
+        // error at any layer. Same shape, same door, same lesson as the
+        // percent check above.
+        if !is_supported_discount_target(&target) {
+            return Err(mlua::Error::RuntimeError(format!(
+                "oz.apply_discount: target must be \"cart\" or \"line:<SKU>\", got {target:?}"
+            )));
+        }
+        if let Ok(mut guard) = pd.lock() {
+            guard.push(PendingDiscount { target, percent });
+        }
+        Ok(())
+    })
+    .map_err(|e| PluginError::Lua(e.to_string()))?;
+
+        Ok((get_time_fn, log_fn, apply_discount_fn))
+    }
+
+    /// Load one plugin into its isolated, gated environment.
+    #[allow(clippy::too_many_arguments)]
+    fn load_one_plugin(
+        runtime: &LuaRuntime,
+        plugin: &LoadedPlugin,
+        get_time_fn: &mlua::Function,
+        log_fn: &mlua::Function,
+        apply_discount_fn: &mlua::Function,
+        hook_names: &Arc<Mutex<HashMap<String, Vec<HookRef>>>>,
+        bridge: &Arc<Mutex<LuaEventBridge>>,
+    ) -> Result<PluginSandbox, PluginError> {
+        let lua = runtime.inner();
+        let plugin_id = plugin.manifest.plugin.name.clone();
+        let perms = &plugin.manifest.permissions.required_permissions;
+
+        // Isolated `_ENV` chaining `__index` to the sandboxed globals so
+        // standard libraries resolve but plugin globals never leak between
+        // plugins (PLG-04).
+        let env = lua
+            .create_table()
+            .map_err(|e| PluginError::Lua(e.to_string()))?;
+        let env_mt = lua
+            .create_table()
+            .map_err(|e| PluginError::Lua(e.to_string()))?;
+        env_mt
+            .set("__index", lua.globals())
+            .map_err(|e| PluginError::Lua(e.to_string()))?;
+        env.set_metatable(Some(env_mt))
+            .map_err(|e| PluginError::Lua(e.to_string()))?;
+        // Harden the boundary: point `_G` at the plugin's own env so a
+        // plugin writing `_G.foo = ...` cannot leak into the shared global
+        // table that every other plugin sees through `__index` (PLG-04).
+        env.set("_G", env.clone())
+            .map_err(|e| PluginError::Lua(e.to_string()))?;
+
+        // Capability-gated `oz` table (PLG-03): only bindings whose
+        // permission is granted are exposed. Missing bindings resolve to
+        // nil, so an unapproved call fails fast in the sandbox.
+        let oz = lua
+            .create_table()
+            .map_err(|e| PluginError::Lua(e.to_string()))?;
+
+        if perms.contains(&Permission::SystemTime) {
+            oz.set("get_time", get_time_fn.clone())
+                .map_err(|e| PluginError::Lua(e.to_string()))?;
+        }
+        if perms.contains(&Permission::LogWrite) {
+            oz.set("log", log_fn.clone())
+                .map_err(|e| PluginError::Lua(e.to_string()))?;
+        }
+        if perms.contains(&Permission::CartWrite) {
+            oz.set("apply_discount", apply_discount_fn.clone())
+                .map_err(|e| PluginError::Lua(e.to_string()))?;
+        }
+        if perms.contains(&Permission::CartRead) {
+            // oz.register_hook — owner-scoped (PLG-04). Registering the
+            // identical (event, plugin, func_name) again is an
+            // idempotent no-op, mirroring the oz.on bridge dedupe:
+            // otherwise one event fires the handler twice (e.g. its
+            // discount applied twice). Distinct func_names, other
+            // plugins using the same name, and other events are
+            // separate registrations and all fire.
+            let hn = Arc::clone(hook_names);
+            let owner = plugin_id.clone();
+            let register_hook_fn = lua
+                .create_function(move |_, (event, func_name): (String, String)| {
+                    if let Ok(mut guard) = hn.lock() {
+                        let hooks = guard.entry(event).or_default();
+                        let duplicate = hooks
+                            .iter()
+                            .any(|hook| hook.plugin_id == owner && hook.func_name == func_name);
+                        if !duplicate {
+                            hooks.push(HookRef {
+                                plugin_id: owner.clone(),
+                                func_name,
+                            });
+                        }
+                    }
+                    Ok(())
+                })
+                .map_err(|e| PluginError::Lua(e.to_string()))?;
+            oz.set("register_hook", register_hook_fn)
+                .map_err(|e| PluginError::Lua(e.to_string()))?;
+
+            // oz.on / oz.off — owner-scoped (PLG-04)
+            let br = Arc::clone(bridge);
+            let owner = plugin_id.clone();
+            let on_fn = lua
+                .create_function(move |lua, (event, callback): (String, mlua::Function)| {
+                    if let Ok(mut guard) = br.lock() {
+                        guard
+                            .register_for(owner.clone(), lua, event, callback)
+                            .map_err(|e| mlua::Error::RuntimeError(format!("oz.on error: {e}")))?;
+                    }
+                    Ok(())
+                })
+                .map_err(|e| PluginError::Lua(e.to_string()))?;
+            oz.set("on", on_fn)
+                .map_err(|e| PluginError::Lua(e.to_string()))?;
+
+            let br_off = Arc::clone(bridge);
+            let owner = plugin_id.clone();
+            let off_fn = lua
+                .create_function(move |_, event: String| {
+                    if let Ok(mut guard) = br_off.lock() {
+                        // A plugin can only ever unsubscribe its own callbacks.
+                        guard.off_for(&owner, &event);
+                    }
+                    Ok(())
+                })
+                .map_err(|e| PluginError::Lua(e.to_string()))?;
+            oz.set("off", off_fn)
+                .map_err(|e| PluginError::Lua(e.to_string()))?;
+        }
+
+        env.set("oz", oz)
+            .map_err(|e| PluginError::Lua(e.to_string()))?;
+
+        // Load every declared script into THIS plugin's environment.
+        for script in &plugin.scripts {
+            runtime
+                .load_file_in_env(script, &env)
+                .map_err(|e| PluginError::Lua(format!("{}: {e}", script.display())))?;
+            tracing::info!(
+                plugin = %plugin_id,
+                script = %script.display(),
+                "plugin script loaded"
+            );
+        }
+
+        let env_key = lua
+            .create_registry_value(env)
+            .map_err(|e| PluginError::Lua(e.to_string()))?;
+        Ok(PluginSandbox {
+            id: plugin_id,
+            permissions: perms.clone(),
+            env_key,
         })
-        .map_err(|e| PluginError::Lua(e.to_string()))?;
+    }
+
+    /// Load every plugin into its own isolated, gated environment.
+    fn load_plugin_sandboxes(
+        runtime: &LuaRuntime,
+        registry: &PluginRegistry,
+        hook_names: &Arc<Mutex<HashMap<String, Vec<HookRef>>>>,
+        pending_discounts: &Arc<Mutex<Vec<PendingDiscount>>>,
+        bridge: &Arc<Mutex<LuaEventBridge>>,
+    ) -> Result<Vec<PluginSandbox>, PluginError> {
+        let lua = runtime.inner();
+        let (get_time_fn, log_fn, apply_discount_fn) =
+            Self::shared_oz_bindings(lua, pending_discounts)?;
 
         // ── Load every plugin into its own isolated, gated environment ──
         let mut plugins = Vec::with_capacity(registry.plugins.len());
 
         for plugin in &registry.plugins {
-            let plugin_id = plugin.manifest.plugin.name.clone();
-            let perms = &plugin.manifest.permissions.required_permissions;
-
-            // Isolated `_ENV` chaining `__index` to the sandboxed globals so
-            // standard libraries resolve but plugin globals never leak between
-            // plugins (PLG-04).
-            let env = lua
-                .create_table()
-                .map_err(|e| PluginError::Lua(e.to_string()))?;
-            let env_mt = lua
-                .create_table()
-                .map_err(|e| PluginError::Lua(e.to_string()))?;
-            env_mt
-                .set("__index", lua.globals())
-                .map_err(|e| PluginError::Lua(e.to_string()))?;
-            env.set_metatable(Some(env_mt))
-                .map_err(|e| PluginError::Lua(e.to_string()))?;
-            // Harden the boundary: point `_G` at the plugin's own env so a
-            // plugin writing `_G.foo = ...` cannot leak into the shared global
-            // table that every other plugin sees through `__index` (PLG-04).
-            env.set("_G", env.clone())
-                .map_err(|e| PluginError::Lua(e.to_string()))?;
-
-            // Capability-gated `oz` table (PLG-03): only bindings whose
-            // permission is granted are exposed. Missing bindings resolve to
-            // nil, so an unapproved call fails fast in the sandbox.
-            let oz = lua
-                .create_table()
-                .map_err(|e| PluginError::Lua(e.to_string()))?;
-
-            if perms.contains(&Permission::SystemTime) {
-                oz.set("get_time", get_time_fn.clone())
-                    .map_err(|e| PluginError::Lua(e.to_string()))?;
-            }
-            if perms.contains(&Permission::LogWrite) {
-                oz.set("log", log_fn.clone())
-                    .map_err(|e| PluginError::Lua(e.to_string()))?;
-            }
-            if perms.contains(&Permission::CartWrite) {
-                oz.set("apply_discount", apply_discount_fn.clone())
-                    .map_err(|e| PluginError::Lua(e.to_string()))?;
-            }
-            if perms.contains(&Permission::CartRead) {
-                // oz.register_hook — owner-scoped (PLG-04). Registering the
-                // identical (event, plugin, func_name) again is an
-                // idempotent no-op, mirroring the oz.on bridge dedupe:
-                // otherwise one event fires the handler twice (e.g. its
-                // discount applied twice). Distinct func_names, other
-                // plugins using the same name, and other events are
-                // separate registrations and all fire.
-                let hn = hook_names.clone();
-                let owner = plugin_id.clone();
-                let register_hook_fn = lua
-                    .create_function(move |_, (event, func_name): (String, String)| {
-                        if let Ok(mut guard) = hn.lock() {
-                            let hooks = guard.entry(event).or_default();
-                            let duplicate = hooks
-                                .iter()
-                                .any(|hook| hook.plugin_id == owner && hook.func_name == func_name);
-                            if !duplicate {
-                                hooks.push(HookRef {
-                                    plugin_id: owner.clone(),
-                                    func_name,
-                                });
-                            }
-                        }
-                        Ok(())
-                    })
-                    .map_err(|e| PluginError::Lua(e.to_string()))?;
-                oz.set("register_hook", register_hook_fn)
-                    .map_err(|e| PluginError::Lua(e.to_string()))?;
-
-                // oz.on / oz.off — owner-scoped (PLG-04)
-                let br = bridge.clone();
-                let owner = plugin_id.clone();
-                let on_fn = lua
-                    .create_function(move |lua, (event, callback): (String, mlua::Function)| {
-                        if let Ok(mut guard) = br.lock() {
-                            guard
-                                .register_for(owner.clone(), lua, event, callback)
-                                .map_err(|e| {
-                                    mlua::Error::RuntimeError(format!("oz.on error: {e}"))
-                                })?;
-                        }
-                        Ok(())
-                    })
-                    .map_err(|e| PluginError::Lua(e.to_string()))?;
-                oz.set("on", on_fn)
-                    .map_err(|e| PluginError::Lua(e.to_string()))?;
-
-                let br_off = bridge.clone();
-                let owner = plugin_id.clone();
-                let off_fn = lua
-                    .create_function(move |_, event: String| {
-                        if let Ok(mut guard) = br_off.lock() {
-                            // A plugin can only ever unsubscribe its own callbacks.
-                            guard.off_for(&owner, &event);
-                        }
-                        Ok(())
-                    })
-                    .map_err(|e| PluginError::Lua(e.to_string()))?;
-                oz.set("off", off_fn)
-                    .map_err(|e| PluginError::Lua(e.to_string()))?;
-            }
-
-            env.set("oz", oz)
-                .map_err(|e| PluginError::Lua(e.to_string()))?;
-
-            // Load every declared script into THIS plugin's environment.
-            for script in &plugin.scripts {
-                runtime
-                    .load_file_in_env(script, &env)
-                    .map_err(|e| PluginError::Lua(format!("{}: {e}", script.display())))?;
-                tracing::info!(
-                    plugin = %plugin_id,
-                    script = %script.display(),
-                    "plugin script loaded"
-                );
-            }
-
-            let env_key = lua
-                .create_registry_value(env)
-                .map_err(|e| PluginError::Lua(e.to_string()))?;
-            plugins.push(PluginSandbox {
-                id: plugin_id,
-                permissions: perms.clone(),
-                env_key,
-            });
+            plugins.push(Self::load_one_plugin(
+                runtime,
+                plugin,
+                &get_time_fn,
+                &log_fn,
+                &apply_discount_fn,
+                hook_names,
+                bridge,
+            )?);
         }
 
         // The shared binding handles borrow the VM (`'lua`); they go out

@@ -199,15 +199,8 @@ fn classify_anchor_expiry(
 /// starts from `since` (or the beginning on first sync), mirroring the
 /// HTTP server's `splitn(2, '|')` decoding.
 fn decode_pull_cursor(cursor: Option<&str>) -> (Option<String>, Option<String>) {
-    match cursor {
-        Some(c) => {
-            let parts: Vec<&str> = c.splitn(2, '|').collect();
-            if parts.len() == 2 {
-                (Some(parts[0].to_owned()), Some(parts[1].to_owned()))
-            } else {
-                (None, None)
-            }
-        }
+    match cursor.and_then(|c| c.split_once('|')) {
+        Some((ts, id)) => (Some(ts.to_owned()), Some(id.to_owned())),
         None => (None, None),
     }
 }
@@ -715,10 +708,11 @@ impl PgTransport {
                 .iter()
                 .map(|&index| i64::from(items[index].v))
                 .collect();
-            let params: Vec<&(dyn ToSql + Sync)> = pg_insert_params(items, chunk, &envelope_vs);
-            let sql = pg_insert_sql(params.len());
-            let result = tx.execute(&sql, &params).await;
-            drop(params);
+            let result = {
+                let params: Vec<&(dyn ToSql + Sync)> = pg_insert_params(items, chunk, &envelope_vs);
+                let sql = pg_insert_sql(params.len());
+                tx.execute(&sql, &params).await
+            };
 
             match result {
                 Ok(_) => {

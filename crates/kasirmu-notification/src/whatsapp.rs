@@ -106,6 +106,31 @@ impl std::fmt::Debug for WhatsAppClient {
     }
 }
 
+/// Parse `HH:MM:SS` to seconds of day (leap second 60 tolerated).
+fn parse_hms_secs(value: &str) -> Option<u64> {
+    let mut time = value.split(':');
+    let hour: u64 = time.next()?.parse().ok()?;
+    let minute: u64 = time.next()?.parse().ok()?;
+    let second: u64 = time.next()?.parse().ok()?;
+    if time.next().is_some() || hour > 23 || minute > 59 || second > 60 {
+        return None;
+    }
+    Some(hour * 3600 + minute * 60 + second)
+}
+
+/// Epoch seconds for a civil date + seconds of day (Howard Hinnant's
+/// days-from-civil algorithm).
+fn civil_epoch_secs(year: i64, month: i64, day: i64, secs_of_day: u64) -> Option<i64> {
+    let y = if month <= 2 { year - 1 } else { year };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let mp = (month + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    days.checked_mul(86_400)?.checked_add(secs_of_day as i64)
+}
+
 /// Parse an IMF-fixdate HTTP-date to epoch seconds (may be <= 0).
 fn parse_http_date_epoch(value: &str) -> Option<i64> {
     // "Wed, 01 Jan 2098 00:00:00 GMT"
@@ -123,28 +148,14 @@ fn parse_http_date_epoch(value: &str) -> Option<i64> {
     .position(|name| *name == month_name)? as i64
         + 1;
     let year: i64 = parts.next()?.parse().ok()?;
-    let mut time = parts.next()?.split(':');
-    let hour: u64 = time.next()?.parse().ok()?;
-    let minute: u64 = time.next()?.parse().ok()?;
-    let second: u64 = time.next()?.parse().ok()?;
-    if time.next().is_some() || parts.next()? != "GMT" || parts.next().is_some() {
+    let secs_of_day = parse_hms_secs(parts.next()?)?;
+    if parts.next()? != "GMT" || parts.next().is_some() {
         return None;
     }
-    if !(1..=31).contains(&day) || hour > 23 || minute > 59 || second > 60 {
+    if !(1..=31).contains(&day) {
         return None;
     }
-    // Days from civil date (Howard Hinnant's algorithm), then epoch.
-    let y = if month <= 2 { year - 1 } else { year };
-    let era = if y >= 0 { y } else { y - 399 } / 400;
-    let yoe = y - era * 400;
-    let mp = (month + 9) % 12;
-    let doy = (153 * mp + 2) / 5 + day as i64 - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    let days = era * 146_097 + doe - 719_468;
-    let epoch = days
-        .checked_mul(86_400)?
-        .checked_add((hour * 3600 + minute * 60 + second) as i64)?;
-    Some(epoch)
+    civil_epoch_secs(year, month, day as i64, secs_of_day)
 }
 
 /// Parse a `Retry-After` header value: delta-seconds, or an

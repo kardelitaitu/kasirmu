@@ -821,15 +821,9 @@ async fn pull_handler(
     }
 
     // P-3: decode cursor if present. Format: "created_at|id".
-    let (cursor_ts, cursor_id) = if let Some(ref cursor) = req.cursor {
-        let parts: Vec<&str> = cursor.splitn(2, '|').collect();
-        if parts.len() == 2 {
-            (Some(parts[0].to_owned()), Some(parts[1].to_owned()))
-        } else {
-            (None, None)
-        }
-    } else {
-        (None, None)
+    let (cursor_ts, cursor_id) = match req.cursor.as_deref().and_then(|c| c.split_once('|')) {
+        Some((ts, id)) => (Some(ts.to_owned()), Some(id.to_owned())),
+        None => (None, None),
     };
 
     // Build paginated query. Fetch one extra row (501) to detect more pages.
