@@ -1701,8 +1701,8 @@ fn script_swapped_after_signature_verification_does_not_execute() {
 
     // Sign the benign script exactly as the signing tool does.
     let mut rng = rand::rng();
-    let private = rsa::RsaPrivateKey::new(&mut rng, 2048).expect("keygen");
-    let pem = rsa::RsaPublicKey::from(&private)
+    let private = rsa::PrivateKey::new(&mut rng, 2048).expect("keygen");
+    let pem = rsa::PublicKey::from(&private)
         .to_public_key_pem(LineEnding::LF)
         .expect("pem");
     let digest = crate::signature::plugin_digest(

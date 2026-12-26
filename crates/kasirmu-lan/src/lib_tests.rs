@@ -2036,10 +2036,9 @@ async fn spawn_enrolment_peer(
     (server_handle, client, tx)
 }
 
-fn recording_observer() -> (
-    Arc<LanPeerEnrolmentObserver>,
-    Arc<std::sync::Mutex<Vec<(String, String)>>>,
-) {
+type RecordedEnrolments = Arc<std::sync::Mutex<Vec<(String, String)>>>;
+
+fn recording_observer() -> (Arc<LanPeerEnrolmentObserver>, RecordedEnrolments) {
     let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
     let sink = Arc::clone(&calls);
     let observer = Arc::new(LanPeerEnrolmentObserver::new(Arc::new(

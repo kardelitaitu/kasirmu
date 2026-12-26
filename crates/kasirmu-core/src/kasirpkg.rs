@@ -124,7 +124,7 @@ pub const MAX_ROWS_PER_COLLECTION: usize = 1_000_000;
 const PAYLOAD_BYTES_PER_NODE: u64 = 16;
 
 /// Largest number of JSON nodes accepted in one payload: the
-/// decompressed cap divided by [`PAYLOAD_BYTES_PER_NODE`]
+/// decompressed cap divided by the per-node byte budget
 /// (16,777,216 at the production caps). Enforced during
 /// deserialisation, node by node, so a single row holding a huge
 /// nested array is refused at the budget instead of after it has

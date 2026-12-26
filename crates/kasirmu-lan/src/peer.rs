@@ -887,7 +887,7 @@ pub(crate) async fn handle_peer_with_auth(
                             // snapshot and amplify the flood).
                             if !uplink_limiter.allow_at(std::time::Instant::now()) {
                                 if uplink_limiter.dropped == 1
-                                    || uplink_limiter.dropped % 1000 == 0
+                                    || uplink_limiter.dropped.is_multiple_of(1000)
                                 {
                                     tracing::warn!(
                                         peer = %peer_addr,

@@ -213,8 +213,10 @@ async fn run_client_loop(
                     &mut shutdown_rx,
                     &mut uplink_rx,
                     &mut established,
-                    &static_secret_hex,
-                    &mut v2_cache,
+                    NoiseIdentity {
+                        static_secret_hex: &static_secret_hex,
+                        v2_cache: &mut v2_cache,
+                    },
                 )
                 .await;
                 if established {
@@ -251,6 +253,14 @@ async fn run_client_loop(
     }
 }
 
+/// Noise identity carried across reconnects: this device's static
+/// secret plus the derived v2 material cached by announced salt, so
+/// Argon2id runs once rather than per reconnect.
+struct NoiseIdentity<'a> {
+    static_secret_hex: &'a str,
+    v2_cache: &'a mut Option<Arc<PskV2Config>>,
+}
+
 async fn handle_connection(
     config: &LanClientConfig,
     stream: TcpStream,
@@ -258,9 +268,12 @@ async fn handle_connection(
     shutdown_rx: &mut watch::Receiver<bool>,
     uplink_rx: &mut mpsc::Receiver<String>,
     established: &mut bool,
-    static_secret_hex: &str,
-    v2_cache: &mut Option<Arc<PskV2Config>>,
+    identity: NoiseIdentity<'_>,
 ) -> std::io::Result<()> {
+    let NoiseIdentity {
+        static_secret_hex,
+        v2_cache,
+    } = identity;
     let mut reader = BufReader::new(stream);
 
     let discover_msg = serde_json::json!({

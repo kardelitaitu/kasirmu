@@ -579,15 +579,24 @@ impl SyncTransport {
                     // and last_stamped_counter() would then persist a
                     // rewound clock. At the ceiling repeated stamps share
                     // MAX, matching LamportClock::tick.
-                    let counter = stamp
-                        .counter
-                        .fetch_update(
-                            std::sync::atomic::Ordering::Relaxed,
-                            std::sync::atomic::Ordering::Relaxed,
-                            |c| Some(c.saturating_add(1)),
-                        )
-                        .unwrap_or(u64::MAX)
-                        .saturating_add(1);
+                    // Explicit CAS loop: `fetch_update` is deprecated
+                    // on the CI toolchain and its replacement
+                    // `try_update` postdates the workspace MSRV.
+                    let counter = {
+                        use std::sync::atomic::Ordering::Relaxed;
+                        let mut current = stamp.counter.load(Relaxed);
+                        loop {
+                            match stamp.counter.compare_exchange_weak(
+                                current,
+                                current.saturating_add(1),
+                                Relaxed,
+                                Relaxed,
+                            ) {
+                                Ok(previous) => break previous.saturating_add(1),
+                                Err(actual) => current = actual,
+                            }
+                        }
+                    };
                     let mut copy = item.clone();
                     copy.payload =
                         crate::crdt::stamp_payload(&item.payload, &stamp.terminal_id, counter);

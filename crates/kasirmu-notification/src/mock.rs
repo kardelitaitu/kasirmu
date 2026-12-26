@@ -76,7 +76,6 @@ impl MockFailure {
 /// `sent_messages()` to inspect recorded sends. Webhook verification
 /// mirrors the real client: configure `with_app_secret`, or
 /// verification is a `Config` error — never an unconditional pass.
-
 pub struct MockNotificationClient {
     /// Recorded sent messages.
     messages: Mutex<Vec<MockNotification>>,

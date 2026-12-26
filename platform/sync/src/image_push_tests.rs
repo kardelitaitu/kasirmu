@@ -33,7 +33,9 @@ fn build_frames(files: &[(&str, &[u8])]) -> (Vec<u8>, Vec<String>) {
 /// A gate-valid image: VP8L header declaring `seed`x1 (<=512), with its
 /// real content hash. Distinct seeds give distinct hashes/bytes.
 fn valid_image(seed: u32) -> (String, Vec<u8>) {
-    let packed = (seed - 1) | (0u32 << 14);
+    // VP8L packs (width - 1) in the low 14 bits and (height - 1) above;
+    // height is 1 here, so the high field is zero.
+    let packed = seed - 1;
     let mut payload = vec![0x2f];
     payload.extend_from_slice(&packed.to_le_bytes());
     let mut data = Vec::new();
