@@ -384,9 +384,11 @@ pub use foundation::topology;
 pub mod user;
 /// Per-user display preferences (card size, font size, etc.).
 pub mod user_preferences;
-/// WebP dimension-header parsing and the 512 px product-image ceiling,
-/// shared by the cloud upload doors and the tablet download cache.
-pub mod webp;
+/// WebP dimension-header parsing and the 512 px product-image ceiling.
+///
+/// Lives in `foundation` since 2026-12-26 (core-ceiling extraction);
+/// re-exported so `kasirmu_core::webp::…` call sites are unchanged.
+pub use foundation::webp;
 /// Workspace type keys — the vertical a workspace instance is licensed for.
 ///
 /// Lives in `foundation` since 2026-12-25 (core-ceiling policy E extraction);

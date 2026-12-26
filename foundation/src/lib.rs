@@ -92,6 +92,7 @@ pub mod tax;
 pub mod terminal;
 pub mod topology;
 pub mod validation;
+pub mod webp;
 pub mod workspace_type;
 
 pub use barcode::Barcode;
@@ -130,3 +131,4 @@ pub use validation::{
     validate_min_length, validate_money_range, validate_non_empty_bounded, validate_not_empty,
     validate_phone, validate_range, validate_regex, validate_sku, validate_string_length,
 };
+pub use webp::{MAX_IMAGE_DIMENSION, is_bounded_webp, is_webp_magic};

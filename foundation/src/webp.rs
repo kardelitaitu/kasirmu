@@ -4,8 +4,8 @@
 //! stored or cached: the cloud upload doors (`kasirmu-api`) and the
 //! tablet download cache (`kasirmu-mobile`) both refuse a body whose
 //! declared canvas exceeds [`MAX_IMAGE_DIMENSION`] on either side.
-//! The parser lives here, next to the hash16 grammar in
-//! [`crate::db::Hash16`], so the doors can never drift apart — a body
+//! The parser lives in `foundation` (pure computation, no IO) so every
+//! door can share it, and the doors can never drift apart — a body
 //! the cloud would refuse to store must also be refused by a tablet
 //! offered it by a legacy store or a misconfigured server, because
 //! the tablet decoder is where the allocation cost lands.
