@@ -6179,3 +6179,70 @@ the probe runs normally. The arm is defensive and correct, just not reachable th
 41/41 across both suites; 393/393 with screenExtraction, featureCommentPaths and
 WorkspaceSettingsModal; UI typecheck at the standing 26 production errors; ESLint exit 0.
 Commit 90297f5f5. Nothing pushed.
+
+## Round 109 - a fresh full-UI board, then three small modules to (near) 100%
+
+### The board (first full run since round 98, at HEAD f044bf875)
+
+`git archive HEAD` -> /tmp/head109, git init inside so the build stamp is real, node_modules
+symlinked; ONE full run with reporter=json,json-summary: 960 files, 15,569 passed | 3 skipped |
+1 todo, exit 0, 119s. TOTAL statements 40,262 / 42,314 = 95.15%, lines 35,939 / 37,047 = 97.00%,
+functions 95.01%, branches 87.48%. HEAD was GREEN, which also confirms round 107's production edit.
+
+The ranking is unchanged at the top (RetailPosScreen 141 uncovered, PosScreen 87, TableManagement 70,
+PaymentModal 55, NodeTopologyEditor 40 - all in the 88-94% band and each a multi-hour seam harness),
+so this round worked the WEAKEST PERCENTAGES with real state machines instead:
+
+| file | before | after |
+| --- | --- | --- |
+| features/settings/hooks/useImportWizard.ts (58 st) | 0 / 58 (no own suite) | 58 / 58 statements, 13/13 fn, 24/24 br |
+| features/kds/components/StationSelectorModal.tsx (39 st) | 32 / 39 = 82.05% | 38 / 39 = 97.44%, 9/9 fn, 43/44 br |
+| hooks/useStoreDay.ts (36 st) | 31 / 36 = 86.11% | 33 / 36 = 91.67%, 9/9 fn, 10/15 br |
+
+Reports: /tmp/iw2, /tmp/batch109b.
+
+### useImportWizard - a NEW suite (commit 49d9b8626)
+
+The bookkeeping hook behind Settings -> Data Management had no suite of its own; it was only reached
+through DataManagementScreen, whose cases never pressed a refusal. 14 cases now drive it through
+renderHook with '@/api/data', '@/components/Toast' and a small real Fluent bundle:
+
+- a DISMISSED picker is silence (no toast, no step change) and a picker that THROWS toasts;
+- the five refusal arms: analyse without a password, analyse with a password but no file, startImport
+  and confirmImport without a draft - each refuses WITHOUT an IPC call and the confirm dialog closes;
+- the preview assembly: `header_authenticated === true` clears the warning and a MISSING key stays
+  unverified (a v1 package), and packageRows sums the four nullable counts as ZERO (3 + 10 + nulls = 13);
+- the import assembly: written = 10+3+7+2+1+5 = 28 with the 4 SKIPPED sales kept in their own field
+  (never added in - the CLI lane's CLI-IMPORT-SKIPPED-SALES-COUNT-01 defect), and a result that omits
+  sales_skipped reads as 0 rather than NaN;
+- a refused analyse keeps the chosen file and sets the localized fallback; a refused write falls back
+  to the preview step with both a state error and an error toast.
+
+### StationSelectorModal (commit 08e5274c7)
+
+The suite proved ArrowDown/ArrowUp from a FOCUSED row and Escape. Five cases close the rest: Home/End
+bounds; Down from NO row focused (current === -1 -> first) and Up (-> last); Right/Left as the same
+axis; an unbound key moving nothing AND leaving defaultPrevented false; and the backdrop press closing
+while a press inside the panel does not.
+
+### useStoreDay (commit 2b83ed200)
+
+The hook re-arms on `focus` (already pinned) and on `visibilitychange`, which is the arm that rescues a
+tab whose timers were throttled - and that listener body had never executed in either direction. Two
+cases: VISIBLE after a simulated sleep picks up the new store day, HIDDEN does not (the day string stays
+put, so a background tab is not repainted on every visibility ping).
+
+### Ceilings, argued
+
+- useStoreDay's three `disposed` guards (:48, :52, :59) and the two `if (timer)` alternate arms (:63, :76)
+  are unreachable: cleanup REMOVES both listeners and CLEARS the timer, so no callback can run after
+  disposal, and the first recheck always follows a schedule() that just set a timer.
+- StationSelectorModal's `if (!chips || chips.length === 0) return;` (:118) is unreachable: `rows` always
+  contains the constant All entry, so optionRefs is never empty.
+
+### Verification
+
+33/33 across the three target suites plus the station a11y suite; 406/406 with screenExtraction,
+ExpoScreen and DataManagementScreen; UI typecheck at the standing 26 production errors (two TS4111
+index-signature deletes moved it to 28 before the bracket form); ESLint exit 0. Commits 49d9b8626,
+08e5274c7, 2b83ed200. Nothing pushed.
