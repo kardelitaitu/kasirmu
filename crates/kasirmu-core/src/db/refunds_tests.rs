@@ -4305,3 +4305,167 @@ fn reverse_customer_spend_surfaces_a_corrupt_refunds_sum_as_db_error() {
         .unwrap();
     assert_eq!(spent, 700);
 }
+
+// MONEY-BOUNDS (Wave 7): refund create caps every caller-supplied money
+// figure at MAX_MINOR_UNITS — header total, each line's unit price and
+// line total — with field-named refusals, instead of relying on the
+// sale total (a legacy/synced sale above the ceiling would otherwise
+// admit a refund above it). Boundary MAX is accepted end to end.
+#[test]
+fn money_ceiling_refund_total_above_ceiling_refused_boundary_accepted() {
+    let conn = fresh();
+    let max = foundation::money::MAX_MINOR_UNITS;
+    // Legacy sale booked just above the ceiling, written directly.
+    conn.execute_batch(&format!(
+        "INSERT INTO products (id, sku, name, price_minor, currency, created_at, updated_at) VALUES
+            ('ref-max-p1', 'GOLD', 'Gold', {max}, 'USD', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z');
+         INSERT INTO sales (id, total_minor, currency, line_count, status, created_at, updated_at,
+                            deduction_locations) VALUES
+            ('ref-max-sale', {}, 'USD', 1, 'completed', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z',
+             '{{\"version\":1,\"lines\":[{{\"sale_line_id\":\"ref-max-sl\",\"sku\":\"GOLD\",\"deductions\":[{{\"location_id\":\"01926b3a-0000-7000-8000-000000000001\",\"qty\":1}}]}}]}}');
+         INSERT INTO sale_lines (id, sale_id, sku, qty, unit_minor, line_minor, currency, line_position) VALUES
+            ('ref-max-sl', 'ref-max-sale', 'GOLD', 1, {}, {}, 'USD', 1);",
+        max + 1,
+        max + 1,
+        max + 1
+    ))
+    .unwrap();
+    let s = store(&conn);
+
+    let over = Refund::new(
+        "ref-max-sale",
+        price(max + 1),
+        "over ceiling",
+        "",
+        "user-1",
+        vec![RefundLine::new(
+            "ref-max-sl",
+            "GOLD",
+            1,
+            price(max),
+            price(max),
+        )],
+    );
+    let err = s.create_refund(&over).unwrap_err();
+    match err {
+        CoreError::Validation { field, message } => {
+            assert_eq!(field, "total");
+            assert!(
+                message.contains("exceeds the maximum"),
+                "ceiling refusal must name the maximum, got: {message}"
+            );
+        }
+        other => panic!("expected field-named Validation, got {other:?}"),
+    }
+
+    // Boundary: total, unit price and line total all exactly MAX.
+    let at_max = Refund::new(
+        "ref-max-sale",
+        price(max),
+        "at ceiling",
+        "",
+        "user-1",
+        vec![RefundLine::new(
+            "ref-max-sl",
+            "GOLD",
+            1,
+            price(max),
+            price(max),
+        )],
+    );
+    s.create_refund(&at_max).unwrap();
+    let refunds = s.list_refunds_for_sale("ref-max-sale").unwrap();
+    assert_eq!(refunds.len(), 1, "only the boundary refund persisted");
+    assert_eq!(refunds[0].total.minor_units, max);
+}
+
+#[test]
+fn money_ceiling_refund_line_figures_above_ceiling_refused() {
+    let conn = fresh();
+    seed_completed_sale(&conn);
+    let s = store(&conn);
+    let max = foundation::money::MAX_MINOR_UNITS;
+
+    let over_unit = Refund::new(
+        "ref-sale-1",
+        price(700),
+        "over ceiling unit",
+        "",
+        "user-1",
+        vec![RefundLine::new(
+            "ref-sl-1",
+            "COFFEE",
+            1,
+            price(max + 1),
+            price(350),
+        )],
+    );
+    let err = s.create_refund(&over_unit).unwrap_err();
+    match err {
+        CoreError::Validation { field, message } => {
+            assert_eq!(field, "refund_line.unit_price");
+            assert!(
+                message.contains("exceeds the maximum"),
+                "ceiling refusal must name the maximum, got: {message}"
+            );
+        }
+        other => panic!("expected field-named Validation, got {other:?}"),
+    }
+
+    let over_line = Refund::new(
+        "ref-sale-1",
+        price(700),
+        "over ceiling line",
+        "",
+        "user-1",
+        vec![RefundLine::new(
+            "ref-sl-1",
+            "COFFEE",
+            1,
+            price(350),
+            price(max + 1),
+        )],
+    );
+    let err = s.create_refund(&over_line).unwrap_err();
+    match err {
+        CoreError::Validation { field, message } => {
+            assert_eq!(field, "refund_line.line_total");
+            assert!(
+                message.contains("exceeds the maximum"),
+                "ceiling refusal must name the maximum, got: {message}"
+            );
+        }
+        other => panic!("expected field-named Validation, got {other:?}"),
+    }
+}
+
+// Checked fold: the sum of refund line totals across DIFFERENT sale lines
+// must refuse on i64 overflow at the door (the per-sale-line claimed-value
+// fold cannot see this sum), never wrap.
+#[test]
+fn refund_line_totals_fold_refuses_overflow() {
+    let conn = fresh();
+    let s = store(&conn);
+    let refund = Refund::new(
+        "ref-sale-1",
+        price(0),
+        "overflow fold",
+        "",
+        "user-1",
+        vec![
+            RefundLine::new("sl-a", "COFFEE", 1, price(0), price(i64::MAX)),
+            RefundLine::new("sl-b", "COFFEE", 1, price(0), price(i64::MAX)),
+        ],
+    );
+    let err = s.create_refund(&refund).unwrap_err();
+    match err {
+        CoreError::Validation { field, message } => {
+            assert_eq!(field, "refund_line.line_total");
+            assert!(
+                message.contains("overflow"),
+                "fold refusal must name the overflow, got: {message}"
+            );
+        }
+        other => panic!("expected field-named Validation, got {other:?}"),
+    }
+}

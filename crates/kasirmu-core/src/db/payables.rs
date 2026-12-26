@@ -254,6 +254,20 @@ impl Store<'_> {
                 message: "payment must be positive".into(),
             });
         }
+        // MONEY-BOUNDS (Wave 7): cap the payment itself, not only via the
+        // payable amount — a legacy/synced payable above the ceiling
+        // (create refuses those now) must not admit a single payment above
+        // it, which would poison paid totals and AP aging.
+        if !amount.within_ceiling() {
+            return Err(CoreError::Validation {
+                field: "amount",
+                message: format!(
+                    "payment amount {} exceeds the maximum of {} minor units",
+                    amount.minor_units,
+                    foundation::money::MAX_MINOR_UNITS
+                ),
+            });
+        }
         if amount.currency != payable.amount.currency {
             return Err(CoreError::Validation {
                 field: "currency",

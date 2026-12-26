@@ -52,6 +52,19 @@ impl Store<'_> {
                 message: "opening_balance_minor must be ≥ 0".into(),
             });
         }
+        // MONEY-BOUNDS (Wave 7): ceiling twin of the sign guard — the
+        // counted opening float feeds the expected-cash fold at close, so
+        // an over-ceiling count poisons reconciliation the same way an
+        // over-ceiling sale does (see foundation::money::MAX_MINOR_UNITS).
+        if !foundation::money::minor_within_ceiling(opening_balance_minor) {
+            return Err(CoreError::Validation {
+                field: "opening_balance_minor",
+                message: format!(
+                    "opening_balance_minor {opening_balance_minor} exceeds the maximum of {} minor units",
+                    foundation::money::MAX_MINOR_UNITS
+                ),
+            });
+        }
 
         let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
         let id = uuid::Uuid::now_v7().to_string();
@@ -195,6 +208,17 @@ impl Store<'_> {
             return Err(CoreError::Validation {
                 field: "closing_balance_minor",
                 message: "closing_balance_minor must be ≥ 0".into(),
+            });
+        }
+        // MONEY-BOUNDS (Wave 7): ceiling twin of the sign guard above, and
+        // of open_shift — the two doors take the same counted quantity.
+        if !foundation::money::minor_within_ceiling(closing_balance_minor) {
+            return Err(CoreError::Validation {
+                field: "closing_balance_minor",
+                message: format!(
+                    "closing_balance_minor {closing_balance_minor} exceeds the maximum of {} minor units",
+                    foundation::money::MAX_MINOR_UNITS
+                ),
             });
         }
 

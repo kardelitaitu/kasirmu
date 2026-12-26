@@ -998,3 +998,88 @@ fn money_ceiling_receivable_amount_above_ceiling_refused_boundary_accepted() {
     s.create_receivable(&nr("cust-1", 1_000_000_000_000, None))
         .unwrap();
 }
+
+// MONEY-BOUNDS (Wave 7): the payment door itself is capped, not merely
+// bounded indirectly by the receivable's amount. A legacy/synced receivable
+// above the ceiling must not let a single payment above MAX_MINOR_UNITS
+// through, and the refusal must name the ceiling (not "overpayment").
+#[test]
+fn money_ceiling_receivable_payment_above_ceiling_refused_boundary_accepted() {
+    let conn = fresh();
+    seed_customer(&conn, "cust-1");
+    let s = store(&conn);
+    let max = foundation::money::MAX_MINOR_UNITS;
+    // Legacy row above the ceiling, written directly (create refuses it).
+    conn.execute(
+        "INSERT INTO receivables
+            (id, tenant_id, customer_id, sale_id, source, reference,
+             amount_minor, paid_minor, currency, due_date, status, note,
+             created_at, updated_at)
+         VALUES ('legacy-ar', 'default', 'cust-1', NULL, 'pos', 'INV-LEGACY',
+                 ?1, 0, 'IDR', NULL, 'open', '',
+                 '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')",
+        params![max + 100],
+    )
+    .unwrap();
+
+    let err = s
+        .record_receivable_payment(
+            "default",
+            "legacy-ar",
+            money("IDR", max + 1),
+            "cash",
+            None,
+            "",
+        )
+        .unwrap_err();
+    match err {
+        CoreError::Validation { field, message } => {
+            assert_eq!(field, "amount");
+            assert!(
+                message.contains("exceeds the maximum"),
+                "ceiling refusal must name the maximum, got: {message}"
+            );
+        }
+        other => panic!("expected field-named Validation, got {other:?}"),
+    }
+    // Boundary: exactly MAX is accepted against the same legacy row.
+    let (after, payment) = s
+        .record_receivable_payment("default", "legacy-ar", money("IDR", max), "cash", None, "")
+        .unwrap();
+    assert_eq!(after.paid.minor_units, max);
+    assert_eq!(payment.amount.minor_units, max);
+}
+
+// Checked fold pin: paid-so-far + this payment must refuse on i64 overflow
+// (field-named), never wrap into a small/negative paid total.
+#[test]
+fn receivable_payment_fold_refuses_overflow() {
+    let conn = fresh();
+    seed_customer(&conn, "cust-1");
+    let s = store(&conn);
+    conn.execute(
+        "INSERT INTO receivables
+            (id, tenant_id, customer_id, sale_id, source, reference,
+             amount_minor, paid_minor, currency, due_date, status, note,
+             created_at, updated_at)
+         VALUES ('legacy-ar-max', 'default', 'cust-1', NULL, 'pos', 'INV-MAX',
+                 ?1, ?2, 'IDR', NULL, 'partial', '',
+                 '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')",
+        params![i64::MAX, i64::MAX - 5],
+    )
+    .unwrap();
+    let err = s
+        .record_receivable_payment(
+            "default",
+            "legacy-ar-max",
+            money("IDR", 100),
+            "cash",
+            None,
+            "",
+        )
+        .unwrap_err();
+    assert!(
+        matches!(err, CoreError::Validation { field, .. } if field == "amount"),
+        "overflow fold must be a field-named Validation, got {err:?}"
+    );
+}

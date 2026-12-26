@@ -417,14 +417,13 @@ fn payable_overflow_is_stopped_by_the_schema_constraint_not_by_the_guard() {
     // `paid` must be strictly greater than `i64::MAX - amount` for the sum to
     // wrap: at exactly MAX-1000 the sum lands ON MAX, which is still positive.
     // MAX-999 is the smallest legal value that overflows, and it is under the
-    // payable's own amount (MAX-5), so the first payment is accepted.
-    s.record_payable_payment(
-        "default",
-        &p.id,
-        money("IDR", i64::MAX - 999),
-        "cash",
-        None,
-        "",
+    // payable amount (MAX-5).
+    // Wave 7: the payment door itself now caps at MAX_MINOR_UNITS, so
+    // this poisoned paid total is seeded directly — the shape a
+    // pre-ceiling/synced row would take.
+    conn.execute(
+        "UPDATE payables SET paid_minor = ?1, status = 'partial' WHERE id = ?2",
+        params![i64::MAX - 999, p.id],
     )
     .unwrap();
 
@@ -467,7 +466,7 @@ fn payable_overflow_is_stopped_by_the_schema_constraint_not_by_the_guard() {
     assert_eq!(
         stored,
         i64::MAX - 999,
-        "a refused payment must leave paid_minor exactly where the last accepted one put it"
+        "a refused payment must leave paid_minor exactly where it was"
     );
 }
 
@@ -668,4 +667,86 @@ fn money_ceiling_payable_amount_above_ceiling_refused_boundary_accepted() {
     );
     s.create_payable(&np("sup-1", 1_000_000_000_000, None))
         .unwrap();
+}
+
+// MONEY-BOUNDS (Wave 7): twin of the receivable payment ceiling — the
+// payable payment door itself is capped at MAX_MINOR_UNITS, so a
+// legacy/synced payable above the ceiling cannot be paid above it in one
+// payment, and the refusal names the ceiling.
+#[test]
+fn money_ceiling_payable_payment_above_ceiling_refused_boundary_accepted() {
+    let conn = fresh();
+    seed_supplier(&conn, "sup-1");
+    let s = store(&conn);
+    let max = foundation::money::MAX_MINOR_UNITS;
+    conn.execute(
+        "INSERT INTO payables
+            (id, tenant_id, supplier_id, po_id, source, reference,
+             amount_minor, paid_minor, currency, due_date, status, note,
+             created_at, updated_at)
+         VALUES ('legacy-ap', 'default', 'sup-1', NULL, 'manual', 'INV-LEGACY',
+                 ?1, 0, 'IDR', NULL, 'open', '',
+                 '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')",
+        params![max + 100],
+    )
+    .unwrap();
+
+    let err = s
+        .record_payable_payment(
+            "default",
+            "legacy-ap",
+            money("IDR", max + 1),
+            "cash",
+            None,
+            "",
+        )
+        .unwrap_err();
+    match err {
+        CoreError::Validation { field, message } => {
+            assert_eq!(field, "amount");
+            assert!(
+                message.contains("exceeds the maximum"),
+                "ceiling refusal must name the maximum, got: {message}"
+            );
+        }
+        other => panic!("expected field-named Validation, got {other:?}"),
+    }
+    let (after, payment) = s
+        .record_payable_payment("default", "legacy-ap", money("IDR", max), "cash", None, "")
+        .unwrap();
+    assert_eq!(after.paid.minor_units, max);
+    assert_eq!(payment.amount.minor_units, max);
+}
+
+// Checked fold pin: paid-so-far + this payment refuses on i64 overflow.
+#[test]
+fn payable_payment_fold_refuses_overflow() {
+    let conn = fresh();
+    seed_supplier(&conn, "sup-1");
+    let s = store(&conn);
+    conn.execute(
+        "INSERT INTO payables
+            (id, tenant_id, supplier_id, po_id, source, reference,
+             amount_minor, paid_minor, currency, due_date, status, note,
+             created_at, updated_at)
+         VALUES ('legacy-ap-max', 'default', 'sup-1', NULL, 'manual', 'INV-MAX',
+                 ?1, ?2, 'IDR', NULL, 'partial', '',
+                 '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')",
+        params![i64::MAX, i64::MAX - 5],
+    )
+    .unwrap();
+    let err = s
+        .record_payable_payment(
+            "default",
+            "legacy-ap-max",
+            money("IDR", 100),
+            "cash",
+            None,
+            "",
+        )
+        .unwrap_err();
+    assert!(
+        matches!(err, CoreError::Validation { field, .. } if field == "amount"),
+        "overflow fold must be a field-named Validation, got {err:?}"
+    );
 }

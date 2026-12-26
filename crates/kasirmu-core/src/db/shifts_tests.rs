@@ -1188,8 +1188,17 @@ fn close_shift_refuses_an_expected_cash_that_would_overflow() {
     seed_user(&conn);
     let s = store(&conn);
 
-    let shift = s.open_shift("user-1", None, i64::MAX).unwrap();
+    // Legacy row written directly: open_shift now caps the opening count
+    // at MAX_MINOR_UNITS (Wave 7), so an i64::MAX float can only arrive
+    // from a pre-ceiling/synced row — the fold must still refuse.
     let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    conn.execute(
+        "INSERT INTO shifts (id, user_id, terminal_id, opening_balance_minor, opened_at, created_at, updated_at, status)
+         VALUES (?1, ?2, NULL, ?3, ?4, ?4, ?4, ?5)",
+        params!["shift-overflow", "user-1", i64::MAX, now, "open"],
+    )
+    .unwrap();
+    let shift = s.get_shift("shift-overflow").unwrap().expect("shift row");
     conn.execute_batch(&format!(
         "INSERT INTO sales (id, user_id, status, total_minor, payment_method, currency, line_count, created_at, updated_at) VALUES
          ('sale-overflow', 'user-1', 'completed', 1000, 'cash', 'USD', 1, '{now}', '{now}');
@@ -1453,4 +1462,64 @@ fn money_bounds_shift_report_overflow_refused_not_wrapped() {
     )
     .unwrap();
     assert!(s.get_shift_report(&shift.id).is_err());
+}
+
+// MONEY-BOUNDS (Wave 7): the counted drawer figures are capped at
+// MAX_MINOR_UNITS at both doors. There is no denomination-count API in
+// core — opening/closing are single counted amounts — so the ceiling
+// applies to those counts, and the expected-cash fold over them stays
+// checked (pinned by close_shift_refuses_an_expected_cash_that_would_overflow).
+#[test]
+fn money_ceiling_open_shift_above_ceiling_refused_boundary_accepted() {
+    let conn = fresh();
+    seed_user(&conn);
+    let s = store(&conn);
+    let max = foundation::money::MAX_MINOR_UNITS;
+
+    let err = s.open_shift("user-1", None, max + 1).unwrap_err();
+    match err {
+        CoreError::Validation { field, message } => {
+            assert_eq!(field, "opening_balance_minor");
+            assert!(
+                message.contains("exceeds the maximum"),
+                "ceiling refusal must name the maximum, got: {message}"
+            );
+        }
+        other => panic!("expected field-named Validation, got {other:?}"),
+    }
+    let rows: i64 = conn
+        .query_row("SELECT COUNT(*) FROM shifts", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(rows, 0, "a refused open must leave no shift row");
+
+    let shift = s.open_shift("user-1", None, max).unwrap();
+    assert_eq!(shift.opening_balance_minor, max);
+}
+
+#[test]
+fn money_ceiling_close_shift_above_ceiling_refused_boundary_accepted() {
+    let conn = fresh();
+    seed_user(&conn);
+    let s = store(&conn);
+    let max = foundation::money::MAX_MINOR_UNITS;
+    let shift = s.open_shift("user-1", None, 0).unwrap();
+
+    let err = s.close_shift(&shift.id, max + 1, None).unwrap_err();
+    match err {
+        CoreError::Validation { field, message } => {
+            assert_eq!(field, "closing_balance_minor");
+            assert!(
+                message.contains("exceeds the maximum"),
+                "ceiling refusal must name the maximum, got: {message}"
+            );
+        }
+        other => panic!("expected field-named Validation, got {other:?}"),
+    }
+    let after = s.get_shift(&shift.id).unwrap().expect("shift row");
+    assert!(!after.is_closed(), "the refused close left the shift open");
+    assert_eq!(after.closing_balance_minor, None);
+
+    let closed = s.close_shift(&shift.id, max, None).unwrap();
+    assert_eq!(closed.closing_balance_minor, Some(max));
+    assert_eq!(closed.cash_difference_minor, Some(max));
 }
