@@ -2505,3 +2505,64 @@ readers — a cleanup candidate, recorded in round 36, not coverage to chase.
 **Next by mass after this round:** TableManagementScreen (112 uncovered at last
 measurement, though round 42 took it to 92.92%), PosScreen (88), PaymentModal (65),
 RestaurantMenu (41).
+
+---
+
+## Round 44 — PosScreen: the restaurant sub-screen doors, and what the last 67 statements really are
+
+**Commit:** f977862fb (test(pos): open the restaurant sub-screen doors and pin the duplicate
+chit guard) — one file, +126 lines, three cases in ui/src/__tests__/PosScreenCoreFlow.test.tsx.
+
+**Measured over the four PosScreen mounting suites** (PosScreen, PosScreenCoreFlow,
+PosScreen.integration, PosScreenDeductionLocation), report /tmp/poscov48: 671 / 759 ->
+**672 / 759 statements (88.53%)**, functions 137 / 167 unchanged, branches 497 / 657 ->
+498 / 657. 210 tests green (209 passed, 1 skipped). Typecheck contributes no error from
+the file; ESLint exit 0.
+
+### The finding that matters more than the delta
+
+The round began from the round-39 ranking, which put 88 uncovered statements on this
+screen. Reading them line by line showed that they are NOT handlers: the family at
+**2224, 2241, 2255, 2273, 2293, 2309, 2322, 2637, 2680, 2694, 2725, 2743, 2751** is the
+set of LocalizedErrorBoundary **onReset arrows**. The JSX line carries the arrow, and the
+arrow body is a separate statement that executes only when that boundary CATCHES a
+throw. The sub-screen itself renders fine; the recovery path never runs. So the
+instrument reports them as uncovered no matter how many times a suite opens the
+sub-screen, and reaching them requires making a child throw on purpose.
+
+The same reading corrects two more clusters: **2500** is the sidebar's
+onOpenKitchenDisplay arrow (onNavigate to the kds route), not the row; :2167 and :2168
+are the Escape arms for Stock Inquiry and the Menu Editor, and the Menu Editor installs
+its own CAPTURE-phase listener (RestaurantMenuEditorScreen.tsx:1008), so the POS ladder
+never owns that key while it is up.
+
+**Consequence for the board:** of the 67 statements still uncovered here, the majority
+are recovery or token-latching arms, not untested behaviour. Chasing the number without
+distinguishing them would produce tests that assert an error boundary's reset by
+injecting a fake crash.
+
+### What the three cases do
+
+1. **Every restaurant sub-screen opens from the sidebar** (menu editor, receipts,
+   payments, settings). Each iteration mounts fresh, clicks the row, and asserts the
+   SALE VIEW IS REPLACED — the only observable proof that the early return above the
+   sale JSX was taken for that row. The door had no test at all: the F-key suite reaches
+   the same state by chord, so the sidebar wiring was unguarded.
+2. **A refused restaurant settings read leaves the till usable.** Both reads fall back
+   to a default and say nothing (a failed read is not the fact "off"); the case pins the
+   silence as well as the survival.
+3. **A second Send to Kitchen chit is not printed once every line has been dispatched**
+   (:1411). The first chord settles, the button then disappears (CartActionBar gates it
+   on hasUndispatchedItems), and the second chord still arrives through the hotkey. This
+   is the guard that stops the kitchen cooking an order twice, and it is the one
+   statement of the round that moved the count.
+
+**Ceilings reconfirmed while writing these:** :820-826 (the pay-with-no-shift toast)
+cannot be reached from a mount with no shift because a scan adds no line without one, so
+there is no cart to pay for; :576-579 (the photo door's no-session arms) need a token
+that lapses after mount; :1325-1326 (the dispatch no-session toast) have the same shape;
+and the onReset arrows need a throwing child.
+
+**Next by mass:** PaymentModal (65 uncovered at round 39), RestaurantMenu (41),
+TableManagementScreen (70 documented ceilings), then the onReset family as one
+deliberate "boundary actually catches" suite rather than as coverage chasing.

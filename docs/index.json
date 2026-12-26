@@ -16451,7 +16451,7 @@
    "path": "docs/records/campaigns/testing-coverage-campaign-2026-12-26.md",
    "class": "records",
    "title": "Testing lane — the coverage campaign of 2026-12-25/26",
-   "lines": 2508,
+   "lines": 2568,
    "headings": [
     "Testing lane — the coverage campaign of 2026-12-25/26",
     "2026-12-26 — Testing lane: grader defects, four red pins, UI ratchet, seven floors, and a red HEAD repaired",
@@ -16486,7 +16486,8 @@
     "Round 40 — StockTransfersScreen 85.0% -> 98.2%, and the five guards that stay (2026-12-27)",
     "Round 41 — WorkspaceHome: pins, the role matrix default, and the grid keys",
     "Round 42 — TableManagementScreen: the event bus, the section settings, and the refused writes",
-    "Round 43 — RetailPosScreen: the resize frame, the stored-width clamp, and a catalogue that never arrives"
+    "Round 43 — RetailPosScreen: the resize frame, the stored-width clamp, and a catalogue that never arrives",
+    "Round 44 — PosScreen: the restaurant sub-screen doors, and what the last 67 statements really are"
    ],
    "keywords": "bindings both button cabang functions harga lanjutkan lines lokasi open outlet pelanggan pembayaran refund resume retur row specta src struk suite v8"
   },
