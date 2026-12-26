@@ -257,6 +257,16 @@ pub fn refresh_subscription_status_from_server(
 /// Store a verified CRL payload into the local database settings, check if the
 /// current tenant or device is revoked, and apply the revocation locally if so.
 ///
+/// `current_tenant_id` is the SERVER tenant, used only for CRL
+/// matching — never as a `tenant_subscription` row key. Activation
+/// stores that row under `"default"` whatever tenant the server
+/// assigned, so the `revoked` status write below targets `"default"`
+/// (plus, for a provisioned linked terminal whose row was written
+/// under the server tenant instead, that row too). Writing only to
+/// the server-keyed row was the reverse of the slice24d conflation:
+/// the match fired and live sessions were swept, but the cached row
+/// stayed `active`.
+///
 /// Returns `true` if the local tenant or device is revoked.
 pub fn apply_crl_to_cache(
     conn: &rusqlite::Connection,
@@ -280,9 +290,16 @@ pub fn apply_crl_to_cache(
 
     let is_revoked = sets.is_revoked(current_license_key, current_tenant_id, current_machine_id);
     if is_revoked {
-        let tid = current_tenant_id.unwrap_or("default");
-        if let Err(e) = refresh_subscription_status_from_server(conn, tid, "revoked", None) {
-            tracing::warn!("failed to set subscription status to revoked from CRL: {e}");
+        // Row keys, not the server tenant: see the doc comment above.
+        let mut row_keys = vec!["default"];
+        if let Some(tid) = current_tenant_id.filter(|tid| !tid.is_empty() && *tid != "default") {
+            row_keys.push(tid);
+        }
+        for row_key in row_keys {
+            if let Err(e) = refresh_subscription_status_from_server(conn, row_key, "revoked", None)
+            {
+                tracing::warn!("failed to set subscription status to revoked from CRL: {e}");
+            }
         }
         if let Some(mid) = current_machine_id
             && sets.revoked_devices.contains(mid)

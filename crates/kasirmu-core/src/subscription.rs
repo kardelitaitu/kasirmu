@@ -521,11 +521,54 @@ impl TenantSubscription {
         }
     }
 
+    /// The server tenant a cached CRL is matched against for this row.
+    ///
+    /// Never `self.tenant_id`: that is the `tenant_subscription` ROW
+    /// KEY, which activation always stores as `"default"` whatever
+    /// tenant the server assigned, so matching a CRL against it meant
+    /// a tenant revocation naming the real server tenant could never
+    /// fire through [`Self::verify_signature_with_crl`] — the same
+    /// conflation the bridge refresh door carried until slice24d.
+    /// This mirrors that door's identity exactly: the stored
+    /// `license.tenant_id` setting wins, the signed payload's tenant
+    /// is the fallback for a half-seeded install whose tenant setting
+    /// was never written, both are trimmed (a padded tenant would
+    /// never match the server form), and when neither names a tenant
+    /// the answer is `None` — no identity is invented, so an
+    /// unactivated device matches no tenant revocation.
+    ///
+    /// The payload tenant is read before signature verification, as
+    /// in the bridge: it only chooses which CRL entry can refuse
+    /// this row, and a payload tampered to name a clean tenant still
+    /// fails [`Self::verify_signature`] in the caller, so the
+    /// unverified read cannot mint an entitlement.
+    fn crl_tenant_identity(
+        &self,
+        conn: &rusqlite::Connection,
+    ) -> Result<Option<String>, CoreError> {
+        let stored_tenant =
+            crate::settings::Settings::get(conn, crate::settings::keys::LICENSE_TENANT_ID)?
+                .map(|tid| tid.trim().to_string())
+                .filter(|tid| !tid.is_empty());
+        if stored_tenant.is_some() {
+            return Ok(stored_tenant);
+        }
+        Ok(
+            serde_json::from_str::<serde_json::Value>(&self.signed_payload)
+                .ok()
+                .and_then(|v| v.get("tenant_id")?.as_str().map(String::from))
+                .map(|tid| tid.trim().to_string())
+                .filter(|tid| !tid.is_empty()),
+        )
+    }
+
     /// Verify the subscription signature and ensure neither tenant nor device is revoked in the CRL.
     ///
-    /// Checks the cached Certificate/Licence Revocation List (ADR #58 §2.1/§2.2).
-    /// If the tenant or device is present in the CRL, or if the subscription status is
-    /// already `"revoked"`, returns [`CoreError::LicenseRevoked`].
+    /// Checks the cached Certificate/Licence Revocation List (ADR #58 §2.1/§2.2),
+    /// matched against the SERVER tenant (see [`Self::crl_tenant_identity`]),
+    /// never the row key. If the tenant or device is present in the CRL, or
+    /// if the subscription status is already `"revoked"`, returns
+    /// [`CoreError::LicenseRevoked`].
     pub fn verify_signature_with_crl(
         &self,
         conn: &rusqlite::Connection,
@@ -538,15 +581,16 @@ impl TenantSubscription {
             )));
         }
 
+        let server_tenant = self.crl_tenant_identity(conn)?;
         if crate::license_verification::is_revoked_in_cached_crl(
             conn,
             None,
-            Some(&self.tenant_id),
+            server_tenant.as_deref(),
             machine_id,
         )? {
             return Err(CoreError::LicenseRevoked(format!(
                 "Tenant {} or device is present in revoked list (CRL)",
-                self.tenant_id
+                server_tenant.as_deref().unwrap_or(&self.tenant_id)
             )));
         }
 
