@@ -296,3 +296,615 @@ fn gate_error_mapping_matrix_preserves_denial_variant() {
         }
     }
 }
+
+// ── Slice 16: ctx doors the matrices above do not reach ─────────────────────
+//
+// resolve_scope's restaurant-POS routing (bound / unbound / unknown / busy /
+// unreadable binding, unsafe store id), the poisoned session lock, the
+// revalidation fail-open arms, a token re-pointed at a different user, the
+// direct (non-session) permission doors with `None` scope axes, the
+// organization / legal-entity / legacy resource doors, and the EventSink /
+// Store / terminal-id helpers. Every assertion is on the variant or the
+// observable identity (which store connection came back), never on a log line.
+
+/// Restores the thread-local revalidation window even on panic (the sibling
+/// revalidation module's guard is private to it).
+struct WindowGuard16(Option<Duration>);
+
+impl Drop for WindowGuard16 {
+    fn drop(&mut self) {
+        set_revalidation_window_for_test(self.0);
+    }
+}
+
+/// Owner bridge whose session sits in `store-a` but carries
+/// `restaurant_pos_id = resto-1`; `terminal_sql` seeds (or breaks) the
+/// global `terminals` binding the routing reads.
+fn resto_bridge(terminal_sql: Option<&str>) -> TestBridge {
+    let conn = crate::testing::temp_conn();
+    Store::new(&conn).seed_default_roles().unwrap();
+    insert_user(&conn, "user-owner", "role-owner", 1);
+    // bound_location_id is an FK into locations: both stores must exist as
+    // location rows before a terminal can bind to either.
+    conn.execute_batch(
+        "INSERT INTO locations (id, name) VALUES ('store-a', 'Store A'), ('store-b', 'Store B');",
+    )
+    .unwrap();
+    if let Some(sql) = terminal_sql {
+        conn.execute_batch(sql).unwrap();
+    }
+    let bridge = TestBridge::new().with_conn(conn);
+    bridge.sessions().write().unwrap().insert(
+        "resto-token".into(),
+        SessionContext::new_with_restaurant_pos(
+            "user-owner".into(),
+            "role-owner".into(),
+            "terminal-1".into(),
+            "store-a".into(),
+            "instance-1".into(),
+            "pos".into(),
+            None,
+            0,
+            Some("resto-1".into()),
+        ),
+    );
+    bridge
+}
+
+/// The returned connection must BE the manager's cached connection for
+/// `store_id` — identity, not merely an openable database.
+fn assert_conn_is_store(
+    bridge: &TestBridge,
+    conn: &Arc<std::sync::Mutex<Connection>>,
+    store_id: &str,
+    case: &str,
+) {
+    let expected = bridge.db_manager().open_store(store_id).unwrap();
+    assert!(
+        Arc::ptr_eq(conn, &expected),
+        "{case}: expected the {store_id} store connection"
+    );
+}
+
+#[test]
+fn resolve_scope_restaurant_binding_selects_bound_store() {
+    let bridge = resto_bridge(Some(
+        "INSERT INTO terminals (id, name, device_id, bound_location_id)
+         VALUES ('resto-1', 'Resto', 'dev-1', 'store-b');",
+    ));
+    let (session, conn) = bridge.ctx().resolve_scope("resto-token").unwrap();
+    // Routing changes the DATABASE, not the session's own store identity.
+    assert_eq!(session.store_id, "store-a");
+    assert_conn_is_store(&bridge, &conn, "store-b", "bound restaurant POS");
+    // The wrapper door routes identically.
+    let conn = bridge.ctx().resolve_store("resto-token").unwrap();
+    assert_conn_is_store(&bridge, &conn, "store-b", "resolve_store wrapper");
+}
+
+#[test]
+fn resolve_scope_restaurant_binding_falls_back_to_session_store() {
+    // (case, terminal seed): every lookup failure degrades to the session's
+    // own store instead of failing the command — unknown terminal, a
+    // terminal with no binding, and a binding column that cannot be read.
+    let cases: &[(&str, Option<&str>)] = &[
+        ("unknown terminal", None),
+        (
+            "terminal without binding",
+            Some(
+                "INSERT INTO terminals (id, name, device_id)
+                 VALUES ('resto-1', 'Resto', 'dev-1');",
+            ),
+        ),
+        (
+            "binding column unreadable",
+            Some("ALTER TABLE terminals RENAME COLUMN bound_location_id TO bound_gone;"),
+        ),
+    ];
+    for (case, seed) in cases {
+        let bridge = resto_bridge(*seed);
+        let (session, conn) = bridge
+            .ctx()
+            .resolve_scope("resto-token")
+            .unwrap_or_else(|e| panic!("{case}: fallback must resolve, got {e:?}"));
+        assert_eq!(session.store_id, "store-a", "{case}");
+        assert_conn_is_store(&bridge, &conn, "store-a", case);
+    }
+}
+
+#[tokio::test]
+async fn resolve_scope_restaurant_binding_busy_global_db_falls_back() {
+    // A contended identity DB must degrade to the session store, never
+    // panic (the try_lock contract) and never fail the command.
+    let bridge = resto_bridge(Some(
+        "INSERT INTO terminals (id, name, device_id, bound_location_id)
+         VALUES ('resto-1', 'Resto', 'dev-1', 'store-b');",
+    ));
+    let ctx = bridge.ctx();
+    // First resolve stamps the revalidation window, so the busy resolve
+    // below reaches the binding lookup rather than the account re-read.
+    assert!(ctx.resolve_session("resto-token").is_ok());
+    let _held = ctx.lock_global().await;
+    let (_session, conn) = ctx
+        .resolve_scope("resto-token")
+        .expect("busy global DB must fall back, not fail");
+    assert_conn_is_store(&bridge, &conn, "store-a", "busy global DB");
+}
+
+#[test]
+fn resolve_scope_and_store_refuse_unknown_token_and_unsafe_store() {
+    let bridge = resto_bridge(None);
+    for result in [
+        bridge.ctx().resolve_scope("no-such-token").map(|_| ()),
+        bridge.ctx().resolve_store("no-such-token").map(|_| ()),
+    ] {
+        assert!(
+            matches!(result, Err(BridgeError::InvalidSession)),
+            "unknown token must refuse as InvalidSession, got {result:?}"
+        );
+    }
+
+    // A session store id that can never name a database file is an
+    // Internal fault at open time — not a silently created traversal path.
+    let bridge = bridge_with_users(&[("user-owner", "role-owner", 1)]);
+    bridge.sessions().write().unwrap().insert(
+        "evil-token".into(),
+        session("user-owner", "role-owner", "../evil", "pos", None),
+    );
+    assert!(
+        matches!(
+            bridge.ctx().resolve_scope("evil-token"),
+            Err(BridgeError::Internal(_))
+        ),
+        "unsafe store id must surface as Internal"
+    );
+
+    // Same refusal when the unsafe id arrives via the restaurant binding.
+    let bridge = resto_bridge(Some(
+        "INSERT INTO locations (id, name) VALUES ('../evil', 'Evil');
+         INSERT INTO terminals (id, name, device_id, bound_location_id)
+         VALUES ('resto-1', 'Resto', 'dev-1', '../evil');",
+    ));
+    assert!(
+        matches!(
+            bridge.ctx().resolve_scope("resto-token"),
+            Err(BridgeError::Internal(_))
+        ),
+        "unsafe bound store id must surface as Internal"
+    );
+}
+
+#[test]
+fn poisoned_session_store_refuses_as_internal_not_invalid_session() {
+    let bridge = bridge_with_users(&[("user-owner", "role-owner", 1)]);
+    bridge.sessions().write().unwrap().insert(
+        "owner-token".into(),
+        session("user-owner", "role-owner", "store-a", "pos", None),
+    );
+    let sessions = bridge.sessions();
+    let poisoner = std::thread::spawn(move || {
+        let _guard = sessions.write().unwrap();
+        panic!("poison the session map for the test");
+    });
+    assert!(poisoner.join().is_err());
+    // A poisoned lock is a fault the UI must not read as "log in again".
+    assert!(
+        matches!(
+            bridge.ctx().resolve_session("owner-token"),
+            Err(BridgeError::Internal(_))
+        ),
+        "poisoned session store must refuse as Internal"
+    );
+    assert!(
+        matches!(
+            bridge.ctx().resolve_scope("owner-token"),
+            Err(BridgeError::Internal(_))
+        ),
+        "resolve_scope must propagate the poison fault"
+    );
+}
+
+#[tokio::test]
+async fn revalidation_busy_db_fails_open_without_consuming_the_window() {
+    let bridge = bridge_with_users(&[("user-owner", "role-owner", 1)]);
+    bridge.sessions().write().unwrap().insert(
+        "owner-token".into(),
+        session("user-owner", "role-owner", "store-a", "pos", None),
+    );
+    let ctx = bridge.ctx();
+    let _guard = WindowGuard16(set_revalidation_window_for_test(Some(Duration::from_secs(
+        60,
+    ))));
+    assert!(ctx.resolve_session("owner-token").is_ok());
+
+    // Deactivate the account, then age the cache entry past the window so
+    // the next resolve WOULD re-read and revoke — if it could read.
+    {
+        let db = ctx.lock_global().await;
+        db.execute("UPDATE users SET is_active = 0 WHERE id = 'user-owner'", [])
+            .unwrap();
+    }
+    let key = (ctx.db_identity(), "owner-token".to_string());
+    let aged = Instant::now()
+        .checked_sub(Duration::from_secs(3600))
+        .expect("monotonic clock is at least an hour old in any test run");
+    ACCOUNT_REVALIDATION
+        .lock()
+        .unwrap()
+        .insert(key, ("user-owner".into(), aged, Arc::downgrade(ctx.db)));
+
+    // Busy identity DB: fail OPEN (no mass logout on a hiccup)…
+    let held = ctx.lock_global().await;
+    assert!(
+        ctx.resolve_session("owner-token").is_ok(),
+        "a busy identity DB must not revoke the session"
+    );
+    drop(held);
+    // …and the skipped check did not refresh the window, so the very next
+    // resolve re-reads, sees the deactivated account, and revokes.
+    assert!(
+        matches!(
+            ctx.resolve_session("owner-token"),
+            Err(BridgeError::InvalidSession)
+        ),
+        "the deferred revalidation must still revoke once the DB is free"
+    );
+}
+
+#[tokio::test]
+async fn revalidation_unreadable_users_table_fails_open_then_revokes() {
+    let bridge = bridge_with_users(&[("user-owner", "role-owner", 1)]);
+    bridge.sessions().write().unwrap().insert(
+        "owner-token".into(),
+        session("user-owner", "role-owner", "store-a", "pos", None),
+    );
+    let ctx = bridge.ctx();
+    let _guard = WindowGuard16(set_revalidation_window_for_test(Some(Duration::ZERO)));
+    assert!(ctx.resolve_session("owner-token").is_ok());
+
+    // The re-read itself errors: fail open, session retained.
+    {
+        let db = ctx.lock_global().await;
+        db.execute_batch("ALTER TABLE users RENAME COLUMN is_active TO is_active_gone;")
+            .unwrap();
+    }
+    assert!(
+        ctx.resolve_session("owner-token").is_ok(),
+        "a failing revalidation read must leave the session in place"
+    );
+    assert!(
+        bridge
+            .sessions()
+            .read()
+            .unwrap()
+            .contains_key("owner-token")
+    );
+
+    // Once readable again the backstop works: deactivated means revoked.
+    {
+        let db = ctx.lock_global().await;
+        db.execute_batch(
+            "ALTER TABLE users RENAME COLUMN is_active_gone TO is_active;
+             UPDATE users SET is_active = 0 WHERE id = 'user-owner';",
+        )
+        .unwrap();
+    }
+    assert!(matches!(
+        ctx.resolve_session("owner-token"),
+        Err(BridgeError::InvalidSession)
+    ));
+}
+
+#[test]
+fn token_repointed_at_another_user_is_revalidated_immediately() {
+    // Inside the window a token normally skips the re-read — but only for
+    // the SAME user it was stamped for. Re-pointing the token at a ghost
+    // must re-read at once, not inherit the owner's window.
+    let bridge = bridge_with_users(&[
+        ("user-owner", "role-owner", 1),
+        ("user-staff", "role-staff", 1),
+    ]);
+    let ctx = bridge.ctx();
+    let _guard = WindowGuard16(set_revalidation_window_for_test(Some(Duration::from_secs(
+        3600,
+    ))));
+    bridge.sessions().write().unwrap().insert(
+        "shared-token".into(),
+        session("user-owner", "role-owner", "store-a", "pos", None),
+    );
+    assert_eq!(
+        ctx.resolve_session("shared-token").unwrap().user_id,
+        "user-owner"
+    );
+
+    // Re-pointed at another LIVE user: resolves as that user.
+    bridge.sessions().write().unwrap().insert(
+        "shared-token".into(),
+        session("user-staff", "role-staff", "store-a", "pos", None),
+    );
+    assert_eq!(
+        ctx.resolve_session("shared-token").unwrap().user_id,
+        "user-staff"
+    );
+
+    // Re-pointed at a user with no live row: revoked despite the window.
+    bridge.sessions().write().unwrap().insert(
+        "shared-token".into(),
+        session("user-ghost", "role-owner", "store-a", "pos", None),
+    );
+    assert!(matches!(
+        ctx.resolve_session("shared-token"),
+        Err(BridgeError::InvalidSession)
+    ));
+    assert!(
+        !bridge
+            .sessions()
+            .read()
+            .unwrap()
+            .contains_key("shared-token")
+    );
+}
+
+#[tokio::test]
+async fn direct_permission_doors_and_none_scope_axes() {
+    let conn = crate::testing::temp_conn();
+    Store::new(&conn).seed_default_roles().unwrap();
+    insert_user(&conn, "user-owner", "role-owner", 1);
+    insert_user(&conn, "user-staff", "role-staff", 1);
+    insert_user(&conn, "user-manager", "role-manager", 1);
+    conn.execute_batch(
+        "INSERT INTO locations (id, name) VALUES ('store-a', 'Store A'), ('store-b', 'Store B');
+         INSERT INTO assignments (user_id, role_id, scope_mode, branch_scope, workspace_scope, scope_type, scope_id)
+         VALUES ('user-manager', 'role-manager', 'scoped', 'list', 'list', 'location', 'store-a');
+         INSERT INTO assignment_branches (assignment_user_id, branch_id) VALUES ('user-manager', 'store-a');
+         INSERT INTO assignment_workspaces (assignment_user_id, workspace_key) VALUES ('user-manager', 'retail-pos');",
+    )
+    .unwrap();
+    let bridge = TestBridge::new().with_conn(conn);
+    let ctx = bridge.ctx();
+    let db = ctx.lock_global().await;
+    let store = Store::new(&db);
+
+    // The non-scope-aware door: role grant decides, ghost denies.
+    assert!(
+        ctx.require_permission_for_user(&store, "user-owner", "settings:edit")
+            .is_ok()
+    );
+    assert_denied(
+        ctx.require_permission_for_user(&store, "user-staff", "settings:edit"),
+        "staff via direct door",
+    );
+    assert_denied(
+        ctx.require_permission_for_user(&store, "user-ghost", "settings:edit"),
+        "ghost via direct door",
+    );
+    // Direct door does not consult branch/workspace: the scoped manager
+    // passes here even though the scoped door below refuses other scopes.
+    assert!(
+        ctx.require_permission_for_user(&store, "user-manager", "settings:edit")
+            .is_ok()
+    );
+
+    // A `None` axis is NOT a wildcard for a scoped assignment: each axis
+    // must be named and in scope, so any `None` denies fail-closed…
+    let scoped_cases: &[(Option<&str>, Option<&str>, bool)] = &[
+        (Some("store-a"), Some("retail-pos"), true),
+        (Some("store-a"), None, false),
+        (None, Some("retail-pos"), false),
+        (None, None, false),
+        (Some("store-b"), Some("retail-pos"), false),
+    ];
+    for (branch, workspace, allowed) in scoped_cases {
+        let result = ctx.require_user_permission_scoped(
+            &store,
+            "user-manager",
+            "settings:edit",
+            *branch,
+            *workspace,
+        );
+        if *allowed {
+            assert!(result.is_ok(), "{branch:?}/{workspace:?}: expected allow");
+        } else {
+            assert_denied(result, &format!("manager {branch:?}/{workspace:?}"));
+        }
+    }
+    // …while a legacy user with no assignment row is not scope-restricted
+    // on either axis, `None` included.
+    assert!(
+        ctx.require_user_permission_scoped(&store, "user-owner", "settings:edit", None, None)
+            .is_ok()
+    );
+}
+
+#[tokio::test]
+async fn resource_door_organization_legal_entity_and_legacy_coverage() {
+    use kasirmu_core::db::assignments::{AssignmentSpec, ScopeMode};
+
+    let conn = crate::testing::temp_conn();
+    Store::new(&conn).seed_default_roles().unwrap();
+    insert_user(&conn, "user-org", "role-manager", 1);
+    insert_user(&conn, "user-entity", "role-manager", 1);
+    insert_user(&conn, "user-legacy", "role-manager", 1);
+    insert_user(&conn, "user-legacy-staff", "role-staff", 1);
+    conn.execute_batch(
+        "INSERT INTO legal_entities (id, tenant_id, name) VALUES
+            ('ent-1', 'default', 'Entity One'),
+            ('ent-2', 'default', 'Entity Two');
+         INSERT INTO locations (id, name, legal_entity_id) VALUES
+            ('store-a', 'Store A', 'ent-1'),
+            ('store-b', 'Store B', 'ent-2');",
+    )
+    .unwrap();
+    let global_spec = |scope_type: ScopeType, scope_id: Option<&str>| AssignmentSpec {
+        scope_mode: ScopeMode::Global,
+        branches_all: true,
+        branches: vec![],
+        workspaces_all: true,
+        workspaces: vec![],
+        scope_type,
+        scope_id: scope_id.map(str::to_string),
+    };
+    Store::new(&conn)
+        .set_assignment(
+            "user-org",
+            "role-manager",
+            &global_spec(ScopeType::Organization, None),
+        )
+        .unwrap();
+    Store::new(&conn)
+        .set_assignment(
+            "user-entity",
+            "role-manager",
+            &global_spec(ScopeType::LegalEntity, Some("ent-1")),
+        )
+        .unwrap();
+    let bridge = TestBridge::new().with_conn(conn);
+    let ctx = bridge.ctx();
+
+    // (user, resource type, resource id, allowed)
+    let cases: &[(&str, ScopeType, &str, bool)] = &[
+        // Organization covers every kind, downward without limit.
+        ("user-org", ScopeType::Location, "store-b", true),
+        ("user-org", ScopeType::LegalEntity, "ent-2", true),
+        ("user-org", ScopeType::Organization, "org-1", true),
+        // Legal entity covers itself and its own locations only.
+        ("user-entity", ScopeType::LegalEntity, "ent-1", true),
+        ("user-entity", ScopeType::Location, "store-a", true),
+        ("user-entity", ScopeType::Location, "store-b", false),
+        ("user-entity", ScopeType::LegalEntity, "ent-2", false),
+        ("user-entity", ScopeType::Organization, "ent-1", false),
+        // Unknown location under an entity denies fail-closed.
+        ("user-entity", ScopeType::Location, "store-ghost", false),
+        // Legacy no-assignment users are not resource-restricted…
+        ("user-legacy", ScopeType::Location, "store-b", true),
+        ("user-legacy", ScopeType::Organization, "org-1", true),
+    ];
+    for (user, scope_type, scope_id, allowed) in cases {
+        let s = session(user, "role-manager", "store-a", "retail-pos", None);
+        let result = ctx
+            .require_permission_for_session_resource(&s, "settings:edit", *scope_type, scope_id)
+            .await;
+        if *allowed {
+            assert!(
+                result.is_ok(),
+                "{user} {scope_type:?}/{scope_id}: expected allow, got {result:?}"
+            );
+        } else {
+            assert_denied(result, &format!("{user} {scope_type:?}/{scope_id}"));
+        }
+    }
+    // …but the permission itself is still enforced for legacy users.
+    let s = session("user-legacy-staff", "role-staff", "store-a", "pos", None);
+    assert_denied(
+        ctx.require_permission_for_session_resource(
+            &s,
+            "settings:edit",
+            ScopeType::Location,
+            "store-a",
+        )
+        .await,
+        "legacy staff without the permission",
+    );
+}
+
+#[derive(Default)]
+struct RecordingSink16 {
+    events: std::sync::Mutex<Vec<(&'static str, serde_json::Value)>>,
+}
+
+impl EventSink for RecordingSink16 {
+    fn emit(&self, event: &'static str, payload: serde_json::Value) {
+        self.events.lock().unwrap().push((event, payload));
+    }
+}
+
+#[derive(Default)]
+struct UiOnlySink16 {
+    ui_events: std::sync::Mutex<Vec<&'static str>>,
+    plain_events: std::sync::Mutex<Vec<&'static str>>,
+}
+
+impl EventSink for UiOnlySink16 {
+    fn emit(&self, event: &'static str, _payload: serde_json::Value) {
+        self.plain_events.lock().unwrap().push(event);
+    }
+
+    fn emit_ui(&self, event: &'static str, _payload: serde_json::Value) {
+        self.ui_events.lock().unwrap().push(event);
+    }
+}
+
+#[test]
+fn event_sink_emit_ui_defaults_to_emit_and_override_wins() {
+    // Default: emit_ui forwards to emit with the payload intact — this is
+    // the only emit_ui definition in the tree, so a sink that implements
+    // just `emit` must still receive UI events.
+    let sink = RecordingSink16::default();
+    sink.emit_ui("ctx:probe", serde_json::json!({"n": 1}));
+    let events = sink.events.lock().unwrap();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].0, "ctx:probe");
+    assert_eq!(events[0].1["n"], 1);
+    drop(events);
+
+    // Override: emit_ui reaches the override, not emit.
+    let sink = UiOnlySink16::default();
+    sink.emit_ui("ctx:ui", serde_json::Value::Null);
+    sink.emit("ctx:plain", serde_json::Value::Null);
+    assert_eq!(*sink.ui_events.lock().unwrap(), ["ctx:ui"]);
+    assert_eq!(*sink.plain_events.lock().unwrap(), ["ctx:plain"]);
+
+    // Through the context: headless default is no sink; an injected sink
+    // is the one the context hands out.
+    let bridge = TestBridge::new();
+    assert!(bridge.ctx().emitter.is_none());
+    let sink = Arc::new(RecordingSink16::default());
+    let bridge = TestBridge::new().with_emitter(sink.clone());
+    bridge
+        .ctx()
+        .emitter
+        .as_ref()
+        .expect("injected sink")
+        .emit_ui("ctx:via-ctx", serde_json::Value::Null);
+    assert_eq!(sink.events.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn store_terminal_and_lock_helpers_carry_identity() {
+    // Unregistered terminal resolves to None; a registered one round-trips.
+    let bridge = TestBridge::new();
+    assert_eq!(bridge.ctx().terminal_id().await, None);
+    let bridge = TestBridge::new().with_terminal_id("term-9");
+    let ctx = bridge.ctx();
+    assert_eq!(ctx.terminal_id().await.as_deref(), Some("term-9"));
+
+    // store() carries no terminal tag; store_with_tid carries exactly the
+    // tag it was given (Some and None alike).
+    let conn = crate::testing::temp_conn();
+    assert_eq!(ctx.store(&conn).terminal_id(), None);
+    assert_eq!(
+        ctx.store_with_tid(&conn, Some("term-9".into()))
+            .terminal_id(),
+        Some("term-9")
+    );
+    assert_eq!(ctx.store_with_tid(&conn, None).terminal_id(), None);
+
+    // The cache-aware store is a working Store over the given connection.
+    ctx.store(&conn).seed_default_roles().unwrap();
+    insert_user(&conn, "user-owner", "role-owner", 1);
+    assert!(
+        ctx.require_permission_for_user(&ctx.store(&conn), "user-owner", "settings:edit")
+            .is_ok()
+    );
+
+    // lock_global guards the same identity DB across calls.
+    {
+        let db = ctx.lock_global().await;
+        db.execute_batch("CREATE TABLE ctx_probe (v INTEGER); INSERT INTO ctx_probe VALUES (7);")
+            .unwrap();
+    }
+    let db = ctx.lock_global().await;
+    let v: i64 = db
+        .query_row("SELECT v FROM ctx_probe", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(v, 7);
+}
