@@ -91,6 +91,9 @@ type SnapshotShard = std::sync::Mutex<SnapshotShardMap>;
 /// unrelated code and cannot deadlock. `lock_shard` recovers from poisoning
 /// anyway, because the map is a cache: whatever a panicking writer left in it
 /// is still valid data.
+/// Env var that disables push validation (trusted server-to-server).
+const SKIP_PUSH_VALIDATION_ENV: &str = "OZ_SKIP_PUSH_VALIDATION";
+
 #[derive(Clone)]
 pub struct SnapshotCache {
     /// One independently-locked map per shard; `shard_index` picks it.
@@ -99,28 +102,23 @@ pub struct SnapshotCache {
 
 impl Default for SnapshotCache {
     fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl SnapshotCache {
-    /// Create an empty sharded cache.
-    pub fn new() -> Self {
         let shards = (0..SNAPSHOT_SHARD_COUNT)
-            .map(|_| Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())))
+            .map(|_| Arc::new(std::sync::Mutex::new(std::collections::HashMap::default())))
             .collect::<Vec<_>>();
         Self {
             shards: Arc::new(shards),
         }
     }
+}
 
+impl SnapshotCache {
     /// Pick the shard index for a tenant key (stable across calls).
     ///
     /// Keyed on the tenant id ALONE, so every entry for a tenant lives in
     /// exactly one shard — that is what makes per-shard eviction
     /// equivalent to a global eviction.
     fn shard_index(tenant_id: &str) -> usize {
-        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        let mut hasher = std::collections::hash_map::DefaultHasher::default();
         Hash::hash(tenant_id, &mut hasher);
         Hasher::finish(&hasher) as usize % SNAPSHOT_SHARD_COUNT
     }
@@ -279,11 +277,10 @@ impl SyncState {
         Self {
             db: state.db,
             pg: None,
-            snapshot_cache: SnapshotCache::new(),
+            snapshot_cache: SnapshotCache::default(),
             rate_limiter,
-            skip_push_validation: std::env::var("OZ_SKIP_PUSH_VALIDATION")
-                .map(|v| v == "1" || v == "true")
-                .unwrap_or(false),
+            skip_push_validation: std::env::var(SKIP_PUSH_VALIDATION_ENV)
+                .is_ok_and(|v| v == "1" || v == "true"),
             tenant_count_cache: TenantCountCache::default(),
         }
     }
@@ -1038,7 +1035,6 @@ async fn snapshot_handler(
     {
         let bytes = data.bytes.clone();
         data.generated_at = std::time::Instant::now();
-        drop(guard);
         return Ok(json_snapshot_response(bytes, if_none_match));
     }
 
@@ -1075,7 +1071,8 @@ async fn snapshot_handler(
         version: version.clone(),
         bytes: bytes.clone(),
     });
-    drop(guard);
+    // Release the write lock before the Redis await below.
+    std::mem::drop(guard);
 
     // ADR #43 D4: write the freshly-computed snapshot back to Redis so
     // other instances can serve it. A failure is non-fatal — the in-process

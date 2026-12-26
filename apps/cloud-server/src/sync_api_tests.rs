@@ -53,7 +53,7 @@ fn authed_post(uri: &str, body: &str, tenant_id: Option<&str>) -> Request<Body> 
 fn test_router() -> Router {
     let state = SyncState {
         db: Arc::new(Mutex::new(fresh_db())),
-        snapshot_cache: SnapshotCache::new(),
+        snapshot_cache: SnapshotCache::default(),
         rate_limiter: RateLimiterState::new(),
         pg: None,
         skip_push_validation: false,
@@ -71,7 +71,7 @@ fn test_router_with_state(state: SyncState) -> Router {
 fn test_router_with_plan_enforcement(enforce: bool) -> Router {
     let state = SyncState {
         db: Arc::new(Mutex::new(fresh_db())),
-        snapshot_cache: SnapshotCache::new(),
+        snapshot_cache: SnapshotCache::default(),
         rate_limiter: RateLimiterState::new(),
         pg: None,
         skip_push_validation: false,
@@ -102,7 +102,7 @@ async fn plan_gate_second_request_is_served_without_reading_the_store() {
     let plan_cache = Arc::new(crate::sync_store::PlanCache::default());
     let warm = SyncState {
         db: Arc::new(Mutex::new(fresh_db())),
-        snapshot_cache: SnapshotCache::new(),
+        snapshot_cache: SnapshotCache::default(),
         rate_limiter: RateLimiterState::new(),
         pg: None,
         skip_push_validation: false,
@@ -133,7 +133,7 @@ async fn plan_gate_second_request_is_served_without_reading_the_store() {
     // Same claims, same cache, a store whose read CANNOT succeed.
     let cold = SyncState {
         db: unreadable_plan_db(),
-        snapshot_cache: SnapshotCache::new(),
+        snapshot_cache: SnapshotCache::default(),
         rate_limiter: RateLimiterState::new(),
         pg: None,
         skip_push_validation: false,
@@ -207,7 +207,7 @@ fn unreadable_plan_db() -> Arc<Mutex<Connection>> {
 async fn test_router_with_plan(tenant: &str, plan: &str, enforce: bool) -> Router {
     let state = SyncState {
         db: Arc::new(Mutex::new(fresh_db())),
-        snapshot_cache: SnapshotCache::new(),
+        snapshot_cache: SnapshotCache::default(),
         rate_limiter: RateLimiterState::new(),
         pg: None,
         skip_push_validation: false,
@@ -344,7 +344,7 @@ async fn snapshot_omits_pin_hash_entirely() {
     // the serialised snapshot bytes must not contain the field.
     let state = SyncState {
         db: Arc::new(Mutex::new(fresh_db())),
-        snapshot_cache: SnapshotCache::new(),
+        snapshot_cache: SnapshotCache::default(),
         rate_limiter: RateLimiterState::new(),
         pg: None,
         skip_push_validation: false,
@@ -403,7 +403,7 @@ async fn snapshot_query_failure_returns_500_not_empty_success() {
     // status with an error envelope.
     let state = SyncState {
         db: Arc::new(Mutex::new(fresh_db())),
-        snapshot_cache: SnapshotCache::new(),
+        snapshot_cache: SnapshotCache::default(),
         rate_limiter: RateLimiterState::new(),
         pg: None,
         skip_push_validation: false,
@@ -440,7 +440,7 @@ async fn snapshot_serves_store_id_when_present() {
     // the global catalog.
     let state = SyncState {
         db: Arc::new(Mutex::new(fresh_db())),
-        snapshot_cache: SnapshotCache::new(),
+        snapshot_cache: SnapshotCache::default(),
         rate_limiter: RateLimiterState::new(),
         pg: None,
         skip_push_validation: false,
@@ -619,7 +619,7 @@ async fn snapshot_returns_etag_and_handles_if_none_match_304() {
 async fn snapshot_cache_hit_serves_without_db_access() {
     let state = SyncState {
         db: Arc::new(Mutex::new(fresh_db())),
-        snapshot_cache: SnapshotCache::new(),
+        snapshot_cache: SnapshotCache::default(),
         rate_limiter: RateLimiterState::new(),
         pg: None,
         skip_push_validation: false,
@@ -694,7 +694,7 @@ async fn snapshot_cache_hit_serves_without_db_access() {
 async fn snapshot_cache_evicts_expired_entries_on_insert() {
     let state = SyncState {
         db: Arc::new(Mutex::new(fresh_db())),
-        snapshot_cache: SnapshotCache::new(),
+        snapshot_cache: SnapshotCache::default(),
         rate_limiter: RateLimiterState::new(),
         pg: None,
         skip_push_validation: false,
@@ -768,7 +768,7 @@ async fn snapshot_cache_evicts_expired_entries_on_insert() {
 async fn snapshot_cache_refetches_after_expiry() {
     let state = SyncState {
         db: Arc::new(Mutex::new(fresh_db())),
-        snapshot_cache: SnapshotCache::new(),
+        snapshot_cache: SnapshotCache::default(),
         rate_limiter: RateLimiterState::new(),
         pg: None,
         skip_push_validation: false,
@@ -848,7 +848,7 @@ async fn snapshot_cache_refetches_after_expiry() {
 async fn snapshot_cache_version_revalidation_skips_recompute_when_unchanged() {
     let state = SyncState {
         db: Arc::new(Mutex::new(fresh_db())),
-        snapshot_cache: SnapshotCache::new(),
+        snapshot_cache: SnapshotCache::default(),
         rate_limiter: RateLimiterState::new(),
         pg: None,
         skip_push_validation: false,
@@ -984,7 +984,7 @@ async fn snapshot_cache_version_revalidation_skips_recompute_when_unchanged() {
 async fn snapshot_cache_single_flight_under_concurrency() {
     let state = SyncState {
         db: Arc::new(Mutex::new(fresh_db())),
-        snapshot_cache: SnapshotCache::new(),
+        snapshot_cache: SnapshotCache::default(),
         rate_limiter: RateLimiterState::new(),
         pg: None,
         skip_push_validation: false,
@@ -1052,7 +1052,7 @@ async fn snapshot_cache_single_flight_under_concurrency() {
 async fn snapshot_cache_tenant_isolation() {
     let state = SyncState {
         db: Arc::new(Mutex::new(fresh_db())),
-        snapshot_cache: SnapshotCache::new(),
+        snapshot_cache: SnapshotCache::default(),
         rate_limiter: RateLimiterState::new(),
         pg: None,
         skip_push_validation: false,
@@ -1122,7 +1122,7 @@ async fn snapshot_cache_tenant_isolation() {
 async fn snapshot_cache_hit_serves_byte_identical_payload() {
     let state = SyncState {
         db: Arc::new(Mutex::new(fresh_db())),
-        snapshot_cache: SnapshotCache::new(),
+        snapshot_cache: SnapshotCache::default(),
         rate_limiter: RateLimiterState::new(),
         pg: None,
         skip_push_validation: false,
@@ -1227,7 +1227,7 @@ async fn snapshot_cache_hit_serves_byte_identical_payload() {
 async fn snapshot_cache_miss_populates_the_owning_shard() {
     let state = SyncState {
         db: Arc::new(Mutex::new(fresh_db())),
-        snapshot_cache: SnapshotCache::new(),
+        snapshot_cache: SnapshotCache::default(),
         rate_limiter: RateLimiterState::new(),
         pg: None,
         skip_push_validation: false,
@@ -1279,7 +1279,7 @@ async fn snapshot_cache_miss_populates_the_owning_shard() {
 async fn snapshot_cache_sharded_sweep_keeps_fresh_and_evicts_stale() {
     let state = SyncState {
         db: Arc::new(Mutex::new(fresh_db())),
-        snapshot_cache: SnapshotCache::new(),
+        snapshot_cache: SnapshotCache::default(),
         rate_limiter: RateLimiterState::new(),
         pg: None,
         skip_push_validation: false,
@@ -1365,7 +1365,7 @@ async fn snapshot_cache_sharded_sweep_keeps_fresh_and_evicts_stale() {
 async fn snapshot_cache_shards_never_cross_tenants() {
     let state = SyncState {
         db: Arc::new(Mutex::new(fresh_db())),
-        snapshot_cache: SnapshotCache::new(),
+        snapshot_cache: SnapshotCache::default(),
         rate_limiter: RateLimiterState::new(),
         pg: None,
         skip_push_validation: false,
@@ -1496,7 +1496,7 @@ async fn pg_integration_snapshot_cache_roundtrip() {
     let tenant = format!("pg-snap-{}", uuid::Uuid::now_v7());
     let state = SyncState {
         db: Arc::new(Mutex::new(fresh_db())),
-        snapshot_cache: SnapshotCache::new(),
+        snapshot_cache: SnapshotCache::default(),
         rate_limiter: RateLimiterState::new(),
         pg: Some(pool.clone()),
         skip_push_validation: false,
@@ -1576,7 +1576,7 @@ async fn pull_returns_500_on_malformed_row() {
     // INTEGER affinity) so the SQLite row decoder's `get::<_, i64>` fails.
     let state = SyncState {
         db: Arc::new(Mutex::new(fresh_db())),
-        snapshot_cache: SnapshotCache::new(),
+        snapshot_cache: SnapshotCache::default(),
         rate_limiter: RateLimiterState::new(),
         pg: None,
         skip_push_validation: false,
@@ -1607,7 +1607,7 @@ async fn pull_returns_500_on_malformed_row() {
 async fn snapshot_tenant_isolation() {
     let state = SyncState {
         db: Arc::new(Mutex::new(fresh_db())),
-        snapshot_cache: SnapshotCache::new(),
+        snapshot_cache: SnapshotCache::default(),
         rate_limiter: RateLimiterState::new(),
         pg: None,
         skip_push_validation: false,
@@ -1712,7 +1712,7 @@ async fn push_empty_array_returns_ok() {
 async fn push_inserts_items_with_existing_ids() {
     let state = SyncState {
         db: Arc::new(Mutex::new(fresh_db())),
-        snapshot_cache: SnapshotCache::new(),
+        snapshot_cache: SnapshotCache::default(),
         rate_limiter: RateLimiterState::new(),
         pg: None,
         skip_push_validation: false,
@@ -1754,7 +1754,7 @@ async fn push_inserts_items_with_existing_ids() {
 async fn push_duplicate_id_returns_rejected() {
     let state = SyncState {
         db: Arc::new(Mutex::new(fresh_db())),
-        snapshot_cache: SnapshotCache::new(),
+        snapshot_cache: SnapshotCache::default(),
         rate_limiter: RateLimiterState::new(),
         pg: None,
         skip_push_validation: false,
@@ -1798,7 +1798,7 @@ async fn push_duplicate_id_returns_rejected() {
 async fn push_rejects_invalid_non_uuid_id() {
     let state = SyncState {
         db: Arc::new(Mutex::new(fresh_db())),
-        snapshot_cache: SnapshotCache::new(),
+        snapshot_cache: SnapshotCache::default(),
         rate_limiter: RateLimiterState::new(),
         pg: None,
         skip_push_validation: false,
@@ -1877,7 +1877,7 @@ async fn push_rejects_invalid_non_uuid_id() {
 async fn handler_mixed_batch_invalid_uuid_valid_duplicate() {
     let state = SyncState {
         db: Arc::new(Mutex::new(fresh_db())),
-        snapshot_cache: SnapshotCache::new(),
+        snapshot_cache: SnapshotCache::default(),
         rate_limiter: RateLimiterState::new(),
         pg: None,
         skip_push_validation: false,
@@ -1965,7 +1965,7 @@ async fn handler_mixed_batch_invalid_uuid_valid_duplicate() {
 async fn push_outcomes_preserve_request_order_with_mixed_batch() {
     let state = SyncState {
         db: Arc::new(Mutex::new(fresh_db())),
-        snapshot_cache: SnapshotCache::new(),
+        snapshot_cache: SnapshotCache::default(),
         rate_limiter: RateLimiterState::new(),
         pg: None,
         skip_push_validation: false,
@@ -2019,7 +2019,7 @@ async fn push_outcomes_preserve_request_order_with_mixed_batch() {
 async fn push_batch_skip_validation_flag_accepts_non_uuid() {
     let state = SyncState {
         db: Arc::new(Mutex::new(fresh_db())),
-        snapshot_cache: SnapshotCache::new(),
+        snapshot_cache: SnapshotCache::default(),
         rate_limiter: RateLimiterState::new(),
         pg: None,
         skip_push_validation: true,
@@ -2062,7 +2062,7 @@ async fn push_batch_skip_validation_flag_accepts_non_uuid() {
 async fn pull_returns_items_for_tenant() {
     let state = SyncState {
         db: Arc::new(Mutex::new(fresh_db())),
-        snapshot_cache: SnapshotCache::new(),
+        snapshot_cache: SnapshotCache::default(),
         rate_limiter: RateLimiterState::new(),
         pg: None,
         skip_push_validation: false,
@@ -2098,7 +2098,7 @@ async fn pull_returns_items_for_tenant() {
 async fn pull_tenant_isolation() {
     let state = SyncState {
         db: Arc::new(Mutex::new(fresh_db())),
-        snapshot_cache: SnapshotCache::new(),
+        snapshot_cache: SnapshotCache::default(),
         rate_limiter: RateLimiterState::new(),
         pg: None,
         skip_push_validation: false,
@@ -2138,7 +2138,7 @@ async fn pull_tenant_isolation() {
 async fn pull_filters_by_since_and_tenant() {
     let state = SyncState {
         db: Arc::new(Mutex::new(fresh_db())),
-        snapshot_cache: SnapshotCache::new(),
+        snapshot_cache: SnapshotCache::default(),
         rate_limiter: RateLimiterState::new(),
         pg: None,
         skip_push_validation: false,
@@ -2200,7 +2200,7 @@ async fn status_returns_json() {
 async fn status_counts_only_current_tenant() {
     let state = SyncState {
         db: Arc::new(Mutex::new(fresh_db())),
-        snapshot_cache: SnapshotCache::new(),
+        snapshot_cache: SnapshotCache::default(),
         rate_limiter: RateLimiterState::new(),
         pg: None,
         skip_push_validation: false,
@@ -2246,7 +2246,7 @@ async fn status_counts_only_current_tenant() {
 async fn status_counts_zero_for_empty_tenant() {
     let state = SyncState {
         db: Arc::new(Mutex::new(fresh_db())),
-        snapshot_cache: SnapshotCache::new(),
+        snapshot_cache: SnapshotCache::default(),
         rate_limiter: RateLimiterState::new(),
         pg: None,
         skip_push_validation: false,
@@ -2283,7 +2283,7 @@ async fn status_counts_zero_for_empty_tenant() {
 async fn tenant_count_cache_serves_stale_value_within_ttl() {
     let state = SyncState {
         db: Arc::new(Mutex::new(fresh_db())),
-        snapshot_cache: SnapshotCache::new(),
+        snapshot_cache: SnapshotCache::default(),
         rate_limiter: RateLimiterState::new(),
         pg: None,
         skip_push_validation: false,
@@ -2328,7 +2328,7 @@ async fn tenant_count_cache_serves_stale_value_within_ttl() {
 async fn tenant_count_cache_refreshes_after_expiry() {
     let state = SyncState {
         db: Arc::new(Mutex::new(fresh_db())),
-        snapshot_cache: SnapshotCache::new(),
+        snapshot_cache: SnapshotCache::default(),
         rate_limiter: RateLimiterState::new(),
         pg: None,
         skip_push_validation: false,
@@ -2442,7 +2442,7 @@ async fn pg_integration_tenant_count_cache() {
 
     let state = SyncState {
         db: Arc::new(Mutex::new(fresh_db())),
-        snapshot_cache: SnapshotCache::new(),
+        snapshot_cache: SnapshotCache::default(),
         rate_limiter: RateLimiterState::new(),
         pg: Some(pool.clone()),
         skip_push_validation: false,
@@ -2514,7 +2514,7 @@ async fn pg_integration_tenant_count_cache() {
 async fn tenant_count_cache_concurrent_first_reads() {
     let state = SyncState {
         db: Arc::new(Mutex::new(fresh_db())),
-        snapshot_cache: SnapshotCache::new(),
+        snapshot_cache: SnapshotCache::default(),
         rate_limiter: RateLimiterState::new(),
         pg: None,
         skip_push_validation: false,
@@ -2673,7 +2673,7 @@ async fn push_rejects_malformed_json() {
 async fn pull_returns_410_when_anchor_expired() {
     let state = SyncState {
         db: Arc::new(Mutex::new(fresh_db())),
-        snapshot_cache: SnapshotCache::new(),
+        snapshot_cache: SnapshotCache::default(),
         rate_limiter: RateLimiterState::new(),
         pg: None,
         skip_push_validation: false,
@@ -2713,7 +2713,7 @@ async fn pull_returns_410_when_anchor_expired() {
 async fn pull_succeeds_when_anchor_is_fresh() {
     let state = SyncState {
         db: Arc::new(Mutex::new(fresh_db())),
-        snapshot_cache: SnapshotCache::new(),
+        snapshot_cache: SnapshotCache::default(),
         rate_limiter: RateLimiterState::new(),
         pg: None,
         skip_push_validation: false,
@@ -2751,7 +2751,7 @@ async fn pull_succeeds_when_anchor_is_fresh() {
 async fn pull_null_since_never_expired() {
     let state = SyncState {
         db: Arc::new(Mutex::new(fresh_db())),
-        snapshot_cache: SnapshotCache::new(),
+        snapshot_cache: SnapshotCache::default(),
         rate_limiter: RateLimiterState::new(),
         pg: None,
         skip_push_validation: false,
@@ -2774,7 +2774,7 @@ async fn pull_null_since_never_expired() {
 async fn pull_returns_410_when_the_queue_is_empty_and_the_anchor_predates_retention() {
     let state = SyncState {
         db: Arc::new(Mutex::new(fresh_db())),
-        snapshot_cache: SnapshotCache::new(),
+        snapshot_cache: SnapshotCache::default(),
         rate_limiter: RateLimiterState::new(),
         pg: None,
         skip_push_validation: false,
@@ -2806,7 +2806,7 @@ async fn pull_returns_410_when_the_queue_is_empty_and_the_anchor_predates_retent
 async fn pull_succeeds_when_the_queue_is_empty_and_the_anchor_is_recent() {
     let state = SyncState {
         db: Arc::new(Mutex::new(fresh_db())),
-        snapshot_cache: SnapshotCache::new(),
+        snapshot_cache: SnapshotCache::default(),
         rate_limiter: RateLimiterState::new(),
         pg: None,
         skip_push_validation: false,
@@ -2830,7 +2830,7 @@ async fn pull_succeeds_when_the_queue_is_empty_and_the_anchor_is_recent() {
 async fn pull_returns_410_for_an_unparseable_anchor_when_the_queue_is_empty() {
     let state = SyncState {
         db: Arc::new(Mutex::new(fresh_db())),
-        snapshot_cache: SnapshotCache::new(),
+        snapshot_cache: SnapshotCache::default(),
         rate_limiter: RateLimiterState::new(),
         pg: None,
         skip_push_validation: false,
@@ -2887,7 +2887,7 @@ async fn send_n_push_requests(app: &Router, tenant: Option<&str>, n: usize) -> V
 fn shared_state() -> SyncState {
     SyncState {
         db: Arc::new(Mutex::new(fresh_db())),
-        snapshot_cache: SnapshotCache::new(),
+        snapshot_cache: SnapshotCache::default(),
         rate_limiter: RateLimiterState::new(),
         pg: None,
         skip_push_validation: false,
@@ -3085,7 +3085,7 @@ async fn pg_router_with_pool_size(
     };
     let state = SyncState {
         db: Arc::new(Mutex::new(fresh_db())),
-        snapshot_cache: SnapshotCache::new(),
+        snapshot_cache: SnapshotCache::default(),
         rate_limiter: RateLimiterState::new(),
         pg: Some(pool.clone()),
         skip_push_validation: false,
@@ -3409,7 +3409,7 @@ async fn resolve_conflict_route_reports_404_for_an_unknown_id() {
 fn test_router_with_floor(min: Option<&str>) -> Router {
     let state = SyncState {
         db: Arc::new(Mutex::new(fresh_db())),
-        snapshot_cache: SnapshotCache::new(),
+        snapshot_cache: SnapshotCache::default(),
         rate_limiter: RateLimiterState::new(),
         pg: None,
         skip_push_validation: false,

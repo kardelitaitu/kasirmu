@@ -473,6 +473,101 @@ impl PluginManager {
         Ok((get_time_fn, log_fn, apply_discount_fn))
     }
 
+    /// Capability-gated `oz` table (PLG-03): only granted bindings.
+    #[allow(clippy::too_many_arguments)]
+    fn gated_oz_table(
+        lua: &mlua::Lua,
+        plugin_id: &str,
+        perms: &[Permission],
+        get_time_fn: &mlua::Function,
+        log_fn: &mlua::Function,
+        apply_discount_fn: &mlua::Function,
+        hook_names: &Arc<Mutex<HashMap<String, Vec<HookRef>>>>,
+        bridge: &Arc<Mutex<LuaEventBridge>>,
+    ) -> Result<mlua::Table, PluginError> {
+        // Capability-gated `oz` table (PLG-03): only bindings whose
+        // permission is granted are exposed. Missing bindings resolve to
+        // nil, so an unapproved call fails fast in the sandbox.
+        let oz = lua
+            .create_table()
+            .map_err(|e| PluginError::Lua(e.to_string()))?;
+
+        if perms.contains(&Permission::SystemTime) {
+            oz.set("get_time", get_time_fn.clone())
+                .map_err(|e| PluginError::Lua(e.to_string()))?;
+        }
+        if perms.contains(&Permission::LogWrite) {
+            oz.set("log", log_fn.clone())
+                .map_err(|e| PluginError::Lua(e.to_string()))?;
+        }
+        if perms.contains(&Permission::CartWrite) {
+            oz.set("apply_discount", apply_discount_fn.clone())
+                .map_err(|e| PluginError::Lua(e.to_string()))?;
+        }
+        if perms.contains(&Permission::CartRead) {
+            // oz.register_hook — owner-scoped (PLG-04). Registering the
+            // identical (event, plugin, func_name) again is an
+            // idempotent no-op, mirroring the oz.on bridge dedupe:
+            // otherwise one event fires the handler twice (e.g. its
+            // discount applied twice). Distinct func_names, other
+            // plugins using the same name, and other events are
+            // separate registrations and all fire.
+            let hn = Arc::clone(hook_names);
+            let owner = plugin_id.to_owned();
+            let register_hook_fn = lua
+                .create_function(move |_, (event, func_name): (String, String)| {
+                    if let Ok(mut guard) = hn.lock() {
+                        let hooks = guard.entry(event).or_default();
+                        let duplicate = hooks
+                            .iter()
+                            .any(|hook| hook.plugin_id == owner && hook.func_name == func_name);
+                        if !duplicate {
+                            hooks.push(HookRef {
+                                plugin_id: owner.clone(),
+                                func_name,
+                            });
+                        }
+                    }
+                    Ok(())
+                })
+                .map_err(|e| PluginError::Lua(e.to_string()))?;
+            oz.set("register_hook", register_hook_fn)
+                .map_err(|e| PluginError::Lua(e.to_string()))?;
+
+            // oz.on / oz.off — owner-scoped (PLG-04)
+            let br = Arc::clone(bridge);
+            let owner = plugin_id.to_owned();
+            let on_fn = lua
+                .create_function(move |lua, (event, callback): (String, mlua::Function)| {
+                    if let Ok(mut guard) = br.lock() {
+                        guard
+                            .register_for(owner.clone(), lua, event, callback)
+                            .map_err(|e| mlua::Error::RuntimeError(format!("oz.on error: {e}")))?;
+                    }
+                    Ok(())
+                })
+                .map_err(|e| PluginError::Lua(e.to_string()))?;
+            oz.set("on", on_fn)
+                .map_err(|e| PluginError::Lua(e.to_string()))?;
+
+            let br_off = Arc::clone(bridge);
+            let owner = plugin_id.to_owned();
+            let off_fn = lua
+                .create_function(move |_, event: String| {
+                    if let Ok(mut guard) = br_off.lock() {
+                        // A plugin can only ever unsubscribe its own callbacks.
+                        guard.off_for(&owner, &event);
+                    }
+                    Ok(())
+                })
+                .map_err(|e| PluginError::Lua(e.to_string()))?;
+            oz.set("off", off_fn)
+                .map_err(|e| PluginError::Lua(e.to_string()))?;
+        }
+
+        Ok(oz)
+    }
+
     /// Load one plugin into its isolated, gated environment.
     #[allow(clippy::too_many_arguments)]
     fn load_one_plugin(
@@ -508,85 +603,16 @@ impl PluginManager {
         env.set("_G", env.clone())
             .map_err(|e| PluginError::Lua(e.to_string()))?;
 
-        // Capability-gated `oz` table (PLG-03): only bindings whose
-        // permission is granted are exposed. Missing bindings resolve to
-        // nil, so an unapproved call fails fast in the sandbox.
-        let oz = lua
-            .create_table()
-            .map_err(|e| PluginError::Lua(e.to_string()))?;
-
-        if perms.contains(&Permission::SystemTime) {
-            oz.set("get_time", get_time_fn.clone())
-                .map_err(|e| PluginError::Lua(e.to_string()))?;
-        }
-        if perms.contains(&Permission::LogWrite) {
-            oz.set("log", log_fn.clone())
-                .map_err(|e| PluginError::Lua(e.to_string()))?;
-        }
-        if perms.contains(&Permission::CartWrite) {
-            oz.set("apply_discount", apply_discount_fn.clone())
-                .map_err(|e| PluginError::Lua(e.to_string()))?;
-        }
-        if perms.contains(&Permission::CartRead) {
-            // oz.register_hook — owner-scoped (PLG-04). Registering the
-            // identical (event, plugin, func_name) again is an
-            // idempotent no-op, mirroring the oz.on bridge dedupe:
-            // otherwise one event fires the handler twice (e.g. its
-            // discount applied twice). Distinct func_names, other
-            // plugins using the same name, and other events are
-            // separate registrations and all fire.
-            let hn = Arc::clone(hook_names);
-            let owner = plugin_id.clone();
-            let register_hook_fn = lua
-                .create_function(move |_, (event, func_name): (String, String)| {
-                    if let Ok(mut guard) = hn.lock() {
-                        let hooks = guard.entry(event).or_default();
-                        let duplicate = hooks
-                            .iter()
-                            .any(|hook| hook.plugin_id == owner && hook.func_name == func_name);
-                        if !duplicate {
-                            hooks.push(HookRef {
-                                plugin_id: owner.clone(),
-                                func_name,
-                            });
-                        }
-                    }
-                    Ok(())
-                })
-                .map_err(|e| PluginError::Lua(e.to_string()))?;
-            oz.set("register_hook", register_hook_fn)
-                .map_err(|e| PluginError::Lua(e.to_string()))?;
-
-            // oz.on / oz.off — owner-scoped (PLG-04)
-            let br = Arc::clone(bridge);
-            let owner = plugin_id.clone();
-            let on_fn = lua
-                .create_function(move |lua, (event, callback): (String, mlua::Function)| {
-                    if let Ok(mut guard) = br.lock() {
-                        guard
-                            .register_for(owner.clone(), lua, event, callback)
-                            .map_err(|e| mlua::Error::RuntimeError(format!("oz.on error: {e}")))?;
-                    }
-                    Ok(())
-                })
-                .map_err(|e| PluginError::Lua(e.to_string()))?;
-            oz.set("on", on_fn)
-                .map_err(|e| PluginError::Lua(e.to_string()))?;
-
-            let br_off = Arc::clone(bridge);
-            let owner = plugin_id.clone();
-            let off_fn = lua
-                .create_function(move |_, event: String| {
-                    if let Ok(mut guard) = br_off.lock() {
-                        // A plugin can only ever unsubscribe its own callbacks.
-                        guard.off_for(&owner, &event);
-                    }
-                    Ok(())
-                })
-                .map_err(|e| PluginError::Lua(e.to_string()))?;
-            oz.set("off", off_fn)
-                .map_err(|e| PluginError::Lua(e.to_string()))?;
-        }
+        let oz = Self::gated_oz_table(
+            lua,
+            &plugin_id,
+            perms,
+            get_time_fn,
+            log_fn,
+            apply_discount_fn,
+            hook_names,
+            bridge,
+        )?;
 
         env.set("oz", oz)
             .map_err(|e| PluginError::Lua(e.to_string()))?;
