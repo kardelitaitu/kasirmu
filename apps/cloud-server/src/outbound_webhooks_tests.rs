@@ -1378,3 +1378,177 @@ async fn pg_dispatcher_refuses_unknown_topic_and_malformed_webhook() {
         .unwrap_err();
     assert!(err.contains("parse"), "{err}");
 }
+
+// ── Transition-prefix destinations, secret redaction, refusal codes ──
+
+#[test]
+fn transition_prefixes_are_judged_by_the_ipv4_they_embed() {
+    // 6to4 (2002::/16) and NAT64 (64:ff9b::/96) embed the IPv4 target;
+    // a private/metadata target must be refused, a public one accepted.
+    for s in [
+        "2002:7f00:0001::1",  // 6to4 -> 127.0.0.1
+        "2002:a9fe:a9fe::1",  // 6to4 -> 169.254.169.254
+        "64:ff9b::a9fe:a9fe", // NAT64 -> 169.254.169.254
+        "64:ff9b::a00:5",     // NAT64 -> 10.0.0.5
+        // Local-use NAT64 (64:ff9b:1::/48, RFC 8215) is refused whole:
+        // its embedding is translator-defined, so even a public-looking
+        // tail cannot be vetted.
+        "64:ff9b:1::a9fe:a9fe",
+        "64:ff9b:1::7f00:1",
+        "64:ff9b:1::808:808",
+        // Deprecated IPv4-compatible ::/96 embeds the target verbatim.
+        "::7f00:1",
+        "::a9fe:a9fe",
+        // Teredo (2001:0000::/32) embeds an XOR-obfuscated IPv4; it is
+        // never a legitimate webhook server address.
+        "2001::7f00:1",
+        "2001:0:4136:e378:8000:63bf:3fff:fdd2",
+    ] {
+        assert!(
+            !is_public_unicast(ip(s)),
+            "{s} embeds a non-public target and must be refused"
+        );
+    }
+    for s in ["2002:808:808::1", "64:ff9b::808:808"] {
+        assert!(
+            is_public_unicast(ip(s)),
+            "{s} embeds a public target and must not be refused"
+        );
+    }
+}
+
+#[tokio::test]
+async fn transition_prefix_literal_destinations_are_refused_before_dns() {
+    for host in [
+        "[2002:7f00:1::1]",
+        "[64:ff9b::a9fe:a9fe]",
+        "[64:ff9b:1::a9fe:a9fe]",
+        "[::7f00:1]",
+        "[2001::7f00:1]",
+    ] {
+        let url = format!("http://{host}/hook");
+        assert_eq!(
+            validate_destination(&url, resolver_that_must_not_run())
+                .await
+                .unwrap_err(),
+            BlockedDestination::NonPublicAddress,
+            "{url}"
+        );
+    }
+}
+
+#[test]
+fn endpoint_row_debug_never_prints_the_secret() {
+    let mut r = row(&["complete_sale"], true);
+    r.secret = "whsec-do-not-print-me".into();
+    let printed = format!("{r:?}");
+    assert!(!printed.contains("whsec-do-not-print-me"), "{printed}");
+    assert!(printed.contains("<redacted>"), "{printed}");
+    assert!(printed.contains("complete_sale"), "{printed}");
+}
+
+#[test]
+fn blocked_destination_codes_are_stable_and_address_free() {
+    let cases = [
+        (BlockedDestination::UnparseableUrl, "unparseable_url"),
+        (BlockedDestination::Scheme, "scheme_not_http"),
+        (BlockedDestination::UserInfo, "userinfo_present"),
+        (BlockedDestination::MissingHost, "missing_host"),
+        (BlockedDestination::Unresolvable, "unresolvable_host"),
+        (BlockedDestination::NonPublicAddress, "non_public_address"),
+    ];
+    for (reason, code) in cases {
+        assert_eq!(reason.code(), code);
+        assert_eq!(
+            reason.to_string(),
+            format!("webhook destination blocked: {code}")
+        );
+    }
+}
+
+#[tokio::test]
+async fn empty_dns_answer_is_unresolvable_not_a_send() {
+    // A resolver that succeeds with zero addresses (distinct from a
+    // resolver error) must still refuse: there is nothing vetted to pin.
+    let empty_ok =
+        |_host: &str, _port: u16| -> ResolveFuture { Box::pin(async move { Ok(Vec::new()) }) };
+    assert_eq!(
+        validate_destination("https://nowhere.example/hook", empty_ok)
+            .await
+            .unwrap_err(),
+        BlockedDestination::Unresolvable
+    );
+}
+
+#[tokio::test]
+async fn system_resolver_resolves_a_literal_without_dns() {
+    let addrs = resolve_system("127.0.0.1", 8443).await.unwrap();
+    assert_eq!(addrs, vec![ip("127.0.0.1")]);
+}
+
+#[tokio::test]
+async fn admin_create_and_delete_refuse_without_the_key_and_change_nothing() {
+    let db = shared_conn_for_test();
+    let (ep, _secret) = {
+        let conn = db.lock().await;
+        create_endpoint_sqlite(&conn, "default", "https://e.com/h", &["*".into()]).unwrap()
+    };
+    let app = outbound_router(OutboundState {
+        db: db.clone(),
+        pg: None,
+        admin_key: Some("letmein".into()),
+    });
+
+    // Unauthenticated create: refused, and no second endpoint appears.
+    let resp = app
+        .clone()
+        .oneshot(
+            axum::http::Request::builder()
+                .method("POST")
+                .uri("/api/webhooks")
+                .header("content-type", "application/json")
+                .body(axum::body::Body::from(
+                    r#"{"url":"https://evil.example/h","events":["*"]}"#,
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+
+    // Unauthenticated (and wrong-key) delete: refused, endpoint survives.
+    for key in [None, Some("wrong")] {
+        let mut req = axum::http::Request::builder()
+            .method("DELETE")
+            .uri(format!("/api/webhooks/{}", ep.id));
+        if let Some(key) = key {
+            req = req.header("X-Admin-Key", key);
+        }
+        let resp = app
+            .clone()
+            .oneshot(req.body(axum::body::Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    let conn = db.lock().await;
+    let list = list_endpoints_sqlite(&conn, "default").unwrap();
+    assert_eq!(list.len(), 1, "refused admin calls must change nothing");
+    assert_eq!(list[0].id, ep.id);
+}
+
+#[tokio::test]
+async fn oversized_success_body_is_capped_and_still_delivered() {
+    // A receiver answering 2xx with a huge body must not make delivery
+    // buffer it all or fail: the read is capped and success stands.
+    let app = Router::new().route("/hook", post(|| async { "x".repeat(200_000) }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+    let plan = plan_delivery(&webhook_payload(&format!("http://hook.test:{port}/hook"))).unwrap();
+    send_pinned(&plan, &pinned_local("hook.test", port))
+        .await
+        .unwrap();
+}

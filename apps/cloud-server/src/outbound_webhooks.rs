@@ -820,6 +820,26 @@ fn is_public_v6(ip: Ipv6Addr) -> bool {
         let v4 = Ipv4Addr::new((s[6] >> 8) as u8, s[6] as u8, (s[7] >> 8) as u8, s[7] as u8);
         return is_public_v4(v4);
     }
+    // 64:ff9b:1::/48 is the local-use NAT64 prefix (RFC 8215): its
+    // embedding format depends on the translator, so no address in it
+    // can be vetted here -- and a local-use prefix is by definition
+    // not a public webhook server. Judging only the well-known
+    // prefix left 64:ff9b:1::a9fe:a9fe (the cloud metadata address,
+    // in the common /96-style embedding) classified as public.
+    if s[0] == 0x0064 && s[1] == 0xff9b && s[2] == 1 {
+        return false;
+    }
+    // ::/96 is the deprecated IPv4-compatible range (only :: and ::1
+    // were ever assigned, both refused above); nothing in it is a
+    // global unicast destination.
+    if s[0] == 0 && s[1] == 0 && s[2] == 0 && s[3] == 0 && s[4] == 0 && s[5] == 0 {
+        return false;
+    }
+    // Teredo 2001:0000::/32 embeds an XOR-obfuscated IPv4 in the last
+    // 32 bits; it is a tunnelling prefix, never a webhook server.
+    if s[0] == 0x2001 && s[1] == 0 {
+        return false;
+    }
     true
 }
 
