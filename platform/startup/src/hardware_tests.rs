@@ -611,6 +611,54 @@ fn a_simulator_row_maps_to_nothing_when_simulation_is_disabled() {
 }
 
 #[test]
+fn simulator_spelling_is_case_and_padding_insensitive() {
+    // The HAL loopback parser lowercases the address before matching, so
+    // `Loopback://approve` IS a simulator URI to the driver. This
+    // classifier must agree in every field (mirroring the bridge EDC
+    // classification), or a capitalised or padded spelling registers as
+    // wired/wireless hardware in a release build instead of being
+    // refused as a simulator.
+    for (connection, transport, address, vendor) in [
+        ("wired", "serial", "Loopback://approve", None),
+        ("wired", "serial", "  LOOPBACK://APPROVE  ", None),
+        ("wireless", "tcp", "LoopBack:9000", None),
+        ("wired", "serial", "COM3", Some(" Simulator ")),
+        ("wired", "serial", "COM3", Some(" loopback ")),
+        ("wired", " Loopback ", "COM3", None),
+        (" LOOPBACK ", "serial", "COM3", None),
+    ] {
+        let mut r = row("sim", connection, transport, address);
+        r.vendor = vendor.map(str::to_owned);
+        assert_eq!(
+            terminal_connection_with_simulation(&r, false),
+            None,
+            "{connection}/{transport}/{address}/{vendor:?} must be refused \
+             as a simulator in release posture, not registered as hardware"
+        );
+        assert_eq!(
+            terminal_connection_with_simulation(&r, true),
+            Some(kasirmu_hal::bootstrap::TerminalConnection::Loopback {
+                address: address.trim().into(),
+            }),
+            "{connection}/{transport}/{address}/{vendor:?} must classify \
+             as a simulator when simulation is allowed"
+        );
+    }
+
+    // Near-misses stay hardware: the marker must lead the address and
+    // match the vendor exactly, not merely appear inside either.
+    let mut r = row("real", "wired", "serial", "myloopback-port");
+    r.vendor = Some("simulator-x".into());
+    assert_eq!(
+        terminal_connection_with_simulation(&r, false),
+        Some(kasirmu_hal::bootstrap::TerminalConnection::Wired {
+            port: "myloopback-port".into(),
+            baud: kasirmu_hal::drivers::edc::wired::DEFAULT_BAUD,
+        })
+    );
+}
+
+#[test]
 fn whitespace_around_the_address_is_trimmed_before_mapping() {
     // Addresses are operator-typed; padding must not turn a serial port
     // into a different port name, nor hide the loopback prefix.
