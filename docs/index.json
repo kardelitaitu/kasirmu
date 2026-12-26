@@ -16451,7 +16451,7 @@
    "path": "docs/records/campaigns/testing-coverage-campaign-2026-12-26.md",
    "class": "records",
    "title": "Testing lane — the coverage campaign of 2026-12-25/26",
-   "lines": 4366,
+   "lines": 4457,
    "headings": [
     "Testing lane — the coverage campaign of 2026-12-25/26",
     "2026-12-26 — Testing lane: grader defects, four red pins, UI ratchet, seven floors, and a red HEAD repaired",
@@ -16516,9 +16516,10 @@
     "Round 70 — LocalApiSection 81.75% -> 96.35%: clipboard, refusals and a stale-session sweep",
     "Round 71 — EditProductModal 82.85% -> 93.57%: backdrop, image failures, attributes",
     "Round 72 — RetailProductGrid 82.30% -> 98.23%: the keyboard twins nobody pressed",
-    "Round 73 — UpdateSettingsCard 88.72% -> 98.46%: the check limb, the token lapses and the listener"
+    "Round 73 — UpdateSettingsCard 88.72% -> 98.46%: the check limb, the token lapses and the listener",
+    "Round 74 — LicenseSettings: the answers that arrive late, or not at all"
    ],
-   "keywords": "bindings both cabang case functions harga kuota lanjutkan lines lokasi outlet pelanggan pembayaran quota refund resume retur row run sinkronisasi specta src struk suite toko v8"
+   "keywords": "bindings both cabang case functions harga jeda kuota lanjutkan lines lokasi outlet pause pelanggan pembayaran quota refund resume retur row run sinkronisasi specta src struk suite toko v8"
   },
   {
    "path": "docs/records/findings/2026-10-23-guide-pairing-one-sided.md",

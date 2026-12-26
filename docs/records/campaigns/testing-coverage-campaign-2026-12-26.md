@@ -4363,3 +4363,94 @@ typecheck moving 26 -> 27, not a red suite.
 
 **Verification:** 40/40 green across the three suites; UI typecheck at the standing 26 production
 errors with none from the new file; ESLint exit 0.
+
+## Round 74 — LicenseSettings: the answers that arrive late, or not at all
+
+Target: `ui/src/features/settings/LicenseSettings.tsx` (648 lines, 178 statements),
+24 uncovered statements in the round-68 full-run ranking (86.5% of statements).
+
+### Basis, and why the union flattered it
+
+The card is mounted by two suites that do not know about each other:
+
+- `ui/src/__tests__/LicenseSettings.test.tsx` (EN, real Fluent bundles) — the
+  happy render, the tier variants, the §2.3 window gate, the billing actions
+  through the global WorkspaceContext stub.
+- `ui/src/features/settings/__tests__/LicenseSettings.test.tsx` (mocked l10n) —
+  the skeleton, the error state, the empty state, the dashboard hand-off, the
+  polling cadence and the offline dot.
+
+Union of the two, measured on HEAD before any edit (report `/tmp/liccov1`,
+100 tests): **154/178 = 86.52% statements, 24/27 functions, 105/125 branches**.
+
+| Metric | Before | After |
+|---|---|---|
+| Statements | 154/178 = 86.52% | **176/178 = 98.88%** |
+| Functions | 24/27 = 88.89% | **27/27 = 100%** |
+| Branches | 105/125 = 84.0% | **118/125 = 94.4%** |
+| Tests (three suites) | 100 | 108 |
+
+Report `/tmp/liccov2`. New file:
+`ui/src/__tests__/licenseSettingsResilience.test.tsx` (8 cases, 344 lines).
+
+### What was dark, and why it matters
+
+Every arm below is a path the card only takes when the world is not cooperating —
+which is exactly when a wrong answer costs the merchant money or trust.
+
+1. **A poll that lands after unmount** (`LicenseSettings.tsx:141`) and **one that
+   rejects after it** (`:148`). Both are `mountedRef` guards. A suite that only
+   unmounts settled trees cannot tell whether they exist. Driven with a deferred
+   `checkLicenseStatus` released *after* `view.unmount()`.
+2. **The synthesised payload** (`:163-:181`). Rust can still answer
+   `{ payload: null, tier: 'pro' }` — the signed blob is gone but the tier is
+   known — and the card builds a minimal payload from it. Without that arm the
+   screen would fall into the *no licence* empty state on a licensed device and
+   offer the dashboard hand-off as if nothing were installed.
+3. **The flash timer's own callback** (`:106-:112`). `triggerFlash` is called on
+   every poll, so the green pulse's *removal* is a separate statement that only
+   runs when the 1.4 s timeout fires. Fake timers, `advanceTimersByTime(1_400)`.
+4. **Every rung of `relativeTime`** (`:38-:46`): `just now`, seconds, minutes, and
+   the clock-time fallback past an hour — the only branch that reads the bundle
+   locale (`[...l10n.bundles][0]?.locales[0] ?? 'en-US'`). Driven by spying
+   `Date.now` and forcing a re-render through the survey's open/close controls.
+5. **Both billing actions with a lapsed session** (`:254-:255`, `:286-:287`). The
+   `if (!sessionToken) throw` is what stops a scoped command being constructed
+   with an empty token, and its catch (`:262-:263`, `:295-:296`) is what tells the
+   operator `Failed to pause subscription` / `Failed to resume subscription`
+   instead of failing silently after the exit survey recorded an answer.
+6. **The survey's close path** (`:643`). Closing the exit survey must not pause
+   anything — pinned by asserting the modal leaves and the scoped command was
+   never invoked.
+
+### Ceilings, proven rather than assumed
+
+`:244` and `:278` are the two `if (!actionsAvailable) return;` guards at the head
+of `handlePauseConfirm` / `handleResume`. The only control that reaches them is
+the exit survey's `onConfirm`, and the survey is opened by a button the tablet
+render does not draw (`actionsAvailable && payload.status === 'active'`), so on
+this shell there is no DOM path — the modal is one `open` prop away, which is
+why the guard exists, but a test cannot open it without lying about the shell.
+Those two statements are the entire remainder.
+
+### Harness lesson (reusable)
+
+`vi.mocked(useWorkspace).mockReturnValueOnce(...)` is the wrong tool for a
+token-lapse case on an async card: the card **re-renders when its load resolves**,
+so the one-shot override is spent on the first render and the click that matters
+sees the harness token. The failure is loud (the scoped command is called with
+`mock-session-token`) but the cause is the mock, not the component. Use
+`mockReturnValue` and restore the harness default in `afterEach`.
+
+Also: the card mounts the real `OverQuotaCard`, so each mount issues a
+`get_over_quota_report_scoped` read; under fake timers that read logs a 1400 ms
+duration even though no wall clock moved. Harmless, but do not read those log
+timings as evidence.
+
+### Verification
+
+- New suite 8/8; three suites together 108/108 green.
+- UI typecheck stays at the standing 26 production errors; ESLint exit 0 on the
+  new file.
+- Commit `85adfd63b` — `test(settings): drive the license card's degraded answers
+  and stale timers` (one new file, 344 insertions).
