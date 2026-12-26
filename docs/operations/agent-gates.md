@@ -3032,7 +3032,7 @@ and `list_pending_offline_scoped` appear in `ui/src/api/offline.ts` nowhere; `pe
 does, and `OfflineQueueScreen` imports its wrapper. A name in `ui/src/api/` is not a call, and a call
 is not on screen.
 
-**The measurement that settles it.** `pendingOfflineCountScoped` (`ui/src/api/offline.ts:50`)
+**The measurement that settles it.** `pendingOfflineCountScoped` (`ui/src/api/offline.ts:63`)
 invokes `pending_offline_count_scoped`, and `OfflineQueueScreen` imports it --
 `import { pendingOfflineCountScoped }` at `ui/src/features/offline/OfflineQueueScreen.tsx:7`.
 The other four are named by no shipped file at all: `enqueue_offline_scoped`, `list_pending_offline_scoped`
