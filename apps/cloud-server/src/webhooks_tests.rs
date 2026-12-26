@@ -2294,3 +2294,149 @@ async fn stripe_signed_garbage_and_missing_payment_id_are_400() {
     assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
     assert_eq!(finalize_queue_count(&state).await, 0);
 }
+
+#[tokio::test]
+async fn stripe_charge_captured_real_shape_finalizes_only_full_capture() {
+    // A real Stripe Charge object never carries status "captured": its
+    // status enum is succeeded/pending/failed, capture is the boolean
+    // `captured`, and the money actually taken is `amount_captured`
+    // (which is below `amount` on a partial capture). The gate must
+    // read that shape: a full capture finalises, a partial or
+    // uncaptured charge must not finalise a sale it did not pay for.
+    let state = test_state_with_stripe("whsec_charge_captured");
+    {
+        let conn = state.db.lock().await;
+        seed_payment(&conn, "pi_charge_captured", "sale-charge-captured");
+    }
+    // Seeded payment row is 1000 USD.
+    for (event_id, object) in [
+        (
+            "evt_charge_partial",
+            serde_json::json!({
+                "id": "ch_partial", "payment_intent": "pi_charge_captured",
+                "amount": 1000, "amount_captured": 400, "captured": true,
+                "currency": "usd", "status": "succeeded",
+            }),
+        ),
+        (
+            "evt_charge_uncaptured",
+            serde_json::json!({
+                "id": "ch_uncaptured", "payment_intent": "pi_charge_captured",
+                "amount": 1000, "amount_captured": 0, "captured": false,
+                "currency": "usd", "status": "succeeded",
+            }),
+        ),
+    ] {
+        let (status, json) =
+            post_stripe_payment_object(&state, event_id, "charge.captured", object).await;
+        assert_eq!(status, StatusCode::OK, "{event_id} must be acknowledged");
+        assert_eq!(json["status"], "ignored", "{event_id} must not finalise");
+    }
+    assert_eq!(finalize_queue_count(&state).await, 0);
+
+    let full = serde_json::json!({
+        "id": "ch_full", "payment_intent": "pi_charge_captured",
+        "amount": 1000, "amount_captured": 1000, "captured": true,
+        "currency": "usd", "status": "succeeded",
+    });
+    let (status, json) =
+        post_stripe_payment_object(&state, "evt_charge_full", "charge.captured", full.clone())
+            .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(json["status"], "accepted");
+    assert_eq!(json["sale_id"], "sale-charge-captured");
+    assert_eq!(finalize_queue_count(&state).await, 1);
+
+    // Redelivery of the same event id is deduplicated, not re-applied.
+    let (status, json) =
+        post_stripe_payment_object(&state, "evt_charge_full", "charge.captured", full).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(json["status"], "already_processed");
+    assert_eq!(finalize_queue_count(&state).await, 1);
+}
+
+async fn post_square_event(
+    state: &CloudServerState,
+    payload: &str,
+    signature: &str,
+) -> (StatusCode, serde_json::Value) {
+    let resp = webhooks_router(state.clone())
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/webhooks/square")
+                .header("Content-Type", "application/json")
+                .header("x-square-hmacsha256-signature", signature)
+                .body(Body::from(payload.to_owned()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = resp.status();
+    let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+    let json = serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null);
+    (status, json)
+}
+
+fn square_completed_payload(event_id: &str, payment_id: &str) -> String {
+    let created_at = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    format!(
+        r#"{{"merchant_id":"m_001","type":"payment.updated","event_id":"{event_id}","created_at":"{created_at}","data":{{"type":"payment","id":"{payment_id}","object":{{"payment":{{"id":"{payment_id}","status":"COMPLETED","amount_money":{{"amount":1000,"currency":"USD"}}}}}}}}}}"#
+    )
+}
+
+#[tokio::test]
+async fn square_invalid_signature_is_401_and_does_not_burn_the_event_id() {
+    // A forged delivery must be refused AND leave no dedup row: if the
+    // refusal recorded the event id, the genuine redelivery that
+    // follows would be swallowed as already_processed and the paid
+    // sale would never finalise.
+    let secret = "sq0csp-invalid-sig-key";
+    let url = "https://example.com/api/webhooks/square";
+    let state = test_state_with_square(secret, url);
+    {
+        let conn = state.db.lock().await;
+        seed_payment(&conn, "pmt_square_badsig", "sale-square-badsig");
+    }
+    let payload = square_completed_payload("evt_sq_badsig", "pmt_square_badsig");
+
+    let (status, _) = post_square_event(
+        &state,
+        &payload,
+        "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(finalize_queue_count(&state).await, 0);
+
+    let signature = square_signature(payload.as_bytes(), url, secret);
+    let (status, json) = post_square_event(&state, &payload, &signature).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(json["status"], "accepted");
+    assert_eq!(json["sale_id"], "sale-square-badsig");
+    assert_eq!(finalize_queue_count(&state).await, 1);
+}
+
+#[tokio::test]
+async fn square_duplicate_delivery_finalizes_once() {
+    // Square delivers at-least-once; the same event id twice must
+    // enqueue exactly one finalize_sale.
+    let secret = "sq0csp-duplicate-key";
+    let url = "https://example.com/api/webhooks/square";
+    let state = test_state_with_square(secret, url);
+    {
+        let conn = state.db.lock().await;
+        seed_payment(&conn, "pmt_square_dup", "sale-square-dup");
+    }
+    let payload = square_completed_payload("evt_sq_dup", "pmt_square_dup");
+    let signature = square_signature(payload.as_bytes(), url, secret);
+
+    let (status, json) = post_square_event(&state, &payload, &signature).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(json["status"], "accepted");
+
+    let (status, json) = post_square_event(&state, &payload, &signature).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(json["status"], "already_processed");
+    assert_eq!(finalize_queue_count(&state).await, 1);
+}
