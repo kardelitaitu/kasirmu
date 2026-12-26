@@ -1001,3 +1001,142 @@ ORDER BY created;
 For each row: if the holder later verifies by OTP/Google, the hash is
 cleared automatically. Rows that never verify can be deleted once the
 operator is satisfied no legitimate signup is pending.
+
+## Tenant erasure: Postgres sync-DB purge (operator procedure)
+
+Deleting a tenant in the admin dashboard (`DELETE /api/v1/admin/tenants/{id}`,
+confirm-email required) erases everything the **license server** holds, in one
+transaction: machines, subscriptions, identity links and identity audit rows,
+trial registrations/claims/email logs, enterprise approval codes, checkout
+intents, region audit rows, build-integrity reports/alerts, the persisted
+login-lockout row, and the tenant record; in-memory sessions, OTP codes,
+exchange codes, pairing sessions, and limiter entries are dropped after the
+transaction commits. Two classes are **retained but anonymized** under the
+retention policy (`docs/security/data-residency-and-retention.md` §4; website
+privacy policy §7): license keys (financial audit trail — `activated_by`
+cleared, identifying notes scrubbed) and revenue events/adjustments
+(provider/amount/tier kept for tax and audit — tenant linkage, provider
+subscription id, and identifying notes cleared). The response body and the
+server log report per-class counts only; neither contains the tenant email.
+
+The license server has **no Postgres access** (no PG driver, no sync-DB
+credentials, and the sync API exposes no tenant-delete route), so the tenant's
+cloud-sync data in Postgres is purged by the operator, every time, as part of
+the same erasure request:
+
+1. **Capture identifiers first.** Before deleting anything, record the tenant
+   id and email from the admin dashboard. The Postgres rows key on the tenant
+   id; once the license-server tenant is gone there is nothing left to look it
+   up from.
+2. **Delete the license-server tenant** (admin dashboard, confirm-email).
+   This kills logins, sessions, machines, and subscription payloads
+   immediately, so no device can re-sync data into Postgres during step 3.
+3. **Purge Postgres** with the script below (`psql "$DATABASE_URL"`, the same
+   connection the runbook's RLS cutover uses). It runs in one transaction
+   and deletes from **every table that carries a `tenant_id`
+   column** — discovered from `information_schema` at run time, so a table
+   added later is covered without editing this procedure — retrying passes
+   until foreign-key ordering settles. If rows remain after the passes (a
+   child table without `tenant_id` is holding a foreign key, e.g.
+   `memo_revisions` → `memos` or `inventory` → `products`), the script aborts
+   and rolls back, naming the blocked table: delete that child table's rows
+   through its parent join (example below) and re-run — the script is
+   idempotent.
+4. **Verify**: re-run the count query at the end of the script; every table
+   must report `0`. Then confirm the tenant no longer appears in the admin
+   dashboard.
+5. **`audit_log` is retained, not purged.** It carries no `tenant_id`, is
+   append-only by trigger, and its rows form an HMAC hash chain: deleting one
+   tenant's rows mid-chain would break chain verification for every remaining
+   tenant. The tier retention sweep (retention policy §3) deletes audit rows
+   past their window and re-anchors the chain; that sweep is the audit
+   erasure path. If an erasure request demands immediate audit deletion, that
+   is an owner policy decision (chain re-anchoring procedure), not an
+   operator improvisation.
+6. **Residual copies** (state these to the requester; do not claim stronger
+   deletion than exists): database backups/PITR retain the data until their
+   windows elapse (retention policy §4 gap 3); server/PocketBase logs age out
+   on the log-retention window (privacy policy §7, typically 90 days);
+   payment providers (Midtrans, and Paddle when enabled) retain their own
+   transaction records under their legal obligations — raise a deletion
+   request with the provider if the erasure request covers it; support-form
+   messages were forwarded to the operator chat channel and are not stored
+   in PocketBase — delete the forwarded message there if one exists.
+
+```sql
+-- Tenant erasure: Postgres sync-DB purge. Set the tenant id, run whole file.
+-- psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f purge-tenant.sql
+\set tenant_id 'REPLACE-WITH-TENANT-ID'
+
+BEGIN;
+SELECT set_config('erasure.tenant_id', :'tenant_id', true);
+
+-- Every tenant_id-bearing table, discovered at run time. Retry passes
+--    absorb FK ordering between tenant tables. If rows remain afterwards
+--    (a child table without tenant_id holds a foreign key), abort and roll
+--    back, naming the blocked tables.
+DO $$
+DECLARE
+  tbl text;
+  pass int;
+  n bigint;
+  progress boolean;
+  blocked text := '';
+BEGIN
+  FOR pass IN 1..10 LOOP
+    progress := false;
+    FOR tbl IN
+      SELECT table_name FROM information_schema.columns
+      WHERE table_schema = 'public' AND column_name = 'tenant_id'
+      ORDER BY table_name
+    LOOP
+      BEGIN
+        EXECUTE format('DELETE FROM %I WHERE tenant_id = $1', tbl)
+          USING current_setting('erasure.tenant_id');
+        GET DIAGNOSTICS n = ROW_COUNT;
+        IF n > 0 THEN progress := true; END IF;
+      EXCEPTION WHEN foreign_key_violation THEN
+        NULL; -- child rows still reference this table; a later pass retries
+      END;
+    END LOOP;
+    EXIT WHEN NOT progress;
+  END LOOP;
+
+  FOR tbl IN
+    SELECT table_name FROM information_schema.columns
+    WHERE table_schema = 'public' AND column_name = 'tenant_id'
+    ORDER BY table_name
+  LOOP
+    EXECUTE format('SELECT COUNT(*) FROM %I WHERE tenant_id = $1', tbl)
+      INTO n USING current_setting('erasure.tenant_id');
+    IF n > 0 THEN
+      blocked := blocked || format(' %s=%s', tbl, n);
+    END IF;
+  END LOOP;
+  IF blocked <> '' THEN
+    RAISE EXCEPTION 'tenant rows remain (child-table FK?):%', blocked;
+  END IF;
+END $$;
+
+COMMIT;
+```
+
+Verify afterwards — the script already aborts if any tenant row remains, so
+a clean `COMMIT` is the verification; for an independent check, every listed
+table must count `0` for the tenant id:
+
+```sql
+SELECT table_name FROM information_schema.columns
+WHERE table_schema = 'public' AND column_name = 'tenant_id' ORDER BY 1;
+-- For each listed table: SELECT COUNT(*) FROM <table> WHERE tenant_id = '<id>';
+```
+
+Child-table example, if the purge aborts on a foreign key from a table
+without `tenant_id`:
+
+```sql
+DELETE FROM memo_revisions
+ WHERE memo_id IN (SELECT id FROM memos WHERE tenant_id = '<id>');
+DELETE FROM inventory
+ WHERE product_id IN (SELECT id FROM products WHERE tenant_id = '<id>');
+```
