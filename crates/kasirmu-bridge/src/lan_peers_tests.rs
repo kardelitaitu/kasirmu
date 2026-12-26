@@ -299,3 +299,437 @@ async fn approve_and_reject_write_catalogued_security_events() {
         "lan.peer rows must be in SECURITY_ACTIONS"
     );
 }
+
+// ── slice28 lane D: uncovered door arms ─────────────────────────────
+
+async fn s28d_audit_targets(tb: &TestBridge) -> Vec<(String, String)> {
+    let ctx = tb.ctx();
+    let conn = ctx.db.lock().await;
+    let mut stmt = conn
+        .prepare(
+            "SELECT action, target_id FROM audit_log \
+             WHERE action LIKE 'lan.peer.%' ORDER BY created_at, rowid",
+        )
+        .unwrap();
+    stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
+}
+
+async fn s28d_seed_pinned_raw(tb: &TestBridge, raw: &str) {
+    let ctx = tb.ctx();
+    let conn = ctx.db.lock().await;
+    kasirmu_core::Settings::set(&conn, kasirmu_lan::PskV2Config::PINNED_PEERS_SETTING, raw)
+        .unwrap();
+}
+
+/// A clean list is oldest-first with every DTO field carried through,
+/// and a read that prunes nothing does not rewrite the stored value.
+#[tokio::test]
+async fn s28d_list_sorts_oldest_first_and_does_not_rewrite_when_nothing_pruned() {
+    let tb = TestBridge::new();
+    let token = tb
+        .token_granting(kasirmu_core::permissions::SETTINGS_EDIT)
+        .await;
+    let now = now_secs();
+    let raw = format!(
+        "[ {{ \"key\": \"{}\", \"first_seen\": {}, \"last_seen\": {}, \"addr\": \"10.0.0.9:1\" }}, \
+           {{ \"key\": \"{}\", \"first_seen\": {}, \"last_seen\": {}, \"addr\": \"10.0.0.8:2\" }} ]",
+        key_hex(31),
+        now - 10,
+        now - 5,
+        key_hex(32),
+        now - 100,
+        now - 50,
+    );
+    {
+        let ctx = tb.ctx();
+        let conn = ctx.db.lock().await;
+        kasirmu_core::Settings::set(&conn, PENDING_PEERS_SETTING, &raw).unwrap();
+    }
+
+    let listed = list_pending_lan_peers_scoped(&tb.ctx(), &token)
+        .await
+        .unwrap();
+    assert_eq!(listed.len(), 2);
+    assert_eq!(listed[0].key, key_hex(32), "oldest first sighting first");
+    assert_eq!(listed[0].first_seen, now - 100);
+    assert_eq!(listed[0].last_seen, now - 50);
+    assert_eq!(listed[0].addr, "10.0.0.8:2");
+    assert_eq!(listed[1].key, key_hex(31));
+    assert_eq!(listed[1].first_seen, now - 10);
+    assert_eq!(listed[1].last_seen, now - 5);
+    assert_eq!(listed[1].addr, "10.0.0.9:1");
+    assert_eq!(
+        read_setting(&tb, PENDING_PEERS_SETTING).await.as_deref(),
+        Some(raw.as_str()),
+        "nothing pruned, so the stored value must not be rewritten"
+    );
+}
+
+/// A malformed PINNED list refuses every door (not just a malformed
+/// pending list) and neither setting is overwritten.
+#[tokio::test]
+async fn s28d_malformed_pinned_setting_refuses_every_door_without_overwriting() {
+    let tb = TestBridge::new();
+    let token = tb
+        .token_granting(kasirmu_core::permissions::SETTINGS_EDIT)
+        .await;
+    seed_pending(&tb, &[pending(33, now_secs())]).await;
+    s28d_seed_pinned_raw(&tb, "[\"zz\"]").await;
+    let pending_before = read_setting(&tb, PENDING_PEERS_SETTING).await;
+
+    for result in [
+        list_pending_lan_peers_scoped(&tb.ctx(), &token)
+            .await
+            .map(|_| ()),
+        approve_lan_peer_scoped(&tb.ctx(), &token, LanPeerKeyArgs { key: key_hex(33) })
+            .await
+            .map(|_| ()),
+        reject_lan_peer_scoped(&tb.ctx(), &token, LanPeerKeyArgs { key: key_hex(33) })
+            .await
+            .map(|_| ()),
+    ] {
+        let err = result.expect_err("a malformed pin list must refuse the door");
+        assert!(
+            matches!(&err, BridgeError::Invalid(message)
+                if message.contains(kasirmu_lan::PskV2Config::PINNED_PEERS_SETTING)),
+            "the refusal must name the pinned setting, got {err:?}"
+        );
+    }
+    assert_eq!(
+        read_setting(&tb, PENDING_PEERS_SETTING).await,
+        pending_before
+    );
+    assert_eq!(
+        read_setting(&tb, kasirmu_lan::PskV2Config::PINNED_PEERS_SETTING)
+            .await
+            .as_deref(),
+        Some("[\"zz\"]"),
+        "the malformed pin list is evidence; it must not be overwritten"
+    );
+    assert!(s28d_audit_targets(&tb).await.is_empty());
+}
+
+/// Approving an already-pinned key is idempotent: the stale pending
+/// row drops, the pin is canonicalised to lowercase exactly once, a
+/// second approve still succeeds, and no security event is written
+/// for a decision that installed nothing new.
+#[tokio::test]
+async fn s28d_approve_already_pinned_is_idempotent_and_writes_no_event() {
+    let tb = TestBridge::new();
+    let token = tb
+        .token_granting(kasirmu_core::permissions::SETTINGS_EDIT)
+        .await;
+    let now = now_secs();
+    seed_pending(&tb, &[pending(34, now), pending(35, now)]).await;
+    s28d_seed_pinned_raw(&tb, &format!("[\"{}\"]", key_hex(34).to_uppercase())).await;
+
+    for attempt in 0..2 {
+        let remaining =
+            approve_lan_peer_scoped(&tb.ctx(), &token, LanPeerKeyArgs { key: key_hex(34) })
+                .await
+                .unwrap_or_else(|e| {
+                    panic!("already-pinned approve #{attempt} must succeed: {e:?}")
+                });
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].key, key_hex(35));
+    }
+    let pinned_raw = read_setting(&tb, kasirmu_lan::PskV2Config::PINNED_PEERS_SETTING)
+        .await
+        .unwrap();
+    assert_eq!(
+        pinned_raw,
+        format!("[\"{}\"]", key_hex(34)),
+        "one canonical lowercase pin, never a duplicate"
+    );
+    assert!(
+        s28d_audit_targets(&tb).await.is_empty(),
+        "an idempotent re-approve installs nothing and must not audit as a new approval"
+    );
+}
+
+/// Refusals still prune expired rows and persist that pruning: the
+/// pin-cap refusal and a malformed key both leave the stored list
+/// holding only live entries, as the module contract promises
+/// (pruned on every read/write).
+#[tokio::test]
+async fn s28d_refusals_prune_expired_rows_and_persist_the_pruning() {
+    let tb = TestBridge::new();
+    let token = tb
+        .token_granting(kasirmu_core::permissions::SETTINGS_EDIT)
+        .await;
+    let now = now_secs();
+    let expired = || {
+        pending(
+            36,
+            now - kasirmu_lan::enrolment::PENDING_LAN_PEER_TTL_SECS - 1,
+        )
+    };
+    let live = || pending(37, now);
+
+    // Pin list at its cap: approving the live key refuses as full.
+    let pinned: Vec<String> = (0..256).map(|i| format!("{i:064x}")).collect();
+    s28d_seed_pinned_raw(&tb, &serde_json::to_string(&pinned).unwrap()).await;
+    seed_pending(&tb, &[expired(), live()]).await;
+    let err = approve_lan_peer_scoped(&tb.ctx(), &token, LanPeerKeyArgs { key: key_hex(37) })
+        .await
+        .expect_err("a full pin list must refuse a new pin");
+    assert!(format!("{err:?}").contains("full"), "got {err:?}");
+    let stored =
+        parse_pending_peers(read_setting(&tb, PENDING_PEERS_SETTING).await.as_deref()).unwrap();
+    assert_eq!(
+        stored.iter().map(|p| p.key.clone()).collect::<Vec<_>>(),
+        vec![key_hex(37)],
+        "the cap refusal must still prune and persist the expired row"
+    );
+    let pinned_raw = read_setting(&tb, kasirmu_lan::PskV2Config::PINNED_PEERS_SETTING)
+        .await
+        .unwrap();
+    assert_eq!(
+        kasirmu_lan::PskV2Config::parse_pinned_peers(Some(&pinned_raw))
+            .unwrap()
+            .len(),
+        256,
+        "the refused approve must not grow or shrink the pin list"
+    );
+
+    // A malformed key on either decision door prunes the same way.
+    seed_pending(&tb, &[expired(), live()]).await;
+    assert!(
+        approve_lan_peer_scoped(&tb.ctx(), &token, LanPeerKeyArgs { key: "zz".into() })
+            .await
+            .is_err()
+    );
+    let stored =
+        parse_pending_peers(read_setting(&tb, PENDING_PEERS_SETTING).await.as_deref()).unwrap();
+    assert_eq!(stored.len(), 1, "malformed approve must prune expired rows");
+    assert_eq!(stored[0].key, key_hex(37));
+
+    seed_pending(&tb, &[expired(), live()]).await;
+    assert!(
+        reject_lan_peer_scoped(&tb.ctx(), &token, LanPeerKeyArgs { key: "zz".into() })
+            .await
+            .is_err()
+    );
+    let stored =
+        parse_pending_peers(read_setting(&tb, PENDING_PEERS_SETTING).await.as_deref()).unwrap();
+    assert_eq!(stored.len(), 1, "malformed reject must prune expired rows");
+    assert_eq!(stored[0].key, key_hex(37));
+    assert!(s28d_audit_targets(&tb).await.is_empty());
+}
+
+/// Rejecting an expired entry is a successful removal (unlike
+/// approve), and other expired rows are pruned with it.
+#[tokio::test]
+async fn s28d_reject_expired_entry_succeeds_and_prunes_other_expired() {
+    let tb = TestBridge::new();
+    let token = tb
+        .token_granting(kasirmu_core::permissions::SETTINGS_EDIT)
+        .await;
+    let now = now_secs();
+    let ttl = kasirmu_lan::enrolment::PENDING_LAN_PEER_TTL_SECS;
+    seed_pending(
+        &tb,
+        &[
+            pending(38, now - ttl - 10),
+            pending(39, now - ttl - 20),
+            pending(40, now),
+        ],
+    )
+    .await;
+
+    let remaining = reject_lan_peer_scoped(&tb.ctx(), &token, LanPeerKeyArgs { key: key_hex(38) })
+        .await
+        .expect("rejecting an expired entry is a removal, not a refusal");
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining[0].key, key_hex(40));
+    let stored =
+        parse_pending_peers(read_setting(&tb, PENDING_PEERS_SETTING).await.as_deref()).unwrap();
+    assert_eq!(stored.len(), 1);
+    assert_eq!(
+        s28d_audit_targets(&tb).await,
+        vec![("lan.peer.rejected".to_string(), key_hex(38))]
+    );
+}
+
+/// The doors accept a padded uppercase key (enrolment normalises
+/// it), so the security event must name the canonical key that was
+/// actually pinned/rejected — not the caller's padded spelling.
+#[tokio::test]
+async fn s28d_padded_uppercase_keys_record_canonical_audit_target() {
+    let tb = TestBridge::new();
+    let token = tb
+        .token_granting(kasirmu_core::permissions::SETTINGS_EDIT)
+        .await;
+    let now = now_secs();
+    seed_pending(&tb, &[pending(41, now), pending(42, now)]).await;
+
+    approve_lan_peer_scoped(
+        &tb.ctx(),
+        &token,
+        LanPeerKeyArgs {
+            key: format!("  {}  ", key_hex(41).to_uppercase()),
+        },
+    )
+    .await
+    .unwrap();
+    reject_lan_peer_scoped(
+        &tb.ctx(),
+        &token,
+        LanPeerKeyArgs {
+            key: format!("\t{}\n", key_hex(42).to_uppercase()),
+        },
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(
+        s28d_audit_targets(&tb).await,
+        vec![
+            ("lan.peer.approved".to_string(), key_hex(41)),
+            ("lan.peer.rejected".to_string(), key_hex(42)),
+        ],
+        "audit targets must be the canonical keys, matching the pin list"
+    );
+}
+
+/// When the settings write itself fails, no door claims success, no
+/// partial pin lands, and no security event records a decision that
+/// was not persisted.
+#[tokio::test]
+async fn s28d_settings_write_failure_refuses_without_audit_or_partial_pin() {
+    let tb = TestBridge::new();
+    let token = tb
+        .token_granting(kasirmu_core::permissions::SETTINGS_EDIT)
+        .await;
+    let now = now_secs();
+    async fn block_writes(tb: &TestBridge) {
+        let ctx = tb.ctx();
+        let conn = ctx.db.lock().await;
+        conn.execute_batch(
+            "CREATE TRIGGER s28d_block_settings_insert BEFORE INSERT ON settings \
+             BEGIN SELECT RAISE(ABORT, 's28d write block'); END; \
+             CREATE TRIGGER s28d_block_settings_update BEFORE UPDATE ON settings \
+             BEGIN SELECT RAISE(ABORT, 's28d write block'); END;",
+        )
+        .unwrap();
+    }
+    async fn unblock_writes(tb: &TestBridge) {
+        let ctx = tb.ctx();
+        let conn = ctx.db.lock().await;
+        conn.execute_batch(
+            "DROP TRIGGER s28d_block_settings_insert; \
+             DROP TRIGGER s28d_block_settings_update;",
+        )
+        .unwrap();
+    }
+
+    // List whose pruning cannot persist refuses instead of showing a
+    // list that is not what is stored.
+    seed_pending(
+        &tb,
+        &[
+            pending(
+                43,
+                now - kasirmu_lan::enrolment::PENDING_LAN_PEER_TTL_SECS - 1,
+            ),
+            pending(44, now),
+        ],
+    )
+    .await;
+    block_writes(&tb).await;
+    assert!(
+        list_pending_lan_peers_scoped(&tb.ctx(), &token)
+            .await
+            .is_err(),
+        "an unpersistable pruning must refuse, not report a phantom list"
+    );
+    unblock_writes(&tb).await;
+    assert_eq!(
+        parse_pending_peers(read_setting(&tb, PENDING_PEERS_SETTING).await.as_deref())
+            .unwrap()
+            .len(),
+        2,
+        "the failed write left the stored list untouched"
+    );
+
+    // Approve whose batch cannot persist pins nothing and audits nothing.
+    seed_pending(&tb, &[pending(44, now)]).await;
+    block_writes(&tb).await;
+    assert!(
+        approve_lan_peer_scoped(&tb.ctx(), &token, LanPeerKeyArgs { key: key_hex(44) })
+            .await
+            .is_err()
+    );
+    unblock_writes(&tb).await;
+    assert!(
+        read_setting(&tb, kasirmu_lan::PskV2Config::PINNED_PEERS_SETTING)
+            .await
+            .is_none(),
+        "no partial pin may land when the batch fails"
+    );
+    assert_eq!(
+        parse_pending_peers(read_setting(&tb, PENDING_PEERS_SETTING).await.as_deref())
+            .unwrap()
+            .len(),
+        1,
+        "the pending row survives a failed approve"
+    );
+
+    // Reject whose persist fails likewise keeps the row.
+    block_writes(&tb).await;
+    assert!(
+        reject_lan_peer_scoped(&tb.ctx(), &token, LanPeerKeyArgs { key: key_hex(44) })
+            .await
+            .is_err()
+    );
+    unblock_writes(&tb).await;
+    assert_eq!(
+        parse_pending_peers(read_setting(&tb, PENDING_PEERS_SETTING).await.as_deref())
+            .unwrap()
+            .len(),
+        1
+    );
+    assert!(
+        s28d_audit_targets(&tb).await.is_empty(),
+        "no decision was persisted, so no security event may claim one"
+    );
+}
+
+/// A broken settings table refuses as a fault on every door, never
+/// as an empty pending list an operator could act on.
+#[tokio::test]
+async fn s28d_broken_settings_table_refuses_instead_of_reading_empty() {
+    let tb = TestBridge::new();
+    let token = tb
+        .token_granting(kasirmu_core::permissions::SETTINGS_EDIT)
+        .await;
+    seed_pending(&tb, &[pending(45, now_secs())]).await;
+    {
+        let ctx = tb.ctx();
+        let conn = ctx.db.lock().await;
+        conn.execute_batch("DROP TABLE settings;").unwrap();
+    }
+    for result in [
+        list_pending_lan_peers_scoped(&tb.ctx(), &token)
+            .await
+            .map(|_| ()),
+        approve_lan_peer_scoped(&tb.ctx(), &token, LanPeerKeyArgs { key: key_hex(45) })
+            .await
+            .map(|_| ()),
+        reject_lan_peer_scoped(&tb.ctx(), &token, LanPeerKeyArgs { key: key_hex(45) })
+            .await
+            .map(|_| ()),
+    ] {
+        let err = result.expect_err("a broken settings table must refuse");
+        assert!(
+            !matches!(
+                err,
+                BridgeError::PermissionDenied(_) | BridgeError::InvalidSession
+            ),
+            "a storage fault is not an auth verdict, got {err:?}"
+        );
+    }
+}
