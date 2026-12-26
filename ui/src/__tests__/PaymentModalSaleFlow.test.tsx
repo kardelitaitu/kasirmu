@@ -4876,3 +4876,88 @@ describe('PaymentModal — what a line carries into the sale', () => {
     });
   });
 });
+
+// ── A split tender and a stock shortfall in the same sale ──────────────────
+// The retry builds its OWN payment rows from paymentSplitsFromState(), and on a
+// split sale that is a non-empty list — the mapping arm at PaymentModal.tsx:2427.
+// Every other case here is single-tender, so that arm had never run.
+describe('PaymentModal — a split tender survives a stock shortfall', () => {
+  it('maps each split onto the retry receipt', async () => {
+    const shortfall = {
+      requiresResolution: true,
+      shortfalls: [
+        {
+          sku: 'COFFEE',
+          productName: 'Coffee',
+          requestedQty: 2,
+          primaryQtyAvailable: 1,
+          deficit: 1,
+          primaryLocationId: 'main',
+          alternatives: [],
+        },
+      ],
+    };
+    invokeMock.mockImplementation((cmd: string): Promise<unknown> => {
+      if (cmd === 'get_enabled_features') return Promise.resolve({ features: ['gift-cards'] });
+      if (cmd === 'complete_sale_scoped') {
+        return Promise.reject({
+          kind: 'core',
+          subKind: 'validation',
+          message: 'validation error: stock: ' + JSON.stringify(shortfall),
+        });
+      }
+      if (cmd === 'complete_sale_with_resolved_shortfalls_scoped') {
+        // No total and no read-back: the receipt then has to fall back to the
+        // retry result, which is the other half of the same builder.
+        return Promise.resolve({ saleId: 'sale-2', lineCount: 1 });
+      }
+      if (cmd === 'get_sale_scoped') return Promise.resolve(null);
+      return DEFAULT_INVOKE_IMPL(cmd);
+    });
+
+    await renderWithFluent(
+      <PaymentModal
+        open
+        sessionToken="mock-token"
+        lineItems={[lineItem()]}
+        total={usd(700)}
+        userId="test-user-id"
+        onComplete={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    // Split mode: 100 cash + 600 by gift card naming a real card.
+    await userEvent.click(screen.getByLabelText(/split payment across methods/i));
+    const amounts = () =>
+      Array.from(document.querySelectorAll<HTMLInputElement>('.payment-split-amount-input'));
+    await waitFor(() => expect(amounts().length).toBeGreaterThanOrEqual(2));
+    await userEvent.type(amounts()[0]!, '1');
+    await userEvent.type(amounts()[1]!, '6');
+    const row2 = document.querySelectorAll<HTMLElement>('.payment-split-row')[1]!;
+    await userEvent.click(within(row2).getByRole('radio', { name: /gift card/i }));
+    const cardInput = document.querySelector<HTMLInputElement>('.payment-split-gift-card-input')!;
+    await userEvent.type(cardInput, 'GC-0001-2345');
+
+    await userEvent.click(screen.getByTestId('settle-button'));
+    expect(await screen.findByText('Insufficient Stock')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: /confirm & continue/i }));
+
+    type RetryPayload = {
+      args: { paymentSplits?: Array<Record<string, unknown>> };
+    };
+    await waitFor(() => {
+      const calls = invokeMock.mock.calls as unknown as Array<[string, RetryPayload]>;
+      const retry = calls.find((c) => c[0] === 'complete_sale_with_resolved_shortfalls_scoped');
+      expect(retry, 'the retry never reached the scoped command').toBeDefined();
+      // Two mapped rows, in entry order. The tender the cashier typed is
+      // carried through untouched: the retry does not re-derive the split.
+      expect(retry![1].args.paymentSplits).toHaveLength(2);
+      expect(
+        retry![1].args.paymentSplits?.map((ps) => `${ps.method}:${ps.amountMinor}`),
+      ).toEqual(['cash:100', 'gift_card:600']);
+    });
+    // The retry result's sale id reaches the paper when the read-back is absent.
+    expect(await screen.findByText('SALE-sale-2')).toBeInTheDocument();
+  });
+});
