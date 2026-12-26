@@ -3859,3 +3859,65 @@ notices a production edit moved somebody else's citation, and it only runs in th
 focusVisibleCompliance, screenExtraction, mockFactorySurface + the suite) 375/375 green after
 the citation repair; UI typecheck at the standing 26 production errors with none from the new
 cases; ESLint exit 0.
+
+---
+
+## Round 64 — StaffDetailDrawer part two: the edit save
+
+**Date:** 2026-12-27. **Commit:** suite append (this round), continuing 1f824e8f5.
+
+**Target:** `ui/src/features/staff/components/StaffDetailDrawer.tsx`. Round 63 closed the
+validation arms; this round closed the SAVE path, which had never run in either mode.
+
+| metric | round-63 baseline | after round 64 |
+|---|---|---|
+| statements | 165/237 = 69.62% | 203/237 = 85.65% |
+| functions | 40/66 = 60.61% | 46/66 = 69.70% |
+| branches | 95/247 = 38.46% | 194/247 = 78.54% |
+
+**Six cases added:**
+
+1. an edit writes the profile and the assignment in ONE IPC call — `id`, `username`,
+   `display_name`, `role_id`, `is_active`, `assignment.scope_mode`, `profile.email`,
+   `profile.national_id` all asserted on the payload, and NO `pin` key at all (STAFF-03:
+   nothing typed means nothing rotated); the close, the toast and `onSaved` all follow;
+2. typing a new PIN puts it in the payload (`pin: '5678'`);
+3. a WITHHELD national id (ADR #35 D6): the input is disabled, Save stays ENABLED, and the
+   payload carries no `national_id` key — the backend preserves the stored document rather
+   than receiving a blank that would erase it;
+4. the plan-limit rejection paints the quota banner (`staff-error-quota-limit`) and not the
+   generic error line, because telling the owner "data is bad" when the tier is the limit
+   sends them to fix the wrong thing;
+5. a plain rejection keeps the backend text out of the UI (ERR-05): no banner, and the raw
+   `db is locked` never appears;
+6. the selected manager role renders its granted permission keys as chips (`sales:void`,
+   `inventory:adjust`).
+
+**Harness finding worth keeping:** the drawer seeds its form in the RENDER PHASE, comparing
+`{open, member}` against the previous request — so a drawer MOUNTED ALREADY OPEN never runs
+the reset and sits on `EMPTY_FORM`: blank username, blank display name, Save permanently
+disabled. Production mounts it closed (`StaffManagementScreen.tsx:727` passes
+`open={showModal}`), so the first real open does reset and the app is not broken today. It is a
+latent shape, though: any future call site that conditionally mounts the drawer while open
+would present an uneditable member. The suite therefore opens it the way the app does, through
+an `EditHarness` with its own `useState(false)` and an open button, and a comment in the file
+names the mount site. Recorded here as an observation for the staff lane, not fixed from the
+test side.
+
+**Ceilings, each read rather than guessed:**
+
+- `:157`-`:164` the `roleVariant` switch arms for `owner`/`admin`/`role-owner`/`role-admin`/
+  `auditor` — cosmetic badge colour, reachable only with a member of that role; one manager arm
+  was taken, the rest are churn;
+- `:414` the date-of-birth regex (round 63 note: `input[type=date]` normalizes);
+- `:522` the profile read's no-token return and `:631`-`:632` the save's no-token return — the
+  drawer does not mount its body without a session, so neither arm is reachable from a mount;
+- `:527`-`:528` the `.catch(() => [])` twins for stores and legal entities: both reads succeed in
+  this suite, and an empty list is already covered by the fixtures;
+- `:555` the `status === 'active'` filter needs a list that contains an inactive entity;
+- `:610`/`:613` the role-required and PIN-length arms behind a disabled Save;
+- `:694` `openUpgradePricing` (a real website launch), and `:1140`-`:1229` the JSX placeholders,
+  which are per-render expressions rather than handlers.
+
+**Verification:** 13/13 suite green; guard group 381/381 green; UI typecheck back at exactly the
+standing 26 production errors with none from the file; ESLint exit 0.
