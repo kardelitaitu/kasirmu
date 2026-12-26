@@ -69,8 +69,8 @@ uncovered generated Specta wrapper functions; `_measured` (2026-09-27) and
   `npm run test:coverage -- --coverage.reportOnFailure` (2026-12-26T12:28:19Z–12:34:40Z).
 - Results: run1 lines 33259/36564 = 90.96%, statements 36907/41768 = 88.36%,
   functions 9618/11070 = 86.88%, branches 23829/29440 = 80.94%; run2 33268/36564 =
-  90.98%, statements 36917/41768 = 88.39%, functions 9621/11070 = 86.93%, branches
-  23847/29440 = 80.99%; identical denominators; 920 test files passed, 14190 passed /
+  90.98%, statements 36919/41768 = 88.39%, functions 9624/11070 = 86.93%, branches
+  23845/29440 = 80.99%; identical denominators; 920 test files passed, 14190 passed /
   3 skipped / 1 todo, exit 0 in both.
 - `verify-ui-coverage-floors.py --summary` exited 0 on both runs: 4 aggregate floors
   (88.9 / 86.3 / 84.8 / 78.9, ratcheted 2026-12-26 in `85926a811`) + 34 area floors.
