@@ -5095,3 +5095,201 @@ describe('PosScreen — the pay and drawer guards', () => {
     ).not.toHaveBeenCalled();
   });
 });
+
+// ── Resuming a tab: its deduction location, and what happens when the paid tab
+//    cannot be deleted ────────────────────────────────────────────────────────
+//
+// POS-01: `onRestoreDeductionLocation` (PosScreen.tsx:907-925) is the only place the
+// cart learns which location a RESUMED tab was deducting from. Its three arms — a
+// named location, a location id with no row, and a failed read — all end in a
+// different string on the sidebar row, and none of them had ever run.
+describe('PosScreen — resuming a tab with a deduction location', () => {
+  const TAB = {
+    id: 'bill-9',
+    label: 'Tab 9',
+    item_count: 1,
+    total_minor: 700,
+    currency: 'USD',
+    created_at: '2026-01-01T00:00:00Z',
+    bill_type: 'open_bill',
+    customer_name: null,
+    deduction_location_id: 'loc-9' as string | null,
+    cart_data: JSON.stringify({
+      lines: [{ sku: 'ITEM-001', name: 'Test Item', qty: 1, unit_price: { minor_units: 700, currency: 'USD' } }],
+    }),
+  };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(settingsApi.getSettingScoped).mockReset().mockResolvedValue(null);
+    localStorage.clear();
+    wsState.sessionToken = 'mock-session-token';
+    wsState.activeWorkspace = 'restaurant-pos';
+    wsState.scopeTypeKey = 'restaurant-pos';
+    vi.mocked(salesApi.listOpenBillsScoped).mockResolvedValue([{ ...TAB }] as never);
+    vi.mocked(salesApi.getHeldCartScoped).mockResolvedValue({ ...TAB } as never);
+  });
+
+  async function resumeTab(user: ReturnType<typeof userEvent.setup>) {
+    await user.click(await screen.findByRole('button', { name: /view open bills/i }));
+    await waitFor(() => {
+      expect(document.querySelector('.pos-held-list-modal')).not.toBeNull();
+    });
+    await user.click(screen.getByRole('button', { name: /resume/i }));
+    await waitFor(() => {
+      expect(screen.queryByRole('button', { name: /update open tab/i })).not.toBeNull();
+    });
+  }
+
+  async function openSidebar(user: ReturnType<typeof userEvent.setup>) {
+    await user.click(document.querySelector('.restaurant-sidebar-btn') as HTMLElement);
+    await waitFor(() => { expect(document.querySelector('.restaurant-sidebar')).not.toBeNull(); });
+  }
+
+  it('names the location the tab was deducting from, and marks an override', async () => {
+    const user = userEvent.setup();
+    await renderPosScreenWithShift();
+    // AFTER the helper, not before: renderPosScreenWithShift installs its OWN
+    // implementation of this mock (around line 530, 'Store Inventory'), so anything
+    // queued earlier is overwritten immediately. Same trap as the print case.
+    vi.mocked(salesApi.getCartDeductionLocationScoped).mockResolvedValue({
+      locationName: 'Kitchen Counter',
+      overriddenAt: '2026-01-02T00:00:00Z',
+    } as never);
+    await resumeTab(user);
+
+    expect(
+      vi.mocked(salesApi.getCartDeductionLocationScoped),
+      'the tab location was never hydrated',
+    ).toHaveBeenCalledWith('mock-session-token', 'loc-9');
+
+    await openSidebar(user);
+    await waitFor(() => {
+      expect(
+        screen.getByRole('button', { name: /deducting from kitchen counter/i }),
+        'the sidebar does not name the restored location',
+      ).toBeTruthy();
+    });
+    expect(
+      document.querySelector('[data-testid="restaurant-sidebar-deduction-override"]'),
+      'an overridden location is not marked',
+    ).not.toBeNull();
+  });
+
+  it('falls back to the raw location id when the row is gone', async () => {
+    const user = userEvent.setup();
+    await renderPosScreenWithShift();
+    vi.mocked(salesApi.getCartDeductionLocationScoped).mockResolvedValue(null as never);
+    await resumeTab(user);
+    await openSidebar(user);
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /deducting from loc-9/i })).toBeTruthy();
+    });
+    expect(
+      document.querySelector('[data-testid="restaurant-sidebar-deduction-override"]'),
+      'a plain location must not claim an override',
+    ).toBeNull();
+  });
+
+  it('falls back to the raw location id when the read fails', async () => {
+    const user = userEvent.setup();
+    await renderPosScreenWithShift();
+    vi.mocked(salesApi.getCartDeductionLocationScoped).mockRejectedValue('offline' as never);
+    await resumeTab(user);
+    await openSidebar(user);
+    await waitFor(() => {
+      expect(
+        screen.getByRole('button', { name: /deducting from loc-9/i }),
+        'a failed hydration left the cart with no location at all',
+      ).toBeTruthy();
+    });
+  });
+});
+
+// The paid tab's delete is fire-and-forget for the SALE's sake, but its refusal must
+// still be spoken and must still re-read the list — a settled tab left in the database
+// is one the next waiter can recall and sell twice (PosScreen.tsx:995-1029).
+describe('PosScreen — a paid tab that refuses to delete', () => {
+  it('speaks the refusal and re-reads the list once the write settles', async () => {
+    wsState.sessionToken = 'mock-session-token';
+    wsState.activeWorkspace = 'store-pos';
+    wsState.scopeTypeKey = 'restaurant-pos';
+    vi.mocked(salesApi.listOpenBillsScoped).mockResolvedValue([
+      {
+        id: 'bill-1',
+        label: 'Tab 1',
+        item_count: 1,
+        total_minor: 700,
+        currency: 'USD',
+        created_at: '2026-01-01T00:00:00Z',
+        bill_type: 'open_bill',
+        customer_name: null,
+      },
+    ] as never);
+    vi.mocked(salesApi.getHeldCartScoped).mockResolvedValue({
+      id: 'bill-1',
+      label: 'Tab 1',
+      item_count: 1,
+      total_minor: 700,
+      currency: 'USD',
+      created_at: '2026-01-01T00:00:00Z',
+      bill_type: 'open_bill',
+      customer_name: null,
+      deduction_location_id: null,
+      cart_data: JSON.stringify({
+        lines: [{ sku: 'ITEM-001', name: 'Test Item', qty: 1, unit_price: { minor_units: 700, currency: 'USD' } }],
+      }),
+    } as never);
+    vi.mocked(productsApi.lookupByBarcodeScoped).mockImplementation((() => Promise.resolve({
+      sku: 'ITEM-001',
+      name: 'Test Item',
+      category: 'Test',
+      price: { minor_units: 700, currency: 'USD' },
+      barcode: 'BARCODE-001',
+      in_stock: true,
+      stock_qty: 100,
+      tax_rate_ids: [],
+      product_type: 'standard',
+      created_at: '',
+      price_updated_at: '',
+    })) as never);
+
+    const user = userEvent.setup();
+    await renderPosScreenWithShift();
+    await act(async () => { mockedBarcode.triggerScan('BARCODE-001'); });
+    await waitFor(() => {
+      expect(document.querySelectorAll('[data-testid="cart-panel-line-item"]').length).toBe(1);
+    });
+    wsState.activeWorkspace = 'restaurant-pos';
+    await user.click(screen.getByRole('button', { name: /view open bills/i }));
+    await waitFor(() => { expect(document.querySelector('.pos-held-list-modal')).not.toBeNull(); });
+    await user.click(screen.getByRole('button', { name: /resume/i }));
+    await waitFor(() => {
+      expect(screen.queryByRole('button', { name: /update open tab/i })).not.toBeNull();
+    });
+
+    const readsBefore = vi.mocked(salesApi.listOpenBillsScoped).mock.calls.length;
+    vi.mocked(salesApi.deleteHeldCartScoped).mockRejectedValue('database is locked' as never);
+
+    await user.click(screen.getByRole('button', { name: /^charge the customer$/i }));
+    await screen.findByTestId('settle-button', {}, { timeout: 5000 });
+    await user.type(screen.getByLabelText(/amount tendered/i), '10.00');
+    const settle = screen.getByTestId('settle-button');
+    await waitFor(() => expect((settle as HTMLButtonElement).disabled).toBe(false));
+    await user.click(settle);
+    await user.click(await screen.findByRole('button', { name: /skip/i }, { timeout: 5000 }));
+
+    await waitFor(() => {
+      expect(
+        document.body.textContent ?? '',
+        'the refused delete was silent',
+      ).toMatch(/failed to delete the held cart/i);
+    }, { timeout: 8000 });
+    await waitFor(() => {
+      expect(
+        vi.mocked(salesApi.listOpenBillsScoped).mock.calls.length,
+        'the list was not re-read after the refusal, so the tab stays invisible',
+      ).toBeGreaterThan(readsBefore);
+    }, { timeout: 8000 });
+  });
+});
