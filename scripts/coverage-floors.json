@@ -117,7 +117,7 @@
     "modules-currency": 94.3,
     "kasirmu-notification": 94.6,
     "kasirmu-plugin": 90.1,
-    "kasirmu-bridge": 93.5,
+    "kasirmu-bridge": 94.2,
     "kasirmu-lua": 91.1,
     "kasirmu-api": 89.2,
     "kasirmu-security": 90.0,
@@ -418,6 +418,17 @@
     "repeatability": "Denominators and covered counts identical exactly both runs: 24202 lines, 35580 regions, 87 files, 23136 covered lines each run. Suite green run 1 (2618 passed, 0 failed, 1 ignored); run 2 had one failure in the pre-existing sync_run_scoped_drains_large_backlog_in_bounded_batches (EOF while parsing a sync payload under load; it passed run 1 and the pre-landing suite) and its coverage was byte-identical in totals and per-file covered counts, so the measurement stands. Slice23 added 36 tests (sync/testing, topology, pos checkout, license doors); against slice22 the denominator fell 24522 -> 24202 and covered lines 23336 -> 23136 because the integration moved machine identity and the data DTOs out of the bridge, while the percentage rose 95.16 -> 95.60.",
     "floor": "93.1 -> 93.5 = measured 95.60 minus 2, rounded down. Margin above Platform/API target 85 is now 10.60 points. Recorded act per _moving_a_floor: raising the floor to freeze the level slice23 reached.",
     "next_uncovered": "sync.rs 37, topology/commands.rs 35, topology/revisions.rs 31, reports.rs 31, license.rs 31, auth.rs 30, products_images.rs 29, products.rs 29, data.rs 27, auth/session.rs 27, setup.rs 26, tables.rs 25, shifts.rs 23, pos/checkout.rs 23, pos/cart.rs 23.",
+    "caveat": "Per-crate method vs CI workspace grader; 2-point margin is method-delta buffer."
+  },
+  "_measured_bridge_slice24_2026_12_26": {
+    "date": "2026-12-26",
+    "method": "Canonical protocol in clean detached worktree at slice24 union tip d578b6f95 (four slice24 commits 07f6c1f90/fbe0be2f9/c2d360984/712fa8056 cherry-picked onto 0.0.44 tip 4c544aab7, plus d578b6f95 aligning the pre-expiry door observable with slice24d's side-effect-free unactivated refusal), isolated CARGO_TARGET_DIR: full cargo llvm-cov clean, then cargo llvm-cov -p kasirmu-bridge --all-features --ignore-run-fail --json --summary-only -- --test-threads=4, dev profile; second run after clean --profraw-only. Test threads pinned to 4 per the slice20 contention finding (same tests and object set; scheduling only). Not a quiet window (load avg 9.23 at run 1 start, 6.30 at run 2 end, other lanes running), but isolated target/worktree prevents object-set contamination. Run 1 measured the pre-integration-fix tip 3b1d6f733 and run 2 the final tip d578b6f95; the delta is test-only and the two coverage JSONs are byte-identical. The branch moved during measurement (21 commits, no bridge or floors files); the union was rebased onto b995096bf before landing with the bridge tree byte-identical to the measured tip (zero-line bridge diff), so the measurement stands for the landed tree.",
+    "covered_total": "23311/24230 (both runs)",
+    "line_pct": 96.21,
+    "regions_pct": 92.85,
+    "repeatability": "Denominators and covered counts identical exactly both runs: 24230 lines, 35644 regions, 87 files, 23311 covered lines each run, identical JSON hash acf2c6bf0da4. Suite green run 2 (2650 passed, 0 failed, 1 ignored) despite --ignore-run-fail; run 1 had 2648 passed and 2 failed (the pre-expiry door observable that d578b6f95 then aligned, and the pre-existing sync_run_scoped_drains_large_backlog_in_bounded_batches EOF flake, which passed an isolated rerun and run 2), with coverage byte-identical to the green run, so the measurement stands. Slice24 added 32 tests (s24a 12, s24b 10, s24c 5, s24d 5) plus the sync probe extraction, topology revision-door branch-id validation with atomic pin, and license CRL matching against the server tenant; covered lines rose 23136 -> 23311 against slice23 while the denominator grew 24202 -> 24230.",
+    "floor": "93.5 -> 94.2 = measured 96.21 minus 2, rounded down. Margin above Platform/API target 85 is now 11.21 points. Recorded act per _moving_a_floor: raising the floor to freeze the level slice24 (sync/auth, topology, reports, license doors) reached.",
+    "next_uncovered": "products.rs 29, products_images.rs 29, data.rs 27, auth/session.rs 27, setup.rs 26, tables.rs 25, shifts.rs 23, pos/checkout.rs 23, pos/cart.rs 23, categories.rs 23, desktop_link.rs 22, edc.rs 21, history.rs 21, pos/preview.rs 21, topology/commands.rs 20, security.rs 20.",
     "caveat": "Per-crate method vs CI workspace grader; 2-point margin is method-delta buffer."
   },
   "_tier_rulings_2026_12_26": {
