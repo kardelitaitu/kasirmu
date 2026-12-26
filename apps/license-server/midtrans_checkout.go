@@ -131,8 +131,12 @@ func midtransBundleItemSuffix(bundle string) string {
 // OZ-<TIER>-<unix>-<hex rand>. The webhook keys provisioning on this until
 // the subscription's first charge carries a subscription_id.
 func midtransOrderID(tier string) string {
-	b := make([]byte, 3)
-	_, _ = rand.Read(b) // crypto/rand failure is not fatal for an order id
+	b := make([]byte, 8)
+	if _, err := rand.Read(b); err != nil {
+		// Order ids key webhook provisioning; a predictable fallback
+		// (zero suffix + unix second) is guessable. Fail loud instead.
+		log.Fatalf("crypto/rand.Read failed: %v — cannot generate order id", err)
+	}
 	return fmt.Sprintf("OZ-%s-%d-%x", strings.ToUpper(tier), time.Now().Unix(), b)
 }
 

@@ -3,7 +3,7 @@
 //! `run_migrate` applies pending `kasirmu_core` migrations; `run_init_db`
 //! seeds default settings, a feature preset, ISO-4217 currencies,
 //! default roles, and the admin user (with a real argon2 hash of the
-//! documented default PIN — CLI-2).
+//! one-time random PIN printed once).
 
 use anyhow::{Context, Result};
 use rusqlite::{Connection, OpenFlags};
@@ -12,6 +12,20 @@ use kasirmu_core::Settings;
 use kasirmu_core::db::Store;
 
 use crate::cli::InitDbArgs;
+
+/// One-time 6-digit admin PIN from the OS CSPRNG (rejection-sampled,
+/// never a documented default).
+fn generate_admin_pin() -> String {
+    use rand::RngCore;
+    loop {
+        let mut b = [0u8; 4];
+        rand::rngs::OsRng.fill_bytes(&mut b);
+        let n = u32::from_le_bytes(b);
+        if n < 4_294_000_000 {
+            return format!("{:06}", n % 1_000_000);
+        }
+    }
+}
 
 /// Count the migrations this database has recorded as applied.
 ///
@@ -449,20 +463,21 @@ pub(crate) fn run_init_db(conn: &mut Connection, args: &InitDbArgs) -> Result<()
 
     // --- Admin User ---
     crate::output::status_line(format_args!("  seeding admin user..."));
-    // CLI-2 fix: seed a REAL argon2 hash of a documented default PIN
-    // ("1234") instead of the never-verifying "hashed_pin_placeholder"
-    // string that locked the first-run admin out of PIN-gated flows. The
-    // operator is told to change the PIN immediately (hashing takes ~100ms
-    // — acceptable one-time init cost).
-    let default_admin_pin = "1234";
-    let admin_pin_hash = kasirmu_core::auth::hash_pin(default_admin_pin)
+    // Seed a REAL argon2 hash of a one-time random PIN. A documented
+    // default PIN is a known Owner credential on every install whose
+    // operator skipped the change-it note; the random PIN is printed
+    // once below and exists nowhere else.
+    let default_admin_pin = generate_admin_pin();
+    let admin_pin_hash = kasirmu_core::auth::hash_pin(&default_admin_pin)
         .map_err(|e| anyhow::anyhow!("hashing default admin PIN: {e}"))?;
     tx.execute(
         "INSERT OR IGNORE INTO users (id, username, pin_hash, display_name, role_id) VALUES (?1, ?2, ?3, ?4, ?5)",
         rusqlite::params!["user-admin", "admin", admin_pin_hash, "Admin", "role-owner"],
     )
     .context("seeding admin user")?;
-    eprintln!("  NOTE: default admin PIN is '1234' — change it immediately after first login.");
+    eprintln!(
+        "  NOTE: one-time admin PIN is '{default_admin_pin}' — shown once, change it after first login."
+    );
 
     tx.commit().context("committing init-db transaction")?;
 
@@ -473,4 +488,18 @@ pub(crate) fn run_init_db(conn: &mut Connection, args: &InitDbArgs) -> Result<()
         eprintln!("database initialised successfully");
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod admin_pin_tests {
+    #[test]
+    fn generated_admin_pin_is_six_digits_and_not_a_known_default() {
+        let pins: std::collections::HashSet<String> =
+            (0..50).map(|_| super::generate_admin_pin()).collect();
+        assert!(
+            pins.iter()
+                .all(|p| p.len() == 6 && p.chars().all(|c| c.is_ascii_digit()))
+        );
+        assert!(pins.len() > 40, "PINs must be random, got {pins:?}");
+    }
 }

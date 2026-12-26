@@ -13,10 +13,17 @@ export function isGiftCardBarcode(code: string): boolean {
  * Generate a random gift card number in the format GC-XXXXXXXX.
  */
 export function generateGiftCardNumber(): string {
+  // Bearer instrument: CSPRNG only. Math.random state is recoverable from
+  // observed outputs, which would make issued card numbers predictable.
+  // Rejection sampling (252 = 7*36) avoids modulo bias.
   const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
   let result = 'GC-';
-  for (let i = 0; i < 12; i++) {
-    result += chars.charAt(Math.floor(Math.random() * chars.length));
+  const buf = new Uint8Array(24);
+  while (result.length < 15) {
+    crypto.getRandomValues(buf);
+    for (const b of buf) {
+      if (b < 252 && result.length < 15) result += chars.charAt(b % chars.length);
+    }
   }
   return result;
 }
