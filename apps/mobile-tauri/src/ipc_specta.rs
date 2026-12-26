@@ -305,7 +305,8 @@ mod tests {
     #[test]
     #[ignore = "binding generator; run via scripts/dev/gen-ipc-bindings.sh"]
     fn export_ipc_bindings() {
-        let out = std::env::var("IPC_BINDINGS_OUT").unwrap_or_else(|_| {
+        const IPC_BINDINGS_OUT_ENV: &str = "IPC_BINDINGS_OUT";
+        let out = std::env::var(IPC_BINDINGS_OUT_ENV).unwrap_or_else(|_| {
             concat!(
                 env!("CARGO_MANIFEST_DIR"),
                 "/../../ui/src/api/generated/tablet.ts"

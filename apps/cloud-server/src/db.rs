@@ -257,11 +257,15 @@ impl DbPool {
         // Verify connectivity with retry loop.
         // PostgreSQL addon may take 30-60s to become ready after deploy.
         // Retry with exponential backoff: 2s, 4s, 8s, 16s, 30s (max 5 attempts = ~60s total).
-        let mut last_err = String::new();
+        let mut last_err = String::default();
         let mut connected = false;
         for attempt in 1..=max_attempts {
-            let delay_secs = std::cmp::min(2u64.pow(attempt), 30);
-            info!(attempt, delay_secs, "attempting PostgreSQL connection");
+            let delay = std::time::Duration::from_secs(std::cmp::min(2u64.pow(attempt), 30));
+            info!(
+                attempt,
+                delay_secs = delay.as_secs(),
+                "attempting PostgreSQL connection"
+            );
 
             match tokio::time::timeout(std::time::Duration::from_secs(10), pool.get()).await {
                 Ok(Ok(client)) => {
@@ -297,8 +301,12 @@ impl DbPool {
             }
 
             if attempt < max_attempts {
-                info!(attempt, delay_secs, "retrying after delay");
-                tokio::time::sleep(std::time::Duration::from_secs(delay_secs)).await;
+                info!(
+                    attempt,
+                    delay_secs = delay.as_secs(),
+                    "retrying after delay"
+                );
+                tokio::time::sleep(delay).await;
             }
         }
 
@@ -363,7 +371,7 @@ impl DbPool {
     /// Panics if called on a PostgreSQL pool.
     pub fn sqlite_conn(&self) -> Arc<Mutex<rusqlite::Connection>> {
         match self {
-            Self::Sqlite(conn) => conn.clone(),
+            Self::Sqlite(conn) => Arc::clone(conn),
             Self::Postgres(_) => {
                 panic!("called sqlite_conn() on a PostgreSQL pool")
             }

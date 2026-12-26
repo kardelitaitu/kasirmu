@@ -244,7 +244,7 @@ pub async fn list_terminals_scoped(
         .db_manager
         .open_store(&session.store_id)
         .map_err(|e| BridgeError::Internal(format!("opening store db: {e}")))?;
-    let db = conn
+    let db: std::sync::MutexGuard<'_, rusqlite::Connection> = conn
         .lock()
         .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
     let result = run_list_terminals(&db);
@@ -280,7 +280,7 @@ pub async fn get_terminal_scoped(
         .db_manager
         .open_store(&session.store_id)
         .map_err(|e| BridgeError::Internal(format!("opening store db: {e}")))?;
-    let db = conn
+    let db: std::sync::MutexGuard<'_, rusqlite::Connection> = conn
         .lock()
         .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
     let store = Store::new(&db);
@@ -307,7 +307,7 @@ pub async fn ping_terminal_scoped(
         .db_manager
         .open_store(&session.store_id)
         .map_err(|e| BridgeError::Internal(format!("opening store db: {e}")))?;
-    let db = conn
+    let db: std::sync::MutexGuard<'_, rusqlite::Connection> = conn
         .lock()
         .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
     let store = Store::new(&db);
@@ -335,7 +335,7 @@ pub async fn list_terminal_overrides_scoped(
         .db_manager
         .open_store(&session.store_id)
         .map_err(|e| BridgeError::Internal(format!("opening store db: {e}")))?;
-    let db = conn
+    let db: std::sync::MutexGuard<'_, rusqlite::Connection> = conn
         .lock()
         .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
     let store = Store::new(&db);
@@ -358,7 +358,7 @@ pub async fn list_terminal_profiles_scoped(
         .db_manager
         .open_store(&session.store_id)
         .map_err(|e| BridgeError::Internal(format!("opening store db: {e}")))?;
-    let db = conn
+    let db: std::sync::MutexGuard<'_, rusqlite::Connection> = conn
         .lock()
         .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
     let store = Store::new(&db);
@@ -384,7 +384,7 @@ pub async fn get_terminal_profile_scoped(
         .db_manager
         .open_store(&session.store_id)
         .map_err(|e| BridgeError::Internal(format!("opening store db: {e}")))?;
-    let db = conn
+    let db: std::sync::MutexGuard<'_, rusqlite::Connection> = conn
         .lock()
         .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
     let store = Store::new(&db);
@@ -411,7 +411,7 @@ pub async fn get_device_binding_scoped(
     // for this device — the same row `set_device_binding_scoped` writes. The
     // store-registered terminal the UI names is only the key into it.
     let source = store_registered_terminal(ctx, &session.store_id, &terminal_id)?;
-    let global = ctx.lock_global().await;
+    let global: tokio::sync::MutexGuard<'_, rusqlite::Connection> = ctx.lock_global().await;
     let store = Store::new(&global);
     let dto = match store.get_terminal_by_device_id(&source.device_id)? {
         Some(target) => {
@@ -482,7 +482,7 @@ pub async fn register_terminal_scoped(
         .await?;
 
     let sub = {
-        let global_db = ctx.lock_global().await;
+        let global_db: tokio::sync::MutexGuard<'_, rusqlite::Connection> = ctx.lock_global().await;
         kasirmu_core::TenantSubscription::validate_clock_rollback(&global_db)?;
         kasirmu_core::TenantSubscription::load(&global_db, "default")?
             .ok_or_else(|| BridgeError::Internal("default tenant subscription not found".into()))?
@@ -502,7 +502,7 @@ pub async fn register_terminal_scoped(
         terminal = terminal.with_metadata(meta);
     }
 
-    let db = conn
+    let db: std::sync::MutexGuard<'_, rusqlite::Connection> = conn
         .lock()
         .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
     let store = Store::new(&db);
@@ -532,7 +532,7 @@ pub async fn update_terminal_scoped(
         .open_store(&session.store_id)
         .map_err(|e| BridgeError::Internal(format!("opening store db: {e}")))?;
 
-    let db = conn
+    let db: std::sync::MutexGuard<'_, rusqlite::Connection> = conn
         .lock()
         .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
     let store = Store::new(&db);
@@ -583,7 +583,7 @@ pub async fn delete_terminal_scoped(
         .open_store(&session.store_id)
         .map_err(|e| BridgeError::Internal(format!("opening store db: {e}")))?;
 
-    let db = conn
+    let db: std::sync::MutexGuard<'_, rusqlite::Connection> = conn
         .lock()
         .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
     let store = Store::new(&db);
@@ -614,7 +614,7 @@ pub async fn set_terminal_override_scoped(
         .open_store(&session.store_id)
         .map_err(|e| BridgeError::Internal(format!("opening store db: {e}")))?;
 
-    let db = conn
+    let db: std::sync::MutexGuard<'_, rusqlite::Connection> = conn
         .lock()
         .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
     let store = Store::new(&db);
@@ -649,7 +649,7 @@ pub async fn delete_terminal_override_scoped(
         .open_store(&session.store_id)
         .map_err(|e| BridgeError::Internal(format!("opening store db: {e}")))?;
 
-    let db = conn
+    let db: std::sync::MutexGuard<'_, rusqlite::Connection> = conn
         .lock()
         .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
     let store = Store::new(&db);
@@ -722,7 +722,7 @@ pub async fn set_terminal_profile_scoped(
         .open_store(&session.store_id)
         .map_err(|e| BridgeError::Internal(format!("opening store db: {e}")))?;
 
-    let db = conn
+    let db: std::sync::MutexGuard<'_, rusqlite::Connection> = conn
         .lock()
         .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
     let store = Store::new(&db);
@@ -758,7 +758,7 @@ pub async fn delete_terminal_profile_scoped(
         .open_store(&session.store_id)
         .map_err(|e| BridgeError::Internal(format!("opening store db: {e}")))?;
 
-    let db = conn
+    let db: std::sync::MutexGuard<'_, rusqlite::Connection> = conn
         .lock()
         .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
     let store = Store::new(&db);
@@ -817,7 +817,7 @@ fn store_registered_terminal(
         .db_manager
         .open_store(session_store_id)
         .map_err(|e| BridgeError::Internal(format!("opening store db: {e}")))?;
-    let db = conn
+    let db: std::sync::MutexGuard<'_, rusqlite::Connection> = conn
         .lock()
         .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
     Store::new(&db).get_terminal(terminal_id)?.ok_or_else(|| {
@@ -893,7 +893,7 @@ pub async fn set_device_binding_scoped(
     // primary store. Mirror the store terminal into global and bind the row
     // boot resolves for this device.
     let source = store_registered_terminal(ctx, &session.store_id, &args.terminal_id)?;
-    let global = ctx.lock_global().await;
+    let global: tokio::sync::MutexGuard<'_, rusqlite::Connection> = ctx.lock_global().await;
     let store = Store::new(&global);
     let target = resolve_global_terminal(&global, &source, &args.bound_store_id)?;
     // Sign over the GLOBAL row id: the boot verifier hashes the id of the row
@@ -954,7 +954,7 @@ pub async fn clear_device_binding_scoped(
     // Clear on the same GLOBAL row `set_device_binding_scoped` writes — the
     // row the boot resolver reads.
     let source = store_registered_terminal(ctx, &session.store_id, &terminal_id)?;
-    let global = ctx.lock_global().await;
+    let global: tokio::sync::MutexGuard<'_, rusqlite::Connection> = ctx.lock_global().await;
     let store = Store::new(&global);
     if let Some(target) = store.get_terminal_by_device_id(&source.device_id)? {
         store.clear_terminal_binding(&target.id)?;

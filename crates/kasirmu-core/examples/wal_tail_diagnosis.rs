@@ -196,7 +196,7 @@ fn main() {
     let mut samples: Vec<Sample> = Vec::with_capacity(INSERTS);
 
     for _ in 0..INSERTS {
-        let before = std::fs::metadata(&wal_path).map(|m| m.len()).unwrap_or(0);
+        let before = std::fs::metadata(&wal_path).map_or(0, |m| m.len());
 
         let start = Instant::now();
         let sku = format!("T-{:09}", samples.len());
@@ -207,7 +207,7 @@ fn main() {
             .expect("insert");
         let latency = start.elapsed();
 
-        let after = std::fs::metadata(&wal_path).map(|m| m.len()).unwrap_or(0);
+        let after = std::fs::metadata(&wal_path).map_or(0, |m| m.len());
 
         samples.push(Sample {
             latency,

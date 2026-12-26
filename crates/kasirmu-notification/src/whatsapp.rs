@@ -200,7 +200,8 @@ impl WhatsAppClient {
         }
         let phone_number_id = required_env("WHATSAPP_PHONE_NUMBER_ID")?;
         let access_token = required_env("WHATSAPP_ACCESS_TOKEN")?;
-        let app_secret = std::env::var("WHATSAPP_APP_SECRET")
+        const WHATSAPP_APP_SECRET_ENV: &str = "WHATSAPP_APP_SECRET";
+        let app_secret = std::env::var(WHATSAPP_APP_SECRET_ENV)
             .ok()
             .map(|v| v.trim().to_owned())
             .filter(|v| !v.is_empty());

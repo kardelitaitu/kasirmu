@@ -235,19 +235,19 @@ pub async fn set_device_binding_scoped(
     // lock (lock order), so its `device_id` can key the global row the boot
     // resolver reads.
     let source = store_registered_terminal(&state, &session.store_id, &args.terminal_id)?;
-    let db = state.db.lock().await;
+    let db_guard: tokio::sync::MutexGuard<'_, rusqlite::Connection> = state.db.lock().await;
     // Acquire the (non-Send) keyring only after the lock so no `.await`
     // point holds it — Tauri requires command futures to be Send.
     let keyring = kasirmu_security::default_keyring()
         .map_err(|e| AppError::Internal(format!("keyring unavailable: {e}")))?;
-    let store = Store::new(&db);
+    let store = Store::new(&db_guard);
     require_permission_for_user(
         &store,
         &session.user_id,
         kasirmu_core::permissions::TERMINALS_EDIT,
     )?;
-    run_set_device_binding(&db, keyring.as_ref(), &source, &args)?;
-    drop(db);
+    run_set_device_binding(&db_guard, keyring.as_ref(), &source, &args)?;
+    drop(db_guard);
 
     tracing::info!(
         terminal_id = %args.terminal_id,
@@ -407,7 +407,7 @@ pub async fn get_terminal_scoped(
     let terminal = store.get_terminal(&id)?;
     // Propagates, for the same reason as `run_list_terminals` above.
     let code = store.get_terminal_code(&id)?;
-    drop(db);
+    drop(db_guard);
 
     Ok(terminal.map(|t| {
         let mut dto = TerminalDto::from(t);
@@ -463,7 +463,7 @@ pub async fn register_terminal_scoped(
         &Entitlements::from_subscription(&sub, UsageCounts::default()).tier,
     )?;
     store.create_terminal(&terminal)?;
-    drop(db);
+    drop(db_guard);
 
     tracing::info!(id = %terminal.id, name = %terminal.name, "terminal registered");
     Ok(RegisterTerminalResult { id: terminal.id })
@@ -518,7 +518,7 @@ pub async fn update_terminal_scoped(
     }
 
     store.update_terminal(&terminal)?;
-    drop(db);
+    drop(db_guard);
 
     tracing::info!(id = %terminal.id, "terminal updated");
     Ok(UpdateTerminalResult { id: terminal.id })
@@ -545,7 +545,7 @@ pub async fn ping_terminal_scoped(
     let db = &*db_guard;
     let store = Store::new(&db);
     store.ping_terminal(&id)?;
-    drop(db);
+    drop(db_guard);
 
     tracing::debug!(id, "terminal pinged");
     Ok(())
@@ -576,7 +576,7 @@ pub async fn delete_terminal_scoped(
     let db = &*db_guard;
     let store = Store::new(&db);
     store.delete_terminal(&id)?;
-    drop(db);
+    drop(db_guard);
 
     tracing::info!(id, "terminal deleted");
     Ok(())
@@ -603,7 +603,7 @@ pub async fn list_terminal_overrides_scoped(
     let db = &*db_guard;
     let store = Store::new(&db);
     let overrides = store.list_terminal_overrides(&terminal_id)?;
-    drop(db);
+    drop(db_guard);
 
     Ok(overrides)
 }
@@ -635,7 +635,7 @@ pub async fn set_terminal_override_scoped(
     let db = &*db_guard;
     let store = Store::new(&db);
     store.set_terminal_override(&terminal_id, &feature, enabled)?;
-    drop(db);
+    drop(db_guard);
 
     tracing::info!(
         terminal_id,
@@ -669,7 +669,7 @@ pub async fn delete_terminal_override_scoped(
     let db = &*db_guard;
     let store = Store::new(&db);
     store.delete_terminal_override(&terminal_id, &feature)?;
-    drop(db);
+    drop(db_guard);
 
     tracing::info!(terminal_id, feature, "terminal feature override deleted");
     Ok(())

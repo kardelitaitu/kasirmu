@@ -502,7 +502,7 @@ fn rand_jitter(min: u64, max: u64) -> std::time::Duration {
     // Clamp inverted bounds: random_range panics on an empty range, and a
     // misconfigured OZ_IMG_PUSH_JITTER_MIN/MAX pair must not kill the daemon.
     let (lo, hi) = if min <= max { (min, max) } else { (max, min) };
-    let secs = rand::rng().random_range(lo..=hi);
+    let secs: u64 = rand::rng().random_range(lo..=hi);
     std::time::Duration::from_secs(secs)
 }
 

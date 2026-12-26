@@ -311,12 +311,12 @@
       "note": "Step-2 INSERT OR REPLACE INTO hardware_profiles, mutually exclusive with :379 because step 2 returns. The census reads the pair as multi because it counts statements, not paths - the round-68 shape blind direction. Accepted by the round-66 rest-family re-baseline (2026-12-13).",
       "sql": "INSERT OR REPLACE INTO hardware_profiles (terminal_id, profile_json, s"
     },
-    "crates/kasirmu-bridge/src/workspaces.rs:147:.execute": {
+    "crates/kasirmu-bridge/src/workspaces.rs:146:.execute": {
       "fn": "fn repair_store_db_from_global_rows",
       "note": "Multi with :160 - fn repair_store_db_from_global_rows runs two sequential loops (parents in location/store_profiles at :147, then children in workspace_instances at :160). The repair is idempotent (INSERT OR IGNORE) and re-runs on the next boot, and each Err is logged with the instances-below-will-be-rejected warning, so a crash between the loops is repaired by the next start rather than by a transaction. Accepted by the round-66 rest-family re-baseline (2026-12-13).",
       "sql": "INSERT OR IGNORE INTO {profile_table} (id, name) VALUES (?1, ?1)"
     },
-    "crates/kasirmu-bridge/src/workspaces.rs:160:.execute": {
+    "crates/kasirmu-bridge/src/workspaces.rs:159:.execute": {
       "fn": "fn repair_store_db_from_global_rows",
       "note": "The children loop of the same repair, idempotent and re-run on the next boot. Accepted by the round-66 rest-family re-baseline (2026-12-13).",
       "sql": "INSERT OR IGNORE INTO workspace_instances (id, type_key, {instance_col"
@@ -436,12 +436,12 @@
       "note": "Step-3 fallback of the same insert, mutually exclusive with :344. The DB row is the canonical copy and the JSON file is best-effort with a tracing::warn. Accepted by the round-66 rest-family re-baseline (2026-12-13).",
       "sql": "INSERT OR REPLACE INTO hardware_profiles (terminal_id, profile_json, s"
     },
-    "apps/cloud-server/src/webhooks.rs:813:.execute": {
+    "apps/cloud-server/src/webhooks.rs:811:.execute": {
       "fn": "fn record_event_processed",
       "note": "single-statement autocommit, measured 2026-12-23: 2 uncovered write(s) in this fn and shape multi, so SQLite wraps the statement in its own transaction and there is no cross-statement atomicity to lose here. 5 call site(s) run it with no transaction open (apps/cloud-server/src/webhooks.rs:376, apps/cloud-server/src/webhooks.rs:394, apps/cloud-server/src/webhooks.rs:426, apps/cloud-server/src/webhooks.rs:613 and 1 more), which is why the note claims single-statement safety and NOT a caller-held transaction. Read --callers before treating the shape as anything but a triage pointer.",
       "sql": "INSERT INTO processed_webhooks (event_id, provider, event_type) VALUES"
     },
-    "apps/cloud-server/src/webhooks.rs:828:.execute": {
+    "apps/cloud-server/src/webhooks.rs:826:.execute": {
       "fn": "fn record_event_processed",
       "note": "single-statement autocommit, measured 2026-12-23: 2 uncovered write(s) in this fn and shape multi, so SQLite wraps the statement in its own transaction and there is no cross-statement atomicity to lose here. 5 call site(s) run it with no transaction open (apps/cloud-server/src/webhooks.rs:376, apps/cloud-server/src/webhooks.rs:394, apps/cloud-server/src/webhooks.rs:426, apps/cloud-server/src/webhooks.rs:613 and 1 more), which is why the note claims single-statement safety and NOT a caller-held transaction. Read --callers before treating the shape as anything but a triage pointer.",
       "sql": "INSERT OR IGNORE INTO processed_webhooks (event_id, provider, event_ty"

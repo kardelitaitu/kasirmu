@@ -171,7 +171,7 @@ fn ping_license_server_hits_api_health_path() {
         cause: None,
     })
     .unwrap();
-    assert_eq!(json["ok"], true);
+    assert_eq!(json["ok"].as_bool(), Some(true));
     assert_eq!(json["latencyMs"], 1);
     // The new fields ride the same camelCase convention, and the state
     // serializes to the same snake_case string as_str/parse agree on.
@@ -426,7 +426,7 @@ fn serialized_forms_match_pre_extraction_wire() {
         cause: None,
     };
     let ping_json = serde_json::to_value(&ping).unwrap();
-    assert_eq!(ping_json["ok"], true);
+    assert_eq!(ping_json["ok"].as_bool(), Some(true));
     assert_eq!(ping_json["latencyMs"], 3);
     assert!(ping_json.get("cause").is_some());
 

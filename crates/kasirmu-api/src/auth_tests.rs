@@ -304,7 +304,7 @@ fn signing_secret_falls_back_only_when_no_secret_is_supplied() {
     );
     let via_seam = signing_secret_for_tests();
     assert!(
-        via_seam == DEV_FALLBACK_SECRET || std::env::var("OZ_API_SECRET").is_ok(),
+        via_seam == DEV_FALLBACK_SECRET || std::env::var(OZ_API_SECRET_ENV).is_ok(),
         "with no argument and no env secret, the dev fallback must be used; got {via_seam:?}"
     );
 }

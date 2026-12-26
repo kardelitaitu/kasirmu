@@ -218,7 +218,7 @@ async fn run_cycle_downloads_missing_images_from_dead_server() {
     mgr.run_cycle(&db, &tmp).await;
     // No file downloaded (server unreachable).
     let img_dir = tmp.join("images");
-    let count = std::fs::read_dir(&img_dir).map(|d| d.count()).unwrap_or(0);
+    let count = std::fs::read_dir(&img_dir).map_or(0, |d| d.count());
     assert_eq!(count, 0, "no files should be downloaded from a dead server");
     let _ = std::fs::remove_dir_all(&tmp);
 }

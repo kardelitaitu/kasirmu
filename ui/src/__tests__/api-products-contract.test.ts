@@ -26,6 +26,12 @@ import {
 
 // tauri-specta rc.29 generated commands forward an optional InvokeOptions
 // argument, so loggedInvoke now receives a trailing undefined options arg.
+// Assert the exact call tuple strictly: toHaveBeenCalledWith would treat a
+// trailing undefined as redundant, while toStrictEqual pins the arity.
+const expectSingleInvoke = (expected: unknown[]) => {
+  expect(mockInvoke.mock.calls).toStrictEqual([expected]);
+};
+
 describe('products.ts API contract', () => {
   const TOKEN = 'tok_prod';
 
@@ -45,10 +51,10 @@ describe('products.ts API contract', () => {
     };
     mockInvoke.mockResolvedValue({ sku: 'SKU-002' });
     await createProductScoped(TOKEN, args);
-    expect(mockInvoke).toHaveBeenCalledWith('create_product_scoped', {
+    expectSingleInvoke(['create_product_scoped', {
       sessionToken: TOKEN,
       args,
-    }, undefined);
+    }, undefined]);
   });
 
 
@@ -56,20 +62,20 @@ describe('products.ts API contract', () => {
     const args = { sku: 'SKU-001', name: 'Updated', priceMinor: 15000, currency: 'IDR', taxRateIds: [] };
     mockInvoke.mockResolvedValue({ sku: 'SKU-001' });
     await updateProductScoped(TOKEN, args);
-    expect(mockInvoke).toHaveBeenCalledWith('update_product_scoped', {
+    expectSingleInvoke(['update_product_scoped', {
       sessionToken: TOKEN,
       args,
-    }, undefined);
+    }, undefined]);
   });
 
 
   it('deleteProductScoped calls correct command', async () => {
     mockInvoke.mockResolvedValue(undefined);
     await deleteProductScoped(TOKEN, 'SKU-001');
-    expect(mockInvoke).toHaveBeenCalledWith('delete_product_scoped', {
+    expectSingleInvoke(['delete_product_scoped', {
       sessionToken: TOKEN,
       args: { sku: 'SKU-001' },
-    }, undefined);
+    }, undefined]);
   });
 
   // Moved rather than dropped, and this was the ONLY wire-shape pin on barcode lookup: the suite
@@ -79,19 +85,19 @@ describe('products.ts API contract', () => {
   it('lookupByBarcodeScoped calls correct command', async () => {
     mockInvoke.mockResolvedValue(null);
     await lookupByBarcodeScoped(TOKEN, '123456');
-    expect(mockInvoke).toHaveBeenCalledWith('lookup_by_barcode_scoped', {
+    expectSingleInvoke(['lookup_by_barcode_scoped', {
       sessionToken: TOKEN,
       barcode: '123456',
-    }, undefined);
+    }, undefined]);
   });
 
   it('recordProductSearchScoped calls correct command', async () => {
     mockInvoke.mockResolvedValue(undefined);
     await recordProductSearchScoped(TOKEN, 'SKU-001');
-    expect(mockInvoke).toHaveBeenCalledWith('record_product_search_scoped', {
+    expectSingleInvoke(['record_product_search_scoped', {
       sessionToken: TOKEN,
       sku: 'SKU-001',
-    }, undefined);
+    }, undefined]);
   });
 
   it('propagates errors', async () => {

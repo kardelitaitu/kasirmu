@@ -245,13 +245,15 @@ pub fn verify_topology_revision_signature(
 
 /// Resolve the active topology signing key and its key identifier (ADR-66 D4).
 pub fn resolved_topology_signing_key(api_secret: &str) -> (String, Vec<u8>) {
-    let key_id = std::env::var("OZ_TOPOLOGY_KEY_ID")
-        .or_else(|_| std::env::var("KASIRMU_TOPOLOGY_KEY_ID"))
-        .unwrap_or_else(|_| "key-2026-10-v1".to_string());
+    let key_id = ["OZ_TOPOLOGY_KEY_ID", "KASIRMU_TOPOLOGY_KEY_ID"]
+        .iter()
+        .find_map(|name| std::env::var(name).ok())
+        .unwrap_or_else(|| "key-2026-10-v1".to_string());
 
-    let raw_key = std::env::var("OZ_TOPOLOGY_SIGNING_KEY")
-        .or_else(|_| std::env::var("KASIRMU_TOPOLOGY_SIGNING_KEY"))
-        .unwrap_or_else(|_| {
+    let raw_key = ["OZ_TOPOLOGY_SIGNING_KEY", "KASIRMU_TOPOLOGY_SIGNING_KEY"]
+        .iter()
+        .find_map(|name| std::env::var(name).ok())
+        .unwrap_or_else(|| {
             if !api_secret.is_empty() {
                 api_secret.to_string()
             } else {
@@ -352,7 +354,7 @@ pub fn check_tenant_multi_store_eligibility(
         let is_single_store = matches!(
             tier_key.to_lowercase().as_str(),
             "free" | "plus" | "standard" | "one_time" | "trial"
-        ) || max_locations.map(|m| m <= 1).unwrap_or(false);
+        ) || max_locations.is_some_and(|m| m <= 1);
 
         return Ok(!is_single_store);
     }

@@ -87,8 +87,7 @@ pub fn sanitize_log_text(input: &str) -> String {
             let start = idx + 7;
             let end = clean[start..]
                 .find(|c: char| c.is_whitespace() || c == '"' || c == '\'')
-                .map(|offset| start + offset)
-                .unwrap_or(clean.len());
+                .map_or(clean.len(), |offset| start + offset);
             clean.replace_range(start..end, "[REDACTED]");
         }
 
@@ -382,7 +381,7 @@ pub async fn export_diagnostics(
     zip.finish()
         .map_err(|e| BridgeError::Internal(format!("finalizing zip archive: {e}")))?;
 
-    let size_bytes = std::fs::metadata(out_file).map(|m| m.len()).unwrap_or(0);
+    let size_bytes = std::fs::metadata(out_file).map_or(0, |m| m.len());
 
     Ok(DiagnosticExportResult {
         path: output_path.to_string(),

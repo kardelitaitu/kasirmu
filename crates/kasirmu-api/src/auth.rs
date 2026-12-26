@@ -201,6 +201,7 @@ pub struct TokenResponse {
 /// secret, so a known-constant forgery path cannot exist on a production
 /// deployment.
 const DEV_FALLBACK_SECRET: &str = "oz-pos-dev-secret-change-in-production";
+const OZ_API_SECRET_ENV: &str = "OZ_API_SECRET";
 
 /// Warn once when the dev fallback secret is in use (API-1).
 ///
@@ -232,7 +233,7 @@ fn signing_secret(provided: Option<&str>) -> String {
     match provided
         .filter(|s| !s.is_empty())
         .map(|s| s.to_owned())
-        .or_else(|| std::env::var("OZ_API_SECRET").ok())
+        .or_else(|| std::env::var(OZ_API_SECRET_ENV).ok())
         .filter(|s| !s.is_empty())
     {
         Some(secret) => secret,

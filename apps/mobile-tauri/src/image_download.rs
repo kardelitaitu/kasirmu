@@ -73,7 +73,7 @@ pub(crate) fn rand_jitter(min: u64, max: u64) -> std::time::Duration {
     // task (random_range on an empty range panics); swap, as image-push
     // does.
     let (lo, hi) = if min <= max { (min, max) } else { (max, min) };
-    let secs = rand::rng().random_range(lo..=hi);
+    let secs: u64 = rand::rng().random_range(lo..=hi);
     std::time::Duration::from_secs(secs)
 }
 
@@ -288,7 +288,7 @@ impl ImageDownloadManager {
                     // failed download could leave one behind (the body read
                     // used to be `unwrap_or_default`), and counting it as
                     // present would make the cache never self-heal.
-                    && entry.metadata().await.map(|m| m.len() > 0).unwrap_or(false)
+                    && entry.metadata().await.is_ok_and(|m| m.len() > 0)
                 {
                     present.insert(hash.to_owned());
                 }
