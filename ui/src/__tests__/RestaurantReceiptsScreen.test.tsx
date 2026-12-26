@@ -915,6 +915,136 @@ describe('RestaurantReceiptsScreen — back nav & save', () => {
     });
   });
 
+  it('applies EVERY remote preference key, truncating and validating each', async () => {
+    // One merged prefs object, all fourteen keys, because the merge arm at
+    // RestaurantReceiptsScreen.tsx:456-535 is a chain of independent `if`s: the
+    // existing case sent two keys, which covered two. Each key has its own rule —
+    // two are length-capped, two are validated against a closed set, one is a
+    // NUMBER clamped to 0..100, and the rest are stringified booleans — so the
+    // assertions below are one per rule, not one per key.
+    const { getUserPreferencesScoped } = await import('@/api/settings');
+    const long = 'X'.repeat(60);
+    vi.mocked(getUserPreferencesScoped).mockResolvedValueOnce({
+      resto_rcpt_header_title: long,
+      resto_rcpt_header_line1: long,
+      resto_rcpt_header_line2: long,
+      resto_rcpt_logo_pos: 'left',
+      resto_rcpt_font_size: 'large',
+      resto_rcpt_show_code: 'true',
+      resto_rcpt_show_dt: 'true',
+      resto_rcpt_show_staff: 'true',
+      resto_rcpt_show_footer: 'true',
+      resto_rcpt_show_item_notes: 'true',
+      resto_rcpt_thousands_sep: 'true',
+      resto_rcpt_show_decimals: 'true',
+      resto_rcpt_tax_rate: '150',
+      resto_rcpt_logo: 'data:image/png;base64,AAAA',
+    });
+
+    localStorage.clear();
+    try {
+      await renderScreen();
+
+      await waitFor(() => {
+        expect(readScoped('resto_rcpt_header_title', 'default')).toBe('X'.repeat(26));
+        expect(readScoped('resto_rcpt_header_line1', 'default')).toBe('X'.repeat(49));
+        expect(readScoped('resto_rcpt_header_line2', 'default')).toBe('X'.repeat(49));
+        expect(readScoped('resto_rcpt_logo_pos', 'default')).toBe('left');
+        expect(readScoped('resto_rcpt_font_size', 'default')).toBe('large');
+        for (const key of [
+          'resto_rcpt_show_code', 'resto_rcpt_show_dt', 'resto_rcpt_show_staff',
+          'resto_rcpt_show_footer', 'resto_rcpt_show_item_notes',
+          'resto_rcpt_thousands_sep', 'resto_rcpt_show_decimals',
+        ]) {
+          expect(readScoped(key, 'default'), key).toBe('true');
+        }
+        // 150 is out of range, so it is CLAMPED rather than refused or written raw.
+        expect(readScoped('resto_rcpt_tax_rate', 'default')).toBe('100');
+        expect(readScoped('resto_rcpt_logo', 'default')).toBe('data:image/png;base64,AAAA');
+      });
+
+      // The cap is also what the operator sees: the input holds 26 characters, not 60.
+      const titleInput = screen.getByLabelText(/Receipt Title/i) as HTMLInputElement;
+      const line1Input = screen.getByLabelText(/Header Line 1/i) as HTMLInputElement;
+      expect(titleInput.value).toHaveLength(26);
+      expect(line1Input.value).toHaveLength(49);
+      // Remote values are the SAVED state, not pending edits.
+      expect(screen.getByTestId('restaurant-receipts-save-btn')).toBeDisabled();
+    } finally {
+      localStorage.clear();
+    }
+  });
+
+  it('refuses an out-of-set logo position, an unknown font size and a non-numeric tax rate', async () => {
+    // The other side of the same merge: a value outside the closed set must be
+    // IGNORED, not coerced. `:467` checks the set before casting, `:473` does the
+    // same for the font size, and `:521-527` refuses a NaN tax rate — three
+    // separate refusals, and silence is the required outcome for each.
+    const { getUserPreferencesScoped } = await import('@/api/settings');
+    vi.mocked(getUserPreferencesScoped).mockResolvedValueOnce({
+      resto_rcpt_logo_pos: 'diagonal',
+      resto_rcpt_font_size: 'gigantic',
+      resto_rcpt_tax_rate: 'not-a-number',
+    });
+
+    localStorage.clear();
+    try {
+      await renderScreen();
+      await waitFor(() => expect(screen.getByText(/All changes saved/i)).toBeInTheDocument());
+
+      expect(readScoped('resto_rcpt_logo_pos', 'default')).toBeNull();
+      expect(readScoped('resto_rcpt_font_size', 'default')).toBeNull();
+      expect(readScoped('resto_rcpt_tax_rate', 'default')).toBeNull();
+      expect(screen.getByTestId('restaurant-receipts-save-btn')).toBeDisabled();
+    } finally {
+      localStorage.clear();
+    }
+  });
+
+  it('keeps the seeded layout when the scoped format answers null fields', async () => {
+    // `:585-671` merges the scoped format into state one field at a time, and every
+    // field is `value !== null ? value : cur`. The existing format case sends
+    // numbers, so it covers the WRITE side only; nulls are the other half, and they
+    // are what a store that has never configured a printer returns.
+    const { getReceiptFormatScoped } = await import('@/api/receipt-format');
+    // `as never`: the DTO type says these fields are booleans/numbers, while the
+    // bridge answers null for a field the store never configured — which is exactly
+    // the shape the merge guards (`:594-671`) exist to absorb. Typing the fixture
+    // as the DTO would forbid the only answer that exercises the guarded side.
+    vi.mocked(getReceiptFormatScoped).mockResolvedValueOnce({
+      layout: {
+        paperWidthMm: null,
+        marginTopMm: null,
+        marginBottomMm: null,
+        marginLeftMm: null,
+        marginRightMm: null,
+        showLogo: null,
+        printCopies: null,
+        showTableNumber: null,
+        footerNote: null,
+      },
+      content: { showTax: null, showCurrency: null, footerText: '', decimalSeparator: 'dot', requiredFields: [] },
+      contentSource: 'workspace',
+      layoutSource: 'workspace',
+    } as never);
+
+    localStorage.clear();
+    try {
+      await renderScreen({ tablesEnabled: true });
+      await waitFor(() => expect(screen.getByText(/All changes saved/i)).toBeInTheDocument());
+
+      // Nothing became dirty, and the geometry still holds numbers rather than
+      // NaN/empty (a null written through would blank the input).
+      expect(screen.getByTestId('restaurant-receipts-save-btn')).toBeDisabled();
+      for (const label of [/^Top/i, /^Bottom/i, /^Left/i, /^Right/i]) {
+        const input = screen.getByLabelText(label) as HTMLInputElement;
+        expect(input.value, String(label)).toMatch(/^\d+$/);
+      }
+    } finally {
+      localStorage.clear();
+    }
+  });
+
   it('renders test print button with stationary label container', async () => {
     await renderScreen();
     const testPrintBtn = screen.getByTestId('restaurant-receipts-test-print-btn');
