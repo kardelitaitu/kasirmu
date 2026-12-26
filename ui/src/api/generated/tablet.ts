@@ -9,6 +9,7 @@
 // products-images + receipt-format + kds-routing + subscription + setup + product-variants
 // gift-cards + tax + history + branding + refunds
 // tables + inventory-counts + kds + offline + desktop-link
+         // health + data + memo + kds-device + local-api + payables + email + security
 // (plan-specta-ipc-pilot) +
 // KDS events. Calls route through loggedInvoke (ERR-06 + timeout), never raw invoke.
 
@@ -2058,6 +2059,187 @@ export const commands = {
 	startDevicePairing: (deviceName: string | null) => __TAURI_INVOKE<PairingSessionStart>("start_device_pairing", { deviceName }),
 	/**  Polls an active tablet device-code pairing session (ADR #56 §2.5 / §5 Q1). */
 	pollDevicePairing: (pollToken: string) => __TAURI_INVOKE<PairingPollResponse_Serialize>("poll_device_pairing", { pollToken }),
+	/**  Liveness probe. Returns `Ok("pong")` if the Tauri runtime is alive. */
+	ping: () => __TAURI_INVOKE<string>("ping"),
+	/**  Version. */
+	version: () => __TAURI_INVOKE<VersionInfo>("version"),
+	/**
+	 *  Version info resolved from a session token. ADR #7.
+	 * 
+	 *  The tablet shell never registered `version_scoped`, so the settings
+	 *  fan-out's call failed with "Command version_scoped not found" on every
+	 *  cold start and silently fell back to unscoped `version`
+	 *  (`ui/src/api/system.ts`) — measured by the device walk's IPC recorder.
+	 *  The body matches the bridge twin: resolve the session, then report the
+	 *  same compile-time version.
+	 */
+	versionScoped: (sessionToken: string) => __TAURI_INVOKE<VersionInfo>("version_scoped", { sessionToken }),
+	/**
+	 *  Get the stable device identifier for terminal binding.
+	 * 
+	 *  On Android, resolves or generates a persistent device UUID stored in
+	 *  settings (`device.terminal_id`) and cached in `AppState::terminal_id`.
+	 *  If an existing provisioning row exists (e.g. legacy `unknown-device`),
+	 *  it adopts that row so existing installs do not re-onboard on update.
+	 *  On desktop/host builds, falls back to `COMPUTERNAME` / `HOSTNAME` or persistent ID.
+	 */
+	getDeviceId: () => __TAURI_INVOKE<string>("get_device_id"),
+	/**  Get the local IP address of the machine. */
+	getLocalIp: () => __TAURI_INVOKE<string>("get_local_ip"),
+	/**
+	 *  Report this installation’s APK signing-certificate fingerprint (ADR #57 §2.1).
+	 * 
+	 *  **Why this is a command rather than only an argument to the licence call.**
+	 *  The fingerprint is otherwise produced strictly inside `check_license_status`,
+	 *  which returns early when no licence is activated — so on a fresh or
+	 *  free-tier install the entire JNI path is unreachable and therefore
+	 *  unverifiable. That is exactly the situation that let it ship with no on-device
+	 *  evidence. Exposing the read makes it observable on ANY device, which is what
+	 *  turns "the tablet app compiles" into "the tablet reports the certificate we
+	 *  pinned".
+	 * 
+	 *  **It reveals nothing sensitive.** The fingerprint is a property of the public
+	 *  APK, published in the release artifact; anyone with the APK can compute it. It
+	 *  is explicitly NOT a credential and is not in the credential-family deny list
+	 *  (`platform/core/src/settings/keys.rs` makes the same argument for
+	 *  `DEVICE_REVOKED`). An operator comparing it against the pinned value is the
+	 *  intended use.
+	 * 
+	 *  Returns `None` off Android and on every failure inside the Android path —
+	 *  the fail-open direction ADR #57 §2.2 requires, since an absent value
+	 *  classifies as `unknown` and never as a mismatch.
+	 */
+	getBuildFingerprint: () => __TAURI_INVOKE<string | null>("get_build_fingerprint"),
+	/**  Check storage capacity and low space warning on mobile. */
+	getStorageHealth: () => __TAURI_INVOKE<StorageHealthResult>("get_storage_health"),
+	/**
+	 *  Export comprehensive diagnostic archive (.zip) containing system telemetry,
+	 *  sync status, and sanitized logs on mobile.
+	 */
+	exportDiagnostics: (sessionToken: string, outputPath: string) => __TAURI_INVOKE<DiagnosticExportResult>("export_diagnostics", { sessionToken, outputPath }),
+	/**  Record fatal frontend or runtime crash telemetry report without sensitive PII. */
+	recordCrashReport: (report: CrashReport_Deserialize) => __TAURI_INVOKE<null>("record_crash_report", { report }),
+	/**
+	 *  Export data to an encrypted `.kasirpkg`.
+	 * 
+	 *  `args.output_path` is where the package is written. On Android the UI passes
+	 *  a path inside the app cache and moves the bytes to the operator's chosen URI
+	 *  once this returns; the Rust side never sees the URI.
+	 */
+	exportData: (sessionToken: string, args: ExportDataArgs_Deserialize) => __TAURI_INVOKE<ExportDataResult>("export_data", { sessionToken, args }),
+	/**
+	 *  Read an `.kasirpkg` far enough to describe it, without writing anything.
+	 * 
+	 *  The wizard shows this before it asks the operator to confirm, which is why it
+	 *  is a separate door from [`import_data`] rather than a flag on it.
+	 */
+	importPreview: (sessionToken: string, args: ImportPreviewArgs) => __TAURI_INVOKE<ImportPreviewResult_Serialize>("import_preview", { sessionToken, args }),
+	/**
+	 *  Import data from an encrypted `.kasirpkg`.
+	 * 
+	 *  Reads the same file [`import_preview`] described. On Android that file is the
+	 *  cache copy made when it was picked, which is why nothing here removes it —
+	 *  see the note in `ui/src/api/data.ts`.
+	 */
+	importData: (sessionToken: string, args: ImportDataArgs) => __TAURI_INVOKE<ImportDataResult>("import_data", { sessionToken, args }),
+	/**
+	 *  Backup the database to an operator-chosen destination (tablet only).
+	 * 
+	 *  The desktop's `create_backup` / `create_backup_scoped` take no destination and
+	 *  write to the shell's `default_backup_path` — inside private storage on Android,
+	 *  unreachable by the operator. This command takes the cache path the UI already
+	 *  bridged from the save dialog's `content://` URI and writes there; the UI then
+	 *  walks the bytes out to the real URI, exactly like `export_data`. The chosen
+	 *  path is an ordinary cache path, never the URI itself — `tokio::fs` cannot open a
+	 *  URI, so the crossing is done in JS on purpose, as in the export and import shims.
+	 * 
+	 *  ADR #49 applies verbatim: the body is the bridge's `create_backup_to`, this shim
+	 *  only borrows a `BridgeCtx` and maps `BridgeError` back to `AppError`; it holds no
+	 *  SQL, no gate and no lock, and the gate kind and order stay the bridge's. It names
+	 *  `kasirmu_bridge::data` and therefore resolves through `permissions::DATA_EXPORT`,
+	 *  so it reads `Gated` and adds no debt row — ledger-neutral, like
+	 *  `create_backup_scoped`.
+	 */
+	createBackupTo: (sessionToken: string, targetPath: string) => __TAURI_INVOKE<BackupResult>("create_backup_to", { sessionToken, targetPath }),
+	/**
+	 *  Export data WITHOUT a session — the read-only local twin for revoked tenants.
+	 * 
+	 *  Mirrors the desktop's `export_data_without_session`. Registered on tablet so
+	 *  that a revoked tenant can still retrieve their data when §2.5 has invalidated
+	 *  all sessions. Read-only and local-only by construction: shares `export_data`'s
+	 *  body in the bridge, so it cannot import, mutate, or reach the network.
+	 * 
+	 *  ADR #49 applies verbatim. This shim adds one `no_session_resolution` row to the
+	 *  registration-gate ledger — a published ceiling, not a silent exception.
+	 */
+	exportDataWithoutSession: (args: ExportDataArgs_Deserialize) => __TAURI_INVOKE<ExportDataResult>("export_data_without_session", { args }),
+	/**
+	 *  List the memos the caller's terminal should display, tier-stacked, plus
+	 *  the server-issued display cadence. Authenticated-only: the recipient set
+	 *  is already terminal-scoped.
+	 * 
+	 *  Cloud-first (2026-09-07 cloud-read ruling): memos are authored on the
+	 *  desktop and reach this tablet only through the cloud — the local
+	 *  `memos` table is structurally empty on a terminal. When sync is
+	 *  configured the read goes to `GET /api/v1/memos/active`; when sync is
+	 *  unconfigured or unreachable it falls back to the local read (today's
+	 *  behaviour, with a warn log).
+	 * 
+	 *  One terminal identity across that whole leg: the query is sent under the
+	 *  terminal ROW id the recipient rows key on
+	 *  ([`kasirmu_bridge::memo::resolve_recipient_terminal_id`]), not the DEVICE
+	 *  identity the session carries — the same translation the local fallback and
+	 *  the local ack perform. Sending the raw session value (the hostname) asked
+	 *  the cloud about a terminal it has no recipient rows for, so a memo the
+	 *  desktop delivered came back as an empty list.
+	 */
+	listActiveMemosScoped: (sessionToken: string) => __TAURI_INVOKE<MemoDisplayDto_Serialize>("list_active_memos_scoped", { sessionToken }),
+	/**
+	 *  Acknowledge a memo on the caller's terminal. Authenticated-only.
+	 * 
+	 *  Cloud-first (2026-09-07 cloud-read ruling): the memo reached this
+	 *  tablet through the cloud, so the durable ack flows back through it —
+	 *  the local `memo_recipients` table is structurally empty on a
+	 *  terminal, and the cloud merge keeps the ack alive against the
+	 *  desktop's next (stale) push. When sync is unconfigured or the cloud
+	 *  is unreachable the local write is the fallback. The ack carries the
+	 *  session's user id as informational metadata (terminal tokens have no
+	 *  user identity of their own).
+	 * 
+	 *  The ack names no terminal: `POST /api/v1/memos/{memo_id}/ack` keys the
+	 *  caller's own recipient row off the token's `terminal_id` claim and refuses
+	 *  a token that has none. That claim is a property of the CREDENTIAL, so when
+	 *  the stored key is an admin-minted paste-a-JWT (the normal provisioning) the
+	 *  command first resolves a terminal-scoped credential — pairing the device
+	 *  with its RESOLVED ROW id as the `client_id`, the same identity the read and
+	 *  the local write use ([`kasirmu_bridge::memo::resolve_ack_client_credentials`])
+	 *  — and mints with those. A device with no terminal row, or a server that
+	 *  refuses pairing/minting, keeps the stored key and therefore today's
+	 *  behaviour: the cloud attempt fails its own way and the local write lands.
+	 */
+	acknowledgeMemoScoped: (memoId: string, sessionToken: string) => __TAURI_INVOKE<null>("acknowledge_memo_scoped", { memoId, sessionToken }),
+	/**
+	 *  Register a new KDS device bound to a Restaurant POS.
+	 * 
+	 *  The caller supplies a pre-hashed pairing token (SHA-256 of the QR
+	 *  enrollment token) and its expiry timestamp. The device starts in
+	 *  `disconnected` status and `is_active = true`.
+	 */
+	registerKdsDeviceScoped: (sessionToken: string, input: RegisterKdsDeviceInput) => __TAURI_INVOKE<KdsDevice_Serialize>("register_kds_device_scoped", { sessionToken, input }),
+	/**
+	 *  List all KDS devices for the Restaurant POS bound to the current session.
+	 * 
+	 *  Rendered by `KdsDeviceStatusIndicator`, which sits in the KDS header — so
+	 *  this fires on every KDS screen mount on the tablet.
+	 */
+	listKdsDevicesScoped: (sessionToken: string) => __TAURI_INVOKE<KdsDevice_Serialize[]>("list_kds_devices_scoped", { sessionToken }),
+	/**
+	 *  Dispatched when Android OS reports memory pressure (onTrimMemory / onLowMemory).
+	 * 
+	 *  Levels >= 10 (`TRIM_MEMORY_RUNNING_LOW` or higher) cause background sync
+	 *  to back off, conserving process memory and thread pool resources for cashier checkout.
+	 */
+	notifyMemoryPressure: (level: number) => __TAURI_INVOKE<null>("notify_memory_pressure", { level }),
 };
 
 /** Events */
@@ -2100,6 +2282,25 @@ export type ActiveMarketProfile = {
 	 *  where `is_enabled = 1`, entity rows first then location overrides.
 	 */
 	enabled_payment_rails: string[],
+};
+
+/**  A memo plus this terminal's delivery state. */
+export type ActiveMemoDto = ActiveMemoDto_Serialize | ActiveMemoDto_Deserialize;
+
+/**  A memo plus this terminal's delivery state. */
+export type ActiveMemoDto_Deserialize = {
+	/**  The memo. */
+	memo: MemoDto_Deserialize,
+	/**  This terminal's delivery/acknowledgement state. */
+	deliveryStatus: string,
+};
+
+/**  A memo plus this terminal's delivery state. */
+export type ActiveMemoDto_Serialize = {
+	/**  The memo. */
+	memo: MemoDto_Serialize,
+	/**  This terminal's delivery/acknowledgement state. */
+	deliveryStatus: string,
 };
 
 /**  Arguments for adding a stock-count line. */
@@ -2586,6 +2787,14 @@ export type AvailabilityReason =
 "role" | 
 /**  The caller's scoped assignment excludes the target resource. */
 "scope";
+
+/**  Backupresult. */
+export type BackupResult = {
+	/**  Path. */
+	path: string,
+	/**  Size Bytes. */
+	size_bytes: number,
+};
 
 /**
  *  Result of a balance inquiry for a gift card.
@@ -3495,6 +3704,49 @@ export type CoreErrorKind =
 "insufficientStockAtLocation" | 
 /**  Operation rate-limited by an in-memory sliding window. */
 "rateLimited";
+
+/**  Wire payload for crash telemetry report. */
+export type CrashReport = CrashReport_Serialize | CrashReport_Deserialize;
+
+/**  Wire payload for crash telemetry report. */
+export type CrashReport_Deserialize = {
+	/**  UTC timestamp of the crash incident. */
+	timestamp: string,
+	/**  Origin category: "panic", "unhandled_rejection", "window_error", or "react_error_boundary". */
+	kind: string,
+	/**  Human-readable panic or error description. */
+	message: string,
+	/**  Optional stack trace. */
+	stack?: string | null,
+	/**  Optional renderer component hierarchy trace. */
+	componentStack?: string | null,
+	/**  Source file, line, and column coordinates. */
+	location?: string | null,
+	/**  Application semantic version. */
+	appVersion?: string | null,
+	/**  Platform shell ("desktop" or "tablet"). */
+	shell?: string | null,
+};
+
+/**  Wire payload for crash telemetry report. */
+export type CrashReport_Serialize = {
+	/**  UTC timestamp of the crash incident. */
+	timestamp: string,
+	/**  Origin category: "panic", "unhandled_rejection", "window_error", or "react_error_boundary". */
+	kind: string,
+	/**  Human-readable panic or error description. */
+	message: string,
+	/**  Optional stack trace. */
+	stack: string | null,
+	/**  Optional renderer component hierarchy trace. */
+	componentStack: string | null,
+	/**  Source file, line, and column coordinates. */
+	location: string | null,
+	/**  Application semantic version. */
+	appVersion: string | null,
+	/**  Platform shell ("desktop" or "tablet"). */
+	shell: string | null,
+};
 
 /**  Arguments for creating a bundle. */
 export type CreateBundleArgs = CreateBundleArgs_Serialize | CreateBundleArgs_Deserialize;
@@ -4911,6 +5163,16 @@ export type DeploymentInfo = {
 	appVersion: string,
 };
 
+/**  Wire payload for diagnostic export result. */
+export type DiagnosticExportResult = {
+	/**  Absolute destination path of the generated `.zip` archive. */
+	path: string,
+	/**  Total archive size in bytes. */
+	sizeBytes: number,
+	/**  List of file entries packed into the archive. */
+	filesIncluded: string[],
+};
+
 /**  One discount code's redemption count within a date range. */
 export type DiscountCodeRow = {
 	/**  Discount label (empty label → `discount`). */
@@ -5367,6 +5629,47 @@ export type ExportAuditLogArgs_Serialize = {
 	outcome: string | null,
 	/**  Optional free-text query over action/target/user. */
 	query: string | null,
+};
+
+/**  Exportdataargs. */
+export type ExportDataArgs = ExportDataArgs_Serialize | ExportDataArgs_Deserialize;
+
+/**  Exportdataargs. */
+export type ExportDataArgs_Deserialize = {
+	/**  Types. */
+	types: string[],
+	/**  Password. */
+	password: string,
+	/**  Output Path. */
+	output_path: string,
+	/**  Date From. */
+	date_from?: string | null,
+	/**  Date To. */
+	date_to?: string | null,
+};
+
+/**  Exportdataargs. */
+export type ExportDataArgs_Serialize = {
+	/**  Types. */
+	types: string[],
+	/**  Password. */
+	password: string,
+	/**  Output Path. */
+	output_path: string,
+	/**  Date From. */
+	date_from: string | null,
+	/**  Date To. */
+	date_to: string | null,
+};
+
+/**  Exportdataresult. */
+export type ExportDataResult = {
+	/**  Path. */
+	path: string,
+	/**  Size Bytes. */
+	size_bytes: number,
+	/**  Types. */
+	types: string[],
 };
 
 /**  Arguments for the security-event CSV export (owner ruling D61-7, D84). */
@@ -6054,6 +6357,129 @@ export type HourlyOccupancyRow = {
 	table_orders: number,
 };
 
+/**  Importdataargs. */
+export type ImportDataArgs = {
+	/**  File Path. */
+	file_path: string,
+	/**  Password. */
+	password: string,
+};
+
+/**  Importdataresult. */
+export type ImportDataResult = {
+	/**  Products Imported. */
+	products_imported: number,
+	/**  Categories Imported. */
+	categories_imported: number,
+	/**
+	 *  Sales Imported: sales this import actually WROTE. A sale already present
+	 *  in the target store is never updated, so it is counted in
+	 *  `sales_skipped` instead -- the Settings screen reports both, and reading a
+	 *  skip as a write is the defect CLI-IMPORT-SKIPPED-SALES-COUNT-01 fixed in
+	 *  the CLI lane.
+	 */
+	sales_imported: number,
+	/**  Sales Skipped: rows the package carried that this store already had. */
+	sales_skipped: number,
+	/**  Customers Imported. */
+	customers_imported: number,
+	/**  Users Imported. */
+	users_imported: number,
+	/**  Settings Imported. */
+	settings_imported: number,
+};
+
+/**  Importpreviewargs. */
+export type ImportPreviewArgs = {
+	/**  File Path. */
+	file_path: string,
+	/**  Password. */
+	password: string,
+};
+
+/**  Importpreviewresult. */
+export type ImportPreviewResult = ImportPreviewResult_Serialize | ImportPreviewResult_Deserialize;
+
+/**  Importpreviewresult. */
+export type ImportPreviewResult_Deserialize = {
+	/**  Store Name. */
+	store_name: string,
+	/**  App Version. */
+	app_version: string,
+	/**  ISO-8601 creation timestamp. */
+	created_at: string,
+	/**  Types. */
+	types: string[],
+	/**  Product Count. */
+	product_count: number,
+	/**  Category Count. */
+	category_count: number,
+	/**  Sale Count. */
+	sale_count?: number | null,
+	/**  Customer Count. */
+	customer_count?: number | null,
+	/**  User Count. */
+	user_count?: number | null,
+	/**  Setting Count. */
+	setting_count?: number | null,
+	/**
+	 *  Whether the package's plaintext header is authenticated (M10b).
+	 * 
+	 *  `false` for a v1 `.kasirpkg`: its header — store name, app version,
+	 *  creation timestamp and data types — is merely readable, and
+	 *  anyone holding the file could have rewritten it before the import
+	 *  opened it. The payload may still be authentic (decryption proves
+	 *  that) but the header is not, and a successful decrypt must never be
+	 *  read as verifying the metadata.
+	 * 
+	 *  Surfaced so a caller can label a v1 preview as unverified instead of
+	 *  presenting those fields as facts. Additive: readers that do not know
+	 *  it simply ignore the key, and `false` (unverified) is the safe reading
+	 *  of any result that does not carry it.
+	 */
+	header_authenticated: boolean,
+};
+
+/**  Importpreviewresult. */
+export type ImportPreviewResult_Serialize = {
+	/**  Store Name. */
+	store_name: string,
+	/**  App Version. */
+	app_version: string,
+	/**  ISO-8601 creation timestamp. */
+	created_at: string,
+	/**  Types. */
+	types: string[],
+	/**  Product Count. */
+	product_count: number,
+	/**  Category Count. */
+	category_count: number,
+	/**  Sale Count. */
+	sale_count: number | null,
+	/**  Customer Count. */
+	customer_count: number | null,
+	/**  User Count. */
+	user_count: number | null,
+	/**  Setting Count. */
+	setting_count: number | null,
+	/**
+	 *  Whether the package's plaintext header is authenticated (M10b).
+	 * 
+	 *  `false` for a v1 `.kasirpkg`: its header — store name, app version,
+	 *  creation timestamp and data types — is merely readable, and
+	 *  anyone holding the file could have rewritten it before the import
+	 *  opened it. The payload may still be authentic (decryption proves
+	 *  that) but the header is not, and a successful decrypt must never be
+	 *  read as verifying the metadata.
+	 * 
+	 *  Surfaced so a caller can label a v1 preview as unverified instead of
+	 *  presenting those fields as facts. Additive: readers that do not know
+	 *  it simply ignore the key, and `false` (unverified) is the safe reading
+	 *  of any result that does not carry it.
+	 */
+	header_authenticated: boolean,
+};
+
 /**  An inventory location where physical/logical stock is stored. */
 export type InventoryLocation = {
 	/**  Location ID (UUID v7). */
@@ -6369,6 +6795,15 @@ export type IssueGiftCardInput_Serialize = {
 	expiry_date: string | null,
 };
 
+/**  Connection status of a KDS device. */
+export type KdsConnectionStatus = 
+/**  Device is actively connected and receiving events. */
+"connected" | 
+/**  Device is not currently connected. */
+"disconnected" | 
+/**  Device was connected but has not communicated recently. */
+"stale";
+
 /**
  *  Payload of the `kds:course-fired` UI event, as the front end reads it.
  *  The LAN frame that produces this event is forwarded raw today and may
@@ -6425,6 +6860,80 @@ export type KdsCourseFired_Serialize = {
 	course: string | null,
 	/**  Display number of the order whose course fired, when present. */
 	display_number: number | null,
+};
+
+/**
+ *  A registered KDS display device bound to one Restaurant POS.
+ * 
+ *  Registered by the POS that owns it and tracked through the
+ *  `kds_devices` table. The `station_ids` field determines which
+ *  topology stations this device is responsible for — an empty vec
+ *  means the device receives all orders (broadcast mode).
+ */
+export type KdsDevice = KdsDevice_Serialize | KdsDevice_Deserialize;
+
+/**
+ *  A registered KDS display device bound to one Restaurant POS.
+ * 
+ *  Registered by the POS that owns it and tracked through the
+ *  `kds_devices` table. The `station_ids` field determines which
+ *  topology stations this device is responsible for — an empty vec
+ *  means the device receives all orders (broadcast mode).
+ */
+export type KdsDevice_Deserialize = {
+	/**  Unique device identifier (UUID v7). */
+	id: string,
+	/**  Human-readable display name (e.g. "Expo Screen"). */
+	name: string,
+	/**  FK to the parent Restaurant POS terminal. */
+	restaurant_pos_id: string,
+	/**
+	 *  Topology station IDs this device is responsible for.
+	 *  Empty vec = receives all orders (broadcast mode).
+	 */
+	station_ids: string[],
+	/**  Whether this device is currently active/enrolled. */
+	is_active: boolean,
+	/**  ISO-8601 timestamp of last communication, `None` if never connected. */
+	last_seen_at?: string | null,
+	/**  Current connection status. */
+	connection_status: KdsConnectionStatus,
+	/**  ISO-8601 creation timestamp. */
+	created_at: string,
+	/**  ISO-8601 last-update timestamp. */
+	updated_at: string,
+};
+
+/**
+ *  A registered KDS display device bound to one Restaurant POS.
+ * 
+ *  Registered by the POS that owns it and tracked through the
+ *  `kds_devices` table. The `station_ids` field determines which
+ *  topology stations this device is responsible for — an empty vec
+ *  means the device receives all orders (broadcast mode).
+ */
+export type KdsDevice_Serialize = {
+	/**  Unique device identifier (UUID v7). */
+	id: string,
+	/**  Human-readable display name (e.g. "Expo Screen"). */
+	name: string,
+	/**  FK to the parent Restaurant POS terminal. */
+	restaurant_pos_id: string,
+	/**
+	 *  Topology station IDs this device is responsible for.
+	 *  Empty vec = receives all orders (broadcast mode).
+	 */
+	station_ids: string[],
+	/**  Whether this device is currently active/enrolled. */
+	is_active: boolean,
+	/**  ISO-8601 timestamp of last communication, `None` if never connected. */
+	last_seen_at: string | null,
+	/**  Current connection status. */
+	connection_status: KdsConnectionStatus,
+	/**  ISO-8601 creation timestamp. */
+	created_at: string,
+	/**  ISO-8601 last-update timestamp. */
+	updated_at: string,
 };
 
 /**  A single line item on a KDS order ticket. */
@@ -7247,6 +7756,118 @@ export type MarkAuditReviewedArgs = {
 	reviewedThroughCreatedAt: string,
 	/**  Tie-breaker: `audit_log.id` of that newest entry. */
 	reviewedThroughId: string,
+};
+
+/**
+ *  Display cadence served with the memo list. The backend is the single
+ *  source of truth for the notification intervals — the UI schedules its polls
+ *  from these values and never duplicates the literals (the spec's "coded as
+ *  2× the shared base interval" lives in `kasirmu_core::memo`, not in TypeScript).
+ */
+export type MemoCadenceDto = {
+	/**  Base notification interval in seconds (all non-KDS surfaces). */
+	baseIntervalSecs: number,
+	/**  KDS interval in seconds — derived as 2 × base, never tuned separately. */
+	kdsIntervalSecs: number,
+};
+
+/**
+ *  Response envelope for the memo display read: the memos this terminal
+ *  should display plus the cadence to poll them on.
+ */
+export type MemoDisplayDto = MemoDisplayDto_Serialize | MemoDisplayDto_Deserialize;
+
+/**
+ *  Response envelope for the memo display read: the memos this terminal
+ *  should display plus the cadence to poll them on.
+ */
+export type MemoDisplayDto_Deserialize = {
+	/**  Memos this terminal should display (Location stacked above Organization). */
+	memos: ActiveMemoDto_Deserialize[],
+	/**  The server-issued poll cadence. */
+	cadence: MemoCadenceDto,
+};
+
+/**
+ *  Response envelope for the memo display read: the memos this terminal
+ *  should display plus the cadence to poll them on.
+ */
+export type MemoDisplayDto_Serialize = {
+	/**  Memos this terminal should display (Location stacked above Organization). */
+	memos: ActiveMemoDto_Serialize[],
+	/**  The server-issued poll cadence. */
+	cadence: MemoCadenceDto,
+};
+
+/**  JSON representation of a memo returned to the front-end. */
+export type MemoDto = MemoDto_Serialize | MemoDto_Deserialize;
+
+/**  JSON representation of a memo returned to the front-end. */
+export type MemoDto_Deserialize = {
+	/**  Stable memo identifier. */
+	id: string,
+	/**  Organization/Tenant owner. */
+	tenantId: string,
+	/**
+	 *  Locations the memo targets (wire: `locationIds`); empty ⇒ Organization
+	 *  Memo (organization-wide audience), non-empty ⇒ Location Memo for
+	 *  exactly those locations.
+	 */
+	locationIds: string[],
+	/**  Author's user id. */
+	authorUserId: string,
+	/**  Author's role snapshot at publish time. */
+	authorRole: string,
+	/**  Memo title. */
+	title: string,
+	/**  Memo body. */
+	body: string,
+	/**  Lifecycle status (`draft`/`published`/`expired`/`stopped`/`archived`). */
+	status: string,
+	/**  Display duration (`12h`/`24h`/`3d`/`7d`/`30d`). */
+	duration: string,
+	/**  Current published revision. */
+	revision: number,
+	/**  ISO-8601 publish instant, if published. */
+	publishedAt?: string | null,
+	/**  ISO-8601 expiry instant, if published. */
+	expiresAt?: string | null,
+	/**  ISO-8601 creation timestamp. */
+	createdAt: string,
+};
+
+/**  JSON representation of a memo returned to the front-end. */
+export type MemoDto_Serialize = {
+	/**  Stable memo identifier. */
+	id: string,
+	/**  Organization/Tenant owner. */
+	tenantId: string,
+	/**
+	 *  Locations the memo targets (wire: `locationIds`); empty ⇒ Organization
+	 *  Memo (organization-wide audience), non-empty ⇒ Location Memo for
+	 *  exactly those locations.
+	 */
+	locationIds: string[],
+	/**  Author's user id. */
+	authorUserId: string,
+	/**  Author's role snapshot at publish time. */
+	authorRole: string,
+	/**  Memo title. */
+	title: string,
+	/**  Memo body. */
+	body: string,
+	/**  Lifecycle status (`draft`/`published`/`expired`/`stopped`/`archived`). */
+	status: string,
+	/**  Display duration (`12h`/`24h`/`3d`/`7d`/`30d`). */
+	duration: string,
+	/**  Current published revision. */
+	revision: number,
+	/**  ISO-8601 publish instant, if published. */
+	publishedAt: string | null,
+	/**  ISO-8601 expiry instant, if published. */
+	expiresAt: string | null,
+	/**  ISO-8601 creation timestamp. */
+	createdAt: string,
 };
 
 /**
@@ -9767,6 +10388,16 @@ export type RegionalValue = {
 	scope: ConfigScope,
 };
 
+/**  Input for registering a new KDS device. */
+export type RegisterKdsDeviceInput = {
+	/**  Display name for the device. */
+	name: string,
+	/**  The Restaurant POS terminal ID this device is bound to. */
+	restaurant_pos_id: string,
+	/**  Topology station IDs this device is responsible for. */
+	station_ids: string[],
+};
+
 /**
  *  Retained remote-application failure DTO for the front-end.
  * 
@@ -11798,6 +12429,18 @@ export type StockWarning = {
 	deficit: number,
 };
 
+/**  Storage health status and capacity info. */
+export type StorageHealthResult = {
+	/**  Available bytes on the database volume. */
+	availableBytes: number,
+	/**  Total bytes on the database volume. */
+	totalBytes: number,
+	/**  Whether available space is below the 500 MB threshold. */
+	isLowSpace: boolean,
+	/**  Critical low storage threshold in bytes (500 MiB). */
+	thresholdBytes: number,
+};
+
 /**  Store name, address, tax ID, currency, branch, and logo - shown on printed receipts. */
 export type StoreSettingsDto = StoreSettingsDto_Serialize | StoreSettingsDto_Deserialize;
 
@@ -13169,6 +13812,18 @@ export type VerifiedAccount_Serialize = {
 	verified: boolean,
 	/**  The sync credential this link earned, when the server issued one. */
 	terminal: TerminalCredential_Serialize | null,
+};
+
+/**  Build/version information for the About dialog. */
+export type VersionInfo = {
+	/**  Display name. */
+	name: string,
+	/**  Version. */
+	version: string,
+	/**  Rust Version. */
+	rust_version: string,
+	/**  Target. */
+	target: string,
 };
 
 /**

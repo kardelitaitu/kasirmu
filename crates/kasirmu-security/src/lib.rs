@@ -97,7 +97,7 @@ pub use error::SecurityError;
 /// Returned by [`Keyring::rotate_key`] so callers can display the
 /// new key's creation date, update their local cache, or log the
 /// rotation event.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 pub struct RotationInfo {
     /// The name of the key that was rotated (e.g. `"oz-pos/encryption-key"`).
     pub key_name: String,

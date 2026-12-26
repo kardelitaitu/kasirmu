@@ -16,11 +16,13 @@ pub use kasirmu_bridge::health::VersionInfo;
 
 /// Liveness probe. Returns `Ok("pong")` if the Tauri runtime is alive.
 #[tauri::command]
+#[specta::specta]
 pub async fn ping() -> Result<String, AppError> {
     kasirmu_bridge::health::ping().await.map_err(Into::into)
 }
 
 #[tauri::command]
+#[specta::specta]
 /// Version.
 pub async fn version() -> Result<VersionInfo, AppError> {
     kasirmu_bridge::health::version(
@@ -36,6 +38,7 @@ pub async fn version() -> Result<VersionInfo, AppError> {
 /// Version info resolved from a session token. ADR #7.
 /// Validates the session token and returns the same compile-time version info.
 #[tauri::command]
+#[specta::specta]
 pub async fn version_scoped(
     session_token: String,
     state: State<'_, AppState>,
@@ -59,6 +62,7 @@ pub async fn version_scoped(
 /// to `"unknown-device"`. This is used by WorkspaceContext to populate
 /// the `terminal_id` field when creating session tokens (ADR #7).
 #[tauri::command]
+#[specta::specta]
 pub async fn get_device_id() -> Result<String, AppError> {
     kasirmu_bridge::health::get_device_id()
         .await
@@ -67,6 +71,7 @@ pub async fn get_device_id() -> Result<String, AppError> {
 
 /// Get the local IP address of the machine.
 #[tauri::command]
+#[specta::specta]
 pub async fn get_local_ip() -> Result<String, AppError> {
     kasirmu_bridge::health::get_local_ip()
         .await
@@ -75,6 +80,7 @@ pub async fn get_local_ip() -> Result<String, AppError> {
 
 /// Session-scoped variant of [`ping`].
 #[tauri::command]
+#[specta::specta]
 pub async fn ping_scoped(
     session_token: String,
     state: State<'_, AppState>,
@@ -87,6 +93,7 @@ pub async fn ping_scoped(
 
 /// Session-scoped variant of [`get_device_id`].
 #[tauri::command]
+#[specta::specta]
 pub async fn get_device_id_scoped(
     session_token: String,
     state: State<'_, AppState>,
@@ -99,6 +106,7 @@ pub async fn get_device_id_scoped(
 
 /// Session-scoped variant of [`get_local_ip`].
 #[tauri::command]
+#[specta::specta]
 pub async fn get_local_ip_scoped(
     session_token: String,
     state: State<'_, AppState>,
@@ -110,7 +118,7 @@ pub async fn get_local_ip_scoped(
 }
 
 /// Storage health status and capacity info.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct StorageHealthResult {
     /// Available bytes on the database volume.
@@ -124,6 +132,7 @@ pub struct StorageHealthResult {
 }
 
 #[tauri::command]
+#[specta::specta]
 /// Check storage capacity and low space warning.
 pub async fn get_storage_health(
     state: State<'_, AppState>,
@@ -141,6 +150,7 @@ pub async fn get_storage_health(
 }
 
 #[tauri::command]
+#[specta::specta]
 /// Export comprehensive diagnostic archive (.zip) containing system telemetry,
 /// sync status, and sanitized logs.
 pub async fn export_diagnostics(
@@ -169,6 +179,7 @@ pub async fn export_diagnostics(
 }
 
 #[tauri::command]
+#[specta::specta]
 /// Record fatal frontend or runtime crash telemetry report without sensitive PII.
 pub async fn record_crash_report(
     report: CrashReport,

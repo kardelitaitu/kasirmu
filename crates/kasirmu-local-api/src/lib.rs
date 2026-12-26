@@ -744,7 +744,7 @@ pub async fn start_with_audit(
 
 /// Wire status for the Settings UI — never carries the secret itself.
 /// IPC DTO convention: camelCase on the wire (see `OfflineQueueSummaryDto`).
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct LocalApiStatus {
     /// Whether the setting is on (persisted intent).

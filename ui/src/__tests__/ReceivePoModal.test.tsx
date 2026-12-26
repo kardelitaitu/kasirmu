@@ -56,20 +56,22 @@ describe('ReceivePoModal', () => {
     vi.spyOn(purchasingApi, 'receivePurchaseOrderScoped').mockResolvedValue(samplePo);
     vi.spyOn(payablesApi, 'createPayableScoped').mockResolvedValue({
       id: 'pay-1',
-      tenant_id: 'default',
-      supplier_id: 'sup-1',
-      po_id: 'po-101',
+      tenantId: 'default',
+      supplierId: 'sup-1',
+      poId: 'po-101',
       source: 'po_receive',
       reference: 'INV-999',
       amount: { minor_units: 5000000, currency: 'IDR' },
       paid: { minor_units: 0, currency: 'IDR' },
       balance: { minor_units: 5000000, currency: 'IDR' },
-      due_date: '2026-11-20',
+      dueDate: '2026-11-20',
       status: 'open',
-      is_overdue: false,
+      isOverdue: false,
       note: '',
-      created_at: '2026-10-21T00:00:00Z',
-      updated_at: '2026-10-21T00:00:00Z',
+      createdAt: '2026-10-21T00:00:00Z',
+      updatedAt: '2026-10-21T00:00:00Z',
+      settledAt: null,
+      writtenOffAt: null,
     });
   });
 

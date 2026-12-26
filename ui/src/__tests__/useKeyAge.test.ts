@@ -51,11 +51,11 @@ describe('getKeyAgeDays', () => {
     vi.restoreAllMocks();
   });
 
-  it('returns backend ageDays when available', async () => {
+  it('returns backend age_days when available', async () => {
     mockGetKeyRotationInfo.mockResolvedValue({
-      hasKey: true,
-      createdAt: '2026-01-01T00:00:00Z',
-      ageDays: 151,
+      has_key: true,
+      created_at: '2026-01-01T00:00:00Z',
+      age_days: 151,
     });
 
     const days = await getKeyAgeDays();
@@ -64,9 +64,9 @@ describe('getKeyAgeDays', () => {
 
   it('syncs localStorage from backend value', async () => {
     mockGetKeyRotationInfo.mockResolvedValue({
-      hasKey: true,
-      createdAt: '2026-03-01T00:00:00Z',
-      ageDays: 92,
+      has_key: true,
+      created_at: '2026-03-01T00:00:00Z',
+      age_days: 92,
     });
 
     await getKeyAgeDays();
@@ -84,9 +84,9 @@ describe('getKeyAgeDays', () => {
 
   it('returns null when both backend and localStorage are empty', async () => {
     mockGetKeyRotationInfo.mockResolvedValue({
-      hasKey: false,
-      createdAt: null,
-      ageDays: null,
+      has_key: false,
+      created_at: null,
+      age_days: null,
     });
 
     const days = await getKeyAgeDays();
@@ -95,9 +95,9 @@ describe('getKeyAgeDays', () => {
 
   it('returns null when localStorage has no stored date', async () => {
     mockGetKeyRotationInfo.mockResolvedValue({
-      hasKey: false,
-      createdAt: null,
-      ageDays: null,
+      has_key: false,
+      created_at: null,
+      age_days: null,
     });
 
     const days = await getKeyAgeDays();
@@ -121,9 +121,9 @@ describe('getDaysUntilRotation', () => {
 
   it('returns days until 90-day rotation', async () => {
     mockGetKeyRotationInfo.mockResolvedValue({
-      hasKey: true,
-      createdAt: '2026-01-01T00:00:00Z',
-      ageDays: 151,
+      has_key: true,
+      created_at: '2026-01-01T00:00:00Z',
+      age_days: 151,
     });
 
     const remaining = await getDaysUntilRotation();
@@ -132,9 +132,9 @@ describe('getDaysUntilRotation', () => {
 
   it('returns null when key age is unknown', async () => {
     mockGetKeyRotationInfo.mockResolvedValue({
-      hasKey: false,
-      createdAt: null,
-      ageDays: null,
+      has_key: false,
+      created_at: null,
+      age_days: null,
     });
 
     const remaining = await getDaysUntilRotation();
@@ -143,9 +143,9 @@ describe('getDaysUntilRotation', () => {
 
   it('returns positive days when key is young', async () => {
     mockGetKeyRotationInfo.mockResolvedValue({
-      hasKey: true,
-      createdAt: '2026-05-01T00:00:00Z',
-      ageDays: 31,
+      has_key: true,
+      created_at: '2026-05-01T00:00:00Z',
+      age_days: 31,
     });
 
     const remaining = await getDaysUntilRotation();
@@ -168,9 +168,9 @@ describe('useKeyRotationReminder', () => {
 
   it('shows persistent warning when key is overdue', async () => {
     mockGetKeyRotationInfo.mockResolvedValue({
-      hasKey: true,
-      createdAt: '2025-10-01T00:00:00Z',
-      ageDays: 243,
+      has_key: true,
+      created_at: '2025-10-01T00:00:00Z',
+      age_days: 243,
     });
 
     renderHook(() => useKeyRotationReminder());
@@ -195,9 +195,9 @@ describe('useKeyRotationReminder', () => {
 
   it('shows info toast when key rotation is due in <= 5 days', async () => {
     mockGetKeyRotationInfo.mockResolvedValue({
-      hasKey: true,
-      createdAt: '2026-05-27T00:00:00Z',
-      ageDays: 88,
+      has_key: true,
+      created_at: '2026-05-27T00:00:00Z',
+      age_days: 88,
     });
 
     renderHook(() => useKeyRotationReminder());
@@ -216,9 +216,9 @@ describe('useKeyRotationReminder', () => {
 
   it('does not show toast when key is young', async () => {
     mockGetKeyRotationInfo.mockResolvedValue({
-      hasKey: true,
-      createdAt: '2026-03-01T00:00:00Z',
-      ageDays: 30,
+      has_key: true,
+      created_at: '2026-03-01T00:00:00Z',
+      age_days: 30,
     });
 
     renderHook(() => useKeyRotationReminder());

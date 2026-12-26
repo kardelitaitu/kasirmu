@@ -104,9 +104,9 @@ export function useExportWizard({ sessionToken, triggerFlash }: UseExportWizardP
       const result = await exportData(sessionToken, {
         types: Array.from(es.selectedTypes),
         password: es.password,
-        outputPath: filePath,
-        ...(es.dateFrom ? { dateFrom: es.dateFrom } : {}),
-        ...(es.dateTo ? { dateTo: es.dateTo } : {}),
+        output_path: filePath,
+        ...(es.dateFrom ? { date_from: es.dateFrom } : {}),
+        ...(es.dateTo ? { date_to: es.dateTo } : {}),
       });
 
       setExportState((prev) => ({

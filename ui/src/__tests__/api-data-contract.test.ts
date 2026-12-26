@@ -133,7 +133,7 @@ describe('data.ts API contract', () => {
   });
 
   it('exportData calls correct command', async () => {
-    const args = { types: ['products'], password: 'secret', outputPath: '/tmp/export.csv' };
+    const args = { types: ['products'], password: 'secret', output_path: '/tmp/export.csv' };
     mockInvoke.mockResolvedValue({ rows: 10 });
     await exportData('tok', args);
     expect(mockInvoke).toHaveBeenCalledWith('export_data', { sessionToken: 'tok', args });

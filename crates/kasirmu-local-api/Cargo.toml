@@ -11,6 +11,8 @@ description = "Headless loopback REST API server for the register: embeds the ka
 workspace = true
 
 [dependencies]
+# LocalApiStatus derives specta::Type for the generated IPC bindings.
+specta = { workspace = true }
 kasirmu-api = { workspace = true }
 kasirmu-core = { workspace = true }
 platform-core = { workspace = true }

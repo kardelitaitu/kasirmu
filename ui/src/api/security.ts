@@ -1,30 +1,27 @@
 // ── Security: Key Rotation & Age ──────────────────────────────────
+//
+// Specta migration: DTOs are generated from Rust
+// (generated/desktop.ts; desktop-only doors). Wire truth the hand
+// mirrors got wrong: both shapes are snake_case (`has_key`,
+// `created_at`, `age_days`; `key_name`, `key_bytes`) — the camelCase
+// reading silently yielded undefined, so the key-age reminder never
+// saw the backend value and always fell back to localStorage.
 
-import { loggedInvoke } from '@/utils/logged-invoke';
+import { commands } from './generated/desktop';
+import type {
+  KeyRotationStatus_Serialize,
+  RotationInfo as GeneratedRotationInfo,
+} from './generated/desktop';
 
-/** Metadata about the current encryption key (no key material exposed). */
-export interface KeyRotationStatus {
-  /** Whether a key exists in the OS keyring. */
-  hasKey: boolean;
-  /** ISO 8601 timestamp of when the current key was created. */
-  createdAt: string | null;
-  /** Number of days since key creation (null if unknown). */
-  ageDays: number | null;
-}
+/** Metadata about the current encryption key (generated, snake_case wire). */
+export type KeyRotationStatus = KeyRotationStatus_Serialize;
 
-/** Result of a successful key rotation. */
-export interface RotationInfo {
-  /** Key name (e.g. 'oz-pos/encryption-key'). */
-  keyName: string;
-  /** ISO 8601 timestamp of when the new key was created. */
-  createdAt: string;
-  /** Number of bytes in the generated key. */
-  keyBytes: number;
-}
+/** Result of a successful key rotation (generated, snake_case wire). */
+export type RotationInfo = GeneratedRotationInfo;
 
 /** Get the current key rotation status (key age, creation timestamp). */
 export const getKeyRotationInfo = (): Promise<KeyRotationStatus> =>
-  loggedInvoke<KeyRotationStatus>('get_key_rotation_info');
+  commands.getKeyRotationInfo();
 
 /**
  * Result of a rotation. There is deliberately NO wrapper for the old

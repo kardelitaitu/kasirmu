@@ -215,7 +215,7 @@ pub struct ApiTokenClaims {
 }
 
 /// Response body returned when a new token is created.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 pub struct TokenResponse {
     /// The signed JWT string. Pass this as `Authorization: Bearer <token>`.
     pub token: String,

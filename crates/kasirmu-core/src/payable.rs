@@ -188,7 +188,7 @@ pub struct NewPayable {
 }
 
 /// An aging bucket breakdown for accounts payable (vendor bills).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct PayableAgingBucket {
     /// ISO-4217 code this bucket's amounts are denominated in. One bucket per
@@ -208,7 +208,7 @@ pub struct PayableAgingBucket {
 }
 
 /// A per-vendor AP aging summary row.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct VendorAgingRow {
     /// Unique supplier identifier.
@@ -232,7 +232,7 @@ pub struct VendorAgingRow {
 }
 
 /// Complete AP Aging report response.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct PayableAgingReport {
     /// Effective cut-off date (`YYYY-MM-DD`).

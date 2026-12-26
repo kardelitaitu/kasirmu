@@ -9,6 +9,7 @@
 // products-images + receipt-format + kds-routing + subscription + setup + product-variants
 // gift-cards + tax + history + branding + refunds
 // tables + inventory-counts + kds + offline + desktop-link
+         // health + data + memo + kds-device + local-api + payables + email + security
 // (plan-specta-ipc-pilot) +
 // KDS events. Calls route through loggedInvoke (ERR-06 + timeout), never raw invoke.
 
@@ -1668,6 +1669,272 @@ export const commands = {
 	startDevicePairing: (deviceName: string | null) => __TAURI_INVOKE<PairingSessionStart>("start_device_pairing", { deviceName }),
 	/**  Polls an active device-code pairing session (ADR #56 §2.5 / §5 Q1). */
 	pollDevicePairing: (pollToken: string) => __TAURI_INVOKE<PairingPollResponse_Serialize>("poll_device_pairing", { pollToken }),
+	/**  Liveness probe. Returns `Ok("pong")` if the Tauri runtime is alive. */
+	ping: () => __TAURI_INVOKE<string>("ping"),
+	/**  Version. */
+	version: () => __TAURI_INVOKE<VersionInfo>("version"),
+	/**
+	 *  Version info resolved from a session token. ADR #7.
+	 *  Validates the session token and returns the same compile-time version info.
+	 */
+	versionScoped: (sessionToken: string) => __TAURI_INVOKE<VersionInfo>("version_scoped", { sessionToken }),
+	/**
+	 *  Get the stable device identifier (hostname) for terminal binding.
+	 * 
+	 *  Reads `COMPUTERNAME` on Windows, `HOSTNAME` on Unix, or falls back
+	 *  to `"unknown-device"`. This is used by WorkspaceContext to populate
+	 *  the `terminal_id` field when creating session tokens (ADR #7).
+	 */
+	getDeviceId: () => __TAURI_INVOKE<string>("get_device_id"),
+	/**  Get the local IP address of the machine. */
+	getLocalIp: () => __TAURI_INVOKE<string>("get_local_ip"),
+	/**  Session-scoped variant of [`ping`]. */
+	pingScoped: (sessionToken: string) => __TAURI_INVOKE<string>("ping_scoped", { sessionToken }),
+	/**  Session-scoped variant of [`get_device_id`]. */
+	getDeviceIdScoped: (sessionToken: string) => __TAURI_INVOKE<string>("get_device_id_scoped", { sessionToken }),
+	/**  Session-scoped variant of [`get_local_ip`]. */
+	getLocalIpScoped: (sessionToken: string) => __TAURI_INVOKE<string>("get_local_ip_scoped", { sessionToken }),
+	/**  Check storage capacity and low space warning. */
+	getStorageHealth: () => __TAURI_INVOKE<StorageHealthResult>("get_storage_health"),
+	/**
+	 *  Export comprehensive diagnostic archive (.zip) containing system telemetry,
+	 *  sync status, and sanitized logs.
+	 */
+	exportDiagnostics: (sessionToken: string, outputPath: string) => __TAURI_INVOKE<DiagnosticExportResult>("export_diagnostics", { sessionToken, outputPath }),
+	/**  Record fatal frontend or runtime crash telemetry report without sensitive PII. */
+	recordCrashReport: (report: CrashReport_Deserialize) => __TAURI_INVOKE<null>("record_crash_report", { report }),
+	/**  Export data. */
+	exportData: (sessionToken: string, args: ExportDataArgs_Deserialize) => __TAURI_INVOKE<ExportDataResult>("export_data", { sessionToken, args }),
+	/**  Import preview. */
+	importPreview: (sessionToken: string, args: ImportPreviewArgs) => __TAURI_INVOKE<ImportPreviewResult_Serialize>("import_preview", { sessionToken, args }),
+	/**  Import data. */
+	importData: (sessionToken: string, args: ImportDataArgs) => __TAURI_INVOKE<ImportDataResult>("import_data", { sessionToken, args }),
+	/**  Session-scoped variant of `get_backup_status`. */
+	getBackupStatusScoped: (sessionToken: string) => __TAURI_INVOKE<BackupStatus_Serialize>("get_backup_status_scoped", { sessionToken }),
+	/**  Session-scoped variant of `create_backup`. */
+	createBackupScoped: (sessionToken: string) => __TAURI_INVOKE<BackupResult>("create_backup_scoped", { sessionToken }),
+	/**
+	 *  List the backup generations beside the live database, each with its verdict.
+	 * 
+	 *  Read-only, so it takes `SETTINGS_READ` rather than the write permission
+	 *  `restore_prepare` requires — the read/write split of the same permission
+	 *  family. It does resolve a session, because the registration sweep counts a
+	 *  command that resolves none as an UNGATED door, and an ungated door onto the
+	 *  recovery surface is what this slice exists to avoid. The bridge function
+	 *  behind it takes no token by design (a pure read); the gate belongs on the
+	 *  renderer-reachable path, which is this wrapper.
+	 */
+	listRestoreCandidates: (sessionToken: string) => __TAURI_INVOKE<ListRestoreCandidatesResult_Serialize>("list_restore_candidates", { sessionToken }),
+	/**
+	 *  Report whether a restore request is pending beside the live database.
+	 * 
+	 *  Read-only, gated on `SETTINGS_READ` — deliberately NOT the `SETTINGS_EDIT`
+	 *  that `restore_prepare` needs, so an operator who may see that a restore is
+	 *  pending does not thereby gain the right to request one. It reads one JSON
+	 *  file and mutates nothing.
+	 */
+	restoreStatus: (sessionToken: string) => __TAURI_INVOKE<RestoreStatus_Serialize>("restore_status", { sessionToken }),
+	/**
+	 *  Request a restore of the named candidate on the next boot.
+	 * 
+	 *  THIS COMMAND IS GATED, and the gate is the point of the slice: it writes
+	 *  `<db>.restore-request.json`, which the boot consumer (slice S4) promotes
+	 *  before anything opens the database. A wrapper that forwarded without
+	 *  checking would hand the renderer a way to replace the database — so the
+	 *  session is resolved and `SETTINGS_EDIT` is required HERE, in the wrapper
+	 *  body, before the bridge is called.
+	 * 
+	 *  The bridge enforces the same permission inside `restore_prepare`; this is
+	 *  deliberately not a duplicate-but-independent check but the same gate on the
+	 *  path the renderer actually takes, which is what the registration sweep
+	 *  reads (`resolves_session` + a named permission in this wrapper). The bridge
+	 *  check stays authoritative for every other caller (the CLI, future lanes).
+	 * 
+	 *  The restore is REFUSED rather than queued: a candidate that fails validation
+	 *  or a typed store name that does not match the candidate's own `store.name`
+	 *  returns an error and writes no request file (runbook §11.2, §11.6).
+	 */
+	restorePrepare: (sessionToken: string, args: RestorePrepareArgs) => __TAURI_INVOKE<RestorePrepareResult_Serialize>("restore_prepare", { sessionToken, args }),
+	/**  Create a memo draft as the authenticated author. Requires `memo:write`. */
+	createMemoScoped: (args: CreateMemoArgs_Deserialize, sessionToken: string) => __TAURI_INVOKE<MemoDto_Serialize>("create_memo_scoped", { args, sessionToken }),
+	/**  Publish a draft memo. Requires `memo:write`. */
+	publishMemoScoped: (memoId: string, sessionToken: string) => __TAURI_INVOKE<MemoDto_Serialize>("publish_memo_scoped", { memoId, sessionToken }),
+	/**
+	 *  List the memos the caller's terminal should display, newest tier-stacked,
+	 *  plus the server-issued display cadence. Authenticated-only: the recipient
+	 *  set is already terminal-scoped.
+	 */
+	listActiveMemosScoped: (sessionToken: string) => __TAURI_INVOKE<MemoDisplayDto_Serialize>("list_active_memos_scoped", { sessionToken }),
+	/**  Acknowledge a memo on the caller's terminal. Authenticated-only. */
+	acknowledgeMemoScoped: (memoId: string, sessionToken: string) => __TAURI_INVOKE<null>("acknowledge_memo_scoped", { memoId, sessionToken }),
+	/**
+	 *  List every memo authored by the session user, newest first — the
+	 *  management read behind the authoring screen. Requires `memo:write`; the
+	 *  store deliberately filters on authorship rather than org-wide authority
+	 *  (a "manage all Memos" view waits for Phase 1 scoped authorization).
+	 */
+	listAuthoredMemosScoped: (sessionToken: string) => __TAURI_INVOKE<MemoDto_Serialize[]>("list_authored_memos_scoped", { sessionToken }),
+	/**
+	 *  Early-stop a published memo (`published → stopped`): it leaves every
+	 *  display surface immediately and `stopped_by` records who ended it.
+	 * 
+	 *  Authorization is the 2026-09-07 A2 ruling, enforced in the bridge rather
+	 *  than in the store: the memo's AUTHOR may always stop their own; any other
+	 *  actor must hold `memo:stop`.
+	 */
+	stopMemoScoped: (memoId: string, sessionToken: string) => __TAURI_INVOKE<MemoDto_Serialize>("stop_memo_scoped", { memoId, sessionToken }),
+	/**  Revise an existing memo with new title and body. Requires `memo:write`. */
+	reviseMemoScoped: (memoId: string, args: ReviseMemoArgs, sessionToken: string) => __TAURI_INVOKE<MemoDto_Serialize>("revise_memo_scoped", { memoId, args, sessionToken }),
+	/**
+	 *  Register a new KDS device bound to a Restaurant POS.
+	 * 
+	 *  The caller supplies a pre-hashed pairing token (SHA-256 of the QR
+	 *  enrollment token) and its expiry timestamp. The device starts in
+	 *  `disconnected` status and `is_active = true`.
+	 */
+	registerKdsDeviceScoped: (sessionToken: string, input: RegisterKdsDeviceInput) => __TAURI_INVOKE<KdsDevice_Serialize>("register_kds_device_scoped", { sessionToken, input }),
+	/**  List all KDS devices for the Restaurant POS bound to the current session. */
+	listKdsDevicesScoped: (sessionToken: string) => __TAURI_INVOKE<KdsDevice_Serialize[]>("list_kds_devices_scoped", { sessionToken }),
+	/**  Get a single KDS device by ID. */
+	getKdsDeviceScoped: (sessionToken: string, deviceId: string) => __TAURI_INVOKE<KdsDevice_Serialize | null>("get_kds_device_scoped", { sessionToken, deviceId }),
+	/**
+	 *  Update a KDS device's connection status.
+	 * 
+	 *  The Restaurant POS calls this when a KDS device connects or
+	 *  disconnects. Setting `Connected` also updates `last_seen_at`.
+	 */
+	updateKdsDeviceStatusScoped: (sessionToken: string, deviceId: string, status: KdsConnectionStatus) => __TAURI_INVOKE<null>("update_kds_device_status_scoped", { sessionToken, deviceId, status }),
+	/**
+	 *  Deactivate a KDS device (soft-delete).
+	 * 
+	 *  Deactivated devices no longer receive routed orders. The device
+	 *  record is retained for audit purposes.
+	 */
+	deactivateKdsDeviceScoped: (sessionToken: string, deviceId: string) => __TAURI_INVOKE<null>("deactivate_kds_device_scoped", { sessionToken, deviceId }),
+	/**
+	 *  Acknowledge a KDS order — the device accepted the ticket and started
+	 *  prep, advancing it pending → preparing.
+	 * 
+	 *  Uses optimistic locking: if another device already acknowledged
+	 *  this order, returns `false` instead of erroring.
+	 */
+	ackKdsOrderScoped: (sessionToken: string, orderId: string, deviceId: string) => __TAURI_INVOKE<boolean>("ack_kds_order_scoped", { sessionToken, orderId, deviceId }),
+	/**  Report whether the local API is enabled/running and on which port. */
+	localApiStatusScoped: (sessionToken: string) => __TAURI_INVOKE<LocalApiStatus_Serialize>("local_api_status_scoped", { sessionToken }),
+	/**
+	 *  Enable or disable the local API server (persisted across restarts).
+	 * 
+	 *  Enabling binds `127.0.0.1:<port>` against the PRIMARY STORE's
+	 *  database; a port conflict returns an error and leaves the setting
+	 *  off. Loopback-only by design — LAN exposure is not part of this
+	 *  surface (see the guide §10).
+	 */
+	localApiSetEnabledScoped: (sessionToken: string, enabled: boolean) => __TAURI_INVOKE<LocalApiStatus_Serialize>("local_api_set_enabled_scoped", { sessionToken, enabled }),
+	/**
+	 *  Change the listen port. When the server is running it is restarted
+	 *  on the new port; a failed restart returns an error and leaves the
+	 *  new port persisted (the next enable/boot retries it).
+	 */
+	localApiSetPortScoped: (sessionToken: string, port: number) => __TAURI_INVOKE<LocalApiStatus_Serialize>("local_api_set_port_scoped", { sessionToken, port }),
+	/**
+	 *  Choose which store the local API serves. Empty string resets to the
+	 *  primary store. Running servers restart against the new target.
+	 */
+	localApiSetStoreScoped: (sessionToken: string, storeId: string) => __TAURI_INVOKE<LocalApiStatus_Serialize>("local_api_set_store_scoped", { sessionToken, storeId }),
+	/**
+	 *  Rotate the per-install signing secret.
+	 * 
+	 *  Every previously minted token stops validating immediately and the
+	 *  operator `X-Admin-Key` changes with it — the UI confirms this with
+	 *  the merchant before calling. When the server is running it restarts
+	 *  on the same port with the new secret (the secret lives in the serve
+	 *  state, not the socket); minted tokens must be regenerated from the
+	 *  panel afterwards.
+	 */
+	localApiRotateSecretScoped: (sessionToken: string) => __TAURI_INVOKE<LocalApiStatus_Serialize>("local_api_rotate_secret_scoped", { sessionToken }),
+	/**
+	 *  Mint a long-lived API token signed with the per-install secret.
+	 * 
+	 *  Returns the JWT + expiry; the secret itself never crosses the IPC
+	 *  boundary. Master-data writes additionally need
+	 *  `X-Admin-Key: <secret>` — the UI explains this and the secret is
+	 *  available to operators via the settings table only (deny-listed from
+	 *  `get_setting`).
+	 */
+	localApiMintTokenScoped: (sessionToken: string, label: string, expiryHours: number | null) => __TAURI_INVOKE<TokenResponse>("local_api_mint_token_scoped", { sessionToken, label, expiryHours }),
+	/**
+	 *  List payables, newest first. `status` optionally filters to one lifecycle
+	 *  state. Requires `payables:view`.
+	 */
+	listPayablesScoped: (status: string | null, sessionToken: string) => __TAURI_INVOKE<PayableDto_Serialize[]>("list_payables_scoped", { status, sessionToken }),
+	/**  Raise a payable (a supplier debt). Requires `payables:create`. */
+	createPayableScoped: (args: CreatePayableArgs_Deserialize, sessionToken: string) => __TAURI_INVOKE<PayableDto_Serialize>("create_payable_scoped", { args, sessionToken }),
+	/**
+	 *  Record a payment against a payable (partial or full settlement). Requires
+	 *  `payables:settle`. Returns the updated payable; the payment history is a
+	 *  separate read once the UI needs it.
+	 */
+	recordPayablePaymentScoped: (args: RecordPayablePaymentArgs_Deserialize, sessionToken: string) => __TAURI_INVOKE<PayableDto_Serialize>("record_payable_payment_scoped", { args, sessionToken }),
+	/**
+	 *  Write off a payable (forgive the remaining balance). Requires
+	 *  `payables:writeoff` — a money-destruction action, terminal and audited.
+	 */
+	writeOffPayableScoped: (payableId: string, sessionToken: string) => __TAURI_INVOKE<PayableDto_Serialize>("write_off_payable_scoped", { payableId, sessionToken }),
+	/**  Generate the accounts payable aging report. Requires `payables:view`. */
+	getApAgingReportScoped: (asOfDate: string | null, sessionToken: string) => __TAURI_INVOKE<PayableAgingReport>("get_ap_aging_report_scoped", { asOfDate, sessionToken }),
+	/**
+	 *  Send a test report email using the currently configured SMTP
+	 *  settings and report schedule.
+	 * 
+	 *  Uses [`kasirmu_core::export::email_sender::generate_filtered_report_email`]
+	 *  so that the user's report_type checkbox selections are respected.
+	 * 
+	 *  # Returns
+	 * 
+	 *  A success message string on completion, or an [`AppError`] on
+	 *  failure (invalid config, SMTP connection refused, etc.).
+	 */
+	sendTestReport: (sessionToken: string) => __TAURI_INVOKE<string>("send_test_report", { sessionToken }),
+	/**
+	 *  Get the current report schedule configuration.
+	 * 
+	 *  Returns the saved [`ReportScheduleConfig`](kasirmu_core::export::ReportScheduleConfig) or a default if none
+	 *  has been persisted yet.
+	 */
+	getReportSchedule: () => __TAURI_INVOKE<ReportScheduleConfig>("get_report_schedule"),
+	/**  Save the report schedule configuration. */
+	saveReportSchedule: (sessionToken: string, config: ReportScheduleConfig) => __TAURI_INVOKE<null>("save_report_schedule", { sessionToken, config }),
+	/**  Session-scoped variant of [`get_report_schedule`]. */
+	getReportScheduleScoped: (sessionToken: string) => __TAURI_INVOKE<ReportScheduleConfig>("get_report_schedule_scoped", { sessionToken }),
+	/**
+	 *  Get the current key rotation status (key age, creation timestamp).
+	 * 
+	 *  Returns the status without exposing the key material itself.
+	 */
+	getKeyRotationInfo: () => __TAURI_INVOKE<KeyRotationStatus_Serialize>("get_key_rotation_info"),
+	/**  Session-scoped variant of [`get_key_rotation_info`]. */
+	getKeyRotationInfoScoped: (sessionToken: string) => __TAURI_INVOKE<KeyRotationStatus_Serialize>("get_key_rotation_info_scoped", { sessionToken }),
+	/**
+	 *  Rotate (re-generate) the encryption key — the ONLY rotation path this shell
+	 *  registers.
+	 * 
+	 *  The ungated twin `rotate_encryption_key` was deleted from this file rather
+	 *  than scoped: it took no session and checked no permission, so any renderer
+	 *  code could regenerate the 256-bit at-rest key and archive the previous one at
+	 *  will — a key-loss denial of service against the local database, with no
+	 *  caller to protect. [`kasirmu_bridge::security::rotate_encryption_key_scoped`]
+	 *  resolves the session and enforces `security:manage` scope-aware before it
+	 *  delegates.
+	 */
+	rotateEncryptionKeyScoped: (sessionToken: string) => __TAURI_INVOKE<RotationInfo>("rotate_encryption_key_scoped", { sessionToken }),
+	/**
+	 *  Export data WITHOUT a session — the read-only local twin (ADR #58 §4a Q-A option 3).
+	 * 
+	 *  Registered so a revoked tenant can still retrieve their own data once §2.5 locks
+	 *  them out of every session-gated path. Read-only and local-only by construction: it
+	 *  shares `export_data`'s body, so it cannot import, mutate, or reach the network.
+	 */
+	exportDataWithoutSession: (args: ExportDataArgs_Deserialize) => __TAURI_INVOKE<ExportDataResult>("export_data_without_session", { args }),
 };
 
 /** Events */
@@ -1710,6 +1977,25 @@ export type ActiveMarketProfile = {
 	 *  where `is_enabled = 1`, entity rows first then location overrides.
 	 */
 	enabled_payment_rails: string[],
+};
+
+/**  A memo plus this terminal's delivery state. */
+export type ActiveMemoDto = ActiveMemoDto_Serialize | ActiveMemoDto_Deserialize;
+
+/**  A memo plus this terminal's delivery state. */
+export type ActiveMemoDto_Deserialize = {
+	/**  The memo. */
+	memo: MemoDto_Deserialize,
+	/**  This terminal's delivery/acknowledgement state. */
+	deliveryStatus: string,
+};
+
+/**  A memo plus this terminal's delivery state. */
+export type ActiveMemoDto_Serialize = {
+	/**  The memo. */
+	memo: MemoDto_Serialize,
+	/**  This terminal's delivery/acknowledgement state. */
+	deliveryStatus: string,
 };
 
 /**  Arguments for adding a stock-count line. */
@@ -2196,6 +2482,33 @@ export type AvailabilityReason =
 "role" | 
 /**  The caller's scoped assignment excludes the target resource. */
 "scope";
+
+/**  Backupresult. */
+export type BackupResult = {
+	/**  Path. */
+	path: string,
+	/**  Size Bytes. */
+	size_bytes: number,
+};
+
+/**  Backupstatus. */
+export type BackupStatus = BackupStatus_Serialize | BackupStatus_Deserialize;
+
+/**  Backupstatus. */
+export type BackupStatus_Deserialize = {
+	/**  Last Backup. */
+	last_backup?: string | null,
+	/**  Last Backup Size. */
+	last_backup_size?: string | null,
+};
+
+/**  Backupstatus. */
+export type BackupStatus_Serialize = {
+	/**  Last Backup. */
+	last_backup: string | null,
+	/**  Last Backup Size. */
+	last_backup_size: string | null,
+};
 
 /**
  *  Result of a balance inquiry for a gift card.
@@ -3106,6 +3419,49 @@ export type CoreErrorKind =
 /**  Operation rate-limited by an in-memory sliding window. */
 "rateLimited";
 
+/**  Wire payload for crash telemetry report. */
+export type CrashReport = CrashReport_Serialize | CrashReport_Deserialize;
+
+/**  Wire payload for crash telemetry report. */
+export type CrashReport_Deserialize = {
+	/**  UTC timestamp of the crash incident. */
+	timestamp: string,
+	/**  Origin category: "panic", "unhandled_rejection", "window_error", or "react_error_boundary". */
+	kind: string,
+	/**  Human-readable panic or error description. */
+	message: string,
+	/**  Optional stack trace. */
+	stack?: string | null,
+	/**  Optional renderer component hierarchy trace. */
+	componentStack?: string | null,
+	/**  Source file, line, and column coordinates. */
+	location?: string | null,
+	/**  Application semantic version. */
+	appVersion?: string | null,
+	/**  Platform shell ("desktop" or "tablet"). */
+	shell?: string | null,
+};
+
+/**  Wire payload for crash telemetry report. */
+export type CrashReport_Serialize = {
+	/**  UTC timestamp of the crash incident. */
+	timestamp: string,
+	/**  Origin category: "panic", "unhandled_rejection", "window_error", or "react_error_boundary". */
+	kind: string,
+	/**  Human-readable panic or error description. */
+	message: string,
+	/**  Optional stack trace. */
+	stack: string | null,
+	/**  Optional renderer component hierarchy trace. */
+	componentStack: string | null,
+	/**  Source file, line, and column coordinates. */
+	location: string | null,
+	/**  Application semantic version. */
+	appVersion: string | null,
+	/**  Platform shell ("desktop" or "tablet"). */
+	shell: string | null,
+};
+
 /**  Arguments for creating a bundle. */
 export type CreateBundleArgs = CreateBundleArgs_Serialize | CreateBundleArgs_Deserialize;
 
@@ -3408,6 +3764,88 @@ export type CreateLocationArgs_Serialize = {
 	currency: string | null,
 	/**  Timezone. */
 	timezone: string | null,
+};
+
+/**  Arguments for creating a memo draft. */
+export type CreateMemoArgs = CreateMemoArgs_Serialize | CreateMemoArgs_Deserialize;
+
+/**  Arguments for creating a memo draft. */
+export type CreateMemoArgs_Deserialize = {
+	/**
+	 *  Targeted location ids; empty/omitted ⇒ Organization Memo (the empty
+	 *  set is the organization-wide audience). One or more ⇒ the memo targets
+	 *  exactly those locations. Duplicates and whitespace-only entries are
+	 *  normalized away by the store.
+	 */
+	locationIds?: string[],
+	/**
+	 *  Memo title (optional in the display contract — blank renders a
+	 *  text-only bubble, owner direction 2026-09-08).
+	 */
+	title: string,
+	/**  Memo body (must be non-blank — content is the memo). */
+	body: string,
+	/**  Display duration; defaults to `24h` when omitted. */
+	duration?: string | null,
+};
+
+/**  Arguments for creating a memo draft. */
+export type CreateMemoArgs_Serialize = {
+	/**
+	 *  Targeted location ids; empty/omitted ⇒ Organization Memo (the empty
+	 *  set is the organization-wide audience). One or more ⇒ the memo targets
+	 *  exactly those locations. Duplicates and whitespace-only entries are
+	 *  normalized away by the store.
+	 */
+	locationIds: string[],
+	/**
+	 *  Memo title (optional in the display contract — blank renders a
+	 *  text-only bubble, owner direction 2026-09-08).
+	 */
+	title: string,
+	/**  Memo body (must be non-blank — content is the memo). */
+	body: string,
+	/**  Display duration; defaults to `24h` when omitted. */
+	duration: string | null,
+};
+
+/**  Arguments for raising a payable. */
+export type CreatePayableArgs = CreatePayableArgs_Serialize | CreatePayableArgs_Deserialize;
+
+/**  Arguments for raising a payable. */
+export type CreatePayableArgs_Deserialize = {
+	/**  Supplier owed (must exist). */
+	supplierId: string,
+	/**  Optional originating purchase order. */
+	poId?: string | null,
+	/**  Origin label; defaults to "manual" when blank/omitted. */
+	source?: string | null,
+	/**  Vendor invoice / bill reference. */
+	reference?: string | null,
+	/**  Debt amount (minor units + currency). */
+	amount: MoneyDto_Deserialize,
+	/**  ISO `YYYY-MM-DD` due date. */
+	dueDate?: string | null,
+	/**  Free-text note. */
+	note?: string | null,
+};
+
+/**  Arguments for raising a payable. */
+export type CreatePayableArgs_Serialize = {
+	/**  Supplier owed (must exist). */
+	supplierId: string,
+	/**  Optional originating purchase order. */
+	poId: string | null,
+	/**  Origin label; defaults to "manual" when blank/omitted. */
+	source: string | null,
+	/**  Vendor invoice / bill reference. */
+	reference: string | null,
+	/**  Debt amount (minor units + currency). */
+	amount: MoneyDto_Serialize,
+	/**  ISO `YYYY-MM-DD` due date. */
+	dueDate: string | null,
+	/**  Free-text note. */
+	note: string | null,
 };
 
 /**  Result of creating a product. */
@@ -4560,6 +4998,16 @@ export type DeploymentInfo = {
 	appVersion: string,
 };
 
+/**  Wire payload for diagnostic export result. */
+export type DiagnosticExportResult = {
+	/**  Absolute destination path of the generated `.zip` archive. */
+	path: string,
+	/**  Total archive size in bytes. */
+	sizeBytes: number,
+	/**  List of file entries packed into the archive. */
+	filesIncluded: string[],
+};
+
 /**  One discount code's redemption count within a date range. */
 export type DiscountCodeRow = {
 	/**  Discount label (empty label → `discount`). */
@@ -5016,6 +5464,47 @@ export type ExportAuditLogArgs_Serialize = {
 	outcome: string | null,
 	/**  Optional free-text query over action/target/user. */
 	query: string | null,
+};
+
+/**  Exportdataargs. */
+export type ExportDataArgs = ExportDataArgs_Serialize | ExportDataArgs_Deserialize;
+
+/**  Exportdataargs. */
+export type ExportDataArgs_Deserialize = {
+	/**  Types. */
+	types: string[],
+	/**  Password. */
+	password: string,
+	/**  Output Path. */
+	output_path: string,
+	/**  Date From. */
+	date_from?: string | null,
+	/**  Date To. */
+	date_to?: string | null,
+};
+
+/**  Exportdataargs. */
+export type ExportDataArgs_Serialize = {
+	/**  Types. */
+	types: string[],
+	/**  Password. */
+	password: string,
+	/**  Output Path. */
+	output_path: string,
+	/**  Date From. */
+	date_from: string | null,
+	/**  Date To. */
+	date_to: string | null,
+};
+
+/**  Exportdataresult. */
+export type ExportDataResult = {
+	/**  Path. */
+	path: string,
+	/**  Size Bytes. */
+	size_bytes: number,
+	/**  Types. */
+	types: string[],
 };
 
 /**  Arguments for the security-event CSV export (owner ruling D61-7, D84). */
@@ -5703,6 +6192,129 @@ export type HourlyOccupancyRow = {
 	table_orders: number,
 };
 
+/**  Importdataargs. */
+export type ImportDataArgs = {
+	/**  File Path. */
+	file_path: string,
+	/**  Password. */
+	password: string,
+};
+
+/**  Importdataresult. */
+export type ImportDataResult = {
+	/**  Products Imported. */
+	products_imported: number,
+	/**  Categories Imported. */
+	categories_imported: number,
+	/**
+	 *  Sales Imported: sales this import actually WROTE. A sale already present
+	 *  in the target store is never updated, so it is counted in
+	 *  `sales_skipped` instead -- the Settings screen reports both, and reading a
+	 *  skip as a write is the defect CLI-IMPORT-SKIPPED-SALES-COUNT-01 fixed in
+	 *  the CLI lane.
+	 */
+	sales_imported: number,
+	/**  Sales Skipped: rows the package carried that this store already had. */
+	sales_skipped: number,
+	/**  Customers Imported. */
+	customers_imported: number,
+	/**  Users Imported. */
+	users_imported: number,
+	/**  Settings Imported. */
+	settings_imported: number,
+};
+
+/**  Importpreviewargs. */
+export type ImportPreviewArgs = {
+	/**  File Path. */
+	file_path: string,
+	/**  Password. */
+	password: string,
+};
+
+/**  Importpreviewresult. */
+export type ImportPreviewResult = ImportPreviewResult_Serialize | ImportPreviewResult_Deserialize;
+
+/**  Importpreviewresult. */
+export type ImportPreviewResult_Deserialize = {
+	/**  Store Name. */
+	store_name: string,
+	/**  App Version. */
+	app_version: string,
+	/**  ISO-8601 creation timestamp. */
+	created_at: string,
+	/**  Types. */
+	types: string[],
+	/**  Product Count. */
+	product_count: number,
+	/**  Category Count. */
+	category_count: number,
+	/**  Sale Count. */
+	sale_count?: number | null,
+	/**  Customer Count. */
+	customer_count?: number | null,
+	/**  User Count. */
+	user_count?: number | null,
+	/**  Setting Count. */
+	setting_count?: number | null,
+	/**
+	 *  Whether the package's plaintext header is authenticated (M10b).
+	 * 
+	 *  `false` for a v1 `.kasirpkg`: its header — store name, app version,
+	 *  creation timestamp and data types — is merely readable, and
+	 *  anyone holding the file could have rewritten it before the import
+	 *  opened it. The payload may still be authentic (decryption proves
+	 *  that) but the header is not, and a successful decrypt must never be
+	 *  read as verifying the metadata.
+	 * 
+	 *  Surfaced so a caller can label a v1 preview as unverified instead of
+	 *  presenting those fields as facts. Additive: readers that do not know
+	 *  it simply ignore the key, and `false` (unverified) is the safe reading
+	 *  of any result that does not carry it.
+	 */
+	header_authenticated: boolean,
+};
+
+/**  Importpreviewresult. */
+export type ImportPreviewResult_Serialize = {
+	/**  Store Name. */
+	store_name: string,
+	/**  App Version. */
+	app_version: string,
+	/**  ISO-8601 creation timestamp. */
+	created_at: string,
+	/**  Types. */
+	types: string[],
+	/**  Product Count. */
+	product_count: number,
+	/**  Category Count. */
+	category_count: number,
+	/**  Sale Count. */
+	sale_count: number | null,
+	/**  Customer Count. */
+	customer_count: number | null,
+	/**  User Count. */
+	user_count: number | null,
+	/**  Setting Count. */
+	setting_count: number | null,
+	/**
+	 *  Whether the package's plaintext header is authenticated (M10b).
+	 * 
+	 *  `false` for a v1 `.kasirpkg`: its header — store name, app version,
+	 *  creation timestamp and data types — is merely readable, and
+	 *  anyone holding the file could have rewritten it before the import
+	 *  opened it. The payload may still be authentic (decryption proves
+	 *  that) but the header is not, and a successful decrypt must never be
+	 *  read as verifying the metadata.
+	 * 
+	 *  Surfaced so a caller can label a v1 preview as unverified instead of
+	 *  presenting those fields as facts. Additive: readers that do not know
+	 *  it simply ignore the key, and `false` (unverified) is the safe reading
+	 *  of any result that does not carry it.
+	 */
+	header_authenticated: boolean,
+};
+
 /**  An inventory location where physical/logical stock is stored. */
 export type InventoryLocation = {
 	/**  Location ID (UUID v7). */
@@ -6018,6 +6630,15 @@ export type IssueGiftCardInput_Serialize = {
 	expiry_date: string | null,
 };
 
+/**  Connection status of a KDS device. */
+export type KdsConnectionStatus = 
+/**  Device is actively connected and receiving events. */
+"connected" | 
+/**  Device is not currently connected. */
+"disconnected" | 
+/**  Device was connected but has not communicated recently. */
+"stale";
+
 /**
  *  Payload of the `kds:course-fired` UI event, as the front end reads it.
  *  The LAN frame that produces this event is forwarded raw today and may
@@ -6074,6 +6695,80 @@ export type KdsCourseFired_Serialize = {
 	course: string | null,
 	/**  Display number of the order whose course fired, when present. */
 	display_number: number | null,
+};
+
+/**
+ *  A registered KDS display device bound to one Restaurant POS.
+ * 
+ *  Registered by the POS that owns it and tracked through the
+ *  `kds_devices` table. The `station_ids` field determines which
+ *  topology stations this device is responsible for — an empty vec
+ *  means the device receives all orders (broadcast mode).
+ */
+export type KdsDevice = KdsDevice_Serialize | KdsDevice_Deserialize;
+
+/**
+ *  A registered KDS display device bound to one Restaurant POS.
+ * 
+ *  Registered by the POS that owns it and tracked through the
+ *  `kds_devices` table. The `station_ids` field determines which
+ *  topology stations this device is responsible for — an empty vec
+ *  means the device receives all orders (broadcast mode).
+ */
+export type KdsDevice_Deserialize = {
+	/**  Unique device identifier (UUID v7). */
+	id: string,
+	/**  Human-readable display name (e.g. "Expo Screen"). */
+	name: string,
+	/**  FK to the parent Restaurant POS terminal. */
+	restaurant_pos_id: string,
+	/**
+	 *  Topology station IDs this device is responsible for.
+	 *  Empty vec = receives all orders (broadcast mode).
+	 */
+	station_ids: string[],
+	/**  Whether this device is currently active/enrolled. */
+	is_active: boolean,
+	/**  ISO-8601 timestamp of last communication, `None` if never connected. */
+	last_seen_at?: string | null,
+	/**  Current connection status. */
+	connection_status: KdsConnectionStatus,
+	/**  ISO-8601 creation timestamp. */
+	created_at: string,
+	/**  ISO-8601 last-update timestamp. */
+	updated_at: string,
+};
+
+/**
+ *  A registered KDS display device bound to one Restaurant POS.
+ * 
+ *  Registered by the POS that owns it and tracked through the
+ *  `kds_devices` table. The `station_ids` field determines which
+ *  topology stations this device is responsible for — an empty vec
+ *  means the device receives all orders (broadcast mode).
+ */
+export type KdsDevice_Serialize = {
+	/**  Unique device identifier (UUID v7). */
+	id: string,
+	/**  Human-readable display name (e.g. "Expo Screen"). */
+	name: string,
+	/**  FK to the parent Restaurant POS terminal. */
+	restaurant_pos_id: string,
+	/**
+	 *  Topology station IDs this device is responsible for.
+	 *  Empty vec = receives all orders (broadcast mode).
+	 */
+	station_ids: string[],
+	/**  Whether this device is currently active/enrolled. */
+	is_active: boolean,
+	/**  ISO-8601 timestamp of last communication, `None` if never connected. */
+	last_seen_at: string | null,
+	/**  Current connection status. */
+	connection_status: KdsConnectionStatus,
+	/**  ISO-8601 creation timestamp. */
+	created_at: string,
+	/**  ISO-8601 last-update timestamp. */
+	updated_at: string,
 };
 
 /**  A single line item on a KDS order ticket. */
@@ -6412,6 +7107,41 @@ export type KdsRuleMatcher =
 /**  Match against a product tag — NOT MODELED in the catalog; never matches. */
 "tag";
 
+/**  Response for the key rotation status query. */
+export type KeyRotationStatus = KeyRotationStatus_Serialize | KeyRotationStatus_Deserialize;
+
+/**  Response for the key rotation status query. */
+export type KeyRotationStatus_Deserialize = {
+	/**  Whether a key has been created/rotated at least once. */
+	has_key: boolean,
+	/**
+	 *  ISO 8601 timestamp of when the current key was created.
+	 *  `None` if no key exists or timestamp is missing.
+	 */
+	created_at?: string | null,
+	/**
+	 *  Number of days since the key was created.
+	 *  `None` if the key age is unknown.
+	 */
+	age_days?: number | null,
+};
+
+/**  Response for the key rotation status query. */
+export type KeyRotationStatus_Serialize = {
+	/**  Whether a key has been created/rotated at least once. */
+	has_key: boolean,
+	/**
+	 *  ISO 8601 timestamp of when the current key was created.
+	 *  `None` if no key exists or timestamp is missing.
+	 */
+	created_at: string | null,
+	/**
+	 *  Number of days since the key was created.
+	 *  `None` if the key age is unknown.
+	 */
+	age_days: number | null,
+};
+
 /**  JSON representation of a Legal Entity returned to the front-end. */
 export type LegalEntityDto = {
 	/**  Stable entity identifier. */
@@ -6498,6 +7228,25 @@ export type ListAuditLogScopedArgs_Serialize = {
 	beforeId: string | null,
 };
 
+/**  Listrestorecandidatesresult. */
+export type ListRestoreCandidatesResult = ListRestoreCandidatesResult_Serialize | ListRestoreCandidatesResult_Deserialize;
+
+/**  Listrestorecandidatesresult. */
+export type ListRestoreCandidatesResult_Deserialize = {
+	/**  One entry per generation that exists on disk, newest generation first. */
+	candidates: RestoreCandidate_Deserialize[],
+	/**  How many generations were examined (generation 0 included). */
+	generations_examined: number,
+};
+
+/**  Listrestorecandidatesresult. */
+export type ListRestoreCandidatesResult_Serialize = {
+	/**  One entry per generation that exists on disk, newest generation first. */
+	candidates: RestoreCandidate_Serialize[],
+	/**  How many generations were examined (generation 0 included). */
+	generations_examined: number,
+};
+
 /**  Arguments for the organization-level security-events query. */
 export type ListSecurityEventsScopedArgs = ListSecurityEventsScopedArgs_Serialize | ListSecurityEventsScopedArgs_Deserialize;
 
@@ -6533,6 +7282,46 @@ export type ListSecurityEventsScopedArgs_Serialize = {
 	beforeCreatedAt: string | null,
 	/**  Keyset cursor tie-breaker. */
 	beforeId: string | null,
+};
+
+/**
+ *  Wire status for the Settings UI — never carries the secret itself.
+ *  IPC DTO convention: camelCase on the wire (see `OfflineQueueSummaryDto`).
+ */
+export type LocalApiStatus = LocalApiStatus_Serialize | LocalApiStatus_Deserialize;
+
+/**
+ *  Wire status for the Settings UI — never carries the secret itself.
+ *  IPC DTO convention: camelCase on the wire (see `OfflineQueueSummaryDto`).
+ */
+export type LocalApiStatus_Deserialize = {
+	/**  Whether the setting is on (persisted intent). */
+	enabled: boolean,
+	/**  Whether a server is currently listening. */
+	running: boolean,
+	/**  The configured port (from settings, even when not running). */
+	port: number,
+	/**  Base URL when running. */
+	baseUrl?: string | null,
+	/**  The store currently served (resolved: configured or primary). */
+	storeId: string,
+};
+
+/**
+ *  Wire status for the Settings UI — never carries the secret itself.
+ *  IPC DTO convention: camelCase on the wire (see `OfflineQueueSummaryDto`).
+ */
+export type LocalApiStatus_Serialize = {
+	/**  Whether the setting is on (persisted intent). */
+	enabled: boolean,
+	/**  Whether a server is currently listening. */
+	running: boolean,
+	/**  The configured port (from settings, even when not running). */
+	port: number,
+	/**  Base URL when running. */
+	baseUrl: string | null,
+	/**  The store currently served (resolved: configured or primary). */
+	storeId: string,
 };
 
 /**
@@ -6896,6 +7685,118 @@ export type MarkAuditReviewedArgs = {
 	reviewedThroughCreatedAt: string,
 	/**  Tie-breaker: `audit_log.id` of that newest entry. */
 	reviewedThroughId: string,
+};
+
+/**
+ *  Display cadence served with the memo list. The backend is the single
+ *  source of truth for the notification intervals — the UI schedules its polls
+ *  from these values and never duplicates the literals (the spec's "coded as
+ *  2× the shared base interval" lives in `kasirmu_core::memo`, not in TypeScript).
+ */
+export type MemoCadenceDto = {
+	/**  Base notification interval in seconds (all non-KDS surfaces). */
+	baseIntervalSecs: number,
+	/**  KDS interval in seconds — derived as 2 × base, never tuned separately. */
+	kdsIntervalSecs: number,
+};
+
+/**
+ *  Response envelope for the memo display read: the memos this terminal
+ *  should display plus the cadence to poll them on.
+ */
+export type MemoDisplayDto = MemoDisplayDto_Serialize | MemoDisplayDto_Deserialize;
+
+/**
+ *  Response envelope for the memo display read: the memos this terminal
+ *  should display plus the cadence to poll them on.
+ */
+export type MemoDisplayDto_Deserialize = {
+	/**  Memos this terminal should display (Location stacked above Organization). */
+	memos: ActiveMemoDto_Deserialize[],
+	/**  The server-issued poll cadence. */
+	cadence: MemoCadenceDto,
+};
+
+/**
+ *  Response envelope for the memo display read: the memos this terminal
+ *  should display plus the cadence to poll them on.
+ */
+export type MemoDisplayDto_Serialize = {
+	/**  Memos this terminal should display (Location stacked above Organization). */
+	memos: ActiveMemoDto_Serialize[],
+	/**  The server-issued poll cadence. */
+	cadence: MemoCadenceDto,
+};
+
+/**  JSON representation of a memo returned to the front-end. */
+export type MemoDto = MemoDto_Serialize | MemoDto_Deserialize;
+
+/**  JSON representation of a memo returned to the front-end. */
+export type MemoDto_Deserialize = {
+	/**  Stable memo identifier. */
+	id: string,
+	/**  Organization/Tenant owner. */
+	tenantId: string,
+	/**
+	 *  Locations the memo targets (wire: `locationIds`); empty ⇒ Organization
+	 *  Memo (organization-wide audience), non-empty ⇒ Location Memo for
+	 *  exactly those locations.
+	 */
+	locationIds: string[],
+	/**  Author's user id. */
+	authorUserId: string,
+	/**  Author's role snapshot at publish time. */
+	authorRole: string,
+	/**  Memo title. */
+	title: string,
+	/**  Memo body. */
+	body: string,
+	/**  Lifecycle status (`draft`/`published`/`expired`/`stopped`/`archived`). */
+	status: string,
+	/**  Display duration (`12h`/`24h`/`3d`/`7d`/`30d`). */
+	duration: string,
+	/**  Current published revision. */
+	revision: number,
+	/**  ISO-8601 publish instant, if published. */
+	publishedAt?: string | null,
+	/**  ISO-8601 expiry instant, if published. */
+	expiresAt?: string | null,
+	/**  ISO-8601 creation timestamp. */
+	createdAt: string,
+};
+
+/**  JSON representation of a memo returned to the front-end. */
+export type MemoDto_Serialize = {
+	/**  Stable memo identifier. */
+	id: string,
+	/**  Organization/Tenant owner. */
+	tenantId: string,
+	/**
+	 *  Locations the memo targets (wire: `locationIds`); empty ⇒ Organization
+	 *  Memo (organization-wide audience), non-empty ⇒ Location Memo for
+	 *  exactly those locations.
+	 */
+	locationIds: string[],
+	/**  Author's user id. */
+	authorUserId: string,
+	/**  Author's role snapshot at publish time. */
+	authorRole: string,
+	/**  Memo title. */
+	title: string,
+	/**  Memo body. */
+	body: string,
+	/**  Lifecycle status (`draft`/`published`/`expired`/`stopped`/`archived`). */
+	status: string,
+	/**  Display duration (`12h`/`24h`/`3d`/`7d`/`30d`). */
+	duration: string,
+	/**  Current published revision. */
+	revision: number,
+	/**  ISO-8601 publish instant, if published. */
+	publishedAt: string | null,
+	/**  ISO-8601 expiry instant, if published. */
+	expiresAt: string | null,
+	/**  ISO-8601 creation timestamp. */
+	createdAt: string,
 };
 
 /**
@@ -7334,6 +8235,118 @@ export type PairingSessionStart = {
 	expires_at: string,
 	/**  Direct QR URL that operators can scan on their phone. */
 	qr_url: string,
+};
+
+/**  An aging bucket breakdown for accounts payable (vendor bills). */
+export type PayableAgingBucket = {
+	/**
+	 *  ISO-4217 code this bucket's amounts are denominated in. One bucket per
+	 *  currency: summing a USD bill into an IDR one reported a total that is
+	 *  true in neither (the AP twin of AR-AGING-MIXED-CURRENCY-01).
+	 */
+	currency: string,
+	/**  0 - 30 days outstanding. */
+	currentMinor: number,
+	/**  31 - 60 days outstanding. */
+	days3160Minor: number,
+	/**  61 - 90 days outstanding. */
+	days6190Minor: number,
+	/**  More than 90 days outstanding. */
+	daysOver90Minor: number,
+	/**  Total outstanding debt across all buckets. */
+	totalOutstandingMinor: number,
+};
+
+/**  Complete AP Aging report response. */
+export type PayableAgingReport = {
+	/**  Effective cut-off date (`YYYY-MM-DD`). */
+	asOfDate: string,
+	/**
+	 *  Aggregate aging totals, one bucket per currency (see
+	 *  `PayableAgingBucket::currency`).
+	 */
+	summary: PayableAgingBucket[],
+	/**  Per-supplier breakdown rows. */
+	vendors: VendorAgingRow[],
+};
+
+/**  JSON representation of a payable returned to the front-end. */
+export type PayableDto = PayableDto_Serialize | PayableDto_Deserialize;
+
+/**  JSON representation of a payable returned to the front-end. */
+export type PayableDto_Deserialize = {
+	/**  Stable payable identifier. */
+	id: string,
+	/**  Owning tenant. */
+	tenantId: string,
+	/**  Supplier owed. */
+	supplierId: string,
+	/**  Optional originating purchase order. */
+	poId?: string | null,
+	/**  Free-text origin ("manual", "po_receive", "stock_in", …). */
+	source: string,
+	/**  Vendor invoice / bill reference. */
+	reference: string,
+	/**  Original debt amount. */
+	amount: MoneyDto_Deserialize,
+	/**  Cumulative paid amount. */
+	paid: MoneyDto_Deserialize,
+	/**  Remaining balance (amount − paid), a convenience for the list view. */
+	balance: MoneyDto_Deserialize,
+	/**  ISO `YYYY-MM-DD` due date, if any. */
+	dueDate?: string | null,
+	/**  Lifecycle status (`open`/`partial`/`paid`/`written_off`). */
+	status: string,
+	/**  Whether the payable is past due and still owed (computed at read time). */
+	isOverdue: boolean,
+	/**  Free-text note. */
+	note: string,
+	/**  ISO-8601 creation timestamp. */
+	createdAt: string,
+	/**  ISO-8601 last-update timestamp. */
+	updatedAt: string,
+	/**  ISO-8601 settlement instant, if fully paid. */
+	settledAt?: string | null,
+	/**  ISO-8601 write-off instant, if forgiven. */
+	writtenOffAt?: string | null,
+};
+
+/**  JSON representation of a payable returned to the front-end. */
+export type PayableDto_Serialize = {
+	/**  Stable payable identifier. */
+	id: string,
+	/**  Owning tenant. */
+	tenantId: string,
+	/**  Supplier owed. */
+	supplierId: string,
+	/**  Optional originating purchase order. */
+	poId: string | null,
+	/**  Free-text origin ("manual", "po_receive", "stock_in", …). */
+	source: string,
+	/**  Vendor invoice / bill reference. */
+	reference: string,
+	/**  Original debt amount. */
+	amount: MoneyDto_Serialize,
+	/**  Cumulative paid amount. */
+	paid: MoneyDto_Serialize,
+	/**  Remaining balance (amount − paid), a convenience for the list view. */
+	balance: MoneyDto_Serialize,
+	/**  ISO `YYYY-MM-DD` due date, if any. */
+	dueDate: string | null,
+	/**  Lifecycle status (`open`/`partial`/`paid`/`written_off`). */
+	status: string,
+	/**  Whether the payable is past due and still owed (computed at read time). */
+	isOverdue: boolean,
+	/**  Free-text note. */
+	note: string,
+	/**  ISO-8601 creation timestamp. */
+	createdAt: string,
+	/**  ISO-8601 last-update timestamp. */
+	updatedAt: string,
+	/**  ISO-8601 settlement instant, if fully paid. */
+	settledAt: string | null,
+	/**  ISO-8601 write-off instant, if forgiven. */
+	writtenOffAt: string | null,
 };
 
 /**  Paymentbreakdown. */
@@ -9219,6 +10232,33 @@ export type RecipeItemDto = {
 	costMinor: number,
 };
 
+/**  Arguments for recording a payment against a payable. */
+export type RecordPayablePaymentArgs = RecordPayablePaymentArgs_Serialize | RecordPayablePaymentArgs_Deserialize;
+
+/**  Arguments for recording a payment against a payable. */
+export type RecordPayablePaymentArgs_Deserialize = {
+	/**  The payable being settled. */
+	payableId: string,
+	/**  Payment amount (minor units + currency; must match the payable). */
+	amount: MoneyDto_Deserialize,
+	/**  Tender actually used ("cash", "bank_transfer", …). */
+	method: string,
+	/**  Free-text note. */
+	note?: string | null,
+};
+
+/**  Arguments for recording a payment against a payable. */
+export type RecordPayablePaymentArgs_Serialize = {
+	/**  The payable being settled. */
+	payableId: string,
+	/**  Payment amount (minor units + currency; must match the payable). */
+	amount: MoneyDto_Serialize,
+	/**  Tender actually used ("cash", "bank_transfer", …). */
+	method: string,
+	/**  Free-text note. */
+	note: string | null,
+};
+
 /**  Arguments for recording a payment against a receivable. */
 export type RecordReceivablePaymentArgs = RecordReceivablePaymentArgs_Serialize | RecordReceivablePaymentArgs_Deserialize;
 
@@ -9434,6 +10474,16 @@ export type RegionalValue = {
 	scope: ConfigScope,
 };
 
+/**  Input for registering a new KDS device. */
+export type RegisterKdsDeviceInput = {
+	/**  Display name for the device. */
+	name: string,
+	/**  The Restaurant POS terminal ID this device is bound to. */
+	restaurant_pos_id: string,
+	/**  Topology station IDs this device is responsible for. */
+	station_ids: string[],
+};
+
 /**
  *  Retained remote-application failure DTO for the front-end.
  * 
@@ -9463,6 +10513,30 @@ export type RemoveCountLineArgs = {
 	lineId: string,
 };
 
+/**
+ *  Scheduled report delivery configuration.
+ * 
+ *  Persisted in the `settings` table under key `report_schedule` as JSON.
+ *  When email/SMTP infrastructure is wired in, a background task reads
+ *  this config and sends analytics bundles on the configured cadence.
+ */
+export type ReportScheduleConfig = {
+	/**  Whether scheduled delivery is enabled. */
+	enabled: boolean,
+	/**  Cron-style cadence: "daily", "weekly", "monthly", or a cron expression. */
+	cadence: string,
+	/**  Report types to include in the delivery. */
+	report_types: string[],
+	/**  Recipient email addresses. */
+	recipients: string[],
+	/**  ISO-8601 time of day to send (e.g. "08:00" for 8 AM). */
+	send_at_time: string,
+	/**  Timezone for scheduling (e.g. "Asia/Jakarta"). */
+	timezone: string,
+	/**  Date range window in days (e.g. 7 for last week's data). */
+	lookback_days: number,
+};
+
 /**  Arguments for `requeue_remote_failure`. */
 export type RequeueRemoteFailureArgs = {
 	/**  Remote item id currently quarantined in `sync_remote_failures`. */
@@ -9486,6 +10560,160 @@ export type ResolvedShortfall = {
 	allocations: LocationAllocation[],
 };
 
+/**
+ *  One backup generation beside the live database, judged as a restore source.
+ * 
+ *  `verdict` is the core's typed `CandidateVerdict` rendered as its stable
+ *  wire name (see `verdict_name`), never a bool: an operator has to be told
+ *  *why* a generation is unusable, and `reason` carries the core's own
+ *  sentence for exactly that. A generation that exists but fails validation is
+ *  LISTED as `Corrupt` — omitting it would hide the evidence that a backup is
+ *  unusable, which is the one thing the list exists to show.
+ *  Restorecandidate.
+ */
+export type RestoreCandidate = RestoreCandidate_Serialize | RestoreCandidate_Deserialize;
+
+/**
+ *  One backup generation beside the live database, judged as a restore source.
+ * 
+ *  `verdict` is the core's typed `CandidateVerdict` rendered as its stable
+ *  wire name (see `verdict_name`), never a bool: an operator has to be told
+ *  *why* a generation is unusable, and `reason` carries the core's own
+ *  sentence for exactly that. A generation that exists but fails validation is
+ *  LISTED as `Corrupt` — omitting it would hide the evidence that a backup is
+ *  unusable, which is the one thing the list exists to show.
+ *  Restorecandidate.
+ */
+export type RestoreCandidate_Deserialize = {
+	/**  Generation number: 0 is `<db>.backup.db`, 1 is `<db>.backup.1.db`, 2 is `<db>.backup.2.db`. */
+	generation: number,
+	/**  Absolute path of the generation file. */
+	path: string,
+	/**  File size in bytes (0 when the file could not be stat'd). */
+	size_bytes: number,
+	/**  Last modification time, `YYYY-MM-DD HH:MM:SS` local, when available. */
+	modified?: string | null,
+	/**  Stable wire name of the validation verdict. */
+	verdict: string,
+	/**  Whether `verdict` permits this generation to replace the live database. */
+	restorable: boolean,
+	/**  The validator's human-readable explanation. */
+	reason: string,
+	/**  Newest date-shaped migration id the candidate carries. */
+	candidate_schema?: string | null,
+	/**  Newest date-shaped migration id this build's registry carries. */
+	build_schema?: string | null,
+};
+
+/**
+ *  One backup generation beside the live database, judged as a restore source.
+ * 
+ *  `verdict` is the core's typed `CandidateVerdict` rendered as its stable
+ *  wire name (see `verdict_name`), never a bool: an operator has to be told
+ *  *why* a generation is unusable, and `reason` carries the core's own
+ *  sentence for exactly that. A generation that exists but fails validation is
+ *  LISTED as `Corrupt` — omitting it would hide the evidence that a backup is
+ *  unusable, which is the one thing the list exists to show.
+ *  Restorecandidate.
+ */
+export type RestoreCandidate_Serialize = {
+	/**  Generation number: 0 is `<db>.backup.db`, 1 is `<db>.backup.1.db`, 2 is `<db>.backup.2.db`. */
+	generation: number,
+	/**  Absolute path of the generation file. */
+	path: string,
+	/**  File size in bytes (0 when the file could not be stat'd). */
+	size_bytes: number,
+	/**  Last modification time, `YYYY-MM-DD HH:MM:SS` local, when available. */
+	modified: string | null,
+	/**  Stable wire name of the validation verdict. */
+	verdict: string,
+	/**  Whether `verdict` permits this generation to replace the live database. */
+	restorable: boolean,
+	/**  The validator's human-readable explanation. */
+	reason: string,
+	/**  Newest date-shaped migration id the candidate carries. */
+	candidate_schema: string | null,
+	/**  Newest date-shaped migration id this build's registry carries. */
+	build_schema: string | null,
+};
+
+/**  Restoreprepareargs. */
+export type RestorePrepareArgs = {
+	/**  Path of the chosen candidate — one of `list_restore_candidates`' paths. */
+	candidate_path: string,
+	/**
+	 *  The store name READ FROM THE CANDIDATE database, typed by the operator.
+	 * 
+	 *  This is the confirmation of WHICH database is about to replace the live
+	 *  one. It is checked against the candidate's own `store.name`, never
+	 *  against the live database's, because the live database is the one being
+	 *  replaced.
+	 */
+	confirm_store_name: string,
+};
+
+/**  Restoreprepareresult. */
+export type RestorePrepareResult = RestorePrepareResult_Serialize | RestorePrepareResult_Deserialize;
+
+/**  Restoreprepareresult. */
+export type RestorePrepareResult_Deserialize = {
+	/**  Path of the candidate the request names. */
+	candidate_path: string,
+	/**  Path of the request file that was written. */
+	request_path: string,
+	/**  ISO-8601 timestamp the request was written at. */
+	requested_at: string,
+	/**  Stable wire name of the candidate's validation verdict. */
+	verdict: string,
+	/**  Newest date-shaped migration id the candidate carries. */
+	candidate_schema?: string | null,
+};
+
+/**  Restoreprepareresult. */
+export type RestorePrepareResult_Serialize = {
+	/**  Path of the candidate the request names. */
+	candidate_path: string,
+	/**  Path of the request file that was written. */
+	request_path: string,
+	/**  ISO-8601 timestamp the request was written at. */
+	requested_at: string,
+	/**  Stable wire name of the candidate's validation verdict. */
+	verdict: string,
+	/**  Newest date-shaped migration id the candidate carries. */
+	candidate_schema: string | null,
+};
+
+/**  Restorestatus. */
+export type RestoreStatus = RestoreStatus_Serialize | RestoreStatus_Deserialize;
+
+/**  Restorestatus. */
+export type RestoreStatus_Deserialize = {
+	/**  Whether a request file exists beside the live database. */
+	pending: boolean,
+	/**  Path of the candidate the pending request names. */
+	candidate_path?: string | null,
+	/**  ISO-8601 timestamp the pending request was written at. */
+	requested_at?: string | null,
+	/**  Verdict the pending request was prepared under. */
+	verdict?: string | null,
+	/**  Why the request file could not be read, when it could not. */
+	error?: string | null,
+};
+
+/**  Restorestatus. */
+export type RestoreStatus_Serialize = {
+	/**  Whether a request file exists beside the live database. */
+	pending: boolean,
+	/**  Path of the candidate the pending request names. */
+	candidate_path: string | null,
+	/**  ISO-8601 timestamp the pending request was written at. */
+	requested_at: string | null,
+	/**  Verdict the pending request was prepared under. */
+	verdict: string | null,
+	/**  Why the request file could not be read, when it could not. */
+	error: string | null,
+};
+
 /**  A persisted server-side review checkpoint (AUD-04). */
 export type ReviewCheckpointDto = {
 	/**  UUID v7 identifier. */
@@ -9500,6 +10728,17 @@ export type ReviewCheckpointDto = {
 	reviewed_through_created_at: string,
 	/**  Tie-breaker: `audit_log.id` of the newest covered entry. */
 	reviewed_through_id: string,
+};
+
+/**  Arguments for revising a published memo. */
+export type ReviseMemoArgs = {
+	/**
+	 *  Corrected title (optional in the display contract; a correction may
+	 *  blank it).
+	 */
+	title: string,
+	/**  Corrected body (must be non-blank — content is the memo). */
+	body: string,
 };
 
 /**  Roledto. */
@@ -9755,6 +10994,22 @@ export type RoleHoldersDto_Serialize = {
 	 *  under-reports silently when the ceiling moves.
 	 */
 	cap: number,
+};
+
+/**
+ *  Information about a completed key rotation.
+ * 
+ *  Returned by [`Keyring::rotate_key`] so callers can display the
+ *  new key's creation date, update their local cache, or log the
+ *  rotation event.
+ */
+export type RotationInfo = {
+	/**  The name of the key that was rotated (e.g. `"oz-pos/encryption-key"`). */
+	key_name: string,
+	/**  ISO 8601 timestamp of when the new key was created. */
+	created_at: string,
+	/**  Number of bytes in the generated key. */
+	key_bytes: number,
 };
 
 /**
@@ -11487,6 +12742,18 @@ export type StockWarning = {
 	deficit: number,
 };
 
+/**  Storage health status and capacity info. */
+export type StorageHealthResult = {
+	/**  Available bytes on the database volume. */
+	availableBytes: number,
+	/**  Total bytes on the database volume. */
+	totalBytes: number,
+	/**  Whether available space is below the 500 MB threshold. */
+	isLowSpace: boolean,
+	/**  Critical low storage threshold in bytes (500 MiB). */
+	thresholdBytes: number,
+};
+
 /**  Store name, address, tax ID, currency, branch, and logo - shown on printed receipts. */
 export type StoreSettingsDto = StoreSettingsDto_Serialize | StoreSettingsDto_Deserialize;
 
@@ -12087,6 +13354,16 @@ export type TerminalStatus =
 "paperError" | 
 /**  Terminal reported a hardware fault. */
 "error";
+
+/**  Response body returned when a new token is created. */
+export type TokenResponse = {
+	/**  The signed JWT string. Pass this as `Authorization: Bearer <token>`. */
+	token: string,
+	/**  ISO-8601 expiry timestamp for display. */
+	expires_at: string,
+	/**  Token identifier (same as `jti` in claims). */
+	token_id: string,
+};
 
 /**  Top product ranking. */
 export type TopProductRow = {
@@ -13021,6 +14298,28 @@ export type UserPrefEntry = {
 
 export type Value = null | boolean | number | string | Value[] | { [key in string]: Value };
 
+/**  A per-vendor AP aging summary row. */
+export type VendorAgingRow = {
+	/**  Unique supplier identifier. */
+	vendorId: string,
+	/**  Supplier display name. */
+	vendorName: string,
+	/**  ISO-4217 code the row's amounts are denominated in. */
+	currency: string,
+	/**  0 - 30 days outstanding in minor units. */
+	currentMinor: number,
+	/**  31 - 60 days outstanding in minor units. */
+	days3160Minor: number,
+	/**  61 - 90 days outstanding in minor units. */
+	days6190Minor: number,
+	/**  More than 90 days outstanding in minor units. */
+	daysOver90Minor: number,
+	/**  Total balance outstanding to this supplier in minor units. */
+	totalMinor: number,
+	/**  Count of open/partial payables for this supplier. */
+	openCount: number,
+};
+
 /**
  *  Renderable fields, so the UI never re-derives a message from a reason
  *  code. Every field is advisory detail — the verdict is `available` plus
@@ -13113,6 +14412,18 @@ export type VerifiedAccount_Serialize = {
 	verified: boolean,
 	/**  The sync credential this link earned, when the server issued one. */
 	terminal: TerminalCredential_Serialize | null,
+};
+
+/**  Build/version information for the About dialog. */
+export type VersionInfo = {
+	/**  Display name. */
+	name: string,
+	/**  Version. */
+	version: string,
+	/**  Rust Version. */
+	rust_version: string,
+	/**  Target. */
+	target: string,
 };
 
 /**

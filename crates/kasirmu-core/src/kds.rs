@@ -219,7 +219,7 @@ pub struct UpdateKdsOrderItemsInput {
 /// `kds_devices` table. The `station_ids` field determines which
 /// topology stations this device is responsible for — an empty vec
 /// means the device receives all orders (broadcast mode).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 pub struct KdsDevice {
     /// Unique device identifier (UUID v7).
     pub id: String,
@@ -243,7 +243,7 @@ pub struct KdsDevice {
 }
 
 /// Connection status of a KDS device.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "snake_case")]
 pub enum KdsConnectionStatus {
     /// Device is actively connected and receiving events.
@@ -276,7 +276,7 @@ impl KdsConnectionStatus {
 }
 
 /// Input for registering a new KDS device.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 pub struct RegisterKdsDeviceInput {
     /// Display name for the device.
     pub name: String,

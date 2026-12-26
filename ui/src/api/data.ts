@@ -1,7 +1,30 @@
 // ── Data Management IPC: backup, export/import .kasirpkg ──────────
+//
+// Specta migration: DTOs are generated from Rust. Shared doors
+// (export/import/create_backup_to/export without session) use
+// generated/tablet.ts; backup-status/create-backup/restore doors are
+// desktop-only (generated/desktop.ts). Wire keys are snake_case
+// throughout these DTOs (no serde rename_all) — including
+// ExportDataArgs (`output_path`/`date_from`/`date_to`), which the
+// hand mirror claimed were camelCase, so a real export call carried
+// no output_path and was refused by serde.
 
-import { loggedInvoke } from '@/utils/logged-invoke';
 import { open, save } from '@tauri-apps/plugin-dialog';
+import { commands } from './generated/tablet';
+import { commands as desktopCommands } from './generated/desktop';
+import type {
+  BackupResult as GeneratedBackupResult,
+  BackupStatus_Serialize,
+  ExportDataArgs_Deserialize,
+  ExportDataResult as GeneratedExportDataResult,
+  ImportDataResult as GeneratedImportDataResult,
+  ImportPreviewResult_Serialize,
+  ListRestoreCandidatesResult_Serialize,
+  RestoreCandidate_Serialize,
+  RestorePrepareArgs as GeneratedRestorePrepareArgs,
+  RestorePrepareResult_Serialize,
+  RestoreStatus_Serialize,
+} from './generated/desktop';
 import {
   cachePathFor,
   copyCacheToUri,
@@ -9,90 +32,25 @@ import {
   isContentUri,
 } from '@/api/file-bridge';
 
-// ── Types ─────────────────────────────────────────────────────
+// ── Types (generated; snake_case wire) ────────────────────────
 
-/**
- * Current backup status information.
- *
- * FIELD NAMES ARE THE WIRE'S, NOT THE UI'S CONVENTION: the Rust `BackupStatus`
- * derives `Serialize` with no `rename_all`, so the IPC keys are snake_case.
- * Reading `lastBackup` here silently yielded `undefined` — which
- * `BackupSection` renders as the load-FAILURE state, a wrong compliance claim.
- * Every fixture and the dev-mock used to agree with the camelCase reading, so
- * nothing could detect it; `api-data-contract.test.ts` now pins the real keys.
- */
-export interface BackupStatus {
-  last_backup: string | null;
-  last_backup_size: string | null;
-  // dbPath intentionally removed — M-7: never expose filesystem path in unauth'd DTO.
-}
+/** Current backup status information (generated). */
+export type BackupStatus = BackupStatus_Serialize;
 
-/** Result of a backup operation. Wire keys are snake_case — see [`BackupStatus`]. */
-export interface BackupResult {
-  path: string;
-  size_bytes: number;
-}
+/** Result of a backup operation (generated). */
+export type BackupResult = GeneratedBackupResult;
 
-/** Arguments for exporting store data to an .kasirpkg file. */
-export interface ExportDataArgs {
-  types: string[];
-  password: string;
-  outputPath: string;
-  dateFrom?: string;
-  dateTo?: string;
-}
+/** Arguments for exporting store data to an .kasirpkg file (generated). */
+export type ExportDataArgs = ExportDataArgs_Deserialize;
 
-/** Result of a data export operation. Wire keys are snake_case — see [`BackupStatus`]. */
-export interface ExportDataResult {
-  path: string;
-  size_bytes: number;
-  types: string[];
-}
+/** Result of a data export operation (generated). */
+export type ExportDataResult = GeneratedExportDataResult;
 
-/**
- * Preview of an .kasirpkg import file before actually importing.
- * Wire keys are snake_case — see [`BackupStatus`].
- */
-export interface ImportPreviewResult {
-  store_name: string;
-  app_version: string;
-  created_at: string;
-  types: string[];
-  product_count: number;
-  category_count: number;
-  sale_count: number | null;
-  customer_count: number | null;
-  user_count: number | null;
-  setting_count: number | null;
-  /**
-   * Whether the package's plaintext header is authenticated.
-   *
-   * `false` for a v1 `.kasirpkg`: the header — store name, app version,
-   * creation time and data types — is merely READABLE, and anyone holding the
-   * file could have rewritten it before this preview opened it. The payload
-   * may still be authentic (decryption proves that) but the header is not, so
-   * a successful decrypt must never be read as verifying the fields above.
-   * Wire key is `header_authenticated` — see
-   * `crates/kasirmu-bridge/src/data/dto.rs:109`.
-   */
-  header_authenticated: boolean;
-}
+/** Preview of an .kasirpkg import file before actually importing (generated). */
+export type ImportPreviewResult = ImportPreviewResult_Serialize;
 
-/**
- * Result of an import operation with per-type counts.
- * Wire keys are snake_case — see [`BackupStatus`].
- */
-export interface ImportDataResult {
-  products_imported: number;
-  categories_imported: number;
-  /** Sales this import actually WROTE. Existing sales are skipped, not updated. */
-  sales_imported: number;
-  /** Sales the package carried that this store already had and the import left alone. */
-  sales_skipped: number;
-  customers_imported: number;
-  users_imported: number;
-  settings_imported: number;
-}
+/** Result of an import operation with per-type counts (generated). */
+export type ImportDataResult = GeneratedImportDataResult;
 
 // ── File dialog helpers ───────────────────────────────────────
 //
@@ -237,7 +195,7 @@ export const pickBackupPath = async (): Promise<string | null> => {
 
 /** Get the current backup status (session + DATA_EXPORT; BR-S1 removed the ungated twin). */
 export const getBackupStatus = (sessionToken: string): Promise<BackupStatus> =>
-  loggedInvoke<BackupStatus>('get_backup_status_scoped', { sessionToken });
+  desktopCommands.getBackupStatusScoped(sessionToken);
 
 /**
  * Session-scoped variant of [`getBackupStatus`].
@@ -249,11 +207,11 @@ export const getBackupStatus = (sessionToken: string): Promise<BackupStatus> =>
  * unchecked command. Same for `createBackupScoped` below.
  */
 export const getBackupStatusScoped = (sessionToken: string): Promise<BackupStatus> =>
-  loggedInvoke<BackupStatus>('get_backup_status_scoped', { sessionToken });
+  desktopCommands.getBackupStatusScoped(sessionToken);
 
 /** Create a new database backup (session + DATA_EXPORT; BR-S1 removed the ungated twin). */
 export const createBackup = (sessionToken: string): Promise<BackupResult> =>
-  loggedInvoke<BackupResult>('create_backup_scoped', { sessionToken });
+  desktopCommands.createBackupScoped(sessionToken);
 
 /**
  * Session-scoped variant of [`createBackup`], enforcing `permissions::DATA_EXPORT`.
@@ -262,7 +220,7 @@ export const createBackup = (sessionToken: string): Promise<BackupResult> =>
  * the database to disk, because the unscoped `create_backup` takes no session token at all.
  */
 export const createBackupScoped = (sessionToken: string): Promise<BackupResult> =>
-  loggedInvoke<BackupResult>('create_backup_scoped', { sessionToken });
+  desktopCommands.createBackupScoped(sessionToken);
 
 /**
  * Backup to an operator-chosen destination (tablet only).
@@ -280,10 +238,7 @@ export const createBackupTo = async (
   sessionToken: string,
   targetPath: string,
 ): Promise<BackupResult> => {
-  const result = await loggedInvoke<BackupResult>('create_backup_to', {
-    sessionToken,
-    targetPath,
-  });
+  const result = await commands.createBackupTo(sessionToken, targetPath);
 
   const pending = pendingBackup;
   if (!pending || pending.cachePath !== targetPath) return result;
@@ -296,7 +251,7 @@ export const createBackupTo = async (
 /**
  * Export store data to an encrypted .kasirpkg file.
  *
- * `args.outputPath` must be what `pickExportPath` returned. On Android that is
+ * `args.output_path` must be what `pickExportPath` returned. On Android that is
  * a cache path, so once the command has written it the bytes still have to
  * reach the destination the user actually chose — `copyCacheToUri` moves them
  * and drops the cache copy.
@@ -310,13 +265,10 @@ export const exportData = async (
   sessionToken: string,
   args: ExportDataArgs,
 ): Promise<ExportDataResult> => {
-  const result = await loggedInvoke<ExportDataResult>('export_data', {
-    sessionToken,
-    args,
-  });
+  const result = await commands.exportData(sessionToken, args);
 
   const pending = pendingExport;
-  if (!pending || pending.cachePath !== args.outputPath) return result;
+  if (!pending || pending.cachePath !== args.output_path) return result;
 
   pendingExport = null;
   await copyCacheToUri(pending.cachePath, pending.destination);
@@ -333,12 +285,10 @@ export const exportData = async (
 export const exportDataWithoutSession = async (
   args: ExportDataArgs,
 ): Promise<ExportDataResult> => {
-  const result = await loggedInvoke<ExportDataResult>('export_data_without_session', {
-    args,
-  });
+  const result = await desktopCommands.exportDataWithoutSession(args);
 
   const pending = pendingExport;
-  if (!pending || pending.cachePath !== args.outputPath) return result;
+  if (!pending || pending.cachePath !== args.output_path) return result;
 
   pendingExport = null;
   await copyCacheToUri(pending.cachePath, pending.destination);
@@ -352,10 +302,7 @@ export const importPreview = (
   filePath: string,
   password: string,
 ): Promise<ImportPreviewResult> =>
-  loggedInvoke<ImportPreviewResult>('import_preview', {
-    sessionToken,
-    args: { file_path: filePath, password },
-  });
+  commands.importPreview(sessionToken, { file_path: filePath, password });
 
 /** Import data from an encrypted .kasirpkg file. */
 export const importData = (
@@ -363,10 +310,7 @@ export const importData = (
   filePath: string,
   password: string,
 ): Promise<ImportDataResult> =>
-  loggedInvoke<ImportDataResult>('import_data', {
-    sessionToken,
-    args: { file_path: filePath, password },
-  });
+  commands.importData(sessionToken, { file_path: filePath, password });
 
 // ── C8 S5b: the restore surface ───────────────────────────────
 //
@@ -392,23 +336,10 @@ export const importData = (
  *
  * NOTE there is deliberately no `store_name` field. See {@link prepareRestore}.
  */
-export interface RestoreCandidate {
-  generation: number;
-  path: string;
-  size_bytes: number;
-  modified: string | null;
-  verdict: string;
-  restorable: boolean;
-  reason: string;
-  candidate_schema: string | null;
-  build_schema: string | null;
-}
+export type RestoreCandidate = RestoreCandidate_Serialize;
 
 /** Result of listing the generations beside the live database. */
-export interface ListRestoreCandidatesResult {
-  candidates: RestoreCandidate[];
-  generations_examined: number;
-}
+export type ListRestoreCandidatesResult = ListRestoreCandidatesResult_Serialize;
 
 /**
  * Arguments for requesting a restore.
@@ -426,39 +357,23 @@ export interface ListRestoreCandidatesResult {
  * answer and reduce a deliberate barrier to a copy-paste. The field is a typed
  * confirmation on purpose.
  */
-export interface RestorePrepareArgs {
-  candidate_path: string;
-  confirm_store_name: string;
-}
+export type RestorePrepareArgs = GeneratedRestorePrepareArgs;
 
 /** Result of requesting a restore. The restore itself happens on the NEXT boot. */
-export interface RestorePrepareResult {
-  candidate_path: string;
-  request_path: string;
-  requested_at: string;
-  verdict: string;
-  candidate_schema: string | null;
-}
+export type RestorePrepareResult = RestorePrepareResult_Serialize;
 
 /** Whether a restore request file is pending beside the live database. */
-export interface RestoreStatus {
-  pending: boolean;
-  candidate_path: string | null;
-  requested_at: string | null;
-  verdict: string | null;
-  /** Set when the request file exists but could not be read or parsed. */
-  error: string | null;
-}
+export type RestoreStatus = RestoreStatus_Serialize;
 
 /** List the backup generations beside the live database, each with its verdict. */
 export const listRestoreCandidates = (
   sessionToken: string,
 ): Promise<ListRestoreCandidatesResult> =>
-  loggedInvoke<ListRestoreCandidatesResult>('list_restore_candidates', { sessionToken });
+  desktopCommands.listRestoreCandidates(sessionToken);
 
 /** Read whether a restore request is already pending. */
 export const getRestoreStatus = (sessionToken: string): Promise<RestoreStatus> =>
-  loggedInvoke<RestoreStatus>('restore_status', { sessionToken });
+  desktopCommands.restoreStatus(sessionToken);
 
 /**
  * Request a restore of `args.candidate_path` on the next boot.
@@ -470,4 +385,4 @@ export const prepareRestore = (
   sessionToken: string,
   args: RestorePrepareArgs,
 ): Promise<RestorePrepareResult> =>
-  loggedInvoke<RestorePrepareResult>('restore_prepare', { sessionToken, args });
+  desktopCommands.restorePrepare(sessionToken, args);

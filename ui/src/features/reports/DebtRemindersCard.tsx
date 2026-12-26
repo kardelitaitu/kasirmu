@@ -120,9 +120,9 @@ export function DebtRemindersCard({ sessionToken, currency }: DebtRemindersCardP
   );
 
   const activePays = payables.filter((p) => p.status === 'open' || p.status === 'partial');
-  const payOverdue = activePays.filter((p) => p.is_overdue);
+  const payOverdue = activePays.filter((p) => p.isOverdue);
   const payDueSoon = activePays.filter(
-    (p) => !p.is_overdue && p.due_date && p.due_date >= todayStr && p.due_date <= threeDaysFromNow,
+    (p) => !p.isOverdue && p.dueDate && p.dueDate >= todayStr && p.dueDate <= threeDaysFromNow,
   );
   const payTotals = sumRowsByCurrency(
     activePays.map((p) => ({ total_minor: p.balance.minor_units, currency: p.balance.currency })),

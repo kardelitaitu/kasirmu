@@ -35,6 +35,7 @@ pub use kasirmu_bridge::data::{
 /// Registered so a revoked tenant can still retrieve their own data once §2.5 locks
 /// them out of every session-gated path. Read-only and local-only by construction: it
 /// shares `export_data`'s body, so it cannot import, mutate, or reach the network.
+#[specta::specta]
 pub async fn export_data_without_session(
     args: ExportDataArgs,
     state: State<'_, AppState>,
@@ -46,6 +47,7 @@ pub async fn export_data_without_session(
 }
 
 #[tauri::command]
+#[specta::specta]
 /// Export data.
 pub async fn export_data(
     session_token: String,
@@ -59,6 +61,7 @@ pub async fn export_data(
 }
 
 #[tauri::command]
+#[specta::specta]
 /// Import preview.
 pub async fn import_preview(
     session_token: String,
@@ -72,6 +75,7 @@ pub async fn import_preview(
 }
 
 #[tauri::command]
+#[specta::specta]
 /// Import data.
 pub async fn import_data(
     session_token: String,
@@ -85,6 +89,7 @@ pub async fn import_data(
 }
 
 #[tauri::command]
+#[specta::specta]
 /// Session-scoped variant of `get_backup_status`.
 pub async fn get_backup_status_scoped(
     session_token: String,
@@ -98,6 +103,7 @@ pub async fn get_backup_status_scoped(
 }
 
 #[tauri::command]
+#[specta::specta]
 /// Session-scoped variant of `create_backup`.
 pub async fn create_backup_scoped(
     session_token: String,
@@ -122,6 +128,7 @@ pub async fn create_backup_scoped(
 /// behind it takes no token by design (a pure read); the gate belongs on the
 /// renderer-reachable path, which is this wrapper.
 #[tauri::command]
+#[specta::specta]
 pub async fn list_restore_candidates(
     session_token: String,
     state: State<'_, AppState>,
@@ -141,6 +148,7 @@ pub async fn list_restore_candidates(
 /// pending does not thereby gain the right to request one. It reads one JSON
 /// file and mutates nothing.
 #[tauri::command]
+#[specta::specta]
 pub async fn restore_status(
     session_token: String,
     state: State<'_, AppState>,
@@ -172,6 +180,7 @@ pub async fn restore_status(
 /// or a typed store name that does not match the candidate's own `store.name`
 /// returns an error and writes no request file (runbook §11.2, §11.6).
 #[tauri::command]
+#[specta::specta]
 pub async fn restore_prepare(
     session_token: String,
     args: RestorePrepareArgs,

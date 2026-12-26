@@ -16,7 +16,7 @@ use crate::ctx::BridgeCtx;
 use crate::error::BridgeError;
 
 /// Build/version information for the About dialog.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 pub struct VersionInfo {
     /// Display name.
     pub name: &'static str,

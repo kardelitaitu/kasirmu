@@ -272,6 +272,7 @@ async fn run_set_store(
 
 /// Report whether the local API is enabled/running and on which port.
 #[tauri::command]
+#[specta::specta]
 pub async fn local_api_status_scoped(
     session_token: String,
     state: tauri::State<'_, AppState>,
@@ -288,6 +289,7 @@ pub async fn local_api_status_scoped(
 /// off. Loopback-only by design — LAN exposure is not part of this
 /// surface (see the guide §10).
 #[tauri::command]
+#[specta::specta]
 pub async fn local_api_set_enabled_scoped(
     session_token: String,
     enabled: bool,
@@ -303,6 +305,7 @@ pub async fn local_api_set_enabled_scoped(
 /// on the new port; a failed restart returns an error and leaves the
 /// new port persisted (the next enable/boot retries it).
 #[tauri::command]
+#[specta::specta]
 pub async fn local_api_set_port_scoped(
     session_token: String,
     port: u16,
@@ -317,6 +320,7 @@ pub async fn local_api_set_port_scoped(
 /// Choose which store the local API serves. Empty string resets to the
 /// primary store. Running servers restart against the new target.
 #[tauri::command]
+#[specta::specta]
 pub async fn local_api_set_store_scoped(
     session_token: String,
     store_id: String,
@@ -337,6 +341,7 @@ pub async fn local_api_set_store_scoped(
 /// state, not the socket); minted tokens must be regenerated from the
 /// panel afterwards.
 #[tauri::command]
+#[specta::specta]
 pub async fn local_api_rotate_secret_scoped(
     session_token: String,
     app: tauri::AppHandle,
@@ -355,6 +360,7 @@ pub async fn local_api_rotate_secret_scoped(
 /// available to operators via the settings table only (deny-listed from
 /// `get_setting`).
 #[tauri::command]
+#[specta::specta]
 pub async fn local_api_mint_token_scoped(
     session_token: String,
     label: String,

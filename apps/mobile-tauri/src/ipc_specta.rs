@@ -8,7 +8,8 @@
 //! avatars / regional / bundles / features /
 //! products-images / receipt-format / kds-routing / subscription / setup /
 //! product-variants / gift-cards / tax / history / branding / refunds /
-//! tables / inventory-counts / kds / offline / desktop-link).
+//! tables / inventory-counts / kds / offline / desktop-link /
+//! health / data / memo / kds-device / local-api / payables / email / security).
 //! Every other command keeps
 //! dispatching through `generate_handler!` in `app_builder`.
 //!
@@ -397,6 +398,25 @@ pub(crate) const PILOT_COMMANDS: &[&str] = &[
     "link_device_email_consume",
     "start_device_pairing",
     "poll_device_pairing",
+    "ping",
+    "version",
+    "version_scoped",
+    "get_device_id",
+    "get_local_ip",
+    "get_build_fingerprint",
+    "get_storage_health",
+    "export_diagnostics",
+    "record_crash_report",
+    "export_data",
+    "import_preview",
+    "import_data",
+    "create_backup_to",
+    "export_data_without_session",
+    "list_active_memos_scoped",
+    "acknowledge_memo_scoped",
+    "register_kds_device_scoped",
+    "list_kds_devices_scoped",
+    "notify_memory_pressure",
 ];
 
 /// `kds:orders-changed` — bare KDS refetch signal (payload JSON `null`).
@@ -799,6 +819,25 @@ pub(crate) fn builder() -> tauri_specta::Builder<tauri::Wry> {
             commands::desktop_link::link_device_email_consume,
             commands::desktop_link::start_device_pairing,
             commands::desktop_link::poll_device_pairing,
+            commands::health::ping,
+            commands::health::version,
+            commands::health::version_scoped,
+            commands::health::get_device_id,
+            commands::health::get_local_ip,
+            commands::health::get_build_fingerprint,
+            commands::health::get_storage_health,
+            commands::health::export_diagnostics,
+            commands::health::record_crash_report,
+            commands::data::export_data,
+            commands::data::import_preview,
+            commands::data::import_data,
+            commands::data::create_backup_to,
+            commands::data::export_data_without_session,
+            commands::memo::list_active_memos_scoped,
+            commands::memo::acknowledge_memo_scoped,
+            commands::kds_device::register_kds_device_scoped,
+            commands::kds_device::list_kds_devices_scoped,
+            commands::health::notify_memory_pressure,
         ])
         // ProcessRefundArgs is reachable from no registered command
         // (only the scoped twin is); typ-export it so ui/src/api/sales.ts
@@ -835,7 +874,7 @@ fn route_through_logged_invoke(generated: &str) -> Result<String, String> {
          // void + browser + scale + avatars + regional + bundles + features\n\
          // products-images + receipt-format + kds-routing + subscription + setup + product-variants\n\
          // gift-cards + tax + history + branding + refunds\n\
-         // tables + inventory-counts + kds + offline + desktop-link\n\
+         // tables + inventory-counts + kds + offline + desktop-link\n         // health + data + memo + kds-device + local-api + payables + email + security\n\
          // (plan-specta-ipc-pilot) +\n\
          // KDS events. Calls route through loggedInvoke (ERR-06 + timeout), never raw invoke.\n",
     );

@@ -1,6 +1,10 @@
-import { loggedInvoke } from '@/utils/logged-invoke';
 import { commands } from './generated/tablet';
 import { commands as desktopCommands } from './generated/desktop';
+import type {
+  KdsConnectionStatus as GeneratedKdsConnectionStatus,
+  KdsDevice_Serialize,
+  RegisterKdsDeviceInput as GeneratedRegisterKdsDeviceInput,
+} from './generated/desktop';
 import type {
   CreateKdsLineItemInput_Deserialize,
   KdsLineItem_Serialize,
@@ -125,73 +129,58 @@ export const updateKdsLineItemStatusScoped = (
   commands.updateKdsLineItemStatusScoped(sessionToken, itemId, status);
 
 // ── KDS Device Management ──────────────────────────────────────
+//
+// Specta migration: DTOs generated from Rust. Register/list doors
+// are on both shells (generated/tablet.ts); get/update-status/
+// deactivate/ack are desktop-only (generated/desktop.ts).
 
-/** Connection status of a KDS device. */
-export type KdsConnectionStatus = 'connected' | 'disconnected' | 'stale';
+/** Connection status of a KDS device (generated union). */
+export type KdsConnectionStatus = GeneratedKdsConnectionStatus;
 
-/** A registered KDS display device bound to one Restaurant POS. */
-export interface KdsDevice {
-  id: string;
-  name: string;
-  restaurant_pos_id: string;
-  /** Topology station IDs this device is responsible for. Empty = broadcast. */
-  station_ids: string[];
-  is_active: boolean;
-  last_seen_at: string | null;
-  connection_status: KdsConnectionStatus;
-  created_at: string;
-  updated_at: string;
-}
+/** A registered KDS display device bound to one Restaurant POS (generated). */
+export type KdsDevice = KdsDevice_Serialize;
 
-/** Input for registering a new KDS device. */
-export interface RegisterKdsDeviceInput {
-  name: string;
-  restaurant_pos_id: string;
-  station_ids: string[];
-}
+/** Input for registering a new KDS device (generated). */
+export type RegisterKdsDeviceInput = GeneratedRegisterKdsDeviceInput;
 
 /** Register a new KDS device (scoped — ADR #7). */
 export const registerKdsDeviceScoped = (
   sessionToken: string,
   input: RegisterKdsDeviceInput,
-): Promise<KdsDevice> =>
-  loggedInvoke<KdsDevice>('register_kds_device_scoped', { sessionToken, input });
+): Promise<KdsDevice> => commands.registerKdsDeviceScoped(sessionToken, input);
 
 /** List all KDS devices for the Restaurant POS (scoped — ADR #7). */
 export const listKdsDevicesScoped = (
   sessionToken: string,
-): Promise<KdsDevice[]> =>
-  loggedInvoke<KdsDevice[]>('list_kds_devices_scoped', { sessionToken });
+): Promise<KdsDevice[]> => commands.listKdsDevicesScoped(sessionToken);
 
-/** Get a single KDS device by ID (scoped — ADR #7). */
+/** Get a single KDS device by ID (scoped — ADR #7). Desktop-only door. */
 export const getKdsDeviceScoped = (
   sessionToken: string,
   deviceId: string,
-): Promise<KdsDevice | null> =>
-  loggedInvoke<KdsDevice | null>('get_kds_device_scoped', { sessionToken, deviceId });
+): Promise<KdsDevice | null> => desktopCommands.getKdsDeviceScoped(sessionToken, deviceId);
 
-/** Update a KDS device's connection status (scoped — ADR #7). */
+/** Update a KDS device's connection status (scoped — ADR #7). Desktop-only door. */
 export const updateKdsDeviceStatusScoped = (
   sessionToken: string,
   deviceId: string,
   status: KdsConnectionStatus,
 ): Promise<void> =>
-  loggedInvoke<void>('update_kds_device_status_scoped', { sessionToken, deviceId, status });
+  desktopCommands.updateKdsDeviceStatusScoped(sessionToken, deviceId, status).then(() => undefined);
 
-/** Deactivate a KDS device (soft-delete) (scoped — ADR #7). */
+/** Deactivate a KDS device (soft-delete) (scoped — ADR #7). Desktop-only door. */
 export const deactivateKdsDeviceScoped = (
   sessionToken: string,
   deviceId: string,
 ): Promise<void> =>
-  loggedInvoke<void>('deactivate_kds_device_scoped', { sessionToken, deviceId });
+  desktopCommands.deactivateKdsDeviceScoped(sessionToken, deviceId).then(() => undefined);
 
-/** Acknowledge a KDS order (scoped — ADR #7). Returns true if ack succeeded. */
+/** Acknowledge a KDS order (scoped — ADR #7). Returns true if ack succeeded. Desktop-only door. */
 export const ackKdsOrderScoped = (
   sessionToken: string,
   orderId: string,
   deviceId: string,
-): Promise<boolean> =>
-  loggedInvoke<boolean>('ack_kds_order_scoped', { sessionToken, orderId, deviceId });
+): Promise<boolean> => desktopCommands.ackKdsOrderScoped(sessionToken, orderId, deviceId);
 
 /** Resolve which KDS device IDs should receive an order (scoped — ADR #7).
  *  Desktop-only door: the tablet registers no `resolve_kds_targets_scoped`,

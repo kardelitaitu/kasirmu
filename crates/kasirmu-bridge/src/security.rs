@@ -28,7 +28,7 @@ use crate::error::BridgeError;
 pub const ENCRYPTION_KEY_NAME: &str = "oz-pos/encryption-key";
 
 /// Response for the key rotation status query.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 pub struct KeyRotationStatus {
     /// Whether a key has been created/rotated at least once.
     pub has_key: bool,

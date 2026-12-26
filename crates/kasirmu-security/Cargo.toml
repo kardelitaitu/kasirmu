@@ -12,6 +12,8 @@ description = "TLS configuration, PAN masking, and OS credential-store helpers f
 workspace = true
 
 [dependencies]
+# RotationInfo derives specta::Type for the generated IPC bindings.
+specta = { workspace = true }
 thiserror = { workspace = true }
 serde = { workspace = true }
 rand = { workspace = true }

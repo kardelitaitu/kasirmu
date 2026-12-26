@@ -22,6 +22,7 @@ use crate::state::AppState;
 /// A success message string on completion, or an [`AppError`] on
 /// failure (invalid config, SMTP connection refused, etc.).
 #[tauri::command]
+#[specta::specta]
 pub async fn send_test_report(
     session_token: String,
     state: State<'_, AppState>,
@@ -37,6 +38,7 @@ pub async fn send_test_report(
 /// Returns the saved [`ReportScheduleConfig`](kasirmu_core::export::ReportScheduleConfig) or a default if none
 /// has been persisted yet.
 #[tauri::command]
+#[specta::specta]
 pub async fn get_report_schedule(
     state: State<'_, AppState>,
 ) -> Result<kasirmu_core::export::ReportScheduleConfig, AppError> {
@@ -48,6 +50,7 @@ pub async fn get_report_schedule(
 
 /// Save the report schedule configuration.
 #[tauri::command]
+#[specta::specta]
 pub async fn save_report_schedule(
     session_token: String,
     state: State<'_, AppState>,
@@ -61,6 +64,7 @@ pub async fn save_report_schedule(
 
 /// Session-scoped variant of [`get_report_schedule`].
 #[tauri::command]
+#[specta::specta]
 pub async fn get_report_schedule_scoped(
     session_token: String,
     state: State<'_, AppState>,

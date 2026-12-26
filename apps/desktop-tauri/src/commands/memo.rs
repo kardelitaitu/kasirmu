@@ -49,6 +49,7 @@ pub use kasirmu_bridge::memo::{
 
 /// Create a memo draft as the authenticated author. Requires `memo:write`.
 #[tauri::command]
+#[specta::specta]
 pub async fn create_memo_scoped(
     args: CreateMemoArgs,
     session_token: String,
@@ -62,6 +63,7 @@ pub async fn create_memo_scoped(
 
 /// Publish a draft memo. Requires `memo:write`.
 #[tauri::command]
+#[specta::specta]
 pub async fn publish_memo_scoped(
     memo_id: String,
     session_token: String,
@@ -77,6 +79,7 @@ pub async fn publish_memo_scoped(
 /// plus the server-issued display cadence. Authenticated-only: the recipient
 /// set is already terminal-scoped.
 #[tauri::command]
+#[specta::specta]
 pub async fn list_active_memos_scoped(
     session_token: String,
     state: State<'_, AppState>,
@@ -89,6 +92,7 @@ pub async fn list_active_memos_scoped(
 
 /// Acknowledge a memo on the caller's terminal. Authenticated-only.
 #[tauri::command]
+#[specta::specta]
 pub async fn acknowledge_memo_scoped(
     memo_id: String,
     session_token: String,
@@ -105,6 +109,7 @@ pub async fn acknowledge_memo_scoped(
 /// store deliberately filters on authorship rather than org-wide authority
 /// (a "manage all Memos" view waits for Phase 1 scoped authorization).
 #[tauri::command]
+#[specta::specta]
 pub async fn list_authored_memos_scoped(
     session_token: String,
     state: State<'_, AppState>,
@@ -122,6 +127,7 @@ pub async fn list_authored_memos_scoped(
 /// than in the store: the memo's AUTHOR may always stop their own; any other
 /// actor must hold `memo:stop`.
 #[tauri::command]
+#[specta::specta]
 pub async fn stop_memo_scoped(
     memo_id: String,
     session_token: String,
@@ -135,6 +141,7 @@ pub async fn stop_memo_scoped(
 
 /// Revise an existing memo with new title and body. Requires `memo:write`.
 #[tauri::command]
+#[specta::specta]
 pub async fn revise_memo_scoped(
     memo_id: String,
     args: ReviseMemoArgs,

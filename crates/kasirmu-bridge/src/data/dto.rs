@@ -15,7 +15,7 @@
 
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 /// Backupstatus.
 pub struct BackupStatus {
     /// Last Backup.
@@ -26,7 +26,7 @@ pub struct BackupStatus {
     // any IPC caller (M-7: never expose db_path in unauth'd DTOs).
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 /// Backupresult.
 pub struct BackupResult {
     /// Path.
@@ -35,7 +35,7 @@ pub struct BackupResult {
     pub size_bytes: u64,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, specta::Type)]
 /// Exportdataargs.
 pub struct ExportDataArgs {
     /// Types.
@@ -50,7 +50,7 @@ pub struct ExportDataArgs {
     pub date_to: Option<String>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 /// Exportdataresult.
 pub struct ExportDataResult {
     /// Path.
@@ -61,7 +61,7 @@ pub struct ExportDataResult {
     pub types: Vec<String>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, specta::Type)]
 /// Importpreviewargs.
 pub struct ImportPreviewArgs {
     /// File Path.
@@ -70,7 +70,7 @@ pub struct ImportPreviewArgs {
     pub password: String,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 /// Importpreviewresult.
 pub struct ImportPreviewResult {
     /// Store Name.
@@ -109,7 +109,7 @@ pub struct ImportPreviewResult {
     pub header_authenticated: bool,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, specta::Type)]
 /// Importdataargs.
 pub struct ImportDataArgs {
     /// File Path.
@@ -128,7 +128,7 @@ pub struct ImportDataArgs {
 /// sentence for exactly that. A generation that exists but fails validation is
 /// LISTED as `Corrupt` — omitting it would hide the evidence that a backup is
 /// unusable, which is the one thing the list exists to show.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 /// Restorecandidate.
 pub struct RestoreCandidate {
     /// Generation number: 0 is `<db>.backup.db`, 1 is `<db>.backup.1.db`, 2 is `<db>.backup.2.db`.
@@ -151,7 +151,7 @@ pub struct RestoreCandidate {
     pub build_schema: Option<String>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 /// Listrestorecandidatesresult.
 pub struct ListRestoreCandidatesResult {
     /// One entry per generation that exists on disk, newest generation first.
@@ -160,7 +160,7 @@ pub struct ListRestoreCandidatesResult {
     pub generations_examined: usize,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, specta::Type)]
 /// Restoreprepareargs.
 pub struct RestorePrepareArgs {
     /// Path of the chosen candidate — one of `list_restore_candidates`' paths.
@@ -174,7 +174,7 @@ pub struct RestorePrepareArgs {
     pub confirm_store_name: String,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 /// Restoreprepareresult.
 pub struct RestorePrepareResult {
     /// Path of the candidate the request names.
@@ -189,7 +189,7 @@ pub struct RestorePrepareResult {
     pub candidate_schema: Option<String>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 /// Restorestatus.
 pub struct RestoreStatus {
     /// Whether a request file exists beside the live database.
@@ -222,7 +222,7 @@ pub(super) struct RestoreRequest {
     pub(super) candidate_sha256: String,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 /// Importdataresult.
 pub struct ImportDataResult {
     /// Products Imported.

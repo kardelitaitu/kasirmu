@@ -856,8 +856,8 @@ export const systemHandlers: Record<string, MockHandler> = {
     };
   },
 
-  'version': () => ({ name: 'kasirmu-app', version: pkg.version, rustVersion: '1.80', target: 'x86_64' }),
-  'version_scoped': () => ({ name: 'kasirmu-app', version: pkg.version, rustVersion: '1.80', target: 'x86_64' }),
+  'version': () => ({ name: 'kasirmu-app', version: pkg.version, rust_version: '1.80', target: 'x86_64' }),
+  'version_scoped': () => ({ name: 'kasirmu-app', version: pkg.version, rust_version: '1.80', target: 'x86_64' }),
 
   // ═══════════════════════════════════════════════════════════════
   // LICENSE
@@ -1067,10 +1067,14 @@ export const systemHandlers: Record<string, MockHandler> = {
   // ═══════════════════════════════════════════════════════════════
 
   'get_key_rotation_info': () => ({
-    last_rotated_at: null,
-    rotation_due: false,
-    key_algorithm: 'aes-256-gcm',
-    can_rotate: true,
+    has_key: true,
+    created_at: new Date().toISOString(),
+    age_days: 0,
+  }),
+  'get_key_rotation_info_scoped': () => ({
+    has_key: true,
+    created_at: new Date().toISOString(),
+    age_days: 0,
   }),
 
   // Key rotation is answerable ONLY under its gated name. The unscoped
@@ -1087,9 +1091,9 @@ export const systemHandlers: Record<string, MockHandler> = {
   // door, which is the point"), so nothing regresses either way -- the shape chosen
   // here is the one that is true about which command exists.
   'rotate_encryption_key_scoped': () => ({
-    success: true,
-    rotated_at: new Date().toISOString(),
-    key_algorithm: 'aes-256-gcm',
+    key_name: 'oz-pos/encryption-key',
+    created_at: new Date().toISOString(),
+    key_bytes: 32,
   }),
   'set_brand_primary_colour': () => null,
   'set_brand_logo_path': () => null,

@@ -99,7 +99,7 @@ describe('pickExportPath / exportData', () => {
     const result = await exportData('tok', {
       types: ['products'],
       password: 'secret',
-      outputPath: cachePath!,
+      output_path: cachePath!,
     });
 
     expect(mocks.readFile).toHaveBeenCalledWith(cachePath);
@@ -119,7 +119,7 @@ describe('pickExportPath / exportData', () => {
     const result = await exportData('tok', {
       types: [],
       password: 'secret',
-      outputPath: '/tmp/direct.kasirpkg',
+      output_path: '/tmp/direct.kasirpkg',
     });
 
     expect(mocks.readFile).not.toHaveBeenCalled();
@@ -133,7 +133,7 @@ describe('pickExportPath / exportData', () => {
     mocks.logged.mockRejectedValue(new Error('export failed'));
 
     await expect(
-      exportData('tok', { types: [], password: 'secret', outputPath: cachePath! }),
+      exportData('tok', { types: [], password: 'secret', output_path: cachePath! }),
     ).rejects.toThrow('export failed');
 
     // No bytes were written, so there is nothing to move and no cache file to

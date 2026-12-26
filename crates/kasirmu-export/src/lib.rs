@@ -241,7 +241,7 @@ impl Default for ExportConfig {
 /// Persisted in the `settings` table under key `report_schedule` as JSON.
 /// When email/SMTP infrastructure is wired in, a background task reads
 /// this config and sends analytics bundles on the configured cadence.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 pub struct ReportScheduleConfig {
     /// Whether scheduled delivery is enabled.
     pub enabled: bool,

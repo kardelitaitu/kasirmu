@@ -22,7 +22,7 @@ use crate::ctx::BridgeCtx;
 use crate::error::BridgeError;
 
 /// Wire payload for diagnostic export result.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct DiagnosticExportResult {
     /// Absolute destination path of the generated `.zip` archive.
@@ -400,7 +400,7 @@ pub async fn export_diagnostics(
 }
 
 /// Wire payload for crash telemetry report.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct CrashReport {
     /// UTC timestamp of the crash incident.
