@@ -2152,3 +2152,200 @@ async fn first_seen_callback_fires_once_per_device_and_never_for_pinned() {
         "pinned keys are not reported"
     );
 }
+
+// ── Peer phase-1/3 refusal and termination arms ─────────────────────
+
+/// Spawn a noise-psk-v2 peer with a discovery payload and an uplink
+/// handler, recording every line the handler receives.
+async fn spawn_noise_discovery_peer(
+    seen: Arc<std::sync::Mutex<Vec<String>>>,
+) -> (
+    tokio::task::JoinHandle<()>,
+    TcpStream,
+    broadcast::Sender<String>,
+) {
+    let (tx, rx) = broadcast::channel(16);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (v2_cfg, _) = PskV2Config::generate("first-frame-psk").unwrap();
+    let handler: UplinkHandler = Arc::new(move |line: String| {
+        seen.lock().expect("recorder lock").push(line);
+    });
+    let server_handle = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        handle_peer_with_auth(
+            stream,
+            "noise-first-frame-peer".into(),
+            rx,
+            OfflineReplayBuffer::new(),
+            Some(Arc::new("first-frame-psk".to_string())),
+            Some(Arc::new(v2_cfg)),
+            true,
+            Some(Arc::new("{\"version\":\"test\"}".to_string())),
+            None,
+            None,
+            None,
+            Some(handler),
+            None,
+            None,
+        )
+        .await;
+    });
+    let client = TcpStream::connect(addr).await.unwrap();
+    (server_handle, client, tx)
+}
+
+#[tokio::test]
+async fn noise_first_frame_uplink_reaches_the_handler() {
+    // The plain first-line uplink fix has a noise twin: an authenticated
+    // peer whose first encrypted frame is a KDS mutation instead of a
+    // discover request must not lose it to the phase-1 discovery read.
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let (server_handle, mut client, tx) = spawn_noise_discovery_peer(Arc::clone(&seen)).await;
+    let mut transport = noise_initiator(&mut client, "first-frame-psk").await;
+
+    let line = "{\"type\":\"kds.order_ready\",\"kds_order_id\":\"k-1\"}";
+    noise_send(&mut client, &mut transport, line).await;
+
+    // Phase 3 is reached only after phase 1 dispatched the frame, so
+    // receiving the broadcast proves the dispatch already happened.
+    tx.send("{\"event\":\"after-first-frame\"}".into()).unwrap();
+    let received = noise_recv(&mut client, &mut transport).await;
+    assert_eq!(received, "{\"event\":\"after-first-frame\"}");
+    assert_eq!(
+        seen.lock().expect("recorder lock").clone(),
+        vec![line.to_string()],
+        "the first encrypted uplink frame was consumed by the discovery read"
+    );
+    drop(tx);
+    drop(client);
+    server_handle.await.unwrap();
+}
+
+#[tokio::test]
+async fn noise_first_frame_foreign_identity_claim_is_refused() {
+    // No discover preceded the first frame, so no identity is bound and
+    // a claim for another terminal must be refused even on the
+    // first-frame path — omitting discover must not bypass the binding.
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let (server_handle, mut client, tx) = spawn_noise_discovery_peer(Arc::clone(&seen)).await;
+    let mut transport = noise_initiator(&mut client, "first-frame-psk").await;
+
+    noise_send(
+        &mut client,
+        &mut transport,
+        "{\"type\":\"kds.order_ready\",\"bumped_by\":\"other-terminal\"}",
+    )
+    .await;
+    // Identity-less sentinel in phase 3: once it lands, the claim frame
+    // has certainly been processed (frames are handled in order).
+    let sentinel = "{\"type\":\"kds.order_ready\",\"kds_order_id\":\"sentinel\"}";
+    noise_send(&mut client, &mut transport, sentinel).await;
+    for _ in 0..250 {
+        if !seen.lock().expect("recorder lock").is_empty() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert_eq!(
+        seen.lock().expect("recorder lock").clone(),
+        vec![sentinel.to_string()],
+        "a first-frame claim for another terminal reached the handler"
+    );
+    drop(tx);
+    drop(client);
+    server_handle.await.unwrap();
+}
+
+#[tokio::test]
+async fn lagged_broadcast_receiver_closes_the_peer_in_both_loops() {
+    // A receiver that fell behind the ring has already lost events;
+    // continuing would leave the peer silently out of date while it
+    // looks connected. Both phase-3 loops (with and without an uplink
+    // handler) must close so the peer reconnects and re-snapshots.
+    use tokio::io::AsyncReadExt;
+    for with_handler in [false, true] {
+        let (tx, rx) = broadcast::channel::<String>(2);
+        for n in 0..5 {
+            tx.send(format!("{{\"event\":\"missed-{n}\"}}")).unwrap();
+        }
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handler: Option<UplinkHandler> = with_handler.then(|| {
+            let handler: UplinkHandler = Arc::new(|_line: String| {});
+            handler
+        });
+        let server_handle = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            handle_peer(
+                stream,
+                "lagged-peer".into(),
+                rx,
+                OfflineReplayBuffer::new(),
+                None,
+                None,
+                None,
+                None,
+                None,
+                handler,
+            )
+            .await;
+        });
+        let mut client = TcpStream::connect(addr).await.unwrap();
+        let mut buf = Vec::new();
+        let read = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            client.read_to_end(&mut buf),
+        )
+        .await;
+        assert!(
+            matches!(read, Ok(Ok(_)) | Ok(Err(_))),
+            "lagged peer (handler={with_handler}) was not disconnected"
+        );
+        assert!(
+            buf.is_empty(),
+            "lagged peer (handler={with_handler}) received stale events: {buf:?}"
+        );
+        tokio::time::timeout(std::time::Duration::from_secs(5), server_handle)
+            .await
+            .expect("peer task must end after lag")
+            .unwrap();
+        drop(tx);
+    }
+}
+
+#[tokio::test]
+async fn oversized_plain_discovery_line_drops_the_peer() {
+    // The phase-1 plain read is capped like every later read: a first
+    // line past the bound means the framing is unknown, so the peer is
+    // dropped rather than streamed to — proceeding would keep a reader
+    // whose byte boundaries can no longer be trusted.
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let (tx, rx) = broadcast::channel(16);
+    let (server_handle, mut client) =
+        spawn_peer_with(rx, vec![], None, Some("{\"version\":\"test\"}"), None).await;
+    let flood = vec![b'x'; crate::noise::PLAIN_MAX_LINE + 4096];
+    // The server may close mid-write once the cap trips; either shape
+    // is fine, what matters is that no session follows.
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(5), client.write_all(&flood)).await;
+    tx.send("{\"event\":\"must-not-arrive\"}".into()).unwrap();
+    let mut buf = Vec::new();
+    let read = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        client.read_to_end(&mut buf),
+    )
+    .await;
+    assert!(
+        matches!(read, Ok(Ok(_)) | Ok(Err(_))),
+        "oversized discovery line did not drop the peer"
+    );
+    assert!(
+        buf.is_empty(),
+        "peer past the discovery line cap received a session: {buf:?}"
+    );
+    tokio::time::timeout(std::time::Duration::from_secs(5), server_handle)
+        .await
+        .expect("peer task must end after the cap trips")
+        .unwrap();
+    drop(tx);
+}
