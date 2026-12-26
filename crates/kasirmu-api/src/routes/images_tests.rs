@@ -1415,7 +1415,10 @@ async fn pg_backend_upload_fetch_quota_and_gc() {
     // `img.len()` bytes, so a DIFFERENT image cannot fit under a smaller cap
     // (re-sending the identical body would be a duplicate, correctly allowed).
     let mut img2 = img.clone();
-    img2[16] ^= 0x01;
+    // Byte 21 is the packed VP8L width-1 field: 1x1 -> 2x1 stays a
+    // bounded WebP with a different hash. (Byte 16 is the chunk size;
+    // flipping it makes the container malformed and the 400 wins.)
+    img2[21] ^= 0x01;
     let resp = put_image_with_quota(
         state.clone(),
         claims.clone(),

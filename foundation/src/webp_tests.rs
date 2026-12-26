@@ -16,13 +16,13 @@ fn webp_container(chunks: &[(&[u8; 4], Vec<u8>)]) -> Vec<u8> {
     data.extend_from_slice(b"WEBP");
     for (tag, payload) in chunks {
         data.extend_from_slice(*tag);
-        data.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+        data.extend_from_slice(&u32::try_from(payload.len()).unwrap().to_le_bytes());
         data.extend_from_slice(payload);
         if payload.len() % 2 == 1 {
             data.push(0);
         }
     }
-    let riff_size = (data.len() - 8) as u32;
+    let riff_size = u32::try_from(data.len() - 8).unwrap();
     data[4..8].copy_from_slice(&riff_size.to_le_bytes());
     data
 }
@@ -56,7 +56,7 @@ fn webp_vp8x(width: u32, height: u32, inner: Vec<u8>) -> Vec<u8> {
     // 12-byte RIFF/WEBP header) in after the VP8X chunk.
     let mut data = webp_container(&[(b"VP8X", payload)]);
     data.extend_from_slice(&inner[12..]);
-    let riff_size = (data.len() - 8) as u32;
+    let riff_size = u32::try_from(data.len() - 8).unwrap();
     data[4..8].copy_from_slice(&riff_size.to_le_bytes());
     data
 }
@@ -89,7 +89,7 @@ fn webp_dimensions_parses_each_header_kind() {
         (b"ALPH", vec![0u8; 3]),
     ]);
     with_alph.extend_from_slice(&webp_vp8(512, 256)[12..]);
-    let riff_size = (with_alph.len() - 8) as u32;
+    let riff_size = u32::try_from(with_alph.len() - 8).unwrap();
     with_alph[4..8].copy_from_slice(&riff_size.to_le_bytes());
     assert_eq!(webp_dimensions(&with_alph), Some((512, 256)));
     assert!(is_bounded_webp(&with_alph));
@@ -185,7 +185,7 @@ fn webp_dimensions_refuses_malformed_headers() {
     for flags in [0x02u8, 0x01, 0x40, 0x80] {
         let mut body = webp_container(&[(b"VP8X", vp8x_payload(flags))]);
         body.extend_from_slice(&webp_vp8(512, 512)[12..]);
-        let riff_size = (body.len() - 8) as u32;
+        let riff_size = u32::try_from(body.len() - 8).unwrap();
         body[4..8].copy_from_slice(&riff_size.to_le_bytes());
         assert_eq!(webp_dimensions(&body), None, "VP8X flags {flags:#04x}");
     }
@@ -207,7 +207,7 @@ fn webp_dimensions_refuses_malformed_headers() {
     // An ANMF chunk after a still-looking canvas is animation, refused.
     let mut animated = webp_container(&[(b"VP8X", vp8x_payload(0)), (b"ANMF", vec![0u8; 16])]);
     animated.extend_from_slice(&webp_vp8(512, 512)[12..]);
-    let riff_size = (animated.len() - 8) as u32;
+    let riff_size = u32::try_from(animated.len() - 8).unwrap();
     animated[4..8].copy_from_slice(&riff_size.to_le_bytes());
     assert_eq!(webp_dimensions(&animated), None, "ANMF is refused");
 }

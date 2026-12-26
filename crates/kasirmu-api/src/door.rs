@@ -13,7 +13,7 @@
 //!   limit instead of being shed.
 //! - **An implicit body cap.** Axum's extractors default to 2 MiB, but
 //!   nothing in-tree said so; a future extractor or axum default change
-//!   would silently widen it. [`MAX_REQUEST_BODY_BYTES`] pins the number
+//!   would silently widen it. [`crate::door::MAX_REQUEST_BODY_BYTES`] pins the number
 //!   the mounts already effectively served (sync push batches are capped
 //!   client-side at 64 KiB, image batches at 512 KiB, so 2 MiB is headroom,
 //!   not a new restriction).
@@ -21,13 +21,13 @@
 //!   builder without a timer, and hyper's header-read timeout only runs
 //!   when a timer is installed — so a partial header block could be held
 //!   open indefinitely (header slowloris), one task + socket per attempt,
-//!   with no connection cap either. [`serve_with_limits`] is the accept
+//!   with no connection cap either. [`crate::door::serve_with_limits`] is the accept
 //!   loop that closes that: header timeout, header count/byte caps,
 //!   HTTP/2 stream cap, and a hard connection ceiling with load shedding.
 //! - **Auth after body extraction** on the admin-only routes: the admin
 //!   check lived inside handlers whose `Json<T>` extractor ran first, so
 //!   an unauthenticated caller forced body buffering + JSON parsing before
-//!   the credential was consulted. [`require_admin_middleware`] runs the
+//!   the credential was consulted. [`crate::door::require_admin_middleware`] runs the
 //!   same constant-time check before routing reaches any extractor; the
 //!   in-handler checks stay as defence in depth.
 

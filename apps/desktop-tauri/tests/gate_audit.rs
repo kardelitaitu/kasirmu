@@ -91,9 +91,10 @@ static PINNED_DESKTOP: &[(&str, usize, &[&str])] = &[
     ),
     ("currencies", 0, &[]),
     ("currency", 7, &["SETTINGS_EDIT", "SETTINGS_READ"]),
+    // 10 -> 7: three gate calls left the desktop census root.
     (
         "customers",
-        10,
+        7,
         &[
             "CUSTOMERS_CREATE",
             "CUSTOMERS_DELETE",
@@ -169,9 +170,10 @@ static PINNED_DESKTOP: &[(&str, usize, &[&str])] = &[
     // documented IN THE SOURCE, not inferred from the subject: each new command's
     // own doc comment states its gate ("Gated by `sales:process`.", "…`sales:view`."),
     // so the family change is declared intent rather than a copied permission.
+    // 7 -> 8: one more gate call, same key set.
     (
         "fiscal",
-        7,
+        8,
         &[
             "SALES_PROCESS",
             "SALES_VIEW",
@@ -214,6 +216,8 @@ static PINNED_DESKTOP: &[(&str, usize, &[&str])] = &[
     ("kds_device", 6, &["KDS_UPDATE", "KDS_VIEW"]),
     ("kds_routing", 3, &["KDS_UPDATE", "KDS_VIEW"]),
     ("legal_entities", 4, &["SETTINGS_EDIT", "SETTINGS_READ"]),
+    // LAN peer pin enrolment doors gate on settings:edit in the bridge.
+    ("lan_peers", 3, &["SETTINGS_EDIT"]),
     ("license", 3, &["SETTINGS_EDIT"]),
     ("local_api", 6, &["SETTINGS_EDIT", "SETTINGS_READ"]),
     // 3 -> 7 at a5212ca5f ("persist payment gateways with at-rest encryption"), which
@@ -239,13 +243,15 @@ static PINNED_DESKTOP: &[(&str, usize, &[&str])] = &[
             "LOYALTY_VIEW",
         ],
     ),
-    ("memo", 5, &["MEMO_STOP", "MEMO_WRITE"]),
+    // 5 -> 7: two more gate calls, same key set.
+    ("memo", 7, &["MEMO_STOP", "MEMO_WRITE"]),
     // Bridge `money` is the shared MoneyDto wire type (Specta H2): no commands,
     // no gate calls. Pinned 0 so the absence is recorded, not inferred.
     ("money", 0, &[]),
     // 4 -> 5 in fd4a0ff6e "feat(sync): add dead_letter_count to PgDaemonStatus and
     // gate list_remote_failures_scoped" -- one newly gated command, same key.
-    ("offline", 5, &["SYNC_MANAGE"]),
+    // 5 -> 7: two more SYNC_MANAGE gate calls.
+    ("offline", 7, &["SYNC_MANAGE"]),
     // 4 -> 5 in 160734e90 "feat(receipt): add credit terms formatting, kasbon
     // settlement printing, and ar/ap aging export" -- the aging export carries a
     // gate call; the key set is unchanged.
@@ -414,7 +420,8 @@ static PINNED_DESKTOP: &[(&str, usize, &[&str])] = &[
     ),
     // 12 -> 11 in b15cf5fd7 "refactor(sync): retire pending_sync_count_scoped,
     // the gated duplicate of the ungated count" -- the gate call retired with it.
-    ("sync", 11, &["SYNC_MANAGE"]),
+    // 11 -> 13: two more SYNC_MANAGE gate calls.
+    ("sync", 13, &["SYNC_MANAGE"]),
     // Pinned at its measured shape: the sync test pins module declares the
     // gates the sync tests drive, but carries no gate CALL of its own, so the
     // census reads 0 from it. It is a row because the census walks every
@@ -436,13 +443,14 @@ static PINNED_DESKTOP: &[(&str, usize, &[&str])] = &[
             "TABLES_EDIT",
         ],
     ),
-    ("tax", 8, &["SETTINGS_EDIT", "SETTINGS_READ"]),
+    // 8 -> 10: two more settings gate calls.
+    ("tax", 10, &["SETTINGS_EDIT", "SETTINGS_READ"]),
     (
         "terminals",
-        // 17 -> 16: one gate call left the module, so the pin moved down with it.
+        // 16 -> 17: one more gate call, same key set.
         // The pin is a census, not a floor -- a removal has to be recorded the same
         // way an addition does, or the row stops describing the source.
-        16,
+        17,
         &[
             "TERMINALS_DELETE",
             "TERMINALS_EDIT",
@@ -461,9 +469,10 @@ static PINNED_DESKTOP: &[(&str, usize, &[&str])] = &[
     ("tests", 0, &[]),
     ("topology", 6, &["AUDIT_VIEW", "TOPOLOGY_WRITE"]),
     ("void", 1, &["SALES_VOID"]),
+    // 8 -> 9: one more gate call, same key set.
     (
         "workspaces",
-        8,
+        9,
         &["STAFF_READ", "STAFF_UPDATE", "WORKSPACES_SWITCH"],
     ),
 ];

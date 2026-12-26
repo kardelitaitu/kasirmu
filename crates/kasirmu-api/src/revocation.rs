@@ -49,12 +49,12 @@
 //! server is ever scaled out.
 //!
 //! The record is BOUNDED. A denied `jti` stays until its own `exp`; a
-//! per-terminal cutoff stays for [`TERMINAL_CUTOFF_HORIZON_SECS`] (the terminal
+//! per-terminal cutoff stays for [`crate::revocation::TERMINAL_CUTOFF_HORIZON_SECS`] (the terminal
 //! token cap), after which every token it covers is past the lifetime cap and
 //! refused by `exp` alone — so the document cannot grow one dead entry per
 //! revoked device forever. That bound is also why no `token_epoch` column was
 //! added to `sync_terminals`: the `iat`-vs-cutoff comparison is the same kill
-//! switch without a schema change (see [`SETTINGS_KEY`]).
+//! switch without a schema change (see [`crate::revocation::SETTINGS_KEY`]).
 //!
 //! Cutoffs are epoch SECONDS and a token is revoked when `iat <= cutoff`, so the
 //! comparison is coarse by one second in the fail-closed direction: a token
@@ -84,7 +84,7 @@ use crate::auth::{ApiTokenClaims, MAX_TERMINAL_TOKEN_HOURS, signing_secret};
 /// table on purpose: adding a column there is a migration, and the
 /// per-terminal `iat`-vs-cutoff comparison already gives the same kill switch
 /// without one. A cutoff entry expires with the tokens it covers (see
-/// [`TERMINAL_CUTOFF_HORIZON_SECS`]), so the document does not accumulate dead
+/// [`crate::revocation::TERMINAL_CUTOFF_HORIZON_SECS`]), so the document does not accumulate dead
 /// device entries.
 pub const SETTINGS_KEY: &str = "auth.token_revocations";
 
@@ -215,7 +215,7 @@ impl RevocationTable {
     /// Drop entries that can no longer revoke anything.
     ///
     /// The denylist keeps an entry until the token's own `exp`. A per-terminal
-    /// cutoff keeps its entry for [`TERMINAL_CUTOFF_HORIZON_SECS`] after the
+    /// cutoff keeps its entry for [`crate::revocation::TERMINAL_CUTOFF_HORIZON_SECS`] after the
     /// cutoff, because after that every token it covers is past the lifetime cap
     /// and therefore invalid by `exp` alone — see that constant's safety
     /// argument. Pruning can only ever shorten the record's reach over tokens
