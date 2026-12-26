@@ -460,7 +460,11 @@ async function logoutResponse(opts: {
 
 
 // BFF deploy-A (additive): /__oz/auth/* + /__oz/api/* proxy; new clients
-// never hold the token, legacy session token field stays until deploy B.
+// never hold the token. Legacy residue inventory (deploy B removes, in
+// one deliberate commit): sessionResponse token field, LEGACY_COOKIE_NAME
+// read (retire only if logs show no legacy traffic), session.ts storage
+// scrub stays. Marketing CSP licence origin stays until enterprise-trial
+// moves behind the Worker; admin CSP needs none (relative api + probes).
 // Allowlist method+pattern on raw pathname, default deny; upstream URL from
 // the allowlist entry; inbound Authorization/Cookie never forwarded.
 const BFF_MINT = new Set(['login', 'verify-otp', 'reset-password']);
@@ -600,7 +604,7 @@ function withStrictCSP(resp: Response): Response {
     "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
     "img-src 'self' data:",
     "font-src 'self' data: https://fonts.gstatic.com",
-    "connect-src 'self' https://kasir.mu https://dashboard.kasir.mu https://license.kasir.mu https://open.er-api.com",
+    "connect-src 'self' https://kasir.mu https://dashboard.kasir.mu https://open.er-api.com",
     "object-src 'none'",
     "base-uri 'self'",
     "form-action 'self'",

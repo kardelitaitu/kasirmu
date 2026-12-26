@@ -136,15 +136,18 @@ export function planOrigins(declared, extra = []) {
   return { declared, extras, origins: [...declared, ...extras], errors };
 }
 
-async function probeOf(origin) {
+async function probeOf(origin, probe = {}) {
   try {
     const res = await fetch(origin, {
+      method: probe.method ?? 'GET',
+      headers: probe.method === 'POST' ? { 'Content-Type': 'application/json' } : undefined,
+      body: probe.method === 'POST' ? '{}' : undefined,
       redirect: 'manual',
       signal: AbortSignal.timeout(TIMEOUT_MS),
     });
     const out = { status: res.status, headers: Object.fromEntries(res.headers.entries()) };
-    // Only runtime-config is graded on its body (contactEndpoint).
-    if (origin.includes('/__oz/runtime-config.js')) out.body = await res.text();
+    // Runtime-config + BFF probes are graded on body shape too.
+    if (probe.kind === 'runtime-config' || String(probe.kind ?? '').startsWith('bff-')) out.body = await res.text();
     return out;
   } catch (error) {
     return error instanceof Error ? `error: ${error.name}` : 'error';
@@ -174,24 +177,22 @@ export function verdict(attemptStatuses, { promote = CSP_PROMOTE, kind = 'generi
   // needs the object form.
   const bareShape = typeof status !== 'number' ? null
     : kind === 'marketing' || kind === 'admin' ? (status === 200 ? null : `expected 200, got ${status}`)
-    : kind === 'dev-absent' ? (status === 404 ? null : `expected 404 for /dev/ (prototypes must not ship), got ${status}`)
-    : kind === 'runtime-config' ? (status === 200 ? null : `expected 200 for runtime-config, got ${status}`)
     : kind === 'redirect' ? (status >= 300 && status < 400 ? null : `expected 3xx redirect to apex, got ${status}`)
-    : statusProblem('generic', status, {});
+    : statusProblem(kind, status, {});
   const shape = last !== null && typeof last === 'object' ? statusProblem(kind, status, last.headers) : bareShape;
   const problems = [
     ...(shape ? [shape] : []),
     ...(last !== null && typeof last === 'object'
-      ? [...headerProblems(status, last.headers, { promote, kind }), ...kindHeaderProblems(kind, status, last.headers, { promote }), ...runtimeConfigProblems(kind, status, last.body)]
+      ? [...headerProblems(status, last.headers, { promote, kind }), ...kindHeaderProblems(kind, status, last.headers, { promote }), ...runtimeConfigProblems(kind, status, last.body, last.headers)]
       : []),
   ];
   return { ok: reachable(status) && problems.length === 0, attempts, status, headerProblems: problems };
 }
 
-async function verify(origin, { retries = RETRIES, delayMs = DELAY_MS, fetchStatus = probeOf, promote = CSP_PROMOTE, kind = 'generic' } = {}) {
+async function verify(origin, { retries = RETRIES, delayMs = DELAY_MS, fetchStatus = probeOf, promote = CSP_PROMOTE, kind = 'generic', probe } = {}) {
   const tried = [];
   for (let attempt = 1; attempt <= retries; attempt += 1) {
-    tried.push(await fetchStatus(origin));
+    tried.push(await fetchStatus(origin, probe));
     // Missing headers retry like a 5xx (propagation can serve the old build).
     if (verdict(tried, { promote, kind }).ok) return verdict(tried, { promote, kind });
     // A fresh deploy can still be propagating; retry before calling it dead.
@@ -306,7 +307,7 @@ async function main(extra = process.argv.slice(2), deps = {}) {
     // Known hosts expand to the route matrix (marketing paths, admin
     // stricter policy, redirect hosts); extras probe root generic.
     for (const probe of probePlanFor(origin)) {
-      results.push({ origin: probe.url, ...(await verify(probe.url, { ...io, fetchStatus: io.fetchStatus, promote: io.promote, kind: probe.kind })) });
+      results.push({ origin: probe.url, ...(await verify(probe.url, { ...io, fetchStatus: io.fetchStatus, promote: io.promote, kind: probe.kind, probe })) });
     }
   }
 
@@ -383,6 +384,9 @@ async function runMain({ toml, extra = [], fetchStatus, promote = false }) {
   }
 }
 
+const bareStatus = (o) => o.endsWith('/dev/') ? 404 : o.includes('www.') || o.includes('dashboard.') ? 302
+  : o.endsWith('/__oz/api/web/me') || o.endsWith('/api/v1/admin/tenants') ? 401
+  : o.endsWith('/__oz/auth/login') ? 403 : 200;
 const CASES = [
   // The invocation guard: it compared process.argv[1] with import.meta.url as raw
   // strings, and import.meta.url resolves a symlinked invocation to the REAL path
@@ -652,12 +656,12 @@ const CASES = [
         toml: TOML_REAL,
         fetchStatus: async (origin) => {
           seen.push(origin);
-          return origin.endsWith('/dev/') ? 404 : origin.includes('www.') || origin.includes('dashboard.') ? 302 : 200;
+          return bareStatus(origin);
         },
       });
       assert(r.exit === 0, `exit ${r.exit}, stderr: ${r.stderr}`);
-      assert(/^verify-deploy: 9 probe\(s\) reachable$/m.test(r.stdout), r.stdout);
-      assert(seen.length === 9 && seen.includes('https://kasir.mu/en/pricing/'), `fetched ${JSON.stringify(seen)}`);
+      assert(/^verify-deploy: 15 probe\(s\) reachable$/m.test(r.stdout), r.stdout);
+      assert(seen.length === 15 && seen.includes('https://kasir.mu/__oz/api/web/me'), `fetched ${JSON.stringify(seen)}`);
     },
   },
   {
@@ -665,10 +669,10 @@ const CASES = [
     run: async () => {
       const r = await runMain({
         toml: TOML_REAL,
-        fetchStatus: async (origin) => (origin === 'https://kasir.mu/' ? 522 : origin.endsWith('/dev/') ? 404 : origin.includes('www.') || origin.includes('dashboard.') ? 302 : 200),
+        fetchStatus: async (origin) => (origin === 'https://kasir.mu/' ? 522 : bareStatus(origin)),
       });
       assert(r.exit === 1, `exit ${r.exit}`);
-      assert(/verify-deploy: 1 of 9 probe\(s\) failed verification/.test(r.stderr), r.stderr);
+      assert(/verify-deploy: 1 of 15 probe\(s\) failed verification/.test(r.stderr), r.stderr);
       assert(!/probe\(s\) reachable/.test(r.stdout), `clean sentence printed: ${r.stdout}`);
     },
   },
@@ -678,7 +682,7 @@ const CASES = [
       const r = await runMain({
         toml: TOML_REAL,
         // The seam returns what probeOf() returns on a throw: an 'error: <name>' string.
-        fetchStatus: async (origin) => (origin === 'https://www.kasir.mu/' ? 'error: TimeoutError' : origin.endsWith('/dev/') ? 404 : origin.includes('dashboard.') ? 302 : 200),
+        fetchStatus: async (origin) => (origin === 'https://www.kasir.mu/' ? 'error: TimeoutError' : bareStatus(origin)),
       });
       assert(r.exit === 1, `exit ${r.exit}`);
       assert(/never answered/.test(r.stderr), r.stderr);

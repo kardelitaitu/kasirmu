@@ -91,14 +91,9 @@ export function cspPromoteWiringCase(runMain, tomlWith, assert) {
 }
 
 /**
- * Route matrix: which paths each known host is graded on, and how.
- * Root-only probing was vacuous in both directions — a 404 (reachable
- * under the old <500 rule) passed, and the admin host, whose worker-set
- * CSP is stricter than marketing (default-src 'none', no hash sources,
- * X-Frame-Options DENY, no-referrer), failed promoted-mode verify for
- * lacking hashes it must never need. Kinds: marketing (full _headers
- * values), admin (stricter worker values), redirect (3xx to apex),
- * generic (extra origins/fixtures and any future declared host: root must answer 2xx/3xx — a generic 404 used to pass as merely reachable).
+ * Route matrix per known host. Root-only probing was vacuous (404
+ * passed; stricter admin CSP failed marketing rules). Kinds: marketing,
+ * admin, redirect, generic (root 2xx/3xx), dev-absent, runtime, bff-*.
  */
 export function probePlanFor(origin) {
   let host;
@@ -112,9 +107,19 @@ export function probePlanFor(origin) {
       // contactEndpoint null (CONTACT_WEBHOOK_URL unset) shipped a dead form
       // behind a green deploy (2026-12-26) because nothing read the body.
       { url: `https://${host}/__oz/runtime-config.js`, kind: 'runtime-config' },
+      // BFF deploy-A probes (anon, no upstream): session shape/no anon
+      // token, api cookie gate, mint CSRF. Pre-BFF Worker 404s api/auth.
+      { url: `https://${host}/__oz/session`, kind: 'bff-session' },
+      { url: `https://${host}/__oz/api/web/me`, kind: 'bff-api' },
+      { url: `https://${host}/__oz/auth/login`, kind: 'bff-auth-csrf', method: 'POST' },
     ];
   }
-  if (host === 'admin.kasir.mu') return [{ url: origin, kind: 'admin' }];
+  if (host === 'admin.kasir.mu') return [
+    { url: origin, kind: 'admin' },
+    { url: `https://${host}/__oz/session`, kind: 'bff-session' },
+    { url: `https://${host}/__oz/auth/login`, kind: 'bff-auth-csrf', method: 'POST' },
+    { url: `https://${host}/api/v1/admin/tenants`, kind: 'bff-admin-api' },
+  ];
   if (host === 'www.kasir.mu' || host === 'dashboard.kasir.mu') return [{ url: origin, kind: 'redirect' }];
   return [{ url: origin, kind: 'generic' }];
 }
@@ -122,7 +127,9 @@ export function probePlanFor(origin) {
 /** Status expectation per kind; null when the status is the expected shape. Pure. */
 export function statusProblem(kind, status, headers) {
   if (kind === 'dev-absent') return status === 404 ? null : `expected 404 for /dev/ (prototypes must not ship), got ${status}`;
-  if (kind === 'runtime-config') return status === 200 ? null : `expected 200 for runtime-config, got ${status}`;
+  if (kind === 'runtime-config' || kind === 'bff-session') return status === 200 ? null : `expected 200 for ${kind}, got ${status}`;
+  if (kind === 'bff-api' || kind === 'bff-admin-api') return status === 401 ? null : `expected 401 anon for ${kind} (BFF cookie gate), got ${status}`;
+  if (kind === 'bff-auth-csrf') return status === 403 ? null : `expected 403 for ${kind} (mint CSRF layers), got ${status}`;
   if (kind === 'marketing' || kind === 'admin') {
     if (status !== 200) return `expected 200, got ${status}`;
     return String(headers?.['content-type'] ?? '').includes('text/html') ? null : 'expected text/html content-type';
@@ -141,16 +148,37 @@ export function statusProblem(kind, status, headers) {
   return null;
 }
 
-/** Body problems for runtime-config: contactEndpoint must be /api/contact. Pure. */
-export function runtimeConfigProblems(kind, status, body) {
-  if (kind !== 'runtime-config' || status !== 200) return [];
+/**
+ * Body problems, runtime-config + BFF. Pure. Config must advertise the
+ * contact route AND exact licence origin (auth islands hide without
+ * licenseApiUrl; enterprise/CSP name it). BFF anon shapes pin A and B
+ * (token absent = null; non-null anon token reddens).
+ */
+export function runtimeConfigProblems(kind, status, body, headers = {}) {
+  const want = { 'runtime-config': 200, 'bff-session': 200, 'bff-api': 401, 'bff-admin-api': 401, 'bff-auth-csrf': 403 }[kind];
+  if (want === undefined || status !== want) return [];
   let value;
   try {
     const text = String(body ?? '');
-    value = JSON.parse(text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1)).contactEndpoint;
+    value = JSON.parse(text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1));
   } catch { value = undefined; }
-  return value === '/api/contact' ? []
-    : [`runtime-config contactEndpoint is ${JSON.stringify(value ?? null)}, expected "/api/contact" (support form dead; CONTACT_WEBHOOK_URL unset?)`];
+  if (kind === 'runtime-config') {
+    const problems = [];
+    if (value?.contactEndpoint !== '/api/contact') problems.push(`runtime-config contactEndpoint is ${JSON.stringify(value?.contactEndpoint ?? null)}, expected "/api/contact" (support form dead; CONTACT_WEBHOOK_URL unset?)`);
+    if (value?.licenseApiUrl !== 'https://license.kasir.mu') problems.push(`runtime-config licenseApiUrl is ${JSON.stringify(value?.licenseApiUrl ?? null)}, expected "https://license.kasir.mu" (auth islands hide / Google href dead; LICENSE_API_URL drifted from CSP?)`);
+    return problems;
+  }
+  const problems = [];
+  if (!String(headers['content-type'] ?? '').includes('application/json')) problems.push(`${kind} content-type is not application/json`);
+  if (!String(headers['cache-control'] ?? '').includes('no-store')) problems.push(`${kind} cache-control lacks no-store`);
+  if (kind === 'bff-session') {
+    if (value?.signedIn !== false || value?.email !== null || (value?.token !== null && value?.token !== undefined)) {
+      problems.push(`bff-session anon shape is ${JSON.stringify(value ?? null)}, expected signedIn:false email:null token:null/absent`);
+    }
+  } else if (value?.error !== (kind === 'bff-auth-csrf' ? 'forbidden' : 'not signed in')) {
+    problems.push(`${kind} error is ${JSON.stringify(value?.error ?? null)}, expected ${kind === 'bff-auth-csrf' ? '"forbidden"' : '"not signed in"'}`);
+  }
+  return problems;
 }
 
 const HSTS = 'max-age=31536000; includeSubDomains';
@@ -219,8 +247,9 @@ export function kindHeaderProblems(kind, status, headers, { promote = false } = 
     if ((dirs.get('frame-ancestors') ?? []).join(' ') !== "'none'") problems.push("admin content-security-policy frame-ancestors is not 'none'");
     const scriptSrc = scriptSrcOf(get('content-security-policy'));
     const connect = dirs.get('connect-src') ?? [];
-    const connectOk = connect.every((t) => ["'self'",'https://kasir.mu','https://dashboard.kasir.mu','https://license.kasir.mu','https://open.er-api.com'].includes(t))
-      && connect.includes('https://license.kasir.mu');
+    // No licence: admin calls relative (Worker Bearer) + probes + FX.
+    const connectOk = connect.every((t) => ["'self'",'https://kasir.mu','https://dashboard.kasir.mu','https://open.er-api.com'].includes(t))
+      && connect.includes('https://open.er-api.com');
     if (!connectOk) problems.push(`admin content-security-policy connect-src has widened tokens: ${connect.join(' ')}`);
     if (!scriptSrc) problems.push('content-security-policy script-src missing');
     else if (!scriptTokensOk(dirs.get('script-src')) || scriptSrc.includes("'unsafe-inline'")) problems.push('admin content-security-policy script-src has widened tokens (worker policy is stricter)');
@@ -248,12 +277,15 @@ export function routeMatrixCases(runMain, tomlWith, assert) {
     'strict-transport-security': HSTS,
     'referrer-policy': 'no-referrer', 'x-frame-options': 'DENY',
     'reporting-endpoints': 'csp-endpoint="https://kasir.mu/__oz/csp-report"',
-    'content-security-policy': "default-src 'none'; script-src 'self' https://static.cloudflareinsights.com; connect-src 'self' https://kasir.mu https://dashboard.kasir.mu https://license.kasir.mu https://open.er-api.com; frame-ancestors 'none'",
+    'content-security-policy': "default-src 'none'; script-src 'self' https://static.cloudflareinsights.com; connect-src 'self' https://kasir.mu https://dashboard.kasir.mu https://open.er-api.com; frame-ancestors 'none'",
     'content-security-policy-report-only': `script-src 'self' ${h}; report-uri /__oz/csp-report`,
   };
   const byUrl = (url) => {
     if (url.endsWith('/__oz/runtime-config.js')) return { status: 200, headers: { 'content-type': 'application/javascript' }, body: 'window.__OZ_CONFIG__={"licenseApiUrl":"https://license.kasir.mu","contactEndpoint":"/api/contact"};' };
     if (url.endsWith('/dev/')) return { status: 404, headers: marketing };
+    if (url.endsWith('/__oz/session')) return { status: 200, headers: { 'content-type': 'application/json', 'cache-control': 'no-store' }, body: '{"signedIn":false,"email":null,"token":null}' };
+    if (url.endsWith('/__oz/api/web/me') || url.endsWith('/api/v1/admin/tenants')) return { status: 401, headers: { 'content-type': 'application/json', 'cache-control': 'no-store' }, body: '{"error":"not signed in"}' };
+    if (url.endsWith('/__oz/auth/login')) return { status: 403, headers: { 'content-type': 'application/json', 'cache-control': 'no-store' }, body: '{"error":"forbidden"}' };
     if (url.startsWith('https://admin.')) return { status: 200, headers: admin };
     if (url.startsWith('https://www.') || url.startsWith('https://dashboard.')) {
       return { status: 302, headers: { location: 'https://kasir.mu/en/account/' } };
@@ -268,8 +300,8 @@ export function routeMatrixCases(runMain, tomlWith, assert) {
         const seen = [];
         const r = await runMain({ toml: tomlWith(real), promote: true, fetchStatus: async (u) => { seen.push(u); return byUrl(u); } });
         assert(r.exit === 0, `exit ${r.exit}: ${r.stderr}`);
-        assert(seen.length === 9, `probed ${seen.length}: ${seen.join(' ')}`);
-        assert(seen.includes('https://kasir.mu/en/pricing/') && seen.includes('https://kasir.mu/dev/') && seen.includes('https://kasir.mu/__oz/runtime-config.js') && seen.includes('https://admin.kasir.mu/'), seen.join(' '));
+        assert(seen.length === 15, `probed ${seen.length}: ${seen.join(' ')}`);
+        assert(seen.includes('https://kasir.mu/__oz/api/web/me') && seen.includes('https://admin.kasir.mu/api/v1/admin/tenants') && seen.filter((u) => u.endsWith('/__oz/session')).length === 2, seen.join(' '));
       },
     },
     {
@@ -283,6 +315,19 @@ export function routeMatrixCases(runMain, tomlWith, assert) {
         assert(noHsts.exit === 1 && /strict-transport-security/.test(noHsts.stderr), noHsts.stderr);
         const weak = await runMain({ toml: tomlWith(real), promote: true, fetchStatus: async (u) => u === 'https://kasir.mu/' ? { status: 200, headers: { ...marketing, 'x-frame-options': 'ALLOWALL' } } : byUrl(u) });
         assert(weak.exit === 1 && /x-frame-options/.test(weak.stderr), weak.stderr);
+        // BFF cutover shapes: old Worker (api 404), anon token leak,
+        // mint without CSRF, admin proxy absent, licence config drift.
+        const bffBad = [
+          [(u) => u.endsWith('/__oz/api/web/me') ? { status: 404, headers: marketing } : byUrl(u), /bff-api/],
+          [(u) => u === 'https://kasir.mu/__oz/session' ? { status: 200, headers: { 'content-type': 'application/json', 'cache-control': 'no-store' }, body: '{"signedIn":true,"email":"a@b.c","token":"x"}' } : byUrl(u), /bff-session/],
+          [(u) => u.endsWith('/__oz/auth/login') ? { status: 200, headers: marketing } : byUrl(u), /bff-auth-csrf/],
+          [(u) => u.endsWith('/api/v1/admin/tenants') ? { status: 404, headers: admin } : byUrl(u), /bff-admin-api/],
+          [(u) => u.endsWith('/__oz/runtime-config.js') ? { status: 200, headers: {}, body: 'window.__OZ_CONFIG__={"licenseApiUrl":null,"contactEndpoint":"/api/contact"};' } : byUrl(u), /licenseApiUrl/],
+        ];
+        for (const [fetchStatus, re] of bffBad) {
+          const bad = await runMain({ toml: tomlWith(real), promote: true, fetchStatus: async (u) => fetchStatus(u) });
+          assert(bad.exit === 1 && re.test(bad.stderr), `${re}: ${bad.stderr}`);
+        }
         // Null contactEndpoint = support form dead behind a green deploy.
         for (const body of ['window.__OZ_CONFIG__={"contactEndpoint":null};', 'window.__OZ_CONFIG__={"contactEndpoint":"https://evil.example/x"};', 'not config', undefined]) {
           const dead = await runMain({ toml: tomlWith(real), promote: true, fetchStatus: async (u) => u.endsWith('/__oz/runtime-config.js') ? { status: 200, headers: { 'content-type': 'application/javascript' }, body } : byUrl(u) });

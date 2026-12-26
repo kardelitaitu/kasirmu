@@ -455,7 +455,7 @@ describe('Cloudflare Worker — session & hardening', () => {
       expect(adm.headers.get('Strict-Transport-Security')).toBe(hsts);
       const connect = (adm.headers.get('Content-Security-Policy') ?? '').split(';')
         .map((d) => d.trim()).find((d) => d.startsWith('connect-src'));
-      expect(connect).toBe("connect-src 'self' https://kasir.mu https://dashboard.kasir.mu https://license.kasir.mu https://open.er-api.com");
+      expect(connect).toBe("connect-src 'self' https://kasir.mu https://dashboard.kasir.mu https://open.er-api.com");
       const h = readFileSync(new URL('../../public/_headers', import.meta.url), 'utf-8');
       expect(h).toContain(`Strict-Transport-Security: ${hsts}`);
       for (const line of h.split('\n').filter((l) => l.includes('Content-Security-Policy'))) {

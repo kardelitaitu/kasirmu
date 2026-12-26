@@ -127,6 +127,15 @@ npx wrangler deploy "${WRANGLER_ARGS[@]}"
 echo ""
 
 # ── Verify ───────────────────────────────────────────────────────────
+# BFF deploy-A cutover checklist (operator, not automatable here):
+# [ ] licence client-IP proof: two distinct IPs, [client-ip] logs show
+#     real clients (LICENSE_TRUSTED_HOPS correct for the hop shape)
+# [ ] CONTACT_WEBHOOK_URL secret set (verify probes contactEndpoint)
+# [ ] rollback floor is deploy A once new client live; old admin tabs
+#     break (login proxy paths gone) — expect re-login, not data loss
+# [ ] deploy B >=7d later: drop session token field + legacy cookie
+#     read, session-epoch/revoke decision recorded, enterprise-trial
+#     behind Worker before marketing CSP licence origin can drop
 # `wrangler deploy` reports success even when it has just replaced the zone's
 # route set with the `routes` array in wrangler.toml — which on 2026-09-23
 # deleted the apex kasir.mu/* route it did not name, and the site answered 522

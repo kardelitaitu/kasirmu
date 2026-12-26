@@ -71,13 +71,12 @@
 #   promotion is the csp-mode.json marker runbook above.
 # - style-src covers the Paddle.js overlay stylesheet (injected into the
 #   page from cdn.paddle.com / sandbox-cdn.paddle.com).
-# - frame-src/connect-src cover the Paddle.js checkout overlay and the
-#   license-server web API (OTP auth, contact form, account page). The
-#   API host is resolved at RUNTIME via worker.ts [vars] LICENSE_API_URL
-#   (runbook §8); connect-src names the exact licence origin
-#   (license.kasir.mu) plus exact Paddle checkout/log and Midtrans hosts —
-#   no wildcards. Changing LICENSE_API_URL to another host must move
-#   connect-src in the same commit or the browser blocks the API.
+# - frame-src/connect-src cover the Paddle.js checkout overlay. BFF
+#   auth/account/contact are same-origin now; the licence origin stays
+#   ONLY for enterprise-trial's direct fetch (deploy-B blocker: move it
+#   behind the Worker, then drop licence here + verify-deploy pin).
+#   Google sign-in is navigation, not connect-src. LICENSE_API_URL
+#   drift reddens verify-deploy; moving it must move this + that pin.
 # - fonts.googleapis.com (style-src) + fonts.gstatic.com (font-src) cover
 #   the Google Fonts <link> tags in website/public/admin/*.html — standalone
 #   pages with their own CDN stylesheet. The public site does NOT use them:
