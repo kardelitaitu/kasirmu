@@ -1,5 +1,5 @@
 import { useState, useCallback, useEffect, useMemo, useRef } from 'react';
-import { useLocalization } from '@fluent/react';
+import { useLocalization, type ReactLocalization } from '@fluent/react';
 import { useStoreTimezone } from '@/hooks/useStoreTimezone';
 import { formatStoreTimestamp } from './eodReportRows';
 import { Localized } from '@/components/Localized';
@@ -83,6 +83,25 @@ function formatDate(iso: string, storeTz: string | null, locale: string): string
   return formatStoreTimestamp(iso, storeTz, locale);
 }
 
+// ── Localized field names ───────────────────────────────────────────
+
+/**
+ * Reads an ATTRIBUTE-ONLY Fluent message (`void-orders-search-aria = .aria-label = …`)
+ * as a plain string.
+ *
+ * Both text fields on this screen carry their name in such a message, and neither can be
+ * named the usual way: `<Localized id=… attrs={{ 'aria-label': true }}>` applies its attrs
+ * to the ONE element it clones, so wrapping the input in a second Localized (the
+ * placeholder's) hands the aria-label to a component that consumes it as a prop and drops
+ * it — the field then has no accessible name at all, only a placeholder, which is a hint
+ * and not a name. `l10n.getString` is no help either: an attributes-only message has an
+ * empty value. Same access path as ThemeToggle (app/ThemeToggle.tsx:17-24).
+ */
+function attributeLabel(l10n: ReactLocalization, id: string): string | undefined {
+  const bundle = l10n.getBundle(id);
+  const attr = bundle?.getMessage(id)?.attributes?.['aria-label'];
+  return attr ? bundle?.formatPattern(attr, null, []) : undefined;
+}
 // ── Component ───────────────────────────────────────────────────────
 
 type ViewMode = 'list' | 'detail';
@@ -100,6 +119,9 @@ export default function VoidOrdersScreen({ initialSaleId }: VoidOrdersScreenProp
   // REP-03 anchor: the store's zone, never the device's (round 96).
   const storeTz = useStoreTimezone(sessionToken);
   const numLocale = Array.from((l10n.bundles ?? []) as Iterable<{ locales?: string[] }>)[0]?.locales?.[0] ?? 'en-US';
+  // Field names live in attribute-only messages; see attributeLabel above.
+  const searchAriaLabel = attributeLabel(l10n, 'void-orders-search-aria');
+  const reasonAriaLabel = attributeLabel(l10n, 'void-orders-reason-aria');
 
   // Data
   const [sales, setSales] = useState<SaleListItem[]>([]);
@@ -326,7 +348,11 @@ export default function VoidOrdersScreen({ initialSaleId }: VoidOrdersScreenProp
               <circle cx="11" cy="11" r="8" />
               <line x1="21" y1="21" x2="16.65" y2="16.65" />
             </svg>
-            <Localized id="void-orders-search-aria" attrs={{ 'aria-label': true }}>
+            {/* The name goes on the input, not on a wrapper Localized. A Localized
+                element hands its attrs to the child element it CLONES, and when that child
+                is another Localized the attr is consumed as a prop and dropped — the input
+                then has no accessible name at all, only a placeholder (which is a hint, not
+                a name). Both fields in this screen were unnamed for that reason. */}
             <Localized id="void-orders-search-placeholder" attrs={{ placeholder: true }}>
               <input
                 type="search"
@@ -338,10 +364,10 @@ export default function VoidOrdersScreen({ initialSaleId }: VoidOrdersScreenProp
                 data-lpignore="true"
                 data-bwignore="true"
                 placeholder="Search by order ID or payment method…"
+                aria-label={searchAriaLabel}
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
               />
-            </Localized>
             </Localized>
           </div>
 
@@ -804,19 +830,18 @@ export default function VoidOrdersScreen({ initialSaleId }: VoidOrdersScreenProp
 
                 {voidReason === 'other' && (
                    
-                  <Localized id="void-orders-reason-aria" attrs={{ 'aria-label': true }}>
                   <Localized id="void-orders-reason-placeholder" attrs={{ placeholder: true }}>
                     <input
                       type="text"
                       className="void-orders-reason-input"
                       placeholder="Enter the reason for voiding this order…"
+                      aria-label={reasonAriaLabel}
                       value={customReason}
                       onChange={(e) => {
                         setCustomReason(e.target.value);
                         setVoidError(null);
                       }}
                     />
-                  </Localized>
                   </Localized>
                 )}
               </div>
