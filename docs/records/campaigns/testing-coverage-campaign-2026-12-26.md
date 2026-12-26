@@ -4454,3 +4454,61 @@ timings as evidence.
   new file.
 - Commit `85adfd63b` — `test(settings): drive the license card's degraded answers
   and stale timers` (one new file, 344 insertions).
+
+## Round 75 — a duplicate, discovered after it landed (and the rule it earns)
+
+This round is a correction, not a gain, and it is recorded because the mistake
+is one this lane had never made before.
+
+### What happened
+
+VoidOrdersScreen was the next target by dark mass (123/151 = 81.46% statements
+over the two suites I measured — `VoidOrdersScreen.test.tsx` and
+`voidOrdersDoubleSubmit.test.tsx`). I wrote a new suite at
+`ui/src/__tests__/voidOrdersFlows.test.tsx`, measured it at 146/151, and committed
+it as `9b11ca07e`.
+
+The commit stat read `1 file changed, 158 insertions(+), 251 deletions(-)`. That
+is the tell I should have caught BEFORE writing: a brand-new file shows
+`create mode`. Deductions mean the path already existed in the tree. It did —
+**another lane had committed a 334-line suite at the same path**, `026e75873`
+(`test(sales): drive the void orders screen failed reads, search and pager`),
+covering exactly the arms I had just re-derived: the search filter, the row's own
+Void action, the pager, both failed reads, the 'other' reason.
+
+So my `write` replaced a peer's committed work with a thinner duplicate. Two
+commits later (`fc600b4c2`, `fix(tests): restore the void-orders flows suite this
+lane overwrote`) the original is back byte-for-byte, the three suites are green
+(35 tests), and the tree holds no trace of my version.
+
+### Measured state of the screen (with the restored suite)
+
+| Metric | Value |
+|---|---|
+| Statements | **146/151 = 96.69%** |
+| Functions | **35/35 = 100%** |
+| Branches | **96/109 = 88.07%** |
+| Tests | 35 across three suites |
+
+Remaining dark: `:175` and `:201` (the setSales/setDetail lines after an await —
+the V8 attribution caveat; the passing cases that render the rows and the detail
+prove the bodies run), `:268` (handleVoid's `!activeSaleId || !detail` guard) and
+`:271-:273` (the missing-reason refusal), both behind a Confirm button whose
+`disabled` is computed from the same values. The peer's suite documents the same
+two ceilings in its own header.
+
+### The rules this earns
+
+1. **Never `write` a test path without checking it exists.** `git ls-files --
+   <path>` (or `git log --oneline -1 -- <path>`) before writing, every time, even
+   when the name feels new. A target I picked FROM A COVERAGE REPORT has usually
+   been picked from the same report by someone else.
+2. **Read the commit stat.** `create mode` means new; `N deletions` on a path I
+   believed was new means I am editing somebody else's file and must stop.
+3. **A dark arm is not proof that nobody tested it.** The round-68 ranking is a
+   snapshot, and another lane can close the same gap between the snapshot and my
+   round. The coverage report tells me where the mass WAS, never who is working
+   there now.
+
+Round 74's LicenseSettings work is unaffected: that file was genuinely new
+(`create mode 100644`, `85adfd63b`).
