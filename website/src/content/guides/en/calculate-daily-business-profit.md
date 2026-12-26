@@ -93,3 +93,5 @@ Daily profit is the habit; the monthly statement is the verdict. Our [simple pro
 Once daily margin is visible, a loyalty program can be priced against it instead of guessed: see [loyalty points for small shops](/en/guides/loyalty-points-small-shop/).
 
 > last audited 08-12-26 by docs-auditor
+
+Tax collected is not profit — configure rates cleanly first with our [tax rates setup guide](/en/guides/tax-rates-pos-setup/).
