@@ -1711,19 +1711,119 @@ async fn an_over_long_plain_line_is_refused_rather_than_buffered() {
 /// table without limit.
 #[tokio::test]
 async fn the_accept_loop_hands_out_no_more_slots_than_the_cap() {
+    let ip: std::net::IpAddr = "127.0.0.1".parse().unwrap();
+    let other: std::net::IpAddr = "127.0.0.2".parse().unwrap();
     let slots = crate::PeerSlots::new(2);
-    let first = slots.try_hold().expect("first peer fits");
-    let second = slots.try_hold().expect("second peer fits");
+    let first = slots.try_hold(ip).expect("first peer fits");
+    let second = slots.try_hold(other).expect("second peer fits");
     assert!(
-        slots.try_hold().is_none(),
+        slots.try_hold(ip).is_none(),
         "a third peer must be refused while two are held"
     );
 
     // A peer that goes away frees exactly its own slot.
     drop(first);
     assert!(
-        slots.try_hold().is_some(),
+        slots.try_hold(ip).is_some(),
         "a released slot must be reusable"
     );
     drop(second);
+
+    // One address cannot take more than its per-address share even when
+    // the global table has room.
+    let slots = crate::PeerSlots::new(crate::MAX_CONCURRENT_PEERS);
+    let mut held = Vec::new();
+    for _ in 0..crate::MAX_PEERS_PER_ADDRESS {
+        held.push(slots.try_hold(ip).expect("within per-address cap"));
+    }
+    assert!(
+        slots.try_hold(ip).is_none(),
+        "past the per-address cap the same host must be refused"
+    );
+    assert!(
+        slots.try_hold(other).is_some(),
+        "another address must still be admitted"
+    );
+}
+
+#[tokio::test]
+async fn a_flooding_peer_cannot_drive_the_uplink_handler_unbounded() {
+    // One authenticated (or loopback) peer flooding uplink lines: every
+    // dispatched line costs the handler a re-broadcast to all peers plus
+    // synchronous DB work in the peer task, so dispatch must be rate
+    // limited per peer. Excess lines are dropped, the connection stays up.
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::io::AsyncWriteExt;
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (_tx, rx) = broadcast::channel::<String>(16);
+    let count = Arc::new(AtomicUsize::new(0));
+    let sink = Arc::clone(&count);
+    let handler: UplinkHandler = Arc::new(move |_line: String| {
+        sink.fetch_add(1, Ordering::SeqCst);
+    });
+    let server = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        handle_peer(
+            stream,
+            "flood-peer".into(),
+            rx,
+            OfflineReplayBuffer::new(),
+            None,
+            None,
+            None,
+            None,
+            None,
+            Some(handler),
+        )
+        .await;
+    });
+    let mut client = TcpStream::connect(addr).await.unwrap();
+    let line = "{\"type\":\"kds.order_ready\",\"kds_order_id\":\"x\"}\n";
+    let flood = line.repeat(400);
+    client.write_all(flood.as_bytes()).await.unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+    let dispatched = count.load(Ordering::SeqCst);
+    assert!(
+        dispatched <= 160,
+        "400 flooded uplinks dispatched {dispatched} to the handler; per-peer rate limit missing"
+    );
+    assert!(dispatched > 0, "legitimate burst must still dispatch");
+    drop(client);
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(2), server).await;
+}
+
+#[tokio::test]
+async fn one_host_cannot_fill_every_peer_slot() {
+    // The 64-slot cap alone lets one LAN host slowloris every slot
+    // (selector + handshake + discovery timeouts hold each for seconds)
+    // and deny every legitimate terminal a new connection. A per-address
+    // cap keeps one host from taking the whole table.
+    use tokio::io::AsyncReadExt;
+    let port = {
+        let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        probe.local_addr().unwrap().port()
+    };
+    let forwarder = LanEventForwarder::new(format!("127.0.0.1:{port}"), None);
+    tokio::spawn(forwarder.run());
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    let mut conns = Vec::new();
+    for _ in 0..20 {
+        conns.push(TcpStream::connect(("127.0.0.1", port)).await.unwrap());
+    }
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    let mut closed = 0;
+    for conn in &mut conns {
+        let mut byte = [0u8; 1];
+        match tokio::time::timeout(std::time::Duration::from_millis(200), conn.read(&mut byte))
+            .await
+        {
+            Ok(Ok(0)) | Ok(Err(_)) => closed += 1,
+            _ => {}
+        }
+    }
+    assert!(
+        closed >= 4,
+        "20 connections from one host: only {closed} refused, per-address cap missing"
+    );
 }

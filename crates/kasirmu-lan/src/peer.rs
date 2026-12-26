@@ -120,6 +120,61 @@ fn dispatch_uplink(
     }
 }
 
+/// Burst of uplink lines one peer may dispatch at once. A reconnecting
+/// terminal replaying queued KDS/table/CRDT mutations is bursty but human
+/// scale; 120 lines is far past any legitimate burst.
+const UPLINK_BURST: f64 = 120.0;
+/// Sustained uplink lines per second per peer after the burst. Every
+/// dispatched line costs a re-broadcast to all peers plus synchronous DB
+/// work in the handler, so an unbounded flood from one authenticated (or
+/// loopback) peer was a CPU/DB/amplification DoS against every terminal.
+const UPLINK_REFILL_PER_SEC: f64 = 20.0;
+
+/// Per-peer token bucket for incoming lines (phase 3).
+struct UplinkRateLimiter {
+    tokens: f64,
+    last: std::time::Instant,
+    dropped: u64,
+}
+
+impl UplinkRateLimiter {
+    fn new(now: std::time::Instant) -> Self {
+        Self {
+            tokens: UPLINK_BURST,
+            last: now,
+            dropped: 0,
+        }
+    }
+    /// Take one token if available at `now`.
+    fn allow_at(&mut self, now: std::time::Instant) -> bool {
+        let elapsed = now.saturating_duration_since(self.last).as_secs_f64();
+        self.tokens = (self.tokens + elapsed * UPLINK_REFILL_PER_SEC).min(UPLINK_BURST);
+        self.last = now;
+        if self.tokens >= 1.0 {
+            self.tokens -= 1.0;
+            true
+        } else {
+            self.dropped += 1;
+            false
+        }
+    }
+}
+
+/// One peer write with the send deadline applied. Every phase uses this:
+/// the uplink phase-3 loop had it, but replay (phase 2), the plain
+/// discovery response (phase 1) and the no-uplink phase-3 loop wrote
+/// unbounded, so a peer that stopped reading pinned its task and its
+/// connection slot forever on those paths.
+async fn send_line_timed(conn: &mut PeerTx, line: &str) -> std::io::Result<()> {
+    match tokio::time::timeout(PEER_SEND_TIMEOUT, conn.send_line(line)).await {
+        Ok(result) => result,
+        Err(_) => Err(std::io::Error::new(
+            std::io::ErrorKind::TimedOut,
+            "LAN peer stopped reading",
+        )),
+    }
+}
+
 /// A peer request for KDS discovery information.
 ///
 /// `want_queue` opts the response into a live `active_queue` snapshot
@@ -150,11 +205,33 @@ struct DiscoverMsg {
 /// empty-id peer would drain and fill. Normalising at this single
 /// ingestion point keeps the subscription, the identity binding and
 /// the replay key in agreement.
+/// Longest `device_id` that may bind an identity. Real ids are UUIDs or
+/// short terminal names; the id is cloned into replay-queue keys (one
+/// clone per buffered event in the eviction index) and written to logs,
+/// so an unbounded id from a 64 KiB discover line multiplies across the
+/// replay buffer.
+const MAX_DEVICE_ID_LEN: usize = 128;
+/// Most stations one subscription may name, and the longest station id.
+/// A kitchen has a handful of stations; the list is retained for the
+/// connection's life and compared against every KDS event.
+const MAX_STATION_IDS: usize = 64;
+const MAX_STATION_ID_LEN: usize = 128;
+
 fn subscription_from_discover(
     station_ids: Vec<String>,
     device_id: Option<String>,
 ) -> Option<PeerSubscription> {
-    kds_sync::subscription_from_wire(station_ids, device_id.filter(|id| !id.is_empty()))
+    // Oversized identity fields are refused, not truncated: truncation
+    // could collide two distinct devices onto one replay queue / uplink
+    // identity. An oversized device_id binds nothing (fail closed for
+    // identity claims); oversized station entries are dropped.
+    let device_id = device_id.filter(|id| !id.is_empty() && id.len() <= MAX_DEVICE_ID_LEN);
+    let station_ids: Vec<String> = station_ids
+        .into_iter()
+        .filter(|id| !id.is_empty() && id.len() <= MAX_STATION_ID_LEN)
+        .take(MAX_STATION_IDS)
+        .collect();
+    kds_sync::subscription_from_wire(station_ids, device_id)
 }
 
 // ── Peer handler ─────────────────────────────────────────────────────
@@ -554,7 +631,17 @@ pub(crate) async fn handle_peer_with_auth(
                                 subscription.as_ref(),
                             );
                             let response = format!("{response}\n");
-                            if let Err(e) = stream.get_mut().write_all(response.as_bytes()).await {
+                            let sent = tokio::time::timeout(
+                                timeout_dur,
+                                stream.get_mut().write_all(response.as_bytes()),
+                            )
+                            .await;
+                            if let Err(e) = sent.unwrap_or_else(|_| {
+                                Err(std::io::Error::new(
+                                    std::io::ErrorKind::TimedOut,
+                                    "discovery response write timed out",
+                                ))
+                            }) {
                                 tracing::debug!(
                                     peer = %peer_addr,
                                     error = %e,
@@ -658,7 +745,7 @@ pub(crate) async fn handle_peer_with_auth(
         if !should_deliver(subscription.as_ref(), &event) {
             continue;
         }
-        if let Err(e) = conn.send_line(&event).await {
+        if let Err(e) = send_line_timed(&mut conn, &event).await {
             tracing::debug!(
                 peer = %peer_addr,
                 error = %e,
@@ -685,6 +772,7 @@ pub(crate) async fn handle_peer_with_auth(
     heartbeat.tick().await;
 
     if let Some(handler) = uplink_handler {
+        let mut uplink_limiter = UplinkRateLimiter::new(std::time::Instant::now());
         loop {
             tokio::select! {
                 biased;
@@ -698,14 +786,9 @@ pub(crate) async fn handle_peer_with_auth(
                             // A peer that stops reading must not pin this task (and
                             // its events) forever: the send has a deadline, and a
                             // missed deadline is treated exactly like a write error.
-                            match tokio::time::timeout(
-                                PEER_SEND_TIMEOUT,
-                                conn.send_line(&msg),
-                            )
-                            .await
-                            {
-                                Ok(Ok(())) => {}
-                                Ok(Err(e)) => {
+                            match send_line_timed(&mut conn, &msg).await {
+                                Ok(()) => {}
+                                Err(e) if e.kind() != std::io::ErrorKind::TimedOut => {
                                     tracing::debug!(
                                         peer = %peer_addr,
                                         error = %e,
@@ -749,6 +832,23 @@ pub(crate) async fn handle_peer_with_auth(
                 incoming_res = conn.read_line() => {
                     match incoming_res {
                         Ok(Some(line)) => {
+                            // Rate-limit every incoming line, not only
+                            // uplinks: decrypt/parse cost is paid either
+                            // way, and excess is dropped (not a
+                            // disconnect, which would force a reconnect
+                            // snapshot and amplify the flood).
+                            if !uplink_limiter.allow_at(std::time::Instant::now()) {
+                                if uplink_limiter.dropped == 1
+                                    || uplink_limiter.dropped % 1000 == 0
+                                {
+                                    tracing::warn!(
+                                        peer = %peer_addr,
+                                        dropped = uplink_limiter.dropped,
+                                        "LAN peer uplink rate limit exceeded — dropping excess lines"
+                                    );
+                                }
+                                continue;
+                            }
                             let trimmed = line.trim();
                             if is_uplink_line(trimmed) {
                                 dispatch_uplink(
@@ -773,13 +873,8 @@ pub(crate) async fn handle_peer_with_auth(
                 _ = heartbeat.tick() => {
                     // The heartbeat is a write like any other: a peer that stopped
                     // reading must not pin this task on an otherwise idle link.
-                    match tokio::time::timeout(
-                        PEER_SEND_TIMEOUT,
-                        conn.send_line("{\"type\":\"ping\"}"),
-                    )
-                    .await
-                    {
-                        Ok(Err(e)) => {
+                    match send_line_timed(&mut conn, "{\"type\":\"ping\"}").await {
+                        Err(e) if e.kind() != std::io::ErrorKind::TimedOut => {
                             tracing::debug!(
                                 peer = %peer_addr,
                                 error = %e,
@@ -795,7 +890,7 @@ pub(crate) async fn handle_peer_with_auth(
                             );
                             return;
                         }
-                        Ok(Ok(())) => {}
+                        Ok(()) => {}
                     }
                 }
             }
@@ -811,7 +906,7 @@ pub(crate) async fn handle_peer_with_auth(
                             if !should_deliver(subscription.as_ref(), &msg) {
                                 continue;
                             }
-                            if let Err(e) = conn.send_line(&msg).await {
+                            if let Err(e) = send_line_timed(&mut conn, &msg).await {
                                 tracing::debug!(
                                     peer = %peer_addr,
                                     error = %e,
@@ -839,7 +934,7 @@ pub(crate) async fn handle_peer_with_auth(
                 }
 
                 _ = heartbeat.tick() => {
-                    if let Err(e) = conn.send_line("{\"type\":\"ping\"}").await {
+                    if let Err(e) = send_line_timed(&mut conn, "{\"type\":\"ping\"}").await {
                         tracing::debug!(
                             peer = %peer_addr,
                             error = %e,

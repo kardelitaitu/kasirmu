@@ -296,23 +296,87 @@ const PSK_HANDSHAKE_TIMEOUT_SECS: u64 = 5;
 /// count and small enough that the worst case is survivable.
 pub(crate) const MAX_CONCURRENT_PEERS: usize = 64;
 
+/// How many of those slots one source address may hold at once.
+///
+/// The global cap alone let a single LAN host fill every slot with
+/// half-open handshakes (each held for the selector/handshake/discovery
+/// timeouts) and deny every legitimate terminal a new connection.
+/// Sixteen is far past the terminals one address legitimately presents
+/// (each tablet has its own LAN address) and leaves three quarters of
+/// the table for everyone else.
+pub(crate) const MAX_PEERS_PER_ADDRESS: usize = 16;
+
 /// The connection slots a LAN server hands out, one per live peer.
 ///
-/// A slot is released when the peer task ends (the permit is owned by that task),
-/// so a crashed or disconnected peer never leaks capacity.
-pub(crate) struct PeerSlots(std::sync::Arc<tokio::sync::Semaphore>);
+/// A slot is released when the peer task ends (the guard is owned by that
+/// task), so a crashed or disconnected peer never leaks capacity.
+pub(crate) struct PeerSlots {
+    semaphore: std::sync::Arc<tokio::sync::Semaphore>,
+    per_address: std::sync::Mutex<std::collections::HashMap<std::net::IpAddr, usize>>,
+}
+
+/// One held peer slot; dropping it frees the global and per-address counts.
+pub(crate) struct PeerSlot {
+    _permit: tokio::sync::OwnedSemaphorePermit,
+    slots: std::sync::Arc<PeerSlots>,
+    address: std::net::IpAddr,
+}
+
+impl Drop for PeerSlot {
+    fn drop(&mut self) {
+        if let Ok(mut counts) = self.slots.per_address.lock() {
+            if let Some(count) = counts.get_mut(&self.address) {
+                *count = count.saturating_sub(1);
+                if *count == 0 {
+                    counts.remove(&self.address);
+                }
+            }
+        }
+    }
+}
 
 impl PeerSlots {
     /// Create `max` slots behind a shared handle.
     pub(crate) fn new(max: usize) -> std::sync::Arc<Self> {
-        std::sync::Arc::new(Self(std::sync::Arc::new(tokio::sync::Semaphore::new(max))))
+        std::sync::Arc::new(Self {
+            semaphore: std::sync::Arc::new(tokio::sync::Semaphore::new(max)),
+            per_address: std::sync::Mutex::new(std::collections::HashMap::new()),
+        })
     }
 
-    /// Take one slot without waiting; `None` means the server is at capacity.
+    /// Take one slot for `address` without waiting; `None` means the
+    /// server is at its global cap or this address is at its own.
     pub(crate) fn try_hold(
         self: &std::sync::Arc<Self>,
-    ) -> Option<tokio::sync::OwnedSemaphorePermit> {
-        self.0.clone().try_acquire_owned().ok()
+        address: std::net::IpAddr,
+    ) -> Option<PeerSlot> {
+        {
+            let mut counts = self.per_address.lock().ok()?;
+            let count = counts.entry(address).or_insert(0);
+            if *count >= MAX_PEERS_PER_ADDRESS {
+                return None;
+            }
+            *count += 1;
+        }
+        match self.semaphore.clone().try_acquire_owned() {
+            Ok(permit) => Some(PeerSlot {
+                _permit: permit,
+                slots: std::sync::Arc::clone(self),
+                address,
+            }),
+            Err(_) => {
+                // Roll the per-address count back: no slot was handed out.
+                if let Ok(mut counts) = self.per_address.lock()
+                    && let Some(count) = counts.get_mut(&address)
+                {
+                    *count = count.saturating_sub(1);
+                    if *count == 0 {
+                        counts.remove(&address);
+                    }
+                }
+                None
+            }
+        }
     }
 }
 
@@ -521,7 +585,7 @@ impl LanEventForwarder {
 
                     // A host that keeps sockets open without speaking must not be
                     // able to grow the task table without bound.
-                    let Some(slot) = slots.try_hold() else {
+                    let Some(slot) = slots.try_hold(peer_addr.ip()) else {
                         tracing::warn!(
                             peer = %addr,
                             limit = MAX_CONCURRENT_PEERS,
@@ -565,6 +629,10 @@ impl LanEventForwarder {
                 }
                 Err(e) => {
                     tracing::warn!(error = %e, "LAN accept failed");
+                    // Back off instead of spinning: a persistent accept
+                    // error (fd exhaustion under a connection flood) would
+                    // otherwise busy-loop a core for as long as it lasts.
+                    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
                 }
             }
         }

@@ -522,3 +522,49 @@ fn non_empty_discover_device_id_binds_and_keys_replay() {
         .expect("station scope alone subscribes");
     assert_eq!(scoped.device_id, None);
 }
+
+#[test]
+fn uplink_rate_limiter_allows_burst_then_refills() {
+    let t0 = std::time::Instant::now();
+    let mut limiter = UplinkRateLimiter::new(t0);
+    for i in 0..120 {
+        assert!(limiter.allow_at(t0), "burst line {i} must pass");
+    }
+    assert!(!limiter.allow_at(t0), "line past the burst must drop");
+    // 1s later exactly the sustained refill is available, no more.
+    let t1 = t0 + std::time::Duration::from_secs(1);
+    for i in 0..20 {
+        assert!(limiter.allow_at(t1), "refilled line {i} must pass");
+    }
+    assert!(!limiter.allow_at(t1), "refill must not exceed the rate");
+    // Idle time cannot bank more than one burst.
+    let t2 = t1 + std::time::Duration::from_secs(3600);
+    let mut allowed = 0;
+    while limiter.allow_at(t2) {
+        allowed += 1;
+    }
+    assert_eq!(allowed, 120, "tokens must cap at the burst size");
+}
+
+#[test]
+fn oversized_discover_identity_fields_are_not_bound() {
+    // device_id is cloned into replay-queue keys (one clone per buffered
+    // event in the eviction index) and logged; station_ids are retained
+    // for the connection's life. A 64 KiB discover line must not turn
+    // into a 64 KiB identity multiplied across the replay buffer.
+    let huge_id = "d".repeat(4096);
+    let sub = subscription_from_discover(vec![], Some(huge_id));
+    assert!(
+        sub.is_none() || sub.unwrap().device_id.is_none(),
+        "an oversized device_id must not bind an identity"
+    );
+    let many_stations: Vec<String> = (0..500).map(|i| format!("station-{i}")).collect();
+    let sub =
+        subscription_from_discover(many_stations, Some("tablet-1".into())).expect("subscription");
+    assert!(
+        sub.station_ids.len() <= 64,
+        "station_ids retained {} entries",
+        sub.station_ids.len()
+    );
+    assert_eq!(sub.device_id.as_deref(), Some("tablet-1"));
+}
